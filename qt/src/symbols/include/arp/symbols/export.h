@@ -1,0 +1,14 @@
+#ifndef ARP_SYMBOLS_EXPORT_H
+#define ARP_SYMBOLS_EXPORT_H
+
+#include <QtGlobal>
+
+#if defined(ARP_SYMBOLS_BUILD)
+#  define ARP_SYMBOLS_EXPORT Q_DECL_EXPORT
+#elif defined(ARP_SYMBOLS_SHARED)
+#  define ARP_SYMBOLS_EXPORT Q_DECL_IMPORT
+#else
+#  define ARP_SYMBOLS_EXPORT
+#endif
+
+#endif  // ARP_SYMBOLS_EXPORT_H

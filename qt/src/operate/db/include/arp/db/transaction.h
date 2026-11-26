@@ -1,6 +1,8 @@
 #ifndef ARP_DB_TRANSACTION_H
 #define ARP_DB_TRANSACTION_H
 
+#include "arp/db/export.h"
+
 /*
  * 事务守卫：begin 成功后，没有 commit 就离开作用域时自动回滚。
  *
@@ -19,7 +21,7 @@ namespace db {
 
 class Database;
 
-class Transaction {
+class ARP_DB_EXPORT Transaction {
 public:
     explicit Transaction(Database *database);
     ~Transaction();

@@ -10,6 +10,8 @@
 #ifndef ARP_CORE_CLI_H
 #define ARP_CORE_CLI_H
 
+#include "arp/core/export.h"
+
 #include <iosfwd>
 #include <map>
 #include <string>
@@ -34,7 +36,7 @@ struct CliOption {
 // （--help、--version、用法错误），调用方应以 exitCode 返回。
 enum class CliAction { Run, Exit };
 
-class Cli {
+class ARP_CORE_EXPORT Cli {
 public:
     // program 是程序名：出现在错误信息「程序名: 内容」里，也是 --version 输出的开头。
     // usage 是 --help 开头的用法行，例如「用法：arp_xxx [选项]」。

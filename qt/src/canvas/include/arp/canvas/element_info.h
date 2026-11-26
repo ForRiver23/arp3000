@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_ELEMENT_INFO_H
 #define ARP_CANVAS_ELEMENT_INFO_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/sld_decision.h"
 
 #include <QDateTime>
@@ -60,13 +62,13 @@ struct ElementInfo {
 };
 
 /* 品质的说法：正常、中断、无效、过期。 */
-QString credibilityText(Credibility credibility);
+ARP_CANVAS_EXPORT QString credibilityText(Credibility credibility);
 /* 一行信号的品质：人工置数、封锁时写「置数」「封锁」，否则同 credibilityText。 */
-QString qualityText(const ElementSignalInfo &line);
+ARP_CANVAS_EXPORT QString qualityText(const ElementSignalInfo &line);
 
 /* 按画面、运行目录和刷新器最近一次读数拼出图元的信息卡内容。refresher 为空时只有名称、没有读数。
  * 图元不存在时返回的 lines 为空。 */
-ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &catalog,
+ARP_CANVAS_EXPORT ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &catalog,
                             const SldRefresher *refresher, const QString &elementId);
 
 }  // namespace canvas

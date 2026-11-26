@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_EQUIP_POINT_CATALOG_H
 #define ARP_CANVAS_EQUIP_POINT_CATALOG_H
 
+#include "arp/canvas/export.h"
+
 #include "cfg_equip_records.h"
 #include "chart_schema_records.h"
 #include "signal_point_records.h"
@@ -10,7 +12,7 @@
 namespace arp {
 namespace canvas {
 
-class IEquipPointCatalog {
+class ARP_CANVAS_EXPORT IEquipPointCatalog {
 public:
     virtual ~IEquipPointCatalog();
 

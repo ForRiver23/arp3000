@@ -14,6 +14,7 @@
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp/core/build_info.h"
+#include "arp/core/service_plugin_api.h"
 #include "arp/core/stop_signal.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
@@ -435,10 +436,15 @@ int runHost(const HostOptions &options)
 
 } // namespace
 
-int main(int argc, char *argv[])
+extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
 {
     arp::core::setupConsoleUtf8();
-    QCoreApplication app(argc, argv);
+    QStringList rawArgs;
+    for (int i = 0; i < argc; ++i) {
+        rawArgs.append(QString::fromUtf8(argv[i] != nullptr ? argv[i] : ""));
+    }
+    int qtArgc = argc;
+    QCoreApplication app(qtArgc, argv);
     QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
 
     QCommandLineParser parser;
@@ -450,7 +456,7 @@ int main(int argc, char *argv[])
         QStringList() << QStringLiteral("v") << QStringLiteral("version"),
         QCoreApplication::translate("main", "显示版本、提交号和编译时间并退出")));
     addHostOptions(&parser);
-    if (!parser.parse(QCoreApplication::arguments())) {
+    if (!parser.parse(rawArgs)) {
         const QByteArray text = parser.errorText().toUtf8();
         std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
         return 2;

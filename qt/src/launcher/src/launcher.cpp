@@ -218,12 +218,21 @@ void Launcher::scheduleStart() {
         if (rt == nullptr || rt->state != ProcessState::Pending) {
             continue;
         }
-        if (rt->spec.optional && resolveProgram(rt->spec.program, m_searchDirs).isEmpty()) {
-            // 可选程序没有安装：不重试，标为 blocked，依赖它的进程也不启动。
-            rt->state = ProcessState::Blocked;
-            rt->reason = QStringLiteral("可选程序 %1 未安装").arg(rt->spec.program);
-            addEvent(QStringLiteral("blocked %1 %2").arg(rt->spec.name, rt->reason));
-            continue;
+        if (rt->spec.optional) {
+            const bool missing =
+                !rt->spec.module.isEmpty()
+                    ? (resolveProgram(serviceHostProgram(), m_searchDirs).isEmpty() ||
+                       resolveModule(rt->spec.module, m_searchDirs).isEmpty())
+                    : resolveProgram(rt->spec.program, m_searchDirs).isEmpty();
+            if (missing) {
+                // 可选程序或插件没有安装：不重试，标为 blocked，依赖它的进程也不启动。
+                const QString target =
+                    !rt->spec.module.isEmpty() ? rt->spec.module : rt->spec.program;
+                rt->state = ProcessState::Blocked;
+                rt->reason = QStringLiteral("可选程序 %1 未安装").arg(target);
+                addEvent(QStringLiteral("blocked %1 %2").arg(rt->spec.name, rt->reason));
+                continue;
+            }
         }
         QString blockedBy;
         bool depsReady = true;
@@ -264,10 +273,29 @@ void Launcher::startProcess(Runtime *rt) {
         }
     }
 
-    const QString program = resolveProgram(rt->spec.program, m_searchDirs);
-    if (program.isEmpty()) {
-        handleFailure(rt, QStringLiteral("找不到程序 %1").arg(rt->spec.program));
-        return;
+    QString program;
+    QStringList launchArgs;
+    if (!rt->spec.module.isEmpty()) {
+        program = resolveProgram(serviceHostProgram(), m_searchDirs);
+        if (program.isEmpty()) {
+            handleFailure(rt, QStringLiteral("找不到服务宿主 %1").arg(serviceHostProgram()));
+            return;
+        }
+        const QString modulePath = resolveModule(rt->spec.module, m_searchDirs);
+        if (modulePath.isEmpty()) {
+            handleFailure(rt, QStringLiteral("找不到服务插件 %1").arg(rt->spec.module));
+            return;
+        }
+        launchArgs << QStringLiteral("--module") << modulePath << QStringLiteral("--name") << name
+                   << QStringLiteral("--");
+        launchArgs += rt->spec.args;
+    } else {
+        program = resolveProgram(rt->spec.program, m_searchDirs);
+        if (program.isEmpty()) {
+            handleFailure(rt, QStringLiteral("找不到程序 %1").arg(rt->spec.program));
+            return;
+        }
+        launchArgs = rt->spec.args;
     }
 
     if (rt->process != nullptr) {
@@ -312,7 +340,8 @@ void Launcher::startProcess(Runtime *rt) {
     rt->pendingErr.clear();
     rt->startedAt = nowMs();
     rt->startedWall = QDateTime::currentDateTime();
-    rt->reportName = arp::core::reportNameFor(program);
+    rt->reportName =
+        !rt->spec.module.isEmpty() ? arp::core::reportNameFor(name) : arp::core::reportNameFor(program);
     rt->state = ProcessState::Starting;
     rt->reason.clear();
     rt->readyTimer->start(rt->spec.readyMs);
@@ -323,11 +352,15 @@ void Launcher::startProcess(Runtime *rt) {
     if (!m_config.workDir.isEmpty()) {
         process->setWorkingDirectory(m_config.workDir);
     }
-    // 产品程序按 ARP_LOG_DIR 写运行日志和崩溃报告，与本进程的日志放在一处。
+    // 产品程序按 ARP_LOG_DIR 写运行日志和崩溃报告，与本进程的日志放在一处；
+    // 插件模式同时传入 ARP_PROGRAM_NAME，确保日志与 dump 文件仍按模块段名区分。
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("ARP_LOG_DIR"), QDir::toNativeSeparators(m_config.logDir));
+    if (!rt->spec.module.isEmpty()) {
+        environment.insert(QStringLiteral("ARP_PROGRAM_NAME"), name);
+    }
     process->setProcessEnvironment(environment);
-    process->start(program, rt->spec.args);
+    process->start(program, launchArgs);
 }
 
 void Launcher::readOutput(Runtime *rt, bool fromStderr) {

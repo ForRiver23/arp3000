@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CANVAS_WINDOW_H
 #define ARP_CANVAS_CANVAS_WINDOW_H
 
+#include "arp/canvas/export.h"
+
 #include "canvas_document.h"
 #include "wiring_canvas_widget.h"
 
@@ -9,7 +11,7 @@
 namespace arp {
 namespace canvas {
 
-class CanvasWindow : public QMainWindow {
+class ARP_CANVAS_EXPORT CanvasWindow : public QMainWindow {
     Q_OBJECT
 
 public:

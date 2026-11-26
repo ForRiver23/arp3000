@@ -10,10 +10,10 @@
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
 #include <QPushButton>
 #include <QVBoxLayout>
 
@@ -22,8 +22,7 @@ namespace dbmaint {
 
 ExportPanel::ExportPanel(QWidget *parent)
     : QWidget(parent), m_database(nullptr), m_busy(false) {
-    QVBoxLayout *layout = new QVBoxLayout(this);
-    DbMaintStyle::polish(layout);
+    QVBoxLayout *layout = DbMaintStyle::page(this);
     layout->addWidget(DbMaintStyle::title(tr("配置库导出"), this));
     layout->addWidget(DbMaintStyle::hint(
         tr("数据包带上所选范围的全部内容（含画面、模板等文件内容），用来在系统之间搬配置；"
@@ -32,49 +31,71 @@ ExportPanel::ExportPanel(QWidget *parent)
     m_state = DbMaintStyle::hint(QString(), this);
     layout->addWidget(m_state);
 
-    QFormLayout *form = new QFormLayout();
+    // 网格而不用 QFormLayout：Qt 5 的 QFormLayout 里藏起来的行还占着行距，换方式时会留下空当。
+    QGridLayout *form = new QGridLayout();
     DbMaintStyle::polish(form);
-    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    form->setHorizontalSpacing(DbMaintStyle::gap() * 3);
+    form->setColumnStretch(1, 1);
+    const auto addRow = [form](QLabel *caption, QWidget *field, bool grow) {
+        const int row = form->rowCount();
+        form->addWidget(caption, row, 0, Qt::AlignLeft | Qt::AlignVCenter);
+        form->addWidget(field, row, 1, grow ? Qt::Alignment() : Qt::AlignLeft | Qt::AlignVCenter);
+    };
     m_mode = new QComboBox(this);
     m_mode->addItem(tr("单表表格文件"), ModeTable);
     m_mode->addItem(tr("按类别打包"), ModeCategories);
     m_mode->addItem(tr("按厂站打包"), ModeSite);
     m_mode->addItem(tr("模板打包"), ModeTemplate);
-    form->addRow(tr("方式"), m_mode);
+    addRow(new QLabel(tr("方式"), this), m_mode, false);
     m_table = new QComboBox(this);
     const QStringList tables = titledConfigTables();
     for (const QString &table : tables) {
         m_table->addItem(tableTitle(table), table);
     }
-    form->addRow(tr("内容"), m_table);
-    m_categories = new QListWidget(this);
+    m_tableCaption = new QLabel(tr("内容"), this);
+    addRow(m_tableCaption, m_table, false);
+    // 类别排成三列勾选框，一眼看全，不放进要滚动的列表。
+    m_categoryBox = new QWidget(this);
+    QGridLayout *grid = new QGridLayout(m_categoryBox);
+    DbMaintStyle::polish(grid);
+    const int columns = 3;
     for (const TableCategory &category : tableCategories()) {
         if (category.history) {
             continue;
         }
-        QListWidgetItem *item = new QListWidgetItem(category.title, m_categories);
-        item->setData(Qt::UserRole, category.tables);
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(Qt::Unchecked);
+        QCheckBox *box = new QCheckBox(category.title, m_categoryBox);
+        box->setProperty("tables", category.tables);
+        const int at = m_categories.size();
+        grid->addWidget(box, at / columns, at % columns);
+        m_categories.append(box);
     }
-    form->addRow(tr("类别"), m_categories);
+    grid->setColumnStretch(columns, 1);
+    m_categoryCaption = new QLabel(tr("类别"), this);
+    addRow(m_categoryCaption, m_categoryBox, true);
     m_site = new QComboBox(this);
     m_site->setObjectName(QStringLiteral("export.site"));
-    form->addRow(tr("厂站"), m_site);
     m_common = new QCheckBox(tr("同时带上设备类型、规约、图元等公共内容"), this);
-    form->addRow(QString(), m_common);
-    QHBoxLayout *fileRow = new QHBoxLayout();
+    m_siteBox = new QWidget(this);
+    QVBoxLayout *siteRows = new QVBoxLayout(m_siteBox);
+    DbMaintStyle::polish(siteRows);
+    siteRows->addWidget(m_site, 0, Qt::AlignLeft);
+    siteRows->addWidget(m_common);
+    m_siteCaption = new QLabel(tr("厂站"), this);
+    addRow(m_siteCaption, m_siteBox, true);
+    QWidget *fileBox = new QWidget(this);
+    QHBoxLayout *fileRow = new QHBoxLayout(fileBox);
     DbMaintStyle::polish(fileRow);
     m_path = new QLineEdit(this);
     m_path->setPlaceholderText(tr("导出到的文件"));
-    m_browse = DbMaintStyle::button(tr("浏览"), false, this);
+    m_browse = DbMaintStyle::button(tr("浏览…"), false, this);
     fileRow->addWidget(m_path, 1);
     fileRow->addWidget(m_browse);
-    form->addRow(tr("文件"), fileRow);
+    addRow(new QLabel(tr("文件"), this), fileBox, true);
     m_note = new QLineEdit(this);
     m_note->setPlaceholderText(tr("说明这份数据包的用途，不填写地址或口令"));
-    form->addRow(tr("备注"), m_note);
-    layout->addLayout(form);
+    m_noteCaption = new QLabel(tr("备注"), this);
+    addRow(m_noteCaption, m_note, true);
+    layout->addWidget(DbMaintStyle::column(form, this));
 
     QHBoxLayout *buttons = new QHBoxLayout();
     DbMaintStyle::polish(buttons);
@@ -114,13 +135,17 @@ void ExportPanel::setDatabase(arp::db::Database *database) {
     updateMode();
 }
 
+/* 只显示这种方式要填的行：标签和输入一起藏，表单不留空行。 */
 void ExportPanel::updateMode() {
     const int mode = m_mode->currentData().toInt();
-    m_table->setEnabled(mode == ModeTable);
-    m_categories->setEnabled(mode == ModeCategories);
-    m_site->setEnabled(mode == ModeSite);
-    m_common->setEnabled(mode == ModeSite);
-    m_note->setEnabled(mode != ModeTable);
+    m_tableCaption->setVisible(mode == ModeTable);
+    m_table->setVisible(mode == ModeTable);
+    m_categoryCaption->setVisible(mode == ModeCategories);
+    m_categoryBox->setVisible(mode == ModeCategories);
+    m_siteCaption->setVisible(mode == ModeSite);
+    m_siteBox->setVisible(mode == ModeSite);
+    m_noteCaption->setVisible(mode != ModeTable);
+    m_note->setVisible(mode != ModeTable);
 }
 
 /* 厂站列表：编号和名称都从厂站表读。 */
@@ -167,9 +192,9 @@ void ExportPanel::runExport() {
     } else {
         PackageScope scope;
         if (mode == ModeCategories) {
-            for (int i = 0; i < m_categories->count(); ++i) {
-                if (m_categories->item(i)->checkState() == Qt::Checked) {
-                    scope.tables += m_categories->item(i)->data(Qt::UserRole).toStringList();
+            for (const QCheckBox *box : m_categories) {
+                if (box->isChecked()) {
+                    scope.tables += box->property("tables").toStringList();
                 }
             }
             if (scope.tables.isEmpty()) {

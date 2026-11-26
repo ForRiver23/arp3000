@@ -12,7 +12,7 @@ namespace front {
 namespace {
 
 const char kSectionPrefix[] = "CFGCOMMPORT.";
-const char kDispatchSectionPrefix[] = "CFGDIAODU.";
+const char kHostSectionPrefix[] = "CFGHOST.";
 const char kYxPrefix[] = "YX.";
 const char kYcPrefix[] = "YC.";
 const char kYkPrefix[] = "YK.";
@@ -83,7 +83,8 @@ void readSerial(const QSettings& settings, PortConfig* config)
     serial.PARAASYNMODE = static_cast<int>(readInt(settings, "PARAASYNMODE", 0));
     serial.PARAASYNBAUD = static_cast<int>(readInt(settings, "PARAASYNBAUD", 9600));
     serial.PARAASYNDATABIT = static_cast<int>(readInt(settings, "PARAASYNDATABIT", 8));
-    serial.PARAASYNSTOPBIT = static_cast<int>(readInt(settings, "PARAASYNSTOPBIT", 1));
+    serial.PARAASYNSTOPBIT =
+        static_cast<int>(readInt(settings, "PARAASYNSTOPBIT", protocol::SerialStopBitsOne));
     serial.PARAASYNCHECKBIT = static_cast<int>(readInt(settings, "PARAASYNCHECKBIT", 0));
     config->deviceName = readText(settings, "DEVICENAME");
     config->deviceNameB = readText(settings, "DEVICENAMEB");
@@ -128,6 +129,8 @@ void readIec104Options(const QSettings& settings, Iec104Options* options)
 }
 
 const char* const kModbusTimeoutKeys[] = {"RESPONSETIMEOUT", "RETRYCOUNT"};
+const char* const kIec61850Keys[] = {"ARCBNO", "BRCBNO", "ENTRYIDDIR",
+                                     "KEEPALIVEMS", "REQUESTTIMEOUTMS", "RCBSILENTMS"};
 
 // 当前段里出现的 Modbus 超时键，交给 applyModbusTimeoutKeys：没写的键不覆盖已有取值。
 void readModbusTimeout(const QSettings& settings, PortConfig* config)
@@ -142,44 +145,39 @@ void readModbusTimeout(const QSettings& settings, PortConfig* config)
     applyModbusTimeoutKeys(keys, config);
 }
 
-// 调度转发通道段 [CFGDIAODU.<DIAODUID>] 的本机键。有键才覆盖库里装配出的值。
-void readDispatchKeys(const QSettings& settings, PortConfig* config)
+void readIec61850Options(const QSettings& settings, Iec61850UnitConfig* config)
 {
-    readIec104Options(settings, &config->iec104);
-    config->forwardSubstituted = readInt(settings, "SBFLAG", 1) != 0;
-    if (settings.contains(QStringLiteral("COMMONADDRESS"))) {
-        config->commonAddress = static_cast<int>(readInt(settings, "COMMONADDRESS", 1));
+    QHash<QString, QString> keys;
+    for (std::size_t i = 0; i < sizeof(kIec61850Keys) / sizeof(kIec61850Keys[0]); ++i) {
+        const QString key = QString::fromLatin1(kIec61850Keys[i]);
+        if (settings.contains(key)) {
+            keys.insert(key, settings.value(key).toString());
+        }
     }
-    if (settings.contains(QStringLiteral("PARANETPORT"))) {
-        config->port.net.PARANETPORT = static_cast<int>(readInt(settings, "PARANETPORT", 0));
-    }
-    if (settings.contains(QStringLiteral("PARANETADDR"))) {
-        config->port.net.PARANETADDR = readText(settings, "PARANETADDR");
-    }
-    const qint64 yxBase = readInt(settings, "YXADDRBASE", 0);
-    const qint64 ycBase = readInt(settings, "YCADDRBASE", 0);
-    const qint64 ymBase = readInt(settings, "YMADDRBASE", 0);
-    const qint64 ykBase = readInt(settings, "YKADDRBASE", 0);
-    for (int i = 0; i < config->points.size(); ++i) {
-        PointBinding& point = config->points[i];
-        const qint64 base = point.role == protocol::RoleDigital
-                                ? yxBase
-                                : (point.role == protocol::RoleAnalog ? ycBase : ymBase);
-        point.pointId = static_cast<int>(point.pointId + base);
-    }
-    for (int i = 0; i < config->controls.size(); ++i) {
-        config->controls[i].pointId = static_cast<int>(config->controls[i].pointId + ykBase);
-    }
+    applyIec61850Keys(keys, config);
 }
 
-// 读一个端口段。段内键名即列名，缺省值取 CFGCOMMPORT 常见取值。
+// 对上转发通道段 [CFGHOST.<ID>] 的本机键。有键才覆盖库里装配出的值。
+void readHostKeys(const QSettings& settings, PortConfig* config)
+{
+    QHash<QString, QString> keys;
+    const QStringList allKeys = settings.allKeys();
+    for (int i = 0; i < allKeys.size(); ++i) {
+        const QString& key = allKeys.at(i);
+        keys.insert(key.trimmed().toUpper(), settings.value(key).toString());
+    }
+    applyForwardKeys(keys, config);
+}
+
+// 读一个端口段。段内键名即列名，缺省值取 CFGCOMMPORT 权威编码。
 bool readSection(QSettings* settings, const QString& group, PortConfig* config, QString* error)
 {
     settings->beginGroup(group);
     protocol::CommPortLink& port = config->port;
     port.PORTID = readInt(*settings, "PORTID", 0);
     port.PORTPROTOCOLID = readInt(*settings, "PORTPROTOCOLID", 0);
-    port.PORTTYPE = static_cast<int>(readInt(*settings, "PORTTYPE", 2));
+    port.PORTTYPE =
+        static_cast<int>(readInt(*settings, "PORTTYPE", protocol::CommPortTypeNetwork));
     port.IFOPENED = static_cast<int>(readInt(*settings, "IFOPENED", 1));
     port.MAINSLAVE = static_cast<int>(readInt(*settings, "MAINSLAVE", 0));
     port.POLLINGINTV = static_cast<int>(readInt(*settings, "POLLINGINTV", 1000));
@@ -189,7 +187,8 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     port.SITEID = readInt(*settings, "SITEID", 0);
     port.PORTINSECTID = static_cast<int>(readInt(*settings, "PORTINSECTID", 0));
     port.SLAVEPORTINSECTID = static_cast<int>(readInt(*settings, "SLAVEPORTINSECTID", 0));
-    port.PORTUSAGE = static_cast<int>(readInt(*settings, "PORTUSAGE", 0));
+    port.PORTUSAGE =
+        static_cast<int>(readInt(*settings, "PORTUSAGE", protocol::CommPortUsageAcquisition));
     readNet(*settings, config);
     readSerial(*settings, config);
     readCan(*settings, config);
@@ -200,6 +199,7 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     readIec104Options(*settings, &config->iec104);
     config->timeout = modbusTimeoutConfig(config->kind, port.serial.PARAASYNBAUD);
     readModbusTimeout(*settings, config);
+    readIec61850Options(*settings, &config->iec61850);
 
     bool ok = true;
     const QStringList keys = settings->allKeys();
@@ -271,6 +271,118 @@ void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* con
     const int retries = keys.value(QStringLiteral("RETRYCOUNT")).trimmed().toInt(&ok);
     if (ok && retries >= 0) {
         config->timeout.retryLimit = retries;
+    }
+}
+
+void applyIec61850Keys(const QHash<QString, QString>& keys, Iec61850UnitConfig* config)
+{
+    if (config == nullptr || keys.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const int aRcb = keys.value(QStringLiteral("ARCBNO")).trimmed().toInt(&ok);
+    if (ok && aRcb > 0) {
+        config->aRcbNo = aRcb;
+    }
+    const int bRcb = keys.value(QStringLiteral("BRCBNO")).trimmed().toInt(&ok);
+    if (ok && bRcb > 0) {
+        config->bRcbNo = bRcb;
+    }
+    const QString entryDir = keys.value(QStringLiteral("ENTRYIDDIR")).trimmed();
+    if (!entryDir.isEmpty()) {
+        config->entryIdDir = entryDir;
+    }
+    const int ka = keys.value(QStringLiteral("KEEPALIVEMS")).trimmed().toInt(&ok);
+    if (ok && ka > 0) {
+        config->keepaliveIntervalMs = ka;
+    }
+    const int reqTo = keys.value(QStringLiteral("REQUESTTIMEOUTMS")).trimmed().toInt(&ok);
+    if (ok && reqTo > 0) {
+        config->requestTimeoutMs = reqTo;
+    }
+    const int silent = keys.value(QStringLiteral("RCBSILENTMS")).trimmed().toInt(&ok);
+    if (ok && silent >= 0) {
+        config->rcbSilentTimeoutMs = silent;
+    }
+}
+
+void applyForwardKeys(const QHash<QString, QString>& keys, PortConfig* config)
+{
+    if (config == nullptr || keys.isEmpty()) {
+        return;
+    }
+    applyIec104Keys(keys, &config->iec104);
+    bool ok = false;
+    if (keys.contains(QStringLiteral("SBFLAG"))) {
+        const qint64 sb = keys.value(QStringLiteral("SBFLAG")).trimmed().toLongLong(&ok);
+        if (ok) {
+            config->forwardSubstituted = sb != 0;
+        }
+    }
+    if (keys.contains(QStringLiteral("COMMONADDRESS"))) {
+        const int ca = keys.value(QStringLiteral("COMMONADDRESS")).trimmed().toInt(&ok);
+        if (ok) {
+            config->commonAddress = ca;
+        }
+    }
+    if (keys.contains(QStringLiteral("PARANETPORT"))) {
+        const int port = keys.value(QStringLiteral("PARANETPORT")).trimmed().toInt(&ok);
+        if (ok) {
+            config->port.net.PARANETPORT = port;
+        }
+    }
+    if (keys.contains(QStringLiteral("PARANETADDR"))) {
+        config->port.net.PARANETADDR = keys.value(QStringLiteral("PARANETADDR")).trimmed();
+    }
+    int nextYx = config->yxAddrBase;
+    int nextYc = config->ycAddrBase;
+    int nextYm = config->ymAddrBase;
+    int nextYk = config->ykAddrBase;
+    if (keys.contains(QStringLiteral("YXADDRBASE"))) {
+        const int v = keys.value(QStringLiteral("YXADDRBASE")).trimmed().toInt(&ok);
+        if (ok) {
+            nextYx = v;
+        }
+    }
+    if (keys.contains(QStringLiteral("YCADDRBASE"))) {
+        const int v = keys.value(QStringLiteral("YCADDRBASE")).trimmed().toInt(&ok);
+        if (ok) {
+            nextYc = v;
+        }
+    }
+    if (keys.contains(QStringLiteral("YMADDRBASE"))) {
+        const int v = keys.value(QStringLiteral("YMADDRBASE")).trimmed().toInt(&ok);
+        if (ok) {
+            nextYm = v;
+        }
+    }
+    if (keys.contains(QStringLiteral("YKADDRBASE"))) {
+        const int v = keys.value(QStringLiteral("YKADDRBASE")).trimmed().toInt(&ok);
+        if (ok) {
+            nextYk = v;
+        }
+    }
+    const int dYx = nextYx - config->yxAddrBase;
+    const int dYc = nextYc - config->ycAddrBase;
+    const int dYm = nextYm - config->ymAddrBase;
+    const int dYk = nextYk - config->ykAddrBase;
+    if (dYx != 0 || dYc != 0 || dYm != 0) {
+        for (int i = 0; i < config->points.size(); ++i) {
+            PointBinding& point = config->points[i];
+            const int delta = point.role == protocol::RoleDigital
+                                  ? dYx
+                                  : (point.role == protocol::RoleAnalog ? dYc : dYm);
+            point.pointId += delta;
+        }
+        config->yxAddrBase = nextYx;
+        config->ycAddrBase = nextYc;
+        config->ymAddrBase = nextYm;
+    }
+    if (dYk != 0) {
+        for (int i = 0; i < config->controls.size(); ++i) {
+            config->controls[i].pointId += dYk;
+        }
+        config->ykAddrBase = nextYk;
     }
 }
 
@@ -348,17 +460,18 @@ bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<Por
         settings.beginGroup(group);
         readIec104Options(settings, &config.iec104);
         readModbusTimeout(settings, &config);
+        readIec61850Options(settings, &config.iec61850);
         settings.endGroup();
     }
     for (int i = 0; i < forwards->size(); ++i) {
         PortConfig& config = (*forwards)[i];
-        const QString group = QString::fromLatin1(kDispatchSectionPrefix)
-                              + QString::number(static_cast<qlonglong>(config.DIAODUID));
+        const QString group = QString::fromLatin1(kHostSectionPrefix)
+                              + QString::number(static_cast<qlonglong>(config.hostId));
         if (!groups.contains(group)) {
             continue;
         }
         settings.beginGroup(group);
-        readDispatchKeys(settings, &config);
+        readHostKeys(settings, &config);
         settings.endGroup();
     }
     return true;

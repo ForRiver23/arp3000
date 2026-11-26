@@ -2,9 +2,11 @@
 
 #include "comm_port_link.h"
 
+#include "arp/config/comm_mount.h"
 #include "arp/config/config_snapshot.h"
 #include "arp/front/dispatch_convention.h"
 #include "arp/front/front_log.h"
+#include "arp/front/ini_port_config_source.h"
 
 #include <QtCore/QHash>
 #include <QtCore/QPair>
@@ -158,66 +160,65 @@ Target resolveTarget(const PointIndex& index, const acquire::CFGDIAODUSIG& row, 
     return found;
 }
 
-// 调度通道挂的端口，规则见头文件。找不到或不唯一返回空。
-const config::ConfigRow<acquire::CFGCOMMPORT>* dispatchPortOf(
-    const config::ConfigSnapshot& snapshot, const config::ConfigRow<acquire::CFGDIAODU>& dispatch)
+// 主机转发通道（CFGHOST）挂接的监控口：同节点、同板卡（SECTID 非空且非 0 时匹配）、
+// 板内序号等于 MASTERPORTINSECTID，且端口用途为监控（PORTUSAGE 为 0 或未填）。找不到或不唯一返回空。
+const config::ConfigRow<acquire::CFGCOMMPORT>* hostPortOf(
+    const config::ConfigSnapshot& snapshot, const config::ConfigRow<acquire::CFGHOST>& host)
 {
-    const acquire::CFGDIAODU& row = dispatch.row;
-    if (dispatch.isNull(QStringLiteral("SLAVEPORTINSECTID"))) {
+    const acquire::CFGHOST& row = host.row;
+    if (host.isNull(QStringLiteral("MASTERPORTINSECTID")) || row.MASTERPORTINSECTID <= 0) {
         return nullptr;
     }
-    const bool anyNode = dispatch.isNull(QStringLiteral("NODEALIAID"));
-    const bool anySection = dispatch.isNull(QStringLiteral("SECTALIAID")) || row.SECTALIAID == 0;
-    QSet<qint64> sections;
-    for (int i = 0; !anySection && i < snapshot.sections.size(); ++i) {
-        const acquire::CFGSECTION& section = snapshot.sections.at(i).row;
-        if ((anyNode || section.NODEALIAID == row.NODEALIAID)
-            && section.SECTALIAID == row.SECTALIAID) {
-            sections.insert(section.SECTID);
-        }
-    }
+    const bool anyNode = host.isNull(QStringLiteral("NODEALIAID"));
+    const bool anySection = host.isNull(QStringLiteral("SECTID")) || row.SECTID == 0;
     const config::ConfigRow<acquire::CFGCOMMPORT>* found = nullptr;
     for (int i = 0; i < snapshot.ports.size(); ++i) {
-        const acquire::CFGCOMMPORT& port = snapshot.ports.at(i).row;
-        if (port.PORTINSECTID != row.SLAVEPORTINSECTID
+        const config::ConfigRow<acquire::CFGCOMMPORT>& item = snapshot.ports.at(i);
+        const acquire::CFGCOMMPORT& port = item.row;
+        if (port.PORTINSECTID != row.MASTERPORTINSECTID
             || (!anyNode && port.NODEALIAID != row.NODEALIAID)
-            || (!anySection && !sections.contains(port.SECTID))) {
+            || (!anySection && port.SECTID != row.SECTID)) {
+            continue;
+        }
+        if (!item.isNull(QStringLiteral("PORTUSAGE"))
+            && port.PORTUSAGE != protocol::CommPortUsageMonitoring) {
             continue;
         }
         if (found != nullptr) {
             return nullptr;
         }
-        found = &snapshot.ports.at(i);
+        found = &item;
     }
     return found;
 }
 
-QString rowText(qint64 diaoduId, const acquire::CFGDIAODUSIG& row)
+QString rowText(qint64 hostId, const acquire::CFGDIAODUSIG& row)
 {
-    return QStringLiteral("调度通道 %1 转发表 ID=%2（DDSEQID=%3，%4）")
-        .arg(static_cast<qlonglong>(diaoduId))
+    return QStringLiteral("转发通道 %1 转发表 ID=%2（DDSEQID=%3，%4）")
+        .arg(static_cast<qlonglong>(hostId))
         .arg(static_cast<qlonglong>(row.ID))
         .arg(static_cast<qlonglong>(row.DDSEQID))
         .arg(row.CHANNELNAME);
 }
 
-// 遥测的上送形式与比例。归一化没有满度值时按 1 处理并写日志。
+// 遥测的上送形式、比例与死区。归一化没有满度值时按 1 处理并写日志。
 void setAnalogForm(const PointIndex& index, const acquire::CFGDIAODUSIG& row,
-                   const RTANALOG& analog, qint64 diaoduId, PointBinding* point)
+                   const RTANALOG& analog, qint64 hostId, PointBinding* point)
 {
     point->analogForm = dispatchAnalogFormOf(row.SIGSUBTYPE);
     const double modelScope = index.scopeModels.value(analog.YCPROPERTYNAME.trimmed(), 0.0);
     point->fullScale = dispatchFullScaleOf(row.YCSCOPE, modelScope);
     point->scaleFactor = dispatchScaleFactorOf(row.SCALE);
+    point->ycDeadband = row.YCRANGE > 0.0 ? row.YCRANGE : 0.0;
     if (point->analogForm == AnalogForm::Normalized && point->fullScale <= 0.0) {
         logError(QStringLiteral("%1 按归一化上送，但 YCSCOPE 和遥测调度范围都没有满度值，"
                                 "按满度 1 处理")
-                     .arg(rowText(diaoduId, row)));
+                     .arg(rowText(hostId, row)));
     }
 }
 
 // 转发表一行加进通道。monitorIds、controlIds 是已用的信息体地址，同类里重复的跳过。
-void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64 diaoduId,
+void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64 hostId,
                QSet<qint64>* monitorIds, QSet<qint64>* controlIds, PortConfig* config)
 {
     bool ambiguous = false;
@@ -226,12 +227,12 @@ void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64
         const QString why =
             ambiguous ? QStringLiteral("SIGTYPE 没有给出类型，(UNITID, CHANNELID) 在多张点表里都有")
                       : QStringLiteral("实时库里找不到 (UNITID, CHANNELID) 对应的点");
-        logError(QStringLiteral("%1：%2，不转发").arg(rowText(diaoduId, row)).arg(why));
+        logError(QStringLiteral("%1：%2，不转发").arg(rowText(hostId, row)).arg(why));
         return;
     }
     if (target.kind == TargetKind::Control) {
         if (controlIds->contains(row.DDSEQID)) {
-            logError(QStringLiteral("%1：遥控序号重复，不转发").arg(rowText(diaoduId, row)));
+            logError(QStringLiteral("%1：遥控序号重复，不转发").arg(rowText(hostId, row)));
             return;
         }
         controlIds->insert(row.DDSEQID);
@@ -243,7 +244,7 @@ void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64
     }
     const qint64 roleKey = static_cast<qint64>(target.kind) * (Q_INT64_C(1) << 32) + row.DDSEQID;
     if (monitorIds->contains(roleKey)) {
-        logError(QStringLiteral("%1：同类序号重复，不转发").arg(rowText(diaoduId, row)));
+        logError(QStringLiteral("%1：同类序号重复，不转发").arg(rowText(hostId, row)));
         return;
     }
     monitorIds->insert(roleKey);
@@ -252,7 +253,7 @@ void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64
     point.signalId = target.signalId;
     if (target.kind == TargetKind::Analog) {
         point.role = protocol::RoleAnalog;
-        setAnalogForm(index, row, *target.analog, diaoduId, &point);
+        setAnalogForm(index, row, *target.analog, hostId, &point);
     } else if (target.kind == TargetKind::Digital) {
         point.role = protocol::RoleDigital;
         point.soeTransfer = row.YXSOETRANSFER != 0;
@@ -262,55 +263,82 @@ void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64
     config->points.append(point);
 }
 
-// 本调度通道的转发表行：同调度编号，调度通道的节点有值时节点也要相同；VALIDFLAG 为 0 的跳过。
+// 本主机转发通道引用的转发表行：同转发表编号（CFGHOST.DDNO），节点有值时节点也要相同；VALIDFLAG 为 0 的跳过。
 void addSignals(const config::ConfigSnapshot& snapshot, const PointIndex& index,
-                const config::ConfigRow<acquire::CFGDIAODU>& dispatch, PortConfig* config)
+                const config::ConfigRow<acquire::CFGHOST>& host, PortConfig* config)
 {
-    const bool anyNode = dispatch.isNull(QStringLiteral("NODEALIAID"));
+    if (host.isNull(QStringLiteral("DDNO")) || host.row.DDNO <= 0) {
+        return;
+    }
+    const bool anyNode = host.isNull(QStringLiteral("NODEALIAID"));
     QSet<qint64> monitorIds;
     QSet<qint64> controlIds;
     for (int i = 0; i < snapshot.dispatchSignals.size(); ++i) {
         const config::ConfigRow<acquire::CFGDIAODUSIG>& item = snapshot.dispatchSignals.at(i);
-        if (item.row.DDNO != dispatch.row.DDNO
-            || (!anyNode && item.row.NODEALIAID != dispatch.row.NODEALIAID)) {
+        if (item.row.DDNO != host.row.DDNO
+            || (!anyNode && item.row.NODEALIAID != host.row.NODEALIAID)) {
             continue;
         }
         if (!item.isNull(QStringLiteral("VALIDFLAG")) && item.row.VALIDFLAG == 0) {
             continue;
         }
-        addSignal(index, item.row, dispatch.row.DIAODUID, &monitorIds, &controlIds, config);
+        addSignal(index, item.row, host.row.ID, &monitorIds, &controlIds, config);
     }
 }
 
-PortConfig dispatchConfigOf(const config::ConfigSnapshot& snapshot, const PointIndex& index,
-                            const config::ConfigRow<acquire::CFGDIAODU>& dispatch,
-                            int controlTimeoutMs, QSet<qint64>* dispatchPortIds)
+PortConfig hostConfigOf(const config::ConfigSnapshot& snapshot, const PointIndex& index,
+                        const config::ConfigRow<acquire::CFGHOST>& host, int controlTimeoutMs,
+                        QSet<qint64>* dispatchPortIds)
 {
-    const acquire::CFGDIAODU& row = dispatch.row;
+    const acquire::CFGHOST& row = host.row;
     PortConfig config;
-    config.DIAODUID = row.DIAODUID;
+    config.hostId = row.ID;
+    config.forwardTableNo = row.DDNO;
     config.controlTimeoutMs = controlTimeoutMs;
     config.commonAddress = row.SLAVESTATIONID > 0 ? static_cast<int>(row.SLAVESTATIONID) : 1;
+    config.fullScaleCode =
+        row.FULLSCALE > 0 ? static_cast<int>(row.FULLSCALE) : kDispatchFullCode;
+    bool filterYxOk = false;
+    const qint64 filterYxId = row.FILTERYX.trimmed().toLongLong(&filterYxOk);
+    if (filterYxOk && filterYxId > 0) {
+        config.controlEnableYxId = filterYxId;
+        config.controlEnableYxState =
+            host.isNull(QStringLiteral("FILTERYXSTATE")) ? 1 : static_cast<int>(row.FILTERYXSTATE);
+    }
+
     qint64 protocolId = row.PROTOCOLID;
-    const config::ConfigRow<acquire::CFGCOMMPORT>* port = dispatchPortOf(snapshot, dispatch);
+    const config::ConfigRow<acquire::CFGCOMMPORT>* port = hostPortOf(snapshot, host);
     if (port != nullptr) {
         config.port = commPortLinkOf(port->row);
-        config.channelName = port->row.PORTNAME.trimmed();
+        config.channelName = row.HOSTPORTDESCRIPTION.trimmed().isEmpty()
+                                 ? port->row.PORTNAME.trimmed()
+                                 : row.HOSTPORTDESCRIPTION.trimmed();
         dispatchPortIds->insert(port->row.PORTID);
-        if (dispatch.isNull(QStringLiteral("PROTOCOLID")) || protocolId == 0) {
+        applyIec104Keys(config::resInfoValues(port->row.RESINFO), &config.iec104);
+        if (host.isNull(QStringLiteral("PROTOCOLID")) || protocolId == 0) {
             protocolId = port->row.PORTPROTOCOLID;
         }
     } else {
         config.port.PORTPROTOCOLID = protocolId;
         config.port.net.PARANETPORT = -1;
-        logError(QStringLiteral("调度通道 %1 找不到挂接的端口"
-                                "（SECTALIAID=%2，SLAVEPORTINSECTID=%3）")
-                     .arg(static_cast<qlonglong>(row.DIAODUID))
-                     .arg(static_cast<qlonglong>(row.SECTALIAID))
-                     .arg(static_cast<qlonglong>(row.SLAVEPORTINSECTID)));
+        config.channelName = row.HOSTPORTDESCRIPTION.trimmed();
+        logError(QStringLiteral("主机转发通道 %1 找不到挂接的监控口"
+                                "（SECTID=%2，MASTERPORTINSECTID=%3）")
+                     .arg(static_cast<qlonglong>(row.ID))
+                     .arg(static_cast<qlonglong>(row.SECTID))
+                     .arg(static_cast<qlonglong>(row.MASTERPORTINSECTID)));
+    }
+    HostNetParam netParam;
+    if (parseHostNetPortParam(row.NETPORTPARAM, &netParam)) {
+        config.allowedMasterIps = netParam.allowedIps;
+        if (netParam.listenPort > 0 && config.port.net.PARANETPORT <= 0) {
+            config.port.net.PARANETPORT = netParam.listenPort;
+        }
     }
     config.kind = portKindOf(protocolId);
-    addSignals(snapshot, index, dispatch, &config);
+    addSignals(snapshot, index, host, &config);
+    // 主机转发通道的 RESINFO 叠加在端口参数与转发表之上（随后本机 front.ini [CFGHOST.<ID>] 可再覆盖）。
+    applyForwardKeys(config::resInfoValues(row.RESINFO), &config);
     return config;
 }
 
@@ -321,15 +349,14 @@ QVector<PortConfig> dispatchForwardsOf(const config::ConfigSnapshot& snapshot, i
 {
     QVector<PortConfig> forwards;
     const PointIndex index = indexOf(snapshot);
-    for (int i = 0; i < snapshot.dispatches.size(); ++i) {
-        const config::ConfigRow<acquire::CFGDIAODU>& dispatch = snapshot.dispatches.at(i);
-        if (!dispatch.isNull(QStringLiteral("ISUSED")) && dispatch.row.ISUSED == 0) {
-            logInfo(QStringLiteral("调度通道 %1 未启用，跳过")
-                        .arg(static_cast<qlonglong>(dispatch.row.DIAODUID)));
+    for (int i = 0; i < snapshot.hosts.size(); ++i) {
+        const config::ConfigRow<acquire::CFGHOST>& host = snapshot.hosts.at(i);
+        if (!host.isNull(QStringLiteral("ISUSED")) && host.row.ISUSED == 0) {
+            logInfo(QStringLiteral("主机转发通道 %1 未启用，跳过")
+                        .arg(static_cast<qlonglong>(host.row.ID)));
             continue;
         }
-        forwards.append(
-            dispatchConfigOf(snapshot, index, dispatch, controlTimeoutMs, dispatchPortIds));
+        forwards.append(hostConfigOf(snapshot, index, host, controlTimeoutMs, dispatchPortIds));
     }
     return forwards;
 }

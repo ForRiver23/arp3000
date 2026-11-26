@@ -7,6 +7,8 @@
 #include "arp/report/report_history_reader.h"
 #include "arp/report/report_period.h"
 
+#include "report_stat_engine.h"
+
 #include <QDateTime>
 #include <QHash>
 #include <QList>
@@ -51,7 +53,9 @@ QString resetNote(const QList<hisstore::EnergyReset> &resets)
                      .arg(timeText(reset.beforeMs), QString::number(reset.beforeValue),
                           timeText(reset.afterMs), QString::number(reset.afterValue));
     }
-    return QObject::tr("表底回零或换表 %1 次，这几段不计入：%2。").arg(resets.size()).arg(spans.join(QObject::tr("；")));
+    return QObject::tr("表底回零或换表 %1 次，这几段不计入：%2。")
+        .arg(resets.size())
+        .arg(spans.join(QObject::tr("；")));
 }
 
 void keepFirst(QString *firstError, const QString &error)
@@ -61,16 +65,38 @@ void keepFirst(QString *firstError, const QString &error)
     }
 }
 
+void extendRange(QHash<QPair<qint64, int>, QPair<qint64, qint64> > *ranges,
+                 const QPair<qint64, int> &key, qint64 fromMs, qint64 toMs)
+{
+    QPair<qint64, qint64> range = ranges->value(key, qMakePair(fromMs, toMs));
+    range.first = qMin(range.first, fromMs);
+    range.second = qMax(range.second, toMs);
+    ranges->insert(key, range);
+}
+
 } // namespace
 
-/* 一个信号单元格要取的数。endMs 已截到「现在」。 */
+QString RunDiagnostics::emptyDataMessage() const
+{
+    if (!hasEmptyDataWarning()) {
+        return QString();
+    }
+    return QObject::tr("当前报表已关联 %1 个信号单元格，但在所选时段（%2）内未查到可用历史数据，"
+                       "请确认查询日期和历史存储记录。")
+        .arg(linkedSignalCells)
+        .arg(rangeText);
+}
+
+/* 一个信号单元格要取的数。 */
 struct ReportRunEngine::Request {
     int row;
     int col;
     qint64 linkId;
     int storeMode;
     int sigType;
+    int statType;
     int valueType;
+    qint64 offset;
     qint64 startMs;
     qint64 endMs;
 };
@@ -80,6 +106,8 @@ ReportRunEngine::ReportRunEngine(ReportDocument *document, arp::db::Database *db
     , m_history(new ReportHistoryReader(db))
     , m_hasDatabase(db != nullptr)
     , m_nowMs(-1)
+    , m_maxMinModeOverride(-1)
+    , m_minutesOffsetOverride(-1)
 {
 }
 
@@ -92,6 +120,16 @@ void ReportRunEngine::setNow(qint64 nowMs)
     m_nowMs = nowMs;
 }
 
+void ReportRunEngine::setMaxMinMode(int mode)
+{
+    m_maxMinModeOverride = mode == kStatModeHourlyClock ? kStatModeHourlyClock : kStatModeFullSamples;
+}
+
+void ReportRunEngine::setMinutesOffset(int minutes)
+{
+    m_minutesOffsetOverride = qBound(0, minutes, 59);
+}
+
 void ReportRunEngine::fillTimeCells(const ReportPeriod &period)
 {
     for (int row = 0; row < m_document->rowCount(); ++row) {
@@ -101,6 +139,22 @@ void ReportRunEngine::fillTimeCells(const ReportPeriod &period)
                 cell.displayText = period.slotLabel(cell.offsetTime);
             }
         }
+    }
+}
+
+void ReportRunEngine::fillQueryRangeCell(const ReportPeriod &period)
+{
+    if (!m_document->showQueryRange()) {
+        return;
+    }
+    const QPoint pos = m_document->queryRangeCell();
+    if (!m_document->contains(pos.y(), pos.x())) {
+        return;
+    }
+    ReportCell &cell = m_document->cellAt(pos.y(), pos.x());
+    if (cell.cellType == kCellTypeText) {
+        cell.hasRunText = true;
+        cell.displayText = period.rangeText();
     }
 }
 
@@ -126,8 +180,10 @@ bool ReportRunEngine::alignedOffset(int row, int col, qint64 *offset) const
 void ReportRunEngine::fillSignalCells(const ReportPeriod &period, QString *firstError)
 {
     const qint64 now = m_nowMs >= 0 ? m_nowMs : QDateTime::currentMSecsSinceEpoch();
+    const int mode = m_maxMinModeOverride >= 0 ? m_maxMinModeOverride : m_document->maxMinMode();
+    ReportStatEngine statEngine(m_history.get(), period, now, mode);
+
     QList<Request> requests;
-    /* 每个登记要读的范围，用来一次预读。 */
     QHash<QPair<qint64, int>, QPair<qint64, qint64> > ranges;
     for (int row = 0; row < m_document->rowCount(); ++row) {
         for (int col = 0; col < m_document->colCount(); ++col) {
@@ -135,18 +191,30 @@ void ReportRunEngine::fillSignalCells(const ReportPeriod &period, QString *first
             if (cell.cellType != kCellTypeSignal) {
                 continue;
             }
-            qint64 timeOffset = 0;
-            QDateTime start = period.start();
-            QDateTime end = period.end();
-            if (alignedOffset(row, col, &timeOffset)) {
-                if (!period.isSlotValid(timeOffset)) {
+            ++m_diagnostics.linkedSignalCells;
+            const bool statCell = isStatCellType(cell.statType);
+            qint64 startMs = 0;
+            qint64 endMs = 0;
+            if (!statCell) {
+                qint64 timeOffset = 0;
+                QDateTime start = period.start();
+                QDateTime end = period.end();
+                if (alignedOffset(row, col, &timeOffset)) {
+                    if (!period.isSlotValid(timeOffset)) {
+                        continue;
+                    }
+                    start = period.slotStart(timeOffset + cell.offsetTime);
+                    end = period.slotEnd(timeOffset + cell.offsetTime);
+                }
+                if (start.toMSecsSinceEpoch() >= now) {
                     continue;
                 }
-                start = period.slotStart(timeOffset + cell.offsetTime);
-                end = period.slotEnd(timeOffset + cell.offsetTime);
-            }
-            if (start.toMSecsSinceEpoch() >= now) {
-                continue;
+                startMs = start.toMSecsSinceEpoch();
+                endMs = qMin(end.toMSecsSinceEpoch(), now);
+            } else {
+                if (!statEngine.prefetchRange(cell.statType, cell.offsetTime, &startMs, &endMs)) {
+                    continue;
+                }
             }
             if (!m_hasDatabase) {
                 setMissing(&cell, QObject::tr("没有连接配置库。"));
@@ -163,7 +231,8 @@ void ReportRunEngine::fillSignalCells(const ReportPeriod &period, QString *first
             }
             if (!found) {
                 setMissing(&cell, QObject::tr("这个信号没有历史登记（登记号 %1，信号号 %2）。")
-                                      .arg(cell.linkId).arg(cell.signalId));
+                                      .arg(cell.linkId)
+                                      .arg(cell.signalId));
                 continue;
             }
             if (registration.STOREMODE != hisstore::kStoreMinute
@@ -171,25 +240,25 @@ void ReportRunEngine::fillSignalCells(const ReportPeriod &period, QString *first
                 setMissing(&cell, QObject::tr("历史登记 %1 的存储方式不是分钟级或秒级。").arg(registration.ID));
                 continue;
             }
+            ++m_diagnostics.resolvedSignalCells;
             Request request;
             request.row = row;
             request.col = col;
             request.linkId = registration.ID;
             request.storeMode = static_cast<int>(registration.STOREMODE);
             request.sigType = static_cast<int>(registration.SIGTYPE);
+            request.statType = statCell ? cell.statType : 0;
             request.valueType = cell.valueType;
-            request.startMs = start.toMSecsSinceEpoch();
-            request.endMs = qMin(end.toMSecsSinceEpoch(), now);
+            request.offset = cell.offsetTime;
+            request.startMs = startMs;
+            request.endMs = endMs;
             requests.append(request);
-            const QPair<qint64, int> key = qMakePair(request.linkId, request.storeMode);
-            QPair<qint64, qint64> range = ranges.value(key, qMakePair(request.startMs, request.endMs + 1));
-            range.first = qMin(range.first, request.startMs);
-            range.second = qMax(range.second, request.endMs + 1);
-            ranges.insert(key, range);
+            extendRange(&ranges, qMakePair(request.linkId, request.storeMode),
+                        request.startMs, request.endMs + 1);
         }
     }
-    /* 存储方式和范围相同的登记一次读（hisstore 的多登记读，关系库是一条语句）。
-     * HistoryQuery 读起点所在段和前一段，预读也从前一段开始。 */
+
+    /* 存储方式和范围相同的登记一次读（hisstore 的多登记读，关系库是一条语句）。 */
     QMap<QPair<int, QPair<qint64, qint64> >, QList<qint64> > groups;
     for (QHash<QPair<qint64, int>, QPair<qint64, qint64> >::const_iterator it = ranges.constBegin();
          it != ranges.constEnd(); ++it) {
@@ -208,11 +277,22 @@ void ReportRunEngine::fillSignalCells(const ReportPeriod &period, QString *first
     }
     for (int i = 0; i < requests.size(); ++i) {
         const Request &request = requests.at(i);
-        evaluate(request, &m_document->cellAt(request.row, request.col), firstError);
+        ReportCell &cell = m_document->cellAt(request.row, request.col);
+        if (request.statType != 0) {
+            statEngine.evaluate(request.linkId, request.storeMode, request.statType, request.offset,
+                                &cell, firstError);
+        } else {
+            evaluateLegacy(request, &cell, firstError);
+        }
+        if (cell.hasRunValue || cell.hasRunText) {
+            ++m_diagnostics.valueCells;
+        } else if (cell.missing || cell.hasError) {
+            ++m_diagnostics.missingCells;
+        }
     }
 }
 
-void ReportRunEngine::evaluate(const Request &request, ReportCell *cell, QString *firstError)
+void ReportRunEngine::evaluateLegacy(const Request &request, ReportCell *cell, QString *firstError)
 {
     QString error;
     const bool pointValue = request.valueType == kValueTypeRealtime
@@ -245,7 +325,6 @@ void ReportRunEngine::evaluate(const Request &request, ReportCell *cell, QString
             setMissing(cell, QObject::tr("%1 没有可用的表底。").arg(timeText(request.endMs)));
             return;
         }
-        /* 电量是表底增量：回零或换表那段不计入，在属性栏标出是哪几段。 */
         hisstore::EnergyDelta delta;
         if (!m_history->energyDelta(request.linkId, request.storeMode, request.startMs, request.endMs, &delta,
                                     &error)) {
@@ -303,9 +382,26 @@ bool ReportRunEngine::run(const QDate &date, QString *error)
         }
         return false;
     }
+    const int minOff = m_minutesOffsetOverride >= 0 ? m_minutesOffsetOverride : m_document->minutesOffset();
+    if (minOff > 0) {
+        return run(ReportPeriod(m_document->reportType(), QDateTime(date, QTime(0, 0)), 0, minOff), error);
+    }
+    return run(ReportPeriod(m_document->reportType(), date), error);
+}
+
+bool ReportRunEngine::run(const ReportPeriod &period, QString *error)
+{
+    if (m_document == nullptr) {
+        if (error != nullptr) {
+            *error = QObject::tr("报表文档为空。");
+        }
+        return false;
+    }
+    m_diagnostics = RunDiagnostics();
+    m_diagnostics.rangeText = period.rangeText();
     m_document->clearRunResults();
-    const ReportPeriod period(m_document->reportType(), date);
     fillTimeCells(period);
+    fillQueryRangeCell(period);
     QString firstError;
     fillSignalCells(period, &firstError);
     ReportFormulaSheet sheet(m_document);

@@ -22,6 +22,7 @@
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
 #include "arp/core/process_stop.h"
+#include "arp/core/service_launch.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp/db/database.h"
@@ -554,9 +555,14 @@ bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
 {
     scada->setProcessChannelMode(QProcess::MergedChannels);
     arp::core::prepareGracefulStop(scada);
-    scada->start(paths.scada, QStringList() << QStringLiteral("--instance") << instance
-                                            << QStringLiteral("--db-config") << iniPath
-                                            << extra);
+    QString scadaProg;
+    QStringList scadaArgs;
+    arp::core::resolveServiceLaunch(paths.scada,
+                                    QStringList() << QStringLiteral("--instance") << instance
+                                                  << QStringLiteral("--db-config") << iniPath
+                                                  << extra,
+                                    &scadaProg, &scadaArgs);
+    scada->start(scadaProg, scadaArgs);
     QByteArray output;
     return scada->waitForStarted(kStartTimeoutMs)
            && waitForToken(scada, QByteArrayLiteral("ARP_READY"), &output, kStartTimeoutMs);
@@ -1591,19 +1597,23 @@ int main(int argc, char *argv[])
         .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
     QProcess host;
     host.setProcessChannelMode(QProcess::MergedChannels);
-    host.start(paths.host, QStringList()
-                               << QStringLiteral("--instance") << instance
-                               << QStringLiteral("--analog") << QStringLiteral("256")
-                               << QStringLiteral("--digital") << QStringLiteral("256")
-                               << QStringLiteral("--yc-queue") << QStringLiteral("256")
-                               << QStringLiteral("--yx-queue") << QStringLiteral("256")
-                               << QStringLiteral("--soe-queue") << QStringLiteral("256")
-                               << QStringLiteral("--command-queue") << QStringLiteral("64")
-                               << QStringLiteral("--control-result-queue") << QStringLiteral("64")
-                               << QStringLiteral("--control-down-queue") << QStringLiteral("64")
-                               << QStringLiteral("--power") << QStringLiteral("16")
-                               << QStringLiteral("--db-config") << iniPath
-                               << QStringLiteral("--config-poll-ms") << QStringLiteral("100"));
+    QString hostProg;
+    QStringList hostArgs;
+    arp::core::resolveServiceLaunch(
+        paths.host,
+        QStringList() << QStringLiteral("--instance") << instance << QStringLiteral("--analog")
+                      << QStringLiteral("256") << QStringLiteral("--digital")
+                      << QStringLiteral("256") << QStringLiteral("--yc-queue")
+                      << QStringLiteral("256") << QStringLiteral("--yx-queue")
+                      << QStringLiteral("256") << QStringLiteral("--soe-queue")
+                      << QStringLiteral("256") << QStringLiteral("--command-queue")
+                      << QStringLiteral("64") << QStringLiteral("--control-result-queue")
+                      << QStringLiteral("64") << QStringLiteral("--control-down-queue")
+                      << QStringLiteral("64") << QStringLiteral("--power") << QStringLiteral("16")
+                      << QStringLiteral("--db-config") << iniPath
+                      << QStringLiteral("--config-poll-ms") << QStringLiteral("100"),
+        &hostProg, &hostArgs);
+    host.start(hostProg, hostArgs);
     QByteArray hostOutput;
     if (!host.waitForStarted(kStartTimeoutMs) || !waitForToken(&host, "ARP_READY", &hostOutput, kStartTimeoutMs)) {
         std::fprintf(stderr, "%s: host did not become ready\n", kProgramName);
@@ -1614,9 +1624,13 @@ int main(int argc, char *argv[])
     QProcess scada;
     scada.setProcessChannelMode(QProcess::MergedChannels);
     arp::core::prepareGracefulStop(&scada);
-    scada.start(paths.scada, QStringList()
-                                 << QStringLiteral("--instance") << instance
-                                 << QStringLiteral("--db-config") << iniPath);
+    QString scadaProg;
+    QStringList scadaArgs;
+    arp::core::resolveServiceLaunch(paths.scada,
+                                    QStringList() << QStringLiteral("--instance") << instance
+                                                  << QStringLiteral("--db-config") << iniPath,
+                                    &scadaProg, &scadaArgs);
+    scada.start(scadaProg, scadaArgs);
     QByteArray scadaOutput;
     if (!scada.waitForStarted(kStartTimeoutMs)
         || !waitForToken(&scada, "ARP_READY", &scadaOutput, kStartTimeoutMs)) {

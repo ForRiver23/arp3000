@@ -14,7 +14,7 @@ namespace soundplay {
  * 系统后端：Windows 用 winmm 的 PlaySound；Linux 运行时加载 ALSA（libasound.so.2）放 PCM，
  * 机器上没有 ALSA 或打不开声卡时 start 返回 false 并给出原因，调用方只记日志。
  */
-class SoundBackend {
+class ARP_SOUNDPLAY_CORE_EXPORT SoundBackend {
 public:
     virtual ~SoundBackend();
     virtual QString name() const = 0;
@@ -23,10 +23,10 @@ public:
 };
 
 /* 本机的系统后端。 */
-SoundBackend *createSystemBackend();
+ARP_SOUNDPLAY_CORE_EXPORT SoundBackend *createSystemBackend();
 
 /* 不出声的后端：什么都不放（--backend none）。 */
-class NullBackend : public SoundBackend {
+class ARP_SOUNDPLAY_CORE_EXPORT NullBackend : public SoundBackend {
 public:
     QString name() const override;
     bool start(const SoundClip &clip, QString *error) override;
@@ -35,7 +35,7 @@ public:
 
 /* 自检用的假后端：把「放了什么、什么时候停」记成一行一行的事件（start <来源>、stop），
  * 给了文件时同时追加到文件里（arp_soundplay --backend record:<文件>）。 */
-class RecordingBackend : public SoundBackend {
+class ARP_SOUNDPLAY_CORE_EXPORT RecordingBackend : public SoundBackend {
 public:
     explicit RecordingBackend(const QString &file = QString());
     QString name() const override;

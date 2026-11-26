@@ -18,7 +18,7 @@ namespace soundplay {
  * 忽略之后的 play，mute off 恢复。一遍有多长按声音的时长算（后端只管开始和停）。声音文件读不了时
  * 记日志并改放内置提示音；后端放不了（没有声卡）时只记日志，照常按时长排，不崩。
  */
-class SoundPlayer : public QObject {
+class ARP_SOUNDPLAY_CORE_EXPORT SoundPlayer : public QObject {
     Q_OBJECT
 public:
     SoundPlayer(SoundBackend *backend, QObject *parent = nullptr);

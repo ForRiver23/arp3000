@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_STORE_UNITS_H
 #define ARP_HISSTORE_STORE_UNITS_H
 
+#include "arp/hisstore/export.h"
+
 #include <QtGlobal>
 
 namespace arp {
@@ -17,13 +19,13 @@ enum StoreMode {
  * 分钟级的 STOREPERIOD 单位是分钟（待确认，见 README），秒级是秒。
  * 其他 STOREMODE，或周期不大于零、不能整除一天（分钟级）时返回 0。
  */
-qint64 storePeriodMs(int storeMode, qint64 storePeriod);
+ARP_HISSTORE_QUERY_EXPORT qint64 storePeriodMs(int storeMode, qint64 storePeriod);
 
 /* 一个存储段的长度：分钟级是一天，秒级是一小时。 */
-qint64 segmentLengthMs(int storeMode);
+ARP_HISSTORE_QUERY_EXPORT qint64 segmentLengthMs(int storeMode);
 
 /* 包含 timeMs 的段的起点：分钟级是本地零点，秒级是整点。 */
-qint64 segmentStartOf(int storeMode, qint64 timeMs);
+ARP_HISSTORE_QUERY_EXPORT qint64 segmentStartOf(int storeMode, qint64 timeMs);
 
 } // namespace hisstore
 } // namespace arp

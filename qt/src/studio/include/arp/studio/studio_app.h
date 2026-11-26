@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_STUDIO_APP_H
 #define ARP_STUDIO_STUDIO_APP_H
 
+#include "arp/studio/export.h"
+
 #include "arp/studio/message_log.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
@@ -49,7 +51,7 @@ struct StudioProduct {
  * 显式调用，不靠探测头文件。
  * 身份有两个来源：任务栏的登录共享通道（启动时就订阅），以及「文件→登录」本程序自己的登录框。
  */
-class StudioApp : public QObject {
+class ARP_STUDIO_CORE_EXPORT StudioApp : public QObject {
     Q_OBJECT
 public:
     explicit StudioApp(const StudioProduct &product, QObject *parent = nullptr);
@@ -57,6 +59,9 @@ public:
 
     /* 按 ini 打开配置库并读入缓存。失败时缓存保持为空。 */
     bool openDatabase(const QString &iniPath, QString *error);
+    /* 定位数据库驱动库 name（如 arp_db_mysql）：优先程序同目录（安装布局 bin/），其次构建树的
+     * ../operate/ 目录；找到时返回文件路径，找不到时返回库名交给系统加载器搜索。 */
+    static QString findDriverLibrary(const QString &name);
     /* 未给 --db-config 时自动接入本地可写示例 SQLite 配置库（首次自动建表并写入合成数据）。
      * directory 为空时使用系统用户数据目录（arp3000/sample.sqlite）；测试可传入临时目录隔离。
      * seedExtras（可选）用于在打开库后补充写入示例画面等上层数据。 */

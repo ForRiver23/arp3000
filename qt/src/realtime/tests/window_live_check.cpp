@@ -13,6 +13,7 @@
  * Windows 上直接结束。返回 0 表示通过。
  */
 
+#include "arp/core/service_launch.h"
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
@@ -142,12 +143,18 @@ public:
 
     bool start(const QString &program)
     {
-        m_process.start(program, QStringList()
-                                     << QStringLiteral("--instance") << m_instance
-                                     << QStringLiteral("--analog") << QStringLiteral("64")
-                                     << QStringLiteral("--digital") << QStringLiteral("64")
-                                     << QStringLiteral("--power") << QStringLiteral("64")
-                                     << QStringLiteral("--run-for-ms") << QStringLiteral("120000"));
+        QString exe;
+        QStringList launchArgs;
+        arp::core::resolveServiceLaunch(program,
+                                        QStringList()
+                                            << QStringLiteral("--instance") << m_instance
+                                            << QStringLiteral("--analog") << QStringLiteral("64")
+                                            << QStringLiteral("--digital") << QStringLiteral("64")
+                                            << QStringLiteral("--power") << QStringLiteral("64")
+                                            << QStringLiteral("--run-for-ms")
+                                            << QStringLiteral("120000"),
+                                        &exe, &launchArgs);
+        m_process.start(exe, launchArgs);
         return m_process.waitForStarted(5000);
     }
 

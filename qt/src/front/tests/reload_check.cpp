@@ -9,6 +9,7 @@
 //   4. 删了 1 号端口：1 号停掉，2 号照常；
 //   5. 新加 3 号端口：起来，2 号照常。
 
+#include "arp/core/service_launch.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
 #include "arp/front/config_port_source.h"
@@ -91,7 +92,11 @@ public:
              << QStringLiteral("32") << QStringLiteral("--digital") << QStringLiteral("32")
              << QStringLiteral("--power") << QStringLiteral("32") << QStringLiteral("--run-for-ms")
              << QStringLiteral("120000");
-        m_process.start(QStringLiteral(ARP_FRONT_RTDBMNG_PATH), args);
+        QString program;
+        QStringList launchArgs;
+        arp::core::resolveServiceLaunch(QStringLiteral(ARP_FRONT_RTDBMNG_PATH), args, &program,
+                                        &launchArgs);
+        m_process.start(program, launchArgs);
         if (!m_process.waitForStarted(kWaitMs)) {
             return false;
         }

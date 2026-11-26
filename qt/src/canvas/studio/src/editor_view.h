@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_EDITOR_VIEW_H
 #define ARP_CANVAS_EDITOR_VIEW_H
 
+#include "arp/canvas/studio_export.h"
+
 #include <QByteArray>
 #include <QGraphicsView>
 #include <QPoint>
@@ -21,7 +23,7 @@ class EditorScene;
  * Tab 依次切换、Esc 取消连线或取消选择、按住空格或中键拖动画布（用户 2026-11-17 要快捷键）。
  * 从导航树拖来的信号、设备、图元放下时发 dropped()，由编辑页决定生成图元还是关联到已有图元。
  */
-class EditorView : public QGraphicsView {
+class ARP_CANVAS_STUDIO_EXPORT EditorView : public QGraphicsView {
     Q_OBJECT
 public:
     explicit EditorView(EditorScene *scene, QWidget *parent = nullptr);
@@ -73,7 +75,7 @@ private:
 };
 
 /* 标尺：按视图当前的缩放和滚动标出场景坐标。 */
-class RulerBar : public QWidget {
+class ARP_CANVAS_STUDIO_EXPORT RulerBar : public QWidget {
 public:
     RulerBar(Qt::Orientation orientation, QGraphicsView *view, QWidget *parent = nullptr);
     QSize sizeHint() const override;

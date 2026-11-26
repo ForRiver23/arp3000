@@ -1,6 +1,8 @@
 #ifndef ARP_UI_SESSION_SUBSCRIBER_H
 #define ARP_UI_SESSION_SUBSCRIBER_H
 
+#include "arp/ui/export.h"
+
 #include "arp/ui/session.h"
 
 #include <QByteArray>
@@ -15,7 +17,7 @@ namespace ui {
 
 /* 登录共享的订阅方（其它程序一侧）：收到发布方推来的登录状态。
  * 连接断开（含发布方退出）即视为未登录，并每 200 ms 自动重连。 */
-class SessionSubscriber : public QObject {
+class ARP_UI_EXPORT SessionSubscriber : public QObject {
     Q_OBJECT
 
 public:

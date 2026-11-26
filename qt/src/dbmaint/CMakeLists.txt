@@ -90,14 +90,18 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
 endif()
 
-# 组态工具「系统维护 → 数据库维护」的页，由 arp_studio 链接。
+# 组态工具「系统维护 → 数据库维护」的页，由 arp_maint 链接。
 if(TARGET arp_studio_core)
-    add_library(arp_dbmaint_studio STATIC
+    add_library(arp_dbmaint_studio SHARED
+        studio/include/arp/dbmaint/studio_export.h
         studio/include/arp/dbmaint/register_studio.h
         studio/src/dbmaint_page.cpp
     )
     target_include_directories(arp_dbmaint_studio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include)
-    target_link_libraries(arp_dbmaint_studio PUBLIC arp_dbmaint arp_studio_core arp_db Qt5::Widgets Qt5::Core)
+    target_link_libraries(arp_dbmaint_studio
+        PRIVATE arp_dbmaint
+        PUBLIC arp_studio_core arp_db Qt5::Widgets Qt5::Core)
     arp_dbmaint_cxx11(arp_dbmaint_studio)
+    arp_shared_export(arp_dbmaint_studio ARP_DBMAINT_STUDIO)
     arp_dbmaint_reject_sql(arp_dbmaint_studio)
 endif()

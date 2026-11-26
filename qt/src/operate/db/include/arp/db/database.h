@@ -16,6 +16,7 @@
  */
 
 #include "arp/db/arp_db_api.h"
+#include "arp/db/export.h"
 #include "arp/db/sql_dialect.h"
 
 #include <QByteArray>
@@ -32,7 +33,7 @@ namespace arp {
  * 版本 2 的结果值。NULL、空串、空二进制三者用 kind 区分：
  * Null 没有数据；Text 是 UTF-8，空串也是 Text；Bytes 是原始字节，空二进制也是 Bytes。
  */
-struct DbValue {
+struct ARP_DB_EXPORT DbValue {
     enum Kind { Null, Text, Bytes };
 
     Kind kind;
@@ -56,7 +57,7 @@ struct DbValue {
 };
 
 /* 版本 2 的绑定参数，按占位符 ? 的位置顺序给出。 */
-struct DbParam {
+struct ARP_DB_EXPORT DbParam {
     enum Kind { Null, Text, Bytes, Integer, Real };
 
     Kind kind;
@@ -97,7 +98,7 @@ struct DatabaseConfig {
     QString passwordEnv;
 };
 
-class Database {
+class ARP_DB_EXPORT Database {
 public:
     /* 相对源码根目录的配置样例：qt/src/operate/db/database.ini.example。 */
     static const char kExampleIniPath[];

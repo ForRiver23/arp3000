@@ -1,6 +1,8 @@
 #ifndef ARP_SOUNDPLAY_SOUND_SERVER_H
 #define ARP_SOUNDPLAY_SOUND_SERVER_H
 
+#include "arp/soundplay/export.h"
+
 #include <QObject>
 #include <QString>
 
@@ -13,7 +15,7 @@ namespace soundplay {
 class SoundPlayer;
 
 /* arp_soundplay 的本地套接字服务：收 arp_client 发来的命令行，交给 SoundPlayer；ping 回 pong。 */
-class SoundServer : public QObject {
+class ARP_SOUNDPLAY_CORE_EXPORT SoundServer : public QObject {
     Q_OBJECT
 public:
     SoundServer(SoundPlayer *player, QObject *parent = nullptr);

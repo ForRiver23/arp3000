@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.10)
 
 # 系统维护 arp_maint：组态工具的外框（arp_studio_core）上只装「系统维护」分区——用户与权限、
-# 连接配置（arp_studio_core 注册），数据导入（arp_import_studio），数据库维护（arp_dbmaint_studio）。
+# 连接配置（arp_studio_core 注册），数据库维护（arp_dbmaint_studio）。数据导入在组态工具里做，这里不再有。
 # 只给维护角色用。只能从 qt/ 顶层配置。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     message(FATAL_ERROR "arp_maint 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/maint。")
@@ -17,8 +17,8 @@ add_executable(arp_maint
     src/maint_product.cpp
 )
 target_include_directories(arp_maint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-# arp_import_studio、arp_dbmaint_studio 按目标名链接，生成时才解析。
-target_link_libraries(arp_maint PRIVATE arp_studio_core arp_import_studio arp_dbmaint_studio
+# arp_dbmaint_studio 按目标名链接，生成时才解析。
+target_link_libraries(arp_maint PRIVATE arp_studio_core arp_dbmaint_studio
     arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
 arp_target_defaults(arp_maint)
 set_target_properties(arp_maint PROPERTIES

@@ -1,6 +1,8 @@
 #ifndef ARP_DBMAINT_ARCHIVE_TYPES_H
 #define ARP_DBMAINT_ARCHIVE_TYPES_H
 
+#include "arp/dbmaint/archive_export.h"
+
 /*
  * 备份文件和数据包共用的类型。文件格式见 docs/data/backup-design.md 第 2 节和本模块 README。
  */
@@ -16,7 +18,7 @@ namespace arp {
 namespace dbmaint {
 
 /* 进度与取消。done、total 按行计；cancelled() 为真时操作尽快停下并回滚。 */
-class ArchiveProgress {
+class ARP_DBMAINT_ARCHIVE_EXPORT ArchiveProgress {
 public:
     virtual ~ArchiveProgress() {}
     virtual void report(qint64 done, qint64 total, const QString &text) = 0;
@@ -37,7 +39,7 @@ struct ArchiveTableInfo {
  * 清单。scope 记录范围：kind 为 config（仅配置）、all（配置和历史）、tables（按表）、
  * site（按厂站，带 siteId 与 common）、template（模板）；tables 列出所选的表。
  */
-struct ArchiveManifest {
+struct ARP_DBMAINT_ARCHIVE_EXPORT ArchiveManifest {
     int formatVersion = 0;
     ArchivePurpose purpose = ArchivePurpose::Backup;
     QDateTime created;  // UTC

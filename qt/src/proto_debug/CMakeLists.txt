@@ -13,7 +13,8 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt5 REQUIRED COMPONENTS Core Network)
 
 # 监视通道（发布方、订阅方）走本地套接字，所以链 Qt5::Network。
-add_library(arp_proto_debug STATIC
+add_library(arp_proto_debug SHARED
+  include/arp/proto_debug/export.h
   include/arp/proto_debug/monitor_publisher.h
   include/arp/proto_debug/monitor_subscriber.h
   src/schema_columns.cpp
@@ -31,6 +32,7 @@ add_library(arp_proto_debug STATIC
   src/iec103_fields.cpp
   src/modbus_fields.cpp
   src/can_fields.cpp
+  src/iec61850_fields.cpp
 )
 
 target_include_directories(arp_proto_debug PUBLIC
@@ -40,6 +42,7 @@ target_include_directories(arp_proto_debug PUBLIC
 target_link_libraries(arp_proto_debug PUBLIC Qt5::Core Qt5::Network)
 
 arp_target_defaults(arp_proto_debug EXTRA_WARNINGS -Wpedantic -Werror)
+arp_shared_export(arp_proto_debug ARP_PROTO_DEBUG)
 
 target_compile_definitions(arp_proto_debug PRIVATE
   QT_NO_CAST_FROM_ASCII

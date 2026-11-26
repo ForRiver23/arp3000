@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_NAVIGATOR_SECTION_H
 #define ARP_STUDIO_NAVIGATOR_SECTION_H
 
+#include "arp/studio/export.h"
+
 #include <QString>
 
 class QUndoStack;
@@ -15,7 +17,7 @@ class StudioContext;
  * 左侧配置导航的一个分区，对应 QToolBox 的一页。
  * 分区控件要打开文档时调用 StudioContext::requestOpen(pageKey)，外框按 pageKey 找工厂建页。
  */
-class NavigatorSection {
+class ARP_STUDIO_CORE_EXPORT NavigatorSection {
 public:
     virtual ~NavigatorSection();
 

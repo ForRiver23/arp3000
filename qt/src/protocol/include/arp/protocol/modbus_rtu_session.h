@@ -1,6 +1,8 @@
 #ifndef ARP_PROTOCOL_MODBUS_RTU_SESSION_H
 #define ARP_PROTOCOL_MODBUS_RTU_SESSION_H
 
+#include "arp/protocol/export.h"
+
 #include "arp/protocol/modbus_types.h"
 #include "arp/protocol/session.h"
 
@@ -15,7 +17,7 @@ namespace protocol {
 //   - 校验对、从站与功能码对上、但内容不对的应答（读的字节数为 0 或与请求数量不符）也算本请求的应答：
 //     结束本请求，消息带错误码和请求的信号号交出，不重发（用户 2026-11-23「修modebus」）。
 //     异常应答（功能码 | 0x80）同样结束本请求，消息的 exception 为真。
-class ModbusRtuSession : public Session {
+class ARP_PROTOCOL_EXPORT ModbusRtuSession : public Session {
 public:
     explicit ModbusRtuSession(const ProtocolName& name);
 

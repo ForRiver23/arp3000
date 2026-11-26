@@ -33,6 +33,8 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFontComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -42,6 +44,7 @@
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSet>
 #include <QSpinBox>
@@ -59,6 +62,9 @@ using arp::ui::IconKind;
 using arp::ui::Icons;
 
 namespace {
+
+/* 插入的图片按原大放，长或宽超过这么多场景单位时按比例缩小。 */
+const qreal kMaxImageSide = 600.0;
 
 QString trPage(const char *text) {
     return QCoreApplication::translate("arp::canvas::PicturePage", text);
@@ -899,6 +905,12 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos) 
     if (!isEditable()) {
         return QString();
     }
+    // 插入图片先选本机的图片文件（用户 2026-11-25「图片现有为虚假元件并非从本机导入图片到界面」）。
+    if (shape == QLatin1String("image")) {
+        const QString path =
+            QFileDialog::getOpenFileName(this, trPage("插入图片"), QString(), pictureFileFilter());
+        return path.isEmpty() ? QString() : insertImage(path, scenePos);
+    }
     CanvasElement element;
     element.kind = QLatin1String(kShapeKindPrefix) + shape;
     element.layerId = m_scene->currentLayer();
@@ -913,6 +925,38 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos) 
         element.style.valueFormat = QStringLiteral("##.###");
         element.style.textAlign = Qt::AlignRight | Qt::AlignVCenter;
     }
+    const QString id = m_editor->addElement(element);
+    if (!id.isEmpty()) {
+        QTimer::singleShot(0, this, [this, id]() { m_scene->selectIds(QStringList() << id); });
+    }
+    return id;
+}
+
+QString PicturePage::insertImage(const QString &path, const QPointF &scenePos) {
+    QByteArray bytes;
+    QSize size;
+    if (!isEditable()) {
+        return QString();
+    }
+    if (!readPictureFile(path, &bytes, &size)) {
+        QMessageBox::warning(this, trPage("插入图片"), trPage("读不出这个文件里的图片。"));
+        return QString();
+    }
+    CanvasElement element;
+    element.kind = QLatin1String(kShapeKindPrefix) + QStringLiteral("image");
+    element.layerId = m_scene->currentLayer();
+    const QPointF at = m_scene->snap(scenePos);
+    element.x = at.x();
+    element.y = at.y();
+    element.style.imageData = bytes;
+    element.style.imagePath = QFileInfo(path).fileName();
+    // 图元按图片原大，太大时按比例缩到 kMaxImageSide 以内。
+    QSizeF shown(size);
+    if (shown.width() > kMaxImageSide || shown.height() > kMaxImageSide) {
+        shown.scale(kMaxImageSide, kMaxImageSide, Qt::KeepAspectRatio);
+    }
+    element.width = shown.width();
+    element.height = shown.height();
     const QString id = m_editor->addElement(element);
     if (!id.isEmpty()) {
         QTimer::singleShot(0, this, [this, id]() { m_scene->selectIds(QStringList() << id); });
@@ -1047,6 +1091,14 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     qint64 controlType = 0;
     const bool isControl = kind == PointTableKind::RtControl && m_catalog->controlType(binding.signalId, &controlType);
     QString element = targetId;
+    // 遥测拖到不接遥测的设备上（开关、变压器、母线……）：在落点放一个遥测显示元件，叠在设备上显示，
+    // 不改设备的关联（用户 2026-11-25「图形组态的遥测显示元件可以放置在设备内」）。
+    if (!element.isEmpty() && kind == PointTableKind::RtAnalog) {
+        const CanvasElement *target = m_document.sceneData().findElement(element);
+        if (target != nullptr && !bindingAllowed(*target, kind, nullptr)) {
+            element.clear();
+        }
+    }
     if (!element.isEmpty() && isControl) {
         qint64 targetGraId = 0;
         for (int i = 0; i < m_document.sceneData().elements().size(); ++i) {
@@ -1089,12 +1141,25 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     }
     if (describe) {
         const QString name = binding.signalName;
+        // 光字牌的字合进牌子（用户 2026-11-25「…将文字与元件合并避免后期移动导致的错位」）：以前单独挪开过
+        // 的字，偏移清掉，回到牌面里。
         m_editor->edit(trPage("信号描述"), [element, name](CanvasSceneData &d) -> int {
             for (int i = 0; i < d.elements().size(); ++i) {
-                if (d.elements().at(i).id == element && d.elements().at(i).label != name) {
-                    d.elements()[i].label = name;
-                    return 1;
+                CanvasElement &target = d.elements()[i];
+                if (target.id != element) {
+                    continue;
                 }
+                const bool annunciator = target.graId == symbols::SymbolKindAnnunciatorPanel;
+                if (target.label == name && !(annunciator && target.nameLabel.placed)) {
+                    return 0;
+                }
+                target.label = name;
+                if (annunciator) {
+                    target.nameLabel.placed = false;
+                    target.nameLabel.dx = 0.0;
+                    target.nameLabel.dy = 0.0;
+                }
+                return 1;
             }
             return 0;
         });
@@ -1381,8 +1446,13 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
         QAction *props = menu.addAction(trPage("属性…"));
         props->setObjectName(QStringLiteral("context.properties"));
         connect(props, &QAction::triggered, this, [this, elementId]() { showElementProperties(elementId); });
-        menu.addSeparator();
     }
+    // 画面属性（长宽、背景颜色和图片、比例、刷新间隔、选项、图层）照 NS3000 也在右键里（用户 2026-11-25
+    // 「接线图缺少界面属性无法自定义尺寸」）；双击空白处、视图菜单里也有。
+    QAction *pictureProps = menu.addAction(trPage("画面属性…"));
+    pictureProps->setObjectName(QStringLiteral("context.pictureProperties"));
+    connect(pictureProps, &QAction::triggered, this, &PicturePage::showPictureProperties);
+    menu.addSeparator();
     QAction *text = menu.addAction(trPage("文字样式…"));
     text->setObjectName(QStringLiteral("context.textStyle"));
     text->setEnabled(!ids.isEmpty() || !m_scene->selectedWireIds().isEmpty());

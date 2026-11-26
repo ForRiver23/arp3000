@@ -431,15 +431,20 @@ bool checkTemplateStore(const QString &iniPath, QString *failure) {
     return true;
 }
 
-/* ICD/CID 模板真库导入：写 CFGUNITMODEL.ICDFILE、LDTABLE61850、VARASSOCTABLE61850，
- * 不建新表，记在线修改版本，重开库后仍能回退解析出点表，删除模板时清理 61850 关联表。 */
+/* 夹具 5：ICD/CID 7 张表双生命周期真库闭环自检：
+ * 1) 模板导入期写 CFGUNITMODEL(UNITTYPE=6, SERVERNAME61850=<IED>)、ICDFILE、LDTABLE61850、
+ *    RCBTABLE61850、SGCBTABLE61850(DEVICEID=0)、GOCBTABLE61850 及动态 147 列 <UNITMODELNAME> 点表，
+ *    且不写假 VARASSOCTABLE61850 / SOEASSOCTABLE61850；
+ * 2) 两台装置共用同一 TEMPLATE 通用模板实例化（IED_A / IED_B），核对 MMSVARNAME 前缀替换、
+ *    CID 双网 IP 带入、VARASSOCTABLE61850(APPDATATYPE 1/2) 与 SOEASSOCTABLE61850 真实
+ * DEVICEID/SCADALINKID 隔离； 3) 删除装置与模板后全部 6 张 61850 表零残留且动态模板点表被清理。 */
 bool checkIcdImport(const QString &iniPath, QString *failure) {
     QTemporaryDir dir;
     if (!dir.isValid()) {
         *failure = QStringLiteral("无法建 ICD 自检临时目录");
         return false;
     }
-    const QString icdPath = dir.filePath(QStringLiteral("db_test_relay.icd"));
+    const QString icdPath = dir.filePath(QStringLiteral("db_test_relay.cid"));
     QFile file(icdPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         *failure = QStringLiteral("无法写入临时 ICD 文件");
@@ -448,47 +453,96 @@ bool checkIcdImport(const QString &iniPath, QString *failure) {
     file.write(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
-        "  <IED name=\"ARP_DB_ICD_MODEL\" manufacturer=\"合成厂家\">\n"
+        "  <Communication>\n"
+        "    <SubNetwork name=\"SubA\" type=\"8-MMS\">\n"
+        "      <ConnectedAP iedName=\"TEMPLATE\" apName=\"S1\"><Address>"
+        "        <P type=\"IP\">192.0.2.21</P><P type=\"MMS-Port\">102</P>"
+        "      </Address></ConnectedAP>\n"
+        "    </SubNetwork>\n"
+        "    <SubNetwork name=\"SubB\" type=\"8-MMS\">\n"
+        "      <ConnectedAP iedName=\"TEMPLATE\" apName=\"S1\"><Address>"
+        "        <P type=\"IP\">198.51.100.21</P><P type=\"MMS-Port\">102</P>"
+        "      </Address></ConnectedAP>\n"
+        "    </SubNetwork>\n"
+        "  </Communication>\n"
+        "  <IED name=\"TEMPLATE\" type=\"ARP_DB_ICD_MODEL\" manufacturer=\"合成厂家\">\n"
         "    <AccessPoint name=\"S1\">\n"
         "      <Server>\n"
         "        <LDevice inst=\"MEAS\">\n"
-        "          <LN0 lnClass=\"LLN0\" inst=\"\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
         "            <DataSet name=\"dsAin\">\n"
-        "              <FCDA ldInst=\"MEAS\" lnClass=\"MMXU\" lnInst=\"1\" doName=\"PhV\" fc=\"MX\"/>\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"MMXU\" lnInst=\"1\" doName=\"PhV\" "
+        "fc=\"MX\"/>\n"
         "            </DataSet>\n"
         "            <DataSet name=\"dsDin\">\n"
-        "              <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind1\" fc=\"ST\"/>\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind1\" "
+        "fc=\"ST\"/>\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"IndNoT\" "
+        "fc=\"ST\"/>\n"
         "            </DataSet>\n"
-        "            <DataSet name=\"dsCtrl\">\n"
-        "              <FCDA ldInst=\"MEAS\" lnClass=\"CSWI\" lnInst=\"1\" doName=\"Pos\" fc=\"CO\"/>\n"
-        "            </DataSet>\n"
+        "            <ReportControl name=\"brcbDin\" datSet=\"dsDin\" "
+        "buffered=\"true\"><RptEnabled max=\"2\"/></ReportControl>\n"
+        "            <SettingControl numOfSGs=\"4\" actSG=\"1\"/>\n"
+        "            <GSEControl name=\"gocb1\" datSet=\"dsDin\" appID=\"1001\"/>\n"
         "          </LN0>\n"
-        "          <LN lnClass=\"MMXU\" inst=\"1\">\n"
-        "            <DOI name=\"PhV\"><DAI name=\"dU\" sAddr=\"YC1\"><Val>A相电压</Val></DAI></DOI>\n"
+        "          <LN lnClass=\"MMXU\" inst=\"1\" lnType=\"T_MMXU\">\n"
+        "            <DOI name=\"PhV\"><DAI name=\"dU\" "
+        "sAddr=\"YC1\"><Val>A相电压</Val></DAI></DOI>\n"
         "          </LN>\n"
-        "          <LN lnClass=\"GGIO\" inst=\"1\">\n"
-        "            <DOI name=\"Ind1\"><DAI name=\"dU\" sAddr=\"YX1\"><Val>断路器合位</Val></DAI></DOI>\n"
+        "          <LN lnClass=\"GGIO\" inst=\"1\" lnType=\"T_GGIO\">\n"
+        "            <DOI name=\"Ind1\"><DAI name=\"dU\" "
+        "sAddr=\"YX1\"><Val>断路器合位</Val></DAI></DOI>\n"
+        "            <DOI name=\"IndNoT\"><DAI name=\"dU\"><Val>无时标遥信</Val></DAI></DOI>\n"
         "          </LN>\n"
-        "          <LN lnClass=\"CSWI\" inst=\"1\">\n"
-        "            <DOI name=\"Pos\"><DAI name=\"dU\" sAddr=\"YK1\"><Val>断路器遥控</Val></DAI></DOI>\n"
+        "          <LN lnClass=\"CSWI\" inst=\"1\" lnType=\"T_CSWI\">\n"
+        "            <DOI name=\"Pos\"><DAI name=\"dU\" "
+        "sAddr=\"YK1\"><Val>断路器遥控</Val></DAI></DOI>\n"
         "          </LN>\n"
-        "          <LN lnClass=\"MMTR\" inst=\"1\">\n"
-        "            <DOI name=\"TotWh\"><DAI name=\"dU\" sAddr=\"YM1\"><Val>正向有功</Val></DAI></DOI>\n"
+        "          <LN lnClass=\"MMTR\" inst=\"1\" lnType=\"T_MMTR\">\n"
+        "            <DOI name=\"TotWh\"><DAI name=\"dU\" "
+        "sAddr=\"YM1\"><Val>正向有功</Val></DAI></DOI>\n"
         "          </LN>\n"
         "        </LDevice>\n"
         "        <LDevice inst=\"PROT\">\n"
-        "          <LN0 lnClass=\"LLN0\" inst=\"\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
         "            <DataSet name=\"dsTrip\">\n"
-        "              <FCDA ldInst=\"PROT\" lnClass=\"PTRC\" lnInst=\"1\" doName=\"Tr\" fc=\"ST\"/>\n"
+        "              <FCDA ldInst=\"PROT\" lnClass=\"PTRC\" lnInst=\"1\" doName=\"Tr\" "
+        "fc=\"ST\"/>\n"
         "            </DataSet>\n"
         "          </LN0>\n"
-        "          <LN lnClass=\"PTRC\" inst=\"1\">\n"
+        "          <LN lnClass=\"PTRC\" inst=\"1\" lnType=\"T_PTRC\">\n"
         "            <DOI name=\"Tr\"><DAI name=\"dU\"><Val>过流动作</Val></DAI></DOI>\n"
         "          </LN>\n"
         "        </LDevice>\n"
         "      </Server>\n"
         "    </AccessPoint>\n"
         "  </IED>\n"
+        "  <DataTypeTemplates>\n"
+        "    <LNodeType id=\"T_LLN0\" lnClass=\"LLN0\"/>\n"
+        "    <LNodeType id=\"T_MMXU\" lnClass=\"MMXU\"><DO name=\"PhV\" "
+        "type=\"D_MV\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_GGIO\" lnClass=\"GGIO\"><DO name=\"Ind1\" type=\"D_SPS\"/><DO "
+        "name=\"IndNoT\" type=\"D_SPS_NOT\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_CSWI\" lnClass=\"CSWI\"><DO name=\"Pos\" "
+        "type=\"D_DPC\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_MMTR\" lnClass=\"MMTR\"><DO name=\"TotWh\" "
+        "type=\"D_BCR\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_PTRC\" lnClass=\"PTRC\"><DO name=\"Tr\" "
+        "type=\"D_ACT\"/></LNodeType>\n"
+        "    <DOType id=\"D_MV\" cdc=\"MV\"><DA name=\"mag\" fc=\"MX\" "
+        "bType=\"Struct\"/></DOType>\n"
+        "    <DOType id=\"D_SPS\" cdc=\"SPS\"><DA name=\"stVal\" fc=\"ST\" bType=\"BOOLEAN\"/><DA "
+        "name=\"q\" fc=\"ST\" bType=\"Quality\"/><DA name=\"t\" fc=\"ST\" "
+        "bType=\"Timestamp\"/></DOType>\n"
+        "    <DOType id=\"D_SPS_NOT\" cdc=\"SPS\"><DA name=\"stVal\" fc=\"ST\" "
+        "bType=\"BOOLEAN\"/></DOType>\n"
+        "    <DOType id=\"D_DPC\" cdc=\"DPC\"><DA name=\"SBOw\" fc=\"CO\" "
+        "bType=\"Struct\"/></DOType>\n"
+        "    <DOType id=\"D_BCR\" cdc=\"BCR\"><DA name=\"actVal\" fc=\"ST\" "
+        "bType=\"INT64\"/></DOType>\n"
+        "    <DOType id=\"D_ACT\" cdc=\"ACT\"><DA name=\"general\" fc=\"ST\" "
+        "bType=\"BOOLEAN\"/></DOType>\n"
+        "  </DataTypeTemplates>\n"
         "</SCL>\n");
     file.close();
 
@@ -514,15 +568,36 @@ bool checkIcdImport(const QString &iniPath, QString *failure) {
         *failure = QStringLiteral("导入 ICD 模板未记成一个在线修改版本");
         return false;
     }
-    if (countIn(db, QStringLiteral("SELECT LENGTH(ICDFILE) FROM CFGUNITMODEL WHERE UNITMODELID = %1")
-                        .arg(modelId)) <= 0 ||
-        countIn(db, QStringLiteral("SELECT COUNT(*) FROM LDTABLE61850 WHERE MODELID = %1")
-                        .arg(modelId)) != 2 ||
+    if (countIn(db,
+                QStringLiteral("SELECT LENGTH(ICDFILE) FROM CFGUNITMODEL WHERE UNITMODELID = %1")
+                    .arg(modelId)) <= 0 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM CFGUNITMODEL WHERE UNITMODELID = %1 AND "
+                                   "UNITTYPE = 6 AND SERVERNAME61850 = 'TEMPLATE'")
+                        .arg(modelId)) != 1 ||
+        countIn(
+            db,
+            QStringLiteral("SELECT COUNT(*) FROM LDTABLE61850 WHERE MODELID = %1").arg(modelId)) !=
+            2 ||
+        countIn(
+            db,
+            QStringLiteral("SELECT COUNT(*) FROM RCBTABLE61850 WHERE MODELID = %1").arg(modelId)) !=
+            2 ||
+        countIn(db, QStringLiteral(
+                        "SELECT COUNT(*) FROM SGCBTABLE61850 WHERE MODELID = %1 AND DEVICEID = 0")
+                        .arg(modelId)) != 1 ||
+        countIn(db, QStringLiteral(
+                        "SELECT COUNT(*) FROM GOCBTABLE61850 WHERE MODELID = %1 AND APPID = '1001'")
+                        .arg(modelId)) != 1 ||
         countIn(db, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE MODELID = %1")
-                        .arg(modelId)) < 5 ||
+                        .arg(modelId)) != 0 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE MODELID = %1")
+                        .arg(modelId)) != 0 ||
         countIn(db, QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND "
-                                   "name = 'ARP_DB_ICD_MODEL'")) != 0) {
-        *failure = QStringLiteral("ICD 模板落库校验失败（ICDFILE/LDTABLE61850/VARASSOCTABLE61850 或意外建表）");
+                                   "name = 'ARP_DB_ICD_MODEL'")) != 1 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM ARP_DB_ICD_MODEL")) != 6) {
+        *failure = QStringLiteral(
+            "ICD 模板 5 "
+            "张模板期表落库校验失败（UNITTYPE/LD/RCB/SGCB/GOCB/动态模板点表或意外写入假关联）");
         return false;
     }
     if (importUnitModel(&context, icdPath, nullptr, &error)) {
@@ -531,11 +606,12 @@ bool checkIcdImport(const QString &iniPath, QString *failure) {
     }
     int replacedCount = 0;
     if (!replaceUnitModelPointsFromFile(&context, modelId, icdPath, &replacedCount, &error) ||
-        replacedCount != 5) {
+        replacedCount != 6) {
         *failure = QStringLiteral("真库用 ICD 替换点表失败: ") + error;
         return false;
     }
 
+    // 重开库后验证 6 张 61850 表及动态模板点表均与写入一致。
     StudioStore reopened;
     if (!reopened.connectDb(iniPath, &error)) {
         *failure = QStringLiteral("ICD 导入后重新接库失败: ") + error;
@@ -543,28 +619,158 @@ bool checkIcdImport(const QString &iniPath, QString *failure) {
     }
     QVector<RecordRow> points;
     if (!reopened.loadModelPoints(QStringLiteral("ARP_DB_ICD_MODEL"), &points, &error) ||
-        points.size() != 5) {
-        *failure = QStringLiteral("重开库后从 ICDFILE 回退读点表失败: ") + error;
+        points.size() != 6) {
+        *failure = QStringLiteral("重开库后从动态模板点表读点失败: ") + error;
         return false;
     }
-    QHash<QString, QString> unit;
-    unit.insert(QStringLiteral("UNITID"), QStringLiteral("99"));
-    unit.insert(QStringLiteral("UNITNAME"), QStringLiteral("合成 ICD 装置"));
-    const QList<GeneratedPoints> generated = generateUnitPoints(&reopened, points, unit);
-    if (generated.size() != 4) {
-        *failure = QStringLiteral("ICD 点表生成的四遥类别数不对：%1").arg(generated.size());
+    QByteArray loadedIcd;
+    IcdNetworkInfo loadedNet;
+    if (!reopened.loadModelIcd(modelId, &loadedIcd, &error) ||
+        !readIcdNetworkInfo(loadedIcd, &loadedNet, QStringLiteral("TEMPLATE"), &error) ||
+        loadedNet.ipA != QLatin1String("192.0.2.21") ||
+        loadedNet.ipB != QLatin1String("198.51.100.21") || loadedNet.portA != 102 ||
+        loadedNet.portB != 102 || !loadedNet.doubleNet) {
+        *failure = QStringLiteral("重开库后从 ICDFILE 读取双网通信参数失败: ") + error;
         return false;
     }
+
+    // 实例化两台共用此 TEMPLATE 通用模板的装置（IED_A 与 IED_B），核对双生命周期关联表完全隔离。
+    const auto createInstantiatedUnit = [&](const QString &unitName, const QString &iedName,
+                                            QString *outUnitId) -> bool {
+        const TableDef *uDef = findTable(QStringLiteral("RTUNITINFO"));
+        RecordRow uRow = reopened.blankRow(QStringLiteral("RTUNITINFO"));
+        const QString uId = reopened.suggestId(QStringLiteral("RTUNITINFO"));
+        QHash<QString, QString> vals;
+        vals.insert(QStringLiteral("UNITID"), uId);
+        vals.insert(QStringLiteral("UNITNAME"), unitName);
+        vals.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        vals.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        vals.insert(QStringLiteral("UNITMODELID"), modelId);
+        vals.insert(QStringLiteral("IEDNAME"), iedName);
+        for (QHash<QString, QString>::const_iterator it = vals.constBegin(); it != vals.constEnd();
+             ++it) {
+            uRow[uDef->indexOf(it.key())] = it.value();
+        }
+        reopened.beginBatch();
+        bool ok = reopened.insertRow(QStringLiteral("RTUNITINFO"), uRow, &error);
+        const QList<GeneratedPoints> gen = generateUnitPoints(&reopened, points, vals);
+        for (int g = 0; ok && g < gen.size(); ++g) {
+            for (int r = 0; ok && r < gen.at(g).rows.size(); ++r) {
+                ok = reopened.insertRow(gen.at(g).table, gen.at(g).rows.at(r), &error);
+            }
+        }
+        ok = ok && reopened.syncUnit61850Assoc(uId, &error);
+        ok = reopened.endBatch(&error) && ok;
+        if (ok && outUnitId != nullptr) {
+            *outUnitId = uId;
+        }
+        return ok;
+    };
+
+    QString unitA;
+    QString unitB;
+    if (!createInstantiatedUnit(QStringLiteral("合成61850装置A"), QStringLiteral("IED_A"),
+                                &unitA) ||
+        !createInstantiatedUnit(QStringLiteral("合成61850装置B"), QStringLiteral("IED_B"),
+                                &unitB)) {
+        *failure = QStringLiteral("多装置实例化 61850 模板失败: ") + error;
+        return false;
+    }
+    arp::db::Database *rdb = reopened.database();
+    // 每台装置 1 YC + 2 YX = 3 条 VARASSOC（仅 APPDATATYPE 1/2），其中仅 Ind1 有 TLEVEL → 1 条
+    // SOEASSOC。
+    if (countIn(rdb, QStringLiteral(
+                         "SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1 AND "
+                         "APPDATATYPE = 1 AND MMSVARNAME = 'IED_AMEAS/MMXU1$MX$PhV$mag$f' AND "
+                         "DATASETNAME = 'IED_AMEAS/LLN0$dsAin' AND MMSLEVEL = '1,0,1,1'")
+                         .arg(unitA)) != 1 ||
+        countIn(rdb, QStringLiteral(
+                         "SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1 AND "
+                         "APPDATATYPE = 2 AND MMSVARNAME = 'IED_BMEAS/GGIO1$ST$Ind1$stVal' AND "
+                         "DATASETNAME = 'IED_BMEAS/LLN0$dsDin' AND MMSLEVEL = '1,0,1'")
+                         .arg(unitB)) != 1 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1")
+                         .arg(unitA)) != 3 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1")
+                         .arg(unitB)) != 3 ||
+        countIn(rdb,
+                QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE DEVICEID = %1 AND "
+                               "STATEIDX = 0 AND STVALLEVEL = '1,0,1' AND QLEVEL = '1,0,2' AND "
+                               "TLEVEL = '1,0,3'")
+                    .arg(unitA)) != 1 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE DEVICEID = %1")
+                         .arg(unitB)) != 1 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM RTCONTROL WHERE UNITID = %1 AND "
+                                    "MMSVARNAME = 'IED_AMEAS/CSWI1$CO$Pos$SBOw$ctlVal'")
+                         .arg(unitA)) != 1 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM RTPOWER WHERE UNITID = %1 AND "
+                                    "MMSVARNAME = 'IED_BMEAS/MMTR1$ST$TotWh$actVal'")
+                         .arg(unitB)) != 1) {
+        *failure = QStringLiteral("多装置 61850 实例化前缀替换或 VARASSOC/SOEASSOC 隔离校验失败");
+        return false;
+    }
+
+    // 删除装置 A：A 的关联归零，B 的关联保持不变。
+    const auto deleteUnitAndPoints = [&](const QString &uId) -> bool {
+        static const char *const kPtTables[] = {"RTANALOG", "RTDIGITAL", "RTCONTROL", "RTPOWER",
+                                                "ARPSET"};
+        reopened.beginBatch();
+        bool ok = true;
+        for (size_t t = 0; ok && t < sizeof(kPtTables) / sizeof(kPtTables[0]); ++t) {
+            const QString tbl = QLatin1String(kPtTables[t]);
+            for (int r = reopened.rowCount(tbl) - 1; ok && r >= 0; --r) {
+                if (sameKey(reopened.cell(tbl, r, QStringLiteral("UNITID")), uId)) {
+                    ok = reopened.removeRow(tbl, r, &error);
+                }
+            }
+        }
+        const int uRow =
+            reopened.findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), uId);
+        ok = ok && uRow >= 0 && reopened.removeRow(QStringLiteral("RTUNITINFO"), uRow, &error);
+        return reopened.endBatch(&error) && ok;
+    };
+    if (!deleteUnitAndPoints(unitA) ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1")
+                         .arg(unitA)) != 0 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE DEVICEID = %1")
+                         .arg(unitA)) != 0 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1")
+                         .arg(unitB)) != 3 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE DEVICEID = %1")
+                         .arg(unitB)) != 1) {
+        *failure = QStringLiteral("删除装置 A 后未正确清理 A 或误伤装置 B 的 61850 关联表");
+        return false;
+    }
+    if (!deleteUnitAndPoints(unitB)) {
+        *failure = QStringLiteral("删除装置 B 失败: ") + error;
+        return false;
+    }
+
+    // 删除模板：全部 6 张 61850 表零残留且动态模板点表被清理。
     const int row = reopened.findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELID"), modelId);
     if (row < 0 || !reopened.removeRow(QStringLiteral("CFGUNITMODEL"), row, &error)) {
         *failure = QStringLiteral("删除 ICD 模板失败: ") + error;
         return false;
     }
-    if (countIn(reopened.database(),
-                QStringLiteral("SELECT COUNT(*) FROM LDTABLE61850 WHERE MODELID = %1").arg(modelId)) != 0 ||
-        countIn(reopened.database(),
-                QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE MODELID = %1").arg(modelId)) != 0) {
-        *failure = QStringLiteral("删除 ICD 模板后未清理 LDTABLE61850 / VARASSOCTABLE61850");
+    if (countIn(
+            rdb,
+            QStringLiteral("SELECT COUNT(*) FROM LDTABLE61850 WHERE MODELID = %1").arg(modelId)) !=
+            0 ||
+        countIn(
+            rdb,
+            QStringLiteral("SELECT COUNT(*) FROM RCBTABLE61850 WHERE MODELID = %1").arg(modelId)) !=
+            0 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM SGCBTABLE61850 WHERE MODELID = %1")
+                         .arg(modelId)) != 0 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM GOCBTABLE61850 WHERE MODELID = %1")
+                         .arg(modelId)) != 0 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE MODELID = %1")
+                         .arg(modelId)) != 0 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE MODELID = %1")
+                         .arg(modelId)) != 0 ||
+        countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND "
+                                    "name = 'ARP_DB_ICD_MODEL'")) != 0) {
+        *failure = QStringLiteral("删除 ICD 模板后 6 张 61850 表或动态模板点表存在残留");
         return false;
     }
     return true;

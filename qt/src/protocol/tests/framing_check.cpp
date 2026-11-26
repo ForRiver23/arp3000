@@ -51,14 +51,15 @@ CommPortLink openPort()
 {
     CommPortLink port;
     port.IFOPENED = 1;
-    port.PORTTYPE = 1;
+    port.PORTUSAGE = CommPortUsageAcquisition;
+    port.PORTTYPE = CommPortTypeSerial;
     port.serial.PARAASYNBAUD = 9600;
     port.serial.PARAASYNDATABIT = 8;
-    port.serial.PARAASYNSTOPBIT = 1;
+    port.serial.PARAASYNSTOPBIT = SerialStopBitsOne;
     port.net.PARANETPORT = 502;
     port.net.PARANETADDR = QString::fromLatin1("caller-supplied");
     port.can.PARACANMODE = 0;
-    port.can.PARACANSPEED = 250000;
+    port.can.PARACANSPEED = 250;
     return port;
 }
 

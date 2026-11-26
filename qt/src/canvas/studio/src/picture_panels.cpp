@@ -295,8 +295,8 @@ PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QW
         }
     });
     connect(importImage, &QPushButton::clicked, this, [this]() {
-        const QString path = QFileDialog::getOpenFileName(this, trPanel("背景图片"), QString(),
-                                                          trPanel("图片 (*.png *.jpg *.jpeg *.bmp *.gif)"));
+        const QString path =
+            QFileDialog::getOpenFileName(this, trPanel("背景图片"), QString(), pictureFileFilter());
         if (!path.isEmpty() && !importBackground(path)) {
             QMessageBox::warning(this, trPanel("背景图片"), trPanel("读不出这个文件里的图片。"));
         }
@@ -309,13 +309,30 @@ PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QW
     refresh();
 }
 
-bool PicturePropsPanel::importBackground(const QString &path) {
+bool readPictureFile(const QString &path, QByteArray *bytes, QSize *size) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         return false;
     }
-    const QByteArray bytes = file.readAll();
-    if (QImage::fromData(bytes).isNull()) {
+    const QByteArray data = file.readAll();
+    const QImage image = QImage::fromData(data);
+    if (image.isNull()) {
+        return false;
+    }
+    *bytes = data;
+    if (size != nullptr) {
+        *size = image.size();
+    }
+    return true;
+}
+
+QString pictureFileFilter() {
+    return trPanel("图片 (*.png *.jpg *.jpeg *.bmp *.gif)");
+}
+
+bool PicturePropsPanel::importBackground(const QString &path) {
+    QByteArray bytes;
+    if (!readPictureFile(path, &bytes, nullptr)) {
         return false;
     }
     m_props.backgroundImage = bytes;

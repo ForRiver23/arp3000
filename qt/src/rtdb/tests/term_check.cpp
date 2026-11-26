@@ -9,6 +9,7 @@
 //      宿主正常退出后不留键文件。附着方由本程序的 --poll 子进程扮演，不停地附着。
 // 每轮的实例名都是进程号加随机后缀，自检隔离。
 
+#include "arp/core/service_launch.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QByteArray>
@@ -112,7 +113,10 @@ bool startHost(QProcess *host, const QString &instance, int runForMs)
     if (runForMs > 0) {
         args << QStringLiteral("--run-for-ms") << QString::number(runForMs);
     }
-    host->start(g_hostPath, args);
+    QString program;
+    QStringList launchArgs;
+    arp::core::resolveServiceLaunch(g_hostPath, args, &program, &launchArgs);
+    host->start(program, launchArgs);
     return host->waitForStarted(kStartTimeoutMs);
 }
 

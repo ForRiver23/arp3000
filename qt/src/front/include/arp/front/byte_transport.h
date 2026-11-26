@@ -1,6 +1,8 @@
 #ifndef ARP_FRONT_BYTE_TRANSPORT_H
 #define ARP_FRONT_BYTE_TRANSPORT_H
 
+#include "arp/front/export.h"
+
 #include <QtCore/QByteArray>
 #include <QtCore/QObject>
 #include <QtCore/QString>
@@ -11,7 +13,7 @@ namespace front {
 // 字节传输抽象。规约会话只认字节，底下是 TCP 还是串口由实现决定。
 // open() 可以是异步的：连上或打开后发 opened()；失败发 errorOccurred()；
 // 已打开的链路断开（对端关闭、设备拔出、本地 close）发 disconnected()。
-class ByteTransport : public QObject {
+class ARP_FRONT_TRANSPORT_EXPORT ByteTransport : public QObject {
     Q_OBJECT
 public:
     explicit ByteTransport(QObject* parent = nullptr);

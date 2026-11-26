@@ -1044,6 +1044,24 @@ QString tableLabel(const QString& table) {
     if (table == QLatin1String("WFHOSTCFG")) {
         return StudioUi::tr("五防通讯");
     }
+    if (table == QLatin1String("LDTABLE61850")) {
+        return StudioUi::tr("61850 逻辑设备");
+    }
+    if (table == QLatin1String("RCBTABLE61850")) {
+        return StudioUi::tr("61850 报告控制块");
+    }
+    if (table == QLatin1String("SGCBTABLE61850")) {
+        return StudioUi::tr("61850 定值控制块");
+    }
+    if (table == QLatin1String("GOCBTABLE61850")) {
+        return StudioUi::tr("61850 GOOSE 控制块");
+    }
+    if (table == QLatin1String("VARASSOCTABLE61850")) {
+        return StudioUi::tr("61850 变量关联");
+    }
+    if (table == QLatin1String("SOEASSOCTABLE61850")) {
+        return StudioUi::tr("61850 SOE 关联");
+    }
     return table;
 }
 

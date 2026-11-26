@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_ENERGY_DELTA_H
 #define ARP_HISSTORE_ENERGY_DELTA_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/hisstore/history_point.h"
 
 #include <QList>
@@ -35,7 +37,7 @@ struct EnergyReset {
  * hasBase 为假表示 t2 之前没有可用读数，delta 为 0。
  * 终点含 t2：日电量是次日 0 时与当日 0 时的表底之差，读的范围要到 t2（含）。
  */
-struct EnergyDelta {
+struct ARP_HISSTORE_QUERY_EXPORT EnergyDelta {
     bool hasBase;
     qint64 firstMs;
     double firstValue;
@@ -48,7 +50,7 @@ struct EnergyDelta {
 };
 
 /* 逐点累计 EnergyDelta：点按时间升序加入，晚于 t2 的点不起作用。 */
-class EnergyAccumulator {
+class ARP_HISSTORE_QUERY_EXPORT EnergyAccumulator {
 public:
     EnergyAccumulator(qint64 t1, qint64 t2);
 
@@ -66,7 +68,7 @@ private:
 };
 
 /* 在按时间升序的 points 上算 (t1, t2] 的增量。 */
-EnergyDelta energyDelta(const QList<HistoryPoint> &points, qint64 t1, qint64 t2);
+ARP_HISSTORE_QUERY_EXPORT EnergyDelta energyDelta(const QList<HistoryPoint> &points, qint64 t1, qint64 t2);
 
 } // namespace hisstore
 } // namespace arp

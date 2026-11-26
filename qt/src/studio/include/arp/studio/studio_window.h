@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_STUDIO_WINDOW_H
 #define ARP_STUDIO_STUDIO_WINDOW_H
 
+#include "arp/studio/export.h"
+
 #include "arp/studio/config_page.h"
 
 #include <QHash>
@@ -38,7 +40,7 @@ enum class CloseAnswer { Ask, Save, Discard, Cancel };
  * （当前页有属性时才显示）、底部信息输出、状态栏。文件、编辑、窗口、帮助是外框的；保存、撤销、复制等转给当前页；
  * 插入、排列和当前页工具条随页签切换。
  */
-class StudioWindow : public QMainWindow {
+class ARP_STUDIO_CORE_EXPORT StudioWindow : public QMainWindow {
     Q_OBJECT
 public:
     StudioWindow(StudioRegistry *registry, StudioContext *context, QWidget *parent = nullptr);
@@ -56,10 +58,14 @@ public:
     /* 关闭一页。有未保存修改时按 closeAnswer() 询问；取消或保存失败返回 false。 */
     bool closePage(ConfigPage *page);
     bool closeAllPages();
+    /* 关掉指定的页（pageKeys 为空时关掉 keepKey 以外的全部页），有修改的逐页询问。取消返回假。 */
+    bool closePages(const QStringList &pageKeys, const QString &keepKey);
     bool saveCurrent();
     bool saveAll();
     void checkCurrent();
     void checkAll();
+    /* 运行所有模块注册的全库与通讯静态校验，并将定位结果写入底部信息输出。 */
+    void checkProject();
     /* 信息输出第 row 行的出处：打开对应的页并定位到对象。 */
     bool activateMessage(int row);
 
@@ -100,7 +106,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
-    void onOpenRequested(const QString &pageKey);
+    void onOpenRequested(const QString &pageKey, const QString &objectKey);
     void onCurrentTabChanged(int index);
     void onTabCloseRequested(int index);
     void onPageModified();
@@ -175,6 +181,8 @@ private:
     QAction *m_selectAllAction;
     QAction *m_checkAction;
     QAction *m_checkAllAction;
+    QAction *m_checkProjectAction;
+    QAction *m_rebuildSeqAction;
     QAction *m_reloadAction;
     QAction *m_clearLogAction;
     QAction *m_aboutAction;

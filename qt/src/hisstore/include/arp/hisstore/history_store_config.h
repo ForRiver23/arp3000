@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_HISTORY_STORE_CONFIG_H
 #define ARP_HISSTORE_HISTORY_STORE_CONFIG_H
 
+#include "arp/hisstore/export.h"
+
 #include <QString>
 
 #include <memory>
@@ -30,7 +32,7 @@ class HistoryBackend;
  *   timeout_ms   连接、等响应的超时，缺省 30000
  * 地址、库名、用户都由部署时填写，仓库里只有样例。
  */
-struct HistoryStoreConfig {
+struct ARP_HISSTORE_QUERY_EXPORT HistoryStoreConfig {
     enum class Kind { Relational, ClickHouse };
 
     Kind kind;
@@ -44,28 +46,28 @@ struct HistoryStoreConfig {
 };
 
 /* 读一个 history.ini。出错时写 error 并返回假，config 不变。 */
-bool loadHistoryStoreConfig(const QString &path, HistoryStoreConfig *config, QString *error);
+ARP_HISSTORE_QUERY_EXPORT bool loadHistoryStoreConfig(const QString &path, HistoryStoreConfig *config, QString *error);
 
 /* 与 database.ini 同一目录的 history.ini 的路径。 */
-QString historyStoreConfigBeside(const QString &databaseIniPath);
+ARP_HISSTORE_QUERY_EXPORT QString historyStoreConfigBeside(const QString &databaseIniPath);
 
 /* 读与 database.ini 同一目录的 history.ini；没有这个文件时是关系库，返回真。 */
-bool loadHistoryStoreBeside(const QString &databaseIniPath, HistoryStoreConfig *config,
+ARP_HISSTORE_QUERY_EXPORT bool loadHistoryStoreBeside(const QString &databaseIniPath, HistoryStoreConfig *config,
                             QString *error);
 
 /*
  * 本进程的历史存放位置。程序启动时（读完 database.ini 之后）设一次；历史查询的工作线程、报表读历史
  * 都按它建后端，不用层层传。没设时是关系库。线程安全。
  */
-void setDefaultHistoryStore(const HistoryStoreConfig &config);
-HistoryStoreConfig defaultHistoryStore();
+ARP_HISSTORE_QUERY_EXPORT void setDefaultHistoryStore(const HistoryStoreConfig &config);
+ARP_HISSTORE_QUERY_EXPORT HistoryStoreConfig defaultHistoryStore();
 
 /*
  * 按配置建历史后端。configDb 是配置库的连接（关系库后端就用它存取；ClickHouse 后端用它读 HTDAYSTORE
  * 的登记，清理时要知道哪些登记是分钟级、哪些是秒级），只能在打开它的线程里用，后端也只在这个线程用。
  * ClickHouse 的口令在这里从环境变量取。出错时写 error 并返回空。
  */
-std::unique_ptr<HistoryBackend> createHistoryBackend(const HistoryStoreConfig &config,
+ARP_HISSTORE_QUERY_EXPORT std::unique_ptr<HistoryBackend> createHistoryBackend(const HistoryStoreConfig &config,
                                                      arp::db::Database *configDb, QString *error);
 
 } // namespace hisstore

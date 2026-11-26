@@ -12,6 +12,8 @@
 #ifndef ARP_LAUNCHER_STATUS_SERVER_H
 #define ARP_LAUNCHER_STATUS_SERVER_H
 
+#include "arp/launcher/export.h"
+
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -23,7 +25,7 @@ namespace launcher {
 
 class Launcher;
 
-class StatusServer : public QObject {
+class ARP_LAUNCHER_ENGINE_EXPORT StatusServer : public QObject {
     Q_OBJECT
 
 public:
@@ -46,7 +48,8 @@ private:
 
 // 客户端：连接 name，读取一份快照。成功时 lines 里是每个进程一行（与 statusLines 相同），
 // 不含协议头和 end。
-bool readStatus(const QString &name, int timeoutMs, QStringList *lines, QString *error);
+ARP_LAUNCHER_ENGINE_EXPORT bool readStatus(const QString &name, int timeoutMs, QStringList *lines,
+                                           QString *error);
 
 }  // namespace launcher
 }  // namespace arp

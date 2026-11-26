@@ -293,7 +293,18 @@ void TicketWindow::buildEditRow(QWidget *parent, QVBoxLayout *layout) {
     };
     connect(button(tr("删除项"), "ticket.removeItem"), &QPushButton::clicked, this,
             [this, onItem]() {
-                onItem([this](int index, QString *error) { return removeItem(index, error); });
+                onItem([this](int index, QString *error) {
+                    // 删了立即存库、不能撤销：先按项的内容确认，缺省取消。
+                    if (index >= 0 && index < m_ticket.items.size() &&
+                        !ui::Notice::confirmAction(this, tr("删除票项"),
+                                                   tr("删除第 %1 项「%2」？删除后要重新预演。")
+                                                       .arg(index + 1)
+                                                       .arg(m_ticket.items.at(index).OPERTERM),
+                                                   tr("删除"))) {
+                        return true;
+                    }
+                    return removeItem(index, error);
+                });
             });
     connect(button(tr("上移"), "ticket.moveUp"), &QPushButton::clicked, this, [this, onItem]() {
         onItem([this](int index, QString *error) { return moveItem(index, -1, error); });
@@ -372,41 +383,47 @@ void TicketWindow::connectRunner() {
             });
     connect(runner, &wf::TicketRunner::rehearsalFinished, this,
             [this](qint64 ticketId, bool passed, qint64 failedItem, const QString &message) {
-                const QHash<qint64, QString> keep = m_results;
+                // 每张票的结果列各自记着（m_results 与 m_otherResults），重读票时照样带回来。
                 openTicket(ticketId);
-                m_results = keep;
-                showTicket();
                 setSummary(passed ? tr("预演通过，可以执行")
                                   : tr("预演不通过：第 %1 项，%2。这张票不能执行，改好后重新预演")
                                         .arg(failedItem)
                                         .arg(message));
             });
-    connect(runner, &wf::TicketRunner::itemReady, this, [this](qint64, qint64 item) {
+    // 执行器的进度按票号对上：只有正显示的那张票改表格和「第 n 项」的提示，别的票只记下结果，
+    // 不会拿别的票的项文字去提示人工操作。
+    connect(runner, &wf::TicketRunner::itemReady, this, [this](qint64 ticketId, qint64 item) {
         m_waitProceed = true;
-        m_current->setText(tr("第 %1 项待执行，点「下一项」").arg(item));
+        if (showing(ticketId)) {
+            m_current->setText(tr("第 %1 项待执行，点「下一项」").arg(item));
+        }
         refreshActions();
     });
-    connect(runner, &wf::TicketRunner::itemStarted, this, [this](qint64, qint64 item) {
+    connect(runner, &wf::TicketRunner::itemStarted, this, [this](qint64 ticketId, qint64 item) {
         m_waitProceed = false;
-        m_current->setText(tr("正在执行第 %1 项").arg(item));
-        setItemResult(item, tr("执行中"));
-        m_items->selectRow(int(item) - 1);
+        setItemResultFor(ticketId, item, tr("执行中"));
+        if (showing(ticketId)) {
+            m_current->setText(tr("正在执行第 %1 项").arg(item));
+            m_items->selectRow(int(item) - 1);
+        }
         refreshActions();
     });
-    connect(runner, &wf::TicketRunner::itemAwaitingConfirmation, this, [this](qint64, qint64 item) {
-        const int index = int(item) - 1;
-        const QString term = index >= 0 && index < m_ticket.items.size()
-                                 ? m_ticket.items.at(index).OPERTERM
-                                 : QString();
+    connect(runner, &wf::TicketRunner::itemAwaitingConfirmation, this, [this](qint64 ticketId, qint64 item) {
         m_waitConfirm = true;
-        m_current->setText(tr("第 %1 项：%2。做完后点「确认完成」").arg(item).arg(term));
-        setItemResult(item, tr("等待确认"));
+        setItemResultFor(ticketId, item, tr("等待确认"));
+        if (showing(ticketId)) {
+            const int index = int(item) - 1;
+            const QString term = index >= 0 && index < m_ticket.items.size()
+                                     ? m_ticket.items.at(index).OPERTERM
+                                     : QString();
+            m_current->setText(tr("第 %1 项：%2。做完后点「确认完成」").arg(item).arg(term));
+        }
         refreshActions();
     });
     connect(runner, &wf::TicketRunner::itemFinished, this,
-            [this](qint64, qint64 item, bool succeeded, const QString &message) {
+            [this](qint64 ticketId, qint64 item, bool succeeded, const QString &message) {
                 m_waitConfirm = false;
-                setItemResult(item, succeeded ? tr("已执行") : tr("失败：%1").arg(message));
+                setItemResultFor(ticketId, item, succeeded ? tr("已执行") : tr("失败：%1").arg(message));
                 refreshActions();
             });
     connect(
@@ -414,11 +431,8 @@ void TicketWindow::connectRunner() {
         [this](qint64 ticketId, bool completed, qint64 stoppedItem, const QString &message) {
             m_waitProceed = false;
             m_waitConfirm = false;
-            const QHash<qint64, QString> keep = m_results;
             refreshLists();
             openTicket(ticketId);
-            m_results = keep;
-            showTicket();
             m_current->clear();
             setSummary(
                 completed
@@ -506,6 +520,11 @@ void TicketWindow::onListActivated(QTableWidget *table) {
 }
 
 bool TicketWindow::openTicket(qint64 ticketId) {
+    // 正在执行的票显示着时不切到别的票：人工项的提示、「下一项」「确认完成」都对着这张票。
+    if (executing() && ticketId != m_ticket.head.ID) {
+        setSummary(tr("「%1」正在执行，执行完或停止后再看别的票").arg(m_ticket.head.NAME));
+        return false;
+    }
     wf::TicketStore *store = m_service->store();
     QString error;
     wf::Ticket ticket;
@@ -513,11 +532,26 @@ bool TicketWindow::openTicket(qint64 ticketId) {
         setSummary(error);
         return false;
     }
+    if (m_loaded) {
+        m_otherResults.insert(m_ticket.head.ID, m_results);
+    }
     m_ticket = ticket;
     m_loaded = true;
-    m_results.clear();
+    m_results = m_otherResults.take(ticketId);
     showTicket();
     return true;
+}
+
+bool TicketWindow::showing(qint64 ticketId) const {
+    return m_loaded && m_ticket.head.ID == ticketId;
+}
+
+void TicketWindow::setItemResultFor(qint64 ticketId, qint64 itemIndex, const QString &text) {
+    if (showing(ticketId)) {
+        setItemResult(itemIndex, text);
+    } else {
+        m_otherResults[ticketId].insert(itemIndex, text);
+    }
 }
 
 qint64 TicketWindow::currentTicket() const { return m_loaded ? m_ticket.head.ID : 0; }
@@ -605,6 +639,8 @@ void TicketWindow::refreshActions() {
     m_next->setEnabled(running && m_waitProceed);
     m_confirm->setEnabled(running && m_waitConfirm);
     m_stop->setEnabled(running);
+    // 执行中不能在清单里切到别的票（openTicket 也会拒绝），清单灰掉一眼看得出。
+    m_lists->setEnabled(!running);
 }
 
 qint64 TicketWindow::newTicket(const QString &name, QString *error) {

@@ -5,6 +5,7 @@
 
 #include "arp/acquire/front_tables.h"
 #include "arp/acquire/history_tables.h"
+#include "arp/acquire/iec61850_tables.h"
 #include "sysinfo_types.h"
 #include "arp/model/primary_equipment.h"
 #include "arp/model/signal_calc.h"
@@ -45,11 +46,20 @@ struct ConfigSnapshot {
     QList<ConfigRow<arp::SYMBOLGRPINFO>> symbolGroups;
     QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> symbolPolicies;
     QList<ConfigRow<arp::SIGNDATA>> signs;
-    /* 调度转发：调度通道（CFGDIAODU）和转发信号（CFGDIAODUSIG）。 */
+    /* 对上转发：对上监控通道（CFGHOST）、转发表头（CFGDIAODU）与转发信号（CFGDIAODUSIG）。 */
+    QList<ConfigRow<arp::acquire::CFGHOST>> hosts;
     QList<ConfigRow<arp::acquire::CFGDIAODU>> dispatches;
     QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> dispatchSignals;
     /* 遥测调度范围（YCDDSCOPEMODEL）：遥测属性名到调度满度值。 */
     QList<ConfigRow<arp::acquire::YCDDSCOPEMODEL>> dispatchScopeModels;
+    /* 装置模板与 IEC 61850 六张配置表（按主键升序）。 */
+    QList<ConfigRow<arp::CFGUNITMODEL>> unitModels;
+    QList<ConfigRow<arp::acquire::LDTABLE61850>> iec61850Lds;
+    QList<ConfigRow<arp::acquire::RCBTABLE61850>> iec61850Rcbs;
+    QList<ConfigRow<arp::acquire::GOCBTABLE61850>> iec61850Gocbs;
+    QList<ConfigRow<arp::acquire::SGCBTABLE61850>> iec61850Sgcbs;
+    QList<ConfigRow<arp::acquire::VARASSOCTABLE61850>> iec61850VarAssocs;
+    QList<ConfigRow<arp::acquire::SOEASSOCTABLE61850>> iec61850SoeAssocs;
 };
 
 } // namespace config

@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_RELATIONAL_BACKEND_H
 #define ARP_HISSTORE_RELATIONAL_BACKEND_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/hisstore/history_backend.h"
 
 namespace arp {
@@ -26,7 +28,7 @@ namespace hisstore {
  * 内存里只有当前一段。
  * 本类不加锁：在哪个线程用，就要给它在那个线程打开的 Database（arp_db 的连接只能在打开它的线程用）。
  */
-class RelationalBackend : public HistoryBackend {
+class ARP_HISSTORE_QUERY_EXPORT RelationalBackend : public HistoryBackend {
 public:
     explicit RelationalBackend(arp::db::Database *db);
 

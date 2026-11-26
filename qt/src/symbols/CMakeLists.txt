@@ -8,7 +8,14 @@ endif()
 
 find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets)
 
-add_library(arp_symbols STATIC
+# 仅头文件目标：供只需要符号元数据表结构（arp/symbols/symbol_tables.h）的后台模块（如 arp_config）使用，
+# 不必把 arp_ui、Qt5::Gui、Qt5::Widgets 拉进无界面后台库。
+add_library(arp_symbols_headers INTERFACE)
+target_include_directories(arp_symbols_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(arp_symbols_headers INTERFACE arp_model Qt5::Core)
+
+add_library(arp_symbols SHARED
+    include/arp/symbols/export.h
     src/symbol_kind_info.cpp
     src/symbol_renderer.cpp
     src/symbol_shape_context.cpp
@@ -31,6 +38,7 @@ set_target_properties(arp_symbols PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
+arp_shared_export(arp_symbols ARP_SYMBOLS)
 
 # 自检：遍历全部种类与状态，断言图形非空、端子在包围盒内、合红分绿；带 --snap <目录> 时输出对照图。
 if(ARP_BUILD_TESTS)

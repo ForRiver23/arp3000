@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_REGISTER_STUDIO_H
 #define ARP_STUDIO_REGISTER_STUDIO_H
 
+#include "arp/studio/export.h"
+
 namespace arp {
 namespace studio {
 
@@ -12,13 +14,13 @@ class StudioRegistry;
  *   程序化操作组态（操作票、设备状态组）。
  * 数据经 StudioContext::store() 读写；没有接配置库时显示合成数据，不写库。
  */
-void registerStudio(StudioRegistry *registry);
+ARP_STUDIO_CORE_EXPORT void registerStudio(StudioRegistry *registry);
 
 /*
- * 系统维护 arp_maint 用的「系统维护」分区：用户与权限、连接配置两页由本库注册；数据导入、
- * 数据库维护的页由 arp_import、arp_dbmaint 的 registerStudio 注册，没有注册的节点不显示。
+ * 系统维护 arp_maint 用的「系统维护」分区：用户与权限、连接配置两页由本库注册；数据库维护的页
+ * 由 arp_dbmaint 的 registerStudio 注册，没有注册的节点不显示。
  */
-void registerMaintenance(StudioRegistry *registry);
+ARP_STUDIO_CORE_EXPORT void registerMaintenance(StudioRegistry *registry);
 
 }  // namespace studio
 }  // namespace arp

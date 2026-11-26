@@ -7,6 +7,8 @@
 #ifndef ARP_CORE_ROTATING_FILE_H
 #define ARP_CORE_ROTATING_FILE_H
 
+#include "arp/core/export.h"
+
 #include <QString>
 #include <QtGlobal>
 
@@ -18,7 +20,7 @@ class QFile;
 namespace arp {
 namespace core {
 
-class RotatingFile {
+class ARP_CORE_RUNTIME_EXPORT RotatingFile {
 public:
     RotatingFile();
     ~RotatingFile();

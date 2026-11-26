@@ -32,10 +32,11 @@ arp_use_cxx11(arp_operate_hmi)
 add_library(arp_db_headers INTERFACE)
 target_include_directories(arp_db_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/db/include)
 
-add_library(arp_db STATIC db/src/database.cpp db/src/transaction.cpp db/src/sql_dialect.cpp)
+add_library(arp_db SHARED db/src/database.cpp db/src/transaction.cpp db/src/sql_dialect.cpp)
 target_include_directories(arp_db PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/db/include)
 target_link_libraries(arp_db PUBLIC arp_db_headers Qt5::Core)
 arp_use_cxx11(arp_db)
+arp_shared_export(arp_db ARP_DB)
 
 function(arp_add_sql_driver target_name source_name)
     add_library(${target_name} MODULE
@@ -78,10 +79,14 @@ arp_use_cxx11(arp_db_load_example)
 
 # 数据库用户目录：用户来自 CFGSYSUSER，口令比对与角色映射见 users/README.md。
 if(TARGET arp_ui)
-    add_library(arp_operate_users STATIC users/src/db_user_directory.cpp)
+    add_library(arp_operate_users SHARED
+        users/include/arp/operate/users_export.h
+        users/include/arp/operate/db_user_directory.h
+        users/src/db_user_directory.cpp)
     target_include_directories(arp_operate_users PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/users/include)
     target_link_libraries(arp_operate_users PUBLIC arp_db arp_ui Qt5::Core)
     arp_use_cxx11(arp_operate_users)
+    arp_shared_export(arp_operate_users ARP_OPERATE_USERS)
 
     if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND TARGET arp_db_sqlite)
         add_executable(arp_operate_users_check users/tests/db_user_directory_check.cpp)
@@ -97,10 +102,11 @@ endif()
 
 # 在线修改的统一提交入口：组态工具改配置时同一个事务里写版本记录（docs/data/online-modify.md）。
 # DBMODIFYVERSION 的取值与主备节点共用 arp/standby/column_values.h（只用这个头文件）。
-add_library(arp_operate_modify STATIC
+add_library(arp_operate_modify SHARED
     modify/src/online_modify.cpp
     modify/src/config_watch.cpp
     modify/src/table_types.inc
+    modify/include/arp/operate/export.h
     modify/include/arp/operate/online_modify.h
     modify/include/arp/operate/config_watch.h)
 target_include_directories(arp_operate_modify
@@ -108,6 +114,7 @@ target_include_directories(arp_operate_modify
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/modify/src ${CMAKE_CURRENT_SOURCE_DIR}/../standby/include)
 target_link_libraries(arp_operate_modify PUBLIC arp_db Qt5::Core)
 arp_use_cxx11(arp_operate_modify)
+arp_shared_export(arp_operate_modify ARP_OPERATE_MODIFY)
 
 # 自检要用主备节点的内存日志（arp_dbmodify）核对写出的日志装得进。
 if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND TARGET arp_db_sqlite

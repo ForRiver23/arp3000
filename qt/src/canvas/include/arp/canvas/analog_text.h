@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_ANALOG_TEXT_H
 #define ARP_CANVAS_ANALOG_TEXT_H
 
+#include "arp/canvas/export.h"
+
 #include <QString>
 
 namespace arp {
@@ -23,13 +25,13 @@ struct AnalogTextFormat {
     bool showValue = true;
 };
 
-AnalogTextFormat analogTextFormatOf(const ShapeStyle &style);
+ARP_CANVAS_EXPORT AnalogTextFormat analogTextFormatOf(const ShapeStyle &style);
 /* 格式里的小数位数。 */
-int analogFormatDecimals(const QString &format);
+ARP_CANVAS_EXPORT int analogFormatDecimals(const QString &format);
 /* 格式能不能解：只认 d、#、+ 和一个小数点。 */
-bool analogFormatValid(const QString &format);
+ARP_CANVAS_EXPORT bool analogFormatValid(const QString &format);
 /* 前缀 + 符号 + 数值 + 后缀；不显示数值时只有前缀和后缀。 */
-QString formatAnalogText(double value, const AnalogTextFormat &format);
+ARP_CANVAS_EXPORT QString formatAnalogText(double value, const AnalogTextFormat &format);
 
 }  // namespace canvas
 }  // namespace arp

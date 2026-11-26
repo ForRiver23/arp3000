@@ -239,6 +239,58 @@ RecordBuffer::Line RecordBuffer::takeLine(int at) {
     return taken;
 }
 
+/* 按过滤列新增的行挂在哪条上级记录下：点表按装置、间隔、厂站、一次设备过滤时，上级记录要还在。
+ * 这几列以外的过滤列（端口、板卡……）不查。 */
+RecordBuffer::Snapshot RecordBuffer::snapshot() const {
+    Snapshot result;
+    result.lines = m_lines;
+    result.loadedKeys = m_loadedKeys;
+    return result;
+}
+
+void RecordBuffer::restore(const Snapshot &snapshot) {
+    m_lines = snapshot.lines;
+    m_loadedKeys = snapshot.loadedKeys;
+    for (int i = 0; i < m_lines.size(); ++i) {
+        emit cellUpdated(i, -1);
+    }
+}
+
+bool RecordBuffer::parentsPresent(QString *error) const {
+    bool adding = false;
+    for (int i = 0; i < m_lines.size() && !adding; ++i) {
+        adding = m_lines.at(i).originalKey.isEmpty();
+    }
+    if (!adding) {
+        return true;
+    }
+    static const char *const kParents[][2] = {{"UNITID", "RTUNITINFO"},
+                                              {"BAYID", "CFGBAY"},
+                                              {"SITEID", "CFGSITE"},
+                                              {"EQUIPID", "CFGEQUIP"}};
+    for (int f = 0; f < m_filterColumns.size(); ++f) {
+        const QString value = m_filterValues.at(f).trimmed();
+        if (value.isEmpty()) {
+            continue;
+        }
+        for (size_t p = 0; p < sizeof(kParents) / sizeof(kParents[0]); ++p) {
+            const QString column = QLatin1String(kParents[p][0]);
+            const QString parent = QLatin1String(kParents[p][1]);
+            if (m_filterColumns.at(f) != column || parent == m_table) {
+                continue;
+            }
+            if (m_store->findRow(parent, column, value) < 0) {
+                if (error != nullptr) {
+                    *error = StudioUi::tr("所属%1 %2 已被删除，不能新增%3")
+                                 .arg(tableLabel(parent), value, tableLabel(m_table));
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 int RecordBuffer::storeRowOf(const Line &line) const {
     const TableDef *def = definition();
     if (def == nullptr || line.originalKey.isEmpty()) {
@@ -322,13 +374,34 @@ bool RecordBuffer::save(QString *error) {
             continue;
         }
         const int row = storeRowOf(item);
-        if (row < 0 || !m_store->updateRow(m_table, row, item.values, error)) {
+        if (row < 0) {
+            // 这一行在别处被删掉了：说清原因，不能悄悄当作保存成功，也不能留个空白的报错。
+            const QString reason = StudioUi::tr("%1 %2 已被删除，改动不能保存")
+                                       .arg(tableLabel(m_table), item.originalKey);
+            if (error != nullptr) {
+                *error = reason;
+            }
+            m_store->failBatch(reason);
+            ok = false;
+            break;
+        }
+        if (!m_store->updateRow(m_table, row, item.values, error)) {
             ok = false;
             break;
         }
         m_loadedKeys.replace(m_loadedKeys.indexOf(item.originalKey), keyOf(i));
         item.original = item.values;
         item.originalKey = keyOf(i);
+    }
+    if (ok) {
+        QString missing;
+        if (!parentsPresent(&missing)) {
+            if (error != nullptr) {
+                *error = missing;
+            }
+            m_store->failBatch(missing);
+            ok = false;
+        }
     }
     for (int i = 0; ok && i < m_lines.size(); ++i) {
         Line &item = m_lines[i];

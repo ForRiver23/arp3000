@@ -4,6 +4,7 @@
 #include "arp/db/database.h"
 #include "arp/dbmaint/backup_service.h"
 #include "arp/dbmaint/table_catalog.h"
+#include "arp/ui/widgets.h"
 #include "dbmaint_style.h"
 
 #include <QComboBox>
@@ -16,7 +17,6 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QTableWidget>
@@ -43,8 +43,7 @@ QString rememberedDirectory() {
 
 BackupPanel::BackupPanel(QWidget *parent)
     : QWidget(parent), m_database(nullptr), m_busy(false) {
-    QVBoxLayout *layout = new QVBoxLayout(this);
-    DbMaintStyle::polish(layout);
+    QVBoxLayout *layout = DbMaintStyle::page(this);
     layout->addWidget(DbMaintStyle::title(tr("备份恢复"), this));
     layout->addWidget(DbMaintStyle::hint(
         tr("备份保存成一个文件，可以恢复到其他类型的数据库。恢复会覆盖范围内的全部数据，恢复前会自动把当前库"
@@ -55,12 +54,11 @@ BackupPanel::BackupPanel(QWidget *parent)
 
     QFormLayout *form = new QFormLayout();
     DbMaintStyle::polish(form);
-    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     QHBoxLayout *dirRow = new QHBoxLayout();
     DbMaintStyle::polish(dirRow);
     m_dir = new QLineEdit(rememberedDirectory(), this);
     m_dir->setPlaceholderText(tr("存放备份文件的目录"));
-    m_browse = DbMaintStyle::button(tr("浏览"), false, this);
+    m_browse = DbMaintStyle::button(tr("浏览…"), false, this);
     dirRow->addWidget(m_dir, 1);
     dirRow->addWidget(m_browse);
     form->addRow(tr("备份目录"), dirRow);
@@ -71,7 +69,7 @@ BackupPanel::BackupPanel(QWidget *parent)
     m_note = new QLineEdit(this);
     m_note->setPlaceholderText(tr("说明这次备份，不填写地址或口令"));
     form->addRow(tr("备注"), m_note);
-    layout->addLayout(form);
+    layout->addWidget(DbMaintStyle::column(form, this));
     QHBoxLayout *backupRow = new QHBoxLayout();
     DbMaintStyle::polish(backupRow);
     m_backup = DbMaintStyle::button(tr("备份"), true, this);
@@ -80,25 +78,26 @@ BackupPanel::BackupPanel(QWidget *parent)
     backupRow->addStretch(1);
     layout->addLayout(backupRow);
 
-    m_files = new QTableWidget(0, 7, this);
-    m_files->setHorizontalHeaderLabels(QStringList() << tr("时间") << tr("范围") << tr("数据库类型") << tr("内容")
-                                                     << tr("行数") << tr("备注") << tr("文件"));
-    m_files->verticalHeader()->setVisible(false);
-    m_files->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_files->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_files->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    m_files->horizontalHeader()->setStretchLastSection(true);
-    layout->addWidget(m_files, 1);
+    // 备份目录里的文件：小标题和对选中文件的操作在上，列表在下。
+    layout->addSpacing(DbMaintStyle::gap() * 2);
+    layout->addWidget(DbMaintStyle::title(tr("备份文件"), this));
     QHBoxLayout *fileButtons = new QHBoxLayout();
     DbMaintStyle::polish(fileButtons);
     m_refresh = DbMaintStyle::button(tr("刷新"), false, this);
     m_verify = DbMaintStyle::button(tr("校验"), false, this);
     m_restore = DbMaintStyle::button(tr("恢复"), true, this);
-    fileButtons->addWidget(m_refresh);
-    fileButtons->addWidget(m_verify);
     fileButtons->addWidget(m_restore);
+    fileButtons->addWidget(m_verify);
+    fileButtons->addWidget(m_refresh);
     fileButtons->addStretch(1);
     layout->addLayout(fileButtons);
+    m_files = new QTableWidget(0, 7, this);
+    m_files->setHorizontalHeaderLabels(QStringList()
+                                       << tr("时间") << tr("范围") << tr("数据库类型") << tr("内容")
+                                       << tr("行数") << tr("备注") << tr("文件"));
+    m_files->verticalHeader()->setVisible(false);
+    DbMaintStyle::prepareView(m_files);
+    layout->addWidget(m_files, 1);
     m_result = DbMaintStyle::result(this);
     layout->addWidget(m_result);
 
@@ -227,15 +226,12 @@ void BackupPanel::runRestore() {
         DbMaintStyle::showResult(m_result, false, tr("先在列表里选一个备份文件"));
         return;
     }
-    QMessageBox box(QMessageBox::Warning, tr("确认恢复"),
-                    tr("用 %1 恢复当前库：范围内的全部数据会被替换。恢复前先把当前库自动备份到备份目录；"
-                       "建议先停止采集和监控程序。")
-                        .arg(QFileInfo(path).fileName()),
-                    QMessageBox::Yes | QMessageBox::No, this);
-    box.setButtonText(QMessageBox::Yes, tr("恢复"));
-    box.setButtonText(QMessageBox::No, tr("取消"));
-    box.setDefaultButton(QMessageBox::No);
-    if (box.exec() != QMessageBox::Yes) {
+    if (!ui::Notice::confirmAction(
+            this, tr("确认恢复"),
+            tr("用 %1 恢复当前库：范围内的全部数据会被替换。恢复前先把当前库自动备份到备份目录；"
+               "建议先停止采集和监控程序。")
+                .arg(QFileInfo(path).fileName()),
+            tr("恢复"))) {
         return;
     }
     RestoreOptions options;

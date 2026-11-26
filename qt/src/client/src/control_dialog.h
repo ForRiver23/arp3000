@@ -36,8 +36,10 @@ struct ControlTarget {
  * 遥控确认对话框（docs/ui/wf-client.md 第 2 节）。选了分闸或合闸就经五防入口校验（一体化或独立装置，
  * 按配置），照实显示入口给的提示，颜色和图标按允许下发的缘由（不查、通过、按设置允许、闭锁退出、
  * 不允许）；不允许下发时「选择」不能点。核对操作人、监护人后「选择」：再校验一次，允许才下发选择；
- * 返校成功后「执行」。命令里照实带五防结果、违反的规则、人名（闭锁退出时下发的不通过遥控带不通过和
- * 规则号）。读不回遥控结果时不等返校，结果到告警窗的操作记录里看。
+ * 返校成功后「执行分闸 / 执行合闸」。命令里照实带五防结果、违反的规则、人名（闭锁退出时下发的不通过
+ * 遥控带不通过和规则号）。读不回遥控结果时不能遥控（与操作票一致）。
+ * 不留悬空的选择：等返校超时、结论读丢、等返校或返校后关窗，都补发撤销；等返校、等执行结果时关窗先确认。
+ * 「当前位置」每秒和每次换阶段刷新，置数、封锁时注明并用提醒色。
  */
 class ControlDialog : public QDialog {
     Q_OBJECT
@@ -73,6 +75,7 @@ signals:
 
 protected:
     void done(int result) override;
+    void reject() override;
 
 private:
     void build();
@@ -82,7 +85,10 @@ private:
     void poll();
     void setStage(Stage stage, const QString &status);
     void refreshButtons();
+    void refreshPosition();
+    void sendCancel();
     QString positionText() const;
+    bool positionManual() const;
     wf::OperationRequest request() const;
 
     WfService *m_service;
@@ -100,7 +106,9 @@ private:
     quint64 m_mark;
     QTimer m_poll;
     QTimer m_deadline;
+    QTimer m_positionTimer;
     QButtonGroup *m_operGroup;
+    ui::StatusLabel *m_position;
     QLabel *m_wfIcon;
     ui::StatusLabel *m_wfLabel;
     ui::WrapLabel *m_detail;

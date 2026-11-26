@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_EQUIP_PICKER_H
 #define ARP_CANVAS_EQUIP_PICKER_H
 
+#include "arp/canvas/studio_export.h"
+
 #include <QDialog>
 #include <QtGlobal>
 
@@ -23,7 +25,7 @@ namespace canvas {
  * 设备改在这里选）。设备取 CFGEQUIP，按它的 BAYID 挂到 CFGBAY、再按 CFGBAY.SITEID 挂到 CFGSITE；
  * 库里没有的间隔、厂站照样列出（名称用编号）。设备类型名取 STDEQUIPTYPE，放在提示里。
  */
-class EquipPickerDialog : public QDialog {
+class ARP_CANVAS_STUDIO_EXPORT EquipPickerDialog : public QDialog {
     Q_OBJECT
 public:
     explicit EquipPickerDialog(const arp::studio::StudioStore *store, QWidget *parent = nullptr);

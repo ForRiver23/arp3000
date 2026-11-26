@@ -1,6 +1,8 @@
 #ifndef ARP_UI_QT_TRANSLATION_H
 #define ARP_UI_QT_TRANSLATION_H
 
+#include "arp/ui/export.h"
+
 #include <QString>
 #include <QStringList>
 
@@ -20,7 +22,7 @@ namespace ui {
  * 找得到时官方译文优先。
  * 每个有窗口的程序在建好 QApplication 之后调一次 install()；组态工具切到英文时调 remove()。
  */
-class QtTranslation {
+class ARP_UI_EXPORT QtTranslation {
 public:
     // 装上 Qt 自带文字的中文（兜底译文，加上找得到的官方译文）；app 为空时返回 false。
     static bool install(QCoreApplication *app);

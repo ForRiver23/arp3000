@@ -2,6 +2,7 @@
 
 #include <QAbstractSocket>
 #include <QList>
+#include <QNetworkProxy>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QUdpSocket>
@@ -79,12 +80,16 @@ bool PlaneLink::open(const PlaneAddress& address) {
 
     if (m_bus == kBusTcp) {
         m_server = new QTcpServer(this);
+        // 厂站内部双网总线一律直连对应网卡，不经系统 HTTP/SOCKS 代理（否则 Windows 开启系统代理时
+        // bind(local, 0) 会被代理层拒绝，导致多网卡/回环源地址绑定失败）。
+        m_server->setProxy(QNetworkProxy::NoProxy);
         connect(m_server, &QTcpServer::newConnection, this, [this]() { onNewConnection(); });
         if (!m_server->listen(local, localPort)) {
             closeSockets();
             return false;
         }
         m_outbound = new QTcpSocket(this);
+        m_outbound->setProxy(QNetworkProxy::NoProxy);
         // 心跳和小报文不能被 Nagle 攒着等，同时开启 TCP keepalive 尽早发现半开断链。
         m_outbound->setSocketOption(QAbstractSocket::LowDelayOption, 1);
         m_outbound->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
@@ -105,6 +110,7 @@ bool PlaneLink::open(const PlaneAddress& address) {
         });
     } else {
         m_udp = new QUdpSocket(this);
+        m_udp->setProxy(QNetworkProxy::NoProxy);
         connect(m_udp, &QUdpSocket::readyRead, this, [this]() { onDatagrams(); });
         if (!m_udp->bind(local, localPort)) {
             closeSockets();

@@ -94,6 +94,11 @@ QRectF ShapeItem::boundingRect() const {
 void ShapeItem::setElement(const CanvasElement &element) {
     prepareGeometryChange();
     m_element = element;
+    // 图片换了（或从文件名换成导入的图）下次画时重新解。
+    if (m_element.style.imageData != m_imageBytes || m_element.style.imageData.isEmpty()) {
+        m_imageBytes.clear();
+        m_image = QImage();
+    }
     m_shape = shapeKindOf(element);
     setPos(element.x, element.y);
     m_textBounds = measureText();
@@ -121,6 +126,19 @@ void ShapeItem::setDisplayText(const QString &text) {
     update();
 }
 
+const QImage &ShapeItem::image() {
+    const ShapeStyle &style = m_element.style;
+    if (!style.imageData.isEmpty()) {
+        if (m_imageBytes != style.imageData) {
+            m_imageBytes = style.imageData;
+            m_image = QImage::fromData(m_imageBytes);
+        }
+    } else if (m_image.isNull() && !style.imagePath.isEmpty()) {
+        m_image = QImage(style.imagePath);
+    }
+    return m_image;
+}
+
 void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) {
     Q_UNUSED(option);
     Q_UNUSED(widget);
@@ -146,9 +164,10 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
     } else if (m_shape == QLatin1String("polygon")) {
         painter->drawPolygon(shapePoints(m_element, m_shape));
     } else if (m_shape == QLatin1String("image")) {
-        const QPixmap pixmap(style.imagePath);
-        if (!pixmap.isNull()) {
-            painter->drawPixmap(r.toRect(), pixmap);
+        const QImage &picture = image();
+        if (!picture.isNull()) {
+            painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+            painter->drawImage(r, picture);
         } else {
             painter->drawRect(r);
             painter->drawLine(r.topLeft(), r.bottomRight());

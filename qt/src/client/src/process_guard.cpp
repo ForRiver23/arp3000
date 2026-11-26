@@ -36,7 +36,8 @@ void dropSelf(launcher::LauncherConfig *config, const QStringList &searchDirs)
     QList<launcher::ProcessSpec> kept;
     for (int i = 0; i < config->processes.size(); ++i) {
         const launcher::ProcessSpec &spec = config->processes.at(i);
-        const QString program = launcher::resolveProgram(spec.program, searchDirs);
+        const QString program =
+            spec.module.isEmpty() ? launcher::resolveProgram(spec.program, searchDirs) : QString();
         if (!program.isEmpty() && QString::compare(canonicalPath(program), self, kPathCase) == 0) {
             dropped << spec.name;
         } else {
@@ -161,8 +162,12 @@ QString ProcessGuard::faultText(const QString &event) const
         // 可选程序没装是预期的，不算故障。
         for (int i = 0; i < m_config.processes.size(); ++i) {
             const launcher::ProcessSpec &spec = m_config.processes.at(i);
-            if (spec.name == name && spec.optional
-                && launcher::resolveProgram(spec.program, m_searchDirs).isEmpty()) {
+            const bool missing =
+                !spec.module.isEmpty()
+                    ? (launcher::resolveProgram(launcher::serviceHostProgram(), m_searchDirs).isEmpty() ||
+                       launcher::resolveModule(spec.module, m_searchDirs).isEmpty())
+                    : launcher::resolveProgram(spec.program, m_searchDirs).isEmpty();
+            if (spec.name == name && spec.optional && missing) {
                 return QString();
             }
         }

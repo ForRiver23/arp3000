@@ -13,6 +13,8 @@
 #ifndef ARP_CORE_CRASH_REPORT_H
 #define ARP_CORE_CRASH_REPORT_H
 
+#include "arp/core/export.h"
+
 #include <string>
 
 namespace arp {
@@ -21,14 +23,14 @@ namespace core {
 // 装上崩溃处理。program 是报告文件名的前缀（只用字母、数字、下划线、短横线，其他字符换成 _），
 // reportDir 是 UTF-8 路径，必须已经存在；空串表示不写文件。版本说明（versionText）在安装时取，
 // 所以应在登记编译时间之后调用。可以重复调用，后一次的参数生效。失败时写 error 并返回 false。
-bool installCrashReport(const std::string &program, const std::string &reportDir,
-                        std::string *error);
+ARP_CORE_EXPORT bool installCrashReport(const std::string &program, const std::string &reportDir,
+                                        std::string *error);
 
 // 报告文件的扩展名：Windows 是 ".dmp"，其他平台是 ".txt"。
-std::string crashReportSuffix();
+ARP_CORE_EXPORT std::string crashReportSuffix();
 
 // 本进程可执行文件的完整路径，UTF-8。取不到时返回空串。
-std::string executablePath();
+ARP_CORE_EXPORT std::string executablePath();
 
 }  // namespace core
 }  // namespace arp

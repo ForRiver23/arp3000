@@ -15,6 +15,25 @@
 namespace arp {
 namespace front {
 
+// 编译期核对 arp_protocol 与 arp_config 的权威枚举一致，防止两处漂移。
+static_assert(protocol::CommPortTypePhysicalNet == config::kCommPortTypePhysicalNet,
+              "PORTTYPE physical net mismatch");
+static_assert(protocol::CommPortTypeCan == config::kCommPortTypeCan, "PORTTYPE CAN mismatch");
+static_assert(protocol::CommPortTypeSerial == config::kCommPortTypeSerial,
+              "PORTTYPE serial mismatch");
+static_assert(protocol::CommPortTypeSerial485 == config::kCommPortTypeSerial485,
+              "PORTTYPE RS485 mismatch");
+static_assert(protocol::CommPortTypeNetwork == config::kCommPortTypeNetwork,
+              "PORTTYPE ETH mismatch");
+static_assert(protocol::CommPortUsageMonitoring == config::kCommPortUsageMonitoring,
+              "PORTUSAGE monitoring mismatch");
+static_assert(protocol::CommPortUsageAcquisition == config::kCommPortUsageAcquisition,
+              "PORTUSAGE acquisition mismatch");
+static_assert(protocol::SerialStopBitsOne == config::kSerialStopBitsOne
+                  && protocol::SerialStopBitsOneAndHalf == config::kSerialStopBitsOneAndHalf
+                  && protocol::SerialStopBitsTwo == config::kSerialStopBitsTwo,
+              "PARAASYNSTOPBIT enum mismatch");
+
 protocol::CommPortLink commPortLinkOf(const acquire::CFGCOMMPORT &row)
 {
     protocol::CommPortLink link;
@@ -145,6 +164,179 @@ protocol::DualNetBinding bindingOf(const RTUNITINFO &unit)
     return binding;
 }
 
+QString replaceIedPrefix(const QString &raw, const QString &serverName, const QString &iedName)
+{
+    if (serverName.isEmpty() || iedName.isEmpty() || serverName == iedName) {
+        return raw;
+    }
+    if (raw.startsWith(serverName)) {
+        return iedName + raw.mid(serverName.size());
+    }
+    return raw;
+}
+
+void appendUnitPointsAndControls(const config::ConfigSnapshot &snapshot, const RTUNITINFO &unit,
+                                 PortKind kind, PortConfig *config)
+{
+    const qint64 unitId = unit.UNITID;
+    const int unitAddress = static_cast<int>(unit.COMMADDR);
+    const QList<const config::ConfigRow<RTANALOG> *> analogs =
+        config::analogsOfUnit(snapshot, unitId);
+    for (int i = 0; i < analogs.size(); ++i) {
+        const RTANALOG &point = analogs.at(i)->row;
+        PointBinding pb = pointBindingOf(protocol::RoleAnalog, kind, point.POINTID, point.SEQINNODE,
+                                         point.FUN, point.INF, point.YCSIGNALID);
+        pb.deviceAddress = unitAddress;
+        config->points.append(pb);
+    }
+    const QList<const config::ConfigRow<RTDIGITAL> *> digitals =
+        config::digitalsOfUnit(snapshot, unitId);
+    for (int i = 0; i < digitals.size(); ++i) {
+        const RTDIGITAL &point = digitals.at(i)->row;
+        PointBinding pb = pointBindingOf(protocol::RoleDigital, kind, point.POINTID,
+                                         point.SEQINNODE, point.FUN, point.INF, point.YXSIGNALID);
+        pb.deviceAddress = unitAddress;
+        config->points.append(pb);
+    }
+    const QList<const config::ConfigRow<RTPOWER> *> powers = config::powersOfUnit(snapshot, unitId);
+    for (int i = 0; i < powers.size(); ++i) {
+        const config::ConfigRow<RTPOWER> &item = *powers.at(i);
+        const RTPOWER &point = item.row;
+        const qint64 seq =
+            item.isNull(QStringLiteral("SEQINNODE")) ? point.POINTID : point.SEQINNODE;
+        PointBinding pb = pointBindingOf(protocol::RolePower, kind, point.POINTID, seq, 0, 0,
+                                         point.YMSIGNALID);
+        pb.deviceAddress = unitAddress;
+        config->points.append(pb);
+    }
+    const QList<const config::ConfigRow<RTCONTROL> *> controls =
+        config::controlsOfUnit(snapshot, unitId);
+    for (int i = 0; i < controls.size(); ++i) {
+        config->controls.append(controlBindingOf(*controls.at(i), kind, unitAddress));
+    }
+}
+
+void populateIec61850Unit(const config::ConfigSnapshot &snapshot, const RTUNITINFO &unit,
+                          const QHash<QString, QString> &portResInfo, PortConfig *config)
+{
+    const config::ConfigRow<CFGUNITMODEL> *modelRow =
+        config::findUnitModel(snapshot, unit.UNITMODELID);
+    const QString serverName =
+        modelRow != nullptr ? modelRow->row.SERVERNAME61850.trimmed() : QString();
+    const QString iedName =
+        unit.IEDNAME.trimmed().isEmpty() ? serverName : unit.IEDNAME.trimmed();
+
+    Iec61850UnitConfig &u = config->iec61850;
+    u.unitId = unit.UNITID;
+    u.modelId = unit.UNITMODELID;
+    u.serverName = serverName;
+    u.iedName = iedName;
+
+    // 扩展参数按 模板 RESINFO -> 装置 RESINFO -> 端口 RESINFO 叠加（后续 front.ini 再覆盖）。
+    if (modelRow != nullptr && !modelRow->row.RESINFO.isEmpty()) {
+        applyIec61850Keys(config::resInfoValues(modelRow->row.RESINFO), &u);
+    }
+    if (!unit.RESINFO.isEmpty()) {
+        applyIec61850Keys(config::resInfoValues(unit.RESINFO), &u);
+    }
+    if (!portResInfo.isEmpty()) {
+        applyIec61850Keys(portResInfo, &u);
+    }
+
+    // RCBTABLE61850：按 MODELID 装载并应用 SERVERNAME61850 -> IEDNAME 替换。
+    for (int i = 0; i < snapshot.iec61850Rcbs.size(); ++i) {
+        const acquire::RCBTABLE61850 &rcbRow = snapshot.iec61850Rcbs.at(i).row;
+        if (rcbRow.MODELID != unit.UNITMODELID) {
+            continue;
+        }
+        protocol::Iec61850RcbConfig rcb;
+        rcb.ldName = replaceIedPrefix(rcbRow.LDNAME.trimmed(), serverName, iedName);
+        rcb.rcbName = rcbRow.RCBNAME.trimmed();
+        rcb.dataSetName = replaceIedPrefix(rcbRow.DATASETNAME.trimmed(), serverName, iedName);
+        rcb.buffered = rcb.rcbName.contains(QStringLiteral("$BR$"));
+        rcb.intgPdMs = rcb.buffered ? 180000 : 120000;
+        u.rcbs.append(rcb);
+    }
+
+    // VARASSOCTABLE61850：按真实装置 DEVICEID 装载。
+    for (int i = 0; i < snapshot.iec61850VarAssocs.size(); ++i) {
+        const acquire::VARASSOCTABLE61850 &row = snapshot.iec61850VarAssocs.at(i).row;
+        if (row.DEVICEID != unit.UNITID) {
+            continue;
+        }
+        Iec61850VarBinding vb;
+        vb.scadaLinkId = row.SCADALINKID;
+        vb.appDataType = static_cast<int>(row.APPDATATYPE);
+        vb.mmsDataType = static_cast<int>(row.MMSDATATYPE);
+        vb.mmsVarName = replaceIedPrefix(row.MMSVARNAME.trimmed(), serverName, iedName);
+        vb.dataSetName = replaceIedPrefix(row.DATASETNAME.trimmed(), serverName, iedName);
+        vb.mmsLevel = row.MMSLEVEL.trimmed();
+        u.vars.append(vb);
+    }
+
+    // SOEASSOCTABLE61850：按真实装置 DEVICEID 装载。
+    for (int i = 0; i < snapshot.iec61850SoeAssocs.size(); ++i) {
+        const acquire::SOEASSOCTABLE61850 &row = snapshot.iec61850SoeAssocs.at(i).row;
+        if (row.DEVICEID != unit.UNITID) {
+            continue;
+        }
+        Iec61850SoeBinding sb;
+        sb.scadaLinkId = row.SCADALINKID;
+        sb.dataSetName = replaceIedPrefix(row.DATASETNAME.trimmed(), serverName, iedName);
+        sb.stateIdx = static_cast<int>(row.STATEIDX);
+        sb.stValLevel = row.STVALLEVEL.trimmed();
+        sb.qLevel = row.QLEVEL.trimmed();
+        sb.tLevel = row.TLEVEL.trimmed();
+        u.soes.append(sb);
+    }
+
+    // RTCONTROL：带 MMSVARNAME 的控制点。
+    const QList<const config::ConfigRow<RTCONTROL> *> controls =
+        config::controlsOfUnit(snapshot, unit.UNITID);
+    for (int i = 0; i < controls.size(); ++i) {
+        const RTCONTROL &ctrl = controls.at(i)->row;
+        if (ctrl.MMSVARNAME.trimmed().isEmpty()) {
+            continue;
+        }
+        Iec61850ControlBinding cb;
+        cb.ctrlSignalId = ctrl.CTRLSIGNALID;
+        cb.mmsVarName = replaceIedPrefix(ctrl.MMSVARNAME.trimmed(), serverName, iedName);
+        cb.stopMmsVarName = replaceIedPrefix(ctrl.YTSTOPMMSVARNAME.trimmed(), serverName, iedName);
+        cb.controlType = static_cast<int>(ctrl.CONTROLTYPE);
+        u.controls.append(cb);
+    }
+}
+
+PortConfig syntheticIec61850PortOf(const config::ConfigSnapshot &snapshot,
+                                   const config::ConfigRow<RTUNITINFO> &unitItem, int timeoutMs)
+{
+    const RTUNITINFO &unit = unitItem.row;
+    PortConfig config;
+    config.kind = PortKind::Iec61850;
+    config.controlTimeoutMs = timeoutMs;
+    config.port.PORTID = -unit.UNITID;
+    config.port.PORTLOGICID = -unit.UNITID;
+    config.port.IFOPENED = (!unitItem.isNull(QStringLiteral("POWERON")) && unit.POWERON == 0) ? 0 : 1;
+    config.port.PORTUSAGE = protocol::CommPortUsageAcquisition;
+    config.port.NODEALIAID = unit.NODEALIAID;
+    config.port.SITEID = unit.SITEID;
+    config.port.PORTTYPE = protocol::CommPortTypeNetwork;
+    config.port.PORTPROTOCOLID = kProtocolIdIec61850;
+    const int portA = unit.PORTA > 0 ? static_cast<int>(unit.PORTA) : 102;
+    const int portB = unit.PORTB > 0 ? static_cast<int>(unit.PORTB) : portA;
+    config.port.net.PARANETADDR = unit.IPA.trimmed();
+    config.port.net.PARANETADDRB = unit.IPB.trimmed();
+    config.port.net.PARANETPORT = portA;
+    config.binding = bindingOf(unit);
+    config.binding.portA = portA;
+    config.binding.portB = portB;
+    config.commonAddress = static_cast<int>(unit.COMMADDR);
+    config.slaveAddress = static_cast<int>(unit.COMMADDR);
+    appendUnitPointsAndControls(snapshot, unit, PortKind::Iec61850, &config);
+    populateIec61850Unit(snapshot, unit, QHash<QString, QString>(), &config);
+    return config;
+}
+
 PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const QVector<int> &unitPorts,
                         int portIndex)
 {
@@ -172,45 +364,25 @@ PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const QVector<in
     config.slaveAddress = static_cast<int>(primary.COMMADDR);
 
     for (int u = 0; u < units.size(); ++u) {
-        const RTUNITINFO &unit = units.at(u)->row;
-        const qint64 unitId = unit.UNITID;
-        const int unitAddress = static_cast<int>(unit.COMMADDR);
-        const QList<const config::ConfigRow<RTANALOG> *> analogs =
-            config::analogsOfUnit(snapshot, unitId);
-        for (int i = 0; i < analogs.size(); ++i) {
-            const RTANALOG &point = analogs.at(i)->row;
-            PointBinding pb = pointBindingOf(protocol::RoleAnalog, config.kind, point.POINTID,
-                                             point.SEQINNODE, point.FUN, point.INF, point.YCSIGNALID);
-            pb.deviceAddress = unitAddress;
-            config.points.append(pb);
+        appendUnitPointsAndControls(snapshot, units.at(u)->row, config.kind, &config);
+    }
+    if (config.kind == PortKind::Iec61850) {
+        if (config.port.net.PARANETPORT <= 0) {
+            config.port.net.PARANETPORT = primary.PORTA > 0 ? static_cast<int>(primary.PORTA) : 102;
         }
-        const QList<const config::ConfigRow<RTDIGITAL> *> digitals =
-            config::digitalsOfUnit(snapshot, unitId);
-        for (int i = 0; i < digitals.size(); ++i) {
-            const RTDIGITAL &point = digitals.at(i)->row;
-            PointBinding pb = pointBindingOf(protocol::RoleDigital, config.kind, point.POINTID,
-                                             point.SEQINNODE, point.FUN, point.INF, point.YXSIGNALID);
-            pb.deviceAddress = unitAddress;
-            config.points.append(pb);
+        if (config.port.net.PARANETADDR.isEmpty()) {
+            config.port.net.PARANETADDR = primary.IPA.trimmed();
         }
-        // 累计量：Modbus/CAN 用 SEQINNODE（为空时退回 POINTID），IEC 104 按 POINTID 绑定。
-        const QList<const config::ConfigRow<RTPOWER> *> powers =
-            config::powersOfUnit(snapshot, unitId);
-        for (int i = 0; i < powers.size(); ++i) {
-            const config::ConfigRow<RTPOWER> &item = *powers.at(i);
-            const RTPOWER &point = item.row;
-            const qint64 seq =
-                item.isNull(QStringLiteral("SEQINNODE")) ? point.POINTID : point.SEQINNODE;
-            PointBinding pb = pointBindingOf(protocol::RolePower, config.kind, point.POINTID, seq,
-                                             0, 0, point.YMSIGNALID);
-            pb.deviceAddress = unitAddress;
-            config.points.append(pb);
+        if (config.port.net.PARANETADDRB.isEmpty()) {
+            config.port.net.PARANETADDRB = primary.IPB.trimmed();
         }
-        const QList<const config::ConfigRow<RTCONTROL> *> controls =
-            config::controlsOfUnit(snapshot, unitId);
-        for (int i = 0; i < controls.size(); ++i) {
-            config.controls.append(controlBindingOf(*controls.at(i), config.kind, unitAddress));
+        if (config.binding.portA <= 0) {
+            config.binding.portA = config.port.net.PARANETPORT;
         }
+        if (config.binding.portB <= 0) {
+            config.binding.portB = config.binding.portA;
+        }
+        populateIec61850Unit(snapshot, primary, resInfo, &config);
     }
     return config;
 }
@@ -247,17 +419,46 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
     const int timeoutMs = config::operateTimeoutSeconds(snapshot, &seconds)
         ? static_cast<int>(seconds * 1000)
         : kDefaultOperTimeoutMs;
-    // 调度通道挂接的端口是对上的子站，不按采集端口启动。
+    // 对上转发通道占用的端口及明确标为监控口（PORTUSAGE=0）或物理网口模板（PORTTYPE=0）的端口不按采集端口启动。
     QSet<qint64> dispatchPortIds;
     *forwards = dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds);
     const QVector<int> unitPorts = unitPortsOf(snapshot);
     QVector<PortConfig> result;
+    QSet<qint64> mountedIec61850Units;
     for (int i = 0; i < snapshot.ports.size(); ++i) {
-        if (dispatchPortIds.contains(snapshot.ports.at(i).row.PORTID)) {
+        const config::ConfigRow<acquire::CFGCOMMPORT> &item = snapshot.ports.at(i);
+        if (dispatchPortIds.contains(item.row.PORTID)) {
+            continue;
+        }
+        if (item.row.PORTTYPE == protocol::CommPortTypePhysicalNet) {
+            continue;
+        }
+        if (!item.isNull(QStringLiteral("PORTUSAGE"))
+            && item.row.PORTUSAGE == protocol::CommPortUsageMonitoring) {
             continue;
         }
         result.append(portConfigOf(snapshot, unitPorts, i));
         result.last().controlTimeoutMs = timeoutMs;
+        if (result.last().kind == PortKind::Iec61850 && result.last().iec61850.unitId > 0) {
+            mountedIec61850Units.insert(result.last().iec61850.unitId);
+        }
+    }
+    // NS3000-S 61850 装置无需挂接 CFGCOMMPORT：对未挂端口且型号 UNITTYPE=6（或 PROTOCOL=61850）的
+    // RTUNITINFO，以负 PORTID (-UNITID) 合成独立 61850 通道。
+    for (int i = 0; i < snapshot.units.size(); ++i) {
+        const config::ConfigRow<RTUNITINFO> &unitItem = snapshot.units.at(i);
+        const RTUNITINFO &unit = unitItem.row;
+        if (unitPorts.at(i) >= 0 || mountedIec61850Units.contains(unit.UNITID)) {
+            continue;
+        }
+        const config::ConfigRow<CFGUNITMODEL> *model =
+            config::findUnitModel(snapshot, unit.UNITMODELID);
+        const bool is61850 = (model != nullptr && model->row.UNITTYPE == 6)
+                             || unit.PROTOCOL == kProtocolIdIec61850;
+        if (!is61850) {
+            continue;
+        }
+        result.append(syntheticIec61850PortOf(snapshot, unitItem, timeoutMs));
     }
     *ports = result;
     return true;
@@ -268,9 +469,11 @@ QStringList ConfigPortSource::watchedTables() const
     // arp_config 的 ConfigLoader 还装画面、符号等表，前置不用，改了不必重装。
     static const char* const kTables[] = {
         "CFGCOMMPORT", "CFGSECTION", "RTUNITINFO", "RTANALOG", "RTDIGITAL", "RTCONTROL",
-        "RTPOWER", "SYSINFOTABLE", "CFGDIAODU", "CFGDIAODUSIG", "YCDDSCOPEMODEL", "CFGWFRULE",
-        "CFGWFLINKDEFINE", "CFGWFEQUIPOPERTERM", "CFGWFDEFAULTOPERTERM", "CFGWFRULEWARNINGTYPE",
-        "CFGWFSYSPARAM", "WFHOSTCFG"};
+        "RTPOWER", "SYSINFOTABLE", "CFGHOST", "CFGDIAODU", "CFGDIAODUSIG", "YCDDSCOPEMODEL",
+        "CFGUNITMODEL", "LDTABLE61850", "RCBTABLE61850", "GOCBTABLE61850", "SGCBTABLE61850",
+        "VARASSOCTABLE61850", "SOEASSOCTABLE61850",
+        "CFGWFRULE", "CFGWFLINKDEFINE", "CFGWFEQUIPOPERTERM", "CFGWFDEFAULTOPERTERM",
+        "CFGWFRULEWARNINGTYPE", "CFGWFSYSPARAM", "WFHOSTCFG"};
     QStringList tables;
     for (size_t i = 0; i < sizeof(kTables) / sizeof(kTables[0]); ++i) {
         tables << QLatin1String(kTables[i]);

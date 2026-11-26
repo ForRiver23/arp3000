@@ -31,7 +31,7 @@ char kRangeMetaKey;
 char kLibKey;
 
 /* classify 推到栈上的第一个值：结果的类别。 */
-enum ResultKind { ResultNumber = 0, ResultMissing = 1, ResultError = 2, ResultHandle = 3 };
+enum ResultKind { ResultNumber = 0, ResultMissing = 1, ResultError = 2, ResultHandle = 3, ResultText = 4 };
 
 Engine *engineOf(lua_State *state)
 {
@@ -155,6 +155,7 @@ Engine::Engine(const Limits &limits)
     , m_steps(0)
     , m_stepLimitHit(false)
     , m_ready(false)
+    , m_allowTextResult(false)
 {
     m_state = lua_newstate(&Engine::allocate, this);
     if (m_state == nullptr) {
@@ -196,6 +197,16 @@ const Engine::Limits &Engine::limits() const
 void Engine::setPointSource(PointSource *source)
 {
     m_points = source;
+}
+
+void Engine::setAllowTextResult(bool allow)
+{
+    m_allowTextResult = allow;
+}
+
+bool Engine::allowTextResult() const
+{
+    return m_allowTextResult;
 }
 
 qint64 Engine::memoryInUse() const
@@ -310,16 +321,19 @@ int Engine::initTrampoline(lua_State *state)
     lua_newtable(state);
     lua_rawsetp(state, LUA_REGISTRYINDEX, &kLibKey);
 
-    const char *source = librarySource();
-    if (luaL_loadbufferx(state, source, std::strlen(source), "=library", "t") != LUA_OK) {
-        return lua_error(state);
+    const char *sources[] = {librarySource(), librarySourcePart2(), librarySourcePart3()};
+    const char *chunkNames[] = {"=library", "=library2", "=library3"};
+    for (int i = 0; i < 3; ++i) {
+        if (luaL_loadbufferx(state, sources[i], std::strlen(sources[i]), chunkNames[i], "t") != LUA_OK) {
+            return lua_error(state);
+        }
+        lua_rawgetp(state, LUA_REGISTRYINDEX, &kLibKey);
+        lua_rawgetp(state, LUA_REGISTRYINDEX, &kMissingKey);
+        lua_rawgetp(state, LUA_REGISTRYINDEX, &kBlankKey);
+        lua_rawgetp(state, LUA_REGISTRYINDEX, &kErrorsKey);
+        lua_rawgetp(state, LUA_REGISTRYINDEX, &kRangeMetaKey);
+        lua_call(state, 5, 0);
     }
-    lua_rawgetp(state, LUA_REGISTRYINDEX, &kLibKey);
-    lua_rawgetp(state, LUA_REGISTRYINDEX, &kMissingKey);
-    lua_rawgetp(state, LUA_REGISTRYINDEX, &kBlankKey);
-    lua_rawgetp(state, LUA_REGISTRYINDEX, &kErrorsKey);
-    lua_rawgetp(state, LUA_REGISTRYINDEX, &kRangeMetaKey);
-    lua_call(state, 5, 0);
 
     lua_rawgetp(state, LUA_REGISTRYINDEX, &kLibKey);
     const int lib = lua_gettop(state);
@@ -369,6 +383,11 @@ void Engine::pushValue(lua_State *state, const Value &value)
     case Value::Kind::Blank:
         lua_rawgetp(state, LUA_REGISTRYINDEX, &kBlankKey);
         break;
+    case Value::Kind::Text: {
+        const QByteArray bytes = value.text.toUtf8();
+        lua_pushlstring(state, bytes.constData(), static_cast<size_t>(bytes.size()));
+        break;
+    }
     case Value::Kind::Error: {
         lua_rawgetp(state, LUA_REGISTRYINDEX, &kLibKey);
         lua_getfield(state, -1, "__ERR");
@@ -419,6 +438,18 @@ void Engine::classify(lua_State *state, int index, bool failed)
     }
     case LUA_TBOOLEAN:
         pushOutcome(state, ResultNumber, lua_toboolean(state, index) ? 1.0 : 0.0, "", "");
+        return;
+    case LUA_TSTRING:
+        if (engine->m_allowTextResult) {
+            size_t len = 0;
+            const char *text = lua_tolstring(state, index, &len);
+            lua_pushinteger(state, ResultText);
+            lua_pushnumber(state, 0.0);
+            lua_pushliteral(state, "");
+            lua_pushlstring(state, text == nullptr ? "" : text, len);
+            return;
+        }
+        pushOutcome(state, ResultError, 0.0, "type", luaL_typename(state, index));
         return;
     case LUA_TNIL:
     case LUA_TNONE:
@@ -564,11 +595,15 @@ Value Engine::runProtected(int (*trampoline)(lua_State *), void *data)
         const int kind = static_cast<int>(lua_tointeger(m_state, -4));
         const double number = lua_tonumber(m_state, -3);
         const QString code = QString::fromUtf8(lua_tostring(m_state, -2));
-        const QString arg = QString::fromUtf8(lua_tostring(m_state, -1));
+        size_t argLen = 0;
+        const char *argRaw = lua_tolstring(m_state, -1, &argLen);
+        const QString arg = QString::fromUtf8(argRaw == nullptr ? "" : argRaw, static_cast<int>(argLen));
         if (kind == ResultError) {
             result = Value::makeError(errorMessage(code, arg));
         } else if (kind == ResultMissing) {
             result = Value::makeMissing();
+        } else if (kind == ResultText) {
+            result = Value::makeText(arg);
         } else {
             result = Value::makeNumber(number);
         }
@@ -688,6 +723,27 @@ QString Engine::errorMessage(const QString &code, const QString &arg) const
     }
     if (code == QLatin1String("avg0")) {
         return QObject::tr("AVERAGE 没有可平均的数。");
+    }
+    if (code == QLatin1String("log")) {
+        return QObject::tr("对数参数必须大于零且底数不能为 1。");
+    }
+    if (code == QLatin1String("trig")) {
+        return QObject::tr("反三角函数参数超出 [-1, 1]。");
+    }
+    if (code == QLatin1String("fact")) {
+        return QObject::tr("阶乘或组合数参数无效。");
+    }
+    if (code == QLatin1String("na")) {
+        return QObject::tr("未找到匹配项（#N/A）。");
+    }
+    if (code == QLatin1String("index")) {
+        return QObject::tr("行列索引超出区域范围。");
+    }
+    if (code == QLatin1String("subtotal")) {
+        return QObject::tr("SUBTOTAL 的汇总方式编号不支持。");
+    }
+    if (code == QLatin1String("ceilfloor")) {
+        return QObject::tr("CEILING / FLOOR 参数符号不一致或步长为零。");
     }
     if (code == QLatin1String("unknown")) {
         return QObject::tr("未知函数：%1").arg(arg);

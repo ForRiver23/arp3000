@@ -1,6 +1,8 @@
 #ifndef ARP_SYMBOLS_SYMBOL_KIND_INFO_H
 #define ARP_SYMBOLS_SYMBOL_KIND_INFO_H
 
+#include "arp/symbols/export.h"
+
 #include "arp/symbols/symbol_kind.h"
 
 #include <QList>
@@ -35,7 +37,7 @@ struct SymbolKindInfo
     SymbolKind baseKind = SymbolKindNone; // 横向图元对应的竖向种类（同一设备类型）；其余等于 kind
 };
 
-class SymbolKindTable
+class ARP_SYMBOLS_EXPORT SymbolKindTable
 {
 public:
     // 全部种类，顺序稳定，与 SYMBOLFILEINFO 的目录顺序一致。

@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CHART_STYLE_H
 #define ARP_CANVAS_CHART_STYLE_H
 
+#include "arp/canvas/export.h"
+
 #include <QColor>
 #include <QList>
 #include <QString>
@@ -60,23 +62,23 @@ struct ChartStyle {
 
 /* 某种曲线元件（GRAID 3001 实时、3002 历史、3003 统计）的缺省配置：
  * 标题、一条曲线、轴的范围和刻度。 */
-ChartStyle defaultChartStyle(qint64 graId);
+ARP_CANVAS_EXPORT ChartStyle defaultChartStyle(qint64 graId);
 /* 第 i 条曲线的缺省颜色（与运行曲线窗的曲线色一致）。 */
-QColor defaultCurveColor(int index);
+ARP_CANVAS_EXPORT QColor defaultCurveColor(int index);
 /* 曲线条数改了：多出来的按缺省补，少了的从后面去掉。 */
-void resizeCurves(ChartStyle *style, int count);
+ARP_CANVAS_EXPORT void resizeCurves(ChartStyle *style, int count);
 
 /* 曲线元件的种类：图表配置里记的；没有时按 GRAID（图元库拖出来的只有 GRAID）。
  * 不是曲线元件返回 None。 */
-ChartElementKind chartKindOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT ChartElementKind chartKindOf(const CanvasElement &element);
 /* 画图用的配置：配过的照用，没配过的按种类取缺省。 */
-ChartStyle chartStyleOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT ChartStyle chartStyleOf(const CanvasElement &element);
 
-void writeChartStyle(QDataStream &stream, const ChartStyle &style);
-void readChartStyle(QDataStream &stream, ChartStyle *style);
+ARP_CANVAS_EXPORT void writeChartStyle(QDataStream &stream, const ChartStyle &style);
+ARP_CANVAS_EXPORT void readChartStyle(QDataStream &stream, ChartStyle *style);
 
-bool operator==(const ChartCurve &a, const ChartCurve &b);
-bool operator==(const ChartStyle &a, const ChartStyle &b);
+ARP_CANVAS_EXPORT bool operator==(const ChartCurve &a, const ChartCurve &b);
+ARP_CANVAS_EXPORT bool operator==(const ChartStyle &a, const ChartStyle &b);
 inline bool operator!=(const ChartStyle &a, const ChartStyle &b) { return !(a == b); }
 
 }  // namespace canvas

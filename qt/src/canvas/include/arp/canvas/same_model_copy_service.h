@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_SAME_MODEL_COPY_SERVICE_H
 #define ARP_CANVAS_SAME_MODEL_COPY_SERVICE_H
 
+#include "arp/canvas/export.h"
+
 #include "canvas_scene_data.h"
 #include "element_decision.h"
 #include "equip_point_catalog.h"
@@ -68,7 +70,7 @@ inline int countMissingRemapRows(const QList<SameModelRemapRow> &rows)
     return missing;
 }
 
-class SameModelCopyService {
+class ARP_CANVAS_EXPORT SameModelCopyService {
 public:
     SameModelCopyService();
     explicit SameModelCopyService(const IEquipPointCatalog *catalog);

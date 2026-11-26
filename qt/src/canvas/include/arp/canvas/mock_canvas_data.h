@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_MOCK_CANVAS_DATA_H
 #define ARP_CANVAS_MOCK_CANVAS_DATA_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/symbols/symbol_kind.h"
 #include "canvas_document.h"
 #include "signal_point_records.h"
@@ -19,7 +21,7 @@ struct SampleJumpButton {
 };
 
 // 合成样例：测试光伏电站（合成样例，不对应任何现场站）。
-class MockCanvasData {
+class ARP_CANVAS_EXPORT MockCanvasData {
 public:
     static void fillSampleDocument(CanvasDocument *document);
     /* 样例画面的文件名。SIGNDATA 的挂牌按它匹配。 */

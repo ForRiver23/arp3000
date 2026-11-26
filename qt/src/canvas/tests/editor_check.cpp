@@ -1104,7 +1104,7 @@ void testTableFormat22() {
            QStringLiteral("行数改小去掉后面的信号"));
 
     // 第 21 版的画面：元素末尾没有表格这一段。用一个没配表格的元素造出来：去掉它末尾的
-    // 「有没有表格」标志，版本号改成 21。
+    // 「有没有表格」标志和第 23 版的图片（空的，4 字节），版本号改成 21。
     CanvasSceneData empty;
     empty.ensureDefaultLayers();
     CanvasSceneData one = empty;
@@ -1121,7 +1121,7 @@ void testTableFormat22() {
         ++diff;
     }
     const int tail = none.size() - diff - 1;
-    bytes.remove(bytes.size() - tail - 1, 1);
+    bytes.remove(bytes.size() - tail - 5, 5);
     bytes[7] = 21;
     CanvasSceneData v21;
     expect(v21.loadFromQtContent(bytes, &error) && v21.elements().size() == 1 &&

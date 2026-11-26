@@ -52,6 +52,17 @@ bool StudioRegistry::addPageFactory(const QString &keyPrefix, const PageFactory 
     return true;
 }
 
+void StudioRegistry::addFullCheck(int order, const FullCheckHook &hook) {
+    if (!hook) {
+        return;
+    }
+    CheckEntry entry;
+    entry.order = order;
+    entry.serial = m_fullChecks.size();
+    entry.hook = hook;
+    m_fullChecks.append(entry);
+}
+
 QList<NavigatorSection *> StudioRegistry::sections() const {
     QList<Entry> sorted = m_sections;
     std::stable_sort(sorted.begin(), sorted.end(), [](const Entry &a, const Entry &b) {
@@ -60,6 +71,18 @@ QList<NavigatorSection *> StudioRegistry::sections() const {
     QList<NavigatorSection *> result;
     for (int i = 0; i < sorted.size(); ++i) {
         result.append(sorted.at(i).section);
+    }
+    return result;
+}
+
+QList<FullCheckHook> StudioRegistry::fullChecks() const {
+    QList<CheckEntry> sorted = m_fullChecks;
+    std::stable_sort(sorted.begin(), sorted.end(), [](const CheckEntry &a, const CheckEntry &b) {
+        return a.order != b.order ? a.order < b.order : a.serial < b.serial;
+    });
+    QList<FullCheckHook> result;
+    for (int i = 0; i < sorted.size(); ++i) {
+        result.append(sorted.at(i).hook);
     }
     return result;
 }

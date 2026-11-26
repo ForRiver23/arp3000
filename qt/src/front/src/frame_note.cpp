@@ -132,6 +132,18 @@ int canFrameSize(const QByteArray& bytes, int pos)
     return (flags & 0x02) != 0 ? 7 : 7 + dlc;
 }
 
+int iec61850FrameSize(const QByteArray& bytes, int pos)
+{
+    if (byteAt(bytes, pos) != 0x03) {
+        return 0;
+    }
+    if (pos + 4 > bytes.size()) {
+        return -1;
+    }
+    const int length = u16Be(bytes, pos + 2);
+    return length >= 6 ? length : 0;
+}
+
 typedef int (*FrameSizeFn)(const QByteArray&, int);
 
 // 从 pos 起这一段的长度：能切出整帧时是帧长，切不开时是剩下的全部字节（尾部单独成一段）。
@@ -176,6 +188,8 @@ FrameSizeFn frameSizeOf(PortKind kind)
             return iec103FrameSize;
         case PortKind::Can:
             return canFrameSize;
+        case PortKind::Iec61850:
+            return iec61850FrameSize;
         default:
             return nullptr;
     }
@@ -401,6 +415,56 @@ FrameNote describeCan(const QByteArray& frame, bool sent)
     return note;
 }
 
+FrameNote describeIec61850(const QByteArray& frame, bool sent)
+{
+    FrameNote note;
+    const int size = frame.isEmpty() ? 0 : iec61850FrameSize(frame, 0);
+    if (size != frame.size() || size < 6) {
+        return note;
+    }
+    const int li = byteAt(frame, 4);
+    const int cotpEnd = 4 + li + 1;
+    if (li < 2 || cotpEnd > size) {
+        return note;
+    }
+    const int code = byteAt(frame, 5) & 0xF0;
+    note.parsed = true;
+    if (code == 0xE0) {
+        note.brief = QStringLiteral("61850 COTP CR");
+        note.category = kCatCommand;
+        return note;
+    }
+    if (code == 0xD0) {
+        note.brief = QStringLiteral("61850 COTP CC");
+        note.category = kCatSelfCheck;
+        return note;
+    }
+    if (code == 0x80) {
+        note.brief = QStringLiteral("61850 COTP DR");
+        return note;
+    }
+    if (code == 0xF0) {
+        if (cotpEnd < size) {
+            const int spdu = byteAt(frame, cotpEnd);
+            if (spdu == 0x0D) {
+                note.brief = QStringLiteral("61850 OSI CN/AARQ");
+                note.category = kCatCommand;
+                return note;
+            }
+            if (spdu == 0x0E) {
+                note.brief = QStringLiteral("61850 OSI AC/AARE");
+                note.category = kCatSelfCheck;
+                return note;
+            }
+        }
+        note.brief = QStringLiteral("61850 COTP DT LEN=%1").arg(size - cotpEnd);
+        note.category = sent ? kCatCommand : kCatYx;
+        return note;
+    }
+    note.parsed = false;
+    return note;
+}
+
 }  // namespace
 
 QVector<QByteArray> splitFrames(PortKind kind, const QByteArray& bytes)
@@ -438,6 +502,8 @@ FrameNote describeFrame(PortKind kind, const QByteArray& frame, bool sent)
             return describeIec103(frame);
         case PortKind::Can:
             return describeCan(frame, sent);
+        case PortKind::Iec61850:
+            return describeIec61850(frame, sent);
         default:
             break;
     }

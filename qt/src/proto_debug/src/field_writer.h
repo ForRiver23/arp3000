@@ -54,6 +54,7 @@ void parseIec103Fields(FieldWriter* writer, bool fromMaster);
 void parseModbusTcpFields(FieldWriter* writer, bool request);
 void parseModbusRtuFields(FieldWriter* writer, bool request);
 void parseCanFields(FieldWriter* writer);
+void parseIec61850Fields(FieldWriter* writer);
 
 }  // namespace proto_debug
 }  // namespace arp

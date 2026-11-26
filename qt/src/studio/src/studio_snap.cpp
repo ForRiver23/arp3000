@@ -16,8 +16,11 @@
 #include <QPair>
 #include <QDir>
 #include <QFileInfo>
+#include <QItemSelection>
+#include <QItemSelectionModel>
 #include <QPixmap>
 #include <QTabWidget>
+#include <QTableView>
 #include <QTextStream>
 #include <QToolBox>
 
@@ -38,14 +41,39 @@ void printError(const QString &text) {
 
 QSize logicalSize(const QSize &size) { return snapLogicalSize(size); }
 
+/* 截图里看得出表格的选中效果：网络配置整行选中第二行，间隔配置 Ctrl 选中 PT 变比一列的三格。 */
+void selectSampleCells(StudioWindow *window) {
+    ConfigPage *network = window->findPage(QStringLiteral("db.network"));
+    QTableView *nodes =
+        network != nullptr ? network->findChild<QTableView *>(QStringLiteral("grid.RTNODEINFO"))
+                           : nullptr;
+    if (nodes != nullptr && nodes->model()->rowCount() > 1) {
+        nodes->selectRow(1);
+    }
+    ConfigPage *bays = window->findPage(QStringLiteral("db.bays:1"));
+    QTableView *bayView =
+        bays != nullptr ? bays->findChild<QTableView *>(QStringLiteral("grid.CFGBAY")) : nullptr;
+    if (bayView != nullptr && bayView->model()->rowCount() > 3) {
+        QAbstractItemModel *model = bayView->model();
+        bayView->setCurrentIndex(model->index(1, 2));
+        QItemSelection cells(model->index(1, 2), model->index(3, 2));
+        bayView->selectionModel()->select(cells, QItemSelectionModel::ClearAndSelect);
+    }
+}
+
 /* 每类页开一个代表页。画面编辑页最后打开，整窗停在它上面，导航也切到图形组态。 */
 StudioWindow *openSamplePages(StudioApp *app, const QSize &size, QString *error) {
     const QStringList keys = QStringList()
-                             << QStringLiteral("db.unit:1") << QStringLiteral("db.units:1")
+                             << QStringLiteral("db.unit:1") << QStringLiteral("db.bays:1")
+                             << QStringLiteral("db.sites") << QStringLiteral("db.units:1")
                              << QStringLiteral("db.sys:client") << QStringLiteral("db.network")
-                             << QStringLiteral("seq.ticket:1") << QStringLiteral("comm.node:1")
+                             << QStringLiteral("seq.ticket:1") << QStringLiteral("comm.node:10")
                              << QStringLiteral("picture:1");
-    return openSampleWindow(app, size, keys, QStringLiteral("图形组态"), error);
+    StudioWindow *window = openSampleWindow(app, size, keys, QStringLiteral("图形组态"), error);
+    if (window != nullptr) {
+        selectSampleCells(window);
+    }
+    return window;
 }
 
 /* 画面页上几种图元的属性窗、断路器名称的文字属性窗和画面属性窗：断路器（设备）、遥测文本框

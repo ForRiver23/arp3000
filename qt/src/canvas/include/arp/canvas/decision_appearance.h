@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_DECISION_APPEARANCE_H
 #define ARP_CANVAS_DECISION_APPEARANCE_H
 
+#include "arp/canvas/export.h"
+
 #include "symbol_policy_records.h"
 
 #include <QColor>
@@ -22,7 +24,7 @@ struct DecisionPreviewStyle {
     bool usedMultistate = false;
 };
 
-DecisionPreviewStyle decisionPreviewStyle(const QList<SymbolGrpPolicyInfoRow> &policies,
+ARP_CANVAS_EXPORT DecisionPreviewStyle decisionPreviewStyle(const QList<SymbolGrpPolicyInfoRow> &policies,
                                           qint64 grpId,
                                           int previewState,
                                           qint64 fileIdOff,

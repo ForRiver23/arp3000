@@ -680,10 +680,13 @@ QVariant NodeGraphicsItem::itemChange(GraphicsItemChange change, const QVariant 
             case ItemZValueHasChanged:
                 nameLabel_->setZValue(zValue() + kLabelZOffset);
                 break;
-            case ItemFlagsHaveChanged:
-                nameLabel_->setFlag(ItemIsMovable, !runtime_ && (flags() & ItemIsMovable));
-                nameLabel_->setFlag(ItemIsSelectable, !runtime_ && (flags() & ItemIsSelectable));
+            case ItemFlagsHaveChanged: {
+                // 光字牌的字和牌子一体，不单独拖动、选中。
+                const bool own = !runtime_ && !nameLabel_->mergedWithSymbol();
+                nameLabel_->setFlag(ItemIsMovable, own && (flags() & ItemIsMovable));
+                nameLabel_->setFlag(ItemIsSelectable, own && (flags() & ItemIsSelectable));
                 break;
+            }
             default:
                 break;
         }

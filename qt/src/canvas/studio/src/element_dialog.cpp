@@ -20,6 +20,7 @@
 #include "color_swatch.h"
 #include "editor_scene.h"
 #include "equip_picker.h"
+#include "picture_panels.h"
 #include "signal_picker.h"
 #include "store_point_catalog.h"
 #include "table_config_panel.h"
@@ -31,6 +32,7 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFontComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -40,6 +42,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
 #include <QPlainTextEdit>
@@ -66,6 +69,8 @@ QString trDialog(const char *text) {
 }
 
 const int kStateCount = 4;
+/* 各状态表里放图符、颜色的一列至少这么多个平均字宽。 */
+const int kStateEffectChars = 18;
 const int kSlotCount = 3;
 
 // 电压等级下拉里「自动（按接线）」那一项的数据；其余项是千伏数，0 是「不着色」或「同高压侧」。
@@ -981,17 +986,27 @@ QGroupBox *ElementDialog::buildImageGroup(QWidget *parent) {
     QGroupBox *group = new QGroupBox(trDialog("图片"), parent);
     group->setObjectName(QStringLiteral("group.image"));
     QHBoxLayout *row = new QHBoxLayout(group);
+    // 图片原样存进画面（格式版本 23），框里只显示文件名；换图片重新选（用户 2026-11-25）。
+    m_imageData = m_element.style.imageData;
     m_image = new QLineEdit(m_element.style.imagePath, group);
+    m_image->setReadOnly(true);
     QPushButton *browse = new QPushButton(trDialog("选择…"), group);
     row->addWidget(new QLabel(trDialog("文件："), group));
     row->addWidget(m_image, 1);
     row->addWidget(browse);
     connect(browse, &QPushButton::clicked, this, [this]() {
-        const QString path = QFileDialog::getOpenFileName(
-            this, trDialog("选择图片"), QString(), trDialog("图片 (*.png *.jpg *.bmp *.svg)"));
-        if (!path.isEmpty()) {
-            m_image->setText(path);
+        const QString path =
+            QFileDialog::getOpenFileName(this, trDialog("选择图片"), QString(), pictureFileFilter());
+        QByteArray bytes;
+        if (path.isEmpty()) {
+            return;
         }
+        if (!readPictureFile(path, &bytes, nullptr)) {
+            QMessageBox::warning(this, trDialog("选择图片"), trDialog("读不出这个文件里的图片。"));
+            return;
+        }
+        m_imageData = bytes;
+        m_image->setText(QFileInfo(path).fileName());
     });
     return group;
 }
@@ -1125,8 +1140,6 @@ QWidget *ElementDialog::buildDecisionTab(PropertyTab tab) {
         headers << trDialog("显示");
     }
     table->setHorizontalHeaderLabels(headers);
-    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）。
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     statesLayout->addWidget(table);
     if (tab == PropertyTab::ColorDecision && m_profile.switchKind) {
         table->setToolTip(trDialog("开关的颜色由分合位置决定（红合绿分），这里只能设显示与否。"));
@@ -1204,6 +1217,7 @@ QWidget *ElementDialog::buildDecisionTab(PropertyTab tab) {
             m_statesTouched = true;
         });
     }
+    fitStateColumns(table);
     // 表高正好放下四个状态，不留空白。
     table->setFixedHeight(table->horizontalHeader()->sizeHint().height() +
                           table->verticalHeader()->defaultSectionSize() * kStateCount +
@@ -1211,6 +1225,24 @@ QWidget *ElementDialog::buildDecisionTab(PropertyTab tab) {
     table->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_stateTables.append(table);
     return page;
+}
+
+/* 各状态表的列宽（用户 2026-11-25「列宽注意」，照 NS3000 决策表各列都宽绰）：放图符、颜色的第一列至少
+ * kStateEffectChars 个字宽，下拉框、色块按钮里的字和箭头不挤；勾选的一列按表头。表格右边多出来的宽度留空
+ * （用户 2026-11-17）。 */
+void ElementDialog::fitStateColumns(QTableWidget *table) {
+    QHeaderView *header = table->horizontalHeader();
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setStretchLastSection(false);
+    const QAbstractItemView *items = table;
+    const int chars = table->fontMetrics().averageCharWidth();
+    for (int c = 0; c < table->columnCount(); ++c) {
+        int want = qMax(header->sectionSizeHint(c), items->sizeHintForColumn(c));
+        if (c == 0 && table->columnCount() > 0) {
+            want = qMax(want, chars * kStateEffectChars);
+        }
+        header->resizeSection(c, want);
+    }
 }
 
 void ElementDialog::refreshStates() {
@@ -1539,6 +1571,23 @@ void ElementDialog::pickEquip() {
         const qint64 equipId = picker->selectedEquip();
         if (equipId > 0) {
             m_element.equipId = equipId;
+            // 图元还没关联点、设备有位置遥信（CFGEQUIP.STATEYXID）时一并带出，名称空着时带出设备名。
+            const arp::studio::StudioStore *store = m_context->store();
+            const int row = store->findRow(QStringLiteral("CFGEQUIP"), QStringLiteral("EQUIPID"),
+                                           QString::number(equipId));
+            const qint64 stateYx =
+                row < 0 ? 0
+                        : store->cell(QStringLiteral("CFGEQUIP"), row, QStringLiteral("STATEYXID"))
+                              .toLongLong();
+            QString reason;
+            if (!m_hasBinding && stateYx > 0) {
+                link(LinkSlot::Primary, PointTableKind::RtDigital, stateYx, &reason);
+            }
+            if (m_name != nullptr && m_name->text().trimmed().isEmpty() && row >= 0) {
+                m_name->setText(
+                    store->cell(QStringLiteral("CFGEQUIP"), row, QStringLiteral("EQUIPNAME"))
+                        .trimmed());
+            }
             showEquip();
         }
     });
@@ -1704,6 +1753,7 @@ void ElementDialog::collect() {
     }
     if (m_image != nullptr) {
         m_element.style.imagePath = m_image->text().trimmed();
+        m_element.style.imageData = m_imageData;
     }
     if (m_netModel != nullptr) {
         m_element.netModel = m_netModel->text().trimmed();

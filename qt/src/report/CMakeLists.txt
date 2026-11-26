@@ -41,6 +41,10 @@ add_library(arp_report STATIC
     src/report_repository.cpp
     src/report_run_engine.cpp
     src/report_signal_mapper.cpp
+    src/report_stat_engine.cpp
+    src/report_stat_engine.h
+    src/report_workbook_codec.cpp
+    src/report_workbook_codec.h
     src/signal_picker_dialog.cpp
     src/signal_picker_dialog.h
     include/arp/report/report_archive.h

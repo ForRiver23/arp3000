@@ -1,6 +1,8 @@
 #ifndef ARP_PROTO_DEBUG_FRAME_FIELDS_H
 #define ARP_PROTO_DEBUG_FRAME_FIELDS_H
 
+#include "arp/proto_debug/export.h"
+
 #include "arp/proto_debug/monitor_types.h"
 
 #include <QByteArray>
@@ -22,11 +24,12 @@ const qint64 kProtocolIdModbusTcp = 502;
 const qint64 kProtocolIdModbusRtu = 3;
 const qint64 kProtocolIdIec103 = 103;
 const qint64 kProtocolIdCan = 5;
+const qint64 kProtocolIdIec61850 = 61850;
 
 // 能逐字段解析的规约。前置现在没有 CDT 的端口通道，没有这种报文。
-enum class FrameProtocol { Unknown, Iec104, Iec103, ModbusTcp, ModbusRtu, Can };
+enum class FrameProtocol { Unknown, Iec104, Iec103, ModbusTcp, ModbusRtu, Can, Iec61850 };
 
-FrameProtocol frameProtocolOf(qint64 protocolId);
+ARP_PROTO_DEBUG_EXPORT FrameProtocol frameProtocolOf(qint64 protocolId);
 
 // 解析树的一项。level 从 0 起，子项比父项大 1；offset、length 是在原文里的字节位置。
 struct FrameField {
@@ -48,10 +51,10 @@ struct FrameFields {
 };
 
 // fromMaster：这一帧是主站发出的（Modbus 据此分请求和应答，IEC 103 据此分启动站和从动站）。
-FrameFields parseFrameFields(FrameProtocol protocol, const QByteArray& frame, bool fromMaster);
+ARP_PROTO_DEBUG_EXPORT FrameFields parseFrameFields(FrameProtocol protocol, const QByteArray& frame, bool fromMaster);
 
 // 按记录的规约编号解析。前置是主站：本端发出的（kDirSend）按主站发出处理。
-FrameFields parseRecordFields(const DebugRecord& record);
+ARP_PROTO_DEBUG_EXPORT FrameFields parseRecordFields(const DebugRecord& record);
 
 }  // namespace proto_debug
 }  // namespace arp

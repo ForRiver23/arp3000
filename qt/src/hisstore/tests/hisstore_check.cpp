@@ -12,6 +12,7 @@
  * 夹具全部是合成数据。返回 0 表示通过。
  */
 
+#include "arp/core/service_launch.h"
 #include "arp/hisstore/curve_codec.h"
 #include "arp/hisstore/day_record.h"
 
@@ -240,7 +241,10 @@ void stopHost(QProcess *host) {
 bool runToEnd(const QString &exe, const QStringList &args, QString *output, QString *error) {
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);
-    process.start(exe, args);
+    QString launchProg;
+    QStringList launchArgs;
+    arp::core::resolveServiceLaunch(exe, args, &launchProg, &launchArgs);
+    process.start(launchProg, launchArgs);
     if (!process.waitForStarted(kStartTimeoutMs)) {
         *error = QStringLiteral("无法启动 %1").arg(exe);
         return false;
@@ -577,12 +581,20 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
 
     const QString instance = uniqueInstance();
     QProcess rtdbProcess;
-    rtdbProcess.start(rtdbExe,
-                      QStringList() << QStringLiteral("--instance") << instance
-                                    << QStringLiteral("--analog") << QStringLiteral("16")
-                                    << QStringLiteral("--digital") << QStringLiteral("16")
-                                    << QStringLiteral("--power") << QStringLiteral("8")
-                                    << QStringLiteral("--run-for-ms") << QStringLiteral("120000"));
+    QString rtdbProg;
+    QStringList rtdbArgs;
+    arp::core::resolveServiceLaunch(rtdbExe,
+                                    QStringList() << QStringLiteral("--instance") << instance
+                                                  << QStringLiteral("--analog")
+                                                  << QStringLiteral("16")
+                                                  << QStringLiteral("--digital")
+                                                  << QStringLiteral("16")
+                                                  << QStringLiteral("--power")
+                                                  << QStringLiteral("8")
+                                                  << QStringLiteral("--run-for-ms")
+                                                  << QStringLiteral("120000"),
+                                    &rtdbProg, &rtdbArgs);
+    rtdbProcess.start(rtdbProg, rtdbArgs);
     if (!rtdbProcess.waitForStarted(kStartTimeoutMs)) {
         return fail(QStringLiteral("无法启动 %1").arg(rtdbExe));
     }

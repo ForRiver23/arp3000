@@ -1,14 +1,19 @@
 #ifndef ARP_STUDIO_RECORD_GRID_H
 #define ARP_STUDIO_RECORD_GRID_H
 
+#include "arp/studio/export.h"
+
 #include <QByteArray>
 #include <QHash>
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 #include <QWidget>
 
 #include <functional>
+
+#include "arp/studio/param_spec.h"
 
 class QComboBox;
 class QLabel;
@@ -27,7 +32,7 @@ class RecordModel;
  * 一张点表的表格：上面是筛选（列 + 关键字），下面是可排序的表格，右上角是行数。
  * 增、删、改、复制行都经撤销栈；保存由所在的页统一做。
  */
-class RecordGrid : public QWidget {
+class ARP_STUDIO_CORE_EXPORT RecordGrid : public QWidget {
     Q_OBJECT
 public:
     RecordGrid(RecordBuffer *buffer, QUndoStack *undo, QWidget *parent = nullptr);
@@ -39,6 +44,14 @@ public:
     void setEditable(bool editable);
     /* 新增行时的缺省列值，例如装置页给 UNITID、SITEID、BAYID。 */
     void setRowDefaults(const QHash<QString, QString> &defaults);
+    /* 按选项显示、下拉编辑的列：provider
+     * 在建表时和库里有变化时重算（选项随数据变，例如本间隔的一次设备）。 */
+    typedef std::function<QVector<ParamChoice>()> ChoiceProvider;
+    void setColumnChoices(const QString &column, const ChoiceProvider &provider);
+    void refreshChoices();
+    /* 能不能在这张表里直接新增、复制行（端口上的装置不能：直接加的装置没有点表）。 */
+    void setAllowAdd(bool allow);
+    bool allowAdd() const;
     /* 只列这几列（原列名，按给出的顺序），titles 按原列名另给列标题；列宽随后按内容。 */
     void setColumns(const QStringList &columns, const QHash<QString, QString> &titles);
 
@@ -97,8 +110,10 @@ private:
     QLineEdit *m_filterText;
     QLabel *m_count;
     QHash<QString, QString> m_defaults;
+    QHash<QString, ChoiceProvider> m_choiceProviders;
     /* 只列几列的表（setColumns）列宽按内容，模型重置后再量一次。 */
     bool m_fitColumns;
+    bool m_allowAdd;
 };
 
 }  // namespace studio

@@ -1,6 +1,8 @@
 #ifndef ARP_REALTIME_MANUAL_PORT_H
 #define ARP_REALTIME_MANUAL_PORT_H
 
+#include "arp/realtime/export.h"
+
 #include <QHash>
 #include <QString>
 
@@ -16,7 +18,7 @@ namespace realtime {
  * 动作：1 置数、2 取消置数、3 封锁、4 解除封锁（与实时库的 ManualAction 一致）。
  * 遥信的置数值：0 分、1 合、2 不定。
  */
-class ManualPort {
+class ARP_REALTIME_EXPORT ManualPort {
 public:
     virtual ~ManualPort()
     {

@@ -15,7 +15,7 @@ endif()
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
-add_library(arp_protocol
+add_library(arp_protocol SHARED
     src/session.cpp
     src/port_link.cpp
     src/dual_net.cpp
@@ -28,6 +28,10 @@ add_library(arp_protocol
     src/modbus_rtu_session.cpp
     src/modbus_tcp_session.cpp
     src/can_session.cpp
+    src/ber_codec.cpp
+    src/osi_tpkt.cpp
+    src/mms_pdu.cpp
+    src/iec61850_session.cpp
 )
 
 target_include_directories(arp_protocol
@@ -38,6 +42,7 @@ target_include_directories(arp_protocol
 target_link_libraries(arp_protocol PUBLIC Qt5::Core)
 
 arp_target_defaults(arp_protocol EXTRA_WARNINGS -Werror)
+arp_shared_export(arp_protocol ARP_PROTOCOL)
 
 target_compile_definitions(arp_protocol
     PRIVATE
@@ -84,4 +89,10 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(arp_protocol_link_check PRIVATE arp_protocol arp_core)
     arp_target_defaults(arp_protocol_link_check EXTRA_WARNINGS -Werror)
     add_test(NAME protocol_link COMMAND arp_protocol_link_check)
+
+    # IEC 61850 BER/OSI/MMS 编解码与状态机向量自检。
+    add_executable(arp_protocol_iec61850_vectors_check tests/iec61850_vectors_check.cpp)
+    target_link_libraries(arp_protocol_iec61850_vectors_check PRIVATE arp_protocol arp_core)
+    arp_target_defaults(arp_protocol_iec61850_vectors_check EXTRA_WARNINGS -Werror)
+    add_test(NAME protocol_iec61850_vectors COMMAND arp_protocol_iec61850_vectors_check)
 endif()

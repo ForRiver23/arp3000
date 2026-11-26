@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_SLD_BINDING_H
 #define ARP_CANVAS_SLD_BINDING_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/analog_text.h"
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/decision_policy_codec.h"
@@ -13,7 +15,7 @@ namespace arp {
 namespace canvas {
 
 /* 实时库中点的补充信息：来自 RTDIGITAL、RTANALOG 与策略表，由调用方装入。 */
-struct DigitalPointInfo {
+struct ARP_CANVAS_EXPORT DigitalPointInfo {
     DigitalPointInfo();
 
     qint64 pointType;
@@ -21,7 +23,7 @@ struct DigitalPointInfo {
     qint64 openPointId;
 };
 
-struct AnalogLimits {
+struct ARP_CANVAS_EXPORT AnalogLimits {
     AnalogLimits();
 
     bool hasTop;
@@ -33,7 +35,7 @@ struct AnalogLimits {
 };
 
 /* 挂牌标志（SIGNDATA 中本画面、未停用的行）。坐标是挂牌在画面上的位置。 */
-struct TagMark {
+struct ARP_CANVAS_EXPORT TagMark {
     TagMark();
 
     double x;
@@ -106,7 +108,7 @@ enum class RuntimeKind {
 };
 
 /* 一个图元在运行时要读哪些点、用哪套策略。画面进入时编译一次。 */
-struct ElementBinding {
+struct ARP_CANVAS_EXPORT ElementBinding {
     ElementBinding();
 
     QString elementId;
@@ -141,7 +143,7 @@ struct ElementBinding {
 };
 
 /* 把画面内容编译成绑定表。图形种类 1、2、3（断路器、隔离开关、接地刀闸）为开关类。 */
-QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const RuntimeCatalog &catalog);
+ARP_CANVAS_EXPORT QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const RuntimeCatalog &catalog);
 
 } // namespace canvas
 } // namespace arp

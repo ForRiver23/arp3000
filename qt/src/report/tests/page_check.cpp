@@ -198,9 +198,26 @@ void runChecks(ReportPage *page, arp::db::Database *db)
                && page->pageTitle() == QStringLiteral("复制日报"),
            QStringLiteral("另存为得到第二张报表"));
 
-    expect(model->setData(model->index(0, 2), QString(60, QChar(0x5b57))), QStringLiteral("写一段 60 字的表头"));
-    expect(!page->saveReport(&error) && error.contains(QStringLiteral("最多 50 个字")) && page->isModified(),
-           QStringLiteral("超长内容拒绝保存，仍是未保存"));
+    /* 超 50 字符的公式经 REPORTFILEINFOU 可保存并完整读回，合并单元格和清空绑定同步生效。 */
+    const QString longFormula = QStringLiteral(
+        "=IF(ISNUMBER(B2), ROUND(SUM(B2:B25)/COUNT(B2:B25), 2), \"*\")");
+    expect(longFormula.size() > 50 && model->setData(model->index(0, 3), longFormula),
+           QStringLiteral("写入超过 50 字符的公式"));
+    expect(page->mergeSelection(QRect(0, 0, 2, 1)), QStringLiteral("合并 A1:B1"));
+    expect(page->saveReport(&error), QStringLiteral("含长公式与合并格的报表保存成功：") + error);
+    expect(page->openReport(2, &error) && page->document()->cellAt(0, 3).formula == longFormula
+               && page->document()->spanAt(0, 0).colSpan == 2,
+           QStringLiteral("重开后完整还原长公式与合并格"));
+    page->setEditMode();
+    expect(page->unmergeSelection(QRect(0, 0, 2, 1)) && page->document()->mergedRanges().isEmpty(),
+           QStringLiteral("拆分合并格"));
+    expect(page->clearSelectionBindings(QRect(3, 0, 1, 1)) == 1
+               && page->document()->cellAt(0, 3).formula.isEmpty(),
+           QStringLiteral("批量清空选区绑定"));
+    page->document()->meta().REPORTNAME = QStringLiteral("   ");
+    expect(!page->saveReport(&error) && page->isModified(),
+           QStringLiteral("空报表名拒绝保存，仍是未保存"));
+    page->document()->meta().REPORTNAME = QStringLiteral("复制日报");
     expect(page->deleteReport(&error), QStringLiteral("删除：") + error);
     expect(page->reportList().size() == 1 && page->reportList().first().REPORTID == 1,
            QStringLiteral("删除后清单只剩第一张"));

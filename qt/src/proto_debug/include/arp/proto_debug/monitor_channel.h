@@ -1,6 +1,8 @@
 #ifndef ARP_PROTO_DEBUG_MONITOR_CHANNEL_H
 #define ARP_PROTO_DEBUG_MONITOR_CHANNEL_H
 
+#include "arp/proto_debug/export.h"
+
 #include "arp/proto_debug/monitor_types.h"
 
 #include <QByteArray>
@@ -22,19 +24,19 @@ const int kMaxWireRecordBytes = 1024 * 1024;
 
 // 按实时库实例名取通道名：同一实例的前置进程和报文监视页用同一个名字。
 // 自检的实例名每次运行唯一，通道名也就唯一。
-QString monitorChannelName(const QString& instanceName);
+ARP_PROTO_DEBUG_EXPORT QString monitorChannelName(const QString& instanceName);
 
-QByteArray encodeRecord(const DebugRecord& record);
+ARP_PROTO_DEBUG_EXPORT QByteArray encodeRecord(const DebugRecord& record);
 // 失败时 record 不变。成功时补齐十六进制原文。
-bool decodeRecord(const QByteArray& bytes, DebugRecord* record);
+ARP_PROTO_DEBUG_EXPORT bool decodeRecord(const QByteArray& bytes, DebugRecord* record);
 
 // 带 4 字节长度头的一帧，直接写到套接字。
-QByteArray frameRecord(const DebugRecord& record);
+ARP_PROTO_DEBUG_EXPORT QByteArray frameRecord(const DebugRecord& record);
 
-QByteArray encodePortStatus(const PortStatus& status);
+ARP_PROTO_DEBUG_EXPORT QByteArray encodePortStatus(const PortStatus& status);
 // 失败时 status 不变。
-bool decodePortStatus(const QByteArray& bytes, PortStatus* status);
-QByteArray framePortStatus(const PortStatus& status);
+ARP_PROTO_DEBUG_EXPORT bool decodePortStatus(const QByteArray& bytes, PortStatus* status);
+ARP_PROTO_DEBUG_EXPORT QByteArray framePortStatus(const PortStatus& status);
 
 }  // namespace proto_debug
 }  // namespace arp

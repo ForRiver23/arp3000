@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_PICTURE_PAGE_H
 #define ARP_CANVAS_PICTURE_PAGE_H
 
+#include "arp/canvas/studio_export.h"
+
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/element_decision.h"
 #include "arp/canvas/scene_edit.h"
@@ -46,7 +48,7 @@ class StorePointCatalog;
  * 关联可以从左侧「信号」页签把点拖到图元上，也可以在属性窗里「数据库链接」。
  * 保存时写 PICFILEINFO.QTCONTENT 并自动做关联检查。
  */
-class PicturePage : public arp::studio::ConfigPage {
+class ARP_CANVAS_STUDIO_EXPORT PicturePage : public arp::studio::ConfigPage {
     Q_OBJECT
 public:
     PicturePage(qint64 picId, arp::studio::StudioContext *context, QWidget *parent = nullptr);
@@ -98,6 +100,9 @@ public:
                   const QString &targetId);
     /* 插入一个基本图形或图元，放在 scenePos（吸附到网格）。返回新图元 id。 */
     QString insertShape(const QString &shape, const QPointF &scenePos);
+    /* 插入图片元件：path 里的图片原样存进画面，按原大（太大时按比例缩小）放在 scenePos。读不出图片时
+     * 提示并返回空。插入菜单的「图片」先选文件再调它。 */
+    QString insertImage(const QString &path, const QPointF &scenePos);
     /* 选中的图元存成模板，返回模板的 GRAID；没成功返回 0 并写到信息输出。 */
     qint64 saveSelectionAsTemplate(const QString &name);
     /* Ctrl+D：选中的图元原地复制一份（往右下错开一格），返回新图元号。 */

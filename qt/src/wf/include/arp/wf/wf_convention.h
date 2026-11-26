@@ -1,6 +1,8 @@
 #ifndef ARP_WF_WF_CONVENTION_H
 #define ARP_WF_WF_CONVENTION_H
 
+#include "arp/wf/export.h"
+
 #include <QString>
 #include <QtGlobal>
 
@@ -23,7 +25,7 @@ const qint64 kWfTypeDevice = 2;      // 独立五防装置：向五防机请求�
 // Unknown：有五防但 WFTYPE 不认识。校验一律按「五防不可用」不通过，不放过。
 enum class WfMode { None, Integrated, Device, Unknown };
 
-WfMode wfModeOf(qint64 ISWFEXIST, qint64 WFTYPE);
+ARP_WF_EXPORT WfMode wfModeOf(qint64 ISWFEXIST, qint64 WFTYPE);
 
 // ---- 遥控与五防：查不查、是否允许下发 ----
 //
@@ -41,14 +43,14 @@ WfMode wfModeOf(qint64 ISWFEXIST, qint64 WFTYPE);
 //  4. 允许下发的遥控命令照实带 wfResult（rtdb 命令记录的 wfResult），scada 按同一规则再判一次。
 
 // 不查五防：ISWFEXIST 为 0，或该遥控 NEEDWFCHECK 为 0。
-bool controlSkipsWf(qint64 ISWFEXIST, qint64 NEEDWFCHECK);
+ARP_WF_EXPORT bool controlSkipsWf(qint64 ISWFEXIST, qint64 NEEDWFCHECK);
 
 // 五防闭锁投入：SYSINFOTABLE.WFLOCK 非 0。
-bool wfLockOn(qint64 WFLOCK);
+ARP_WF_EXPORT bool wfLockOn(qint64 WFLOCK);
 
 // RTCONTROL.WFINVALIDYK 非 0：闭锁投入时，五防不可用仍允许该遥控（用户 2026-11-14 确认；
 // 与 arp_model 的字段注释、scada 的 rejectReason 一致）。平时照样要五防通过。
-bool controlAllowedWhenWfUnavailable(qint64 WFINVALIDYK);
+ARP_WF_EXPORT bool controlAllowedWhenWfUnavailable(qint64 WFINVALIDYK);
 
 // 是否允许下发及其缘由。
 enum class Permit {
@@ -61,8 +63,8 @@ enum class Permit {
 
 // 一个要校验的遥控（第 2、3 条）：按闭锁、WFINVALIDYK 和 wfResult 定是否允许下发。
 // wfResult 不是 1、2、3（如要校验却没有结果）时按不通过处理。
-Permit permitOf(qint64 WFLOCK, qint64 WFINVALIDYK, qint64 wfResult);
-bool permitAllows(Permit permit);
+ARP_WF_EXPORT Permit permitOf(qint64 WFLOCK, qint64 WFINVALIDYK, qint64 wfResult);
+ARP_WF_EXPORT bool permitAllows(Permit permit);
 
 // ---- 命令里的五防结果 ----
 
@@ -83,15 +85,15 @@ const qint64 kOperTypeClose = 1;
 
 // 操作完成后状态遥信的值：分为 0、合为 1（scada records.h 的 yx_value）。其他 OPERTYPE 没有目标值，
 // 返回假。
-bool targetPositionOf(qint64 OPERTYPE, double *value);
+ARP_WF_EXPORT bool targetPositionOf(qint64 OPERTYPE, double *value);
 
 // ---- 规则 ----
 
 // CFGWFRULE.VALID：非 0 为有效。
-bool ruleValid(qint64 VALID);
+ARP_WF_EXPORT bool ruleValid(qint64 VALID);
 
 // CFGWFRULE.RULETYPE：规则管哪种操作。暂定与 OPERTYPE 同值（0 分闸条件、1 合闸条件），待现场确认。
-qint64 ruleTypeOf(qint64 OPERTYPE);
+ARP_WF_EXPORT qint64 ruleTypeOf(qint64 OPERTYPE);
 
 // 一次操作要校验的规则（待现场确认）：
 //  - RTCONTROL.TRIPRULEID（分）、CLOSERULEID（合）大于 0 时，指向 CFGWFRULE.RULEID；
@@ -123,7 +125,7 @@ const qint64 kHostCommNet = 1;
 // （0 无、1 奇、2 偶）。待现场确认。
 // 串口号到系统设备名：Windows 为 COMn；其他平台为 ttyS(n-1)。WFHOSTCFG.COMNAME 非空时用它。
 // 待现场确认。
-QString serialDeviceNameOf(qint64 comNo);
+ARP_WF_EXPORT QString serialDeviceNameOf(qint64 comNo);
 
 // 等五防装置应答的时间。原系统的取值未知，暂定 5 秒。
 const int kDeviceAnswerTimeoutMs = 5000;
@@ -204,7 +206,7 @@ const int kControlResultTimeoutMs = 30000;
 const int kPositionTimeoutMs = 15000;
 
 // 按 UTF-8 字节截断文字，不截断半个字。
-QString fitUtf8(const QString &text, int maxBytes);
+ARP_WF_EXPORT QString fitUtf8(const QString &text, int maxBytes);
 
 }  // namespace wf
 }  // namespace arp

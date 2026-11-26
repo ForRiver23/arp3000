@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CANVAS_SCENE_DATA_H
 #define ARP_CANVAS_CANVAS_SCENE_DATA_H
 
+#include "arp/canvas/export.h"
+
 #include "chart_schema_records.h"
 #include "element_decision.h"
 #include "point_binding.h"
@@ -44,7 +46,10 @@ struct ShapeStyle {
     // 见 control_action.h）。
     int linkType = 0;
     int systemFunction = 0;
-    QString imagePath;       // 图片文件名
+    QString imagePath;       // 图片文件名（只给属性窗显示）
+    // 图片元件导入的图片：文件原样存在画面内容里（格式版本 23 起），换了机器、文件挪了都照样画；
+    // 用户 2026-11-25「图片现有为虚假元件并非从本机导入图片到界面」。
+    QByteArray imageData;
     qreal startAngle = 0.0;  // 圆弧起始角，度
     qreal spanAngle = 90.0;  // 圆弧张角，度
     // 数值量的前缀、后缀和符号（格式版本 11 起）：showPlus 正数前加「+」，showMinus 负数显示「-」
@@ -183,7 +188,7 @@ struct CanvasElement {
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */
-QString shapeKindOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT QString shapeKindOf(const CanvasElement &element);
 
 struct CanvasWire {
     QString id;
@@ -199,7 +204,7 @@ struct CanvasWire {
     QColor color;
 };
 
-class CanvasSceneData {
+class ARP_CANVAS_EXPORT CanvasSceneData {
 public:
     CanvasSceneData();
 

@@ -109,6 +109,8 @@ public:
     /* 人工操作的说明（谁、什么时候起），信息卡上用；运行程序按 scada 的本机记录给。 */
     void setManualNoteLookup(
         const std::function<QString(const arp::canvas::ElementInfo &)> &lookup);
+    /* 「人工置数…」输入框的缺省值：图元关联的点现在的值（遥测的实测值、遥信的状态），读不到时返回假。 */
+    void setCurrentValueLookup(const std::function<bool(const QString &, double *)> &lookup);
     /* 图元在画面上的图元项，自检用；没有时为 nullptr。 */
     arp::canvas::NodeGraphicsItem *nodeOf(const QString &elementId) const;
     bool offlineNoticeVisible() const;
@@ -186,6 +188,7 @@ private:
     QPoint m_hoverPos;
     bool m_manualAllowed;
     std::function<QString(const arp::canvas::ElementInfo &)> m_manualNoteLookup;
+    std::function<bool(const QString &, double *)> m_currentValue;
     std::function<void(QMenu *, const QString &)> m_extraMenu;
     std::function<void(QMenu *)> m_blankMenu;
     // 没有画面可显示时盖在画面区上的提示（库里没有画面、画面没存过）。

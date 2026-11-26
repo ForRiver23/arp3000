@@ -2,7 +2,8 @@
 ; 仓库里不放 launcher.ini 本身，现场的地址、站名不进仓库。
 ;
 ; 段名就是进程名：只允许字母、数字、下划线。
-; program   可执行文件名（在 arp_launcher 同目录或 PATH 里找），或绝对路径。autostart=false 时可以留空。
+; program   可执行文件名（在 arp_launcher 同目录或 PATH 里找），或绝对路径；与 module 二选一。
+; module    后台服务插件名（如 arp_mod_front，在 bin/modules/ 下找），由统一宿主 arp_service 独立进程加载。
 ; args      命令行参数，空格分隔。相对路径相对 workdir 解析。
 ; depends   依赖的进程名，逗号分隔。依赖的进程就绪后，本进程才启动。
 ; autostart 是否由 arp_launcher 自动拉起。自启动进程不能依赖非自启动进程。
@@ -35,14 +36,14 @@ autostart=false
 ; 连不上配置库时用够一般厂站的缺省容量；用了多大容量写在启动输出里（启动器日志可见）。
 ; 数点数要连库，就绪行可能晚于 1 秒，ready_ms 放宽到 30 秒：打出 ARP_READY 就算就绪，不会真等这么久。
 [arp_rtdbmng]
-program=arp_rtdbmng
+module=arp_mod_rtdbmng
 args=--instance main --db-config conf/database.ini
 restart_limit=5
 ready_ms=30000
 
 ; 前置通讯：读 conf/front.ini（现场提供），结果写入实时库。
 [arp_front]
-program=arp_front
+module=arp_mod_front
 args=--instance main --config conf/front.ini
 depends=arp_rtdbmng
 restart_limit=5
@@ -50,7 +51,7 @@ ready_ms=1000
 
 ; 历史存储：写 HTDAYSTORE_DATA 等历史表，用数据库连接配置。
 [arp_hisstore]
-program=arp_hisstore
+module=arp_mod_hisstore
 args=--instance main --db-config conf/database.ini
 depends=arp_rtdbmng
 restart_limit=5
@@ -58,7 +59,7 @@ ready_ms=1000
 
 ; SCADA 进程：消费实时库的遥信、SOE、遥测，写 HTCOSLOG、HTSOELOG 等事件表（库表对应见 qt/src/scada/README.md）。
 [arp_scada]
-program=arp_scada
+module=arp_mod_scada
 args=--instance main --db-config conf/database.ini
 depends=arp_rtdbmng,arp_front
 restart_limit=5
@@ -66,7 +67,7 @@ ready_ms=1000
 
 ; 实时计算：按 RTCALCULATION 的表达式周期求计算量，结果写回实时库的计算点。
 [arp_rtcalc]
-program=arp_rtcalc
+module=arp_mod_rtcalc
 args=--instance main --db-config conf/database.ini
 depends=arp_rtdbmng
 restart_limit=5
@@ -75,7 +76,7 @@ ready_ms=1000
 ; 主备节点：双机部署时才用。节点的 A、B 网地址、主备偏好都从配置库的节点表（RTNODEINFO）读，
 ; 这里只给本机在节点表里的名字。双机部署时把 --name 改成本机的 NODENAME，autostart 改为 true。
 [arp_standby]
-program=arp_standby
+module=arp_mod_standby
 args=--instance main --name <本机节点名> --db-config conf/database.ini
 depends=arp_rtdbmng
 autostart=false
@@ -85,7 +86,7 @@ ready_ms=3000
 
 ; 告警声音：arp_client 经本地套接字发命令。没有声卡时只记日志。
 [arp_soundplay]
-program=arp_soundplay
+module=arp_mod_soundplay
 args=--instance main
 optional=true
 restart_limit=5

@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_SCENE_EDITOR_H
 #define ARP_CANVAS_SCENE_EDITOR_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/element_decision.h"
 #include "arp/canvas/scene_edit.h"
@@ -18,7 +20,7 @@ namespace canvas {
 
 /* 画布编辑器：所有修改都经过这里，每次修改入一条撤销记录。
  * 修改没有改动任何内容时（锁定的图元、重复的设置）不入栈，撤销栈保持原样。 */
-class SceneEditor : public QObject {
+class ARP_CANVAS_EXPORT SceneEditor : public QObject {
     Q_OBJECT
 
 public:

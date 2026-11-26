@@ -9,7 +9,6 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
-class QListWidget;
 class QPushButton;
 
 namespace arp {
@@ -22,6 +21,7 @@ namespace dbmaint {
 /*
  * 数据库维护「配置库导出」页：单表表格文件（可在表格软件里编辑），或数据包（按类别、按厂站、
  * 模板，含二进制内容，用来在系统之间搬配置）。做法见 archive/README.md。
+ * 表单只显示当前方式要填的几行（单表选内容，按类别勾类别，按厂站选厂站），不摆一排灰掉的输入框。
  */
 class ExportPanel : public QWidget {
     Q_DECLARE_TR_FUNCTIONS(ExportPanel)
@@ -47,11 +47,17 @@ private:
     bool m_busy;
     QLabel *m_state;
     QComboBox *m_mode;
+    QLabel *m_tableCaption;
     QComboBox *m_table;
-    QListWidget *m_categories;
+    QLabel *m_categoryCaption;
+    QWidget *m_categoryBox;
+    QList<QCheckBox *> m_categories;  // 每个勾选框的 "tables" 属性是这一类的表
+    QLabel *m_siteCaption;
+    QWidget *m_siteBox;
     QComboBox *m_site;
     QCheckBox *m_common;
     QLineEdit *m_path;
+    QLabel *m_noteCaption;
     QLineEdit *m_note;
     QPushButton *m_browse;
     QPushButton *m_export;

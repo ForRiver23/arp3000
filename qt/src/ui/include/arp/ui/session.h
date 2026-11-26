@@ -1,6 +1,8 @@
 #ifndef ARP_UI_SESSION_H
 #define ARP_UI_SESSION_H
 
+#include "arp/ui/export.h"
+
 #include "arp/ui/role.h"
 
 #include <QString>
@@ -9,7 +11,7 @@ namespace arp {
 namespace ui {
 
 /* 当前会话：谁登录、什么角色。页面是否可见、是否可创建都由它判断。 */
-class Session {
+class ARP_UI_EXPORT Session {
 public:
     Session();
 

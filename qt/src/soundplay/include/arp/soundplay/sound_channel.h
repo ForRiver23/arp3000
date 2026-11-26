@@ -16,7 +16,7 @@ namespace soundplay {
  * arp_client 一侧：把命令发给本机的 arp_soundplay。没连上时先连（不阻塞界面），连上前的命令排队；
  * 连不上（声音进程没起来）时丢掉队列，记一次，下一条命令再试。
  */
-class SoundChannel : public QObject {
+class ARP_SOUNDPLAY_CORE_EXPORT SoundChannel : public QObject {
     Q_OBJECT
 public:
     explicit SoundChannel(QObject *parent = nullptr);

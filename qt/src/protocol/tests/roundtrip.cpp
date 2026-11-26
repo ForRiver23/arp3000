@@ -52,20 +52,20 @@ static arp::protocol::CommPortLink serialPort()
     port.PORTID = 11;
     port.PORTLOGICID = 12;
     port.IFOPENED = 1;
-    port.PORTUSAGE = 1;
+    port.PORTUSAGE = arp::protocol::CommPortUsageAcquisition;
     port.NODEALIAID = 21;
     port.SITEID = 3;
     port.PORTINSECTID = 4;
     port.SLAVEPORTINSECTID = 5;
     port.MAINSLAVE = 1;
-    port.PORTTYPE = 1;
+    port.PORTTYPE = arp::protocol::CommPortTypeSerial;
     port.PORTPROTOCOLID = 103;
     port.POLLINGINTV = 1000;
     port.IDLEINTV = 500;
     port.serial.PARAASYNMODE = 0;
     port.serial.PARAASYNBAUD = 9600;
     port.serial.PARAASYNDATABIT = 8;
-    port.serial.PARAASYNSTOPBIT = 1;
+    port.serial.PARAASYNSTOPBIT = arp::protocol::SerialStopBitsOne;
     port.serial.PARAASYNCHECKBIT = 2;
     return port;
 }
@@ -130,7 +130,20 @@ static void test103()
     CHECK(link.protocolName().tagInfo == QString::fromLatin1("103"));
     CHECK(link.commPort().serial.PARAASYNBAUD == 9600);
     CHECK(link.commPort().serial.PARAASYNDATABIT == 8);
-    CHECK(link.commPort().serial.PARAASYNSTOPBIT == 1);
+    CHECK(link.commPort().serial.PARAASYNSTOPBIT == SerialStopBitsOne);
+    {
+        SerialLink s = link.commPort().serial;
+        s.PARAASYNSTOPBIT = SerialStopBitsOne;
+        CHECK(serialLinkUsable(s));
+        s.PARAASYNSTOPBIT = SerialStopBitsOneAndHalf;
+        CHECK(serialLinkUsable(s));
+        s.PARAASYNSTOPBIT = SerialStopBitsTwo;
+        CHECK(serialLinkUsable(s));
+        s.PARAASYNSTOPBIT = 3;
+        CHECK(!serialLinkUsable(s));
+        s.PARAASYNSTOPBIT = -1;
+        CHECK(!serialLinkUsable(s));
+    }
     CHECK(serialParity(link.commPort().serial) == SerialParityEven);
     CHECK(link.commPort().POLLINGINTV == 1000);
     CHECK(link.commPort().IDLEINTV == 500);

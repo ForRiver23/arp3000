@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_HISTORY_BACKEND_H
 #define ARP_HISSTORE_HISTORY_BACKEND_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/hisstore/day_record.h"
 #include "arp/hisstore/history_point.h"
 
@@ -18,7 +20,7 @@ namespace hisstore {
  * 分钟级：periodMs 是时段长度，每个时段都有一个点（缺数的时段是 NaN 且品质无效）。
  * stats 是写库时随段保存的统计，供快速汇总，精确查询不依赖它。
  */
-struct Segment {
+struct ARP_HISSTORE_QUERY_EXPORT Segment {
     qint64 linkId;
     int storeMode;
     qint64 startMs;
@@ -35,7 +37,7 @@ struct Segment {
  * 逐段接收 HistoryBackend::streamSegments 的结果。段只在 onSegment 期间有效。
  * onSegment 返回假时读取提前结束，streamSegments 仍返回真：要报错的接收方自己记下原因。
  */
-class SegmentSink {
+class ARP_HISSTORE_QUERY_EXPORT SegmentSink {
 public:
     virtual ~SegmentSink();
     virtual bool onSegment(const Segment &segment) = 0;
@@ -51,7 +53,7 @@ public:
  *  - readSegments 返回与 [fromMs, toMs) 有交的段，按 startMs 升序，段内点保持原样。
  *  - purgeBefore 删除结束时间不晚于 cutoffMs 的段，只删 storeMode 对应的段。deleted 为删除行数。
  */
-class HistoryBackend {
+class ARP_HISSTORE_QUERY_EXPORT HistoryBackend {
 public:
     virtual ~HistoryBackend();
 

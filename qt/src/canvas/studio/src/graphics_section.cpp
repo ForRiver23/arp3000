@@ -1,11 +1,13 @@
 #include "graphics_section.h"
 
 #include "arp/canvas/register_studio.h"
+#include "arp/canvas/scene_association.h"
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/navigator_tree.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
+#include "arp/ui/widgets.h"
 #include "arp/canvas/picture_page.h"
 #include "arp/canvas/picture_repository.h"
 #include "symbol_palette.h"
@@ -18,7 +20,6 @@
 #include <QHash>
 #include <QInputDialog>
 #include <QMenu>
-#include <QMessageBox>
 #include <QStandardPaths>
 #include <QTabWidget>
 #include <QTreeWidget>
@@ -212,9 +213,15 @@ private:
                 }
             });
             edits << menu.addAction(trNav("删除"), [this, picId]() {
-                if (QMessageBox::question(this, trNav("删除画面"),
-                                          trNav("删除画面「%1」？").arg(m_repository->entry(picId).name)) !=
-                    QMessageBox::Yes) {
+                if (!arp::ui::Notice::confirmAction(this, trNav("删除画面"),
+                                                    trNav("删除画面「%1」？删除后不能恢复。")
+                                                        .arg(m_repository->entry(picId).name),
+                                                    trNav("删除"))) {
+                    return;
+                }
+                // 这幅画面正开着时先关掉它的页（有未保存修改照常问），免得删了以后再保存又写回去。
+                if (!m_context->closePages(QStringList()
+                                           << QStringLiteral("picture:%1").arg(picId))) {
                     return;
                 }
                 QString error;
@@ -252,7 +259,8 @@ private:
             const char *key;
             const char *name;
             QString title;
-            int controlFilter;  // 遥控表：0 不分、1 只要无设定值（遥控）、2 只要有设定值（遥调）
+            int controlFilter;  // 遥控表：0 不分、1 只要开关类（遥控）、2
+                                // 只要调节类（遥调，controlTypeIsRegulating）
         };
         const Kind kinds[] = {
             {"RTANALOG", "YCSIGNALID", "YCSIGNALNAME", trNav("遥测"), 0},
@@ -268,9 +276,12 @@ private:
             QTreeWidgetItem *group = nullptr;
             for (int i = 0; i < list.size(); ++i) {
                 const int r = list.at(i);
+                // 遥控、遥调按控制类别分（与选点窗 SignalPickerDialog 同一条规则
+                // controlTypeIsRegulating）。
                 if (kinds[k].controlFilter != 0) {
-                    const bool setpoint = !store->cell(table, r, QStringLiteral("SETTINGVALUE")).isEmpty();
-                    if ((kinds[k].controlFilter == 2) != setpoint) {
+                    const bool regulating = arp::canvas::controlTypeIsRegulating(
+                        store->cell(table, r, QStringLiteral("CONTROLTYPE")).toLongLong());
+                    if ((kinds[k].controlFilter == 2) != regulating) {
                         continue;
                     }
                 }
@@ -319,6 +330,38 @@ private:
                         QString(), QStringLiteral("sig.unit:") + unitId);
                     addPoints(unit, unitId.trimmed(), points);
                 }
+            }
+            // 不属于间隔的公用装置（BAYID 为空、0，或者间隔不在本站）：单列一组，它们的点照样能拖。
+            QStringList bayIds;
+            for (int b = 0; b < bays.size(); ++b) {
+                bayIds.append(
+                    store->cell(QStringLiteral("CFGBAY"), bays.at(b), QStringLiteral("BAYID"))
+                        .trimmed());
+            }
+            QTreeWidgetItem *loose = nullptr;
+            for (int u = 0; u < store->rowCount(QStringLiteral("RTUNITINFO")); ++u) {
+                if (!arp::studio::sameKey(
+                        store->cell(QStringLiteral("RTUNITINFO"), u, QStringLiteral("SITEID")),
+                        siteId)) {
+                    continue;
+                }
+                const QString bayId =
+                    store->cell(QStringLiteral("RTUNITINFO"), u, QStringLiteral("BAYID")).trimmed();
+                if (!bayId.isEmpty() && bayId != QLatin1String("0") && bayIds.contains(bayId)) {
+                    continue;
+                }
+                if (loose == nullptr) {
+                    loose = addNode(site, trNav("未归属间隔"), QString(),
+                                    QStringLiteral("sig.bay.none:") + siteId);
+                }
+                const QString unitId =
+                    store->cell(QStringLiteral("RTUNITINFO"), u, QStringLiteral("UNITID"));
+                QTreeWidgetItem *unit = addNode(loose,
+                                                caption(store->cell(QStringLiteral("RTUNITINFO"), u,
+                                                                    QStringLiteral("UNITNAME")),
+                                                        unitId),
+                                                QString(), QStringLiteral("sig.unit:") + unitId);
+                addPoints(unit, unitId.trimmed(), points);
             }
         }
         endRebuild();

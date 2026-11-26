@@ -4,6 +4,7 @@
 #include "calc_process.h"
 
 #include "arp/core/build_info.h"
+#include "arp/core/service_plugin_api.h"
 #include "arp/core/stop_signal.h"
 #include "arp/core/text.h"
 
@@ -27,10 +28,15 @@ void printUtf8(FILE *stream, const QString &text)
 
 }  // namespace
 
-int main(int argc, char *argv[])
+extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
 {
     arp::core::setupConsoleUtf8();
-    QCoreApplication app(argc, argv);
+    QStringList rawArgs;
+    for (int i = 0; i < argc; ++i) {
+        rawArgs.append(QString::fromUtf8(argv[i] != nullptr ? argv[i] : ""));
+    }
+    int qtArgc = argc;
+    QCoreApplication app(qtArgc, argv);
     QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
 
     QCommandLineParser parser;
@@ -69,7 +75,7 @@ int main(int argc, char *argv[])
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
         QStringLiteral("0")));
-    if (!parser.parse(QCoreApplication::arguments())) {
+    if (!parser.parse(rawArgs)) {
         const QByteArray text = parser.errorText().toUtf8();
         std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
         return 1;

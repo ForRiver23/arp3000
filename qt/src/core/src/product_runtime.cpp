@@ -139,7 +139,13 @@ QString reportNameFor(const QString &executablePath) {
     return name.isEmpty() ? QStringLiteral("arp") : name;
 }
 
-QString productName() { return reportNameFor(QString::fromUtf8(executablePath().c_str())); }
+QString productName() {
+    const QString fromEnv = qEnvironmentVariable("ARP_PROGRAM_NAME").trimmed();
+    if (!fromEnv.isEmpty()) {
+        return reportNameFor(fromEnv);
+    }
+    return reportNameFor(QString::fromUtf8(executablePath().c_str()));
+}
 
 QString productLogDir() {
     const QString fromEnv = qEnvironmentVariable("ARP_LOG_DIR").trimmed();

@@ -117,6 +117,59 @@ QStringList allColumns(const TableDef &def) {
     return names;
 }
 
+/* 模板点表（147 列，结构来自 oracle_structure.sql）按数据库方言拼 CREATE TABLE 语句。 */
+QString createModelPointTableSql(const arp::db::SqlDialect &dialect, const QString &modelName,
+                                 const TableDef &def) {
+    QStringList cols;
+    cols.reserve(def.columns.size());
+    for (int c = 0; c < def.columns.size(); ++c) {
+        const ColumnDef &col = def.columns.at(c);
+        QString typeSql;
+        if (dialect.oracleLike()) {
+            typeSql = col.sqlType;
+        } else if (dialect.kind() == arp::db::SqlDialect::Kind::MySql) {
+            if (col.kind == ColumnKind::Number) {
+                typeSql = QStringLiteral("DOUBLE");
+            } else if (col.length >= 200 || col.length <= 0) {
+                // MySQL 单行最大 65535 字节，147 列宽表长文本列用 TEXT 避免 ER_TOO_BIG_ROW_SIZE。
+                typeSql = QStringLiteral("TEXT");
+            } else {
+                typeSql = QStringLiteral("VARCHAR(%1)").arg(col.length);
+            }
+        } else {
+            typeSql =
+                col.kind == ColumnKind::Number ? QStringLiteral("NUMERIC") : QStringLiteral("TEXT");
+        }
+        cols.append(quoteName(col.name) + QLatin1Char(' ') + typeSql);
+    }
+    return QStringLiteral("CREATE TABLE ") + quoteName(modelName) + QStringLiteral(" (") +
+           cols.join(QStringLiteral(", ")) + QStringLiteral(")");
+}
+
+qint64 maxIntegerPrimaryKey(const StudioStore *store, const QString &table) {
+    const TableDef *def = findTable(table);
+    if (def == nullptr) {
+        return 0;
+    }
+    const int pk = def->indexOf(def->primaryKey);
+    qint64 best = 0;
+    const int count = store->rowCount(table);
+    for (int r = 0; r < count; ++r) {
+        qint64 val = 0;
+        if (arp::DbValue::textValue(store->cell(table, r, pk)).readInteger(&val) && val > best) {
+            best = val;
+        }
+    }
+    return best;
+}
+
+void setRowCell(const TableDef &def, RecordRow *row, const char *column, const QString &value) {
+    const int c = def.indexOf(QLatin1String(column));
+    if (c >= 0 && c < row->size()) {
+        (*row)[c] = value;
+    }
+}
+
 }  // namespace
 
 bool sameKey(const QString &left, const QString &right) {
@@ -166,23 +219,39 @@ bool StudioStore::attach(arp::db::Database *database, QString *error) {
     }
     m_rows = loaded;
     m_fixturePoints.clear();
+    m_fixtureIcdBytes.clear();
     notifyChanged();
     return true;
 }
 
 bool StudioStore::connectDb(const QString &iniPath, QString *error) {
-    detach();
+    arp::db::DatabaseConfig config;
+    if (!arp::db::Database::loadConfig(iniPath, &config, error)) {
+        return false;
+    }
+    return connectDb(config, error);
+}
+
+bool StudioStore::connectDb(const arp::db::DatabaseConfig &config, QString *error) {
     arp::db::Database *db = new arp::db::Database();
-    if (!db->loadFromIni(iniPath, error) || !db->open(error)) {
+    if (!db->loadFromConfig(config, QString(), error) || !db->open(error)) {
         delete db;
         return false;
     }
-    if (!attach(db, error)) {
-        db->close();
-        delete db;
+    return adopt(db, error);
+}
+
+bool StudioStore::adopt(arp::db::Database *database, QString *error) {
+    if (!attach(database, error)) {
+        database->close();
+        delete database;
         return false;
     }
-    m_ownedDatabase = db;
+    if (m_ownedDatabase != nullptr) {
+        m_ownedDatabase->close();
+        delete m_ownedDatabase;
+    }
+    m_ownedDatabase = database;
     return true;
 }
 
@@ -267,14 +336,7 @@ RecordRow StudioStore::blankRow(const QString &table) const {
         return values;
     }
     for (int i = 0; i < def->columns.size(); ++i) {
-        const ColumnDef &column = def->columns.at(i);
-        if (column.hasDefault) {
-            values.append(column.defaultValue);
-        } else if (column.notNull && column.kind == ColumnKind::Number) {
-            values.append(QStringLiteral("0"));
-        } else {
-            values.append(QString());
-        }
+        values.append(blankValue(def->columns.at(i)));
     }
     return values;
 }
@@ -334,6 +396,11 @@ bool StudioStore::validate(const QString &table, const RecordRow &input, int edi
             setError(error, StudioUi::tr("%1 %2 已存在").arg(columnLabel(def->primaryKey), id));
             return false;
         }
+    }
+    const QStringList signalProblems = checkSignalRowRules(table, values);
+    if (!signalProblems.isEmpty()) {
+        setError(error, signalProblems.first());
+        return false;
     }
     if (normalized != nullptr) {
         *normalized = values;
@@ -506,32 +573,128 @@ bool StudioStore::removeRow(const QString &table, int index, QString *error) {
     return finishSingle(doRemove(table, index, error), error);
 }
 
+bool StudioStore::removeRowsWhere(const QString &table, const QString &column, const QString &value,
+                                  QString *error) {
+    const int colIdx = columnIndex(table, column);
+    if (colIdx < 0) {
+        return true;
+    }
+    for (int r = rowCount(table) - 1; r >= 0; --r) {
+        if (!sameKey(cell(table, r, colIdx), value)) {
+            continue;
+        }
+        const QString key = primaryKeyOf(table, r);
+        if (dbBacked()) {
+            if (!dbDelete(table, key, error)) {
+                return false;
+            }
+            recordChange(arp::operate::OnlineModifyChange::remove(table, recordIdOf(key)));
+        }
+        m_rows[table].removeAt(r);
+    }
+    return true;
+}
+
+bool StudioStore::ensureModelPointTable(const QString &modelName, QString *error) {
+    if (!dbBacked()) {
+        return true;
+    }
+    QList<arp::DbRow> probe;
+    QString probeError;
+    if (m_database->queryRows(QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(modelName),
+                              QList<arp::DbParam>(), &probe, &probeError)) {
+        return true;
+    }
+    // 未在 CFGUNITMODEL 登记的表名一律拒绝，不建孤立表；已登记的模板按 147 列标准模板表结构建表。
+    if (findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELNAME"), modelName) < 0) {
+        setError(error, StudioUi::tr("库里没有模板点表 %1，且未在装置模板表登记，不能自动新建：%2")
+                            .arg(modelName, probeError));
+        return false;
+    }
+    if (findTable(modelName) != nullptr) {
+        setError(error, StudioUi::tr("模板名称 %1 与系统表重名，不能作为模板点表").arg(modelName));
+        return false;
+    }
+    const QString ddl =
+        createModelPointTableSql(m_database->dialect(), modelName, unitModelPointTable());
+    if (!m_database->exec(ddl, error)) {
+        return false;
+    }
+    return true;
+}
+
 bool StudioStore::doRemove(const QString &table, int index, QString *error) {
     QString local;
     QString *why = error != nullptr ? error : &local;
     if (!canRemove(table, index, why)) {
         return noteStep(false, false, *why);
     }
-    if (dbBacked()) {
-        const QString key = primaryKeyOf(table, index);
-        if (table == QLatin1String("CFGUNITMODEL")) {
-            QList<arp::DbParam> fk;
-            fk.append(arp::DbParam::text(key));
-            m_database->execParams(
-                QStringLiteral("DELETE FROM ") + quoteName(QStringLiteral("LDTABLE61850")) +
-                    QStringLiteral(" WHERE ") + quoteName(QStringLiteral("MODELID")) +
-                    QStringLiteral(" = ?"),
-                fk, nullptr);
-            m_database->execParams(
-                QStringLiteral("DELETE FROM ") + quoteName(QStringLiteral("VARASSOCTABLE61850")) +
-                    QStringLiteral(" WHERE ") + quoteName(QStringLiteral("MODELID")) +
-                    QStringLiteral(" = ?"),
-                fk, nullptr);
+    const QString key = primaryKeyOf(table, index);
+    QString droppedModelName;
+    if (table == QLatin1String("CFGUNITMODEL")) {
+        droppedModelName = cell(table, index, QStringLiteral("UNITMODELNAME")).trimmed();
+        static const char *const kModel61850Tables[] = {"LDTABLE61850",       "RCBTABLE61850",
+                                                        "SGCBTABLE61850",     "GOCBTABLE61850",
+                                                        "VARASSOCTABLE61850", "SOEASSOCTABLE61850"};
+        for (size_t i = 0; i < sizeof(kModel61850Tables) / sizeof(kModel61850Tables[0]); ++i) {
+            if (!removeRowsWhere(QLatin1String(kModel61850Tables[i]), QStringLiteral("MODELID"),
+                                 key, why)) {
+                return noteStep(false, false, *why);
+            }
         }
+    } else if (table == QLatin1String("RTUNITINFO")) {
+        if (!removeRowsWhere(QStringLiteral("VARASSOCTABLE61850"), QStringLiteral("DEVICEID"), key,
+                             why) ||
+            !removeRowsWhere(QStringLiteral("SOEASSOCTABLE61850"), QStringLiteral("DEVICEID"), key,
+                             why)) {
+            return noteStep(false, false, *why);
+        }
+    } else if (table == QLatin1String("RTANALOG") || table == QLatin1String("RTDIGITAL")) {
+        const QString appType =
+            table == QLatin1String("RTANALOG") ? QStringLiteral("1") : QStringLiteral("2");
+        const QString varTable = QStringLiteral("VARASSOCTABLE61850");
+        const int linkCol = columnIndex(varTable, QStringLiteral("SCADALINKID"));
+        const int typeCol = columnIndex(varTable, QStringLiteral("APPDATATYPE"));
+        for (int r = rowCount(varTable) - 1; r >= 0; --r) {
+            if (sameKey(cell(varTable, r, linkCol), key) &&
+                sameKey(cell(varTable, r, typeCol), appType)) {
+                const QString varKey = primaryKeyOf(varTable, r);
+                if (dbBacked()) {
+                    if (!dbDelete(varTable, varKey, why)) {
+                        return noteStep(false, false, *why);
+                    }
+                    recordChange(
+                        arp::operate::OnlineModifyChange::remove(varTable, recordIdOf(varKey)));
+                }
+                m_rows[varTable].removeAt(r);
+            }
+        }
+        if (table == QLatin1String("RTDIGITAL")) {
+            if (!removeRowsWhere(QStringLiteral("SOEASSOCTABLE61850"),
+                                 QStringLiteral("SCADALINKID"), key, why)) {
+                return noteStep(false, false, *why);
+            }
+        }
+    }
+    if (dbBacked()) {
         if (!dbDelete(table, key, why)) {
             return noteStep(false, false, *why);
         }
         recordChange(arp::operate::OnlineModifyChange::remove(table, recordIdOf(key)));
+        if (!droppedModelName.isEmpty() && findTable(droppedModelName) == nullptr) {
+            QList<arp::DbRow> probe;
+            QString ignored;
+            if (m_database->queryRows(
+                    QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(droppedModelName),
+                    QList<arp::DbParam>(), &probe, &ignored)) {
+                m_database->exec(QStringLiteral("DROP TABLE ") + quoteName(droppedModelName),
+                                 &ignored);
+            }
+        }
+    }
+    if (table == QLatin1String("CFGUNITMODEL")) {
+        m_fixturePoints.remove(droppedModelName);
+        m_fixtureIcdBytes.remove(key);
     }
     m_rows[table].removeAt(index);
     notifyChanged();
@@ -569,6 +732,39 @@ bool StudioStore::appendFixture(const QString &table, const RecordRow &input, QS
 
 void StudioStore::setFixtureModelPoints(const QString &modelName, const QVector<RecordRow> &rows) {
     m_fixturePoints.insert(modelName, rows);
+}
+
+bool StudioStore::loadModelIcd(const QString &modelId, QByteArray *bytes, QString *error) const {
+    if (bytes == nullptr) {
+        return false;
+    }
+    bytes->clear();
+    if (!dbBacked()) {
+        const QHash<QString, QByteArray>::const_iterator it = m_fixtureIcdBytes.constFind(modelId);
+        if (it == m_fixtureIcdBytes.constEnd() || it.value().isEmpty()) {
+            return false;
+        }
+        *bytes = it.value();
+        return true;
+    }
+    QList<arp::DbParam> params;
+    params.append(arp::DbParam::text(modelId));
+    const QString sql = QStringLiteral("SELECT ") + quoteName(QStringLiteral("ICDFILE")) +
+                        QStringLiteral(" FROM ") + quoteName(QStringLiteral("CFGUNITMODEL")) +
+                        QStringLiteral(" WHERE ") + quoteName(QStringLiteral("UNITMODELID")) +
+                        QStringLiteral(" = ?");
+    QList<arp::DbRow> rows;
+    QString queryError;
+    if (!m_database->queryRows(sql, params, &rows, &queryError)) {
+        setError(error, queryError);
+        return false;
+    }
+    if (rows.isEmpty() || rows.first().isEmpty() || rows.first().first().isNull()) {
+        return false;
+    }
+    const arp::DbValue &blob = rows.first().first();
+    *bytes = blob.isBytes() ? blob.bytes() : blob.text().toUtf8();
+    return !bytes->isEmpty();
 }
 
 bool StudioStore::loadModelPoints(const QString &modelName, QVector<RecordRow> *rows,
@@ -643,33 +839,28 @@ bool StudioStore::saveModelPoints(const QString &modelName, const QVector<Record
 }
 
 bool StudioStore::saveModelIcd(const QString &modelId, const QString &modelName,
-                               const QByteArray &icdBytes, const QStringList &logicalDevices,
-                               const QVector<IcdVarRecord> &varAssocs,
-                               const QVector<RecordRow> &points, QString *error) {
+                               const IcdModelData &data, QString *error) {
     beginBatch();
-    return finishSingle(
-        doSaveModelIcd(modelId, modelName, icdBytes, logicalDevices, varAssocs, points, error), error);
+    return finishSingle(doSaveModelIcd(modelId, modelName, data, error), error);
+}
+
+bool StudioStore::syncUnit61850Assoc(const QString &unitId, QString *error) {
+    beginBatch();
+    return finishSingle(doSyncUnit61850Assoc(unitId, error), error);
 }
 
 bool StudioStore::doSaveModelIcd(const QString &modelId, const QString &modelName,
-                                 const QByteArray &icdBytes, const QStringList &logicalDevices,
-                                 const QVector<IcdVarRecord> &varAssocs,
-                                 const QVector<RecordRow> &points, QString *error) {
+                                 const IcdModelData &data, QString *error) {
     QString local;
     QString *why = error != nullptr ? error : &local;
     if (modelName.trimmed().isEmpty() || modelId.trimmed().isEmpty()) {
         setError(why, StudioUi::tr("模板编号或名称为空"));
         return noteStep(false, false, *why);
     }
-    if (!dbBacked()) {
-        m_fixturePoints.insert(modelName, points);
-        notifyChanged();
-        return noteStep(true, false, QString());
-    }
     // 1. 写入 CFGUNITMODEL.ICDFILE（原始字节）。
-    {
+    if (dbBacked()) {
         QList<arp::DbParam> params;
-        params.append(arp::DbParam::bytes(icdBytes));
+        params.append(arp::DbParam::bytes(data.rawBytes));
         params.append(arp::DbParam::text(modelId));
         const QString sql = QStringLiteral("UPDATE ") + quoteName(QStringLiteral("CFGUNITMODEL")) +
                             QStringLiteral(" SET ") + quoteName(QStringLiteral("ICDFILE")) +
@@ -680,104 +871,348 @@ bool StudioStore::doSaveModelIcd(const QString &modelId, const QString &modelNam
         }
         recordChange(arp::operate::OnlineModifyChange::update(QStringLiteral("CFGUNITMODEL"),
                                                               recordIdOf(modelId)));
+    } else {
+        m_fixtureIcdBytes.insert(modelId, data.rawBytes);
     }
+
     // 2. 替换 LDTABLE61850。
     {
-        const QString ldTable = QStringLiteral("LDTABLE61850");
-        QList<arp::DbParam> delParams;
-        delParams.append(arp::DbParam::text(modelId));
-        if (!m_database->execParams(QStringLiteral("DELETE FROM ") + quoteName(ldTable) +
-                                        QStringLiteral(" WHERE ") + quoteName(QStringLiteral("MODELID")) +
-                                        QStringLiteral(" = ?"),
-                                    delParams, why)) {
+        const QString table = QStringLiteral("LDTABLE61850");
+        const TableDef *def = findTable(table);
+        if (!removeRowsWhere(table, QStringLiteral("MODELID"), modelId, why)) {
             return noteStep(false, false, *why);
         }
-        QList<arp::DbRow> maxRows;
-        qint64 nextLd = 0;
-        if (m_database->queryRows(QStringLiteral("SELECT MAX(") + quoteName(QStringLiteral("ID")) +
-                                      QStringLiteral(") FROM ") + quoteName(ldTable),
-                                  QList<arp::DbParam>(), &maxRows, why) &&
-            !maxRows.isEmpty() && !maxRows.first().isEmpty() && !maxRows.first().first().isNull()) {
-            nextLd = maxRows.first().first().toInteger(0);
-        }
-        const QString insSql = QStringLiteral("INSERT INTO ") + quoteName(ldTable) +
-                               QStringLiteral(" (") + quoteName(QStringLiteral("ID")) +
-                               QStringLiteral(", ") + quoteName(QStringLiteral("MODELID")) +
-                               QStringLiteral(", ") + quoteName(QStringLiteral("LDREF")) +
-                               QStringLiteral(") VALUES (?, ?, ?)");
-        for (int i = 0; i < logicalDevices.size(); ++i) {
-            ++nextLd;
-            QList<arp::DbParam> params;
-            params.append(arp::DbParam::integerParam(nextLd));
-            params.append(arp::DbParam::text(modelId));
-            params.append(arp::DbParam::text(logicalDevices.at(i)));
-            if (!m_database->execParams(insSql, params, why)) {
-                return noteStep(false, false, *why);
+        qint64 nextId = maxIntegerPrimaryKey(this, table);
+        for (int i = 0; def != nullptr && i < data.logicalDevices.size(); ++i) {
+            const QString ldRef = clipUtf8Bytes(data.logicalDevices.at(i).trimmed(), 80);
+            if (ldRef.isEmpty()) {
+                continue;
             }
-            recordChange(arp::operate::OnlineModifyChange::insert(ldTable, nextLd));
+            ++nextId;
+            RecordRow row = blankRow(table);
+            setRowCell(*def, &row, "ID", QString::number(nextId));
+            setRowCell(*def, &row, "MODELID", modelId);
+            setRowCell(*def, &row, "LDREF", ldRef);
+            if (!doInsert(table, row, why)) {
+                return false;
+            }
         }
     }
-    // 3. 替换 VARASSOCTABLE61850。
+
+    // 3. 替换 RCBTABLE61850。
     {
-        const QString varTable = QStringLiteral("VARASSOCTABLE61850");
-        QList<arp::DbParam> delParams;
-        delParams.append(arp::DbParam::text(modelId));
-        if (!m_database->execParams(QStringLiteral("DELETE FROM ") + quoteName(varTable) +
-                                        QStringLiteral(" WHERE ") + quoteName(QStringLiteral("MODELID")) +
-                                        QStringLiteral(" = ?"),
-                                    delParams, why)) {
+        const QString table = QStringLiteral("RCBTABLE61850");
+        const TableDef *def = findTable(table);
+        if (!removeRowsWhere(table, QStringLiteral("MODELID"), modelId, why)) {
             return noteStep(false, false, *why);
         }
-        QList<arp::DbRow> maxRows;
-        qint64 nextVar = 0;
-        if (m_database->queryRows(QStringLiteral("SELECT MAX(") + quoteName(QStringLiteral("ID")) +
-                                      QStringLiteral(") FROM ") + quoteName(varTable),
-                                  QList<arp::DbParam>(), &maxRows, why) &&
-            !maxRows.isEmpty() && !maxRows.first().isEmpty() && !maxRows.first().first().isNull()) {
-            nextVar = maxRows.first().first().toInteger(0);
-        }
-        const QString insSql =
-            QStringLiteral("INSERT INTO ") + quoteName(varTable) + QStringLiteral(" (") +
-            quoteName(QStringLiteral("ID")) + QStringLiteral(", ") +
-            quoteName(QStringLiteral("SCADALINKID")) + QStringLiteral(", ") +
-            quoteName(QStringLiteral("DEVICEID")) + QStringLiteral(", ") +
-            quoteName(QStringLiteral("MODELID")) + QStringLiteral(", ") +
-            quoteName(QStringLiteral("APPDATATYPE")) + QStringLiteral(", ") +
-            quoteName(QStringLiteral("MMSVARNAME")) + QStringLiteral(", ") +
-            quoteName(QStringLiteral("MMSDATATYPE")) + QStringLiteral(", ") +
-            quoteName(QStringLiteral("DATASETNAME")) + QStringLiteral(", ") +
-            quoteName(QStringLiteral("MMSLEVEL")) +
-            QStringLiteral(") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        for (int i = 0; i < varAssocs.size(); ++i) {
-            ++nextVar;
-            const IcdVarRecord &v = varAssocs.at(i);
-            QList<arp::DbParam> params;
-            params.append(arp::DbParam::integerParam(nextVar));
-            params.append(arp::DbParam::integerParam(1));
-            params.append(arp::DbParam::integerParam(1));
-            params.append(arp::DbParam::text(modelId));
-            params.append(arp::DbParam::integerParam(v.appDataType));
-            params.append(arp::DbParam::text(v.mmsVarName));
-            params.append(arp::DbParam::integerParam(v.mmsDataType));
-            params.append(arp::DbParam::text(v.dataSetName));
-            params.append(arp::DbParam::text(v.mmsLevel));
-            if (!m_database->execParams(insSql, params, why)) {
-                return noteStep(false, false, *why);
+        qint64 nextId = maxIntegerPrimaryKey(this, table);
+        for (int i = 0; def != nullptr && i < data.rcbs.size(); ++i) {
+            const IcdRcbRecord &rec = data.rcbs.at(i);
+            const QString ldName = clipUtf8Bytes(rec.ldName.trimmed(), 80);
+            const QString rcbName = clipUtf8Bytes(rec.rcbName.trimmed(), 80);
+            const QString dsName = clipUtf8Bytes(rec.dataSetName.trimmed(), 80);
+            if (ldName.isEmpty() || rcbName.isEmpty() || dsName.isEmpty()) {
+                continue;
             }
-            recordChange(arp::operate::OnlineModifyChange::insert(varTable, nextVar));
+            ++nextId;
+            RecordRow row = blankRow(table);
+            setRowCell(*def, &row, "ID", QString::number(nextId));
+            setRowCell(*def, &row, "MODELID", modelId);
+            setRowCell(*def, &row, "LDNAME", ldName);
+            setRowCell(*def, &row, "RCBNAME", rcbName);
+            setRowCell(*def, &row, "DATASETNAME", dsName);
+            if (!doInsert(table, row, why)) {
+                return false;
+            }
         }
     }
-    // 4. 若同名模板点表已经在库里，则一并写入点表；不在库里时不建表。
-    QList<arp::DbRow> probe;
-    QString probeError;
-    if (m_database->queryRows(QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(modelName),
-                              QList<arp::DbParam>(), &probe, &probeError)) {
-        if (!doSaveModelPoints(modelName, points, why)) {
-            return false;
+
+    // 4. 替换 SGCBTABLE61850（模板导入期 DEVICEID 固定写 0，运行时按 MODELID 关联各装置）。
+    {
+        const QString table = QStringLiteral("SGCBTABLE61850");
+        const TableDef *def = findTable(table);
+        if (!removeRowsWhere(table, QStringLiteral("MODELID"), modelId, why)) {
+            return noteStep(false, false, *why);
+        }
+        qint64 nextId = maxIntegerPrimaryKey(this, table);
+        for (int i = 0; def != nullptr && i < data.sgcbs.size(); ++i) {
+            const IcdSgcbRecord &rec = data.sgcbs.at(i);
+            const QString ldName = clipUtf8Bytes(rec.ldName.trimmed(), 80);
+            const QString sgcbName = clipUtf8Bytes(rec.sgcbName.trimmed(), 80);
+            if (ldName.isEmpty() || sgcbName.isEmpty()) {
+                continue;
+            }
+            ++nextId;
+            RecordRow row = blankRow(table);
+            setRowCell(*def, &row, "ID", QString::number(nextId));
+            setRowCell(*def, &row, "DEVICEID", QStringLiteral("0"));
+            setRowCell(*def, &row, "LDNAME", ldName);
+            setRowCell(*def, &row, "SGCBNAME", sgcbName);
+            setRowCell(*def, &row, "MODELID", modelId);
+            if (!doInsert(table, row, why)) {
+                return false;
+            }
+        }
+    }
+
+    // 5. 替换 GOCBTABLE61850。
+    {
+        const QString table = QStringLiteral("GOCBTABLE61850");
+        const TableDef *def = findTable(table);
+        if (!removeRowsWhere(table, QStringLiteral("MODELID"), modelId, why)) {
+            return noteStep(false, false, *why);
+        }
+        qint64 nextId = maxIntegerPrimaryKey(this, table);
+        for (int i = 0; def != nullptr && i < data.gocbs.size(); ++i) {
+            const IcdGocbRecord &rec = data.gocbs.at(i);
+            const QString ldName = clipUtf8Bytes(rec.ldName.trimmed(), 80);
+            const QString gocbName = clipUtf8Bytes(rec.gocbName.trimmed(), 80);
+            const QString dsName = clipUtf8Bytes(rec.dataSetName.trimmed(), 80);
+            const QString appId = clipUtf8Bytes(rec.appId.trimmed(), 80);
+            if (ldName.isEmpty() || gocbName.isEmpty() || dsName.isEmpty() || appId.isEmpty()) {
+                continue;
+            }
+            ++nextId;
+            RecordRow row = blankRow(table);
+            setRowCell(*def, &row, "ID", QString::number(nextId));
+            setRowCell(*def, &row, "MODELID", modelId);
+            setRowCell(*def, &row, "LDNAME", ldName);
+            setRowCell(*def, &row, "GOCBNAME", gocbName);
+            setRowCell(*def, &row, "DATASETNAME", dsName);
+            setRowCell(*def, &row, "APPID", appId);
+            if (!doInsert(table, row, why)) {
+                return false;
+            }
+        }
+    }
+
+    // 6. 写入同名 147 列模板点表（表不存在时按标准模板点表结构建表）。
+    if (!doSaveModelPoints(modelName, data.points, why)) {
+        return false;
+    }
+
+    // 7. 若已有装置实例引用此模板，重算其 VARASSOCTABLE61850 / SOEASSOCTABLE61850。
+    const QString unitTable = QStringLiteral("RTUNITINFO");
+    for (int r = 0; r < rowCount(unitTable); ++r) {
+        if (sameKey(cell(unitTable, r, QStringLiteral("UNITMODELID")), modelId)) {
+            const QString unitId = primaryKeyOf(unitTable, r);
+            if (!doSyncUnit61850Assoc(unitId, why)) {
+                return false;
+            }
         }
     }
     notifyChanged();
-    return noteStep(true, true, QString());
+    return noteStep(true, dbBacked(), QString());
+}
+
+bool StudioStore::doSyncUnit61850Assoc(const QString &unitId, QString *error) {
+    QString local;
+    QString *why = error != nullptr ? error : &local;
+    const QString trimmedUnit = unitId.trimmed();
+    if (trimmedUnit.isEmpty()) {
+        return true;
+    }
+    if (!removeRowsWhere(QStringLiteral("VARASSOCTABLE61850"), QStringLiteral("DEVICEID"),
+                         trimmedUnit, why) ||
+        !removeRowsWhere(QStringLiteral("SOEASSOCTABLE61850"), QStringLiteral("DEVICEID"),
+                         trimmedUnit, why)) {
+        return noteStep(false, false, *why);
+    }
+
+    const int unitRow =
+        findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), trimmedUnit);
+    if (unitRow < 0) {
+        notifyChanged();
+        return noteStep(true, dbBacked(), QString());
+    }
+    const QString modelId =
+        cell(QStringLiteral("RTUNITINFO"), unitRow, QStringLiteral("UNITMODELID")).trimmed();
+    const QString unitIed =
+        cell(QStringLiteral("RTUNITINFO"), unitRow, QStringLiteral("IEDNAME")).trimmed();
+    const int modelRow = modelId.isEmpty() ? -1
+                                           : findRow(QStringLiteral("CFGUNITMODEL"),
+                                                     QStringLiteral("UNITMODELID"), modelId);
+    if (modelRow < 0 ||
+        !sameKey(cell(QStringLiteral("CFGUNITMODEL"), modelRow, QStringLiteral("UNITTYPE")),
+                 QStringLiteral("6"))) {
+        notifyChanged();
+        return noteStep(true, dbBacked(), QString());
+    }
+
+    const QString modelName =
+        cell(QStringLiteral("CFGUNITMODEL"), modelRow, QStringLiteral("UNITMODELNAME")).trimmed();
+    const QString templateIed =
+        cell(QStringLiteral("CFGUNITMODEL"), modelRow, QStringLiteral("SERVERNAME61850")).trimmed();
+    QVector<RecordRow> templatePoints;
+    QString ignoredErr;
+    if (!loadModelPoints(modelName, &templatePoints, &ignoredErr) || templatePoints.isEmpty()) {
+        notifyChanged();
+        return noteStep(true, dbBacked(), QString());
+    }
+
+    const TableDef &ptDef = unitModelPointTable();
+    const int ptIdCol = ptDef.indexOf(QStringLiteral("ID"));
+    const int ycVarCol = ptDef.indexOf(QStringLiteral("YCMMSVARNAME61850"));
+    const int ycTypeCol = ptDef.indexOf(QStringLiteral("YCMMSDATATYPE61850"));
+    const int ycDsCol = ptDef.indexOf(QStringLiteral("YCDATASETNAME61850"));
+    const int ycLvlCol = ptDef.indexOf(QStringLiteral("YCLEVEL61850"));
+    const int yxVarCol = ptDef.indexOf(QStringLiteral("YXMMSVARNAME61850"));
+    const int yxTypeCol = ptDef.indexOf(QStringLiteral("YXMMSDATATYPE61850"));
+    const int yxDsCol = ptDef.indexOf(QStringLiteral("YXDATASETNAME61850"));
+    const int yxLvlCol = ptDef.indexOf(QStringLiteral("YXLEVEL61850"));
+    const int yxSoeValCol = ptDef.indexOf(QStringLiteral("YXSOESTVALLEVEL61850"));
+    const int yxSoeQCol = ptDef.indexOf(QStringLiteral("YXSOEQLEVEL61850"));
+    const int yxSoeTCol = ptDef.indexOf(QStringLiteral("YXSOETLEVEL61850"));
+
+    QHash<QString, int> byPointId;
+    QHash<QString, int> ycByMms;
+    QHash<QString, int> yxByMms;
+    for (int i = 0; i < templatePoints.size(); ++i) {
+        const RecordRow &tpl = templatePoints.at(i);
+        bool ok = false;
+        const QString idKey = canonicalInteger(tpl.value(ptIdCol), &ok);
+        if (ok && !idKey.isEmpty()) {
+            byPointId.insert(idKey, i);
+        }
+        const QString ycVar = tpl.value(ycVarCol).trimmed();
+        if (!ycVar.isEmpty()) {
+            ycByMms.insert(ycVar, i);
+            ycByMms.insert(replaceMmsIedPrefix(ycVar, templateIed, unitIed), i);
+        }
+        const QString yxVar = tpl.value(yxVarCol).trimmed();
+        if (!yxVar.isEmpty()) {
+            yxByMms.insert(yxVar, i);
+            yxByMms.insert(replaceMmsIedPrefix(yxVar, templateIed, unitIed), i);
+        }
+    }
+
+    const QString varTable = QStringLiteral("VARASSOCTABLE61850");
+    const QString soeTable = QStringLiteral("SOEASSOCTABLE61850");
+    const TableDef *varDef = findTable(varTable);
+    const TableDef *soeDef = findTable(soeTable);
+    qint64 nextVarId = maxIntegerPrimaryKey(this, varTable);
+    qint64 nextSoeId = maxIntegerPrimaryKey(this, soeTable);
+
+    // 1) RTANALOG → VARASSOCTABLE61850 (APPDATATYPE = 1)
+    const QString ycTable = QStringLiteral("RTANALOG");
+    for (int r = 0; varDef != nullptr && r < rowCount(ycTable); ++r) {
+        if (!sameKey(cell(ycTable, r, QStringLiteral("UNITID")), trimmedUnit)) {
+            continue;
+        }
+        const QString sigId = primaryKeyOf(ycTable, r);
+        const QString pointId = cell(ycTable, r, QStringLiteral("POINTID")).trimmed();
+        const QString rawMms = cell(ycTable, r, QStringLiteral("MMSVARNAME")).trimmed();
+        bool ptOk = false;
+        const QString ptKey = canonicalInteger(pointId, &ptOk);
+        int tplIdx = ptOk ? byPointId.value(ptKey, -1) : -1;
+        if (tplIdx < 0 && !rawMms.isEmpty()) {
+            tplIdx = ycByMms.value(rawMms, -1);
+        }
+        if (tplIdx < 0) {
+            continue;
+        }
+        const RecordRow &tpl = templatePoints.at(tplIdx);
+        const QString tplVar = tpl.value(ycVarCol).trimmed();
+        const QString tplDs = tpl.value(ycDsCol).trimmed();
+        const QString tplLvl = tpl.value(ycLvlCol).trimmed();
+        if (tplVar.isEmpty() || tplDs.isEmpty() || tplLvl.isEmpty()) {
+            continue;
+        }
+        const QString mmsVar = clipUtf8Bytes(
+            replaceMmsIedPrefix(rawMms.isEmpty() ? tplVar : rawMms, templateIed, unitIed), 80);
+        const QString dsName = clipUtf8Bytes(replaceMmsIedPrefix(tplDs, templateIed, unitIed), 80);
+        const QString mmsLvl = clipUtf8Bytes(tplLvl, 80);
+        const QString mmsType = tpl.value(ycTypeCol).trimmed().isEmpty()
+                                    ? QStringLiteral("3")
+                                    : tpl.value(ycTypeCol).trimmed();
+        ++nextVarId;
+        RecordRow row = blankRow(varTable);
+        setRowCell(*varDef, &row, "ID", QString::number(nextVarId));
+        setRowCell(*varDef, &row, "SCADALINKID", sigId);
+        setRowCell(*varDef, &row, "DEVICEID", trimmedUnit);
+        setRowCell(*varDef, &row, "MODELID", modelId);
+        setRowCell(*varDef, &row, "APPDATATYPE", QStringLiteral("1"));
+        setRowCell(*varDef, &row, "MMSVARNAME", mmsVar);
+        setRowCell(*varDef, &row, "MMSDATATYPE", mmsType);
+        setRowCell(*varDef, &row, "DATASETNAME", dsName);
+        setRowCell(*varDef, &row, "MMSLEVEL", mmsLvl);
+        if (!doInsert(varTable, row, why)) {
+            return false;
+        }
+    }
+
+    // 2) RTDIGITAL → VARASSOCTABLE61850 (APPDATATYPE = 2) + SOEASSOCTABLE61850
+    const QString yxTable = QStringLiteral("RTDIGITAL");
+    for (int r = 0; varDef != nullptr && r < rowCount(yxTable); ++r) {
+        if (!sameKey(cell(yxTable, r, QStringLiteral("UNITID")), trimmedUnit)) {
+            continue;
+        }
+        const QString sigId = primaryKeyOf(yxTable, r);
+        const QString pointId = cell(yxTable, r, QStringLiteral("POINTID")).trimmed();
+        const QString rawMms = cell(yxTable, r, QStringLiteral("MMSVARNAME")).trimmed();
+        bool ptOk = false;
+        const QString ptKey = canonicalInteger(pointId, &ptOk);
+        int tplIdx = ptOk ? byPointId.value(ptKey, -1) : -1;
+        if (tplIdx < 0 && !rawMms.isEmpty()) {
+            tplIdx = yxByMms.value(rawMms, -1);
+        }
+        if (tplIdx < 0) {
+            continue;
+        }
+        const RecordRow &tpl = templatePoints.at(tplIdx);
+        const QString tplVar = tpl.value(yxVarCol).trimmed();
+        const QString tplDs = tpl.value(yxDsCol).trimmed();
+        const QString tplLvl = tpl.value(yxLvlCol).trimmed();
+        if (tplVar.isEmpty() || tplDs.isEmpty() || tplLvl.isEmpty()) {
+            continue;
+        }
+        const QString mmsVar = clipUtf8Bytes(
+            replaceMmsIedPrefix(rawMms.isEmpty() ? tplVar : rawMms, templateIed, unitIed), 80);
+        const QString dsName = clipUtf8Bytes(replaceMmsIedPrefix(tplDs, templateIed, unitIed), 80);
+        const QString mmsLvl = clipUtf8Bytes(tplLvl, 80);
+        const QString mmsType = tpl.value(yxTypeCol).trimmed().isEmpty()
+                                    ? QStringLiteral("0")
+                                    : tpl.value(yxTypeCol).trimmed();
+        ++nextVarId;
+        RecordRow vrow = blankRow(varTable);
+        setRowCell(*varDef, &vrow, "ID", QString::number(nextVarId));
+        setRowCell(*varDef, &vrow, "SCADALINKID", sigId);
+        setRowCell(*varDef, &vrow, "DEVICEID", trimmedUnit);
+        setRowCell(*varDef, &vrow, "MODELID", modelId);
+        setRowCell(*varDef, &vrow, "APPDATATYPE", QStringLiteral("2"));
+        setRowCell(*varDef, &vrow, "MMSVARNAME", mmsVar);
+        setRowCell(*varDef, &vrow, "MMSDATATYPE", mmsType);
+        setRowCell(*varDef, &vrow, "DATASETNAME", dsName);
+        setRowCell(*varDef, &vrow, "MMSLEVEL", mmsLvl);
+        if (!doInsert(varTable, vrow, why)) {
+            return false;
+        }
+
+        const QString stValLvl = clipUtf8Bytes(tpl.value(yxSoeValCol).trimmed(), 80);
+        const QString qLvlRaw = tpl.value(yxSoeQCol).trimmed();
+        const QString qLvl = qLvlRaw.isEmpty() ? QStringLiteral("-1") : clipUtf8Bytes(qLvlRaw, 80);
+        const QString tLvl = clipUtf8Bytes(tpl.value(yxSoeTCol).trimmed(), 80);
+        if (soeDef != nullptr && !stValLvl.isEmpty() && !tLvl.isEmpty() &&
+            tLvl != QLatin1String("-1")) {
+            ++nextSoeId;
+            RecordRow srow = blankRow(soeTable);
+            setRowCell(*soeDef, &srow, "ID", QString::number(nextSoeId));
+            setRowCell(*soeDef, &srow, "SCADALINKID", sigId);
+            setRowCell(*soeDef, &srow, "DEVICEID", trimmedUnit);
+            setRowCell(*soeDef, &srow, "MODELID", modelId);
+            setRowCell(*soeDef, &srow, "DATASETNAME", dsName);
+            setRowCell(*soeDef, &srow, "STATEIDX", QStringLiteral("0"));
+            setRowCell(*soeDef, &srow, "STVALLEVEL", stValLvl);
+            setRowCell(*soeDef, &srow, "QLEVEL", qLvl);
+            setRowCell(*soeDef, &srow, "TLEVEL", tLvl);
+            if (!doInsert(soeTable, srow, why)) {
+                return false;
+            }
+        }
+    }
+    notifyChanged();
+    return noteStep(true, dbBacked(), QString());
 }
 
 /* 模板点表每个模板一张表（表名是模板名），不在结构文件里，没有表号：版本记录里记成
@@ -802,13 +1237,9 @@ bool StudioStore::doSaveModelPoints(const QString &modelName, const QVector<Reco
         notifyChanged();
         return noteStep(true, false, QString());
     }
-    /* 表名来自数据行，只做标识符转义。先探一下表在不在：不在就不写，也不建。 */
-    QList<arp::DbRow> probe;
-    QString probeError;
-    if (!m_database->queryRows(QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(modelName),
-                               QList<arp::DbParam>(), &probe, &probeError)) {
-        setError(why,
-                 StudioUi::tr("库里没有模板点表 %1，不能自动新建：%2").arg(modelName, probeError));
+    /* 表名来自数据行，只做标识符转义。表不存在时仅对 CFGUNITMODEL 已登记模板自动按 147
+     * 列标准结构建表。 */
+    if (!ensureModelPointTable(modelName, why)) {
         return noteStep(false, false, *why);
     }
     if (!m_database->execParams(QStringLiteral("DELETE FROM ") + quoteName(modelName),
@@ -911,6 +1342,12 @@ bool StudioStore::endBatch(QString *error) {
         setError(error, failure);
     }
     return ok;
+}
+
+void StudioStore::failBatch(const QString &reason) {
+    if (m_batchDepth > 0) {
+        noteStep(false, false, reason);
+    }
 }
 
 bool StudioStore::finishSingle(bool ok, QString *error) {

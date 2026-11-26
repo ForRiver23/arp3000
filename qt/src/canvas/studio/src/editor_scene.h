@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_EDITOR_SCENE_H
 #define ARP_CANVAS_EDITOR_SCENE_H
 
+#include "arp/canvas/studio_export.h"
+
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/wiring_scene.h"
 
@@ -26,7 +28,7 @@ class ShapeItem;
  * 端子附近就吸上去，以后图元挪动时线跟着走（line_attach.h）。所有修改经 SceneEditor 入撤销栈：
  * 拖动和连线过程中直接改数据（连线跟手），松开时把拖动前后的整份画面作为一条命令。
  */
-class EditorScene : public WiringScene {
+class ARP_CANVAS_STUDIO_EXPORT EditorScene : public WiringScene {
     Q_OBJECT
 public:
     EditorScene(CanvasDocument *document, SceneEditor *editor, QObject *parent = nullptr);

@@ -1,6 +1,8 @@
 #ifndef ARP_MODEL_RECORD_H
 #define ARP_MODEL_RECORD_H
 
+#include "arp/model/export.h"
+
 #include <memory>
 
 // GHLXAGC 模型行。列只来自 oracle_structure.sql，不增列。
@@ -43,7 +45,7 @@ enum class TableId
 };
 
 // 按表号持有一条空记录。表号无法识别时，createRow 返回空指针。
-class AnyRow
+class ARP_MODEL_EXPORT AnyRow
 {
 public:
     virtual ~AnyRow();
@@ -112,10 +114,10 @@ const Row *rowOf(const AnyRow *any)
     return &box->get();
 }
 
-std::unique_ptr<AnyRow> createRow(TableId id);
+ARP_MODEL_EXPORT std::unique_ptr<AnyRow> createRow(TableId id);
 
 // 表号对应的 Oracle 表名。无法识别时返回空指针。
-const char *tableNameOf(TableId id);
+ARP_MODEL_EXPORT const char *tableNameOf(TableId id);
 
 } // namespace arp
 

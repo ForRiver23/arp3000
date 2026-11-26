@@ -16,6 +16,7 @@
 // 实例名带进程号和随机后缀，库在 QTemporaryDir 里；结束时先停 scada，再让宿主正常退出释放段。
 
 #include "arp/core/process_stop.h"
+#include "arp/core/service_launch.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/records.h"
 #include "arp/scada/runtime.h"
@@ -560,18 +561,22 @@ void runProcess(const Options &options)
     QProcess host;
     host.setProcessChannelMode(QProcess::MergedChannels);
     arp::core::prepareGracefulStop(&host);
-    host.start(options.host,
-               QStringList() << QStringLiteral("--instance") << instance
-                             << QStringLiteral("--analog") << QString::number(analogSlots)
-                             << QStringLiteral("--digital") << QString::number(options.digitals)
-                             << QStringLiteral("--yc-queue") << QString::number(ycQueue)
-                             << QStringLiteral("--yx-queue") << QString::number(yxQueue)
-                             << QStringLiteral("--soe-queue") << QStringLiteral("1024")
-                             << QStringLiteral("--command-queue") << QStringLiteral("64")
-                             << QStringLiteral("--control-result-queue") << QStringLiteral("64")
-                             << QStringLiteral("--control-down-queue") << QStringLiteral("64")
-                             << QStringLiteral("--ack-queue") << QStringLiteral("64")
-                             << QStringLiteral("--power") << QStringLiteral("16"));
+    QString hostProg;
+    QStringList hostArgs;
+    arp::core::resolveServiceLaunch(
+        options.host,
+        QStringList() << QStringLiteral("--instance") << instance << QStringLiteral("--analog")
+                      << QString::number(analogSlots) << QStringLiteral("--digital")
+                      << QString::number(options.digitals) << QStringLiteral("--yc-queue")
+                      << QString::number(ycQueue) << QStringLiteral("--yx-queue")
+                      << QString::number(yxQueue) << QStringLiteral("--soe-queue")
+                      << QStringLiteral("1024") << QStringLiteral("--command-queue")
+                      << QStringLiteral("64") << QStringLiteral("--control-result-queue")
+                      << QStringLiteral("64") << QStringLiteral("--control-down-queue")
+                      << QStringLiteral("64") << QStringLiteral("--ack-queue")
+                      << QStringLiteral("64") << QStringLiteral("--power") << QStringLiteral("16"),
+        &hostProg, &hostArgs);
+    host.start(hostProg, hostArgs);
     QByteArray hostOutput;
     if (!host.waitForStarted(20000) || !waitForToken(&host, "ARP_READY", &hostOutput, 20000)) {
         expect(false, "rtdb host ready");
@@ -585,8 +590,13 @@ void runProcess(const Options &options)
     scada.setProcessChannelMode(QProcess::MergedChannels);
     arp::core::prepareGracefulStop(&scada);
     start = steadyNs();
-    scada.start(options.scada, QStringList() << QStringLiteral("--instance") << instance
-                                             << QStringLiteral("--db-config") << iniPath);
+    QString scadaProg;
+    QStringList scadaArgs;
+    arp::core::resolveServiceLaunch(options.scada,
+                                    QStringList() << QStringLiteral("--instance") << instance
+                                                  << QStringLiteral("--db-config") << iniPath,
+                                    &scadaProg, &scadaArgs);
+    scada.start(scadaProg, scadaArgs);
     QByteArray scadaOutput;
     if (!scada.waitForStarted(20000)
         || !waitForToken(&scada, "ARP_READY", &scadaOutput, options.startTimeoutS * 1000)) {

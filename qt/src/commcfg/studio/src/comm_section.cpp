@@ -1,5 +1,6 @@
 #include "arp/commcfg/register_studio.h"
 
+#include "arp/studio/config_page.h"
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/navigator_section.h"
 #include "arp/studio/navigator_tree.h"
@@ -11,21 +12,39 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
+#include "arp/ui/icons.h"
+#include "arp/ui/metrics.h"
+#include "arp/ui/widgets.h"
 
 #include "arp/commcfg/comm_tree_editor.h"
+#include "arp/commcfg/comm_validator.h"
 
 #include "comm_conventions.h"
 
+#include <QAction>
+#include <QComboBox>
 #include <QCoreApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDropEvent>
 #include <QFormLayout>
+#include <QHBoxLayout>
+#include <QHash>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
-#include <QMessageBox>
 #include <QMimeData>
+#include <QPushButton>
+#include <QStandardItemModel>
+#include <QTabWidget>
+#include <QTableView>
+#include <QToolBar>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QUndoStack>
+#include <QVBoxLayout>
 
 #include <cstddef>
 
@@ -76,14 +95,16 @@ QUndoStack *commUndoStack(StudioContext *context) {
 // 拖放：树里的装置、调度通道、主机转发拖到端口上挂接。数据是「unit:<UNITID>」「dd:<DIAODUID>」「host:<ID>」。
 const char kCommItemMime[] = "application/x-arp-comm-item";
 
+/* 端口的种类统一写 COM、ETH、CAN（用户 2026-11-25「统一使用 CAN COM
+ * ETH」），不再混用串口、网卡、网口、CAN 口。 */
 QString portKindName(PortKind kind) {
     switch (kind) {
         case PortKind::Serial:
-            return trComm("串口");
+            return QStringLiteral("COM");
         case PortKind::Network:
-            return trComm("网卡");
+            return QStringLiteral("ETH");
         case PortKind::Can:
-            return trComm("CAN 口");
+            return QStringLiteral("CAN");
         default:
             return trComm("端口");
     }
@@ -92,6 +113,316 @@ QString portKindName(PortKind kind) {
 QString protocolName(const StudioStore *store, const QString &protocolId) {
     const int row = store->findRow(QStringLiteral("PROTOCOLS"), QStringLiteral("PROTOCOLID"), protocolId);
     return row < 0 ? trComm("未选规约") : store->cell(QStringLiteral("PROTOCOLS"), row, QStringLiteral("PROTOCOLNAME"));
+}
+
+/* 端口的短名：种类加板内序号（COM1、ETH2、CAN3）。 */
+QString portShortName(const StudioStore *store, PortKind kind, const QString &portId) {
+    return portKindName(kind) +
+           cellOf(store, QStringLiteral("CFGCOMMPORT"), portId, "PORTINSECTID").trimmed();
+}
+
+/* 端口自己起的名字：没起、或者去掉空白后就是短名（不分大小写）时为空，免得写成「COM1 COM1」。 */
+QString portCustomName(const StudioStore *store, PortKind kind, const QString &portId) {
+    const QString name = cellOf(store, QStringLiteral("CFGCOMMPORT"), portId, "PORTNAME").trimmed();
+    QString compact = name;
+    compact.remove(QLatin1Char(' '));
+    return compact.compare(portShortName(store, kind, portId), Qt::CaseInsensitive) == 0 ? QString()
+                                                                                         : name;
+}
+
+/* 端口页标题、列表里的端口一列：COM1；起了别的名字时 ETH2 · 110kV保护。 */
+QString portTitle(const StudioStore *store, PortKind kind, const QString &portId) {
+    const QString custom = portCustomName(store, kind, portId);
+    return custom.isEmpty() ? portShortName(store, kind, portId)
+                            : trComm("%1 · %2").arg(portShortName(store, kind, portId), custom);
+}
+
+/* 一个逻辑通讯节点（主备物理机共用
+ * NODEALIAID）的名字：各物理机写的别名都一样时用别名，否则把各台的名称用「/」连起来（示例前置 1 /
+ * 示例前置 2）。 */
+QString commNodeCaption(const StudioStore *store, const QString &alias) {
+    const QString nodes = QStringLiteral("RTNODEINFO");
+    QStringList names;
+    QStringList aliasNames;
+    for (int r = 0; r < store->rowCount(nodes); ++r) {
+        if (!arp::studio::isCommNodeType(store->cell(nodes, r, QStringLiteral("NODETYPE"))) ||
+            !arp::studio::sameKey(store->cell(nodes, r, QStringLiteral("NODEALIAID")), alias)) {
+            continue;
+        }
+        const QString name = store->cell(nodes, r, QStringLiteral("NODENAME")).trimmed();
+        const QString aliasName = store->cell(nodes, r, QStringLiteral("NODEALIANAME")).trimmed();
+        if (!name.isEmpty()) {
+            names.append(name);
+        }
+        if (!aliasName.isEmpty() && !aliasNames.contains(aliasName)) {
+            aliasNames.append(aliasName);
+        }
+    }
+    if (aliasNames.size() == 1) {
+        return aliasNames.first();
+    }
+    return names.isEmpty() ? trComm("逻辑节点 %1").arg(alias) : names.join(QStringLiteral(" / "));
+}
+
+/* 规约目录：PROTOCOLS 的规约号与名称。 */
+QVector<arp::studio::ParamChoice> protocolChoices(const StudioStore *store) {
+    QVector<arp::studio::ParamChoice> choices;
+    for (int i = 0; i < store->rowCount(QStringLiteral("PROTOCOLS")); ++i) {
+        choices.append(arp::studio::ParamChoice{
+            store->cell(QStringLiteral("PROTOCOLS"), i, QStringLiteral("PROTOCOLID")),
+            store->cell(QStringLiteral("PROTOCOLS"), i, QStringLiteral("PROTOCOLNAME"))});
+    }
+    return choices;
+}
+
+QVector<arp::studio::ParamChoice> yesNoChoices() {
+    QVector<arp::studio::ParamChoice> choices;
+    choices.append(arp::studio::ParamChoice{QStringLiteral("0"), trComm("否")});
+    choices.append(arp::studio::ParamChoice{QStringLiteral("1"), trComm("是")});
+    return choices;
+}
+
+/*
+ * 批量添加转发信号（对齐 NS3000 的转发表批量编辑）：厂站 → 间隔 → 装置 → 遥测、遥信、遥控、遥脉 →
+ * 点，勾选多个，可按名称或点号筛选、全选。确定后按转发表现有最大调度序号往下编，一次撤销。
+ */
+class BatchForwardDialog : public QDialog {
+public:
+    BatchForwardDialog(const StudioStore *store, QWidget *parent)
+        : QDialog(parent), m_tree(new QTreeWidget(this)), m_filter(new QLineEdit(this)) {
+        setObjectName(QStringLiteral("comm.batchForward"));
+        setWindowTitle(trComm("批量添加转发信号"));
+        m_tree->setHeaderHidden(true);
+        m_tree->setUniformRowHeights(true);
+        m_filter->setPlaceholderText(trComm("搜索点名或点号"));
+        m_filter->setClearButtonEnabled(true);
+        connect(m_filter, &QLineEdit::textChanged, this, [this](const QString &text) {
+            arp::ui::TreeFilter::apply(m_tree, text.trimmed());
+        });
+        fill(store);
+        QPushButton *all = new QPushButton(trComm("全选"), this);
+        QPushButton *none = new QPushButton(trComm("取消全部"), this);
+        connect(all, &QPushButton::clicked, this, [this]() { setAll(Qt::Checked); });
+        connect(none, &QPushButton::clicked, this, [this]() { setAll(Qt::Unchecked); });
+        QHBoxLayout *top = new QHBoxLayout;
+        top->addWidget(m_filter, 1);
+        top->addWidget(all);
+        top->addWidget(none);
+        QDialogButtonBox *buttons = new QDialogButtonBox(this);
+        buttons->addButton(trComm("确定"), QDialogButtonBox::AcceptRole);
+        buttons->addButton(trComm("取消"), QDialogButtonBox::RejectRole);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        QVBoxLayout *root = new QVBoxLayout(this);
+        root->addLayout(top);
+        root->addWidget(m_tree, 1);
+        root->addWidget(buttons);
+        const QFontMetrics metrics(font());
+        resize(metrics.averageCharWidth() * 60, metrics.height() * 30);
+    }
+
+    QList<QPair<QString, QString> > picked() const {
+        QList<QPair<QString, QString> > result;
+        QTreeWidgetItemIterator it(m_tree);
+        for (; *it != nullptr; ++it) {
+            if ((*it)->childCount() == 0 && (*it)->checkState(0) == Qt::Checked &&
+                !(*it)->data(0, Qt::UserRole).toString().isEmpty()) {
+                result.append(qMakePair((*it)->data(0, Qt::UserRole).toString(),
+                                        (*it)->data(0, Qt::UserRole + 1).toString()));
+            }
+        }
+        return result;
+    }
+
+private:
+    void setAll(Qt::CheckState state) {
+        QTreeWidgetItemIterator it(m_tree);
+        for (; *it != nullptr; ++it) {
+            if ((*it)->childCount() == 0 && !(*it)->isHidden()) {
+                (*it)->setCheckState(0, state);
+            }
+        }
+    }
+
+    void fill(const StudioStore *store) {
+        struct Kind {
+            const char *table;
+            const char *key;
+            const char *name;
+            const char *title;
+        };
+        static const Kind kKinds[] = {{"RTANALOG", "YCSIGNALID", "YCSIGNALNAME",
+                                       QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥测")},
+                                      {"RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME",
+                                       QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥信")},
+                                      {"RTCONTROL", "CTRLSIGNALID", "CTRLSIGNALNAME",
+                                       QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥控")},
+                                      {"RTPOWER", "YMSIGNALID", "YMSIGNALNAME",
+                                       QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥脉")}};
+        QHash<QString, QTreeWidgetItem *> groups;
+        const auto node = [this, &groups](QTreeWidgetItem *parent, const QString &key,
+                                          const QString &text) {
+            QTreeWidgetItem *item = groups.value(key, nullptr);
+            if (item == nullptr) {
+                item =
+                    parent == nullptr ? new QTreeWidgetItem(m_tree) : new QTreeWidgetItem(parent);
+                item->setText(0, text);
+                groups.insert(key, item);
+            }
+            return item;
+        };
+        for (size_t k = 0; k < sizeof(kKinds) / sizeof(kKinds[0]); ++k) {
+            const QString table = QLatin1String(kKinds[k].table);
+            for (int r = 0; r < store->rowCount(table); ++r) {
+                const QString site = store->cell(table, r, QStringLiteral("SITEID"));
+                const QString bay = store->cell(table, r, QStringLiteral("BAYID"));
+                const QString unit = store->cell(table, r, QStringLiteral("UNITID"));
+                QTreeWidgetItem *siteItem =
+                    node(nullptr, QStringLiteral("s") + site,
+                         caption(cellOf(store, QStringLiteral("CFGSITE"), site, "SITENAME"), site));
+                QTreeWidgetItem *bayItem =
+                    node(siteItem, QStringLiteral("b%1:%2").arg(site, bay),
+                         caption(cellOf(store, QStringLiteral("CFGBAY"), bay, "BAYNAME"),
+                                 bay.trimmed().isEmpty() ? trComm("未归属间隔") : bay));
+                QTreeWidgetItem *unitItem = node(
+                    bayItem, QStringLiteral("u%1:%2:%3").arg(site, bay, unit),
+                    caption(cellOf(store, QStringLiteral("RTUNITINFO"), unit, "UNITNAME"), unit));
+                QTreeWidgetItem *kindItem =
+                    node(unitItem, QStringLiteral("k%1:%2:%3:%4").arg(site, bay, unit, table),
+                         trComm(kKinds[k].title));
+                const QString id = store->cell(table, r, QLatin1String(kKinds[k].key));
+                QTreeWidgetItem *point = new QTreeWidgetItem(kindItem);
+                point->setText(0, QStringLiteral("%1  %2").arg(
+                                      id, store->cell(table, r, QLatin1String(kKinds[k].name))));
+                point->setFlags(point->flags() | Qt::ItemIsUserCheckable);
+                point->setCheckState(0, Qt::Unchecked);
+                point->setData(0, Qt::UserRole, table);
+                point->setData(0, Qt::UserRole + 1, id);
+            }
+        }
+        m_tree->expandToDepth(1);
+    }
+
+    QTreeWidget *m_tree;
+    QLineEdit *m_filter;
+};
+
+/* 采集口批量挂装置：列还没挂端口的装置，可按间隔筛选、多选，确定后一次撤销挂上。 */
+class MountUnitsDialog : public QDialog {
+public:
+    MountUnitsDialog(const StudioStore *store, const QStringList &units, QWidget *parent)
+        : QDialog(parent),
+          m_store(store),
+          m_units(units),
+          m_bay(new QComboBox(this)),
+          m_list(new QListWidget(this)) {
+        setObjectName(QStringLiteral("comm.mountUnits"));
+        setWindowTitle(trComm("挂装置"));
+        m_bay->addItem(trComm("全部间隔"), QStringLiteral("*"));
+        QStringList bays;
+        for (int i = 0; i < units.size(); ++i) {
+            const QString bay =
+                cellOf(store, QStringLiteral("RTUNITINFO"), units.at(i), "BAYID").trimmed();
+            if (!bays.contains(bay)) {
+                bays.append(bay);
+                m_bay->addItem(
+                    bay.isEmpty() || bay == QLatin1String("0")
+                        ? trComm("未归属间隔")
+                        : caption(cellOf(store, QStringLiteral("CFGBAY"), bay, "BAYNAME"), bay),
+                    bay);
+            }
+        }
+        connect(m_bay, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+                [this](int) { refill(); });
+        QDialogButtonBox *buttons = new QDialogButtonBox(this);
+        buttons->addButton(trComm("确定"), QDialogButtonBox::AcceptRole);
+        buttons->addButton(trComm("取消"), QDialogButtonBox::RejectRole);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        QFormLayout *form = new QFormLayout;
+        form->addRow(trComm("间隔"), m_bay);
+        QVBoxLayout *root = new QVBoxLayout(this);
+        root->addLayout(form);
+        root->addWidget(m_list, 1);
+        root->addWidget(buttons);
+        refill();
+    }
+
+    QStringList picked() const {
+        QStringList ids;
+        for (int i = 0; i < m_list->count(); ++i) {
+            if (m_list->item(i)->checkState() == Qt::Checked) {
+                ids.append(m_list->item(i)->data(Qt::UserRole).toString());
+            }
+        }
+        return ids;
+    }
+
+private:
+    void refill() {
+        const QString bay = m_bay->currentData().toString();
+        m_list->clear();
+        for (int i = 0; i < m_units.size(); ++i) {
+            const QString unitBay =
+                cellOf(m_store, QStringLiteral("RTUNITINFO"), m_units.at(i), "BAYID").trimmed();
+            if (bay != QLatin1String("*") && unitBay != bay) {
+                continue;
+            }
+            QListWidgetItem *item = new QListWidgetItem(
+                caption(cellOf(m_store, QStringLiteral("RTUNITINFO"), m_units.at(i), "UNITNAME"),
+                        m_units.at(i)),
+                m_list);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            item->setCheckState(Qt::Unchecked);
+            item->setData(Qt::UserRole, m_units.at(i));
+        }
+    }
+
+    const StudioStore *m_store;
+    QStringList m_units;
+    QComboBox *m_bay;
+    QListWidget *m_list;
+};
+
+/* 一个调度通道或主机转发挂在哪个端口（树、页上显示用）；没挂时为空。 */
+QString mountedPortTitle(StudioStore *store, bool dispatch, const QString &id) {
+    CommTreeEditor editor(store, nullptr);
+    for (int i = 0; i < store->rowCount(QStringLiteral("CFGCOMMPORT")); ++i) {
+        const QString portId = store->primaryKeyOf(QStringLiteral("CFGCOMMPORT"), i);
+        const QStringList mounted =
+            dispatch ? editor.dispatchesOfPort(portId) : editor.hostsOfPort(portId);
+        if (mounted.contains(id)) {
+            const QString protocol = protocolName(
+                store, cellOf(store, QStringLiteral("CFGCOMMPORT"), portId, "PORTPROTOCOLID"));
+            return trComm("%1 · %2 · 监控")
+                .arg(portTitle(store, editor.portKind(portId), portId), protocol);
+        }
+    }
+    return QString();
+}
+
+/* 调度通道、主机转发的表单：规约是规约目录下拉，是否启用这类是否 /
+ * 是；挂接列只读（改挂接用树上的拖放），挂接端口写在说明里。 */
+void tuneUpstreamForm(const StudioStore *store, QVector<arp::studio::ParamSpec> *params,
+                      const QStringList &mountColumns, const QString &mountedPort) {
+    for (int i = 0; i < params->size(); ++i) {
+        arp::studio::ParamSpec &spec = (*params)[i];
+        if (spec.column == QLatin1String("PROTOCOLID")) {
+            spec.kind = arp::studio::ParamKind::Choice;
+            spec.choices = protocolChoices(store);
+            spec.label = trComm("规约");
+        } else if (spec.column == QLatin1String("ISUSED") ||
+                   spec.column == QLatin1String("IFFROMHT")) {
+            spec.kind = arp::studio::ParamKind::Choice;
+            spec.choices = yesNoChoices();
+        } else if (spec.column == QLatin1String("NODEALIAID") ||
+                   mountColumns.contains(spec.column)) {
+            spec.readOnly = true;
+            spec.note = mountedPort.isEmpty()
+                            ? trComm("未挂端口（在通讯组态树上拖到监控口）")
+                            : trComm("挂在 %1（在通讯组态树上拖动改挂接）").arg(mountedPort);
+        }
+    }
 }
 
 class CommNavigator : public arp::studio::NavigatorTree {
@@ -171,10 +502,16 @@ private:
         return item;
     }
 
+    /* 挂在端口下的装置双击打开装置页；还没挂端口的装置在这里只用来拖到端口上挂接（用户
+     * 2026-11-25），不打开装置页：四遥点表和装置的详细参数到数据库组态里看、改。 */
     void addUnit(QTreeWidgetItem *parent, const QString &unitId, const QString &portId) {
-        addLeaf(parent, caption(cellOf(m_context->store(), QStringLiteral("RTUNITINFO"), unitId, "UNITNAME"), unitId),
-                QStringLiteral("db.unit:") + unitId, QStringLiteral("comm.unit:%1:%2").arg(portId, unitId),
-                QStringLiteral("unit:") + unitId);
+        addLeaf(
+            parent,
+            caption(cellOf(m_context->store(), QStringLiteral("RTUNITINFO"), unitId, "UNITNAME"),
+                    unitId),
+            portId.isEmpty() ? QString() : QStringLiteral("db.unit:") + unitId,
+            QStringLiteral("comm.unit:%1:%2").arg(portId, unitId),
+            QStringLiteral("unit:") + unitId);
     }
 
     void addDispatch(QTreeWidgetItem *parent, const QString &id) {
@@ -188,18 +525,26 @@ private:
                 QStringLiteral("comm.host:") + id, QStringLiteral("comm.hostnode:") + id, QStringLiteral("host:") + id);
     }
 
+    /* 树上的端口：COM1 · IEC 103 · 采集；起了别的名字时 ETH2 110kV保护 · IEC 104 ·
+     * 监控。全文写进悬停提示。 */
     void addPort(QTreeWidgetItem *parent, const QString &portId) {
         const StudioStore *store = m_context->store();
         const QString table = QStringLiteral("CFGCOMMPORT");
+        const PortKind kind = m_editor.portKind(portId);
         const bool monitoring = m_editor.portUse(portId) == PortUse::Monitoring;
-        const QString text = trComm("%1 %2 %3 · %4 · %5")
-                                 .arg(portKindName(m_editor.portKind(portId)),
-                                      cellOf(store, table, portId, "PORTINSECTID"),
-                                      cellOf(store, table, portId, "PORTNAME"),
-                                      protocolName(store, cellOf(store, table, portId, "PORTPROTOCOLID")),
-                                      monitoring ? trComm("监控") : trComm("采集"));
+        const QString shortName = portShortName(store, kind, portId);
+        const QString custom = portCustomName(store, kind, portId);
+        const QString protocol =
+            protocolName(store, cellOf(store, table, portId, "PORTPROTOCOLID"));
+        const QString use = monitoring ? trComm("监控") : trComm("采集");
+        const QString text = custom.isEmpty()
+                                 ? trComm("%1 · %2 · %3").arg(shortName, protocol, use)
+                                 : trComm("%1 %2 · %3 · %4").arg(shortName, custom, protocol, use);
         QTreeWidgetItem *port = addNode(parent, text, QStringLiteral("comm.port:") + portId,
                                         QStringLiteral("comm.portnode:") + portId);
+        const QString board = cellOf(store, QStringLiteral("CFGSECTION"),
+                                     cellOf(store, table, portId, "SECTID"), "SECTNAME");
+        port->setToolTip(0, board.isEmpty() ? text : trComm("%1\n板卡 %2").arg(text, board));
         const QStringList units = m_editor.unitsOfPort(portId);
         for (int i = 0; i < units.size(); ++i) {
             addUnit(port, units.at(i), portId);
@@ -216,15 +561,19 @@ private:
 
     void rebuild() {
         const StudioStore *store = m_context->store();
-        const QString nodes = QStringLiteral("RTNODEINFO");
         beginRebuild();
         QTreeWidgetItem *root = addNode(nullptr, trComm("通讯节点"), QString(), QStringLiteral("comm.root.nodes"));
+        // 一个逻辑通讯节点一项（主备物理机合一），只有通讯类节点；站内服务器、客户端等在网络配置里。
         const QStringList aliases = m_editor.nodeAliases();
+        if (aliases.isEmpty()) {
+            addNode(root,
+                    trComm("还没有通讯节点：在「数据库组态 → "
+                           "网络配置」里添加前置机、远动工作站、总控或规约转换器"),
+                    QString(), QStringLiteral("comm.empty"));
+        }
         for (int n = 0; n < aliases.size(); ++n) {
-            const int row = store->findRow(nodes, QStringLiteral("NODEALIAID"), aliases.at(n));
-            const QString nodeId = store->cell(nodes, row, QStringLiteral("NODEID"));
-            QTreeWidgetItem *node = addNode(root, caption(store->cell(nodes, row, QStringLiteral("NODENAME")), nodeId),
-                                            QStringLiteral("comm.node:") + nodeId,
+            QTreeWidgetItem *node = addNode(root, commNodeCaption(store, aliases.at(n)),
+                                            QStringLiteral("comm.node:") + aliases.at(n),
                                             QStringLiteral("comm.alias:") + aliases.at(n));
             const QStringList boards = m_editor.boardsOfNode(aliases.at(n));
             for (int b = 0; b < boards.size(); ++b) {
@@ -283,7 +632,7 @@ private:
         const PortKind kinds[] = {PortKind::Serial, PortKind::Network, PortKind::Can};
         for (int i = 0; i < 3; ++i) {
             const PortKind kind = kinds[i];
-            menu->addAction(trComm("增加%1").arg(portKindName(kind)), [this, sectId, kind]() {
+            menu->addAction(trComm("增加 %1").arg(portKindName(kind)), [this, sectId, kind]() {
                 QString error;
                 run(!m_editor.addPort(sectId, kind, &error).isEmpty(), error);
             });
@@ -295,7 +644,8 @@ private:
         menu->addAction(trComm("删除板卡…"), [this, sectId]() {
             const QString question = trComm("删除这块板卡和它的 %1 个端口？挂在上面的装置、调度通道和主机转发会卸下，不会删除。")
                                          .arg(m_editor.portsOfBoard(sectId).size());
-            if (QMessageBox::question(this, trComm("删除板卡"), question) == QMessageBox::Yes) {
+            if (arp::ui::Notice::confirmAction(this, trComm("删除板卡"), question,
+                                               trComm("删除"))) {
                 QString error;
                 run(m_editor.removeBoard(sectId, &error), error);
             }
@@ -304,16 +654,15 @@ private:
 
     void addPortMenu(QMenu *menu, const QString &portId) {
         if (m_editor.portUse(portId) == PortUse::Acquisition) {
-            QMenu *mount = menu->addMenu(trComm("挂装置"));
+            // 几十台装置时平铺的子菜单放不下：改成按间隔筛选、可多选的对话框。
             const QStringList units = m_editor.unitsWithoutPort();
-            for (int i = 0; i < units.size(); ++i) {
-                const QString unitId = units.at(i);
-                mount->addAction(caption(cellOf(m_context->store(), QStringLiteral("RTUNITINFO"), unitId, "UNITNAME"), unitId),
-                                 [this, unitId, portId]() {
-                                     QString error;
-                                     run(m_editor.mountUnit(unitId, portId, &error), error);
-                                 });
-            }
+            QAction *mount = menu->addAction(trComm("挂装置…"), [this, units, portId]() {
+                MountUnitsDialog dialog(m_context->store(), units, this);
+                if (dialog.exec() == QDialog::Accepted && !dialog.picked().isEmpty()) {
+                    QString error;
+                    run(m_editor.mountUnits(dialog.picked(), portId, &error) >= 0, error);
+                }
+            });
             mount->setEnabled(!units.isEmpty());
             menu->addAction(trComm("用作监控口（对上）"), [this, portId]() {
                 QString error;
@@ -366,6 +715,38 @@ private:
         for (int i = 0; i < menu.actions().size(); ++i) {
             menu.actions().at(i)->setEnabled(menu.actions().at(i)->isEnabled() && canEdit);
         }
+        // 站控层设备（名称、IP、服务器类型）在网络配置里维护，通讯组态里不增删、不改；这里只给跳转，只读也能用。
+        if (key == QLatin1String("comm.root.nodes") || key == QLatin1String("comm.empty")) {
+            menu.addSeparator();
+            menu.addAction(trComm("在网络配置中维护节点…"),
+                           [this]() { m_context->requestOpen(QStringLiteral("db.network")); });
+        } else if (key.startsWith(QLatin1String("comm.alias:"))) {
+            menu.addSeparator();
+            const QStringList machines = m_editor.machinesOfNode(id);
+            if (machines.size() == 1) {
+                const QString machine = machines.first();
+                menu.addAction(trComm("在网络配置中维护节点…"), [this, machine]() {
+                    m_context->requestOpen(QStringLiteral("db.network"),
+                                           QStringLiteral("RTNODEINFO:") + machine);
+                });
+            } else {
+                QMenu *maintain = menu.addMenu(trComm("在网络配置中维护节点"));
+                for (int i = 0; i < machines.size(); ++i) {
+                    const QString machine = machines.at(i);
+                    maintain->addAction(
+                        caption(cellOf(m_context->store(), QStringLiteral("RTNODEINFO"), machine,
+                                       "NODENAME"),
+                                machine),
+                        [this, machine]() {
+                            m_context->requestOpen(QStringLiteral("db.network"),
+                                                   QStringLiteral("RTNODEINFO:") + machine);
+                        });
+                }
+                maintain->addAction(trComm("网络配置…"), [this]() {
+                    m_context->requestOpen(QStringLiteral("db.network"));
+                });
+            }
+        }
         menu.exec(pos);
     }
 
@@ -389,35 +770,262 @@ public:
     }
 };
 
+/*
+ * 通讯节点页（pageKey「comm.node:<NODEALIAID>」）：一个逻辑通讯节点（主备物理机共用的逻辑号合成一项），只看对上、
+ * 对下的规约配置（用户 2026-11-25「通讯节点为对上对下规约配置使用」）。站控层设备的
+ * IP、服务器类型、网卡状态不在这里改，在「数据库组态 →
+ * 网络配置」里维护；板卡、端口、装置挂接、调度与主机转发的增删在通讯组态树的
+ * 右键里做。各页签只读列出，双击打开对应的页。
+ */
+class CommNodePage : public arp::studio::ConfigPage {
+public:
+    CommNodePage(const QString &alias, StudioContext *context, QWidget *parent)
+        : ConfigPage(parent),
+          m_alias(alias),
+          m_context(context),
+          m_tabs(new QTabWidget(this)),
+          m_editMachine(nullptr) {
+        setObjectName(QStringLiteral("page.comm.node.") + alias);
+        m_tabs->setObjectName(QStringLiteral("comm.node.tabs"));
+        m_tabs->setTabPosition(QTabWidget::South);
+        m_machines = addList(QStringLiteral("comm.node.machines"), trComm("关联主机"),
+                             QStringList() << trComm("节点名称") << trComm("节点ID")
+                                           << trComm("服务器类型") << trComm("主备属性")
+                                           << trComm("A网IP") << trComm("B网IP") << trComm("C网IP"),
+                             &m_editMachine, trComm("在网络配置中编辑"));
+        m_boards = addList(QStringLiteral("comm.node.boards"), trComm("通讯板卡"),
+                           QStringList() << trComm("板卡名称") << trComm("型号")
+                                         << trComm("节点内序号") << trComm("端口数"));
+        const QStringList portHeaders = QStringList()
+                                        << trComm("端口") << trComm("类型") << trComm("板卡")
+                                        << trComm("规约") << trComm("状态");
+        m_acquisition = addList(QStringLiteral("comm.node.acquisition"), trComm("对下采集口"),
+                                QStringList(portHeaders) << trComm("装置数"));
+        m_monitoring = addList(QStringLiteral("comm.node.monitoring"), trComm("对上监控口"),
+                               QStringList(portHeaders) << trComm("转发数"));
+        m_dispatches = addList(QStringLiteral("comm.node.dispatches"), trComm("对上调度转发"),
+                               QStringList() << trComm("名称") << trComm("调度号") << trComm("规约")
+                                             << trComm("启用") << trComm("端口"));
+        m_hostForwards =
+            addList(QStringLiteral("comm.node.hostForwards"), trComm("对上主机转发"),
+                    QStringList() << trComm("名称") << trComm("主机号") << trComm("规约")
+                                  << trComm("启用") << trComm("端口"));
+        QVBoxLayout *root = new QVBoxLayout(this);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->addWidget(m_tabs, 1);
+        // 网络配置只有总览一页（不给每台设备建页）：打开总览，选中这台设备。
+        connect(m_editMachine, &QPushButton::clicked, this, [this]() {
+            m_context->requestOpen(QStringLiteral("db.network"),
+                                   objectAt(m_machines, m_machines.view->currentIndex()));
+        });
+        connect(context->store(), &StudioStore::changed, this, [this]() { reload(); });
+        reload();
+    }
+
+    QString pageKey() const override { return QStringLiteral("comm.node:") + m_alias; }
+    QString pageTitle() const override {
+        return trComm("通讯节点 %1").arg(commNodeCaption(m_context->store(), m_alias));
+    }
+
+private:
+    struct List {
+        QTableView *view = nullptr;
+        QStandardItemModel *model = nullptr;
+    };
+
+    List addList(const QString &name, const QString &title, const QStringList &headers,
+                 QPushButton **button = nullptr, const QString &buttonText = QString()) {
+        QWidget *tab = new QWidget(m_tabs);
+        tab->setObjectName(name + QStringLiteral(".tab"));
+        QVBoxLayout *layout = new QVBoxLayout(tab);
+        const int gap = arp::ui::Metrics::gap();
+        layout->setContentsMargins(gap, gap, gap, gap);
+        layout->setSpacing(gap);
+        if (button != nullptr) {
+            QHBoxLayout *top = new QHBoxLayout;
+            *button = new QPushButton(buttonText, tab);
+            (*button)->setObjectName(name + QStringLiteral(".edit"));
+            top->addWidget(*button);
+            top->addStretch(1);
+            layout->addLayout(top);
+        }
+        List list;
+        list.model = new QStandardItemModel(tab);
+        list.model->setHorizontalHeaderLabels(headers);
+        list.view = new arp::ui::DataTable(tab);
+        list.view->setObjectName(name);
+        list.view->setModel(list.model);
+        list.view->verticalHeader()->setVisible(true);
+        list.view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        layout->addWidget(list.view, 1);
+        QStandardItemModel *model = list.model;
+        connect(
+            list.view, &QTableView::doubleClicked, this, [this, model](const QModelIndex &index) {
+                const QStandardItem *item = index.isValid() ? model->item(index.row(), 0) : nullptr;
+                if (item != nullptr && !item->data(Qt::UserRole).toString().isEmpty()) {
+                    m_context->requestOpen(item->data(Qt::UserRole).toString(),
+                                           item->data(Qt::UserRole + 1).toString());
+                }
+            });
+        m_tabs->addTab(tab, title);
+        return list;
+    }
+
+    /* 双击一行打开的页里要定位的对象（例如网络配置总览里的那台设备）。 */
+    static QString objectAt(const List &list, const QModelIndex &index) {
+        const QStandardItem *item = index.isValid() ? list.model->item(index.row(), 0) : nullptr;
+        return item != nullptr ? item->data(Qt::UserRole + 1).toString() : QString();
+    }
+
+    static void addRow(const List &list, const QStringList &cells, const QString &pageKey,
+                       const QString &objectKey = QString()) {
+        QList<QStandardItem *> items;
+        for (int i = 0; i < cells.size(); ++i) {
+            QStandardItem *item = new QStandardItem(cells.at(i));
+            item->setEditable(false);
+            items.append(item);
+        }
+        items.first()->setData(pageKey, Qt::UserRole);
+        items.first()->setData(objectKey, Qt::UserRole + 1);
+        list.model->appendRow(items);
+    }
+
+    static void clear(const List &list) { list.model->removeRows(0, list.model->rowCount()); }
+
+    QString enabledText(const QString &raw) const {
+        return arp::studio::sameKey(raw, QStringLiteral("1")) ? trComm("是") : trComm("否");
+    }
+
+    void reload() {
+        const StudioStore *store = m_context->store();
+        CommTreeEditor editor(m_context->store(), nullptr);
+        const List lists[] = {m_machines,   m_boards,     m_acquisition,
+                              m_monitoring, m_dispatches, m_hostForwards};
+        for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); ++i) {
+            clear(lists[i]);
+        }
+        const QString nodes = QStringLiteral("RTNODEINFO");
+        const QVector<arp::studio::ParamSpec> nodeSpecs = arp::studio::nodeParamSpecs();
+        const QStringList machines = editor.machinesOfNode(m_alias);
+        for (int i = 0; i < machines.size(); ++i) {
+            const QString id = machines.at(i);
+            QString type = cellOf(store, nodes, id, "NODETYPE");
+            for (int s = 0; s < nodeSpecs.size(); ++s) {
+                if (nodeSpecs.at(s).column == QLatin1String("NODETYPE")) {
+                    type = arp::studio::displayText(nodeSpecs.at(s), store, type);
+                }
+            }
+            const bool master = arp::studio::sameKey(cellOf(store, nodes, id, "HOSTSLAVEPROP"),
+                                                     QStringLiteral("1"));
+            addRow(m_machines,
+                   QStringList() << cellOf(store, nodes, id, "NODENAME") << id << type
+                                 << (master ? trComm("主机") : trComm("备机"))
+                                 << cellOf(store, nodes, id, "NODEIP1")
+                                 << cellOf(store, nodes, id, "NODEIP2")
+                                 << cellOf(store, nodes, id, "NODEIP3"),
+                   QStringLiteral("db.network"), QStringLiteral("RTNODEINFO:") + id);
+        }
+        const QString boards = QStringLiteral("CFGSECTION");
+        const QStringList boardIds = editor.boardsOfNode(m_alias);
+        for (int i = 0; i < boardIds.size(); ++i) {
+            const QString id = boardIds.at(i);
+            const QString model = cellOf(store, QStringLiteral("SECTMODEL"),
+                                         cellOf(store, boards, id, "SECTMODELID"), "SECTTYPENAME");
+            addRow(m_boards,
+                   QStringList() << cellOf(store, boards, id, "SECTNAME") << model
+                                 << cellOf(store, boards, id, "SEQINNODE")
+                                 << QString::number(editor.portsOfBoard(id).size()),
+                   QStringLiteral("comm.board:") + id);
+        }
+        const QString ports = QStringLiteral("CFGCOMMPORT");
+        const QStringList portIds = editor.portsOfNode(m_alias);
+        QHash<QString, QString> portOfDispatch;
+        QHash<QString, QString> portOfHost;
+        for (int i = 0; i < portIds.size(); ++i) {
+            const QString id = portIds.at(i);
+            const PortKind kind = editor.portKind(id);
+            const bool monitoring = editor.portUse(id) == PortUse::Monitoring;
+            const QStringList dispatches = editor.dispatchesOfPort(id);
+            const QStringList hosts = editor.hostsOfPort(id);
+            for (int d = 0; d < dispatches.size(); ++d) {
+                portOfDispatch.insert(dispatches.at(d), portTitle(store, kind, id));
+            }
+            for (int h = 0; h < hosts.size(); ++h) {
+                portOfHost.insert(hosts.at(h), portTitle(store, kind, id));
+            }
+            const QString count = QString::number(monitoring ? dispatches.size() + hosts.size()
+                                                             : editor.unitsOfPort(id).size());
+            addRow(monitoring ? m_monitoring : m_acquisition,
+                   QStringList() << portTitle(store, kind, id) << portKindName(kind)
+                                 << cellOf(store, boards, cellOf(store, ports, id, "SECTID"),
+                                           "SECTNAME")
+                                 << protocolName(store, cellOf(store, ports, id, "PORTPROTOCOLID"))
+                                 << (arp::studio::sameKey(cellOf(store, ports, id, "IFOPENED"),
+                                                          QStringLiteral("1"))
+                                         ? trComm("打开")
+                                         : trComm("关闭"))
+                                 << count,
+                   QStringLiteral("comm.port:") + id);
+        }
+        const QString dispatchTable = QStringLiteral("CFGDIAODU");
+        for (int r = 0; r < store->rowCount(dispatchTable); ++r) {
+            if (!arp::studio::sameKey(store->cell(dispatchTable, r, QStringLiteral("NODEALIAID")),
+                                      m_alias)) {
+                continue;
+            }
+            const QString id = store->primaryKeyOf(dispatchTable, r);
+            addRow(m_dispatches,
+                   QStringList()
+                       << caption(store->cell(dispatchTable, r, QStringLiteral("RES")), id)
+                       << store->cell(dispatchTable, r, QStringLiteral("DDNO"))
+                       << protocolName(store,
+                                       store->cell(dispatchTable, r, QStringLiteral("PROTOCOLID")))
+                       << enabledText(store->cell(dispatchTable, r, QStringLiteral("ISUSED")))
+                       << portOfDispatch.value(id, trComm("未挂端口")),
+                   QStringLiteral("comm.dd:") + id);
+        }
+        const QString hostTable = QStringLiteral("CFGHOST");
+        for (int r = 0; r < store->rowCount(hostTable); ++r) {
+            if (!arp::studio::sameKey(store->cell(hostTable, r, QStringLiteral("NODEALIAID")),
+                                      m_alias)) {
+                continue;
+            }
+            const QString id = store->primaryKeyOf(hostTable, r);
+            addRow(
+                m_hostForwards,
+                QStringList()
+                    << caption(store->cell(hostTable, r, QStringLiteral("HOSTPORTDESCRIPTION")), id)
+                    << store->cell(hostTable, r, QStringLiteral("HOSTNO"))
+                    << protocolName(store, store->cell(hostTable, r, QStringLiteral("PROTOCOLID")))
+                    << enabledText(store->cell(hostTable, r, QStringLiteral("ISUSED")))
+                    << portOfHost.value(id, trComm("未挂端口")),
+                QStringLiteral("comm.host:") + id);
+        }
+        for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); ++i) {
+            arp::ui::DataTable::fitColumns(lists[i].view, 4, 32);
+        }
+        emit titleChanged();
+    }
+
+    QString m_alias;
+    StudioContext *m_context;
+    QTabWidget *m_tabs;
+    QPushButton *m_editMachine;
+    List m_machines;
+    List m_boards;
+    List m_acquisition;
+    List m_monitoring;
+    List m_dispatches;
+    List m_hostForwards;
+};
+
 arp::studio::ConfigPage *createNodePage(const QString &key, StudioContext *context, QWidget *parent) {
-    const QString id = keyOf(key);
-    StudioStore *store = context->store();
-    if (store->findRow(QStringLiteral("RTNODEINFO"), QStringLiteral("NODEID"), id) < 0) {
+    const QString alias = keyOf(key);
+    // 只认通讯类节点的逻辑号；普通服务器、客户端等在网络配置里（不做兼容兜底）。
+    if (!CommTreeEditor(context->store(), nullptr).nodeAliases().contains(alias)) {
         return nullptr;
     }
-    const QString alias = cellOf(store, QStringLiteral("RTNODEINFO"), id, "NODEALIAID");
-    RecordPage *page = new RecordPage(
-        key, trComm("通讯节点 %1").arg(caption(cellOf(store, QStringLiteral("RTNODEINFO"), id, "NODENAME"), id)),
-        moduleName(), context, parent);
-    RecordFormSpec form;
-    form.table = QStringLiteral("RTNODEINFO");
-    form.key = id;
-    form.title = trComm("节点参数");
-    form.params = arp::studio::nodeParamSpecs();
-    page->addForm(form);
-    RecordGridSpec ports;
-    ports.table = QStringLiteral("CFGCOMMPORT");
-    ports.title = trComm("通讯口");
-    ports.filterColumn = QStringLiteral("NODEALIAID");
-    ports.filterValue = alias;
-    page->addGrid(ports);
-    RecordGridSpec hosts;
-    hosts.table = QStringLiteral("CFGHOST");
-    hosts.title = trComm("主机");
-    hosts.filterColumn = QStringLiteral("NODEALIAID");
-    hosts.filterValue = alias;
-    page->addGrid(hosts);
-    return page;
+    return new CommNodePage(alias, context, parent);
 }
 
 arp::studio::ParamSpec spec(const char *column, const QString &label, arp::studio::ParamKind kind,
@@ -454,6 +1062,8 @@ QVector<arp::studio::ParamSpec> portParams(PortKind kind, const StudioStore *sto
     }
     params.append(choice("PORTPROTOCOLID", trComm("规约"), ids, names));
     params.append(spec("POLLINGINTV", trComm("轮询间隔"), ParamKind::Integer, trComm("毫秒")));
+    params.append(spec("IDLEINTV", trComm("空闲间隔"), ParamKind::Integer, trComm("毫秒")));
+    params.append(spec("SLAVEPORTINSECTID", trComm("备用口板内序号"), ParamKind::Integer));
     if (kind == PortKind::Serial) {
         params.append(choice("PARAASYNBAUD", trComm("波特率"),
                              QStringList() << QStringLiteral("1200") << QStringLiteral("2400") << QStringLiteral("4800")
@@ -462,16 +1072,23 @@ QVector<arp::studio::ParamSpec> portParams(PortKind kind, const StudioStore *sto
                              QStringList() << QStringLiteral("1200") << QStringLiteral("2400") << QStringLiteral("4800")
                                            << QStringLiteral("9600") << QStringLiteral("19200") << QStringLiteral("38400")
                                            << QStringLiteral("57600") << QStringLiteral("115200")));
-        params.append(choice("PARAASYNDATABIT", trComm("数据位"), QStringList() << QStringLiteral("7") << QStringLiteral("8"),
-                             QStringList() << QStringLiteral("7") << QStringLiteral("8")));
-        params.append(choice("PARAASYNSTOPBIT", trComm("停止位"), QStringList() << QStringLiteral("1") << QStringLiteral("2"),
-                             QStringList() << QStringLiteral("1") << QStringLiteral("2")));
+        params.append(choice(
+            "PARAASYNDATABIT", trComm("数据位"),
+            QStringList() << QStringLiteral("6") << QStringLiteral("7") << QStringLiteral("8"),
+            QStringList() << QStringLiteral("6") << QStringLiteral("7") << QStringLiteral("8")));
+        params.append(choice(
+            "PARAASYNSTOPBIT", trComm("停止位"),
+            QStringList() << QStringLiteral("0") << QStringLiteral("1") << QStringLiteral("2"),
+            QStringList() << QStringLiteral("1") << QStringLiteral("1.5") << QStringLiteral("2")));
         params.append(choice("PARAASYNCHECKBIT", trComm("校验"),
                              QStringList() << QString::number(kParityNone) << QString::number(kParityOdd)
                                            << QString::number(kParityEven),
                              QStringList() << trComm("无") << trComm("奇") << trComm("偶")));
-        params.append(spec("PARAASYNMODE", trComm("串口模式"), ParamKind::Integer));
+        params.append(choice("PARAASYNMODE", trComm("COM 模式"),
+                             QStringList() << QStringLiteral("0") << QStringLiteral("1"),
+                             QStringList() << trComm("异步") << trComm("同步")));
     } else if (kind == PortKind::Network) {
+        params.append(spec("BOUNDNET", trComm("绑定物理网口"), ParamKind::Integer));
         params.append(spec("PARANETADDR", trComm("A 网地址"), ParamKind::Text));
         params.append(spec("PARANETADDRB", trComm("B 网地址"), ParamKind::Text));
         params.append(spec("PARANETPORT", trComm("端口号"), ParamKind::Integer));
@@ -484,7 +1101,8 @@ QVector<arp::studio::ParamSpec> portParams(PortKind kind, const StudioStore *sto
     } else if (kind == PortKind::Can) {
         params.append(choice("PARACANMODE", trComm("帧标识"), QStringList() << QStringLiteral("0") << QStringLiteral("1"),
                              QStringList() << trComm("11 位标准帧") << trComm("29 位扩展帧")));
-        params.append(spec("PARACANSPEED", trComm("速率"), ParamKind::Integer, trComm("比特每秒")));
+        params.append(
+            spec("PARACANSPEED", trComm("速率"), ParamKind::Integer, trComm("千比特每秒 (Kbps)")));
     }
     return params;
 }
@@ -497,13 +1115,24 @@ QWidget *protocolParamTab(StudioContext *context, const QString &portId) {
         const char *hint;
     };
     static const Item kItems[] = {
-        {"ISOLATION", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "隔离方式"), QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "NONE 无隔离，FORWARD 正向隔离")},
-        {"GIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "总召唤周期"), QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
-        {"CIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤周期"), QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
-        {"CSPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "对时周期"), QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
-        {"QCC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤限定词"), QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "0..255，空为 5")},
-        {"CP56TIMEBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "时标基准"), QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "UTC 或 LOCAL（北京时间）")},
-        {"ONEWAYTIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单向接收中断判定"), QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，空为 180")},
+        {"ISOLATION", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "隔离方式"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "NONE 无隔离，FORWARD 正向隔离")},
+        {"GIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "总召唤周期"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
+        {"CIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤周期"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
+        {"CSPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "对时周期"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
+        {"QCC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤限定词"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "0..255，空为 5")},
+        {"CP56TIMEBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "时标基准"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "UTC 或 LOCAL（北京时间）")},
+        {"ONEWAYTIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单向接收中断判定"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，空为 180")},
+        {"RESPONSETIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "Modbus 应答超时"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，空为缺省")},
+        {"RETRYCOUNT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "Modbus 超时重发次数"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "次，0 不重发，空为 3")},
     };
     QWidget *tab = new QWidget;
     QFormLayout *layout = new QFormLayout(tab);
@@ -548,9 +1177,8 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
     }
     CommTreeEditor editor(store, commUndoStack(context));
     const PortKind kind = editor.portKind(id);
-    RecordPage *page = new RecordPage(
-        key, trComm("%1 %2").arg(portKindName(kind), caption(cellOf(store, QStringLiteral("CFGCOMMPORT"), id, "PORTNAME"), id)),
-        moduleName(), context, parent);
+    RecordPage *page =
+        new RecordPage(key, portTitle(store, kind, id), moduleName(), context, parent);
     RecordFormSpec form;
     form.table = QStringLiteral("CFGCOMMPORT");
     form.key = id;
@@ -561,6 +1189,32 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
         RecordGridSpec units;
         units.table = QStringLiteral("RTUNITINFO");
         units.title = trComm("端口上的装置");
+        // 只列采集要配的列；不在这里直接加行：直接加的装置没有点表（新建装置在数据库组态里，挂接用树上的挂装置）。
+        units.columns = QStringList() << QStringLiteral("UNITNAME") << QStringLiteral("BAYID")
+                                      << QStringLiteral("COMMADDR") << QStringLiteral("PROTOCOL")
+                                      << QStringLiteral("DOUBLENET") << QStringLiteral("IPA")
+                                      << QStringLiteral("PORTA") << QStringLiteral("IPB")
+                                      << QStringLiteral("PORTB") << QStringLiteral("IEDNAME");
+        const QString titles[] = {trComm("装置名称"), trComm("所属间隔"), trComm("通讯地址"),
+                                  trComm("规约"),     trComm("双网"),     trComm("A网IP"),
+                                  trComm("A网端口"),  trComm("B网IP"),    trComm("B网端口"),
+                                  trComm("IED 名")};
+        for (int c = 0; c < units.columns.size(); ++c) {
+            units.columnTitles.insert(units.columns.at(c), titles[c]);
+        }
+        units.allowAdd = false;
+        units.choices.insert(QStringLiteral("BAYID"), [store]() {
+            QVector<arp::studio::ParamChoice> choices;
+            for (int r = 0; r < store->rowCount(QStringLiteral("CFGBAY")); ++r) {
+                choices.append(arp::studio::ParamChoice{
+                    store->cell(QStringLiteral("CFGBAY"), r, QStringLiteral("BAYID")),
+                    store->cell(QStringLiteral("CFGBAY"), r, QStringLiteral("BAYNAME"))});
+            }
+            return choices;
+        });
+        units.choices.insert(QStringLiteral("PROTOCOL"),
+                             [store]() { return protocolChoices(store); });
+        units.choices.insert(QStringLiteral("DOUBLENET"), []() { return yesNoChoices(); });
         // 按与前置、通讯组态树一致的挂接规则过滤（优先 PORTLOGICID，未填时按节点+板卡+板内口号），
         // 老库里 PORTLOGICID 为空的装置也会显示出来。
         units.rowFilter = [id](const StudioStore *s, int row) {
@@ -609,39 +1263,79 @@ arp::studio::ConfigPage *createHostPage(const QString &key, StudioContext *conte
     if (store->findRow(QStringLiteral("CFGHOST"), QStringLiteral("ID"), id) < 0) {
         return nullptr;
     }
-    RecordPage *page = new RecordPage(key, trComm("主机 %1").arg(id), moduleName(), context, parent);
+    // CFGHOST 是对上的主机转发（不是站内的主机），统一叫「主机转发」。
+    RecordPage *page = new RecordPage(
+        key,
+        trComm("主机转发 %1")
+            .arg(caption(cellOf(store, QStringLiteral("CFGHOST"), id, "HOSTPORTDESCRIPTION"), id)),
+        moduleName(), context, parent);
     RecordFormSpec form;
     form.table = QStringLiteral("CFGHOST");
     form.key = id;
-    form.title = trComm("主机参数");
+    form.title = trComm("主机转发参数");
     form.params = arp::studio::tableParamSpecs(form.table);
+    tuneUpstreamForm(store, &form.params,
+                     QStringList()
+                         << QStringLiteral("SECTID") << QStringLiteral("MASTERPORTINSECTID"),
+                     mountedPortTitle(store, false, id));
+    const QString nodeAlias = cellOf(store, QStringLiteral("CFGHOST"), id, "NODEALIAID").trimmed();
+    QVector<arp::studio::ParamChoice> ddChoices;
+    ddChoices.append(arp::studio::ParamChoice{QStringLiteral("0"), trComm("不关联转发表")});
+    const QString ddTable = QStringLiteral("CFGDIAODU");
+    for (int r = 0; r < store->rowCount(ddTable); ++r) {
+        if (!nodeAlias.isEmpty() &&
+            !arp::studio::sameKey(store->cell(ddTable, r, QStringLiteral("NODEALIAID")),
+                                  nodeAlias)) {
+            continue;
+        }
+        const QString ddno = store->cell(ddTable, r, QStringLiteral("DDNO")).trimmed();
+        if (ddno.isEmpty()) {
+            continue;
+        }
+        const QString desc = store->cell(ddTable, r, QStringLiteral("RES")).trimmed();
+        ddChoices.append(arp::studio::ParamChoice{
+            ddno, desc.isEmpty() ? trComm("转发表 %1").arg(ddno)
+                                 : trComm("转发表 %1 · %2").arg(ddno, desc)});
+    }
+    for (int i = 0; i < form.params.size(); ++i) {
+        arp::studio::ParamSpec &item = form.params[i];
+        if (item.column == QLatin1String("DDNO")) {
+            item.kind = arp::studio::ParamKind::Choice;
+            item.choices = ddChoices;
+            item.label = trComm("关联转发表");
+        } else if (item.column == QLatin1String("FULLSCALE")) {
+            item.note = trComm("归一化满码值，缺省 32767");
+        } else if (item.column == QLatin1String("NETPORTPARAM")) {
+            item.note = trComm("上位机数,端口,主站IP...,网关（留空不限接入地址）");
+        } else if (item.column == QLatin1String("FILTERYX")) {
+            item.note = trComm("遥控总允许遥信信号 ID（留空不校验）");
+        } else if (item.column == QLatin1String("RESINFO")) {
+            item.note = trComm("键=值; 如 SBFLAG=0;YCADDRBASE=16384");
+        }
+    }
     page->addForm(form);
     return page;
 }
 
-/* 把拖来的一个信号追加到转发表：调度序号 DDSEQID 接着现有最大值往下编（docs/ui/studio-frame.md 4.3）。 */
-void appendForward(RecordPage *page, arp::studio::RecordGrid *grid, const QByteArray &data) {
-    QString table;
-    QString key;
-    if (!arp::studio::parseSignalMimeData(data, &table, &key)) {
-        return;
-    }
+/* 转发表一行：按点表写 SIGTYPE、UNITID、CHANNELID（点的 SEQINNODE，遥控取 CLOSESEQINNODE）、名称，
+ * 调度序号 seq。点不在点表里时返回假。 */
+bool forwardRow(RecordPage *page, arp::studio::RecordGrid *grid, const QString &table,
+                const QString &key, qlonglong seq, QStringList *takenKeys,
+                arp::studio::RecordRow *out) {
     const StudioStore *store = page->context()->store();
     const arp::studio::TableDef *source = arp::studio::findTable(table);
     const int row = source == nullptr ? -1 : store->findRow(table, source->primaryKey, key);
     if (row < 0) {
         page->context()->report(arp::studio::MessageLevel::Warning, moduleName(),
                                 trComm("信号 %1:%2 不在点表里").arg(table, key), page->pageKey());
-        return;
+        return false;
     }
     arp::studio::RecordBuffer *buffer = grid->buffer();
     const arp::studio::TableDef *def = buffer->definition();
-    const int seqColumn = def->indexOf(QStringLiteral("DDSEQID"));
-    qlonglong seq = 0;
-    for (int i = 0; i < buffer->count(); ++i) {
-        seq = qMax(seq, buffer->value(i, seqColumn).toLongLong());
-    }
     arp::studio::RecordRow values = buffer->newRow(grid->rowDefaults());
+    const QString id = store->suggestId(buffer->table(), *takenKeys);
+    takenKeys->append(id);
+    values[def->indexOf(def->primaryKey)] = id;
     const QString nameColumn = table == QLatin1String("RTANALOG")    ? QStringLiteral("YCSIGNALNAME")
                                : table == QLatin1String("RTDIGITAL") ? QStringLiteral("YXSIGNALNAME")
                                : table == QLatin1String("RTCONTROL") ? QStringLiteral("CTRLSIGNALNAME")
@@ -660,8 +1354,9 @@ void appendForward(RecordPage *page, arp::studio::RecordGrid *grid, const QByteA
         const char *column;
         QString value;
     } fills[] = {
-        {"DDSEQID", QString::number(seq + 1)},
-        /* 转发行经 (UNITID, CHANNELID) 对到点表的 (UNITID, SEQINNODE)，遥控对 CLOSESEQINNODE，见 qt/src/front/README.md。 */
+        {"DDSEQID", QString::number(seq)},
+        /* 转发行经 (UNITID, CHANNELID) 对到点表的 (UNITID, SEQINNODE)，遥控对 CLOSESEQINNODE，见
+           qt/src/front/README.md。 */
         {"SIGTYPE", sigType},
         {"UNITID", unitId},
         {"CHANNELID", store->cell(table, row, seqColumnOfPoint)},
@@ -675,8 +1370,61 @@ void appendForward(RecordPage *page, arp::studio::RecordGrid *grid, const QByteA
             values[column] = fills[i].value;
         }
     }
-    page->undoStack()->push(arp::studio::RecordBuffer::makeInsert(buffer, buffer->count(), values));
+    *out = values;
+    return true;
+}
+
+arp::studio::RecordGrid *forwardGridOf(RecordPage *page) {
+    const QList<arp::studio::RecordGrid *> grids = page->grids();
+    for (int i = 0; i < grids.size(); ++i) {
+        if (grids.at(i)->buffer()->table() == QLatin1String("CFGDIAODUSIG")) {
+            return grids.at(i);
+        }
+    }
+    return nullptr;
+}
+
+/* 往转发表追加一批信号：调度序号 DDSEQID
+ * 接着现有最大值往下编（docs/ui/studio-frame.md 4.3），一次撤销。 */
+int appendForwards(RecordPage *page, arp::studio::RecordGrid *grid,
+                   const QList<QPair<QString, QString> > &points) {
+    if (grid == nullptr || points.isEmpty()) {
+        return 0;
+    }
+    arp::studio::RecordBuffer *buffer = grid->buffer();
+    const int seqColumn = buffer->definition()->indexOf(QStringLiteral("DDSEQID"));
+    qlonglong seq = 0;
+    for (int i = 0; i < buffer->count(); ++i) {
+        seq = qMax(seq, buffer->value(i, seqColumn).toLongLong());
+    }
+    QStringList taken = buffer->keys();
+    QUndoCommand *macro = new QUndoCommand(trComm("添加 %1 个转发信号").arg(points.size()));
+    int added = 0;
+    for (int i = 0; i < points.size(); ++i) {
+        arp::studio::RecordRow values;
+        if (forwardRow(page, grid, points.at(i).first, points.at(i).second, seq + 1, &taken,
+                       &values)) {
+            arp::studio::RecordBuffer::makeInsert(buffer, buffer->count() + added, values, macro);
+            ++seq;
+            ++added;
+        }
+    }
+    if (added == 0) {
+        delete macro;
+        return 0;
+    }
+    page->undoStack()->push(macro);
     grid->focusKey(buffer->keyOf(buffer->count() - 1));
+    return added;
+}
+
+/* 拖来的一个信号追加到转发表。 */
+void appendForward(RecordPage *page, arp::studio::RecordGrid *grid, const QByteArray &data) {
+    QString table;
+    QString key;
+    if (arp::studio::parseSignalMimeData(data, &table, &key)) {
+        appendForwards(page, grid, QList<QPair<QString, QString> >() << qMakePair(table, key));
+    }
 }
 
 arp::studio::ConfigPage *createDispatchPage(const QString &key, StudioContext *context, QWidget *parent) {
@@ -693,6 +1441,10 @@ arp::studio::ConfigPage *createDispatchPage(const QString &key, StudioContext *c
     form.key = id;
     form.title = trComm("转发参数");
     form.params = arp::studio::tableParamSpecs(form.table);
+    tuneUpstreamForm(store, &form.params,
+                     QStringList()
+                         << QStringLiteral("SECTALIAID") << QStringLiteral("SLAVEPORTINSECTID"),
+                     mountedPortTitle(store, true, id));
     page->addForm(form);
     RecordGridSpec signalsSpec;
     signalsSpec.table = QStringLiteral("CFGDIAODUSIG");
@@ -702,13 +1454,49 @@ arp::studio::ConfigPage *createDispatchPage(const QString &key, StudioContext *c
     signalsSpec.extraFilters.append(
         qMakePair(QStringLiteral("NODEALIAID"), cellOf(store, QStringLiteral("CFGDIAODU"), id, "NODEALIAID")));
     signalsSpec.defaults.insert(QStringLiteral("SITEID"), cellOf(store, QStringLiteral("CFGDIAODU"), id, "SITEID"));
+    // 信号类型与前置的约定一致：1 遥测、2 遥信、3 遥脉、4 遥控。
+    signalsSpec.choices.insert(QStringLiteral("SIGTYPE"), []() {
+        QVector<arp::studio::ParamChoice> choices;
+        choices.append(arp::studio::ParamChoice{QStringLiteral("1"), trComm("遥测")});
+        choices.append(arp::studio::ParamChoice{QStringLiteral("2"), trComm("遥信")});
+        choices.append(arp::studio::ParamChoice{QStringLiteral("3"), trComm("遥脉")});
+        choices.append(arp::studio::ParamChoice{QStringLiteral("4"), trComm("遥控")});
+        return choices;
+    });
+    signalsSpec.choices.insert(QStringLiteral("SIGSUBTYPE"), []() {
+        QVector<arp::studio::ParamChoice> choices;
+        choices.append(arp::studio::ParamChoice{QStringLiteral("0"), trComm("短浮点")});
+        choices.append(arp::studio::ParamChoice{QStringLiteral("1"), trComm("归一化")});
+        choices.append(arp::studio::ParamChoice{QStringLiteral("2"), trComm("标度化")});
+        return choices;
+    });
+    signalsSpec.choices.insert(QStringLiteral("YXSOETRANSFER"), []() { return yesNoChoices(); });
+    signalsSpec.choices.insert(QStringLiteral("VALIDFLAG"), []() { return yesNoChoices(); });
     arp::studio::RecordGrid *grid = page->addGrid(signalsSpec);
     grid->acceptDrops(QLatin1String(arp::studio::kSignalMimeType),
                       [page, grid](const QByteArray &data) { appendForward(page, grid, data); });
+    // 批量组表：按厂站、间隔、装置多选，不用一个个拖。
+    QAction *batch = page->recordToolBar()->addAction(
+        arp::ui::Icons::icon(arp::ui::IconKind::Import), trComm("批量添加信号…"));
+    batch->setObjectName(QStringLiteral("comm.dd.batchAdd"));
+    QObject::connect(batch, &QAction::triggered, page, [page, grid]() {
+        if (!page->isEditable()) {
+            return;
+        }
+        BatchForwardDialog dialog(page->context()->store(), page);
+        if (dialog.exec() == QDialog::Accepted) {
+            appendForwards(page, grid, dialog.picked());
+        }
+    });
     return page;
 }
 
 }  // namespace
+
+int appendForwardSignals(arp::studio::RecordPage *page,
+                         const QList<QPair<QString, QString> > &points) {
+    return page == nullptr ? 0 : appendForwards(page, forwardGridOf(page), points);
+}
 
 void registerStudio(arp::studio::StudioRegistry *registry) {
     registry->addSection(arp::studio::SectionOrder::kComm, new CommSection);
@@ -717,6 +1505,14 @@ void registerStudio(arp::studio::StudioRegistry *registry) {
     registry->addPageFactory(QStringLiteral("comm.board"), createBoardPage);
     registry->addPageFactory(QStringLiteral("comm.host"), createHostPage);
     registry->addPageFactory(QStringLiteral("comm.dd"), createDispatchPage);
+    registry->addFullCheck(arp::studio::SectionOrder::kComm, [](StudioContext *context) {
+        if (context == nullptr || context->store() == nullptr) {
+            return;
+        }
+        arp::studio::reportValidationIssues(context, moduleName(),
+                                            validateCommConfig(context->store()),
+                                            trComm("通讯配置校验通过，未发现问题"));
+    });
 }
 
 }  // namespace commcfg

@@ -1,6 +1,8 @@
 #ifndef ARP_WF_DEVICE_DRIVER_H
 #define ARP_WF_DEVICE_DRIVER_H
 
+#include "arp/wf/export.h"
+
 #include <QObject>
 #include <QString>
 #include <QtGlobal>
@@ -30,7 +32,7 @@ struct DeviceAnswer {
 // 五防装置驱动：一种五防机规约一个实现。厂家规约资料未到，现在只有模拟五防机的驱动
 // （SimulatedDeviceDriver，报文格式模拟专用）。一问一答由 DeviceChecker 保证：上一个请求应答、
 // 超时或断线之前不发下一个。超时由 DeviceChecker 判，驱动不用管。
-class DeviceDriver : public QObject {
+class ARP_WF_EXPORT DeviceDriver : public QObject {
     Q_OBJECT
 public:
     explicit DeviceDriver(QObject *parent = nullptr);

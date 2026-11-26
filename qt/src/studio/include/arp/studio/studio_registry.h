@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_STUDIO_REGISTRY_H
 #define ARP_STUDIO_STUDIO_REGISTRY_H
 
+#include "arp/studio/export.h"
+
 #include <QHash>
 #include <QList>
 #include <QString>
@@ -20,6 +22,9 @@ class StudioContext;
 typedef std::function<ConfigPage *(const QString &key, StudioContext *context, QWidget *parent)>
     PageFactory;
 
+/* 全库/跨模块校验钩子：由各分道注册，在「检查 → 全库与通讯检查」时按 order 依次执行。 */
+typedef std::function<void(StudioContext *context)> FullCheckHook;
+
 /* 导航分区的排列次序，和参考图一致。各分道注册时用这里的值。 */
 struct SectionOrder {
     static const int kDatabase = 100;
@@ -34,7 +39,7 @@ struct SectionOrder {
  * 由 arp_studio 的 main 显式调用。没有注册页面的分区不显示。
  * 注册表拥有加进来的分区，析构时删除。
  */
-class StudioRegistry {
+class ARP_STUDIO_CORE_EXPORT StudioRegistry {
 public:
     StudioRegistry();
     ~StudioRegistry();
@@ -43,8 +48,11 @@ public:
     void addSection(int order, NavigatorSection *section);
     /* keyPrefix 是 pageKey 冒号前的部分，例如 "db.unit"。重复的前缀返回 false，不替换。 */
     bool addPageFactory(const QString &keyPrefix, const PageFactory &factory);
+    /* 注册全库/通讯静态校验钩子；按 order 升序执行。 */
+    void addFullCheck(int order, const FullCheckHook &hook);
 
     QList<NavigatorSection *> sections() const;
+    QList<FullCheckHook> fullChecks() const;
     QStringList keyPrefixes() const;
     bool canCreate(const QString &pageKey) const;
     /* 前缀没有工厂或工厂返回空时返回 nullptr，并在 error 给出原因。 */
@@ -62,7 +70,13 @@ private:
         int serial;
         NavigatorSection *section;
     };
+    struct CheckEntry {
+        int order;
+        int serial;
+        FullCheckHook hook;
+    };
     QList<Entry> m_sections;
+    QList<CheckEntry> m_fullChecks;
     QHash<QString, PageFactory> m_factories;
 };
 

@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_REGISTRATION_LIST_H
 #define ARP_HISSTORE_REGISTRATION_LIST_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/acquire/history_tables.h"
 
 #include <QHash>
@@ -42,7 +44,7 @@ struct SiteGroup {
  *  - findSignal：同一个点（SIGTYPE、SIGID）有分钟级和秒级两条登记时取分钟级（保留得久，报表、
  *    主接线图打开曲线都用它）；只有秒级时取第一条。
  */
-class RegistrationList {
+class ARP_HISSTORE_QUERY_EXPORT RegistrationList {
 public:
     RegistrationList();
 

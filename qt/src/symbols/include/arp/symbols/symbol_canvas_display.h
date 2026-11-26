@@ -1,6 +1,8 @@
 #ifndef ARP_SYMBOLS_SYMBOL_CANVAS_DISPLAY_H
 #define ARP_SYMBOLS_SYMBOL_CANVAS_DISPLAY_H
 
+#include "arp/symbols/export.h"
+
 #include "symbol_tables.h"
 
 #include <QVector>
@@ -19,7 +21,7 @@ struct SymbolCanvasPlacement
     QVector<SYMBOLGRPPOLICYINFO> policies;
 };
 
-class SymbolCanvasDisplay
+class ARP_SYMBOLS_EXPORT SymbolCanvasDisplay
 {
 public:
     static SYMBOLGRPINFO groupForGrpId(qint64 grpId);

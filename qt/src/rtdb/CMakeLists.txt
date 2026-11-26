@@ -14,7 +14,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 # 进程内实现与跨进程实现共用一个库。
-add_library(arp_rtdb
+add_library(arp_rtdb SHARED
     src/rtdb_mng.cpp
     src/capacity_plan.cpp
     src/capacity_warning.cpp
@@ -28,12 +28,13 @@ target_include_directories(arp_rtdb
 target_link_libraries(arp_rtdb PUBLIC Qt5::Core)
 
 arp_target_defaults(arp_rtdb EXTRA_WARNINGS -pedantic -Werror)
+arp_shared_export(arp_rtdb ARP_RTDB)
 
-# 实时库宿主进程。产品目标，总是编出来。给了 --db-config 时按配置库点数定容量、定时查改库版本，
+# 实时库宿主插件（由统一宿主 arp_service 加载）。给了 --db-config 时按配置库点数定容量、定时查改库版本，
 # 所以链 arp_db 和 arp_operate_modify（版本查询，arp/operate/config_watch.h）。
-add_executable(arp_rtdbmng src/rtdbmng_main.cpp)
-target_link_libraries(arp_rtdbmng PRIVATE arp_rtdb arp_core arp_db arp_operate_modify Qt5::Core)
-arp_target_defaults(arp_rtdbmng EXTRA_WARNINGS -pedantic -Werror)
+arp_add_service_plugin(arp_mod_rtdbmng src/rtdbmng_main.cpp)
+target_link_libraries(arp_mod_rtdbmng PRIVATE arp_rtdb arp_core arp_db arp_operate_modify Qt5::Core)
+arp_target_defaults(arp_mod_rtdbmng EXTRA_WARNINGS -pedantic -Werror)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -57,10 +58,11 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(arp_rtdb_lock_check PRIVATE arp_rtdb Qt5::Core)
     arp_target_defaults(arp_rtdb_lock_check EXTRA_WARNINGS -pedantic -Werror)
 
-    # 宿主终止路径：正常终止与强制结束后段都释放，同名可再建。宿主路径由 CTest 传入。
+    # 宿主终止路径：正常终止与强制结束后段都释放，同名可再建。宿主插件路径由 CTest 传入。
     add_executable(arp_rtdb_term_check tests/term_check.cpp)
-    target_link_libraries(arp_rtdb_term_check PRIVATE arp_rtdb Qt5::Core)
+    target_link_libraries(arp_rtdb_term_check PRIVATE arp_rtdb arp_core_runtime Qt5::Core)
     arp_target_defaults(arp_rtdb_term_check EXTRA_WARNINGS -pedantic -Werror)
+    add_dependencies(arp_rtdb_term_check arp_service arp_mod_rtdbmng)
 
     # 只读游标自检：两个读者各自读到，落后时报告丢失，出队不受影响。
     add_executable(arp_rtdb_cursor_check tests/cursor_check.cpp)
@@ -74,19 +76,19 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_tests_properties(rtdb_ipc PROPERTIES TIMEOUT 60)
     add_test(NAME rtdb_lock COMMAND arp_rtdb_lock_check)
     set_tests_properties(rtdb_lock PROPERTIES TIMEOUT 90)
-    add_test(NAME rtdb_term COMMAND arp_rtdb_term_check --host $<TARGET_FILE:arp_rtdbmng>)
+    add_test(NAME rtdb_term COMMAND arp_rtdb_term_check --host $<TARGET_FILE:arp_mod_rtdbmng>)
     set_tests_properties(rtdb_term PROPERTIES TIMEOUT 90)
-    # 宿主进程冒烟：建段、常驻 300 毫秒后释放，返回 0。
+    # 宿主插件冒烟：通过统一宿主建段、常驻 300 毫秒后释放，返回 0。
     add_test(NAME rtdb_daemon
-        COMMAND arp_rtdbmng --instance-auto --run-for-ms 300)
+        COMMAND arp_service --module $<TARGET_FILE:arp_mod_rtdbmng> -- --instance-auto --run-for-ms 300)
 
     # 容量：计算规则、容量告警的限频，以及宿主按 SQLite 配置库的点数定容量、命令行覆盖、连不上库退回缺省。
     add_executable(arp_rtdb_capacity_check tests/capacity_check.cpp)
-    target_link_libraries(arp_rtdb_capacity_check PRIVATE arp_rtdb arp_db Qt5::Core)
+    target_link_libraries(arp_rtdb_capacity_check PRIVATE arp_rtdb arp_db arp_core_runtime Qt5::Core)
     arp_target_defaults(arp_rtdb_capacity_check EXTRA_WARNINGS -pedantic -Werror)
-    add_dependencies(arp_rtdb_capacity_check arp_rtdbmng arp_db_sqlite)
+    add_dependencies(arp_rtdb_capacity_check arp_service arp_mod_rtdbmng arp_db_sqlite)
     add_test(NAME rtdb_capacity COMMAND arp_rtdb_capacity_check
-        --host $<TARGET_FILE:arp_rtdbmng>
+        --host $<TARGET_FILE:arp_mod_rtdbmng>
         --driver $<TARGET_FILE:arp_db_sqlite>
         --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
     set_tests_properties(rtdb_capacity PROPERTIES TIMEOUT 120)

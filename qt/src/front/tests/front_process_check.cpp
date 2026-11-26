@@ -7,6 +7,7 @@
 #include <QtCore/QTextStream>
 #include <QtNetwork/QHostAddress>
 
+#include "arp/core/service_launch.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/db/database.h"
 #include "arp/front/testing/check_config.h"
@@ -107,7 +108,11 @@ bool FrontProcessCheck::start()
          << QString::fromLatin1(kRtdbQueue) << QStringLiteral("--command-queue")
          << QStringLiteral("16") << QStringLiteral("--run-for-ms")
          << QString::fromLatin1(kChildRunMs);
-    m_rtdbmng.start(QString::fromLatin1(ARP_FRONT_RTDBMNG_PATH), args);
+    QString hostProg;
+    QStringList hostArgs;
+    arp::core::resolveServiceLaunch(QString::fromLatin1(ARP_FRONT_RTDBMNG_PATH), args, &hostProg,
+                                    &hostArgs);
+    m_rtdbmng.start(hostProg, hostArgs);
 
     m_deadline.start();
     m_poll.start();
@@ -333,7 +338,11 @@ void FrontProcessCheck::startFront()
     QStringList args;
     args << QStringLiteral("--instance") << m_instance << QStringLiteral("--db") << m_iniPath
          << QStringLiteral("--run-for-ms") << QString::fromLatin1(kChildRunMs);
-    m_front.start(QString::fromLatin1(ARP_FRONT_PATH), args);
+    QString frontProg;
+    QStringList frontArgs;
+    arp::core::resolveServiceLaunch(QString::fromLatin1(ARP_FRONT_PATH), args, &frontProg,
+                                    &frontArgs);
+    m_front.start(frontProg, frontArgs);
     // 前置进程还没开始监听时订阅方自己重连。
     m_monitor.start(proto_debug::monitorChannelName(m_instance));
 }

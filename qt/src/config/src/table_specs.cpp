@@ -776,7 +776,43 @@ TableSpec<arp::SIGNDATA> signDataSpec() {
     return spec;
 }
 
-// 表 CFGDIAODU，主键 DIAODUID。调度通道。
+// 表 CFGHOST，主键 ID。对上监控转发通道。
+TableSpec<arp::acquire::CFGHOST> hostSpec() {
+    TableSpec<arp::acquire::CFGHOST> spec;
+    spec.tableName = "CFGHOST";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::CFGHOST::ID},
+        {"SITEID", &arp::acquire::CFGHOST::SITEID},
+        {"NODEALIAID", &arp::acquire::CFGHOST::NODEALIAID},
+        {"HOSTNO", &arp::acquire::CFGHOST::HOSTNO},
+        {"ISUSED", &arp::acquire::CFGHOST::ISUSED},
+        {"PROTOCOLID", &arp::acquire::CFGHOST::PROTOCOLID},
+        {"MASTERSTATIONID", &arp::acquire::CFGHOST::MASTERSTATIONID},
+        {"SLAVESTATIONID", &arp::acquire::CFGHOST::SLAVESTATIONID},
+        {"DDNO", &arp::acquire::CFGHOST::DDNO},
+        {"MASTERPORTINSECTID", &arp::acquire::CFGHOST::MASTERPORTINSECTID},
+        {"SLAVEPORTINSECTID", &arp::acquire::CFGHOST::SLAVEPORTINSECTID},
+        {"FULLSCALE", &arp::acquire::CFGHOST::FULLSCALE},
+        {"FILTERYXSTATE", &arp::acquire::CFGHOST::FILTERYXSTATE},
+        {"CHECKYKLOCK", &arp::acquire::CFGHOST::CHECKYKLOCK},
+        {"SECTID", &arp::acquire::CFGHOST::SECTID},
+        {"HOSTUPTYPE", &arp::acquire::CFGHOST::HOSTUPTYPE},
+        {"HOSTUPSUBTYPE", &arp::acquire::CFGHOST::HOSTUPSUBTYPE},
+        {"UNITFORWARDINFOFILEID", &arp::acquire::CFGHOST::UNITFORWARDINFOFILEID}
+    };
+    spec.texts = {
+        {"RES", &arp::acquire::CFGHOST::RES},
+        {"NETPORTPARAM", &arp::acquire::CFGHOST::NETPORTPARAM},
+        {"FILTERYX", &arp::acquire::CFGHOST::FILTERYX},
+        {"NEWRES", &arp::acquire::CFGHOST::NEWRES},
+        {"RESINFO", &arp::acquire::CFGHOST::RESINFO},
+        {"HOSTPORTDESCRIPTION", &arp::acquire::CFGHOST::HOSTPORTDESCRIPTION}
+    };
+    return spec;
+}
+
+// 表 CFGDIAODU，主键 DIAODUID。调度转发表头。
 TableSpec<arp::acquire::CFGDIAODU> dispatchSpec() {
     TableSpec<arp::acquire::CFGDIAODU> spec;
     spec.tableName = "CFGDIAODU";
@@ -927,6 +963,152 @@ TableSpec<arp::STDVALUNIT> stdValUnitSpec() {
     spec.texts = {
         {"VALUNITNAME", &arp::STDVALUNIT::VALUNITNAME},
         {"TAGINFO", &arp::STDVALUNIT::TAGINFO}
+    };
+    return spec;
+}
+
+// 表 CFGUNITMODEL，主键 UNITMODELID。装置型号模板（UNITTYPE=6 为 IEC 61850 型号）。
+TableSpec<arp::CFGUNITMODEL> cfgUnitModelSpec() {
+    TableSpec<arp::CFGUNITMODEL> spec;
+    spec.tableName = "CFGUNITMODEL";
+    spec.keyName = "UNITMODELID";
+    spec.ints = {
+        {"UNITMODELID", &arp::CFGUNITMODEL::UNITMODELID},
+        {"BHEVENTTERMINALSTART", &arp::CFGUNITMODEL::BHEVENTTERMINALSTART},
+        {"BHSELFTERMINALSTART", &arp::CFGUNITMODEL::BHSELFTERMINALSTART},
+        {"UNITTYPE", &arp::CFGUNITMODEL::UNITTYPE},
+        {"SUPPORTOPERPROP", &arp::CFGUNITMODEL::SUPPORTOPERPROP},
+        {"VIRTUALFLAG", &arp::CFGUNITMODEL::VIRTUALFLAG},
+        {"INFSIZE", &arp::CFGUNITMODEL::INFSIZE},
+        {"SELFCHECKOFFSET", &arp::CFGUNITMODEL::SELFCHECKOFFSET},
+        {"IFPOLLINGTIME", &arp::CFGUNITMODEL::IFPOLLINGTIME},
+        {"RETURNTYPE", &arp::CFGUNITMODEL::RETURNTYPE},
+        {"RES1", &arp::CFGUNITMODEL::RES1},
+        {"RES2", &arp::CFGUNITMODEL::RES2},
+        {"RES3", &arp::CFGUNITMODEL::RES3},
+        {"RES4", &arp::CFGUNITMODEL::RES4},
+        {"RES5", &arp::CFGUNITMODEL::RES5},
+        {"ID", &arp::CFGUNITMODEL::ID}
+    };
+    spec.texts = {
+        {"UNITMODELNAME", &arp::CFGUNITMODEL::UNITMODELNAME},
+        {"COMPANYNAME", &arp::CFGUNITMODEL::COMPANYNAME},
+        {"COMPENSATE", &arp::CFGUNITMODEL::COMPENSATE},
+        {"RES", &arp::CFGUNITMODEL::RES},
+        {"SERVERNAME61850", &arp::CFGUNITMODEL::SERVERNAME61850},
+        {"RESINFO", &arp::CFGUNITMODEL::RESINFO}
+    };
+    spec.blobs = {
+        {"ICDFILE", &arp::CFGUNITMODEL::ICDFILE}
+    };
+    return spec;
+}
+
+// 表 LDTABLE61850，主键 ID。IEC 61850 逻辑设备引用。
+TableSpec<arp::acquire::LDTABLE61850> ldTable61850Spec() {
+    TableSpec<arp::acquire::LDTABLE61850> spec;
+    spec.tableName = "LDTABLE61850";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::LDTABLE61850::ID},
+        {"MODELID", &arp::acquire::LDTABLE61850::MODELID}
+    };
+    spec.texts = {
+        {"LDREF", &arp::acquire::LDTABLE61850::LDREF}
+    };
+    return spec;
+}
+
+// 表 RCBTABLE61850，主键 ID。IEC 61850 报告控制块。
+TableSpec<arp::acquire::RCBTABLE61850> rcbTable61850Spec() {
+    TableSpec<arp::acquire::RCBTABLE61850> spec;
+    spec.tableName = "RCBTABLE61850";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::RCBTABLE61850::ID},
+        {"MODELID", &arp::acquire::RCBTABLE61850::MODELID}
+    };
+    spec.texts = {
+        {"LDNAME", &arp::acquire::RCBTABLE61850::LDNAME},
+        {"RCBNAME", &arp::acquire::RCBTABLE61850::RCBNAME},
+        {"DATASETNAME", &arp::acquire::RCBTABLE61850::DATASETNAME}
+    };
+    return spec;
+}
+
+// 表 GOCBTABLE61850，主键 ID。IEC 61850 GOOSE 控制块。
+TableSpec<arp::acquire::GOCBTABLE61850> gocbTable61850Spec() {
+    TableSpec<arp::acquire::GOCBTABLE61850> spec;
+    spec.tableName = "GOCBTABLE61850";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::GOCBTABLE61850::ID},
+        {"MODELID", &arp::acquire::GOCBTABLE61850::MODELID}
+    };
+    spec.texts = {
+        {"LDNAME", &arp::acquire::GOCBTABLE61850::LDNAME},
+        {"GOCBNAME", &arp::acquire::GOCBTABLE61850::GOCBNAME},
+        {"DATASETNAME", &arp::acquire::GOCBTABLE61850::DATASETNAME},
+        {"APPID", &arp::acquire::GOCBTABLE61850::APPID}
+    };
+    return spec;
+}
+
+// 表 SGCBTABLE61850，主键 ID。IEC 61850 定值组控制块。
+TableSpec<arp::acquire::SGCBTABLE61850> sgcbTable61850Spec() {
+    TableSpec<arp::acquire::SGCBTABLE61850> spec;
+    spec.tableName = "SGCBTABLE61850";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::SGCBTABLE61850::ID},
+        {"DEVICEID", &arp::acquire::SGCBTABLE61850::DEVICEID},
+        {"MODELID", &arp::acquire::SGCBTABLE61850::MODELID}
+    };
+    spec.texts = {
+        {"LDNAME", &arp::acquire::SGCBTABLE61850::LDNAME},
+        {"SGCBNAME", &arp::acquire::SGCBTABLE61850::SGCBNAME}
+    };
+    return spec;
+}
+
+// 表 VARASSOCTABLE61850，主键 ID。IEC 61850 变量关联。
+TableSpec<arp::acquire::VARASSOCTABLE61850> varAssocTable61850Spec() {
+    TableSpec<arp::acquire::VARASSOCTABLE61850> spec;
+    spec.tableName = "VARASSOCTABLE61850";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::VARASSOCTABLE61850::ID},
+        {"SCADALINKID", &arp::acquire::VARASSOCTABLE61850::SCADALINKID},
+        {"DEVICEID", &arp::acquire::VARASSOCTABLE61850::DEVICEID},
+        {"MODELID", &arp::acquire::VARASSOCTABLE61850::MODELID},
+        {"APPDATATYPE", &arp::acquire::VARASSOCTABLE61850::APPDATATYPE},
+        {"MMSDATATYPE", &arp::acquire::VARASSOCTABLE61850::MMSDATATYPE}
+    };
+    spec.texts = {
+        {"MMSVARNAME", &arp::acquire::VARASSOCTABLE61850::MMSVARNAME},
+        {"DATASETNAME", &arp::acquire::VARASSOCTABLE61850::DATASETNAME},
+        {"MMSLEVEL", &arp::acquire::VARASSOCTABLE61850::MMSLEVEL}
+    };
+    return spec;
+}
+
+// 表 SOEASSOCTABLE61850，主键 ID。IEC 61850 事件关联。
+TableSpec<arp::acquire::SOEASSOCTABLE61850> soeAssocTable61850Spec() {
+    TableSpec<arp::acquire::SOEASSOCTABLE61850> spec;
+    spec.tableName = "SOEASSOCTABLE61850";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::SOEASSOCTABLE61850::ID},
+        {"SCADALINKID", &arp::acquire::SOEASSOCTABLE61850::SCADALINKID},
+        {"DEVICEID", &arp::acquire::SOEASSOCTABLE61850::DEVICEID},
+        {"MODELID", &arp::acquire::SOEASSOCTABLE61850::MODELID},
+        {"STATEIDX", &arp::acquire::SOEASSOCTABLE61850::STATEIDX}
+    };
+    spec.texts = {
+        {"DATASETNAME", &arp::acquire::SOEASSOCTABLE61850::DATASETNAME},
+        {"STVALLEVEL", &arp::acquire::SOEASSOCTABLE61850::STVALLEVEL},
+        {"QLEVEL", &arp::acquire::SOEASSOCTABLE61850::QLEVEL},
+        {"TLEVEL", &arp::acquire::SOEASSOCTABLE61850::TLEVEL}
     };
     return spec;
 }

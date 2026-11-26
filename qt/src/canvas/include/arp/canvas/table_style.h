@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_TABLE_STYLE_H
 #define ARP_CANVAS_TABLE_STYLE_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/signal_point_records.h"
 
 #include <QColor>
@@ -76,44 +78,44 @@ const int kTableMaxColumns = 8;
 /* 缺省的表头、每行高度（场景单位），图元库尺寸按它定：360 × 24 ×（8 + 1）。 */
 const int kTableDefaultRowHeight = 24;
 
-bool isSignalTable(qint64 graId);
+ARP_CANVAS_EXPORT bool isSignalTable(qint64 graId);
 /* 表格元件的类型：按 GRAID；不是表格元件时按遥测。 */
-SignalTableType tableTypeOf(qint64 graId);
+ARP_CANVAS_EXPORT SignalTableType tableTypeOf(qint64 graId);
 /* 某类表格能放哪些列，次序就是列选择里的次序。 */
-QList<TableColumnRole> tableColumnRoles(SignalTableType type);
+ARP_CANVAS_EXPORT QList<TableColumnRole> tableColumnRoles(SignalTableType type);
 /* 列的缺省表头（信号点描述、实时值、单位、信号灯、状态、序号）。 */
-QString tableColumnTitle(TableColumnRole role);
+ARP_CANVAS_EXPORT QString tableColumnTitle(TableColumnRole role);
 /* 遥测表格缺省三列（信号点描述 / 实时值 / 单位），遥信表格缺省两列（信号点描述 / 信号灯）。 */
-QList<TableColumn> defaultTableColumns(SignalTableType type);
-TableStyle defaultTableStyle(qint64 graId);
+ARP_CANVAS_EXPORT QList<TableColumn> defaultTableColumns(SignalTableType type);
+ARP_CANVAS_EXPORT TableStyle defaultTableStyle(qint64 graId);
 /* 画图用的配置：配过的照用，没配过的按 GRAID 取缺省；类型总是跟 GRAID。 */
-TableStyle tableStyleOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT TableStyle tableStyleOf(const CanvasElement &element);
 /* 行数改了：限在上下限之间，多出来的已关联行从后面去掉。 */
-void resizeTableRows(TableStyle *style, int rowCount);
+ARP_CANVAS_EXPORT void resizeTableRows(TableStyle *style, int rowCount);
 /* 列里有没有某种角色。 */
-bool tableHasColumn(const TableStyle &style, TableColumnRole role);
+ARP_CANVAS_EXPORT bool tableHasColumn(const TableStyle &style, TableColumnRole role);
 /* 某类表格接哪种点：遥测表格接遥测，遥信表格接遥信。 */
-PointTableKind tablePointKind(SignalTableType type);
+ARP_CANVAS_EXPORT PointTableKind tablePointKind(SignalTableType type);
 
 /* 拖一个信号到表格上的结果。行满了拒绝，不自动加行（用户可在属性窗里加行数）。 */
 enum class TableDropResult { Added, WrongKind, Duplicate, Full };
 /* 把信号排到下一个空行（按拖的次序）。点的种类不对、已在表里、行满了时不改，返回原因。 */
-TableDropResult appendTableSignal(TableStyle *style, PointTableKind kind, qint64 signalId,
+ARP_CANVAS_EXPORT TableDropResult appendTableSignal(TableStyle *style, PointTableKind kind, qint64 signalId,
                                   const QString &name, const QString &unit);
 /* 描述或单位留空的行按点表补上（老画面、拖入时点表还没有描述或量纲的行）：names 按信号号给
  * 描述（遥测表格给遥测的，遥信表格给遥信的），units 按遥测号给单位，只补遥测表格。
  * 已填的不动；点表里也没有的仍空着。 */
-void fillTableBlanks(TableStyle *style, const QHash<qint64, QString> &names,
+ARP_CANVAS_EXPORT void fillTableBlanks(TableStyle *style, const QHash<qint64, QString> &names,
                      const QHash<qint64, QString> &units);
 /* 拒绝时状态栏里的话。 */
-QString tableDropMessage(TableDropResult result, SignalTableType type);
+ARP_CANVAS_EXPORT QString tableDropMessage(TableDropResult result, SignalTableType type);
 
-void writeTableStyle(QDataStream &stream, const TableStyle &style);
-void readTableStyle(QDataStream &stream, TableStyle *style);
+ARP_CANVAS_EXPORT void writeTableStyle(QDataStream &stream, const TableStyle &style);
+ARP_CANVAS_EXPORT void readTableStyle(QDataStream &stream, TableStyle *style);
 
-bool operator==(const TableColumn &a, const TableColumn &b);
-bool operator==(const TableRow &a, const TableRow &b);
-bool operator==(const TableStyle &a, const TableStyle &b);
+ARP_CANVAS_EXPORT bool operator==(const TableColumn &a, const TableColumn &b);
+ARP_CANVAS_EXPORT bool operator==(const TableRow &a, const TableRow &b);
+ARP_CANVAS_EXPORT bool operator==(const TableStyle &a, const TableStyle &b);
 inline bool operator!=(const TableStyle &a, const TableStyle &b) { return !(a == b); }
 
 }  // namespace canvas

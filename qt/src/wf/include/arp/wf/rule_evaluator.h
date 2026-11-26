@@ -1,6 +1,8 @@
 #ifndef ARP_WF_RULE_EVALUATOR_H
 #define ARP_WF_RULE_EVALUATOR_H
 
+#include "arp/wf/export.h"
+
 #include "arp/wf/rule_translator.h"
 
 #include <QHash>
@@ -19,7 +21,7 @@ namespace wf {
 class StateView;
 
 // 一条规则的求值结果。
-struct RuleOutcome {
+struct ARP_WF_EXPORT RuleOutcome {
     enum class Verdict {
         Satisfied,     // 满足
         Violated,      // 不满足
@@ -32,7 +34,7 @@ struct RuleOutcome {
     QString detail;          // Invalid 时的原因（给维护人员看）
 };
 
-class RuleEvaluator {
+class ARP_WF_EXPORT RuleEvaluator {
 public:
     RuleEvaluator() = default;
     virtual ~RuleEvaluator();
@@ -51,7 +53,7 @@ public:
 // 例：合 2001 号刀闸前，断路器 1001 与接地刀闸 3001 都要在分位：
 //   ALL(NEED(EQ(yx(1001), 0), 11), NEED(EQ(yx(3001), 0), 12))
 // 结果的约定见 wf_convention.h。编译结果按表达式文字缓存。不是线程安全的，一个线程一个求值器。
-class LuaRuleEvaluator : public RuleEvaluator {
+class ARP_WF_EXPORT LuaRuleEvaluator : public RuleEvaluator {
 public:
     // translator 为空时用 LuaRuleTranslator。translator 不归本类所有。
     explicit LuaRuleEvaluator(const RuleTranslator *translator = nullptr);

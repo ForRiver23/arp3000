@@ -176,14 +176,19 @@ void checkReferences()
            QStringLiteral("四个字母的列不是引用"));
     expect(!ReportCell::parseCellRef(QStringLiteral("A12345678"), &row, &col),
            QStringLiteral("八位行号不是引用"));
-    expect(arp::report::formatReportNumber(2.5, 0) == QStringLiteral("3"),
-           QStringLiteral("2.5 取整显示 3"));
-    expect(arp::report::formatReportNumber(2.675, 2) == QStringLiteral("2.68"),
-           QStringLiteral("2.675 保留两位显示 2.68"));
+    expect(arp::report::formatReportNumber(2.5, 0) == QStringLiteral("2"),
+           QStringLiteral("NS3000-S 截断显示：2.5 保留 0 位显示 2"));
+    expect(arp::report::formatReportNumber(2.675, 2) == QStringLiteral("2.67"),
+           QStringLiteral("NS3000-S 截断显示：2.675 保留两位显示 2.67"));
+    expect(arp::report::formatReportNumber(45.8, 2) == QStringLiteral("45.80"),
+           QStringLiteral("15 位有效数字规整避免 45.8 被截成 45.79"));
     expect(arp::report::formatReportNumber(-0.004, 2) == QStringLiteral("0.00"),
            QStringLiteral("-0.004 保留两位显示 0.00，不带负号"));
     expect(arp::report::formatReportNumber(12.0, 0) == QStringLiteral("12"),
            QStringLiteral("小数位 0 显示整数"));
+    expect(std::fabs(arp::report::roundReportNumber(2.5, 0) - 3.0) < 1e-9
+               && std::fabs(arp::report::roundReportNumber(2.675, 2) - 2.68) < 1e-9,
+           QStringLiteral("Excel 舍入工具 roundReportNumber 保持半数远离零"));
 }
 
 ReportCell &setText(ReportDocument *doc, int row, int col, const QString &text)
@@ -227,6 +232,10 @@ void checkSheet()
     missingSignal.cellType = arp::report::kCellTypeSignal;
     missingSignal.missing = true;
     setFormula(&doc, 6, 1, QStringLiteral("=A7+1"));
+    /* 扩展公式：文字结果、COUNTIF/COUNTA/ISTEXT/VLOOKUP。 */
+    setFormula(&doc, 7, 1, QStringLiteral("=IF(A1>3, \"超限\", \"正常\")"));
+    setFormula(&doc, 8, 1, QStringLiteral("=TEXT(A1/10, \"0.0%\")"));
+    setFormula(&doc, 9, 1, QStringLiteral("=COUNTIF(A1:A3, \">0\")+COUNTA(A1:A3)+ISTEXT(A3)"));
     /* 循环引用与自引用。 */
     setFormula(&doc, 0, 3, QStringLiteral("=E1"));
     setFormula(&doc, 0, 4, QStringLiteral("=D1"));
@@ -242,11 +251,17 @@ void checkSheet()
            QStringLiteral("文本 \"0\" 加 1 得 1"));
     expect(doc.cellAt(2, 1).runValue == 5.0, QStringLiteral("区域里的非数字文字跳过"));
     expect(doc.cellAt(3, 1).runValue == 12.0, QStringLiteral("区域里的公式单元格先求值"));
-    expect(doc.cellAt(4, 1).missing && doc.cellAt(4, 1).runDisplay() == QStringLiteral("*"),
-           QStringLiteral("直接引用文字单元格是缺数"));
+    expect(doc.cellAt(4, 1).hasError && doc.cellAt(4, 1).runDisplay() == QStringLiteral("*"),
+           QStringLiteral("直接对非数字文字单元格做加法报错并显示 *"));
     expect(doc.cellAt(5, 1).runValue == 5.0 && doc.cellAt(5, 1).displayText == QStringLiteral("5"),
            QStringLiteral("信号单元格按原值 1.25 参与计算"));
     expect(doc.cellAt(6, 1).missing, QStringLiteral("缺数信号让公式缺数"));
+    expect(doc.cellAt(7, 1).hasRunText && doc.cellAt(7, 1).runDisplay() == QStringLiteral("超限"),
+           QStringLiteral("公式返回中文文字：") + doc.cellAt(7, 1).runDisplay());
+    expect(doc.cellAt(8, 1).hasRunText && doc.cellAt(8, 1).runDisplay() == QStringLiteral("50.0%"),
+           QStringLiteral("TEXT 百分比格式：") + doc.cellAt(8, 1).runDisplay());
+    expect(doc.cellAt(9, 1).hasRunValue && doc.cellAt(9, 1).runValue == 5.0,
+           QStringLiteral("COUNTIF(1)+COUNTA(3)+ISTEXT(1)=5"));
     for (int row = 0; row < 3; ++row) {
         const ReportCell &cell = doc.cellAt(row, 3);
         expect(cell.hasError && cell.runMessage.contains(QStringLiteral("循环引用"))

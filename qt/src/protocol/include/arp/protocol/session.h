@@ -1,6 +1,8 @@
 #ifndef ARP_PROTOCOL_SESSION_H
 #define ARP_PROTOCOL_SESSION_H
 
+#include "arp/protocol/export.h"
+
 #include "arp/protocol/dual_net.h"
 #include "arp/protocol/port_link.h"
 #include "arp/protocol/types.h"
@@ -9,7 +11,7 @@ namespace arp {
 namespace protocol {
 
 // 前置规约会话：编码、解码、超时、重发、链路状态。不负责套接字和串口驱动。
-class Session {
+class ARP_PROTOCOL_EXPORT Session {
 public:
     virtual ~Session();
     virtual SessionTick onTick(qint64 nowMs) = 0;
@@ -40,7 +42,7 @@ public:
     DualNetPath& dualNet();
     QVector<int> transmitSides() const;
     virtual SessionTick notePathDown(int netSide, qint64 nowMs);
-    SessionTick notePathUp(int netSide, qint64 nowMs);
+    virtual SessionTick notePathUp(int netSide, qint64 nowMs);
 
 protected:
     enum WaitPoll {

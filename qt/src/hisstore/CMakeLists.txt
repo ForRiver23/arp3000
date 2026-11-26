@@ -14,7 +14,7 @@ find_package(Qt5 REQUIRED COMPONENTS Core Network)
 
 # 历史存储查询层：存储段、曲线编码、统计、后端接口与查询，不链接 arp_rtdb 和 arp_scada_run，
 # 供报表、历史查询、曲线查询、画布与客户端直接链接。
-add_library(arp_hisstore_query STATIC
+add_library(arp_hisstore_query SHARED
     src/curve_codec.cpp
     src/clock.cpp
     src/day_record.cpp
@@ -56,6 +56,7 @@ target_include_directories(arp_hisstore_query PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(arp_hisstore_query PUBLIC arp_scada_quality arp_db arp_acquire Qt5::Core Qt5::Network)
 # QueryWorker 是带信号的 QObject，查询库要过 moc（目录缺省关掉，只对这个目标打开）。
 arp_target_defaults(arp_hisstore_query EXTRA_WARNINGS -Wpedantic)
+arp_shared_export(arp_hisstore_query ARP_HISSTORE_QUERY)
 set_target_properties(arp_hisstore_query PROPERTIES
     AUTOMOC ON)
 
@@ -73,10 +74,10 @@ target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(arp_hisstore_core PUBLIC arp_hisstore_query arp_rtdb Qt5::Core)
 arp_target_defaults(arp_hisstore_core EXTRA_WARNINGS -Wpedantic)
 
-# 产品程序：历史存储进程。
-add_executable(arp_hisstore src/hisstore_main.cpp)
-target_link_libraries(arp_hisstore PRIVATE arp_hisstore_core arp_config arp_db arp_rtdb Qt5::Core)
-arp_target_defaults(arp_hisstore)
+# 后台服务插件：历史存储模块（由统一宿主 arp_service 加载）。
+arp_add_service_plugin(arp_mod_hisstore src/hisstore_main.cpp)
+target_link_libraries(arp_mod_hisstore PRIVATE arp_hisstore_core arp_config arp_db arp_rtdb arp_core Qt5::Core)
+arp_target_defaults(arp_mod_hisstore)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -88,14 +89,14 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
 
     add_executable(arp_hisstore_check tests/hisstore_check.cpp)
-    target_link_libraries(arp_hisstore_check PRIVATE arp_hisstore_core arp_rtdb arp_scada_run arp_db Qt5::Core)
+    target_link_libraries(arp_hisstore_check PRIVATE arp_hisstore_core arp_rtdb arp_scada_run arp_db arp_core_runtime Qt5::Core)
     arp_target_defaults(arp_hisstore_check)
-    add_dependencies(arp_hisstore_check arp_rtdbmng arp_hisstore arp_db_sqlite)
+    add_dependencies(arp_hisstore_check arp_service arp_mod_rtdbmng arp_mod_hisstore arp_db_sqlite)
     add_test(
         NAME hisstore
         COMMAND arp_hisstore_check
-            $<TARGET_FILE:arp_rtdbmng>
-            $<TARGET_FILE:arp_hisstore>
+            $<TARGET_FILE:arp_mod_rtdbmng>
+            $<TARGET_FILE:arp_mod_hisstore>
             $<TARGET_FILE:arp_db_sqlite>
             ${ARP_HISSTORE_SCHEMA}
             ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql

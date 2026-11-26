@@ -4,8 +4,11 @@
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/realtime/live_data_source.h"
 
+#include <QByteArray>
 #include <QDialog>
 #include <QList>
+#include <QSize>
+#include <QString>
 #include <QWidget>
 
 #include <functional>
@@ -30,6 +33,12 @@ class StudioContext;
 
 namespace arp {
 namespace canvas {
+
+/* 读一个图片文件的原样字节（画面背景、图片元件都把导入的图片原样存进画面内容）；size 写图片的像素大小。
+ * 读不出图片返回 false。 */
+bool readPictureFile(const QString &path, QByteArray *bytes, QSize *size);
+/* 图片文件的过滤条件（打开文件框用）。 */
+QString pictureFileFilter();
 
 class CanvasDocument;
 class EditorScene;

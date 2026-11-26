@@ -15,11 +15,15 @@ namespace {
  * 上限防止很长的引用链在 Windows 1 MB 主线程栈上溢出。 */
 const int kMaxReferenceDepth = 256;
 
-FormulaValue numberOrBlank(const QString &text)
+FormulaValue numberTextOrBlank(const QString &text)
 {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        return FormulaValue::makeBlank();
+    }
     bool ok = false;
-    const double value = text.trimmed().toDouble(&ok);
-    return ok ? FormulaValue::makeNumber(value) : FormulaValue::makeBlank();
+    const double value = trimmed.toDouble(&ok);
+    return ok ? FormulaValue::makeNumber(value) : FormulaValue::makeText(text);
 }
 
 } // namespace
@@ -45,12 +49,17 @@ FormulaValue ReportFormulaSheet::cellValue(int row, int col)
     case kCellTypeFormula:
         return evaluateFormula(row, col);
     case kCellTypeSignal:
-        return cell.hasRunValue ? FormulaValue::makeNumber(cell.runValue)
-                                : FormulaValue::makeMissing();
+        if (cell.hasRunValue) {
+            return FormulaValue::makeNumber(cell.runValue);
+        }
+        if (cell.hasRunText) {
+            return FormulaValue::makeText(cell.displayText);
+        }
+        return FormulaValue::makeMissing();
     case kCellTypeTimeLabel:
         return FormulaValue::makeBlank();
     default:
-        return numberOrBlank(cell.text);
+        return numberTextOrBlank(cell.text);
     }
 }
 
@@ -91,12 +100,18 @@ void ReportFormulaSheet::evaluateAll()
             const FormulaValue value = evaluateFormula(row, col);
             ReportCell &cell = m_document->cellAt(row, col);
             cell.hasRunValue = value.isNumber();
+            cell.hasRunText = value.isText();
             cell.runValue = value.isNumber() ? value.number : 0.0;
             cell.missing = value.kind == FormulaValue::Kind::Missing;
             cell.hasError = value.kind == FormulaValue::Kind::Error;
             cell.runMessage = value.message;
-            cell.displayText = value.isNumber() ? formatReportNumber(value.number, cell.decimalPlaces)
-                                                : QString::fromLatin1(kMissingDisplay);
+            if (value.isNumber()) {
+                cell.displayText = formatReportNumber(value.number, cell.decimalPlaces);
+            } else if (value.isText()) {
+                cell.displayText = value.text;
+            } else {
+                cell.displayText = QString::fromLatin1(kMissingDisplay);
+            }
         }
     }
 }

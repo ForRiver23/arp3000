@@ -1,6 +1,8 @@
 #ifndef ARP_REALTIME_TABLE_MODEL_H
 #define ARP_REALTIME_TABLE_MODEL_H
 
+#include "arp/realtime/export.h"
+
 #include "column_spec.h"
 
 #include <QAbstractTableModel>
@@ -10,7 +12,7 @@ namespace arp {
 
 class MemoryStore;
 
-class RealtimeTableModel : public QAbstractTableModel {
+class ARP_REALTIME_EXPORT RealtimeTableModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:

@@ -1,11 +1,14 @@
 #ifndef ARP_CANVAS_ELEMENT_DIALOG_H
 #define ARP_CANVAS_ELEMENT_DIALOG_H
 
+#include "arp/canvas/studio_export.h"
+
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/decision_policy_codec.h"
 #include "arp/canvas/voltage_inference.h"
 #include "element_profile.h"
 
+#include <QByteArray>
 #include <QDialog>
 #include <QList>
 #include <QSizeF>
@@ -52,7 +55,7 @@ enum class LinkSlot { Primary, Hide, Decision };
  * 结果，选具体等级就是手工指定（voltage_inference.h）。决策页（图符、颜色、背景、显示）编辑同一份四状态策略，存进
  * SYMBOLGRPPOLICYINFO.REMARK（第 2 版编码）： 应用时写进画面内容里的副本，保存画面时写回库。
  */
-class ElementDialog : public QDialog {
+class ARP_CANVAS_STUDIO_EXPORT ElementDialog : public QDialog {
     Q_OBJECT
 public:
     ElementDialog(SceneEditor *editor, EditorScene *scene, StorePointCatalog *catalog,
@@ -120,6 +123,7 @@ private:
     void pickEquip();
     void refreshSample();
     void refreshStates();
+    void fitStateColumns(QTableWidget *table);
     void refreshVoltage();
     void collect();
     QList<PointTableKind> kindsFor(LinkSlot slot) const;
@@ -183,6 +187,7 @@ private:
     QDoubleSpinBox *m_startAngle;
     QDoubleSpinBox *m_spanAngle;
     QLineEdit *m_image;
+    QByteArray m_imageData;
     QComboBox *m_linkType;
     QComboBox *m_target;
     // 双网元件：型号、带出 A/B 网遥信的装置或节点、两路信号的显示。

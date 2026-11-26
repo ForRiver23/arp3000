@@ -261,6 +261,22 @@ private:
     void addWfActions(QMenu *menu, const QString &elementId);
     void addCurveAction(QMenu *menu, const QString &elementId);
     bool manualAllowed() const;
+    /* 确认告警、确认变位要值班员或维护登录（确认人记实名）；不能确认时给出原因并写进信息区。 */
+    bool ackAllowed(QString *why);
+    QList<qint64> acknowledgeAlarms(const QList<qint64> &ids, QString *error);
+    void acknowledgeAll(bool signalsOnly);
+    /* 人工操作要下发的点：遥测一个；遥信是合位点，双点开关再加分位点（置合时合位 1、分位 0）。 */
+    struct ManualTarget {
+        int type;
+        qint64 id;
+        double value;
+    };
+    bool manualTargetsOf(const QString &elementId, int action, double value,
+                         QList<ManualTarget> *targets, QString *error) const;
+    QString manualActionText(const QString &elementId, int action, double value) const;
+    QString manualConfirmText(const QString &elementId, int action,
+                              const QList<ManualTarget> &targets) const;
+    bool currentManualValue(const QString &elementId, double *value) const;
     bool reportDesignAllowed() const;
     void verifyManual(int pointType, qint64 pointId, int expected, const QString &what);
     QString manualReasonFromLog(int pointType, qint64 pointId) const;
@@ -275,6 +291,7 @@ private:
     void applyAlarmLamp();
     void saveSoundSettings();
     void publishSession();
+    void endSession(bool timedOut);
     void openLogin();
     // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
     void showAlarmWindow();

@@ -1,6 +1,8 @@
 #ifndef ARP_PROTOCOL_IEC104_SESSION_H
 #define ARP_PROTOCOL_IEC104_SESSION_H
 
+#include "arp/protocol/export.h"
+
 #include "arp/protocol/cp56time.h"
 #include "arp/protocol/iec104_asdu.h"
 #include "arp/protocol/session.h"
@@ -31,7 +33,7 @@ enum Iec104UControl {
 // 一段时间收不到帧只把链路状态置回 LinkStateDown（通信中断），不断开连接。
 enum Iec104Direction { Iec104Duplex = 0, Iec104SendOnly = 1, Iec104ReceiveOnly = 2 };
 
-struct Iec104Apdu {
+struct ARP_PROTOCOL_EXPORT Iec104Apdu {
     SessionError error;
     Iec104Format format;
     int sendSeq;
@@ -102,7 +104,7 @@ inline quint8 makeDco(quint8 dcs, bool select)
 // 双网切换方式下备用侧不传数据，只按 t3 发 TESTFR 监视：t1 内没有确认就判备用侧故障
 // （回写该侧的通道状态遥信），并要求上层断开重连。双网并行方式（两侧同发）与 104 一条连接
 // 一套序号的规则冲突，不支持，由上层按切换方式运行。
-class Iec104Session : public Session {
+class ARP_PROTOCOL_EXPORT Iec104Session : public Session {
 public:
     explicit Iec104Session(const ProtocolName& name);
 

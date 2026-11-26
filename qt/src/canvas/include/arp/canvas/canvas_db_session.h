@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CANVAS_DB_SESSION_H
 #define ARP_CANVAS_CANVAS_DB_SESSION_H
 
+#include "arp/canvas/export.h"
+
 #include "equip_point_catalog.h"
 #include "picture_records.h"
 #include "symbol_policy_records.h"
@@ -19,7 +21,7 @@ typedef int (*CanvasDbRowCallback)(
     const char *const *columnNames,
     const char *const *values);
 
-class ICanvasDbSession {
+class ARP_CANVAS_EXPORT ICanvasDbSession {
 public:
     virtual ~ICanvasDbSession();
 
@@ -31,7 +33,7 @@ public:
                        QString *errorMessage) = 0;
 };
 
-class MockCanvasDbSession : public ICanvasDbSession, public IEquipPointCatalog {
+class ARP_CANVAS_EXPORT MockCanvasDbSession : public ICanvasDbSession, public IEquipPointCatalog {
 public:
     MockCanvasDbSession();
 

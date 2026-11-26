@@ -1,10 +1,14 @@
 #ifndef ARP_CANVAS_SHAPE_ITEM_H
 #define ARP_CANVAS_SHAPE_ITEM_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/canvas_scene_data.h"
 
+#include <QByteArray>
 #include <QFont>
 #include <QGraphicsItem>
+#include <QImage>
 #include <QPointF>
 #include <QRectF>
 #include <QSizeF>
@@ -15,19 +19,19 @@ namespace arp {
 namespace canvas {
 
 /* 基本图形没给宽高时的缺省尺寸（场景单位）。 */
-QSizeF defaultShapeSize(const QString &shape);
+ARP_CANVAS_EXPORT QSizeF defaultShapeSize(const QString &shape);
 /* 直线、折线、多边形按顶点画，不按宽高。 */
-bool shapeUsesPoints(const QString &shape);
+ARP_CANVAS_EXPORT bool shapeUsesPoints(const QString &shape);
 /* 折线类图形的顶点：没存顶点时按缺省尺寸给一组。 */
-QVector<QPointF> shapePoints(const CanvasElement &element, const QString &shape);
-QSizeF shapeSize(const CanvasElement &element, const QString &shape);
+ARP_CANVAS_EXPORT QVector<QPointF> shapePoints(const CanvasElement &element, const QString &shape);
+ARP_CANVAS_EXPORT QSizeF shapeSize(const CanvasElement &element, const QString &shape);
 
 /*
  * 基本图形：直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、控件（按钮）、遥测数值框。
  * 编辑画面（组态工具）和运行画面（arp_client）共用这一个画法，两边画得一样。
  * 运行画面上不能拖、不能选；控件显示手形光标，「系统时间」控件的字由场景按时刻换（setDisplayText）。
  */
-class ShapeItem : public QGraphicsItem {
+class ARP_CANVAS_EXPORT ShapeItem : public QGraphicsItem {
 public:
     explicit ShapeItem(const CanvasElement &element);
 
@@ -59,9 +63,13 @@ private:
     /* 要画的字、画在哪个框里、怎么对齐；不画字的图形返回空串。 */
     QString textLayout(QRectF *rect, int *align) const;
     QRectF measureText() const;
+    /* 图片元件要画的图：画面内容里存的图片（解一次，字节变了再解），老画面按文件名读。 */
+    const QImage &image();
 
     CanvasElement m_element;
     QString m_shape;
+    QByteArray m_imageBytes;
+    QImage m_image;
     QRectF m_textBounds;
     QString m_displayText;
     bool m_runtime;

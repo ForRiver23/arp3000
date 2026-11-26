@@ -16,7 +16,7 @@ namespace rtdb {
 // 点数上限，队列满（kQueueFull）写出队列深度，都说明该调哪个宿主选项。
 // 同一种问题（写的数据类、被拒原因）第一次马上报，之后每 intervalMs 最多报一次，并带上这期间
 // 又被拒的次数，点多时不刷屏。不加锁：每个写入方持有自己的一个，在写入的线程里用。
-class CapacityWarning {
+class ARP_RTDB_EXPORT CapacityWarning {
 public:
     // 写的是哪类数据，决定报哪个上限。
     enum class Target {

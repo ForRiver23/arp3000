@@ -11,11 +11,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
-add_library(arp_model
+add_library(arp_model SHARED
     src/model_factory.cpp
 )
 
 arp_target_defaults(arp_model)
+arp_shared_export(arp_model ARP_MODEL)
 
 target_include_directories(arp_model PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include

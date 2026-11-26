@@ -4,6 +4,8 @@
 #include "field_rules.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
+#include "arp/studio/studio_store.h"
+#include "studio_ui.h"
 
 #include <QFont>
 #include <QUndoStack>
@@ -102,6 +104,19 @@ QVariant RecordModel::data(const QModelIndex &index, int role) const {
     const QString stored = m_buffer->value(index.row(), c);
     switch (role) {
     case Qt::DisplayRole:
+        if (m_choices.contains(c)) {
+            const QVector<ParamChoice> &choices = m_choices[c];
+            for (int i = 0; i < choices.size(); ++i) {
+                if (choices.at(i).value == stored ||
+                    (!stored.isEmpty() && sameKey(choices.at(i).value, stored))) {
+                    return choices.at(i).text;
+                }
+            }
+            // 不在选项里的空白值（如 EQUIPID 的 0）就是没关联。
+            if (!stored.isEmpty() && stored == blankValue(column)) {
+                return StudioUi::tr("（无）");
+            }
+        }
         return presentationText(column, m_buffer->table(), stored);
     case Qt::EditRole:
         return stored;
@@ -131,6 +146,31 @@ bool RecordModel::setData(const QModelIndex &index, const QVariant &value, int r
     }
     m_undo->push(RecordBuffer::makeSetCell(m_buffer, index.row(), c, text));
     return true;
+}
+
+void RecordModel::setChoices(const QString &column, const QVector<ParamChoice> &choices) {
+    const TableDef *def = m_buffer->definition();
+    const int c = def == nullptr ? -1 : def->indexOf(column);
+    if (c < 0) {
+        return;
+    }
+    m_choices.insert(c, choices);
+    const int section = m_columns.indexOf(c);
+    if (section >= 0 && rowCount() > 0) {
+        emit dataChanged(index(0, section), index(rowCount() - 1, section));
+    }
+}
+
+bool RecordModel::hasChoices(int section) const { return m_choices.contains(tableColumn(section)); }
+
+QVector<ParamChoice> RecordModel::choicesAt(int section) const {
+    return m_choices.value(tableColumn(section));
+}
+
+QString RecordModel::blankValueAt(int section) const {
+    const int c = tableColumn(section);
+    const TableDef *def = m_buffer->definition();
+    return def == nullptr || c < 0 ? QString() : blankValue(def->columns.at(c));
 }
 
 QVariant RecordModel::headerData(int section, Qt::Orientation orientation, int role) const {

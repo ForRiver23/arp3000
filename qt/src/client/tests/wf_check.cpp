@@ -11,7 +11,7 @@
  *    票项预演照样通过）；五防不可用而 WFINVALIDYK 为 1 时按设置允许；
  *  - 遥控确认对话框：一体化允许（选择、返校、执行，命令里的五防结果与人名）、一体化禁止（规则提示、
  *    不让选择、不下发）、人员核对（口令不对、监护人是本人）、没有五防（照旧下发，五防结果为未经五防）、
- *    独立装置方式下模拟五防机不应答（超时按不通过）、没有装置校验器（不可用）、读不回结果时不等返校；
+ *    独立装置方式下模拟五防机不应答（超时按不通过）、没有装置校验器（不可用）、读不回结果时不能遥控；
  *  - 结论经真实实时库回来（起 arp_rtdbmng，自检代替 scada 取命令、写结论）：遥控对话框的返校与执行，
  *    操作票的遥控项被拒（票中止、写出原因）与成功（票完成），前置的回执不理会；
  *  - 操作票：开票 → 预演不通过（标出项与规则）不能执行 → 改票后预演通过 → 连续执行（遥控项选择、执行
@@ -24,6 +24,7 @@
 #include "ticket_window.h"
 #include "wf_service.h"
 
+#include "arp/core/service_launch.h"
 #include "arp/core/version.h"
 #include "arp/db/database.h"
 #include "arp/front/memory_byte_transport.h"
@@ -497,12 +498,15 @@ void checkNoResults(Rig *rig) {
     dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
                           QStringLiteral("值班乙"),
                           rig->directory.password(QStringLiteral("值班乙")));
-    expect(dialog.select(&error) && dialog.stage() == ControlDialog::Stage::Selected &&
-               dialog.statusText().contains(QStringLiteral("操作记录")),
-           QStringLiteral("读不回结果时不等返校，提示到操作记录里核对：") + dialog.statusText());
-    expect(dialog.execute(&error) && dialog.stage() == ControlDialog::Stage::Done &&
-               rig->writer->orders.size() == 2,
-           QStringLiteral("读不回结果时执行后结束"));
+    waitUntil([&dialog]() { return dialog.stage() != ControlDialog::Stage::Checking; });
+    expect(!dialog.canSelect() && dialog.statusText().contains(QStringLiteral("读不到遥控结论")),
+           QStringLiteral("读不回结果时「选择」不能点并说明原因：") + dialog.statusText());
+    expect(!dialog.select(&error) && error.contains(QStringLiteral("读不到遥控结论")) &&
+               rig->writer->orders.isEmpty() && dialog.stage() != ControlDialog::Stage::Selected,
+           QStringLiteral("读不回结果时不下发选择（与操作票一致）：") + error);
+    QString executeError;
+    expect(!dialog.execute(&executeError) && rig->writer->orders.isEmpty(),
+           QStringLiteral("读不回结果时也不能执行"));
     rig->service.setResults(&rig->results);
 }
 
@@ -661,9 +665,15 @@ public:
 
     /* 起宿主并附着它的共享段。 */
     bool start(const QString &program) {
-        m_process.start(program, QStringList()
-                                     << QStringLiteral("--instance") << m_instance
-                                     << QStringLiteral("--run-for-ms") << QStringLiteral("60000"));
+        QString exe;
+        QStringList launchArgs;
+        arp::core::resolveServiceLaunch(program,
+                                        QStringList()
+                                            << QStringLiteral("--instance") << m_instance
+                                            << QStringLiteral("--run-for-ms")
+                                            << QStringLiteral("60000"),
+                                        &exe, &launchArgs);
+        m_process.start(exe, launchArgs);
         if (!m_process.waitForStarted(5000)) {
             return false;
         }

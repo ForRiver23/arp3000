@@ -1,6 +1,8 @@
 #ifndef ARP_PROTOCOL_IEC103_SESSION_H
 #define ARP_PROTOCOL_IEC103_SESSION_H
 
+#include "arp/protocol/export.h"
+
 #include "arp/protocol/cp56time.h"
 #include "arp/protocol/session.h"
 
@@ -56,7 +58,7 @@ struct Iec103MeasurandValue {
     Iec103MeasurandValue() : value(0), overflow(false), error(false) {}
 };
 
-struct Iec103Frame {
+struct ARP_PROTOCOL_EXPORT Iec103Frame {
     SessionError error;
     Iec103FrameKind kind;
     quint8 control;
@@ -98,7 +100,7 @@ struct Iec103Frame {
 };
 
 // IEC 60870-5-103 串口会话。FT1.2 固定帧和可变帧，链路地址 1 字节，算术和校验。
-class Iec103Session : public Session {
+class ARP_PROTOCOL_EXPORT Iec103Session : public Session {
 public:
     explicit Iec103Session(const ProtocolName& name);
 

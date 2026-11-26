@@ -38,7 +38,7 @@ class RtdbSink;
 // 就按实时数据中断显示，不把停住的值当现场值。
 // 运行中重装配置（按端口）：跟库的配置版本时（watchConfiguration），每秒随心跳看实时库段头，改到前置
 // 用的表就重读配置，只停、重建改了的端口（点先置无效、再按新配置重绑），删掉的端口停掉，新加的起来，
-// 没改的端口链路不断；调度转发通道同样按 DIAODUID 比较，五防配置重新读。
+// 没改的端口链路不断；调度转发通道同样按 CFGHOST.ID（hostId）比较，五防配置重新读。
 class FrontRuntime : public QObject {
     Q_OBJECT
 public:

@@ -1,6 +1,8 @@
 #ifndef ARP_REALTIME_PAGE_H
 #define ARP_REALTIME_PAGE_H
 
+#include "arp/realtime/export.h"
+
 #include "column_spec.h"
 #include "memory_store.h"
 
@@ -39,7 +41,7 @@ class RealtimeTableModel;
 // 监视页（遥测、遥信、遥脉）的点可以右键做人工置数、取消置数、封锁、解除封锁，经 ManualPort 下发。
 // 数据：没接配置库时是内存样例（定时推进样例队列）；loadCatalog 后点表目录来自配置库，
 // setLiveSource 后实时值、品质、时标、越限、未确认每秒从数据源批量读，越限记录按新的序号增量读。
-class RealtimePage : public QWidget {
+class ARP_REALTIME_EXPORT RealtimePage : public QWidget {
     Q_OBJECT
 
 public:
@@ -164,7 +166,7 @@ private:
     QLabel *checkProgress_;
 };
 
-class RealtimeWindow : public QMainWindow {
+class ARP_REALTIME_EXPORT RealtimeWindow : public QMainWindow {
     Q_OBJECT
 
 public:

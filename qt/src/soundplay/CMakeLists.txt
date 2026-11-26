@@ -7,7 +7,8 @@ find_package(Threads REQUIRED)
 
 set(CMAKE_AUTOMOC ON)
 
-add_library(arp_soundplay_core STATIC
+add_library(arp_soundplay_core SHARED
+    include/arp/soundplay/export.h
     include/arp/soundplay/sound_command.h
     include/arp/soundplay/sound_clip.h
     include/arp/soundplay/sound_backend.h
@@ -26,17 +27,18 @@ target_include_directories(arp_soundplay_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(arp_soundplay_core PUBLIC Qt5::Core Qt5::Network
     PRIVATE "$<$<PLATFORM_ID:Windows>:winmm>" "$<$<NOT:$<PLATFORM_ID:Windows>>:Threads::Threads>")
 arp_target_defaults(arp_soundplay_core)
+arp_shared_export(arp_soundplay_core ARP_SOUNDPLAY_CORE)
 
-add_executable(arp_soundplay src/main.cpp)
-target_link_libraries(arp_soundplay PRIVATE arp_soundplay_core arp_core)
-arp_target_defaults(arp_soundplay)
+arp_add_service_plugin(arp_mod_soundplay src/main.cpp)
+target_link_libraries(arp_mod_soundplay PRIVATE arp_soundplay_core arp_core)
+arp_target_defaults(arp_mod_soundplay)
 
 # 自检：命令编解码、WAV 读取与内置提示音、假后端上的放音次数（事故一直响到停、预告 3 遍、静音），
-# 以及起一个 arp_soundplay 进程（record 后端）经本地套接字核对收到的命令序列。不碰真声卡。
+# 以及起一个 soundplay 插件进程（record 后端）经本地套接字核对收到的命令序列。不碰真声卡。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_soundplay_check tests/soundplay_check.cpp)
-    target_link_libraries(arp_soundplay_check PRIVATE arp_soundplay_core Qt5::Core Qt5::Network)
+    target_link_libraries(arp_soundplay_check PRIVATE arp_soundplay_core arp_core_runtime Qt5::Core Qt5::Network)
     arp_target_defaults(arp_soundplay_check)
-    add_dependencies(arp_soundplay_check arp_soundplay)
-    add_test(NAME soundplay_command COMMAND arp_soundplay_check $<TARGET_FILE:arp_soundplay>)
+    add_dependencies(arp_soundplay_check arp_service arp_mod_soundplay)
+    add_test(NAME soundplay_command COMMAND arp_soundplay_check $<TARGET_FILE:arp_mod_soundplay>)
 endif()

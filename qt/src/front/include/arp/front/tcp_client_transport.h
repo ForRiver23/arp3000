@@ -1,6 +1,8 @@
 #ifndef ARP_FRONT_TCP_CLIENT_TRANSPORT_H
 #define ARP_FRONT_TCP_CLIENT_TRANSPORT_H
 
+#include "arp/front/export.h"
+
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 
@@ -19,7 +21,7 @@ namespace front {
 // open() 之后保持连接意图：断开或连接失败后，每隔重连间隔重连一次，直到 close()。
 // 一次连接在连接超时（IEC 104 的 t0，缺省 30 秒）内没连上就放弃，按重连间隔再试，
 // 不等操作系统几分钟的 SYN 超时。
-class TcpClientTransport : public ByteTransport {
+class ARP_FRONT_TRANSPORT_EXPORT TcpClientTransport : public ByteTransport {
     Q_OBJECT
 public:
     static const int kDefaultReconnectMs = 5000;

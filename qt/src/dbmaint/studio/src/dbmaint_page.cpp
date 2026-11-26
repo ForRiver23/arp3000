@@ -42,7 +42,9 @@ private:
     arp::db::Database *m_database;
 };
 
-/* 数据库维护窗口嵌成文档页。没接库时用空的内存会话，页面里提示先连接配置库。 */
+/* 数据库维护窗口嵌成文档页。没接库时用空的内存会话，页面里提示先连接配置库。左边配置导航
+ * 「数据库维护」下的六个节点打开这一页时带上项的键（"import"……"history"），
+ * 经 focusObject 切过去。 */
 class DbMaintPage : public arp::studio::ConfigPage {
 public:
     DbMaintPage(arp::studio::StudioContext *context, QWidget *parent)
@@ -76,6 +78,7 @@ public:
 
     QString pageKey() const override { return QStringLiteral("maint.dbmaint"); }
     QString pageTitle() const override { return trMaint("数据库维护"); }
+    void focusObject(const QString &objectKey) override { m_window->selectPage(objectKey); }
     void setEditable(bool editable) override {
         ConfigPage::setEditable(editable);
         m_window->setEnabled(editable);

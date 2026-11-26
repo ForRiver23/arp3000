@@ -20,6 +20,9 @@
 #include <QFile>
 #include <QMetaObject>
 #include <QMetaType>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -292,53 +295,89 @@ int runSelfCheck()
     window.resize(1280, 800);
     window.show();
     QApplication::processEvents();
-    QSplitter *split = window.findChild<QSplitter *>();
-    QTreeWidget *tree = window.findChild<QTreeWidget *>();
-    QScrollArea *shell = window.findChild<QScrollArea *>();
-    expect(split != 0 && tree != 0 && shell != 0, "维护窗有侧栏和滚动区");
-    const QList<int> wide = split == 0 ? QList<int>() : split->sizes();
-    const int labelWidth = DbMaintStyle::textWidth(QString::fromUtf8("配置库导入"));
-    expect(wide.size() == 2 && wide.at(0) >= labelWidth && wide.at(0) < wide.at(1), "侧栏窄于主区且中文放得下");
-    expect(shell != 0 && shell->horizontalScrollBar()->maximum() == shell->horizontalScrollBar()->minimum()
-               && shell->verticalScrollBar()->maximum() == shell->verticalScrollBar()->minimum(),
-           "默认大小不用外壳滚动");
-    QStackedWidget *stack = window.findChild<QStackedWidget *>();
+    /* 导航和连接都归宿主（系统维护的配置导航、连接配置页）：窗口里没有自己的导航树、分隔条和连接栏，
+     * 也不在各页外面再套一层滚动。 */
+    QStackedWidget *stack = window.findChild<QStackedWidget *>(QStringLiteral("dbmaint.pages"));
+    expect(stack != 0 && window.centralWidget() == stack, "六项直接是窗口的中心页栈");
+    expect(window.findChild<QTreeWidget *>() == 0 && window.findChild<QSplitter *>() == 0,
+           "窗口里没有另一列导航");
+    bool connectionBar = false;
+    const QList<QPushButton *> buttons = window.findChildren<QPushButton *>();
+    for (int i = 0; i < buttons.size(); ++i) {
+        const QString text = buttons.at(i)->text();
+        if (text == QString::fromUtf8("打开驱动") || text == QString::fromUtf8("示例数据") ||
+            text == QString::fromUtf8("折叠导航")) {
+            connectionBar = true;
+        }
+    }
+    expect(!connectionBar, "没有连接栏和折叠导航");
+    expect(DbMaintWindow::pageKeys().size() == 6 && DbMaintWindow::pageTitles().size() == 6 &&
+               stack != 0 && stack->count() == 6,
+           "六项的键、名称和页对得上");
+    expect(window.selectPage(QStringLiteral("export")) && window.currentPage() == 1 &&
+               !window.selectPage(QStringLiteral("nosuch")) && window.currentPage() == 1,
+           "按键切到配置库导出，不认识的键不动");
+    window.selectPage(0);
+    QApplication::processEvents();
     QScrollArea *pageScroll = stack == 0 ? 0 : qobject_cast<QScrollArea *>(stack->currentWidget());
     expect(pageScroll != 0 && pageScroll->verticalScrollBar()->maximum() == pageScroll->verticalScrollBar()->minimum(),
            "默认高度表格主区不用整页滚动");
+    /* 说明和表单在限宽的一栏里：大窗口下文件输入框不拉满整页。 */
+    QLineEdit *widest = 0;
+    const QList<QLineEdit *> edits = window.findChildren<QLineEdit *>();
+    for (int i = 0; i < edits.size(); ++i) {
+        if (edits.at(i)->isVisible() && (widest == 0 || edits.at(i)->width() > widest->width())) {
+            widest = edits.at(i);
+        }
+    }
+    expect(widest != 0 && widest->width() < DbMaintStyle::columnWidth(),
+           "表单限在一栏里，不拉满整页");
+    /* 进度条只在后台任务进行时显示。 */
+    bool idleProgress = false;
+    const QList<QProgressBar *> bars = window.findChildren<QProgressBar *>();
+    for (int i = 0; i < bars.size(); ++i) {
+        idleProgress = idleProgress || !bars.at(i)->parentWidget()->isHidden();
+    }
+    expect(!bars.isEmpty() && !idleProgress, "空闲时不显示进度条");
+    /* 导出页只显示当前方式要填的行：单表时不显示类别，按类别打包时类别勾选框都看得见。 */
+    window.selectPage(QStringLiteral("export"));
+    QApplication::processEvents();
+    const QList<QCheckBox *> boxes = window.findChildren<QCheckBox *>();
+    QComboBox *exportMode = 0;
+    const QList<QComboBox *> combos = window.findChildren<QComboBox *>();
+    for (int i = 0; i < combos.size(); ++i) {
+        if (combos.at(i)->findText(QString::fromUtf8("按类别打包")) >= 0) {
+            exportMode = combos.at(i);
+        }
+    }
+    int shownBoxes = 0;
+    for (int i = 0; i < boxes.size(); ++i) {
+        shownBoxes += boxes.at(i)->isVisible() ? 1 : 0;
+    }
+    expect(exportMode != 0 && shownBoxes == 0, "单表导出时不显示类别和厂站");
+    if (exportMode != 0) {
+        exportMode->setCurrentIndex(exportMode->findText(QString::fromUtf8("按类别打包")));
+        QApplication::processEvents();
+        shownBoxes = 0;
+        for (int i = 0; i < boxes.size(); ++i) {
+            shownBoxes += boxes.at(i)->isVisible() ? 1 : 0;
+        }
+        expect(shownBoxes >= 6, "按类别打包时类别勾选框都看得见");
+        exportMode->setCurrentIndex(0);
+    }
+    window.selectPage(0);
     window.resize(640, 260);
     QApplication::processEvents();
     expect(window.height() <= 260, "窗口可以缩到内容以下");
-    /* 缩小后内容不能被截掉：外壳或当前页自己的滚动区总有一个能纵向滚动。去掉样式表后控件的最小高度
-     * 按字体量，外壳的内容能缩得更矮，多出来的由页内滚动区接住。 */
-    const bool shellScrolls =
-        shell != 0 && shell->verticalScrollBar()->maximum() > shell->verticalScrollBar()->minimum();
-    const bool pageScrolls =
-        pageScroll != 0 && pageScroll->verticalScrollBar()->maximum() > pageScroll->verticalScrollBar()->minimum();
-    expect(shellScrolls || pageScrolls, "缩小窗口后可以纵向滚动");
-    QPushButton *toggle = 0;
-    const QList<QPushButton *> buttons = window.findChildren<QPushButton *>();
-    for (int i = 0; i < buttons.size(); ++i) {
-        if (buttons.at(i)->text() == QString::fromUtf8("折叠导航")) {
-            toggle = buttons.at(i);
-        }
-    }
-    expect(toggle != 0, "有折叠导航");
+    /* 缩小后内容不能被截掉：当前页自己的滚动区能纵向滚动。 */
+    expect(pageScroll != 0 && pageScroll->verticalScrollBar()->maximum() > pageScroll->verticalScrollBar()->minimum(),
+           "缩小窗口后可以纵向滚动");
     QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));
     QPushButton *backupRun = window.findChild<QPushButton *>(QStringLiteral("backup.run"));
     QPushButton *importPreview = window.findChild<QPushButton *>(QStringLiteral("import.preview"));
     expect(exportRun != 0 && backupRun != 0 && importPreview != 0 && !exportRun->isEnabled() &&
                !backupRun->isEnabled() && !importPreview->isEnabled(),
            "没接配置库时导出、导入、备份不可用");
-    if (toggle != 0 && split != 0) {
-        toggle->click();
-        QApplication::processEvents();
-        expect(split->sizes().value(0) == 0, "侧栏可以折叠");
-        expect(toggle->text() == QString::fromUtf8("展开导航"), "折叠后按钮改成展开");
-        toggle->click();
-        QApplication::processEvents();
-        expect(split->sizes().value(0) >= labelWidth, "展开后中文导航还在");
-    }
 
     if (g_failed == 0) {
         std::printf("自检通过\n");

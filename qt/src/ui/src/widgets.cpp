@@ -3,6 +3,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
+#include "arp/ui/style.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -41,17 +42,25 @@ void DataTable::fitColumns(QTableView *view, int minChars, int maxChars)
     // QTableView 把 sizeHintForColumn 改成了受保护的，经基类调。
     const QAbstractItemView *items = view;
     const int chars = view->fontMetrics().averageCharWidth();
-    // 表头字两边各空一个间距，不贴着格线。
-    const int headerPadding = Metrics::gap() * 2;
-    // 没有数据时量不出内容，只按表头量会挤成一排紧挨着的字（用户 2026-11-24）；
-    // 先给一个放得下常见内容的宽度，有了数据再按内容量。
-    const bool empty = view->model()->rowCount(view->rootIndex()) == 0;
+    // 表头字两边各空一个间距，不贴着格线；经典样子的表头自己已经留了（Style 的表头大小），
+    // 不重复加。
+    const Style *style = dynamic_cast<const Style *>(view->style());
+    const int headerPadding = style != nullptr && style->classicLook() ? 0 : Metrics::gap() * 2;
+    // 没有数据时量不出内容，只按表头量会挤成一排紧挨着的字（用户 2026-11-24）；一列各行都空着时
+    // 也一样（还没填的 IP、地址）。先给一个放得下常见内容的宽度，有了数据再按内容量。
+    const QAbstractItemModel *model = view->model();
+    const int rows = model->rowCount(view->rootIndex());
     for (int c = 0; c < header->count(); ++c) {
         if (view->isColumnHidden(c) || header->sectionResizeMode(c) != QHeaderView::Interactive) {
             continue;
         }
         int want = qMax(items->sizeHintForColumn(c), header->sectionSizeHint(c) + headerPadding);
-        if (empty) {
+        bool blank = true;
+        // 行很多时只看前面一段，量宽本来也只按看得见的行。
+        for (int r = 0; r < rows && r < kBlankScanRows && blank; ++r) {
+            blank = model->index(r, c, view->rootIndex()).data().toString().trimmed().isEmpty();
+        }
+        if (blank) {
             want = qMax(want, chars * kEmptyColumnChars);
         }
         header->resizeSection(c, qBound(chars * minChars, want, chars * maxChars));
@@ -210,6 +219,22 @@ bool Notice::confirm(QWidget *parent, const QString &title, const QString &text)
     box.setDefaultButton(cancel);
     box.exec();
     return box.clickedButton() == ok;
+}
+
+bool Notice::confirmAction(QWidget *parent, const QString &title, const QString &text,
+                           const QString &action)
+{
+    QMessageBox box(parent);
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(title);
+    box.setText(text);
+    QPushButton *act = box.addButton(action, QMessageBox::DestructiveRole);
+    QPushButton *cancel =
+        box.addButton(QCoreApplication::translate("arp::ui::Notice", "取消"), QMessageBox::RejectRole);
+    box.setDefaultButton(cancel);
+    box.setEscapeButton(cancel);
+    box.exec();
+    return box.clickedButton() == act;
 }
 
 bool TreeFilter::filterItem(QTreeWidgetItem *item, const QString &needle)

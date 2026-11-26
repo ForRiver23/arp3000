@@ -15,6 +15,7 @@
 #include "arp/hisstore/store_units.h"
 #include "arp/report/report_constants.h"
 #include "arp/report/report_document.h"
+#include "arp/report/report_period.h"
 #include "arp/report/report_run_engine.h"
 #include "arp/scada/quality.h"
 
@@ -286,7 +287,8 @@ void checkDaily(arp::db::Database *db)
            QStringLiteral("晚于现在的时段为空而不是缺数"));
     const double partialAverage = (1100.0 + 1101.0 + 1102.0 + 1103.0 + 1104.0 + 1106.0 + 1107.0 + 1108.0
                                    + 1109.0 + 0.5 * 1110.0) / 9.5;
-    expectShown(partial, 26, 3, QString::number(partialAverage, 'f', 2), QStringLiteral("全天平均只算到现在"));
+    expectShown(partial, 26, 3, arp::report::formatReportNumber(partialAverage, 2),
+                QStringLiteral("全天平均只算到现在（NS3000-S 截断显示）"));
 }
 
 /* 换表：回零那一小时的电量是 0 并在属性栏标出，全天电量是两只表各自的增量之和，不猜量程。 */
@@ -382,6 +384,133 @@ void checkWithoutDatabase()
     expectShown(doc, 2, 0, QStringLiteral("01:00"), QStringLiteral("没有数据库时时间单元格照常显示"));
 }
 
+/* 核对 NS3000-S 47 种统计码、Mode 0 vs Mode 1、合格率、自定义跨度、15 分钟格与空数据诊断。 */
+void checkStatCodes(arp::db::Database *db)
+{
+    using namespace arp::report;
+    auto setStat = [](ReportDocument *doc, int r, int c, qint64 linkId, int statCode, qint64 offset,
+                      int decimals) -> ReportCell & {
+        ReportCell &cell = doc->cellAt(r, c);
+        cell.cellType = kCellTypeSignal;
+        cell.linkId = linkId;
+        cell.statType = statCode;
+        cell.offsetTime = offset;
+        cell.decimalPlaces = decimals;
+        return cell;
+    };
+
+    /* 1) 日报遥测与电度统计码（Mode 0 全采样 vs Mode 1 24 整点） */
+    ReportDocument day;
+    day.meta().REPORTTYPE = kReportTypeDaily;
+    day.resize(14, 4);
+    day.setShowQueryRange(true);
+    day.setQueryRangeCell(0, 0);
+    setStat(&day, 1, 0, kLinkMinute, kStatDayAnalogHour, 8, 0);        // 08:00 -> 1108
+    setStat(&day, 2, 0, kLinkSecond, kStatDayAnalog15Min, 30, 1);      // 00:30 -> 3.0
+    setStat(&day, 3, 0, kLinkSecond, kStatDayAnalogMax, 0, 1);         // Mode0: 3.0 (00:30:00)
+    setStat(&day, 4, 0, kLinkSecond, kStatDayAnalogMaxTime, 0, 0);     // Mode0: 00:30:00
+    setStat(&day, 5, 0, kLinkMinute, kStatDayAnalogMin, 0, 0);         // 1100
+    setStat(&day, 6, 0, kLinkMinute, kStatDayAnalogMinTime, 0, 0);     // 00:00:00
+    ReportCell &okRatio = setStat(&day, 7, 0, kLinkMinute, kStatDayAnalogOkRatio, 0, 2);
+    okRatio.hasLowLimit = true; okRatio.lowLimit = 1105.0;
+    okRatio.hasUpLimit = true; okRatio.upLimit = 1115.0;
+    ReportCell &upRatio = setStat(&day, 8, 0, kLinkMinute, kStatDayAnalogUpRatio, 0, 2);
+    upRatio.hasLowLimit = true; upRatio.lowLimit = 1105.0;
+    upRatio.hasUpLimit = true; upRatio.upLimit = 1115.0;
+    ReportCell &lowRatio = setStat(&day, 9, 0, kLinkMinute, kStatDayAnalogLowRatio, 0, 2);
+    lowRatio.hasLowLimit = true; lowRatio.lowLimit = 1105.0;
+    lowRatio.hasUpLimit = true; lowRatio.upLimit = 1115.0;
+    setStat(&day, 1, 1, kLinkEnergy, kStatDayPowerHourMeter, 0, 0);     // 11日00:00表底 = 5240
+    setStat(&day, 2, 1, kLinkEnergy, kStatDayPowerHourEnergy, 2, 0);    // 02:00~03:00 = 10
+    setStat(&day, 3, 1, kLinkEnergy, kStatDayPowerMaxHourEnergy, 0, 0); // 10
+    setStat(&day, 4, 1, kLinkEnergy, kStatDayPowerMaxHourTime, 0, 0);   // 00:00:00
+    setStat(&day, 5, 1, kLinkEnergy, kStatDayPowerAvgHourEnergy, 0, 0); // 10
+    setStat(&day, 6, 1, kLinkEnergy, kStatDayPowerSum, 0, 0);           // 240
+    /* 15 分钟时间单元格（OFFSETTIME = 102 => +30 min = 00:30） */
+    day.cellAt(10, 0).cellType = kCellTypeTimeLabel;
+    day.cellAt(10, 0).offsetTime = kTimeOffset15MinBase + 2;
+
+    ReportRunEngine dayEngine(&day, db);
+    dayEngine.setNow(msAt(13, 0));
+    QString error;
+    expect(dayEngine.run(QDate(2026, 1, 11), &error), QStringLiteral("NS3000-S 日报统计运行：") + error);
+    expect(day.cellAt(0, 0).runDisplay().contains(QStringLiteral("2026-01-11 00:00")),
+           QStringLiteral("ISQUERYSHOW=1 写入查询时间范围"));
+    expectShown(day, 1, 0, QStringLiteral("1108"), QStringLiteral("4352 整点值"));
+    expectShown(day, 2, 0, QStringLiteral("3.0"), QStringLiteral("4361 15分钟值"));
+    expectShown(day, 3, 0, QStringLiteral("3.0"), QStringLiteral("4353 Mode0 最大值"));
+    expectShown(day, 4, 0, QStringLiteral("00:30:00"), QStringLiteral("4355 Mode0 最大值发生时刻"));
+    expectShown(day, 5, 0, QStringLiteral("1100"), QStringLiteral("4354 最小值"));
+    expectShown(day, 6, 0, QStringLiteral("00:00:00"), QStringLiteral("4356 最小值发生时刻"));
+    /* 11日 00:00..24:00 共 25 个整点，5时无效剩 24 个有效点：1100..1104(5个<1105), 1106..1115(10个合格), 1116..1123+1200(9个>1115) */
+    expectShown(day, 7, 0, formatReportNumber(10.0 / 24.0, 2), QStringLiteral("4358 合格率"));
+    expectShown(day, 8, 0, formatReportNumber(9.0 / 24.0, 2), QStringLiteral("4359 越上限率"));
+    expectShown(day, 9, 0, formatReportNumber(5.0 / 24.0, 2), QStringLiteral("4360 越下限率"));
+    expectShown(day, 10, 0, QStringLiteral("00:30"), QStringLiteral("15 分钟时间单元格 (offset=102)"));
+    expectShown(day, 1, 1, QStringLiteral("5240"), QStringLiteral("8448 电度整点表计数"));
+    expectShown(day, 2, 1, QStringLiteral("10"), QStringLiteral("8449 整点时段电度量"));
+    expectShown(day, 3, 1, QStringLiteral("10"), QStringLiteral("8450 最大整点时段电度量"));
+    expectShown(day, 4, 1, QStringLiteral("00:00:00"), QStringLiteral("8452 最大整点时段"));
+    expectShown(day, 5, 1, QStringLiteral("10"), QStringLiteral("8454 平均整点时段电度量"));
+    expectShown(day, 6, 1, QStringLiteral("240"), QStringLiteral("8455 日累计电度量"));
+
+    /* Mode 1（仅按 24 整点）：秒级点 00:00 为 1、00:30 为 3、01:00 为 3，Mode 1 下最大发生在整点 01:00:00 */
+    day.setMaxMinMode(kStatModeHourlyClock);
+    expect(dayEngine.run(QDate(2026, 1, 11), &error), QStringLiteral("Mode 1 运行：") + error);
+    expectShown(day, 4, 0, QStringLiteral("01:00:00"), QStringLiteral("Mode 1 最大值时刻落在整点 01:00:00"));
+
+    /* 2) 月报与年报统计码（含最大/最小日期与 4870/4871 顺序核对） */
+    ReportDocument month;
+    month.meta().REPORTTYPE = kReportTypeMonthly;
+    month.resize(6, 2);
+    setStat(&month, 0, 0, kLinkMinute, kStatMonthAnalogDayMax, 10, 0);     // 11日最大 1123
+    setStat(&month, 1, 0, kLinkMinute, kStatMonthAnalogMax, 0, 0);         // 月最大 1223
+    setStat(&month, 2, 0, kLinkMinute, kStatMonthAnalogMaxTime, 0, 0);     // 2026-01-12 23:00:00
+    setStat(&month, 0, 1, kLinkEnergy, kStatMonthPowerDaySum, 10, 0);      // 11日累计 240
+    setStat(&month, 1, 1, kLinkEnergy, kStatMonthPowerMaxDayDate, 0, 0);   // 2026-01-10
+    setStat(&month, 2, 1, kLinkEnergy, kStatMonthPowerSum, 0, 0);          // 10+11日有完整起止表底=480
+    ReportRunEngine monthEngine(&month, db);
+    monthEngine.setNow(QDateTime(QDate(2026, 2, 1), QTime(0, 0)).toMSecsSinceEpoch());
+    expect(monthEngine.run(QDate(2026, 1, 1), &error), QStringLiteral("月报统计运行：") + error);
+    expectShown(month, 0, 0, QStringLiteral("1123"), QStringLiteral("4608 月报日最大值"));
+    expectShown(month, 1, 0, QStringLiteral("1223"), QStringLiteral("4613 月最大值"));
+    expectShown(month, 2, 0, QStringLiteral("2026-01-12 23:00:00"), QStringLiteral("4615 月最大值时刻"));
+    expectShown(month, 0, 1, QStringLiteral("240"), QStringLiteral("8709 月报日累计电度量"));
+    expectShown(month, 1, 1, QStringLiteral("2026-01-10"), QStringLiteral("8712 最大日电度日期"));
+
+    ReportDocument year;
+    year.meta().REPORTTYPE = kReportTypeYearly;
+    year.resize(5, 2);
+    setStat(&year, 0, 0, kLinkMinute, kStatYearAnalogMax, 0, 0);           // 4869: 1223
+    setStat(&year, 1, 0, kLinkMinute, kStatYearAnalogMaxTime, 0, 0);       // 4870: 2026-01-12 23:00:00
+    setStat(&year, 2, 0, kLinkMinute, kStatYearAnalogMin, 0, 0);           // 4871: 1000
+    setStat(&year, 0, 1, kLinkEnergy, kStatYearPowerMaxMonthDate, 0, 0);   // 8963: 2026-01
+    ReportRunEngine yearEngine(&year, db);
+    yearEngine.setNow(QDateTime(QDate(2026, 3, 1), QTime(0, 0)).toMSecsSinceEpoch());
+    expect(yearEngine.run(QDate(2026, 1, 1), &error), QStringLiteral("年报统计运行：") + error);
+    expectShown(year, 0, 0, QStringLiteral("1223"), QStringLiteral("4869 年最大值"));
+    expectShown(year, 1, 0, QStringLiteral("2026-01-12 23:00:00"), QStringLiteral("4870 年最大值时刻"));
+    expectShown(year, 2, 0, QStringLiteral("1000"), QStringLiteral("4871 年最小值"));
+    expectShown(year, 0, 1, QStringLiteral("2026-01"), QStringLiteral("8963 最大月电度月"));
+
+    /* 3) 自定义查询跨度（11日 08:00 起 6 小时）与空数据诊断 */
+    ReportDocument custom;
+    custom.meta().REPORTTYPE = kReportTypeDaily;
+    custom.resize(2, 1);
+    setStat(&custom, 0, 0, kLinkMinute, kStatDayAnalogHour, 0, 0);  // 08:00 -> 1108
+    setStat(&custom, 1, 0, kLinkMinute, kStatDayAnalogHour, 5, 0);  // 13:00 -> 1113
+    ReportRunEngine customEngine(&custom, db);
+    customEngine.setNow(msAt(13, 0));
+    const ReportPeriod subDay(kReportTypeDaily, QDateTime(QDate(2026, 1, 11), QTime(8, 0)), 6);
+    expect(customEngine.run(subDay, &error), QStringLiteral("自定义跨度运行：") + error);
+    expectShown(custom, 0, 0, QStringLiteral("1108"), QStringLiteral("08:00 起点偏移 0"));
+    expectShown(custom, 1, 0, QStringLiteral("1113"), QStringLiteral("08:00 起点偏移 5"));
+
+    expect(customEngine.run(QDate(2025, 1, 1), &error) && customEngine.diagnostics().hasEmptyDataWarning()
+               && customEngine.diagnostics().emptyDataMessage().contains(QStringLiteral("未查到可用历史数据")),
+           QStringLiteral("无历史数据时给出明确诊断提示"));
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -414,6 +543,7 @@ int main(int argc, char **argv)
     checkDaily(&db);
     checkMeterReplacement(&db);
     checkMonthlyAndYearly(&db);
+    checkStatCodes(&db);
     checkWithoutDatabase();
     db.close();
     if (g_failures > 0) {

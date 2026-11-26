@@ -3,9 +3,11 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/widgets.h"
 #include "arp/studio/record_buffer.h"
+#include "cell_batch.h"
 #include "record_dialog.h"
 #include "record_model.h"
 #include "arp/studio/schema.h"
+#include "arp/studio/studio_store.h"
 #include "arp/ui/csv_text.h"
 #include "studio_ui.h"
 
@@ -22,6 +24,7 @@
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
+#include <QStyledItemDelegate>
 #include <QTableView>
 #include <QTextStream>
 #include <QUndoStack>
@@ -31,6 +34,70 @@
 
 namespace arp {
 namespace studio {
+
+namespace {
+
+/* 选项列的编辑：下拉列出选项，选项里没有这一列的空白值（blankValue）时另加一项「（无）」；其余列照常是文本框。
+ * 提交时 Ctrl/Shift 多选了同一列的几格，就一起改成这个值（cell_batch.h）。
+ */
+class ChoiceDelegate : public QStyledItemDelegate {
+public:
+    ChoiceDelegate(RecordModel *model, QAbstractItemView *view, QUndoStack *undo, QObject *parent)
+        : QStyledItemDelegate(parent), m_model(model), m_view(view), m_undo(undo) {}
+
+    QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option,
+                          const QModelIndex &index) const override {
+        if (!m_model->hasChoices(index.column())) {
+            return QStyledItemDelegate::createEditor(parent, option, index);
+        }
+        QComboBox *box = new QComboBox(parent);
+        const QVector<ParamChoice> choices = m_model->choicesAt(index.column());
+        // NOT NULL 的数值列（例如 RTDIGITAL.EQUIPID）「（无）」写 0，写空保存时会被拒。
+        const QString blank = m_model->blankValueAt(index.column());
+        bool hasBlank = false;
+        for (int i = 0; i < choices.size(); ++i) {
+            hasBlank = hasBlank || choices.at(i).value == blank;
+        }
+        if (!hasBlank) {
+            box->addItem(StudioUi::tr("（无）"), blank);
+        }
+        for (int i = 0; i < choices.size(); ++i) {
+            box->addItem(choices.at(i).value.isEmpty() && choices.at(i).text.isEmpty()
+                             ? StudioUi::tr("（无）")
+                             : choices.at(i).text,
+                         choices.at(i).value);
+        }
+        return box;
+    }
+
+    void setEditorData(QWidget *editor, const QModelIndex &index) const override {
+        QComboBox *box = qobject_cast<QComboBox *>(editor);
+        if (box == nullptr) {
+            QStyledItemDelegate::setEditorData(editor, index);
+            return;
+        }
+        const QString value = index.data(Qt::EditRole).toString();
+        for (int i = 0; i < box->count(); ++i) {
+            if (box->itemData(i).toString() == value ||
+                (!value.isEmpty() && sameKey(box->itemData(i).toString(), value))) {
+                box->setCurrentIndex(i);
+                return;
+            }
+        }
+    }
+
+    void setModelData(QWidget *editor, QAbstractItemModel *,
+                      const QModelIndex &index) const override {
+        commitToColumnSelection(m_view, index, editorValue(editor), m_undo);
+    }
+
+private:
+    RecordModel *m_model;
+    QAbstractItemView *m_view;
+    QUndoStack *m_undo;
+};
+
+}  // namespace
 
 RecordGrid::RecordGrid(RecordBuffer *buffer, QUndoStack *undo, QWidget *parent)
     : QWidget(parent),
@@ -42,13 +109,15 @@ RecordGrid::RecordGrid(RecordBuffer *buffer, QUndoStack *undo, QWidget *parent)
       m_filterColumn(new QComboBox(this)),
       m_filterText(new QLineEdit(this)),
       m_count(new QLabel(this)),
-      m_fitColumns(false) {
+      m_fitColumns(false),
+      m_allowAdd(true) {
     setObjectName(QStringLiteral("table.") + buffer->table());
     m_proxy->setSourceModel(m_model);
     m_proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
     m_proxy->setSortRole(Qt::EditRole);
     m_view->setObjectName(QStringLiteral("grid.") + buffer->table());
     m_view->setModel(m_proxy);
+    m_view->setItemDelegate(new ChoiceDelegate(m_model, m_view, m_undo, this));
     m_view->setSortingEnabled(true);
     m_view->sortByColumn(-1, Qt::AscendingOrder);
     m_view->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -134,6 +203,26 @@ void RecordGrid::setRowDefaults(const QHash<QString, QString> &defaults) {
     m_defaults = defaults;
 }
 
+void RecordGrid::setColumnChoices(const QString &column, const ChoiceProvider &provider) {
+    const bool first = m_choiceProviders.isEmpty();
+    m_choiceProviders.insert(column, provider);
+    m_model->setChoices(column, provider());
+    if (first) {
+        connect(m_buffer->store(), &StudioStore::changed, this, [this]() { refreshChoices(); });
+    }
+}
+
+void RecordGrid::refreshChoices() {
+    for (QHash<QString, ChoiceProvider>::const_iterator it = m_choiceProviders.constBegin();
+         it != m_choiceProviders.constEnd(); ++it) {
+        m_model->setChoices(it.key(), it.value()());
+    }
+}
+
+void RecordGrid::setAllowAdd(bool allow) { m_allowAdd = allow; }
+
+bool RecordGrid::allowAdd() const { return m_allowAdd; }
+
 void RecordGrid::setColumns(const QStringList &columns, const QHash<QString, QString> &titles) {
     m_model->setColumns(columns, titles);
     fillFilterColumns();
@@ -157,7 +246,7 @@ void RecordGrid::fitColumns() {
 }
 
 void RecordGrid::addRow() {
-    if (!m_model->isEditable()) {
+    if (!m_model->isEditable() || !m_allowAdd) {
         return;
     }
     const int at = m_buffer->count();
@@ -167,7 +256,7 @@ void RecordGrid::addRow() {
 
 void RecordGrid::copyRows() {
     QList<int> lines = selectedLines();
-    if (!m_model->isEditable() || lines.isEmpty()) {
+    if (!m_model->isEditable() || !m_allowAdd || lines.isEmpty()) {
         return;
     }
     m_undo->beginMacro(StudioUi::tr("复制行"));
@@ -280,6 +369,12 @@ void RecordGrid::pasteText(const QString &text) {
     if (!rows.isEmpty() && rows.last().isEmpty()) {
         rows.removeLast();
     }
+    // 只复制了一个值、选中了好几格：选中的格都填这个值（像表格软件那样批量填一列）。
+    const QModelIndexList selected = m_view->selectionModel()->selectedIndexes();
+    if (rows.size() == 1 && !rows.first().contains(QLatin1Char('\t')) && selected.size() > 1) {
+        setCells(m_view, selected, rows.first().trimmed(), m_undo, StudioUi::tr("粘贴到 %1 格"));
+        return;
+    }
     m_undo->beginMacro(StudioUi::tr("粘贴"));
     for (int r = 0; r < rows.size() && start.row() + r < m_proxy->rowCount(); ++r) {
         const QStringList cells = rows.at(r).split(QLatin1Char('\t'));
@@ -296,11 +391,7 @@ void RecordGrid::clearSelectedCells() {
     if (!m_model->isEditable() || indexes.isEmpty()) {
         return;
     }
-    m_undo->beginMacro(StudioUi::tr("剪切"));
-    for (int i = 0; i < indexes.size(); ++i) {
-        m_proxy->setData(indexes.at(i), QString(), Qt::EditRole);
-    }
-    m_undo->endMacro();
+    setCells(m_view, indexes, QString(), m_undo, StudioUi::tr("剪切 %1 格"));
 }
 
 void RecordGrid::selectAll() {

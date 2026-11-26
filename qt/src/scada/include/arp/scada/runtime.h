@@ -1,6 +1,7 @@
 #ifndef ARP_SCADA_RUNTIME_H
 #define ARP_SCADA_RUNTIME_H
 
+#include "arp/scada/export.h"
 #include "arp/scada/records.h"
 
 #include <QObject>
@@ -13,7 +14,7 @@ namespace scada {
 // 进程内运行。遥信、遥测、遥控的行由调用方装入，本对象保存这份内存图像。
 // 选择、执行、撤销的过程只留在进程里，超时由 QTimer 或 setNowMs 的整数毫秒驱动。
 // 调用停留在对象所在线程。
-class ScadaRuntime : public QObject {
+class ARP_SCADA_RUN_EXPORT ScadaRuntime : public QObject {
     Q_OBJECT
 
 public:

@@ -239,11 +239,11 @@ arp::front::PortConfig rtuConfig()
 {
     arp::front::PortConfig config;
     config.port = arp::front::checkPortFor(0, arp::front::kProtocolIdModbusRtu);
-    config.port.PORTTYPE = 1;
+    config.port.PORTTYPE = arp::protocol::CommPortTypeSerial;
     config.port.POLLINGINTV = 20;
     config.port.serial.PARAASYNBAUD = 9600;
     config.port.serial.PARAASYNDATABIT = 8;
-    config.port.serial.PARAASYNSTOPBIT = 1;
+    config.port.serial.PARAASYNSTOPBIT = arp::protocol::SerialStopBitsOne;
     config.deviceName = QStringLiteral("synthetic-serial");
     config.kind = arp::front::PortKind::ModbusRtu;
     config.slaveAddress = 1;

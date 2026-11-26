@@ -1,6 +1,8 @@
 #ifndef ARP_UI_SESSION_PUBLISHER_H
 #define ARP_UI_SESSION_PUBLISHER_H
 
+#include "arp/ui/export.h"
+
 #include "arp/ui/session.h"
 
 #include <QList>
@@ -15,7 +17,7 @@ namespace ui {
 
 /* 登录共享的发布方（任务栏一侧）：持有当前登录状态，连上来的程序立即收到一次，之后每次登录、注销都推。
  * 服务端只允许同一个操作系统用户连接。 */
-class SessionPublisher : public QObject {
+class ARP_UI_EXPORT SessionPublisher : public QObject {
     Q_OBJECT
 
 public:

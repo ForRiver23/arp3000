@@ -1,6 +1,8 @@
 #ifndef ARP_PROTO_DEBUG_DEBUG_FILTER_H
 #define ARP_PROTO_DEBUG_DEBUG_FILTER_H
 
+#include "arp/proto_debug/export.h"
+
 #include "arp/proto_debug/monitor_types.h"
 
 namespace arp {
@@ -16,7 +18,7 @@ namespace proto_debug {
 // 6. 61850 五项调试开关，默认关闭
 // 发送间隔不参与 accept，也不启动定时器，不生成报文。
 // accept 不修改记录，记录里也没有可写的实时值。
-class DebugFilter {
+class ARP_PROTO_DEBUG_EXPORT DebugFilter {
 public:
     DebugFilter();
 

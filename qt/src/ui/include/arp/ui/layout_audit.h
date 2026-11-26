@@ -1,6 +1,8 @@
 #ifndef ARP_UI_LAYOUT_AUDIT_H
 #define ARP_UI_LAYOUT_AUDIT_H
 
+#include "arp/ui/export.h"
+
 #include <QCoreApplication>
 #include <QSize>
 #include <QStringList>
@@ -19,7 +21,7 @@ namespace ui {
  *   - 顶层窗口超出屏幕。
  * 每条问题一行中文，空表示通过。各程序的 --layout-check 用它在 1920x1080、2560x1440 各缩放下检查。
  */
-class LayoutAudit {
+class ARP_UI_EXPORT LayoutAudit {
     Q_DECLARE_TR_FUNCTIONS(arp::ui::LayoutAudit)
 
 public:

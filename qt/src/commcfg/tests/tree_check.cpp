@@ -1,8 +1,11 @@
 // arp_commcfg_tree_check：通讯组态树的数据操作自检。
-// 临时 SQLite 库执行建库脚本和合成夹具（tests/tree_fixture.sql），经 StudioStore 接库，用 CommTreeEditor：
+// 临时 SQLite 库执行建库脚本和合成夹具（tests/tree_fixture.sql），经 StudioStore 接库，用
+// CommTreeEditor：
+//   0. 通讯节点只列通讯类节点（前置机），服务器、客户端不进通讯组态；
 //   1. 新建板卡：板卡行的各列，按型号生成的两个缺省端口（只取本型号的）及其照抄的参数；
-//   2. 增加串口（板内序号接着编、缺省参数）、删除端口；
-//   3. 挂装置：装置的 PORTLOGICID、NODEALIAID、SECTID、MAINPORTINSECTID 等于端口的；装置挂不到监控口；
+//   2. 增加 COM、ETH、CAN（板内序号接着编、缺省名 COM3 这样、缺省参数）、删除端口；
+//   3. 挂装置：装置的 PORTLOGICID、NODEALIAID、SECTID、MAINPORTINSECTID
+//   等于端口的；装置挂不到监控口；
 //   4. 挂调度通道：调度的 NODEALIAID、SECTALIAID、SLAVEPORTINSECTID，端口用途改成监控；
 //   5. 规约参数写进端口的保留信息列：原有的其他内容原样保留，同一个键原地替换，超过 480 字节拒绝；
 //   6. 删除挂着装置的端口：装置留下、挂接列清空；
@@ -10,16 +13,19 @@
 // 每一步都从库里重读后核对（不是只看缓存）。全部通过返回 0。
 
 #include "arp/commcfg/comm_tree_editor.h"
+#include "arp/commcfg/comm_validator.h"
 
 #include "arp/config/comm_mount.h"
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
+#include "arp/studio/seq_in_node.h"
 #include "arp/studio/studio_store.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QUndoStack>
 
@@ -99,6 +105,12 @@ QString dispatch(StudioStore *s, const QString &id, const char *column) {
     return dbCell(s, QStringLiteral("CFGDIAODU"), QStringLiteral("DIAODUID"), id, column);
 }
 
+void checkNodes(CommTreeEditor *editor) {
+    CHECK(editor->nodeAliases() == QStringList() << QStringLiteral("1"));
+    CHECK(editor->machinesOfNode(QStringLiteral("1")) == QStringList() << QStringLiteral("1"));
+    CHECK(editor->machinesOfNode(QStringLiteral("2")).isEmpty());
+}
+
 void checkBoard(StudioStore *s, CommTreeEditor *editor, QString *sectId, QStringList *ports) {
     QString error;
     *sectId = editor->addBoard(QStringLiteral("1"), QStringLiteral("1"), &error);
@@ -116,12 +128,20 @@ void checkBoard(StudioStore *s, CommTreeEditor *editor, QString *sectId, QString
     }
     const QString serial = ports->at(0);
     const QString net = ports->at(1);
-    CHECK(port(s, serial, "PORTINSECTID") == QLatin1String("1") && port(s, serial, "PORTTYPE") == QLatin1String("1"));
-    CHECK(port(s, serial, "PORTNAME") == QStringLiteral("合成串口") && port(s, serial, "PORTPROTOCOLID") == QLatin1String("103"));
-    CHECK(port(s, serial, "PARAASYNBAUD") == QLatin1String("19200") && port(s, serial, "PARAASYNCHECKBIT") == QLatin1String("2"));
+    CHECK(port(s, serial, "PORTINSECTID") == QLatin1String("1") &&
+          port(s, serial, "PORTTYPE") == QLatin1String("2"));
+    CHECK(port(s, serial, "PORTNAME") == QStringLiteral("COM1") &&
+          port(s, serial, "PORTPROTOCOLID") == QLatin1String("103"));
+    CHECK(port(s, net, "PORTNAME") == QStringLiteral("ETH2"));
+    CHECK(editor->portsOfNode(QStringLiteral("1")) == *ports);
+    CHECK(port(s, serial, "PARAASYNBAUD") == QLatin1String("19200") &&
+          port(s, serial, "PARAASYNSTOPBIT") == QLatin1String("0") &&
+          port(s, serial, "PARAASYNCHECKBIT") == QLatin1String("2"));
     CHECK(port(s, serial, "SECTID") == *sectId && port(s, serial, "NODEALIAID") == QLatin1String("1"));
-    CHECK(port(s, serial, "PORTUSAGE") == QLatin1String("0") && port(s, serial, "IFOPENED") == QLatin1String("1"));
-    CHECK(port(s, net, "PORTINSECTID") == QLatin1String("2") && port(s, net, "PORTTYPE") == QLatin1String("2"));
+    CHECK(port(s, serial, "PORTUSAGE") == QLatin1String("1") &&
+          port(s, serial, "IFOPENED") == QLatin1String("1"));
+    CHECK(port(s, net, "PORTINSECTID") == QLatin1String("2") &&
+          port(s, net, "PORTTYPE") == QLatin1String("6"));
     CHECK(port(s, net, "PARANETPORT") == QLatin1String("2404") && port(s, net, "PORTPROTOCOLID") == QLatin1String("104"));
     CHECK(port(s, serial, "PORTLOGICID") != port(s, net, "PORTLOGICID"));
 }
@@ -130,10 +150,22 @@ void checkAddRemovePort(StudioStore *s, CommTreeEditor *editor, const QString &s
     QString error;
     const QString added = editor->addPort(sectId, arp::commcfg::PortKind::Serial, &error);
     CHECK(!added.isEmpty());
-    CHECK(port(s, added, "PORTINSECTID") == QLatin1String("3") && port(s, added, "PORTTYPE") == QLatin1String("1"));
-    CHECK(port(s, added, "PARAASYNBAUD") == QLatin1String("9600") && port(s, added, "PARAASYNCHECKBIT") == QLatin1String("0"));
+    CHECK(port(s, added, "PORTINSECTID") == QLatin1String("3") &&
+          port(s, added, "PORTTYPE") == QLatin1String("2"));
+    CHECK(port(s, added, "PARAASYNBAUD") == QLatin1String("9600") &&
+          port(s, added, "PARAASYNSTOPBIT") == QLatin1String("0") &&
+          port(s, added, "PARAASYNCHECKBIT") == QLatin1String("0"));
+    CHECK(port(s, added, "PORTNAME") == QStringLiteral("COM3"));
     CHECK(editor->removePort(added, &error));
     CHECK(port(s, added, "PORTID") == QStringLiteral("<无此行>"));
+    const QString eth = editor->addPort(sectId, arp::commcfg::PortKind::Network, &error);
+    const QString can = editor->addPort(sectId, arp::commcfg::PortKind::Can, &error);
+    CHECK(port(s, eth, "PORTNAME") == QStringLiteral("ETH3") &&
+          port(s, eth, "PORTTYPE") == QLatin1String("6"));
+    CHECK(port(s, can, "PORTNAME") == QStringLiteral("CAN4") &&
+          port(s, can, "PORTTYPE") == QLatin1String("1") &&
+          port(s, can, "PARACANSPEED") == QLatin1String("250"));
+    CHECK(editor->removePort(can, &error) && editor->removePort(eth, &error));
 }
 
 void checkMounts(StudioStore *s, CommTreeEditor *editor, const QString &sectId, const QStringList &ports) {
@@ -152,11 +184,34 @@ void checkMounts(StudioStore *s, CommTreeEditor *editor, const QString &sectId, 
     CHECK(dispatch(s, QStringLiteral("1"), "SECTALIAID") == board(s, sectId, "SECTALIAID"));
     CHECK(dispatch(s, QStringLiteral("1"), "SLAVEPORTINSECTID") == QLatin1String("2"));
     CHECK(dispatch(s, QStringLiteral("1"), "NODEALIAID") == QLatin1String("1"));
-    CHECK(port(s, net, "PORTUSAGE") == QLatin1String("1"));
+    CHECK(port(s, net, "PORTUSAGE") == QLatin1String("0"));
     CHECK(editor->dispatchesOfPort(net) == QStringList() << QStringLiteral("1"));
     // 监控口挂不了装置，挂着调度通道的口改不回采集。
     CHECK(!editor->mountUnit(QStringLiteral("2"), net, &error));
     CHECK(!editor->setPortUse(net, arp::commcfg::PortUse::Acquisition, &error));
+}
+
+// 采集口批量挂装置（树上「挂装置…」）：一批一条撤销命令；监控口、不存在的端口不收。
+void checkMountUnits(StudioStore *s, CommTreeEditor *editor, QUndoStack *undo,
+                     const QStringList &ports) {
+    QString error;
+    const QString serial = ports.at(0);
+    const QStringList both = QStringList() << QStringLiteral("1") << QStringLiteral("2");
+    CHECK(editor->mountUnits(both, ports.at(1), &error) == -1 && !error.isEmpty());
+    CHECK(editor->mountUnits(both, QStringLiteral("9999"), &error) == -1);
+    CHECK(editor->mountUnits(QStringList(), serial, &error) == 0);
+    CHECK(editor->unmountUnit(QStringLiteral("1"), &error));
+    CHECK(editor->unitsWithoutPort() == both);
+    const int steps = undo->count();
+    CHECK(editor->mountUnits(both, serial, &error) == 2);
+    CHECK(undo->count() == steps + 1);
+    CHECK(editor->unitsOfPort(serial) == both && editor->unitsWithoutPort().isEmpty());
+    CHECK(unit(s, QStringLiteral("2"), "PORTLOGICID") == port(s, serial, "PORTLOGICID"));
+    CHECK(unit(s, QStringLiteral("2"), "MAINPORTINSECTID") == QLatin1String("1"));
+    undo->undo();
+    CHECK(editor->unitsWithoutPort() == both);
+    undo->redo();
+    CHECK(editor->unitsOfPort(serial) == both);
 }
 
 void checkResInfo(StudioStore *s, CommTreeEditor *editor) {
@@ -195,6 +250,115 @@ void checkUndoAll(StudioStore *s, QUndoStack *undo, const QString &sectId) {
     CHECK(port(s, QStringLiteral("50"), "RESINFO") == QStringLiteral("VENDOR=abc;自由文字"));
 }
 
+void checkCommValidatorAndRepair(StudioStore *s) {
+    QString error;
+    // 在独立测试场景下校验 7 大通讯规则与自动纠偏（漂移 CHANNELID / 改名刷新 / 统计列刷新）。
+    const int pRow =
+        s->findRow(QStringLiteral("CFGCOMMPORT"), QStringLiteral("PORTID"), QStringLiteral("50"));
+    CHECK(pRow >= 0);
+    if (pRow < 0) {
+        return;
+    }
+    // 1) 构造漂移 IP 冲突 + 自指备用口 + CAN 非法速率等错误，验证 validateCommConfig 全部命中。
+    QHash<QString, QString> badEth;
+    badEth.insert(QStringLiteral("IFUSEFLOATIP"), QStringLiteral("1"));
+    badEth.insert(QStringLiteral("PARANETADDR"), QStringLiteral("192.0.2.10"));
+    badEth.insert(QStringLiteral("PARANETADDRB"), QStringLiteral("198.51.100.10"));
+    badEth.insert(QStringLiteral("SLAVEPORTINSECTID"),
+                  s->cell(QStringLiteral("CFGCOMMPORT"), pRow, QStringLiteral("PORTINSECTID")));
+    CHECK(s->updateCells(QStringLiteral("CFGCOMMPORT"), pRow, badEth, &error));
+
+    // 插入一个非法 CFGHOST（挂采集口 + 坏白名单 IP + 不存在的 FILTERYX）和一个漂移的 CFGDIAODUSIG。
+    const auto insertRowMap = [s, &error](const char *table, const QHash<QString, QString> &vals) {
+        const QString t = QLatin1String(table);
+        arp::studio::RecordRow row = s->blankRow(t);
+        for (QHash<QString, QString>::const_iterator it = vals.constBegin(); it != vals.constEnd();
+             ++it) {
+            const int c = s->columnIndex(t, it.key());
+            if (c >= 0) {
+                row[c] = it.value();
+            }
+        }
+        return s->insertRow(t, row, &error);
+    };
+
+    QHash<QString, QString> host;
+    host.insert(QStringLiteral("ID"), QStringLiteral("99"));
+    host.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    host.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    host.insert(QStringLiteral("HOSTNO"), QStringLiteral("9"));
+    host.insert(QStringLiteral("ISUSED"), QStringLiteral("1"));
+    host.insert(QStringLiteral("DDNO"), QStringLiteral("1"));
+    host.insert(QStringLiteral("SECTID"),
+                s->cell(QStringLiteral("CFGCOMMPORT"), pRow, QStringLiteral("SECTID")));
+    host.insert(QStringLiteral("MASTERPORTINSECTID"),
+                s->cell(QStringLiteral("CFGCOMMPORT"), pRow, QStringLiteral("PORTINSECTID")));
+    host.insert(QStringLiteral("NETPORTPARAM"), QStringLiteral("1,2404,999.1.1.1"));
+    host.insert(QStringLiteral("FILTERYX"), QStringLiteral("99999"));
+    CHECK(insertRowMap("CFGHOST", host));
+
+    QHash<QString, QString> yc;
+    yc.insert(QStringLiteral("YCSIGNALID"), QStringLiteral("501"));
+    yc.insert(QStringLiteral("YCSIGNALNAME"), QStringLiteral("改名后母线电压"));
+    yc.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    yc.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+    yc.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    yc.insert(QStringLiteral("UNITID"), QStringLiteral("1"));
+    yc.insert(QStringLiteral("UNITMODELID"), QStringLiteral("1"));
+    yc.insert(QStringLiteral("POINTID"), QStringLiteral("7"));
+    yc.insert(QStringLiteral("SEQINNODE"), QStringLiteral("7"));
+    yc.insert(QStringLiteral("MMSVARNAME"),
+              QStringLiteral("IED1MEAS/MMXU1$MX$PhV$phsA$cVal$mag$f"));
+    CHECK(insertRowMap("RTANALOG", yc));
+
+    QHash<QString, QString> sig;
+    sig.insert(QStringLiteral("ID"), QStringLiteral("801"));
+    sig.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    sig.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    sig.insert(QStringLiteral("DDNO"), QStringLiteral("1"));
+    sig.insert(QStringLiteral("DDSEQID"), QStringLiteral("1"));
+    sig.insert(QStringLiteral("SIGTYPE"), QStringLiteral("1"));
+    sig.insert(QStringLiteral("UNITID"), QStringLiteral("1"));
+    sig.insert(QStringLiteral("CHANNELID"), QStringLiteral("999"));  // 漂移旧序号
+    sig.insert(QStringLiteral("UNITNAME"), QStringLiteral("旧装置名"));
+    sig.insert(QStringLiteral("CHANNELNAME"), QStringLiteral("旧点名"));
+    sig.insert(QStringLiteral("MMSVARNAME"),
+               QStringLiteral("IED1MEAS/MMXU1$MX$PhV$phsA$cVal$mag$f"));
+    sig.insert(QStringLiteral("VALIDFLAG"), QStringLiteral("1"));
+    sig.insert(QStringLiteral("YCRANGE"), QStringLiteral("-0.5"));
+    CHECK(insertRowMap("CFGDIAODUSIG", sig));
+
+    const QVector<arp::studio::ValidationIssue> issues = arp::commcfg::validateCommConfig(s);
+    QSet<QString> rules;
+    for (int i = 0; i < issues.size(); ++i) {
+        rules.insert(issues.at(i).ruleId);
+    }
+    CHECK(rules.contains(QStringLiteral("COMM.FLOAT_IP")));
+    CHECK(rules.contains(QStringLiteral("COMM.REDUNDANT")));
+    CHECK(rules.contains(QStringLiteral("COMM.UPSTREAM")));
+
+    // 2) 运行 repairCommConfig：按 (UNITID, MMSVARNAME) 自动纠偏漂移的 CHANNELID=999 ->
+    // 7，并刷新改名后的名称与统计列。
+    arp::commcfg::CommRepairReport rep1;
+    CHECK(arp::commcfg::repairCommConfig(s, &rep1, &error));
+    CHECK(rep1.channelIdRepaired == 1);
+    CHECK(rep1.namesRefreshed == 1);
+    const int sRow =
+        s->findRow(QStringLiteral("CFGDIAODUSIG"), QStringLiteral("ID"), QStringLiteral("801"));
+    CHECK(sRow >= 0);
+    CHECK(s->cell(QStringLiteral("CFGDIAODUSIG"), sRow, QStringLiteral("CHANNELID")) ==
+          QLatin1String("7"));
+    CHECK(s->cell(QStringLiteral("CFGDIAODUSIG"), sRow, QStringLiteral("UNITNAME")) ==
+          QStringLiteral("合成装置一"));
+    CHECK(s->cell(QStringLiteral("CFGDIAODUSIG"), sRow, QStringLiteral("CHANNELNAME")) ==
+          QStringLiteral("改名后母线电压"));
+
+    // 3) 二次纠偏严格幂等（0 更新）。
+    arp::commcfg::CommRepairReport rep2;
+    CHECK(arp::commcfg::repairCommConfig(s, &rep2, &error));
+    CHECK(rep2.totalUpdated() == 0);
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -220,19 +384,24 @@ int main(int argc, char *argv[]) {
     CommTreeEditor editor(&store, &undo);
     QString sectId;
     QStringList ports;
+    checkNodes(&editor);
     checkBoard(&store, &editor, &sectId, &ports);
     if (ports.size() == 2) {
         checkAddRemovePort(&store, &editor, sectId);
         checkMounts(&store, &editor, sectId, ports);
+        checkMountUnits(&store, &editor, &undo, ports);
         checkResInfo(&store, &editor);
         checkRemoveMountedPort(&store, &editor, ports);
         checkUndoAll(&store, &undo, sectId);
     }
+    checkCommValidatorAndRepair(&store);
     store.detach();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;
     }
-    std::printf("PASS: commcfg tree (board, default ports, ports, unit and dispatch mounts, RESINFO, undo)\n");
+    std::printf(
+        "PASS: commcfg tree (comm nodes, board, default ports, COM/ETH/CAN ports, single and batch "
+        "unit mounts, dispatch mounts, RESINFO, undo)\n");
     return 0;
 }

@@ -5,6 +5,9 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cxx11.cmake")
 
 project(arp3000 VERSION 0.1.0 LANGUAGES CXX)
 
+# 所有静态辅助库统一编 -fPIC，保证在 Linux 上可被 SHARED 共享库与 MODULE 插件安全链接。
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
 # 生成 compile_commands.json，供 qt/tools/gcc-check.py 读取各文件的包含目录与宏。
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -32,6 +35,21 @@ find_package(Qt5 REQUIRED COMPONENTS Core)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/compiler_flags.cmake")
 # 各目标的 C++11 属性和 GCC 警告选项：arp_target_defaults(<目标> [EXTRA_WARNINGS ...])。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/target_defaults.cmake")
+# 共享基础库导出与后台服务插件辅助：arp_shared_export / arp_add_service_plugin。
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/service_plugin.cmake")
+
+# 统一构建目录输出布局（借鉴 NS3000-S）：
+#   Windows：可执行文件与共享动态库同放 build/bin/，ctest 和直接运行无需拷贝 DLL；后台插件放 build/bin/modules/。
+#   Linux：可执行文件放 build/bin/，共享库放 build/lib/，通过 RPATH $ORIGIN/../lib 自动定位，无需手写 LD_LIBRARY_PATH。
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+if(WIN32)
+    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+else()
+    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+    set(CMAKE_BUILD_WITH_INSTALL_RPATH OFF)
+    set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib:$ORIGIN")
+endif()
 
 # 各模块的自检程序随顶层一起编，并在各自目录里用 add_test 注册。ctest 在构建目录下运行。
 option(ARP_BUILD_TESTS "编入各模块的自检程序并注册成 CTest" ON)
@@ -61,6 +79,11 @@ arp_products_schedule()
 # 公共库 arp_core 不依赖 Qt，排在所有模块之前，各模块都可以链它。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/core/CMakeLists.txt)
     add_subdirectory(src/core)
+endif()
+
+# 后台服务插件统一宿主 arp_service：排在 core 之后、各后台插件模块之前，供自检和产品共用。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/service/CMakeLists.txt)
+    add_subdirectory(src/service)
 endif()
 
 # 模块可以晚于顶层落地。只有该目录自己的 CMakeLists.txt 已存在时才纳入构建。
@@ -221,8 +244,8 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/soundplay/CMakeLists.txt)
     add_subdirectory(src/soundplay)
 endif()
 
-# 系统维护 arp_maint（L6 界面分道）：组态工具外框上只装「系统维护」分区，链 arp_import_studio、
-# arp_dbmaint_studio，按目标名在生成时解析。
+# 系统维护 arp_maint（L6 界面分道）：组态工具外框上只装「系统维护」分区，链 arp_dbmaint_studio，
+# 按目标名在生成时解析。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/maint/CMakeLists.txt)
     add_subdirectory(src/maint)
 endif()

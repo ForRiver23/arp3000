@@ -150,13 +150,13 @@ if(ARP_BUILD_TESTS)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
     )
-    target_link_libraries(arp_client_wf_check PRIVATE arp_client_wf arp_wf arp_db arp_core
+    target_link_libraries(arp_client_wf_check PRIVATE arp_client_wf arp_wf arp_db arp_core arp_core_runtime
         Qt5::Widgets Qt5::Core)
-    add_dependencies(arp_client_wf_check arp_db_sqlite arp_rtdbmng)
+    add_dependencies(arp_client_wf_check arp_service arp_db_sqlite arp_mod_rtdbmng)
     add_test(NAME client_wf COMMAND arp_client_wf_check
         $<TARGET_FILE:arp_db_sqlite>
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/wf_fixture.sql
-        $<TARGET_FILE:arp_rtdbmng>)
+        $<TARGET_FILE:arp_mod_rtdbmng>)
     set_tests_properties(client_wf PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

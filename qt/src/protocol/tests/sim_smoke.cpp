@@ -40,20 +40,20 @@ arp::protocol::CommPortLink serialPort()
     port.PORTID = 1;
     port.PORTLOGICID = 1;
     port.IFOPENED = 1;
-    port.PORTUSAGE = 1;
+    port.PORTUSAGE = arp::protocol::CommPortUsageAcquisition;
     port.NODEALIAID = 1;
     port.SITEID = 1;
     port.PORTINSECTID = 4;
     port.SLAVEPORTINSECTID = 5;
     port.MAINSLAVE = 1;
-    port.PORTTYPE = 1;
+    port.PORTTYPE = arp::protocol::CommPortTypeSerial;
     port.PORTPROTOCOLID = 103;
     port.POLLINGINTV = 1000;
     port.IDLEINTV = 500;
     port.serial.PARAASYNMODE = 0;
     port.serial.PARAASYNBAUD = 9600;
     port.serial.PARAASYNDATABIT = 8;
-    port.serial.PARAASYNSTOPBIT = 1;
+    port.serial.PARAASYNSTOPBIT = arp::protocol::SerialStopBitsOne;
     port.serial.PARAASYNCHECKBIT = 2;
     return port;
 }
@@ -61,7 +61,7 @@ arp::protocol::CommPortLink serialPort()
 arp::protocol::CommPortLink netPort(int portNumber, bool backup)
 {
     arp::protocol::CommPortLink port = serialPort();
-    port.PORTTYPE = 2;
+    port.PORTTYPE = arp::protocol::CommPortTypeNetwork;
     port.PORTPROTOCOLID = portNumber == 2404 ? 104 : 502;
     port.net.PARANETPORT = portNumber;
     port.net.useBackup = backup;
@@ -73,7 +73,7 @@ arp::protocol::CommPortLink netPort(int portNumber, bool backup)
 arp::protocol::CommPortLink canPort(int mode, int speed)
 {
     arp::protocol::CommPortLink port = serialPort();
-    port.PORTTYPE = 3;
+    port.PORTTYPE = arp::protocol::CommPortTypeCan;
     port.PORTPROTOCOLID = 5;
     port.can.PARACANMODE = mode;
     port.can.PARACANSPEED = speed;

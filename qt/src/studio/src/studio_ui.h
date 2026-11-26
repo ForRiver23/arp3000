@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_STUDIO_UI_H
 #define ARP_STUDIO_STUDIO_UI_H
 
+#include "arp/studio/export.h"
+
 #include <QCoreApplication>
 #include <QString>
 
@@ -10,7 +12,7 @@
 namespace arp {
 namespace studio {
 
-class StudioUi {
+class ARP_STUDIO_CORE_EXPORT StudioUi {
     Q_DECLARE_TR_FUNCTIONS(StudioUi)
 };
 

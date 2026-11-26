@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_DECISION_SIGNAL_PANEL_H
 #define ARP_CANVAS_DECISION_SIGNAL_PANEL_H
 
+#include "arp/canvas/export.h"
+
 #include "canvas_db_session.h"
 #include "canvas_document.h"
 #include "canvas_save_service.h"
@@ -16,7 +18,7 @@ class QSpinBox;
 namespace arp {
 namespace canvas {
 
-class DecisionSignalPanel : public QWidget {
+class ARP_CANVAS_EXPORT DecisionSignalPanel : public QWidget {
     Q_OBJECT
 
 public:

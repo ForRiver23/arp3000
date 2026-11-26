@@ -4,6 +4,7 @@
 #include "arp/ui/style.h"
 
 #include <QApplication>
+#include <QToolTip>
 
 namespace arp {
 namespace ui {
@@ -102,12 +103,33 @@ void Palette::apply(QApplication *app)
     }
     app->setStyle(new Style);
     app->setPalette(monitorPalette());
+    // 提示框的调色板 Qt 另取系统的，不跟程序调色板走，这里一起设。
+    QToolTip::setPalette(monitorPalette());
     Metrics::applyFont(app);
 }
 
 QColor Palette::paperHighlight()
 {
     return QColor(204, 228, 247);
+}
+
+QColor Palette::classicSelection()
+{
+    return QColor(98, 140, 178);
+}
+
+void Palette::applyClassicSelection(QApplication *app)
+{
+    if (app == nullptr) {
+        return;
+    }
+    QPalette palette = app->palette();
+    const QPalette::ColorGroup groups[] = {QPalette::Active, QPalette::Inactive};
+    for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); ++i) {
+        palette.setColor(groups[i], QPalette::Highlight, classicSelection());
+        palette.setColor(groups[i], QPalette::HighlightedText, QColor(255, 255, 255));
+    }
+    app->setPalette(palette);
 }
 
 QColor Palette::paperMuted()
@@ -138,7 +160,9 @@ QPalette Palette::paperPalette()
         {QPalette::BrightText, white},
         {QPalette::Highlight, paperHighlight()},
         {QPalette::HighlightedText, black},
-        {QPalette::ToolTipBase, QColor(255, 255, 225)},
+        // 提示框白底（同菜单），不用 Windows 经典的淡黄
+        // （用户 2026-11-26「图标统一风格重新设计」）。
+        {QPalette::ToolTipBase, white},
         {QPalette::ToolTipText, black},
         {QPalette::PlaceholderText, paperMuted()},
         {QPalette::Link, QColor(0, 84, 166)},
@@ -172,6 +196,8 @@ void Palette::applyPaper(QApplication *app)
     }
     app->setStyle(new Style);
     app->setPalette(paperPalette());
+    // 提示框的调色板 Qt 另取系统的（Windows 上是淡黄），不跟程序调色板走，这里一起设。
+    QToolTip::setPalette(paperPalette());
     Metrics::applyFont(app);
 }
 

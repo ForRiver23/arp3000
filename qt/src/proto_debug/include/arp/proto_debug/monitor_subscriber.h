@@ -1,6 +1,8 @@
 #ifndef ARP_PROTO_DEBUG_MONITOR_SUBSCRIBER_H
 #define ARP_PROTO_DEBUG_MONITOR_SUBSCRIBER_H
 
+#include "arp/proto_debug/export.h"
+
 #include "arp/proto_debug/monitor_types.h"
 
 #include <QByteArray>
@@ -19,7 +21,7 @@ namespace proto_debug {
 // 报文监视通道的订阅方（报文监视页一侧）：连上发布方后收记录和端口状态。
 // 发布方没起来或退出时每秒重连一次；收到的字节对不上线格式时断开重连。
 // 端口状态按端口记最新的一份；与发布方断开后各端口的通断改为不知道（计数保留）。
-class MonitorSubscriber : public QObject {
+class ARP_PROTO_DEBUG_EXPORT MonitorSubscriber : public QObject {
     Q_OBJECT
 
 public:

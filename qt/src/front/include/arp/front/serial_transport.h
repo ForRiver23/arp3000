@@ -1,6 +1,8 @@
 #ifndef ARP_FRONT_SERIAL_TRANSPORT_H
 #define ARP_FRONT_SERIAL_TRANSPORT_H
 
+#include "arp/front/export.h"
+
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtSerialPort/QSerialPort>
@@ -16,7 +18,7 @@ namespace front {
 // PARAASYNSTOPBIT、PARAASYNCHECKBIT（见 protocol::SerialLink）。
 // 系统设备名不在这些列里：CFGCOMMPORT 只有 PORTNAME 这个库里的逻辑名，设备名由调用方单独给。
 // open() 后保持打开意图：初次打开失败或 USB 串口拔出报 ResourceError 后按重连间隔自动重试，直到 close()。
-class SerialTransport : public ByteTransport {
+class ARP_FRONT_TRANSPORT_EXPORT SerialTransport : public ByteTransport {
     Q_OBJECT
 public:
     static const int kDefaultReconnectMs = 1000;

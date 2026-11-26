@@ -1,0 +1,566 @@
+// arp_front_iec61850_check：IEC 61850 运行态 P0 最小闭环端到端自检（ctest front_iec61850）。
+//
+// 覆盖 8 大场景：
+//   1. 无 CFGCOMMPORT 端口的 UNITTYPE=6 装置自动发现（PORTID=-UNITID）+ SERVERNAME61850->IEDNAME 替换；
+//   2. A/B 双网独立建链 + RCB 尾号改写（ARCBNO=1 -> 01, BRCBNO=2 -> 02）+ 8 步 RCB 使能；
+//   3. GI 报告只刷新断面不写 SOE（防 GI SOE 风暴），dchg 报告正确写 SOE + Dbpos 4 态 + 13 位品质 + 遥测；
+//   4. A/B 双网重复送同一 dchg SOE 只入队一次（跨网去重）；
+//   5. BRCB EntryID 原子落盘（QSaveFile）并在新通道重启后作为第 6 步写回设备断点续传；
+//   6. SBOw 选择($SBOw)->执行($Oper)成功、Direct 直控成功、以及 LastApplError 拒绝确认；
+//   7. A 网断开时 B 网仍保活接收报告，双网全断后所有遥测/遥信点品质置 IV(0x80)；
+//   8. FrontMonitor / proto_debug 逐字段解析 61850 TPKT/COTP/OSI/MMS 报文通过。
+
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+#include "arp/db/database.h"
+#include "arp/front/config_port_source.h"
+#include "arp/front/iec61850_port_channel.h"
+#include "arp/front/memory_byte_transport.h"
+#include "arp/front/rtdb_sink.h"
+#include "arp/proto_debug/frame_fields.h"
+#include "arp/protocol/ber_codec.h"
+#include "arp/protocol/mms_pdu.h"
+#include "arp/protocol/osi_tpkt.h"
+#include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/records.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QEventLoop>
+#include <QtCore/QFile>
+#include <QtCore/QObject>
+#include <QtCore/QTemporaryDir>
+#include <QtCore/QTimer>
+
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+using namespace arp::front;
+using namespace arp::protocol;
+
+const char kProgram[] = "arp_front_iec61850_check";
+int gTotal = 0;
+int gFailed = 0;
+
+void check(bool ok, const char* label)
+{
+    ++gTotal;
+    if (!ok) {
+        ++gFailed;
+        std::fprintf(stderr, "%s: 失败: %s\n", kProgram, label);
+    }
+}
+
+void pumpEvents(int ms = 30)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, SLOT(quit()));
+    loop.exec();
+}
+
+// 进程内仿真 MMS IED（挂在 MemoryByteTransport 对端，完整响应 COTP CR、OSI AARQ、MMS Write/GetNameList）。
+class SimIedSide : public QObject {
+public:
+    explicit SimIedSide(MemoryByteTransport* transport, QObject* parent = nullptr)
+        : QObject(parent)
+        , m_rejectNextOper(false)
+        , m_transport(transport)
+    {
+        connect(m_transport, &ByteTransport::bytesReceived, this,
+                [this](const QByteArray& data) { onBytes(data); });
+    }
+
+    QStringList writtenItems;
+    QHash<QString, QByteArray> writtenRawValues;
+    bool m_rejectNextOper;
+
+    void sendReport(const QString& rptId, const QString& dataSetRef, const QByteArray& entryId,
+                    const QByteArray& inclusionBits, int incUnused,
+                    const QVector<QByteArray>& values, const QVector<quint8>& reasons)
+    {
+        QVector<QByteArray> items;
+        items.append(encodeMmsVisibleString(rptId));
+        // OptFlds 0x5980 = SeqNum(0x4000)|ReasonCode(0x1000)|DataSet(0x0800)|EntryID(0x0100)|ConfRev(0x0080)
+        items.append(encodeMmsBitString(QByteArray::fromHex("5980"), 6));
+        items.append(encodeMmsUnsigned(1));
+        items.append(encodeMmsVisibleString(dataSetRef));
+        items.append(encodeMmsOctetString(entryId));
+        items.append(encodeMmsUnsigned(1));
+        items.append(encodeMmsBitString(inclusionBits, incUnused));
+        for (int i = 0; i < values.size(); ++i) {
+            items.append(values.at(i));
+        }
+        for (int i = 0; i < reasons.size(); ++i) {
+            QByteArray rb(1, static_cast<char>(reasons.at(i)));
+            items.append(encodeMmsBitString(rb, 2));
+        }
+        const QByteArray mms = encodeMmsInformationReport(QStringLiteral("RPT"), items);
+        m_transport->write(encodeTpkt(encodeCotpDt(encodeOsiData(mms), true)));
+    }
+
+private:
+    void onBytes(const QByteArray& bytes)
+    {
+        if (!m_framer.feed(bytes)) {
+            return;
+        }
+        QByteArray frame;
+        while (m_framer.takeFrame(&frame)) {
+            CotpPdu cotp;
+            if (!decodeCotp(frame.mid(4), &cotp)) {
+                continue;
+            }
+            if (cotp.type == CotpCr) {
+                m_transport->write(encodeTpkt(encodeCotpCc(m_osi, cotp.srcRef, 0x0010)));
+            } else if (cotp.type == CotpDt) {
+                QByteArray initReq;
+                if (decodeOsiAssociateRequest(cotp.payload, &initReq)) {
+                    const QByteArray aare =
+                        encodeOsiAssociateResponse(m_osi, encodeMmsInitiateResponse(), true);
+                    m_transport->write(encodeTpkt(encodeCotpDt(aare, true)));
+                    continue;
+                }
+                QByteArray mms;
+                if (!decodeOsiData(cotp.payload, &mms)) {
+                    continue;
+                }
+                MmsConfirmedReqInfo req;
+                if (!decodeMmsConfirmedRequest(mms, &req)) {
+                    continue;
+                }
+                if (req.serviceTag == MmsServiceGetNameList) {
+                    QStringList names;
+                    names << QStringLiteral("IED_A_PROT");
+                    const QByteArray resp = encodeMmsGetNameListResponse(req.invokeId, names, false);
+                    m_transport->write(encodeTpkt(encodeCotpDt(encodeOsiData(resp), true)));
+                } else if (req.serviceTag == MmsServiceWrite) {
+                    const QString full = req.domainId + QLatin1Char('/') + req.itemId;
+                    writtenItems.append(full);
+                    writtenRawValues.insert(full, req.writeData.rawValue);
+                    if (m_rejectNextOper && req.itemId.endsWith(QStringLiteral("$Oper"))) {
+                        m_rejectNextOper = false;
+                        // 先发 LastApplError 拒绝确认
+                        QVector<QByteArray> lae;
+                        lae.append(encodeMmsVisibleString(full));
+                        lae.append(encodeMmsInt(3));
+                        QVector<QByteArray> orig;
+                        orig.append(encodeMmsInt(2));
+                        orig.append(encodeMmsOctetString(QByteArray("arp3000")));
+                        lae.append(encodeMmsStructure(orig));
+                        lae.append(encodeMmsUnsigned(1));
+                        lae.append(encodeMmsInt(10));
+                        QVector<QByteArray> list;
+                        list.append(encodeMmsStructure(lae));
+                        const QByteArray laePdu =
+                            encodeMmsInformationReport(QStringLiteral("LastApplError"), list);
+                        m_transport->write(encodeTpkt(encodeCotpDt(encodeOsiData(laePdu), true)));
+                        continue;
+                    }
+                    const QByteArray wrResp = encodeMmsWriteResponse(req.invokeId, true);
+                    m_transport->write(encodeTpkt(encodeCotpDt(encodeOsiData(wrResp), true)));
+                }
+            }
+        }
+    }
+
+    MemoryByteTransport* m_transport;
+    OsiTpktFramer m_framer;
+    OsiAddressParams m_osi;
+};
+
+bool writeDbIni(const QString& iniPath, const QString& dbPath)
+{
+    QFile f(iniPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    QString text;
+    text += QStringLiteral("driver=sqlite\n");
+    text += QStringLiteral("library=") + QString::fromUtf8(ARP_FRONT_DB_DRIVER) + QLatin1Char('\n');
+    text += QStringLiteral("host=\nport=0\n");
+    text += QStringLiteral("database=") + dbPath + QLatin1Char('\n');
+    text += QStringLiteral("user=\n");
+    f.write(text.toUtf8());
+    f.close();
+    return true;
+}
+
+bool prepareSqliteFixture(const QString& iniPath, const QString& dbPath, const QString& entryDir)
+{
+    if (!writeDbIni(iniPath, dbPath)) {
+        return false;
+    }
+    arp::db::Database db;
+    QString err;
+    if (!db.loadFromIni(iniPath, &err) || !db.open(&err)) {
+        return false;
+    }
+    int stmts = 0;
+    if (!db.execScript(QString::fromUtf8(ARP_FRONT_DB_SCHEMA), &stmts, &err)) {
+        return false;
+    }
+    // 插入：厂站、间隔、模板(UNITTYPE=6, SERVERNAME61850='TPL_IED')、无端口双网装置(IEDNAME='IED_A_')、
+    // 1 遥测 + 2 遥信 + 2 遥控(SBOw + Direct) + RCBTABLE61850 + VARASSOCTABLE61850 + SOEASSOCTABLE61850。
+    const QString unitRes = QStringLiteral("ARCBNO=1;BRCBNO=2;ENTRYIDDIR=%1").arg(entryDir);
+    const QStringList sqls = QStringList()
+        << QStringLiteral("INSERT INTO CFGSITE (SITEID, SITENAME, SITETYPE) VALUES (1, '测试站', 1)")
+        << QStringLiteral("INSERT INTO CFGBAY (BAYID, SITEID, BAYNAME, ABNORMALFLASHFLAG) "
+                          "VALUES (1, 1, '测试间隔1', 0)")
+        << QStringLiteral("INSERT INTO SYSINFOTABLE (ID, SERVERMODE, CONTROLSTATE, OPERTIMEOUT) "
+                          "VALUES (1, 0, 0, 5)")
+        << QStringLiteral(
+               "INSERT INTO CFGUNITMODEL (UNITMODELID, UNITMODELNAME, BHEVENTTERMINALSTART, "
+               "BHSELFTERMINALSTART, UNITTYPE, SUPPORTOPERPROP, VIRTUALFLAG, COMPANYNAME, "
+               "SERVERNAME61850) VALUES (10, '合成61850模型', 0, 0, 6, 0, 0, '合成厂', 'TPL_IED')")
+        << QStringLiteral(
+               "INSERT INTO RTUNITINFO (UNITID, UNITNAME, SITEID, BAYID, UNITMODELID, UNITOPERPROP, "
+               "RETURNTYPE, POWERON, DOUBLENET, IPA, IPB, PORTA, PORTB, IEDNAME, RESINFO) "
+               "VALUES (100, '61850装置1', 1, 1, 10, 0, 0, 1, 1, '192.0.2.21', '192.0.2.22', "
+               "102, 102, 'IED_A_', '%1')").arg(unitRes)
+        << QStringLiteral(
+               "INSERT INTO RTANALOG (YCSIGNALID, YCSIGNALNAME, SITEID, BAYID, PROPERTY, "
+               "SIGNALGRADE, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTID, ALARMAVAILBLE, "
+               "ALARMTOP, ALARMTOPDEATH, ALARMBOTTOM, ALARMBOTTOMDEATH, ALARMGRADE, ALARMHITOP, "
+               "ALARMHITOPDEATH, ALARMLOWBOTTOM, ALARMLOWBOTTOMDEATH, ALARMCHANGEVALUE, PTORCT, "
+               "TIMESPARA, ADDPARA, SIGUNITNAMEID, SENSITY, CALCID, STOREMODE, LINKCTRLID, SCALE, "
+               "SCOPE, YCMAXVALUE, SEQINNODE, MMSVARNAME) "
+               "VALUES (1001, 'A相电压', 1, 1, 0, 0, 0, 1, 100, 10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, "
+               "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, "
+               "'TPL_IEDMEAS/MMXU1$MX$PhV$phsA$cVal$mag$f')")
+        << QStringLiteral(
+               "INSERT INTO RTDIGITAL (YXSIGNALID, YXSIGNALNAME, SITEID, BAYID, EQUIPID, PROPERTY, "
+               "TYPE, NODEALIAID, UNITID, UNITMODELID, POINTTYPE, POINTID, ALARMFLAGOPEN, "
+               "ALARMFLAGCLOSE, CALCID, ALWAYSONOFF, OPENALWAYSONOFF, CLOSEALWAYSONOFF, SEQINNODE, "
+               "MMSVARNAME) VALUES (2001, '断路器位置', 1, 1, 1, 0, 2, 1, 100, 10, 2, 1, 0, 0, 0, "
+               "0, 0, 0, 1, 'TPL_IEDPROT/XCBR1$ST$Pos$stVal')")
+        << QStringLiteral(
+               "INSERT INTO RTDIGITAL (YXSIGNALID, YXSIGNALNAME, SITEID, BAYID, EQUIPID, PROPERTY, "
+               "TYPE, NODEALIAID, UNITID, UNITMODELID, POINTTYPE, POINTID, ALARMFLAGOPEN, "
+               "ALARMFLAGCLOSE, CALCID, ALWAYSONOFF, OPENALWAYSONOFF, CLOSEALWAYSONOFF, SEQINNODE, "
+               "MMSVARNAME) VALUES (2002, '保护动作', 1, 1, 1, 0, 1, 1, 100, 10, 1, 2, 0, 0, 0, "
+               "0, 0, 0, 2, 'TPL_IEDPROT/PTRC1$ST$Tr$general')")
+        << QStringLiteral(
+               "INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, BAYID, EQUIPID, "
+               "NODEALIAID, UNITID, UNITMODELID, CLOSEPOINTID, TRIPPOINTID, STOPPOINTID, "
+               "CONTROLTYPE, OPERTYPE, CONDITIONEXPID, CLOSESEQINNODE, TRIPSEQINNODE, "
+               "NEEDCHECKSTATE, NEEDWFCHECK, YKALLOWSTOP, MMSVARNAME) "
+               "VALUES (3001, '断路器SBOw遥控', 1, 1, 1, 1, 100, 10, 1, 1, 0, 1, 1, 0, 1, 1, 0, "
+               "0, 0, 'TPL_IEDCTRL/CSWI1$CO$Pos$SBOw')")
+        << QStringLiteral(
+               "INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, BAYID, EQUIPID, "
+               "NODEALIAID, UNITID, UNITMODELID, CLOSEPOINTID, TRIPPOINTID, STOPPOINTID, "
+               "CONTROLTYPE, OPERTYPE, CONDITIONEXPID, CLOSESEQINNODE, TRIPSEQINNODE, "
+               "NEEDCHECKSTATE, NEEDWFCHECK, YKALLOWSTOP, MMSVARNAME) "
+               "VALUES (3002, '复归直控', 1, 1, 1, 1, 100, 10, 2, 2, 0, 0, 1, 0, 2, 2, 0, 0, 0, "
+               "'TPL_IEDCTRL/GGIO1$CO$SPCSO1$Oper')")
+        << QStringLiteral(
+               "INSERT INTO RCBTABLE61850 (ID, MODELID, LDNAME, RCBNAME, DATASETNAME) "
+               "VALUES (1, 10, 'TPL_IEDPROT', 'LLN0$BR$brcbTrip01', 'TPL_IEDPROT/LLN0$dsTrip')")
+        << QStringLiteral(
+               "INSERT INTO VARASSOCTABLE61850 (ID, SCADALINKID, DEVICEID, MODELID, APPDATATYPE, "
+               "MMSVARNAME, MMSDATATYPE, DATASETNAME, MMSLEVEL) "
+               "VALUES (1, 1001, 100, 10, 1, 'TPL_IEDMEAS/MMXU1$MX$PhV$phsA$cVal$mag$f', "
+               "3, 'TPL_IEDPROT/LLN0$dsTrip', '1,0,1,1,1')")
+        << QStringLiteral(
+               "INSERT INTO VARASSOCTABLE61850 (ID, SCADALINKID, DEVICEID, MODELID, APPDATATYPE, "
+               "MMSVARNAME, MMSDATATYPE, DATASETNAME, MMSLEVEL) "
+               "VALUES (2, 2001, 100, 10, 2, 'TPL_IEDPROT/XCBR1$ST$Pos$stVal', "
+               "16, 'TPL_IEDPROT/LLN0$dsTrip', '2,0,1')")
+        << QStringLiteral(
+               "INSERT INTO SOEASSOCTABLE61850 (ID, SCADALINKID, DEVICEID, MODELID, DATASETNAME, "
+               "STATEIDX, STVALLEVEL, QLEVEL, TLEVEL) "
+               "VALUES (1, 2001, 100, 10, 'TPL_IEDPROT/LLN0$dsTrip', 0, '2,0,1', '2,0,2', '2,0,3')")
+        << QStringLiteral(
+               "INSERT INTO SOEASSOCTABLE61850 (ID, SCADALINKID, DEVICEID, MODELID, DATASETNAME, "
+               "STATEIDX, STVALLEVEL, QLEVEL, TLEVEL) "
+               "VALUES (2, 2002, 100, 10, 'TPL_IEDPROT/LLN0$dsTrip', 0, '3,0,1', '3,0,2', '3,0,3')");
+    for (int i = 0; i < sqls.size(); ++i) {
+        if (!db.exec(sqls.at(i), &err)) {
+            std::fprintf(stderr, "%s: SQL 失败(%d): %s\n", kProgram, i, err.toUtf8().constData());
+            return false;
+        }
+    }
+    db.close();
+    return true;
+}
+
+QByteArray buildSampleAnalogStruct(float val, const QByteArray& qualHex, qint64 tMs)
+{
+    // cVal { mag { f } } -> 1,1,1; q; t
+    QVector<QByteArray> mag;
+    mag.append(encodeMmsFloat32(val));
+    QVector<QByteArray> cVal;
+    cVal.append(encodeMmsStructure(mag));
+    QVector<QByteArray> doStruct;
+    doStruct.append(encodeMmsStructure(cVal));
+    doStruct.append(encodeMmsBitString(QByteArray::fromHex(qualHex), 3));
+    doStruct.append(encodeMmsUtcTime(tMs));
+    return encodeMmsStructure(doStruct);
+}
+
+QByteArray buildSampleDbposStruct(const QByteArray& dbposHex, const QByteArray& qualHex, qint64 tMs)
+{
+    QVector<QByteArray> doStruct;
+    doStruct.append(encodeMmsBitString(QByteArray::fromHex(dbposHex), 6));
+    doStruct.append(encodeMmsBitString(QByteArray::fromHex(qualHex), 3));
+    doStruct.append(encodeMmsUtcTime(tMs));
+    return encodeMmsStructure(doStruct);
+}
+
+QByteArray buildSampleSpsStruct(bool v, const QByteArray& qualHex, qint64 tMs)
+{
+    QVector<QByteArray> doStruct;
+    doStruct.append(encodeMmsBool(v));
+    doStruct.append(encodeMmsBitString(QByteArray::fromHex(qualHex), 3));
+    doStruct.append(encodeMmsUtcTime(tMs));
+    return encodeMmsStructure(doStruct);
+}
+
+void runEndToEnd()
+{
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "创建临时目录");
+    const QString dbPath = QDir(tempDir.path()).filePath(QStringLiteral("iec61850_e2e.sqlite"));
+    const QString iniPath = QDir(tempDir.path()).filePath(QStringLiteral("iec61850_e2e.ini"));
+    const QString entryDir = QDir(tempDir.path()).filePath(QStringLiteral("entryids"));
+    check(prepareSqliteFixture(iniPath, dbPath, entryDir), "准备 SQLite 61850 夹具");
+
+    // 场景 1：ConfigPortSource 自动发现无端口 61850 装置 + IEDNameReplace
+    ConfigPortSource source(iniPath);
+    QVector<PortConfig> ports;
+    QVector<PortConfig> forwards;
+    QString err;
+    check(source.loadChannels(&ports, &forwards, &err), "ConfigPortSource 装载 61850 夹具");
+    check(ports.size() == 1 && ports.at(0).kind == PortKind::Iec61850
+              && ports.at(0).port.PORTID == -100,
+          "场景1: 无 CFGCOMMPORT 的 UNITTYPE=6 装置合成负 PORTID=-100");
+    if (ports.isEmpty()) {
+        return;
+    }
+    const PortConfig cfg = ports.at(0);
+    check(cfg.iec61850.rcbs.size() == 1
+              && cfg.iec61850.rcbs.at(0).ldName == QStringLiteral("IED_A_PROT")
+              && cfg.iec61850.rcbs.at(0).dataSetName == QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+          "场景1: RCB LDNAME/DATASETNAME 完成 SERVERNAME61850->IEDNAME 替换");
+    check(cfg.iec61850.controls.size() == 2
+              && cfg.iec61850.controls.at(0).mmsVarName
+                     == QStringLiteral("IED_A_CTRL/CSWI1$CO$Pos$SBOw"),
+          "场景1: RTCONTROL.MMSVARNAME 完成 IEDNAME 替换");
+
+    // 初始化进程内实时库
+    arp::rtdb::RtdbMng& rtdb = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::Capacity cap;
+    cap.analogPoints = 64;
+    cap.digitalPoints = 64;
+    cap.powerPoints = 16;
+    cap.ycQueue = 256;
+    cap.yxQueue = 256;
+    cap.soeQueue = 256;
+    cap.controlResultQueue = 64;
+    cap.controlDownQueue = 64;
+    check(rtdb.open(cap) == arp::rtdb::kOk, "初始化进程内实时库");
+    RtdbSink sink(&rtdb);
+
+    // 场景 2：A/B 双网独立建链 + RCB 尾号改写 + 7 步使能（首次无 EntryID）
+    MemoryByteTransport clientA;
+    MemoryByteTransport serverA;
+    MemoryByteTransport::pair(&clientA, &serverA);
+    MemoryByteTransport clientB;
+    MemoryByteTransport serverB;
+    MemoryByteTransport::pair(&clientB, &serverB);
+    SimIedSide iedA(&serverA);
+    SimIedSide iedB(&serverB);
+    serverA.open();
+    serverB.open();
+
+    Iec61850PortChannel channel(cfg, &sink);
+    channel.setTransports(&clientA, &clientB);
+
+    QVector<QByteArray> observedFrames;
+    QObject::connect(&channel, &PortChannel::trafficObserved,
+                     [&observedFrames](bool, int, const QByteArray& bytes) {
+                         observedFrames.append(bytes);
+                     });
+    QVector<QPair<int, int>> ctrlResults;
+    QObject::connect(&channel, &PortChannel::controlFinished,
+                     [&ctrlResults](qint64, int step, int result) {
+                         ctrlResults.append(qMakePair(step, result));
+                     });
+
+    check(channel.start(&err), "启动 Iec61850PortChannel");
+    pumpEvents(80);
+    check(channel.linkState() == LinkStateUp, "场景2: 双网握手并完成 RCB 使能后链路 Up");
+    check(iedA.writtenItems.size() == 7
+              && iedA.writtenItems.contains(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip01$RptEna"))
+              && iedA.writtenItems.contains(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip01$GI")),
+          "场景2: A 网使用尾号 01 完成 7 步使能");
+    check(iedB.writtenItems.size() == 7
+              && iedB.writtenItems.contains(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip02$RptEna"))
+              && iedB.writtenItems.contains(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip02$GI")),
+          "场景2: B 网使用尾号 02 完成独立 7 步使能");
+
+    // 场景 8：验证报文监视层对 61850 帧的逐字段解析
+    bool parsedAny61850 = false;
+    for (int i = 0; i < observedFrames.size(); ++i) {
+        const arp::proto_debug::FrameFields ff = arp::proto_debug::parseFrameFields(
+            arp::proto_debug::FrameProtocol::Iec61850, observedFrames.at(i), true);
+        if (ff.ok && ff.protocol == QStringLiteral("IEC 61850")) {
+            parsedAny61850 = true;
+            break;
+        }
+    }
+    check(parsedAny61850, "场景8: proto_debug 逐字段解析 61850 真实流量帧成功");
+
+    // 场景 3：GI 报告刷新断面但不入 SOE 队列（防 GI SOE 风暴）
+    const qint64 tGi = 1730001000100LL;
+    const QByteArray eid1 = QByteArray::fromHex("00000000000000A1");
+    QVector<QByteArray> giVals;
+    giVals.append(buildSampleAnalogStruct(110.25f, "0000", tGi));      // idx 0: 遥测 1001
+    giVals.append(buildSampleDbposStruct("80", "0000", tGi));          // idx 1: Dbpos 10b->1(合)
+    giVals.append(buildSampleSpsStruct(true, "0000", tGi));            // idx 2: 单点 1
+    QVector<quint8> giReasons;
+    giReasons << kReasonGi << kReasonGi << kReasonGi;
+    // Inclusion 3 bits = 11100000 = 0xE0, unused = 5
+    iedA.sendReport(QStringLiteral("BR01_brcbTrip01"), QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                    eid1, QByteArray::fromHex("E0"), 5, giVals, giReasons);
+    pumpEvents(40);
+
+    arp::rtdb::AnalogValue ycVal;
+    arp::rtdb::DigitalValue yxPos;
+    check(rtdb.readYc(1001, &ycVal) && std::fabs(ycVal.REALVALUE - 110.25) < 1e-3
+              && ycVal.STATUS == 0,
+          "场景3: GI 报告更新遥测 1001=110.25 品质 0");
+    check(rtdb.readYx(2001, &yxPos) && yxPos.REALVALUE == 1.0 && yxPos.STATUS == 0,
+          "场景3: GI 报告更新双点遥信 2001(Dbpos 10b->1 合)");
+    arp::rtdb::SoeValue soeOut;
+    check(!rtdb.popSoe(&soeOut), "场景3: GI 报告不写 SOE（防 GI SOE 风暴）");
+
+    // 场景 3b + 场景 4：dchg 报告写 Dbpos 中间态(00b->2) + 13 位品质(Substituted 0x20)，且 A/B 双网重发去重
+    const qint64 tDchg = 1730001002345LL;
+    const QByteArray eid2 = QByteArray::fromHex("00000000000000A2");
+    QVector<QByteArray> dchgVals;
+    dchgVals.append(buildSampleDbposStruct("00", "0020", tDchg));  // idx 1: 00b->2(中间态), SB=0x20
+    QVector<quint8> dchgReasons;
+    dchgReasons << kReasonDchg;
+    // Inclusion bit 1 = 01000000 = 0x40, unused = 5
+    iedA.sendReport(QStringLiteral("BR01_brcbTrip01"), QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                    eid2, QByteArray::fromHex("40"), 5, dchgVals, dchgReasons);
+    iedB.sendReport(QStringLiteral("BR02_brcbTrip02"), QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                    eid2, QByteArray::fromHex("40"), 5, dchgVals, dchgReasons);
+    pumpEvents(40);
+
+    check(rtdb.readYx(2001, &yxPos) && yxPos.REALVALUE == 2.0 && (yxPos.STATUS & 0x20) != 0,
+          "场景3: dchg 报告更新 Dbpos 中间态(2) 与 13 位品质 SB(0x20)");
+    check(rtdb.popSoe(&soeOut) && soeOut.YXSIGNALID == 2001 && soeOut.REALVALUE == 2.0
+              && soeOut.CURRENTTIMETAG == tDchg,
+          "场景3/4: dchg 报告正确入 SOE 队列");
+    check(!rtdb.popSoe(&soeOut), "场景4: A/B 双网重复 dchg SOE 去重成功");
+
+    // 场景 6：SBOw 选择->执行成功、Direct 直控成功、LastApplError 否定确认
+    const ControlBinding* b3001 = channel.findControl(3001);
+    const ControlBinding* b3002 = channel.findControl(3002);
+    check(b3001 != nullptr && b3002 != nullptr, "场景6: 找到 SBOw(3001) 与 Direct(3002) 控制绑定");
+    arp::rtdb::CommandValue cmd = arp::rtdb::CommandValue::empty();
+    cmd.CTRLSIGNALID = 3001;
+    cmd.CONTROLTYPE = arp::scada::control_type::DoublePoint;
+    cmd.OPERTYPE = arp::scada::oper_type::Close;
+    cmd.controlStep = arp::scada::control_phase::Selected;
+    ctrlResults.clear();
+    check(channel.handleCommand(*b3001, cmd), "场景6: 发出 SBOw 选择");
+    pumpEvents(40);
+    check(ctrlResults.size() == 1
+              && ctrlResults.at(0).first == arp::scada::control_phase::Selected
+              && ctrlResults.at(0).second == arp::scada::control_result::Success,
+          "场景6: SBOw 选择写 $SBOw 成功确认");
+
+    cmd.controlStep = arp::scada::control_phase::Executing;
+    ctrlResults.clear();
+    check(channel.handleCommand(*b3001, cmd), "场景6: 发出 SBOw 执行");
+    pumpEvents(40);
+    check(ctrlResults.size() == 1
+              && ctrlResults.at(0).first == arp::scada::control_phase::Executing
+              && ctrlResults.at(0).second == arp::scada::control_result::Success
+              && iedA.writtenItems.contains(QStringLiteral("IED_A_CTRL/CSWI1$CO$Pos$Oper")),
+          "场景6: SBOw 执行改写 $Oper 成功");
+
+    // Direct 直控 + LastApplError 拒绝
+    cmd.CTRLSIGNALID = 3002;
+    cmd.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+    cmd.controlStep = arp::scada::control_phase::Idle;
+    iedA.m_rejectNextOper = true;
+    iedB.m_rejectNextOper = true;
+    ctrlResults.clear();
+    check(channel.handleCommand(*b3002, cmd), "场景6: 发出直控（模拟 LastApplError 拒绝）");
+    pumpEvents(40);
+    check(ctrlResults.size() == 1
+              && ctrlResults.at(0).second == arp::scada::control_result::Rejected,
+          "场景6: LastApplError 正确回报 Rejected");
+
+    // 场景 7：A 网断开时 B 网继续保活收报；双网全断后所有点品质置 IV(0x80)
+    serverA.close();
+    clientA.close();
+    pumpEvents(40);
+    check(channel.linkState() == LinkStateUp, "场景7: A 网断开后 B 网保活，链路仍为 Up");
+    QVector<QByteArray> bVals;
+    bVals.append(buildSampleAnalogStruct(221.5f, "0000", tDchg + 1000));
+    QVector<quint8> bReasons;
+    bReasons << kReasonDchg;
+    iedB.sendReport(QStringLiteral("BR02_brcbTrip02"), QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                    QByteArray::fromHex("00000000000000A3"), QByteArray::fromHex("80"), 5, bVals,
+                    bReasons);
+    pumpEvents(40);
+    check(rtdb.readYc(1001, &ycVal) && std::fabs(ycVal.REALVALUE - 221.5) < 1e-3,
+          "场景7: 仅 B 网在线时正常接收更新遥测 1001=221.5");
+
+    serverB.close();
+    clientB.close();
+    pumpEvents(40);
+    check(rtdb.readYc(1001, &ycVal) && (ycVal.STATUS & 0x80) != 0
+              && rtdb.readYx(2001, &yxPos) && (yxPos.STATUS & 0x80) != 0,
+          "场景7: 双网全断后遥测与遥信品质全部置 IV(0x80)");
+    channel.stop();
+
+    // 场景 5：EntryID 原子落盘文件存在，新通道重启后自动把持久化 EntryID 作为第 6 步写回设备！
+    const QString eidFile = QDir(entryDir).filePath(QStringLiteral("unit_100_entryids.dat"));
+    check(QFile::exists(eidFile), "场景5: EntryID 原子落盘文件已生成");
+
+    MemoryByteTransport clientA2;
+    MemoryByteTransport serverA2;
+    MemoryByteTransport::pair(&clientA2, &serverA2);
+    MemoryByteTransport clientB2;
+    MemoryByteTransport serverB2;
+    MemoryByteTransport::pair(&clientB2, &serverB2);
+    SimIedSide iedA2(&serverA2);
+    SimIedSide iedB2(&serverB2);
+    serverA2.open();
+    serverB2.open();
+
+    Iec61850PortChannel channel2(cfg, &sink);
+    channel2.setTransports(&clientA2, &clientB2);
+    check(channel2.start(&err), "场景5: 启动重启后的新通道");
+    pumpEvents(80);
+    const QString aEntryKey = QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip01$EntryID");
+    check(iedA2.writtenItems.size() == 8 && iedA2.writtenItems.contains(aEntryKey)
+              && iedA2.writtenRawValues.value(aEntryKey) == eid2,
+          "场景5: 重启后自动从落盘文件载入 EntryID 并执行 8 步断点续传写入");
+    channel2.stop();
+    rtdb.close();
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::setupConsoleUtf8();
+    arp::core::Cli cli(kProgram, "用法：arp_front_iec61850_check [--help | --version]");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    QCoreApplication app(argc, argv);
+    runEndToEnd();
+    std::printf("%s: 通过 %d / %d 项\n", kProgram, gTotal - gFailed, gTotal);
+    return gFailed == 0 ? 0 : 1;
+}

@@ -559,6 +559,42 @@ bool insertDispatchRows(arp::db::Database &db, QString *error) {
             return false;
         }
     }
+    /* 对上监控转发通道（CFGHOST）：两行，倒序插入核对按 ID 升序，第二行停用且 RESINFO 为 NULL。 */
+    const QString hostSql = QStringLiteral(
+        "INSERT INTO \"CFGHOST\" (\"ID\", \"SITEID\", \"NODEALIAID\", \"HOSTNO\", \"ISUSED\", "
+        "\"PROTOCOLID\", \"MASTERSTATIONID\", \"SLAVESTATIONID\", \"DDNO\", \"MASTERPORTINSECTID\", "
+        "\"SLAVEPORTINSECTID\", \"RES\", \"NETPORTPARAM\", \"FULLSCALE\", \"FILTERYXSTATE\", "
+        "\"FILTERYX\", \"CHECKYKLOCK\", \"NEWRES\", \"SECTID\", \"RESINFO\", "
+        "\"HOSTPORTDESCRIPTION\", \"HOSTUPTYPE\", \"HOSTUPSUBTYPE\", \"UNITFORWARDINFOFILEID\") "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    QList<DbParam> host2;
+    host2 << DbParam::integerParam(2) << DbParam::integerParam(1) << DbParam::integerParam(1)
+          << DbParam::integerParam(2) << DbParam::integerParam(0) << DbParam::integerParam(104)
+          << DbParam::integerParam(1) << DbParam::integerParam(6) << DbParam::integerParam(7)
+          << DbParam::integerParam(4) << DbParam::integerParam(0) << DbParam::nullParam()
+          << DbParam::nullParam() << DbParam::integerParam(32767) << DbParam::integerParam(1)
+          << DbParam::nullParam() << DbParam::integerParam(0) << DbParam::nullParam()
+          << DbParam::integerParam(10) << DbParam::nullParam()
+          << DbParam::text(QStringLiteral("合成停用主机")) << DbParam::integerParam(0)
+          << DbParam::integerParam(0) << DbParam::integerParam(0);
+    if (!db.execParams(hostSql, host2, error)) {
+        return false;
+    }
+    QList<DbParam> host1;
+    host1 << DbParam::integerParam(1) << DbParam::integerParam(1) << DbParam::integerParam(1)
+          << DbParam::integerParam(1) << DbParam::integerParam(1) << DbParam::integerParam(104)
+          << DbParam::integerParam(1) << DbParam::integerParam(5) << DbParam::integerParam(7)
+          << DbParam::integerParam(3) << DbParam::integerParam(0) << DbParam::text(QStringLiteral("保留"))
+          << DbParam::text(QStringLiteral("1,2404,192.0.2.10,192.0.2.1"))
+          << DbParam::integerParam(2047) << DbParam::integerParam(1)
+          << DbParam::text(QStringLiteral("2001")) << DbParam::integerParam(1)
+          << DbParam::text(QStringLiteral("扩展")) << DbParam::integerParam(10)
+          << DbParam::text(QStringLiteral("SBFLAG=0"))
+          << DbParam::text(QStringLiteral("合成主机通道1")) << DbParam::integerParam(2)
+          << DbParam::integerParam(0) << DbParam::integerParam(0);
+    if (!db.execParams(hostSql, host1, error)) {
+        return false;
+    }
     /* 遥测调度范围：两行，ID 倒序插入，装载后按 ID 升序；第二行附加标记为 NULL。 */
     return db.exec(QStringLiteral("INSERT INTO \"YCDDSCOPEMODEL\" (\"ID\", \"YCPROPERTYNAME\", \"DDSCOPE\", "
                                   "\"TAGINFO\") VALUES (2, '合成电压', 250, '合成标记')"),
@@ -570,7 +606,22 @@ bool insertDispatchRows(arp::db::Database &db, QString *error) {
 
 /* 调度转发表装入后核对行数、主键顺序和关键列（含 NULL 与实数）。 */
 bool checkDispatchTables(const ConfigSnapshot &s, QString *error) {
-    return expectInt(s.dispatches.size(), 2, "CFGDIAODU 行数", error)
+    return expectInt(s.hosts.size(), 2, "CFGHOST 行数", error)
+        && expectInt(s.hosts.at(0).row.ID, 1, "主机转发按 ID 升序", error)
+        && expectInt(s.hosts.at(0).row.DDNO, 7, "主机转发 1 关联转发表", error)
+        && expectInt(s.hosts.at(0).row.SECTID, 10, "主机转发 1 板卡", error)
+        && expectInt(s.hosts.at(0).row.MASTERPORTINSECTID, 3, "主机转发 1 主端口", error)
+        && expectInt(s.hosts.at(0).row.FULLSCALE, 2047, "主机转发 1 满码值", error)
+        && expectText(s.hosts.at(0).row.NETPORTPARAM,
+                      QStringLiteral("1,2404,192.0.2.10,192.0.2.1"), "主机转发 1 网络参数", error)
+        && expectText(s.hosts.at(0).row.RESINFO, QStringLiteral("SBFLAG=0"), "主机转发 1 保留信息",
+                      error)
+        && expectText(s.hosts.at(0).row.HOSTPORTDESCRIPTION, QStringLiteral("合成主机通道1"),
+                      "主机转发 1 描述", error)
+        && expectInt(s.hosts.at(1).row.ISUSED, 0, "主机转发 2 未启用", error)
+        && expectTrue(s.hosts.at(1).isNull(QStringLiteral("RESINFO")), "主机转发 2 保留信息为 NULL",
+                      error)
+        && expectInt(s.dispatches.size(), 2, "CFGDIAODU 行数", error)
         && expectInt(s.dispatchSignals.size(), 3, "CFGDIAODUSIG 行数", error)
         && expectInt(s.dispatches.at(0).row.DIAODUID, 1, "调度通道 1 标识", error)
         && expectInt(s.dispatches.at(0).row.DDNO, 7, "调度通道 1 调度编号", error)
@@ -765,6 +816,81 @@ bool checkCalculationsAndUnits(arp::db::Database &db, const ConfigSnapshot &s, Q
                       "遥信、遥控、遥脉按列名取值", error);
 }
 
+/* 装置模板与 IEC 61850 六张配置表：各插 1 行，核对主键装载、BLOB 与 findUnitModel。 */
+bool insertIec61850Rows(arp::db::Database &db, QString *error) {
+    QList<DbParam> model;
+    model << DbParam::integerParam(6001) << DbParam::text(QStringLiteral("合成61850模板"))
+          << DbParam::integerParam(0) << DbParam::integerParam(0) << DbParam::integerParam(6)
+          << DbParam::integerParam(0) << DbParam::integerParam(0)
+          << DbParam::text(QStringLiteral("合成厂家"))
+          << DbParam::text(QStringLiteral("IED_TPL"))
+          << DbParam::bytes(QByteArray("SCL\0BIN", 7))
+          << DbParam::text(QStringLiteral("ARCBNO=1;BRCBNO=2"));
+    if (!db.execParams(QStringLiteral(
+                           "INSERT INTO \"CFGUNITMODEL\" (\"UNITMODELID\", \"UNITMODELNAME\", "
+                           "\"BHEVENTTERMINALSTART\", \"BHSELFTERMINALSTART\", \"UNITTYPE\", "
+                           "\"SUPPORTOPERPROP\", \"VIRTUALFLAG\", \"COMPANYNAME\", "
+                           "\"SERVERNAME61850\", \"ICDFILE\", \"RESINFO\") "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+                       model, error)) {
+        return false;
+    }
+    return db.exec(QStringLiteral("INSERT INTO \"LDTABLE61850\" (\"ID\", \"MODELID\", \"LDREF\") "
+                                  "VALUES (1, 6001, 'IED_TPLPROT')"),
+                   error)
+        && db.exec(QStringLiteral("INSERT INTO \"RCBTABLE61850\" (\"ID\", \"MODELID\", \"LDNAME\", "
+                                  "\"RCBNAME\", \"DATASETNAME\") "
+                                  "VALUES (1, 6001, 'IED_TPLPROT', 'LLN0$BR$brcbTrip01', 'dsTrip')"),
+                   error)
+        && db.exec(QStringLiteral("INSERT INTO \"GOCBTABLE61850\" (\"ID\", \"MODELID\", \"LDNAME\", "
+                                  "\"GOCBNAME\", \"DATASETNAME\", \"APPID\") "
+                                  "VALUES (1, 6001, 'IED_TPLPROT', 'LLN0$GO$gocb01', 'dsGoose', '0001')"),
+                   error)
+        && db.exec(QStringLiteral("INSERT INTO \"SGCBTABLE61850\" (\"ID\", \"DEVICEID\", \"LDNAME\", "
+                                  "\"SGCBNAME\", \"MODELID\") "
+                                  "VALUES (1, 1, 'IED_TPLPROT', 'LLN0$SP$SGCB', 6001)"),
+                   error)
+        && db.exec(QStringLiteral("INSERT INTO \"VARASSOCTABLE61850\" (\"ID\", \"SCADALINKID\", "
+                                  "\"DEVICEID\", \"MODELID\", \"APPDATATYPE\", \"MMSVARNAME\", "
+                                  "\"MMSDATATYPE\", \"DATASETNAME\", \"MMSLEVEL\") "
+                                  "VALUES (1, 1, 1, 6001, 2, 'IED_TPLPROT/MMXU1$MX$PhV$phsA$cVal$mag$f', "
+                                  "7, 'dsAin', '1,0,1,1,1')"),
+                   error)
+        && db.exec(QStringLiteral("INSERT INTO \"SOEASSOCTABLE61850\" (\"ID\", \"SCADALINKID\", "
+                                  "\"DEVICEID\", \"MODELID\", \"DATASETNAME\", \"STATEIDX\", "
+                                  "\"STVALLEVEL\", \"QLEVEL\", \"TLEVEL\") "
+                                  "VALUES (1, 1, 1, 6001, 'dsTrip', 0, '1,0,1', '1,0,2', '1,0,3')"),
+                   error);
+}
+
+bool checkIec61850Tables(const ConfigSnapshot &s, QString *error) {
+    const ConfigRow<arp::CFGUNITMODEL> *model = findUnitModel(s, 6001);
+    return expectInt(s.unitModels.size(), 1, "CFGUNITMODEL 行数", error)
+        && expectTrue(model != nullptr, "findUnitModel 应能找到 6001", error)
+        && expectInt(model->row.UNITTYPE, 6, "模板 UNITTYPE", error)
+        && expectText(model->row.SERVERNAME61850, QStringLiteral("IED_TPL"), "模板 SERVERNAME61850",
+                      error)
+        && expectTrue(model->row.ICDFILE == QByteArray("SCL\0BIN", 7),
+                      "模板 ICDFILE 含 0 字节应原样装载", error)
+        && expectText(model->row.RESINFO, QStringLiteral("ARCBNO=1;BRCBNO=2"), "模板 RESINFO", error)
+        && expectInt(s.iec61850Lds.size(), 1, "LDTABLE61850 行数", error)
+        && expectText(s.iec61850Lds.at(0).row.LDREF, QStringLiteral("IED_TPLPROT"), "LDREF", error)
+        && expectInt(s.iec61850Rcbs.size(), 1, "RCBTABLE61850 行数", error)
+        && expectText(s.iec61850Rcbs.at(0).row.RCBNAME, QStringLiteral("LLN0$BR$brcbTrip01"),
+                      "RCBNAME", error)
+        && expectInt(s.iec61850Gocbs.size(), 1, "GOCBTABLE61850 行数", error)
+        && expectText(s.iec61850Gocbs.at(0).row.APPID, QStringLiteral("0001"), "GOCB APPID", error)
+        && expectInt(s.iec61850Sgcbs.size(), 1, "SGCBTABLE61850 行数", error)
+        && expectText(s.iec61850Sgcbs.at(0).row.SGCBNAME, QStringLiteral("LLN0$SP$SGCB"),
+                      "SGCBNAME", error)
+        && expectInt(s.iec61850VarAssocs.size(), 1, "VARASSOCTABLE61850 行数", error)
+        && expectText(s.iec61850VarAssocs.at(0).row.MMSLEVEL, QStringLiteral("1,0,1,1,1"),
+                      "VARASSOC MMSLEVEL", error)
+        && expectInt(s.iec61850SoeAssocs.size(), 1, "SOEASSOCTABLE61850 行数", error)
+        && expectText(s.iec61850SoeAssocs.at(0).row.STVALLEVEL, QStringLiteral("1,0,1"),
+                      "SOEASSOC STVALLEVEL", error);
+}
+
 } // namespace
 
 int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
@@ -802,6 +928,9 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
     if (!insertSetpointRows(db, &error)) {
         return fail(QString::fromUtf8("写入遥设表失败: %1").arg(error));
     }
+    if (!insertIec61850Rows(db, &error)) {
+        return fail(QString::fromUtf8("写入 61850 表失败: %1").arg(error));
+    }
     ConfigSnapshot snapshot;
     if (!loader.load(db, &snapshot, &error)) {
         return fail(QString::fromUtf8("装载失败: %1").arg(error));
@@ -810,7 +939,8 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
         || !checkNullAndEmpty(snapshot, &error) || !checkLookups(snapshot, &error)
         || !checkSysInfo(snapshot, &error) || !checkRuntimeTables(snapshot, &error)
         || !checkDispatchTables(snapshot, &error)
-        || !checkSetpoints(snapshot, &error) || !checkSetpointTypeError(db, &error)
+        || !checkSetpoints(snapshot, &error) || !checkIec61850Tables(snapshot, &error)
+        || !checkSetpointTypeError(db, &error)
         || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)
         || !checkDecisionColumns(db, &error) || !checkCalculationsAndUnits(db, snapshot, &error)
         || !checkSemicolonScript(db, QDir(tempDir.path()).filePath(QStringLiteral("semicolon.sql")), &error)) {

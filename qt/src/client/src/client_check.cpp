@@ -534,7 +534,7 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
                         QObject::tr("主接线图信息卡不是信号描述：%1")
                             .arg(sample.lines.isEmpty() ? QString() : sample.lines.first().name));
     }
-    /* 未登录时确认人用「值班员」，这里先退出登录。 */
+    /* 确认变位要值班员或维护登录，确认人记登录的用户；先退出登录，核对没登录时不能确认。 */
     bar->logout();
     RecordingLiveSource &source = liveSource();
     arp::realtime::LivePoint point;
@@ -555,13 +555,21 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
     if (!bar->isSwitchUnconfirmed(elementId)) {
         return failWith(error, QObject::tr("变位未确认的开关没有标为未确认"));
     }
-    /* 模拟单击：与场景发出的选择变化走同一条信号。 */
+    /* 模拟单击：与场景发出的选择变化走同一条信号。没登录时不确认。 */
+    sld->elementClicked(elementId);
+    if (!bar->isSwitchUnconfirmed(elementId) || !source.m_acknowledged.isEmpty()) {
+        return failWith(error, QObject::tr("没登录时单击开关也确认了变位"));
+    }
+    QString loginError;
+    if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError)) {
+        return failWith(error, loginError);
+    }
     sld->elementClicked(elementId);
     if (bar->isSwitchUnconfirmed(elementId)) {
         return failWith(error, QObject::tr("单击确认后仍为未确认"));
     }
     if (source.m_acknowledged != QList<qint64>() << 4
-        || source.m_persons.size() != 1 || source.m_persons.at(0) != QObject::tr("值班员")) {
+        || source.m_persons.size() != 1 || source.m_persons.at(0) != QObject::tr("维护")) {
         return failWith(error, QObject::tr("确认队列里没有这条确认"));
     }
     return true;

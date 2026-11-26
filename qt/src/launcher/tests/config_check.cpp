@@ -270,6 +270,30 @@ void checkExample(Tally *tally, const QString &examplePath) {
            QStringLiteral("示例配置结构正确（不检查程序是否存在）"));
 }
 
+void checkModuleSpec(Tally *tally, const QString &dir) {
+    const QString both = writeIni(dir, QStringLiteral("both.ini"),
+                                  QStringLiteral("[m]\nprogram=x\nmodule=arp_mod_x\n"));
+    arp::launcher::LauncherConfig bothCfg;
+    QStringList errs;
+    arp::launcher::loadConfig(both, &bothCfg, &errs);
+    expect(tally,
+           anyContains(checkConfig(bothCfg, QStringList(), false), QStringLiteral("不能同时设置")),
+           QStringLiteral("program 与 module 同时设置时报错"));
+
+    const QString modIni = writeIni(dir, QStringLiteral("mod.ini"),
+                                    QStringLiteral("[m]\nmodule=arp_mod_fake\noptional=true\n"));
+    arp::launcher::LauncherConfig modCfg;
+    errs.clear();
+    expect(tally, arp::launcher::loadConfig(modIni, &modCfg, &errs) && errs.isEmpty(),
+           QStringLiteral("module= 配置能读出来"));
+    expect(tally,
+           modCfg.processes.size() == 1 &&
+               modCfg.processes.at(0).module == QStringLiteral("arp_mod_fake"),
+           QStringLiteral("module 字段读出正确"));
+    expect(tally, checkConfig(modCfg, QStringList(dir), true).isEmpty(),
+           QStringLiteral("可选插件未安装时不报错"));
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -300,6 +324,7 @@ int main(int argc, char *argv[]) {
     checkBadNumber(&tally, dir.path());
     checkBadBool(&tally, dir.path());
     checkMissingFile(&tally, dir.path());
+    checkModuleSpec(&tally, dir.path());
     if (!cli.positional().empty()) {
         checkExample(&tally, QString::fromStdString(cli.positional().front()));
     }

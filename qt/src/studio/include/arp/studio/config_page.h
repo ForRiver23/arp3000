@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_CONFIG_PAGE_H
 #define ARP_STUDIO_CONFIG_PAGE_H
 
+#include "arp/studio/export.h"
+
 #include <QList>
 #include <QString>
 #include <QWidget>
@@ -25,7 +27,7 @@ enum class PageMenu { Insert, Arrange, View };
  * 冒号前是键前缀，外框按前缀找注册的工厂建页。
  * 页面只经 StudioContext 读身份、写信息输出；外框按 setEditable() 切换只读。
  */
-class ConfigPage : public QWidget {
+class ARP_STUDIO_CORE_EXPORT ConfigPage : public QWidget {
     Q_OBJECT
 public:
     explicit ConfigPage(QWidget *parent = nullptr);

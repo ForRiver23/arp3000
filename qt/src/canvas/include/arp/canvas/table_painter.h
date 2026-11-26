@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_TABLE_PAINTER_H
 #define ARP_CANVAS_TABLE_PAINTER_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/table_style.h"
 
 #include <QList>
@@ -37,18 +39,18 @@ struct TableRowValue {
  * 改图元尺寸只改格子大小，字号不变。遥测的实时值右对齐，信号灯是圆灯，合红分绿（sld-style 第 4 节的
  * 颜色规则）。onDark 为真时按黑底取缺省颜色。editing 为真时第一个空行写一行淡字提示拖入信号。
  */
-void paintSignalTable(QPainter *painter, const QRectF &rect, const TableStyle &style,
+ARP_CANVAS_EXPORT void paintSignalTable(QPainter *painter, const QRectF &rect, const TableStyle &style,
                       const QList<TableRowValue> &values, bool onDark, bool editing = false);
 
 /* 编辑画面上的示意值：遥测按显示格式写一组数，遥信合、分交替。 */
-QList<TableRowValue> sampleTableValues(const TableStyle &style, const AnalogTextFormat &format);
+ARP_CANVAS_EXPORT QList<TableRowValue> sampleTableValues(const TableStyle &style, const AnalogTextFormat &format);
 
 /* 第 row 行（-1 是表头）第 column 列的格子；自检和命中用。 */
-QRectF tableCellRect(const QRectF &rect, const TableStyle &style, int row, int column);
+ARP_CANVAS_EXPORT QRectF tableCellRect(const QRectF &rect, const TableStyle &style, int row, int column);
 
 /* 遥信值对应的灯和状态字：1 合、0 分，其余不定。 */
-int tableLampOf(double value);
-QString tableLampText(int lamp);
+ARP_CANVAS_EXPORT int tableLampOf(double value);
+ARP_CANVAS_EXPORT QString tableLampText(int lamp);
 
 }  // namespace canvas
 }  // namespace arp

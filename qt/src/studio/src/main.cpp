@@ -2,6 +2,7 @@
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
+#include "arp/ui/style.h"
 #include "db_self_check.h"
 #include "arp/studio/studio_app.h"
 #include "studio_modules.h"
@@ -27,8 +28,8 @@ void printHelp() {
     out << QStringLiteral(
         "用法：arp_studio [选项]\n"
         "组态工具：左边配置导航（数据库组态、图形组态、通讯组态、程序化操作组态），\n"
-        "中间文档页签，右边属性，下面信息输出。系统维护（用户与权限、数据导入、数据库维护、\n"
-        "连接配置）是单独的程序 arp_maint。\n"
+        "中间文档页签，右边属性，下面信息输出。系统维护（用户与权限、数据库维护、连接配置）\n"
+        "是单独的程序 arp_maint。\n"
         "\n"
         "选项：\n"
         "  --db-config <ini>          连接配置库；口令只从环境变量 ARP_DB_PASSWORD 读。\n"
@@ -91,6 +92,12 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("arp_studio"));
     QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::Studio));
     arp::ui::Palette::applyPaper(&app);
+    // 组态工具的页签、导航树、表格照 NS3000 的经典样子画，选中铺钢蓝（用户 2026-11-25「参照 NS3000
+    // 的样子」「优化表格列宽显示，与选中效果」）。
+    if (arp::ui::Style *style = dynamic_cast<arp::ui::Style *>(QApplication::style())) {
+        style->setClassicLook(true);
+    }
+    arp::ui::Palette::applyClassicSelection(&app);
     arp::studio::StudioI18n::install(&app);
 
     QString dbConfig;

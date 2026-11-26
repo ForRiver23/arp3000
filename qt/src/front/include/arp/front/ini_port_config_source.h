@@ -18,6 +18,15 @@ void applyIec104Keys(const QHash<QString, QString>& keys, Iec104Options* options
 // 与 applyIec104Keys 一样先库（RESINFO）后 ini（用户 2026-11-23「修modebus」）。
 void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* config);
 
+// IEC 61850 扩展键（ARCBNO、BRCBNO、ENTRYIDDIR、KEEPALIVEMS、REQUESTTIMEOUTMS、RCBSILENTMS）：
+// 先模板/装置/端口 RESINFO 后本机 front.ini，后覆盖前。
+void applyIec61850Keys(const QHash<QString, QString>& keys, Iec61850UnitConfig* config);
+
+// 对上转发通道的扩展键（IEC 104 键、SBFLAG、COMMONADDRESS、PARANETPORT、PARANETADDR、
+// YXADDRBASE、YCADDRBASE、YMADDRBASE、YKADDRBASE）：keys 里有的才覆盖 config，没有的保持原值。
+// CFGHOST.RESINFO 与本机 front.ini [CFGHOST.<ID>] 都走这里，后覆盖前而不重复叠加基数。
+void applyForwardKeys(const QHash<QString, QString>& keys, PortConfig* config);
+
 // 读本机配置文件 front.ini（QSettings 的 ini 格式）。
 // 每个端口一段，段名 CFGCOMMPORT.<PORTID>，键名与 CFGCOMMPORT、RTUNITINFO 的列名相同（大写）。
 // 本机独有的键：DEVICENAME（串口设备名）、COMMONADDRESS（IEC 104 公共地址）、
@@ -35,7 +44,7 @@ private:
 };
 
 // 端口配置从数据库装载时，表里没有的本机键（IEC 104 的隔离方式、周期、时基）仍从 front.ini 的同名段
-// [CFGCOMMPORT.<PORTID>] 读出叠加。调度转发通道的本机键在 [CFGDIAODU.<DIAODUID>] 段：
+// [CFGCOMMPORT.<PORTID>] 读出叠加。对上转发通道的本机键在 [CFGHOST.<ID>] 段：
 // SBFLAG（人工置数是否带置数标识，1 带、0 不带，缺省 1）、IEC 104 的 ISOLATION 等同名键，
 // 以及覆盖库里取值的 COMMONADDRESS、PARANETPORT、PARANETADDR 和信息体地址基数
 // YXADDRBASE、YCADDRBASE、YMADDRBASE、YKADDRBASE（信息体地址 = 基数 + DDSEQID，缺省 0），见 README。

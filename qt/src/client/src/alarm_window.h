@@ -5,7 +5,10 @@
 
 #include <QAbstractButton>
 #include <QList>
+#include <QString>
 #include <QWidget>
+
+#include <functional>
 
 class QAction;
 class QLabel;
@@ -60,9 +63,12 @@ public:
     void printTo(QPrinter *printer) const;
     /* 闪烁相位（任务栏的闪烁定时器给）：会闪的分类有未确认时，页签的灯随相位亮灭。 */
     void setFlashPhase(bool on);
+    /* 确认的去向（主窗口给）：核对登录、把 COS 写进确认队列，返回真正确认了的事件号，模型只确认这些；
+     * error 是没确认的原因（没登录、写不进实时库）。不给时（演示）直接在模型里确认。 */
+    void setAckHandler(const std::function<QList<qint64>(const QList<qint64> &, QString *)> &handler);
 
 signals:
-    /* 用户确认了这些未确认的事件（确定所有、双击）。模型已更新；由主窗口把 COS 写进确认队列。 */
+    /* 这些未确认的事件已经确认了（确定所有、双击；确认的去向已经写过）。模型已更新。 */
     void ackRequested(const QList<qint64> &eventIds);
     /* 「设置」：由主窗口弹出声音与弹出的设置。 */
     void settingsRequested();
@@ -71,6 +77,7 @@ signals:
 
 private slots:
     void onAckAll();
+    void acknowledge(const QList<qint64> &ids);
     void onPauseToggled(bool paused);
     void onSave();
     void onPrint();
@@ -87,6 +94,7 @@ private:
     QLabel *m_summary;
     QAction *m_pause;
     QList<AlarmCategoryTab *> m_tabs;
+    std::function<QList<qint64>(const QList<qint64> &, QString *)> m_ackHandler;
 };
 
 } // namespace client

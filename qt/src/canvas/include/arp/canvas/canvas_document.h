@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CANVAS_DOCUMENT_H
 #define ARP_CANVAS_CANVAS_DOCUMENT_H
 
+#include "arp/canvas/export.h"
+
 #include "canvas_scene_data.h"
 #include "picture_records.h"
 
@@ -9,7 +11,7 @@
 namespace arp {
 namespace canvas {
 
-class CanvasDocument {
+class ARP_CANVAS_EXPORT CanvasDocument {
 public:
     CanvasDocument();
 

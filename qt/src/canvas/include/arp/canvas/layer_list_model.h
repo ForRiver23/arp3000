@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_LAYER_LIST_MODEL_H
 #define ARP_CANVAS_LAYER_LIST_MODEL_H
 
+#include "arp/canvas/export.h"
+
 #include "canvas_scene_data.h"
 
 #include <QAbstractListModel>
@@ -10,7 +12,7 @@ namespace canvas {
 
 class CanvasDocument;
 
-class LayerListModel : public QAbstractListModel {
+class ARP_CANVAS_EXPORT LayerListModel : public QAbstractListModel {
     Q_OBJECT
 
 public:

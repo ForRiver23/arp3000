@@ -1,6 +1,8 @@
 #ifndef ARP_REALTIME_MEMORY_MANUAL_PORT_H
 #define ARP_REALTIME_MEMORY_MANUAL_PORT_H
 
+#include "arp/realtime/export.h"
+
 #include "arp/realtime/manual_port.h"
 
 #include <QHash>
@@ -14,7 +16,7 @@ namespace realtime {
  * 内存里的人工操作出口，用于样例和自检。规则与 scada 的 ManualOverrides 一致：
  * 置数与封锁互斥；取消置数、解除封锁恢复为无人工状态；被拒绝的命令也留下结果。
  */
-class MemoryManualPort : public ManualPort {
+class ARP_REALTIME_EXPORT MemoryManualPort : public ManualPort {
 public:
     MemoryManualPort();
 

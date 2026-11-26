@@ -28,43 +28,19 @@ void setError(QString *error, const QString &text) {
     }
 }
 
-QStringList sqliteDriverFileNames() {
+/* 驱动库 name（如 arp_db_mysql）在各平台上的文件名。 */
+QStringList driverFileNames(const QString &name) {
     QStringList names;
 #if defined(Q_OS_WIN)
-    names << QStringLiteral("arp_db_sqlite.dll");
+    names << name + QStringLiteral(".dll");
 #elif defined(Q_OS_MAC)
-    names << QStringLiteral("libarp_db_sqlite.so") << QStringLiteral("libarp_db_sqlite.dylib")
-          << QStringLiteral("arp_db_sqlite.dylib");
+    names << QStringLiteral("lib") + name + QStringLiteral(".so")
+          << QStringLiteral("lib") + name + QStringLiteral(".dylib")
+          << name + QStringLiteral(".dylib");
 #else
-    names << QStringLiteral("libarp_db_sqlite.so") << QStringLiteral("arp_db_sqlite.so");
+    names << QStringLiteral("lib") + name + QStringLiteral(".so") << name + QStringLiteral(".so");
 #endif
     return names;
-}
-
-/* 定位 arp_db_sqlite 驱动库：优先程序同目录（安装布局 bin/），其次构建树的 ../operate/ 目录，
- * 找不到时退回库名交由系统加载器搜索。 */
-QString findSqliteDriver() {
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QDir dir(appDir);
-    const QString dirName = dir.dirName();
-    QStringList searchDirs;
-    searchDirs << appDir
-               << QDir::cleanPath(dir.filePath(QStringLiteral("../operate")))
-               << QDir::cleanPath(dir.filePath(QStringLiteral("../../operate")));
-    if (!dirName.isEmpty()) {
-        searchDirs << QDir::cleanPath(
-            dir.filePath(QStringLiteral("../../operate/") + dirName));
-    }
-    const QStringList names = sqliteDriverFileNames();
-    for (int d = 0; d < searchDirs.size(); ++d) {
-        for (int n = 0; n < names.size(); ++n) {
-            const QString candidate = QDir(searchDirs.at(d)).filePath(names.at(n));
-            if (QFileInfo::exists(candidate)) {
-                return candidate;
-            }
-        }
-    }
-    return QStringLiteral("arp_db_sqlite");
 }
 
 /* 定位 SQLite 建表脚本：安装布局 ../share/arp3000/db/sqlite/01_schema.sql，或源码树向上查找
@@ -166,6 +142,28 @@ bool StudioApp::openDatabase(const QString &iniPath, QString *error) {
     return true;
 }
 
+QString StudioApp::findDriverLibrary(const QString &name) {
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QDir dir(appDir);
+    const QString dirName = dir.dirName();
+    QStringList searchDirs;
+    searchDirs << appDir << QDir::cleanPath(dir.filePath(QStringLiteral("../operate")))
+               << QDir::cleanPath(dir.filePath(QStringLiteral("../../operate")));
+    if (!dirName.isEmpty()) {
+        searchDirs << QDir::cleanPath(dir.filePath(QStringLiteral("../../operate/") + dirName));
+    }
+    const QStringList names = driverFileNames(name);
+    for (int d = 0; d < searchDirs.size(); ++d) {
+        for (int n = 0; n < names.size(); ++n) {
+            const QString candidate = QDir(searchDirs.at(d)).filePath(names.at(n));
+            if (QFileInfo::exists(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return name;
+}
+
 bool StudioApp::openSampleDatabase(
     QString *error, const QString &directory,
     const std::function<bool(arp::db::Database *, QString *)> &seedExtras) {
@@ -176,7 +174,7 @@ bool StudioApp::openSampleDatabase(
         setError(err, StudioUi::tr("无法创建示例配置库目录：%1").arg(targetDir));
         return false;
     }
-    const QString driverPath = findSqliteDriver();
+    const QString driverPath = findDriverLibrary(QStringLiteral("arp_db_sqlite"));
     const QString dbPath = QDir(targetDir).filePath(QStringLiteral("sample.sqlite"));
     const QString iniPath = QDir(targetDir).filePath(QStringLiteral("sample.ini"));
     if (!writeSqliteIni(iniPath, driverPath, dbPath, err)) {
@@ -322,10 +320,18 @@ bool StudioApp::login(const QString &userName, const QString &password, QString 
         }
         return false;
     }
+    const QString trimmed = userName.trimmed();
+    const bool hadLocal =
+        m_context.session().isLoggedIn() && m_context.sessionOrigin() == SessionOrigin::Local;
+    const QString previousUser = hadLocal ? m_context.session().userName() : QString();
     arp::ui::Session session;
-    session.begin(userName, role);
+    session.begin(trimmed, role);
     m_context.setSession(session, SessionOrigin::Local);
-    m_log.append(MessageLevel::Info, m_product.title, StudioUi::tr("%1 已登录").arg(userName));
+    if (!previousUser.isEmpty() && previousUser != trimmed) {
+        userDirectory()->recordLogout(previousUser, false);
+    }
+    userDirectory()->recordLogin(trimmed);
+    m_log.append(MessageLevel::Info, m_product.title, StudioUi::tr("%1 已登录").arg(trimmed));
     return true;
 }
 
@@ -334,7 +340,11 @@ void StudioApp::logout() {
         return;
     }
     const QString name = m_context.session().userName();
+    const bool localSession = m_context.sessionOrigin() == SessionOrigin::Local;
     m_context.setSession(arp::ui::Session(), SessionOrigin::None);
+    if (localSession) {
+        userDirectory()->recordLogout(name, false);
+    }
     m_log.append(MessageLevel::Info, m_product.title, StudioUi::tr("%1 已注销").arg(name));
 }
 

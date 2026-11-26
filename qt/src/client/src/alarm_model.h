@@ -73,11 +73,15 @@ public:
 
     void ackRow(int row);
     void ackAllVisible();
+    /* 按事件号确认（确认写库成功的那些），不在列表里的、已确认的不管。 */
+    void ackIds(const QList<qint64> &ids);
     /* 这些遥信点的未确认告警（不论在不在当前分类）全部确认；返回确认了的事件号。 */
     QList<qint64> ackSignals(const QList<qint64> &signalIds);
     /* 全部未确认告警（含暂停期间待插入的）确认；signalsOnly 为真时只确认遥信变位类（带遥信点的），
      * 画面控件的「全站清闪」用，为假时全部（「全站总复归」）。返回确认了的事件号。 */
     QList<qint64> ackAll(bool signalsOnly);
+    /* 还没确认的事件号（含暂停时攒着的），只看不改；signalsOnly 只要遥信的。 */
+    QList<qint64> unackedIds(bool signalsOnly) const;
     /* 这些遥信点的未确认告警（含暂停期间待插入的），按时间先后。主接线图的悬停信息卡用。 */
     QList<AlarmEvent> unackedOfSignals(const QList<qint64> &signalIds) const;
     /* 按事件 id 找可见行，找不到返回 -1；idAtRow 反过来，越界返回 0。 */

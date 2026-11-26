@@ -39,9 +39,9 @@ enum class ProcessState {
     Blocked      // 上游失败，本进程不启动，或被停掉。
 };
 
-QString stateName(ProcessState state);
+ARP_LAUNCHER_ENGINE_EXPORT QString stateName(ProcessState state);
 
-class Launcher : public QObject {
+class ARP_LAUNCHER_ENGINE_EXPORT Launcher : public QObject {
     Q_OBJECT
 
 public:

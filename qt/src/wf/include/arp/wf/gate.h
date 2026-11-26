@@ -1,6 +1,8 @@
 #ifndef ARP_WF_GATE_H
 #define ARP_WF_GATE_H
 
+#include "arp/wf/export.h"
+
 #include "arp/wf/checker.h"
 
 #include <QCoreApplication>
@@ -14,7 +16,7 @@ namespace wf {
 //  - 要查的交给与 WFTYPE 对应的校验器（一体化或独立装置）；五防方式不认识、独立装置方式下没有接入
 //    五防装置时结论是五防不可用；
 //  - 再按五防闭锁 WFLOCK 和该遥控的 WFINVALIDYK 定是否允许下发（decidePermit）。
-class Gate : public Checker {
+class ARP_WF_EXPORT Gate : public Checker {
     Q_DECLARE_TR_FUNCTIONS(arp::wf::Gate)
 
 public:
@@ -37,7 +39,7 @@ private:
 //  闭锁退出    五防不通过（原因），五防闭锁已退出，仍允许下发；不可用时是「五防不可用（原因）……」
 //  不允许      五防不通过：原因；不可用时是「五防不可用：原因」
 // 没有遥控的操作（票里的人工项）WFINVALIDYK 给 0。
-CheckResult decidePermit(qint64 WFLOCK, qint64 WFINVALIDYK, const CheckResult &verdict);
+ARP_WF_EXPORT CheckResult decidePermit(qint64 WFLOCK, qint64 WFINVALIDYK, const CheckResult &verdict);
 
 }  // namespace wf
 }  // namespace arp

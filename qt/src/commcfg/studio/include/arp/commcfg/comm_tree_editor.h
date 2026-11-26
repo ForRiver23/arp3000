@@ -1,6 +1,8 @@
 #ifndef ARP_COMMCFG_COMM_TREE_EDITOR_H
 #define ARP_COMMCFG_COMM_TREE_EDITOR_H
 
+#include "arp/commcfg/studio_export.h"
+
 #include <QHash>
 #include <QString>
 #include <QStringList>
@@ -27,12 +29,17 @@ enum class PortUse { Acquisition, Monitoring };
  * 规约参数写端口的保留信息列（「键=值」），不认识的内容原样保留，超过列宽（480 字节）拒绝。
  * 失败时返回空或 false，error 是给运行维护人员看的原因。
  */
-class CommTreeEditor {
+class ARP_COMMCFG_STUDIO_EXPORT CommTreeEditor {
 public:
     CommTreeEditor(arp::studio::StudioStore *store, QUndoStack *undo);
 
     // 查询：返回主键，按序号排。
+    // 通讯节点的逻辑号（NODEALIAID）：只算通讯类节点（arp::studio::isCommNodeType），主备物理机合一。
     QStringList nodeAliases() const;
+    // 一个逻辑通讯节点下的物理机（RTNODEINFO.NODEID，只算通讯类节点）。
+    QStringList machinesOfNode(const QString &nodeAlias) const;
+    // 一个逻辑通讯节点各板卡上的端口（按板卡、板内序号排）。
+    QStringList portsOfNode(const QString &nodeAlias) const;
     QStringList boardsOfNode(const QString &nodeAlias) const;
     QStringList portsOfBoard(const QString &sectId) const;
     QStringList portsWithoutBoard() const;
@@ -54,6 +61,8 @@ public:
     bool removePort(const QString &portId, QString *error);
     bool removeBoard(const QString &sectId, QString *error);
     bool mountUnit(const QString &unitId, const QString &portId, QString *error);
+    // 一次挂一批装置（一条撤销命令）。返回挂了几台，失败返回 -1。
+    int mountUnits(const QStringList &unitIds, const QString &portId, QString *error);
     bool unmountUnit(const QString &unitId, QString *error);
     QString addDispatch(const QString &portId, QString *error);
     bool mountDispatch(const QString &diaoduId, const QString &portId, QString *error);

@@ -5,6 +5,7 @@
 // --help、--version。
 
 #include "arp/core/cli.h"
+#include "arp/core/service_plugin_api.h"
 #include "arp/core/text.h"
 #include "arp/front/config_port_source.h"
 #include "arp/front/front_log.h"
@@ -46,10 +47,15 @@ void printCliError(const QString &text)
 
 }  // namespace
 
-int main(int argc, char *argv[])
+extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
 {
     arp::core::setupConsoleUtf8();
-    QCoreApplication app(argc, argv);
+    std::vector<std::string> args;
+    for (int i = 0; i < argc; ++i) {
+        args.push_back(argv[i] != nullptr ? std::string(argv[i]) : std::string());
+    }
+    int qtArgc = argc;
+    QCoreApplication app(qtArgc, argv);
 #ifdef _WIN32
     // 标准输出按二进制写出，换行就是 LF。文本模式下 CRT 会把 LF 改成 CRLF，launcher 按行读取会多出 CR。
     _setmode(_fileno(stdout), _O_BINARY);
@@ -62,12 +68,6 @@ int main(int argc, char *argv[])
     cli.addOption("db", true, "arp_db 配置文件。给出时端口配置从数据库装载。");
     cli.addOption("run-for-ms", true, "运行这么多毫秒后退出，0 为一直运行。缺省 0。");
 
-    // Qt 程序的参数经 QCoreApplication::arguments() 取，中文路径和参数都是 UTF-8。
-    std::vector<std::string> args;
-    const QStringList qtArgs = QCoreApplication::arguments();
-    for (int i = 0; i < qtArgs.size(); ++i) {
-        args.push_back(qtArgs.at(i).toStdString());
-    }
     int exitCode = arp::core::kExitOk;
     if (cli.parse(args, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;

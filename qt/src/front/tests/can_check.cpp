@@ -129,11 +129,11 @@ arp::front::PortConfig canConfig(bool extended)
 {
     arp::front::PortConfig config;
     config.port = arp::front::checkPortFor(0, arp::front::kProtocolIdCan);
-    config.port.PORTTYPE = 3;
+    config.port.PORTTYPE = arp::protocol::CommPortTypeCan;
     config.port.IFOPENED = 1;
     config.port.POLLINGINTV = 20;
     config.port.can.PARACANMODE = extended ? 1 : 0;
-    config.port.can.PARACANSPEED = 250000;
+    config.port.can.PARACANSPEED = 250;
     config.deviceName = QStringLiteral("synthetic-can");
     config.kind = arp::front::PortKind::Can;
     config.timeout.ackTimeoutMs = 200;

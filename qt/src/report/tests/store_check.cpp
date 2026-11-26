@@ -155,6 +155,11 @@ void checkNewAndReload(arp::db::Database *db)
     expect(doc.meta().REPORTID == 1, QStringLiteral("空库里第一张报表编号为 1"));
     expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU")) == 1,
            QStringLiteral("新报表 INSERT 进 REPORTINFOU（旧实现只做 UPDATE）"));
+    expect(number(db, QStringLiteral("SELECT REPORTTYPE FROM REPORTINFOU WHERE REPORTID = 1"))
+               == arp::report::kReportTypeDaily,
+           QStringLiteral("REPORTINFOU.REPORTTYPE 按 NS3000-S 编码存 17"));
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFOU WHERE ID = 1")) == 1,
+           QStringLiteral("工作簿 JSON 写进 REPORTFILEINFOU"));
     expect(number(db, QStringLiteral("SELECT COLQUERY FROM REPORTINFOU WHERE REPORTID = 1")) == 1
                && number(db, QStringLiteral("SELECT ROWDATA FROM REPORTINFOU WHERE REPORTID = 1")) == 6,
            QStringLiteral("REPORTINFOU 的网格大小与时间轴方向"));
@@ -255,13 +260,63 @@ void checkValidation(arp::db::Database *db)
     QString error;
     ReportDocument doc;
     expect(repo.loadReport(1, &doc, &error), QStringLiteral("校验前读入：") + error);
-    doc.cellAt(0, 1).text = QString(51, QChar(0x6587));
-    expect(!repo.saveReport(&doc, &error) && error.contains(QStringLiteral("最多 50 个字")),
-           QStringLiteral("51 个字符的内容拒绝保存并指出上限：") + error);
-    expect(text(db, QStringLiteral("SELECT COMMENT1 FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 0 AND COL = 1"))
-               == QStringLiteral("有功"),
-           QStringLiteral("拒绝保存时库不变"));
-    doc.cellAt(0, 1).text = QString(50, QChar(0x6587));
+    /* 超出 50 字符的复杂公式与版面属性（合并格、样式、列宽、NS3000-S 统计码与 UP/LOW）经 REPORTFILEINFOU 完整往返。 */
+    const QString longFormula = QStringLiteral(
+        "=IF(ISNUMBER(B2), IF(B2>100, ROUND(SUM(B2:B4)/3, 2), ROUND(AVERAGE(B2:B4), 2)), \"*\")");
+    expect(longFormula.size() > 50, QStringLiteral("测试公式长度大于 50 字符"));
+    doc.cellAt(2, 2).cellType = arp::report::kCellTypeFormula;
+    doc.cellAt(2, 2).formula = longFormula;
+    doc.cellAt(0, 0).bold = true;
+    doc.cellAt(0, 0).hAlign = 2;
+    doc.mergeCells(QRect(0, 0, 2, 1));
+    doc.columnWidths().insert(1, 140);
+    doc.setMaxMinMode(arp::report::kStatModeHourlyClock);
+    doc.setMinutesOffset(15);
+    ReportCell &statCell = doc.cellAt(2, 1);
+    statCell.cellType = arp::report::kCellTypeSignal;
+    statCell.statType = arp::report::kStatDayAnalogOkRatio;
+    statCell.linkId = 7;
+    statCell.sigType = arp::report::kSigTypeAnalog;
+    statCell.hasUpLimit = true;
+    statCell.upLimit = 110.5;
+    statCell.hasLowLimit = true;
+    statCell.lowLimit = 90.25;
+    expect(repo.saveReport(&doc, &error), QStringLiteral("长公式与工作簿版面保存成功：") + error);
+    expect(text(db, QStringLiteral("SELECT COMMENT1 FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 2 AND COL = 2"))
+               .size() <= 50,
+           QStringLiteral("CELLINFOU.COMMENT1 不超 50 字符限制"));
+    expect(number(db, QStringLiteral("SELECT CELLTYPE FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 2 AND COL = 1"))
+               == arp::report::kStatDayAnalogOkRatio,
+           QStringLiteral("NS3000-S 统计码直接存进 CELLINFOU.CELLTYPE"));
+    ReportDocument reloaded;
+    expect(repo.loadReport(1, &reloaded, &error), QStringLiteral("长公式与版面读回：") + error);
+    expect(reloaded.cellAt(2, 2).formula == longFormula,
+           QStringLiteral("超过 50 字符的公式经 REPORTFILEINFOU 完整还原"));
+    expect(reloaded.mergedRanges().size() == 1 && reloaded.spanAt(0, 0).colSpan == 2
+               && reloaded.cellAt(0, 0).bold && reloaded.cellAt(0, 0).hAlign == 2
+               && reloaded.columnWidths().value(1) == 140
+               && reloaded.maxMinMode() == arp::report::kStatModeHourlyClock
+               && reloaded.minutesOffset() == 15,
+           QStringLiteral("合并格、样式、列宽、统计口径与分钟偏移往返一致"));
+    expect(reloaded.cellAt(2, 1).statType == arp::report::kStatDayAnalogOkRatio
+               && reloaded.cellAt(2, 1).hasUpLimit && reloaded.cellAt(2, 1).upLimit == 110.5
+               && reloaded.cellAt(2, 1).hasLowLimit && reloaded.cellAt(2, 1).lowLimit == 90.25,
+           QStringLiteral("NS3000-S 统计码与 UP/LOW 限值往返一致"));
+
+    /* REPORTMODEL 缺省模板读取。 */
+    exec(db, QStringLiteral("INSERT INTO REPORTMODEL (REPORTID, REPORTNAME, REPORTTYPE, OFFSETTIME, ROWDATA, COLDATA, PRINTCOPIES) "
+                            "VALUES (1, '日报模板', 17, 24, 30, 10, 2)"));
+    arp::report::REPORTMODEL model;
+    bool foundModel = false;
+    expect(repo.loadReportModel(arp::report::kReportTypeDaily, &model, &foundModel, &error) && foundModel
+               && model.OFFSETTIME == 24 && model.ROWDATA == 30 && model.PRINTCOPIES == 2,
+           QStringLiteral("REPORTMODEL 模板缺省参数可读回：") + error);
+
+    /* 非法校验：空名称、超 80 字符信号名仍拒绝保存。 */
+    doc.cellAt(1, 1).signalName = QString(81, QChar(0x4fe1));
+    expect(!repo.saveReport(&doc, &error) && error.contains(QStringLiteral("80")),
+           QStringLiteral("超过 80 字符的信号名拒绝保存：") + error);
+    doc.cellAt(1, 1).signalName = QStringLiteral("1号主变有功");
     doc.meta().REPORTNAME = QStringLiteral("  ");
     expect(!repo.saveReport(&doc, &error), QStringLiteral("空名称拒绝保存"));
     expect(ReportRepository::validate(sampleDocument(QStringLiteral("ok"))).isEmpty(),
@@ -354,8 +409,9 @@ void checkDelete(arp::db::Database *db)
     QString error;
     expect(repo.deleteReport(2, &error), QStringLiteral("删除报表 2：") + error);
     expect(number(db, cellCount(2)) == 0 && number(db, timeCount(2)) == 0
-               && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU WHERE REPORTID = 2")) == 0,
-           QStringLiteral("报表 2 的定义、单元格、时间单元格都删除"));
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU WHERE REPORTID = 2")) == 0
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFOU WHERE ID = 2")) == 0,
+           QStringLiteral("报表 2 的定义、工作簿、单元格、时间单元格都删除"));
     expect(repo.deleteReport(50, &error), QStringLiteral("删除报表 50：") + error);
     expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFO WHERE REPORTID = 50")) == 0
                && number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFO WHERE REPORTID = 50")) == 0

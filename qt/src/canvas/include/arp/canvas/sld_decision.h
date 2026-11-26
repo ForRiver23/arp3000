@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_SLD_DECISION_H
 #define ARP_CANVAS_SLD_DECISION_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/analog_text.h"
 #include "arp/canvas/decision_policy_codec.h"
 
@@ -34,7 +36,7 @@ enum class SwitchPosition {
 };
 
 /* 一个图元在某一刻的显示状态。颜色和闪烁样式由显示层决定，这里只给语义和策略结果。 */
-struct DisplayState {
+struct ARP_CANVAS_EXPORT DisplayState {
     DisplayState();
 
     QString elementId;
@@ -80,7 +82,7 @@ struct DisplayState {
 /* 开关的遥信读数：单点时 closedBit 即合位，openBit 为
  * !closedBit；双点时两位分别来自合位点与分位点。 present
  * 为假表示实时库里没有这个点（连最后的值也没有）。 */
-struct SwitchReading {
+struct ARP_CANVAS_EXPORT SwitchReading {
     SwitchReading();
 
     bool doublePoint;
@@ -91,7 +93,7 @@ struct SwitchReading {
 
 /* 遥测读数与显示结果。越限优先用断面的 BREAKLIMIT（breakLimitKnown 为真时），
  * 没有断面越限状态时才用 overTop、overBottom 这两个限值比较结果作后备。 */
-struct TelemetryReading {
+struct ARP_CANVAS_EXPORT TelemetryReading {
     TelemetryReading();
 
     bool hasValue;
@@ -107,7 +109,7 @@ struct TelemetryReading {
     AnalogTextFormat textFormat;
 };
 
-struct TelemetryDisplay {
+struct ARP_CANVAS_EXPORT TelemetryDisplay {
     TelemetryDisplay();
 
     QString text;
@@ -120,10 +122,10 @@ struct TelemetryDisplay {
  * （0x40）是过期；品质的其余位（溢出、测试）不影响可信度。位定义同 scada 的 quality.h。
  * 不按时标的远近判过期：IEC 104、103 只在变化和总召时上送，一个很久没动的开关时标就是很久以前，
  * 通讯是好的。通讯断了由前置把端口下的点置无效（前置启动、停止时也置），整个前置停了由实时数据中断表示。 */
-Credibility credibilityOf(bool connected, bool present, qint64 status);
+ARP_CANVAS_EXPORT Credibility credibilityOf(bool connected, bool present, qint64 status);
 
 /* 开关类（sld-runtime 第 3 节）。effect 只用它的 visible 与 morphFileId，颜色不由策略决定。 */
-DisplayState decideSwitch(const QString &elementId, Credibility credibility,
+ARP_CANVAS_EXPORT DisplayState decideSwitch(const QString &elementId, Credibility credibility,
                           const SwitchReading &reading, bool unconfirmedChange,
                           bool tagged, const DecisionStateEffect &effect);
 
@@ -131,12 +133,12 @@ DisplayState decideSwitch(const QString &elementId, Credibility credibility,
  * 读不到点时传 -1。states 为版本 2 的四个状态。
  * unconfirmedChange：断面的变位未确认标志。和开关一样，变位后闪烁直到确认（光字牌、信号灯、压板、
  * 远方就地），不管策略里这个状态配没配闪烁；通讯中断时不闪。 */
-DisplayState decideIndicator(const QString &elementId, Credibility credibility, int value,
+ARP_CANVAS_EXPORT DisplayState decideIndicator(const QString &elementId, Credibility credibility, int value,
                              const QList<DecisionStateEffect> &states,
                              bool unconfirmedChange = false);
 
 /* 遥测显示（sld-runtime 第 5 节）。 */
-TelemetryDisplay decideTelemetry(const TelemetryReading &reading);
+ARP_CANVAS_EXPORT TelemetryDisplay decideTelemetry(const TelemetryReading &reading);
 
 } // namespace canvas
 } // namespace arp

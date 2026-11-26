@@ -11,6 +11,7 @@
 #include <QtCore/QVector>
 #include <QtNetwork/QTcpServer>
 
+class QHostAddress;
 class QTcpSocket;
 
 namespace arp {
@@ -40,7 +41,7 @@ namespace front {
 // 是否允许下发按 arp_wf 的统一规则（五防闭锁 WFLOCK 是总开关，见 wf_convention.h）：
 // 不允许的不写命令，直接否定确认（P/N=1），原因写日志；允许的照实带五防结果、
 // 操作人「调度：通道名」写进实时库命令队列。撤销不经五防，直接写。
-// 命令都带来源（实时库布局 13）：调度、挂接端口 PORTID、调度通道 DIAODUID、通道名；
+// 命令都带来源（实时库布局 13）：调度、挂接端口 PORTID、对上通道 CFGHOST.ID（hostId）、通道名；
 // 远方/就地由 scada 按来源判（就地位置时拒调度来的命令），拒绝照样走下面的否定流程。
 // 之后由 scada 与前置的既有流程处理：选择和撤销等设备结果后确认（撤销回 COT 9），
 // 执行写入即确认、结果到达后激活终止。scada 拒绝的（结果队列里 scada 写的结论，只读游标读，不出队）
@@ -89,10 +90,12 @@ private:
     };
     // 一次扫描里要上送的变化。
     typedef QVector<protocol::Iec104SlavePoint> PointList;
-    // 上一次上送给主站的码值和品质，用于判断变化。known 为 false 表示还没读到过。
+    // 上一次上送给主站的码值、原始工程值和品质，用于判断变化与死区抑制（CFGDIAODUSIG.YCRANGE）。
+    // known 为 false 表示还没读到过。
     struct PointState {
         bool known;
         double value;
+        double engValue;
         quint8 quality;
     };
 
@@ -112,11 +115,14 @@ private:
     void addLink(QTcpSocket* socket);
     void scheduleReconnect();
     void pushRound(qint64 now);
+    bool peerAllowed(const QHostAddress& peer) const;
+    bool controlEnabledByYx(QString* reason) const;
     void warnDuplicateAddresses() const;
-    bool readPoint(const PointBinding& binding, protocol::Iec104SlavePoint* point) const;
+    bool readPoint(const PointBinding& binding, protocol::Iec104SlavePoint* point,
+                   double* engValue = nullptr) const;
     void encodeAnalog(const PointBinding& binding, double value,
                       protocol::Iec104SlavePoint* point) const;
-    static PointState stateOf(const protocol::Iec104SlavePoint& point);
+    static PointState stateOf(const protocol::Iec104SlavePoint& point, double engValue = 0.0);
     const ControlBinding* findControl(int pointId) const;
     void writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames);
     void answerStationInterrogation(int index, quint8 originator = 0);

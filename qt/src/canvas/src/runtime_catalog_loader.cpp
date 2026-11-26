@@ -40,11 +40,11 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
     for (int i = 0; i < snapshot.analogs.size(); ++i) {
         const arp::config::ConfigRow<arp::RTANALOG> &row = snapshot.analogs.at(i);
         AnalogLimits limits;
-        /* ALARMAVAILBLE 为零表示该测点不告警，不给限值。 */
+        /* ALARMAVAILBLE 为 5 位独立掩码：0x01 越上限、0x02 越下限。 */
         if (row.row.ALARMAVAILBLE != 0) {
-            limits.hasTop = true;
+            limits.hasTop = (row.row.ALARMAVAILBLE & 0x01) != 0;
             limits.top = row.row.ALARMTOP;
-            limits.hasBottom = true;
+            limits.hasBottom = (row.row.ALARMAVAILBLE & 0x02) != 0;
             limits.bottom = row.row.ALARMBOTTOM;
             limits.flash = row.row.ALARMFLASHFLAG != 0;
         }

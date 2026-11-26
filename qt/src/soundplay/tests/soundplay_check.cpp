@@ -6,6 +6,7 @@
  *   4. 进程：起 arp_soundplay --backend record:<文件>，经本地套接字发命令，按文件里的事件核对。
  * 用法：arp_soundplay_check <arp_soundplay 可执行文件>
  */
+#include "arp/core/service_launch.h"
 #include "arp/soundplay/sound_backend.h"
 #include "arp/soundplay/sound_channel.h"
 #include "arp/soundplay/sound_clip.h"
@@ -137,11 +138,18 @@ void checkProcess(const QString &program) {
                                  .arg(QRandomGenerator::global()->bounded(1000000));
     QProcess process;
     process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
-    process.start(program, QStringList()
-                               << QStringLiteral("--instance") << instance
-                               << QStringLiteral("--backend") << QStringLiteral("record:") + events
-                               << QStringLiteral("--clip-ms") << QStringLiteral("20")
-                               << QStringLiteral("--gap-ms") << QStringLiteral("10"));
+    QString launchProg;
+    QStringList launchArgs;
+    arp::core::resolveServiceLaunch(program,
+                                    QStringList() << QStringLiteral("--instance") << instance
+                                                  << QStringLiteral("--backend")
+                                                  << QStringLiteral("record:") + events
+                                                  << QStringLiteral("--clip-ms")
+                                                  << QStringLiteral("20")
+                                                  << QStringLiteral("--gap-ms")
+                                                  << QStringLiteral("10"),
+                                    &launchProg, &launchArgs);
+    process.start(launchProg, launchArgs);
     bool ready = false;
     if (process.waitForStarted(5000)) {
         waitUntil(

@@ -1,0 +1,333 @@
+// arp_protocol_iec61850_vectors_check：IEC 61850 BER、TPKT/COTP/OSI、MMS PDU、
+// Dbpos/Quality/LevelPath、A/B 双网 RCB 8 步使能与 SBOw/LastApplError 状态机自检。
+
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+#include "arp/protocol/ber_codec.h"
+#include "arp/protocol/iec61850_session.h"
+#include "arp/protocol/mms_pdu.h"
+#include "arp/protocol/osi_tpkt.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QStringList>
+
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+using namespace arp::protocol;
+
+const char kProgram[] = "arp_protocol_iec61850_vectors_check";
+int gTotal = 0;
+int gFailed = 0;
+
+void check(bool ok, const char* label)
+{
+    ++gTotal;
+    if (!ok) {
+        ++gFailed;
+        std::fprintf(stderr, "%s: 失败: %s\n", kProgram, label);
+    }
+}
+
+void testBerAndLevelPath()
+{
+    // 1. 整型、无符号、浮点、BitString、UtcTime、不定长构造节点
+    const QByteArray intTlv = BerWriter::encodeInteger(-129);
+    BerNode node;
+    check(BerReader::decode(intTlv, &node) && node.isUniversal(2), "BER 负整数解码");
+    qint64 i64 = 0;
+    check(node.asInt64(&i64) && i64 == -129, "BER 负整数值 -129");
+
+    const QByteArray fltTlv = encodeMmsFloat32(220.5f);
+    check(BerReader::decode(fltTlv, &node) && node.isContext(MmsDataFloat), "MMS Float 解码");
+    double fval = 0.0;
+    check(node.asFloat32(&fval) && std::fabs(fval - 220.5) < 1e-4, "MMS Float 220.5");
+
+    const qint64 tMs = 1730000000500LL;
+    const QByteArray utcTlv = encodeMmsUtcTime(tMs);
+    qint64 decodedMs = 0;
+    check(BerReader::decode(utcTlv, &node) && node.asUtcTimeMs(&decodedMs)
+              && std::llabs(decodedMs - tMs) <= 1,
+          "MMS UtcTime 8 字节编解码");
+
+    // 不定长构造体 0x30 0x80 <02 01 07> 0x00 0x00
+    const QByteArray indef = QByteArray::fromHex("30800201070000");
+    check(BerReader::decode(indef, &node) && node.constructed && node.children.size() == 1,
+          "BER 不定长构造体解码");
+    check(node.children.at(0).asInt64(&i64) && i64 == 7, "BER 不定长子节点值");
+
+    // 2. 16 位拆分层级路径（含 >255 越界场景：260 = 4 + (1<<8) -> 0 起下标 259）
+    Iec61850LevelPath path;
+    check(parseIec61850LevelPath(QStringLiteral("4,1,1,2"), &path) && path.valid
+              && path.fcdaIndex0 == 259 && path.memberPath.size() == 2
+              && path.memberPath.at(0) == 1 && path.memberPath.at(1) == 2,
+          "LevelPath 16 位拆分 (4,1,1,2 -> idx0=259)");
+    check(!parseIec61850LevelPath(QStringLiteral("0,0,1"), &path), "LevelPath 0,0 非法拒绝");
+    check(!parseIec61850LevelPath(QStringLiteral("1"), &path), "LevelPath 少于两段拒绝");
+
+    // 3. Dbpos 4 态映射
+    check(iec61850DbposToScada(QByteArray::fromHex("00"), 6) == 2, "Dbpos 00b -> 2(中间态)");
+    check(iec61850DbposToScada(QByteArray::fromHex("40"), 6) == 0, "Dbpos 01b -> 0(分)");
+    check(iec61850DbposToScada(QByteArray::fromHex("80"), 6) == 1, "Dbpos 10b -> 1(合)");
+    check(iec61850DbposToScada(QByteArray::fromHex("C0"), 6) == 3, "Dbpos 11b -> 3(坏态)");
+
+    // 4. 13 位 Quality 映射
+    check(iec61850QualityToScada(QByteArray::fromHex("0000"), 3) == 0, "Quality 正常 -> 0");
+    check((iec61850QualityToScada(QByteArray::fromHex("4000"), 3) & 0x80) != 0,
+          "Quality Invalid -> 0x80");
+    check((iec61850QualityToScada(QByteArray::fromHex("2000"), 3) & 0x01) != 0,
+          "Quality Overflow -> 0x01");
+    check((iec61850QualityToScada(QByteArray::fromHex("0100"), 3) & 0x40) != 0,
+          "Quality OldData -> 0x40");
+    check((iec61850QualityToScada(QByteArray::fromHex("0020"), 3) & 0x20) != 0,
+          "Quality Substituted -> 0x20");
+    check((iec61850QualityToScada(QByteArray::fromHex("0008"), 3) & 0x10) != 0,
+          "Quality OperatorBlocked -> 0x10");
+
+    // 5. RCB 尾号与 RptID 改写
+    check(rewriteRcbInstanceName(QStringLiteral("LLN0$BR$brcbTrip01"), 2)
+              == QStringLiteral("LLN0$BR$brcbTrip02"),
+          "RCB 尾号 01->02");
+    check(buildRcbRptId(QStringLiteral("LLN0$BR$brcbTrip02"), 2)
+              == QStringLiteral("BR02_brcbTrip02"),
+          "BRCB RptID");
+    check(buildRcbRptId(QStringLiteral("LLN0$RP$urcbAin01"), 1) == QStringLiteral("UR01_urcbAin01"),
+          "URCB RptID");
+    check(rewriteControlVarName(QStringLiteral("IED1CTRL/CSWI1$CO$Pos$SBOw"),
+                                QStringLiteral("Oper"))
+              == QStringLiteral("IED1CTRL/CSWI1$CO$Pos$Oper"),
+          "控制变量 $SBOw -> $Oper");
+}
+
+void testOsiAndMmsRoundtrip()
+{
+    OsiAddressParams params;
+    const QByteArray crTpkt = encodeTpkt(encodeCotpCr(params, 0x0011));
+    OsiTpktFramer framer;
+    // 分两片喂入测试粘包/半包重组
+    check(framer.feed(crTpkt.left(3)) && !framer.hasFrames(), "TPKT 半包暂不产出");
+    check(framer.feed(crTpkt.mid(3)) && framer.hasFrames(), "TPKT 补齐产出完整帧");
+    QByteArray outFrame;
+    check(framer.takeFrame(&outFrame) && outFrame == crTpkt, "TPKT 取出帧一致");
+    CotpPdu cotp;
+    check(decodeCotp(outFrame.mid(4), &cotp) && cotp.type == CotpCr && cotp.srcRef == 0x0011,
+          "COTP CR 解码");
+
+    const QByteArray initReq = encodeMmsInitiateRequest(32000);
+    const QByteArray aarqSpdu = encodeOsiAssociateRequest(params, initReq);
+    QByteArray decodedInitReq;
+    check(decodeOsiAssociateRequest(aarqSpdu, &decodedInitReq) && decodedInitReq == initReq,
+          "OSI CN/AARQ 往返");
+
+    const QByteArray initResp = encodeMmsInitiateResponse(32000);
+    const QByteArray aareSpdu = encodeOsiAssociateResponse(params, initResp, true);
+    bool accepted = false;
+    QByteArray decodedInitResp;
+    qint32 maxPdu = 0;
+    check(decodeOsiAssociateResponse(aareSpdu, &accepted, &decodedInitResp) && accepted
+              && decodeMmsInitiateResponse(decodedInitResp, &maxPdu) && maxPdu == 32000,
+          "OSI AC/AARE + MMS InitiateResp 往返");
+
+    // 编码一条含 OptFlds、EntryID、Inclusion、双点结构值、ReasonCode(dchg) 的 MMS InformationReport
+    QVector<QByteArray> rptItems;
+    rptItems.append(encodeMmsVisibleString(QStringLiteral("BR01_brcbTrip01")));
+    // OptFlds 0x5980 = SeqNum(0x4000)|ReasonCode(0x1000)|DataSet(0x0800)|EntryID(0x0100)|ConfRev(0x0080)
+    rptItems.append(encodeMmsBitString(QByteArray::fromHex("5980"), 6));
+    rptItems.append(encodeMmsUnsigned(7));                                // SeqNum
+    rptItems.append(encodeMmsVisibleString(QStringLiteral("IED1PROT/LLN0$dsTrip")));
+    const QByteArray eid = QByteArray::fromHex("000000000000002A");
+    rptItems.append(encodeMmsOctetString(eid));
+    rptItems.append(encodeMmsUnsigned(1));                                // ConfRev
+    rptItems.append(encodeMmsBitString(QByteArray::fromHex("80"), 7));    // Inclusion: idx 0
+    QVector<QByteArray> doMembers;
+    doMembers.append(encodeMmsBitString(QByteArray::fromHex("80"), 6));   // stVal=10b(合)
+    doMembers.append(encodeMmsBitString(QByteArray::fromHex("0000"), 3)); // q=Good
+    doMembers.append(encodeMmsUtcTime(1730000001234LL));                  // t
+    rptItems.append(encodeMmsStructure(doMembers));
+    rptItems.append(encodeMmsBitString(QByteArray::fromHex("40"), 2));    // reason=dchg
+
+    const QByteArray rptPdu = encodeMmsInformationReport(QStringLiteral("RPT"), rptItems);
+    const QByteArray dataSpdu = encodeOsiData(rptPdu);
+    QByteArray unwrappedMms;
+    check(decodeOsiData(dataSpdu, &unwrappedMms) && unwrappedMms == rptPdu, "OSI Data 往返");
+
+    MmsPduKind kind = MmsUnknown;
+    MmsReport report;
+    bool isReport = false;
+    check(decodeMmsPdu(unwrappedMms, &kind, nullptr, nullptr, &report, &isReport, nullptr, nullptr)
+              && kind == MmsUnconfirmed && isReport,
+          "MMS InformationReport 解码");
+    check(report.rptId == QStringLiteral("BR01_brcbTrip01") && report.seqNum == 7
+              && report.dataSetRef == QStringLiteral("IED1PROT/LLN0$dsTrip")
+              && report.entryId == eid && report.includedIndices0.size() == 1
+              && report.includedIndices0.at(0) == 0 && report.values.size() == 1
+              && report.reasonCodes.size() == 1 && report.reasonCodes.at(0) == kReasonDchg,
+          "MMS Report 全字段校验");
+}
+
+void testDualNetRcbAndControlStateMachine()
+{
+    ProtocolName pname;
+    pname.protocolId = 61850;
+    pname.protocolName = QStringLiteral("IEC 61850");
+    Iec61850ClientSession session(pname);
+
+    CommPortLink link;
+    link.IFOPENED = 1;
+    link.PORTTYPE = CommPortTypeNetwork;
+    link.net.PARANETADDR = QStringLiteral("192.0.2.10");
+    link.net.PARANETADDRB = QStringLiteral("192.0.2.11");
+    link.net.PARANETPORT = 102;
+    session.setCommPort(link);
+
+    DualNetBinding dual;
+    dual.doubleNet = 1;
+    dual.bDoubleNet = 1;
+    dual.doubleMainOrMainSlave = 1;
+    session.setDualNet(dual);
+
+    Iec61850SessionConfig cfg;
+    cfg.iedName = QStringLiteral("IED1");
+    cfg.aRcbNo = 1;
+    cfg.bRcbNo = 2;
+    cfg.keepaliveIntervalMs = 5000;
+    cfg.requestTimeoutMs = 1000;
+    cfg.keepaliveFailLimit = 3;
+    Iec61850RcbConfig rcb;
+    rcb.ldName = QStringLiteral("IED1PROT");
+    rcb.rcbName = QStringLiteral("LLN0$BR$brcbTrip01");
+    rcb.dataSetName = QStringLiteral("dsTrip");
+    rcb.buffered = true;
+    cfg.rcbs.append(rcb);
+    session.setConfig(cfg);
+
+    QHash<QString, QByteArray> savedEids;
+    savedEids.insert(QStringLiteral("IED1PROT/LLN0$BR$brcbTrip01"),
+                     QByteArray::fromHex("0102030405060708"));
+    session.setInitialEntryIds(savedEids);
+
+    // 1. 两侧上线，分别走 CR -> CC -> AARQ -> AARE -> 8 步 RCB 使能
+    const OsiAddressParams osi;
+    QStringList aSteps;
+    QStringList bSteps;
+    auto driveSide = [&](int sideId, QStringList* writtenItems) {
+        SessionTick upTick = session.notePathUp(sideId, 1000);
+        check(upTick.sendFrames.size() == 1 && upTick.netSides.at(0) == sideId,
+              "notePathUp 发出本侧 COTP CR");
+        // 回 CC
+        check(session.feed(encodeTpkt(encodeCotpCc(osi, 1, 2)), 1010, sideId) == SessionOk,
+              "喂入 COTP CC");
+        QVector<QByteArray> out;
+        QVector<int> outSides;
+        session.takeOutgoing(&out, &outSides);
+        check(out.size() == 1 && outSides.at(0) == sideId, "CC 后发出 AARQ");
+        // 回 AARE
+        const QByteArray aare = encodeOsiAssociateResponse(osi, encodeMmsInitiateResponse(), true);
+        check(session.feed(encodeTpkt(encodeCotpDt(aare, true)), 1020, sideId) == SessionOk,
+              "喂入 AARE");
+        for (int guard = 0; guard < 16; ++guard) {
+            session.takeOutgoing(&out, &outSides);
+            if (out.isEmpty()) {
+                break;
+            }
+            CotpPdu cotp;
+            QByteArray mms;
+            MmsConfirmedReqInfo req;
+            check(decodeCotp(out.at(0).mid(4), &cotp) && decodeOsiData(cotp.payload, &mms)
+                      && decodeMmsConfirmedRequest(mms, &req)
+                      && req.serviceTag == MmsServiceWrite,
+                  "RCB 使能发出 MMS Write");
+            writtenItems->append(req.itemId);
+            const QByteArray wrResp = encodeMmsWriteResponse(req.invokeId, true);
+            check(session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(wrResp), true)),
+                               1030 + guard * 10, sideId)
+                      == SessionOk,
+                  "喂入 RCB WriteResponse");
+        }
+    };
+
+    driveSide(NetSideA, &aSteps);
+    driveSide(NetSideB, &bSteps);
+
+    // A 网带 EntryID 共 8 步，且尾号 01；B 网无 EntryID 共 7 步，且尾号 02！
+    check(aSteps.size() == 8
+              && aSteps.at(0) == QStringLiteral("LLN0$BR$brcbTrip01$RptEna")
+              && aSteps.at(5) == QStringLiteral("LLN0$BR$brcbTrip01$EntryID")
+              && aSteps.at(7) == QStringLiteral("LLN0$BR$brcbTrip01$GI"),
+          "A 网 8 步 RCB 使能含 EntryID 断点续传");
+    check(bSteps.size() == 7
+              && bSteps.at(0) == QStringLiteral("LLN0$BR$brcbTrip02$RptEna")
+              && bSteps.at(6) == QStringLiteral("LLN0$BR$brcbTrip02$GI"),
+          "B 网尾号 02 独立 RCB 使能");
+    check(session.sideReady(NetSideA) && session.sideReady(NetSideB)
+              && session.linkState() == LinkStateUp,
+          "双网关联就绪");
+
+    // 2. SBOw 遥控：Select($SBOw) -> 成功 -> Execute($Oper) -> LastApplError 否定
+    check(session.requestControl(101, QStringLiteral("IED1CTRL/CSWI1$CO$Pos$SBOw"), 1, true, 0,
+                                 0.0, 0x03, 2000),
+          "发起 SBOw 选择");
+    QVector<QByteArray> out;
+    QVector<int> outSides;
+    session.takeOutgoing(&out, &outSides);
+    check(out.size() == 1, "发出 SBOw 写请求");
+    CotpPdu cotp;
+    QByteArray mms;
+    MmsConfirmedReqInfo req;
+    check(decodeCotp(out.at(0).mid(4), &cotp) && decodeOsiData(cotp.payload, &mms)
+              && decodeMmsConfirmedRequest(mms, &req)
+              && req.itemId == QStringLiteral("CSWI1$CO$Pos$SBOw"),
+          "SBOw 选择变量名正确");
+    session.feed(
+        encodeTpkt(encodeCotpDt(encodeOsiData(encodeMmsWriteResponse(req.invokeId, true)), true)),
+        2010, outSides.at(0));
+    Iec61850ControlEvent ctrlEv;
+    check(session.takeControlEvent(&ctrlEv) && ctrlEv.success && ctrlEv.controlStep == 1,
+          "SBOw 选择正确认");
+
+    check(session.requestControl(101, QStringLiteral("IED1CTRL/CSWI1$CO$Pos$SBOw"), 2, true, 0,
+                                 0.0, 0x03, 2020),
+          "发起 SBOw 执行");
+    session.takeOutgoing(&out, &outSides);
+    check(decodeCotp(out.at(0).mid(4), &cotp) && decodeOsiData(cotp.payload, &mms)
+              && decodeMmsConfirmedRequest(mms, &req)
+              && req.itemId == QStringLiteral("CSWI1$CO$Pos$Oper"),
+          "SBOw 执行自动改写为 $Oper");
+    // 模拟设备发 LastApplError(addCause=10 Blocked-by-interlocking)
+    QVector<QByteArray> laeMembers;
+    laeMembers.append(encodeMmsVisibleString(QStringLiteral("IED1CTRL/CSWI1$CO$Pos")));
+    laeMembers.append(encodeMmsInt(3));
+    QVector<QByteArray> orig;
+    orig.append(encodeMmsInt(2));
+    orig.append(encodeMmsOctetString(QByteArray("arp3000")));
+    laeMembers.append(encodeMmsStructure(orig));
+    laeMembers.append(encodeMmsUnsigned(1));
+    laeMembers.append(encodeMmsInt(10));
+    QVector<QByteArray> laeList;
+    laeList.append(encodeMmsStructure(laeMembers));
+    const QByteArray laePdu = encodeMmsInformationReport(QStringLiteral("LastApplError"), laeList);
+    session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(laePdu), true)), 2030, outSides.at(0));
+    check(session.takeControlEvent(&ctrlEv) && !ctrlEv.success && ctrlEv.addCause == 10,
+          "LastApplError 拒绝执行并带回 addCause=10");
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::setupConsoleUtf8();
+    arp::core::Cli cli(kProgram,
+                       "用法：arp_protocol_iec61850_vectors_check [--help | --version]");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    QCoreApplication app(argc, argv);
+    testBerAndLevelPath();
+    testOsiAndMmsRoundtrip();
+    testDualNetRcbAndControlStateMachine();
+    std::printf("%s: 通过 %d / %d 项\n", kProgram, gTotal - gFailed, gTotal);
+    return gFailed == 0 ? 0 : 1;
+}

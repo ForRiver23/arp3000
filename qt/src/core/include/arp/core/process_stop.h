@@ -9,19 +9,21 @@
 #ifndef ARP_CORE_PROCESS_STOP_H
 #define ARP_CORE_PROCESS_STOP_H
 
+#include "arp/core/export.h"
+
 class QProcess;
 
 namespace arp {
 namespace core {
 
 // 在 start 之前调用。其他平台什么也不做。
-void prepareGracefulStop(QProcess *process);
+ARP_CORE_RUNTIME_EXPORT void prepareGracefulStop(QProcess *process);
 
 // 请子进程正常退出，不等待。发出去了返回 true（其他平台总是 true）。
-bool requestGracefulStop(QProcess *process);
+ARP_CORE_RUNTIME_EXPORT bool requestGracefulStop(QProcess *process);
 
 // 本进程能不能让子进程正常退出：其他平台总是 true，Windows 上看本进程有没有控制台。
-bool gracefulStopAvailable();
+ARP_CORE_RUNTIME_EXPORT bool gracefulStopAvailable();
 
 }  // namespace core
 }  // namespace arp

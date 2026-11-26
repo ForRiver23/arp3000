@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_PARAM_FORM_H
 #define ARP_STUDIO_PARAM_FORM_H
 
+#include "arp/studio/export.h"
+
 #include "arp/studio/param_spec.h"
 
 #include <QStringList>
@@ -23,7 +25,7 @@ class RecordBuffer;
  * 悬停可看提示，保存时按规则校验并提示。
  * 改动经撤销栈落到副本里，不直接写库；保存由所在的页统一做。
  */
-class ParamForm : public QWidget {
+class ARP_STUDIO_CORE_EXPORT ParamForm : public QWidget {
     Q_OBJECT
 public:
     ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUndoStack *undo,

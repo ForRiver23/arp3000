@@ -3,6 +3,7 @@
 #include "arp/db/database.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/navigator_section.h"
+#include "arp/studio/seq_in_node.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
@@ -122,6 +123,8 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
     connect(m_tabs, &QTabWidget::currentChanged, this, &StudioWindow::onCurrentTabChanged);
     connect(m_tabs, &QTabWidget::tabCloseRequested, this, &StudioWindow::onTabCloseRequested);
     connect(m_context, &StudioContext::openRequested, this, &StudioWindow::onOpenRequested);
+    m_context->setPageCloser(
+        [this](const QStringList &keys, const QString &keep) { return closePages(keys, keep); });
     connect(m_context, &StudioContext::sessionChanged, this, &StudioWindow::onSessionChanged);
     connect(m_undoGroup, &QUndoGroup::cleanChanged, this, &StudioWindow::updateEditActions);
     connect(m_undoGroup, &QUndoGroup::indexChanged, this, &StudioWindow::updateEditActions);
@@ -139,6 +142,7 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
  * 所以先断开页签、撤销组和各页到外框的连接，再在外框还完整时亲手删掉页（含已关闭、等 deleteLater
  * 的）。 */
 StudioWindow::~StudioWindow() {
+    m_context->setPageCloser(std::function<bool(const QStringList &, const QString &)>());
     detachPageChrome();
     disconnect(m_tabs, nullptr, this, nullptr);
     if (m_toolbox != nullptr) {
@@ -200,6 +204,8 @@ void StudioWindow::buildActions() {
     m_checkAction = new QAction(StudioUi::tr("检查当前页(&K)"), this);
     m_checkAction->setShortcut(QKeySequence(Qt::Key_F7));
     m_checkAllAction = new QAction(StudioUi::tr("检查全部打开的页(&A)"), this);
+    m_checkProjectAction = new QAction(StudioUi::tr("全库与通讯配置检查(&P)"), this);
+    m_rebuildSeqAction = new QAction(StudioUi::tr("重算节点内序号(&Q)"), this);
     m_reloadAction = new QAction(StudioUi::tr("重新读取配置库(&R)"), this);
     m_clearLogAction = new QAction(StudioUi::tr("清空信息输出(&E)"), this);
     m_aboutAction = new QAction(StudioUi::tr("关于组态工具(&A)"), this);
@@ -249,6 +255,24 @@ void StudioWindow::buildActions() {
     }
     connect(m_checkAction, &QAction::triggered, this, &StudioWindow::checkCurrent);
     connect(m_checkAllAction, &QAction::triggered, this, &StudioWindow::checkAll);
+    connect(m_checkProjectAction, &QAction::triggered, this, &StudioWindow::checkProject);
+    connect(m_rebuildSeqAction, &QAction::triggered, this, [this]() {
+        if (!m_context->canEdit()) {
+            return;
+        }
+        SeqInNodeReport rep;
+        QString error;
+        if (rebuildSeqInNode(m_context->store(), QString(), &rep, &error)) {
+            m_context->report(
+                MessageLevel::Info, frameModule(),
+                StudioUi::tr("已完成节点内序号重算：处理 %1 个节点、%2 台装置，更新 %3 行")
+                    .arg(rep.nodesProcessed)
+                    .arg(rep.unitsProcessed)
+                    .arg(rep.totalUpdated()));
+        } else {
+            m_context->report(MessageLevel::Error, frameModule(), error);
+        }
+    });
     connect(m_reloadAction, &QAction::triggered, this, [this]() {
         QString error;
         if (m_context->store()->reload(&error)) {
@@ -308,12 +332,16 @@ void StudioWindow::buildMenus() {
     m_arrangeMenu->menuAction()->setVisible(false);
 
     m_toolsMenu = menuBar()->addMenu(StudioUi::tr("工具(&T)"));
+    m_toolsMenu->addAction(m_rebuildSeqAction);
+    m_toolsMenu->addSeparator();
     m_toolsMenu->addAction(m_reloadAction);
     m_toolsMenu->addAction(m_clearLogAction);
 
     m_checkMenu = menuBar()->addMenu(StudioUi::tr("检查(&K)"));
     m_checkMenu->addAction(m_checkAction);
     m_checkMenu->addAction(m_checkAllAction);
+    m_checkMenu->addSeparator();
+    m_checkMenu->addAction(m_checkProjectAction);
 
     m_windowMenu = menuBar()->addMenu(StudioUi::tr("窗口(&W)"));
     connect(m_windowMenu, &QMenu::aboutToShow, this, &StudioWindow::rebuildWindowMenu);
@@ -629,6 +657,18 @@ bool StudioWindow::closeAllPages() {
     return true;
 }
 
+bool StudioWindow::closePages(const QStringList &pageKeys, const QString &keepKey) {
+    const QList<ConfigPage *> all = pages();
+    for (int i = 0; i < all.size(); ++i) {
+        const QString key = all.at(i)->pageKey();
+        const bool wanted = pageKeys.isEmpty() ? key != keepKey : pageKeys.contains(key);
+        if (wanted && !closePage(all.at(i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool StudioWindow::saveCurrent() {
     ConfigPage *page = currentPage();
     if (page == nullptr || !page->isModified()) {
@@ -689,6 +729,13 @@ void StudioWindow::checkAll() {
     const QList<ConfigPage *> all = pages();
     for (int i = 0; i < all.size(); ++i) {
         all.at(i)->runCheck(m_context);
+    }
+}
+
+void StudioWindow::checkProject() {
+    const QList<FullCheckHook> hooks = m_registry->fullChecks();
+    for (int i = 0; i < hooks.size(); ++i) {
+        hooks.at(i)(m_context);
     }
 }
 
@@ -873,8 +920,11 @@ void StudioWindow::closeEvent(QCloseEvent *event) {
     event->accept();
 }
 
-void StudioWindow::onOpenRequested(const QString &pageKey) {
-    openPage(pageKey);
+void StudioWindow::onOpenRequested(const QString &pageKey, const QString &objectKey) {
+    ConfigPage *page = openPage(pageKey);
+    if (page != nullptr && !objectKey.isEmpty()) {
+        page->focusObject(objectKey);
+    }
 }
 
 void StudioWindow::onOpenSelected() {
@@ -1074,6 +1124,7 @@ void StudioWindow::updateEditActions() {
     m_selectAllAction->setEnabled(page != nullptr && page->supportsEdit(EditAction::SelectAll));
     m_checkAction->setEnabled(page != nullptr);
     m_checkAllAction->setEnabled(page != nullptr);
+    m_rebuildSeqAction->setEnabled(m_context->canEdit() && !anyModified);
     m_reloadAction->setEnabled(m_context->database() != nullptr && !anyModified);
     setWindowModified(anyModified);
 }

@@ -150,6 +150,10 @@ RuleOutcome LuaRuleEvaluator::evaluate(const QString &WFEXP, const StateView &vi
         case calc::Value::Kind::Blank:
             outcome.verdict = RuleOutcome::Verdict::StateUnknown;
             break;
+        case calc::Value::Kind::Text:
+            outcome.verdict = RuleOutcome::Verdict::Invalid;
+            outcome.detail = QStringLiteral("规则表达式返回了文本值，应返回数值");
+            break;
         case calc::Value::Kind::Error:
             outcome.verdict = RuleOutcome::Verdict::Invalid;
             outcome.detail = value.message;

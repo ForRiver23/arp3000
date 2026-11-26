@@ -14,7 +14,8 @@ find_package(Qt5 REQUIRED COMPONENTS Core Network SerialPort)
 
 # 字节传输单独成库：只要一条串口或 TCP 链路的模块（五防装置链路 arp_wf）链它即可，
 # 不必带上整个前置（实时库、配置、报文监视）。arp_front_io 公开链接它，原有用法不变。
-add_library(arp_front_transport STATIC
+add_library(arp_front_transport SHARED
+    include/arp/front/export.h
     include/arp/front/byte_transport.h
     include/arp/front/tcp_client_transport.h
     include/arp/front/tcp_server_transport.h
@@ -41,6 +42,7 @@ target_link_libraries(arp_front_transport
 )
 
 arp_target_defaults(arp_front_transport EXTRA_WARNINGS -Werror)
+arp_shared_export(arp_front_transport ARP_FRONT_TRANSPORT)
 
 target_compile_definitions(arp_front_transport
     PRIVATE
@@ -68,6 +70,8 @@ add_library(arp_front_io STATIC
     include/arp/front/modbus_rtu_port_channel.h
     include/arp/front/can_front_driver.h
     include/arp/front/can_port_channel.h
+    include/arp/front/iec61850_front_driver.h
+    include/arp/front/iec61850_port_channel.h
     include/arp/front/front_runtime.h
     include/arp/front/port_config_diff.h
     include/arp/front/config_port_source.h
@@ -95,6 +99,8 @@ add_library(arp_front_io STATIC
     src/modbus_rtu_port_channel.cpp
     src/can_front_driver.cpp
     src/can_port_channel.cpp
+    src/iec61850_front_driver.cpp
+    src/iec61850_port_channel.cpp
     src/front_runtime.cpp
     src/port_config_diff.cpp
     src/control_dispatcher.cpp
@@ -138,11 +144,11 @@ target_compile_definitions(arp_front_io
         QT_NO_CAST_TO_ASCII
 )
 
-# 产品程序：前置进程。总是编出来。
-add_executable(arp_front src/front_main.cpp)
-target_link_libraries(arp_front PRIVATE arp_front_io Qt5::Core)
-arp_target_defaults(arp_front EXTRA_WARNINGS -Werror)
-target_compile_definitions(arp_front
+# 后台服务插件：前置模块（由统一宿主 arp_service 加载）。
+arp_add_service_plugin(arp_mod_front src/front_main.cpp)
+target_link_libraries(arp_mod_front PRIVATE arp_front_io arp_core Qt5::Core)
+arp_target_defaults(arp_mod_front EXTRA_WARNINGS -Werror)
+target_compile_definitions(arp_mod_front
     PRIVATE
         QT_NO_CAST_FROM_ASCII
         QT_NO_CAST_TO_ASCII
@@ -200,19 +206,20 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             arp_front_io
             arp_protocol_sim_peer
             arp_rtdb
+            arp_core_runtime
     )
-    # 两个被测程序的路径由构建系统给，不写进源码。
+    # 两个被测插件的路径由构建系统给，不写进源码。
     target_compile_definitions(arp_front_process_check
         PRIVATE
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
-            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_rtdbmng>"
-            ARP_FRONT_PATH="$<TARGET_FILE:arp_front>"
+            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_mod_rtdbmng>"
+            ARP_FRONT_PATH="$<TARGET_FILE:arp_mod_front>"
             ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
             ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
             ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_synthetic_fixture.sql"
     )
-    add_dependencies(arp_front_process_check arp_rtdbmng arp_front arp_db_sqlite)
+    add_dependencies(arp_front_process_check arp_service arp_mod_rtdbmng arp_mod_front arp_db_sqlite)
     arp_target_defaults(arp_front_process_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_process COMMAND arp_front_process_check)
     set_tests_properties(front_process PROPERTIES TIMEOUT 90)
@@ -444,14 +451,15 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             arp_db
             arp_rtdb
             arp_core
+            arp_core_runtime
     )
-    add_dependencies(arp_front_dispatch_check arp_rtdbmng arp_scada arp_db_sqlite)
+    add_dependencies(arp_front_dispatch_check arp_service arp_mod_rtdbmng arp_mod_scada arp_db_sqlite)
     target_compile_definitions(arp_front_dispatch_check
         PRIVATE
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
-            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_rtdbmng>"
-            ARP_FRONT_SCADA_PATH="$<TARGET_FILE:arp_scada>"
+            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_mod_rtdbmng>"
+            ARP_FRONT_SCADA_PATH="$<TARGET_FILE:arp_mod_scada>"
             ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
             ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
             ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_dispatch_fixture.sql"
@@ -469,13 +477,14 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             arp_db
             arp_rtdb
             arp_core
+            arp_core_runtime
     )
-    add_dependencies(arp_front_reload_check arp_rtdbmng arp_db_sqlite)
+    add_dependencies(arp_front_reload_check arp_service arp_mod_rtdbmng arp_db_sqlite)
     target_compile_definitions(arp_front_reload_check
         PRIVATE
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
-            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_rtdbmng>"
+            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_mod_rtdbmng>"
             ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
             ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
             ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_synthetic_fixture.sql"
@@ -483,10 +492,33 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     arp_target_defaults(arp_front_reload_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_reload COMMAND arp_front_reload_check)
     set_tests_properties(front_reload PROPERTIES TIMEOUT 90)
+
+    # IEC 61850 端到端自检：无端口 61850 装置发现与 IEDNameReplace、A/B 双网独立 8 步 RCB 使能、
+    # 防 GI SOE 风暴 + Dbpos 4 态 + 13 位品质 + 双网 SOE 去重、EntryID 原子落盘续传、
+    # SBOw/Direct/LastApplError 控制、双网容灾与全断置 IV、报文监视逐字段解析。ctest 名 front_iec61850。
+    add_executable(arp_front_iec61850_check tests/iec61850_check.cpp)
+    target_link_libraries(arp_front_iec61850_check
+        PRIVATE
+            arp_front_io
+            arp_config
+            arp_db
+            arp_rtdb
+            arp_core
+    )
+    add_dependencies(arp_front_iec61850_check arp_db_sqlite)
+    target_compile_definitions(arp_front_iec61850_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+            ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
+            ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
+    )
+    arp_target_defaults(arp_front_iec61850_check EXTRA_WARNINGS -Werror)
+    add_test(NAME front_iec61850 COMMAND arp_front_iec61850_check)
+    set_tests_properties(front_iec61850 PROPERTIES TIMEOUT 60)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。
-target_link_libraries(arp_front PRIVATE arp_core)
 foreach(front_check arp_front_loopback_check arp_front_process_check arp_front_control_check arp_front_config_check)
     if(TARGET ${front_check})
         target_link_libraries(${front_check} PRIVATE arp_core)

@@ -1,6 +1,8 @@
 #ifndef ARP_WF_WF_CONFIG_H
 #define ARP_WF_WF_CONFIG_H
 
+#include "arp/wf/export.h"
+
 #include "arp/model/primary_equipment.h"
 #include "arp/model/signal_calc.h"
 #include "sysinfo_types.h"
@@ -32,7 +34,7 @@ struct WfTables {
 };
 
 // 装好索引的五防配置。只读，一次装载多处共用（校验器、开票、执行）。
-class WfConfig {
+class ARP_WF_EXPORT WfConfig {
 public:
     WfConfig();
     explicit WfConfig(const WfTables &tables);

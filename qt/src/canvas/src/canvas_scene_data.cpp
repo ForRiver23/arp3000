@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 22;
+const quint32 CanvasSceneData::kFormatVersion = 23;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -317,6 +317,10 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
                 readTableStyle(stream, &element.table);
             }
         }
+        // 第 23 版加图片元件导入的图片；之前只存文件名，文件不在就画占位框。
+        if (version >= 23) {
+            stream >> element.style.imageData;
+        }
         elements_.append(element);
     }
 
@@ -439,6 +443,7 @@ QByteArray CanvasSceneData::toQtContent() const
         if (hasTable) {
             writeTableStyle(stream, element.table);
         }
+        stream << element.style.imageData;
     }
 
     stream << static_cast<qint32>(wires_.size());

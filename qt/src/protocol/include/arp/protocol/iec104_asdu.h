@@ -1,6 +1,8 @@
 #ifndef ARP_PROTOCOL_IEC104_ASDU_H
 #define ARP_PROTOCOL_IEC104_ASDU_H
 
+#include "arp/protocol/export.h"
+
 #include "arp/protocol/types.h"
 
 #include <QtCore/QByteArray>
@@ -82,7 +84,7 @@ const int kIec104MaxAsdu = 249;
 const int kIec104MaxObjects = 127;
 
 // ASDU 的数据单元标识部分。
-struct Iec104AsduHeader {
+struct ARP_PROTOCOL_EXPORT Iec104AsduHeader {
     int typeId;
     quint8 vsq;
     int count;  // VSQ 低 7 位：信息体（或 SQ=1 时信息元素）个数
@@ -97,7 +99,7 @@ struct Iec104AsduHeader {
 };
 
 // 一个信息体。按类型只有部分字段有效，由 has* 标出。
-struct Iec104Object {
+struct ARP_PROTOCOL_EXPORT Iec104Object {
     quint32 pointId;  // 信息体地址
     quint8 infoByte;  // SIQ、DIQ、QDS、BCR 的顺序号字节、SCO、DCO、RCO、QOS、QOI、QCC、COI、QRP
     bool hasInfoByte;
@@ -116,25 +118,25 @@ struct Iec104Object {
 };
 
 // 类型的信息元素长度（不含 3 字节信息体地址）。不认识的类型返回 -1。
-int iec104ElementSize(int typeId);
+ARP_PROTOCOL_EXPORT int iec104ElementSize(int typeId);
 // 类型的信息元素里是否带 CP56Time2a。
-bool iec104HasCp56(int typeId);
+ARP_PROTOCOL_EXPORT bool iec104HasCp56(int typeId);
 // 控制方向的命令类型（45..64）。
-bool iec104IsCommand(int typeId);
+ARP_PROTOCOL_EXPORT bool iec104IsCommand(int typeId);
 
 // 解码一个 ASDU 的全部信息体：按 VSQ 的数目与 SQ 位逐个取出。timeSpec 指定 CP56Time2a 的时基
 // （Qt::UTC 或 Qt::LocalTime）。header 总会尽量填好。返回 SessionOk；长度与数目不符时为
 // SessionBadLength，类型不认识时为 SessionUnexpected（此时 objects 为空）。时标字段不合法不算错，
 // 只把该信息体的 hasTime 置假、timeInvalid 置真，值照常给出。
-SessionError decodeIec104Asdu(const quint8* data, int size, Qt::TimeSpec timeSpec,
+ARP_PROTOCOL_EXPORT SessionError decodeIec104Asdu(const quint8* data, int size, Qt::TimeSpec timeSpec,
                               Iec104AsduHeader* header, QVector<Iec104Object>* objects);
 
 // 按类型把一个信息体的信息元素（不含地址）追加到 out。
-SessionError appendIec104Element(int typeId, const Iec104Object& object, Qt::TimeSpec timeSpec,
+ARP_PROTOCOL_EXPORT SessionError appendIec104Element(int typeId, const Iec104Object& object, Qt::TimeSpec timeSpec,
                                  QByteArray* out);
 
 // 组一个多信息体的 ASDU。SQ=0 时每个信息体带地址；SQ=1 时只写第一个地址，之后的地址必须逐个加 1。
-class Iec104AsduBuilder {
+class ARP_PROTOCOL_EXPORT Iec104AsduBuilder {
 public:
     Iec104AsduBuilder(int typeId, quint8 cot, quint16 commonAddress, bool sequence,
                       Qt::TimeSpec timeSpec, quint8 originator = 0);

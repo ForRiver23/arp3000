@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_HISTORY_AGGREGATE_H
 #define ARP_HISSTORE_HISTORY_AGGREGATE_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/hisstore/history_point.h"
 
 #include <QList>
@@ -27,7 +29,7 @@ struct TimeInterval {
  * 时间取该值第一次出现的区间起点；平均是时间加权平均，即 ∑(v·Δt) / ∑Δt，只对可用时间求和。
  * 首：区间起点 t1 处的值；末：区间终点 t2 之前最后一段的值。
  */
-struct HistoryAggregate {
+struct ARP_HISSTORE_QUERY_EXPORT HistoryAggregate {
     bool hasValue;
     double maxValue;
     double minValue;
@@ -50,7 +52,7 @@ struct HistoryAggregate {
  * 无数据和品质不可用都算不可用。同一时刻有多个点时，最后一个生效。
  * 不可用区间相邻时合并。
  */
-HistoryAggregate aggregatePoints(const QList<HistoryPoint> &points, qint64 t1, qint64 t2,
+ARP_HISSTORE_QUERY_EXPORT HistoryAggregate aggregatePoints(const QList<HistoryPoint> &points, qint64 t1, qint64 t2,
                                  QList<TimeInterval> *invalid);
 
 } // namespace hisstore

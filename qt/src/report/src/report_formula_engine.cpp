@@ -23,6 +23,7 @@ ReportFormulaEngine::ReportFormulaEngine(FormulaCellSource *cells)
     : m_cells(cells)
     , m_engine(new calc::Engine)
 {
+    m_engine->setAllowTextResult(true);
 }
 
 ReportFormulaEngine::~ReportFormulaEngine()

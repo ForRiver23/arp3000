@@ -36,6 +36,7 @@
 #include <QTextStream>
 
 #include "arp/core/cli.h"
+#include "arp/core/service_launch.h"
 #include "arp/core/text.h"
 #include "arp/launcher/config.h"
 #include "arp/launcher/launcher.h"
@@ -126,7 +127,7 @@ QString frontIni(quint16 portA, quint16 portB) {
     const QString loopback = QStringLiteral("127.0.0.1");
     QStringList lines;
     lines << QStringLiteral("[CFGCOMMPORT.1]") << QStringLiteral("PORTID=1")
-          << QStringLiteral("PORTPROTOCOLID=104") << QStringLiteral("PORTTYPE=2")
+          << QStringLiteral("PORTPROTOCOLID=104") << QStringLiteral("PORTTYPE=6")
           << QStringLiteral("IFOPENED=1") << QStringLiteral("PARANETPORT=%1").arg(portA)
           << QStringLiteral("PARANETADDR=%1").arg(loopback)
           << QStringLiteral("PARANETADDRB=%1").arg(loopback) << QStringLiteral("DOUBLENET=1")
@@ -253,20 +254,24 @@ int runFlow(const Paths &paths, Tally *tally) {
     // 3. 启动配置：四个进程。路径用相对 workdir（临时目录）的写法，不含空格。
     step(QStringLiteral("写 launcher.ini，按依赖拉起进程"));
     const qint64 clockStart = QDateTime(QDate(2026, 11, 9), QTime(23, 50, 0)).toMSecsSinceEpoch();
+    const auto targetLine = [](const QString &path) {
+        return arp::core::isServiceModulePath(path) ? QStringLiteral("module=%1").arg(path)
+                                                    : QStringLiteral("program=%1").arg(path);
+    };
     QStringList ini;
     ini << QStringLiteral("[launcher]") << QStringLiteral("log_dir=logs")
         << QStringLiteral("workdir=.") << QStringLiteral("stop_timeout_ms=3000")
         << QStringLiteral("backoff_base_ms=500") << QStringLiteral("backoff_max_ms=4000")
         << QStringLiteral("restart_window_ms=600000")
         << QStringLiteral("status_name=%1").arg(socketName) << QStringLiteral("[arp_rtdbmng]")
-        << QStringLiteral("program=%1").arg(paths.rtdbExe)
+        << targetLine(paths.rtdbExe)
         << QStringLiteral("args=--instance %1 --analog 16 --digital 16").arg(instance)
         << QStringLiteral("ready_ms=1000") << QStringLiteral("restart_limit=2")
-        << QStringLiteral("[arp_front]") << QStringLiteral("program=%1").arg(paths.frontExe)
+        << QStringLiteral("[arp_front]") << targetLine(paths.frontExe)
         << QStringLiteral("args=--instance %1 --config front.ini").arg(instance)
         << QStringLiteral("depends=arp_rtdbmng") << QStringLiteral("ready_ms=1500")
         << QStringLiteral("restart_limit=2") << QStringLiteral("[arp_hisstore]")
-        << QStringLiteral("program=%1").arg(paths.hisstoreExe)
+        << targetLine(paths.hisstoreExe)
         << QStringLiteral(
                "args=--instance %1 --db-config database.ini --tick-ms 200 "
                "--flush-ms 1000 --clock-start-ms %2 --clock-scale 1000")
@@ -275,7 +280,7 @@ int runFlow(const Paths &paths, Tally *tally) {
         << QStringLiteral("depends=arp_rtdbmng") << QStringLiteral("ready_ms=1000")
         << QStringLiteral("restart_limit=2")
         << QStringLiteral("[%1]").arg(QLatin1String(kScadaName))
-        << QStringLiteral("program=%1").arg(paths.scadaExe)
+        << targetLine(paths.scadaExe)
         << QStringLiteral("args=--instance %1 --db-config database.ini").arg(instance)
         << QStringLiteral("depends=arp_rtdbmng,arp_front") << QStringLiteral("ready_ms=1000")
         << QStringLiteral("restart_limit=2");
@@ -283,10 +288,11 @@ int runFlow(const Paths &paths, Tally *tally) {
         writeText(launcherIniPath, ini.join(QStringLiteral("\n")) + QStringLiteral("\n"));
     expect(tally, launcherIniWritten, QStringLiteral("写出 launcher.ini"));
 
+    const QStringList searchDirs(QCoreApplication::applicationDirPath());
     arp::launcher::LauncherConfig config;
     QStringList problems;
     arp::launcher::loadConfig(launcherIniPath, &config, &problems);
-    problems += arp::launcher::checkConfig(config, QStringList(), false);
+    problems += arp::launcher::checkConfig(config, searchDirs, true);
     expect(tally, problems.isEmpty(),
            QStringLiteral("launcher.ini 读出并通过检查 ") + problems.join(QStringLiteral("; ")));
     if (!problems.isEmpty()) {
@@ -295,7 +301,7 @@ int runFlow(const Paths &paths, Tally *tally) {
         return 1;
     }
 
-    arp::launcher::Launcher launcher(config, QStringList());
+    arp::launcher::Launcher launcher(config, searchDirs);
     arp::launcher::StatusServer status(&launcher);
     expect(tally, status.listen(socketName, &error), QStringLiteral("状态套接字监听 ") + error);
     expect(tally, launcher.start(&error), QStringLiteral("引擎启动 ") + error);

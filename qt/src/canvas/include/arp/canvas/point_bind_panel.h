@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_POINT_BIND_PANEL_H
 #define ARP_CANVAS_POINT_BIND_PANEL_H
 
+#include "arp/canvas/export.h"
+
 #include "signal_point_records.h"
 
 #include <QAbstractTableModel>
@@ -25,7 +27,7 @@ enum class PickerHeaderMode {
     Status
 };
 
-class PointPickerModel : public QAbstractTableModel {
+class ARP_CANVAS_EXPORT PointPickerModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:
@@ -72,7 +74,7 @@ private:
     QList<StatusColumnRow> status_;
 };
 
-class PointBindPanel : public QWidget {
+class ARP_CANVAS_EXPORT PointBindPanel : public QWidget {
     Q_OBJECT
 
 public:

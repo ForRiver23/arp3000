@@ -15,6 +15,7 @@
 // 总时限 90 秒。
 
 #include "arp/core/process_stop.h"
+#include "arp/core/service_launch.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/quality.h"
 
@@ -277,7 +278,10 @@ bool startChild(QProcess *child, const QString &program, const QStringList &args
 {
     child->setProcessChannelMode(QProcess::MergedChannels);
     arp::core::prepareGracefulStop(child);
-    child->start(program, args);
+    QString launchProg;
+    QStringList launchArgs;
+    arp::core::resolveServiceLaunch(program, args, &launchProg, &launchArgs);
+    child->start(launchProg, launchArgs);
     if (!child->waitForStarted(kStartTimeoutMs)
         || !waitForToken(child, "ARP_READY", output, kStartTimeoutMs)) {
         std::fprintf(stderr, "%s: %s did not become ready\n%s", kProgramName, what,

@@ -16,13 +16,14 @@ function(arp_calc_use_cxx11 target_name)
 endfunction()
 
 # 计算引擎：Lua 5.4 沙箱、公共函数库、Excel 公式翻译、计算量接口。只依赖 Qt Core 和 arp_lua。
-add_library(arp_calc STATIC
+add_library(arp_calc SHARED
     src/calculation_program.cpp
     src/engine.cpp
     src/excel_translator.cpp
     src/library_source.cpp
     src/library_source.h
     src/value.cpp
+    include/arp/calc/export.h
     include/arp/calc/calculation_program.h
     include/arp/calc/engine.h
     include/arp/calc/excel_translator.h
@@ -31,6 +32,7 @@ add_library(arp_calc STATIC
 target_include_directories(arp_calc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(arp_calc PUBLIC Qt5::Core PRIVATE arp_lua)
 arp_calc_use_cxx11(arp_calc)
+arp_shared_export(arp_calc ARP_CALC)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

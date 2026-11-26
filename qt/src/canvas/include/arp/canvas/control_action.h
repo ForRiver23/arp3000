@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CONTROL_ACTION_H
 #define ARP_CANVAS_CONTROL_ACTION_H
 
+#include "arp/canvas/export.h"
+
 #include <QList>
 #include <QString>
 
@@ -27,15 +29,15 @@ enum class SystemFunction {
     StationClearFlash = 7,  // 全站清闪：全站的变位全部确认（变位告警一并确认）
 };
 
-QList<SystemFunction> systemFunctions();
-QString systemFunctionTitle(SystemFunction function);
-QString controlLinkTitle(ControlLink link);
+ARP_CANVAS_EXPORT QList<SystemFunction> systemFunctions();
+ARP_CANVAS_EXPORT QString systemFunctionTitle(SystemFunction function);
+ARP_CANVAS_EXPORT QString controlLinkTitle(ControlLink link);
 
 /* 图元的连接类型和系统量；不是控件（按钮）时是不连接。没设类型、但设了跳转画面的是画面跳转。 */
-ControlLink controlLinkOf(const CanvasElement &element);
-SystemFunction systemFunctionOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT ControlLink controlLinkOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT SystemFunction systemFunctionOf(const CanvasElement &element);
 /* 只显示、点了没有动作的系统量（系统时间、遥控性质）。 */
-bool systemFunctionShowsText(SystemFunction function);
+ARP_CANVAS_EXPORT bool systemFunctionShowsText(SystemFunction function);
 
 }  // namespace canvas
 }  // namespace arp

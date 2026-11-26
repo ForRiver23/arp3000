@@ -1,0 +1,14 @@
+#ifndef ARP_STUDIO_CORE_EXPORT_H
+#define ARP_STUDIO_CORE_EXPORT_H
+
+#include <QtGlobal>
+
+#if defined(ARP_STUDIO_CORE_BUILD)
+#  define ARP_STUDIO_CORE_EXPORT Q_DECL_EXPORT
+#elif defined(ARP_STUDIO_CORE_SHARED)
+#  define ARP_STUDIO_CORE_EXPORT Q_DECL_IMPORT
+#else
+#  define ARP_STUDIO_CORE_EXPORT
+#endif
+
+#endif  // ARP_STUDIO_CORE_EXPORT_H

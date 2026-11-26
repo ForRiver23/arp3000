@@ -35,9 +35,9 @@ qint64 msecOf(qint64 timeMs)
     return timeMs % 1000;
 }
 
-bool limitOn(double limit, double death)
+bool alarmMaskOn(qint64 mask, int bit)
 {
-    return limit != 0.0 || death != 0.0;
+    return (mask & bit) != 0;
 }
 
 double limitOf(const RtAnalog& row, int zone)
@@ -60,16 +60,16 @@ double limitOf(const RtAnalog& row, int zone)
 
 int rawZone(const RtAnalog& row, double value)
 {
-    if (limitOn(row.ALARMHITOP, row.ALARMHITOPDEATH) && value >= row.ALARMHITOP) {
+    if (alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::HiTop) && value >= row.ALARMHITOP) {
         return break_limit::HiTop;
     }
-    if (limitOn(row.ALARMLOWBOTTOM, row.ALARMLOWBOTTOMDEATH) && value <= row.ALARMLOWBOTTOM) {
+    if (alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::LowBottom) && value <= row.ALARMLOWBOTTOM) {
         return break_limit::LowBottom;
     }
-    if (limitOn(row.ALARMTOP, row.ALARMTOPDEATH) && value >= row.ALARMTOP) {
+    if (alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::Top) && value >= row.ALARMTOP) {
         return break_limit::Top;
     }
-    if (limitOn(row.ALARMBOTTOM, row.ALARMBOTTOMDEATH) && value <= row.ALARMBOTTOM) {
+    if (alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::Bottom) && value <= row.ALARMBOTTOM) {
         return break_limit::Bottom;
     }
     return break_limit::Normal;
@@ -78,19 +78,27 @@ int rawZone(const RtAnalog& row, double value)
 int stableZone(const RtAnalog& row, double value, qint64 previous)
 {
     const int zone = rawZone(row, value);
-    if (previous == break_limit::HiTop && row.ALARMHITOPDEATH > 0.0 && value < row.ALARMHITOP
+    if (previous == break_limit::HiTop
+        && alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::HiTop)
+        && row.ALARMHITOPDEATH > 0.0 && value < row.ALARMHITOP
         && value >= row.ALARMHITOP - row.ALARMHITOPDEATH) {
         return break_limit::HiTop;
     }
-    if (previous == break_limit::Top && zone != break_limit::HiTop && row.ALARMTOPDEATH > 0.0
+    if (previous == break_limit::Top && zone != break_limit::HiTop
+        && alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::Top)
+        && row.ALARMTOPDEATH > 0.0
         && value < row.ALARMTOP && value >= row.ALARMTOP - row.ALARMTOPDEATH) {
         return break_limit::Top;
     }
-    if (previous == break_limit::LowBottom && row.ALARMLOWBOTTOMDEATH > 0.0 && value > row.ALARMLOWBOTTOM
+    if (previous == break_limit::LowBottom
+        && alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::LowBottom)
+        && row.ALARMLOWBOTTOMDEATH > 0.0 && value > row.ALARMLOWBOTTOM
         && value <= row.ALARMLOWBOTTOM + row.ALARMLOWBOTTOMDEATH) {
         return break_limit::LowBottom;
     }
-    if (previous == break_limit::Bottom && zone != break_limit::LowBottom && row.ALARMBOTTOMDEATH > 0.0
+    if (previous == break_limit::Bottom && zone != break_limit::LowBottom
+        && alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::Bottom)
+        && row.ALARMBOTTOMDEATH > 0.0
         && value > row.ALARMBOTTOM && value <= row.ALARMBOTTOM + row.ALARMBOTTOMDEATH) {
         return break_limit::Bottom;
     }
@@ -630,11 +638,22 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
         return out;
     }
 
-    if (slot.seen && row.REALVALUE == sample.REALVALUE) {
+    // 单点遥信极性取反（RTDIGITAL.PROPERTY 0x20）：只对现场原始采集值反转，人工置数不反转。
+    qint64 value = sample.REALVALUE;
+    if (row.TYPE == 0 && (row.PROPERTY & signal_property::Reverse) != 0
+        && (row.STATUS & quality::Substituted) == 0) {
+        if (value == yx_value::Open) {
+            value = yx_value::Close;
+        } else if (value == yx_value::Close) {
+            value = yx_value::Open;
+        }
+    }
+
+    if (slot.seen && row.REALVALUE == value) {
         slot.debounceOn = false;
         row.CURRENTTIMETAG = when;
         if (sample.soe) {
-            acceptDigital(slot, sample.REALVALUE, when, true, &out.cos, &out.soe, &out.valueChanged);
+            acceptDigital(slot, value, when, true, &out.cos, &out.soe, &out.valueChanged);
         }
         out.row = row;
         scheduleDigital(id, slot);
@@ -643,16 +662,16 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
     }
 
     qint64 keepSec = 0;
-    if (slot.seen && row.REALVALUE == yx_value::Close && sample.REALVALUE != yx_value::Close) {
+    if (slot.seen && row.REALVALUE == yx_value::Close && value != yx_value::Close) {
         keepSec = row.KEEPFROMCLOSETOOTHER;
-    } else if (slot.seen && row.REALVALUE == yx_value::Open && sample.REALVALUE != yx_value::Open) {
+    } else if (slot.seen && row.REALVALUE == yx_value::Open && value != yx_value::Open) {
         keepSec = row.KEEPFROMOPENTOOTHER;
     }
     const qint64 keepMs = secondsToMs(keepSec);
     if (keepMs > 0) {
-        if (!slot.debounceOn || slot.debounceValue != sample.REALVALUE) {
+        if (!slot.debounceOn || slot.debounceValue != value) {
             slot.debounceOn = true;
-            slot.debounceValue = sample.REALVALUE;
+            slot.debounceValue = value;
             slot.debounceTimeMs = when;
             slot.debounceDeadlineMs = when + keepMs;
             slot.debounceSoe = sample.soe;
@@ -674,7 +693,7 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
         slot.debounceOn = false;
     }
 
-    acceptDigital(slot, sample.REALVALUE, when, sample.soe, &out.cos, &out.soe, &out.valueChanged);
+    acceptDigital(slot, value, when, sample.soe, &out.cos, &out.soe, &out.valueChanged);
     out.row = slot.row;
     scheduleDigital(id, slot);
     reschedule();
@@ -871,7 +890,8 @@ AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSam
     }
     row.CURRENTTIMETAG = when;
 
-    if (changed && row.ALARMAVAILBLE != 0 && !quality::suppressesAlarm(row.STATUS) && row.ALARMCHANGEVALUE > 0.0
+    if (changed && alarmMaskOn(row.ALARMAVAILBLE, analog_alarm_mask::Change)
+        && !quality::suppressesAlarm(row.STATUS) && row.ALARMCHANGEVALUE > 0.0
         && std::fabs(row.DVALUE) >= row.ALARMCHANGEVALUE) {
         row.ABNORMALTIMES += 1;
         out.limits.append(makeLimit(slot, break_limit::Change, when, 0, 0, row.DVALUE, 0));

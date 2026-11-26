@@ -67,7 +67,12 @@ void Metrics::applyFont(QApplication *app)
     }
     QFont font(fontFamily());
     font.setPointSize(bodyPointSize());
-    font.setStyleHint(QFont::SansSerif, QFont::PreferAntialias);
+    // 灰度抗锯齿、只在竖直方向对齐像素（用户 2026-11-25「文字撕裂」「毛边过重」）：Windows 缺省的
+    // ClearType 按彩色子像素画，150% 这类非整数缩放下字边发红发蓝、笔画粗细不匀；只做竖直对齐时
+    // Qt 改用 DirectWrite 画字，横笔对齐像素、字形不被硬拉，中文笔画匀称。
+    font.setStyleHint(QFont::SansSerif,
+                      QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    font.setHintingPreference(QFont::PreferVerticalHinting);
     app->setFont(font);
 }
 

@@ -1,6 +1,8 @@
 #ifndef ARP_PROTOCOL_CAN_SESSION_H
 #define ARP_PROTOCOL_CAN_SESSION_H
 
+#include "arp/protocol/export.h"
+
 #include "arp/protocol/session.h"
 
 namespace arp {
@@ -10,7 +12,7 @@ namespace protocol {
 // 速率由 PARACANSPEED 带出，不写入标识。
 // 会话字节：0xCA | flags | 标识 4 字节大端 | dlc | data[dlc]
 // flags bit0 = IDE，bit1 = RTR。这是端口上的帧映像，不是新的协议表。
-struct CanFrame {
+struct ARP_PROTOCOL_EXPORT CanFrame {
     quint32 identifier;
     bool extended;
     bool remote;
@@ -25,7 +27,7 @@ struct CanFrame {
     CanFrame();
 };
 
-class CanSession : public Session {
+class ARP_PROTOCOL_EXPORT CanSession : public Session {
 public:
     explicit CanSession(const ProtocolName& name);
 
