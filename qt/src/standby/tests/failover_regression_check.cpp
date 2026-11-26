@@ -6,16 +6,19 @@
 //   4. 节点配置本地 JSON 缓存（node_config.h）落盘与回退装载（不含口令）；
 //   5. StateRelay 在 !rolesResolved 时立刻回拒备机遥控、收敛瞬间不吞指令。
 
+#include "event_sync.h"
 #include "node_config.h"
 #include "standby_pair_node.h"
 #include "state_relay.h"
 
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
+#include "arp/db/database.h"
 #include "arp/netbus/net_bus.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QCoreApplication>
+#include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -469,6 +472,157 @@ void testConfigCacheAndStateRelay(const QString &dir, const QString &suffix)
     db.close();
 }
 
+bool createSqliteEventDb(const QString &iniPath, const QString &dbPath, const QString &driverPath,
+                         const QString &schemaPath)
+{
+    QFile ini(iniPath);
+    if (!ini.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    ini.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                  .arg(driverPath, dbPath)
+                  .toUtf8());
+    ini.close();
+    arp::db::Database db;
+    QString err;
+    int stmts = 0;
+    if (!db.loadFromIni(iniPath, &err) || !db.open(&err)
+        || !db.execScript(schemaPath, &stmts, &err)) {
+        return false;
+    }
+    db.close();
+    return true;
+}
+
+void testEventSyncCollision(const QString &dir, const QString &driverPath,
+                            const QString &schemaPath)
+{
+    if (driverPath.isEmpty() || schemaPath.isEmpty()) {
+        return;
+    }
+    const QString iniA = QDir(dir).filePath(QStringLiteral("ev_a.ini"));
+    const QString dbPathA = QDir(dir).filePath(QStringLiteral("ev_a.sqlite"));
+    const QString iniB = QDir(dir).filePath(QStringLiteral("ev_b.ini"));
+    const QString dbPathB = QDir(dir).filePath(QStringLiteral("ev_b.sqlite"));
+    expect(createSqliteEventDb(iniA, dbPathA, driverPath, schemaPath)
+               && createSqliteEventDb(iniB, dbPathB, driverPath, schemaPath),
+           "event-collision: initialized pair SQLite databases");
+
+    arp::db::Database dbA;
+    arp::db::Database dbB;
+    QString err;
+    expect(dbA.loadFromIni(iniA, &err) && dbA.open(&err) && dbB.loadFromIni(iniB, &err)
+               && dbB.open(&err),
+           "event-collision: opened pair SQLite databases");
+
+    // 模拟双主期间两边都产生了 LOCALID=1，但 YXID 与 STARTTIME 不同；A 还有 LOCALID=2。
+    expect(dbA.exec(QStringLiteral(
+               "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"YXID\", \"YXNAME\", "
+               "\"OLDVALUE\", \"NEWVALUE\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\") "
+               "VALUES (1, 0, 101, 'A_EV1', 0, 1, '2026-06-01 10:00:00', 0, 1, 0)"), &err)
+               && dbA.exec(QStringLiteral(
+                   "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"YXID\", \"YXNAME\", "
+                   "\"OLDVALUE\", \"NEWVALUE\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\") "
+                   "VALUES (2, 0, 102, 'A_EV2', 0, 1, '2026-06-01 10:00:02', 0, 1, 0)"), &err),
+           "event-collision: seeded A rows (LOCALID 1=YX101, 2=YX102)");
+    expect(dbB.exec(QStringLiteral(
+               "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"YXID\", \"YXNAME\", "
+               "\"OLDVALUE\", \"NEWVALUE\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\") "
+               "VALUES (1, 0, 202, 'B_EV1', 0, 1, '2026-06-01 10:00:05', 0, 1, 0)"), &err),
+           "event-collision: seeded B colliding row (LOCALID 1=YX202)");
+
+    arp::netbus::NetBus busA;
+    arp::netbus::NetBus busB;
+    const QString proc = QStringLiteral("ev_collision");
+    busA.registerProcess(proc, arp::netbus::kBusTcp);
+    busB.registerProcess(proc, arp::netbus::kBusTcp);
+
+    arp::standby::EventSync syncA;
+    arp::standby::EventSync syncB;
+    syncA.configure(&dbA, iniA);
+    syncB.configure(&dbB, iniB);
+
+    // 令 syncA 收到 peerMax=0 的报告（模拟 B 在本地写 1 号前已报过 0），触发 syncA 发 LOCALID=1,2 给 B。
+    syncA.tick(100, true, &busA, proc);
+    syncB.tick(100, true, &busB, proc);
+    arp::netbus::Message msg;
+    while (busA.receive(proc, &msg)) {
+    }
+    while (busB.receive(proc, &msg)) {
+    }
+    QByteArray reportZero;
+    reportZero.append(arp::standby::EventSync::kPrefix);
+    reportZero.append('V');
+    {
+        QDataStream out(&reportZero, QIODevice::Append);
+        out.setVersion(QDataStream::Qt_5_6);
+        for (int t = 0; t < arp::standby::kEventTableCount; ++t) {
+            out << static_cast<qint64>(0);
+        }
+    }
+    syncA.handleMessage(reportZero, 200, &busA, proc);
+
+    QByteArray capturedRowsPayload;
+    while (busA.receive(proc, &msg)) {
+        if (msg.payload.size() >= 2 && msg.payload.at(0) == arp::standby::EventSync::kPrefix
+            && msg.payload.at(1) == 'R') {
+            capturedRowsPayload = msg.payload;
+        }
+        syncB.handleMessage(msg.payload, 250, &busB, proc);
+    }
+    expect(!capturedRowsPayload.isEmpty(), "event-collision: captured rows packet from A");
+
+    QList<arp::DbRow> rowsB;
+    expect(dbB.queryRows(QStringLiteral(
+               "SELECT \"LOCALID\", \"YXID\" FROM \"HTCOSLOG\" ORDER BY \"LOCALID\""),
+               QList<arp::DbParam>(), &rowsB, &err),
+           "event-collision: queried B HTCOSLOG after collision merge");
+    bool has202 = false;
+    bool has102 = false;
+    bool has101 = false;
+    for (int i = 0; i < rowsB.size(); ++i) {
+        if (rowsB.at(i).size() >= 2) {
+            const qint64 yx = rowsB.at(i).at(1).toInteger();
+            if (yx == 202) has202 = true;
+            if (yx == 102) has102 = true;
+            if (yx == 101) has101 = true;
+        }
+    }
+    expect(rowsB.size() == 3 && has202 && has102 && has101,
+           "event-collision: colliding LOCALID=1 preserved via reallocation (zero lost events)");
+
+    // 再次重放同一份 R 报文给 syncB：相同指纹的 LOCALID=2 跳过，已有事件不重复丢失。
+    // 注：LOCALID=1 处仍是 YX202，先验证非冲突的 LOCALID=2 重放时跳过计数增加。
+    const quint64 skippedBefore = syncB.stats().rowsSkipped;
+    QByteArray replayPayload;
+    // 用 syncA 从 LOCALID=1 之后再发一次（仅含 LOCALID=2，与 B 的 LOCALID=2 完全一致）。
+    QByteArray reportOne;
+    reportOne.append(arp::standby::EventSync::kPrefix);
+    reportOne.append('V');
+    {
+        QDataStream out(&reportOne, QIODevice::Append);
+        out.setVersion(QDataStream::Qt_5_6);
+        for (int t = 0; t < arp::standby::kEventTableCount; ++t) {
+            out << static_cast<qint64>(1);
+        }
+    }
+    syncA.handleMessage(reportOne, 1000, &busA, proc);
+    while (busA.receive(proc, &msg)) {
+        if (msg.payload.size() >= 2 && msg.payload.at(1) == 'R') {
+            replayPayload = msg.payload;
+        }
+    }
+    expect(!replayPayload.isEmpty(), "event-collision: generated identical-row replay packet");
+    syncB.handleMessage(replayPayload, 1050, &busB, proc);
+    rowsB.clear();
+    dbB.queryRows(QStringLiteral("SELECT COUNT(*) FROM \"HTCOSLOG\""), QList<arp::DbParam>(), &rowsB, &err);
+    expect(!rowsB.isEmpty() && rowsB.first().first().toInteger() == 3
+               && syncB.stats().rowsSkipped > skippedBefore,
+           "event-collision: identical replay skipped cleanly without duplicating rows");
+    dbA.close();
+    dbB.close();
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -482,10 +636,21 @@ int main(int argc, char *argv[])
         arp::standby::StandbyPairNode node(options);
         return node.run();
     }
-    arp::core::Cli cli(kProgram, "用法：arp_standby_failover_regression_check [选项]");
-    int exitCode = arp::core::kExitOk;
-    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
-        return exitCode;
+    QString driverPath;
+    QString schemaPath;
+    for (int i = 1; i < args.size(); ++i) {
+        if (args.at(i) == QLatin1String("--driver") && i + 1 < args.size()) {
+            driverPath = args.at(++i);
+        } else if (args.at(i) == QLatin1String("--schema") && i + 1 < args.size()) {
+            schemaPath = args.at(++i);
+        } else if (args.at(i) == QLatin1String("--help") || args.at(i) == QLatin1String("--version")
+                   || args.at(i) == QLatin1String("-v")) {
+            arp::core::Cli cli(kProgram,
+                               "用法：arp_standby_failover_regression_check [--driver <sqlite> --schema <sql>]");
+            int exitCode = arp::core::kExitOk;
+            cli.parse(argc, argv, &exitCode);
+            return exitCode;
+        }
     }
 
     QTemporaryDir dir;
@@ -500,6 +665,7 @@ int main(int argc, char *argv[])
     testUnidirectionalFirewall(dir.path(), suffix);
     testWitnessAndLeaseFailSafe(dir.path(), suffix);
     testConfigCacheAndStateRelay(dir.path(), suffix);
+    testEventSyncCollision(dir.path(), driverPath, schemaPath);
 
     std::printf("%s: %s (%d checks, %d failed)\n", kProgram,
                 g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);

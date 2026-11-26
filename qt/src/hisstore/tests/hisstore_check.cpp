@@ -633,6 +633,61 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
                 code = fail(error);
             } else if (!checkPurgeRun(db, hisstoreExe, hisArgs, &error)) {
                 code = fail(error);
+            } else {
+                // 双机备机静默核对：段头处于冗余备机态时，--redundant 模式不写库也不清理。
+                const QString standbyDbPath =
+                    QDir(tempDir.path()).filePath(QStringLiteral("hisstore_standby.sqlite"));
+                const QString standbyIniPath =
+                    QDir(tempDir.path()).filePath(QStringLiteral("hisstore_standby.ini"));
+                QFile standbyIni(standbyIniPath);
+                if (!standbyIni.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                    code = fail(QStringLiteral("无法写入备机临时配置"));
+                } else {
+                    standbyIni.write(
+                        QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                            .arg(driverPath, standbyDbPath)
+                            .toUtf8());
+                    standbyIni.close();
+                    arp::db::Database standbyDb;
+                    int stmts = 0;
+                    if (!standbyDb.loadFromIni(standbyIniPath, &error) || !standbyDb.open(&error)
+                        || !standbyDb.execScript(schemaPath, &stmts, &error)
+                        || !standbyDb.execScript(operateFixture, &stmts, &error)
+                        || !standbyDb.execScript(hisstoreFixture, &stmts, &error)) {
+                        code = fail(QStringLiteral("备机库初始化失败: %1").arg(error));
+                    } else {
+                        standbyDb.close();
+                        arp::rtdb::RtdbMng::instance().publishNodeRole(
+                            arp::rtdb::NodeRoleStandby, 1u,
+                            arp::rtdb::RtdbMng::monotonicNowMs(), true);
+                        const QStringList standbyArgs = QStringList()
+                            << QStringLiteral("--instance") << instance
+                            << QStringLiteral("--db-config") << standbyIniPath
+                            << QStringLiteral("--tick-ms") << QStringLiteral("50")
+                            << QStringLiteral("--flush-ms") << QStringLiteral("100")
+                            << QStringLiteral("--second-flush-ms") << QStringLiteral("100")
+                            << QStringLiteral("--clock-start-ms")
+                            << QString::number(localMs(2026, 11, 9, 23, 50, 0))
+                            << QStringLiteral("--clock-scale") << QStringLiteral("1000")
+                            << QStringLiteral("--redundant")
+                            << QStringLiteral("--run-for-ms") << QStringLiteral("400");
+                        QString standbyOut;
+                        QList<DbRow> countRows;
+                        if (!runToEnd(hisstoreExe, standbyArgs, &standbyOut, &error)) {
+                            code = fail(QStringLiteral("备机历史存储运行失败: %1").arg(error));
+                        } else if (!standbyDb.loadFromIni(standbyIniPath, &error)
+                                   || !standbyDb.open(&error)
+                                   || !standbyDb.queryRows(
+                                       QStringLiteral("SELECT COUNT(*) FROM \"HTDAYSTORE_DATA\""),
+                                       QList<DbParam>(), &countRows, &error)) {
+                            code = fail(QStringLiteral("查询备机历史表失败: %1").arg(error));
+                        } else if (countRows.isEmpty() || countRows.first().isEmpty()
+                                   || countRows.first().first().toInteger(-1) != 0) {
+                            code = fail(QStringLiteral("双机备机不应写入 HTDAYSTORE_DATA"));
+                        }
+                        standbyDb.close();
+                    }
+                }
             }
         }
         db.close();

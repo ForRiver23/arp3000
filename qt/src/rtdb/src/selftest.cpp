@@ -1101,6 +1101,74 @@ void testQueueWrapAndChunks()
     db.close();
 }
 
+// 队列满断面兜底写入（update*ImageFromField）：尊重人工态、保留 BREAKLIMIT/unacked、推进 overflowGeneration。
+void testOverflowFallback()
+{
+    RtdbMng &db = RtdbMng::instance();
+    Capacity cap = smallBatchCapacity();
+    cap.ycQueue = 1;
+    cap.yxQueue = 1;
+    cap.ymQueue = 1;
+    reopen(cap, "overflow fallback open");
+    expectEq(static_cast<long long>(db.overflowGeneration()), 0, "overflowGen starts at 0");
+
+    // 1. 遥测：非人工点更新值与品质并保留 BREAKLIMIT，人工置数点不被覆盖。
+    AnalogValue yc1 = makeYc(1, 10.0, 0, 100);
+    yc1.BREAKLIMIT = 2;
+    expectStatus(db.updateYcImage(yc1), kOk, "overflow fallback: seed yc1 with BREAKLIMIT");
+    AnalogValue yc2 = makeYc(2, 99.0, 0x20, 100);
+    expectStatus(db.setManualYc(yc2, arp::rtdb::ManualStateSet), kOk,
+                 "overflow fallback: set manual yc2");
+    AnalogValue yc1Field = makeYc(1, 15.5, 0x80, 200);
+    yc1Field.BREAKLIMIT = 0;
+    expectStatus(db.updateYcImageFromField(yc1Field), kOk,
+                 "overflow fallback: updateYcImageFromField non-manual");
+    AnalogValue yc2Field = makeYc(2, 12.0, 0x00, 200);
+    expectStatus(db.updateYcImageFromField(yc2Field), kOk,
+                 "overflow fallback: updateYcImageFromField manual");
+    AnalogValue outYc = AnalogValue::empty();
+    expectTrue(db.readYc(1, &outYc) && outYc.REALVALUE == 15.5 && outYc.STATUS == 0x80
+                   && outYc.BREAKLIMIT == 2,
+               "overflow fallback: yc1 image updated and BREAKLIMIT preserved");
+    expectTrue(db.readYc(2, &outYc) && outYc.REALVALUE == 99.0 && outYc.STATUS == 0x20,
+               "overflow fallback: manual yc2 protected from field fallback");
+    expectEq(static_cast<long long>(db.overflowGeneration()), 2,
+             "overflow fallback: overflowGen incremented");
+
+    // 2. 遥信：非人工点更新并保留 unacked，封锁点不受影响。
+    DigitalValue yx1 = makeYx(10, 1.0, 0, 100);
+    yx1.unacked = 1;
+    expectStatus(db.updateYxImage(yx1), kOk, "overflow fallback: seed yx1 unacked");
+    expectStatus(db.setManualYx(makeYx(11, 0.0, 0x10, 100), arp::rtdb::ManualStateBlocked), kOk,
+                 "overflow fallback: block yx11");
+    expectStatus(db.updateYxImageFromField(makeYx(10, 0.0, 0x80, 200)), kOk,
+                 "overflow fallback: updateYxImageFromField yx10");
+    expectStatus(db.updateYxImageFromField(makeYx(11, 1.0, 0x00, 200)), kOk,
+                 "overflow fallback: updateYxImageFromField blocked yx11");
+    DigitalValue outYx = DigitalValue::empty();
+    expectTrue(db.readYx(10, &outYx) && outYx.REALVALUE == 0.0 && outYx.STATUS == 0x80
+                   && outYx.unacked == 1,
+               "overflow fallback: yx10 updated and unacked preserved");
+    expectTrue(db.readYx(11, &outYx) && outYx.REALVALUE == 0.0 && outYx.STATUS == 0x10,
+               "overflow fallback: blocked yx11 protected");
+
+    // 3. 遥脉与显式 recordQueueOverflow。
+    PowerValue ym1 = PowerValue::empty();
+    ym1.YMSIGNALID = 50;
+    ym1.REALVALUE = 321.5;
+    ym1.STATUS = 0x80;
+    ym1.CURRENTTIMETAG = 300;
+    expectStatus(db.updatePowerImageFromField(ym1), kOk, "overflow fallback: power fallback");
+    PowerValue outYm = PowerValue::empty();
+    expectTrue(db.readPower(50, &outYm) && outYm.REALVALUE == 321.5 && outYm.STATUS == 0x80,
+               "overflow fallback: ym50 updated");
+    const std::uint32_t before = db.overflowGeneration();
+    db.recordQueueOverflow();
+    expectEq(static_cast<long long>(db.overflowGeneration()), static_cast<long long>(before + 1u),
+             "overflow fallback: recordQueueOverflow increments overflowGen");
+    db.close();
+}
+
 // 请求编号：不为 0，高 32 位是本进程号，接连取的不重复。
 void testRequestId()
 {
@@ -1138,6 +1206,7 @@ int main(int argc, char *argv[])
     testOtherBatches();
     testControlDownCursor();
     testQueueWrapAndChunks();
+    testOverflowFallback();
     testRequestId();
     RtdbMng::instance().close();
     if (g_failed == 0) {

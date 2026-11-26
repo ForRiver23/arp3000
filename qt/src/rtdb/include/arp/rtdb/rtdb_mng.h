@@ -398,6 +398,13 @@ public:
     // 避免自己消费自己写的数据。
     WriteStatus updateYcImage(const AnalogValue &value);
     WriteStatus updateYxImage(const DigitalValue &value);
+    // 现场值队列满时的断面兜底写入：仅当点不在人工置数/封锁态时更新值、品质、时标（保留已有 BREAKLIMIT/unacked），
+    // 并递增 overflowGeneration() 通知 scada 核对断面与运行库状态。
+    WriteStatus updateYcImageFromField(const AnalogValue &value);
+    WriteStatus updateYxImageFromField(const DigitalValue &value);
+    WriteStatus updatePowerImageFromField(const PowerValue &value);
+    // 记录一次队列溢出事件（递增 overflowGeneration）。
+    void recordQueueOverflow();
     // 成批按顺序回写多条断面，每条的语义同 updateYcImage / updateYxImage。
     // 返回写成的条数；槽满写不进的那条跳过（*status 为 kNoSlot）。每 kBatchChunk 条放一次段锁，
     // 大批量不一直占着锁。加锁超时时停下，返回已写成的条数，*status 为 kSystemError；未打开为 kNotOpen。

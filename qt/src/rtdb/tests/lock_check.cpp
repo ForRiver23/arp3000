@@ -159,6 +159,14 @@ int runHolder(const QString &instance, int crashMode, int holdMs)
     return 0;
 }
 
+int runSleeper(int holdMs)
+{
+    std::printf("SLEEPING\n");
+    std::fflush(stdout);
+    QThread::msleep(static_cast<unsigned long>(holdMs > 0 ? holdMs : 6000));
+    return 0;
+}
+
 void startHolder(QProcess *child, const QString &instance, int crashMode, int holdMs)
 {
     child->setProcessChannelMode(QProcess::MergedChannels);
@@ -287,6 +295,50 @@ void scenarioOddSeqCrash(RtdbMng &db, const QString &instance)
                "odd-seq: configStamp recovers after odd configSeq repair");
 }
 
+// 场景 7：PID 复用检测。持锁记录指向一个仍在运行的无关进程 PID，但 lockOwnerStartTime 与该进程
+// 真实启动时间不符：必须识别出原持锁者已死亡且 PID 被复用，并在超时窗口内主动接管，不误判为活锁卡死。
+void scenarioPidReuseTakeover(RtdbMng &db, const QString &instance)
+{
+    QProcess sleeper;
+    sleeper.setProcessChannelMode(QProcess::MergedChannels);
+    sleeper.start(QCoreApplication::applicationFilePath(),
+                  QStringList() << QStringLiteral("--sleep")
+                                << QStringLiteral("--hold-ms") << QStringLiteral("8000"));
+    QByteArray out;
+    QElapsedTimer waitClock;
+    waitClock.start();
+    while (!out.contains("SLEEPING") && waitClock.elapsed() < kChildWaitMs) {
+        sleeper.waitForReadyRead(50);
+        out += sleeper.readAllStandardOutput();
+        if (sleeper.state() == QProcess::NotRunning) {
+            break;
+        }
+    }
+    const int sleeperPid = static_cast<int>(sleeper.processId());
+    expectTrue(out.contains("SLEEPING") && sleeperPid > 0,
+               "pid-reuse: unrelated live sleeper process started");
+
+    QSharedMemory keeper;
+    keeper.setKey(segmentKey(instance));
+    expectTrue(keeper.attach(), "pid-reuse: keeper attaches shared segment");
+    if (keeper.isAttached()) {
+        shm::ShmHeader *header = static_cast<shm::ShmHeader *>(keeper.data());
+        header->lockOwnerStartTime.storeRelease(1);
+        header->lockOwner.storeRelease(sleeperPid);
+        QElapsedTimer takeoverClock;
+        takeoverClock.start();
+        const WriteStatus ws = db.writeYc(makeYc(7, 7.0, 700));
+        const qint64 elapsedMs = takeoverClock.elapsed();
+        expectStatus(ws, kOk, "pid-reuse: writeYc takes over mismatched-startTime live PID");
+        expectTrue(elapsedMs < 2500, "pid-reuse: takeover completes promptly without waiting full lock timeout");
+        expectEq(db.takeoverCount(), 4, "pid-reuse: fourth takeover recorded");
+        expectTrue(sleeper.state() == QProcess::Running, "pid-reuse: unrelated sleeper process still alive");
+        keeper.detach();
+    }
+    sleeper.kill();
+    sleeper.waitForFinished(kChildWaitMs);
+}
+
 // 场景 6：旧版布局段或损坏偏移的段带死掉的 lockOwner，附着必须安全拒绝返回 kBadLayout，不能越界崩溃。
 void scenarioDeadBadLayout(RtdbMng &db, const QString &instance, int deadPid)
 {
@@ -344,6 +396,7 @@ int runParent()
     scenarioHungHolder(db, instance);
     scenarioPushedDesync(db, instance);
     scenarioOddSeqCrash(db, instance);
+    scenarioPidReuseTakeover(db, instance);
     scenarioDeadBadLayout(db, instance, deadPid);
     db.close();
     if (g_failed == 0) {
@@ -387,11 +440,16 @@ int main(int argc, char *argv[])
         QStringLiteral("crash-seq"),
         QStringLiteral("内部使用：把断面槽 seq 与 configSeq 置为奇数后崩溃"));
     crashSeqOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    QCommandLineOption sleepOption(
+        QStringLiteral("sleep"),
+        QStringLiteral("内部使用：作为无关存活进程休眠指定毫秒"));
+    sleepOption.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(holdOption);
     parser.addOption(holdMsOption);
     parser.addOption(crashOption);
     parser.addOption(crashPushedOption);
     parser.addOption(crashSeqOption);
+    parser.addOption(sleepOption);
     if (!parser.parse(QCoreApplication::arguments())) {
         const QByteArray text = parser.errorText().toUtf8();
         std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
@@ -404,6 +462,9 @@ int main(int argc, char *argv[])
     }
     if (parser.isSet(QStringLiteral("version"))) {
         parser.showVersion();
+    }
+    if (parser.isSet(sleepOption)) {
+        return runSleeper(parser.value(holdMsOption).toInt());
     }
     if (parser.isSet(holdOption)) {
         const int holdMs = parser.value(holdMsOption).toInt();

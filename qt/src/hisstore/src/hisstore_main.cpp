@@ -76,6 +76,7 @@ struct Options {
     qint64 clockStartMs;
     double clockScale;
     int attachTimeoutMs;
+    bool redundant;
 
     Options()
         : tickMs(1000)
@@ -89,6 +90,7 @@ struct Options {
         , clockStartMs(0)
         , clockScale(1.0)
         , attachTimeoutMs(10000)
+        , redundant(false)
     {
     }
 };
@@ -116,6 +118,7 @@ void printUsage() {
                        "  --minute-retention-days <n> 分钟级保留天数，缺省 0（不清理）\n"
                        "  --run-for-ms <n>            运行 n 毫秒后退出，0 表示直到收到退出信号\n"
                        "  --attach-timeout-ms <n>     等实时库宿主的时间，缺省 10000\n"
+                       "  --redundant                 双机冗余模式：备机暂停写库与清理，升主后恢复当天数据并接管写入\n"
                        "  --clock-start-ms <n>        仅自检：虚拟时间起点（Unix 毫秒）\n"
                        "  --clock-scale <x>           仅自检：虚拟时间倍率，缺省 1\n"
                        "  --help                      显示本帮助\n"
@@ -147,6 +150,10 @@ int parseOptions(const QStringList &args, Options *options, bool *exitNow) {
                       QString::fromStdString(arp::core::versionText("arp_hisstore")).trimmed());
             *exitNow = true;
             return kExitOk;
+        }
+        if (token == QLatin1String("--redundant")) {
+            options->redundant = true;
+            continue;
         }
         QString name = token;
         QString value;
@@ -290,6 +297,14 @@ void purgeExpired(HistoryBackend *backend, qint64 nowMs, const Options &options)
     }
 }
 
+bool isStandbyRole(const Options &options, const arp::rtdb::RtdbMng &rtdb) {
+    if (!options.redundant && !rtdb.redundantMode()) {
+        return false;
+    }
+    return rtdb.effectiveNodeRole(arp::rtdb::RtdbMng::monotonicNowMs())
+        != arp::rtdb::NodeRoleMaster;
+}
+
 int runHisstore(const Options &options) {
     arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
     const arp::rtdb::WriteStatus attached = attachWithRetry(options);
@@ -347,15 +362,20 @@ int runHisstore(const Options &options) {
     if (minute.pointCount() + second.pointCount() == 0) {
         logWarning(QStringLiteral("没有可存储的点，仍按时运行，直到退出"));
     }
-    if (!minute.restoreToday(&error)) {
-        logWarning(QStringLiteral("读回分钟级当天数据失败，当天从空开始: %1").arg(error));
-    }
-    if (!second.restoreCurrentHour(&error)) {
-        logWarning(QStringLiteral("读回秒级当前小时失败，当前小时从空开始: %1").arg(error));
+    bool standby = isStandbyRole(options, rtdb);
+    if (!standby) {
+        if (!minute.restoreToday(&error)) {
+            logWarning(QStringLiteral("读回分钟级当天数据失败，当天从空开始: %1").arg(error));
+        }
+        if (!second.restoreCurrentHour(&error)) {
+            logWarning(QStringLiteral("读回秒级当前小时失败，当前小时从空开始: %1").arg(error));
+        }
     }
 
     qint64 purgedDay = DayRecord::dayStartOf(clock.nowMs());
-    purgeExpired(&backend, clock.nowMs(), options);
+    if (!standby) {
+        purgeExpired(&backend, clock.nowMs(), options);
+    }
 
     QElapsedTimer runTimer;
     runTimer.start();
@@ -368,6 +388,33 @@ int runHisstore(const Options &options) {
     while (!g_stopRequested) {
         if (options.runForMs > 0 && runTimer.elapsed() >= options.runForMs) {
             break;
+        }
+        const bool nowStandby = isStandbyRole(options, rtdb);
+        if (nowStandby) {
+            if (!standby) {
+                printLine(stdout, QStringLiteral("arp_hisstore role=standby"));
+                std::fflush(stdout);
+                standby = true;
+            }
+            const int sleepMs = options.tickMs < 200 ? options.tickMs : 200;
+            QThread::msleep(static_cast<unsigned long>(sleepMs));
+            nextTickMs = runTimer.elapsed();
+            continue;
+        }
+        if (standby) {
+            printLine(stdout, QStringLiteral("arp_hisstore role=master"));
+            std::fflush(stdout);
+            standby = false;
+            QString restoreErr;
+            if (!minute.restoreToday(&restoreErr)) {
+                logWarning(QStringLiteral("升主后读回分钟级当天数据失败: %1").arg(restoreErr));
+            }
+            if (!second.restoreCurrentHour(&restoreErr)) {
+                logWarning(QStringLiteral("升主后读回秒级当前小时失败: %1").arg(restoreErr));
+            }
+            flushTimer.restart();
+            secondFlushTimer.restart();
+            purgedDay = DayRecord::dayStartOf(clock.nowMs());
         }
         minute.tick();
         second.tick();
@@ -402,8 +449,12 @@ int runHisstore(const Options &options) {
     }
 
     QString finalError;
-    const bool minuteFlushed = minute.flush(&finalError);
-    const bool secondFlushed = second.flush(&finalError);
+    bool minuteFlushed = true;
+    bool secondFlushed = true;
+    if (!standby && !isStandbyRole(options, rtdb)) {
+        minuteFlushed = minute.flush(&finalError);
+        secondFlushed = second.flush(&finalError);
+    }
     db.close();
     rtdb.close();
     if (!minuteFlushed || !secondFlushed) {

@@ -2,6 +2,7 @@
 
 #include <QAtomicInt>
 #include <QByteArray>
+#include <QDateTime>
 #include <QSqlDatabase>
 #include <QSqlDriver>
 #include <QSqlError>
@@ -243,6 +244,17 @@ int openImpl(ApiState *state, const ArpDbOpenParams *params, ArpDbConnection **o
             setError(state, QString::fromUtf8("设置会话的 ANSI_QUOTES 失败: ") + err, password);
             return ARP_DB_ERR_OPEN;
         }
+        // 将 MySQL 会话时区与本机 Qt::LocalTime 偏移对齐，避免服务器默认 UTC 导致 DATE/DATETIME 读写偏差。
+        const int offsetSec = QDateTime::currentDateTime().offsetFromUtc();
+        const QChar sign = offsetSec < 0 ? QLatin1Char('-') : QLatin1Char('+');
+        const int absSec = offsetSec < 0 ? -offsetSec : offsetSec;
+        const int hours = absSec / 3600;
+        const int minutes = (absSec % 3600) / 60;
+        const QString tz = QStringLiteral("%1%2:%3")
+                               .arg(sign)
+                               .arg(hours, 2, 10, QLatin1Char('0'))
+                               .arg(minutes, 2, 10, QLatin1Char('0'));
+        session.exec(QStringLiteral("SET SESSION time_zone = '%1'").arg(tz));
     } else if (state->driverTag == QLatin1String("sqlite")) {
         // 多进程同时访问本地 SQLite（例如 scada 写事件、查询方读表或崩后热日志恢复）时，
         // 留出短暂等锁窗口，避免瞬时碰撞立刻报 database is locked；长独占锁仍会很快返回失败。

@@ -252,6 +252,52 @@ int main(int argc, char *argv[]) {
     expect(!untouched.applySync(delta.snapshot).ok, "apply cannot skip to a later sinceVersion");
     expect(untouched.currentVersion() == 0, "skipped apply stays at version 0");
 
+    // 全量重建 resetToSnapshot：分叉的副本可用主库全量快照原子重置，非零起点快照被拒绝且不动原状态。
+    DbModifyServer diverged;
+    OnlineModifyBatch localOnly = batchWith(at(12, 35, 0, 0), true);
+    localOnly.items.push_back(item(9, 300, "RTPOWER", 99));
+    expect(diverged.commit(localOnly).ok && diverged.currentVersion() == 1,
+           "diverged replica has local commit");
+    expect(!diverged.resetToSnapshot(delta.snapshot).ok,
+           "resetToSnapshot rejects non-zero sinceVersion");
+    expect(diverged.currentVersion() == 1, "rejected resetToSnapshot preserves version");
+
+    SyncResult fullFromMaster = server.syncAfter(0);
+    ApplyResult resetResult = diverged.resetToSnapshot(fullFromMaster.snapshot);
+    expect(resetResult.ok && resetResult.version == 2 && diverged.currentVersion() == 2,
+           "resetToSnapshot atomically replaces diverged replica state");
+    SyncResult afterReset = diverged.syncAfter(0);
+    expect(afterReset.ok && afterReset.snapshot.indexLogs.size() == 2
+               && afterReset.snapshot.modifyLogs.size() == 3
+               && afterReset.snapshot.onlineRows.size() == 3,
+           "resetToSnapshot restores exact log counts");
+    OnlineModifyBatch postReset = batchWith(at(12, 40, 0, 0), true);
+    postReset.items.push_back(item(8, 200, "RTANALOG", 12));
+    CommitResult postResetCommit = diverged.commit(postReset);
+    expect(postResetCommit.ok && postResetCommit.version == 3,
+           "commit after resetToSnapshot allocates next version cleanly");
+
+    // 较大批量（O(1) ID 索引去重与重复 ID 拒绝）：提交 200 个版本并整批同步到新副本。
+    DbModifyServer bulkMaster;
+    for (int i = 0; i < 200; ++i) {
+        OnlineModifyBatch b = batchWith(at(13, i / 60, i % 60, 0), true);
+        b.items.push_back(item(8, 200, "RTANALOG", 1000 + i));
+        expect(bulkMaster.commit(b).ok, "bulk commit succeeds");
+    }
+    DbModifyServer bulkReplica;
+    SyncResult bulkSnap = bulkMaster.syncAfter(0);
+    expect(bulkSnap.ok && bulkReplica.applySync(bulkSnap.snapshot).ok
+               && bulkReplica.currentVersion() == 200,
+           "bulk applySync 200 versions succeeds");
+    // 再提交 1 版并伪造已有 ID，验证 QSet O(1) 去重拒绝。
+    OnlineModifyBatch dupBatch = batchWith(at(14, 0, 0, 0), true);
+    dupBatch.items.push_back(item(8, 200, "RTANALOG", 9999));
+    expect(bulkMaster.commit(dupBatch).ok, "bulk 201st commit succeeds");
+    VersionSyncSnapshot dupSnap = bulkMaster.syncAfter(200).snapshot;
+    dupSnap.onlineRows[0].id = 1;
+    expect(!bulkReplica.applySync(dupSnap).ok, "duplicate RTMODIFYONLINE.ID rejected via O(1) index");
+    expect(bulkReplica.currentVersion() == 200, "rejected duplicate keeps version 200");
+
     if (g_failures != 0) {
         std::fprintf(stderr, "%d checks failed\n", g_failures);
         return 1;

@@ -2,6 +2,7 @@
 #include "rtdb_shm_layout.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QMutex>
@@ -630,6 +631,35 @@ QString segmentName(const std::string &instanceName)
 {
     return QStringLiteral("arp3000.") + QString::fromStdString(instanceName)
         + QStringLiteral(".rtdb");
+}
+
+// 为 QSharedMemory 配置键：
+//   - Linux 设 ARP_RTDB_KEY_DIR 时使用该持久目录作为 ftok 键文件路径（避免 /tmp 清理导致分裂）；
+//   - Windows 设 ARP_RTDB_GLOBAL=1/true 时使用 Global\ 命名空间（供跨会话服务共享，需 SeCreateGlobalPrivilege）；
+//   - 未设上述变量时保持缺省 setKey(segmentName)，与现有测试与部署完全兼容。
+void configureSegmentKey(QSharedMemory *segment, const std::string &instanceName, bool ensureKeyDir)
+{
+    const QString name = segmentName(instanceName);
+#ifdef _WIN32
+    (void)ensureKeyDir;
+    const QString globalFlag = qEnvironmentVariable("ARP_RTDB_GLOBAL").trimmed();
+    if (globalFlag == QLatin1String("1")
+        || globalFlag.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0) {
+        segment->setNativeKey(QStringLiteral("Global\\") + name);
+        return;
+    }
+    segment->setKey(name);
+#else
+    const QString keyDir = QDir::cleanPath(qEnvironmentVariable("ARP_RTDB_KEY_DIR").trimmed());
+    if (!keyDir.isEmpty()) {
+        if (ensureKeyDir) {
+            QDir().mkpath(keyDir);
+        }
+        segment->setNativeKey(QDir(keyDir).filePath(name));
+        return;
+    }
+    segment->setKey(name);
+#endif
 }
 
 // 本进程的进程号，写进锁字，供其他进程判断持锁者是否还活着。
@@ -1272,7 +1302,9 @@ WriteStatus storeYc(unsigned char *block, const AnalogValue &value)
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
     }
-    queuePush(queue, recordsAt<AnalogValue>(block, header->ycOffset), value);
+    AnalogValue queued = value;
+    queued.BREAKLIMIT = 0;
+    queuePush(queue, recordsAt<AnalogValue>(block, header->ycOffset), queued);
     return kOk;
 }
 
@@ -1306,7 +1338,96 @@ WriteStatus storeYx(unsigned char *block, const DigitalValue &value)
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
     }
-    queuePush(queue, recordsAt<DigitalValue>(block, header->yxOffset), value);
+    DigitalValue queued = value;
+    queued.unacked = 0;
+    queuePush(queue, recordsAt<DigitalValue>(block, header->yxOffset), queued);
+    return kOk;
+}
+
+// 队列溢出时前置的断面兜底写入：尊重人工置数/封锁，保留已有 BREAKLIMIT / unacked，并推进 overflowGen。
+WriteStatus storeYcImageFromField(ShmHeader *header, const AnalogValue &value)
+{
+    bool found = false;
+    AnalogSlot *slot = probe(analogSlots(header),
+                             tableSlots(header->analogCapacity),
+                             value.YCSIGNALID,
+                             &AnalogSlot::YCSIGNALID,
+                             &found);
+    if (!found && (slot == nullptr || tableFull(header->analogCount, header->analogCapacity))) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->manual.storeRelaxed(0u);
+        slot->YCSIGNALID = value.YCSIGNALID;
+        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+        slot->STATUS.storeRelaxed(value.STATUS);
+        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        slot->BREAKLIMIT.storeRelaxed(0);
+        publishSlot(slot, &header->analogCount);
+    } else if (slot->manual.loadRelaxed() == ManualStateNone) {
+        SlotWrite<AnalogSlot> write(slot);
+        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+        slot->STATUS.storeRelaxed(value.STATUS);
+        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+    }
+    header->overflowGen.fetchAndAddRelease(1u);
+    return kOk;
+}
+
+WriteStatus storeYxImageFromField(ShmHeader *header, const DigitalValue &value)
+{
+    bool found = false;
+    DigitalSlot *slot = probe(digitalSlots(header),
+                              tableSlots(header->digitalCapacity),
+                              value.YXSIGNALID,
+                              &DigitalSlot::YXSIGNALID,
+                              &found);
+    if (!found && (slot == nullptr || tableFull(header->digitalCount, header->digitalCapacity))) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->manual.storeRelaxed(0u);
+        slot->YXSIGNALID = value.YXSIGNALID;
+        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+        slot->STATUS.storeRelaxed(value.STATUS);
+        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        slot->unacked.storeRelaxed(0);
+        publishSlot(slot, &header->digitalCount);
+    } else if (slot->manual.loadRelaxed() == ManualStateNone) {
+        SlotWrite<DigitalSlot> write(slot);
+        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+        slot->STATUS.storeRelaxed(value.STATUS);
+        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+    }
+    header->overflowGen.fetchAndAddRelease(1u);
+    return kOk;
+}
+
+WriteStatus storePowerImageFromField(ShmHeader *header, const PowerValue &value)
+{
+    bool found = false;
+    PowerSlot *slot = probe(powerSlots(header),
+                            tableSlots(header->powerCapacity),
+                            value.YMSIGNALID,
+                            &PowerSlot::YMSIGNALID,
+                            &found);
+    if (!found && (slot == nullptr || tableFull(header->powerCount, header->powerCapacity))) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->manual.storeRelaxed(0u);
+        slot->YMSIGNALID = value.YMSIGNALID;
+        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+        slot->STATUS.storeRelaxed(value.STATUS);
+        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        publishSlot(slot, &header->powerCount);
+    } else if (slot->manual.loadRelaxed() == ManualStateNone) {
+        SlotWrite<PowerSlot> write(slot);
+        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+        slot->STATUS.storeRelaxed(value.STATUS);
+        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+    }
+    header->overflowGen.fetchAndAddRelease(1u);
     return kOk;
 }
 
@@ -2007,13 +2128,12 @@ WriteStatus RtdbMng::createShared(const std::string &instanceName, const Capacit
     if (!plan(capacity, &layout) || !fitsInt(layout.total)) {
         return kBadArgument;
     }
-    const QString name = segmentName(instanceName);
     QWriteLocker lifetimeLocker(&m_impl->lifetime);
     QMutexLocker locker(&m_impl->mutex);
     if (m_impl->open) {
         return kAlreadyOpen;
     }
-    m_impl->segment.setKey(name);
+    configureSegmentKey(&m_impl->segment, instanceName, true);
     bool created = m_impl->segment.create(static_cast<int>(layout.total));
     // 先记下建段失败的原因：reclaimOrphan 会附着、分离一次，把 error() 换掉。
     bool exists = !created && m_impl->segment.error() == QSharedMemory::AlreadyExists;
@@ -2070,13 +2190,12 @@ WriteStatus RtdbMng::attachShared(const std::string &instanceName)
     if (!validInstanceName(instanceName)) {
         return kBadArgument;
     }
-    const QString name = segmentName(instanceName);
     QWriteLocker lifetimeLocker(&m_impl->lifetime);
     QMutexLocker locker(&m_impl->mutex);
     if (m_impl->open) {
         return kAlreadyOpen;
     }
-    m_impl->segment.setKey(name);
+    configureSegmentKey(&m_impl->segment, instanceName, false);
     if (!hostSegmentPresent(m_impl->segment)) {
         return kNoSegment;
     }
@@ -2505,6 +2624,51 @@ WriteStatus RtdbMng::updateYxImage(const DigitalValue &value)
         return kNotOpen;
     }
     return storeYxImage(shmHeader(m_impl->block), value);
+}
+
+WriteStatus RtdbMng::updateYcImageFromField(const AnalogValue &value)
+{
+    Impl::Access access(m_impl);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    return storeYcImageFromField(shmHeader(m_impl->block), value);
+}
+
+WriteStatus RtdbMng::updateYxImageFromField(const DigitalValue &value)
+{
+    Impl::Access access(m_impl);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    return storeYxImageFromField(shmHeader(m_impl->block), value);
+}
+
+WriteStatus RtdbMng::updatePowerImageFromField(const PowerValue &value)
+{
+    Impl::Access access(m_impl);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    return storePowerImageFromField(shmHeader(m_impl->block), value);
+}
+
+void RtdbMng::recordQueueOverflow()
+{
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return;
+    }
+    shmHeader(m_impl->block)->overflowGen.fetchAndAddRelease(1u);
 }
 
 int RtdbMng::updateYcImages(const std::vector<AnalogValue> &values, WriteStatus *status)

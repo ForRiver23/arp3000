@@ -17,40 +17,53 @@ RtdbSink::RtdbSink(rtdb::RtdbMng* db) : m_db(db), m_rejected(0), m_capacityWarni
 rtdb::WriteStatus RtdbSink::writeAnalog(std::int64_t ycSignalId, double value, std::int64_t status,
                                         std::int64_t timeMs)
 {
-    rtdb::AnalogValue analog;
+    rtdb::AnalogValue analog = rtdb::AnalogValue::empty();
     analog.YCSIGNALID = ycSignalId;
     analog.REALVALUE = value;
     analog.STATUS = status;
     analog.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeYc(analog), rtdb::CapacityWarning::Target::Analog, ycSignalId);
+    const rtdb::WriteStatus writeStatus = m_db->writeYc(analog);
+    if (writeStatus == rtdb::kQueueFull) {
+        // 队列满时仍降级刷新断面（尊重人工态并推进 overflowGen），避免断链无效品质或最新值丢失。
+        m_db->updateYcImageFromField(analog);
+    }
+    return recordStatus(writeStatus, rtdb::CapacityWarning::Target::Analog, ycSignalId);
 }
 
 rtdb::WriteStatus RtdbSink::writeDigital(std::int64_t yxSignalId, double value, std::int64_t status,
                                          std::int64_t timeMs)
 {
-    rtdb::DigitalValue digital;
+    rtdb::DigitalValue digital = rtdb::DigitalValue::empty();
     digital.YXSIGNALID = yxSignalId;
     digital.REALVALUE = value;
     digital.STATUS = status;
     digital.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeYx(digital), rtdb::CapacityWarning::Target::Digital, yxSignalId);
+    const rtdb::WriteStatus writeStatus = m_db->writeYx(digital);
+    if (writeStatus == rtdb::kQueueFull) {
+        m_db->updateYxImageFromField(digital);
+    }
+    return recordStatus(writeStatus, rtdb::CapacityWarning::Target::Digital, yxSignalId);
 }
 
 rtdb::WriteStatus RtdbSink::writePower(std::int64_t ymSignalId, double value, std::int64_t status,
                                        std::int64_t timeMs)
 {
-    rtdb::PowerValue power;
+    rtdb::PowerValue power = rtdb::PowerValue::empty();
     power.YMSIGNALID = ymSignalId;
     power.REALVALUE = value;
     power.STATUS = status;
     power.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeYm(power), rtdb::CapacityWarning::Target::Power, ymSignalId);
+    const rtdb::WriteStatus writeStatus = m_db->writeYm(power);
+    if (writeStatus == rtdb::kQueueFull) {
+        m_db->updatePowerImageFromField(power);
+    }
+    return recordStatus(writeStatus, rtdb::CapacityWarning::Target::Power, ymSignalId);
 }
 
 rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std::int64_t status,
                                      std::int64_t timeMs)
 {
-    rtdb::SoeValue soe;
+    rtdb::SoeValue soe = rtdb::SoeValue::empty();
     soe.YXSIGNALID = yxSignalId;
     soe.REALVALUE = value;
     soe.STATUS = status;

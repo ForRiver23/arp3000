@@ -180,6 +180,7 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_manualDirty(false)
     , m_manualSavedMs(0)
     , m_nodeRole(-1)
+    , m_lastOverflowGen(0)
     , m_capacityWarning(&rtdb::RtdbMng::instance())
     , m_configWatch(ScadaConfigSource::tables())
 {
@@ -212,6 +213,7 @@ int ScadaProcess::run()
         return 4;
     }
     // scada 重启时前置、断面都还在：运行库从断面接着走，不从库里的旧值起算。
+    m_lastOverflowGen = rtdb::RtdbMng::instance().overflowGeneration();
     adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
     // 后台全部重启过（段是新建的）时断面上没有未确认标志：按库里还没确认的变位记录补回来。
     restoreUnacked();
@@ -357,6 +359,12 @@ void ScadaProcess::tick()
     pumpDigital();
     pumpAnalog();
     pumpPower();
+    const quint32 overflowGen = rtdb::RtdbMng::instance().overflowGeneration();
+    if (overflowGen != m_lastOverflowGen) {
+        m_lastOverflowGen = overflowGen;
+        adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
+        syncLimitImages();
+    }
     pumpAcks();
     pumpCommands();
     pumpResults();
@@ -594,6 +602,7 @@ void ScadaProcess::promote()
     // 由备升主：备机期间运行库没收过现场值，按断面（主机同步过来的值）重置，之后的现场值才按
     // 真实的变化出事件；事件序号从库里（主机同步过来的行）重新装，接着编号，不与已有行冲突。
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    m_lastOverflowGen = realtime.overflowGeneration();
     adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
     // 断面上处于人工状态、本机没有记录的点（主机置数、封锁的，经主备节点同步过来）补记录，
     // 升主后照样能取消、解除。

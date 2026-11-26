@@ -52,6 +52,7 @@ restart_limit=5
 ready_ms=1000
 
 ; 历史存储：写 HTDAYSTORE_DATA 等历史表，用数据库连接配置。
+; 双机共用历史库部署时在 args 末尾追加 --redundant（备机暂停写库与清理，升主后接管）。
 [arp_hisstore]
 module=arp_mod_hisstore
 args=--instance main --db-config conf/database.ini

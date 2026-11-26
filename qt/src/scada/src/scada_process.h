@@ -135,6 +135,8 @@ private:
     qint64 m_manualSavedMs;
     // 实时库段头里的节点角色（rtdb::NodeRole）；-1 表示还没读到。
     int m_nodeRole;
+    // 上一次已核对过的队列溢出代次（rtdb::RtdbMng::overflowGeneration）。
+    quint32 m_lastOverflowGen;
     // 五防不通过时按规则号取提示文字。
     WfRuleHint m_wfHint;
     // 实时库容量不够的提示，同一种问题每分钟最多一条。

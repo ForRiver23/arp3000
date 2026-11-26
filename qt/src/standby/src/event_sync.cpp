@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QDateTime>
+#include <QHash>
 #include <QIODevice>
 #include <QList>
 #include <QSet>
@@ -74,6 +75,76 @@ QStringList tableColumns(int table)
 int columnCount(int table)
 {
     return tableColumns(table).size();
+}
+
+// oracle_structure.sql 中四张事件表的核心身份列（信号/遥控点 ID 与 STARTTIME 下标），
+// 用于区分「重发/同库重复行」与「双主期间撞号的真实不同事件」。
+int signalColumnIndex(int table)
+{
+    switch (table) {
+    case 0:
+        return 5; // HTCOSLOG.YXID
+    case 1:
+        return 5; // HTSOELOG.YXID
+    case 2:
+        return 6; // HTBREAKLIMITLOG.SIGNALID
+    case 3:
+        return 5; // HTOPERATIONLOG.CTRLSIGID
+    default:
+        return -1;
+    }
+}
+
+const char *signalColumnName(int table)
+{
+    switch (table) {
+    case 0:
+    case 1:
+        return "YXID";
+    case 2:
+        return "SIGNALID";
+    case 3:
+        return "CTRLSIGID";
+    default:
+        return "";
+    }
+}
+
+int startTimeColumnIndex(int table)
+{
+    switch (table) {
+    case 0:
+    case 1:
+        return 9;  // HTCOSLOG / HTSOELOG.STARTTIME
+    case 2:
+        return 10; // HTBREAKLIMITLOG.STARTTIME
+    case 3:
+        return 11; // HTOPERATIONLOG.STARTTIME
+    default:
+        return -1;
+    }
+}
+
+struct RowFingerprint {
+    QString signalId;
+    QString startTime;
+
+    bool operator==(const RowFingerprint &other) const
+    {
+        return signalId == other.signalId && startTime == other.startTime;
+    }
+};
+
+QString normalizeDateFingerprint(const DbValue &value)
+{
+    if (value.isNull()) {
+        return QString();
+    }
+    const QDateTime dt = arp::db::SqlDialect::dateOf(value);
+    if (dt.isValid()) {
+        return dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    }
+    return value.text().trimmed();
 }
 
 // oracle_structure.sql 中四张事件表的 DATE 列下标（与 kTables 的列顺序一致）。
@@ -225,8 +296,8 @@ bool EventSync::readMax(QString *error)
 {
     for (int t = 0; t < kEventTableCount; ++t) {
         QList<DbRow> rows;
-        if (!m_db->queryRows(QStringLiteral("SELECT MAX(LOCALID) FROM %1 WHERE REMOTEID = 0")
-                                 .arg(tableName(t)),
+        if (!m_db->queryRows(QStringLiteral("SELECT MAX(\"LOCALID\") FROM %1 WHERE \"REMOTEID\" = 0")
+                                 .arg(arp::db::SqlDialect::quote(tableName(t))),
                              QList<DbParam>(), &rows, error)) {
             return false;
         }
@@ -389,10 +460,14 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
         || rowCount > 100000u) {
         return;
     }
+    const int sigCol = signalColumnIndex(table);
+    const int timeCol = startTimeColumnIndex(table);
     QVector<QList<DbParam> > rows;
     QVector<qint64> ids;
+    QVector<RowFingerprint> fingerprints;
     for (quint32 r = 0; r < rowCount && in.status() == QDataStream::Ok; ++r) {
         QList<DbParam> params;
+        RowFingerprint fp;
         for (quint32 c = 0; c < columns; ++c) {
             quint8 kind = 0;
             DbValue value;
@@ -401,10 +476,16 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
             if (c == 0) {
                 ids.push_back(value.toInteger());
             }
+            if (static_cast<int>(c) == sigCol) {
+                fp.signalId = value.text().trimmed();
+            } else if (static_cast<int>(c) == timeCol) {
+                fp.startTime = normalizeDateFingerprint(value);
+            }
             params << (isDateColumn(table, static_cast<int>(c)) ? dateParamOf(value)
                                                                 : paramOf(value));
         }
         rows.push_back(params);
+        fingerprints.push_back(fp);
     }
     if (in.status() != QDataStream::Ok || rows.isEmpty()) {
         return;
@@ -420,24 +501,30 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
         fail(error, nowMs);
         return;
     }
-    // 目标库里这段 LOCALID 已有的行跳过（共用一个库、重发、双主期间各自编过同号的行）。
+    // 查询目标库区间内已有的 LOCALID 及其指纹（信号 ID + STARTTIME）：
+    // 指纹一致为同库/重发重复行，跳过；指纹不同为双主脑裂撞号的不同事件，重分配新 LOCALID 保留不丢审计。
     const qint64 low = *std::min_element(ids.begin(), ids.end());
     const qint64 high = *std::max_element(ids.begin(), ids.end());
     QList<DbRow> existing;
     QList<DbParam> range;
     range << DbParam::integerParam(low) << DbParam::integerParam(high);
     const QString quotedTable = arp::db::SqlDialect::quote(tableName(table));
-    if (!m_db->queryRows(QStringLiteral("SELECT \"LOCALID\" FROM %1 WHERE \"REMOTEID\" = 0 AND "
-                                        "\"LOCALID\" >= ? AND \"LOCALID\" <= ?")
-                             .arg(quotedTable),
+    const QString quotedSigCol = arp::db::SqlDialect::quote(QString::fromLatin1(signalColumnName(table)));
+    const QString startTimeExpr = m_dialect.dateText(arp::db::SqlDialect::quote(QStringLiteral("STARTTIME")));
+    if (!m_db->queryRows(QStringLiteral("SELECT \"LOCALID\", %1, %2 FROM %3 WHERE \"REMOTEID\" = 0 "
+                                        "AND \"LOCALID\" >= ? AND \"LOCALID\" <= ?")
+                             .arg(quotedSigCol, startTimeExpr, quotedTable),
                          range, &existing, &error)) {
         fail(error, nowMs);
         return;
     }
-    QSet<qint64> present;
+    QHash<qint64, RowFingerprint> present;
     for (int i = 0; i < existing.size(); ++i) {
-        if (!existing.at(i).isEmpty()) {
-            present.insert(existing.at(i).at(0).toInteger());
+        if (existing.at(i).size() >= 3) {
+            RowFingerprint fp;
+            fp.signalId = existing.at(i).at(1).text().trimmed();
+            fp.startTime = normalizeDateFingerprint(existing.at(i).at(2));
+            present.insert(existing.at(i).at(0).toInteger(), fp);
         }
     }
     QStringList marks;
@@ -448,14 +535,45 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
     const QString insert = QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
                                .arg(quotedTable, insertColumnList(table),
                                     marks.join(QStringLiteral(", ")));
+    bool maxLoaded = false;
+    qint64 nextFreeId = std::max(m_stats.localMax[table], high);
+    qint64 maxWritten = high;
     quint64 inserted = 0;
     quint64 skipped = 0;
     for (int r = 0; r < rows.size(); ++r) {
-        if (present.contains(ids.at(r))) {
-            skipped += 1;
-            continue;
+        QList<DbParam> rowParams = rows.at(r);
+        const qint64 rowId = ids.at(r);
+        if (present.contains(rowId)) {
+            if (present.value(rowId) == fingerprints.at(r)) {
+                skipped += 1;
+                continue;
+            }
+            if (!maxLoaded) {
+                QList<DbRow> maxRows;
+                if (!m_db->queryRows(QStringLiteral("SELECT MAX(\"LOCALID\") FROM %1 WHERE \"REMOTEID\" = 0")
+                                         .arg(quotedTable),
+                                     QList<DbParam>(), &maxRows, &error)) {
+                    fail(error, nowMs);
+                    return;
+                }
+                const qint64 dbMax = (maxRows.isEmpty() || maxRows.at(0).isEmpty())
+                    ? 0
+                    : maxRows.at(0).at(0).toInteger();
+                nextFreeId = std::max(nextFreeId, dbMax);
+                maxLoaded = true;
+            }
+            const qint64 reallocatedId = ++nextFreeId;
+            rowParams[0] = DbParam::integerParam(reallocatedId);
+            present.insert(reallocatedId, fingerprints.at(r));
+            maxWritten = std::max(maxWritten, reallocatedId);
+            std::fprintf(stderr, "%s: event sync: reallocated colliding %s LOCALID %lld -> %lld\n",
+                         QCoreApplication::applicationName().toUtf8().constData(),
+                         kTables[table].name, static_cast<long long>(rowId),
+                         static_cast<long long>(reallocatedId));
+        } else {
+            present.insert(rowId, fingerprints.at(r));
         }
-        if (!m_db->execParams(insert, rows.at(r), &error)) {
+        if (!m_db->execParams(insert, rowParams, &error)) {
             fail(error, nowMs);
             return;
         }
@@ -467,7 +585,7 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
     }
     m_stats.rowsInserted += inserted;
     m_stats.rowsSkipped += skipped;
-    m_stats.localMax[table] = std::max(m_stats.localMax[table], high);
+    m_stats.localMax[table] = std::max(m_stats.localMax[table], maxWritten);
     // 应用完立即报告，对端接着发下一批。
     if (nowMs - m_lastReportMs >= 0) {
         report(nowMs, bus, process);

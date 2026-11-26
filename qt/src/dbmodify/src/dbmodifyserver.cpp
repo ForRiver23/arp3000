@@ -168,33 +168,6 @@ bool claimUnique(QHash<qint64, int>* used, qint64 id, const QString& column, QSt
     return true;
 }
 
-bool idExists(const QVector<CfgModifyIndexLogRow>& rows, qint64 id) {
-    for (int i = 0; i < rows.size(); ++i) {
-        if (rows.at(i).id == id) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool idExists(const QVector<CfgModifyLogRow>& rows, qint64 id) {
-    for (int i = 0; i < rows.size(); ++i) {
-        if (rows.at(i).id == id) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool idExists(const QVector<RtModifyOnlineRow>& rows, qint64 id) {
-    for (int i = 0; i < rows.size(); ++i) {
-        if (rows.at(i).id == id) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool validateIndexRow(const CfgModifyIndexLogRow& row, QString* error) {
     QString user;
     QString saver;
@@ -322,9 +295,9 @@ void copyNormalizedVersion(const DbModifyVersionRow& row, DbModifyVersionRow* ou
 
 bool prepareSnapshot(const VersionSyncSnapshot& snapshot,
                      qint64 localVersion,
-                     const QVector<CfgModifyIndexLogRow>& existingIndex,
-                     const QVector<CfgModifyLogRow>& existingLogs,
-                     const QVector<RtModifyOnlineRow>& existingOnline,
+                     const QSet<qint64>& existingIndexIds,
+                     const QSet<qint64>& existingLogIds,
+                     const QSet<qint64>& existingOnlineIds,
                      PreparedSync* prepared,
                      QString* error) {
     if (snapshot.sinceVersion < 0 || snapshot.currentVersion < 0) {
@@ -399,7 +372,7 @@ bool prepareSnapshot(const VersionSyncSnapshot& snapshot,
         if (!validateOnlineRow(row, error)) {
             return false;
         }
-        if (idExists(existingOnline, row.id)) {
+        if (existingOnlineIds.contains(row.id)) {
             *error = QStringLiteral("RTMODIFYONLINE.ID 已存在");
             return false;
         }
@@ -444,7 +417,7 @@ bool prepareSnapshot(const VersionSyncSnapshot& snapshot,
         if (!validateIndexRow(row, error)) {
             return false;
         }
-        if (idExists(existingIndex, row.id)) {
+        if (existingIndexIds.contains(row.id)) {
             *error = QStringLiteral("CFGMODIFYINDEXLOG.ID 已存在");
             return false;
         }
@@ -474,7 +447,7 @@ bool prepareSnapshot(const VersionSyncSnapshot& snapshot,
         if (!validateModifyLog(row, error)) {
             return false;
         }
-        if (idExists(existingLogs, row.id)) {
+        if (existingLogIds.contains(row.id)) {
             *error = QStringLiteral("CFGMODIFYLOG.ID 已存在");
             return false;
         }
@@ -667,11 +640,14 @@ CommitResult DbModifyServer::commit(const OnlineModifyBatch& batch) {
     versionRow.modifyResult = Nullable<qint64>::from(kDbModifyResultSuccess);
 
     m_indexLogs.push_back(indexRow);
+    m_indexLogIds.insert(indexRow.id);
     for (int i = 0; i < logs.size(); ++i) {
         m_modifyLogs.push_back(logs.at(i));
+        m_modifyLogIds.insert(logs.at(i).id);
     }
     for (int i = 0; i < onlineRows.size(); ++i) {
         m_onlineRows.push_back(onlineRows.at(i));
+        m_onlineRowIds.insert(onlineRows.at(i).id);
     }
     m_tableTimes.swap(tableTimes);
     m_dbVersion = Nullable<DbModifyVersionRow>::from(versionRow);
@@ -719,7 +695,7 @@ ApplyResult DbModifyServer::applySync(const VersionSyncSnapshot& snapshot) {
     QMutexLocker locker(&m_mutex);
     PreparedSync prepared;
     QString error;
-    if (!prepareSnapshot(snapshot, m_version, m_indexLogs, m_modifyLogs, m_onlineRows,
+    if (!prepareSnapshot(snapshot, m_version, m_indexLogIds, m_modifyLogIds, m_onlineRowIds,
                          &prepared, &error)) {
         return ApplyResult::failure(error);
     }
@@ -727,14 +703,17 @@ ApplyResult DbModifyServer::applySync(const VersionSyncSnapshot& snapshot) {
     if (!prepared.refreshOnly) {
         for (int i = 0; i < prepared.indexLogs.size(); ++i) {
             m_indexLogs.push_back(prepared.indexLogs.at(i));
+            m_indexLogIds.insert(prepared.indexLogs.at(i).id);
             raiseNextId(&m_nextIndexLogId, prepared.indexLogs.at(i).id);
         }
         for (int i = 0; i < prepared.modifyLogs.size(); ++i) {
             m_modifyLogs.push_back(prepared.modifyLogs.at(i));
+            m_modifyLogIds.insert(prepared.modifyLogs.at(i).id);
             raiseNextId(&m_nextModifyLogId, prepared.modifyLogs.at(i).id);
         }
         for (int i = 0; i < prepared.onlineRows.size(); ++i) {
             m_onlineRows.push_back(prepared.onlineRows.at(i));
+            m_onlineRowIds.insert(prepared.onlineRows.at(i).id);
             raiseNextId(&m_nextOnlineId, prepared.onlineRows.at(i).id);
         }
         m_version = snapshot.currentVersion;
@@ -743,6 +722,63 @@ ApplyResult DbModifyServer::applySync(const VersionSyncSnapshot& snapshot) {
         m_dbVersion = prepared.dbVersion;
         m_tableTimes = prepared.tableTimes;
     }
+    return ApplyResult::success(m_version);
+}
+
+ApplyResult DbModifyServer::resetToSnapshot(const VersionSyncSnapshot& snapshot) {
+    QMutexLocker locker(&m_mutex);
+    if (snapshot.sinceVersion != 0) {
+        return ApplyResult::failure(QStringLiteral("全量重建快照的 sinceVersion 必须为 0"));
+    }
+    const QSet<qint64> emptyIds;
+    PreparedSync prepared;
+    QString error;
+    if (!prepareSnapshot(snapshot, 0, emptyIds, emptyIds, emptyIds, &prepared, &error)) {
+        return ApplyResult::failure(error);
+    }
+
+    QSet<qint64> newIndexIds;
+    QSet<qint64> newModifyIds;
+    QSet<qint64> newOnlineIds;
+    qint64 nextIndexId = 1;
+    qint64 nextModifyId = 1;
+    qint64 nextOnlineId = 1;
+    newIndexIds.reserve(prepared.indexLogs.size());
+    newModifyIds.reserve(prepared.modifyLogs.size());
+    newOnlineIds.reserve(prepared.onlineRows.size());
+    for (int i = 0; i < prepared.indexLogs.size(); ++i) {
+        const qint64 id = prepared.indexLogs.at(i).id;
+        newIndexIds.insert(id);
+        raiseNextId(&nextIndexId, id);
+    }
+    for (int i = 0; i < prepared.modifyLogs.size(); ++i) {
+        const qint64 id = prepared.modifyLogs.at(i).id;
+        newModifyIds.insert(id);
+        raiseNextId(&nextModifyId, id);
+    }
+    for (int i = 0; i < prepared.onlineRows.size(); ++i) {
+        const qint64 id = prepared.onlineRows.at(i).id;
+        newOnlineIds.insert(id);
+        raiseNextId(&nextOnlineId, id);
+    }
+
+    m_indexLogs.swap(prepared.indexLogs);
+    m_modifyLogs.swap(prepared.modifyLogs);
+    m_onlineRows.swap(prepared.onlineRows);
+    m_indexLogIds.swap(newIndexIds);
+    m_modifyLogIds.swap(newModifyIds);
+    m_onlineRowIds.swap(newOnlineIds);
+    if (snapshot.currentVersion > 0) {
+        m_dbVersion = prepared.dbVersion;
+        m_tableTimes.swap(prepared.tableTimes);
+    } else {
+        m_dbVersion = Nullable<DbModifyVersionRow>::null();
+        m_tableTimes.clear();
+    }
+    m_nextIndexLogId = nextIndexId;
+    m_nextModifyLogId = nextModifyId;
+    m_nextOnlineId = nextOnlineId;
+    m_version = snapshot.currentVersion;
     return ApplyResult::success(m_version);
 }
 
