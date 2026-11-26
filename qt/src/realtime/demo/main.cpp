@@ -69,14 +69,26 @@ int main(int argc, char **argv)
             shotDir = args.at(i + 1);
             ++i;
         } else if (args.at(i) == QLatin1String("--help")) {
-            QTextStream(stdout) << QStringLiteral("用法：arp_realtime_demo [--check] [--screenshot-dir 目录]\n"
-                                                  "  --check  离屏自检，自己退出，通过返回 0（别名 --self-check）\n");
+            QTextStream out(stdout);
+            out.setCodec("UTF-8");
+            out << QStringLiteral("用法：arp_realtime_demo [--check] [--screenshot-dir 目录] [--version]\n"
+                                  "  --check                 离屏自检，自己退出，通过返回 0（别名 --self-check）\n"
+                                  "  --screenshot-dir 目录   保存各页签截图到指定目录后退出\n"
+                                  "  --version               显示版本号并退出\n");
+            return 0;
+        } else if (args.at(i) == QLatin1String("--version")) {
+            QTextStream out(stdout);
+            out.setCodec("UTF-8");
+            out << QStringLiteral("arp_realtime_demo 0.1.0\n");
             return 0;
         }
     }
 
     if (selfCheck) {
-        return arp::runRealtimeSelfCheck();
+        const int rc = arp::runRealtimeSelfCheck();
+        if (rc != 0 || shotDir.isEmpty()) {
+            return rc;
+        }
     }
 
     arp::RealtimeWindow window;

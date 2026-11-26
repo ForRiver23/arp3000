@@ -258,6 +258,7 @@ void StudioApp::registerModules() {
 StudioWindow *StudioApp::createWindow() {
     m_window.reset(new StudioWindow(&m_registry, &m_context));
     m_window->setProduct(m_product.title, m_product.program, m_product.summary);
+    m_window->setMaintenanceOnly(m_product.maintenanceOnly);
     connect(m_window.get(), &StudioWindow::loginRequested, this, &StudioApp::onLoginRequested);
     connect(m_window.get(), &StudioWindow::logoutRequested, this, &StudioApp::logout);
     connect(&m_context, &StudioContext::sessionChanged, this, &StudioApp::applyAccess);
@@ -387,7 +388,7 @@ void StudioApp::onTaskbarSession(bool loggedIn, const QString &userName, int rol
     if (m_context.sessionOrigin() == SessionOrigin::Taskbar) {
         m_context.setSession(arp::ui::Session(), SessionOrigin::None);
         m_log.append(MessageLevel::Info, m_product.title,
-                     StudioUi::tr("任务栏已注销，组态工具转为只读"));
+                     StudioUi::tr("任务栏已注销，%1转为只读").arg(m_product.title));
     }
 }
 

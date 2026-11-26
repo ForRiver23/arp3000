@@ -1186,8 +1186,11 @@ QWidget *ElementDialog::buildDecisionTab(PropertyTab tab) {
             button->setEnabled(!(stroke && m_profile.switchKind));
             table->setCellWidget(s, 0, button);
             connect(pick, &QAction::triggered, this, [this, stroke, s]() {
+                const QColor current =
+                    stroke ? m_states.at(s).strokeColor : m_states.at(s).fillColor;
                 const QColor color = QColorDialog::getColor(
-                    Qt::white, this, stroke ? trDialog("图形颜色") : trDialog("底色"));
+                    current.isValid() ? current : Qt::white, this,
+                    stroke ? trDialog("图形颜色") : trDialog("底色"));
                 if (color.isValid()) {
                     (stroke ? m_states[s].strokeColor : m_states[s].fillColor) = color;
                     m_statesTouched = true;
@@ -1301,14 +1304,16 @@ void ElementDialog::editStroke() {
     paintSwatch(line, lineColor, trDialog("缺省"));
     paintSwatch(fill, fillColor, trDialog("缺省"));
     connect(line, &QToolButton::clicked, &sub, [&]() {
-        const QColor color = QColorDialog::getColor(Qt::white, &sub, trDialog("外框颜色"));
+        const QColor color = QColorDialog::getColor(
+            lineColor.isValid() ? lineColor : Qt::white, &sub, trDialog("外框颜色"));
         if (color.isValid()) {
             lineColor = color;
             paintSwatch(line, color, trDialog("缺省"));
         }
     });
     connect(fill, &QToolButton::clicked, &sub, [&]() {
-        const QColor color = QColorDialog::getColor(Qt::white, &sub, trDialog("填充色"));
+        const QColor color = QColorDialog::getColor(
+            fillColor.isValid() ? fillColor : Qt::white, &sub, trDialog("填充色"));
         if (color.isValid()) {
             fillColor = color;
             filled->setChecked(true);
@@ -1359,7 +1364,8 @@ void ElementDialog::editText() {
     QColor textColor = m_element.style.textColor;
     paintSwatch(color, textColor, trDialog("缺省"));
     connect(color, &QToolButton::clicked, &sub, [&]() {
-        const QColor picked = QColorDialog::getColor(Qt::white, &sub, trDialog("文字颜色"));
+        const QColor picked = QColorDialog::getColor(
+            textColor.isValid() ? textColor : Qt::white, &sub, trDialog("文字颜色"));
         if (picked.isValid()) {
             textColor = picked;
             paintSwatch(color, picked, trDialog("缺省"));

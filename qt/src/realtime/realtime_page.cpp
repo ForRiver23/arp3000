@@ -186,7 +186,7 @@ void fitColumns(QTableView *view)
     const QFontMetrics metrics(view->horizontalHeader()->font());
     for (int column = 0; column < view->model()->columnCount(); ++column) {
         const QString text = view->model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
-        const int width = metrics.boundingRect(text).width() + 28;
+        const int width = metrics.horizontalAdvance(text) + 28;
         if (view->columnWidth(column) < width) {
             view->setColumnWidth(column, width);
         }

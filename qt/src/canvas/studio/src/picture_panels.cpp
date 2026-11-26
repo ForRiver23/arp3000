@@ -43,6 +43,8 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QTableView>
 #include <QTableWidget>
@@ -259,6 +261,9 @@ PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QW
     m_layerTable->setHorizontalHeaderLabels(QStringList() << trPanel("图层") << trPanel("监控") << trPanel("五防"));
     m_layerTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_layerTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    const int layerLine = fontMetrics().height();
+    m_layerTable->setMinimumHeight(layerLine * 4);
+    m_layerTable->setMaximumHeight(layerLine * 7);
 
     m_grid = spin(this, 1.0, 200.0, 0);
     m_gridVisible = new QCheckBox(trPanel("显示网格"), this);
@@ -447,6 +452,10 @@ PicturePropsDialog::PicturePropsDialog(SceneEditor *editor, EditorScene *scene, 
     setWindowTitle(trPanel("画面属性"));
     // 模态：开着时不能动画布（用户 2026-11-13 要求）。
     setWindowModality(Qt::WindowModal);
+    QScrollArea *scroll = new QScrollArea(this);
+    scroll->setWidget(m_panel);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
     QDialogButtonBox *buttons = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply, this);
     buttons->button(QDialogButtonBox::Ok)->setText(trPanel("确定"));
@@ -458,7 +467,7 @@ PicturePropsDialog::PicturePropsDialog(SceneEditor *editor, EditorScene *scene, 
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
     root->setSpacing(gap * 2);
-    root->addWidget(m_panel, 1);
+    root->addWidget(scroll, 1);
     root->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
         m_panel->commit();
@@ -474,6 +483,20 @@ void PicturePropsDialog::present(bool editable) {
     m_panel->refresh();
     m_panel->setEditable(editable);
     m_apply->setEnabled(editable);
+    const int gap = arp::ui::Metrics::gap();
+    const int scrollBar = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    const QSize content = m_panel->sizeHint();
+    QSize size(content.width() + scrollBar + gap * 6,
+               content.height() + fontMetrics().height() * 4 + gap * 6);
+    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    if (screen != nullptr) {
+        size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+        size = size.boundedTo(host->size() * 9 / 10);
+    }
+    resize(size);
     open();
 }
 
@@ -732,7 +755,16 @@ SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *do
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     refillTargets();
     const QFontMetrics metrics(font());
-    resize(metrics.averageCharWidth() * 100, metrics.height() * 28);
+    QSize size(metrics.averageCharWidth() * 100, metrics.height() * 24);
+    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    if (screen != nullptr) {
+        size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+        size = size.boundedTo(host->size() * 9 / 10);
+    }
+    resize(size);
 }
 
 SameModelCopyDialog::~SameModelCopyDialog() {

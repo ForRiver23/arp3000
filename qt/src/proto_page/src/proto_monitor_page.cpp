@@ -23,13 +23,16 @@
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QResizeEvent>
+#include <QScreen>
 #include <QScrollBar>
 #include <QSettings>
+#include <QShortcut>
 #include <QSplitter>
 #include <QTableView>
 #include <QTimer>
@@ -257,6 +260,18 @@ QWidget *ProtoMonitorPage::buildToolbar() {
     connect(previous, &QToolButton::clicked, this, [this]() { find(m_findEdit->text(), false); });
     connect(next, &QToolButton::clicked, this, [this]() { find(m_findEdit->text(), true); });
     connect(m_autoScroll, &QCheckBox::toggled, this, &ProtoMonitorPage::setAutoScroll);
+    QShortcut *findKey = new QShortcut(QKeySequence::Find, this);
+    findKey->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(findKey, &QShortcut::activated, this, [this]() {
+        m_findEdit->setFocus();
+        m_findEdit->selectAll();
+    });
+    QShortcut *nextKey = new QShortcut(QKeySequence::FindNext, this);
+    nextKey->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(nextKey, &QShortcut::activated, this, [this]() { find(m_findEdit->text(), true); });
+    QShortcut *prevKey = new QShortcut(QKeySequence::FindPrevious, this);
+    prevKey->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(prevKey, &QShortcut::activated, this, [this]() { find(m_findEdit->text(), false); });
     return bar;
 }
 
@@ -331,7 +346,7 @@ void ProtoMonitorPage::bindTable() {
     m_table->verticalHeader()->setDefaultSectionSize(m_table->fontMetrics().height() * 7 / 5);
     QHeaderView *header = m_table->horizontalHeader();
     header->setSectionResizeMode(QHeaderView::Interactive);
-    header->setSectionResizeMode(MonitorTableModel::kColParse, QHeaderView::Stretch);
+    header->setStretchLastSection(false);
     header->setContextMenuPolicy(Qt::CustomContextMenu);
     for (int column = 0; column < MonitorTableModel::kColCount; ++column) {
         m_table->setColumnHidden(column, MonitorTableModel::hiddenByDefault(column));
@@ -611,17 +626,25 @@ void ProtoMonitorPage::updateCount() {
     m_countLabel->setText(tr("显示 %1 / %2 条").arg(m_model->rowCount()).arg(m_records.size()));
 }
 
-// 列宽只随内容加宽、不缩回：新报文带来更长的端口名时跟着放宽，筛选时列不来回跳。解析列占满余下宽度。
+// 列宽只随内容加宽、不缩回：新报文带来更长的端口名时跟着放宽，筛选时列不来回跳。
+// 解析列保底至少 28 个字宽（避免勾出双网列后被挤扁），视口有多余宽度时自动占满。
 void ProtoMonitorPage::fitColumns() {
     QHeaderView *header = m_table->horizontalHeader();
+    int others = 0;
     for (int column = 0; column < m_model->columnCount(); ++column) {
         if (column == MonitorTableModel::kColParse || m_table->isColumnHidden(column)) {
             continue;
         }
         const int before = header->sectionSize(column);
         m_table->resizeColumnToContents(column);
-        header->resizeSection(column, qMax(before, header->sectionSize(column)));
+        const int width = qMax(before, header->sectionSize(column));
+        header->resizeSection(column, width);
+        others += width;
     }
+    const int minParse = qMax(m_table->fontMetrics().averageCharWidth() * 28,
+                              header->sectionSizeHint(MonitorTableModel::kColParse));
+    const int remain = m_table->viewport()->width() - others;
+    header->resizeSection(MonitorTableModel::kColParse, qMax(minParse, remain));
 }
 
 /* 在解析和原文里找：文字不分大小写；像十六进制串的同时按字节在原文里找（只认字节边界）。 */
@@ -801,7 +824,16 @@ QWidget *ProtoMonitorPage::openRecordWindow(int row) {
     detail->setRecord(record, recordPortLabel(record));
     layout->addWidget(detail);
     const int chars = fontMetrics().averageCharWidth();
-    window->resize(chars * 120, fontMetrics().height() * 24);
+    QSize size(chars * 120, fontMetrics().height() * 24);
+    const QScreen *screen = this->screen();
+    if (screen != nullptr) {
+        size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *host = this->window();
+    if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+        size = size.boundedTo(host->size() * 9 / 10);
+    }
+    window->resize(size);
     window->show();
     return window;
 }
@@ -826,6 +858,7 @@ void ProtoMonitorPage::onPortStatus(const QVector<proto_debug::PortStatus> &stat
 void ProtoMonitorPage::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
     applyNarrow(event->size().width() < fontMetrics().averageCharWidth() * kNarrowChars);
+    fitColumns();
 }
 
 /* 窄窗口：端口树收起（工具栏左端的按钮还能打开），解析与原文上下排。 */

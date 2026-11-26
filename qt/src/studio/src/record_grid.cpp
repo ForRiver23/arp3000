@@ -128,7 +128,14 @@ RecordGrid::RecordGrid(RecordBuffer *buffer, QUndoStack *undo, QWidget *parent)
 
     fillFilterColumns();
     m_filterColumn->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    m_filterText->setPlaceholderText(StudioUi::tr("筛选：名称或点号"));
+    const QString table = buffer->table();
+    const bool isPointTable = table == QLatin1String("RTANALOG") ||
+                              table == QLatin1String("RTDIGITAL") ||
+                              table == QLatin1String("RTCONTROL") ||
+                              table == QLatin1String("RTPOWER") ||
+                              table == QLatin1String("ARPSET");
+    m_filterText->setPlaceholderText(isPointTable ? StudioUi::tr("筛选：名称或点号")
+                                                  : StudioUi::tr("筛选：关键字"));
     m_filterText->setClearButtonEnabled(true);
 
     QLabel *filterLabel = new QLabel(StudioUi::tr("筛选"), this);
@@ -228,6 +235,10 @@ void RecordGrid::setColumns(const QStringList &columns, const QHash<QString, QSt
     fillFilterColumns();
     m_fitColumns = true;
     fitColumns();
+}
+
+void RecordGrid::setFilterPlaceholder(const QString &text) {
+    m_filterText->setPlaceholderText(text);
 }
 
 void RecordGrid::fillFilterColumns() {

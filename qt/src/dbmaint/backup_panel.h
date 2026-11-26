@@ -32,6 +32,8 @@ public:
     void setDatabase(arp::db::Database *database);
     /* 窗口里有后台任务在跑时为真：这时页上的操作不可用（后台任务和这里用同一个连接）。 */
     void setBusy(bool busy);
+    /* 只读模式下禁止备份/恢复，仍允许浏览和校验备份文件。 */
+    void setEditable(bool editable);
     /* 重读备份目录里的文件。 */
     void refresh();
 
@@ -45,6 +47,7 @@ private:
 
     arp::db::Database *m_database;
     bool m_busy;
+    bool m_editable = true;
     QLabel *m_state;
     QLineEdit *m_dir;
     QPushButton *m_browse;

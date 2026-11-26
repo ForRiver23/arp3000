@@ -197,7 +197,6 @@ struct DbMaintWindow::Pages {
     BackupPanel *backupPanel;
     CleanupPage cleanupPage;
     HistoryPage historyPage;
-    QList<QWidget *> actions;
 
     Pages()
         : stack(0)
@@ -315,6 +314,12 @@ void DbMaintWindow::setOperatorName(const QString &name)
     m_operatorName = name;
 }
 
+void DbMaintWindow::setEditable(bool editable)
+{
+    m_editable = editable;
+    updateActionStates();
+}
+
 void DbMaintWindow::start()
 {
     if (m_started) {
@@ -415,10 +420,14 @@ void DbMaintWindow::start()
         }
     });
     connect(m_worker, &TaskWorker::cleanupReady, this,
-            [this](const QString &years, const QString &cutoff, const QString &blockReason, const QString &canDelete,
-                   const QStringList &titles, const QStringList &tables, const QStringList &notes,
-                   const QStringList &totals, const QStringList &deletes, const QStringList &selectable) {
+            [this](const QString &sysId, const QString &years, const QString &cutoff,
+                   const QString &blockReason, const QString &canDelete, const QStringList &titles,
+                   const QStringList &tables, const QStringList &notes, const QStringList &totals,
+                   const QStringList &deletes, const QStringList &selectable) {
                 Q_UNUSED(blockReason);
+                if (!sysId.isEmpty()) {
+                    m_pages->cleanupPage.sysId = sysId;
+                }
                 if (!years.isEmpty()) {
                     m_pages->cleanupPage.years->setText(years);
                 }
@@ -495,12 +504,7 @@ void DbMaintWindow::setBusy(bool busy, int page)
 {
     m_busy = busy;
     m_busyPage = page;
-    for (int i = 0; i < m_pages->actions.size(); ++i) {
-        m_pages->actions.at(i)->setEnabled(!busy);
-    }
-    m_pages->importPanel->setBusy(busy);
-    m_pages->exportPanel->setBusy(busy);
-    m_pages->backupPanel->setBusy(busy);
+    updateActionStates();
     QWidget *row = m_pages->progressRow(page);
     if (row != 0) {
         row->setVisible(busy);
@@ -512,6 +516,26 @@ void DbMaintWindow::setBusy(bool busy, int page)
             bar->setFormat(tr("正在执行"));
         }
     }
+}
+
+void DbMaintWindow::updateActionStates()
+{
+    const bool idle = !m_busy;
+    const bool writable = idle && m_editable;
+    m_pages->importPanel->setBusy(m_busy);
+    m_pages->importPanel->setEditable(m_editable);
+    m_pages->exportPanel->setBusy(m_busy);
+    m_pages->backupPanel->setBusy(m_busy);
+    m_pages->backupPanel->setEditable(m_editable);
+    m_pages->upgradePage.reload->setEnabled(idle);
+    m_pages->upgradePage.writeCfg->setEnabled(writable);
+    m_pages->upgradePage.cfgVersion->setReadOnly(!m_editable);
+    m_pages->upgradePage.updateTime->setReadOnly(!m_editable);
+    m_pages->cleanupPage.preview->setEnabled(idle);
+    m_pages->cleanupPage.writeYears->setEnabled(writable);
+    m_pages->cleanupPage.commit->setEnabled(writable);
+    m_pages->cleanupPage.years->setReadOnly(!m_editable);
+    m_pages->historyPage.reload->setEnabled(idle);
 }
 
 void DbMaintWindow::fillConfigHeaders(GridModel *model, const QString &table)
@@ -631,6 +655,7 @@ void DbMaintWindow::buildUi()
     buildCleanupPage();
     buildHistoryPage();
     m_pages->stack->setCurrentIndex(PageImport);
+    updateActionStates();
 }
 
 void DbMaintWindow::buildUpgradePage()
@@ -678,8 +703,6 @@ void DbMaintWindow::buildUpgradePage()
     layout->addWidget(upgrade.result);
     layout->addStretch(1);
     m_pages->stack->addWidget(wrapPage(upgrade.root));
-    m_pages->actions.append(upgrade.reload);
-    m_pages->actions.append(upgrade.writeCfg);
     connect(cancel, &QPushButton::clicked, this, [this]() { m_cancel.storeRelease(1); });
     connect(upgrade.reload, &QPushButton::clicked, this, [this]() {
         if (m_busy) {
@@ -747,9 +770,6 @@ void DbMaintWindow::buildCleanupPage()
     layout->addWidget(cleanup.progressRow);
     layout->addWidget(cleanup.result);
     m_pages->stack->addWidget(wrapPage(cleanup.root));
-    m_pages->actions.append(cleanup.writeYears);
-    m_pages->actions.append(cleanup.preview);
-    m_pages->actions.append(cleanup.commit);
     connect(cancel, &QPushButton::clicked, this, [this]() { m_cancel.storeRelease(1); });
     connect(cleanup.preview, &QPushButton::clicked, this, [this]() {
         if (m_busy) {
@@ -828,12 +848,17 @@ void DbMaintWindow::buildHistoryPage()
     layout->addWidget(history.progressRow);
     layout->addWidget(history.result);
     m_pages->stack->addWidget(wrapPage(history.root));
-    m_pages->actions.append(history.reload);
     connect(cancel, &QPushButton::clicked, this, [this]() { m_cancel.storeRelease(1); });
     connect(history.table, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
             [this](int) {
-                fillConfigHeaders(m_pages->historyPage.model, currentConfigTable(m_pages->historyPage.table));
-                m_pages->historyPage.count->setText(tr("尚未读取"));
+                const QString table = currentConfigTable(m_pages->historyPage.table);
+                fillConfigHeaders(m_pages->historyPage.model, table);
+                if (m_started && !m_busy && currentPage() == PageHistory) {
+                    setBusy(true, PageHistory);
+                    emit requestLoadHistory(table);
+                } else {
+                    m_pages->historyPage.count->setText(tr("尚未读取"));
+                }
             });
     connect(history.reload, &QPushButton::clicked, this, [this]() {
         if (m_busy) {

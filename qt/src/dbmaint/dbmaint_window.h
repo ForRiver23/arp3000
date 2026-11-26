@@ -44,6 +44,8 @@ public:
     void setDatabase(arp::db::Database *database);
     /* 改库的人：写回系统参数时记进版本记录。没登录时为空，记作「数据库维护」。 */
     void setOperatorName(const QString &name);
+    /* 只读模式下保持查看、滚动与校验可用，仅禁用会改库的写回、导入、备份、恢复与清理动作。 */
+    void setEditable(bool editable);
     void start();
     void selectPage(int index);
     /* 按键切换，不认识的键返回 false。 */
@@ -68,6 +70,7 @@ private:
     void buildHistoryPage();
     void showResult(QLabel *label, bool ok, const QString &text);
     void setBusy(bool busy, int page);
+    void updateActionStates();
     void fillConfigHeaders(GridModel *model, const QString &table);
     QString currentConfigTable(QComboBox *box) const;
     bool confirmAction(const QString &title, const QString &text, const QString &action);
@@ -80,6 +83,7 @@ private:
     QAtomicInt m_cancel;
     bool m_started;
     bool m_busy;
+    bool m_editable = true;
     QString m_operatorName;
     int m_busyPage;
 };

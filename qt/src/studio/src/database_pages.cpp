@@ -43,6 +43,8 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
@@ -492,16 +494,39 @@ public:
         connect(buttons, &QDialogButtonBox::accepted, this, [this]() { onAccept(); });
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
+        QWidget *body = new QWidget(this);
+        QVBoxLayout *bodyLayout = new QVBoxLayout(body);
+        bodyLayout->setContentsMargins(0, 0, 0, 0);
+        bodyLayout->setSpacing(gap);
+        bodyLayout->addWidget(box);
+        bodyLayout->addWidget(m_doubleMain);
+        bodyLayout->addWidget(m_serverLink);
+        QScrollArea *scroll = new QScrollArea(this);
+        scroll->setWidget(body);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+
         QVBoxLayout *root = new QVBoxLayout(this);
         root->setSpacing(gap);
-        root->addWidget(box);
-        root->addWidget(m_doubleMain);
-        root->addWidget(m_serverLink);
+        root->addWidget(scroll, 1);
         root->addWidget(m_error);
         root->addWidget(buttons);
 
         loadInitialValues();
         updateCommFlags();
+        const int scrollBar = style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+        const QSize content = body->sizeHint();
+        QSize size(content.width() + scrollBar + gap * 6,
+                   content.height() + buttons->sizeHint().height() + gap * 8);
+        const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+        if (screen != nullptr) {
+            size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+        }
+        const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+        if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+            size = size.boundedTo(host->size() * 9 / 10);
+        }
+        resize(size);
     }
 
     QString nodeId() const { return m_nodeId->text().trimmed(); }

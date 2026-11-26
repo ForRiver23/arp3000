@@ -3,8 +3,9 @@
 #include "arp/ui/metrics.h"
 
 #include <QDialogButtonBox>
-#include <QPushButton>
 #include <QFontMetrics>
+#include <QPushButton>
+#include <QScreen>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -25,7 +26,16 @@ PanelDialog::PanelDialog(QWidget *content, int columns, int lines, QWidget *pare
     root->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     const QFontMetrics metrics(font());
-    resize(metrics.averageCharWidth() * columns, metrics.height() * lines);
+    QSize size(metrics.averageCharWidth() * columns, metrics.height() * lines);
+    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    if (screen != nullptr) {
+        size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+        size = size.boundedTo(host->size() * 9 / 10);
+    }
+    resize(size);
 }
 
 void PanelDialog::present() {

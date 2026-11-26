@@ -31,6 +31,7 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QItemSelectionModel>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -42,6 +43,7 @@
 #include <QPrinter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSizePolicy>
 #include <QSpinBox>
 #include <QSplitter>
@@ -379,6 +381,17 @@ void ReportPage::buildToolbar()
     QAction *redo = m_undo->createRedoAction(this, tr("重做"));
     undo->setIcon(ui::Icons::icon(ui::IconKind::Undo));
     redo->setIcon(ui::Icons::icon(ui::IconKind::Redo));
+    undo->setShortcut(QKeySequence::Undo);
+    undo->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    redo->setShortcut(QKeySequence::Redo);
+    redo->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    QShortcut *saveShortcut = new QShortcut(QKeySequence::Save, this);
+    saveShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(saveShortcut, &QShortcut::activated, this, [this]() {
+        if (m_editMode && m_saveButton != nullptr && m_saveButton->isEnabled()) {
+            m_saveButton->click();
+        }
+    });
     QToolButton *undoButton = new QToolButton(m_designBar2);
     undoButton->setObjectName(QStringLiteral("report.undo"));
     undoButton->setDefaultAction(undo);
@@ -532,7 +545,7 @@ void ReportPage::buildSide()
 
     QSplitter *split = new QSplitter(Qt::Horizontal, this);
     split->setObjectName(QStringLiteral("ReportSplit"));
-    split->setChildrenCollapsible(true);
+    split->setChildrenCollapsible(false);
     split->addWidget(makeColumn(sideBody, QStringLiteral("ReportSide")));
     split->addWidget(center);
     split->setStretchFactor(0, 0);
@@ -2042,6 +2055,8 @@ void ReportPage::onPrintSettings()
     automatic->setChecked(m_document.autoPrint());
     QTimeEdit *time = new QTimeEdit(m_document.printTime(), &dialog);
     time->setDisplayFormat(QStringLiteral("HH:mm"));
+    time->setEnabled(automatic->isChecked());
+    connect(automatic, &QCheckBox::toggled, time, &QWidget::setEnabled);
     QLabel *hint = new QLabel(tr("日报每天、月报每月 1 日、年报每年 1 月 1 日到这个时间打印上一期，打完自动存档；"
                                  "由打开了自动打印的值班工作站负责。"),
                               &dialog);

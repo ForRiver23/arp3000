@@ -259,12 +259,14 @@ void TicketWindow::build() {
     split->addWidget(m_lists);
     split->addWidget(right);
     split->setStretchFactor(1, 1);
-    // 清单栏的宽度按字量：四个页签都放得下。
+    // 清单栏的宽度按字量：四个页签都放得下；初始窗口控制在 1280x720 逻辑屏幕以内。
     const QFontMetrics metrics(font());
     m_lists->setMinimumWidth(m_lists->tabBar()->sizeHint().width() + gap * 2);
-    split->setSizes(QList<int>() << metrics.averageCharWidth() * 40
-                                 << metrics.averageCharWidth() * 110);
+    split->setSizes(QList<int>() << metrics.averageCharWidth() * 34
+                                 << metrics.averageCharWidth() * 80);
     root->addWidget(split, 1);
+    resize(qBound(960, metrics.averageCharWidth() * 114, 1180),
+           qBound(580, metrics.height() * 26, 650));
 }
 
 void TicketWindow::buildEditRow(QWidget *parent, QVBoxLayout *layout) {
@@ -896,9 +898,16 @@ void TicketWindow::pickOperation(qint64 EXECUTETYPE) {
     oper->addItem(check ? tr("在合位") : tr("合上（合）"), wf::kOperTypeClose);
     form->addRow(tr("设备："), equips);
     form->addRow(check ? tr("位置：") : tr("操作："), oper);
+    if (equips->count() == 0) {
+        QLabel *emptyHint = new QLabel(tr("当前没有配置带位置遥信的设备"), &dialog);
+        emptyHint->setWordWrap(true);
+        ui::TextRoles::apply(emptyHint, ui::TextRole::Hint);
+        form->addRow(emptyHint);
+    }
     QDialogButtonBox *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(equips->count() > 0);
     buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

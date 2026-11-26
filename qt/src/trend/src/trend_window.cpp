@@ -126,9 +126,11 @@ TrendWindow::TrendWindow(QWidget *parent)
     m_queryFrom = m_range->from().toMSecsSinceEpoch();
     m_queryTo = m_range->to().toMSecsSinceEpoch();
     m_plot->setRange(m_queryFrom, m_queryTo);
-    const int chars = fontMetrics().averageCharWidth();
-    // 初始宽 130 个字：最小的目标屏幕（1920x1080 缩放 150%，逻辑 1280x720）上也放得下，字宽较大的字体也不超出。
-    resize(chars * 130, fontMetrics().height() * 40);
+    const QFontMetrics metrics(font());
+    const int chars = metrics.averageCharWidth();
+    const int line = metrics.height();
+    // 最小目标屏幕（1920x1080 缩放 150%，逻辑 1280x720）上含窗口边框也能完整放下。
+    resize(qBound(960, chars * 116, 1180), qBound(580, line * 26, 650));
     refreshModeUi();
     setStatus(tr("在左边勾选要看的点（最多 %1 条曲线）").arg(kMaxCurves), false);
 }
@@ -180,8 +182,18 @@ QWidget *TrendWindow::buildToolbar() {
     windowLabel->setBuddy(m_liveWindow);
     liveRow->addWidget(windowLabel);
     liveRow->addWidget(m_liveWindow);
+    m_paused = new QLabel(tr("已暂停"), m_liveBar);
+    m_paused->setObjectName(QStringLiteral("trend.paused"));
+    ui::StatusColors::apply(m_paused, ui::StatusTone::LowAlarm, true);
+    m_paused->setVisible(false);
+    liveRow->addSpacing(gap * 2);
+    liveRow->addWidget(m_paused);
     first->addWidget(m_liveBar);
-    first->addSpacing(gap * 2);
+    first->addStretch(1);
+    rows->addLayout(first);
+
+    QHBoxLayout *second = new QHBoxLayout;
+    second->setSpacing(gap);
     QLabel *grainLabel = new QLabel(tr("粒度"), bar);
     m_granularity = new QComboBox(bar);
     m_granularity->setObjectName(QStringLiteral("trend.granularity"));
@@ -191,13 +203,8 @@ QWidget *TrendWindow::buildToolbar() {
     m_granularity->addItem(tr("小时统计"), int(TrendGranularity::HourStats));
     m_granularity->addItem(tr("日统计"), int(TrendGranularity::DayStats));
     grainLabel->setBuddy(m_granularity);
-    first->addWidget(grainLabel);
-    first->addWidget(m_granularity);
-    first->addStretch(1);
-    rows->addLayout(first);
-
-    QHBoxLayout *second = new QHBoxLayout;
-    second->setSpacing(gap);
+    second->addWidget(grainLabel);
+    second->addWidget(m_granularity);
     const auto addCombo = [bar, second](const QString &text, const char *name) {
         QLabel *label = new QLabel(text, bar);
         QComboBox *combo = new QComboBox(bar);
@@ -243,12 +250,6 @@ QWidget *TrendWindow::buildToolbar() {
             second->addSpacing(gap * 2);
         }
     }
-    m_paused = new QLabel(tr("已暂停"), bar);
-    m_paused->setObjectName(QStringLiteral("trend.paused"));
-    ui::StatusColors::apply(m_paused, ui::StatusTone::LowAlarm, true);
-    m_paused->setVisible(false);
-    second->addSpacing(gap * 2);
-    second->addWidget(m_paused);
     second->addStretch(1);
     rows->addLayout(second);
 
@@ -735,7 +736,9 @@ void TrendWindow::refreshReadings() {
                        .arg(QDateTime::fromMSecsSinceEpoch(m_plot->cursorMs())
                                 .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
                                 .toHtmlEscaped(),
-                            m_plot->cursorFixed() ? tr("（已固定）").toHtmlEscaped() : QString());
+                            m_plot->cursorFixed()
+                                ? QStringLiteral("<br/>") + tr("（已固定）").toHtmlEscaped()
+                                : QString());
     for (int i = 0; i < readings.size(); ++i) {
         const Reading &reading = readings.at(i);
         const QString value = reading.found

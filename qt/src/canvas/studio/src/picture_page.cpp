@@ -46,6 +46,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScreen>
 #include <QSet>
 #include <QSpinBox>
 #include <QTableWidget>
@@ -739,8 +740,19 @@ void PicturePage::showShortcuts() {
     QVBoxLayout *layout = new QVBoxLayout(&dialog);
     layout->addWidget(table, 1);
     layout->addWidget(buttons);
-    dialog.resize(dialog.sizeHint().expandedTo(
-        QSize(table->horizontalHeader()->length() + 60, table->verticalHeader()->length() / 2)));
+    const QFontMetrics metrics(font());
+    QSize size = dialog.sizeHint().expandedTo(
+        QSize(qMax(table->horizontalHeader()->length() + 60, metrics.averageCharWidth() * 52),
+              qMin(metrics.height() * (rows.size() + 4), metrics.height() * 24)));
+    const QScreen *screen = this->screen();
+    if (screen != nullptr) {
+        size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *host = window();
+    if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+        size = size.boundedTo(host->size() * 9 / 10);
+    }
+    dialog.resize(size);
     dialog.exec();
 }
 
@@ -1440,6 +1452,7 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
             clicked = &data.elements().at(i);
         }
     }
+    const bool editable = isEditable() && !m_previewPanel->isActive();
     QMenu menu(this);
     menu.setObjectName(QStringLiteral("picture.contextMenu"));
     if (clicked != nullptr) {
@@ -1455,7 +1468,7 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
     menu.addSeparator();
     QAction *text = menu.addAction(trPage("文字样式…"));
     text->setObjectName(QStringLiteral("context.textStyle"));
-    text->setEnabled(!ids.isEmpty() || !m_scene->selectedWireIds().isEmpty());
+    text->setEnabled(editable && (!ids.isEmpty() || !m_scene->selectedWireIds().isEmpty()));
     connect(text, &QAction::triggered, this, [this]() {
         QFont font;
         QColor color;
@@ -1472,7 +1485,7 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
     });
     QAction *pasteDecision = menu.addAction(trPage("粘贴决策样式"));
     pasteDecision->setObjectName(QStringLiteral("context.pasteDecision"));
-    pasteDecision->setEnabled(m_hasDecisionClip && !ids.isEmpty());
+    pasteDecision->setEnabled(editable && m_hasDecisionClip && !ids.isEmpty());
     connect(pasteDecision, &QAction::triggered, this, [this, ids]() {
         const ElementDecisionConfig clip = m_decisionClip;
         // 只给同一符号组的图元：策略按符号组定义；关联的信号不动。
@@ -1508,7 +1521,7 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
     menu.addSeparator();
     QAction *saveTemplate = menu.addAction(trPage("存为模板…"));
     saveTemplate->setObjectName(QStringLiteral("context.saveTemplate"));
-    saveTemplate->setEnabled(!ids.isEmpty());
+    saveTemplate->setEnabled(editable && !ids.isEmpty());
     connect(saveTemplate, &QAction::triggered, this, [this]() {
         bool ok = false;
         const QString name = QInputDialog::getText(this, trPage("存为模板"), trPage("模板名称："),
@@ -1519,13 +1532,14 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
     });
     QAction *rebind = menu.addAction(trPage("替换装置关联…"));
     rebind->setObjectName(QStringLiteral("context.rebind"));
-    rebind->setEnabled(!ids.isEmpty());
+    rebind->setEnabled(editable && !ids.isEmpty());
     connect(rebind, &QAction::triggered, this, [this, ids]() {
         SameModelCopyDialog dialog(m_editor, &m_document, m_catalog, this, ids, true);
         dialog.exec();
     });
     QAction *copy = menu.addAction(trPage("按间隔复制…"));
     copy->setObjectName(QStringLiteral("context.sameModelCopy"));
+    copy->setEnabled(editable);
     connect(copy, &QAction::triggered, this, [this]() {
         SameModelCopyDialog dialog(m_editor, &m_document, m_catalog, this);
         dialog.exec();

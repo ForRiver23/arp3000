@@ -480,6 +480,7 @@ void ControlDialog::setStage(Stage stage, const QString &status) {
 void ControlDialog::refreshButtons() {
     const bool idle = m_stage == Stage::Choose || m_stage == Stage::Ready ||
                       m_stage == Stage::Blocked || m_stage == Stage::Done;
+    m_people->setEnabled(m_stage == Stage::Choose || m_stage == Stage::Ready);
     m_select->setEnabled(canSelect());
     m_execute->setEnabled(canExecute());
     // 执行按钮写明执行什么，返校后按下的是哪个动作一眼看得清。

@@ -299,6 +299,11 @@ void StudioWindow::setProduct(const QString &title, const QString &program,
 
 QString StudioWindow::productTitle() const { return m_productTitle; }
 
+void StudioWindow::setMaintenanceOnly(bool maintenanceOnly) {
+    m_rebuildSeqAction->setVisible(!maintenanceOnly);
+    m_checkProjectAction->setVisible(!maintenanceOnly);
+}
+
 void StudioWindow::buildMenus() {
     m_fileMenu = menuBar()->addMenu(StudioUi::tr("文件(&F)"));
     m_fileMenu->addAction(m_newAction);

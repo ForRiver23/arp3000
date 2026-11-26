@@ -16,6 +16,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
+#include <QScreen>
 #include <QVBoxLayout>
 
 #include <memory>
@@ -472,13 +473,26 @@ bool chooseBayUnits(StudioContext *context, const QString &bayId, QWidget *paren
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QVBoxLayout *root = new QVBoxLayout(&dialog);
     root->setSpacing(arp::ui::Metrics::gap());
-    root->addWidget(
-        new QLabel(StudioUi::tr("勾上的装置归入间隔「%1」，名下的点和一次设备一起移过来；"
-                                "取消勾选的移出间隔。")
-                       .arg(bayName),
-                   &dialog));
+    QLabel *hint = new QLabel(
+        StudioUi::tr("勾上的装置归入间隔「%1」，名下的点和一次设备一起移过来；"
+                     "取消勾选的移出间隔。")
+            .arg(bayName),
+        &dialog);
+    hint->setWordWrap(true);
+    root->addWidget(hint);
     root->addWidget(list, 1);
     root->addWidget(buttons);
+    const QFontMetrics metrics(dialog.font());
+    QSize size(metrics.averageCharWidth() * 52, metrics.height() * 20);
+    const QScreen *screen = parent != nullptr ? parent->screen() : nullptr;
+    if (screen != nullptr) {
+        size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *host = parent != nullptr ? parent->window() : nullptr;
+    if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+        size = size.boundedTo(host->size() * 9 / 10);
+    }
+    dialog.resize(size);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }

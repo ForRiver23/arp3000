@@ -37,6 +37,7 @@
 #include <QMenu>
 #include <QMimeData>
 #include <QPushButton>
+#include <QScreen>
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableView>
@@ -218,7 +219,16 @@ public:
         root->addWidget(m_tree, 1);
         root->addWidget(buttons);
         const QFontMetrics metrics(font());
-        resize(metrics.averageCharWidth() * 60, metrics.height() * 30);
+        QSize size(metrics.averageCharWidth() * 60, metrics.height() * 24);
+        const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+        if (screen != nullptr) {
+            size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+        }
+        const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+        if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+            size = size.boundedTo(host->size() * 9 / 10);
+        }
+        resize(size);
     }
 
     QList<QPair<QString, QString> > picked() const {
@@ -707,7 +717,9 @@ private:
             });
         }
         QUndoStack *undo = commUndoStack(m_context);
-        menu.addSeparator();
+        if (!menu.actions().isEmpty()) {
+            menu.addSeparator();
+        }
         QAction *undoAction = menu.addAction(trComm("撤销 %1").arg(undo->undoText()), undo, SLOT(undo()));
         undoAction->setEnabled(undo->canUndo());
         QAction *redoAction = menu.addAction(trComm("重做 %1").arg(undo->redoText()), undo, SLOT(redo()));

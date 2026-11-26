@@ -2,6 +2,7 @@
 
 #include "alarm_sound.h"
 
+#include "arp/ui/csv_text.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
@@ -15,6 +16,7 @@
 #include <QFontMetrics>
 #include <QFrame>
 #include <QHeaderView>
+#include <QKeySequence>
 #include <QLabel>
 #include <QPageLayout>
 #include <QPainter>
@@ -102,10 +104,13 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     ui::ToolBar *bar = new ui::ToolBar(tr("告警框"), QStringLiteral("alarm.toolbar"), this);
     bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     bar->setMovable(false);
+    bar->setContentsMargins(0, 0, 0, 0);
     QAction *ackAll = addTool(bar, ui::IconKind::AcknowledgeAll, tr("确定所有"), tr("确认当前分类下全部未确认告警"));
     m_pause = addTool(bar, ui::IconKind::Pause, tr("暂停"), tr("冻结列表，新告警只计数；再按一次继续"));
     m_pause->setCheckable(true);
     QAction *save = addTool(bar, ui::IconKind::Save, tr("保存"), tr("把当前列表导出为 CSV"));
+    save->setShortcut(QKeySequence::Save);
+    save->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     QAction *print =
         addTool(bar, ui::IconKind::Print, tr("打印"), tr("打印当前分类的告警列表（先预览）"));
     QAction *history =
@@ -116,6 +121,8 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     print->setObjectName(QStringLiteral("alarm.print"));
     settings->setObjectName(QStringLiteral("alarm.settings"));
     QAction *hide = addTool(bar, ui::IconKind::Hide, tr("隐藏"), tr("隐藏告警框，告警继续累计"));
+    hide->setShortcut(QKeySequence(Qt::Key_Escape));
+    hide->setShortcutContext(Qt::WidgetWithChildrenShortcut);
     QAction *sort = addTool(bar, ui::IconKind::Sort, tr("打开排序"), tr("点击表头排序；关闭时按时间倒序"));
     sort->setCheckable(true);
     // 确认计数放在工具栏外、靠右，窗口窄时也不会被挤进工具栏的溢出菜单。
@@ -123,6 +130,7 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     QWidget *top = new QWidget(this);
     QHBoxLayout *topLayout = new QHBoxLayout(top);
     topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(fontMetrics().averageCharWidth() / 2);
     topLayout->addWidget(bar);
     topLayout->addStretch(1);
     topLayout->addWidget(m_summary);
@@ -302,19 +310,25 @@ void AlarmWindow::onSave()
     }
     QFile out(file);
     if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        ui::Notice::warning(this, tr("保存告警列表"), tr("无法写入文件：%1").arg(out.errorString()));
         return;
     }
     QTextStream stream(&out);
     stream.setCodec("UTF-8");
-    stream << tr("状态") << ',' << tr("时间") << ',' << tr("厂站名") << ',' << tr("间隔名") << ',' << tr("信息") << ','
-           << tr("类别") << '\n';
+    stream << ui::csvLine(QStringList() << tr("状态") << tr("时间") << tr("厂站名")
+                                        << tr("间隔名") << tr("信息") << tr("类别"))
+           << '\n';
     const QList<AlarmEvent> events = m_model->visibleEvents();
     for (int i = 0; i < events.size(); ++i) {
         const AlarmEvent &e = events.at(i);
-        QString text = e.text;
-        text.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-        stream << (e.acked ? tr("已确认") : tr("未确认")) << ',' << AlarmModel::timeText(e.time) << ',' << e.siteName
-               << ',' << e.bayName << ",\"" << text << "\"," << alarmCategoryKind(e.category) << '\n';
+        stream << ui::csvLine(QStringList() << (e.acked ? tr("已确认") : tr("未确认"))
+                                            << AlarmModel::timeText(e.time) << e.siteName
+                                            << e.bayName << e.text << alarmCategoryKind(e.category))
+               << '\n';
+    }
+    stream.flush();
+    if (stream.status() != QTextStream::Ok) {
+        ui::Notice::warning(this, tr("保存告警列表"), tr("写入文件失败：%1").arg(out.errorString()));
     }
 }
 
@@ -423,7 +437,7 @@ void AlarmWindow::refreshCounts()
     const AlarmCategory current = m_model->filter();
     const int unacked = m_model->unackedCount(current);
     const int acked = m_model->ackedCount(current);
-    const QString counts = tr(">>>未确认：%1条 已确认：%2条 <<<").arg(unacked).arg(acked);
+    const QString counts = tr("未确认：%1  已确认：%2").arg(unacked).arg(acked);
     m_summary->setText(counts);
     setWindowTitle(tr("告警框  %1-%2").arg(alarmCategoryTitle(current)).arg(counts));
     for (int i = 0; i < m_tabs.size(); ++i) {

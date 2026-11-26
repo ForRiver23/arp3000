@@ -81,7 +81,7 @@ public:
     void focusObject(const QString &objectKey) override { m_window->selectPage(objectKey); }
     void setEditable(bool editable) override {
         ConfigPage::setEditable(editable);
-        m_window->setEnabled(editable);
+        m_window->setEditable(editable);
     }
 
 private:

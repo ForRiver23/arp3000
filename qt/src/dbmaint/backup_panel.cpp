@@ -86,9 +86,9 @@ BackupPanel::BackupPanel(QWidget *parent)
     m_refresh = DbMaintStyle::button(tr("刷新"), false, this);
     m_verify = DbMaintStyle::button(tr("校验"), false, this);
     m_restore = DbMaintStyle::button(tr("恢复"), true, this);
-    fileButtons->addWidget(m_restore);
-    fileButtons->addWidget(m_verify);
     fileButtons->addWidget(m_refresh);
+    fileButtons->addWidget(m_verify);
+    fileButtons->addWidget(m_restore);
     fileButtons->addStretch(1);
     layout->addLayout(fileButtons);
     m_files = new QTableWidget(0, 7, this);
@@ -115,8 +115,13 @@ void BackupPanel::setBusy(bool busy) {
     updateEnabled();
 }
 
+void BackupPanel::setEditable(bool editable) {
+    m_editable = editable;
+    updateEnabled();
+}
+
 void BackupPanel::updateEnabled() {
-    const bool ready = !m_busy && m_database != nullptr && m_database->isOpen();
+    const bool ready = !m_busy && m_editable && m_database != nullptr && m_database->isOpen();
     m_backup->setEnabled(ready);
     m_restore->setEnabled(ready);
     m_browse->setEnabled(!m_busy);

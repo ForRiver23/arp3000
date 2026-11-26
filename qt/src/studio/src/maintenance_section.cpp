@@ -24,6 +24,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -191,6 +192,7 @@ public:
           m_name(new QLineEdit(this)),
           m_user(new QLineEdit(this)),
           m_password(new QLabel(this)),
+          m_readonlyHint(nullptr),
           m_result(new QLabel(this)) {
         setObjectName(QStringLiteral("page.maint.connection"));
         const int gap = arp::ui::Metrics::gap();
@@ -268,19 +270,34 @@ public:
         arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
         m_result->setWordWrap(true);
         m_result->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_readonlyHint = new QLabel(StudioUi::tr("只读：登录维护用户后才能切换配置库。"), this);
+        m_readonlyHint->setObjectName(QStringLiteral("conn.readonlyHint"));
+        m_readonlyHint->setWordWrap(true);
+        arp::ui::TextRoles::apply(m_readonlyHint, arp::ui::TextRole::Hint);
+        m_readonlyHint->hide();
 
+        QWidget *body = new QWidget(this);
+        QVBoxLayout *content = new QVBoxLayout(body);
+        content->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
+        content->setSpacing(gap * 2);
+        content->addWidget(sectionTitle(StudioUi::tr("当前连接"), body));
+        content->addWidget(formColumn(now, body));
+        content->addSpacing(gap * 3);
+        content->addWidget(sectionTitle(StudioUi::tr("连接到另一个配置库"), body));
+        content->addWidget(hint);
+        content->addWidget(formColumn(other, body));
+        content->addLayout(buttons);
+        content->addWidget(m_readonlyHint);
+        content->addWidget(m_result);
+        content->addStretch(1);
+
+        QScrollArea *scroll = new QScrollArea(this);
+        scroll->setWidget(body);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
         QVBoxLayout *root = new QVBoxLayout(this);
-        root->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
-        root->setSpacing(gap * 2);
-        root->addWidget(sectionTitle(StudioUi::tr("当前连接"), this));
-        root->addWidget(formColumn(now, this));
-        root->addSpacing(gap * 3);
-        root->addWidget(sectionTitle(StudioUi::tr("连接到另一个配置库"), this));
-        root->addWidget(hint);
-        root->addWidget(formColumn(other, this));
-        root->addLayout(buttons);
-        root->addWidget(m_result);
-        root->addStretch(1);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->addWidget(scroll);
 
         connect(m_kind, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
                 this, [this](int) { updateKind(); });
@@ -301,6 +318,9 @@ public:
     void setEditable(bool editable) override {
         ConfigPage::setEditable(editable);
         m_switch->setEnabled(editable);
+        if (m_readonlyHint != nullptr) {
+            m_readonlyHint->setVisible(!editable);
+        }
     }
 
 private:
@@ -545,6 +565,7 @@ private:
     QLineEdit *m_user;
     QList<QWidget *> m_nowRows;  // 当前连接里状态以下的几行（标签和值），没接库时藏起来
     QLabel *m_password;
+    QLabel *m_readonlyHint;
     QLabel *m_result;
     QPushButton *m_switch;
 };

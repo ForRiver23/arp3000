@@ -231,7 +231,13 @@ def app_path(build, app, override):
     if override:
         return override
     exe = app + (".exe" if sys.platform == "win32" else "")
-    return os.path.join(build, "src", APP_DIRS.get(app, ""), exe)
+    in_bin = os.path.join(build, "bin", exe)
+    if os.path.isfile(in_bin):
+        return in_bin
+    in_src = os.path.join(build, "src", APP_DIRS.get(app, ""), exe)
+    if os.path.isfile(in_src):
+        return in_src
+    return in_bin
 
 
 def main(argv):

@@ -169,7 +169,7 @@ QRect TrendPlot::plotRect() const {
     const int gap = ui::Metrics::gap();
     const int left = qMax(1, leftAxes) * axisWidth() + gap;
     const int right = width() - qMax(1, rightAxes) * axisWidth() - gap;
-    const int top = metrics.height() * 2;
+    const int top = metrics.height() * 2 + metrics.ascent() / 2 + gap;
     const int bottom = height() - metrics.height() * 3;
     return QRect(QPoint(left, top), QPoint(qMax(left + 10, right), qMax(top + 10, bottom)));
 }
@@ -286,7 +286,8 @@ void TrendPlot::drawAxes(QPainter *painter) const {
         const QString unit = axis.unit.isEmpty() ? tr("无单位") : axis.unit;
         const int w = metrics.horizontalAdvance(unit);
         painter->drawText(QPointF(axis.right ? x + ui::Metrics::gap() : x - ui::Metrics::gap() - w,
-                                  plot.top() - metrics.descent() - 2),
+                                  plot.top() - metrics.ascent() / 2.0 - metrics.descent() -
+                                      ui::Metrics::gap()),
                           unit);
     }
 }

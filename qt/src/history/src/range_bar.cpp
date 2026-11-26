@@ -5,7 +5,7 @@
 #include <QDateTimeEdit>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QPushButton>
+#include <QToolButton>
 
 namespace arp {
 namespace history {
@@ -32,10 +32,12 @@ RangeBar::RangeBar(QWidget *parent) : QWidget(parent) {
     row->addWidget(m_to);
     const QString names[] = {tr("今日"), tr("昨日"), tr("近 7 天"), tr("本月"), tr("上月")};
     for (int i = 0; i < 5; ++i) {
-        QPushButton *button = new QPushButton(names[i], this);
+        QToolButton *button = new QToolButton(this);
         button->setObjectName(QStringLiteral("history.quick%1").arg(i));
+        button->setText(names[i]);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
         row->addWidget(button);
-        connect(button, &QPushButton::clicked, this, [this, i]() { applyQuick(i); });
+        connect(button, &QToolButton::clicked, this, [this, i]() { applyQuick(i); });
     }
     applyQuick(0);
 }

@@ -33,6 +33,8 @@ public:
     void setDatabase(arp::db::Database *database);
     /* 窗口里有后台任务在跑时为真：这时页上的操作不可用（后台任务和这里用同一个连接）。 */
     void setBusy(bool busy);
+    /* 只读模式下禁止确认导入，仍允许浏览和预览。 */
+    void setEditable(bool editable);
 
 private:
     bool isTableFile() const;
@@ -44,6 +46,7 @@ private:
 
     arp::db::Database *m_database;
     bool m_busy;
+    bool m_editable = true;
     QLabel *m_state;
     QLineEdit *m_path;
     QPushButton *m_browse;

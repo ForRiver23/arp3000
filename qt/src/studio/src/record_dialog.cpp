@@ -13,6 +13,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScreen>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
@@ -32,7 +33,7 @@ public:
     QSize sizeHint() const override {
         const QFontMetrics metrics(font());
         return QSize(metrics.averageCharWidth() * 64,
-                     arp::ui::Metrics::rowHeight(metrics) * 22);
+                     arp::ui::Metrics::rowHeight(metrics) * 16);
     }
 };
 
@@ -84,6 +85,17 @@ RecordDialog::RecordDialog(const QString &table, const RecordRow &values, bool e
     root->setSpacing(arp::ui::Metrics::gap());
     root->addWidget(scroll, 1);
     root->addWidget(buttons);
+    QSize size = sizeHint();
+    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    if (screen != nullptr) {
+        size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *hostWindow = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    if (hostWindow != nullptr && hostWindow->isVisible() && hostWindow->width() > 0 &&
+        hostWindow->height() > 0) {
+        size = size.boundedTo(hostWindow->size() * 9 / 10);
+    }
+    resize(size);
 }
 
 RecordRow RecordDialog::values() const {

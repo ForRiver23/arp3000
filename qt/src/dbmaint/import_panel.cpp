@@ -127,12 +127,17 @@ QString ImportPanel::previewKey() const {
     return m_path->text().trimmed() + QLatin1Char('\n') + (isTableFile() ? m_table->currentData().toString() : QString());
 }
 
+void ImportPanel::setEditable(bool editable) {
+    m_editable = editable;
+    updateInputs();
+}
+
 void ImportPanel::updateInputs() {
     const bool ready = !m_busy && m_database != nullptr && m_database->isOpen();
     m_table->setEnabled(isTableFile());
     m_browse->setEnabled(!m_busy);
     m_preview->setEnabled(ready);
-    m_commit->setEnabled(ready && !m_previewed.isEmpty() && m_previewed == previewKey());
+    m_commit->setEnabled(ready && m_editable && !m_previewed.isEmpty() && m_previewed == previewKey());
 }
 
 void ImportPanel::browse() {

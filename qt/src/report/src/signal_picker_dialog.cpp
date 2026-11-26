@@ -16,6 +16,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScreen>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTreeWidget>
@@ -181,7 +182,16 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     const QFontMetrics metrics(font());
-    resize(metrics.averageCharWidth() * 104, metrics.height() * 32);
+    QSize size(metrics.averageCharWidth() * 96, metrics.height() * 24);
+    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    if (screen != nullptr) {
+        size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
+        size = size.boundedTo(host->size() * 9 / 10);
+    }
+    resize(size);
 }
 
 void SignalPickerDialog::refreshStatTypes()

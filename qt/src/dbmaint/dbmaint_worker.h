@@ -43,8 +43,8 @@ signals:
     void taskMessage(QString token, bool ok, QString message);
     void tableReady(QString token, QStringList columns, QVector<QStringList> rows, int total);
     void upgradeReady(QStringList fields);
-    void cleanupReady(QString years, QString cutoff, QString blockReason, QString canDelete,
-                      QStringList titles, QStringList tables, QStringList notes,
+    void cleanupReady(QString sysId, QString years, QString cutoff, QString blockReason,
+                      QString canDelete, QStringList titles, QStringList tables, QStringList notes,
                       QStringList totals, QStringList deletes, QStringList selectable);
 
 private:

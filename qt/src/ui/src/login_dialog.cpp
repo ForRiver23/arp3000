@@ -28,9 +28,9 @@ QString trLogin(const char *text)
 QString durationText(int minutes)
 {
     if (minutes < 60) {
-        return trLogin("&%1分钟").arg(minutes);
+        return trLogin("%1分钟").arg(minutes);
     }
-    return trLogin("&%1小时").arg(minutes / 60);
+    return trLogin("%1小时").arg(minutes / 60);
 }
 
 const int kDefaultDurationMinutes = 24 * 60;
@@ -76,6 +76,7 @@ LoginDialog::LoginDialog(QWidget *parent)
     userGrid->setColumnStretch(1, 1);
 
     m_durationBox->setObjectName(QStringLiteral("login.durations"));
+    m_durationBox->setTitle(trLogin("自动注销时长"));
     QGridLayout *durationGrid = new QGridLayout(m_durationBox);
     durationGrid->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     durationGrid->setHorizontalSpacing(gap * 6);

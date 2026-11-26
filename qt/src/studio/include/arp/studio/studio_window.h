@@ -49,6 +49,8 @@ public:
     /* 用这个外框的程序（StudioProduct）：窗口标题、关于框、关闭询问框的标题。缺省是组态工具。 */
     void setProduct(const QString &title, const QString &program, const QString &summary);
     QString productTitle() const;
+    /* 系统维护模式（arp_maint）：隐藏仅用于全库组态的菜单项（重算节点内序号、全库与通讯配置检查）。 */
+    void setMaintenanceOnly(bool maintenanceOnly);
 
     /* 按 pageKey 打开一页；已经打开的切过去。失败时写信息输出并返回 nullptr。 */
     ConfigPage *openPage(const QString &pageKey);

@@ -20,6 +20,7 @@
 #include <QStandardPaths>
 #include <QTableView>
 #include <QTextEdit>
+#include <QTextStream>
 
 // 资源随静态库 arp_import 进来，链接它的程序不显式注册就找不到内置示例。
 // Q_INIT_RESOURCE 必须在全局命名空间里展开，所以放在这里。
@@ -263,6 +264,24 @@ void ImportWizard::onFormatChanged(int index)
 int ImportWizard::runStandaloneDemo(int argc, char *argv[])
 {
     QApplication app(argc, argv);
+    const QStringList args = app.arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        if (args.at(i) == QLatin1String("--help") || args.at(i) == QLatin1String("-h")) {
+            QTextStream out(stdout);
+            out.setCodec("UTF-8");
+            out << QStringLiteral("用法：arp_import_demo [--help] [--version]\n"
+                                  "外部工程导入向导独立演示窗口。\n"
+                                  "  --help     显示本帮助并退出\n"
+                                  "  --version  显示版本号并退出\n");
+            return 0;
+        }
+        if (args.at(i) == QLatin1String("--version") || args.at(i) == QLatin1String("-v")) {
+            QTextStream out(stdout);
+            out.setCodec("UTF-8");
+            out << QStringLiteral("arp_import_demo 0.1.0\n");
+            return 0;
+        }
+    }
     ImportWizard wizard;
     wizard.onLoadSample();
     wizard.show();

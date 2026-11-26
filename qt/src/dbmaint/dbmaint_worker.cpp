@@ -164,7 +164,8 @@ void TaskWorker::previewCleanup()
         selectable << (plan.items.at(i).selectable ? QString::fromLatin1("1") : QString::fromLatin1("0"));
     }
     finish();
-    emit cleanupReady(plan.yearsText,
+    emit cleanupReady(plan.sysId,
+                      plan.yearsText,
                       plan.cutoff,
                       plan.blockReason,
                       plan.canDelete ? QString::fromLatin1("1") : QString::fromLatin1("0"),
