@@ -63,11 +63,13 @@ struct HostOptions {
     std::string capacitySource;
     QString dbConfig;
     bool dbAvailable;
+    bool redundant;
     qlonglong configPollMs;
     qlonglong runForMs;
 
     HostOptions()
         : dbAvailable(true)
+        , redundant(false)
         , configPollMs(0)
         , runForMs(0)
     {
@@ -144,6 +146,10 @@ void addHostOptions(QCommandLineParser *parser)
     parser->addOption(QCommandLineOption(
         QStringLiteral("instance-auto"),
         QCoreApplication::translate("main", "自动生成唯一实例名（进程号加随机后缀），与 --instance 二选一")));
+    parser->addOption(QCommandLineOption(
+        QStringLiteral("redundant"),
+        QCoreApplication::translate("main",
+                                    "双机冗余模式：建段时立即在段头置双机保护标志，角色未定或租约过期按备机待命")));
 }
 
 // 进程号加随机后缀。同一台机器上多个 worktree 同时跑自检时不会撞名。
@@ -204,6 +210,7 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
         return false;
     }
     options->dbConfig = parser.value(QStringLiteral("db-config"));
+    options->redundant = parser.isSet(QStringLiteral("redundant"));
     return true;
 }
 
@@ -394,11 +401,31 @@ int runHost(const HostOptions &options)
         return 1;
     }
 
+    if (options.redundant) {
+        db.setRedundantMode(true);
+    }
     if (db.adoptedSegment()) {
         // 宿主重启而前置、scada 等还附着着：接着用原来的段，断面和队列不动；容量是原来的。
+        const arp::rtdb::Capacity actual = db.capacity();
         std::printf("%s adopted the existing segment still in use, capacity %s\n", kProgramName,
-                    arp::rtdb::capacityText(db.capacity()).c_str());
+                    arp::rtdb::capacityText(actual).c_str());
         std::fflush(stdout);
+        const bool smaller = actual.analogPoints < options.capacity.analogPoints
+            || actual.digitalPoints < options.capacity.digitalPoints
+            || actual.powerPoints < options.capacity.powerPoints
+            || actual.ycQueue < options.capacity.ycQueue
+            || actual.yxQueue < options.capacity.yxQueue
+            || actual.soeQueue < options.capacity.soeQueue
+            || actual.ymQueue < options.capacity.ymQueue
+            || actual.commandQueue < options.capacity.commandQueue;
+        if (smaller) {
+            std::fprintf(stderr,
+                         "%s: warning: adopted existing segment capacity (%s) is smaller than "
+                         "requested (%s); stop all attached processes to rebuild with larger "
+                         "capacity\n",
+                         kProgramName, arp::rtdb::capacityText(actual).c_str(),
+                         arp::rtdb::capacityText(options.capacity).c_str());
+        }
     }
     arp::core::installStopHandler(&requestStop);
     // 就绪之前先发布一次配置版本：随后启动的进程装配置时段头里已经有版本。

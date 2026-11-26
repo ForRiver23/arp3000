@@ -591,17 +591,17 @@ int runCheck(const Tools &tools)
     expect(waitUntil([&]() { return manualOn(b, 21.0, arp::rtdb::ManualStateNone); }, kWaitMs),
            "the new master cancelled the inherited manual set");
 
-    // 5. 原主机重启：重新为主，备机期间新增的行复制回原主机库。
+    // 5. 原主机重启：粘滞主备下 node_b 保持主，node_a 以备加入，故障期间新增的行复制回 node_a 库。
     QElapsedTimer backClock;
     backClock.start();
     startNode(&a, base, base + 2, base + 1, base + 3, busName);
     expect(waitUntil([&]() {
-        return roleOf(a) == 1 && roleOf(b) == 2 && resolved(a) && resolved(b);
-    }, kWaitMs), "restarted node_a takes the master role back");
+        return roleOf(a) == 2 && roleOf(b) == 1 && resolved(a) && resolved(b);
+    }, kWaitMs), "restarted node_a joins as standby while node_b keeps master (sticky master)");
     expect(startScada(&a, tools), "restarted scada on node_a");
     expect(waitUntil([&]() { return eventsDigest(a.ini) == eventsDigest(b.ini); }, kWaitMs),
-           "rows added during the failover copied back to the original master");
-    std::printf("%s: original master back and databases equal %lld ms after its restart\n",
+           "rows added during the failover copied back to restarted node_a");
+    std::printf("%s: node_a rejoined as standby and databases equal %lld ms after its restart\n",
                 kProgramName, static_cast<long long>(backClock.elapsed()));
 
     const QJsonObject statusA = readStatus(a.status);

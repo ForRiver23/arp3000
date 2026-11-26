@@ -10,6 +10,8 @@
 #include "arp/front/port_config.h"
 #include "arp/rtdb/rtdb_mng.h"
 
+class QTimer;
+
 namespace arp {
 namespace protocol {
 struct ModbusMessage;
@@ -35,8 +37,10 @@ public:
     virtual ~PortChannel();
 
     // 建传输和会话，然后启动。只检查配置和传输，网络连接在后台进行。
-    bool start(QString* error);
-    void stop();
+    // preserveHotImage 为真（双机热备升主）：保留同步来的有效断面，仅在宽限期后仍未建链时才置无效。
+    bool start(QString* error, bool preserveHotImage = false);
+    // invalidateOnStop 为真时把本端口点置无效；热备降备待命时传 false，避免自污断面。
+    void stop(bool invalidateOnStop = true);
 
     const PortConfig& config() const;
     // 驱动报告的链路状态（protocol::LinkState 的原始值）。未启动时为 LinkStateDown。
@@ -102,6 +106,7 @@ private slots:
     void onDriverTransportDisconnected();
     void onDriverYxWrites(const QVector<arp::protocol::YxFieldWrite>& writes);
     void rebuildSession();
+    void onHotGraceTimeout();
 
 private:
     bool createTransports(QString* error);
@@ -132,6 +137,8 @@ private:
     // 链路曾经建立过（之后变成断开才算中断），本次中断已经把点置了无效。
     bool m_linkWasUp;
     bool m_pointsInvalid;
+    // 热备升主宽限期定时器：有效断面同步完后升主，在宽限期内建链成功不刷 IV。
+    QTimer* m_hotGraceTimer;
     // 轮询遥信本通道上次写入的有效值（YXSIGNALID → 值），只有值或品质变了才入队。
     QHash<qint64, double> m_polledDigital;
     // 正在读失败、已单独置了无效的点（按角色和点号的键）。

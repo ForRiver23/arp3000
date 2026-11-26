@@ -67,6 +67,7 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
     cli.addOption("config", true, "本机配置文件（不用数据库时）。缺省 conf/front.ini。");
     cli.addOption("db", true, "arp_db 配置文件。给出时端口配置从数据库装载。");
     cli.addOption("run-for-ms", true, "运行这么多毫秒后退出，0 为一直运行。缺省 0。");
+    cli.addOption("redundant", false, "双机冗余模式：角色未定或租约过期时保持备机待命，不连外设与调度。");
 
     int exitCode = arp::core::kExitOk;
     if (cli.parse(args, &exitCode) == arp::core::CliAction::Exit) {
@@ -100,6 +101,9 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
                : static_cast<const arp::front::PortConfigSource&>(iniSource);
 
     arp::front::FrontRuntime runtime;
+    if (cli.has("redundant")) {
+        runtime.setRedundantMode(true);
+    }
     QString error;
     if (!runtime.start(instance, source, &error)) {
         arp::front::logError(error);

@@ -407,6 +407,115 @@ void runSecurityScenario() {
            utf8("安全检查：入站未成帧缓冲超 256 KB 时连接被主动断开"));
 }
 
+// 第 7 项：大流量突发（> 512 KB 连续合法帧）不断链、故障平面入站不污染去重窗、跨线程并发安全。
+void runBurstAndFaultIsolationScenario() {
+    netbus::NetBus sender;
+    netbus::NetBus receiver;
+    registerNames(sender);
+    registerNames(receiver);
+    expect(sender.startTransport(params(port(0), port(2), port(1), port(3))),
+           utf8("回归场景：发送端双网启动"));
+    expect(receiver.startTransport(params(port(2), port(0), port(3), port(1))),
+           utf8("回归场景：接收端双网启动"));
+    expect(waitUntil([&]() { return allConnected(sender) && allConnected(receiver); }, 6000),
+           utf8("回归场景：双网建连成功"));
+
+    // 7a. 连续发送 48 帧 * 16 KB = 768 KB（远超旧 256 KB 阈值），流式拆帧不得断链且 100% 完整送达。
+    const int burstCount = 48;
+    const QByteArray filler(16 * 1024 - 16, 'M');
+    const netbus::NodeEndpoint endpoint = netbus::NodeEndpoint::fieldNamePlaceholder();
+    int burstAccepted = 0;
+    for (int i = 0; i < burstCount; ++i) {
+        const QByteArray tag = QByteArray("BURST:") + QByteArray::number(i) + QByteArray(":");
+        if (sender.send(rtdbName(), calcName(), netbus::kBusTcp, endpoint, tag + filler)) {
+            ++burstAccepted;
+        }
+    }
+    expect(burstAccepted == burstCount, utf8("大流量突发：768 KB 连续帧全部受理"));
+    QSet<int> gotBurst;
+    const bool burstOk = waitUntil([&]() {
+        netbus::Message msg;
+        while (receiver.receive(calcName(), netbus::kBusTcp, &msg)) {
+            if (msg.payload.startsWith("BURST:")) {
+                const int secondColon = msg.payload.indexOf(':', 6);
+                if (secondColon > 6) {
+                    gotBurst.insert(msg.payload.mid(6, secondColon - 6).toInt());
+                }
+            }
+        }
+        return gotBurst.size() == burstCount;
+    }, 6000);
+    expect(burstOk, utf8("大流量突发：接收端完整收到 768 KB 全部 48 帧"));
+    expect(allConnected(sender) && allConnected(receiver),
+           utf8("大流量突发：超过 256 KB 合法流式突发不触发误断链"));
+
+    // 7b. failNet(kNetA) 故障注入期间 A 平面即使持续有入站帧，也不得提前写入去重窗导致 B 平面黑洞。
+    expect(receiver.failNet(netbus::kNetA), utf8("故障隔离：接收端注入 A 平面逻辑故障"));
+    const int isoCount = 24;
+    const int isoAccepted =
+        sendBatch(sender, netbus::kBusTcp, rtdbName(), calcName(), "iso", isoCount);
+    expect(isoAccepted == isoCount, utf8("故障隔离：发送端向双网发出 24 条测试报文"));
+    expect(receiveExact(receiver, netbus::kBusTcp, "iso", isoCount),
+           utf8("故障隔离：A 平面入站未污染去重窗，B 平面 100% 交付全部 24 条"));
+    expect(receiver.recoverNet(netbus::kNetA), utf8("故障隔离：恢复接收端 A 平面"));
+    expect(waitUntil([&]() { return allConnected(sender) && allConnected(receiver); }, 4000),
+           utf8("故障隔离：A 平面恢复双网"));
+
+    // 7c. 跨线程并发调用 send() + sendPriority()，验证传输线程派发与内部锁无竞争崩溃。
+    class SenderThread : public QThread {
+    public:
+        SenderThread(netbus::NetBus* bus, int id, int count)
+            : m_bus(bus), m_id(id), m_count(count), m_sent(0) {}
+        int sent() const { return m_sent; }
+    protected:
+        void run() override {
+            const netbus::NodeEndpoint ep = netbus::NodeEndpoint::fieldNamePlaceholder();
+            for (int i = 0; i < m_count; ++i) {
+                const QByteArray payload = QByteArray("MT:") + QByteArray::number(m_id) +
+                                           QByteArray(":") + QByteArray::number(i);
+                const bool ok = (i % 4 == 0)
+                                    ? m_bus->sendPriority(rtdbName(), calcName(), netbus::kBusTcp,
+                                                          ep, payload)
+                                    : m_bus->send(rtdbName(), calcName(), netbus::kBusTcp,
+                                                  ep, payload);
+                if (ok) {
+                    ++m_sent;
+                }
+                if ((i % 8) == 0) {
+                    QThread::msleep(2);
+                }
+            }
+        }
+    private:
+        netbus::NetBus* m_bus;
+        int m_id;
+        int m_count;
+        int m_sent;
+    };
+
+    const int perThread = 25;
+    SenderThread t1(&sender, 1, perThread);
+    SenderThread t2(&sender, 2, perThread);
+    t1.start();
+    t2.start();
+    QSet<QByteArray> mtGot;
+    const bool mtDone = waitUntil([&]() {
+        netbus::Message msg;
+        while (receiver.receive(calcName(), netbus::kBusTcp, &msg)) {
+            if (msg.payload.startsWith("MT:")) {
+                mtGot.insert(msg.payload);
+            }
+        }
+        return !t1.isRunning() && !t2.isRunning() && mtGot.size() >= 2 * perThread;
+    }, 6000);
+    t1.wait(3000);
+    t2.wait(3000);
+    expect(t1.sent() == perThread && t2.sent() == perThread,
+           utf8("并发线程安全：双后台工作线程 send/sendPriority 全部受理"));
+    expect(mtDone && mtGot.size() == 2 * perThread,
+           utf8("并发线程安全：跨线程并发发送的全部 50 条报文无丢失无损坏"));
+}
+
 // 子进程主体：收齐父进程的 20 条 TCP 与 20 条 UDP，回 20 条 TCP，等父进程的 done 再退出。
 int runChild() {
     netbus::NetBus node;
@@ -556,6 +665,9 @@ int main(int argc, char** argv) {
     }
     if (!overBudget()) {
         runSecurityScenario();
+    }
+    if (!overBudget()) {
+        runBurstAndFaultIsolationScenario();
     }
     if (!overBudget()) {
         runCrossProcessScenario();

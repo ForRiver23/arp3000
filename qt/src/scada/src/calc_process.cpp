@@ -223,7 +223,9 @@ void CalcProcess::loop(std::unique_ptr<CalcRunner> *runnerSlot, arp::operate::Co
         // 备机也跟着重装：升主时配置已经是新的。
         followConfig(runnerSlot, watch);
         CalcRunner *runner = runnerSlot->get();
-        const int current = realtime.nodeRole();
+        const int current = realtime.redundantMode()
+                                ? realtime.effectiveNodeRole(rtdb::RtdbMng::monotonicNowMs())
+                                : realtime.nodeRole();
         if (current != role) {
             // 由备变主（或主备节点退出）：断面是主机同步过来的，下一轮每个目标点都写一次。
             if (role == rtdb::NodeRoleStandby) {

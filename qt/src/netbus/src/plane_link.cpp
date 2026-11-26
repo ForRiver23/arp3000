@@ -12,12 +12,16 @@ namespace netbus {
 
 namespace {
 
-// 出站积压超过这个值就不再写，避免对端不读时内存无限增长。
+// 出站积压超过这个值就不再写普通大流量帧，避免对端不读时内存无限增长。
+// 心跳与高优先级控制帧预留额外 256 KB 余量，不被断面同步突发饿死。
 const qint64 kMaxPendingBytes = 1024 * 1024;
+const qint64 kMaxPriorityPendingBytes = kMaxPendingBytes + 256 * 1024;
 const int kMaxPort = 65535;
-// 入站连接与单连接读缓冲上限，避免异常连接耗尽描述符或内存。
+// 入站连接数、单连接 TCP 读缓冲背压窗口、单次分块读取量，以及解完完整帧后的半帧残留上限。
 const int kMaxInboundConnections = 8;
-const int kMaxInboundBufferBytes = 256 * 1024;
+const qint64 kInboundReadBufferBytes = 1024 * 1024;
+const qint64 kInboundReadChunkBytes = 64 * 1024;
+const int kMaxPartialFrameBytes = kFrameHeaderBytes + kFrameMaxBodyBytes;
 // TCP 建连超时与出站拥塞超时：半开死连主动断开重建。
 const qint64 kConnectTimeoutMs = 3000;
 const qint64 kStallTimeoutMs = 2000;
@@ -187,7 +191,7 @@ void PlaneLink::retry() {
     }
 }
 
-bool PlaneLink::send(const QByteArray& bytes) {
+bool PlaneLink::send(const QByteArray& bytes, bool highPriority) {
     if (!m_open) {
         return false;
     }
@@ -200,14 +204,17 @@ bool PlaneLink::send(const QByteArray& bytes) {
     if (m_outbound == 0 || m_outbound->state() != QAbstractSocket::ConnectedState) {
         return false;
     }
-    if (m_outbound->bytesToWrite() > kMaxPendingBytes) {
+    const qint64 limit = highPriority ? kMaxPriorityPendingBytes : kMaxPendingBytes;
+    if (m_outbound->bytesToWrite() > limit) {
         if (!m_stalled) {
             m_stalled = true;
             m_stallClock.start();
         }
         return false;
     }
-    m_stalled = false;
+    if (m_outbound->bytesToWrite() <= kMaxPendingBytes) {
+        m_stalled = false;
+    }
     return m_outbound->write(bytes) == bytes.size();
 }
 
@@ -266,6 +273,8 @@ void PlaneLink::onNewConnection() {
             continue;
         }
         socket->setParent(this);
+        // 限制单条入站 TCP 套接字内核/Qt 读缓冲上限，突发流量时自然施加 TCP 流控背压而不是强断连接。
+        socket->setReadBufferSize(kInboundReadBufferBytes);
         m_inbound.insert(socket, QByteArray());
         connect(socket, &QTcpSocket::readyRead, this,
                 [this, socket]() { onInboundReady(socket); });
@@ -281,34 +290,38 @@ void PlaneLink::onInboundReady(QTcpSocket* socket) {
     if (it == m_inbound.end()) {
         return;
     }
-    if (it.value().size() + socket->bytesAvailable() > kMaxInboundBufferBytes) {
-        forgetInbound(socket);
-        return;
-    }
-    it.value().append(socket->readAll());
-    if (it.value().size() > kMaxInboundBufferBytes) {
-        forgetInbound(socket);
-        return;
-    }
-    for (;;) {
-        Frame frame;
-        int consumed = 0;
-        const FrameStatus status = FrameCodec::decodeFrame(it.value(), &frame, &consumed);
-        if (status == kFrameNeedMore) {
-            return;
+    // 逐块读入并立刻逐帧解码：即使内核缓冲里因全量断面同步突发积压了数 MB 合法帧，
+    // 也不会误触上限断连；仅在单帧非法或解完后半帧残留超过单帧上限时才断连。
+    while (socket->bytesAvailable() > 0) {
+        const QByteArray chunk = socket->read(kInboundReadChunkBytes);
+        if (chunk.isEmpty()) {
+            break;
         }
-        // 格式错误或平面号与套接字不符，说明这条连接不是本协议的对端，直接断开。
-        if (status == kFrameBad || frame.plane != m_plane) {
+        it.value().append(chunk);
+        for (;;) {
+            Frame frame;
+            int consumed = 0;
+            const FrameStatus status = FrameCodec::decodeFrame(it.value(), &frame, &consumed);
+            if (status == kFrameNeedMore) {
+                break;
+            }
+            // 格式错误或平面号与套接字不符，说明这条连接不是本协议的对端，直接断开。
+            if (status == kFrameBad || frame.plane != m_plane) {
+                forgetInbound(socket);
+                return;
+            }
+            it.value().remove(0, consumed);
+            if (m_sink != 0) {
+                m_sink->onLinkFrame(m_bus, m_plane, frame);
+            }
+            // 上层回调里可能已经关闭了链路，重新查找，不沿用可能失效的迭代器。
+            it = m_inbound.find(socket);
+            if (it == m_inbound.end()) {
+                return;
+            }
+        }
+        if (it.value().size() > kMaxPartialFrameBytes) {
             forgetInbound(socket);
-            return;
-        }
-        it.value().remove(0, consumed);
-        if (m_sink != 0) {
-            m_sink->onLinkFrame(m_bus, m_plane, frame);
-        }
-        // 上层回调里可能已经关闭了链路，重新查找，不沿用可能失效的迭代器。
-        it = m_inbound.find(socket);
-        if (it == m_inbound.end()) {
             return;
         }
     }
@@ -317,7 +330,7 @@ void PlaneLink::onInboundReady(QTcpSocket* socket) {
 void PlaneLink::onDatagrams() {
     while (m_udp != 0 && m_udp->hasPendingDatagrams()) {
         const qint64 size = m_udp->pendingDatagramSize();
-        if (size < 0 || size > kMaxInboundBufferBytes) {
+        if (size < 0 || size > kMaxPartialFrameBytes) {
             QByteArray discard;
             m_udp->readDatagram(discard.data(), 0);
             continue;

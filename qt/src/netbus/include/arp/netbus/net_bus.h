@@ -361,6 +361,12 @@ public:
               BusKind bus,
               const NodeEndpoint& endpoint,
               const QByteArray& payload);
+    // 高优先级发送（用于主备心跳等信令）：绕过普通大流量出站阈值，预留独立余量防止被断面同步阻塞。
+    bool sendPriority(const QString& fromProcess,
+                      const QString& toProcess,
+                      BusKind bus,
+                      const NodeEndpoint& endpoint,
+                      const QByteArray& payload);
 
     bool receive(const QString& processName, BusKind bus, Message* message);
     bool receive(const QString& processName, Message* message);

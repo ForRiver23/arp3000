@@ -10,6 +10,9 @@
 #include <QHostAddress>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPointer>
+#include <QThread>
+#include <QTimer>
 
 namespace arp {
 namespace netbus {
@@ -147,7 +150,8 @@ public:
         , management(kBusManagement)
         , tcp(kBusTcp)
         , udp(kBusUdp)
-        , transport(0) {
+        , transport(0)
+        , transportThread(0) {
         tcp.bind(&dual);
         udp.bind(&dual);
         planeOpen[0] = false;
@@ -166,6 +170,7 @@ public:
     MemoryBus tcp;
     MemoryBus udp;
     NetTransport* transport;
+    QThread* transportThread;
     TransportParams params;
     bool planeOpen[2];
     quint64 nextSeq[2];
@@ -258,6 +263,7 @@ public:
         }
         params = config;
         transport = new NetTransport(this);
+        transportThread = QThread::currentThread();
         bool opened = true;
         for (int i = 0; i < 2; ++i) {
             const NetPlane plane = planeOfSlot(i);
@@ -290,6 +296,7 @@ public:
         transport->stop();
         delete transport;
         transport = 0;
+        transportThread = 0;
         planeOpen[0] = false;
         planeOpen[1] = false;
         dual.clearOutbound();
@@ -340,7 +347,8 @@ public:
     }
 
     // 真实传输下的发送：每个存活平面各写一份，序号相同，接收端去重。
-    bool wireSend(BusKind kind, const Message& message) {
+    // 非传输线程调用时通过事件队列切回传输线程操作底层套接字，遵守 Qt 套接字线程亲和性契约。
+    bool wireSend(BusKind kind, const Message& message, bool highPriority) {
         const int busSlot = busSlotOf(kind);
         MemoryBus* channel = bus(kind);
         if (transport == 0 || busSlot < 0 || channel == 0) {
@@ -359,6 +367,7 @@ public:
         bool useB = false;
         dual.sendMask(kind, &useA, &useB);
         const bool use[2] = {useA, useB};
+        const bool sameThread = (transportThread == 0 || QThread::currentThread() == transportThread);
         bool sent = false;
         for (int i = 0; i < 2; ++i) {
             if (!use[i]) {
@@ -366,8 +375,22 @@ public:
             }
             const NetPlane plane = planeOfSlot(i);
             const QByteArray frame = FrameCodec::encodeFrame(plane, false, sequence, body);
-            if (transport->send(kind, plane, frame)) {
-                counters[busSlot][i].sent += 1;
+            if (sameThread) {
+                if (transport->send(kind, plane, frame, highPriority)) {
+                    counters[busSlot][i].sent += 1;
+                    sent = true;
+                }
+            } else {
+                QPointer<NetTransport> target(transport);
+                QTimer::singleShot(0, transport, [this, target, kind, plane, busSlot, i, frame, highPriority]() {
+                    QMutexLocker locker(&mutex);
+                    if (target.isNull() || transport != target.data()) {
+                        return;
+                    }
+                    if (target->send(kind, plane, frame, highPriority)) {
+                        counters[busSlot][i].sent += 1;
+                    }
+                });
                 sent = true;
             }
         }
@@ -376,6 +399,7 @@ public:
 
     // TransportListener
     void onTransportFrame(BusKind kind, NetPlane plane, const Frame& frame) override {
+        QMutexLocker locker(&mutex);
         const int busSlot = busSlotOf(kind);
         const int planeSlot = planeSlotOf(plane);
         if (busSlot < 0 || planeSlot < 0) {
@@ -386,18 +410,23 @@ public:
         if (frame.heartbeat) {
             return;
         }
+        // 故障/人工切网/出站未通的平面禁止把数据帧写进 DedupWindow 或收件箱，
+        // 防止故障平面抢先污染去重窗口而把健康平面后到的合法副本吞掉。
+        if (!dual.busPlaneUp(kind, plane)) {
+            return;
+        }
         counters[busSlot][planeSlot].received += 1;
         Message message;
         if (!FrameCodec::decodeBody(frame.body, &message) || !endpointUsable(message.endpoint)) {
             return;
         }
-        // A、B 两份中先到的交付，后到的丢弃。
-        if (!dedup[busSlot].accept(frame.sequence)) {
-            counters[busSlot][planeSlot].duplicates += 1;
+        MemoryBus* channel = bus(kind);
+        if (channel == 0 || !channel->canDeliverWire(plane, message.toProcess)) {
             return;
         }
-        MemoryBus* channel = bus(kind);
-        if (channel == 0) {
+        // 确认目标已登记且收件箱可投递后再记入去重窗口：A、B 两份中先到的交付，后到的丢弃。
+        if (!dedup[busSlot].accept(frame.sequence)) {
+            counters[busSlot][planeSlot].duplicates += 1;
             return;
         }
         message.bus = kind;
@@ -406,6 +435,7 @@ public:
     }
 
     void onTransportOutbound(BusKind kind, NetPlane plane, bool up) override {
+        QMutexLocker locker(&mutex);
         if (up) {
             dual.setOutbound(kind, plane, true);
             return;
@@ -415,6 +445,7 @@ public:
     }
 
     void onKeepaliveTick(BusKind kind) override {
+        QMutexLocker locker(&mutex);
         keepaliveTick(kind);
     }
 };
@@ -547,6 +578,9 @@ bool NetBus::failNet(NetPlane plane) {
     QMutexLocker locker(&impl_->mutex);
     const bool tcpChanged = impl_->faultLink(kBusTcp, plane, true);
     const bool udpChanged = impl_->faultLink(kBusUdp, plane, true);
+    // 即使该平面先前已因传输故障置 fault，也确保残留队列搬迁到存活平面。
+    impl_->tcp.migrateOff(plane);
+    impl_->udp.migrateOff(plane);
     return tcpChanged || udpChanged;
 }
 
@@ -675,7 +709,35 @@ bool NetBus::send(const QString& fromProcess,
     if (bus == kBusManagement || impl_->transport == 0) {
         return channel->send(message);
     }
-    return impl_->wireSend(bus, message);
+    return impl_->wireSend(bus, message, false);
+}
+
+bool NetBus::sendPriority(const QString& fromProcess,
+                          const QString& toProcess,
+                          BusKind bus,
+                          const NodeEndpoint& endpoint,
+                          const QByteArray& payload) {
+    if (impl_ == 0 || !isProcessName(fromProcess) || !isProcessName(toProcess)) {
+        return false;
+    }
+    if (!endpointUsable(endpoint)) {
+        return false;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    MemoryBus* channel = impl_->bus(bus);
+    if (channel == 0) {
+        return false;
+    }
+    Message message;
+    message.fromProcess = fromProcess;
+    message.toProcess = toProcess;
+    message.bus = bus;
+    message.endpoint = endpoint;
+    message.payload = payload;
+    if (bus == kBusManagement || impl_->transport == 0) {
+        return channel->send(message);
+    }
+    return impl_->wireSend(bus, message, true);
 }
 
 bool NetBus::receive(const QString& processName, BusKind bus, Message* message) {

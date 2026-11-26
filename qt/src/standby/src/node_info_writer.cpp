@@ -55,11 +55,33 @@ bool NodeInfoWriter::writeRow(const QString &name, const NodeInfoState &state, Q
     params << DbParam::integerParam(state.mainSlaveStatus)
            << DbParam::integerParam(state.nodeStatus)
            << DbParam::integerParam(state.card1Status)
-           << DbParam::integerParam(state.card2Status) << DbParam::text(name);
-    return m_db->execParams(QStringLiteral("UPDATE RTNODEINFO SET MAINSLAVESTATUS = ?, "
-                                          "NODESTATUS = ?, CARD1STATUS = ?, CARD2STATUS = ? "
-                                          "WHERE NODENAME = ?"),
-                           params, error);
+           << DbParam::integerParam(state.card2Status) << DbParam::text(name.trimmed());
+    qint64 affected = -1;
+    const bool ok = m_db->execParams(
+        QStringLiteral("UPDATE \"RTNODEINFO\" SET \"MAINSLAVESTATUS\" = ?, "
+                       "\"NODESTATUS\" = ?, \"CARD1STATUS\" = ?, \"CARD2STATUS\" = ? "
+                       "WHERE \"NODENAME\" = ?"),
+        params, &affected, error);
+    if (!ok) {
+        return false;
+    }
+    if (affected == 0) {
+        // MySQL 8 NO PAD 排序规则下库内 NODENAME 带尾随空格时精确匹配会命中 0 行，回退 TRIM 匹配。
+        qint64 trimmedAffected = -1;
+        if (!m_db->execParams(
+                QStringLiteral("UPDATE \"RTNODEINFO\" SET \"MAINSLAVESTATUS\" = ?, "
+                               "\"NODESTATUS\" = ?, \"CARD1STATUS\" = ?, \"CARD2STATUS\" = ? "
+                               "WHERE TRIM(\"NODENAME\") = ?"),
+                params, &trimmedAffected, error)) {
+            return false;
+        }
+        if (trimmedAffected == 0) {
+            std::fprintf(stderr, "%s: warning: RTNODEINFO update matched 0 rows for NODENAME=%s\n",
+                         QCoreApplication::applicationName().toUtf8().constData(),
+                         name.toUtf8().constData());
+        }
+    }
+    return true;
 }
 
 bool NodeInfoWriter::update(const QString &localName, const NodeInfoState &local,

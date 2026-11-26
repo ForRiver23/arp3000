@@ -26,6 +26,8 @@ public:
     bool unregisterProcess(const QString& processName);
     bool isRegistered(const QString& processName) const;
     bool send(const Message& message);
+    // 检查目标进程已登记且该平面收件箱仍有空位（投递前判定，避免无法投递的帧污染去重窗口）。
+    bool canDeliverWire(NetPlane plane, const QString& toProcess) const;
     // 真实传输收到的报文（已去重）放进对应平面的收件箱。message.sequence 已由调用方填好。
     bool deliverWire(NetPlane plane, const Message& message);
     bool receive(const QString& processName, Message* message);

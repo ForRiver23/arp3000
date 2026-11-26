@@ -67,8 +67,6 @@ const int kBudgetMs = 60000;
 const int kWaitMs = 12000;
 // 断面同步滞后上限：同步周期 200 毫秒加上回环传输与轮询，给一个宽余的上限。
 const int kMaxLagMs = 1500;
-// 交接时两边同时为主的最长窗口：两个节点各自判定，要等到下一轮心跳才收敛。
-const int kMaxOverlapMs = 1000;
 const int kPointCount = 50;
 
 int g_failed = 0;
@@ -992,13 +990,14 @@ int main(int argc, char *argv[])
         return b.modifyVersion == 5 && (!withDb || b.persistedVersion == 5);
     }, kWaitMs), "failover: the new master commits version 5 on its own");
 
-    // 3. 恢复原主机：回到备，且任何时刻两边都不同时为主。
-    // 主机偏好的节点恢复后，按现有判定规则重新成为主，另一个回到备。
-    // 两个节点各自判定，交接时两边同时读到主的窗口不超过一个心跳周期，这里量它的最长时长。
+    // 3. 恢复原主机：按非抢占粘滞主备（Sticky Master），现任主机 node_b 保持主权，
+    // 重启后的原优先主 node_a 以备机加入并追平断面/改库日志，全程零双主重叠。
     QElapsedTimer overlapClock;
     overlapClock.start();
     qint64 overlapStart = -1;
     qint64 worstOverlap = 0;
+    // 清除被杀前遗留的旧状态文件，避免新进程尚未写出首帧状态前读到旧进程的 role=1。
+    QFile::remove(statusA);
     // 原主机重启用同一段端口：它的端口在临时端口范围以外，停掉的这几秒里不会被出站连接占走。
     startNode(&nodeA, run, base, true);
     const bool recovered = waitUntil([&]() {
@@ -1012,20 +1011,21 @@ int main(int argc, char *argv[])
             worstOverlap = std::max(worstOverlap, overlapClock.elapsed() - overlapStart);
             overlapStart = -1;
         }
-        return a.role == 1 && b.role == 2;
+        return a.role == 2 && b.role == 1;
     }, kWaitMs);
     if (nodeA.state() == QProcess::NotRunning) {
         std::fprintf(stderr, "%s: restarted node_a exited with code %d\n", kProgramName,
                      nodeA.exitCode());
     }
-    expectTrue(recovered, "recovery: restarted host takes the master role back, the other returns to standby");
-    expectTrue(worstOverlap <= kMaxOverlapMs,
-               "recovery: both-master overlap stays within one heartbeat window");
-    std::printf("%s: recovery overlap %lld ms (bound %d ms)\n", kProgramName,
-                static_cast<long long>(worstOverlap), kMaxOverlapMs);
-    // 重启的原主机先从自己的库装回版本 4（没有库时从 0 起），再从版本更高的备机追平到 5。
+    expectTrue(recovered,
+               "recovery: sticky master keeps node_b master and restarted node_a joins as standby");
+    expectTrue(worstOverlap == 0,
+               "recovery: zero both-master overlap under sticky master");
+    std::printf("%s: recovery overlap %lld ms (bound 0 ms)\n", kProgramName,
+                static_cast<long long>(worstOverlap));
+    // 重启的原主机先从自己的库装回版本 4（没有库时从 0 起），再从现任主机 node_b 追平到 5。
     const bool modifyRecovered
-        = waitUntil([&]() { return modifyAligned(statusA, statusB, 5, withDb); }, kWaitMs);
+        = waitUntil([&]() { return modifyAligned(statusB, statusA, 5, withDb); }, kWaitMs);
     const qint64 modifyRecoverMs = overlapClock.elapsed();
     if (!modifyRecovered) {
         printModify("node_a", statusA);
@@ -1035,7 +1035,7 @@ int main(int argc, char *argv[])
                "recovery: restarted node_a catches up to version 5, channels equal");
     const qint64 loaded = readStatus(statusA).loadedVersion;
     std::printf("%s: recovery modify catch-up %lld ms after restart (loaded %lld versions from "
-                "the database, pulled %lld from the standby)\n",
+                "the database, pulled %lld from the master)\n",
                 kProgramName, static_cast<long long>(modifyRecoverMs),
                 static_cast<long long>(loaded), static_cast<long long>(5 - loaded));
     if (withDb) {
@@ -1045,8 +1045,8 @@ int main(int argc, char *argv[])
     }
     if (withDb) {
         expectTrue(waitUntil([&]() {
-            return nodeRows(iniA) == QLatin1String("1/1 2/1") && nodeRows(iniB) == QLatin1String("1/1 2/1");
-        }, kWaitMs), "recovery: both databases record node_a master and node_b standby again");
+            return nodeRows(iniA) == QLatin1String("2/1 1/1") && nodeRows(iniB) == QLatin1String("2/1 1/1");
+        }, kWaitMs), "recovery: both databases record node_a standby and node_b master");
     }
 
     if (withDb) {
@@ -1057,7 +1057,7 @@ int main(int argc, char *argv[])
                    "database: no failed RTNODEINFO or modify-log writes on either node");
     }
 
-    // 当前主机与备机：恢复之后主机是 node_a。
+    // 当前主机与备机：粘滞主备下恢复之后主机仍为 node_b。
     const bool aIsMaster = readStatus(statusA).role == 1;
     const QString masterInstance = aIsMaster ? instanceA : instanceB;
     const QString masterStatus = aIsMaster ? statusA : statusB;

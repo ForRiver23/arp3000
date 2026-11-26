@@ -9,7 +9,7 @@ namespace netbus {
 
 namespace {
 
-const int kInboxCapacity = 512;
+const int kInboxCapacity = 4096;
 
 void tagPlane(Message* message, NetPlane plane) {
     message->dataPlane = true;
@@ -181,6 +181,17 @@ bool MemoryBus::send(const Message& message) {
         enqueueCopy(1, kNetB, message, nextSeq_);
     }
     return true;
+}
+
+bool MemoryBus::canDeliverWire(NetPlane plane, const QString& toProcess) const {
+    const int slot = planeSlot(plane);
+    if (slot < 0 || toProcess.isEmpty()) {
+        return false;
+    }
+    if (!processes_.contains(toProcess)) {
+        return false;
+    }
+    return depth(slot, toProcess) < kInboxCapacity;
 }
 
 bool MemoryBus::deliverWire(NetPlane plane, const Message& message) {

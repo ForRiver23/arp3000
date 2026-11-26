@@ -48,8 +48,9 @@ public:
     bool outboundUp() const;
     // TCP 出站未连通时重新发起连接；UDP 无操作。
     void retry();
-    // 写出一帧。出站未连通、或积压超过上限时返回 false。
-    bool send(const QByteArray& bytes);
+    // 写出一帧。highPriority 为真（心跳与高优先级信令）预留独立缓冲余量，避免被大流量同步阻塞。
+    // 出站未连通、或积压超过上限时返回 false。
+    bool send(const QByteArray& bytes, bool highPriority = false);
 
 private:
     void reportOutbound(bool up);

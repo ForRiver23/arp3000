@@ -1,7 +1,6 @@
 #include "standby_machine.h"
 
 #include <QCoreApplication>
-#include <QDateTime>
 
 namespace arp {
 namespace standby {
@@ -91,6 +90,20 @@ StandbyMachine::StandbyMachine(QObject *parent)
     , m_timeoutMs(3000)
     , m_nowMs(0)
     , m_timerId(0)
+    , m_timerClock()
+    , m_stickyMaster(false)
+    , m_deterministicTieBreak(false)
+    , m_confirmMs(0)
+    , m_minDwellMs(0)
+    , m_peerReportedRole(RoleUnknown)
+    , m_peerReportedEpoch(0)
+    , m_peerLinkBidirectional(true)
+    , m_witnessConfigured(false)
+    , m_witnessReachable(true)
+    , m_localEpoch(0)
+    , m_masterSinceMs(-1)
+    , m_promotePendingSinceMs(-1)
+    , m_dualMasterConflict(false)
 {
 }
 
@@ -108,6 +121,73 @@ void StandbyMachine::setHeartbeatTimeoutMs(int timeoutMs)
 qint64 StandbyMachine::heartbeatTimeoutMs() const
 {
     return m_timeoutMs;
+}
+
+void StandbyMachine::setStickyMaster(bool enabled)
+{
+    m_stickyMaster = enabled;
+}
+
+bool StandbyMachine::stickyMaster() const
+{
+    return m_stickyMaster;
+}
+
+void StandbyMachine::setDeterministicTieBreak(bool enabled)
+{
+    m_deterministicTieBreak = enabled;
+}
+
+bool StandbyMachine::deterministicTieBreak() const
+{
+    return m_deterministicTieBreak;
+}
+
+void StandbyMachine::setRoleChangeConfirmMs(qint64 confirmMs)
+{
+    m_confirmMs = confirmMs > 0 ? confirmMs : 0;
+}
+
+qint64 StandbyMachine::roleChangeConfirmMs() const
+{
+    return m_confirmMs;
+}
+
+void StandbyMachine::setMinDwellMs(qint64 dwellMs)
+{
+    m_minDwellMs = dwellMs > 0 ? dwellMs : 0;
+}
+
+qint64 StandbyMachine::minDwellMs() const
+{
+    return m_minDwellMs;
+}
+
+void StandbyMachine::setPeerReportedRole(Role role, quint32 epoch)
+{
+    m_peerReportedRole = role;
+    m_peerReportedEpoch = epoch;
+}
+
+void StandbyMachine::setPeerLinkBidirectional(bool bidirectional)
+{
+    m_peerLinkBidirectional = bidirectional;
+}
+
+void StandbyMachine::setWitnessState(bool configured, bool reachable)
+{
+    m_witnessConfigured = configured;
+    m_witnessReachable = reachable;
+}
+
+quint32 StandbyMachine::localEpoch() const
+{
+    return m_localEpoch;
+}
+
+bool StandbyMachine::dualMasterConflictDetected() const
+{
+    return m_dualMasterConflict;
 }
 
 void StandbyMachine::setLocalNode(const RtNodeInfo &info)
@@ -159,6 +239,9 @@ void StandbyMachine::setDiaodu(const CfgDiaodu &diaodu)
 
 void StandbyMachine::markHeartbeat(MachineSide side, qint64 nowMs)
 {
+    if (nowMs > m_nowMs) {
+        m_nowMs = nowMs;
+    }
     if (side == MachineSidePeer) {
         m_peer.lastHeartbeatMs = nowMs;
     } else {
@@ -184,11 +267,12 @@ void StandbyMachine::tick(qint64 nowMs)
 
 bool StandbyMachine::startHeartbeatTimer()
 {
-    // 计时器只证明本进程还在，不发送报文。对端时间戳仍由总线侧打点。
+    // 计时器只证明本进程还在，不发送报文。使用单调时钟，避免系统对时跳变引发误超时。
     if (QCoreApplication::instance() == nullptr) {
         return false;
     }
-    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    m_timerClock.start();
+    const qint64 nowMs = m_timerClock.elapsed();
     markHeartbeat(MachineSideLocal, nowMs);
     if (m_timerId != 0) {
         killTimer(m_timerId);
@@ -486,7 +570,7 @@ PairStyle StandbyMachine::pairStyle() const
 void StandbyMachine::timerEvent(QTimerEvent *event)
 {
     if (event != nullptr && m_timerId != 0 && event->timerId() == m_timerId) {
-        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        const qint64 nowMs = m_timerClock.elapsed();
         markHeartbeat(MachineSideLocal, nowMs);
         tick(nowMs);
         return;
@@ -543,6 +627,8 @@ void StandbyMachine::evaluate(qint64 nowMs)
 
     const bool localUp = sideUp(MachineSideLocal, nowMs);
     const bool peerUp = sideUp(MachineSidePeer, nowMs);
+    const Role healthyLoser = redundancyEnabled() ? RoleStandby : RoleUnknown;
+    m_dualMasterConflict = false;
 
     Role newLocal = RoleUnknown;
     Role newPeer = RoleUnknown;
@@ -550,32 +636,118 @@ void StandbyMachine::evaluate(qint64 nowMs)
     SwitchReason peerReason = SwitchReasonConfig;
 
     if (!localUp && !peerUp) {
+        m_promotePendingSinceMs = -1;
         localReason = downReason(MachineSideLocal, nowMs);
         peerReason = downReason(MachineSidePeer, nowMs);
     } else if (localUp && !peerUp) {
-        newLocal = RoleMaster;
         const SwitchReason cause = downReason(MachineSidePeer, nowMs);
         localReason = cause;
         peerReason = cause;
+        if (m_witnessConfigured && !m_witnessReachable) {
+            // 对端失联且外部见证点亦不可达：判定本机处于孤岛，禁止升主；若曾为主则主动降备避让。
+            m_promotePendingSinceMs = -1;
+            newLocal = healthyLoser;
+            newPeer = RoleUnknown;
+            localReason = SwitchReasonNic;
+        } else if (m_local.role == RoleMaster) {
+            m_promotePendingSinceMs = -1;
+            newLocal = RoleMaster;
+        } else if (m_confirmMs > 0 && m_hasEval && (m_peer.wasUp || m_promotePendingSinceMs >= 0)) {
+            // 备机升主防抖：持续观测到对端失联满 m_confirmMs 后才升主，避免瞬时心跳抖动导致切换。
+            if (m_promotePendingSinceMs < 0) {
+                m_promotePendingSinceMs = nowMs;
+            }
+            if (nowMs >= m_promotePendingSinceMs && (nowMs - m_promotePendingSinceMs) >= m_confirmMs) {
+                m_promotePendingSinceMs = -1;
+                newLocal = RoleMaster;
+            } else {
+                newLocal = healthyLoser;
+                newPeer = m_peer.role;
+            }
+        } else {
+            m_promotePendingSinceMs = -1;
+            newLocal = RoleMaster;
+        }
     } else if (!localUp && peerUp) {
+        m_promotePendingSinceMs = -1;
         newPeer = RoleMaster;
         const SwitchReason cause = downReason(MachineSideLocal, nowMs);
         localReason = cause;
         peerReason = cause;
     } else {
-        const int preferred = preferredSide();
-        const Role healthyLoser = redundancyEnabled() ? RoleStandby : RoleUnknown;
-        if (preferred == 0) {
-            // DEFAULTMAINSERVER 和 HOSTSLAVEPROP 都分不出唯一主机。
-            newLocal = RoleDualMaster;
-            newPeer = RoleDualMaster;
+        m_promotePendingSinceMs = -1;
+        int preferred = preferredSide();
+        if (preferred == 0 && m_deterministicTieBreak) {
+            preferred = tieBreakSide();
+        }
+        const bool peerClaimsMaster = (m_peerReportedRole == RoleMaster);
+        const bool localIsMaster = (m_local.role == RoleMaster);
+        const SwitchReason reason = recoveryOrConfig(localUp, peerUp);
+        localReason = reason;
+        peerReason = reason;
+
+        if (!m_peerLinkBidirectional) {
+            // 单向链路（本机收得到对端，但对端回执显示收不到本机）：对端收不到本机心跳即将或已经升主，
+            // 本机无法与对端维持双向心跳确认，必须主动退让为备机，彻底杜绝无察觉双主。
+            newLocal = healthyLoser;
+            newPeer = RoleMaster;
+            localReason = SwitchReasonNic;
+            peerReason = SwitchReasonNic;
+        } else if (localIsMaster && peerClaimsMaster) {
+            // 双主冲突检测：按（任期号优先，其次偏好与确定性兜底）立刻让败方降备。
+            m_dualMasterConflict = true;
+            bool localWins = false;
+            if (m_localEpoch != m_peerReportedEpoch) {
+                localWins = m_localEpoch > m_peerReportedEpoch;
+            } else if (preferred != 0) {
+                localWins = (preferred == 1);
+            } else {
+                localWins = (tieBreakSide() == 1);
+            }
+            if (localWins) {
+                newLocal = RoleMaster;
+                newPeer = healthyLoser;
+                if (m_localEpoch <= m_peerReportedEpoch) {
+                    m_localEpoch = m_peerReportedEpoch + 1u;
+                }
+            } else {
+                newLocal = healthyLoser;
+                newPeer = RoleMaster;
+            }
             localReason = SwitchReasonConfig;
             peerReason = SwitchReasonConfig;
+        } else if (m_stickyMaster) {
+            // 非抢占粘滞主备：现任主机保持主权，刚恢复的优先主机先以备机身份追平断面与日志。
+            if (localIsMaster) {
+                newLocal = RoleMaster;
+                newPeer = healthyLoser;
+            } else if (peerClaimsMaster) {
+                newLocal = healthyLoser;
+                newPeer = RoleMaster;
+            } else if (preferred == 0) {
+                newLocal = RoleDualMaster;
+                newPeer = RoleDualMaster;
+                localReason = SwitchReasonConfig;
+                peerReason = SwitchReasonConfig;
+            } else if (preferred == 1) {
+                newLocal = RoleMaster;
+                newPeer = healthyLoser;
+            } else {
+                newPeer = RoleMaster;
+                newLocal = healthyLoser;
+            }
         } else {
-            const SwitchReason reason = recoveryOrConfig(localUp, peerUp);
-            localReason = reason;
-            peerReason = reason;
-            if (preferred == 1) {
+            if (preferred == 0) {
+                // DEFAULTMAINSERVER 和 HOSTSLAVEPROP 都分不出唯一主机。
+                newLocal = RoleDualMaster;
+                newPeer = RoleDualMaster;
+                localReason = SwitchReasonConfig;
+                peerReason = SwitchReasonConfig;
+            } else if (localIsMaster && preferred == 2 && m_minDwellMs > 0 && m_masterSinceMs >= 0
+                       && nowMs >= m_masterSinceMs && (nowMs - m_masterSinceMs) < m_minDwellMs) {
+                newLocal = RoleMaster;
+                newPeer = healthyLoser;
+            } else if (preferred == 1) {
                 newLocal = RoleMaster;
                 newPeer = healthyLoser;
             } else {
@@ -592,8 +764,16 @@ void StandbyMachine::evaluate(qint64 nowMs)
         peerReason = SwitchReasonConfig;
     }
 
+    const Role prevLocalRole = m_local.role;
     assignRole(m_local, MachineSideLocal, newLocal, localReason, nowMs);
     assignRole(m_peer, MachineSidePeer, newPeer, peerReason, nowMs);
+
+    if (m_local.role == RoleMaster && prevLocalRole != RoleMaster) {
+        m_localEpoch = (m_localEpoch >= m_peerReportedEpoch ? m_localEpoch : m_peerReportedEpoch) + 1u;
+        m_masterSinceMs = nowMs;
+    } else if (m_local.role != RoleMaster) {
+        m_masterSinceMs = -1;
+    }
 
     if (!localUp) {
         m_local.hasFall = true;
@@ -695,6 +875,20 @@ int StandbyMachine::preferredSide() const
         return 2;
     }
     return 0;
+}
+
+int StandbyMachine::tieBreakSide() const
+{
+    const QString localName = m_local.info.nodeName.trimmed();
+    const QString peerName = m_peer.info.nodeName.trimmed();
+    if (localName != peerName) {
+        return localName < peerName ? 1 : 2;
+    }
+    if (!m_local.info.abFlag.isNull && !m_peer.info.abFlag.isNull
+        && m_local.info.abFlag.value != m_peer.info.abFlag.value) {
+        return m_local.info.abFlag.value < m_peer.info.abFlag.value ? 1 : 2;
+    }
+    return 1;
 }
 
 SwitchReason StandbyMachine::recoveryOrConfig(bool localUp, bool peerUp) const

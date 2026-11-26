@@ -49,6 +49,10 @@ public:
     // source 要活到 stop 以后：运行中重装还要从它重读。
     bool start(const QString& instanceName, const PortConfigSource& source, QString* error);
     void stop();
+    // 双机冗余保护模式：为真时仅当段头有效角色为 Master 且租约未过期才激活外设与调度通道，
+    // 未定角色或租约过期一律保持热备待命（fail-safe）。
+    void setRedundantMode(bool enabled);
+    bool redundantMode() const;
 
     // 跟库的配置版本（给了 --db 时调）：dbIniPath 是 arp_db 的配置文件，查两个版本之间改了哪些表用。
     // 来源不跟库（watchedTables 为空）或连不上库时返回 false，这时不自动重装。
@@ -75,10 +79,12 @@ private slots:
     void onRoleTick();
 
 private:
-    void activateChannels();
-    void deactivateChannels();
-    bool startChannel(const PortConfig& config);
-    void stopChannel(PortChannel* channel);
+    int currentEffectiveRole() const;
+    bool shouldActivate(int effectiveRole) const;
+    void activateChannels(bool preserveHotImage = false);
+    void deactivateChannels(bool invalidateOnStop = true);
+    bool startChannel(const PortConfig& config, bool preserveHotImage = false);
+    void stopChannel(PortChannel* channel, bool invalidateOnStop = true);
     bool startForward(const PortConfig& config);
     void stopForward(Iec104ForwardChannel* forward);
     // 有调度转发通道时按库里的五防配置装五防入口；重装时换一个新的给全部转发通道。
@@ -95,6 +101,7 @@ private:
     QTimer* m_beat;
     QTimer* m_roleTimer;
     int m_nodeRole;
+    bool m_redundant;
     bool m_active;
     bool m_started;
     // 换下来的五防入口：转发通道里可能还有没回结果的校验，留到前置退出再释放。

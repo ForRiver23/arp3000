@@ -29,7 +29,8 @@ QString dateColumn(const char *name, const db::SqlDialect &dialect)
 
 DbParam dateParam(const QDateTime &when)
 {
-    return DbParam::text(when.toString(QString::fromLatin1(kDateFormat)));
+    return when.isValid() ? DbParam::text(when.toString(QString::fromLatin1(kDateFormat)))
+                          : DbParam::nullParam();
 }
 
 DbParam dateParam(const dbmodify::Nullable<QDateTime> &when)
@@ -289,11 +290,6 @@ bool ModifyLogStore::load(dbmodify::DbModifyServer *server, qint64 nowMs)
     if (!m_enabled || m_loaded) {
         return true;
     }
-    if (server->currentVersion() > 0) {
-        // 对端已经把日志同步过来：库里有的版本由 flush 按库里的最大版本跳过，缺的补写。
-        m_loaded = true;
-        return true;
-    }
     if (nowMs < m_retryAfterMs) {
         return false;
     }
@@ -309,6 +305,11 @@ bool ModifyLogStore::load(dbmodify::DbModifyServer *server, qint64 nowMs)
     m_loaded = true;
     m_nextPollMs = nowMs + kPollMs;
     if (snapshot.currentVersion == 0) {
+        return true;
+    }
+    if (server->currentVersion() >= snapshot.currentVersion) {
+        m_loadedVersion = snapshot.currentVersion;
+        m_persistedVersion = snapshot.currentVersion;
         return true;
     }
     const dbmodify::ApplyResult result = server->applySync(snapshot);

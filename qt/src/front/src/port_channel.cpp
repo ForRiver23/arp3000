@@ -19,6 +19,8 @@ namespace {
 
 // 断线后传输按这个间隔重连。
 const int kReconnectMs = 1000;
+// 热备升主后的建链宽限期：在此期间保留同步来的热备有效断面，超时仍未建链才置 IV。
+const int kHotStandbyGraceMs = 5000;
 
 qint64 pointKey(protocol::PointRole role, int pointId)
 {
@@ -97,8 +99,12 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
       m_rebuildPending(false),
       m_rebuilds(0),
       m_linkWasUp(false),
-      m_pointsInvalid(false)
+      m_pointsInvalid(false),
+      m_hotGraceTimer(new QTimer(this))
 {
+    m_hotGraceTimer->setSingleShot(true);
+    m_hotGraceTimer->setInterval(kHotStandbyGraceMs);
+    connect(m_hotGraceTimer, SIGNAL(timeout()), this, SLOT(onHotGraceTimeout()));
     // 同一角色同一点号配了多次时取第一条，与原来的线性查找一致。
     for (int i = m_config.points.size() - 1; i >= 0; --i) {
         const PointBinding& point = m_config.points.at(i);
@@ -112,7 +118,7 @@ PortChannel::~PortChannel()
     m_driver = nullptr;
 }
 
-bool PortChannel::start(QString* error)
+bool PortChannel::start(QString* error, bool preserveHotImage)
 {
     if (m_running) {
         return true;
@@ -121,27 +127,37 @@ bool PortChannel::start(QString* error)
         return false;
     }
     m_running = true;
+    m_linkWasUp = false;
+    m_pointsInvalid = false;
     if (!buildSession()) {
         *error = name() + QStringLiteral(" 无法建立会话");
         m_running = false;
         return false;
     }
     connectDriver();
-    // 通讯建立（链路通、总召或第一轮轮询）之前，断面上这些点的值是前置上次运行时留下的，或者根本没有：
-    // 先置无效（值保持），链路通了由新数据写回有效。前置崩溃重启、装置一开始就不应答时都不留死数据。
-    invalidatePoints(QStringLiteral("通讯建立前"));
+    if (preserveHotImage) {
+        // 热备升主：保留主机同步过来的有效断面，避免切换瞬间全站刷 IV 风暴；超时仍未建链再置无效。
+        m_hotGraceTimer->start();
+    } else {
+        // 通讯建立（链路通、总召或第一轮轮询）之前，断面上这些点的值是前置上次运行时留下的，或者根本没有：
+        // 先置无效（值保持），链路通了由新数据写回有效。前置崩溃重启、装置一开始就不应答时都不留死数据。
+        invalidatePoints(QStringLiteral("通讯建立前"));
+    }
     m_driver->start();
     return true;
 }
 
-void PortChannel::stop()
+void PortChannel::stop(bool invalidateOnStop)
 {
     m_running = false;
+    m_hotGraceTimer->stop();
     if (m_driver != nullptr) {
         m_driver->stop();
     }
-    // 前置停了就没人刷新这些点：置无效，不让人机、历史、转发把停住的值当成现场值。
-    invalidatePoints(QStringLiteral("端口停止"));
+    if (invalidateOnStop) {
+        // 前置停了就没人刷新这些点：置无效，不让人机、历史、转发把停住的值当成现场值。
+        invalidatePoints(QStringLiteral("端口停止"));
+    }
 }
 
 const PortConfig& PortChannel::config() const
@@ -369,14 +385,23 @@ void PortChannel::onDriverLinkState(int state)
     logInfo(name() + QStringLiteral(" 链路状态：") + linkStateName(state));
     emit linkStateChanged(state);
     if (state == protocol::LinkStateUp) {
+        m_hotGraceTimer->stop();
         m_linkWasUp = true;
         m_pointsInvalid = false;
         onLinkUp();
     } else if (state == protocol::LinkStateTimeout) {
+        m_hotGraceTimer->stop();
         invalidatePoints(QStringLiteral("通讯中断"));
         scheduleRebuild();
     } else if (state == protocol::LinkStateDown && m_linkWasUp) {
         invalidatePoints(QStringLiteral("通讯中断"));
+    }
+}
+
+void PortChannel::onHotGraceTimeout()
+{
+    if (m_running && !m_linkWasUp) {
+        invalidatePoints(QStringLiteral("切换后建链超时"));
     }
 }
 

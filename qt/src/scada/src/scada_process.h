@@ -31,6 +31,7 @@ struct ScadaOptions {
     //   manualPath   全部人工点的本机记录（JSON），缺省放在数据库配置文件旁边。
     bool manualAlarm = false;
     bool manualKeep = true;
+    bool redundant = false;
     QString manualPath;
     qint64 runForMs = 0;
 };

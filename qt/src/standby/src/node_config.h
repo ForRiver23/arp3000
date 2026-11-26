@@ -22,6 +22,9 @@ namespace standby {
  * 失败时 error 写给维护人员看的原因（不含口令）。 */
 bool loadNodeConfig(arp::db::Database &db, const QString &nodeName, const QString &peerName,
                     PairNodeOptions *options, QString *error);
+// 本地节点配置缓存（不含口令）：启动连库成功时落盘，库临时不可达时回退装载，避免 arp_standby 直接退出。
+bool saveNodeConfigCache(const QString &cachePath, const PairNodeOptions &options, QString *error);
+bool loadNodeConfigCache(const QString &cachePath, PairNodeOptions *options, QString *error);
 
 } // namespace standby
 } // namespace arp

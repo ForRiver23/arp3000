@@ -8,6 +8,7 @@
 
 #include "standby_types.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QTimerEvent>
 #include <QVector>
@@ -22,6 +23,35 @@ public:
     // 心跳超时，单位毫秒。小于等于 0 的设置被忽略。默认 3000。
     void setHeartbeatTimeoutMs(int timeoutMs);
     qint64 heartbeatTimeoutMs() const;
+
+    // 非抢占粘滞主备（Sticky Master）：现任主机保持主权，故障恢复的原优先主先进入备机追平断面与数据。
+    // 默认关闭以兼容单机表驱动单元测试；产品双机节点 StandbyPairNode 默认开启。
+    void setStickyMaster(bool enabled);
+    bool stickyMaster() const;
+
+    // 当 DEFAULTMAINSERVER 与 HOSTSLAVEPROP 均无法分出唯一偏好时，按节点名字典序确定性兜底选主，
+    // 防止两端同判双主进而全站无主。产品节点默认开启。
+    void setDeterministicTieBreak(bool enabled);
+    bool deterministicTieBreak() const;
+
+    // 备机发现对端超时后需持续确认这么久才升主（防抖），单位毫秒；默认 0。
+    void setRoleChangeConfirmMs(qint64 confirmMs);
+    qint64 roleChangeConfirmMs() const;
+
+    // 升主后的最短驻留时长（毫秒），避免网络抖动时高频来回翻转（双主冲突或本机失效除外）；默认 0。
+    void setMinDwellMs(qint64 dwellMs);
+    qint64 minDwellMs() const;
+
+    // 喂入对端心跳中声明的运行角色与任期号，用于非抢占保持与双主冲突即时降级。
+    void setPeerReportedRole(Role role, quint32 epoch);
+    // 喂入心跳回执判定的链路双向性：为假表示本机收得到对端，但对端收不到本机（单向防火墙/断链）。
+    void setPeerLinkBidirectional(bool bidirectional);
+    // 喂入外部见证点探测状态：configured 为真且 reachable 为假时，本机孤立禁止升主（运行主主动降备）。
+    void setWitnessState(bool configured, bool reachable);
+
+    // 本机当前主备任期号（每次升主或双主冲突胜出时递增）。
+    quint32 localEpoch() const;
+    bool dualMasterConflictDetected() const;
 
     void setLocalNode(const RtNodeInfo &info);
     void setPeerNode(const RtNodeInfo &info);
@@ -42,7 +72,7 @@ public:
     // 由外部周期或本模块计时器调用。未 start 时不改变角色。
     void tick(qint64 nowMs);
 
-    // 启动 QObject 计时器，按超时时间的三分之一周期给本机打点并 tick。
+    // 启动 QObject 计时器，按超时时间的三分之一周期给本机打点并 tick（使用单调时钟）。
     // 没有 QCoreApplication 时返回 false。对端仍要由调用方 markHeartbeat。
     bool startHeartbeatTimer();
     bool heartbeatTimerActive() const;
@@ -115,6 +145,7 @@ private:
     bool sideUp(MachineSide side, qint64 nowMs) const;
     SwitchReason downReason(MachineSide side, qint64 nowMs) const;
     int preferredSide() const;
+    int tieBreakSide() const;
     SwitchReason recoveryOrConfig(bool localUp, bool peerUp) const;
     NumberField insectForPlane(MachineSide side, NetPlane plane) const;
 
@@ -144,6 +175,20 @@ private:
     qint64 m_timeoutMs;
     qint64 m_nowMs;
     int m_timerId;
+    QElapsedTimer m_timerClock;
+    bool m_stickyMaster;
+    bool m_deterministicTieBreak;
+    qint64 m_confirmMs;
+    qint64 m_minDwellMs;
+    Role m_peerReportedRole;
+    quint32 m_peerReportedEpoch;
+    bool m_peerLinkBidirectional;
+    bool m_witnessConfigured;
+    bool m_witnessReachable;
+    quint32 m_localEpoch;
+    qint64 m_masterSinceMs;
+    qint64 m_promotePendingSinceMs;
+    bool m_dualMasterConflict;
     QVector<SwitchRecord> m_records;
 };
 

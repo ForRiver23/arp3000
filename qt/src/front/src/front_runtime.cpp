@@ -52,6 +52,7 @@ FrontRuntime::FrontRuntime(QObject* parent)
       m_beat(new QTimer(this)),
       m_roleTimer(new QTimer(this)),
       m_nodeRole(rtdb::NodeRoleUnknown),
+      m_redundant(false),
       m_active(false),
       m_started(false),
       m_source(nullptr),
@@ -67,6 +68,35 @@ FrontRuntime::~FrontRuntime()
 {
     delete m_sink;
     m_sink = nullptr;
+}
+
+void FrontRuntime::setRedundantMode(bool enabled)
+{
+    m_redundant = enabled;
+}
+
+bool FrontRuntime::redundantMode() const
+{
+    return m_redundant;
+}
+
+int FrontRuntime::currentEffectiveRole() const
+{
+    const rtdb::RtdbMng& db = rtdb::RtdbMng::instance();
+    if (m_redundant || db.redundantMode()) {
+        return db.effectiveNodeRole() == rtdb::NodeRoleMaster ? rtdb::NodeRoleMaster
+                                                              : rtdb::NodeRoleStandby;
+    }
+    return db.nodeRole();
+}
+
+bool FrontRuntime::shouldActivate(int effectiveRole) const
+{
+    const rtdb::RtdbMng& db = rtdb::RtdbMng::instance();
+    if (m_redundant || db.redundantMode()) {
+        return effectiveRole == rtdb::NodeRoleMaster;
+    }
+    return roleShouldActivate(effectiveRole);
 }
 
 bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& source,
@@ -108,14 +138,14 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
     m_source = &source;
     m_ports = ports;
     m_forwardConfigs = forwards;
-    m_nodeRole = db.nodeRole();
+    m_nodeRole = currentEffectiveRole();
     m_started = true;
-    if (roleShouldActivate(m_nodeRole)) {
-        activateChannels();
+    if (shouldActivate(m_nodeRole)) {
+        activateChannels(false);
         rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
     } else {
         m_active = false;
-        logInfo(QStringLiteral("本机当前为备机，前置处于热备待命状态，暂不建立采集与调度连接"));
+        logInfo(QStringLiteral("本机当前为备机或角色租约未就绪，前置处于热备待命状态，暂不建立采集与调度连接"));
     }
     m_beat->start();
     m_roleTimer->start();
@@ -141,31 +171,41 @@ bool FrontRuntime::pollNodeRole()
     if (!m_started) {
         return false;
     }
-    const int role = rtdb::RtdbMng::instance().nodeRole();
-    if (role < 0 || role == m_nodeRole) {
+    const int role = currentEffectiveRole();
+    if (role < 0) {
         return false;
     }
+    const bool wantActive = shouldActivate(role);
+    if (role == m_nodeRole && wantActive == m_active) {
+        return false;
+    }
+    const int previousRole = m_nodeRole;
     m_nodeRole = role;
-    const bool wantActive = roleShouldActivate(role);
     if (wantActive == m_active) {
         return false;
     }
     if (wantActive) {
-        logInfo(QStringLiteral("节点角色切为激活（%1），启动采集与调度通道").arg(role));
-        activateChannels();
-        rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+        rtdb::RtdbMng& db = rtdb::RtdbMng::instance();
+        const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
+        const bool hotImageValid = (previousRole == rtdb::NodeRoleStandby) && db.dataBeatMs() > 0
+                                   && !db.dataStale(nowWall);
+        logInfo(hotImageValid
+                    ? QStringLiteral("节点角色由热备切为主机（%1），保留热备断面启动采集与调度通道").arg(role)
+                    : QStringLiteral("节点角色切为激活（%1），启动采集与调度通道").arg(role));
+        activateChannels(hotImageValid);
+        db.beatData(nowWall);
     } else {
-        logInfo(QStringLiteral("节点角色切为备机，停止采集与调度通道并转入待命"));
-        deactivateChannels();
+        logInfo(QStringLiteral("节点角色切为备机（或租约过期），停止采集与调度通道并转入待命"));
+        deactivateChannels(false);
     }
     return true;
 }
 
-void FrontRuntime::activateChannels()
+void FrontRuntime::activateChannels(bool preserveHotImage)
 {
     m_active = true;
     for (int i = 0; i < m_ports.size(); ++i) {
-        startChannel(m_ports.at(i));
+        startChannel(m_ports.at(i), preserveHotImage);
     }
     if (m_dispatcher != nullptr) {
         m_dispatcher->start();
@@ -176,7 +216,7 @@ void FrontRuntime::activateChannels()
     }
 }
 
-void FrontRuntime::deactivateChannels()
+void FrontRuntime::deactivateChannels(bool invalidateOnStop)
 {
     m_active = false;
     if (m_dispatcher != nullptr) {
@@ -186,11 +226,11 @@ void FrontRuntime::deactivateChannels()
         stopForward(m_forwards.last());
     }
     while (!m_channels.isEmpty()) {
-        stopChannel(m_channels.last());
+        stopChannel(m_channels.last(), invalidateOnStop);
     }
 }
 
-bool FrontRuntime::startChannel(const PortConfig& config)
+bool FrontRuntime::startChannel(const PortConfig& config, bool preserveHotImage)
 {
     if (config.port.IFOPENED == 0) {
         logInfo(QStringLiteral("端口 %1 未启用（IFOPENED=0），已跳过")
@@ -217,7 +257,7 @@ bool FrontRuntime::startChannel(const PortConfig& config)
     }
     QString channelError;
     m_monitor->watch(channel);
-    if (!channel->start(&channelError)) {
+    if (!channel->start(&channelError, preserveHotImage)) {
         logError(channelError);
         delete channel;
         return false;
@@ -227,12 +267,12 @@ bool FrontRuntime::startChannel(const PortConfig& config)
     return true;
 }
 
-// 停下的端口把点置无效并写明原因（PortChannel::stop），不再派遥控。重装时在自己的槽里调，
-// 通道可能还在发信号的半路，放到事件循环里再删。
-void FrontRuntime::stopChannel(PortChannel* channel)
+// 停下的端口把点置无效并写明原因（PortChannel::stop），不再派遥控；热备降备待命时 invalidateOnStop 为假。
+// 重装时在自己的槽里调，通道可能还在发信号的半路，放到事件循环里再删。
+void FrontRuntime::stopChannel(PortChannel* channel, bool invalidateOnStop)
 {
     m_dispatcher->removeChannel(channel);
-    channel->stop();
+    channel->stop(invalidateOnStop);
     m_channels.removeAll(channel);
     channel->deleteLater();
 }

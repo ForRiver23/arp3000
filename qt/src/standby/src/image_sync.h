@@ -124,12 +124,12 @@ private:
     };
 
     // 主机
-    void scan(netbus::NetBus *bus, const QString &process);
+    void scan(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     void sendCheckShard(netbus::NetBus *bus, const QString &process);
     void sendKeepalive(netbus::NetBus *bus, const QString &process);
-    void sendFrame(char kind, const QByteArray &sections, netbus::NetBus *bus,
+    bool sendFrame(char kind, const QByteArray &sections, netbus::NetBus *bus,
                    const QString &process);
-    void onAck(quint64 epoch, quint64 seq);
+    void onAck(quint64 epoch, quint64 seq, qint64 nowMs);
     void onRequest(quint64 epoch, quint64 fromSeq, quint64 toSeq, qint64 nowMs,
                    netbus::NetBus *bus, const QString &process);
     bool sendRaw(const QByteArray &payload, netbus::NetBus *bus, const QString &process);
@@ -158,6 +158,11 @@ private:
     qint64 m_lastKeepaliveMs;
     int m_checkTable;
     std::size_t m_checkOffset;
+    // 大规模断面同步发送窗口与分步扫描游标：避免单轮扫描一次倾倒数 MB 拥塞双网。
+    int m_scanTable;
+    std::size_t m_scanOffset;
+    bool m_scanActive;
+    qint64 m_lastAckSeenMs;
     // 同一个缺号短时间内只重发一次：A、B 两平面各送来一份请求，备机也会重复请求。
     quint64 m_lastResendFrom;
     qint64 m_lastResendMs;

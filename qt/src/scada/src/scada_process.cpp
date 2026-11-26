@@ -439,7 +439,11 @@ void ScadaProcess::syncLimitImages()
 
 void ScadaProcess::followRole()
 {
-    const int role = rtdb::RtdbMng::instance().nodeRole();
+    const rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    const int role = (m_options.redundant || realtime.redundantMode())
+        ? (realtime.effectiveNodeRole() == rtdb::NodeRoleMaster ? rtdb::NodeRoleMaster
+                                                                : rtdb::NodeRoleStandby)
+        : realtime.nodeRole();
     if (role < 0 || role == m_nodeRole) {
         return;
     }

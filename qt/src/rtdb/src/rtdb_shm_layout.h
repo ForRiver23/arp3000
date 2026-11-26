@@ -30,6 +30,11 @@
 //        遥测、遥信槽从 48 字节变为 56 字节，遥脉槽从 40 字节变为 48 字节。
 //      - 槽表的槽数取不小于点数上限两倍的 2 的幂，定位用位与代替取模。
 //      - 各块（槽表、队列）的起点按 64 字节对齐。
+//   16 双机与跨进程加固（段头仍为 256 字节）：
+//      - 第 2 缓存行利用预留字节加 lockOwnerStartTime（64 位进程启动时间戳），防止持锁者崩溃后
+//        PID 被系统复用导致永久死锁；
+//      - 第 3 缓存行利用预留字节加角色租约 roleLeaseMs（单调时钟毫秒）、roleMeta（bit31 为双机冗余标志，
+//        低 31 位为角色任期号）及队列溢出代次 overflowGen（队列满但断面已刷新时递增，通知 scada 对账）。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -47,9 +52,12 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 15u;
+const std::uint32_t kVersion = 16u;
 // 缓存行长度。x86-64 与常见 ARM64 都是 64 字节。
 const std::uint32_t kCacheLine = 64u;
+// roleMeta 高位：1 表示本实时库运行在双机冗余模式下，段头角色未定或租约过期一律按备机处理（fail-safe）。
+const std::uint32_t kRoleFlagRedundant = 0x80000000u;
+const std::uint32_t kRoleEpochMask = 0x7fffffffu;
 
 struct ShmHeader {
     // 第 0、1 缓存行：建段时写定、之后只读。每次读写都要读这些偏移和容量。
@@ -93,7 +101,10 @@ struct ShmHeader {
     QBasicAtomicInt lockOwner;
     // 心跳计数：每次加锁和解锁都加一。等待方看它是否还在动。
     QBasicAtomicInt lockBeat;
-    std::uint32_t reservedLock[14];
+    // 版本 16：持锁进程的 64 位系统启动时间戳（Windows CreationTime，Linux /proc/<pid>/stat 第 22 项），
+    // 防止崩溃后 PID 被快速复用导致误判存活、永久死锁。
+    QBasicAtomicInteger<qint64> lockOwnerStartTime;
+    std::uint32_t reservedLock[12];
 
     // 第 3 缓存行：状态字段。写者持段锁改（心跳、节点角色是单字，无锁写），读者无锁原子读。
     // 计数与序号都用无符号 32 位原子整型：绕回合法，不触发有符号溢出未定义行为。
@@ -104,8 +115,8 @@ struct ShmHeader {
     // 接管次数，以及最近一次被接管的持锁进程号。接管时写，用于告警。
     QBasicAtomicInteger<quint32> takeoverCount;
     std::uint32_t lastTakeoverPid;
-    // 版本 9：本机节点的运行角色（NodeRole）。主备节点写，scada 每轮经 nodeRole() 读：0 未定（没有主备节点，
-    // 单机照常工作），1 主，2 备。
+    // 版本 9：本机节点的运行角色（NodeRole）。主备节点写，scada 每轮经 nodeRole() / effectiveNodeRole() 读：
+    // 0 未定，1 主，2 备。双机模式下未定或租约过期一律按备机处理。
     QBasicAtomicInt nodeRole;
     // 版本 15：配置版本的序号锁。宿主持段锁写配置版本前加一成奇数，写完再加一成偶数；读者两次读到同一个
     // 偶数才用这两个值。写到一半崩溃留下的奇数由接管修复改回偶数。
@@ -118,7 +129,12 @@ struct ShmHeader {
     // 版本 14：现场数据心跳（纪元毫秒）。送现场数据的进程（前置，备机上的断面同步）至少每秒写一次当前时刻；
     // 0 表示还没有谁写过。人机、历史存储看它停了多久，判断现场数据是否还在刷新（前置停了、崩了）。
     QBasicAtomicInteger<qint64> dataBeatMs;
-    std::uint32_t reservedState[4];
+    // 版本 16：角色租约（本机系统单调时钟毫秒，由 arp_standby 周期续写；0 表示未续约）。
+    QBasicAtomicInteger<qint64> roleLeaseMs;
+    // 版本 16：bit31 = kRoleFlagRedundant（是否双机冗余模式），低 31 位 = 角色任期号（单调递增）。
+    QBasicAtomicInteger<quint32> roleMeta;
+    // 版本 16：队列满导致未入队但断面已更新时的溢出代次，scada 发现变化后按断面补对账。
+    QBasicAtomicInteger<quint32> overflowGen;
 };
 
 // 队列头。pushed 是累计入队条数，只增不减：第 p 条记录（从 0 计）存在 p % capacity 槽里。
@@ -187,6 +203,8 @@ static_assert(sizeof(ShmHeader) == 256, "ShmHeader size is part of the layout");
 static_assert(offsetof(ShmHeader, lockOwner) == 2 * kCacheLine, "lock words start a cache line");
 static_assert(offsetof(ShmHeader, analogCount) == 3 * kCacheLine, "state words start a cache line");
 static_assert(offsetof(ShmHeader, configVersion) % 8 == 0, "64-bit atomics are 8-byte aligned");
+static_assert(offsetof(ShmHeader, lockOwnerStartTime) % 8 == 0, "lockOwnerStartTime is 8-byte aligned");
+static_assert(offsetof(ShmHeader, roleLeaseMs) % 8 == 0, "roleLeaseMs is 8-byte aligned");
 static_assert(sizeof(QBasicAtomicInt) == 4, "QBasicAtomicInt is one 32-bit word");
 static_assert(sizeof(QBasicAtomicInteger<quint32>) == 4, "32-bit unsigned atomic is 4 bytes");
 static_assert(sizeof(QBasicAtomicInteger<qint64>) == 8, "64-bit atomic is one 64-bit word");

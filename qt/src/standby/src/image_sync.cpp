@@ -39,6 +39,11 @@ const qint64 kAckPeriodMs = 100;
 const qint64 kGapWaitMs = 300;
 const qint64 kRequestRetryMs = 500;
 const qint64 kResendQuietMs = 200;
+// 发送窗口与单轮发帧限流：单轮最多发 8 帧（约 440 KB），在途未确认帧超过 48 帧且对端最近在回 ACK 时暂缓，
+// 防止十万点全量同步一次突发数 MB 把对端 TCP 缓冲撑满并拖垮心跳。
+const int kMaxFramesPerScanTick = 8;
+const quint64 kMaxInFlightWindow = 48;
+const qint64 kWindowAckFreshMs = 1500;
 
 void putU8(QByteArray *out, quint8 value)
 {
@@ -339,6 +344,10 @@ ImageSync::ImageSync()
     , m_lastKeepaliveMs(-kKeepalivePeriodMs)
     , m_checkTable(0)
     , m_checkOffset(0)
+    , m_scanTable(0)
+    , m_scanOffset(0)
+    , m_scanActive(false)
+    , m_lastAckSeenMs(-kWindowAckFreshMs)
     , m_lastResendFrom(0)
     , m_lastResendMs(-kResendQuietMs)
     , m_peerEpoch(0)
@@ -389,6 +398,10 @@ void ImageSync::becomeMaster(quint64 epoch)
     }
     m_checkTable = 0;
     m_checkOffset = 0;
+    m_scanTable = 0;
+    m_scanOffset = 0;
+    m_scanActive = false;
+    m_lastAckSeenMs = -kWindowAckFreshMs;
     m_lastKeepaliveMs = -kKeepalivePeriodMs;
 }
 
@@ -411,7 +424,7 @@ bool ImageSync::sendRaw(const QByteArray &payload, netbus::NetBus *bus, const QS
                      netbus::NodeEndpoint::fieldNamePlaceholder(), payload);
 }
 
-void ImageSync::sendFrame(char kind, const QByteArray &sections, netbus::NetBus *bus,
+bool ImageSync::sendFrame(char kind, const QByteArray &sections, netbus::NetBus *bus,
                           const QString &process)
 {
     QByteArray payload;
@@ -428,7 +441,7 @@ void ImageSync::sendFrame(char kind, const QByteArray &sections, netbus::NetBus 
         m_history.erase(m_history.begin());
     }
     m_nextSeq += 1;
-    sendRaw(payload, bus, process);
+    return sendRaw(payload, bus, process);
 }
 
 void ImageSync::masterTick(qint64 nowMs, netbus::NetBus *bus, const QString &process)
@@ -436,9 +449,14 @@ void ImageSync::masterTick(qint64 nowMs, netbus::NetBus *bus, const QString &pro
     if (!m_master) {
         return;
     }
-    if (nowMs - m_lastScanMs >= kScanPeriodMs) {
-        m_lastScanMs = nowMs;
-        scan(bus, process);
+    if (m_scanActive || nowMs - m_lastScanMs >= kScanPeriodMs) {
+        if (!m_scanActive) {
+            m_lastScanMs = nowMs;
+            m_scanTable = 0;
+            m_scanOffset = 0;
+            m_scanActive = true;
+        }
+        scan(nowMs, bus, process);
     }
     if (nowMs - m_lastCheckMs >= kCheckPeriodMs) {
         m_lastCheckMs = nowMs;
@@ -455,21 +473,32 @@ void ImageSync::sendKeepalive(netbus::NetBus *bus, const QString &process)
     const std::int64_t beat = rtdb::RtdbMng::instance().dataBeatMs();
     const std::int64_t nowWall = QDateTime::currentMSecsSinceEpoch();
     const quint64 alive = (beat > 0 && nowWall - beat < rtdb::kDataSilentMs) ? 1u : 0u;
-    bus->send(process, process, netbus::kBusTcp, netbus::NodeEndpoint::fieldNamePlaceholder(),
-              controlMessage(kTagKeepalive, m_epoch, alive));
+    bus->sendPriority(process, process, netbus::kBusTcp,
+                      netbus::NodeEndpoint::fieldNamePlaceholder(),
+                      controlMessage(kTagKeepalive, m_epoch, alive));
 }
 
-void ImageSync::scan(netbus::NetBus *bus, const QString &process)
+void ImageSync::scan(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
+    // 若对端近期正在回 ACK 且在途未确认帧已达窗口上限，让出本轮等 ACK 推进窗口。
+    const quint64 sentSeq = m_nextSeq > 1 ? m_nextSeq - 1 : 0;
+    const bool peerActive = m_stats.ackedSeq > 0 && (nowMs - m_lastAckSeenMs) <= kWindowAckFreshMs;
+    if (peerActive && sentSeq > m_stats.ackedSeq
+        && (sentSeq - m_stats.ackedSeq) >= kMaxInFlightWindow) {
+        return;
+    }
     QElapsedTimer clock;
     clock.start();
     FrameBuilder builder;
     std::vector<std::int64_t> chunk;
     std::vector<ImageRecord> records;
     std::vector<bool> found;
-    for (int t = 0; t < kImageTableCount; ++t) {
+    int framesThisTick = 0;
+    bool paused = false;
+    for (int t = m_scanTable; t < kImageTableCount && !paused; ++t) {
         TableState &state = m_tables[t];
-        for (std::size_t from = 0; from < state.ids.size(); from += kReadChunk) {
+        const std::size_t startFrom = (t == m_scanTable) ? m_scanOffset : 0;
+        for (std::size_t from = startFrom; from < state.ids.size() && !paused; from += kReadChunk) {
             const std::size_t count = std::min(kReadChunk, state.ids.size() - from);
             chunk.assign(state.ids.begin() + static_cast<std::ptrdiff_t>(from),
                          state.ids.begin() + static_cast<std::ptrdiff_t>(from + count));
@@ -487,14 +516,30 @@ void ImageSync::scan(netbus::NetBus *bus, const QString &process)
                 builder.add(t, records[i]);
                 if (builder.full()) {
                     m_stats.deltaRecords += builder.records();
-                    sendFrame(kKindDelta, builder.take(), bus, process);
+                    const bool sentOk = sendFrame(kKindDelta, builder.take(), bus, process);
+                    framesThisTick += 1;
+                    if (!sentOk || framesThisTick >= kMaxFramesPerScanTick) {
+                        m_scanTable = t;
+                        m_scanOffset = at + 1;
+                        paused = true;
+                        break;
+                    }
                 }
             }
+        }
+        if (!paused) {
+            m_scanTable = t + 1;
+            m_scanOffset = 0;
         }
     }
     if (!builder.empty()) {
         m_stats.deltaRecords += builder.records();
         sendFrame(kKindDelta, builder.take(), bus, process);
+    }
+    if (!paused) {
+        m_scanActive = false;
+        m_scanTable = 0;
+        m_scanOffset = 0;
     }
     const quint64 elapsedUs = static_cast<quint64>(clock.nsecsElapsed() / 1000);
     m_stats.scans += 1;
@@ -537,11 +582,12 @@ void ImageSync::sendCheckShard(netbus::NetBus *bus, const QString &process)
     m_checkOffset += count;
 }
 
-void ImageSync::onAck(quint64 epoch, quint64 seq)
+void ImageSync::onAck(quint64 epoch, quint64 seq, qint64 nowMs)
 {
     if (epoch != m_epoch) {
         return;
     }
+    m_lastAckSeenMs = nowMs;
     if (seq > m_stats.ackedSeq) {
         m_stats.ackedSeq = seq;
     }
@@ -590,6 +636,9 @@ void ImageSync::requestFullPass(netbus::NetBus *bus, const QString &process)
         std::fill(m_tables[t].known.begin(), m_tables[t].known.end(), 0);
     }
     m_lastScanMs = -kScanPeriodMs;
+    m_scanTable = 0;
+    m_scanOffset = 0;
+    m_scanActive = true;
     sendRaw(controlMessage(kTagJump, m_epoch, m_nextSeq), bus, process);
 }
 
@@ -619,7 +668,7 @@ bool ImageSync::handleMessage(const QByteArray &payload, bool master, qint64 now
     // 请求可以多带一个结束序号（不含）。没有就是补到最后。
     const quint64 toSeq = payload.size() >= 26 ? reader.u64() : 0;
     if (tag == kTagAck && master && m_master) {
-        onAck(epoch, seq);
+        onAck(epoch, seq, nowMs);
     } else if (tag == kTagRequest && master && m_master) {
         onRequest(epoch, seq, toSeq, nowMs, bus, process);
     } else if (tag == kTagJump && !master && !m_master) {

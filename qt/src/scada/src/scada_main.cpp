@@ -70,6 +70,10 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
         QStringLiteral("0")));
+    parser.addOption(QCommandLineOption(
+        QStringLiteral("redundant"),
+        QCoreApplication::translate("main",
+                                    "双机冗余模式：角色未定或租约过期时一律按备机排空队列，不出事件不执行遥控")));
     if (!parser.parse(rawArgs)) {
         const QByteArray text = parser.errorText().toUtf8();
         std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
@@ -87,6 +91,7 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
     arp::scada::ScadaOptions options;
     options.instance = parser.value(QStringLiteral("instance"));
     options.dbConfigPath = parser.value(QStringLiteral("db-config"));
+    options.redundant = parser.isSet(QStringLiteral("redundant"));
     options.spoolPath = parser.value(QStringLiteral("spool-file"));
     if (options.spoolPath.isEmpty()) {
         options.spoolPath = QFileInfo(options.dbConfigPath).absolutePath()

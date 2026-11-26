@@ -1,5 +1,8 @@
 #include "standby_pair_node.h"
 
+#include "modify_log_store.h"
+
+#include "arp/db/database.h"
 #include "arp/dbsync/sync_engine.h"
 #include "arp/rtdb/rtdb_mng.h"
 
@@ -9,11 +12,16 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QNetworkInterface>
+#include <QNetworkProxy>
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QStringList>
+#include <QTcpSocket>
 #include <QThread>
+#include <QWaitCondition>
 
 #include <algorithm>
 #include <csignal>
@@ -27,7 +35,10 @@ namespace {
 const char kHeartbeatTag[] = "HB";
 const qint64 kHeartbeatPeriodMs = 200;
 const qint64 kDefaultStartWaitMs = 2000;
-const qint64 kCardPollPeriodMs = 200;
+const qint64 kCardPollPeriodMs = 1000;
+const qint64 kWitnessHealthyPollMs = 500;
+const qint64 kWitnessUnhealthyPollMs = 250;
+const int kWitnessConnectTimeoutMs = 400;
 const int kHeartbeatTimeoutMs = 1000;
 // 附着 arp_rtdbmng 建的段时最多等这么久。
 const qint64 kAttachWaitMs = 20000;
@@ -36,6 +47,7 @@ const qint64 kStatusPeriodMs = 1000;
 // 改库同步判角色时两条记录的 NODEID，只在本节点内区分本机与对端。
 const qint64 kModifyLocalNodeId = 1;
 const qint64 kModifyPeerNodeId = 2;
+const int kMaxWorkerEventInbox = 512;
 
 RtNodeInfo makeNode(int prop, const QString &name, int card1, int card2, bool dualNet)
 {
@@ -135,7 +147,65 @@ bool interfaceOnline(const QList<QNetworkInterface> &interfaces, const QString &
     return false;
 }
 
-// 回环平面的地址。地址只在这里用 Qt 的常量生成，仓库里不写 IP 字面量。
+bool parseHostPort(const QString &text, QString *host, quint16 *port)
+{
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+    QString hostPart;
+    QString portPart;
+    if (trimmed.startsWith(QLatin1Char('['))) {
+        const int close = trimmed.indexOf(QLatin1String("]:"));
+        if (close <= 1) {
+            return false;
+        }
+        hostPart = trimmed.mid(1, close - 1).trimmed();
+        portPart = trimmed.mid(close + 2).trimmed();
+    } else {
+        const int colon = trimmed.lastIndexOf(QLatin1Char(':'));
+        if (colon <= 0) {
+            return false;
+        }
+        hostPart = trimmed.left(colon).trimmed();
+        portPart = trimmed.mid(colon + 1).trimmed();
+    }
+    bool ok = false;
+    const int p = portPart.toInt(&ok);
+    if (!ok || p <= 0 || p > 65535 || hostPart.isEmpty()) {
+        return false;
+    }
+    *host = hostPart;
+    *port = static_cast<quint16>(p);
+    return true;
+}
+
+bool probeTcpEndpoint(const QString &endpoint)
+{
+    QString host;
+    quint16 port = 0;
+    if (!parseHostPort(endpoint, &host, &port)) {
+        return false;
+    }
+    QTcpSocket socket;
+    socket.setProxy(QNetworkProxy::NoProxy);
+    socket.connectToHost(host, port);
+    const bool connected = socket.waitForConnected(kWitnessConnectTimeoutMs);
+    socket.abort();
+    return connected;
+}
+
+void appendWitnessList(const QString &raw, QStringList *out)
+{
+    const QStringList parts = raw.split(QLatin1Char(','));
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString item = parts.at(i).trimmed();
+        if (!item.isEmpty()) {
+            out->append(item);
+        }
+    }
+}
+
 // 产品程序收到 SIGTERM、SIGINT、Windows 的 SIGBREAK（arp_launcher 停进程、控制台 Ctrl+C）时置位，
 // 主循环看到后正常收尾。
 volatile std::sig_atomic_t g_stopSignal = 0;
@@ -183,6 +253,324 @@ rtdb::Capacity nodeCapacity(int points)
 
 }  // namespace
 
+// 后台工作线程：把全部阻塞数据库 I/O（RTNODEINFO 写回、在线改库落库、事件复制）、
+// 系统网卡状态查询和外部见证 TCP 探测与 20 ms 心跳/状态机主循环彻底解耦。
+// 全部 arp::db::Database 连接只在 run() 线程内创建、打开、读写与关闭，避免跨线程访问驱动连接。
+class StandbyPairNode::AsyncWorker : public QThread {
+public:
+    struct Snapshot {
+        bool nicUpA = true;
+        bool nicUpB = true;
+        bool witnessReachable = true;
+        bool modifyStoreEnabled = false;
+        bool modifyStoreReady = true;
+        qint64 modifyLoadedVersion = 0;
+        qint64 modifyPersistedVersion = 0;
+        int modifyStoreWrites = 0;
+        int modifyStoreRuntimeLoads = 0;
+        int modifyStoreFailures = 0;
+        qint64 modifyStoreLastFlushUs = 0;
+        QString modifyStoreError;
+        int nodeInfoWrites = 0;
+        int nodeInfoFailures = 0;
+        EventSyncStats eventStats;
+        QVector<dbmodify::VersionSyncSnapshot> incomingModifySnapshots;
+    };
+
+    AsyncWorker(const PairNodeOptions &options, netbus::NetBus *bus)
+        : m_options(options)
+        , m_bus(bus)
+        , m_stop(false)
+        , m_hasNodeInfo(false)
+        , m_rolesResolved(false)
+        , m_nicUpA(true)
+        , m_nicUpB(options.planeB)
+        , m_witnessReachable(options.witnessEndpoints.isEmpty())
+        , m_modifyStoreEnabled(!options.dbConfig.isEmpty())
+        , m_modifyStoreReady(options.dbConfig.isEmpty())
+        , m_modifyLoadedVersion(0)
+        , m_modifyPersistedVersion(0)
+        , m_modifyStoreWrites(0)
+        , m_modifyStoreRuntimeLoads(0)
+        , m_modifyStoreFailures(0)
+        , m_modifyStoreLastFlushUs(0)
+        , m_nodeInfoWrites(0)
+        , m_nodeInfoFailures(0)
+    {
+    }
+
+    void requestStop()
+    {
+        QMutexLocker locker(&m_mutex);
+        m_stop = true;
+        m_wake.wakeAll();
+    }
+
+    void setNodeInfo(const NodeInfoState &local, const NodeInfoState &peer)
+    {
+        QMutexLocker locker(&m_mutex);
+        const bool changed = !m_hasNodeInfo || !(m_desiredLocal == local)
+                             || !(m_desiredPeer == peer);
+        m_hasNodeInfo = true;
+        m_desiredLocal = local;
+        m_desiredPeer = peer;
+        if (changed) {
+            m_wake.wakeOne();
+        }
+    }
+
+    void setRolesResolved(bool resolved)
+    {
+        QMutexLocker locker(&m_mutex);
+        if (m_rolesResolved != resolved) {
+            m_rolesResolved = resolved;
+            m_wake.wakeOne();
+        }
+    }
+
+    void pushEventMessage(const QByteArray &payload)
+    {
+        QMutexLocker locker(&m_mutex);
+        if (m_eventInbox.size() < kMaxWorkerEventInbox) {
+            m_eventInbox.append(payload);
+            m_wake.wakeOne();
+        }
+    }
+
+    void pushModifyFlush(const dbmodify::VersionSyncSnapshot &snapshot)
+    {
+        QMutexLocker locker(&m_mutex);
+        m_flushSnapshots.append(snapshot);
+        m_wake.wakeOne();
+    }
+
+    Snapshot takeSnapshot()
+    {
+        QMutexLocker locker(&m_mutex);
+        Snapshot out;
+        out.nicUpA = m_nicUpA;
+        out.nicUpB = m_nicUpB;
+        out.witnessReachable = m_witnessReachable;
+        out.modifyStoreEnabled = m_modifyStoreEnabled;
+        out.modifyStoreReady = m_modifyStoreReady;
+        out.modifyLoadedVersion = m_modifyLoadedVersion;
+        out.modifyPersistedVersion = m_modifyPersistedVersion;
+        out.modifyStoreWrites = m_modifyStoreWrites;
+        out.modifyStoreRuntimeLoads = m_modifyStoreRuntimeLoads;
+        out.modifyStoreFailures = m_modifyStoreFailures;
+        out.modifyStoreLastFlushUs = m_modifyStoreLastFlushUs;
+        out.modifyStoreError = m_modifyStoreError;
+        out.nodeInfoWrites = m_nodeInfoWrites;
+        out.nodeInfoFailures = m_nodeInfoFailures;
+        out.eventStats = m_eventStats;
+        out.incomingModifySnapshots.swap(m_loadedSnapshots);
+        return out;
+    }
+
+protected:
+    void run() override
+    {
+        arp::db::Database nodeInfoDb;
+        arp::db::Database modifyDb;
+        arp::db::Database eventDb;
+        NodeInfoWriter nodeInfo;
+        ModifyLogStore modifyStore;
+        dbmodify::DbModifyServer workerModifyServer;
+        EventSync events;
+
+        if (!m_options.dbConfig.isEmpty()) {
+            QString dbError;
+            if (!nodeInfo.open(&nodeInfoDb, m_options.dbConfig, &dbError)) {
+                std::fprintf(stderr, "%s: database not available yet: %s\n",
+                             QCoreApplication::applicationName().toUtf8().constData(),
+                             dbError.toUtf8().constData());
+            }
+            modifyStore.configure(&modifyDb, m_options.dbConfig);
+            events.configure(&eventDb, m_options.dbConfig);
+        }
+
+        const bool checkNicA = needsInterfaceCheck(m_options.localAddressA);
+        const bool checkNicB = m_options.planeB && needsInterfaceCheck(m_options.localAddressB);
+        const bool hasWitness = !m_options.witnessEndpoints.isEmpty();
+
+        QElapsedTimer clock;
+        clock.start();
+        qint64 lastNicMs = -kCardPollPeriodMs;
+        qint64 lastWitnessMs = -kWitnessHealthyPollMs;
+        bool nicUpA = true;
+        bool nicUpB = m_options.planeB;
+        bool witnessProbedOnce = false;
+        bool witnessUp = !hasWitness;
+        int witnessFailStreak = 0;
+        qint64 workerExportedVersion = 0;
+
+        for (;;) {
+            bool stopNow = false;
+            bool hasNodeInfo = false;
+            NodeInfoState desiredLocal;
+            NodeInfoState desiredPeer;
+            bool rolesResolved = false;
+            QVector<QByteArray> inbox;
+            QVector<dbmodify::VersionSyncSnapshot> flushQueue;
+            {
+                QMutexLocker locker(&m_mutex);
+                stopNow = m_stop;
+                if (!stopNow) {
+                    hasNodeInfo = m_hasNodeInfo;
+                    desiredLocal = m_desiredLocal;
+                    desiredPeer = m_desiredPeer;
+                    rolesResolved = m_rolesResolved;
+                    inbox.swap(m_eventInbox);
+                    flushQueue.swap(m_flushSnapshots);
+                }
+            }
+            if (stopNow) {
+                break;
+            }
+
+            const qint64 now = clock.elapsed();
+
+            if ((checkNicA || checkNicB) && (now - lastNicMs >= kCardPollPeriodMs)) {
+                lastNicMs = now;
+                const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+                nicUpA = !checkNicA || interfaceOnline(interfaces, m_options.localAddressA);
+                nicUpB = m_options.planeB
+                         && (!checkNicB || interfaceOnline(interfaces, m_options.localAddressB));
+            }
+
+            const qint64 witnessInterval
+                = witnessUp ? kWitnessHealthyPollMs : kWitnessUnhealthyPollMs;
+            if (hasWitness && (!witnessProbedOnce || now - lastWitnessMs >= witnessInterval)) {
+                lastWitnessMs = now;
+                bool anyReachable = false;
+                for (int i = 0; i < m_options.witnessEndpoints.size(); ++i) {
+                    {
+                        QMutexLocker locker(&m_mutex);
+                        if (m_stop) {
+                            stopNow = true;
+                            break;
+                        }
+                    }
+                    if (probeTcpEndpoint(m_options.witnessEndpoints.at(i))) {
+                        anyReachable = true;
+                        break;
+                    }
+                }
+                if (stopNow) {
+                    break;
+                }
+                if (anyReachable) {
+                    witnessFailStreak = 0;
+                    witnessUp = true;
+                } else {
+                    witnessFailStreak += 1;
+                    if (!witnessProbedOnce || witnessFailStreak >= 2) {
+                        witnessUp = false;
+                    }
+                }
+                witnessProbedOnce = true;
+            }
+
+            QVector<dbmodify::VersionSyncSnapshot> outSnapshots;
+            if (!m_options.dbConfig.isEmpty()) {
+                if (!modifyStore.ready()) {
+                    modifyStore.load(&workerModifyServer, now);
+                }
+                for (int i = 0; i < flushQueue.size(); ++i) {
+                    const dbmodify::VersionSyncSnapshot &snap = flushQueue.at(i);
+                    if (snap.currentVersion > workerModifyServer.currentVersion()) {
+                        const dbmodify::ApplyResult applied = workerModifyServer.applySync(snap);
+                        if (applied.ok) {
+                            workerExportedVersion
+                                = std::max(workerExportedVersion, workerModifyServer.currentVersion());
+                        }
+                    }
+                }
+                modifyStore.flush(workerModifyServer, now);
+                modifyStore.poll(&workerModifyServer, now);
+                if (modifyStore.ready()
+                    && workerModifyServer.currentVersion() > workerExportedVersion) {
+                    const dbmodify::SyncResult part
+                        = workerModifyServer.syncAfter(workerExportedVersion);
+                    if (part.ok && part.snapshot.currentVersion > workerExportedVersion) {
+                        outSnapshots.append(part.snapshot);
+                        workerExportedVersion = part.snapshot.currentVersion;
+                    }
+                }
+                if (hasNodeInfo && nodeInfo.enabled()) {
+                    nodeInfo.update(m_options.nodeName, desiredLocal, m_options.peerName,
+                                    desiredPeer, now);
+                }
+                for (int i = 0; i < inbox.size(); ++i) {
+                    events.handleMessage(inbox.at(i), now, m_bus, m_options.busName);
+                }
+                events.tick(now, rolesResolved, m_bus, m_options.busName);
+            }
+
+            {
+                QMutexLocker locker(&m_mutex);
+                m_nicUpA = nicUpA;
+                m_nicUpB = nicUpB;
+                m_witnessReachable = witnessUp;
+                m_modifyStoreEnabled = modifyStore.enabled();
+                m_modifyStoreReady = m_options.dbConfig.isEmpty() || modifyStore.ready();
+                m_modifyLoadedVersion = modifyStore.loadedVersion();
+                m_modifyPersistedVersion = modifyStore.persistedVersion();
+                m_modifyStoreWrites = modifyStore.writes();
+                m_modifyStoreRuntimeLoads = modifyStore.runtimeLoads();
+                m_modifyStoreFailures = modifyStore.failures();
+                m_modifyStoreLastFlushUs = modifyStore.lastFlushUs();
+                m_modifyStoreError = modifyStore.lastError();
+                m_nodeInfoWrites = nodeInfo.writes();
+                m_nodeInfoFailures = nodeInfo.failures();
+                m_eventStats = events.stats();
+                for (int i = 0; i < outSnapshots.size(); ++i) {
+                    m_loadedSnapshots.append(outSnapshots.at(i));
+                }
+                if (m_stop) {
+                    break;
+                }
+                if (m_eventInbox.isEmpty() && m_flushSnapshots.isEmpty()) {
+                    m_wake.wait(&m_mutex, 50);
+                }
+            }
+        }
+
+        eventDb.close();
+        modifyDb.close();
+        nodeInfoDb.close();
+    }
+
+private:
+    PairNodeOptions m_options;
+    netbus::NetBus *m_bus;
+    QMutex m_mutex;
+    QWaitCondition m_wake;
+    bool m_stop;
+    bool m_hasNodeInfo;
+    NodeInfoState m_desiredLocal;
+    NodeInfoState m_desiredPeer;
+    bool m_rolesResolved;
+    QVector<QByteArray> m_eventInbox;
+    QVector<dbmodify::VersionSyncSnapshot> m_flushSnapshots;
+    bool m_nicUpA;
+    bool m_nicUpB;
+    bool m_witnessReachable;
+    bool m_modifyStoreEnabled;
+    bool m_modifyStoreReady;
+    qint64 m_modifyLoadedVersion;
+    qint64 m_modifyPersistedVersion;
+    int m_modifyStoreWrites;
+    int m_modifyStoreRuntimeLoads;
+    int m_modifyStoreFailures;
+    qint64 m_modifyStoreLastFlushUs;
+    QString m_modifyStoreError;
+    int m_nodeInfoWrites;
+    int m_nodeInfoFailures;
+    EventSyncStats m_eventStats;
+    QVector<dbmodify::VersionSyncSnapshot> m_loadedSnapshots;
+};
+
 StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     : m_options(options)
     , m_machine()
@@ -190,17 +578,32 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_sync()
     , m_modifyServer()
     , m_modify(&m_modifyServer)
-    , m_modifyStore()
-    , m_nodeInfoDb()
-    , m_modifyDb()
-    , m_eventDb()
-    , m_events()
     , m_relay()
+    , m_worker()
+    , m_lastExportedModifyVersion(0)
     , m_rolesResolved(false)
     , m_localPrimary(false)
     , m_lastCommitError()
-    , m_nodeInfo()
+    , m_modifyStoreEnabled(!options.dbConfig.isEmpty())
+    , m_modifyStoreReady(options.dbConfig.isEmpty())
+    , m_modifyLoadedVersion(0)
+    , m_modifyPersistedVersion(0)
+    , m_modifyStoreWrites(0)
+    , m_modifyStoreRuntimeLoads(0)
+    , m_modifyStoreFailures(0)
+    , m_modifyStoreLastFlushUs(0)
+    , m_modifyStoreError()
+    , m_nodeInfoWrites(0)
+    , m_nodeInfoFailures(0)
+    , m_eventStats()
     , m_lastPeerHeartbeatMs(-1)
+    , m_firstPeerHeartbeatMs(-1)
+    , m_lastBidirectionalAckMs(-1)
+    , m_localHeartbeatSeq(0)
+    , m_lastPeerHeartbeatSeq(0)
+    , m_lastAckedLocalSeq(0)
+    , m_peerLinkBidirectional(true)
+    , m_witnessReachable(options.witnessEndpoints.isEmpty())
     , m_peerCard1(CardStatusOffline)
     , m_peerCard2(CardStatusOffline)
     , m_syncRole(RoleUnknown)
@@ -213,14 +616,16 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_lastStatusKey()
     , m_card1(CardStatusOnline)
     , m_card2(options.planeB ? CardStatusOnline : CardStatusOffline)
-    , m_lastCardPollMs(-kCardPollPeriodMs)
     , m_nicUpA(true)
     , m_nicUpB(options.planeB)
     , m_cutA(false)
     , m_cutB(false)
+    , m_dropInbound(false)
     , m_stopRequested(false)
     , m_commandCursor()
     , m_publishedRole(-1)
+    , m_publishedEpoch(0)
+    , m_lastRoleLeaseMs(-kHeartbeatPeriodMs)
 {
 }
 
@@ -233,6 +638,10 @@ PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &argumen
         const QString &name = arguments.at(i);
         if (name == QLatin1String("--attach")) {
             options.attachRealtime = true;
+            continue;
+        }
+        if (name == QLatin1String("--no-sticky")) {
+            options.stickyMaster = false;
             continue;
         }
         if (i + 1 >= arguments.size()) {
@@ -272,6 +681,13 @@ PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &argumen
             if (waitMs > 0) {
                 options.startWaitMs = waitMs;
             }
+        } else if (name == QLatin1String("--confirm-ms")) {
+            const qint64 confirmMs = value.toLongLong();
+            if (confirmMs >= 0) {
+                options.roleChangeConfirmMs = confirmMs;
+            }
+        } else if (name == QLatin1String("--witness")) {
+            appendWitnessList(value, &options.witnessEndpoints);
         } else {
             continue;
         }
@@ -282,6 +698,11 @@ PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &argumen
 
 StandbyPairNode::~StandbyPairNode()
 {
+    if (m_worker) {
+        m_worker->requestStop();
+        m_worker->wait(5000);
+        m_worker.reset();
+    }
     m_bus.stopTransport();
     rtdb::RtdbMng::instance().close();
 }
@@ -309,6 +730,10 @@ bool StandbyPairNode::setupRealtime()
         ok = realtime.createShared(instance, nodeCapacity(m_options.points)) == rtdb::kOk;
     }
     if (ok) {
+        // 启动瞬间立即写入 fail-safe 备机态与双机标志，避免主备判定尚未收敛前采集/SCADA 双边上岗。
+        realtime.publishNodeRole(rtdb::NodeRoleStandby, 0, rtdb::RtdbMng::monotonicNowMs(), true);
+        m_publishedRole = rtdb::NodeRoleStandby;
+        m_publishedEpoch = 0;
         m_commandCursor = realtime.cursorAtEnd(rtdb::kQueueCommand);
     }
     return ok;
@@ -325,6 +750,10 @@ void StandbyPairNode::setupMachine()
     m_peerInfo = makeNode(m_options.peerHostSlaveProp, peerName,
                           CardStatusOnline, initialCard2, m_options.planeB);
     m_machine.setHeartbeatTimeoutMs(kHeartbeatTimeoutMs);
+    m_machine.setStickyMaster(m_options.stickyMaster);
+    m_machine.setDeterministicTieBreak(true);
+    m_machine.setRoleChangeConfirmMs(m_options.roleChangeConfirmMs);
+    m_machine.setWitnessState(!m_options.witnessEndpoints.isEmpty(), m_witnessReachable);
     m_machine.setSysInfo(dualSys(m_options.masterNodeName, m_options.planeB));
     m_machine.setLocalNode(m_localInfo);
     m_machine.setPeerNode(m_peerInfo);
@@ -347,24 +776,15 @@ bool StandbyPairNode::startNetwork()
     }
     params.heartbeatMs = 200;
     // 任一平面的端口绑不上时 netbus 整体拒绝启动：不带传输运行的节点收不到心跳，
-    // 会自己升主，所以这里必须让调用方知道。
+    // 会自己升主，所以这里必须让调用方知道。同时注册 TCP 与 UDP 通道：心跳双发，避免大流量 TCP 队头阻塞。
     return m_bus.registerProcess(m_options.busName, netbus::kBusTcp)
+        && m_bus.registerProcess(m_options.busName, netbus::kBusUdp)
         && m_bus.startTransport(params);
 }
 
-void StandbyPairNode::updateCards(qint64 nowMs)
+void StandbyPairNode::updateCards()
 {
     // 网卡状态只看本机的网卡，不看对端是否可达。对端死掉时本机的平面也会断，那不是本机网卡故障。
-    // 现场地址按系统网卡 UP+RUNNING 定期检测；回环或空地址视为在线，配合自检的切断命令模拟故障。
-    const bool checkA = needsInterfaceCheck(m_options.localAddressA);
-    const bool checkB = m_options.planeB && needsInterfaceCheck(m_options.localAddressB);
-    if ((checkA || checkB) && nowMs - m_lastCardPollMs >= kCardPollPeriodMs) {
-        m_lastCardPollMs = nowMs;
-        const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
-        m_nicUpA = !checkA || interfaceOnline(interfaces, m_options.localAddressA);
-        m_nicUpB = m_options.planeB
-                   && (!checkB || interfaceOnline(interfaces, m_options.localAddressB));
-    }
     const int card1 = (!m_cutA && m_nicUpA) ? CardStatusOnline : CardStatusOffline;
     const int card2
         = (m_options.planeB && !m_cutB && m_nicUpB) ? CardStatusOnline : CardStatusOffline;
@@ -423,6 +843,12 @@ void StandbyPairNode::handleCommands(qint64 nowMs)
         case PairCommandCommitTestModify:
             commitTestModify(command, nowMs);
             break;
+        case PairCommandDropInbound:
+            m_dropInbound = true;
+            break;
+        case PairCommandRestoreInbound:
+            m_dropInbound = false;
+            break;
         default:
             break;
         }
@@ -431,50 +857,139 @@ void StandbyPairNode::handleCommands(qint64 nowMs)
 
 void StandbyPairNode::sendHeartbeat()
 {
-    // 心跳带上角色和两张网卡的状态，对端据此更新它对本节点的判断。
-    const QString text = QStringLiteral("%1 %2 %3 %4")
+    // 心跳带上角色、两张网卡状态、任期号、本机序号与对端序号回执，同时走 UDP + TCP 优先通道。
+    m_localHeartbeatSeq += 1;
+    const QString text = QStringLiteral("%1 %2 %3 %4 %5 %6 %7")
                              .arg(QLatin1String(kHeartbeatTag))
                              .arg(static_cast<int>(m_machine.localRole()))
                              .arg(m_card1)
-                             .arg(m_card2);
+                             .arg(m_card2)
+                             .arg(m_machine.localEpoch())
+                             .arg(m_localHeartbeatSeq)
+                             .arg(m_lastPeerHeartbeatSeq);
+    const QByteArray wire = text.toLatin1();
     const QString &name = m_options.busName;
-    m_bus.send(name, name, netbus::kBusTcp, netbus::NodeEndpoint::fieldNamePlaceholder(),
-               text.toLatin1());
+    const netbus::NodeEndpoint endpoint = netbus::NodeEndpoint::fieldNamePlaceholder();
+    m_bus.sendPriority(name, name, netbus::kBusUdp, endpoint, wire);
+    m_bus.sendPriority(name, name, netbus::kBusTcp, endpoint, wire);
+}
+
+void StandbyPairNode::processHeartbeatPayload(const QByteArray &payload, qint64 nowMs)
+{
+    const QStringList parts = QString::fromLatin1(payload).split(QLatin1Char(' '));
+    bool cardsChanged = false;
+    if (parts.size() >= 4) {
+        const Role reportedRole = static_cast<Role>(parts.at(1).toInt());
+        const int card1 = parts.at(2).toInt();
+        const int card2 = parts.at(3).toInt();
+        if (card1 != m_peerCard1 || card2 != m_peerCard2) {
+            m_peerCard1 = card1;
+            m_peerCard2 = card2;
+            m_peerInfo.card1Status = NumberField::of(m_peerCard1);
+            m_peerInfo.card2Status = NumberField::of(m_peerCard2);
+            cardsChanged = true;
+        }
+
+        quint32 peerEpoch = 0;
+        if (parts.size() >= 5) {
+            peerEpoch = parts.at(4).toUInt();
+        }
+        if (parts.size() >= 7) {
+            const quint64 peerSeq = parts.at(5).toULongLong();
+            const quint64 peerAck = parts.at(6).toULongLong();
+            // 对端重启时序号回落到小值，此时重置追踪基准；忽略 1~16 帧内的 UDP/TCP 轻微乱序。
+            if (peerSeq > 0) {
+                if (m_lastPeerHeartbeatSeq > 16 && peerSeq + 16 < m_lastPeerHeartbeatSeq) {
+                    m_lastPeerHeartbeatSeq = peerSeq;
+                    m_lastAckedLocalSeq = 0;
+                    m_firstPeerHeartbeatMs = nowMs;
+                    m_lastBidirectionalAckMs = -1;
+                } else if (peerSeq > m_lastPeerHeartbeatSeq) {
+                    m_lastPeerHeartbeatSeq = peerSeq;
+                }
+            }
+            if (peerAck > m_lastAckedLocalSeq && peerAck <= m_localHeartbeatSeq) {
+                m_lastAckedLocalSeq = peerAck;
+                m_lastBidirectionalAckMs = nowMs;
+            }
+        }
+        m_machine.setPeerReportedRole(reportedRole, peerEpoch);
+    }
+    if (m_firstPeerHeartbeatMs < 0) {
+        m_firstPeerHeartbeatMs = nowMs;
+    }
+    m_lastPeerHeartbeatMs = nowMs;
+    m_machine.markHeartbeat(MachineSidePeer, nowMs);
+    if (cardsChanged) {
+        m_machine.setPeerNode(m_peerInfo);
+    }
+    m_peerSeen = true;
+}
+
+void StandbyPairNode::updateLinkBidirectionality(qint64 nowMs)
+{
+    if (!m_peerSeen || !peerAlive(nowMs)) {
+        if (m_lastPeerHeartbeatMs >= 0 && !peerAlive(nowMs)) {
+            m_firstPeerHeartbeatMs = -1;
+            m_lastBidirectionalAckMs = -1;
+            m_lastPeerHeartbeatSeq = 0;
+            m_lastAckedLocalSeq = 0;
+            m_machine.setPeerReportedRole(RoleUnknown, 0);
+        }
+        m_peerLinkBidirectional = true;
+        m_machine.setPeerLinkBidirectional(true);
+        return;
+    }
+    bool bidirectional = true;
+    if (m_localHeartbeatSeq >= 3) {
+        if (m_lastBidirectionalAckMs >= 0) {
+            bidirectional = (nowMs - m_lastBidirectionalAckMs) <= kHeartbeatTimeoutMs;
+        } else if (m_firstPeerHeartbeatMs >= 0) {
+            bidirectional = (nowMs - m_firstPeerHeartbeatMs) <= kHeartbeatTimeoutMs;
+        }
+    }
+    m_peerLinkBidirectional = bidirectional;
+    m_machine.setPeerLinkBidirectional(bidirectional);
 }
 
 void StandbyPairNode::receiveMessages(qint64 nowMs)
 {
     const QString &name = m_options.busName;
     netbus::Message message;
+    while (m_bus.receive(name, netbus::kBusUdp, &message)) {
+        if (m_dropInbound) {
+            continue;
+        }
+        if (message.payload.startsWith(kHeartbeatTag)) {
+            processHeartbeatPayload(message.payload, nowMs);
+        }
+    }
     while (m_bus.receive(name, netbus::kBusTcp, &message)) {
+        if (m_dropInbound) {
+            continue;
+        }
         const QByteArray &payload = message.payload;
         if (payload.startsWith(kHeartbeatTag)) {
-            const QStringList parts = QString::fromLatin1(payload).split(QLatin1Char(' '));
-            if (parts.size() >= 4) {
-                m_peerCard1 = parts.at(2).toInt();
-                m_peerCard2 = parts.at(3).toInt();
-                m_peerInfo.card1Status = NumberField::of(m_peerCard1);
-                m_peerInfo.card2Status = NumberField::of(m_peerCard2);
-                m_machine.setPeerNode(m_peerInfo);
-            }
-            m_lastPeerHeartbeatMs = nowMs;
-            m_machine.markHeartbeat(MachineSidePeer, nowMs);
-            m_peerSeen = true;
+            processHeartbeatPayload(payload, nowMs);
         } else if (ImageSync::isSyncMessage(payload)) {
             m_sync.handleMessage(payload, m_syncRole == RoleMaster, nowMs, &m_bus, name);
         } else if (ModifySync::isModifyMessage(payload)) {
-            m_modify.handleMessage(payload, nowMs, &m_bus, name);
+            if (m_modifyStoreReady) {
+                m_modify.handleMessage(payload, nowMs, &m_bus, name);
+            }
         } else if (EventSync::isEventMessage(payload)) {
-            m_events.handleMessage(payload, nowMs, &m_bus, name);
+            if (m_worker) {
+                m_worker->pushEventMessage(payload);
+            }
         } else if (StateRelay::isRelayMessage(payload)) {
             m_relay.handleMessage(payload);
         }
     }
 }
 
-void StandbyPairNode::writeNodeInfo(qint64 nowMs)
+void StandbyPairNode::enqueueNodeInfo(qint64 nowMs)
 {
-    if (!m_started || !m_nodeInfo.enabled()) {
+    if (!m_started || !m_worker || m_options.dbConfig.isEmpty()) {
         return;
     }
     NodeInfoState local;
@@ -490,7 +1005,51 @@ void StandbyPairNode::writeNodeInfo(qint64 nowMs)
     peer.nodeStatus = alive ? kNodeStatusOnline : kNodeStatusOffline;
     peer.card1Status = alive ? m_peerCard1 : CardStatusOffline;
     peer.card2Status = alive ? m_peerCard2 : CardStatusOffline;
-    m_nodeInfo.update(m_options.nodeName, local, m_options.peerName, peer, nowMs);
+    m_worker->setNodeInfo(local, peer);
+}
+
+void StandbyPairNode::syncWorkerState()
+{
+    if (!m_worker) {
+        return;
+    }
+    const AsyncWorker::Snapshot snap = m_worker->takeSnapshot();
+    m_nicUpA = snap.nicUpA;
+    m_nicUpB = snap.nicUpB;
+    m_witnessReachable = snap.witnessReachable;
+    m_machine.setWitnessState(!m_options.witnessEndpoints.isEmpty(), m_witnessReachable);
+
+    for (int i = 0; i < snap.incomingModifySnapshots.size(); ++i) {
+        const dbmodify::VersionSyncSnapshot &incoming = snap.incomingModifySnapshots.at(i);
+        if (incoming.currentVersion > m_modifyServer.currentVersion()) {
+            const dbmodify::ApplyResult applied = m_modifyServer.applySync(incoming);
+            if (applied.ok) {
+                m_lastExportedModifyVersion
+                    = std::max(m_lastExportedModifyVersion, m_modifyServer.currentVersion());
+            }
+        }
+    }
+    m_modifyStoreEnabled = snap.modifyStoreEnabled;
+    m_modifyStoreReady = snap.modifyStoreReady;
+    m_modifyLoadedVersion = snap.modifyLoadedVersion;
+    m_modifyPersistedVersion = snap.modifyPersistedVersion;
+    m_modifyStoreWrites = snap.modifyStoreWrites;
+    m_modifyStoreRuntimeLoads = snap.modifyStoreRuntimeLoads;
+    m_modifyStoreFailures = snap.modifyStoreFailures;
+    m_modifyStoreLastFlushUs = snap.modifyStoreLastFlushUs;
+    m_modifyStoreError = snap.modifyStoreError;
+    m_nodeInfoWrites = snap.nodeInfoWrites;
+    m_nodeInfoFailures = snap.nodeInfoFailures;
+    m_eventStats = snap.eventStats;
+
+    if (m_modifyStoreReady && !m_options.dbConfig.isEmpty()
+        && m_modifyServer.currentVersion() > m_lastExportedModifyVersion) {
+        const dbmodify::SyncResult part = m_modifyServer.syncAfter(m_lastExportedModifyVersion);
+        if (part.ok && part.snapshot.currentVersion > m_lastExportedModifyVersion) {
+            m_worker->pushModifyFlush(part.snapshot);
+            m_lastExportedModifyVersion = part.snapshot.currentVersion;
+        }
+    }
 }
 
 bool StandbyPairNode::peerAlive(qint64 nowMs) const
@@ -516,6 +1075,9 @@ void StandbyPairNode::updateModifyRoles(qint64 nowMs)
     const dbsync::RoleDecision decision = dbsync::resolveNodeRoles(nodes);
     m_rolesResolved = decision.ok && !decision.standbyNodeIds.isEmpty();
     m_localPrimary = m_rolesResolved && decision.primaryNodeId == kModifyLocalNodeId;
+    if (m_worker) {
+        m_worker->setRolesResolved(m_rolesResolved);
+    }
 }
 
 void StandbyPairNode::commitTestModify(const rtdb::CommandValue &command, qint64 nowMs)
@@ -551,21 +1113,27 @@ void StandbyPairNode::commitTestModify(const rtdb::CommandValue &command, qint64
 dbmodify::CommitResult StandbyPairNode::commitModify(const dbmodify::OnlineModifyBatch &batch,
                                                      qint64 nowMs)
 {
-    if (!m_modifyStore.ready()) {
+    if (!m_modifyStoreReady) {
         return dbmodify::CommitResult::failure(QStringLiteral("改库日志还没从库里装入"));
     }
     return m_modify.commit(batch, nowMs, &m_bus, m_options.busName);
 }
 
-void StandbyPairNode::publishRole()
+void StandbyPairNode::publishRole(qint64 nowMs)
 {
     const int role
         = m_machine.localRole() == RoleMaster ? rtdb::NodeRoleMaster : rtdb::NodeRoleStandby;
-    if (role == m_publishedRole) {
+    const quint32 epoch = m_machine.localEpoch();
+    if (role == m_publishedRole && epoch == m_publishedEpoch
+        && nowMs - m_lastRoleLeaseMs < kHeartbeatPeriodMs) {
         return;
     }
-    if (rtdb::RtdbMng::instance().setNodeRole(role) == rtdb::kOk) {
+    if (rtdb::RtdbMng::instance().publishNodeRole(
+            role, epoch, rtdb::RtdbMng::monotonicNowMs(), true)
+        == rtdb::kOk) {
         m_publishedRole = role;
+        m_publishedEpoch = epoch;
+        m_lastRoleLeaseMs = nowMs;
     }
 }
 
@@ -591,19 +1159,25 @@ void StandbyPairNode::followRole()
 
 void StandbyPairNode::writeStatus(qint64 nowMs)
 {
-    // 角色或网卡变化时立即重写，否则每秒刷新一次同步计数。
-    const QString key = QStringLiteral("%1 %2 %3 %4 %5 %6")
+    if (m_options.statusFile.isEmpty()) {
+        return;
+    }
+    // 角色、链路状态或关键进度变化时立即重写，否则每秒刷新一次同步计数。
+    const QString key = QStringLiteral("%1 %2 %3 %4 %5 %6 %7 %8 %9")
                             .arg(static_cast<int>(m_machine.localRole()))
                             .arg(static_cast<int>(m_machine.peerRole()))
                             .arg(m_card1)
                             .arg(m_card2)
                             .arg(m_machine.switchRecords().size())
                             .arg(m_started ? 1 : 0)
+                            .arg(m_machine.localEpoch())
+                            .arg(m_peerLinkBidirectional ? 1 : 0)
+                            .arg(m_witnessReachable ? 1 : 0)
                           + QStringLiteral(" %1 %2 %3 %4 %5 %6 %7 %8 %9")
-                                .arg(m_events.stats().localMax[0])
-                                .arg(m_events.stats().acksApplied)
+                                .arg(m_eventStats.localMax[0])
+                                .arg(m_eventStats.acksApplied)
                                 .arg(m_relay.stats().holdChanges)
-                                .arg(m_modifyStore.persistedVersion())
+                                .arg(m_modifyPersistedVersion)
                                 .arg(m_modify.stats().version)
                                 .arg(m_modify.stats().peerVersion)
                                 .arg(m_modify.stats().checkedVersion)
@@ -619,13 +1193,17 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     status[QStringLiteral("name")] = m_options.nodeName;
     status[QStringLiteral("role")] = static_cast<int>(m_machine.localRole());
     status[QStringLiteral("peerRole")] = static_cast<int>(m_machine.peerRole());
+    status[QStringLiteral("epoch")] = static_cast<qint64>(m_machine.localEpoch());
+    status[QStringLiteral("bidirectional")] = m_peerLinkBidirectional;
+    status[QStringLiteral("witnessReachable")] = m_witnessReachable;
+    status[QStringLiteral("dualMasterConflict")] = m_machine.dualMasterConflictDetected();
     status[QStringLiteral("localCard1")] = m_card1;
     status[QStringLiteral("localCard2")] = m_card2;
     status[QStringLiteral("switches")] = m_machine.switchRecords().size();
     status[QStringLiteral("started")] = m_started;
     status[QStringLiteral("hostSlaveProp")] = m_options.hostSlaveProp;
-    status[QStringLiteral("nodeInfoWrites")] = m_nodeInfo.writes();
-    status[QStringLiteral("nodeInfoFailures")] = m_nodeInfo.failures();
+    status[QStringLiteral("nodeInfoWrites")] = m_nodeInfoWrites;
+    status[QStringLiteral("nodeInfoFailures")] = m_nodeInfoFailures;
     // 断面同步计数（64 位计数按字符串写，JSON 的数值是双精度）。
     const ImageSyncStats &sync = m_sync.stats();
     QJsonObject syncObject;
@@ -672,34 +1250,31 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     modifyObject[QStringLiteral("rolesReason")] = modify.rolesReason;
     modifyObject[QStringLiteral("lastError")] = modify.lastError;
     modifyObject[QStringLiteral("lastCommitError")] = m_lastCommitError;
-    modifyObject[QStringLiteral("storeEnabled")] = m_modifyStore.enabled();
-    modifyObject[QStringLiteral("storeReady")] = m_modifyStore.ready();
-    modifyObject[QStringLiteral("loadedVersion")] = QString::number(m_modifyStore.loadedVersion());
-    modifyObject[QStringLiteral("persistedVersion")]
-        = QString::number(m_modifyStore.persistedVersion());
-    modifyObject[QStringLiteral("storeWrites")] = m_modifyStore.writes();
-    modifyObject[QStringLiteral("storeRuntimeLoads")] = m_modifyStore.runtimeLoads();
-    modifyObject[QStringLiteral("storeFailures")] = m_modifyStore.failures();
-    modifyObject[QStringLiteral("storeLastFlushUs")]
-        = QString::number(m_modifyStore.lastFlushUs());
-    modifyObject[QStringLiteral("storeError")] = m_modifyStore.lastError();
+    modifyObject[QStringLiteral("storeEnabled")] = m_modifyStoreEnabled;
+    modifyObject[QStringLiteral("storeReady")] = m_modifyStoreReady;
+    modifyObject[QStringLiteral("loadedVersion")] = QString::number(m_modifyLoadedVersion);
+    modifyObject[QStringLiteral("persistedVersion")] = QString::number(m_modifyPersistedVersion);
+    modifyObject[QStringLiteral("storeWrites")] = m_modifyStoreWrites;
+    modifyObject[QStringLiteral("storeRuntimeLoads")] = m_modifyStoreRuntimeLoads;
+    modifyObject[QStringLiteral("storeFailures")] = m_modifyStoreFailures;
+    modifyObject[QStringLiteral("storeLastFlushUs")] = QString::number(m_modifyStoreLastFlushUs);
+    modifyObject[QStringLiteral("storeError")] = m_modifyStoreError;
     status[QStringLiteral("modify")] = modifyObject;
-    const EventSyncStats &events = m_events.stats();
     QJsonObject eventsObject;
     QJsonArray localMax;
     QJsonArray peerMax;
     for (int t = 0; t < kEventTableCount; ++t) {
-        localMax.append(QString::number(events.localMax[t]));
-        peerMax.append(QString::number(events.peerMax[t]));
+        localMax.append(QString::number(m_eventStats.localMax[t]));
+        peerMax.append(QString::number(m_eventStats.peerMax[t]));
     }
     eventsObject[QStringLiteral("localMax")] = localMax;
     eventsObject[QStringLiteral("peerMax")] = peerMax;
-    eventsObject[QStringLiteral("rowsSent")] = QString::number(events.rowsSent);
-    eventsObject[QStringLiteral("rowsInserted")] = QString::number(events.rowsInserted);
-    eventsObject[QStringLiteral("rowsSkipped")] = QString::number(events.rowsSkipped);
-    eventsObject[QStringLiteral("acksApplied")] = QString::number(events.acksApplied);
-    eventsObject[QStringLiteral("failures")] = QString::number(events.failures);
-    eventsObject[QStringLiteral("lastError")] = events.lastError;
+    eventsObject[QStringLiteral("rowsSent")] = QString::number(m_eventStats.rowsSent);
+    eventsObject[QStringLiteral("rowsInserted")] = QString::number(m_eventStats.rowsInserted);
+    eventsObject[QStringLiteral("rowsSkipped")] = QString::number(m_eventStats.rowsSkipped);
+    eventsObject[QStringLiteral("acksApplied")] = QString::number(m_eventStats.acksApplied);
+    eventsObject[QStringLiteral("failures")] = QString::number(m_eventStats.failures);
+    eventsObject[QStringLiteral("lastError")] = m_eventStats.lastError;
     status[QStringLiteral("events")] = eventsObject;
     const StateRelayStats &relay = m_relay.stats();
     QJsonObject relayObject;
@@ -738,17 +1313,6 @@ int StandbyPairNode::run()
         return 2;
     }
     setupMachine();
-    QString dbError;
-    if (!m_nodeInfo.open(&m_nodeInfoDb, m_options.dbConfig, &dbError)) {
-        // 库暂时不通不影响主备判定，写回在主循环里隔一秒重试。
-        std::fprintf(stderr, "%s: database not available yet: %s\n",
-                     QCoreApplication::applicationName().toUtf8().constData(),
-                     dbError.toUtf8().constData());
-    }
-    // 改库日志先从库里装回，再上网络：对端的版本报告到来时本机版本已经是库里的版本。
-    m_modifyStore.configure(&m_modifyDb, m_options.dbConfig);
-    m_events.configure(&m_eventDb, m_options.dbConfig);
-    m_modifyStore.load(&m_modifyServer, 0);
     const bool fromTables = !m_options.analogIds.empty() || !m_options.digitalIds.empty()
                             || !m_options.powerIds.empty();
     const std::vector<qint64> ids = sequentialIds(m_options.points);
@@ -761,6 +1325,9 @@ int StandbyPairNode::run()
                      m_options.localPortB);
         return kNodeExitNetworkUnavailable;
     }
+    m_worker.reset(new AsyncWorker(m_options, &m_bus));
+    m_worker->start();
+
     std::printf("%s name=%s\nARP_READY\n", QCoreApplication::applicationName().toUtf8().constData(),
                 m_options.nodeName.toUtf8().constData());
     std::fflush(stdout);
@@ -775,12 +1342,14 @@ int StandbyPairNode::run()
         if (m_stopRequested || g_stopSignal != 0) {
             break;
         }
-        updateCards(now);
+        syncWorkerState();
+        updateCards();
         if (now - m_lastHeartbeatMs >= kHeartbeatPeriodMs) {
             sendHeartbeat();
             m_lastHeartbeatMs = now;
         }
         receiveMessages(now);
+        updateLinkBidirectionality(now);
         m_machine.markHeartbeat(MachineSideLocal, now);
         if (!m_started && (m_peerSeen || now >= startWaitMs)) {
             m_machine.start(now);
@@ -790,15 +1359,13 @@ int StandbyPairNode::run()
             m_machine.tick(now);
         }
         followRole();
-        publishRole();
+        publishRole(now);
         updateModifyRoles(now);
-        m_modify.tick(now, &m_bus, m_options.busName);
-        m_modifyStore.load(&m_modifyServer, now);
-        m_modifyStore.flush(m_modifyServer, now);
-        m_modifyStore.poll(&m_modifyServer, now);
-        m_events.tick(now, m_rolesResolved, &m_bus, m_options.busName);
+        if (m_modifyStoreReady) {
+            m_modify.tick(now, &m_bus, m_options.busName);
+        }
         m_relay.tick(now, m_rolesResolved, m_localPrimary, &m_bus, m_options.busName);
-        writeNodeInfo(now);
+        enqueueNodeInfo(now);
         if (m_syncRole == RoleMaster) {
             m_sync.masterTick(now, &m_bus, m_options.busName);
         } else {
@@ -808,8 +1375,14 @@ int StandbyPairNode::run()
         QCoreApplication::processEvents();
         QThread::msleep(20);
     }
-    // 节点正常退出：段头角色写回未定，scada 按单机照常工作（节点被强制结束时角色留在最后一次写的值）。
-    rtdb::RtdbMng::instance().setNodeRole(rtdb::NodeRoleUnknown);
+    if (m_worker) {
+        m_worker->requestStop();
+        m_worker->wait(5000);
+        m_worker.reset();
+    }
+    // 节点正常退出：双机部署下必须 fail-safe 退回备机并清空租约，严禁写回 NodeRoleUnknown 误触发采集/SCADA 单机上岗。
+    rtdb::RtdbMng::instance().publishNodeRole(rtdb::NodeRoleStandby, m_machine.localEpoch(), 0,
+                                              true);
     return 0;
 }
 

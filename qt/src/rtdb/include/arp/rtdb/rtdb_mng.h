@@ -432,6 +432,27 @@ public:
     // 节点角色（NodeRole）。setNodeRole 由主备节点调用；nodeRole 未打开时返回 -1。
     WriteStatus setNodeRole(int role);
     int nodeRole() const;
+    // 本机跨进程一致的系统单调时钟毫秒（Windows GetTickCount64 / Linux CLOCK_MONOTONIC，恒大于 0）。
+    static std::int64_t monotonicNowMs();
+    // 角色租约默认有效期（毫秒）：arp_standby 每 200 ms 续写；超时未续约（如主备进程崩死）则降为备机。
+    static const std::int64_t kRoleLeaseTtlMs = 2000;
+    // 发布带任期与单调时钟租约的节点角色（布局 16）。redundant 为真时启用双机 fail-safe 保护。
+    WriteStatus publishNodeRole(int role, std::uint32_t epoch, std::int64_t leaseMonotonicMs,
+                                bool redundant = true);
+    // 在段头上标记本实例是否运行在双机冗余模式（arp_rtdbmng --redundant 启动时设置，或由 arp_standby 设置）。
+    WriteStatus setRedundantMode(bool enabled);
+    bool redundantMode() const;
+    std::int64_t roleLeaseMs() const;
+    std::uint32_t roleEpoch() const;
+    // 综合单双机模式与角色租约后的有效运行角色：
+    //   - 未打开返回 -1；
+    //   - 单机模式（!redundantMode()）返回原始 nodeRole()；
+    //   - 双机模式（redundantMode()）仅当 nodeRole() == NodeRoleMaster 且租约未过期时返回 NodeRoleMaster，
+    //     其余（NodeRoleUnknown、未续约、租约过期）一律 fail-safe 返回 NodeRoleStandby。
+    int effectiveNodeRole(std::int64_t nowMonotonicMs = 0,
+                          std::int64_t leaseTtlMs = kRoleLeaseTtlMs) const;
+    // 队列溢出代次（布局 16）：每次队列满但断面仍被更新时加一，scada 可据此触发全量断面核对。
+    std::uint32_t overflowGeneration() const;
     // 人工置数与封锁：人机写入命令，scada 消费并执行。
     WriteStatus writeManual(const ManualCommand &value);
     // scada 执行人工操作时用：一次加锁写断面（点不在断面里时建槽）并设人工状态（ManualState）。

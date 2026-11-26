@@ -28,6 +28,7 @@
 #include <sys/ipc.h>
 #include <sys/shm.h>
 #include <sys/types.h>
+#include <time.h>
 #endif
 
 #include <algorithm>
@@ -35,6 +36,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -159,16 +161,32 @@ bool queueFull(const QueueHeader *queue)
     return queue->capacity == 0 || queue->count >= queue->capacity;
 }
 
+inline void orderedWriteU32(std::uint32_t *target, std::uint32_t value)
+{
+    std::atomic_thread_fence(std::memory_order_release);
+    *static_cast<volatile std::uint32_t *>(target) = value;
+}
+
+inline void orderedWriteU64(std::uint64_t *target, std::uint64_t value)
+{
+    std::atomic_thread_fence(std::memory_order_release);
+    *static_cast<volatile std::uint64_t *>(target) = value;
+}
+
 template <typename T>
 void queuePush(QueueHeader *queue, T *records, const T &item)
 {
+    // 严格按 records[tail] -> tail -> count -> pushed 顺序落内存，防止 -O2 重排破坏 queueConsistent()
+    // 的崩溃自洽判据，避免写者中途崩溃后消费者读出半截撕裂记录。
     records[queue->tail] = item;
-    queue->tail += 1;
-    if (queue->tail == queue->capacity) {
-        queue->tail = 0;
+    std::uint32_t nextTail = queue->tail + 1;
+    if (nextTail == queue->capacity) {
+        nextTail = 0;
     }
-    queue->count += 1;
-    queue->pushed += 1;
+    orderedWriteU32(&queue->tail, nextTail);
+    orderedWriteU32(&queue->count, queue->count + 1);
+    orderedWriteU64(&queue->pushed, queue->pushed + 1);
+    std::atomic_thread_fence(std::memory_order_release);
 }
 
 template <typename T>
@@ -183,11 +201,13 @@ bool queuePop(unsigned char *base, std::uint32_t offset, T *out)
     }
     T *records = recordsAt<T>(base, offset);
     *out = records[queue->head];
-    queue->head += 1;
-    if (queue->head == queue->capacity) {
-        queue->head = 0;
+    std::uint32_t nextHead = queue->head + 1;
+    if (nextHead == queue->capacity) {
+        nextHead = 0;
     }
-    queue->count -= 1;
+    orderedWriteU32(&queue->head, nextHead);
+    orderedWriteU32(&queue->count, queue->count - 1);
+    std::atomic_thread_fence(std::memory_order_release);
     return true;
 }
 
@@ -461,6 +481,9 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     header->configGeneration.storeRelaxed(0u);
     header->configVersion.storeRelaxed(0);
     header->dataBeatMs.storeRelaxed(0);
+    header->roleLeaseMs.storeRelaxed(0);
+    header->roleMeta.storeRelaxed(0u);
+    header->overflowGen.storeRelaxed(0u);
     std::atomic_thread_fence(std::memory_order_release);
     header->magic = kMagic;
 }
@@ -613,6 +636,84 @@ QString segmentName(const std::string &instanceName)
 int currentPid()
 {
     return static_cast<int>(QCoreApplication::applicationPid());
+}
+
+// 进程启动时间戳：Windows 取 GetProcessTimes 的 CreationTime，Linux 取 /proc/<pid>/stat 第 22 项 starttime。
+// 查不到（进程不存在或无权限）时返回 0。配合 PID 使用，避免持锁者崩溃后 PID 复用导致误判存活。
+qint64 processStartTime(int pid)
+{
+    if (pid <= 0) {
+        return 0;
+    }
+#ifdef _WIN32
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                       static_cast<DWORD>(pid));
+    if (process == nullptr) {
+        return 0;
+    }
+    FILETIME created = {0, 0};
+    FILETIME exited = {0, 0};
+    FILETIME kernel = {0, 0};
+    FILETIME user = {0, 0};
+    const BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
+    CloseHandle(process);
+    if (!ok) {
+        return 0;
+    }
+    const quint64 value = (static_cast<quint64>(created.dwHighDateTime) << 32)
+        | static_cast<quint64>(created.dwLowDateTime);
+    return static_cast<qint64>(value);
+#else
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+    std::FILE *file = std::fopen(path, "r");
+    if (file == nullptr) {
+        return 0;
+    }
+    char buffer[1024];
+    const std::size_t bytes = std::fread(buffer, 1, sizeof(buffer) - 1, file);
+    std::fclose(file);
+    buffer[bytes] = '\0';
+    const char *closeParen = std::strrchr(buffer, ')');
+    if (closeParen == nullptr || closeParen[1] != ' ') {
+        return 0;
+    }
+    // /proc/<pid>/stat 中 ')' 后第一个字段为第 3 项 state，第 22 项为 starttime。
+    const char *p = closeParen + 2;
+    for (int field = 3; field < 22; ++field) {
+        while (*p != '\0' && *p != ' ') {
+            ++p;
+        }
+        if (*p == '\0') {
+            return 0;
+        }
+        while (*p == ' ') {
+            ++p;
+        }
+    }
+    char *end = nullptr;
+    const unsigned long long start = std::strtoull(p, &end, 10);
+    if (end == p) {
+        return 0;
+    }
+    return static_cast<qint64>(start);
+#endif
+}
+
+std::int64_t systemMonotonicMs()
+{
+#ifdef _WIN32
+    const std::int64_t ms = static_cast<std::int64_t>(GetTickCount64());
+    return ms > 0 ? ms : 1;
+#else
+    struct timespec ts;
+    if (::clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        const std::int64_t ms = static_cast<std::int64_t>(ts.tv_sec) * 1000LL
+            + static_cast<std::int64_t>(ts.tv_nsec) / 1000000LL;
+        return ms > 0 ? ms : 1;
+    }
+    return 1;
+#endif
 }
 
 #ifndef _WIN32
@@ -856,13 +957,16 @@ void takeOver(unsigned char *block, std::uint64_t mappedBytes, int deadPid)
              deadPid, reset);
 }
 
-// 占住共享段的锁。锁字为 0 表示空闲，否则是持锁者的进程号。
+// 占住共享段的锁。锁字为 0 表示空闲，否则是持锁者的进程号（同时在 lockOwnerStartTime 记启动时刻防 PID 复用）。
 // 每次加锁、解锁心跳计数都加一。等待方看到心跳不动超过 kLockStaleMs，
-// 再检查持锁进程是否还在；已经不在才接管。活着的持锁者不被接管，超过 kLockWaitMs 放弃。
-bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner)
+// 再检查持锁进程是否还在且启动时刻未变；已经不在或 PID 被新进程复用（含与本进程同号重启）才接管。
+// 活着的原持锁者不被接管，超过 kLockWaitMs 放弃。
+bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner,
+                   qint64 ownerStartTime)
 {
     ShmHeader *header = shmHeader(block);
     if (header->lockOwner.testAndSetOrdered(0, owner)) {
+        header->lockOwnerStartTime.storeRelease(ownerStartTime);
         header->lockBeat.fetchAndAddOrdered(1);
         return true;
     }
@@ -871,6 +975,7 @@ bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner)
     while (clock.nsecsElapsed() < kLockSpinNs) {
         QThread::yieldCurrentThread();
         if (header->lockOwner.loadAcquire() == 0 && header->lockOwner.testAndSetOrdered(0, owner)) {
+            header->lockOwnerStartTime.storeRelease(ownerStartTime);
             header->lockBeat.fetchAndAddOrdered(1);
             return true;
         }
@@ -880,6 +985,7 @@ bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner)
     qint64 lastAliveCheck = -kAliveCheckMs;
     for (;;) {
         if (header->lockOwner.testAndSetOrdered(0, owner)) {
+            header->lockOwnerStartTime.storeRelease(ownerStartTime);
             header->lockBeat.fetchAndAddOrdered(1);
             return true;
         }
@@ -893,8 +999,17 @@ bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner)
         } else if (holder != 0 && now - lastChange >= kLockStaleMs
                    && now - lastAliveCheck >= kAliveCheckMs) {
             lastAliveCheck = now;
-            if (!processAlive(holder)) {
+            const qint64 recordedStart = header->lockOwnerStartTime.loadAcquire();
+            bool deadOrReused = (holder == owner) || !processAlive(holder);
+            if (!deadOrReused && recordedStart != 0) {
+                const qint64 currentStart = processStartTime(holder);
+                if (currentStart != 0 && currentStart != recordedStart) {
+                    deadOrReused = true;
+                }
+            }
+            if (deadOrReused) {
                 if (header->lockOwner.testAndSetOrdered(holder, owner)) {
+                    header->lockOwnerStartTime.storeRelease(ownerStartTime);
                     takeOver(block, mappedBytes, holder);
                     header->lockBeat.fetchAndAddOrdered(1);
                     return true;
@@ -912,6 +1027,7 @@ bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner)
 void releaseShared(unsigned char *block, int owner)
 {
     ShmHeader *header = shmHeader(block);
+    header->lockOwnerStartTime.storeRelease(0);
     header->lockBeat.fetchAndAddOrdered(1);
     header->lockOwner.testAndSetOrdered(owner, 0);
 }
@@ -1358,7 +1474,7 @@ struct RtdbMng::Impl {
                 return;
             }
             m_owner = m_impl->pid;
-            m_held = acquireShared(m_impl->block, m_impl->bytes, m_owner);
+            m_held = acquireShared(m_impl->block, m_impl->bytes, m_owner, m_impl->pidStartTime);
         }
 
         ~Access()
@@ -1415,6 +1531,7 @@ struct RtdbMng::Impl {
         , shared(false)
         , adopted(false)
         , pid(0)
+        , pidStartTime(0)
         , cachedCapacity()
     {
     }
@@ -1469,11 +1586,13 @@ struct RtdbMng::Impl {
                     const std::uint32_t take = static_cast<std::uint32_t>(
                         std::min<std::size_t>(avail, freeCap));
                     appendRing(out, recordsAt<T>(block, offset), queue->capacity, queue->head, take);
-                    queue->head += take;
-                    if (queue->head >= queue->capacity) {
-                        queue->head -= queue->capacity;
+                    std::uint32_t nextHead = queue->head + take;
+                    if (nextHead >= queue->capacity) {
+                        nextHead -= queue->capacity;
                     }
-                    queue->count -= take;
+                    orderedWriteU32(&queue->head, nextHead);
+                    orderedWriteU32(&queue->count, queue->count - take);
+                    std::atomic_thread_fence(std::memory_order_release);
                     setStatus(status, kOk);
                     return static_cast<int>(take);
                 }
@@ -1747,8 +1866,9 @@ struct RtdbMng::Impl {
         }
         // 校验头要在锁内做，否则可能读到创建方写到一半的头。
         const int self = currentPid();
+        const qint64 selfStart = processStartTime(self);
         const std::uint64_t mappedBytes = static_cast<std::uint64_t>(size);
-        if (!acquireShared(data, mappedBytes, self)) {
+        if (!acquireShared(data, mappedBytes, self, selfStart)) {
             segment.detach();
             return kSystemError;
         }
@@ -1772,6 +1892,7 @@ struct RtdbMng::Impl {
         open = true;
         shared = true;
         pid = self;
+        pidStartTime = selfStart;
         cachedCapacity = cap;
         return kOk;
     }
@@ -1801,14 +1922,16 @@ struct RtdbMng::Impl {
     bool shared;
     // createShared 接管了已有的段（宿主重启时别的进程还附着着），见 RtdbMng::adoptedSegment。
     bool adopted;
-    // 写进锁字的进程号，建段、附着时取一次，免得每次加锁都做一次系统调用。
+    // 写进锁字的进程号与启动时刻，建段、附着时取一次，免得每次加锁都做一次系统调用。
     int pid;
+    qint64 pidStartTime;
     // 打开/附着时记录一次的不可变容量，供本地容量查询。
     Capacity cachedCapacity;
     QSharedMemory segment;
 };
 
 const int RtdbMng::kBatchChunk;
+const std::int64_t RtdbMng::kRoleLeaseTtlMs;
 
 RtdbMng &RtdbMng::instance()
 {
@@ -1925,7 +2048,8 @@ WriteStatus RtdbMng::createShared(const std::string &instanceName, const Capacit
     // 新段由系统清零，锁字为零。先占锁再写头，附着方要么拿不到锁，要么看到写完的头。
     unsigned char *block = static_cast<unsigned char *>(m_impl->segment.data());
     const int self = currentPid();
-    if (block == nullptr || !acquireShared(block, layout.total, self)) {
+    const qint64 selfStart = processStartTime(self);
+    if (block == nullptr || !acquireShared(block, layout.total, self, selfStart)) {
         m_impl->segment.detach();
         return kSystemError;
     }
@@ -1936,6 +2060,7 @@ WriteStatus RtdbMng::createShared(const std::string &instanceName, const Capacit
     m_impl->open = true;
     m_impl->shared = true;
     m_impl->pid = self;
+    m_impl->pidStartTime = selfStart;
     m_impl->cachedCapacity = capacity;
     return kOk;
 }
@@ -2817,6 +2942,104 @@ int RtdbMng::nodeRole() const
 {
     Impl::Reader reader(m_impl);
     return reader.usable() ? shmHeader(m_impl->block)->nodeRole.loadAcquire() : -1;
+}
+
+std::int64_t RtdbMng::monotonicNowMs()
+{
+    return systemMonotonicMs();
+}
+
+WriteStatus RtdbMng::publishNodeRole(int role, std::uint32_t epoch, std::int64_t leaseMonotonicMs,
+                                     bool redundant)
+{
+    if (role < NodeRoleUnknown || role > NodeRoleStandby || leaseMonotonicMs < 0) {
+        return kBadArgument;
+    }
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(m_impl->block);
+    const std::int64_t lease = leaseMonotonicMs > 0 ? leaseMonotonicMs : systemMonotonicMs();
+    const quint32 meta = (redundant ? shm::kRoleFlagRedundant : 0u)
+        | (static_cast<quint32>(epoch) & shm::kRoleEpochMask);
+    // 先写租约与任期，再 release 写角色；读端先 acquire 读角色，再读租约与任期，避免看到新主旧租约。
+    header->roleLeaseMs.storeRelaxed(lease);
+    header->roleMeta.storeRelaxed(meta);
+    std::atomic_thread_fence(std::memory_order_release);
+    header->nodeRole.storeRelease(role);
+    return kOk;
+}
+
+WriteStatus RtdbMng::setRedundantMode(bool enabled)
+{
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(m_impl->block);
+    for (;;) {
+        const quint32 current = header->roleMeta.loadAcquire();
+        const quint32 next = enabled ? (current | shm::kRoleFlagRedundant)
+                                     : (current & shm::kRoleEpochMask);
+        if (current == next || header->roleMeta.testAndSetOrdered(current, next)) {
+            return kOk;
+        }
+    }
+}
+
+bool RtdbMng::redundantMode() const
+{
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return false;
+    }
+    return (shmHeader(m_impl->block)->roleMeta.loadAcquire() & shm::kRoleFlagRedundant) != 0u;
+}
+
+std::int64_t RtdbMng::roleLeaseMs() const
+{
+    Impl::Reader reader(m_impl);
+    return reader.usable() ? shmHeader(m_impl->block)->roleLeaseMs.loadAcquire() : 0;
+}
+
+std::uint32_t RtdbMng::roleEpoch() const
+{
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return 0u;
+    }
+    return shmHeader(m_impl->block)->roleMeta.loadAcquire() & shm::kRoleEpochMask;
+}
+
+int RtdbMng::effectiveNodeRole(std::int64_t nowMonotonicMs, std::int64_t leaseTtlMs) const
+{
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return -1;
+    }
+    const ShmHeader *header = shmHeader(m_impl->block);
+    const int role = header->nodeRole.loadAcquire();
+    const quint32 meta = header->roleMeta.loadAcquire();
+    const std::int64_t lease = header->roleLeaseMs.loadAcquire();
+    if ((meta & shm::kRoleFlagRedundant) == 0u) {
+        return role;
+    }
+    if (role != NodeRoleMaster || lease <= 0) {
+        return NodeRoleStandby;
+    }
+    const std::int64_t now = nowMonotonicMs > 0 ? nowMonotonicMs : systemMonotonicMs();
+    const std::int64_t ttl = leaseTtlMs > 0 ? leaseTtlMs : kRoleLeaseTtlMs;
+    if (now < lease || (now - lease) > ttl) {
+        return NodeRoleStandby;
+    }
+    return NodeRoleMaster;
+}
+
+std::uint32_t RtdbMng::overflowGeneration() const
+{
+    Impl::Reader reader(m_impl);
+    return reader.usable() ? shmHeader(m_impl->block)->overflowGen.loadAcquire() : 0u;
 }
 
 int RtdbMng::readAckSince(QueueCursor *cursor, std::vector<AckValue> *out, int maxCount,

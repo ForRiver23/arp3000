@@ -5,8 +5,8 @@ namespace netbus {
 
 namespace {
 
-// 同一报文的 A、B 两份相隔只有毫秒级，窗口取 4096 已经远超需要。
-const int kWindowSize = 4096;
+// A、B 两平面在大流量断面同步突发时可能出现数千帧滞后差，窗口放大到 32768 防误放重帧。
+const int kWindowSize = 32768;
 
 }  // namespace
 

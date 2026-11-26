@@ -35,6 +35,7 @@ autostart=false
 ; 实时库：先于其他所有进程。共享段的容量按配置库的点数定（RTANALOG、RTDIGITAL、RTPOWER 行数的 1.5 倍），
 ; 连不上配置库时用够一般厂站的缺省容量；用了多大容量写在启动输出里（启动器日志可见）。
 ; 数点数要连库，就绪行可能晚于 1 秒，ready_ms 放宽到 30 秒：打出 ARP_READY 就算就绪，不会真等这么久。
+; 双机部署时在 args 末尾追加 --redundant（建段即启用段头角色租约保护，未判主前前置/SCADA 不抢跑）。
 [arp_rtdbmng]
 module=arp_mod_rtdbmng
 args=--instance main --db-config conf/database.ini
@@ -42,6 +43,7 @@ restart_limit=5
 ready_ms=30000
 
 ; 前置通讯：读 conf/front.ini（现场提供），结果写入实时库。
+; 双机部署时在 args 末尾追加 --redundant，并在 depends 中加入 arp_standby（depends=arp_rtdbmng,arp_standby）。
 [arp_front]
 module=arp_mod_front
 args=--instance main --config conf/front.ini
@@ -58,6 +60,7 @@ restart_limit=5
 ready_ms=1000
 
 ; SCADA 进程：消费实时库的遥信、SOE、遥测，写 HTCOSLOG、HTSOELOG 等事件表（库表对应见 qt/src/scada/README.md）。
+; 双机部署时在 args 末尾追加 --redundant，并在 depends 中加入 arp_standby（depends=arp_rtdbmng,arp_standby,arp_front）。
 [arp_scada]
 module=arp_mod_scada
 args=--instance main --db-config conf/database.ini

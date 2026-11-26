@@ -538,6 +538,137 @@ bool testTimer()
     return true;
 }
 
+bool testSplitBrainGuards()
+{
+    // 1. Sticky Master：原优先主恢复后不会抢占现任主机，而是先以备机身份追平。
+    StandbyMachine standbyNowMaster;
+    standbyNowMaster.setStickyMaster(true);
+    standbyNowMaster.setDeterministicTieBreak(true);
+    standbyNowMaster.setSysInfo(dualSys("node_a"));
+    standbyNowMaster.setLocalNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "node_b"));
+    standbyNowMaster.setPeerNode(makeNode(HostPropMaster, MainSlaveStatusUnknown, "node_a"));
+    standbyNowMaster.markHeartbeat(MachineSideLocal, 1000);
+    standbyNowMaster.start(1000);
+    CHECK(standbyNowMaster.localRole() == RoleMaster);
+    CHECK(standbyNowMaster.localEpoch() == 1u);
+    // node_a 恢复发心跳（自报备/未知），node_b 保持为主。
+    standbyNowMaster.setPeerReportedRole(RoleUnknown, 0);
+    standbyNowMaster.markHeartbeat(MachineSidePeer, 1200);
+    standbyNowMaster.markHeartbeat(MachineSideLocal, 1200);
+    standbyNowMaster.tick(1200);
+    CHECK(standbyNowMaster.localRole() == RoleMaster);
+    CHECK(standbyNowMaster.peerRole() == RoleStandby);
+
+    // 重启的 node_a 收到 node_b(Master, epoch=1) 的心跳，进入备机而非抢主。
+    StandbyMachine restartedA;
+    restartedA.setStickyMaster(true);
+    restartedA.setDeterministicTieBreak(true);
+    restartedA.setSysInfo(dualSys("node_a"));
+    restartedA.setLocalNode(makeNode(HostPropMaster, MainSlaveStatusUnknown, "node_a"));
+    restartedA.setPeerNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "node_b"));
+    restartedA.setPeerReportedRole(RoleMaster, 1u);
+    restartedA.markHeartbeat(MachineSideLocal, 1200);
+    restartedA.markHeartbeat(MachineSidePeer, 1200);
+    restartedA.start(1200);
+    CHECK(restartedA.localRole() == RoleStandby);
+    CHECK(restartedA.peerRole() == RoleMaster);
+
+    // 2. 双主冲突按（任期号优先，其次偏好与确定性字典序）立即分出唯一主机。
+    StandbyMachine lowerEpochMaster;
+    lowerEpochMaster.setStickyMaster(true);
+    lowerEpochMaster.setDeterministicTieBreak(true);
+    lowerEpochMaster.setSysInfo(dualSys("node_a"));
+    lowerEpochMaster.setLocalNode(makeNode(HostPropMaster, MainSlaveStatusUnknown, "node_a"));
+    lowerEpochMaster.setPeerNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "node_b"));
+    lowerEpochMaster.markHeartbeat(MachineSideLocal, 1000);
+    lowerEpochMaster.start(1000);
+    CHECK(lowerEpochMaster.localRole() == RoleMaster);
+    CHECK(lowerEpochMaster.localEpoch() == 1u);
+    lowerEpochMaster.setPeerReportedRole(RoleMaster, 3u);
+    lowerEpochMaster.markHeartbeat(MachineSideLocal, 1100);
+    lowerEpochMaster.markHeartbeat(MachineSidePeer, 1100);
+    lowerEpochMaster.tick(1100);
+    CHECK(lowerEpochMaster.dualMasterConflictDetected());
+    CHECK(lowerEpochMaster.localRole() == RoleStandby);
+    CHECK(lowerEpochMaster.peerRole() == RoleMaster);
+
+    // 3. 单向链路退让：即使是优先主，只要收得到对端却未见对端回执，立刻主动降备防双主。
+    StandbyMachine oneWayMaster;
+    oneWayMaster.setStickyMaster(true);
+    oneWayMaster.setSysInfo(dualSys("node_a"));
+    oneWayMaster.setLocalNode(makeNode(HostPropMaster, MainSlaveStatusUnknown, "node_a"));
+    oneWayMaster.setPeerNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "node_b"));
+    arm(oneWayMaster, 1000);
+    CHECK(oneWayMaster.localRole() == RoleMaster);
+    oneWayMaster.setPeerLinkBidirectional(false);
+    oneWayMaster.markHeartbeat(MachineSideLocal, 1200);
+    oneWayMaster.markHeartbeat(MachineSidePeer, 1200);
+    oneWayMaster.tick(1200);
+    CHECK(oneWayMaster.localRole() == RoleStandby);
+    CHECK(oneWayMaster.peerRole() == RoleMaster);
+
+    // 4. 外部见证点隔离防脑裂：对端失联且见证点不可达时，备机禁止升主，主机主动降备。
+    StandbyMachine isolated;
+    isolated.setStickyMaster(true);
+    isolated.setWitnessState(true, false);
+    isolated.setSysInfo(dualSys("node_a"));
+    isolated.setLocalNode(makeNode(HostPropMaster, MainSlaveStatusUnknown, "node_a"));
+    isolated.setPeerNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "node_b"));
+    isolated.markHeartbeat(MachineSideLocal, 1000);
+    isolated.start(1000);
+    CHECK(isolated.localRole() == RoleStandby);
+    // 见证点恢复可达后才允许孤立节点升主。
+    isolated.setWitnessState(true, true);
+    isolated.markHeartbeat(MachineSideLocal, 1200);
+    isolated.tick(1200);
+    CHECK(isolated.localRole() == RoleMaster);
+    // 运行中再次失联见证点且对端不在，主动降备。
+    isolated.setWitnessState(true, false);
+    isolated.markHeartbeat(MachineSideLocal, 1400);
+    isolated.tick(1400);
+    CHECK(isolated.localRole() == RoleStandby);
+
+    // 5. 升主防抖确认（confirmMs）：对端超时未满 confirmMs 时维持备机，满后升主。
+    StandbyMachine debounced;
+    debounced.setHeartbeatTimeoutMs(1000);
+    debounced.setRoleChangeConfirmMs(1500);
+    debounced.setStickyMaster(true);
+    debounced.setSysInfo(dualSys("node_a"));
+    debounced.setLocalNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "node_b"));
+    debounced.setPeerNode(makeNode(HostPropMaster, MainSlaveStatusUnknown, "node_a"));
+    arm(debounced, 1000);
+    CHECK(debounced.localRole() == RoleStandby);
+    // 2200 ms 时对端已超时（1200 ms > 1000 ms），开始累计防抖计时，尚未升主。
+    debounced.markHeartbeat(MachineSideLocal, 2200);
+    debounced.tick(2200);
+    CHECK(debounced.localRole() == RoleStandby);
+    debounced.markHeartbeat(MachineSideLocal, 3600);
+    debounced.tick(3600);
+    CHECK(debounced.localRole() == RoleStandby);
+    // 到达 2200 + 1500 = 3700 ms，满足确认窗口，正式升主。
+    debounced.markHeartbeat(MachineSideLocal, 3700);
+    debounced.tick(3700);
+    CHECK(debounced.localRole() == RoleMaster);
+
+    // 6. 确定性字典序兜底：DEFAULTMAINSERVER 空且 HOSTSLAVEPROP 相同，不落入双主，双方对称选出同一主。
+    StandbyMachine tieA;
+    StandbyMachine tieB;
+    tieA.setDeterministicTieBreak(true);
+    tieB.setDeterministicTieBreak(true);
+    SysInfoTable noPref = dualSys("");
+    tieA.setSysInfo(noPref);
+    tieB.setSysInfo(noPref);
+    tieA.setLocalNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "srv-alpha"));
+    tieA.setPeerNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "srv-beta"));
+    tieB.setLocalNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "srv-beta"));
+    tieB.setPeerNode(makeNode(HostPropStandby, MainSlaveStatusUnknown, "srv-alpha"));
+    arm(tieA, 1000);
+    arm(tieB, 1000);
+    CHECK(tieA.localRole() == RoleMaster && tieA.peerRole() == RoleStandby);
+    CHECK(tieB.localRole() == RoleStandby && tieB.peerRole() == RoleMaster);
+    return true;
+}
+
 bool runCase(const char *name, bool (*fn)())
 {
     g_case = name;
@@ -580,6 +711,9 @@ int main(int argc, char **argv)
         failed += 1;
     }
     if (!runCase("timer", testTimer)) {
+        failed += 1;
+    }
+    if (!runCase("split-brain-guards", testSplitBrainGuards)) {
         failed += 1;
     }
     if (failed != 0) {

@@ -6,8 +6,9 @@ namespace arp {
 namespace netbus {
 
 NetTransport::NetTransport(TransportListener* listener)
-    : m_listener(listener)
-    , m_timer(new QTimer)
+    : QObject(0)
+    , m_listener(listener)
+    , m_timer(new QTimer(this))
     , m_stopped(false) {
     for (int bus = 0; bus < 2; ++bus) {
         for (int plane = 0; plane < 2; ++plane) {
@@ -106,9 +107,9 @@ void NetTransport::stop() {
     }
 }
 
-bool NetTransport::send(BusKind bus, NetPlane plane, const QByteArray& frame) {
+bool NetTransport::send(BusKind bus, NetPlane plane, const QByteArray& frame, bool highPriority) {
     PlaneLink* link = linkAt(bus, plane);
-    return link != 0 && link->send(frame);
+    return link != 0 && link->send(frame, highPriority);
 }
 
 bool NetTransport::outboundUp(BusKind bus, NetPlane plane) const {
@@ -145,7 +146,7 @@ void NetTransport::onTick() {
             link->retry();
             if (link->outboundUp()) {
                 const NetPlane current = (plane == 0) ? kNetA : kNetB;
-                link->send(FrameCodec::encodeFrame(current, true, 0, QByteArray()));
+                link->send(FrameCodec::encodeFrame(current, true, 0, QByteArray()), true);
             }
         }
     }

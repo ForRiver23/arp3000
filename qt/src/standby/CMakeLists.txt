@@ -123,4 +123,12 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
     set_tests_properties(standby_events PROPERTIES TIMEOUT 200)
     set_tests_properties(standby_pair PROPERTIES TIMEOUT 120)
+
+    # 双机高可用与防脑裂回归自检：单向断链、见证点隔离、租约 fail-safe、配置缓存与 StateRelay。
+    add_executable(arp_standby_failover_regression_check tests/failover_regression_check.cpp)
+    target_link_libraries(arp_standby_failover_regression_check PRIVATE arp_standby_pair arp_core
+        Qt5::Network)
+    arp_target_defaults(arp_standby_failover_regression_check)
+    add_test(NAME standby_failover_regression COMMAND arp_standby_failover_regression_check)
+    set_tests_properties(standby_failover_regression PROPERTIES TIMEOUT 120)
 endif()

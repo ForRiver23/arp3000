@@ -3,6 +3,7 @@
 #include "standby_pair_node.h"
 
 #include <QDataStream>
+#include <QDateTime>
 #include <QIODevice>
 #include <QMap>
 #include <QPair>
@@ -274,6 +275,7 @@ StateRelay::StateRelay()
     : m_rolesResolved(false)
     , m_localPrimary(false)
     , m_forwarding(false)
+    , m_cursorsReady(false)
     , m_relaying(false)
     , m_holdGeneration(0)
     , m_lastHoldsMs(-kHoldsRefreshMs)
@@ -315,9 +317,71 @@ void StateRelay::remember(const QByteArray &signature)
     }
 }
 
+bool StateRelay::acceptCommandRequestId(qint64 requestId)
+{
+    if (requestId == 0) {
+        return true;
+    }
+    if (m_seenRequestIds.contains(requestId)) {
+        return false;
+    }
+    m_seenRequestIds.insert(requestId);
+    m_seenRequestOrder.enqueue(requestId);
+    while (m_seenRequestOrder.size() > kInjectedMemory) {
+        m_seenRequestIds.remove(m_seenRequestOrder.dequeue());
+    }
+    return true;
+}
+
+void StateRelay::ensureCursorsReady()
+{
+    if (m_cursorsReady) {
+        return;
+    }
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    if (!realtime.isOpen()) {
+        return;
+    }
+    m_ackCursor = realtime.cursorAtEnd(rtdb::kQueueAck);
+    m_commandCursor = realtime.cursorAtEnd(rtdb::kQueueCommand);
+    m_manualCursor = realtime.cursorAtEnd(rtdb::kQueueManual);
+    m_cursorsReady = true;
+}
+
+void StateRelay::rejectStandbyCommands()
+{
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    if (!realtime.isOpen()) {
+        return;
+    }
+    std::uint64_t lost = 0;
+    std::vector<rtdb::CommandValue> commands;
+    realtime.readCommandSince(&m_commandCursor, &commands, kReadBatch, &lost);
+    m_stats.lost += lost;
+    const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
+    for (const rtdb::CommandValue &command : commands) {
+        if (command.controlStep == kNodeCommandStep || command.requestId == 0) {
+            continue;
+        }
+        rtdb::ControlResult refused = rtdb::ControlResult::empty();
+        refused.CTRLSIGNALID = command.CTRLSIGNALID;
+        refused.controlStep = command.controlStep;
+        refused.resultCode = 1; // Rejected
+        refused.CURRENTTIMETAG = nowWall;
+        refused.source = rtdb::ControlResultSourceScada;
+        refused.ticketId = command.ticketId;
+        refused.ticketItem = command.ticketItem;
+        refused.requestId = command.requestId;
+        rtdb::copyUtf8Field("备机与主机同步通道未就绪", refused.reason, sizeof(refused.reason));
+        realtime.writeControlResult(refused);
+    }
+}
+
 void StateRelay::tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbus::NetBus *bus,
                       const QString &process)
 {
+    ensureCursorsReady();
+    const bool wasPrimary = m_localPrimary;
     m_rolesResolved = rolesResolved;
     m_localPrimary = localPrimary;
     const bool forwarding = rolesResolved && !localPrimary;
@@ -325,8 +389,8 @@ void StateRelay::tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbu
         m_wantedHolds.clear();
         m_holdAssembly.reset();
     }
-    if (forwarding && !m_forwarding) {
-        // 刚成为备机：只转之后的请求。
+    if (localPrimary && !wasPrimary && m_cursorsReady) {
+        // 切为主机时跳过旧队列；由未定/断链切回备机时不盲跳队尾，避免吞掉窗口期内备机人机发出的请求。
         rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
         m_ackCursor = realtime.cursorAtEnd(rtdb::kQueueAck);
         m_commandCursor = realtime.cursorAtEnd(rtdb::kQueueCommand);
@@ -345,6 +409,9 @@ void StateRelay::tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbu
     } else if (relaying) {
         sendHolds(nowMs, bus, process);
         relayResults(bus, process);
+    } else if (!localPrimary && rtdb::RtdbMng::instance().nodeRole() == rtdb::NodeRoleStandby) {
+        // 本机为备机但与主机同步链路暂未就绪：对备机下发的遥控立即写回拒绝结论，防止人机静默挂死。
+        rejectStandbyCommands();
     }
 }
 
@@ -472,6 +539,7 @@ void StateRelay::handleMessage(const QByteArray &payload)
     } else if (tag == kTagCommand) {
         rtdb::CommandValue command;
         if (decodeCommand(payload, &command) && command.controlStep != kNodeCommandStep
+            && acceptCommandRequestId(command.requestId)
             && realtime.writeCommand(command) == rtdb::kOk) {
             injected = true;
             signature = encodeCommand(command);

@@ -56,6 +56,8 @@ public:
     const StateRelayStats &stats() const;
 
 private:
+    void ensureCursorsReady();
+    void rejectStandbyCommands();
     void forward(netbus::NetBus *bus, const QString &process);
     void relayResults(netbus::NetBus *bus, const QString &process);
     void sendHolds(qint64 nowMs, netbus::NetBus *bus, const QString &process);
@@ -65,6 +67,7 @@ private:
     void reconcileHolds(qint64 nowMs);
     bool send(char tag, const QByteArray &body, netbus::NetBus *bus, const QString &process);
     void remember(const QByteArray &signature);
+    bool acceptCommandRequestId(qint64 requestId);
 
     struct HoldAssembly {
         quint64 generation = 0;
@@ -88,6 +91,7 @@ private:
     bool m_rolesResolved;
     bool m_localPrimary;
     bool m_forwarding;
+    bool m_cursorsReady;
     rtdb::QueueCursor m_ackCursor;
     rtdb::QueueCursor m_commandCursor;
     rtdb::QueueCursor m_manualCursor;
@@ -97,6 +101,9 @@ private:
     // 主机写进本机队列的转来请求（原始字节），本机变成备机时不再转回去。
     QSet<QByteArray> m_injected;
     QQueue<QByteArray> m_injectedOrder;
+    // 主机侧按 requestId 去重转发来的遥控命令，防止跨平面滞后超过去重窗时重复执行同一遥控。
+    QSet<qint64> m_seenRequestIds;
+    QQueue<qint64> m_seenRequestOrder;
     QByteArray m_lastHolds;
     quint64 m_holdGeneration;
     HoldAssembly m_holdAssembly;
