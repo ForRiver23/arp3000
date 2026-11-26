@@ -163,7 +163,7 @@ QWidget *legendItem(const QColor &color, const QString &text, QWidget *parent)
     QPalette palette = swatch->palette();
     palette.setColor(QPalette::Window, color);
     swatch->setPalette(palette);
-    swatch->setFrameShape(QFrame::Box);
+    swatch->setFrameShape(QFrame::StyledPanel);
     layout->addWidget(swatch);
     layout->addWidget(new QLabel(text, item), 1);
     return item;
@@ -223,9 +223,16 @@ ReportPage::ReportPage(QWidget *parent)
 
     QVBoxLayout *layout = new QVBoxLayout(this);
     const int gap = ui::Metrics::gap();
-    layout->setContentsMargins(gap, gap, gap, gap);
-    layout->setSpacing(gap);
+    layout->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    layout->setSpacing(gap + gap / 2);
     buildToolbar();
+    QFrame *topDivider = new QFrame(this);
+    topDivider->setFrameShape(QFrame::HLine);
+    topDivider->setFrameShadow(QFrame::Plain);
+    QPalette divPalette = topDivider->palette();
+    divPalette.setColor(QPalette::WindowText, divPalette.color(QPalette::Mid));
+    topDivider->setPalette(divPalette);
+    layout->addWidget(topDivider);
     buildSide();
     buildDetail();
     syncHeader();
@@ -490,6 +497,7 @@ void ReportPage::buildSide()
     m_reportTree->setHeaderHidden(true);
     m_reportTree->setRootIsDecorated(true);
     sideLayout->addWidget(m_reportTree, 3);
+    sideLayout->addSpacing(gap);
     QLabel *archiveTitle = new QLabel(tr("存档"), sideBody);
     ui::TextRoles::apply(archiveTitle, ui::TextRole::Title);
     sideLayout->addWidget(archiveTitle);

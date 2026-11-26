@@ -4,6 +4,7 @@
 #include "arp/history/history_text.h"
 #include "arp/history/sample_data.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
 
 #include <QDateTime>
 #include <QFontMetrics>
@@ -222,13 +223,17 @@ void TrendPlot::paintEvent(QPaintEvent *) {
     drawCursor(&painter);
 }
 
-/* 坐标轴：时间刻度（跨日时第二行写日期）、竖网格；各纵轴的刻度、单位，第一条纵轴画横网格。 */
+/* 坐标轴：时间刻度（跨日时第二行写日期）、竖虚网格；各纵轴的刻度、单位，第一条纵轴画横虚网格。 */
 void TrendPlot::drawAxes(QPainter *painter) const {
     const QRect plot = plotRect();
     const QFontMetrics metrics(font());
+    const bool paper = ui::Palette::isPaper(palette());
     const QColor text = palette().color(QPalette::Text);
-    const QColor grid = palette().color(QPalette::Midlight);
+    const QColor muted = palette().color(QPalette::PlaceholderText);
+    const QColor grid = paper ? QColor(228, 233, 241) : palette().color(QPalette::Midlight);
+    const QPen gridPen(grid, 1, Qt::DashLine);
     painter->setPen(QPen(palette().color(QPalette::Mid), 1));
+    painter->setBrush(Qt::NoBrush);
     painter->drawRect(plot);
     const qint64 msPerPixel = qMax<qint64>(1, (m_to - m_from) / qMax(1, plot.width()));
     const int labelWidth =
@@ -241,9 +246,9 @@ void TrendPlot::drawAxes(QPainter *painter) const {
         if (x < plot.left() || x > plot.right()) {
             continue;
         }
-        painter->setPen(QPen(grid, 1));
+        painter->setPen(gridPen);
         painter->drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
-        painter->setPen(text);
+        painter->setPen(muted);
         const QString label = tickLabel(ticks.at(i), step);
         const int w = metrics.horizontalAdvance(label);
         painter->drawText(QPointF(x - w / 2.0, plot.bottom() + metrics.height()), label);
@@ -274,7 +279,7 @@ void TrendPlot::drawAxes(QPainter *painter) const {
         for (double v = axis.low; v <= axis.high + axis.step * 0.01; v += axis.step) {
             const double y = yOf(axis, v);
             if (a == 0) {
-                painter->setPen(QPen(grid, 1));
+                painter->setPen(gridPen);
                 painter->drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
             }
             painter->setPen(color);
@@ -283,12 +288,18 @@ void TrendPlot::drawAxes(QPainter *painter) const {
             const double tx = axis.right ? x + ui::Metrics::gap() : x - ui::Metrics::gap() - w;
             painter->drawText(QPointF(tx, y + metrics.ascent() / 2.0), label);
         }
+        painter->save();
+        QFont unitFont = font();
+        unitFont.setBold(true);
+        painter->setFont(unitFont);
+        const QFontMetrics unitMetrics(unitFont);
         const QString unit = axis.unit.isEmpty() ? tr("无单位") : axis.unit;
-        const int w = metrics.horizontalAdvance(unit);
+        const int w = unitMetrics.horizontalAdvance(unit);
         painter->drawText(QPointF(axis.right ? x + ui::Metrics::gap() : x - ui::Metrics::gap() - w,
                                   plot.top() - metrics.ascent() / 2.0 - metrics.descent() -
                                       ui::Metrics::gap()),
                           unit);
+        painter->restore();
     }
 }
 
@@ -332,7 +343,7 @@ void TrendPlot::drawCurve(QPainter *painter, int index) const {
         return;
     }
     const Axis &axis = m_axes.at(axisIndex);
-    QPen pen(curve.color, 1.6, curve.penStyle);
+    QPen pen(curve.color, 1.8, curve.penStyle, Qt::RoundCap, Qt::RoundJoin);
     painter->setPen(pen);
     painter->setBrush(Qt::NoBrush);
     if (m_mode == DrawMode::Buckets) {
@@ -408,16 +419,20 @@ void TrendPlot::drawCursor(QPainter *painter) const {
     if (x < plot.left() || x > plot.right()) {
         return;
     }
-    const QColor ink = palette().color(QPalette::Text);
-    painter->setPen(QPen(ink, m_fixed ? 1.5 : 1, m_fixed ? Qt::SolidLine : Qt::DashLine));
+    const QColor ink = ui::Palette::isPaper(palette()) ? QColor(30, 41, 59)
+                                                       : palette().color(QPalette::Text);
+    painter->setPen(QPen(ink, m_fixed ? 1.5 : 1.0, m_fixed ? Qt::SolidLine : Qt::DashLine));
     painter->drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
     const QFontMetrics metrics(font());
     const QString label =
         QDateTime::fromMSecsSinceEpoch(m_cursor).toString(QStringLiteral("HH:mm:ss"));
-    const int w = metrics.horizontalAdvance(label) + ui::Metrics::gap() * 2;
-    const QRectF box(x - w / 2.0, plot.top() - metrics.height() - 2, w, metrics.height());
-    painter->fillRect(box, palette().color(QPalette::ToolTipBase));
-    painter->setPen(palette().color(QPalette::ToolTipText));
+    const int w = metrics.horizontalAdvance(label) + ui::Metrics::gap() * 3;
+    const int h = metrics.height() + 2;
+    const QRectF box(x - w / 2.0, plot.top() - h - 2, w, h);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(ink);
+    painter->drawRoundedRect(box, 3.0, 3.0);
+    painter->setPen(QColor(255, 255, 255));
     painter->drawText(box, Qt::AlignCenter, label);
 }
 

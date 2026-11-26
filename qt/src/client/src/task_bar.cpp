@@ -114,7 +114,10 @@ QFrame *barSeparator(QWidget *parent)
 {
     QFrame *line = new QFrame(parent);
     line->setFrameShape(QFrame::VLine);
-    line->setFrameShadow(QFrame::Sunken);
+    line->setFrameShadow(QFrame::Plain);
+    QPalette palette = line->palette();
+    palette.setColor(QPalette::WindowText, palette.color(QPalette::Mid));
+    line->setPalette(palette);
     return line;
 }
 
@@ -392,19 +395,27 @@ void TaskBar::prepareWindow(QWidget *window) const
     }
 }
 
+void TaskBar::paintEvent(QPaintEvent *event)
+{
+    QWidget::paintEvent(event);
+    // 任务栏顶边一条柔和细线，把浅色纸面任务栏和上方纯黑主接线图清晰隔开。
+    QPainter painter(this);
+    painter.setPen(palette().color(QPalette::Mid));
+    painter.drawLine(0, 0, width() - 1, 0);
+}
+
 void TaskBar::buildBar()
 {
     QHBoxLayout *layout = new QHBoxLayout(this);
     const int gap = ui::Metrics::gap();
-    layout->setContentsMargins(gap, gap / 2, gap, gap / 2);
-    layout->setSpacing(gap);
+    layout->setContentsMargins(gap * 2, gap, gap * 2, gap);
+    layout->setSpacing(gap + gap / 2);
 
     m_startButton = barButton(tr("开始"), QStringLiteral("taskbar.start"), this);
     m_startButton->setIcon(ui::Icons::icon(ui::IconKind::Apps));
     m_startButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     QFont startFont = m_startButton->font();
     startFont.setBold(true);
-    startFont.setItalic(true);
     m_startButton->setFont(startFont);
     m_startMenu = buildStartMenu();
     /* 菜单从按钮上方弹出，像开始菜单；不挂在按钮上，按钮就不画下拉箭头。 */
@@ -423,22 +434,29 @@ void TaskBar::buildBar()
     connect(quick->addCommand(tr("组态工具"), ui::IconKind::Studio), &QAction::triggered, this,
             &TaskBar::onLaunchStudio);
 
-    // 信息区：最新一条告警，两行，像 NS3000 任务栏中间的提示框。
+    // 信息区：最新一条告警，两行，纯白平底加柔和细框，读起来不压字。
     m_messageLabel = new QLabel(this);
     m_messageLabel->setObjectName(QStringLiteral("taskbar.message"));
-    m_messageLabel->setFrameShape(QFrame::Box);
+    m_messageLabel->setFrameShape(QFrame::StyledPanel);
+    m_messageLabel->setAutoFillBackground(true);
+    m_messageLabel->setContentsMargins(gap * 2, gap / 2, gap * 2, gap / 2);
     m_messageLabel->setWordWrap(true);
     m_messageLabel->setMinimumWidth(fontMetrics().averageCharWidth() * 40);
-    m_messageLabel->setMaximumHeight(fontMetrics().height() * 2 + gap);
+    m_messageLabel->setMaximumHeight(fontMetrics().height() * 2 + gap * 2);
     m_messageLabel->setText(tr("没有新的告警信息"));
 
     m_userLabel = new QLabel(this);
     m_userLabel->setObjectName(QStringLiteral("taskbar.user"));
+    m_userLabel->setContentsMargins(gap, 0, gap, 0);
     m_safeLabel = new QLabel(this);
     m_safeLabel->setObjectName(QStringLiteral("taskbar.safe"));
+    m_safeLabel->setContentsMargins(gap, 0, gap, 0);
     m_safeLabel->hide();
     // 告警灯：有未复归告警时上色，单击随时重新打开告警窗。
     m_alarmButton = barButton(tr("告警"), QStringLiteral("taskbar.alarm"), this);
+    QFont alarmFont = m_alarmButton->font();
+    alarmFont.setBold(true);
+    m_alarmButton->setFont(alarmFont);
     connect(m_alarmButton, &QToolButton::clicked, this, &TaskBar::onShowAlarms);
     // 静音开关：按下后告警不响声，闪烁和自动弹出照常；状态存本机设置。
     m_muteButton = barButton(tr("静音"), QStringLiteral("taskbar.mute"), this);
@@ -450,7 +468,7 @@ void TaskBar::buildBar()
     connect(m_muteButton, &QToolButton::toggled, this, &TaskBar::onMuteToggled);
     m_clockLabel = new QLabel(this);
     m_clockLabel->setObjectName(QStringLiteral("taskbar.clock"));
-    m_clockLabel->setContentsMargins(gap, 0, gap, 0);
+    m_clockLabel->setContentsMargins(gap * 2, gap / 2, gap * 2, gap / 2);
 
     layout->addWidget(m_startButton);
     layout->addWidget(barSeparator(this));
@@ -467,6 +485,7 @@ void TaskBar::buildBar()
 
     // 颜色全取应用的纸面调色板（main 里设）；只有时钟和信息区按 NS3000 任务栏另取 arp_ui 定义的色。
     QPalette message = m_messageLabel->palette();
+    message.setColor(QPalette::Window, message.color(QPalette::Base));
     message.setColor(QPalette::WindowText, message.color(QPalette::Link));
     m_messageLabel->setPalette(message);
     QPalette clockPalette = m_clockLabel->palette();
@@ -489,7 +508,7 @@ QMenu *TaskBar::buildStartMenu()
     m_menuBanner = new QLabel(menu);
     m_menuBanner->setObjectName(QStringLiteral("taskbar.banner"));
     const int gap = ui::Metrics::gap();
-    m_menuBanner->setContentsMargins(gap * 3, gap * 2, gap * 6, gap * 2);
+    m_menuBanner->setContentsMargins(gap * 4, gap * 3, gap * 8, gap * 3);
     m_menuBanner->setAutoFillBackground(true);
     QPalette banner = m_menuBanner->palette();
     banner.setColor(QPalette::Window, ui::Palette::accent());
@@ -497,7 +516,6 @@ QMenu *TaskBar::buildStartMenu()
     m_menuBanner->setPalette(banner);
     QFont bannerFont = m_menuBanner->font();
     bannerFont.setBold(true);
-    bannerFont.setItalic(true);
     bannerFont.setPointSize(bannerFont.pointSize() + 2);
     m_menuBanner->setFont(bannerFont);
     QWidgetAction *bannerAction = new QWidgetAction(menu);

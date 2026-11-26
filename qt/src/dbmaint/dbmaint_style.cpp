@@ -39,7 +39,7 @@ QVBoxLayout *DbMaintStyle::page(QWidget *page)
 {
     QVBoxLayout *layout = new QVBoxLayout(page);
     const int space = gap();
-    layout->setContentsMargins(space * 3, space * 3, space * 3, space * 3);
+    layout->setContentsMargins(space * 4, space * 3, space * 4, space * 3);
     layout->setSpacing(space * 2);
     return layout;
 }
@@ -126,6 +126,9 @@ QLabel *DbMaintStyle::title(const QString &text, QWidget *parent)
 {
     QLabel *label = new QLabel(text, parent);
     ui::TextRoles::apply(label, ui::TextRole::Title);
+    QFont font = label->font();
+    font.setPointSize(font.pointSize() + 2);
+    label->setFont(font);
     label->setWordWrap(true);
     return label;
 }

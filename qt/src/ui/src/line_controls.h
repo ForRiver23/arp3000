@@ -7,6 +7,10 @@
 
 class QPainter;
 class QStyleOption;
+class QStyleOptionButton;
+class QStyleOptionDockWidget;
+class QStyleOptionHeader;
+class QStyleOptionMenuItem;
 class QStyleOptionProgressBar;
 class QStyleOptionSlider;
 class QStyleOptionSpinBox;
@@ -54,14 +58,39 @@ void drawScrollBar(const QStyle *style, const QStyleOptionSlider *bar, QPainter 
 void drawProgressGroove(const QStyleOption *option, QPainter *painter);
 bool drawProgressContents(const QStyleOptionProgressBar *bar, QPainter *painter);
 
-/* 分组框：标题位置照旧，框是一圈一个像素的中灰细线（扁平的只画上边），不画 Fusion 的圆角浅框。 */
+/* 分组框：标题位置照旧；浅色纸面下画成淡圆角白底卡片加浅灰细边，深色底与扁平框只画单像素细线。 */
 void drawGroupFrame(const QStyle *style, const QStyleOption *option, QPainter *painter,
                     const QWidget *widget);
-/* 提示框：提示底色（纸面上是白）加一圈深灰细线，同菜单。 */
+/* 提示框：提示底色（纸面上是白）加一圈柔和细线，同菜单。 */
 void drawTipPanel(const QStyleOption *option, QPainter *painter);
 /* 分隔条：平时不画（只是一道空隙），悬停、拖动时铺一层浅的选中色；不画 Fusion 的点阵。原先正中
  * 画一道短线当把手，实际屏幕上像一道残留的划痕（用户 2026-11-26 截图），去掉。 */
 void drawSplitterHandle(const QStyleOption *option, QPainter *painter);
+
+/* 单行输入框、下拉框、数字框外框：平底微圆角细线框，悬停略深，获焦铺钴蓝细环。 */
+void drawLineEditPanel(const QStyleOption *option, QPainter *painter);
+/* 普通按钮与主操作按钮：去 3D 渐变，平底轻抬升；主操作与缺省按钮带钴蓝强调细边。 */
+void drawPushButtonBevel(const QStyleOptionButton *btn, QPainter *painter, const QWidget *widget);
+/* 工具按钮：平底微圆角悬停与按下状态，保留状态色与非自动抬起按钮的边界。 */
+void drawToolButtonPanel(const QStyleOption *option, QPainter *painter, const QWidget *widget);
+/* 表头：平底冷石板浅灰、底部细分隔线与柔和列分隔线，取代 Fusion 的 3D 渐变表头。 */
+void drawHeaderSection(const QStyleOptionHeader *header, QPainter *painter);
+/* 表格左上角方块（QTableCornerButton）：平底冷石板浅灰与表头无缝对齐。 */
+void drawTableCorner(const QStyleOption *option, QPainter *painter);
+/* 表格/树/列表与面板外框：单像素柔和细线。 */
+void drawFramePanel(const QStyleOption *option, QPainter *painter);
+/* 弹出菜单外框与分隔线。 */
+void drawMenuPanel(const QStyleOption *option, QPainter *painter);
+void drawMenuSeparator(const QStyleOptionMenuItem *item, QPainter *painter);
+/* 菜单栏底条与条目。 */
+void drawMenuBarPanel(const QStyleOption *option, QPainter *painter);
+void drawMenuBarItem(const QStyle *style, const QStyleOptionMenuItem *item, QPainter *painter);
+/* 工具栏底条与分隔细线：仅顶层主窗工具栏画底部分隔线，嵌入布局的局部工具条不留断线。 */
+void drawToolBarPanel(const QStyleOption *option, QPainter *painter, const QWidget *widget);
+void drawToolBarSeparator(const QStyleOption *option, QPainter *painter);
+/* 停靠窗标题条：清晰冷灰底带、底部细分隔线与加粗标题。 */
+void drawDockTitle(const QStyle *style, const QStyleOptionDockWidget *dock, QPainter *painter,
+                   const QWidget *widget);
 
 }  // namespace ui
 }  // namespace arp

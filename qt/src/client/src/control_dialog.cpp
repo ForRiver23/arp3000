@@ -104,23 +104,28 @@ ControlDialog::~ControlDialog() {
 void ControlDialog::build() {
     const int gap = ui::Metrics::gap();
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    root->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     root->setSpacing(gap * 2);
 
     QFormLayout *head = new QFormLayout();
+    head->setHorizontalSpacing(gap * 3);
+    head->setVerticalSpacing(gap + gap / 2);
     const QString device = m_target.deviceName.isEmpty() ? m_service->equipName(m_target.EQUIPID)
                                                          : m_target.deviceName;
     QLabel *deviceLabel = new QLabel(device, this);
     deviceLabel->setObjectName(QStringLiteral("control.device"));
+    ui::TextRoles::apply(deviceLabel, ui::TextRole::Title);
     head->addRow(tr("设备："), deviceLabel);
     head->addRow(tr("遥控："), new QLabel(m_service->controlName(m_target.CTRLSIGNALID), this));
     m_position = new ui::StatusLabel(QString(), this);
     m_position->setObjectName(QStringLiteral("control.position"));
+    m_position->setContentsMargins(gap, 1, gap, 1);
     head->addRow(tr("当前位置："), m_position);
     refreshPosition();
     QWidget *operRow = new QWidget(this);
     QHBoxLayout *operLayout = new QHBoxLayout(operRow);
     operLayout->setContentsMargins(0, 0, 0, 0);
+    operLayout->setSpacing(gap * 3);
     m_operGroup = new QButtonGroup(this);
     QRadioButton *open = new QRadioButton(tr("分闸"), operRow);
     open->setObjectName(QStringLiteral("control.open"));
@@ -139,13 +144,17 @@ void ControlDialog::build() {
 
     QGroupBox *wfBox = new QGroupBox(tr("五防"), this);
     QVBoxLayout *wfLayout = new QVBoxLayout(wfBox);
+    wfLayout->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    wfLayout->setSpacing(gap);
     QHBoxLayout *wfRow = new QHBoxLayout();
+    wfRow->setSpacing(gap * 2);
     m_wfIcon = new QLabel(wfBox);
     m_wfIcon->setObjectName(QStringLiteral("control.wfIcon"));
     m_wfLabel = new ui::StatusLabel(QString(), wfBox);
     m_wfLabel->setObjectName(QStringLiteral("control.wf"));
+    m_wfLabel->setContentsMargins(gap * 2, gap, gap * 2, gap);
     m_wfLabel->setWordWrap(true);
-    wfRow->addWidget(m_wfIcon, 0, Qt::AlignTop);
+    wfRow->addWidget(m_wfIcon, 0, Qt::AlignVCenter);
     wfRow->addWidget(m_wfLabel, 1);
     m_detail = new ui::WrapLabel(QString(), wfBox);
     m_detail->setObjectName(QStringLiteral("control.wfDetail"));

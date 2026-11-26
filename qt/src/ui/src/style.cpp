@@ -1,10 +1,12 @@
 #include "arp/ui/style.h"
 
 #include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
 #include "line_controls.h"
 #include "line_glyphs.h"
 #include "line_icon_engine.h"
 
+#include <QAbstractScrollArea>
 #include <QFontMetrics>
 #include <QIcon>
 #include <QPainter>
@@ -107,9 +109,19 @@ void drawTreeBranch(const QStyleOption *option, QPainter *painter) {
 void drawSectionShape(const QStyleOption *option, QPainter *painter)
 {
     const QPalette &palette = option->palette;
+    const bool selected = (option->state & QStyle::State_Selected) != 0;
     const bool raised = (option->state & (QStyle::State_Selected | QStyle::State_MouseOver)) != 0;
     painter->fillRect(option->rect, palette.color(raised ? QPalette::Midlight : QPalette::Button));
     painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, false);
+    // 选中分区左侧一条 3px 钴蓝指示条，清晰标出当前配置区，不影响中心平底色与底部分隔线。
+    if (selected) {
+        const QColor bar = Palette::isPaper(palette) ? Palette::classicSelection()
+                                                     : palette.color(QPalette::Highlight);
+        painter->fillRect(QRect(option->rect.left(), option->rect.top(), 3,
+                                qMax(0, option->rect.height() - 1)),
+                          bar);
+    }
     painter->setPen(palette.color(QPalette::Mid));
     painter->drawLine(option->rect.bottomLeft(), option->rect.bottomRight());
     painter->restore();
@@ -205,56 +217,54 @@ bool southTab(int shape) {
     return shape == QTabBar::RoundedSouth || shape == QTabBar::TriangularSouth;
 }
 
-/* 经典页签（NS3000 的 Qt 4 样子）：外侧一圈中灰轮廓、里面一道亮边（左边和伸出去的一边），
- * 右边一道暗线一道深暗线，伸出去的两角各切掉一个像素。纸面底色很浅，亮边单独看不出来，
- * 所以外面多一圈轮廓。选中的满高、底色同窗口、靠页面一边不画线（盖住页签条的底线，和页面
- * 连成一片）；没选中的矮 kTabLift、底色深一档，靠页面一边让出 overlap（页签条的底线露出来）。
- * 只管上、下两种方向。 */
-bool drawClassicTab(const QStyleOptionTab *tab, QPainter *painter, int overlap) {
+/* 建筑工程风格平底页签（上、下两种方向）：
+ * 选中页签纯白平底与页面相连，靠外侧一道 2px 钴蓝强调条；未选中页签略矮、柔和浅灰，悬停轻微提亮。 */
+bool drawModernTab(const QStyleOptionTab *tab, QPainter *painter, int overlap) {
     const bool north = northTab(tab->shape);
     if (!north && !southTab(tab->shape)) {
         return false;
     }
     const bool selected = (tab->state & QStyle::State_Selected) != 0;
+    const bool hover = !selected && (tab->state & QStyle::State_Enabled) != 0 &&
+                       (tab->state & QStyle::State_MouseOver) != 0;
     QRect r = tab->rect;
     if (!selected) {
-        r = north ? r.adjusted(0, kTabLift, 0, -overlap) : r.adjusted(0, overlap, 0, -kTabLift);
+        const int baseGap = qMax(1, overlap);
+        r = north ? r.adjusted(0, kTabLift, 0, -baseGap) : r.adjusted(0, baseGap, 0, -kTabLift);
     }
     const QPalette &palette = tab->palette;
+    const bool paper = Palette::isPaper(palette);
+    const QColor border = palette.color(QPalette::Mid);
+    const QColor accent = paper ? Palette::classicSelection() : palette.color(QPalette::Highlight);
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, false);
-    painter->fillRect(r, palette.color(selected ? QPalette::Window : QPalette::Midlight));
-    // outer 是页签伸出去的一边（上方页签的顶、下方页签的底），inner 是靠页面的一边。
-    const int outer = north ? r.top() : r.bottom();
-    const int inner = north ? r.bottom() : r.top();
-    const int step = north ? 1 : -1;
-    painter->setPen(palette.color(QPalette::Mid));
-    painter->drawLine(r.left(), inner, r.left(), outer + 2 * step);
-    painter->drawPoint(r.left() + 1, outer + step);
-    painter->drawLine(r.left() + 2, outer, r.right() - 2, outer);
-    painter->setPen(palette.color(QPalette::Light));
-    painter->drawLine(r.left() + 1, inner, r.left() + 1, outer + 2 * step);
-    if (north) {
-        painter->drawLine(r.left() + 2, outer + 1, r.right() - 2, outer + 1);
-    }
-    painter->setPen(palette.color(QPalette::Dark));
-    painter->drawLine(r.right() - 1, inner, r.right() - 1, outer + 2 * step);
-    if (!north) {
-        painter->drawLine(r.left() + 2, outer - 1, r.right() - 2, outer - 1);
-    }
-    painter->setPen(palette.color(QPalette::Shadow));
-    painter->drawLine(r.right(), inner, r.right(), outer + 2 * step);
-    painter->drawPoint(r.right() - 1, outer + step);
-    if (!north) {
-        painter->drawLine(r.left() + 2, outer, r.right() - 2, outer);
+    if (selected) {
+        const QColor fill = paper ? palette.color(QPalette::Base) : palette.color(QPalette::Window);
+        painter->fillRect(r, fill);
+        painter->setPen(border);
+        painter->drawLine(r.left(), r.top(), r.left(), r.bottom());
+        painter->drawLine(r.right(), r.top(), r.right(), r.bottom());
+        // 外侧 2px 钴蓝强调条。
+        const QRect stripe = north ? QRect(r.left(), r.top(), r.width(), 2)
+                                   : QRect(r.left(), r.bottom() - 1, r.width(), 2);
+        painter->fillRect(stripe, accent);
+    } else {
+        const QColor fill =
+            paper ? (hover ? QColor(242, 245, 250) : palette.color(QPalette::Midlight))
+                  : palette.color(hover ? QPalette::Button : QPalette::Midlight);
+        painter->fillRect(r, fill);
+        painter->setPen(border);
+        const int outer = north ? r.top() : r.bottom();
+        painter->drawLine(r.left(), outer, r.right(), outer);
+        painter->drawLine(r.left(), r.top(), r.left(), r.bottom());
+        painter->drawLine(r.right(), r.top(), r.right(), r.bottom());
     }
     painter->restore();
     return true;
 }
 
-/* 页签条靠页面一边的底线（页面的边）：上方页签下面一道中灰线加一道亮线，下方页签上面一道深暗线。
- * 选中的页签盖住它，和页面连成一片。 */
-bool drawClassicTabBase(const QStyleOptionTabBarBase *base, QPainter *painter) {
+/* 页签条靠页面一边的单像素柔和底线；选中页签覆盖其上，和内容区自然衔接。 */
+bool drawModernTabBase(const QStyleOptionTabBarBase *base, QPainter *painter) {
     const bool north = northTab(base->shape);
     if (!north && !southTab(base->shape)) {
         return false;
@@ -262,40 +272,33 @@ bool drawClassicTabBase(const QStyleOptionTabBarBase *base, QPainter *painter) {
     const QRect r = base->rect;
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, false);
-    if (north) {
-        painter->setPen(base->palette.color(QPalette::Mid));
-        painter->drawLine(r.left(), r.top(), r.right(), r.top());
-        painter->setPen(base->palette.color(QPalette::Light));
-        painter->drawLine(r.left(), r.top() + 1, r.right(), r.top() + 1);
-    } else {
-        painter->setPen(base->palette.color(QPalette::Shadow));
-        painter->drawLine(r.left(), r.bottom(), r.right(), r.bottom());
-    }
+    painter->setPen(base->palette.color(QPalette::Mid));
+    const int y = north ? r.top() : r.bottom();
+    painter->drawLine(r.left(), y, r.right(), y);
     painter->restore();
     return true;
 }
 
-/* 页签的关闭按钮：一道细线叉（线宽、圆头同界面图标），悬停时凸起一个小方框，按下时凹下去。 */
+/* 页签关闭按钮：柔和微圆角悬停底 + 细线圆头叉。 */
 void drawTabClose(const QStyleOption *option, QPainter *painter) {
     const QRect r = option->rect;
     const QPalette &palette = option->palette;
-    painter->save();
-    painter->setRenderHint(QPainter::Antialiasing, false);
+    const bool hover = (option->state & QStyle::State_MouseOver) != 0;
     const bool down = (option->state & QStyle::State_Sunken) != 0;
-    if (option->state & (QStyle::State_MouseOver | QStyle::State_Sunken)) {
-        const QRect box = r.adjusted(0, 0, -1, -1);
-        painter->setPen(palette.color(down ? QPalette::Shadow : QPalette::Light));
-        painter->drawLine(box.topLeft(), box.topRight());
-        painter->drawLine(box.topLeft(), box.bottomLeft());
-        painter->setPen(palette.color(down ? QPalette::Light : QPalette::Shadow));
-        painter->drawLine(box.bottomLeft(), box.bottomRight());
-        painter->drawLine(box.topRight(), box.bottomRight());
-    }
-    const qreal arm = r.width() * 0.22;
-    const QPointF center = QRectF(r).center() + (down ? QPointF(1, 1) : QPointF(0, 0));
+    painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
-    painter->setPen(QPen(palette.color(QPalette::WindowText), qMax(1.25, r.width() / 12.0),
-                         Qt::SolidLine, Qt::RoundCap));
+    if (hover || down) {
+        QColor pill = palette.color(QPalette::Shadow);
+        pill.setAlpha(down ? 68 : 34);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(pill);
+        painter->drawRoundedRect(QRectF(r).adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
+    }
+    const qreal arm = r.width() * 0.23;
+    const QPointF center = QRectF(r).center();
+    const QColor ink = (hover || down) ? palette.color(QPalette::WindowText)
+                                       : palette.color(QPalette::PlaceholderText);
+    painter->setPen(QPen(ink, qMax(1.25, r.width() / 12.0), Qt::SolidLine, Qt::RoundCap));
     painter->drawLine(center + QPointF(-arm, -arm), center + QPointF(arm, arm));
     painter->drawLine(center + QPointF(-arm, arm), center + QPointF(arm, -arm));
     painter->restore();
@@ -338,6 +341,40 @@ bool drawLinePrimitive(const QStyle *style, QStyle::PrimitiveElement element,
     case QStyle::PE_PanelTipLabel:
         drawTipPanel(option, painter);
         return true;
+    case QStyle::PE_PanelLineEdit:
+        drawLineEditPanel(option, painter);
+        return true;
+    case QStyle::PE_PanelButtonTool:
+        drawToolButtonPanel(option, painter, widget);
+        return true;
+    case QStyle::PE_PanelButtonBevel:
+        if (widget != nullptr && widget->inherits("QTableCornerButton")) {
+            drawTableCorner(option, painter);
+            return true;
+        }
+        return false;
+    case QStyle::PE_PanelMenu:
+        drawMenuPanel(option, painter);
+        return true;
+    case QStyle::PE_PanelMenuBar:
+        drawMenuBarPanel(option, painter);
+        return true;
+    case QStyle::PE_PanelToolBar:
+        drawToolBarPanel(option, painter, widget);
+        return true;
+    case QStyle::PE_IndicatorToolBarSeparator:
+        drawToolBarSeparator(option, painter);
+        return true;
+    case QStyle::PE_FrameTabWidget:
+        drawFramePanel(option, painter);
+        return true;
+    case QStyle::PE_Frame:
+        if (qobject_cast<const QAbstractScrollArea *>(widget) != nullptr ||
+            (widget != nullptr && widget->inherits("QFrame"))) {
+            drawFramePanel(option, painter);
+            return true;
+        }
+        return false;
     default:
         return false;
     }
@@ -400,15 +437,15 @@ void Style::drawPrimitive(PrimitiveElement element, const QStyleOption *option, 
         painter->fillRect(option->rect, hover);
         return;
     }
-    if (m_classicLook && element == PE_FrameTabBarBase) {
+    if (element == PE_FrameTabBarBase) {
         if (const QStyleOptionTabBarBase *base =
                 qstyleoption_cast<const QStyleOptionTabBarBase *>(option)) {
-            if (drawClassicTabBase(base, painter)) {
+            if (drawModernTabBase(base, painter)) {
                 return;
             }
         }
     }
-    if (m_classicLook && element == PE_IndicatorTabClose) {
+    if (element == PE_IndicatorTabClose) {
         drawTabClose(option, painter);
         return;
     }
@@ -429,6 +466,47 @@ void Style::drawControl(ControlElement element, const QStyleOption *option, QPai
                         const QWidget *widget) const
 {
     switch (element) {
+    case CE_PushButtonBevel:
+        if (const QStyleOptionButton *btn = qstyleoption_cast<const QStyleOptionButton *>(option)) {
+            drawPushButtonBevel(btn, painter, widget);
+            return;
+        }
+        break;
+    case CE_HeaderSection:
+        if (const QStyleOptionHeader *header =
+                qstyleoption_cast<const QStyleOptionHeader *>(option)) {
+            drawHeaderSection(header, painter);
+            return;
+        }
+        break;
+    case CE_MenuBarEmptyArea:
+        drawMenuBarPanel(option, painter);
+        return;
+    case CE_MenuBarItem:
+        if (const QStyleOptionMenuItem *item =
+                qstyleoption_cast<const QStyleOptionMenuItem *>(option)) {
+            drawMenuBarItem(this, item, painter);
+            return;
+        }
+        break;
+    case CE_MenuItem:
+        if (const QStyleOptionMenuItem *item =
+                qstyleoption_cast<const QStyleOptionMenuItem *>(option)) {
+            if (item->menuItemType == QStyleOptionMenuItem::Separator && item->text.isEmpty()) {
+                drawMenuSeparator(item, painter);
+                return;
+            }
+        }
+        break;
+    case CE_DockWidgetTitle:
+        if (const QStyleOptionDockWidget *dock =
+                qstyleoption_cast<const QStyleOptionDockWidget *>(option)) {
+            if (!dock->verticalTitleBar) {
+                drawDockTitle(this, dock, painter, widget);
+                return;
+            }
+        }
+        break;
     case CE_ToolBoxTabShape:
         drawSectionShape(option, painter);
         return;
@@ -458,8 +536,7 @@ void Style::drawControl(ControlElement element, const QStyleOption *option, QPai
         break;
     case CE_TabBarTabShape:
         if (const QStyleOptionTab *tab = qstyleoption_cast<const QStyleOptionTab *>(option)) {
-            if (m_classicLook &&
-                drawClassicTab(tab, painter, pixelMetric(PM_TabBarBaseOverlap, option, widget))) {
+            if (drawModernTab(tab, painter, pixelMetric(PM_TabBarBaseOverlap, option, widget))) {
                 return;
             }
         }
@@ -625,6 +702,10 @@ int Style::pixelMetric(PixelMetric metric, const QStyleOption *option, const QWi
     if (metric == PM_FocusFrameHMargin && m_classicLook &&
         qobject_cast<const QTableView *>(widget) != nullptr) {
         return Metrics::gap();
+    }
+    // 非经典模式的页签也让选中页签往下盖住 1px 面板边框，和页面连成一片。
+    if (!m_classicLook && metric == PM_TabBarBaseOverlap) {
+        return 1;
     }
     if (m_classicLook) {
         switch (metric) {

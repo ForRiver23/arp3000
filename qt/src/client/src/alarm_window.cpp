@@ -4,6 +4,8 @@
 
 #include "arp/ui/csv_text.h"
 #include "arp/ui/icons.h"
+#include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
@@ -34,6 +36,7 @@ namespace client {
 AlarmCategoryTab::AlarmCategoryTab(AlarmCategory category, QWidget *parent)
     : QAbstractButton(parent), m_category(category), m_alarming(false), m_lampLit(true) {
     setCheckable(true);
+    setAttribute(Qt::WA_Hover, true);
     setText(alarmCategoryTitle(category));
     setObjectName(QStringLiteral("alarm.tab.%1").arg(static_cast<int>(category)));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -69,25 +72,56 @@ void AlarmCategoryTab::paintEvent(QPaintEvent *event)
     painter.setRenderHint(QPainter::Antialiasing, true);
     const QRect r = rect();
     const QFontMetrics fm(font());
-    // 按下的页签凹陷显示；其他页签之间用竖线分隔。
-    if (isChecked()) {
-        painter.fillRect(r, palette().color(QPalette::Highlight));
+    const bool checked = isChecked();
+    const bool hovered = !checked && underMouse();
+    const QPalette &pal = palette();
+
+    // 建筑工程平底底栏页签：选中纯白平底 + 顶部 2px 钴蓝强调条与表格相连，未选中浅石板底。
+    const QColor bg = checked ? pal.color(QPalette::Base)
+                              : (hovered ? QColor(242, 245, 250) : pal.color(QPalette::Midlight));
+    painter.fillRect(r, bg);
+    painter.setPen(pal.color(QPalette::Mid));
+    if (x() == 0) {
+        painter.drawLine(r.topLeft(), r.bottomLeft());
     }
-    painter.setPen(palette().color(QPalette::Mid));
     painter.drawLine(r.topRight(), r.bottomRight());
-    const int lamp = fm.height() * 3 / 4;
-    const QRect lampRect(r.left() + fm.averageCharWidth(), r.center().y() - lamp / 2, lamp, lamp);
-    if (m_alarming && !m_lampLit) {
-        painter.setPen(QPen(ui::StatusColors::lamp(true), 1.5));
-        painter.setBrush(Qt::NoBrush);
+    painter.drawLine(r.bottomLeft(), r.bottomRight());
+    if (checked) {
+        const QColor accent = ui::Palette::isPaper(pal) ? ui::Palette::classicSelection()
+                                                        : pal.color(QPalette::Highlight);
+        painter.fillRect(QRect(r.left(), r.top(), r.width(), 2), accent);
     } else {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(ui::StatusColors::lamp(m_alarming));
+        painter.drawLine(r.topLeft(), r.topRight());
     }
-    painter.drawEllipse(lampRect);
-    painter.setPen(palette().color(QPalette::ButtonText));
-    painter.drawText(QRect(lampRect.right(), r.top(), r.right() - lampRect.right(), r.height()), Qt::AlignCenter,
-                     text());
+
+    const qreal lamp = qMax(8.0, fm.height() * 0.56);
+    const QRectF lampRect(r.left() + fm.averageCharWidth() * 1.1, r.center().y() - lamp / 2.0 + 0.5,
+                          lamp, lamp);
+    const QColor lampColor = ui::StatusColors::lamp(m_alarming);
+    if (m_alarming && !m_lampLit) {
+        painter.setPen(QPen(lampColor, 1.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(lampRect);
+    } else {
+        if (m_alarming) {
+            QColor halo = lampColor;
+            halo.setAlpha(48);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(halo);
+            painter.drawEllipse(lampRect.adjusted(-2.5, -2.5, 2.5, 2.5));
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(lampColor);
+        painter.drawEllipse(lampRect);
+    }
+
+    QFont labelFont = font();
+    labelFont.setBold(checked);
+    painter.setFont(labelFont);
+    painter.setPen(checked ? pal.color(QPalette::Text) : pal.color(QPalette::ButtonText));
+    const int textLeft = qRound(lampRect.right()) + ui::Metrics::gap();
+    painter.drawText(QRect(textLeft, r.top(), qMax(0, r.right() - textLeft - 2), r.height()),
+                     Qt::AlignCenter, text());
 }
 
 AlarmWindow::AlarmWindow(QWidget *parent)
@@ -127,6 +161,10 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     sort->setCheckable(true);
     // 确认计数放在工具栏外、靠右，窗口窄时也不会被挤进工具栏的溢出菜单。
     m_summary->setObjectName(QStringLiteral("alarm.summary"));
+    QFont summaryFont = m_summary->font();
+    summaryFont.setBold(true);
+    m_summary->setFont(summaryFont);
+    m_summary->setContentsMargins(ui::Metrics::gap() * 2, 0, ui::Metrics::gap(), 0);
     QWidget *top = new QWidget(this);
     QHBoxLayout *topLayout = new QHBoxLayout(top);
     topLayout->setContentsMargins(0, 0, 0, 0);
@@ -184,6 +222,13 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     root->setContentsMargins(ch, ch / 2, ch, ch / 2);
     root->setSpacing(ch / 2);
     root->addWidget(top);
+    QFrame *topLine = new QFrame(this);
+    topLine->setFrameShape(QFrame::HLine);
+    topLine->setFrameShadow(QFrame::Plain);
+    QPalette linePalette = topLine->palette();
+    linePalette.setColor(QPalette::WindowText, linePalette.color(QPalette::Mid));
+    topLine->setPalette(linePalette);
+    root->addWidget(topLine);
     root->addWidget(m_table, 1);
     root->addWidget(tabs);
 
@@ -439,6 +484,12 @@ void AlarmWindow::refreshCounts()
     const int acked = m_model->ackedCount(current);
     const QString counts = tr("未确认：%1  已确认：%2").arg(unacked).arg(acked);
     m_summary->setText(counts);
+    QPalette summaryPalette = palette();
+    summaryPalette.setColor(
+        QPalette::WindowText,
+        unacked > 0 ? ui::StatusColors::foreground(summaryPalette, ui::StatusTone::Alarm, true)
+                    : summaryPalette.color(QPalette::PlaceholderText));
+    m_summary->setPalette(summaryPalette);
     setWindowTitle(tr("告警框  %1-%2").arg(alarmCategoryTitle(current)).arg(counts));
     for (int i = 0; i < m_tabs.size(); ++i) {
         m_tabs.at(i)->setAlarming(m_model->unackedCount(m_tabs.at(i)->category()) > 0);

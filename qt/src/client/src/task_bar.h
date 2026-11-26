@@ -16,6 +16,7 @@
 class QAction;
 class QLabel;
 class QMenu;
+class QPaintEvent;
 class QSettings;
 class QSize;
 class QTimer;
@@ -222,6 +223,9 @@ public:
     arp::trend::TrendWindow *openTrend();
     /* 刷新当前运行画面里的历史曲线和统计图（从 HTDAYSTORE_DATA 取数；now 无效时取当前时刻）。 */
     void refreshHistoryCharts(const QDateTime &now = QDateTime());
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
 
 private slots:
     void onSwitchClicked(const QString &elementId);

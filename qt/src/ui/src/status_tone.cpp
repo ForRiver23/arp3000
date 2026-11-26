@@ -71,13 +71,13 @@ QColor StatusColors::paperBackground(StatusTone tone, bool unrestored)
     }
     switch (tone) {
     case StatusTone::Alarm:
-        return QColor(255, 214, 214);
+        return QColor(254, 226, 226);
     case StatusTone::LowAlarm:
-        return QColor(255, 236, 179);
+        return QColor(254, 243, 199);
     case StatusTone::Maintenance:
-        return QColor(214, 230, 247);
+        return QColor(219, 234, 254);
     case StatusTone::CommBreak:
-        return QColor(228, 224, 236);
+        return QColor(237, 233, 254);
     case StatusTone::Normal:
         break;
     }
@@ -92,13 +92,13 @@ QColor StatusColors::paperForeground(StatusTone tone, bool unrestored)
     }
     switch (tone) {
     case StatusTone::Alarm:
-        return QColor(170, 0, 0);
+        return QColor(185, 28, 28);
     case StatusTone::LowAlarm:
-        return QColor(122, 78, 0);
+        return QColor(146, 64, 14);
     case StatusTone::Maintenance:
-        return QColor(20, 70, 130);
+        return QColor(30, 64, 175);
     case StatusTone::CommBreak:
-        return QColor(80, 60, 110);
+        return QColor(91, 33, 182);
     case StatusTone::Normal:
         break;
     }
@@ -144,7 +144,7 @@ void StatusColors::apply(QWidget *widget, StatusTone tone, bool unrestored)
 
 QColor StatusColors::lamp(bool alarming)
 {
-    return alarming ? QColor(230, 0, 0) : QColor(0, 200, 0);
+    return alarming ? QColor(220, 38, 38) : QColor(22, 163, 74);
 }
 
 } // namespace ui

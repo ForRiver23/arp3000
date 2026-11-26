@@ -41,6 +41,7 @@ private:
     void fillAlarms(const arp::canvas::ElementInfo &info);
 
     QString m_elementId;
+    int m_accentLevel;
     QLabel *m_title;
     QLabel *m_place;
     QLabel *m_state;

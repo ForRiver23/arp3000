@@ -41,7 +41,7 @@ QColor Palette::muted()
 
 QColor Palette::accent()
 {
-    return QColor(45, 95, 143);
+    return QColor(34, 86, 148);
 }
 
 QPalette Palette::monitorPalette()
@@ -110,12 +110,12 @@ void Palette::apply(QApplication *app)
 
 QColor Palette::paperHighlight()
 {
-    return QColor(204, 228, 247);
+    return QColor(217, 234, 252);
 }
 
 QColor Palette::classicSelection()
 {
-    return QColor(98, 140, 178);
+    return QColor(42, 102, 168);
 }
 
 void Palette::applyClassicSelection(QApplication *app)
@@ -134,7 +134,8 @@ void Palette::applyClassicSelection(QApplication *app)
 
 QColor Palette::paperMuted()
 {
-    return QColor(110, 110, 110);
+    // 冷静石板灰：兼顾可读性与单色线条控件的灰阶约束（|R-G|、|G-B| 均不超过 10，灰度低于 128）。
+    return QColor(102, 110, 120);
 }
 
 QPalette Palette::paperPalette()
@@ -142,8 +143,10 @@ QPalette Palette::paperPalette()
     QPalette palette;
     const QColor white(255, 255, 255);
     const QColor black(0, 0, 0);
-    const QColor face(240, 240, 240);
-    const QColor disabledText(150, 150, 150);
+    // 建筑工程浅石板纸面体系：各中性灰通道差保持 <= 10，整体清透克制，与数据区纯白形成清晰层次。
+    const QColor face(244, 246, 249);
+    const QColor buttonFace(248, 249, 251);
+    const QColor disabledText(148, 155, 165);
 
     struct Entry {
         QPalette::ColorRole role;
@@ -153,9 +156,9 @@ QPalette Palette::paperPalette()
         {QPalette::Window, face},
         {QPalette::WindowText, black},
         {QPalette::Base, white},
-        {QPalette::AlternateBase, QColor(246, 246, 246)},
+        {QPalette::AlternateBase, QColor(246, 248, 251)},
         {QPalette::Text, black},
-        {QPalette::Button, face},
+        {QPalette::Button, buttonFace},
         {QPalette::ButtonText, black},
         {QPalette::BrightText, white},
         {QPalette::Highlight, paperHighlight()},
@@ -165,13 +168,13 @@ QPalette Palette::paperPalette()
         {QPalette::ToolTipBase, white},
         {QPalette::ToolTipText, black},
         {QPalette::PlaceholderText, paperMuted()},
-        {QPalette::Link, QColor(0, 84, 166)},
-        {QPalette::LinkVisited, QColor(102, 51, 153)},
+        {QPalette::Link, QColor(29, 95, 167)},
+        {QPalette::LinkVisited, QColor(109, 64, 158)},
         {QPalette::Light, white},
-        {QPalette::Midlight, QColor(227, 227, 227)},
-        {QPalette::Mid, QColor(180, 180, 180)},
-        {QPalette::Dark, QColor(160, 160, 160)},
-        {QPalette::Shadow, QColor(105, 105, 105)},
+        {QPalette::Midlight, QColor(232, 236, 242)},
+        {QPalette::Mid, QColor(206, 212, 221)},
+        {QPalette::Dark, QColor(156, 163, 173)},
+        {QPalette::Shadow, QColor(102, 110, 120)},
     };
     const int count = int(sizeof(entries) / sizeof(entries[0]));
     for (int i = 0; i < count; ++i) {
@@ -179,8 +182,8 @@ QPalette Palette::paperPalette()
         palette.setColor(QPalette::Inactive, entries[i].role, entries[i].active);
         palette.setColor(QPalette::Disabled, entries[i].role, entries[i].active);
     }
-    palette.setColor(QPalette::Inactive, QPalette::Highlight, QColor(225, 225, 225));
-    palette.setColor(QPalette::Disabled, QPalette::Highlight, QColor(225, 225, 225));
+    palette.setColor(QPalette::Inactive, QPalette::Highlight, QColor(227, 232, 239));
+    palette.setColor(QPalette::Disabled, QPalette::Highlight, QColor(227, 232, 239));
     palette.setColor(QPalette::Disabled, QPalette::WindowText, disabledText);
     palette.setColor(QPalette::Disabled, QPalette::Text, disabledText);
     palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabledText);
@@ -208,12 +211,12 @@ bool Palette::isPaper(const QPalette &palette)
 
 QColor Palette::clockFace()
 {
-    return QColor(0, 0, 0);
+    return QColor(18, 25, 36);
 }
 
 QColor Palette::clockInk()
 {
-    return QColor(0, 230, 0);
+    return QColor(52, 211, 153);
 }
 
 } // namespace ui

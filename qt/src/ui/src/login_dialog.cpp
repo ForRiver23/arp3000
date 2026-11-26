@@ -1,11 +1,15 @@
 #include "arp/ui/login_dialog.h"
 
+#include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/status_tone.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/widgets.h"
 
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -59,7 +63,36 @@ LoginDialog::LoginDialog(QWidget *parent)
     m_password->setObjectName(QStringLiteral("login.password"));
     m_password->setEchoMode(QLineEdit::Password);
 
-    QGroupBox *userBox = new QGroupBox(this);
+    QWidget *header = new QWidget(this);
+    QHBoxLayout *headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(0, 0, 0, gap);
+    headerLayout->setSpacing(gap * 2);
+    QLabel *badge = new QLabel(header);
+    const int iconSide = fontMetrics().height() * 2;
+    badge->setPixmap(Icons::icon(IconKind::User).pixmap(iconSide, iconSide));
+    QVBoxLayout *titleCol = new QVBoxLayout;
+    titleCol->setContentsMargins(0, 0, 0, 0);
+    titleCol->setSpacing(gap / 2);
+    QLabel *heading = new QLabel(trLogin("用户登录"), header);
+    QFont headingFont = heading->font();
+    headingFont.setBold(true);
+    headingFont.setPointSize(headingFont.pointSize() + 2);
+    heading->setFont(headingFont);
+    QLabel *subtitle = new QLabel(trLogin("请选择或输入操作员账号及密码"), header);
+    TextRoles::apply(subtitle, TextRole::Hint);
+    titleCol->addWidget(heading);
+    titleCol->addWidget(subtitle);
+    headerLayout->addWidget(badge, 0, Qt::AlignVCenter);
+    headerLayout->addLayout(titleCol, 1);
+
+    QFrame *divider = new QFrame(this);
+    divider->setFrameShape(QFrame::HLine);
+    divider->setFrameShadow(QFrame::Plain);
+    QPalette divPalette = divider->palette();
+    divPalette.setColor(QPalette::WindowText, divPalette.color(QPalette::Mid));
+    divider->setPalette(divPalette);
+
+    QGroupBox *userBox = new QGroupBox(trLogin("账号信息"), this);
     QGridLayout *userGrid = new QGridLayout(userBox);
     userGrid->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     userGrid->setHorizontalSpacing(gap * 2);
@@ -97,7 +130,7 @@ LoginDialog::LoginDialog(QWidget *parent)
     m_error->setPalette(errorPalette);
     m_error->hide();
 
-    QPushButton *submit = new QPushButton(trLogin("确认"), this);
+    QPushButton *submit = new CommandButton(trLogin("确认"), CommandRole::Primary, this);
     submit->setObjectName(QStringLiteral("login.submit"));
     submit->setDefault(true);
     QPushButton *cancel = new QPushButton(trLogin("取消"), this);
@@ -106,7 +139,7 @@ LoginDialog::LoginDialog(QWidget *parent)
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
 
     QHBoxLayout *groups = new QHBoxLayout;
-    groups->setSpacing(gap * 2);
+    groups->setSpacing(gap * 3);
     groups->addWidget(userBox, 1);
     groups->addWidget(m_durationBox, 1);
 
@@ -119,8 +152,10 @@ LoginDialog::LoginDialog(QWidget *parent)
     // 错误单独占一行、与窗口同宽：放在按钮左边时，隐藏了时长一组的窄窗口里只剩两三个字宽，
     // 一句话折成三行，把上面的输入框压扁。
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    root->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     root->setSpacing(gap * 2);
+    root->addWidget(header);
+    root->addWidget(divider);
     root->addLayout(groups, 1);
     root->addWidget(m_error);
     root->addLayout(buttons);
