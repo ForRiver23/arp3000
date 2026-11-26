@@ -69,10 +69,12 @@ function(arp_ui_app_icon target name)
         return()
     endif()
     get_property(dir GLOBAL PROPERTY ARP_UI_APP_ICON_DIR)
-    # 配置时直接写 .rc（内容没变不重写，免得每次配置都重编资源）。不用 file(GENERATE)：
+    # 配置时直接写 .rc 到 generated/icons/（内容没变不重写，免得每次配置都重编资源）。不用 file(GENERATE)：
     # cmake/products.cmake 在顶层目录延迟调用本函数，GENERATE 的输出只在调用目录标成已生成，
     # 目标所在目录找不到这个文件，Windows 上配置失败。
-    set(rc ${CMAKE_CURRENT_BINARY_DIR}/${target}_icon.rc)
+    set(_icon_rc_dir "${CMAKE_BINARY_DIR}/generated/icons")
+    file(MAKE_DIRECTORY "${_icon_rc_dir}")
+    set(rc "${_icon_rc_dir}/${target}_icon.rc")
     set(content "IDI_ICON1 ICON \"${dir}/${name}.ico\"\n")
     set(old "")
     if(EXISTS ${rc})

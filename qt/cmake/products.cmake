@@ -122,7 +122,51 @@ function(arp_products_icons)
     endwhile()
 endfunction()
 
+# 递归整理构建目录里的输出位置：
+#   - 自检可执行文件（*_check）与测试专用 MODULE 插件放到 build/bin/tests/，避免和产品程序混在 bin/ 里；
+#   - 演示与示例可执行文件（*_demo、*_app、*_example）放到 build/bin/demos/；
+#   - Windows 上给全部 ctest 项追加 build/bin 到 PATH，使 bin/tests/*.exe 无需拷贝 DLL 即可直接加载共享库。
+function(arp_organize_build_dir dir)
+    get_directory_property(_targets DIRECTORY "${dir}" BUILDSYSTEM_TARGETS)
+    foreach(_t IN LISTS _targets)
+        get_target_property(_type "${_t}" TYPE)
+        if(_type STREQUAL "EXECUTABLE")
+            if(_t MATCHES "_check$")
+                set_target_properties(${_t} PROPERTIES
+                    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/tests")
+            elseif(_t MATCHES "(_demo|_app|_example)$")
+                set_target_properties(${_t} PROPERTIES
+                    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/demos")
+            endif()
+        elseif(_type STREQUAL "MODULE_LIBRARY")
+            # 业务驱动（bin/）与后台服务插件（含 arp_mod_service_test，arp_service 按名在 bin/modules/ 查找）
+            # 保持原位；其余测试专用插件（如 arp_db_version_probe、arp_db_legacy_v2_driver）收口到 bin/tests/。
+            list(FIND ARP_DRIVER_TARGETS "${_t}" _is_driver)
+            list(FIND ARP_SERVICE_MODULE_TARGETS "${_t}" _is_service)
+            if(_is_driver EQUAL -1 AND _is_service EQUAL -1 AND NOT _t STREQUAL "arp_mod_service_test")
+                set_target_properties(${_t} PROPERTIES
+                    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/tests"
+                    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/tests")
+            endif()
+        endif()
+    endforeach()
+
+    if(WIN32 AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+        get_directory_property(_tests DIRECTORY "${dir}" TESTS)
+        foreach(_test IN LISTS _tests)
+            set_property(TEST "${_test}" DIRECTORY "${dir}" APPEND PROPERTY
+                ENVIRONMENT_MODIFICATION "PATH=path_list_append:${CMAKE_BINARY_DIR}/bin")
+        endforeach()
+    endif()
+
+    get_directory_property(_subdirs DIRECTORY "${dir}" SUBDIRECTORIES)
+    foreach(_sub IN LISTS _subdirs)
+        arp_organize_build_dir("${_sub}")
+    endforeach()
+endfunction()
+
 function(arp_products_install)
+    arp_organize_build_dir("${CMAKE_SOURCE_DIR}")
     arp_products_icons()
     set(_products)
     foreach(_t IN LISTS ARP_PRODUCT_TARGETS)

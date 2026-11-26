@@ -33,7 +33,8 @@ shift
 goto collect
 
 :run
-set "PATH=%ARP_QT_DIR%\bin;%PATH%"
+set "PATH=%ARP_QT_DIR%\bin;%B%\bin;%PATH%"
+set "QT_PLUGIN_PATH=%ARP_QT_DIR%\plugins"
 set "QT_QPA_PLATFORM=offscreen"
 pushd "%B%"
 ctest --output-on-failure %CT%

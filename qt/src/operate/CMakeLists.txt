@@ -73,9 +73,11 @@ if(UNIX AND NOT APPLE)
 endif()
 arp_use_cxx11(arp_db_version_probe)
 
-add_executable(arp_db_load_example db/load_example.cpp)
-target_link_libraries(arp_db_load_example PRIVATE arp_db Qt5::Core)
-arp_use_cxx11(arp_db_load_example)
+if(ARP_BUILD_DEMOS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_db_load_example db/load_example.cpp)
+    target_link_libraries(arp_db_load_example PRIVATE arp_db Qt5::Core)
+    arp_use_cxx11(arp_db_load_example)
+endif()
 
 # 数据库用户目录：用户来自 CFGSYSUSER，口令比对与角色映射见 users/README.md。
 if(TARGET arp_ui)

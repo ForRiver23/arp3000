@@ -128,7 +128,8 @@
       "inherits": "base",
       "configurePreset": "windows-release",
       "environment": {
-        "PATH": "$env{ARP_QT_DIR}/bin;$penv{PATH}"
+        "PATH": "$env{ARP_QT_DIR}/bin;${sourceDir}/build-windows-release/bin;$penv{PATH}",
+        "QT_PLUGIN_PATH": "$env{ARP_QT_DIR}/plugins"
       }
     },
     {
@@ -136,7 +137,8 @@
       "inherits": "base",
       "configurePreset": "windows-debug",
       "environment": {
-        "PATH": "$env{ARP_QT_DIR}/bin;$penv{PATH}"
+        "PATH": "$env{ARP_QT_DIR}/bin;${sourceDir}/build-windows-debug/bin;$penv{PATH}",
+        "QT_PLUGIN_PATH": "$env{ARP_QT_DIR}/plugins"
       }
     }
   ]

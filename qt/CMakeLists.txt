@@ -39,8 +39,13 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/target_defaults.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/service_plugin.cmake")
 
 # 统一构建目录输出布局（借鉴 NS3000-S）：
-#   Windows：可执行文件与共享动态库同放 build/bin/，ctest 和直接运行无需拷贝 DLL；后台插件放 build/bin/modules/。
-#   Linux：可执行文件放 build/bin/，共享库放 build/lib/，通过 RPATH $ORIGIN/../lib 自动定位，无需手写 LD_LIBRARY_PATH。
+#   bin/           产品可执行程序与共享动态库（Windows）/ 数据库驱动、i18n/
+#   bin/modules/   后台服务插件（arp_mod_*）
+#   bin/tests/     自检可执行程序（*_check）与测试专用插件（由 cmake/products.cmake 收口）
+#   bin/demos/     演示与示例程序（ARP_BUILD_DEMOS=ON 时生成，由 cmake/products.cmake 收口）
+#   lib/           静态库与导入库；Linux 共享库也放 lib/，通过 RPATH $ORIGIN/../lib 自动定位
+#   symbols/       MSVC 的 PDB 调试符号，不与 exe/dll 混放
+#   generated/     生成头文件、版本戳、Windows 图标 .rc 与中间译文 .qm
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(WIN32)
@@ -49,6 +54,10 @@ else()
     set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
     set(CMAKE_BUILD_WITH_INSTALL_RPATH OFF)
     set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib:$ORIGIN")
+endif()
+if(MSVC)
+    set(CMAKE_PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/symbols")
+    set(CMAKE_COMPILE_PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/symbols/obj")
 endif()
 
 # 各模块的自检程序随顶层一起编，并在各自目录里用 add_test 注册。ctest 在构建目录下运行。
