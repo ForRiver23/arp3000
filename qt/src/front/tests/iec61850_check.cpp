@@ -451,14 +451,15 @@ void runEndToEnd()
                     eid2, QByteArray::fromHex("40"), 5, dchgVals, dchgReasons);
     pumpEvents(40);
 
-    check(rtdb.readYx(2001, &yxPos) && yxPos.REALVALUE == 2.0 && (yxPos.STATUS & 0x20) != 0,
-          "场景3: dchg 报告更新 Dbpos 中间态(2) 与 13 位品质 SB(0x20)");
+    check(rtdb.readYx(2001, &yxPos) && yxPos.REALVALUE == 2.0 && (yxPos.STATUS & 0x20) != 0
+              && (yxPos.STATUS & 0x80) != 0,
+          "场景3: dchg 报告更新 Dbpos 中间态(2) 同时置 IV(0x80) 与 SB(0x20)");
     check(rtdb.popSoe(&soeOut) && soeOut.YXSIGNALID == 2001 && soeOut.REALVALUE == 2.0
               && soeOut.CURRENTTIMETAG == tDchg,
           "场景3/4: dchg 报告正确入 SOE 队列");
     check(!rtdb.popSoe(&soeOut), "场景4: A/B 双网重复 dchg SOE 去重成功");
 
-    // 场景 6：SBOw 选择->执行成功、Direct 直控成功、LastApplError 否定确认
+    // 场景 6：SBOw 未选执行拒控(NotSelected)、选择->执行成功、Direct 直控成功、LastApplError 否定确认
     const ControlBinding* b3001 = channel.findControl(3001);
     const ControlBinding* b3002 = channel.findControl(3002);
     check(b3001 != nullptr && b3002 != nullptr, "场景6: 找到 SBOw(3001) 与 Direct(3002) 控制绑定");
@@ -466,6 +467,15 @@ void runEndToEnd()
     cmd.CTRLSIGNALID = 3001;
     cmd.CONTROLTYPE = arp::scada::control_type::DoublePoint;
     cmd.OPERTYPE = arp::scada::oper_type::Close;
+    cmd.controlStep = arp::scada::control_phase::Executing;
+    ctrlResults.clear();
+    check(channel.handleCommand(*b3001, cmd), "场景6: 未先选择直接执行 SBOw");
+    pumpEvents(40);
+    check(ctrlResults.size() == 1
+              && ctrlResults.at(0).first == arp::scada::control_phase::Executing
+              && ctrlResults.at(0).second == arp::scada::control_result::NotSelected,
+          "场景6: SBOw 未先选择直接执行被回报 NotSelected");
+
     cmd.controlStep = arp::scada::control_phase::Selected;
     ctrlResults.clear();
     check(channel.handleCommand(*b3001, cmd), "场景6: 发出 SBOw 选择");
@@ -546,6 +556,61 @@ void runEndToEnd()
               && iedA2.writtenRawValues.value(aEntryKey) == eid2,
           "场景5: 重启后自动从落盘文件载入 EntryID 并执行 8 步断点续传写入");
     channel2.stop();
+
+    // 场景 9：61850 Tcmd 2-bit 步调节编码、归一化/浮点设点编码、以及 >1024 字节 COTP DT 分段重组。
+    {
+        const QByteArray tcmdRaw = encodeMmsControlStruct(false, 3, 2.0, 2, QByteArray("arp3000"),
+                                                          1, 1730001005000LL, false, 0x03, false);
+        BerNode tcmdNode;
+        int consumed = 0;
+        check(BerReader::decode(tcmdRaw, &tcmdNode, &consumed) && !tcmdNode.children.isEmpty(),
+              "场景9: Tcmd 步调节控制结构 BER 解码成功");
+        QByteArray tcmdBits;
+        int tcmdUnused = 0;
+        check(tcmdNode.children.at(0).asBitString(&tcmdBits, &tcmdUnused) && tcmdUnused == 6
+                  && tcmdBits.size() == 1 && static_cast<quint8>(tcmdBits.at(0)) == 0x80,
+              "场景9: Tcmd Higher(2) 正确编码为 2-bit BitString(0x80, unused=6)");
+
+        const QByteArray spRaw = encodeMmsControlStruct(false, 2, 0.5, 2, QByteArray("arp3000"),
+                                                        2, 1730001005000LL, false, 0x03, false);
+        BerNode spNode;
+        check(BerReader::decode(spRaw, &spNode, &consumed) && !spNode.children.isEmpty()
+                  && !spNode.children.at(0).children.isEmpty(),
+              "场景9: 设点 AnalogueValue 结构 BER 解码成功");
+        double spFloat = 0.0;
+        check(spNode.children.at(0).children.at(0).asFloat32(&spFloat)
+                  && std::fabs(spFloat - 0.5) < 1e-4,
+              "场景9: 归一化/浮点设点编码为 Float32(0.5) 不再整数截断为 0");
+
+        QByteArray bigSpdu(3000, '\0');
+        for (int i = 0; i < bigSpdu.size(); ++i) {
+            bigSpdu[i] = static_cast<char>((i * 37 + 11) & 0xFF);
+        }
+        const QVector<QByteArray> segFrames = encodeSegmentedTpktCotpDt(bigSpdu, 1024);
+        OsiTpktFramer framer;
+        for (int i = 0; i < segFrames.size(); ++i) {
+            framer.feed(segFrames.at(i));
+        }
+        QByteArray reassembled;
+        QByteArray frame;
+        int segCount = 0;
+        bool sawEot = false;
+        while (framer.takeFrame(&frame)) {
+            CotpPdu pdu;
+            if (frame.size() <= 4 || !decodeCotp(frame.mid(4), &pdu) || pdu.type != CotpDt) {
+                break;
+            }
+            reassembled.append(pdu.payload);
+            ++segCount;
+            if (pdu.eot) {
+                sawEot = true;
+            }
+        }
+        check(segFrames.size() >= 3 && segCount == segFrames.size() && sawEot
+                  && reassembled == bigSpdu,
+              "场景9: 3000 字节 SPDU 经 COTP DT 多段分段与 TPKT 解帧重组完整一致");
+    }
+
     rtdb.close();
 }
 

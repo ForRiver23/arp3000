@@ -1070,6 +1070,67 @@ void testManualOverrides()
     CHECK(copy.size() == 0);
 }
 
+void testDirectExecute()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setNowMs(1000);
+    SysInfo sys = openGate();
+    sys.REMOTELOCALLOCK = 1;
+    sys.REMOTELOCALYXID = 200;
+    sys.ISWFEXIST = 1;
+    sys.WFLOCK = 1;
+    runtime.setSysInfo(sys);
+
+    RtDigital pos;
+    pos.YXSIGNALID = 200;
+    pos.REALVALUE = yx_value::Close;  // 远方位置
+    pos.CURRENTTIMETAG = 1000;
+    runtime.setDigital(pos);
+
+    RtControl sp;
+    sp.CTRLSIGNALID = 77;
+    sp.CTRLSIGNALNAME = zh("yt-77");
+    sp.CONTROLTYPE = control_type::SetpointFloat;
+    sp.NEEDWFCHECK = 1;
+    runtime.setControl(sp);
+
+    ControlCommand cmd = closeCmd(77);
+    cmd.CONTROLTYPE = control_type::SetpointFloat;
+    cmd.hasOperValue = true;
+    cmd.OPERVALUE = 123.5;
+    cmd.source = command_source::Dispatch;
+    cmd.sourceChannel = 1;
+    cmd.requestId = 8801;
+
+    // 1. 远方位置 + 五防通过：未先选择直接执行成功进入 Executing 阶段，确认后完成。
+    HtOperationLog direct = runtime.directExecute(cmd);
+    CHECK(direct.ok);
+    CHECK(runtime.controlPhase(77) == control_phase::Executing);
+    CHECK(runtime.control(77).SETTINGVALUE == 123.5);
+    // 并发重入拒绝。
+    CHECK(!runtime.directExecute(cmd).ok);
+    HtOperationLog done = runtime.confirm(77, true);
+    CHECK(done.ok && done.requestId == 8801);
+    CHECK(runtime.controlPhase(77) == control_phase::Idle);
+
+    // 2. 五防不通过时拒绝直控。
+    ControlCommand wfBad = cmd;
+    wfBad.wfResult = wf_result::Rejected;
+    wfBad.wfRuleId = 9;
+    CHECK(!runtime.directExecute(wfBad).ok);
+    CHECK(runtime.controlPhase(77) == control_phase::Idle);
+
+    // 3. 切到就地位置后拒绝调度直控。
+    DigitalSample toLocal;
+    toLocal.hasValue = true;
+    toLocal.REALVALUE = yx_value::Open;
+    toLocal.timeMs = 2000;
+    runtime.applyDigital(200, toLocal);
+    CHECK(!runtime.directExecute(cmd).ok);
+    CHECK(runtime.controlPhase(77) == control_phase::Idle);
+}
+
 int main(int argc, char** argv)
 {
     arp::core::Cli cli("arp_scada_run_check", "用法：arp_scada_run_check [选项]");
@@ -1092,6 +1153,7 @@ int main(int argc, char** argv)
     testControlTimer();
     testSetpointAndStep();
     testManualOverrides();
+    testDirectExecute();
     if (g_fails != 0) {
         std::fprintf(stderr, "failures=%d\n", g_fails);
         return 1;

@@ -70,6 +70,8 @@ public:
 
     HtOperationLog select(const ControlCommand& command);
     HtOperationLog execute(const ControlCommand& command);
+    // 直接执行（不经选择，用于调度直控/设点/步调节）：仍执行远方/就地、五防、范围与并发校验。
+    HtOperationLog directExecute(const ControlCommand& command);
     HtOperationLog cancel(const ControlCommand& command);
     HtOperationLog confirm(qint64 CTRLSIGNALID, bool deviceOk);
     int controlPhase(qint64 CTRLSIGNALID) const;

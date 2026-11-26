@@ -46,6 +46,7 @@ private:
         bool active;
         qint64 ctrlSignalId;
         int controlStep;
+        quint16 commonAddress;
         int pointId;
         int typeId;  // 发出的命令类型标识，确认帧要与它相同
         quint8 expectedInfoByte;  // 期望回显的 SCO/DCO/RCO/QOS 字节
@@ -56,6 +57,7 @@ private:
             : active(false),
               ctrlSignalId(0),
               controlStep(0),
+              commonAddress(0),
               pointId(0),
               typeId(0),
               expectedInfoByte(0),
@@ -69,24 +71,32 @@ private:
     struct Selection {
         bool active;
         qint64 ctrlSignalId;
+        quint16 commonAddress;
         int pointId;
         qint64 deadlineMs;
 
-        Selection() : active(false), ctrlSignalId(0), pointId(0), deadlineMs(0) {}
+        Selection()
+            : active(false), ctrlSignalId(0), commonAddress(0), pointId(0), deadlineMs(0)
+        {
+        }
     };
 
-    bool sendControl(int targetPointId, const rtdb::CommandValue& command, int controlStep,
-                     quint8 cot, bool select);
+    QVector<quint16> targetCommonAddresses() const;
+    bool sendControl(quint16 targetCommonAddress, int targetPointId,
+                     const rtdb::CommandValue& command, int controlStep, quint8 cot, bool select);
     bool buildCommand(const rtdb::CommandValue& command, bool select, int* typeId,
                       protocol::Iec104Object* object, quint8* infoMask) const;
     bool commonAddressMatches(quint16 address) const;
     void onControlConfirm(const protocol::Iec104Apdu& apdu);
     void finishControl(int result);
-    void writeObject(int typeId, const protocol::Iec104Object& object, qint64 nowMs);
-    void writeDigital(int typeId, const protocol::Iec104Object& object, qint64 timeMs);
-    void writeAnalog(int typeId, const protocol::Iec104Object& object, qint64 timeMs);
-    void writeCounter(const protocol::Iec104Object& object, qint64 timeMs);
-    void writeBitstring(const protocol::Iec104Object& object, qint64 timeMs);
+    void writeObject(quint16 commonAddress, int typeId, quint8 cot,
+                     const protocol::Iec104Object& object, qint64 nowMs);
+    void writeDigital(quint16 commonAddress, int typeId, quint8 cot,
+                      const protocol::Iec104Object& object, qint64 timeMs);
+    void writeAnalog(quint16 commonAddress, int typeId, const protocol::Iec104Object& object,
+                     qint64 timeMs);
+    void writeCounter(quint16 commonAddress, const protocol::Iec104Object& object, qint64 timeMs);
+    void writeBitstring(quint16 commonAddress, const protocol::Iec104Object& object, qint64 timeMs);
 
     protocol::Iec104Session* m_iec104;
     Iec104FrontDriver* m_iecDriver;

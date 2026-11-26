@@ -18,8 +18,10 @@
 #include "arp/core/text.h"
 #include "arp/front/iec104_forward_channel.h"
 #include "arp/front/iec104_port_channel.h"
+#include "arp/front/memory_byte_transport.h"
 #include "arp/front/port_config.h"
 #include "arp/front/rtdb_sink.h"
+#include "arp/protocol/iec104_session.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/records.h"
 
@@ -371,13 +373,16 @@ public:
         }
         if (queued.CTRLSIGNALID != 8600 + index || queued.CONTROLTYPE != controlType
             || queued.OPERTYPE != operType || queued.SETTINGVALUE != setting
-            || queued.controlStep != arp::scada::control_phase::Executing) {
-            return fail(QStringLiteral("%1：命令队列里的记录不对（类型 %2 操作 %3 值 %4）")
+            || queued.controlStep != arp::scada::control_phase::Idle) {
+            return fail(QStringLiteral("%1：命令队列里的记录不对（类型 %2 操作 %3 阶段 %4 值 %5）")
                             .arg(QString::fromUtf8(what))
                             .arg(static_cast<qlonglong>(queued.CONTROLTYPE))
                             .arg(static_cast<qlonglong>(queued.OPERTYPE))
+                            .arg(static_cast<qlonglong>(queued.controlStep))
                             .arg(queued.SETTINGVALUE));
         }
+        m_lastCommand = queued;
+        conclude(arp::scada::control_result::Success);
         return expectOutcome(7600 + index, arp::scada::control_phase::Idle,
                              arp::scada::control_result::Success, what);
     }
@@ -425,12 +430,14 @@ public:
             return false;
         }
         send(kMasterControlSignal, control_phase::Executing);
-        if (!expectQueued(control_phase::Executing, "执行")
-            || !expectOutcome(kMasterControlSignal, control_phase::Executing,
-                              control_result::Success, "执行")) {
+        if (!expectQueued(control_phase::Executing, "执行")) {
             return false;
         }
         conclude(control_result::Success);
+        if (!expectOutcome(kMasterControlSignal, control_phase::Executing,
+                           control_result::Success, "执行")) {
+            return false;
+        }
 
         send(kMasterControlSignal, control_phase::Selected);
         if (!expectQueued(control_phase::Selected, "再次选择")) {
@@ -612,6 +619,158 @@ bool runCheck()
     masterA.stop();
     masterB.stop();
     forward.stop();
+
+    // 7. 单端口多 COMMADDR 路由防串点防误控 + 总召带时标遥信(COT 20)不产生伪 SOE。
+    {
+        arp::front::PortConfig multiCfg;
+        multiCfg.port = arp::front::checkPortFor(2404, 104);
+        multiCfg.kind = arp::front::PortKind::Iec104;
+        multiCfg.commonAddress = 1;
+        multiCfg.controlTimeoutMs = 1500;
+        multiCfg.iec104.giPeriodSec = 0;
+        multiCfg.iec104.ciPeriodSec = 0;
+        multiCfg.iec104.csPeriodSec = 0;
+
+        arp::front::PointBinding p1;
+        p1.role = arp::protocol::RoleDigital;
+        p1.pointId = 1001;
+        p1.deviceAddress = 1;
+        p1.signalId = 9101;
+        multiCfg.points.append(p1);
+        arp::front::PointBinding p2;
+        p2.role = arp::protocol::RoleDigital;
+        p2.pointId = 1001;  // 同 IOA 1001，挂在 COMMADDR=2
+        p2.deviceAddress = 2;
+        p2.signalId = 9102;
+        multiCfg.points.append(p2);
+
+        arp::front::ControlBinding c1;
+        c1.ctrlSignalId = 9201;
+        c1.pointId = 2001;
+        c1.deviceAddress = 1;
+        multiCfg.controls.append(c1);
+        arp::front::ControlBinding c2;
+        c2.ctrlSignalId = 9202;
+        c2.pointId = 2001;  // 同 IOA 2001，挂在 COMMADDR=2
+        c2.deviceAddress = 2;
+        multiCfg.controls.append(c2);
+
+        arp::front::MemoryByteTransport clientSide;
+        arp::front::MemoryByteTransport gwSide;
+        arp::front::MemoryByteTransport::pair(&clientSide, &gwSide);
+
+        arp::protocol::ProtocolName pname;
+        pname.protocolId = 104;
+        pname.protocolName = QStringLiteral("IEC 60870-5-104");
+        pname.realProtocolId = QStringLiteral("IEC104");
+        pname.tagInfo = QStringLiteral("104");
+        arp::protocol::Iec104Session gw(pname);
+        gw.setCommPort(arp::front::checkPortFor(2404, 104));
+        gw.setCommonAddress(1);
+        gw.setControlledStation(true);
+        gw.setTimeSpec(Qt::LocalTime);
+
+        QVector<quint16> giCas;
+        quint16 seenCtrlCa = 0;
+        quint32 seenCtrlIoa = 0;
+        QObject::connect(&gwSide, &arp::front::ByteTransport::bytesReceived,
+                         [&](const QByteArray& bytes) {
+                             const qint64 now =
+                                 static_cast<qint64>(arp::rtdb::RtdbMng::monotonicNowMs());
+                             gw.feed(bytes, now, arp::protocol::NetSideA);
+                             const QVector<QByteArray> out = gw.pullOutgoing();
+                             for (int i = 0; i < out.size(); ++i) {
+                                 gwSide.write(out.at(i));
+                             }
+                             arp::protocol::Iec104Apdu apdu;
+                             while (gw.takeApdu(&apdu)) {
+                                 if (apdu.format != arp::protocol::Iec104FormatI) {
+                                     continue;
+                                 }
+                                 if (apdu.typeId == arp::protocol::C_IC_NA_1 && apdu.cot == 6) {
+                                     giCas.append(apdu.commonAddress);
+                                     arp::protocol::Iec104Object obj;
+                                     obj.pointId = 1001;
+                                     obj.infoByte = apdu.commonAddress == 1 ? 0x01 : 0x00;
+                                     obj.hasTime = true;
+                                     obj.absoluteTime = QDateTime::currentDateTime();
+                                     QByteArray reply;
+                                     if (gw.encodeObjectAt(apdu.commonAddress,
+                                                           arp::protocol::M_SP_TB_1, 20, obj, now,
+                                                           &reply)
+                                         == arp::protocol::SessionOk) {
+                                         gwSide.write(reply);
+                                     }
+                                 } else if (apdu.typeId == arp::protocol::C_SC_NA_1
+                                            && apdu.cot == 6) {
+                                     seenCtrlCa = apdu.commonAddress;
+                                     seenCtrlIoa = apdu.pointId;
+                                     arp::protocol::Iec104Object obj;
+                                     obj.pointId = apdu.pointId;
+                                     obj.infoByte = apdu.infoByte;
+                                     QByteArray reply;
+                                     if (gw.encodeObjectAt(apdu.commonAddress,
+                                                           arp::protocol::C_SC_NA_1, 7, obj, now,
+                                                           &reply)
+                                         == arp::protocol::SessionOk) {
+                                         gwSide.write(reply);
+                                     }
+                                 }
+                             }
+                         });
+
+        // 清空前面步骤残留的 SOE。
+        arp::rtdb::SoeValue staleSoe;
+        while (db.popSoe(&staleSoe)) {
+        }
+
+        arp::front::Iec104PortChannel multiCh(multiCfg, &sink);
+        multiCh.setTransports(&clientSide, nullptr);
+        int ctrl2Result = -1;
+        QObject::connect(&multiCh, &arp::front::PortChannel::controlFinished,
+                         [&ctrl2Result](qint64 id, int, int res) {
+                             if (id == 9202) {
+                                 ctrl2Result = res;
+                             }
+                         });
+        clientSide.open();
+        gwSide.open();
+        if (!multiCh.start(&error)) {
+            return fail(error);
+        }
+        const bool multiOk = pumpUntil(
+            [&]() {
+                arp::rtdb::DigitalValue d1 = arp::rtdb::DigitalValue::empty();
+                arp::rtdb::DigitalValue d2 = arp::rtdb::DigitalValue::empty();
+                return giCas.contains(1) && giCas.contains(2) && db.readYx(9101, &d1)
+                       && db.readYx(9102, &d2) && d1.STATUS == 0 && d2.STATUS == 0
+                       && d1.REALVALUE == 1.0 && d2.REALVALUE == 0.0;
+            },
+            kWaitMs);
+        if (!multiOk) {
+            return fail(QStringLiteral("多 COMMADDR 端口总召或按公共地址分流失败"));
+        }
+        if (db.popSoe(&staleSoe)) {
+            return fail(QStringLiteral("总召 COT 20 返回的带时标遥信不应产生伪 SOE"));
+        }
+        arp::rtdb::CommandValue cmd2 = arp::rtdb::CommandValue::empty();
+        cmd2.CTRLSIGNALID = 9202;
+        cmd2.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+        cmd2.OPERTYPE = arp::scada::oper_type::Close;
+        cmd2.controlStep = arp::scada::control_phase::Idle;
+        multiCh.handleCommand(*multiCh.findControl(9202), cmd2);
+        if (!pumpUntil([&ctrl2Result]() { return ctrl2Result >= 0; }, kWaitMs)
+            || ctrl2Result != arp::scada::control_result::Success || seenCtrlCa != 2
+            || seenCtrlIoa != 2001) {
+            return fail(QStringLiteral("多 COMMADDR 遥控路由到 CA=2 失败（实际 CA=%1 IOA=%2 结果=%3）")
+                            .arg(seenCtrlCa)
+                            .arg(seenCtrlIoa)
+                            .arg(ctrl2Result));
+        }
+        multiCh.stop();
+        arp::front::writeStdout(
+            QStringLiteral("e2e: multi-COMMADDR GI/data/control isolation and GI-no-fake-SOE passed\n"));
+    }
     return true;
 }
 

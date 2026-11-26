@@ -6,6 +6,7 @@
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QtCore/QObject>
+#include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtCore/QVector>
@@ -87,6 +88,8 @@ private:
     struct Link {
         QTcpSocket* socket;
         protocol::Iec104SlaveSession* session;
+        // 本主站连接已通过 SBO 选择的遥控信号集合；未在集合内的 S/E=0 执行按直控（Idle）下发。
+        QSet<qint64> selectedControls;
     };
     // 一次扫描里要上送的变化。
     typedef QVector<protocol::Iec104SlavePoint> PointList;

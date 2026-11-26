@@ -169,6 +169,16 @@ quint8 Iec103Session::commonAddress() const
     return m_commonAddress;
 }
 
+void Iec103Session::setFcb(bool fcb)
+{
+    m_fcb = fcb;
+}
+
+bool Iec103Session::fcb() const
+{
+    return m_fcb;
+}
+
 void Iec103Session::setTimeSpec(Qt::TimeSpec timeSpec)
 {
     m_timeSpec = timeSpec == Qt::LocalTime ? Qt::LocalTime : Qt::UTC;

@@ -1,9 +1,8 @@
 #include "arp/front/session_driver.h"
 
-#include <QtCore/QDateTime>
-
 #include "arp/protocol/dual_net.h"
 #include "arp/protocol/session.h"
+#include "arp/rtdb/rtdb_mng.h"
 
 namespace arp {
 namespace front {
@@ -212,7 +211,8 @@ void SessionDriver::reportSessionError(protocol::SessionError error)
 
 qint64 SessionDriver::nowMs() const
 {
-    return QDateTime::currentMSecsSinceEpoch();
+    // 规约会话 t1/t2/t3、重发和超时判定统一用系统单调时钟，避免校时跳变引起全站误判断链或超时失效。
+    return static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
 }
 
 bool SessionDriver::dualEnabled() const

@@ -313,7 +313,7 @@ bool FrontProcessCheck::writeConfig()
     }
     const QStringList updates = {
         QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"PARANETPORT\" = %1, \"PARANETADDR\" = '%2', "
-                       "\"PARANETADDRB\" = '%2' WHERE \"PORTID\" = 1")
+                       "\"PARANETADDRB\" = '%2', \"RESINFO\" = 'CP56TIMEBASE=UTC' WHERE \"PORTID\" = 1")
             .arg(m_iecA->port())
             .arg(loopback),
         QStringLiteral("UPDATE \"RTUNITINFO\" SET \"PORTA\" = %1, \"PORTB\" = %2 WHERE \"UNITID\" = 1")

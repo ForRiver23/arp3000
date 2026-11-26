@@ -26,7 +26,10 @@ ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* s
     , m_modbusDriver(nullptr)
     , m_pollTimer()
     , m_controlTimer()
-    , m_nextPoint(0)
+    , m_blocks()
+    , m_nextBlock(0)
+    , m_activeBlockIndex(-1)
+    , m_activeBlock()
     , m_pending()
     , m_lastBusMs(0)
     , m_sendTimer()
@@ -43,13 +46,17 @@ ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* s
 
 void ModbusRtuPortChannel::onTraffic(bool, int, const QByteArray&)
 {
-    m_lastBusMs = QDateTime::currentMSecsSinceEpoch();
+    m_lastBusMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
 }
 
 qint64 ModbusRtuPortChannel::silenceLeftMs() const
 {
+    if (m_lastBusMs <= 0) {
+        return 0;
+    }
     const qint64 silence = protocol::modbusRtuSilenceMs(portConfig().port.serial.PARAASYNBAUD);
-    const qint64 left = m_lastBusMs + silence - QDateTime::currentMSecsSinceEpoch();
+    const qint64 left =
+        m_lastBusMs + silence - static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     return left > 0 ? left : 0;
 }
 
@@ -110,6 +117,10 @@ bool ModbusRtuPortChannel::buildSession()
     m_pollTimer.setInterval(pollMs > 0 ? pollMs : kDefaultPollMs);
     m_pollTimer.start();
     m_controlTimer.start();
+    m_blocks = buildModbusReadBlocks(portConfig());
+    m_nextBlock = 0;
+    m_activeBlockIndex = -1;
+    m_activeBlock = ModbusReadBlock();
     m_pending = PendingControl();
     return true;
 }
@@ -126,8 +137,7 @@ void ModbusRtuPortChannel::destroySession()
 
 void ModbusRtuPortChannel::onPollTimer()
 {
-    const QVector<PointBinding>& points = portConfig().points;
-    if (m_modbusDriver == nullptr || points.isEmpty() || m_modbus->hasOutstanding()) {
+    if (m_modbusDriver == nullptr || m_blocks.isEmpty() || m_modbus->hasOutstanding()) {
         return;
     }
     // 排队的写命令先发；线路还没静默满 3.5 个字符时这一轮不发。
@@ -142,28 +152,26 @@ void ModbusRtuPortChannel::onPollTimer()
     if (!m_modbusDriver->sideOpen(protocol::NetSideA) && !m_modbusDriver->sideOpen(protocol::NetSideB)) {
         return;
     }
-    const PointBinding& point = points.at(m_nextPoint % points.size());
-    ++m_nextPoint;
+    const int blkIdx = m_nextBlock % m_blocks.size();
+    ++m_nextBlock;
+    const ModbusReadBlock& blk = m_blocks.at(blkIdx);
+    const PointBinding& first = blk.points.at(0);
 
-    const int unitAddr = point.deviceAddress >= 0 ? point.deviceAddress : portConfig().slaveAddress;
-    const quint8 slave = static_cast<quint8>(unitAddr);
     protocol::ModbusRequest request;
-    protocol::SessionError bound = protocol::SessionRejected;
-    if (point.role == protocol::RoleDigital) {
-        bound = protocol::ModbusRtuSession::bindRead(
-            protocol::ModbusRtuSession::digitalPoint(point.pointId, point.signalId),
-            protocol::ModbusReadDiscreteInputs, slave, 1, &request);
-    } else if (point.role == protocol::RolePower) {
-        bound = protocol::ModbusRtuSession::bindRead(
-            protocol::ModbusRtuSession::powerPoint(point.pointId, point.signalId),
-            protocol::ModbusReadHoldingRegisters, slave, 1, &request);
+    protocol::ModbusPoint pt;
+    if (blk.role == protocol::RoleDigital) {
+        pt = protocol::ModbusRtuSession::digitalPoint(blk.startChannel, first.signalId);
+    } else if (blk.role == protocol::RolePower) {
+        pt = protocol::ModbusRtuSession::powerPoint(blk.startChannel, first.signalId);
     } else {
-        bound = protocol::ModbusRtuSession::bindRead(
-            protocol::ModbusRtuSession::analogPoint(point.pointId, point.signalId),
-            protocol::ModbusReadHoldingRegisters, slave, 1, &request);
+        pt = protocol::ModbusRtuSession::analogPoint(blk.startChannel, first.signalId);
     }
-    if (bound == protocol::SessionOk) {
-        m_modbusDriver->sendRequest(request);
+    const protocol::SessionError bound = protocol::ModbusRtuSession::bindRead(
+        pt, static_cast<protocol::ModbusFunction>(blk.function), blk.slaveAddress, blk.quantity,
+        &request);
+    if (bound == protocol::SessionOk && m_modbusDriver->sendRequest(request)) {
+        m_activeBlockIndex = blkIdx;
+        m_activeBlock = blk;
     }
 }
 
@@ -227,14 +235,16 @@ bool ModbusRtuPortChannel::handleCommand(const ControlBinding& binding,
     m_pending.request = request;
     m_pending.ctrlSignalId = ctrlSignalId;
     m_pending.controlStep = controlStep;
-    m_pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + portConfig().controlTimeoutMs;
+    m_pending.deadlineMs =
+        static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) + portConfig().controlTimeoutMs;
     trySendControl();
     return true;
 }
 
 void ModbusRtuPortChannel::onControlTimer()
 {
-    if (m_pending.active && QDateTime::currentMSecsSinceEpoch() >= m_pending.deadlineMs) {
+    if (m_pending.active
+        && static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) >= m_pending.deadlineMs) {
         // 已发出的写命令超时后必须停止底层重发，防止超时后再次触发设备动作。
         if (m_pending.sent && m_modbus != nullptr) {
             m_modbus->cancelOutstanding();
@@ -263,7 +273,22 @@ void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
         }
         return;
     }
-    applyModbusRead(message);
+    const int idx = m_activeBlockIndex;
+    const ModbusReadBlock blk = m_activeBlock;
+    if (message.signalId != 0) {
+        m_activeBlockIndex = -1;
+    }
+    if (!applyModbusBlockRead(blk, message)) {
+        if (idx >= 0 && idx < m_blocks.size() && m_blocks.at(idx).points.size() > 1) {
+            const QVector<ModbusReadBlock> singles =
+                splitModbusReadBlock(m_blocks.at(idx), portConfig());
+            m_blocks.remove(idx);
+            for (int s = 0; s < singles.size(); ++s) {
+                m_blocks.insert(idx + s, singles.at(s));
+            }
+            m_nextBlock = idx;
+        }
+    }
 }
 
 }  // namespace front

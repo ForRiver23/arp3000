@@ -1,5 +1,7 @@
 #include "arp/protocol/iec61850_session.h"
 
+#include <QtCore/QDateTime>
+
 namespace arp {
 namespace protocol {
 
@@ -73,6 +75,7 @@ void Iec61850ClientSession::resetSide(SideState* side)
     side->phase = AssocDown;
     side->framer.reset();
     side->cotpReassembly.clear();
+    side->maxTpduSize = 1024;
     side->nextInvokeId = 1;
     side->phaseStartedMs = 0;
     side->lastKeepaliveMs = 0;
@@ -112,7 +115,10 @@ void Iec61850ClientSession::queueFrame(int netSide, const QByteArray& tpktFrame)
 void Iec61850ClientSession::sendOsiMms(SideState* side, const QByteArray& mmsPdu)
 {
     const QByteArray spdu = encodeOsiData(mmsPdu);
-    queueFrame(side->netSide, encodeTpkt(encodeCotpDt(spdu, true)));
+    const QVector<QByteArray> frames = encodeSegmentedTpktCotpDt(spdu, side->maxTpduSize);
+    for (int i = 0; i < frames.size(); ++i) {
+        queueFrame(side->netSide, frames.at(i));
+    }
 }
 
 quint32 Iec61850ClientSession::allocInvokeId(SideState* side)
@@ -298,12 +304,26 @@ void Iec61850ClientSession::handleMmsPdu(SideState* side, const QByteArray& mmsP
             ev.report = report;
             m_reports.append(ev);
         } else if (isApplError) {
+            const QString errDetail = QStringLiteral("LastApplError error=%1 addCause=%2")
+                                          .arg(applErr.error)
+                                          .arg(applErr.addCause);
             if (side->pending.kind == ReqControlWrite) {
-                handleControlPendingFailure(
-                    side, applErr.addCause,
-                    QStringLiteral("LastApplError error=%1 addCause=%2")
-                        .arg(applErr.error)
-                        .arg(applErr.addCause));
+                m_recentControl.active = false;
+                handleControlPendingFailure(side, applErr.addCause, errDetail);
+            } else if (m_recentControl.active && m_recentControl.netSide == side->netSide
+                       && !deadlineReached(nowMs, m_recentControl.writtenAtMs,
+                                           m_config.requestTimeoutMs > 0 ? m_config.requestTimeoutMs
+                                                                         : 5000)) {
+                // 增强安全控制下 WriteResponse(ok) 之后到达的 LastApplError：补发否定事件并清除选择态。
+                Iec61850ControlEvent ev;
+                ev.ctrlSignalId = m_recentControl.ctrlSignalId;
+                ev.controlStep = m_recentControl.controlStep;
+                ev.success = false;
+                ev.addCause = applErr.addCause;
+                ev.detail = errDetail;
+                m_recentControl.active = false;
+                m_selection.active = false;
+                m_controlEvents.append(ev);
             } else if (m_selection.active && m_selection.netSide == side->netSide) {
                 m_selection.active = false;
             }
@@ -353,6 +373,9 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
 
     if (req.kind == ReqControlAttr) {
         const quint8 ctlNum = ++m_ctlNumSeq == 0 ? (m_ctlNumSeq = 1) : m_ctlNumSeq;
+        if (req.controlStep == kControlStepSelected) {
+            m_selection.ctlNum = ctlNum;
+        }
         sendControlWrite(side, req.ctrlSignalId, req.controlStep, req.controlFullRef,
                          req.ctlBoolVal, req.ctlValMode, req.numericVal, ctlNum, req.checkBits,
                          req.controlStep == kControlStepCancel, nowMs);
@@ -365,6 +388,11 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
         ev.controlStep = req.controlStep;
         if (resp.writeOk) {
             ev.success = true;
+            m_recentControl.active = true;
+            m_recentControl.ctrlSignalId = req.ctrlSignalId;
+            m_recentControl.controlStep = req.controlStep;
+            m_recentControl.netSide = side->netSide;
+            m_recentControl.writtenAtMs = nowMs;
             if (req.controlStep == kControlStepSelected) {
                 m_selection.active = true;
                 m_selection.ctrlSignalId = req.ctrlSignalId;
@@ -379,6 +407,7 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
             ev.addCause = resp.dataAccessError;
             ev.detail = QStringLiteral("MMS Write DataAccessError=%1").arg(resp.dataAccessError);
             m_selection.active = false;
+            m_recentControl.active = false;
         }
         m_controlEvents.append(ev);
     }
@@ -503,9 +532,11 @@ void Iec61850ClientSession::sendControlWrite(SideState* side, qint64 ctrlSignalI
         m_controlEvents.append(ev);
         return;
     }
+    // 控制报文里的 UtcTime 字段必须为真实墙上 UTC 毫秒，而超时计算沿用调用方传入的单调时钟 nowMs。
+    const qint64 utcWallMs = QDateTime::currentMSecsSinceEpoch();
     const QByteArray payload = encodeMmsControlStruct(
         ctlBoolVal, ctlValMode, numericVal, 2 /* station-control */, QByteArray("arp3000"), ctlNum,
-        nowMs, false, checkBits, isCancel);
+        utcWallMs, false, checkBits, isCancel);
     const quint32 inv = allocInvokeId(side);
     side->pending = PendingReq();
     side->pending.kind = ReqControlWrite;
@@ -568,12 +599,24 @@ bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& m
         return true;
     }
 
-    // SBOw 模式：选择写 $SBOw，执行改写为 $Oper，撤销改写为 $Cancel。
+    // SBOw 模式：选择写 $SBOw，执行改写为 $Oper（必须已有效选择），撤销改写为 $Cancel。
     QString targetRef;
     bool isCancel = false;
     if (controlStep == kControlStepSelected) {
         targetRef = rewriteControlVarName(mmsVarName, QStringLiteral("SBOw"));
-    } else if (controlStep == kControlStepExecuting || controlStep == kControlStepIdle) {
+    } else if (controlStep == kControlStepExecuting) {
+        if (!m_selection.active || m_selection.ctrlSignalId != ctrlSignalId) {
+            Iec61850ControlEvent ev;
+            ev.ctrlSignalId = ctrlSignalId;
+            ev.controlStep = controlStep;
+            ev.success = false;
+            ev.addCause = -3;
+            ev.detail = QStringLiteral("SBOw 控制未选择或选择已失效");
+            m_controlEvents.append(ev);
+            return true;
+        }
+        targetRef = rewriteControlVarName(mmsVarName, QStringLiteral("Oper"));
+    } else if (controlStep == kControlStepIdle) {
         targetRef = rewriteControlVarName(mmsVarName, QStringLiteral("Oper"));
     } else if (controlStep == kControlStepCancel) {
         targetRef = rewriteControlVarName(mmsVarName, QStringLiteral("Cancel"));
@@ -604,10 +647,12 @@ bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& m
         return true;
     }
 
-    const quint8 ctlNum =
-        (controlStep == kControlStepExecuting && m_selection.active)
-            ? m_selection.ctlNum
-            : (++m_ctlNumSeq == 0 ? (m_ctlNumSeq = 1) : m_ctlNumSeq);
+    const bool reuseSelectedCtlNum =
+        (controlStep == kControlStepExecuting || controlStep == kControlStepCancel)
+        && m_selection.active && m_selection.ctrlSignalId == ctrlSignalId;
+    const quint8 ctlNum = reuseSelectedCtlNum
+                              ? m_selection.ctlNum
+                              : (++m_ctlNumSeq == 0 ? (m_ctlNumSeq = 1) : m_ctlNumSeq);
     if (controlStep == kControlStepSelected) {
         m_selection.ctlNum = ctlNum;
     }
@@ -634,11 +679,16 @@ SessionError Iec61850ClientSession::feed(const QByteArray& bytes, qint64 nowMs, 
         }
         if (cotp.type == CotpCc) {
             if (side->phase == AssocWaitCotpCc) {
+                side->maxTpduSize = cotp.tpduSize > 0 ? cotp.tpduSize : 1024;
                 side->phase = AssocWaitAssociate;
                 side->phaseStartedMs = nowMs;
                 const QByteArray aarqSpdu =
                     encodeOsiAssociateRequest(m_config.osi, encodeMmsInitiateRequest());
-                queueFrame(side->netSide, encodeTpkt(encodeCotpDt(aarqSpdu, true)));
+                const QVector<QByteArray> frames =
+                    encodeSegmentedTpktCotpDt(aarqSpdu, side->maxTpduSize);
+                for (int i = 0; i < frames.size(); ++i) {
+                    queueFrame(side->netSide, frames.at(i));
+                }
             }
         } else if (cotp.type == CotpDr) {
             failSide(side, nowMs);

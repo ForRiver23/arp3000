@@ -337,54 +337,81 @@ PortConfig syntheticIec61850PortOf(const config::ConfigSnapshot &snapshot,
     return config;
 }
 
-PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const QVector<int> &unitPorts,
-                        int portIndex)
+QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
+                                  const QVector<int> &unitPorts, int portIndex, int timeoutMs)
 {
     const acquire::CFGCOMMPORT &row = snapshot.ports.at(portIndex).row;
-    PortConfig config;
-    config.port = commPortLinkOf(row);
-    config.kind = portKindOf(row.PORTPROTOCOLID);
-    config.deviceName = row.PORTNAME;
-    config.binding = kNoBinding;
+    PortConfig base;
+    base.port = commPortLinkOf(row);
+    base.kind = portKindOf(row.PORTPROTOCOLID);
+    base.deviceName = row.PORTNAME;
+    base.binding = kNoBinding;
+    base.controlTimeoutMs = timeoutMs;
     // 规约参数先取库里端口的保留信息列（RESINFO 的「键=值」），本机 front.ini 的同名键随后覆盖。
     const QHash<QString, QString> resInfo = config::resInfoValues(row.RESINFO);
-    applyIec104Keys(resInfo, &config.iec104);
+    applyIec104Keys(resInfo, &base.iec104);
     // Modbus 应答超时与重发次数：库里没有对应的列，缺省按规约和波特率算，RESINFO 的键覆盖
     // （用户 2026-11-23「修modebus」）。
-    config.timeout = modbusTimeoutConfig(config.kind, config.port.serial.PARAASYNBAUD);
-    applyModbusTimeoutKeys(resInfo, &config);
+    base.timeout = modbusTimeoutConfig(base.kind, base.port.serial.PARAASYNBAUD);
+    applyModbusTimeoutKeys(resInfo, &base);
     const QVector<const config::ConfigRow<RTUNITINFO> *> units =
         unitsOfPort(snapshot, unitPorts, portIndex);
+    QVector<PortConfig> out;
     if (units.isEmpty()) {
-        return config;
+        out.append(base);
+        return out;
     }
-    const RTUNITINFO &primary = units.at(0)->row;
-    config.binding = bindingOf(primary);
-    config.commonAddress = static_cast<int>(primary.COMMADDR);
-    config.slaveAddress = static_cast<int>(primary.COMMADDR);
+    // IEC 61850 每台装置都是独立 MMS 关联：同一逻辑端口下挂多台 61850 装置时，为每台拆出独立通道，
+    // 第 1 台沿用原 PORTID，第 2 台起用 -UNITID（与未挂端口的合成通道一致），避免静默丢弃第 2 台起装置。
+    if (base.kind == PortKind::Iec61850) {
+        for (int u = 0; u < units.size(); ++u) {
+            const config::ConfigRow<RTUNITINFO> &unitItem = *units.at(u);
+            const RTUNITINFO &unit = unitItem.row;
+            PortConfig cfg = base;
+            if (u > 0) {
+                cfg.port.PORTID = -unit.UNITID;
+                cfg.port.PORTLOGICID = -unit.UNITID;
+                if (!unitItem.isNull(QStringLiteral("POWERON")) && unit.POWERON == 0) {
+                    cfg.port.IFOPENED = 0;
+                }
+            }
+            cfg.binding = bindingOf(unit);
+            cfg.commonAddress = static_cast<int>(unit.COMMADDR);
+            cfg.slaveAddress = static_cast<int>(unit.COMMADDR);
+            if (u > 0 || cfg.port.net.PARANETPORT <= 0) {
+                cfg.port.net.PARANETPORT =
+                    unit.PORTA > 0 ? static_cast<int>(unit.PORTA)
+                                   : (base.port.net.PARANETPORT > 0 ? base.port.net.PARANETPORT
+                                                                    : 102);
+            }
+            if (!unit.IPA.trimmed().isEmpty() && (u > 0 || cfg.port.net.PARANETADDR.isEmpty())) {
+                cfg.port.net.PARANETADDR = unit.IPA.trimmed();
+            }
+            if (!unit.IPB.trimmed().isEmpty() && (u > 0 || cfg.port.net.PARANETADDRB.isEmpty())) {
+                cfg.port.net.PARANETADDRB = unit.IPB.trimmed();
+            }
+            if (cfg.binding.portA <= 0) {
+                cfg.binding.portA = cfg.port.net.PARANETPORT;
+            }
+            if (cfg.binding.portB <= 0) {
+                cfg.binding.portB = cfg.binding.portA;
+            }
+            appendUnitPointsAndControls(snapshot, unit, PortKind::Iec61850, &cfg);
+            populateIec61850Unit(snapshot, unit, resInfo, &cfg);
+            out.append(cfg);
+        }
+        return out;
+    }
 
+    const RTUNITINFO &primary = units.at(0)->row;
+    base.binding = bindingOf(primary);
+    base.commonAddress = static_cast<int>(primary.COMMADDR);
+    base.slaveAddress = static_cast<int>(primary.COMMADDR);
     for (int u = 0; u < units.size(); ++u) {
-        appendUnitPointsAndControls(snapshot, units.at(u)->row, config.kind, &config);
+        appendUnitPointsAndControls(snapshot, units.at(u)->row, base.kind, &base);
     }
-    if (config.kind == PortKind::Iec61850) {
-        if (config.port.net.PARANETPORT <= 0) {
-            config.port.net.PARANETPORT = primary.PORTA > 0 ? static_cast<int>(primary.PORTA) : 102;
-        }
-        if (config.port.net.PARANETADDR.isEmpty()) {
-            config.port.net.PARANETADDR = primary.IPA.trimmed();
-        }
-        if (config.port.net.PARANETADDRB.isEmpty()) {
-            config.port.net.PARANETADDRB = primary.IPB.trimmed();
-        }
-        if (config.binding.portA <= 0) {
-            config.binding.portA = config.port.net.PARANETPORT;
-        }
-        if (config.binding.portB <= 0) {
-            config.binding.portB = config.binding.portA;
-        }
-        populateIec61850Unit(snapshot, primary, resInfo, &config);
-    }
-    return config;
+    out.append(base);
+    return out;
 }
 
 }  // namespace
@@ -437,10 +464,12 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
             && item.row.PORTUSAGE == protocol::CommPortUsageMonitoring) {
             continue;
         }
-        result.append(portConfigOf(snapshot, unitPorts, i));
-        result.last().controlTimeoutMs = timeoutMs;
-        if (result.last().kind == PortKind::Iec61850 && result.last().iec61850.unitId > 0) {
-            mountedIec61850Units.insert(result.last().iec61850.unitId);
+        const QVector<PortConfig> built = portConfigsOf(snapshot, unitPorts, i, timeoutMs);
+        for (int b = 0; b < built.size(); ++b) {
+            result.append(built.at(b));
+            if (built.at(b).kind == PortKind::Iec61850 && built.at(b).iec61850.unitId > 0) {
+                mountedIec61850Units.insert(built.at(b).iec61850.unitId);
+            }
         }
     }
     // NS3000-S 61850 装置无需挂接 CFGCOMMPORT：对未挂端口且型号 UNITTYPE=6（或 PROTOCOL=61850）的

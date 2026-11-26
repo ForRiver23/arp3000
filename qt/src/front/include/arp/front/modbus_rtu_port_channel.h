@@ -63,9 +63,12 @@ private:
     ModbusRtuFrontDriver* m_modbusDriver;
     QTimer m_pollTimer;
     QTimer m_controlTimer;
-    int m_nextPoint;
+    QVector<ModbusReadBlock> m_blocks;
+    int m_nextBlock;
+    int m_activeBlockIndex;
+    ModbusReadBlock m_activeBlock;
     PendingControl m_pending;
-    // 最近一次收发字节的时刻（毫秒），帧间静默从这里算。
+    // 最近一次收发字节的时刻（单调时钟毫秒），帧间静默从这里算。
     qint64 m_lastBusMs;
     QTimer m_sendTimer;
 };

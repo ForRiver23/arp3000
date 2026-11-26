@@ -123,6 +123,7 @@ void TcpServerTransport::onNewConnection()
         }
         socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
         socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+        socket->setReadBufferSize(512 * 1024);
         const bool replacing = m_socket != nullptr;
         dropSocket();
         if (replacing) {

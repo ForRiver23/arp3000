@@ -9,6 +9,7 @@
 #include "arp/front/modbus_rtu_port_channel.h"
 #include "arp/front/port_config.h"
 #include "arp/front/rtdb_sink.h"
+#include "arp/protocol/modbus_rtu_session.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "sim_peer.h"
 
@@ -16,6 +17,8 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
 
+#include <cmath>
+#include <cstring>
 #include <functional>
 
 namespace {
@@ -257,6 +260,119 @@ bool runDualCheck()
     return true;
 }
 
+bool runBlockDecodeCheck()
+{
+    arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+    arp::front::PortConfig cfg = rtuPortConfig();
+    cfg.points.clear();
+    cfg.modbusDigitalFunction = arp::protocol::ModbusReadCoils;           // FC01
+    cfg.modbusAnalogFunction = arp::protocol::ModbusReadInputRegisters;   // FC04
+    cfg.modbusBlockRead = true;
+
+    // 连续 3 个输入寄存器：0 为 INT16(-123)，1..2 为低字在前 FLOAT32(36.75)，应合并为单条 quantity=3 块读。
+    arp::front::PointBinding pInt16;
+    pInt16.role = arp::protocol::RoleAnalog;
+    pInt16.pointId = 0;
+    pInt16.signalId = 5101;
+    pInt16.modbusDataType = arp::front::ModbusDataType::Int16;
+    cfg.points.append(pInt16);
+
+    arp::front::PointBinding pFloat32;
+    pFloat32.role = arp::protocol::RoleAnalog;
+    pFloat32.pointId = 1;
+    pFloat32.signalId = 5102;
+    pFloat32.modbusDataType = arp::front::ModbusDataType::Float32;
+    pFloat32.modbusWordSwap = 1;  // 低字在前（CD AB）
+    cfg.points.append(pFloat32);
+
+    // 连续 2 个线圈：10、11，应合并为单条 FC01 quantity=2 块读。
+    arp::front::PointBinding pCoil0;
+    pCoil0.role = arp::protocol::RoleDigital;
+    pCoil0.pointId = 10;
+    pCoil0.signalId = 4101;
+    cfg.points.append(pCoil0);
+    arp::front::PointBinding pCoil1;
+    pCoil1.role = arp::protocol::RoleDigital;
+    pCoil1.pointId = 11;
+    pCoil1.signalId = 4102;
+    cfg.points.append(pCoil1);
+
+    arp::front::MemoryByteTransport sideA;
+    arp::front::MemoryByteTransport sideB;
+    arp::front::MemoryByteTransport::pair(&sideA, &sideB);
+
+    bool sawRegBlock3 = false;
+    bool sawCoilBlock2 = false;
+    QObject::connect(&sideB, &arp::front::ByteTransport::bytesReceived, [&](const QByteArray &bytes) {
+        arp::protocol::ModbusMessage req;
+        if (arp::protocol::ModbusRtuSession::decodeFrame(bytes, false, 0, &req)
+            != arp::protocol::SessionOk) {
+            return;
+        }
+        arp::protocol::ModbusMessage resp;
+        resp.isResponse = true;
+        resp.slaveAddress = req.slaveAddress;
+        resp.function = req.function;
+        resp.channel = req.channel;
+        resp.quantity = req.quantity;
+        if (req.function == arp::protocol::ModbusReadInputRegisters && req.channel == 0
+            && req.quantity == 3) {
+            sawRegBlock3 = true;
+            const quint16 r0 = static_cast<quint16>(static_cast<qint16>(-123));
+            const float fv = 36.75f;
+            quint32 raw = 0;
+            std::memcpy(&raw, &fv, sizeof(raw));
+            const quint16 hi = static_cast<quint16>((raw >> 16) & 0xFFFF);
+            const quint16 lo = static_cast<quint16>(raw & 0xFFFF);
+            // 低字在前：reg[1]=lo, reg[2]=hi
+            resp.registers << r0 << lo << hi;
+        } else if (req.function == arp::protocol::ModbusReadCoils && req.channel == 10
+                   && req.quantity == 2) {
+            sawCoilBlock2 = true;
+            resp.coils << static_cast<quint8>(1) << static_cast<quint8>(0);
+        } else {
+            resp.exception = true;
+            resp.exceptionCode = 2;
+        }
+        QByteArray out;
+        if (arp::protocol::ModbusRtuSession::encodeResponse(resp, &out)
+            == arp::protocol::SessionOk) {
+            sideB.write(out);
+        }
+    });
+
+    arp::front::RtdbSink sink(&db);
+    arp::front::ModbusRtuPortChannel channel(cfg, &sink);
+    channel.setTransports(&sideA, nullptr);
+    sideA.open();
+    sideB.open();
+    QString error;
+    if (!channel.start(&error)) {
+        arp::front::writeErrorLine(kSerialCheckName, error);
+        return false;
+    }
+    const bool ok = pumpUntil(
+        [&]() {
+            arp::rtdb::AnalogValue a0 = arp::rtdb::AnalogValue::empty();
+            arp::rtdb::AnalogValue a1 = arp::rtdb::AnalogValue::empty();
+            arp::rtdb::DigitalValue d0 = arp::rtdb::DigitalValue::empty();
+            arp::rtdb::DigitalValue d1 = arp::rtdb::DigitalValue::empty();
+            return sawRegBlock3 && sawCoilBlock2 && db.readYc(5101, &a0) && db.readYc(5102, &a1)
+                   && db.readYx(4101, &d0) && db.readYx(4102, &d1) && a0.STATUS == 0
+                   && a1.STATUS == 0 && d0.STATUS == 0 && d1.STATUS == 0
+                   && a0.REALVALUE == -123.0 && std::fabs(a1.REALVALUE - 36.75) < 1e-4
+                   && d0.REALVALUE == 1.0 && d1.REALVALUE == 0.0;
+        },
+        kWaitMs);
+    channel.stop();
+    if (!ok) {
+        return fail("Modbus 连续块读（FC01/FC04 + INT16/FLOAT32 字序交换）失败");
+    }
+    arp::front::writeStdout(
+        QStringLiteral("serial block: FC04 qty=3 (INT16=-123, swapped FLOAT32=36.75) & FC01 qty=2 passed\n"));
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -273,6 +389,9 @@ int main(int argc, char *argv[])
     if (!runDualCheck()) {
         return 1;
     }
-    arp::front::writeStdout(QStringLiteral("PASS: front serial check (Modbus RTU over memory transport, timeout, rebuild and dual serial switch)\n"));
+    if (!runBlockDecodeCheck()) {
+        return 1;
+    }
+    arp::front::writeStdout(QStringLiteral("PASS: front serial check (Modbus RTU over memory transport, timeout, rebuild, dual serial switch and block read)\n"));
     return 0;
 }

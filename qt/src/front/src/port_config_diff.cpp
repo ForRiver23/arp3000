@@ -45,7 +45,9 @@ QByteArray portConfigFingerprint(const PortConfig& config)
         const PointBinding& point = config.points.at(i);
         out << qint32(point.role) << qint32(point.pointId) << point.signalId
             << qint32(point.deviceAddress) << point.soeTransfer << qint32(point.analogForm)
-            << point.fullScale << point.scaleFactor << point.ycDeadband;
+            << point.fullScale << point.scaleFactor << point.ycDeadband
+            << qint32(point.modbusFunction) << qint32(point.modbusDataType)
+            << qint32(point.modbusWordSwap);
     }
     out << qint32(config.controls.size());
     for (int i = 0; i < config.controls.size(); ++i) {
@@ -66,7 +68,9 @@ QByteArray portConfigFingerprint(const PortConfig& config)
         << config.allowedMasterIps << config.controlEnableYxId
         << qint32(config.controlEnableYxState) << qint32(config.yxAddrBase)
         << qint32(config.ycAddrBase) << qint32(config.ymAddrBase) << qint32(config.ykAddrBase)
-        << config.forwardSubstituted << config.channelName;
+        << config.forwardSubstituted << config.channelName
+        << qint32(config.modbusDigitalFunction) << qint32(config.modbusAnalogFunction)
+        << qint32(config.modbusAnalogType) << config.modbusWordSwap << config.modbusBlockRead;
     const Iec61850UnitConfig& u61850 = config.iec61850;
     out << u61850.unitId << u61850.modelId << u61850.iedName << u61850.serverName
         << qint32(u61850.aRcbNo) << qint32(u61850.bRcbNo) << qint32(u61850.keepaliveIntervalMs)

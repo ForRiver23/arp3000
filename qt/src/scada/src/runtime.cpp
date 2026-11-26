@@ -256,6 +256,7 @@ public:
     RtControl control(qint64 id) const;
     HtOperationLog select(const ControlCommand& command);
     HtOperationLog execute(const ControlCommand& command);
+    HtOperationLog directExecute(const ControlCommand& command);
     HtOperationLog cancel(const ControlCommand& command);
     HtOperationLog confirm(qint64 id, bool deviceOk);
     int controlPhase(qint64 id) const;
@@ -1275,6 +1276,51 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
     return withNote(makeOper(&it.value(), command, true, ctrlText("执行已下发"), when), note);
 }
 
+HtOperationLog ScadaRuntime::Private::directExecute(const ControlCommand& command)
+{
+    const qint64 when = nowMs();
+    HtOperationLog expired;
+    if (takeExpired(command.CTRLSIGNALID, when, &expired)) {
+        return expired;
+    }
+    auto it = controlRows.find(command.CTRLSIGNALID);
+    if (command.CTRLSIGNALID <= 0 || it == controlRows.end()) {
+        return makeOper(0, command, false, ctrlText("信号不存在"), when);
+    }
+    if (sessions.contains(command.CTRLSIGNALID)) {
+        return makeOper(&it.value(), command, false, ctrlText("已在选择或执行"), when);
+    }
+    QString detail;
+    QString note;
+    const QString reason = rejectReason(it.value(), command, &detail, &note);
+    if (!reason.isEmpty()) {
+        return rejectOper(it.value(), command, reason, detail, when);
+    }
+    Session session;
+    session.CTRLSIGNALID = command.CTRLSIGNALID;
+    session.CTRLSIGNAME = it.value().CTRLSIGNALNAME;
+    session.CTRLTYPE = it.value().CONTROLTYPE;
+    session.OPERTYPE = command.OPERTYPE;
+    session.OPERVALUE = command.hasOperValue ? command.OPERVALUE : it.value().SETTINGVALUE;
+    session.phase = control_phase::Executing;
+    session.deadlineMs = when + operTimeoutMs();
+    session.OPERATORNAME = command.OPERATORNAME;
+    session.SUPERVISORNAME = command.SUPERVISORNAME;
+    session.ticketId = command.ticketId;
+    session.ticketItem = command.ticketItem;
+    session.requestId = command.requestId;
+    session.source = normalizedSource(command.source);
+    session.sourceChannel = command.sourceChannel;
+    session.sourceName = command.sourceName;
+    sessions.insert(command.CTRLSIGNALID, session);
+    it.value().OPERTYPE = command.OPERTYPE;
+    if (command.hasOperValue) {
+        it.value().SETTINGVALUE = command.OPERVALUE;
+    }
+    reschedule();
+    return withNote(makeOper(&it.value(), command, true, ctrlText("直接执行已下发"), when), note);
+}
+
 HtOperationLog ScadaRuntime::Private::cancel(const ControlCommand& command)
 {
     const qint64 when = nowMs();
@@ -1617,6 +1663,11 @@ HtOperationLog ScadaRuntime::select(const ControlCommand& command)
 HtOperationLog ScadaRuntime::execute(const ControlCommand& command)
 {
     return d_->execute(command);
+}
+
+HtOperationLog ScadaRuntime::directExecute(const ControlCommand& command)
+{
+    return d_->directExecute(command);
 }
 
 HtOperationLog ScadaRuntime::cancel(const ControlCommand& command)

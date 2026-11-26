@@ -175,6 +175,26 @@ QByteArray encodeTpkt(const QByteArray& cotpPayload)
     return out;
 }
 
+QVector<QByteArray> encodeSegmentedTpktCotpDt(const QByteArray& spduPayload, int maxTpduSize)
+{
+    // RFC 1006 单 TPKT 帧长度字段为 16 位无符号数（上限 65535），扣除 4 字节 TPKT 头与 3 字节 COTP DT 头。
+    const int clampedTpdu = qBound(128, maxTpduSize > 0 ? maxTpduSize : 1024, 65528);
+    const int maxChunk = clampedTpdu - 3;
+    QVector<QByteArray> frames;
+    if (spduPayload.isEmpty()) {
+        frames.append(encodeTpkt(encodeCotpDt(spduPayload, true)));
+        return frames;
+    }
+    int offset = 0;
+    while (offset < spduPayload.size()) {
+        const int chunkLen = qMin(maxChunk, spduPayload.size() - offset);
+        const bool eot = (offset + chunkLen) >= spduPayload.size();
+        frames.append(encodeTpkt(encodeCotpDt(spduPayload.mid(offset, chunkLen), eot)));
+        offset += chunkLen;
+    }
+    return frames;
+}
+
 OsiTpktFramer::OsiTpktFramer()
 {
 }
@@ -309,26 +329,31 @@ bool decodeCotp(const QByteArray& tpktPayload, CotpPdu* out)
         return false;
     }
     const quint8 code = static_cast<quint8>(tpktPayload.at(1)) & 0xF0;
-    if (code == CotpCr) {
+    if (code == CotpCr || code == CotpCc) {
         if (headerLen < 7) {
             return false;
         }
-        out->type = CotpCr;
+        out->type = code == CotpCr ? CotpCr : CotpCc;
         out->dstRef = static_cast<quint16>((static_cast<quint8>(tpktPayload.at(2)) << 8)
                                            | static_cast<quint8>(tpktPayload.at(3)));
         out->srcRef = static_cast<quint16>((static_cast<quint8>(tpktPayload.at(4)) << 8)
                                            | static_cast<quint8>(tpktPayload.at(5)));
-        return true;
-    }
-    if (code == CotpCc) {
-        if (headerLen < 7) {
-            return false;
+        // 解析可选参数 0xC0（TPDU-size，按 ISO 8073 为 2^val 字节，val=7..13 对应 128..8192）。
+        int pos = 7;
+        while (pos + 2 <= headerLen) {
+            const quint8 pCode = static_cast<quint8>(tpktPayload.at(pos++));
+            const int pLen = static_cast<quint8>(tpktPayload.at(pos++));
+            if (pos + pLen > headerLen) {
+                break;
+            }
+            if (pCode == 0xC0 && pLen == 1) {
+                const int exp = static_cast<quint8>(tpktPayload.at(pos));
+                if (exp >= 7 && exp <= 13) {
+                    out->tpduSize = 1 << exp;
+                }
+            }
+            pos += pLen;
         }
-        out->type = CotpCc;
-        out->dstRef = static_cast<quint16>((static_cast<quint8>(tpktPayload.at(2)) << 8)
-                                           | static_cast<quint8>(tpktPayload.at(3)));
-        out->srcRef = static_cast<quint16>((static_cast<quint8>(tpktPayload.at(4)) << 8)
-                                           | static_cast<quint8>(tpktPayload.at(5)));
         return true;
     }
     if (code == CotpDr) {

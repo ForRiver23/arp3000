@@ -65,11 +65,9 @@ Iec103PortChannel::Iec103PortChannel(const PortConfig& config, RtdbSink* sink, Q
     , m_iec103Driver(nullptr)
     , m_pollTimer()
     , m_controlTimer()
-    , m_resetSent(false)
-    , m_giSent(false)
-    , m_class1Pending(false)
-    , m_nextGiMs(0)
-    , m_nextCsMs(0)
+    , m_units()
+    , m_activeUnitIndex(0)
+    , m_nextUnitCursor(0)
     , m_pending()
     , m_nextRii(1)
 {
@@ -82,6 +80,48 @@ Iec103PortChannel::Iec103PortChannel(const PortConfig& config, RtdbSink* sink, Q
 Iec103PortChannel::~Iec103PortChannel()
 {
     destroySession();
+}
+
+int Iec103PortChannel::findUnitIndex(quint8 addr) const
+{
+    for (int i = 0; i < m_units.size(); ++i) {
+        if (m_units.at(i).addr == addr) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void Iec103PortChannel::initUnits()
+{
+    m_units.clear();
+    const auto addUnit = [this](int addr) {
+        if (addr < 0 || addr > 254) {
+            return;
+        }
+        const quint8 uAddr = static_cast<quint8>(addr);
+        if (findUnitIndex(uAddr) >= 0) {
+            return;
+        }
+        UnitState u;
+        u.addr = uAddr;
+        m_units.append(u);
+    };
+    addUnit(portConfig().slaveAddress);
+    addUnit(portConfig().commonAddress);
+    for (int i = 0; i < portConfig().points.size(); ++i) {
+        addUnit(portConfig().points.at(i).deviceAddress);
+    }
+    for (int i = 0; i < portConfig().controls.size(); ++i) {
+        addUnit(portConfig().controls.at(i).deviceAddress);
+    }
+    if (m_units.isEmpty()) {
+        UnitState fallback;
+        fallback.addr = static_cast<quint8>(portConfig().slaveAddress);
+        m_units.append(fallback);
+    }
+    m_activeUnitIndex = 0;
+    m_nextUnitCursor = 0;
 }
 
 bool Iec103PortChannel::buildSession()
@@ -97,9 +137,10 @@ bool Iec103PortChannel::buildSession()
     name.realProtocolId = QString::fromLatin1("IEC103");
     name.tagInfo = QString::fromLatin1("103");
 
+    initUnits();
     m_iec103 = new protocol::Iec103Session(name);
-    m_iec103->setLinkAddress(static_cast<quint8>(portConfig().slaveAddress));
-    m_iec103->setCommonAddress(static_cast<quint8>(portConfig().commonAddress));
+    m_iec103->setLinkAddress(m_units.at(0).addr);
+    m_iec103->setCommonAddress(m_units.at(0).addr);
     m_iec103->setCommPort(portConfig().port);
     m_iec103->setTimeoutConfig(portConfig().timeout);
     m_iec103->setTimeSpec(portConfig().iec104.cp56Local ? Qt::LocalTime : Qt::UTC);
@@ -117,10 +158,6 @@ bool Iec103PortChannel::buildSession()
     m_pollTimer.setInterval(pollMs > 0 ? pollMs : kDefaultPollMs);
     m_pollTimer.start();
     m_controlTimer.start();
-    m_resetSent = false;
-    m_giSent = false;
-    m_class1Pending = false;
-    m_nextCsMs = 0;
     m_pending = PendingControl();
     return true;
 }
@@ -153,7 +190,10 @@ bool Iec103PortChannel::handleCommand(const ControlBinding& binding,
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
         return true;
     }
-    if (m_pending.active || !m_resetSent) {
+    const quint8 targetAddr = static_cast<quint8>(
+        binding.deviceAddress >= 0 ? binding.deviceAddress : portConfig().slaveAddress);
+    const int unitIdx = findUnitIndex(targetAddr);
+    if (m_pending.active || unitIdx < 0 || !m_units.at(unitIdx).resetSent) {
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
@@ -168,19 +208,22 @@ bool Iec103PortChannel::handleCommand(const ControlBinding& binding,
     m_pending.sent = false;
     m_pending.ctrlSignalId = ctrlSignalId;
     m_pending.controlStep = controlStep;
+    m_pending.unitAddress = targetAddr;
     m_pending.fun = fun;
     m_pending.inf = inf;
     m_pending.dco = command.OPERTYPE == arp::scada::oper_type::Close ? 2 : 1;
     m_pending.rii = m_nextRii;
     m_nextRii = static_cast<quint8>(m_nextRii == 255 ? 1 : m_nextRii + 1);
-    m_pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + portConfig().controlTimeoutMs;
+    m_pending.deadlineMs =
+        static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) + portConfig().controlTimeoutMs;
     QTimer::singleShot(0, this, SLOT(onPollTimer()));
     return true;
 }
 
 void Iec103PortChannel::onControlTimer()
 {
-    if (m_pending.active && QDateTime::currentMSecsSinceEpoch() >= m_pending.deadlineMs) {
+    if (m_pending.active
+        && static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) >= m_pending.deadlineMs) {
         if (m_pending.sent && m_iec103 != nullptr) {
             m_iec103->cancelOutstanding();
         }
@@ -197,52 +240,91 @@ void Iec103PortChannel::finishControl(int result)
 
 void Iec103PortChannel::onPollTimer()
 {
-    if (m_iec103Driver == nullptr || m_iec103->hasOutstanding()) {
+    if (m_iec103Driver == nullptr || m_iec103->hasOutstanding() || m_units.isEmpty()) {
         return;
     }
     // 任一侧连上就可以轮询，会话按双网语义选择发送侧。
     if (!m_iec103Driver->sideOpen(protocol::NetSideA) && !m_iec103Driver->sideOpen(protocol::NetSideB)) {
         return;
     }
-    // 每次只发一条请求，等它被应答或超时后再发下一条：复位、总召唤、排队命令、周期对时、分类数据召唤。
-    if (!m_resetSent) {
-        m_resetSent = m_iec103Driver->sendResetLink();
+    if (m_activeUnitIndex >= 0 && m_activeUnitIndex < m_units.size()) {
+        m_units[m_activeUnitIndex].fcb = m_iec103->fcb();
+    }
+
+    int chosen = -1;
+    if (m_pending.active && !m_pending.sent) {
+        chosen = findUnitIndex(m_pending.unitAddress);
+    }
+    if (chosen < 0 && m_activeUnitIndex >= 0 && m_activeUnitIndex < m_units.size()
+        && m_units.at(m_activeUnitIndex).class1Pending) {
+        chosen = m_activeUnitIndex;
+    }
+    if (chosen < 0) {
+        for (int i = 0; i < m_units.size(); ++i) {
+            if (m_units.at(i).class1Pending) {
+                chosen = i;
+                break;
+            }
+        }
+    }
+    if (chosen < 0) {
+        chosen = m_nextUnitCursor % m_units.size();
+        m_nextUnitCursor = (chosen + 1) % m_units.size();
+    }
+
+    UnitState& u = m_units[chosen];
+    m_activeUnitIndex = chosen;
+    m_iec103->setLinkAddress(u.addr);
+    m_iec103->setCommonAddress(u.addr);
+    m_iec103->setFcb(u.fcb);
+
+    // 每次只发一条请求，等它被应答或超时后再发下一条：复位、排队命令、总召唤、周期对时、分类数据召唤。
+    if (!u.resetSent) {
+        u.resetSent = m_iec103Driver->sendResetLink();
+        u.fcb = m_iec103->fcb();
         return;
     }
-    if (m_pending.active && !m_pending.sent) {
+    if (m_pending.active && !m_pending.sent && m_pending.unitAddress == u.addr) {
         if (!m_iec103Driver->sendGeneralCommand(m_pending.fun, m_pending.inf, m_pending.dco,
                                                 m_pending.rii)) {
             finishControl(arp::scada::control_result::Rejected);
             return;
         }
         m_pending.sent = true;
+        u.fcb = m_iec103->fcb();
         return;
     }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (!m_giSent || (m_nextGiMs > 0 && now >= m_nextGiMs && !m_class1Pending)) {
-        m_giSent = m_iec103Driver->sendGeneralInterrogation(kGiScn);
-        if (m_giSent) {
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    if (!u.giSent || (u.nextGiMs > 0 && nowMono >= u.nextGiMs && !u.class1Pending)) {
+        u.giSent = m_iec103Driver->sendGeneralInterrogation(kGiScn);
+        if (u.giSent) {
             const qint64 periodMs =
                 static_cast<qint64>(iec104GiPeriodSec(portConfig().iec104, false)) * 1000;
-            m_nextGiMs = periodMs > 0 ? now + periodMs : 0;
+            u.nextGiMs = periodMs > 0 ? nowMono + periodMs : 0;
         }
+        u.fcb = m_iec103->fcb();
         return;
     }
     const int csSec = portConfig().iec104.csPeriodSec;
-    if (csSec > 0 && !m_class1Pending && (m_nextCsMs == 0 || now >= m_nextCsMs)) {
+    if (csSec > 0 && !u.class1Pending && (u.nextCsMs == 0 || nowMono >= u.nextCsMs)) {
         if (m_iec103Driver->sendTimeSync(QDateTime::currentDateTime())) {
-            m_nextCsMs = now + static_cast<qint64>(csSec) * 1000;
+            u.nextCsMs = nowMono + static_cast<qint64>(csSec) * 1000;
         }
+        u.fcb = m_iec103->fcb();
         return;
     }
-    m_iec103Driver->sendClassPoll(m_class1Pending ? 1 : 2);
+    m_iec103Driver->sendClassPoll(u.class1Pending ? 1 : 2);
+    u.fcb = m_iec103->fcb();
 }
 
 void Iec103PortChannel::onSideChanged(int, bool)
 {
-    m_resetSent = false;
-    m_giSent = false;
-    m_class1Pending = false;
+    for (int i = 0; i < m_units.size(); ++i) {
+        m_units[i].fcb = false;
+        m_units[i].resetSent = false;
+        m_units[i].giSent = false;
+        m_units[i].class1Pending = false;
+    }
 }
 
 void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
@@ -250,15 +332,28 @@ void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
     if (frame.error != protocol::SessionOk) {
         return;
     }
-    if (!frame.prm) {
+    int unitIdx = -1;
+    if (frame.kind == protocol::Iec103FrameVariable) {
+        unitIdx = findUnitIndex(frame.commonAddress);
+    }
+    if (unitIdx < 0 && frame.kind != protocol::Iec103FrameSingle) {
+        unitIdx = findUnitIndex(frame.linkAddress);
+    }
+    if (unitIdx < 0 && m_activeUnitIndex >= 0 && m_activeUnitIndex < m_units.size()) {
+        unitIdx = m_activeUnitIndex;
+    }
+    if (!frame.prm && unitIdx >= 0) {
         // 子站的应答：ACD 在固定帧、可变帧的控制域里；单字符 E5 表示没有一级数据。
-        m_class1Pending = frame.kind != protocol::Iec103FrameSingle && frame.fcbOrAcd;
-        if (m_class1Pending) {
+        const bool acd = frame.kind != protocol::Iec103FrameSingle && frame.fcbOrAcd;
+        m_units[unitIdx].class1Pending = acd;
+        if (acd) {
             // 一级数据（变位、事件、总召唤数据）不等下一个轮询周期，应答处理完马上召唤。
             QTimer::singleShot(0, this, SLOT(onPollTimer()));
         }
     }
     if (m_pending.active && m_pending.sent && frame.kind == protocol::Iec103FrameVariable
+        && (frame.commonAddress == m_pending.unitAddress
+            || frame.linkAddress == m_pending.unitAddress)
         && frame.fun == m_pending.fun && frame.inf == m_pending.inf
         && (frame.cot == kCotCommandPositive || frame.cot == kCotCommandNegative)
         && (frame.sinOrRii == 0 || frame.sinOrRii == m_pending.rii)) {
@@ -278,8 +373,9 @@ void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
 
 void Iec103PortChannel::writeMeasurandRelative(const protocol::Iec103Frame& frame, qint64 nowMs)
 {
+    const int devAddr = frame.commonAddress > 0 ? frame.commonAddress : frame.linkAddress;
     const PointBinding* point =
-        findPoint(protocol::RoleAnalog, iec103PointKey(frame.fun, frame.inf));
+        findPoint(devAddr, protocol::RoleAnalog, iec103PointKey(frame.fun, frame.inf));
     if (point == nullptr) {
         return;
     }
@@ -290,7 +386,9 @@ void Iec103PortChannel::writeMeasurandRelative(const protocol::Iec103Frame& fram
 
 void Iec103PortChannel::writeDigitalFrame(const protocol::Iec103Frame& frame, qint64 nowMs)
 {
-    const PointBinding* point = findPoint(protocol::RoleDigital, iec103PointKey(frame.fun, frame.inf));
+    const int devAddr = frame.commonAddress > 0 ? frame.commonAddress : frame.linkAddress;
+    const PointBinding* point =
+        findPoint(devAddr, protocol::RoleDigital, iec103PointKey(frame.fun, frame.inf));
     if (point == nullptr) {
         return;
     }
@@ -306,9 +404,10 @@ void Iec103PortChannel::writeDigitalFrame(const protocol::Iec103Frame& frame, qi
 
 void Iec103PortChannel::writeMeasurands(const protocol::Iec103Frame& frame, qint64 nowMs)
 {
+    const int devAddr = frame.commonAddress > 0 ? frame.commonAddress : frame.linkAddress;
     for (int i = 0; i < frame.measurands.size() && frame.inf + i <= 255; ++i) {
         const PointBinding* point =
-            findPoint(protocol::RoleAnalog, iec103PointKey(frame.fun, frame.inf + i));
+            findPoint(devAddr, protocol::RoleAnalog, iec103PointKey(frame.fun, frame.inf + i));
         if (point == nullptr) {
             continue;
         }

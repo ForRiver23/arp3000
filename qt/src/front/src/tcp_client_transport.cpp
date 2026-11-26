@@ -158,6 +158,7 @@ void TcpClientTransport::onConnected()
     m_connectTimer.stop();
     m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     m_socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+    m_socket->setReadBufferSize(512 * 1024);
     m_opened = true;
     emit opened();
 }

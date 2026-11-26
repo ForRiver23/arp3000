@@ -60,6 +60,17 @@ void ControlDispatcher::removeChannel(PortChannel* channel)
 
 void ControlDispatcher::start()
 {
+    if (m_db != nullptr && !m_channels.isEmpty()) {
+        // 激活前清掉下行队列里可能残留的历史命令（如主备切换或重连前遗留），防止激活瞬间误下发旧遥控。
+        rtdb::CommandValue stale = rtdb::CommandValue::empty();
+        int dropped = 0;
+        while (m_db->popControlDown(&stale)) {
+            ++dropped;
+        }
+        if (dropped > 0) {
+            logInfo(QStringLiteral("遥控分发启动前已清空 %1 条历史残留的下行命令").arg(dropped));
+        }
+    }
     m_timer.start();
 }
 

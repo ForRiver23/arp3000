@@ -1139,6 +1139,9 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
 
     HtOperationLog log;
     switch (static_cast<int>(command.controlStep)) {
+    case control_phase::Idle:
+        log = m_runtime.directExecute(control);
+        break;
     case control_phase::Selected:
         log = m_runtime.select(control);
         break;
@@ -1221,7 +1224,8 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
     }
     const HtOperationLog log = m_runtime.confirm(id, deviceOk);
     recordOperation(log);
-    if (result.controlStep == control_phase::Executing) {
+    if (result.controlStep == control_phase::Executing
+        || result.controlStep == control_phase::Idle) {
         publishLog(log, control_phase::Executing);
     }
 }

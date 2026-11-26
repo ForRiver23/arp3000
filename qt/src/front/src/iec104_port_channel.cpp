@@ -135,7 +135,7 @@ void Iec104PortChannel::onLinkUp()
     if (m_iecDriver == nullptr || forwardReceiver()) {
         return;
     }
-    sendPeriodic(QDateTime::currentMSecsSinceEpoch(), true);
+    sendPeriodic(static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()), true);
 }
 
 void Iec104PortChannel::onPeriodTimer()
@@ -143,19 +143,54 @@ void Iec104PortChannel::onPeriodTimer()
     if (m_iecDriver == nullptr || forwardReceiver() || linkState() != protocol::LinkStateUp) {
         return;
     }
-    sendPeriodic(QDateTime::currentMSecsSinceEpoch(), false);
+    sendPeriodic(static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()), false);
+}
+
+QVector<quint16> Iec104PortChannel::targetCommonAddresses() const
+{
+    QVector<quint16> result;
+    const auto addUnique = [&result](int addr) {
+        if (addr < 0 || addr > 0xFFFF) {
+            return;
+        }
+        const quint16 ca = static_cast<quint16>(addr);
+        if (ca == protocol::kIec104BroadcastAddress || result.contains(ca)) {
+            return;
+        }
+        result.append(ca);
+    };
+    addUnique(portConfig().commonAddress);
+    for (int i = 0; i < portConfig().points.size(); ++i) {
+        addUnique(portConfig().points.at(i).deviceAddress);
+    }
+    for (int i = 0; i < portConfig().controls.size(); ++i) {
+        addUnique(portConfig().controls.at(i).deviceAddress);
+    }
+    if (result.isEmpty()) {
+        result.append(static_cast<quint16>(portConfig().commonAddress));
+    }
+    return result;
 }
 
 // 链路建立（或子站初始化结束）时先总召；电能召唤、对时周期不为 0 时也先发一次。之后各按周期发。
 // 发送失败（如 k 窗口临时满）时按短退避重试，不再直接跳过整个周期。
+// 单端口下挂多台装置（多个 COMMADDR）时，逐一按各自公共地址下发，避免遗漏后挂装置。
 void Iec104PortChannel::sendPeriodic(qint64 nowMs, bool firstAfterLinkUp)
 {
     const Iec104Options& options = portConfig().iec104;
     const qint64 giMs = static_cast<qint64>(iec104GiPeriodSec(options, false)) * 1000;
     const qint64 ciMs = static_cast<qint64>(iec104CiPeriodSec(options)) * 1000;
     const qint64 csMs = static_cast<qint64>(iec104CsPeriodSec(options)) * 1000;
+    const QVector<quint16> addrs = targetCommonAddresses();
     if (firstAfterLinkUp || (m_nextGiMs > 0 && nowMs >= m_nextGiMs)) {
-        if (m_iecDriver->generalInterrogation(static_cast<quint8>(kStationGiQualifier))) {
+        bool allOk = true;
+        for (int i = 0; i < addrs.size(); ++i) {
+            if (!m_iecDriver->generalInterrogation(static_cast<quint8>(kStationGiQualifier),
+                                                   static_cast<int>(addrs.at(i)))) {
+                allOk = false;
+            }
+        }
+        if (allOk) {
             m_nextGiMs = giMs > 0 ? nowMs + giMs : 0;
         } else {
             logError(name() + QStringLiteral(" 总召唤无法发出，稍后重试"));
@@ -163,7 +198,14 @@ void Iec104PortChannel::sendPeriodic(qint64 nowMs, bool firstAfterLinkUp)
         }
     }
     if (ciMs > 0 && (firstAfterLinkUp || (m_nextCiMs > 0 && nowMs >= m_nextCiMs))) {
-        if (m_iecDriver->counterInterrogation(static_cast<quint8>(options.qcc))) {
+        bool allOk = true;
+        for (int i = 0; i < addrs.size(); ++i) {
+            if (!m_iecDriver->counterInterrogation(static_cast<quint8>(options.qcc),
+                                                   static_cast<int>(addrs.at(i)))) {
+                allOk = false;
+            }
+        }
+        if (allOk) {
             m_nextCiMs = nowMs + ciMs;
         } else {
             logError(name() + QStringLiteral(" 电能召唤无法发出，稍后重试"));
@@ -171,7 +213,14 @@ void Iec104PortChannel::sendPeriodic(qint64 nowMs, bool firstAfterLinkUp)
         }
     }
     if (csMs > 0 && (firstAfterLinkUp || (m_nextCsMs > 0 && nowMs >= m_nextCsMs))) {
-        if (m_iecDriver->clockSync(QDateTime::currentDateTime())) {
+        const QDateTime wallNow = QDateTime::currentDateTime();
+        bool allOk = true;
+        for (int i = 0; i < addrs.size(); ++i) {
+            if (!m_iecDriver->clockSync(wallNow, static_cast<int>(addrs.at(i)))) {
+                allOk = false;
+            }
+        }
+        if (allOk) {
             m_nextCsMs = nowMs + csMs;
         } else {
             logError(name() + QStringLiteral(" 对时无法发出，稍后重试"));
@@ -192,12 +241,15 @@ bool Iec104PortChannel::handleCommand(const ControlBinding& binding,
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     const int targetPointId = binding.pointIdForOper(command.OPERTYPE);
+    const quint16 targetCa = static_cast<quint16>(
+        binding.deviceAddress >= 0 ? binding.deviceAddress : portConfig().commonAddress);
     const bool selected = m_selection.active && m_selection.ctrlSignalId == ctrlSignalId
+                          && m_selection.commonAddress == targetCa
                           && m_selection.pointId == targetPointId && now <= m_selection.deadlineMs;
     if (controlStep == arp::scada::control_phase::Selected) {
-        return sendControl(targetPointId, command, arp::scada::control_phase::Selected,
+        return sendControl(targetCa, targetPointId, command, arp::scada::control_phase::Selected,
                            kCotActivation, true);
     }
     if (controlStep == arp::scada::control_phase::Executing) {
@@ -206,7 +258,7 @@ bool Iec104PortChannel::handleCommand(const ControlBinding& binding,
             reportControl(ctrlSignalId, controlStep, arp::scada::control_result::NotSelected);
             return true;
         }
-        return sendControl(targetPointId, command, arp::scada::control_phase::Executing,
+        return sendControl(targetCa, targetPointId, command, arp::scada::control_phase::Executing,
                            kCotActivation, false);
     }
     if (controlStep == arp::scada::control_phase::Cancel) {
@@ -216,13 +268,13 @@ bool Iec104PortChannel::handleCommand(const ControlBinding& binding,
             reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
             return true;
         }
-        return sendControl(m_selection.pointId, command, arp::scada::control_phase::Cancel,
-                           kCotDeactivation, false);
+        return sendControl(m_selection.commonAddress, m_selection.pointId, command,
+                           arp::scada::control_phase::Cancel, kCotDeactivation, false);
     }
     if (controlStep == arp::scada::control_phase::Idle) {
         // 没有阶段的直接执行，不需要先选择。
-        return sendControl(targetPointId, command, arp::scada::control_phase::Idle, kCotActivation,
-                           false);
+        return sendControl(targetCa, targetPointId, command, arp::scada::control_phase::Idle,
+                           kCotActivation, false);
     }
     reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
     return true;
@@ -282,23 +334,25 @@ bool Iec104PortChannel::buildCommand(const rtdb::CommandValue& command, bool sel
     }
 }
 
-bool Iec104PortChannel::sendControl(int targetPointId, const rtdb::CommandValue& command,
-                                    int controlStep, quint8 cot, bool select)
+bool Iec104PortChannel::sendControl(quint16 targetCommonAddress, int targetPointId,
+                                    const rtdb::CommandValue& command, int controlStep, quint8 cot,
+                                    bool select)
 {
     int typeId = 0;
     quint8 infoMask = 0;
     protocol::Iec104Object object;
     object.pointId = static_cast<quint32>(targetPointId);
     if (!buildCommand(command, select, &typeId, &object, &infoMask)
-        || !m_iecDriver->command(typeId, object, cot)) {
+        || !m_iecDriver->command(typeId, object, cot, static_cast<int>(targetCommonAddress))) {
         // 设定值超出类型范围、步调节要急停，或发不出去：不等确认，直接否定。
         reportControl(command.CTRLSIGNALID, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     m_pending.active = true;
     m_pending.ctrlSignalId = command.CTRLSIGNALID;
     m_pending.controlStep = controlStep;
+    m_pending.commonAddress = targetCommonAddress;
     m_pending.pointId = targetPointId;
     m_pending.typeId = typeId;
     m_pending.expectedInfoByte = object.infoByte;
@@ -330,7 +384,8 @@ bool Iec104PortChannel::commonAddressMatches(quint16 address) const
 
 void Iec104PortChannel::onControlTimer()
 {
-    if (!m_pending.active || QDateTime::currentMSecsSinceEpoch() < m_pending.deadlineMs) {
+    if (!m_pending.active
+        || static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) < m_pending.deadlineMs) {
         return;
     }
     // 执行或撤销超时，SBO 的选择也一并作废。选择本身超时只影响后续执行，这里不处理。
@@ -348,7 +403,8 @@ void Iec104PortChannel::finishControl(int result)
 
 void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
 {
-    if (!m_pending.active || apdu.pointId != static_cast<quint32>(m_pending.pointId)) {
+    if (!m_pending.active || apdu.pointId != static_cast<quint32>(m_pending.pointId)
+        || apdu.commonAddress != m_pending.commonAddress) {
         return;
     }
     const bool typeMatches = apdu.typeId == m_pending.typeId;
@@ -373,10 +429,11 @@ void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
         finishControl(arp::scada::control_result::Rejected);
         return;
     }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     if (m_pending.controlStep == arp::scada::control_phase::Selected) {
         m_selection.active = true;
         m_selection.ctrlSignalId = m_pending.ctrlSignalId;
+        m_selection.commonAddress = m_pending.commonAddress;
         m_selection.pointId = m_pending.pointId;
         m_selection.deadlineMs = now + portConfig().controlTimeoutMs;
     } else {
@@ -408,11 +465,12 @@ void Iec104PortChannel::onApdu(const protocol::Iec104Apdu& apdu)
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     for (int i = 0; i < apdu.objects.size(); ++i) {
-        writeObject(apdu.typeId, apdu.objects.at(i), now);
+        writeObject(apdu.commonAddress, apdu.typeId, apdu.cot, apdu.objects.at(i), now);
     }
 }
 
-void Iec104PortChannel::writeObject(int typeId, const protocol::Iec104Object& object, qint64 nowMs)
+void Iec104PortChannel::writeObject(quint16 commonAddress, int typeId, quint8 cot,
+                                    const protocol::Iec104Object& object, qint64 nowMs)
 {
     // 时标不合法（IV 置位或字段越界）时按收到时间记，值照常写。
     const qint64 timeMs =
@@ -422,11 +480,11 @@ void Iec104PortChannel::writeObject(int typeId, const protocol::Iec104Object& ob
         case protocol::M_SP_TB_1:
         case protocol::M_DP_NA_1:
         case protocol::M_DP_TB_1:
-            writeDigital(typeId, object, timeMs);
+            writeDigital(commonAddress, typeId, cot, object, timeMs);
             break;
         case protocol::M_BO_NA_1:
         case protocol::M_BO_TB_1:
-            writeBitstring(object, timeMs);
+            writeBitstring(commonAddress, object, timeMs);
             break;
         case protocol::M_ME_NA_1:
         case protocol::M_ME_NB_1:
@@ -437,21 +495,23 @@ void Iec104PortChannel::writeObject(int typeId, const protocol::Iec104Object& ob
         case protocol::M_ME_TF_1:
         case protocol::M_ST_NA_1:
         case protocol::M_ST_TB_1:
-            writeAnalog(typeId, object, timeMs);
+            writeAnalog(commonAddress, typeId, object, timeMs);
             break;
         case protocol::M_IT_NA_1:
         case protocol::M_IT_TB_1:
-            writeCounter(object, timeMs);
+            writeCounter(commonAddress, object, timeMs);
             break;
         default:
             break;
     }
 }
 
-void Iec104PortChannel::writeDigital(int typeId, const protocol::Iec104Object& object,
-                                     qint64 timeMs)
+void Iec104PortChannel::writeDigital(quint16 commonAddress, int typeId, quint8 cot,
+                                     const protocol::Iec104Object& object, qint64 timeMs)
 {
-    const PointBinding* point = findPoint(protocol::RoleDigital, static_cast<int>(object.pointId));
+    const PointBinding* point =
+        findPoint(static_cast<int>(commonAddress), protocol::RoleDigital,
+                  static_cast<int>(object.pointId));
     if (point == nullptr) {
         return;
     }
@@ -466,15 +526,19 @@ void Iec104PortChannel::writeDigital(int typeId, const protocol::Iec104Object& o
         }
     }
     sink()->writeDigital(point->signalId, value, status, timeMs);
-    // 带时标的遥信变位同时进 SOE 队列。总召唤里的遥信没有时标，只更新断面。
-    if (typeId == protocol::M_SP_TB_1 || typeId == protocol::M_DP_TB_1) {
+    // 带时标的遥信变位同时进 SOE 队列；总召/组召唤（COT 20..36）返回的带时标点只刷新断面，不生成伪 SOE。
+    const bool isInterrogation = (cot >= 20 && cot <= 36);
+    if (!isInterrogation && (typeId == protocol::M_SP_TB_1 || typeId == protocol::M_DP_TB_1)) {
         sink()->writeSoe(point->signalId, value, status, timeMs);
     }
 }
 
-void Iec104PortChannel::writeCounter(const protocol::Iec104Object& object, qint64 timeMs)
+void Iec104PortChannel::writeCounter(quint16 commonAddress, const protocol::Iec104Object& object,
+                                     qint64 timeMs)
 {
-    const PointBinding* point = findPoint(protocol::RolePower, static_cast<int>(object.pointId));
+    const PointBinding* point =
+        findPoint(static_cast<int>(commonAddress), protocol::RolePower,
+                  static_cast<int>(object.pointId));
     if (point == nullptr) {
         return;
     }
@@ -483,23 +547,29 @@ void Iec104PortChannel::writeCounter(const protocol::Iec104Object& object, qint6
     sink()->writePower(point->signalId, static_cast<double>(object.counterValue), status, timeMs);
 }
 
-void Iec104PortChannel::writeBitstring(const protocol::Iec104Object& object, qint64 timeMs)
+void Iec104PortChannel::writeBitstring(quint16 commonAddress, const protocol::Iec104Object& object,
+                                       qint64 timeMs)
 {
     const std::int64_t status = object.infoByte & kQdsQualityMask;
     const quint32 bits = static_cast<quint32>(object.counterValue);
     if (const PointBinding* analog =
-            findPoint(protocol::RoleAnalog, static_cast<int>(object.pointId))) {
+            findPoint(static_cast<int>(commonAddress), protocol::RoleAnalog,
+                      static_cast<int>(object.pointId))) {
         sink()->writeAnalog(analog->signalId, static_cast<double>(bits), status, timeMs);
     }
     if (const PointBinding* digital =
-            findPoint(protocol::RoleDigital, static_cast<int>(object.pointId))) {
+            findPoint(static_cast<int>(commonAddress), protocol::RoleDigital,
+                      static_cast<int>(object.pointId))) {
         sink()->writeDigital(digital->signalId, bits != 0 ? 1.0 : 0.0, status, timeMs);
     }
 }
 
-void Iec104PortChannel::writeAnalog(int typeId, const protocol::Iec104Object& object, qint64 timeMs)
+void Iec104PortChannel::writeAnalog(quint16 commonAddress, int typeId,
+                                    const protocol::Iec104Object& object, qint64 timeMs)
 {
-    const PointBinding* point = findPoint(protocol::RoleAnalog, static_cast<int>(object.pointId));
+    const PointBinding* point =
+        findPoint(static_cast<int>(commonAddress), protocol::RoleAnalog,
+                  static_cast<int>(object.pointId));
     if (point == nullptr) {
         return;
     }

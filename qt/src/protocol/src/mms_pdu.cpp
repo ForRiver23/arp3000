@@ -394,11 +394,16 @@ QByteArray encodeMmsControlStruct(bool ctlBoolVal, int ctlValMode, double numeri
 {
     QVector<QByteArray> members;
     if (ctlValMode == 1) {
-        members.append(encodeMmsInt(static_cast<qint64>(numericVal)));
+        members.append(encodeMmsInt(static_cast<qint64>(qRound64(numericVal))));
     } else if (ctlValMode == 2) {
         QVector<QByteArray> mag;
         mag.append(encodeMmsFloat32(static_cast<float>(numericVal)));
         members.append(encodeMmsStructure(mag));
+    } else if (ctlValMode == 3) {
+        // IEC 61850 Tcmd（BSC 步调节）：2 位 BitString，00=stop(0x00), 01=lower(0x40), 10=higher(0x80)。
+        const int cmd = qBound(0, static_cast<int>(qRound64(numericVal)), 2);
+        QByteArray tcmdBytes(1, static_cast<char>((cmd & 0x03) << 6));
+        members.append(encodeMmsBitString(tcmdBytes, 6));
     } else {
         members.append(encodeMmsBool(ctlBoolVal));
     }

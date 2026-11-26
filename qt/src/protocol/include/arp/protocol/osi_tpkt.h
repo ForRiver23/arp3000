@@ -42,6 +42,7 @@ struct CotpPdu {
     quint16 dstRef;
     quint16 srcRef;
     bool eot;
+    int tpduSize;
     QByteArray payload;
 
     CotpPdu()
@@ -49,12 +50,16 @@ struct CotpPdu {
         , dstRef(0)
         , srcRef(0)
         , eot(true)
+        , tpduSize(1024)
     {
     }
 };
 
 // 将一条 COTP PDU 封装为 RFC 1006 TPKT 帧（0x03 0x00 lenHi lenLo + payload）。
 ARP_PROTOCOL_EXPORT QByteArray encodeTpkt(const QByteArray& cotpPayload);
+// 将可能超过单 TPDU / 64KB 上限的 SPDU 按 ISO 8073 COTP DT 分段并逐片封装为 TPKT 帧（末片 EOT=1）。
+ARP_PROTOCOL_EXPORT QVector<QByteArray> encodeSegmentedTpktCotpDt(const QByteArray& spduPayload,
+                                                                  int maxTpduSize = 1024);
 
 // 从 TCP 字节流中按 RFC 1006 切分完整的 TPKT 帧（含 4 字节头）。
 class ARP_PROTOCOL_EXPORT OsiTpktFramer {

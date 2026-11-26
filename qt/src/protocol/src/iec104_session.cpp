@@ -470,8 +470,8 @@ SessionError Iec104Session::encodeInformation(const QByteArray& asdu, qint64 now
     return SessionOk;
 }
 
-SessionError Iec104Session::encodeObject(int typeId, quint8 cot, const Iec104Object& object,
-                                         qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeObjectAt(quint16 commonAddress, int typeId, quint8 cot,
+                                           const Iec104Object& object, qint64 nowMs, QByteArray* out)
 {
     if (!m_commonSet) {
         setLastError(SessionNotConfigured);
@@ -482,12 +482,18 @@ SessionError Iec104Session::encodeObject(int typeId, quint8 cot, const Iec104Obj
         setLastError(SessionRejected);
         return SessionRejected;
     }
-    Iec104AsduBuilder builder(typeId, cot, m_commonAddress, false, m_timeSpec);
+    Iec104AsduBuilder builder(typeId, cot, commonAddress, false, m_timeSpec);
     if (!builder.append(object)) {
         setLastError(SessionRejected);
         return SessionRejected;
     }
     return encodeInformation(builder.asdu(), nowMs, out);
+}
+
+SessionError Iec104Session::encodeObject(int typeId, quint8 cot, const Iec104Object& object,
+                                         qint64 nowMs, QByteArray* out)
+{
+    return encodeObjectAt(m_commonAddress, typeId, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeStartDt(qint64 nowMs, QByteArray* out)
@@ -644,23 +650,41 @@ SessionError Iec104Session::encodeShortFloatSetpoint(quint32 pointId, float valu
 
 SessionError Iec104Session::encodeGeneralInterrogation(quint8 qoi, quint8 cot, qint64 nowMs, QByteArray* out)
 {
+    return encodeGeneralInterrogationAt(m_commonAddress, qoi, cot, nowMs, out);
+}
+
+SessionError Iec104Session::encodeGeneralInterrogationAt(quint16 commonAddress, quint8 qoi,
+                                                         quint8 cot, qint64 nowMs, QByteArray* out)
+{
     Iec104Object object;
     object.infoByte = qoi;
-    return encodeObject(C_IC_NA_1, cot, object, nowMs, out);
+    return encodeObjectAt(commonAddress, C_IC_NA_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeCounterInterrogation(quint8 qcc, quint8 cot, qint64 nowMs, QByteArray* out)
 {
+    return encodeCounterInterrogationAt(m_commonAddress, qcc, cot, nowMs, out);
+}
+
+SessionError Iec104Session::encodeCounterInterrogationAt(quint16 commonAddress, quint8 qcc,
+                                                         quint8 cot, qint64 nowMs, QByteArray* out)
+{
     Iec104Object object;
     object.infoByte = qcc;
-    return encodeObject(C_CI_NA_1, cot, object, nowMs, out);
+    return encodeObjectAt(commonAddress, C_CI_NA_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeTimeSync(const QDateTime& time, quint8 cot, qint64 nowMs, QByteArray* out)
 {
+    return encodeTimeSyncAt(m_commonAddress, time, cot, nowMs, out);
+}
+
+SessionError Iec104Session::encodeTimeSyncAt(quint16 commonAddress, const QDateTime& time,
+                                             quint8 cot, qint64 nowMs, QByteArray* out)
+{
     Iec104Object object;
     object.absoluteTime = time;
-    return encodeObject(C_CS_NA_1, cot, object, nowMs, out);
+    return encodeObjectAt(commonAddress, C_CS_NA_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeReadCommand(quint32 pointId, qint64 nowMs, QByteArray* out)

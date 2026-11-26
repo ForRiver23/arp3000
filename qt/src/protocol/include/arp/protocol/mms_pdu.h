@@ -101,7 +101,7 @@ ARP_PROTOCOL_EXPORT QByteArray encodeMmsUtcTime(qint64 epochMs, quint8 quality =
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsStructure(const QVector<QByteArray>& members);
 
 // 编码 IEC 61850 控制结构体（$SBOw/$Oper 6 成员，$Cancel 5 成员）。
-// ctlValMode: 0=bool(SPC/DPC), 1=int(INC/BSC), 2=float32(APC)。
+// ctlValMode: 0=bool(SPC/DPC), 1=int(INC/ISC), 2=float32(APC AnalogueValue), 3=Tcmd 2-bit BitString(BSC)。
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsControlStruct(bool ctlBoolVal, int ctlValMode, double numericVal,
                                   quint8 orCat, const QByteArray& orIdent, quint8 ctlNum,
                                   qint64 timeMs, bool test, quint8 check, bool isCancel);

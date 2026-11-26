@@ -44,11 +44,34 @@ private slots:
     void onSideChanged(int netSide, bool up);
 
 private:
+    // 单串口总线多机轮询时每台装置的独立链路状态（独立 FCB、复位、总召、ACD、周期时刻）。
+    struct UnitState {
+        quint8 addr;
+        bool fcb;
+        bool resetSent;
+        bool giSent;
+        bool class1Pending;
+        qint64 nextGiMs;
+        qint64 nextCsMs;
+
+        UnitState()
+            : addr(0)
+            , fcb(false)
+            , resetSent(false)
+            , giSent(false)
+            , class1Pending(false)
+            , nextGiMs(0)
+            , nextCsMs(0)
+        {
+        }
+    };
+
     struct PendingControl {
         bool active;
         bool sent;
         qint64 ctrlSignalId;
         int controlStep;
+        quint8 unitAddress;
         int fun;
         int inf;
         quint8 dco;
@@ -60,6 +83,7 @@ private:
             , sent(false)
             , ctrlSignalId(0)
             , controlStep(0)
+            , unitAddress(0)
             , fun(0)
             , inf(0)
             , dco(0)
@@ -69,6 +93,8 @@ private:
         }
     };
 
+    int findUnitIndex(quint8 addr) const;
+    void initUnits();
     void writeDigitalFrame(const protocol::Iec103Frame& frame, qint64 nowMs);
     void writeMeasurands(const protocol::Iec103Frame& frame, qint64 nowMs);
     void writeMeasurandRelative(const protocol::Iec103Frame& frame, qint64 nowMs);
@@ -78,13 +104,9 @@ private:
     Iec103FrontDriver* m_iec103Driver;
     QTimer m_pollTimer;
     QTimer m_controlTimer;
-    bool m_resetSent;
-    bool m_giSent;
-    // 上一个应答的 ACD：子站有一级数据等着召唤。
-    bool m_class1Pending;
-    // 下一次周期总召唤、周期对时的时刻（毫秒），0 表示不周期发送。
-    qint64 m_nextGiMs;
-    qint64 m_nextCsMs;
+    QVector<UnitState> m_units;
+    int m_activeUnitIndex;
+    int m_nextUnitCursor;
     PendingControl m_pending;
     quint8 m_nextRii;
 };

@@ -108,6 +108,9 @@ public:
     void setCommonAddress(quint8 address);
     quint8 linkAddress() const;
     quint8 commonAddress() const;
+    // 多装置 RS485 总线轮询时供通道层保存/切换各装置独立的帧计数位 FCB。
+    void setFcb(bool fcb);
+    bool fcb() const;
     // CP56/CP32 的时基，缺省 Qt::UTC；国内保护装置多按北京时间填时标，可设 Qt::LocalTime。
     void setTimeSpec(Qt::TimeSpec timeSpec);
     Qt::TimeSpec timeSpec() const;

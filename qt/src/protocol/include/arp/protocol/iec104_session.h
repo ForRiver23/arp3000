@@ -157,6 +157,15 @@ public:
     // 按类型编一个只含一个信息体的 ASDU 并立即发出（受 k 窗口限制）。
     SessionError encodeObject(int typeId, quint8 cot, const Iec104Object& object, qint64 nowMs,
                               QByteArray* out);
+    // 指定目标公共地址（ASDU CA）发送命令、总召、电能召唤与对时（供单端口挂多 COMMADDR 网关/子站）。
+    SessionError encodeObjectAt(quint16 commonAddress, int typeId, quint8 cot,
+                                const Iec104Object& object, qint64 nowMs, QByteArray* out);
+    SessionError encodeGeneralInterrogationAt(quint16 commonAddress, quint8 qoi, quint8 cot,
+                                              qint64 nowMs, QByteArray* out);
+    SessionError encodeCounterInterrogationAt(quint16 commonAddress, quint8 qcc, quint8 cot,
+                                              qint64 nowMs, QByteArray* out);
+    SessionError encodeTimeSyncAt(quint16 commonAddress, const QDateTime& time, quint8 cot,
+                                  qint64 nowMs, QByteArray* out);
 
     // 排队发送一个已经组好的 ASDU：链路启动且 k 窗口有空位时按序发出，否则留在队列里，
     // 收到确认或 STARTDT 后由 feed / onTick 接着发（帧进入 pullOutgoing / onTick）。

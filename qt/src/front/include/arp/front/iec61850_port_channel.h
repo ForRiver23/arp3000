@@ -32,11 +32,13 @@ public:
 protected:
     bool buildSession() override;
     void destroySession() override;
+    void onStopping() override;
 
 private slots:
     void onReport(const arp::protocol::Iec61850ReportEvent& event);
     void onControlEvent(const arp::protocol::Iec61850ControlEvent& event);
     void onEntryIdUpdated(const QString& rcbKey, const QByteArray& entryId);
+    void onEntryIdSaveTimer();
     void onControlTimer();
 
 private:
@@ -84,6 +86,8 @@ private:
     QString entryIdFilePath() const;
     QHash<QString, QByteArray> loadEntryIds() const;
     void saveEntryIds() const;
+    void flushEntryIds();
+    bool acceptReportTime(int appType, qint64 signalId, bool hasExplicitTime, qint64 timeMs);
     bool isDuplicateSoe(qint64 yxSignalId, int value, qint64 timeMs, qint64 nowMs);
     const Iec61850ControlBinding* findIec61850Control(qint64 ctrlSignalId) const;
 
@@ -92,6 +96,9 @@ private:
     QVector<ParsedVar> m_vars;
     QVector<ParsedSoe> m_soes;
     QHash<QString, QByteArray> m_entryIds;
+    bool m_entryIdsDirty;
+    QTimer m_entryIdSaveTimer;
+    QHash<qint64, qint64> m_lastPointTimeMs;
     QVector<SoeDedupeEntry> m_recentSoes;
     PendingControl m_pending;
     QTimer m_controlTimer;

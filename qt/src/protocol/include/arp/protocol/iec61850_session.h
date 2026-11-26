@@ -204,6 +204,7 @@ private:
         AssocPhase phase;
         OsiTpktFramer framer;
         QByteArray cotpReassembly;
+        int maxTpduSize;
         quint32 nextInvokeId;
         qint64 phaseStartedMs;
         qint64 lastKeepaliveMs;
@@ -217,6 +218,7 @@ private:
         SideState()
             : netSide(NetSideA)
             , phase(AssocDown)
+            , maxTpduSize(1024)
             , nextInvokeId(1)
             , phaseStartedMs(0)
             , lastKeepaliveMs(0)
@@ -241,6 +243,24 @@ private:
             , netSide(NetSideA)
             , ctlNum(1)
             , selectedAtMs(0)
+        {
+        }
+    };
+
+    // 增强安全控制下，WriteResponse(ok) 之后仍可能收到延迟到达的 LastApplError，留短窗口承接并回报失败。
+    struct RecentControl {
+        bool active;
+        qint64 ctrlSignalId;
+        int controlStep;
+        int netSide;
+        qint64 writtenAtMs;
+
+        RecentControl()
+            : active(false)
+            , ctrlSignalId(0)
+            , controlStep(0)
+            , netSide(NetSideA)
+            , writtenAtMs(0)
         {
         }
     };
@@ -270,6 +290,7 @@ private:
     SideState m_sides[2];
     QHash<QString, QByteArray> m_entryIds;
     ControlSelection m_selection;
+    RecentControl m_recentControl;
     quint8 m_ctlNumSeq;
     QVector<QByteArray> m_outFrames;
     QVector<int> m_outSides;

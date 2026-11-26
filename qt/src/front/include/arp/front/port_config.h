@@ -27,6 +27,18 @@ enum class PortKind { Unsupported, Iec104, ModbusTcp, ModbusRtu, Iec103, Can, Ie
 // dispatch_convention.h。采集端口不用。
 enum class AnalogForm { ShortFloat, Normalized, Scaled };
 
+// Modbus 模拟量/累计量寄存器的解码数据类型。Default 表示沿用端口级的 modbusAnalogType（缺省 Uint16）。
+enum class ModbusDataType { Default = 0, Uint16 = 1, Int16 = 2, Uint32 = 3, Int32 = 4, Float32 = 5 };
+
+inline int modbusRegisterWidth(ModbusDataType type)
+{
+    if (type == ModbusDataType::Uint32 || type == ModbusDataType::Int32
+        || type == ModbusDataType::Float32) {
+        return 2;
+    }
+    return 1;
+}
+
 // 一个点的绑定：规约里的点号到实时库的信号号。
 struct PointBinding {
     protocol::PointRole role;  // RoleDigital 为遥信，RoleAnalog 为遥测
@@ -40,6 +52,10 @@ struct PointBinding {
     double fullScale;    // 归一化的满度值（工程量）：满度值对应满码值；不大于 0 表示没有配置
     double scaleFactor;  // 标度化的系数：上送值 = 工程值 × 系数
     double ycDeadband;   // 遥测越死区上送阈值（CFGDIAODUSIG.YCRANGE，工程量）；不大于 0 表示不抑制
+    // 以下三项只对 Modbus 采集有效：0 / Default / -1 均表示沿用端口级缺省设置。
+    int modbusFunction;
+    ModbusDataType modbusDataType;
+    int modbusWordSwap;  // -1 沿用端口级，0 高字在前（AB CD），1 低字在前（CD AB）
 
     PointBinding()
         : role(protocol::RoleNone),
@@ -50,7 +66,10 @@ struct PointBinding {
           analogForm(AnalogForm::ShortFloat),
           fullScale(0.0),
           scaleFactor(1.0),
-          ycDeadband(0.0)
+          ycDeadband(0.0),
+          modbusFunction(0),
+          modbusDataType(ModbusDataType::Default),
+          modbusWordSwap(-1)
     {
     }
 };
@@ -75,13 +94,13 @@ struct Iec104Options {
           ciPeriodSec(-1),
           csPeriodSec(-1),
           qcc(5),
-          cp56Local(false),
+          cp56Local(true),
           oneWayTimeoutSec(180)
     {
     }
 };
 
-// 缺省周期（用户确认的现场常值）：主站总召 15 分钟、电能召唤 15 分钟、对时 1 小时；正向子站全数据 60 秒。
+// 缺省周期：主站总召 15 分钟、电能召唤 15 分钟、对时默认关闭（需现场显式配 CSPERIOD 开启，避免改偏站内装置时钟）；正向子站全数据 60 秒。
 inline int iec104GiPeriodSec(const Iec104Options& options, bool forwardSender)
 {
     if (options.giPeriodSec >= 0) {
@@ -97,7 +116,7 @@ inline int iec104CiPeriodSec(const Iec104Options& options)
 
 inline int iec104CsPeriodSec(const Iec104Options& options)
 {
-    return options.csPeriodSec >= 0 ? options.csPeriodSec : 3600;
+    return options.csPeriodSec >= 0 ? options.csPeriodSec : 0;
 }
 
 // Modbus 应答超时与重发次数的缺省（用户 2026-11-23「修modebus」）。以前 Modbus 端口一律用会话的缺省
@@ -280,6 +299,12 @@ struct PortConfig {
     // 对上转发：通道名称，优先取 CFGHOST.HOSTPORTDESCRIPTION，为空时取挂接端口 CFGCOMMPORT.PORTNAME。
     // 调度遥控的操作人写成「调度：名字」。
     QString channelName;
+    // Modbus 端口级读取参数（RESINFO 或本机 ini 覆盖）：功能码、默认数据类型、字序与连续块读开关。
+    int modbusDigitalFunction;   // 0 表示默认 FC02（离散输入），可配 1（FC01 线圈）或 2（FC02）
+    int modbusAnalogFunction;    // 0 表示默认 FC03（保持寄存器），可配 3（FC03）或 4（FC04 输入寄存器）
+    ModbusDataType modbusAnalogType;
+    bool modbusWordSwap;         // 32 位类型是否低字在前（CD AB）
+    bool modbusBlockRead;        // 是否将连续点合并为多寄存器/多线圈块读，缺省开启
 
     PortConfig()
         : commonAddress(0),
@@ -295,7 +320,12 @@ struct PortConfig {
           ycAddrBase(0),
           ymAddrBase(0),
           ykAddrBase(0),
-          forwardSubstituted(true)
+          forwardSubstituted(true),
+          modbusDigitalFunction(0),
+          modbusAnalogFunction(0),
+          modbusAnalogType(ModbusDataType::Uint16),
+          modbusWordSwap(false),
+          modbusBlockRead(true)
     {
     }
 };

@@ -28,10 +28,12 @@ const char kForwardCheckName[] = "arp_front_forward_check";
 const qint64 kAnalogSignal = 5301;
 const qint64 kDigitalSignal = 4301;
 const qint64 kControlSignal = 7301;
-// 转发表的序号（DDSEQID）：遥测 1、遥信 2、遥控 3；9 没有配置，用于否定确认。
+const qint64 kSetpointSignal = 7302;
+// 转发表的序号（DDSEQID）：遥测 1、遥信 2、遥控 3、设点 4；9 没有配置，用于否定确认。
 const int kAnalogIoa = 1;
 const int kDigitalIoa = 2;
 const int kControlIoa = 3;
+const int kSetpointIoa = 4;
 const int kUnknownIoa = 9;
 const quint8 kCommonAddress = 1;
 const quint8 kCotActivation = 6;
@@ -39,6 +41,7 @@ const quint8 kCotActCon = 7;
 const quint8 kCotSpontaneous = 3;
 const quint8 kCotInterrogated = 20;
 const quint8 kCotActTerm = 10;
+const quint8 kCotUnknownCommonAddress = 46;
 const quint8 kCotUnknownObject = 47;
 const quint8 kQualifierStation = 20;
 const quint8 kScoSelectOn = 0x81;
@@ -90,6 +93,7 @@ public:
     {
         m_session.setCommPort(port);
         m_session.setCommonAddress(kCommonAddress);
+        m_session.setTimeSpec(Qt::LocalTime);
         QObject::connect(&m_socket, &QTcpSocket::readyRead, [this]() {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             m_session.feed(m_socket.readAll(), now, arp::protocol::NetSideA);
@@ -202,6 +206,10 @@ arp::front::PortConfig forwardConfig()
     control.ctrlSignalId = kControlSignal;
     control.pointId = kControlIoa;
     config.controls.append(control);
+    arp::front::ControlBinding setpoint;
+    setpoint.ctrlSignalId = kSetpointSignal;
+    setpoint.pointId = kSetpointIoa;
+    config.controls.append(setpoint);
     return config;
 }
 
@@ -357,6 +365,50 @@ bool runCheck()
     }
     arp::front::writeStdout(QStringLiteral("forward: SOE cursor lost, snapshot of SOE point resent\n"));
 
+    // 3d. 双点中间态(2.0) 严禁误报为有效合位，且 SOE 转发点的品质变化（IV/BL）仍以 COT 3 上送。
+    const int apduBeforeDbpos = master.apdus().size();
+    digital.REALVALUE = 2.0;
+    digital.STATUS = 0;
+    digital.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    db.writeYx(digital);
+    const auto dbposForwardedInvalid = [&master, apduBeforeDbpos]() {
+        const QVector<arp::protocol::Iec104Apdu> &list = master.apdus();
+        for (int i = apduBeforeDbpos; i < list.size(); ++i) {
+            const arp::protocol::Iec104Apdu &apdu = list.at(i);
+            if (apdu.format == arp::protocol::Iec104FormatI
+                && apdu.typeId == arp::protocol::M_SP_NA_1 && apdu.cot == kCotSpontaneous
+                && apdu.pointId == kDigitalIoa && apdu.hasInfoByte) {
+                return (apdu.infoByte & 0x01) == 0 && (apdu.infoByte & 0x80) != 0;
+            }
+        }
+        return false;
+    };
+    if (!pumpUntil(dbposForwardedInvalid, kWaitMs)) {
+        return fail("双点中间态(2.0)未按分位+IV 品质以 COT 3 上送");
+    }
+    const int apduBeforeBl = master.apdus().size();
+    digital.REALVALUE = 1.0;
+    digital.STATUS = 0x10;  // BL 封锁
+    digital.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    db.writeYx(digital);
+    const auto blQualityForwarded = [&master, apduBeforeBl]() {
+        const QVector<arp::protocol::Iec104Apdu> &list = master.apdus();
+        for (int i = apduBeforeBl; i < list.size(); ++i) {
+            const arp::protocol::Iec104Apdu &apdu = list.at(i);
+            if (apdu.format == arp::protocol::Iec104FormatI
+                && apdu.typeId == arp::protocol::M_SP_NA_1 && apdu.cot == kCotSpontaneous
+                && apdu.pointId == kDigitalIoa && apdu.hasInfoByte) {
+                return (apdu.infoByte & 0x01) == 1 && (apdu.infoByte & 0x10) != 0
+                       && (apdu.infoByte & 0x80) == 0;
+            }
+        }
+        return false;
+    };
+    if (!pumpUntil(blQualityForwarded, kWaitMs)) {
+        return fail("SOE 转发点的品质变化(BL)未以 COT 3 上送");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: Dbpos intermediate forwarded as off+IV, SOE point quality COS forwarded\n"));
+
     // 4. 遥控选择：写一条选择阶段的命令进命令队列，带请求编号；scada 按这个编号写的结论到达后才确认（ACTCON）。
     const int confirmBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false);
     master.session().encodeSingleCommand(kControlIoa, kScoSelectOn, kCotActivation, now, &frame);
@@ -382,50 +434,104 @@ bool runCheck()
         return fail("命令队列里的遥控选择阶段不对");
     }
 
-    // 5. 遥控执行：写入即回 ACTCON（正），设备结果到达后回 ACTTERM（正）。
+    // 5. 遥控执行：等待 scada 结论到达后才回肯定 ACTCON+ 与 ACTTERM+，不在入队时抢回 ACTCON+。
     const int executeBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false);
+    const int termBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, false);
     master.session().encodeSingleCommand(kControlIoa, kScoExecuteOn, kCotActivation, now, &frame);
     master.send(frame);
-    if (!pumpUntil([&master, executeBefore]() {
-            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false)
-                > executeBefore;
-        }, kWaitMs)) {
-        return fail("遥控执行没有得到确认");
-    }
     if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
         return fail("遥控执行没有写进命令队列");
     }
     if (command.controlStep != arp::scada::control_phase::Executing) {
         return fail("命令队列里的遥控执行阶段不对");
     }
-    const int termBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, false);
-    writeConclusion(command, arp::scada::control_result::Success);
-    if (!pumpUntil([&master, termBefore]() {
-            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, false) > termBefore;
-        }, kWaitMs)) {
-        return fail("遥控执行的设备结果没有激活终止（ACTTERM）");
+    if (countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false) != executeBefore) {
+        return fail("遥控执行在 scada 结论到达前抢回了肯定 ACTCON+");
     }
-    arp::front::writeStdout(QStringLiteral("forward: select confirmed on device result, execute confirmed on write and terminated with ACTTERM on result\n"));
+    writeConclusion(command, arp::scada::control_result::Success);
+    if (!pumpUntil([&master, executeBefore, termBefore]() {
+            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false) > executeBefore
+                && countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, false) > termBefore;
+        }, kWaitMs)) {
+        return fail("遥控执行的设备结果没有回肯定 ACTCON+ 与 ACTTERM+");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: select and execute confirmed with deferred ACTCON+ and ACTTERM+ on SCADA conclusion\n"));
 
-    // 5b. 遥控执行超时：设备没有结果，超过遥控超时后回否定的激活终止（ACTTERM 负）。
+    // 5b. 遥控执行超时：等待选择确认后再发执行；设备无结果超时后回否定 ACTCON-，绝不抢回肯定 ACTCON+。
+    const int selBefore5b = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false);
     master.session().encodeSingleCommand(kControlIoa, kScoSelectOn, kCotActivation, now, &frame);
     master.send(frame);
     if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
         return fail("超时场景的选择没有写进命令队列");
     }
     writeConclusion(command, arp::scada::control_result::Success);
+    if (!pumpUntil([&master, selBefore5b]() {
+            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false) > selBefore5b;
+        }, kWaitMs)) {
+        return fail("超时场景的选择没有收到确认");
+    }
+    const int posActConBefore5b = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false);
+    const int negActConBefore5b = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, true);
     master.session().encodeSingleCommand(kControlIoa, kScoExecuteOn, kCotActivation, now, &frame);
     master.send(frame);
     if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
         return fail("超时场景的执行没有写进命令队列");
     }
-    const int negativeBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, true);
-    if (!pumpUntil([&master, negativeBefore]() {
-            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, true) > negativeBefore;
+    if (!pumpUntil([&master, negActConBefore5b]() {
+            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, true) > negActConBefore5b;
         }, kWaitMs)) {
-        return fail("遥控执行超时没有回否定的激活终止（ACTTERM）");
+        return fail("遥控执行超时没有回否定的激活确认（ACTCON-）");
     }
-    arp::front::writeStdout(QStringLiteral("forward: execute without device result terminated negatively (ACTTERM) on timeout\n"));
+    if (countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false) != posActConBefore5b) {
+        return fail("遥控执行超时场景不应发出肯定 ACTCON+");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: execute without device result rejected negatively (ACTCON-) on timeout\n"));
+
+    // 5c. 直控短浮点设点（S/E=0，未经选择）：写进命令队列时阶段应为 Idle（直控），结论到达后回 ACTCON+ 与 ACTTERM+。
+    const int spActBefore = countI(master.apdus(), arp::protocol::C_SE_NC_1, kSetpointIoa, kCotActCon, false);
+    const int spTermBefore = countI(master.apdus(), arp::protocol::C_SE_NC_1, kSetpointIoa, kCotActTerm, false);
+    master.session().encodeShortFloatSetpoint(kSetpointIoa, 25.5f, 0x00, kCotActivation, now, &frame);
+    master.send(frame);
+    if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
+        return fail("直控设点没有写进命令队列");
+    }
+    if (command.CTRLSIGNALID != kSetpointSignal
+        || command.controlStep != arp::scada::control_phase::Idle
+        || command.CONTROLTYPE != arp::scada::control_type::SetpointFloat
+        || std::fabs(command.SETTINGVALUE - 25.5) > 1e-3) {
+        return fail("直控设点写进命令队列的阶段或值不对");
+    }
+    writeConclusion(command, arp::scada::control_result::Success);
+    if (!pumpUntil([&master, spActBefore, spTermBefore]() {
+            return countI(master.apdus(), arp::protocol::C_SE_NC_1, kSetpointIoa, kCotActCon, false) > spActBefore
+                && countI(master.apdus(), arp::protocol::C_SE_NC_1, kSetpointIoa, kCotActTerm, false) > spTermBefore;
+        }, kWaitMs)) {
+        return fail("直控设点没有收到 ACTCON+ 与 ACTTERM+");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: direct-execute setpoint queued with Idle phase and confirmed on conclusion\n"));
+
+    // 5d. 广播公共地址（0xFFFF）遥控：子站按规约拒绝（COT 46 未知公共地址），绝不写入命令队列。
+    arp::protocol::Iec104Object bcObj;
+    bcObj.pointId = kControlIoa;
+    bcObj.infoByte = kScoExecuteOn;
+    frame.clear();
+    if (master.session().encodeObjectAt(arp::protocol::kIec104BroadcastAddress,
+                                        arp::protocol::C_SC_NA_1, kCotActivation, bcObj, now,
+                                        &frame)
+        != arp::protocol::SessionOk) {
+        return fail("编码广播公共地址遥控帧失败");
+    }
+    master.send(frame);
+    if (!pumpUntil([&master]() {
+            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa,
+                          kCotUnknownCommonAddress, true) >= 1;
+        }, kWaitMs)) {
+        return fail("广播公共地址遥控未以 COT 46 拒绝");
+    }
+    if (db.popCommand(&command)) {
+        return fail("广播公共地址遥控不应写进命令队列");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: broadcast CA=0xFFFF remote control rejected with COT 46\n"));
     arp::front::writeStdout(QStringLiteral("forward: control select and execute written to command queue\n"));
 
     // 6. 不存在的点号：否定确认（COT 47 信息体地址不认识），队列里不写命令。

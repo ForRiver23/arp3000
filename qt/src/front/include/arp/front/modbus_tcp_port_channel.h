@@ -54,7 +54,10 @@ private:
     ModbusTcpFrontDriver* m_modbusDriver;
     QTimer m_pollTimer;
     QTimer m_controlTimer;
-    int m_nextPoint;
+    QVector<ModbusReadBlock> m_blocks;
+    int m_nextBlock;
+    int m_activeBlockIndex;
+    ModbusReadBlock m_activeBlock;
     PendingControl m_pending;
 };
 

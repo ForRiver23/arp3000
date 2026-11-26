@@ -128,9 +128,56 @@ void readIec104Options(const QSettings& settings, Iec104Options* options)
     applyIec104Keys(keys, options);
 }
 
-const char* const kModbusTimeoutKeys[] = {"RESPONSETIMEOUT", "RETRYCOUNT"};
+const char* const kModbusTimeoutKeys[] = {
+    "RESPONSETIMEOUT", "RETRYCOUNT",
+    "MODBUSDIFC",      "MODBUS_DI_FC",
+    "MODBUSAIFC",      "MODBUS_AI_FC",
+    "MODBUSAITYPE",    "MODBUS_AI_TYPE",
+    "MODBUSWORDSWAP",  "MODBUS_WORDSWAP",
+    "MODBUSBLOCKREAD", "MODBUS_BLOCK_READ"
+};
 const char* const kIec61850Keys[] = {"ARCBNO", "BRCBNO", "ENTRYIDDIR",
                                      "KEEPALIVEMS", "REQUESTTIMEOUTMS", "RCBSILENTMS"};
+
+QString firstPresentKey(const QHash<QString, QString>& keys, const char* primary,
+                        const char* alias)
+{
+    const QString p = QString::fromLatin1(primary);
+    if (keys.contains(p)) {
+        return keys.value(p).trimmed();
+    }
+    if (alias != nullptr) {
+        const QString a = QString::fromLatin1(alias);
+        if (keys.contains(a)) {
+            return keys.value(a).trimmed();
+        }
+    }
+    return QString();
+}
+
+ModbusDataType parseModbusDataType(const QString& text, ModbusDataType fallback)
+{
+    const QString upper = text.trimmed().toUpper();
+    if (upper == QStringLiteral("UINT16") || upper == QStringLiteral("U16")) {
+        return ModbusDataType::Uint16;
+    }
+    if (upper == QStringLiteral("INT16") || upper == QStringLiteral("S16")
+        || upper == QStringLiteral("I16")) {
+        return ModbusDataType::Int16;
+    }
+    if (upper == QStringLiteral("UINT32") || upper == QStringLiteral("U32")) {
+        return ModbusDataType::Uint32;
+    }
+    if (upper == QStringLiteral("INT32") || upper == QStringLiteral("S32")
+        || upper == QStringLiteral("I32")) {
+        return ModbusDataType::Int32;
+    }
+    if (upper == QStringLiteral("FLOAT32") || upper == QStringLiteral("FLOAT")
+        || upper == QStringLiteral("F32")) {
+        return ModbusDataType::Float32;
+    }
+    return fallback;
+}
 
 // 当前段里出现的 Modbus 超时键，交给 applyModbusTimeoutKeys：没写的键不覆盖已有取值。
 void readModbusTimeout(const QSettings& settings, PortConfig* config)
@@ -271,6 +318,46 @@ void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* con
     const int retries = keys.value(QStringLiteral("RETRYCOUNT")).trimmed().toInt(&ok);
     if (ok && retries >= 0) {
         config->timeout.retryLimit = retries;
+    }
+    const QString diFcText = firstPresentKey(keys, "MODBUSDIFC", "MODBUS_DI_FC");
+    if (!diFcText.isEmpty()) {
+        const int fc = diFcText.toInt(&ok);
+        if (ok && (fc == 1 || fc == 2)) {
+            config->modbusDigitalFunction = fc;
+        }
+    }
+    const QString aiFcText = firstPresentKey(keys, "MODBUSAIFC", "MODBUS_AI_FC");
+    if (!aiFcText.isEmpty()) {
+        const int fc = aiFcText.toInt(&ok);
+        if (ok && (fc == 3 || fc == 4)) {
+            config->modbusAnalogFunction = fc;
+        }
+    }
+    const QString aiTypeText = firstPresentKey(keys, "MODBUSAITYPE", "MODBUS_AI_TYPE");
+    if (!aiTypeText.isEmpty()) {
+        config->modbusAnalogType = parseModbusDataType(aiTypeText, config->modbusAnalogType);
+    }
+    const QString swapText = firstPresentKey(keys, "MODBUSWORDSWAP", "MODBUS_WORDSWAP");
+    if (!swapText.isEmpty()) {
+        const int v = swapText.toInt(&ok);
+        if (ok) {
+            config->modbusWordSwap = v != 0;
+        } else {
+            const QString u = swapText.toUpper();
+            config->modbusWordSwap = (u == QStringLiteral("TRUE") || u == QStringLiteral("YES")
+                                      || u == QStringLiteral("CDAB"));
+        }
+    }
+    const QString blockText = firstPresentKey(keys, "MODBUSBLOCKREAD", "MODBUS_BLOCK_READ");
+    if (!blockText.isEmpty()) {
+        const int v = blockText.toInt(&ok);
+        if (ok) {
+            config->modbusBlockRead = v != 0;
+        } else {
+            const QString u = blockText.toUpper();
+            config->modbusBlockRead = !(u == QStringLiteral("FALSE") || u == QStringLiteral("NO")
+                                        || u == QStringLiteral("OFF"));
+        }
     }
 }
 

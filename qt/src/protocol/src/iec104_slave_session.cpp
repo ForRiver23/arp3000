@@ -389,6 +389,11 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
             if (!iec104IsCommand(apdu.typeId) || (!activation && !deactivation)) {
                 break;
             }
+            // 按 IEC 60870-5-104，广播公共地址（0xFFFF）仅可用于总召/对时等系统命令，严禁接受广播遥控/遥调。
+            if (apdu.commonAddress == kIec104BroadcastAddress) {
+                mirror(apdu.asdu, Iec104CotUnknownCommonAddress, true, nowMs);
+                return;
+            }
             event.kind = Iec104EventCommand;
             event.command.select = (apdu.infoByte & kSelectBit) != 0;
             if (apdu.typeId == C_SC_NA_1 || apdu.typeId == C_SC_TA_1) {

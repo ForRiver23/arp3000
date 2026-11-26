@@ -40,35 +40,52 @@ bool Iec104FrontDriver::stopDt()
     return sent;
 }
 
-bool Iec104FrontDriver::generalInterrogation(quint8 qoi)
-{
-    QByteArray frame;
-    const protocol::SessionError error = iec104()->encodeGeneralInterrogation(
-        qoi, static_cast<quint8>(kActivationCot), nowMs(), &frame);
-    return writeEncoded(error, frame);
-}
-
-bool Iec104FrontDriver::counterInterrogation(quint8 qcc)
-{
-    QByteArray frame;
-    const protocol::SessionError error = iec104()->encodeCounterInterrogation(
-        qcc, static_cast<quint8>(kActivationCot), nowMs(), &frame);
-    return writeEncoded(error, frame);
-}
-
-bool Iec104FrontDriver::command(int typeId, const protocol::Iec104Object& object, quint8 cot)
+bool Iec104FrontDriver::generalInterrogation(quint8 qoi, int commonAddress)
 {
     QByteArray frame;
     const protocol::SessionError error =
-        iec104()->encodeObject(typeId, cot, object, nowMs(), &frame);
+        commonAddress >= 0
+            ? iec104()->encodeGeneralInterrogationAt(static_cast<quint16>(commonAddress), qoi,
+                                                     static_cast<quint8>(kActivationCot), nowMs(),
+                                                     &frame)
+            : iec104()->encodeGeneralInterrogation(qoi, static_cast<quint8>(kActivationCot),
+                                                   nowMs(), &frame);
     return writeEncoded(error, frame);
 }
 
-bool Iec104FrontDriver::clockSync(const QDateTime& time)
+bool Iec104FrontDriver::counterInterrogation(quint8 qcc, int commonAddress)
 {
     QByteArray frame;
     const protocol::SessionError error =
-        iec104()->encodeTimeSync(time, static_cast<quint8>(kActivationCot), nowMs(), &frame);
+        commonAddress >= 0
+            ? iec104()->encodeCounterInterrogationAt(static_cast<quint16>(commonAddress), qcc,
+                                                     static_cast<quint8>(kActivationCot), nowMs(),
+                                                     &frame)
+            : iec104()->encodeCounterInterrogation(qcc, static_cast<quint8>(kActivationCot),
+                                                   nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
+bool Iec104FrontDriver::command(int typeId, const protocol::Iec104Object& object, quint8 cot,
+                                int commonAddress)
+{
+    QByteArray frame;
+    const protocol::SessionError error =
+        commonAddress >= 0
+            ? iec104()->encodeObjectAt(static_cast<quint16>(commonAddress), typeId, cot, object,
+                                       nowMs(), &frame)
+            : iec104()->encodeObject(typeId, cot, object, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
+bool Iec104FrontDriver::clockSync(const QDateTime& time, int commonAddress)
+{
+    QByteArray frame;
+    const protocol::SessionError error =
+        commonAddress >= 0
+            ? iec104()->encodeTimeSyncAt(static_cast<quint16>(commonAddress), time,
+                                         static_cast<quint8>(kActivationCot), nowMs(), &frame)
+            : iec104()->encodeTimeSync(time, static_cast<quint8>(kActivationCot), nowMs(), &frame);
     return writeEncoded(error, frame);
 }
 

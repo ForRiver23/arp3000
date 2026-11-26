@@ -39,6 +39,22 @@ const qint64 kMaxPendingWriteBytes = 1024 * 1024;
 // 带时标遥控/设点命令允许的最大时钟偏差（毫秒），超出则拒绝执行。
 const qint64 kMaxCommandTimeSkewMs = 60000;
 
+qint64 forwardNowMonoMs()
+{
+    return static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+}
+
+// 遥信值到 104 转发单点映射：仅 0 为分、1 为合；双点中间态(2)/坏态(3)或异常值严禁误报为有效合位，一律置 IV。
+void fillForwardDigitalPoint(double rawValue, quint8 quality, protocol::Iec104SlavePoint* point)
+{
+    point->kind = protocol::Iec104PointSingle;
+    const int iv = qRound(rawValue);
+    const bool validPos = (iv == 0 || iv == 1);
+    point->on = (iv == 1);
+    point->invalid = !validPos || ((quality & kForwardQualityInvalid) != 0);
+    point->quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
+}
+
 }  // namespace
 
 Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbMng* db,
@@ -297,7 +313,7 @@ void Iec104ForwardChannel::onClientConnected()
     logInfo(QStringLiteral("调度转发（正向隔离）已连上 %1:%2，开始上送")
                 .arg(m_config.port.net.PARANETADDR)
                 .arg(m_config.port.net.PARANETPORT));
-    pushRound(QDateTime::currentMSecsSinceEpoch());
+    pushRound(forwardNowMonoMs());
 }
 
 void Iec104ForwardChannel::onClientError()
@@ -333,6 +349,7 @@ void Iec104ForwardChannel::addLink(QTcpSocket* socket)
 {
     socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
     socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+    socket->setReadBufferSize(512 * 1024);
     protocol::ProtocolName name;
     name.protocolId = kIec104ProtocolId;
     name.protocolName = QString::fromLatin1("IEC 60870-5-104");
@@ -362,19 +379,31 @@ void Iec104ForwardChannel::addLink(QTcpSocket* socket)
 void Iec104ForwardChannel::onSocketReadyRead()
 {
     QTcpSocket* socket = qobject_cast<QTcpSocket*>(sender());
-    const int index = indexOfSocket(socket);
+    int index = indexOfSocket(socket);
     if (index < 0) {
         return;
     }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QPointer<QTcpSocket> guard(socket);
+    const qint64 now = forwardNowMonoMs();
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
     const protocol::SessionError fed =
         session->feed(socket->readAll(), now, protocol::NetSideA, &frames);
     writeFrames(socket, frames);
+    // writeFrames 积压超限时可能同步触发 abort() -> onSocketDisconnected() 释放 session。
+    if (guard.isNull() || indexOfSocket(socket) < 0) {
+        return;
+    }
     protocol::Iec104SlaveEvent event;
     while (session->takeEvent(&event)) {
+        index = indexOfSocket(socket);
+        if (index < 0) {
+            return;
+        }
         handleEvent(index, event, now);
+        if (guard.isNull() || indexOfSocket(socket) < 0) {
+            return;
+        }
     }
     if (session->connectionLost()) {
         // 序号错：按规约断开，主站重连后用新会话。
@@ -448,10 +477,7 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
             return false;
         }
         const quint8 quality = dispatchQualityOf(digital.STATUS, m_config.forwardSubstituted);
-        point->kind = protocol::Iec104PointSingle;
-        point->on = digital.REALVALUE != 0.0;
-        point->invalid = (quality & kForwardQualityInvalid) != 0;
-        point->quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
+        fillForwardDigitalPoint(digital.REALVALUE, quality, point);
         if (engValue != nullptr) {
             *engValue = digital.REALVALUE;
         }
@@ -581,7 +607,7 @@ void Iec104ForwardChannel::writeFrames(QTcpSocket* socket, const QVector<QByteAr
 // 站召唤：回断面全部点。总召唤不改变化检测的记录：别的主站连接还要靠它收到变化上送。
 void Iec104ForwardChannel::answerStationInterrogation(int index, quint8 originator)
 {
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = forwardNowMonoMs();
     QVector<protocol::Iec104SlavePoint> points;
     for (int i = 0; i < m_config.points.size(); ++i) {
         // 累计量不在总召唤里，由电能召唤取。
@@ -616,7 +642,7 @@ QVector<protocol::Iec104SlavePoint> Iec104ForwardChannel::counterPoints() const
 
 void Iec104ForwardChannel::answerRead(int index, const protocol::Iec104SlaveCommand& command)
 {
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = forwardNowMonoMs();
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
     bool answered = false;
@@ -696,7 +722,8 @@ bool Iec104ForwardChannel::commandValueOf(const protocol::Iec104SlaveCommand& co
 
 void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveCommand& command)
 {
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = forwardNowMonoMs();
+    const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
     const ControlBinding* binding = findControl(static_cast<int>(command.pointId));
@@ -708,8 +735,9 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
     }
     if (protocol::iec104HasCp56(command.typeId)) {
         // 带 CP56Time2a 时标的命令（58..64）需校验时标有效且未超时漂移。
-        const qint64 skew = command.hasTime ? qAbs(command.absoluteTime.toMSecsSinceEpoch() - now)
-                                            : kMaxCommandTimeSkewMs + 1;
+        const qint64 skew = command.hasTime
+                                ? qAbs(command.absoluteTime.toMSecsSinceEpoch() - nowWall)
+                                : kMaxCommandTimeSkewMs + 1;
         if (!command.hasTime || command.timeInvalid || skew > kMaxCommandTimeSkewMs) {
             logError(QStringLiteral("调度带时标命令时标无效或超时（信号 %1），已拒绝")
                          .arg(static_cast<qlonglong>(binding->ctrlSignalId)));
@@ -725,13 +753,15 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
         writeFrames(m_links.at(index).socket, frames);
         return;
     }
-    // 选择、执行、撤销各写一条：控制阶段取 scada 的 control_phase，
-    // 操作取 oper_type，类型取 control_type。
+    // 选择、执行、撤销与直控阶段：未在本连接先经选择的执行命令（S/E=0，含设点/步调节/单双点直控）
+    // 走直接执行阶段（Idle），由 scada 核验远方/就地与五防后直接下发，不误拒「未选择」。
     int controlStep = scada::control_phase::Executing;
     if (command.deactivate) {
         controlStep = scada::control_phase::Cancel;
     } else if (command.select) {
         controlStep = scada::control_phase::Selected;
+    } else if (!m_links.at(index).selectedControls.contains(binding->ctrlSignalId)) {
+        controlStep = scada::control_phase::Idle;
     }
     if (controlStep != scada::control_phase::Cancel) {
         QString blockReason;
@@ -777,7 +807,7 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
                                        const rtdb::CommandValue& value,
                                        const wf::CheckResult& result)
 {
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = forwardNowMonoMs();
     const int index = socket == nullptr ? -1 : indexOfSocket(socket);
     if (index < 0) {
         logInfo(QStringLiteral("调度遥控五防校验完时主站已断开，不再下发（信号 %1）")
@@ -829,11 +859,8 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
         return;
     }
     const int controlStep = static_cast<int>(filled.controlStep);
-    if (controlStep == scada::control_phase::Executing) {
-        // 执行：写入即确认（ACTCON 正），设备结果到达后激活终止（ACTTERM）。
-        session->confirmCommand(command, true, now, &frames);
-    }
-    // 选择、撤销要等设备的结果才确认，所以这里只记下等待。
+    // 延后回送 ACTCON：等待 scada 完成远方/就地与状态机校验及装置确认后，在 finishControl 里按真实结论回送
+    // ACTCON+ / ACTTERM+ 或 ACTCON-，绝不在入队瞬间抢回肯定 ACTCON+。
     PendingControl pending;
     pending.socket = socket;
     pending.command = command;
@@ -842,7 +869,6 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
     pending.requestId = filled.requestId;
     pending.deadlineMs = now + m_config.controlTimeoutMs;
     m_pending.append(pending);
-    writeFrames(socket, frames);
 }
 
 void Iec104ForwardChannel::tickLinks(qint64 now)
@@ -866,7 +892,7 @@ void Iec104ForwardChannel::tickLinks(qint64 now)
 
 void Iec104ForwardChannel::onScanTimer()
 {
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = forwardNowMonoMs();
     forwardSoe(now);
     applyScadaConclusions(now);
     expireControls(now);
@@ -877,8 +903,28 @@ void Iec104ForwardChannel::onScanTimer()
         if (binding.role == protocol::RolePower) {
             continue;
         }
-        // 转发 SOE 的遥信由 SOE 队列上送（带时标），这里不再按变化上送，避免同一次变位发两条。
+        // 转发 SOE 的遥信：正常变位走带时标 SOE 队列，但品质变化（如 IV/BL/NT/SB）与人工置数值变位
+        // 不写进 SOE 队列，必须仍在此以 COT 3 上送调度。
         if (binding.soeTransfer && binding.role == protocol::RoleDigital) {
+            protocol::Iec104SlavePoint point;
+            double engValue = 0.0;
+            if (!readPoint(binding, &point, &engValue)) {
+                continue;
+            }
+            const PointState current = stateOf(point, engValue);
+            PointState& state = m_states[i];
+            if (!state.known) {
+                state = current;
+                continue;
+            }
+            const bool qualityChanged = (state.quality != current.quality);
+            const bool manualChanged =
+                ((current.quality & kForwardQualitySubstituted) != 0)
+                && (state.value != current.value);
+            state = current;
+            if (qualityChanged || manualChanged) {
+                changes.append(point);
+            }
             continue;
         }
         protocol::Iec104SlavePoint point;
@@ -910,31 +956,36 @@ void Iec104ForwardChannel::onScanTimer()
 
 void Iec104ForwardChannel::forwardSoe(qint64 now)
 {
-    std::vector<rtdb::SoeValue> records;
-    std::uint64_t lost = 0;
-    m_db->readSoeSince(&m_soeCursor, &records, kSoeBatch, &lost);
-    if (lost > 0) {
-        // 游标落后到已被覆盖：这段 SOE 找不回来，对 SOE 转发点补发一次断面，保证主站的状态正确。
-        logError(QStringLiteral("调度转发 SOE 游标落后，跳过 %1 条，对 SOE 转发点补发断面")
-                     .arg(static_cast<qulonglong>(lost)));
-        resendSoePoints(now);
-    }
     PointList events;
-    for (std::size_t i = 0; i < records.size(); ++i) {
-        const PointBinding* point = findSoePoint(records[i].YXSIGNALID);
-        if (point == 0) {
-            continue;
+    bool resynced = false;
+    for (int round = 0; round < 8; ++round) {
+        std::vector<rtdb::SoeValue> records;
+        std::uint64_t lost = 0;
+        const int got = m_db->readSoeSince(&m_soeCursor, &records, kSoeBatch, &lost);
+        if (lost > 0 && !resynced) {
+            // 游标落后到已被覆盖：这段 SOE 找不回来，对 SOE 转发点补发一次断面，保证主站的状态正确。
+            logError(QStringLiteral("调度转发 SOE 游标落后，跳过 %1 条，对 SOE 转发点补发断面")
+                         .arg(static_cast<qulonglong>(lost)));
+            resendSoePoints(now);
+            resynced = true;
         }
-        const quint8 quality = dispatchQualityOf(records[i].STATUS, m_config.forwardSubstituted);
-        protocol::Iec104SlavePoint event;
-        event.pointId = static_cast<quint32>(point->pointId);
-        event.kind = protocol::Iec104PointSingle;
-        event.on = records[i].REALVALUE != 0.0;
-        event.invalid = (quality & kForwardQualityInvalid) != 0;
-        event.quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
-        event.hasTime = true;
-        event.time = QDateTime::fromMSecsSinceEpoch(records[i].CURRENTTIMETAG);
-        events.append(event);
+        for (std::size_t i = 0; i < records.size(); ++i) {
+            const PointBinding* point = findSoePoint(records[i].YXSIGNALID);
+            if (point == 0) {
+                continue;
+            }
+            const quint8 quality =
+                dispatchQualityOf(records[i].STATUS, m_config.forwardSubstituted);
+            protocol::Iec104SlavePoint event;
+            event.pointId = static_cast<quint32>(point->pointId);
+            fillForwardDigitalPoint(records[i].REALVALUE, quality, &event);
+            event.hasTime = true;
+            event.time = QDateTime::fromMSecsSinceEpoch(records[i].CURRENTTIMETAG);
+            events.append(event);
+        }
+        if (got < kSoeBatch) {
+            break;
+        }
     }
     sendChangesToStarted(events, now);
 }
@@ -1049,13 +1100,32 @@ void Iec104ForwardChannel::finishControl(const PendingControl& pending, bool suc
         // 主站已经断开，不再回复。
         return;
     }
-    protocol::Iec104SlaveSession* session = m_links.at(index).session;
+    Link& link = m_links[index];
+    protocol::Iec104SlaveSession* session = link.session;
     QVector<QByteArray> frames;
-    if (pending.command.select || pending.command.deactivate) {
-        // 选择回 ACTCON，撤销回 DEACTCON（COT 9），由会话按命令的传送原因决定。
+    if (pending.command.select) {
+        if (success) {
+            link.selectedControls.insert(pending.ctrlSignalId);
+        } else {
+            link.selectedControls.remove(pending.ctrlSignalId);
+        }
+        session->confirmCommand(pending.command, success, now, &frames);
+    } else if (pending.command.deactivate) {
+        link.selectedControls.remove(pending.ctrlSignalId);
         session->confirmCommand(pending.command, success, now, &frames);
     } else {
-        session->terminateCommand(pending.command, success, now, &frames);
+        link.selectedControls.remove(pending.ctrlSignalId);
+        if (success) {
+            // scada 与装置均已受理并完成执行：先回肯定 ACTCON+，再回肯定 ACTTERM+。
+            // 注意 confirmCommand/terminateCommand 内部会清空输出缓冲，须分别接收再顺序合并发送。
+            QVector<QByteArray> termFrames;
+            session->confirmCommand(pending.command, true, now, &frames);
+            session->terminateCommand(pending.command, true, now, &termFrames);
+            frames += termFrames;
+        } else {
+            // scada 拒绝、装置拒绝或超时：仅回否定 ACTCON-，不发误导性的 ACTCON+。
+            session->confirmCommand(pending.command, false, now, &frames);
+        }
     }
     writeFrames(pending.socket, frames);
 }

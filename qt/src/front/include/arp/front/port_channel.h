@@ -24,6 +24,55 @@ class ByteTransport;
 class RtdbSink;
 class SessionDriver;
 
+// 点索引复合键：(装置地址, 角色, 点号)，消除单端口多装置同点号串点。
+struct PointAddrKey {
+    int deviceAddress;
+    int role;
+    int pointId;
+
+    PointAddrKey()
+        : deviceAddress(-1), role(0), pointId(0)
+    {
+    }
+    PointAddrKey(int addr, int r, int pid)
+        : deviceAddress(addr), role(r), pointId(pid)
+    {
+    }
+    bool operator==(const PointAddrKey& other) const
+    {
+        return deviceAddress == other.deviceAddress && role == other.role
+               && pointId == other.pointId;
+    }
+};
+
+inline uint qHash(const PointAddrKey& key, uint seed = 0)
+{
+    uint h = seed;
+    h ^= static_cast<uint>(key.deviceAddress) * 2654435761u;
+    h ^= (static_cast<uint>(key.role) * 2246822519u) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    h ^= (static_cast<uint>(key.pointId) * 3266489917u) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    return h;
+}
+
+// Modbus 连续地址块读计划：同从站、同功能码且严格连续的点合并为一次读请求。
+struct ModbusReadBlock {
+    quint8 slaveAddress;
+    int function;
+    protocol::PointRole role;
+    quint16 startChannel;
+    quint16 quantity;
+    QVector<PointBinding> points;
+
+    ModbusReadBlock()
+        : slaveAddress(0)
+        , function(0)
+        , role(protocol::RoleNone)
+        , startChannel(0)
+        , quantity(0)
+    {
+    }
+};
+
 // 一个端口的通道：按端口配置建 A/B 两侧的 TCP 传输，建会话和驱动，并把驱动的结果写实时库。
 // 双网时一侧断开由会话切到另一侧，并写日志。所有侧都断开、或会话重试耗尽时，
 // 丢弃旧会话、重建一个新会话（序号复位），传输继续按重连间隔重连。
@@ -74,6 +123,8 @@ protected:
     virtual void destroySession() = 0;
     // 链路变为 Up 时调用，例如 IEC 104 在这里发总召唤。
     virtual void onLinkUp();
+    // 通道停止时调用（在驱动停止后），子类可在此落盘持久化状态（如 61850 EntryID）。
+    virtual void onStopping();
 
     const PortConfig& portConfig() const;
     ByteTransport* transport(int netSide) const;
@@ -83,6 +134,8 @@ protected:
     bool forwardReceiver() const;
     RtdbSink* sink() const;
     const PointBinding* findPoint(protocol::PointRole role, int pointId) const;
+    // 按（装置地址，角色，点号）查找绑定；优先精确匹配装置地址，找不到时仅回退未指定装置地址的点。
+    const PointBinding* findPoint(int deviceAddress, protocol::PointRole role, int pointId) const;
     QString name() const;
     void reportControl(qint64 ctrlSignalId, int controlStep, int result);
     // 把一个点的品质置无效（值保持），子类用于单点的失败，如 Modbus 的异常应答。
@@ -95,6 +148,12 @@ protected:
     // 不影响同端口的其他点，日志带端口、信号号、点号、功能码、地址，同一个点每分钟最多一条
     // （用户 2026-11-23「修modebus」）。
     void applyModbusRead(const protocol::ModbusMessage& message);
+    // Modbus 连续地址块构建、拆分与解码（支持 FC01/02/03/04、UINT16/INT16/UINT32/INT32/FLOAT32 与字序交换）。
+    static QVector<ModbusReadBlock> buildModbusReadBlocks(const PortConfig& config);
+    static QVector<ModbusReadBlock> splitModbusReadBlock(const ModbusReadBlock& block,
+                                                         const PortConfig& config);
+    // 处理块读应答；若多点块收到装置异常应答，返回 false 提示调用方降级为逐点轮询。
+    bool applyModbusBlockRead(const ModbusReadBlock& block, const protocol::ModbusMessage& message);
 
     SessionDriver* m_driver;
 
@@ -127,8 +186,9 @@ private:
     };
 
     PortConfig m_config;
-    // 按（角色，点号）查绑定的下标。总召唤一次上千个信息体，逐个线性查找太慢。
+    // 按（角色，点号）及（装置地址，角色，点号）查绑定的下标。总召唤一次上千个信息体，逐个线性查找太慢。
     QHash<qint64, int> m_pointIndex;
+    QHash<PointAddrKey, int> m_addrPointIndex;
     RtdbSink* m_sink;
     ByteTransport* m_transports[2];
     bool m_running;
