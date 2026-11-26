@@ -92,8 +92,7 @@
      arp_rtcalc 的 FUNCTABLE 仍在 `calc_config_source.cpp` 里直接查（arp_config 已有 RTCALCULATION 的装载，没有 FUNCTABLE）。
   7. （已做）协议小遗留：Modbus RTU/TCP 会话重建时排队写命令回反馈；新增 `CanPortChannel` 与 `proto_debug` CAN 解析；通讯组态撤销栈接入 `StudioWindow` 的编辑菜单；端口页装置表按 `CommTreeEditor::portOfUnit` 兼容只靠 `(NODEALIAID, SECTID, MAINPORTINSECTID)` 挂接的旧装置。
   8. （已做）整理：ROADMAP 的勾已更新；`qt/src/draw`（`arp_draw`）已退役移出代码树与顶层 CMake。system_flow 收尾挂起只出现过一次。
-  9. 远端旧分支 `product/integration`、`cursor/ui-login-realtime-studio-taskbar-e843`、`cursor/minute-level-perf-62b1` 还在，
-     删除被权限拦下，要用户在 GitHub 上删。
+  9. （已做，2026-11-26）远端旧分支已全部清理：删除 `product/integration`（`cd4f56b7`，已合入）、`lane/l6-ui`（`4e409e3e`，已合入）、`hark/sld-table-modbus-autofill`（`ee351fba`，已合入）、`cursor/ui-login-realtime-studio-taskbar-e843`（`dacbb5a3`，PR #35 已关闭不合）与 `cursor/minute-level-perf-62b1`（`62e9e3c4`，PR #34 已关闭不合）；远端与本地仅保留 `main` 和 `dev` 并保持同步一致。
 - **第 6 项 ClickHouse（924e58a，已做）**：hisstore 的第三个 `HistoryBackend`，表和列不变（HTDAYSTORE_DATA），
   段与行的换算与关系库共用（`src/segment_row.*`），HTTP + RowBinary，读用 FINAL、边收边解，清理按配置库 HTDAYSTORE
   的存储方式取登记号后 ALTER DELETE；`conf/history.ini`（与 database.ini 同目录，没有就是关系库）选后端，arp_hisstore、
@@ -152,7 +151,7 @@
   - `lane/cleanup` 20419e2（实时数据窗口人工置数，分支上自测 111/111）。注意：实时六页仍是样例数据，没接实时库断面——是否接 LiveDataSource 待定。
   - 其余分道以各自 docs/handoff/<分道>.md 为准（暂停前各自停在干净提交）。
 - **等用户的事项**：五防资料（若拿不到，是否先用模拟五防机和合成规则做框架）；程序启动图标是否也改朴素；第三节其余各项。
-- 远端旧分支 `cursor/*` 两个仍在，需用户删或放开权限。
+- ~~远端旧分支 `cursor/*` 两个仍在，需用户删或放开权限。~~（已于 2026-11-26 在远端删除）
 
 ## 一、基线与流程
 
@@ -232,5 +231,5 @@
 
 ## 五、其他遗留
 
-- 删除远端旧分支见〇″剩余工作第 9 条。
+- ~~删除远端旧分支见〇″剩余工作第 9 条。~~（已于 2026-11-26 清理完毕，仅保留并同步 `main` 与 `dev`）
 - 中英文翻译见〇″剩余工作第 4 条；组态合成库与示例画面的点、历史与曲线查询都已做完。

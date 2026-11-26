@@ -6,7 +6,7 @@
 - **维护**：组态工具（画面、数据库组态、通讯组态、外部工程导入）、系统维护（数据库维护、备份恢复、导入导出）、报表。
 - **平台**：Windows（MSVC 2022）与 Linux（g++）；数据库 Oracle、达梦 DM8、MySQL 8，本地开发和测试用 SQLite；历史数据可选存 ClickHouse。
 
-> 当前状态：按产品开发，基线分支 `lane/l6-ui`，整树 143 项自检全部通过。剩余工作、已定决策和等现场确认的事项见 [docs/handoff/README.md](docs/handoff/README.md)；分道与里程碑见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+> 当前状态：按产品开发，主干分支 `main`、开发分支 `dev`（本地与远端保持同步一致），整树 ctest 自检全部通过。剩余工作、已定决策和等现场确认的事项见 [docs/handoff/README.md](docs/handoff/README.md)；分道与里程碑见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 产品程序
 
@@ -46,7 +46,7 @@ arp3000/
 │   ├── third_party/         Lua 5.4（实时计算与报表公式共用）
 │   ├── tools/               构建、测试、打包脚本（Windows / Linux），规范检查
 │   └── src/                 各模块，见下表
-├── CLAUDE.md                协作规则与代码规范
+├── AGENTS.md                协作规则与代码规范
 └── .github/workflows/       CI：Linux g++ 与 Windows MSVC 构建 + ctest
 ```
 
@@ -74,7 +74,6 @@ arp3000/
 | | `canvas` `realtime` `report` `history` `trend` | 接线画布与画面读取、实时数据与对点、报表、历史数据查询、曲线查询 |
 | | `soundplay` | 告警声音进程 `arp_soundplay` |
 | 维护工具 | `studio` `maint` `dbcfg` `dbmaint` `import` | 组态工具外框、系统维护、数据库组态、数据库维护与备份、外部工程导入 |
-| 退役中 | `draw` | 旧的图形组态，按 ROADMAP 退役，不再改动 |
 
 ## 构建与测试
 

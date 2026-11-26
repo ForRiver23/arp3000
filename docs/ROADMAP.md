@@ -1,6 +1,6 @@
 # arp3000 产品路线
 
-基线分支：`lane/l6-ui`（用户指定），`main` 与它保持一致。早先的集成分支 `product/integration`（停在 `cd4f56b`）已全部并入基线，2026-11-17 删除。
+主干分支：`main`，开发分支：`dev`（本地与远端保持同步一致）。旧集成分支与历史分支（`product/integration` @ `cd4f56b7`、`lane/l6-ui` @ `4e409e3e`、`hark/sld-table-modbus-autofill` @ `ee351fba`，以及已关闭 PR 的 `cursor/ui-login-realtime-studio-taskbar-e843` @ `dacbb5a3`、`cursor/minute-level-perf-62b1` @ `62e9e3c4`）已于 2026-11-26 在本地与远端清理完毕。
 
 分工：Opus 负责规划、派发、验收（审代码、整树构建、跑自检、合入集成分支）。五个常驻 Haiku 分道各管一块，同一分道的后续任务和返工都交给同一个分道。
 
