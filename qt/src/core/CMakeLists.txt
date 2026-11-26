@@ -7,7 +7,9 @@ set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(arp_core STATIC
+add_library(arp_core SHARED
+    include/arp/core/export.h
+    include/arp/core/service_plugin_api.h
     include/arp/core/text.h
     include/arp/core/cli.h
     include/arp/core/build_info.h
@@ -28,6 +30,7 @@ target_include_directories(arp_core
 )
 
 arp_target_defaults(arp_core EXTRA_WARNINGS -Wpedantic -Werror)
+arp_shared_export(arp_core ARP_CORE)
 
 # Windows 上 utf8Arguments 用 CommandLineToArgvW，在 shell32 里；崩溃报告的 MiniDumpWriteDump 在 dbghelp 里。
 if(WIN32)
@@ -36,16 +39,19 @@ endif()
 
 # 产品程序的运行支撑。产品程序经 arp_build_stamp（qt/cmake/products.cmake）链它，arp_launcher 也直接用。
 find_package(Qt5 REQUIRED COMPONENTS Core)
-add_library(arp_core_runtime STATIC
+add_library(arp_core_runtime SHARED
     include/arp/core/rotating_file.h
     include/arp/core/product_runtime.h
     include/arp/core/process_stop.h
+    include/arp/core/service_launch.h
     src/rotating_file.cpp
     src/product_runtime.cpp
     src/process_stop.cpp
+    src/service_launch.cpp
 )
 target_link_libraries(arp_core_runtime PUBLIC arp_core Qt5::Core)
 arp_target_defaults(arp_core_runtime EXTRA_WARNINGS -Wpedantic -Werror)
+arp_shared_export(arp_core_runtime ARP_CORE_RUNTIME)
 
 # 自检：顶层 ARP_BUILD_TESTS（缺省 ON）时编入，并注册成 CTest：core_text、core_cli、core_runtime。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

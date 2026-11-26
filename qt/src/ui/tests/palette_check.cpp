@@ -25,8 +25,13 @@
 #include <QImage>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
 #include <QPainter>
+#include <QProgressBar>
 #include <QPushButton>
+#include <QScrollBar>
+#include <QSpinBox>
 #include <QString>
 #include <QStyleOption>
 #include <QToolButton>
@@ -388,6 +393,179 @@ void checkComboPopup()
     QCoreApplication::processEvents();
 }
 
+/* 灰色（含墨色、灰色、白色）：红绿蓝三个分量差不多。 */
+bool grayish(QRgb pixel)
+{
+    return qAbs(qRed(pixel) - qGreen(pixel)) <= 12 && qAbs(qGreen(pixel) - qBlue(pixel)) <= 12;
+}
+
+/* 有笔画的像素都是灰的（单色细线，不带颜色）。 */
+bool inkIsGray(const QImage &image)
+{
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QRgb pixel = image.pixel(x, y);
+            if (qAlpha(pixel) > 128 && !grayish(pixel)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* 有笔画的像素平均亮度。 */
+int inkLightness(const QImage &image)
+{
+    qint64 sum = 0;
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QRgb pixel = image.pixel(x, y);
+            if (qAlpha(pixel) > 128) {
+                sum += qGray(pixel);
+                ++count;
+            }
+        }
+    }
+    return count == 0 ? -1 : int(sum / count);
+}
+
+/* 画一个复选框指示（25 像素见方，透明底），widget 是菜单时只画勾。 */
+QImage checkIndicator(QStyle::State state, const QWidget *widget)
+{
+    QImage image(25, 25, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    QStyleOptionButton option;
+    option.rect = image.rect();
+    option.palette = arp::ui::Palette::paperPalette();
+    option.state = QStyle::State_Enabled | state;
+    QPainter painter(&image);
+    qApp->style()->drawPrimitive(QStyle::PE_IndicatorCheckBox, &option, &painter, widget);
+    return image;
+}
+
+bool darkAt(const QImage &image, int x, int y)
+{
+    return qAlpha(image.pixel(x, y)) > 128 && qGray(image.pixel(x, y)) < 128;
+}
+
+/* 方框里面（让开边框两个像素）深色像素落在哪几行：返回个数，rows 记最上、最下一行。 */
+int innerInk(const QImage &image, int *top, int *bottom)
+{
+    int count = 0;
+    *top = image.height();
+    *bottom = -1;
+    for (int y = 2; y < image.height() - 2; ++y) {
+        for (int x = 2; x < image.width() - 2; ++x) {
+            if (darkAt(image, x, y)) {
+                ++count;
+                *top = qMin(*top, y);
+                *bottom = qMax(*bottom, y);
+            }
+        }
+    }
+    return count;
+}
+
+/* Qt 自带控件按细线风格画（用户 2026-11-26「图标统一风格重新设计」）：标准图标是单色细线、两两
+ * 不同、禁用变浅；复选框的勾、部分选中的横线、菜单里只画勾；数字框和单行输入框一样高；
+ * 滚动条、进度条平的、没有颜色和渐变；提示框白底。 */
+void checkLineControls()
+{
+    QStyle *style = qApp->style();
+    const QStyle::StandardPixmap kinds[] = {
+        QStyle::SP_MessageBoxWarning, QStyle::SP_MessageBoxInformation,
+        QStyle::SP_MessageBoxQuestion, QStyle::SP_MessageBoxCritical,
+        QStyle::SP_ArrowLeft, QStyle::SP_ArrowRight, QStyle::SP_ArrowUp, QStyle::SP_ArrowDown,
+        QStyle::SP_ToolBarHorizontalExtensionButton, QStyle::SP_ToolBarVerticalExtensionButton,
+        QStyle::SP_DockWidgetCloseButton, QStyle::SP_TitleBarNormalButton};
+    QList<QImage> seen;
+    bool allGray = true;
+    bool allInked = true;
+    bool allDistinct = true;
+    bool disabledLighter = true;
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); ++i) {
+        const QIcon icon = style->standardIcon(kinds[i]);
+        const QImage normal = icon.pixmap(QSize(32, 32)).toImage();
+        const QImage disabled = icon.pixmap(QSize(32, 32), QIcon::Disabled).toImage();
+        allGray = allGray && inkIsGray(normal);
+        allInked = allInked && inkedPixels(normal) > 30 && inkedPixels(normal) < 32 * 32 / 2;
+        disabledLighter = disabledLighter && inkLightness(disabled) > inkLightness(normal) + 40;
+        for (int j = 0; j < seen.size(); ++j) {
+            allDistinct = allDistinct && seen.at(j) != normal;
+        }
+        seen.append(normal);
+    }
+    expect(allGray, "标准图标是单色（消息框、箭头、溢出、停靠窗按钮都不带颜色）");
+    expect(allInked, "标准图标是细线，有笔画、不成块");
+    expect(allDistinct, "标准图标两两不同");
+    expect(disabledLighter, "标准图标禁用时变浅");
+    const QImage clear =
+        style->standardIcon(QStyle::SP_LineEditClearButton).pixmap(QSize(16, 16)).toImage();
+    const QImage close =
+        style->standardIcon(QStyle::SP_DockWidgetCloseButton).pixmap(QSize(16, 16)).toImage();
+    expect(clear == close, "搜索框清除钮是细线叉，同停靠窗关闭");
+    expect(style->pixelMetric(QStyle::PM_MessageBoxIconSize) == 32, "消息框图标 32");
+
+    const QImage checked = checkIndicator(QStyle::State_On, nullptr);
+    const QImage unchecked = checkIndicator(QStyle::State_Off, nullptr);
+    const QImage partial = checkIndicator(QStyle::State_NoChange, nullptr);
+    int top = 0;
+    int bottom = 0;
+    expect(darkAt(unchecked, 0, 12) && darkAt(unchecked, 12, 0) && !darkAt(unchecked, 1, 12) &&
+               qGray(unchecked.pixel(12, 12)) == 255 && innerInk(unchecked, &top, &bottom) == 0,
+           "复选框是一圈一个像素的细边、白底");
+    expect(innerInk(checked, &top, &bottom) > 8 && bottom - top >= 6 && inkIsGray(checked),
+           "勾选是细线勾，不带颜色");
+    expect(innerInk(partial, &top, &bottom) > 5 && bottom - top <= 2 && top >= 10 && bottom <= 14,
+           "部分选中是正中一道横线");
+    QMenu menu;
+    const QImage menuOff = checkIndicator(QStyle::State_Off, &menu);
+    const QImage menuOn = checkIndicator(QStyle::State_On, &menu);
+    expect(inkedPixels(menuOff) == 0 && !darkAt(menuOn, 0, 12) && inkedPixels(menuOn) > 10,
+           "菜单里只画勾、不画方框");
+
+    QLineEdit line;
+    QSpinBox spin;
+    expect(spin.sizeHint().height() == line.sizeHint().height(), "数字框和单行输入框一样高");
+    QStyleOptionSpinBox spinOption;
+    spinOption.initFrom(&spin);
+    spinOption.rect = QRect(0, 0, 120, spin.sizeHint().height());
+    spinOption.frame = true;
+    spinOption.buttonSymbols = QAbstractSpinBox::UpDownArrows;
+    const QRect up =
+        style->subControlRect(QStyle::CC_SpinBox, &spinOption, QStyle::SC_SpinBoxUp);
+    const QRect down =
+        style->subControlRect(QStyle::CC_SpinBox, &spinOption, QStyle::SC_SpinBoxDown);
+    const QRect edit =
+        style->subControlRect(QStyle::CC_SpinBox, &spinOption, QStyle::SC_SpinBoxEditField);
+    expect(up.bottom() < down.top() && up.left() == down.left() && edit.right() < up.left() &&
+               spinOption.rect.contains(up) && spinOption.rect.contains(down),
+           "数字框的上下按钮在右边一格，上下各半");
+
+    QScrollBar bar(Qt::Horizontal);
+    bar.setRange(0, 100);
+    bar.resize(200, style->pixelMetric(QStyle::PM_ScrollBarExtent));
+    const QImage barImage = bar.grab().toImage();
+    expect(inkIsGray(barImage) && barImage.pixelColor(barImage.width() * 3 / 4, 1) ==
+                                      arp::ui::Palette::paperPalette().color(QPalette::Window),
+           "滚动条是平的灰色，没有颜色和渐变");
+
+    QProgressBar progress;
+    progress.setTextVisible(false);
+    progress.setRange(0, 100);
+    progress.setValue(50);
+    progress.resize(200, 20);
+    const QImage progressImage = progress.grab().toImage();
+    const QColor fill = progress.palette().color(QPalette::Highlight);
+    expect(progressImage.pixelColor(40, 5) == fill && progressImage.pixelColor(40, 14) == fill &&
+               progressImage.pixelColor(160, 10) ==
+                   progress.palette().color(QPalette::Base),
+           "进度条是平的选中色块，不画渐变和斜纹");
+    expect(QToolTip::palette().color(QPalette::ToolTipBase) == QColor(255, 255, 255),
+           "提示框白底，跟程序调色板走");
+}
+
 /* 导出用的 CSV：含逗号、引号、回车、换行的字段加引号、引号写两遍；拆行能还原；引号不成对报错。 */
 void checkCsvText()
 {
@@ -438,6 +616,7 @@ int main(int argc, char **argv)
     arp::ui::Palette::applyPaper(&app);
     checkStyle();
     checkComboPopup();
+    checkLineControls();
     checkTreeFilter();
     checkCsvText();
     checkIcons();

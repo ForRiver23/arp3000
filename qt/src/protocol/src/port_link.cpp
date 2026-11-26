@@ -45,7 +45,7 @@ bool serialLinkUsable(const SerialLink& link)
     if (link.PARAASYNDATABIT < 5 || link.PARAASYNDATABIT > 8) {
         return false;
     }
-    if (link.PARAASYNSTOPBIT != 1 && link.PARAASYNSTOPBIT != 2) {
+    if (link.PARAASYNSTOPBIT < SerialStopBitsOne || link.PARAASYNSTOPBIT > SerialStopBitsTwo) {
         return false;
     }
     return true;

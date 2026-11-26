@@ -1,6 +1,8 @@
 #ifndef ARP_UI_STATUS_TONE_H
 #define ARP_UI_STATUS_TONE_H
 
+#include "arp/ui/export.h"
+
 #include <QColor>
 #include <QPalette>
 
@@ -18,7 +20,7 @@ enum class StatusTone {
     CommBreak
 };
 
-class StatusColors {
+class ARP_UI_EXPORT StatusColors {
 public:
     static QColor background(StatusTone tone, bool unrestored);
     static QColor foreground(StatusTone tone, bool unrestored);

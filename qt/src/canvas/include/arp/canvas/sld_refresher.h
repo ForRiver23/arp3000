@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_SLD_REFRESHER_H
 #define ARP_CANVAS_SLD_REFRESHER_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/chart_painter.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
@@ -22,7 +24,7 @@ namespace canvas {
 /* 画面刷新器：每个周期对数据源做一次遥信批量读和一次遥测批量读，经决策器得到每个图元的 DisplayState，
  * 只对变化的图元发信号。变位未确认标志读断面的 unacked；确认写确认队列，不在客户端记录。
  * 周期 250–5000 ms，缺省 1000 ms；闪烁相位 500 ms；断链每 2 s 重附着。 */
-class SldRefresher : public QObject {
+class ARP_CANVAS_EXPORT SldRefresher : public QObject {
     Q_OBJECT
 
 public:

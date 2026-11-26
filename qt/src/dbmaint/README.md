@@ -2,6 +2,8 @@
 
 系统维护程序 `arp_maint` 里的「数据库维护」页。宿主见 [qt/src/maint/README.md](../maint/README.md)；本模块的 `arp_dbmaint_studio` 注册 `maint.dbmaint`。
 
+窗口（`DbMaintWindow`）里只有下面六项的页栈，没有自己的导航和连接栏（用户 2026-11-26 截图「优化界面设计」）：宿主左边配置导航「数据库维护」下的六个节点带定位键（`import`、`export`、`upgrade`、`backup`、`cleanup`、`history`，`DbMaintWindow::pageKeys`）打开这一页，经 `focusObject` → `selectPage` 切过去；连接由宿主给（`setSession`、`setDatabase`）。每项从上到下是标题、说明、表单、按钮、表格、结果：表单放在限宽的一栏里（`DbMaintStyle::column`，约 40 个汉字），说明和结果按页宽换行，表格占满页宽；导出页只显示当前方式要填的几行，类别是三列勾选框；后台任务（版本、清理、历史记录）的进度条和「取消」只在任务进行时出现。
+
 ## 页面
 
 | 页 | 做什么 | 实现 |
@@ -40,4 +42,4 @@
 | `arp_dbmaint` | 静态库：窗口、页面、后台任务 |
 | `arp_dbmaint_studio` | 「数据库维护」页的注册，由 `arp_maint` 链接 |
 | `arp_dbmaint_archive`、`arp_dbarchive` | 见 [archive/README.md](archive/README.md) |
-| `arp_dbmaint_flow_check` | 自检：ctest `dbmaint_selfcheck`（内存示例）、`dbmaint_sqlite`（SQLite 临时库，含导出页接库后列出厂站） |
+| `arp_dbmaint_flow_check` | 自检：ctest `dbmaint_selfcheck`（内存示例；界面部分查没有自己的导航和连接栏、六项的键和页对得上、按键切换、表单限宽、空闲时不显示进度条、导出页按方式只显示要填的行、窗口缩小后能滚动）、`dbmaint_sqlite`（SQLite 临时库，含导出页接库后列出厂站） |

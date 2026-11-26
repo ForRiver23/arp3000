@@ -12,8 +12,8 @@
 
 ## 对外接口（`include/arp/calc/`）
 
-- `Value`：数、缺数（Missing）、错误（Error，带原因）、空白（Blank，只在区域里）。
-- `Engine`：沙箱。`compileLua`（表达式或语句块）、`compileExcel`（Excel 写法）、`execute`、`release`、`defineFunction`、`setPointSource`、`memoryInUse`。一次编译，多次执行。不是线程安全的，一个线程一个引擎。
+- `Value`：数、缺数（Missing）、错误（Error，带原因）、空白（Blank，只在区域里）、文字（Text，仅在 `Engine::setAllowTextResult(true)` 时返回，供报表公式使用）。
+- `Engine`：沙箱。`compileLua`（表达式或语句块）、`compileExcel`（Excel 写法）、`execute`、`release`、`defineFunction`、`setPointSource`、`setAllowTextResult`、`memoryInUse`。一次编译，多次执行。不是线程安全的，一个线程一个引擎。
 - `ExcelTranslator`：Excel 97 写法 → Lua，带回单元格与区域引用表，执行时由调用方按引用表传值。
 - `PointSource`：取点接口（宿主实现），`readPoint(类型, 号) → 值、品质、是否可用`。品质位由宿主解释（例如 scada 用 `arp::scada::quality::blocksValue` 判断是否可用），本库不依赖实时库。
 - `CalculationProgram`：计算量接口，见下文。
@@ -32,8 +32,14 @@
 
 ## 函数库
 
-- Excel 函数：`SUM AVERAGE MAX MIN COUNT IF AND OR NOT ISERROR ROUND ABS SQRT POWER MOD`，另有 `AVG`（同 `AVERAGE`）、`ISMISSING`、`ERROR("原因")`。
-- 运算函数（Excel 运算符翻译成它们，Lua 脚本也能用）：`ADD SUB MUL DIV POW NEG EQ NE LT LE GT GE`。
+- Excel 97 函数（约 66 个，报表公式与计算量共用）：
+  - 统计与条件汇总：`SUM AVERAGE MAX MIN COUNT COUNTA COUNTBLANK PRODUCT MEDIAN STDEV VAR SUBTOTAL COUNTIF SUMIF SUMPRODUCT`（另有 `AVG` 同 `AVERAGE`）
+  - 逻辑与信息：`IF AND OR NOT TRUE FALSE ISERROR ISNUMBER ISBLANK ISTEXT ERROR.TYPE`（另有 `ISMISSING`、`ERROR("原因")`）
+  - 舍入与数学：`ROUND ROUNDUP ROUNDDOWN INT TRUNC CEILING FLOOR EVEN ODD ABS SIGN SQRT POWER MOD PI`
+  - 指数、对数、三角与组合：`EXP LN LOG LOG10 SIN COS TAN ASIN ACOS ATAN ATAN2 RADIANS DEGREES FACT COMBIN`
+  - 查找与引用：`VLOOKUP INDEX MATCH ROWS COLUMNS`
+  - 文本（UTF-8 字符级，无模式匹配回溯）：`TEXT LEN LEFT RIGHT MID CONCATENATE TRIM`
+- 运算函数（Excel 运算符翻译成它们，Lua 脚本也能用）：`ADD SUB MUL DIV POW NEG CONCAT EQ NE LT LE GT GE`；支持双引号文字字面量、`&` 拼接、`%` 百分号后缀与 `TRUE`/`FALSE` 常量。
 - 语义与报表一致：
   - 任一参与运算的值缺数，结果缺数；错误优先于缺数；除数为零、`SQRT` 负数、`MOD` 除数为零是错误。
   - 统计函数跳过区域（和普通数组表）里的空白与文字；单个参数里的空白按缺数。`COUNT` 只数数。

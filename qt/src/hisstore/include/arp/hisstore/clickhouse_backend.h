@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_CLICKHOUSE_BACKEND_H
 #define ARP_HISSTORE_CLICKHOUSE_BACKEND_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/history_store_config.h"
 
@@ -29,7 +31,7 @@ struct ClickHouseEndpoint;
  *  - 时刻都按 Unix 纪元秒收发（RowBinary 的 DateTime、SQL 里的 toDateTime(秒)），与服务端时区无关。
  * HTTP 是阻塞式的，不需要事件循环，任何线程都能用；一个对象同一时刻只在一个线程里用。
  */
-class ClickHouseBackend : public HistoryBackend {
+class ARP_HISSTORE_QUERY_EXPORT ClickHouseBackend : public HistoryBackend {
 public:
     /* 某种存储方式（分钟级、秒级）的全部登记号（HTDAYSTORE.ID）。 */
     typedef std::function<bool(int storeMode, QList<qint64> *linkIds, QString *error)> LinkSource;

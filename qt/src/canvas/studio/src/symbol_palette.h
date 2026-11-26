@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_SYMBOL_PALETTE_H
 #define ARP_CANVAS_SYMBOL_PALETTE_H
 
+#include "arp/canvas/studio_export.h"
+
 #include <QWidget>
 
 class QComboBox;
@@ -22,7 +24,7 @@ namespace canvas {
  * 等级着色（缺省 35kV，可选「不着色」），曲线、信号灯、压板、目录型标注不取电压色；拖到画布上的一次
  * 设备带上所选的电压等级。
  */
-class SymbolPalette : public QWidget {
+class ARP_CANVAS_STUDIO_EXPORT SymbolPalette : public QWidget {
     Q_OBJECT
 public:
     explicit SymbolPalette(arp::studio::StudioContext *context, QWidget *parent = nullptr);

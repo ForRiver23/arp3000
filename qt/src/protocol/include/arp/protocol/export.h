@@ -1,0 +1,14 @@
+#ifndef ARP_PROTOCOL_EXPORT_H
+#define ARP_PROTOCOL_EXPORT_H
+
+#include <QtGlobal>
+
+#if defined(ARP_PROTOCOL_BUILD)
+#  define ARP_PROTOCOL_EXPORT Q_DECL_EXPORT
+#elif defined(ARP_PROTOCOL_SHARED)
+#  define ARP_PROTOCOL_EXPORT Q_DECL_IMPORT
+#else
+#  define ARP_PROTOCOL_EXPORT
+#endif
+
+#endif  // ARP_PROTOCOL_EXPORT_H

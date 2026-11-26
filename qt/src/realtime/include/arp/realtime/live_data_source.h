@@ -1,6 +1,8 @@
 #ifndef ARP_REALTIME_LIVE_DATA_SOURCE_H
 #define ARP_REALTIME_LIVE_DATA_SOURCE_H
 
+#include "arp/realtime/export.h"
+
 #include <QList>
 #include <QMap>
 #include <QString>
@@ -11,7 +13,7 @@ namespace realtime {
 /* 一个测点的当前值：实时值、品质、时标。遥信的 value 取 0 或 1。
  * hasBreakLimit 为真时 breakLimit 是断面里的越限状态（见 scada 的 break_limit：0 正常、1 上限、2 下限、3 上上限、4 下下限、5 变化）。
  * unacked 只对遥信有意义：变位未确认。 */
-struct LivePoint {
+struct ARP_REALTIME_EXPORT LivePoint {
     LivePoint();
 
     double value;
@@ -46,7 +48,7 @@ struct ManualRequest {
 
 /* 人机数据源：主接线图状态、实时数据窗口、告警窗口都从这里取值，不直接碰内存样例或共享段。
  * 内存实现用于样例和自检；实时库实现附着到 arp_rtdbmng 建立的共享段，一次加锁批量读断面。 */
-class LiveDataSource {
+class ARP_REALTIME_EXPORT LiveDataSource {
 public:
     virtual ~LiveDataSource();
 
@@ -75,7 +77,7 @@ public:
     virtual int manualState(int pointType, qint64 pointId) const;
 };
 
-class MemoryLiveDataSource : public LiveDataSource {
+class ARP_REALTIME_EXPORT MemoryLiveDataSource : public LiveDataSource {
 public:
     MemoryLiveDataSource();
 
@@ -110,7 +112,7 @@ private:
     QMap<qint64, LivePoint> m_power;
 };
 
-class RtdbLiveDataSource : public LiveDataSource {
+class ARP_REALTIME_EXPORT RtdbLiveDataSource : public LiveDataSource {
 public:
     RtdbLiveDataSource();
 

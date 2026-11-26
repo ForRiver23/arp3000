@@ -390,6 +390,37 @@ void checkCan() {
                   QStringLiteral("CAN 数据截断"));
 }
 
+void checkIec61850() {
+    const FrameProtocol p = FrameProtocol::Iec61850;
+    // TPKT + COTP CR (LI=6, E0, dst=0000, src=0001, class=00)
+    FrameFields f = parseFrameFields(p, hex("0300000B06E00000000100"), true);
+    expect(f.ok && f.protocol == QStringLiteral("IEC 61850"),
+           QStringLiteral("61850 COTP CR 解析成功：") + f.error);
+    expectField(f, QStringLiteral("TPKT 帧头"), 0, 0, 4, QStringLiteral("版本 3，总长 11 字节"),
+                QStringLiteral("61850 CR"));
+    expectField(f, QStringLiteral("COTP"), 0, 4, 7, QStringLiteral("CR 连接请求"),
+                QStringLiteral("61850 CR"));
+
+    // TPKT + COTP DT(EOT=1) + Session GT/DT + Presentation 61 { 30 { 02 01 03, A0 { A3 02 00 00 } } }
+    const QByteArray mmsReport = hex("03000018"
+                                     "02F080"
+                                     "01000100"
+                                     "610B3009020103A004A3020000");
+    f = parseFrameFields(p, mmsReport, false);
+    expect(f.ok, QStringLiteral("61850 MMS Unconfirmed 解析成功：") + f.error);
+    expectField(f, QStringLiteral("COTP"), 0, 4, 3, QStringLiteral("DT 数据（EOT=1 末片）"),
+                QStringLiteral("61850 DT"));
+    expectField(f, QStringLiteral("OSI 会话"), 0, 7, 4, QStringLiteral("GT + DT"),
+                QStringLiteral("61850 DT"));
+    expectField(f, QStringLiteral("MMS PDU"), 1, 20, 4, QStringLiteral("Unconfirmed-PDU"),
+                QStringLiteral("61850 DT"));
+
+    expectFailure(parseFrameFields(p, hex("0400000B06E00000000100"), true), 0, QStringLiteral("03H"),
+                  QStringLiteral("61850 TPKT 版本错"));
+    expectFailure(parseFrameFields(p, hex("0300001006E00000000100"), true), 2, QStringLiteral("对不上"),
+                  QStringLiteral("61850 TPKT 长度错"));
+}
+
 void checkRecords() {
     arp::proto_debug::DebugRecord record;
     record.direction = arp::proto_debug::kDirSend;
@@ -407,7 +438,8 @@ void checkRecords() {
                arp::proto_debug::frameProtocolOf(502) == FrameProtocol::ModbusTcp &&
                arp::proto_debug::frameProtocolOf(3) == FrameProtocol::ModbusRtu &&
                arp::proto_debug::frameProtocolOf(103) == FrameProtocol::Iec103 &&
-               arp::proto_debug::frameProtocolOf(5) == FrameProtocol::Can,
+               arp::proto_debug::frameProtocolOf(5) == FrameProtocol::Can &&
+               arp::proto_debug::frameProtocolOf(61850) == FrameProtocol::Iec61850,
            QStringLiteral("规约编号的对应"));
 }
 
@@ -435,6 +467,7 @@ int main(int argc, char* argv[]) {
     checkIec103();
     checkModbus();
     checkCan();
+    checkIec61850();
     checkRecords();
     std::printf("%s: 通过 %d / %d 项\n", kProgram, gTotal - gFailed, gTotal);
     return gFailed == 0 ? 0 : 1;

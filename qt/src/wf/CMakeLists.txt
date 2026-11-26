@@ -17,7 +17,8 @@ function(arp_wf_use_cxx11 target_name)
     target_compile_definitions(${target_name} PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
 endfunction()
 
-add_library(arp_wf STATIC
+add_library(arp_wf SHARED
+    include/arp/wf/export.h
     include/arp/wf/checker.h
     include/arp/wf/control_sink.h
     include/arp/wf/device_checker.h
@@ -80,6 +81,7 @@ target_link_libraries(arp_wf
     PRIVATE
         arp_calc)
 arp_wf_use_cxx11(arp_wf)
+arp_shared_export(arp_wf ARP_WF)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册。夹具是合成数据，在临时目录建 SQLite 库。
 if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND TARGET arp_db_sqlite)

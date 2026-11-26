@@ -1,11 +1,62 @@
 #include "arp/operate/db_user_directory.h"
 
 #include "arp/db/database.h"
+#include "arp/db/sql_dialect.h"
+#include "arp/db/transaction.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QtDebug>
 
 namespace arp {
 namespace operate {
 
 namespace {
+
+/* USERLOGINFO.USERNAME 与 HTUSERLOG.USERNAME 均为 VARCHAR2(50)，按 UTF-8 字节上限截断。 */
+const int kUserNameMaxBytes = 50;
+
+/* USERLOGINFO.LOGSTATUS 与 HTUSERLOG.LOGTYPE：1 登录、0 注销（与原系统值班日志及历史查询夹具一致）。 */
+const qint64 kLogStatusLogin = 1;
+const qint64 kLogStatusLogout = 0;
+
+QString translateUsers(const char *text) {
+    return QCoreApplication::translate("arp::operate::DbUserDirectory", text);
+}
+
+QString truncateUtf8Bytes(const QString &text, int maxBytes) {
+    if (text.toUtf8().size() <= maxBytes) {
+        return text;
+    }
+    QString out;
+    for (int i = 0; i < text.size(); ++i) {
+        const QString next = out + text.at(i);
+        if (next.toUtf8().size() > maxBytes) {
+            break;
+        }
+        out = next;
+    }
+    return out;
+}
+
+qint64 readMaxId(db::Database *database, const QString &sql, QString *error, bool *ok) {
+    QList<DbRow> rows;
+    if (!database->queryRows(sql, QList<DbParam>(), &rows, error)) {
+        *ok = false;
+        return 0;
+    }
+    *ok = true;
+    if (rows.isEmpty() || rows.at(0).isEmpty() || rows.at(0).at(0).isNull()) {
+        return 0;
+    }
+    qint64 value = 0;
+    if (rows.at(0).at(0).readInteger(&value)) {
+        return value;
+    }
+    bool parsed = false;
+    const double real = rows.at(0).at(0).text().trimmed().toDouble(&parsed);
+    return parsed ? qRound64(real) : 0;
+}
 
 /* 与 NS3000 一样，一次查询带出用户和它所在组的权限列。LEFT JOIN：组不存在时组列为 NULL，按无权限处理。 */
 const char kSelectAccounts[] =
@@ -169,6 +220,115 @@ bool DbUserDirectory::authenticate(const QString &name, const QString &password,
     }
     if (role != nullptr) {
         *role = decided;
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    return true;
+}
+
+void DbUserDirectory::recordLogin(const QString &name) const {
+    QString error;
+    if (!writeLoginLog(name, true, false, &error) && !error.isEmpty()) {
+        qWarning("arp_operate_users: 写入登录记录失败：%s", qUtf8Printable(error));
+    }
+}
+
+void DbUserDirectory::recordLogout(const QString &name, bool timedOut) const {
+    QString error;
+    if (!writeLoginLog(name, false, timedOut, &error) && !error.isEmpty()) {
+        qWarning("arp_operate_users: 写入注销记录失败：%s", qUtf8Printable(error));
+    }
+}
+
+bool DbUserDirectory::writeLoginLog(const QString &name, bool loggedIn, bool timedOut,
+                                    QString *error) const {
+    if (m_database == nullptr || !m_database->isOpen()) {
+        if (error != nullptr) {
+            *error = unavailable();
+        }
+        return false;
+    }
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        if (error != nullptr) {
+            *error = translateUsers("用户名为空");
+        }
+        return false;
+    }
+
+    qint64 userId = 0;
+    {
+        QList<DbParam> params;
+        params.append(DbParam::text(trimmed));
+        QList<DbRow> rows;
+        QString queryError;
+        if (m_database->queryRows(
+                QStringLiteral("SELECT \"PERSONID\" FROM \"CFGSYSUSER\" WHERE \"PERSONNAME\" = ? "
+                               "ORDER BY \"PERSONID\""),
+                params, &rows, &queryError) &&
+            !rows.isEmpty() && !rows.at(0).isEmpty()) {
+            rows.at(0).at(0).readInteger(&userId);
+        }
+    }
+
+    const QString storedName = truncateUtf8Bytes(trimmed, kUserNameMaxBytes);
+    const QDateTime now = QDateTime::currentDateTime();
+    const db::SqlDialect dialect = m_database->dialect();
+    const QString dateSlot = dialect.dateSlot();
+    const DbParam timeParam = db::SqlDialect::dateParam(now);
+    const qint64 status = loggedIn ? kLogStatusLogin : kLogStatusLogout;
+    const QString typeName = loggedIn   ? translateUsers("登录")
+                             : timedOut ? translateUsers("超时注销")
+                                        : translateUsers("注销");
+
+    const bool transactional = m_database->supportsTransactions();
+    db::Transaction transaction(m_database);
+    if (transactional && !transaction.begin(error)) {
+        return false;
+    }
+
+    bool ok = false;
+    const qint64 nextLogId =
+        readMaxId(m_database, QStringLiteral("SELECT MAX(\"LOGID\") FROM \"USERLOGINFO\""), error, &ok) + 1;
+    if (!ok) {
+        return false;
+    }
+    const QString userLogSql = QStringLiteral(
+                                   "INSERT INTO \"USERLOGINFO\" "
+                                   "(\"LOGID\", \"USERID\", \"USERNAME\", \"LOGTIME\", \"LOGSTATUS\") "
+                                   "VALUES (?, ?, ?, %1, ?)")
+                                   .arg(dateSlot);
+    QList<DbParam> userLogParams;
+    userLogParams << DbParam::integerParam(nextLogId) << DbParam::integerParam(userId)
+                  << DbParam::text(storedName) << timeParam << DbParam::integerParam(status);
+    if (!m_database->execParams(userLogSql, userLogParams, error)) {
+        return false;
+    }
+
+    const qint64 nextLocalId =
+        readMaxId(m_database,
+                  QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTUSERLOG\" WHERE \"REMOTEID\" = 0"),
+                  error, &ok) +
+        1;
+    if (!ok) {
+        return false;
+    }
+    const QString htLogSql = QStringLiteral(
+                                 "INSERT INTO \"HTUSERLOG\" "
+                                 "(\"LOCALID\", \"REMOTEID\", \"USERNAME\", \"STARTTIME\", \"LOGTYPE\", "
+                                 "\"LOGTYPENAME\") VALUES (?, ?, ?, %1, ?, ?)")
+                                 .arg(dateSlot);
+    QList<DbParam> htLogParams;
+    htLogParams << DbParam::integerParam(nextLocalId) << DbParam::integerParam(0)
+                << DbParam::text(storedName) << timeParam << DbParam::integerParam(status)
+                << DbParam::text(typeName);
+    if (!m_database->execParams(htLogSql, htLogParams, error)) {
+        return false;
+    }
+
+    if (transactional && !transaction.commit(error)) {
+        return false;
     }
     if (error != nullptr) {
         error->clear();

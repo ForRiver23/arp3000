@@ -1,6 +1,8 @@
 #ifndef ARP_PROTO_DEBUG_DEBUG_RING_BUFFER_H
 #define ARP_PROTO_DEBUG_DEBUG_RING_BUFFER_H
 
+#include "arp/proto_debug/export.h"
+
 #include "arp/proto_debug/debug_filter.h"
 
 #include <QMutex>
@@ -14,7 +16,7 @@ const int kMaxRingCapacity = 1000000;
 
 // 内存环形缓冲。容量可配置，满了覆盖最旧的一条。
 // 解析失败的记录同样保留。
-class DebugRingBuffer {
+class ARP_PROTO_DEBUG_EXPORT DebugRingBuffer {
 public:
     explicit DebugRingBuffer(int capacity);
     DebugRingBuffer(const DebugRingBuffer&) = delete;

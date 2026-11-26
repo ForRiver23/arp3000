@@ -123,7 +123,8 @@ set(ARP_CANVAS_SOURCES
     src/voltage_inference.cpp
 )
 
-add_library(arp_canvas STATIC
+add_library(arp_canvas SHARED
+    include/arp/canvas/export.h
     ${ARP_CANVAS_HEADERS}
     ${ARP_CANVAS_SOURCES}
 )
@@ -139,6 +140,7 @@ target_link_libraries(arp_canvas
 )
 
 target_compile_options(arp_canvas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+arp_shared_export(arp_canvas ARP_CANVAS)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_canvas_demo demo/main.cpp)
@@ -154,10 +156,10 @@ set_target_properties(arp_canvas_runtime_check PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
-target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_hisstore_query arp_realtime arp_rtdb Qt5::Widgets Qt5::Core)
-add_dependencies(arp_canvas_runtime_check arp_rtdbmng)
+target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_hisstore_query arp_realtime arp_rtdb arp_core_runtime Qt5::Widgets Qt5::Core)
+add_dependencies(arp_canvas_runtime_check arp_service arp_mod_rtdbmng)
 if(ARP_BUILD_TESTS)
-    add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_rtdbmng>)
+    add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_mod_rtdbmng>)
     # 3000 图元建图的耗时上限按真实平台定。Windows 的 offscreen 没有字库，每个文字图元都要退回去找字体，
     # CI 上建图要 1 秒多（Linux 上几十毫秒），所以 Windows 用 windows 平台（CLAUDE.md「自检注册」）。
     if(WIN32)
@@ -189,20 +191,21 @@ set_target_properties(arp_canvas_station_check PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
-target_link_libraries(arp_canvas_station_check PRIVATE arp_canvas arp_realtime arp_rtdb arp_config arp_db Qt5::Core)
-add_dependencies(arp_canvas_station_check arp_rtdbmng arp_db_sqlite)
+target_link_libraries(arp_canvas_station_check PRIVATE arp_canvas arp_realtime arp_rtdb arp_config arp_db arp_core_runtime Qt5::Core)
+add_dependencies(arp_canvas_station_check arp_service arp_mod_rtdbmng arp_db_sqlite)
 if(ARP_BUILD_TESTS)
     add_test(NAME canvas_station COMMAND arp_canvas_station_check
         $<TARGET_FILE:arp_db_sqlite>
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/station_fixture.sql
-        $<TARGET_FILE:arp_rtdbmng>)
+        $<TARGET_FILE:arp_mod_rtdbmng>)
     set_tests_properties(canvas_station PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # 组态工具的图形组态分区：导航四个页签和画面编辑页。由 arp_studio 链接，运行程序 arp_client 不带它。
 # arp_studio_core 在顶层排在 canvas 之后，这里按目标名链接，生成时才解析。
-add_library(arp_canvas_studio STATIC
+add_library(arp_canvas_studio SHARED
+    studio/include/arp/canvas/studio_export.h
     studio/include/arp/canvas/register_studio.h
     studio/src/editor_scene.h
     studio/src/editor_scene.cpp
@@ -257,6 +260,7 @@ set_target_properties(arp_canvas_studio PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
+arp_shared_export(arp_canvas_studio ARP_CANVAS_STUDIO)
 
 # 图元库预览带颜色：黑底、一次设备按所选电压等级着色、别的图元不着色、母线厚度、拖出的数据带电压等级。
 add_executable(arp_canvas_palette_check tests/palette_check.cpp)

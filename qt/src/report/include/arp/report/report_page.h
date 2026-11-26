@@ -3,18 +3,22 @@
 
 #include "arp/report/report_document.h"
 #include "arp/report/report_grid_model.h"
+#include "arp/report/report_period.h"
 #include "arp/report/report_repository.h"
+#include "arp/report/report_run_engine.h"
 #include "arp/report/report_schema.h"
 
 #include <QDate>
 #include <QDateTime>
 #include <QList>
 #include <QRect>
+#include <QTime>
 #include <QWidget>
 
 #include <functional>
 
 class QComboBox;
+class QDoubleSpinBox;
 class QPrinter;
 class QSettings;
 class QDateEdit;
@@ -72,6 +76,8 @@ public:
     /* 删除当前报表（库里的），之后换成一张新日报。没保存过的报表只清空。 */
     bool deleteReport(QString *error);
     bool runReport(const QDate &date, QString *error);
+    bool runReport(const ReportPeriod &period, QString *error);
+    const RunDiagnostics &lastDiagnostics() const;
     /* 打印当前内容（运行模式打运行结果，编辑模式打设计内容）到准备好的打印机。 */
     bool printTo(QPrinter *printer, QString *error);
     /* 按本报表准备打印机：份数、文档名、本机记住的页面设置。 */
@@ -86,7 +92,14 @@ public:
 
     /* 把登记按时间轴方向铺到 area（x 列、y 行）上，返回铺了几格。见 ReportSignalMapper。 */
     int mapSignals(const QRect &area, const QList<HTDAYSTORE> &registrations, int valueType);
+    int mapStatSignals(const QRect &area, const QList<HTDAYSTORE> &registrations, int statType,
+                       qint64 startOffset = 0, int decimals = 1, bool hasUpLimit = false,
+                       double upLimit = 100.0, bool hasLowLimit = false, double lowLimit = 0.0);
     int fillTimeAxis(const QRect &area);
+    int fillTimeAxis(const QRect &area, qint64 startOffset, bool fifteenMinuteMode);
+    int clearSelectionBindings(const QRect &area);
+    bool mergeSelection(const QRect &area);
+    bool unmergeSelection(const QRect &area);
 
     bool refreshReportList(QString *error);
     QList<ReportSummary> reportList() const;
@@ -136,6 +149,7 @@ private slots:
     void onSaveAsClicked();
     void onDeleteClicked();
     void onRunClicked();
+    void onQueryOptionsClicked();
     void onExportCsv();
     void onExportHtml();
     void onExportPdf();
@@ -148,6 +162,10 @@ private slots:
     void onRefreshList();
     void onPickSignals();
     void onFillTimeAxis();
+    void onFillTimeAxis15Min();
+    void onMergeCells();
+    void onUnmergeCells();
+    void onClearBindings();
     void onPeriodTypeChanged(int index);
     void onTimeAxisChanged(int index);
     void onNameEdited();
@@ -157,6 +175,8 @@ private slots:
     void onValueTypeChanged(int index);
     void onDecimalsChanged(int value);
     void onOffsetChanged(int value);
+    void onLimitsChanged();
+    void onStyleToggled();
     void onCellEdited();
 
 private:
@@ -181,7 +201,9 @@ private:
     void refreshDetail();
     void refreshFormulaBar(const ReportCell *cell, bool batch);
     void refreshTrialValue();
+    void syncTableSpans();
     void fitColumns();
+    ReportPeriod currentRunPeriod() const;
 
     ReportDocument m_document;
     ReportGridModel m_model;
@@ -191,9 +213,13 @@ private:
     bool m_modified;
     bool m_hasRun;
     QDate m_lastRunDate;
+    QTime m_queryStartTime;
+    int m_lastRunSpan;
     QDateTime m_ranAt;
+    RunDiagnostics m_lastDiagnostics;
     bool m_editMode;
     bool m_detailLock;
+    bool m_fittingColumns;
 
     bool m_designAllowed;
     ReportDocument m_snapshot;  // 上一次修改后的设计内容，撤销记录的「之前」
@@ -225,6 +251,7 @@ private:
     QWidget *m_designGroup;
     QPushButton *m_saveButton;
     QPushButton *m_runButton;
+    QPushButton *m_timeAxis15mButton;
     QLabel *m_sheetHint;
     QTableView *m_table;
     QLabel *m_emptyHint;
@@ -241,6 +268,14 @@ private:
     QWidget *m_offsetRow;
     QLabel *m_offsetLabel;
     QSpinBox *m_offsetSpin;
+    QWidget *m_limitRow;
+    QDoubleSpinBox *m_lowLimitSpin;
+    QDoubleSpinBox *m_upLimitSpin;
+    QWidget *m_styleRow;
+    QToolButton *m_boldButton;
+    QToolButton *m_alignLeftButton;
+    QToolButton *m_alignCenterButton;
+    QToolButton *m_alignRightButton;
     QWidget *m_runValueRow;
     QLabel *m_runValueLabel;
 };

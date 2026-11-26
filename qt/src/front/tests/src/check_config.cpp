@@ -54,11 +54,11 @@ protocol::CommPortLink checkPortFor(quint16 serverPort, qint64 protocolId)
     port.PORTID = 1;
     port.PORTLOGICID = 1;
     port.IFOPENED = 1;
-    port.PORTUSAGE = 1;
+    port.PORTUSAGE = protocol::CommPortUsageAcquisition;
     port.NODEALIAID = 1;
     port.SITEID = 1;
     port.PORTINSECTID = 1;
-    port.PORTTYPE = 2;
+    port.PORTTYPE = protocol::CommPortTypeNetwork;
     port.PORTPROTOCOLID = protocolId;
     port.POLLINGINTV = 1000;
     port.IDLEINTV = 500;

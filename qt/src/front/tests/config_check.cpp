@@ -140,12 +140,12 @@ bool checkIniModbusTimeout(const QString &dir)
     }
     // Modbus RTU 的 PORTPROTOCOLID 只在 kProtocolIdModbusRtu 一处定义，这里照它写。
     const QString rtuId = QString::number(arp::front::kProtocolIdModbusRtu);
-    const QString body = QStringLiteral("[CFGCOMMPORT.3]\nPORTID=3\nPORTPROTOCOLID=502\nPORTTYPE=2\n"
+    const QString body = QStringLiteral("[CFGCOMMPORT.3]\nPORTID=3\nPORTPROTOCOLID=502\nPORTTYPE=6\n"
                                         "PARANETPORT=502\nPARANETADDR=ini-addr\nRESPONSETIMEOUT=800\n"
                                         "RETRYCOUNT=1\n"
-                                        "[CFGCOMMPORT.4]\nPORTID=4\nPORTPROTOCOLID=%1\nPORTTYPE=1\n"
+                                        "[CFGCOMMPORT.4]\nPORTID=4\nPORTPROTOCOLID=%1\nPORTTYPE=2\n"
                                         "PARAASYNBAUD=9600\nDEVICENAME=ini-tty\n"
-                                        "[CFGCOMMPORT.5]\nPORTID=5\nPORTPROTOCOLID=%1\nPORTTYPE=1\n"
+                                        "[CFGCOMMPORT.5]\nPORTID=5\nPORTPROTOCOLID=%1\nPORTTYPE=2\n"
                                         "PARAASYNBAUD=1200\nDEVICENAME=ini-tty\n")
                              .arg(rtuId);
     file.write(body.toUtf8());
@@ -187,7 +187,7 @@ bool checkIniCase(const QString &dir)
     const QChar nl(QLatin1Char(10));
     QStringList lines;
     lines << QStringLiteral("[CFGCOMMPORT.1]") << QStringLiteral("PORTID=1")
-          << QStringLiteral("PORTPROTOCOLID=104") << QStringLiteral("PORTTYPE=2")
+          << QStringLiteral("PORTPROTOCOLID=104") << QStringLiteral("PORTTYPE=6")
           << QStringLiteral("PARANETPORT=2404") << QStringLiteral("PARANETADDR=ini-addr")
           << QStringLiteral("COMMONADDRESS=7") << QStringLiteral("YX.1001=2001")
           << QStringLiteral("YC.1003=3001") << QStringLiteral("YK.7001=2010");

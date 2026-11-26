@@ -1,6 +1,6 @@
 # arp_import（数据导入）
 
-导入向导：CSV 点表、Excel（另存为 CSV 后导入）、ICD、CID。组态工具「系统维护 → 数据导入」的页由 `arp_import_studio` 提供，导入规则和校验都在本库。
+导入向导：CSV 点表、Excel（另存为 CSV 后导入）、ICD、CID，导入规则和校验都在本库。系统维护原先有一页「数据导入」嵌这个向导，组态工具里已经有模板、ICD/CID 和点表的导入，用户 2026-11-26 要求不再重复，这一页（`arp_import_studio`）已去掉，产品程序目前都不链本库。
 
 ## 对应的表
 
@@ -30,12 +30,10 @@
 - `arp_import_demo`：演示程序（只在 `ARP_BUILD_DEMOS` 下编）。
 - `arp_import_db_check`（ctest `import_sqlite`）：接 SQLite 库，用内置示例真的导入一次，核对写库规则和校验。
 - `arp_import_wizard_check`（ctest `import_wizard`）：导入向导离屏运行，「加载示例」不留临时文件，映射与校验照常。
-- `arp_import_studio`：组态工具里的数据导入页（`studio/`）。
 
 ## 源码
 
 - 本目录：导入向导、解析（`scl_parser`、`csv_parser`、`excel_parser`）、映射与校验（`column_mapper`、`mapping_validator`）、写库会话（`import_session`）、库后端（`import_db_backend`）和在线修改版本（`import_version_sync`）。
-- `studio/`：组态工具的页。
 - `demo/`：演示程序。
 - `tests/`：自检。
 - `samples/`：示例文件（`demo.icd`、`demo_points.csv`）。

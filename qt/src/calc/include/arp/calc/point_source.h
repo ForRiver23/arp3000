@@ -1,6 +1,8 @@
 #ifndef ARP_CALC_POINT_SOURCE_H
 #define ARP_CALC_POINT_SOURCE_H
 
+#include "arp/calc/export.h"
+
 #include <QtGlobal>
 
 namespace arp {
@@ -21,7 +23,7 @@ struct PointValue {
 };
 
 /* 取点接口。由宿主实现（scada 进程接实时库，自检接内存表）。 */
-class PointSource {
+class ARP_CALC_EXPORT PointSource {
 public:
     virtual ~PointSource();
     /* 找不到这个点时返回假。 */

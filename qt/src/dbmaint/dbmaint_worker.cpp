@@ -39,31 +39,15 @@ private:
 TaskWorker::TaskWorker(QAtomicInt *cancel, QObject *parent)
     : QObject(parent)
     , m_cancel(cancel)
-    , m_injected(0)
-    , m_library(0)
-    , m_useLibrary(false)
+    , m_session(0)
     , m_busy(false)
     , m_planValid(false) {
     qRegisterMetaType<QVector<QStringList> >("QVector<QStringList>");
 }
 
-TaskWorker::~TaskWorker()
-{
-    delete m_library;
-    m_library = 0;
-}
-
 void TaskWorker::setSession(Session *session)
 {
-    m_injected = session;
-}
-
-Session *TaskWorker::active() const
-{
-    if (m_useLibrary && m_library != 0 && m_library->isOpen()) {
-        return m_library;
-    }
-    return m_injected;
+    m_session = session;
 }
 
 bool TaskWorker::begin(const QString &token)
@@ -106,7 +90,7 @@ void TaskWorker::reloadUpgrade()
     }
     UpgradeView view;
     QString error;
-    if (!arp::dbmaint::loadUpgrade(active(), &view, &error)) {
+    if (!arp::dbmaint::loadUpgrade(m_session, &view, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
@@ -128,13 +112,13 @@ void TaskWorker::writeCfg(QString id, QString version, QString timeText, QString
         return;
     }
     QString error;
-    if (!writeCfgVersion(active(), id, version, timeText, operatorName, &error)) {
+    if (!writeCfgVersion(m_session, id, version, timeText, operatorName, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
     }
     UpgradeView view;
-    if (!arp::dbmaint::loadUpgrade(active(), &view, &error)) {
+    if (!arp::dbmaint::loadUpgrade(m_session, &view, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
@@ -157,7 +141,7 @@ void TaskWorker::previewCleanup()
     }
     CleanupPlan plan;
     QString error;
-    if (!arp::dbmaint::previewCleanup(active(), QDate::currentDate(), &plan, &error)) {
+    if (!arp::dbmaint::previewCleanup(m_session, QDate::currentDate(), &plan, &error)) {
         m_planValid = false;
         finish();
         emit taskFailed(token, error);
@@ -207,7 +191,7 @@ void TaskWorker::commitCleanup(QStringList tables)
     WorkerProgress progress(this, m_cancel);
     QString summary;
     QString error;
-    const bool ok = runCleanup(active(), m_plan, tables, &progress, &summary, &error);
+    const bool ok = runCleanup(m_session, m_plan, tables, &progress, &summary, &error);
     m_planValid = false;
     finish();
     if (!ok) {
@@ -224,7 +208,7 @@ void TaskWorker::writeRetention(QString id, QString years, QString operatorName)
         return;
     }
     QString error;
-    if (!arp::dbmaint::writeRetention(active(), id, years, operatorName, &error)) {
+    if (!arp::dbmaint::writeRetention(m_session, id, years, operatorName, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
@@ -243,7 +227,7 @@ void TaskWorker::loadHistory(QString table)
     SqlResult result;
     int total = 0;
     QString error;
-    if (!arp::dbmaint::loadHistory(active(), table, &result, &total, &error)) {
+    if (!arp::dbmaint::loadHistory(m_session, table, &result, &total, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
@@ -251,49 +235,6 @@ void TaskWorker::loadHistory(QString table)
     emit tableReady(token, result.columns, gridRows(result), total);
     finish();
     emit taskMessage(token, true, trLine("已读取历史记录"));
-}
-
-void TaskWorker::openLibrary(QString iniPath)
-{
-    const QString token = QString::fromLatin1(taskid::kOpenLibrary);
-    if (!begin(token)) {
-        return;
-    }
-    LibrarySession *library = new LibrarySession();
-    QString error;
-    if (!library->loadIni(iniPath, &error) || !library->open(&error)) {
-        delete library;
-        finish();
-        emit taskFailed(token, error);
-        return;
-    }
-    delete m_library;
-    m_library = library;
-    m_useLibrary = true;
-    m_planValid = false;
-    QString message = trLine("驱动会话已打开");
-    if (library->host().trimmed().isEmpty()) {
-        message = trLine("驱动会话已打开，主机未填写");
-    } else {
-        message = trLine("驱动会话已打开，主机：") + library->host();
-    }
-    finish();
-    emit taskMessage(token, true, message);
-}
-
-void TaskWorker::useMemory()
-{
-    const QString token = QString::fromLatin1(taskid::kUseMemory);
-    if (!begin(token)) {
-        return;
-    }
-    m_useLibrary = false;
-    if (m_library != 0) {
-        m_library->close();
-    }
-    m_planValid = false;
-    finish();
-    emit taskMessage(token, true, trLine("已改用示例数据"));
 }
 
 } // namespace dbmaint

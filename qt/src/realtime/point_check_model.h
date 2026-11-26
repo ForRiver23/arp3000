@@ -1,6 +1,8 @@
 #ifndef ARP_REALTIME_POINT_CHECK_MODEL_H
 #define ARP_REALTIME_POINT_CHECK_MODEL_H
 
+#include "arp/realtime/export.h"
+
 #include "column_spec.h"
 
 #include <QAbstractTableModel>
@@ -21,7 +23,7 @@ class RealtimeTableModel;
  * 调试人员逐点勾「已对」、写备注。值、品质、时标与监视页同一条数据路径（同一个存储、
  * 同一套显示），不另读断面。「已对」和备注存本机设置（按点类型和信号标识），不写库。
  */
-class PointCheckModel : public QAbstractTableModel {
+class ARP_REALTIME_EXPORT PointCheckModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:

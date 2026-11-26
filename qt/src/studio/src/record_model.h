@@ -1,6 +1,10 @@
 #ifndef ARP_STUDIO_RECORD_MODEL_H
 #define ARP_STUDIO_RECORD_MODEL_H
 
+#include "arp/studio/export.h"
+
+#include "arp/studio/param_spec.h"
+
 #include <QAbstractTableModel>
 #include <QHash>
 #include <QString>
@@ -19,7 +23,7 @@ class RecordBuffer;
  * 列标题用中文名（可以按列另给），提示里给原列名；存储一律用原列名。
  * 可编辑时改格子经撤销栈的命令落到副本里，不直接写库。改过的格子用粗体标出。
  */
-class RecordModel : public QAbstractTableModel {
+class ARP_STUDIO_CORE_EXPORT RecordModel : public QAbstractTableModel {
     Q_OBJECT
 public:
     RecordModel(RecordBuffer *buffer, QUndoStack *undo, QObject *parent = nullptr);
@@ -30,6 +34,12 @@ public:
     /* 只列 columns 里的列（原列名，按给出的顺序）；空时列出全部非 BLOB 列。
      * titles 按原列名给列标题，覆盖通用的中文列名。 */
     void setColumns(const QStringList &columns, const QHash<QString, QString> &titles);
+    /* 按选项显示的列（原列名）：外键、代码值显示成名称，编辑时给下拉（RecordGrid 的委托）。 */
+    void setChoices(const QString &column, const QVector<ParamChoice> &choices);
+    bool hasChoices(int section) const;
+    QVector<ParamChoice> choicesAt(int section) const;
+    /* 这一列「（无）」写的值（blankValue）。 */
+    QString blankValueAt(int section) const;
 
     /* 模型列号与表列号互换；表列号是 TableDef::columns 的下标。 */
     int tableColumn(int section) const;
@@ -59,6 +69,7 @@ private:
     QUndoStack *m_undo;
     QVector<int> m_columns;
     QHash<QString, QString> m_titles;
+    QHash<int, QVector<ParamChoice> > m_choices;  // 表列号 → 选项
     bool m_editable;
 };
 

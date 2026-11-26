@@ -1,34 +1,40 @@
 #ifndef ARP_COMMCFG_COMM_CONVENTIONS_H
 #define ARP_COMMCFG_COMM_CONVENTIONS_H
 
+#include "arp/config/comm_mount.h"
+
 /*
- * 通讯组态写库的取值约定，集中在这一处（qt/src/commcfg/README.md 的 Q1、Q2、Q7，用户确认按假定先做）。
- * 导出里没有这些列的行数据，下面都待现场确认；确认后只改这里。
+ * 通讯组态写库的权威编码（统一引自 arp/config/comm_mount.h，与 arp_protocol / arp_front
+ * 保持编译期一致）。
  */
 
 namespace arp {
 namespace commcfg {
 
-/* Q1：CFGCOMMPORT.PORTTYPE。1 串口、2 网口与组态工具合成库、前置 ini 的缺省一致；3 CAN 口无证据。 */
-const int kPortTypeSerial = 1;
-const int kPortTypeNetwork = 2;
-const int kPortTypeCan = 3;
+/* Q1：CFGCOMMPORT.PORTTYPE：0 物理网口模板、1 CAN、2 串口（3..5 RS232/422/485 归入 COM）、6 ETH。
+ */
+const int kPortTypePhysicalNet = arp::config::kCommPortTypePhysicalNet;
+const int kPortTypeCan = arp::config::kCommPortTypeCan;
+const int kPortTypeSerial = arp::config::kCommPortTypeSerial;
+const int kPortTypeNetwork = arp::config::kCommPortTypeNetwork;
 
-/* Q2：CFGCOMMPORT.PORTUSAGE。0 采集（对下，挂装置），1 监控（对上，挂调度通道和主机转发）。 */
-const int kPortUsageAcquisition = 0;
-const int kPortUsageMonitoring = 1;
+inline bool isSerialPortType(int portType) { return arp::config::isSerialPortType(portType); }
 
-/* Q7：CFGCOMMPORT.PARAASYNCHECKBIT。0 无校验、1 奇校验、2 偶校验。 */
-const int kParityNone = 0;
-const int kParityOdd = 1;
-const int kParityEven = 2;
+/* Q2：CFGCOMMPORT.PORTUSAGE：0 监控（对上，挂主机转发），1 采集（对下，挂装置）。 */
+const int kPortUsageMonitoring = arp::config::kCommPortUsageMonitoring;
+const int kPortUsageAcquisition = arp::config::kCommPortUsageAcquisition;
 
-/* 新增端口的缺省参数。 */
+/* Q7：CFGCOMMPORT.PARAASYNCHECKBIT：0 无校验、1 奇校验、2 偶校验。 */
+const int kParityNone = arp::config::kSerialParityNone;
+const int kParityOdd = arp::config::kSerialParityOdd;
+const int kParityEven = arp::config::kSerialParityEven;
+
+/* 新增端口的缺省参数（停止位编码 0=1 位，CAN 速率单位 Kbps）。 */
 const int kDefaultBaud = 9600;
 const int kDefaultDataBits = 8;
-const int kDefaultStopBits = 1;
+const int kDefaultStopBits = arp::config::kSerialStopBitsOne;
 const int kDefaultNetPort = 2404;
-const int kDefaultCanSpeed = 250000;
+const int kDefaultCanSpeed = 250;
 
 }  // namespace commcfg
 }  // namespace arp

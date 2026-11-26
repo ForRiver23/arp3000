@@ -1,6 +1,8 @@
 #ifndef ARP_DBMAINT_PACKAGE_SERVICE_H
 #define ARP_DBMAINT_PACKAGE_SERVICE_H
 
+#include "arp/dbmaint/archive_export.h"
+
 /*
  * 导入导出配置数据：数据包（按表、按厂站、按模板选行，含二进制原样）和单表 CSV（人工编辑用）。
  * 做法见 docs/data/backup-design.md 第 3 节，用户 2026-11-14 确认。不做编号重排：导入保留文件里的编号。
@@ -33,18 +35,18 @@ struct SiteEntry {
     qint64 id = 0;
     QString name;
 };
-bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMessage);
+ARP_DBMAINT_ARCHIVE_EXPORT bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMessage);
 
 /* 按厂站导出时带的表（有厂站列的按厂站过滤，设备、与或分量、CVT 经上级带出）。 */
-QStringList siteScopeTables();
+ARP_DBMAINT_ARCHIVE_EXPORT QStringList siteScopeTables();
 /* 按厂站导出时可选带上的公共表（整表）。 */
-QStringList commonScopeTables();
+ARP_DBMAINT_ARCHIVE_EXPORT QStringList commonScopeTables();
 /* 按模板导出的表（装置模型、装置模板、61850 模型，整表）。 */
-QStringList templateScopeTables();
+ARP_DBMAINT_ARCHIVE_EXPORT QStringList templateScopeTables();
 /* 一个范围实际导出的表，按表目录顺序。 */
-QStringList packageTableNames(const PackageScope &scope);
+ARP_DBMAINT_ARCHIVE_EXPORT QStringList packageTableNames(const PackageScope &scope);
 
-bool exportPackage(arp::db::Database *db, const QString &path, const PackageScope &scope,
+ARP_DBMAINT_ARCHIVE_EXPORT bool exportPackage(arp::db::Database *db, const QString &path, const PackageScope &scope,
                    const QString &note, ArchiveProgress *progress, ArchiveSummary *summary,
                    QString *errorMessage);
 
@@ -67,7 +69,7 @@ struct TablePreview {
     qint64 problemCount = 0;
 };
 
-struct ImportPreview {
+struct ARP_DBMAINT_ARCHIVE_EXPORT ImportPreview {
     QList<TablePreview> tables;
     QStringList problems;  // 文件级的问题
     bool valid() const;    // 没有任何校验问题
@@ -75,10 +77,10 @@ struct ImportPreview {
 };
 
 /* 导入前预览与校验（不写库）。 */
-bool previewPackage(arp::db::Database *db, const QString &path, ImportPreview *preview,
+ARP_DBMAINT_ARCHIVE_EXPORT bool previewPackage(arp::db::Database *db, const QString &path, ImportPreview *preview,
                     ArchiveProgress *progress, QString *errorMessage);
 /* 导入：一个事务里做完，任何失败（含校验不过、Stop 遇到冲突、取消）都整体回滚。 */
-bool importPackage(arp::db::Database *db, const QString &path, ConflictPolicy policy,
+ARP_DBMAINT_ARCHIVE_EXPORT bool importPackage(arp::db::Database *db, const QString &path, ConflictPolicy policy,
                    ArchiveProgress *progress, ArchiveSummary *summary, QString *errorMessage);
 
 /*
@@ -86,15 +88,15 @@ bool importPackage(arp::db::Database *db, const QString &path, ConflictPolicy po
  * 二进制列写成「base64:」开头的文本。导入收带不带 BOM 的 UTF-8，不是 UTF-8 时报错。
  * 文件里可以只有部分列：插入时缺的列为 NULL，覆盖时只改文件里有的列。
  */
-bool exportTableCsv(arp::db::Database *db, const QString &table, const QString &path,
+ARP_DBMAINT_ARCHIVE_EXPORT bool exportTableCsv(arp::db::Database *db, const QString &table, const QString &path,
                     ArchiveSummary *summary, QString *errorMessage);
-bool previewTableCsv(arp::db::Database *db, const QString &table, const QString &path,
+ARP_DBMAINT_ARCHIVE_EXPORT bool previewTableCsv(arp::db::Database *db, const QString &table, const QString &path,
                      ImportPreview *preview, QString *errorMessage);
-bool importTableCsv(arp::db::Database *db, const QString &table, const QString &path,
+ARP_DBMAINT_ARCHIVE_EXPORT bool importTableCsv(arp::db::Database *db, const QString &table, const QString &path,
                     ConflictPolicy policy, ArchiveProgress *progress, ArchiveSummary *summary,
                     QString *errorMessage);
 /* 不接库，把备份文件或数据包里的一张表转成 CSV（格式同上），现场不用另装软件就能看文件内容。 */
-bool archiveTableToCsv(const QString &archivePath, const QString &table, const QString &csvPath,
+ARP_DBMAINT_ARCHIVE_EXPORT bool archiveTableToCsv(const QString &archivePath, const QString &table, const QString &csvPath,
                        ArchiveSummary *summary, QString *errorMessage);
 
 }  // namespace dbmaint

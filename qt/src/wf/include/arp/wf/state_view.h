@@ -1,6 +1,8 @@
 #ifndef ARP_WF_STATE_VIEW_H
 #define ARP_WF_STATE_VIEW_H
 
+#include "arp/wf/export.h"
+
 #include <QHash>
 #include <QSet>
 #include <QtGlobal>
@@ -17,7 +19,7 @@ struct PointState {
 };
 
 // 五防看的断面：取遥信、遥测的当前值。实时库断面见 rtdb_state_view.h，预演用 SimulatedStateView。
-class StateView {
+class ARP_WF_EXPORT StateView {
 public:
     StateView() = default;
     virtual ~StateView();
@@ -38,7 +40,7 @@ public:
 //    set 进来（没有遥信上送的设备，五防只能按操作结果记位置）。
 //  - base 为空：只有 set 进来的点（自检、模拟五防机用）。
 // base 不归本类所有，要比本对象活得长。
-class SimulatedStateView : public StateView {
+class ARP_WF_EXPORT SimulatedStateView : public StateView {
 public:
     explicit SimulatedStateView(const StateView *base = nullptr, bool freezeBase = true);
 
@@ -65,7 +67,7 @@ private:
 };
 
 // 由品质位推出 usable：无效、非当前、封锁时不可用（与 scada 的 quality::blocksValue 一致）。
-bool qualityUsable(qint64 quality);
+ARP_WF_EXPORT bool qualityUsable(qint64 quality);
 
 }  // namespace wf
 }  // namespace arp

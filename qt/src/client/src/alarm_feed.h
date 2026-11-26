@@ -52,6 +52,8 @@ public:
 
     /* 确认一条 COS：写确认队列。eventId 是 poll 给出的事件 id；非 COS 或未知返回 false。 */
     bool acknowledgeCos(qint64 eventId, const QString &person);
+    /* 这条事件是不是 COS（要写确认队列的那种）；别的表的确认只改告警模型。 */
+    bool isCos(qint64 eventId) const { return m_cos.contains(eventId); }
 
 private:
     struct CosRef {

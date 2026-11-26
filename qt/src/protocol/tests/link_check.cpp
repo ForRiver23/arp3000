@@ -59,12 +59,13 @@ CommPortLink serialPort()
 {
     CommPortLink port;
     port.IFOPENED = 1;
-    port.PORTTYPE = 1;
+    port.PORTUSAGE = CommPortUsageAcquisition;
+    port.PORTTYPE = CommPortTypeSerial;
     port.serial.PARAASYNBAUD = 9600;
     port.serial.PARAASYNDATABIT = 8;
-    port.serial.PARAASYNSTOPBIT = 1;
+    port.serial.PARAASYNSTOPBIT = SerialStopBitsOne;
     port.can.PARACANMODE = 0;
-    port.can.PARACANSPEED = 250000;
+    port.can.PARACANSPEED = 250;
     return port;
 }
 
@@ -375,7 +376,7 @@ void testIec103Fixes()
 void testModbusAndCanFixes()
 {
     CommPortLink net = serialPort();
-    net.PORTTYPE = 2;
+    net.PORTTYPE = CommPortTypeNetwork;
     net.PORTPROTOCOLID = 502;
     net.net.PARANETPORT = 502;
     net.net.PARANETADDR = QString::fromLatin1("caller-supplied");

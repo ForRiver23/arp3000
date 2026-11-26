@@ -6,7 +6,9 @@
 # cmake_language(DEFER) 需要 CMake 3.19。更低版本只给一条警告，不做安装规则，构建不受影响。
 #
 # 安装布局（CMAKE_INSTALL_PREFIX 下）：
-#   bin/                 产品程序、数据库驱动（运行时 QLibrary 按名加载）、Qt 运行库（Windows 上 windeployqt）
+#   bin/                 产品程序、数据库驱动、共享基础库（Windows）、Qt 运行库（Windows 上 windeployqt）
+#   bin/modules/         后台服务插件库（由统一宿主 arp_service 加载，运行时保持多进程隔离）
+#   lib/                 共享基础库（Linux，各可执行文件与插件通过 $ORIGIN RPATH 自动定位）
 #   symbols/             MSVC 的 PDB，只在单独安装 symbols 组件时才有，不进产品包
 #   bin/i18n/            qt/i18n/*.qm（StudioI18n 找的是可执行文件旁的 i18n）
 #   bin/translations/    Qt 的中文译文 qtbase_zh_CN.qm（选颜色、选文件、确定取消等 Qt 自带文字；arp::ui::QtTranslation）
@@ -19,25 +21,58 @@
 get_filename_component(ARP_QT_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 get_filename_component(ARP_REPO_ROOT "${ARP_QT_ROOT}/.." ABSOLUTE)
 
-# 产品程序。目标不存在时（模块还没入树）跳过并提示，不报错。
-# 界面程序：运行主程序、组态工具、系统维护；后台进程由 arp_launcher 按 conf/launcher.ini 拉起；
+# 产品可执行程序。后台 7 个服务已插件化到 ARP_SERVICE_MODULE_TARGETS，由统一宿主 arp_service 加载。
+# 界面程序：运行主程序、组态工具、系统维护；进程守护 arp_launcher 按 conf/launcher.ini 拉起；
 # 另有命令行的数据库备份恢复工具 arp_dbarchive。
 set(ARP_PRODUCT_TARGETS
     arp_studio
     arp_maint
     arp_client
     arp_launcher
-    arp_rtdbmng
-    arp_front
-    arp_scada
-    arp_rtcalc
-    arp_hisstore
-    arp_soundplay
-    arp_standby
+    arp_service
     arp_dbarchive)
 
+# 后台服务插件库。MODULE 库，安装到 bin/modules/，运行时由 arp_service 按 --module 加载。
+set(ARP_SERVICE_MODULE_TARGETS
+    arp_mod_rtdbmng
+    arp_mod_front
+    arp_mod_scada
+    arp_mod_rtcalc
+    arp_mod_hisstore
+    arp_mod_soundplay
+    arp_mod_standby)
+
+# 平台共享库（借鉴 NS3000-S lib/ 分层：L1 平台基础库 + L2 界面/图形/组态公共库）。
+# Windows 装到 bin/，Linux 装到 lib/。
+set(ARP_SHARED_LIB_TARGETS
+    arp_core
+    arp_core_runtime
+    arp_db
+    arp_operate_modify
+    arp_operate_users
+    arp_model
+    arp_rtdb
+    arp_config
+    arp_scada_run
+    arp_calc
+    arp_hisstore_query
+    arp_protocol
+    arp_front_transport
+    arp_proto_debug
+    arp_wf
+    arp_launcher_engine
+    arp_soundplay_core
+    arp_dbmaint_archive
+    arp_ui
+    arp_symbols
+    arp_realtime
+    arp_canvas
+    arp_studio_core
+    arp_canvas_studio
+    arp_commcfg_studio
+    arp_dbmaint_studio)
+
 # 数据库驱动。MODULE 库，运行时由 QLibrary 按名字加载，与产品程序同装到 bin/。
-# arp_db_sqlite 由 L3-1 新增，入树前这一项会被跳过。
 set(ARP_DRIVER_TARGETS
     arp_db_mysql
     arp_db_oracle
@@ -66,13 +101,7 @@ set(ARP_PRODUCT_ICONS
     arp_maint maint
     arp_client client
     arp_launcher launcher
-    arp_rtdbmng rtdb
-    arp_front front
-    arp_scada scada
-    arp_rtcalc calc
-    arp_hisstore history
-    arp_soundplay sound
-    arp_standby standby
+    arp_service scada
     arp_dbarchive archive)
 
 function(arp_products_icons)
@@ -116,6 +145,24 @@ function(arp_products_install)
         endif()
     endforeach()
 
+    set(_service_modules)
+    foreach(_t IN LISTS ARP_SERVICE_MODULE_TARGETS)
+        if(TARGET ${_t})
+            list(APPEND _service_modules ${_t})
+        else()
+            message(STATUS "安装：服务插件目标 ${_t} 尚未入树，跳过")
+        endif()
+    endforeach()
+
+    set(_shared_libs)
+    foreach(_t IN LISTS ARP_SHARED_LIB_TARGETS)
+        if(TARGET ${_t})
+            list(APPEND _shared_libs ${_t})
+        else()
+            message(STATUS "安装：共享库目标 ${_t} 尚未入树，跳过")
+        endif()
+    endforeach()
+
     # 编译时间：每次构建重新生成一个小源文件，只链进产品程序（自检、演示不链，免得每次构建都重新链接它们）。
     set(_stamp "${CMAKE_BINARY_DIR}/generated/arp_build_stamp.cpp")
     if(NOT EXISTS "${_stamp}")
@@ -140,14 +187,20 @@ function(arp_products_install)
     if(_products)
         install(TARGETS ${_products} RUNTIME DESTINATION bin)
     endif()
+    if(_shared_libs)
+        install(TARGETS ${_shared_libs} RUNTIME DESTINATION bin LIBRARY DESTINATION lib)
+    endif()
     if(_drivers)
         install(TARGETS ${_drivers} RUNTIME DESTINATION bin LIBRARY DESTINATION bin)
     endif()
+    if(_service_modules)
+        install(TARGETS ${_service_modules} RUNTIME DESTINATION bin/modules LIBRARY DESTINATION bin/modules)
+    endif()
 
-    # MSVC：每个程序和驱动的 PDB 装到 symbols/，单独的安装组件，不进产品包（EXCLUDE_FROM_ALL）。
+    # MSVC：每个程序、共享库、驱动与服务插件的 PDB 装到 symbols/，单独的安装组件，不进产品包（EXCLUDE_FROM_ALL）。
     # 分析现场的 minidump 要用同一次构建的 PDB：cmake --install <构建目录> --component symbols。
     if(MSVC)
-        foreach(_t IN LISTS _products _drivers)
+        foreach(_t IN LISTS _products _shared_libs _drivers _service_modules)
             install(FILES "$<TARGET_PDB_FILE:${_t}>" DESTINATION symbols
                     COMPONENT symbols EXCLUDE_FROM_ALL OPTIONAL)
         endforeach()
@@ -237,8 +290,11 @@ function(arp_products_install)
         foreach(_t IN LISTS _products)
             list(APPEND _wd_names "${_t}.exe")
         endforeach()
-        foreach(_t IN LISTS _drivers)
+        foreach(_t IN LISTS _shared_libs _drivers)
             list(APPEND _wd_names "${_t}.dll")
+        endforeach()
+        foreach(_t IN LISTS _service_modules)
+            list(APPEND _wd_names "modules/${_t}.dll")
         endforeach()
         if(NOT ARP_WINDEPLOYQT)
             message(WARNING "找不到 windeployqt：安装目录不会带 Qt 运行库，不能直接运行。把 Qt 的 bin 放进 PATH，或用 -DARP_WINDEPLOYQT=<路径> 指定。")

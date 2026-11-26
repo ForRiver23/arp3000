@@ -1,6 +1,8 @@
 #ifndef ARP_PROTOCOL_DUAL_NET_H
 #define ARP_PROTOCOL_DUAL_NET_H
 
+#include "arp/protocol/export.h"
+
 #include "arp/protocol/port_link.h"
 #include "arp/protocol/types.h"
 
@@ -50,7 +52,7 @@ struct DualNetBinding {
     }
 };
 
-class DualNetPath {
+class ARP_PROTOCOL_EXPORT DualNetPath {
 public:
     DualNetPath();
 

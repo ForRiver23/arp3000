@@ -69,7 +69,7 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
     connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
     const QString name =
         m_config.channelName.isEmpty()
-            ? tr("调度通道 %1").arg(static_cast<qlonglong>(m_config.DIAODUID))
+            ? tr("调度通道 %1").arg(static_cast<qlonglong>(m_config.hostId))
             : m_config.channelName;
     m_sourceName = name;
     m_operatorName = tr("调度：%1").arg(name);
@@ -109,6 +109,7 @@ bool Iec104ForwardChannel::start(QString* error)
         PointState state;
         state.known = false;
         state.value = 0.0;
+        state.engValue = 0.0;
         state.quality = 0;
         m_states.append(state);
     }
@@ -176,11 +177,60 @@ void Iec104ForwardChannel::warnDuplicateAddresses() const
         const int pointId = m_config.points.at(i).pointId;
         if (seen.contains(pointId)) {
             logError(QStringLiteral("调度转发 %1：信息体地址 %2 有多个点在用，主站区分不了")
-                         .arg(static_cast<qlonglong>(m_config.DIAODUID))
+                         .arg(static_cast<qlonglong>(m_config.hostId))
                          .arg(pointId));
         }
         seen.insert(pointId, i);
     }
+}
+
+bool Iec104ForwardChannel::peerAllowed(const QHostAddress& peer) const
+{
+    if (m_config.allowedMasterIps.isEmpty()) {
+        return true;
+    }
+    bool v4Ok = false;
+    const quint32 v4 = peer.toIPv4Address(&v4Ok);
+    const QHostAddress normalized = v4Ok ? QHostAddress(v4) : peer;
+    for (int i = 0; i < m_config.allowedMasterIps.size(); ++i) {
+        QHostAddress allowed;
+        if (allowed.setAddress(m_config.allowedMasterIps.at(i)) && allowed == normalized) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Iec104ForwardChannel::controlEnabledByYx(QString* reason) const
+{
+    if (m_config.controlEnableYxId <= 0) {
+        return true;
+    }
+    rtdb::DigitalValue digital = rtdb::DigitalValue();
+    if (!m_db->readYx(m_config.controlEnableYxId, &digital)) {
+        if (reason != nullptr) {
+            *reason = QStringLiteral("遥控投入遥信 %1 不在实时库断面中")
+                          .arg(static_cast<qlonglong>(m_config.controlEnableYxId));
+        }
+        return false;
+    }
+    if ((digital.STATUS & kForwardQualityInvalid) != 0) {
+        if (reason != nullptr) {
+            *reason = QStringLiteral("遥控投入遥信 %1 品质无效")
+                          .arg(static_cast<qlonglong>(m_config.controlEnableYxId));
+        }
+        return false;
+    }
+    if (static_cast<int>(digital.REALVALUE) != m_config.controlEnableYxState) {
+        if (reason != nullptr) {
+            *reason = QStringLiteral("遥控投入遥信 %1 当前值 %2 不满足允许值 %3")
+                          .arg(static_cast<qlonglong>(m_config.controlEnableYxId))
+                          .arg(static_cast<int>(digital.REALVALUE))
+                          .arg(m_config.controlEnableYxState);
+        }
+        return false;
+    }
+    return true;
 }
 
 int Iec104ForwardChannel::indexOfSocket(QObject* socket) const
@@ -202,6 +252,14 @@ void Iec104ForwardChannel::onNewConnection()
 {
     while (m_server.hasPendingConnections()) {
         QTcpSocket* socket = m_server.nextPendingConnection();
+        if (!peerAllowed(socket->peerAddress())) {
+            logError(QStringLiteral("调度转发 %1 拒绝不在主站白名单内的连接：%2")
+                         .arg(static_cast<qlonglong>(m_config.hostId))
+                         .arg(socket->peerAddress().toString()));
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
         if (m_links.size() >= kMaxForwardConnections) {
             logError(QStringLiteral("调度转发连接数已达上限 %1，拒绝来自 %2 的新连接")
                          .arg(kMaxForwardConnections)
@@ -378,8 +436,11 @@ void Iec104ForwardChannel::onSocketDisconnected()
 
 // 读断面，按点的类型编码。品质取 STATUS 的 IV、NT、SB、BL、OV（见 dispatch_convention.h）。
 bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
-                                     protocol::Iec104SlavePoint* point) const
+                                     protocol::Iec104SlavePoint* point, double* engValue) const
 {
+    if (engValue != nullptr) {
+        *engValue = 0.0;
+    }
     point->pointId = static_cast<quint32>(binding.pointId);
     if (binding.role == protocol::RoleDigital) {
         rtdb::DigitalValue digital = rtdb::DigitalValue();
@@ -391,6 +452,9 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
         point->on = digital.REALVALUE != 0.0;
         point->invalid = (quality & kForwardQualityInvalid) != 0;
         point->quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
+        if (engValue != nullptr) {
+            *engValue = digital.REALVALUE;
+        }
         return true;
     }
     if (binding.role == protocol::RolePower) {
@@ -403,6 +467,9 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
         point->counter = static_cast<qint32>(power.REALVALUE);
         point->invalid = (power.STATUS & kForwardQualityInvalid) != 0;
         point->quality = 0;
+        if (engValue != nullptr) {
+            *engValue = power.REALVALUE;
+        }
         return true;
     }
     if (binding.role == protocol::RoleAnalog) {
@@ -413,6 +480,9 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
         const quint8 quality = dispatchQualityOf(analog.STATUS, m_config.forwardSubstituted);
         point->invalid = (quality & kForwardQualityInvalid) != 0;
         point->quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
+        if (engValue != nullptr) {
+            *engValue = analog.REALVALUE;
+        }
         encodeAnalog(binding, analog.REALVALUE, point);
         return true;
     }
@@ -430,7 +500,8 @@ void Iec104ForwardChannel::encodeAnalog(const PointBinding& binding, double valu
     switch (binding.analogForm) {
         case AnalogForm::Normalized:
             point->kind = protocol::Iec104PointNormalized;
-            point->normalized = dispatchNormalizedOf(usable, binding.fullScale, &overflow);
+            point->normalized =
+                dispatchNormalizedOf(usable, binding.fullScale, &overflow, m_config.fullScaleCode);
             break;
         case AnalogForm::Scaled:
             point->kind = protocol::Iec104PointScaled;
@@ -449,12 +520,13 @@ void Iec104ForwardChannel::encodeAnalog(const PointBinding& binding, double valu
     }
 }
 
-// 变化判断用的码值和品质：比较的是上送的码值，工程值的变化没有改变码值时不上送。
+// 变化判断用的码值、工程值与品质：比较的是上送的码值，工程值的变化没有改变码值或未越死区时不上送。
 Iec104ForwardChannel::PointState Iec104ForwardChannel::stateOf(
-    const protocol::Iec104SlavePoint& point)
+    const protocol::Iec104SlavePoint& point, double engValue)
 {
     PointState state;
     state.known = true;
+    state.engValue = engValue;
     const quint8 invalid = point.invalid ? kForwardQualityInvalid : 0;
     state.quality = static_cast<quint8>(point.quality | invalid);
     switch (point.kind) {
@@ -661,6 +733,17 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
     } else if (command.select) {
         controlStep = scada::control_phase::Selected;
     }
+    if (controlStep != scada::control_phase::Cancel) {
+        QString blockReason;
+        if (!controlEnabledByYx(&blockReason)) {
+            logError(QStringLiteral("调度遥控被总投入信号闭锁，回否定确认（信号 %1）：%2")
+                         .arg(static_cast<qlonglong>(binding->ctrlSignalId))
+                         .arg(blockReason));
+            session->confirmCommand(command, false, now, &frames);
+            writeFrames(m_links.at(index).socket, frames);
+            return;
+        }
+    }
     value.CTRLSIGNALID = binding->ctrlSignalId;
     value.controlStep = controlStep;
     QTcpSocket* socket = m_links.at(index).socket;
@@ -737,7 +820,7 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
     // 来源：scada 按它判远方/就地（就地位置时拒调度来的命令），并写进 HTOPERATIONLOG.ORIGSTATION。
     filled.source = rtdb::CommandSourceDispatch;
     filled.sourcePort = m_config.port.PORTID;
-    filled.sourceChannel = m_config.DIAODUID;
+    filled.sourceChannel = m_config.hostId;
     rtdb::copyUtf8Field(m_sourceName.toUtf8().toStdString(), filled.sourceName,
                         sizeof(filled.sourceName));
     if (m_db->writeCommand(filled) != rtdb::kOk) {
@@ -789,22 +872,31 @@ void Iec104ForwardChannel::onScanTimer()
     expireControls(now);
     PointList changes;
     for (int i = 0; i < m_config.points.size(); ++i) {
+        const PointBinding& binding = m_config.points.at(i);
         // 累计量按电能召唤上送，不按变化上送。
-        if (m_config.points.at(i).role == protocol::RolePower) {
+        if (binding.role == protocol::RolePower) {
             continue;
         }
         // 转发 SOE 的遥信由 SOE 队列上送（带时标），这里不再按变化上送，避免同一次变位发两条。
-        if (m_config.points.at(i).soeTransfer && m_config.points.at(i).role == protocol::RoleDigital) {
+        if (binding.soeTransfer && binding.role == protocol::RoleDigital) {
             continue;
         }
         protocol::Iec104SlavePoint point;
-        if (!readPoint(m_config.points.at(i), &point)) {
+        double engValue = 0.0;
+        if (!readPoint(binding, &point, &engValue)) {
             continue;
         }
-        const PointState current = stateOf(point);
+        const PointState current = stateOf(point, engValue);
         PointState& state = m_states[i];
-        if (state.known && state.value == current.value && state.quality == current.quality) {
-            continue;
+        if (state.known && state.quality == current.quality) {
+            if (binding.role == protocol::RoleAnalog && binding.ycDeadband > 0.0
+                && std::isfinite(current.engValue) && std::isfinite(state.engValue)) {
+                if (std::fabs(current.engValue - state.engValue) < binding.ycDeadband) {
+                    continue;
+                }
+            } else if (state.value == current.value) {
+                continue;
+            }
         }
         state = current;
         changes.append(point);

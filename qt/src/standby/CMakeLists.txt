@@ -73,20 +73,20 @@ target_link_libraries(arp_standby_pair PUBLIC arp_standby_core arp_netbus arp_rt
     arp_dbsync Qt5::Core Qt5::Network)
 arp_target_defaults(arp_standby_pair)
 
-# 产品程序 arp_standby：附着 arp_rtdbmng 的段，节点参数从配置库读（src/node_config.h），由 arp_launcher 拉起。
-add_executable(arp_standby src/standby_main.cpp)
-target_link_libraries(arp_standby PRIVATE arp_standby_pair arp_core Qt5::Network)
-arp_target_defaults(arp_standby EXTRA_WARNINGS -pedantic)
+# 后台服务插件 arp_mod_standby（由统一宿主 arp_service 加载）：附着实时库段，节点参数从配置库读。
+arp_add_service_plugin(arp_mod_standby src/standby_main.cpp)
+target_link_libraries(arp_mod_standby PRIVATE arp_standby_pair arp_core Qt5::Network)
+arp_target_defaults(arp_mod_standby EXTRA_WARNINGS -pedantic)
 
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    # 产品程序端到端：两台「机器」在本机（回环的不同地址），地址、主备偏好、点号都从各自的临时库读。
+    # 产品插件端到端：两台「机器」在本机（回环的不同地址），地址、主备偏好、点号都从各自的临时库读。
     add_executable(arp_standby_product_check tests/product_check.cpp)
     target_link_libraries(arp_standby_product_check PRIVATE arp_db arp_rtdb arp_core arp_core_runtime Qt5::Core)
     arp_target_defaults(arp_standby_product_check)
-    add_dependencies(arp_standby_product_check arp_standby arp_rtdbmng arp_db_sqlite)
+    add_dependencies(arp_standby_product_check arp_service arp_mod_standby arp_mod_rtdbmng arp_db_sqlite)
     add_test(NAME standby_product COMMAND arp_standby_product_check
-        --standby $<TARGET_FILE:arp_standby>
-        --host $<TARGET_FILE:arp_rtdbmng>
+        --standby $<TARGET_FILE:arp_mod_standby>
+        --host $<TARGET_FILE:arp_mod_rtdbmng>
         --driver $<TARGET_FILE:arp_db_sqlite>
         --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
         --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
@@ -110,14 +110,14 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME standby_sync COMMAND arp_standby_sync_check)
     set_tests_properties(standby_sync PROPERTIES TIMEOUT 180)
 
-    # 双机事件与状态同步端到端：每台起 arp_rtdbmng、节点（--attach）、arp_scada，各用一个临时 SQLite 库。
+    # 双机事件与状态同步端到端：每台起 rtdbmng、节点（--attach）、scada，各用一个临时 SQLite 库。
     add_executable(arp_standby_events_check tests/events_check.cpp)
-    target_link_libraries(arp_standby_events_check PRIVATE arp_standby_pair arp_core Qt5::Network)
+    target_link_libraries(arp_standby_events_check PRIVATE arp_standby_pair arp_core arp_core_runtime Qt5::Network)
     arp_target_defaults(arp_standby_events_check)
-    add_dependencies(arp_standby_events_check arp_db_sqlite arp_rtdbmng arp_scada)
+    add_dependencies(arp_standby_events_check arp_service arp_db_sqlite arp_mod_rtdbmng arp_mod_scada)
     add_test(NAME standby_events COMMAND arp_standby_events_check
-        --host $<TARGET_FILE:arp_rtdbmng>
-        --scada $<TARGET_FILE:arp_scada>
+        --host $<TARGET_FILE:arp_mod_rtdbmng>
+        --scada $<TARGET_FILE:arp_mod_scada>
         --driver $<TARGET_FILE:arp_db_sqlite>
         --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
         --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)

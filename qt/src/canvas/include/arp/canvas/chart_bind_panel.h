@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CHART_BIND_PANEL_H
 #define ARP_CANVAS_CHART_BIND_PANEL_H
 
+#include "arp/canvas/export.h"
+
 #include "canvas_document.h"
 #include "chart_data_service.h"
 #include "wiring_scene.h"
@@ -14,7 +16,7 @@ class QPushButton;
 namespace arp {
 namespace canvas {
 
-class ChartBindPanel : public QWidget {
+class ARP_CANVAS_EXPORT ChartBindPanel : public QWidget {
     Q_OBJECT
 
 public:

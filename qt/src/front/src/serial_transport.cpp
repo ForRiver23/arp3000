@@ -20,10 +20,17 @@ QSerialPort::DataBits dataBitsOf(int bits)
     }
 }
 
-// 停止位只接受 1 和 2，serialLinkUsable 已经检查过。
+// 停止位编码（CFGCOMMPORT.PARAASYNSTOPBIT）：0=1 位，1=1.5 位，2=2 位。serialLinkUsable 已校验范围。
 QSerialPort::StopBits stopBitsOf(int bits)
 {
-    return bits == 2 ? QSerialPort::TwoStop : QSerialPort::OneStop;
+    switch (bits) {
+        case protocol::SerialStopBitsOneAndHalf:
+            return QSerialPort::OneAndHalfStop;
+        case protocol::SerialStopBitsTwo:
+            return QSerialPort::TwoStop;
+        default:
+            return QSerialPort::OneStop;
+    }
 }
 
 }  // namespace

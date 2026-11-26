@@ -45,7 +45,7 @@ QByteArray portConfigFingerprint(const PortConfig& config)
         const PointBinding& point = config.points.at(i);
         out << qint32(point.role) << qint32(point.pointId) << point.signalId
             << qint32(point.deviceAddress) << point.soeTransfer << qint32(point.analogForm)
-            << point.fullScale << point.scaleFactor;
+            << point.fullScale << point.scaleFactor << point.ycDeadband;
     }
     out << qint32(config.controls.size());
     for (int i = 0; i < config.controls.size(); ++i) {
@@ -62,13 +62,43 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out << qint32(iec104.isolation) << qint32(iec104.giPeriodSec) << qint32(iec104.ciPeriodSec)
         << qint32(iec104.csPeriodSec) << qint32(iec104.qcc) << iec104.cp56Local
         << qint32(iec104.oneWayTimeoutSec);
-    out << config.DIAODUID << config.forwardSubstituted << config.channelName;
+    out << config.hostId << config.forwardTableNo << qint32(config.fullScaleCode)
+        << config.allowedMasterIps << config.controlEnableYxId
+        << qint32(config.controlEnableYxState) << qint32(config.yxAddrBase)
+        << qint32(config.ycAddrBase) << qint32(config.ymAddrBase) << qint32(config.ykAddrBase)
+        << config.forwardSubstituted << config.channelName;
+    const Iec61850UnitConfig& u61850 = config.iec61850;
+    out << u61850.unitId << u61850.modelId << u61850.iedName << u61850.serverName
+        << qint32(u61850.aRcbNo) << qint32(u61850.bRcbNo) << qint32(u61850.keepaliveIntervalMs)
+        << qint32(u61850.requestTimeoutMs) << qint32(u61850.rcbSilentTimeoutMs)
+        << u61850.entryIdDir << qint32(u61850.rcbs.size());
+    for (int i = 0; i < u61850.rcbs.size(); ++i) {
+        const protocol::Iec61850RcbConfig& r = u61850.rcbs.at(i);
+        out << r.ldName << r.rcbName << r.dataSetName << r.buffered << qint32(r.intgPdMs);
+    }
+    out << qint32(u61850.vars.size());
+    for (int i = 0; i < u61850.vars.size(); ++i) {
+        const Iec61850VarBinding& v = u61850.vars.at(i);
+        out << v.scadaLinkId << qint32(v.appDataType) << qint32(v.mmsDataType) << v.mmsVarName
+            << v.dataSetName << v.mmsLevel;
+    }
+    out << qint32(u61850.soes.size());
+    for (int i = 0; i < u61850.soes.size(); ++i) {
+        const Iec61850SoeBinding& s = u61850.soes.at(i);
+        out << s.scadaLinkId << s.dataSetName << qint32(s.stateIdx) << s.stValLevel << s.qLevel
+            << s.tLevel;
+    }
+    out << qint32(u61850.controls.size());
+    for (int i = 0; i < u61850.controls.size(); ++i) {
+        const Iec61850ControlBinding& c = u61850.controls.at(i);
+        out << c.ctrlSignalId << c.mmsVarName << c.stopMmsVarName << qint32(c.controlType);
+    }
     return bytes;
 }
 
 qint64 portKeyOf(const PortConfig& config)
 {
-    return config.DIAODUID > 0 ? config.DIAODUID : config.port.PORTID;
+    return config.hostId > 0 ? config.hostId : config.port.PORTID;
 }
 
 PortReloadPlan planPortReload(const QVector<PortConfig>& running, const QVector<PortConfig>& next)

@@ -324,9 +324,17 @@ bool ConfigLoader::load(arp::db::Database &db, ConfigSnapshot *out, QString *err
         && loadSymbolGroups(db, &out->symbolGroups, error)
         && loadSymbolPolicies(db, &out->symbolPolicies, error)
         && loadSigns(db, &out->signs, error)
+        && loadHosts(db, &out->hosts, error)
         && loadDispatches(db, &out->dispatches, error)
         && loadDispatchSignals(db, &out->dispatchSignals, error)
-        && loadDispatchScopeModels(db, &out->dispatchScopeModels, error);
+        && loadDispatchScopeModels(db, &out->dispatchScopeModels, error)
+        && loadUnitModels(db, &out->unitModels, error)
+        && loadIec61850Lds(db, &out->iec61850Lds, error)
+        && loadIec61850Rcbs(db, &out->iec61850Rcbs, error)
+        && loadIec61850Gocbs(db, &out->iec61850Gocbs, error)
+        && loadIec61850Sgcbs(db, &out->iec61850Sgcbs, error)
+        && loadIec61850VarAssocs(db, &out->iec61850VarAssocs, error)
+        && loadIec61850SoeAssocs(db, &out->iec61850SoeAssocs, error);
 }
 
 bool ConfigLoader::loadSysInfo(arp::db::Database &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
@@ -358,6 +366,11 @@ bool ConfigLoader::loadSigns(arp::db::Database &db, QList<ConfigRow<arp::SIGNDAT
     return loadTable(db, signDataSpec(), out, error);
 }
 
+bool ConfigLoader::loadHosts(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGHOST>> *out,
+                             QString *error) const {
+    return loadTable(db, hostSpec(), out, error);
+}
+
 bool ConfigLoader::loadDispatches(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGDIAODU>> *out,
                                   QString *error) const {
     return loadTable(db, dispatchSpec(), out, error);
@@ -373,6 +386,47 @@ bool ConfigLoader::loadDispatchScopeModels(arp::db::Database &db,
                                            QList<ConfigRow<arp::acquire::YCDDSCOPEMODEL>> *out,
                                            QString *error) const {
     return loadTable(db, dispatchScopeModelSpec(), out, error);
+}
+
+bool ConfigLoader::loadUnitModels(arp::db::Database &db, QList<ConfigRow<arp::CFGUNITMODEL>> *out,
+                                  QString *error) const {
+    return loadTable(db, cfgUnitModelSpec(), out, error);
+}
+
+bool ConfigLoader::loadIec61850Lds(arp::db::Database &db,
+                                   QList<ConfigRow<arp::acquire::LDTABLE61850>> *out,
+                                   QString *error) const {
+    return loadTable(db, ldTable61850Spec(), out, error);
+}
+
+bool ConfigLoader::loadIec61850Rcbs(arp::db::Database &db,
+                                    QList<ConfigRow<arp::acquire::RCBTABLE61850>> *out,
+                                    QString *error) const {
+    return loadTable(db, rcbTable61850Spec(), out, error);
+}
+
+bool ConfigLoader::loadIec61850Gocbs(arp::db::Database &db,
+                                     QList<ConfigRow<arp::acquire::GOCBTABLE61850>> *out,
+                                     QString *error) const {
+    return loadTable(db, gocbTable61850Spec(), out, error);
+}
+
+bool ConfigLoader::loadIec61850Sgcbs(arp::db::Database &db,
+                                     QList<ConfigRow<arp::acquire::SGCBTABLE61850>> *out,
+                                     QString *error) const {
+    return loadTable(db, sgcbTable61850Spec(), out, error);
+}
+
+bool ConfigLoader::loadIec61850VarAssocs(arp::db::Database &db,
+                                         QList<ConfigRow<arp::acquire::VARASSOCTABLE61850>> *out,
+                                         QString *error) const {
+    return loadTable(db, varAssocTable61850Spec(), out, error);
+}
+
+bool ConfigLoader::loadIec61850SoeAssocs(arp::db::Database &db,
+                                         QList<ConfigRow<arp::acquire::SOEASSOCTABLE61850>> *out,
+                                         QString *error) const {
+    return loadTable(db, soeAssocTable61850Spec(), out, error);
 }
 
 bool ConfigLoader::loadCalculations(arp::db::Database &db,

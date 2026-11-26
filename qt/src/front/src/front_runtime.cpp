@@ -9,6 +9,7 @@
 #include "arp/front/iec103_port_channel.h"
 #include "arp/front/iec104_forward_channel.h"
 #include "arp/front/iec104_port_channel.h"
+#include "arp/front/iec61850_port_channel.h"
 #include "arp/front/modbus_tcp_port_channel.h"
 #include "arp/front/modbus_rtu_port_channel.h"
 #include "arp/front/port_config_diff.h"
@@ -207,6 +208,8 @@ bool FrontRuntime::startChannel(const PortConfig& config)
         channel = new Iec103PortChannel(config, m_sink, this);
     } else if (config.kind == PortKind::Can) {
         channel = new CanPortChannel(config, m_sink, this);
+    } else if (config.kind == PortKind::Iec61850) {
+        channel = new Iec61850PortChannel(config, m_sink, this);
     } else {
         logInfo(QStringLiteral("端口 %1 的规约暂不支持，已跳过")
                     .arg(static_cast<qlonglong>(config.port.PORTID)));
@@ -263,7 +266,7 @@ void FrontRuntime::loadWf(const QVector<PortConfig>& forwards)
 // 调度转发通道读写的是同一个实时库；起不来的只写日志，不影响采集。
 bool FrontRuntime::startForward(const PortConfig& config)
 {
-    const qlonglong id = static_cast<qlonglong>(config.DIAODUID);
+    const qlonglong id = static_cast<qlonglong>(config.hostId);
     if (config.kind != PortKind::Iec104) {
         logInfo(QStringLiteral("调度通道 %1 的规约暂不支持，已跳过").arg(id));
         return false;
@@ -439,7 +442,7 @@ QString FrontRuntime::reloadForwards(const QVector<PortConfig>& forwards)
     const QVector<qint64> gone = plan.removed + plan.changed;
     for (int i = 0; i < gone.size(); ++i) {
         for (int k = m_forwards.size() - 1; k >= 0; --k) {
-            if (m_forwards.at(k)->config().DIAODUID == gone.at(i)) {
+            if (m_forwards.at(k)->config().hostId == gone.at(i)) {
                 stopForward(m_forwards.at(k));
             }
         }

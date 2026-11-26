@@ -1,6 +1,8 @@
 #ifndef ARP_UI_PAGE_REGISTRY_H
 #define ARP_UI_PAGE_REGISTRY_H
 
+#include "arp/ui/export.h"
+
 #include "arp/ui/role.h"
 #include "arp/ui/session.h"
 
@@ -26,7 +28,7 @@ struct PageSpec {
     PageFactory create;
 };
 
-class PageRegistry {
+class ARP_UI_EXPORT PageRegistry {
 public:
     /* 重复或空 id 返回 false，不加入。 */
     bool add(const PageSpec &spec);

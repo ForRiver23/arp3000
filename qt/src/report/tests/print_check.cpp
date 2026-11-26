@@ -160,9 +160,9 @@ int pdfPages(const QString &path)
 int printToPdf(const ReportDocument &doc, const QString &path, QSettings *settings, QString *error)
 {
     QPrinter printer(QPrinter::HighResolution);
-    ReportPrinter::prepare(&printer, doc, doc.meta().REPORTNAME, settings);
     printer.setOutputFormat(QPrinter::PdfFormat);
     printer.setOutputFileName(path);
+    ReportPrinter::prepare(&printer, doc, doc.meta().REPORTNAME, settings);
     if (!ReportPrinter::print(doc, false, doc.meta().REPORTNAME, &printer, error)) {
         return -1;
     }
@@ -345,12 +345,15 @@ void checkPage(arp::db::Database *db, QSettings *settings, const QString &dir)
     expect(page.openReport(1, &error) && page.runReport(QDate(2026, 1, 10), &error),
            QStringLiteral("报表页打开并运行：") + error);
     QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(dir + QStringLiteral("/page.pdf"));
     page.preparePrinter(&printer);
     expect(printer.copyCount() == 2 && printer.pageLayout().orientation() == QPageLayout::Landscape
                && printer.docName() == QStringLiteral("自动日报 2026-01-10"),
-           QStringLiteral("报表页准备的打印机：两份、横向、文档名带周期"));
-    printer.setOutputFormat(QPrinter::PdfFormat);
-    printer.setOutputFileName(dir + QStringLiteral("/page.pdf"));
+           QStringLiteral("报表页准备的打印机：两份、横向、文档名带周期（实际 copies=%1 orientation=%2 doc=%3）")
+               .arg(printer.copyCount())
+               .arg(static_cast<int>(printer.pageLayout().orientation()))
+               .arg(printer.docName()));
     expect(page.printTo(&printer, &error) && pdfPages(dir + QStringLiteral("/page.pdf")) > 0,
            QStringLiteral("报表页打印：") + error);
 }

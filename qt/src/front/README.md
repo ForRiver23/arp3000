@@ -26,8 +26,8 @@
 | `iec103_front_driver.h` | IEC 60870-5-103 主站驱动：字节交给会话解帧，每帧发 frameReceived；复位链路、总召唤、一级和二级数据召唤。 |
 | `iec103_port_channel.h` | IEC 103 串口端口（非平衡方式）：先复位链路，再总召唤，之后按 GIPERIOD（与 IEC 104 同一套键，缺省 15 分钟，0 不发）周期总召唤；每个轮询周期召唤二级数据，应答 ACD=1 时立即召唤一级数据；遥信（类型 1、2）按 FUN*256+INF 找点，自发和操作引起的带时标遥信进 SOE 队列（时标取 CP32）；被测值（类型 3、9）一帧多个，第 i 个对 FUN*256+(INF+i)。 |
 | `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；遥测按短浮点、归一化或标度化编码，断面值或品质变化以 COT 3 上送，站召唤回全部点，组召唤否定确认，遥控写入实时库命令队列。 |
-| `dispatch_forward_config.h` | 调度转发的装配：按 CFGDIAODU、CFGDIAODUSIG、YCDDSCOPEMODEL 和点表为每个启用的调度通道建一份 `PortConfig`，并给出调度通道占用的端口（这些端口不再按采集端口启动）。 |
-| `dispatch_convention.h` | 调度转发的取值约定，集中一处：SIGTYPE、SIGSUBTYPE 的取值，满度值与系数的来源，码值编码，品质位与置数标识。 |
+| `dispatch_forward_config.h` | 调度转发的装配：按 CFGHOST（对上通道实例）、CFGDIAODU/CFGDIAODUSIG（可多通道共享的转发表）、YCDDSCOPEMODEL 和点表为每个启用的对上通道建一份 `PortConfig`，并给出监控口（PORTUSAGE=0）与已占用端口（这些端口不再按采集端口启动）。 |
+| `dispatch_convention.h` | 调度转发的取值约定，集中一处：SIGTYPE、SIGSUBTYPE 的取值，满度值与满码值（CFGHOST.FULLSCALE）的来源，码值编码，NETPORTPARAM 主站白名单解析，品质位与置数标识。 |
 | `rtdb_sink.h` | 写实时库的出口：遥测写 RTANALOG 断面和队列，遥信写 RTDIGITAL 断面和队列，SOE 只写队列。因容量被拒时写错误日志，说明实时库容量不够或队列满（同一种问题每分钟一条，见 `qt/src/rtdb/README.md`「容量」）。 |
 | `control_dispatcher.h` | 遥控下行：取实时库的遥控下行队列（scada 通过状态机后写入），按遥控信号号交给端口通道下发。命令队列里的操作员请求归 scada 取，前置不碰。 |
 | `frame_note.h` | 报文监视的切帧和归类：IEC 104、Modbus TCP、IEC 103 按帧头和长度切帧，Modbus RTU 整段一帧；每帧给出类别（遥测、遥信、变位、SOE、命令、自检……）和一行规约助记符解析。 |
@@ -44,7 +44,7 @@
 - 段名 `CFGCOMMPORT.<PORTID>`，键名与 CFGCOMMPORT、RTUNITINFO 的列名相同（大写）。
 - 本机独有的键：`DEVICENAME`（串口设备名，`PORTNAME` 只是库里的逻辑名）、`COMMONADDRESS`（IEC 104 公共地址）、`SLAVEADDRESS`（Modbus 从站地址）。
 - 点的绑定：`YX.<点号>=<YXSIGNALID>`、`YC.<点号>=<YCSIGNALID>`。IEC 104 的点号是信息体地址，Modbus 的点号是通道号，IEC 103 的点号是 FUN*256+INF。
-- 调度转发通道（只在 `--db` 从库装载时有）的本机键在段 `[CFGDIAODU.<DIAODUID>]`，见下文「调度转发」。
+- 调度转发通道（只在 `--db` 从库装载时有）的本机键在段 `[CFGHOST.<ID>]`，见下文「调度转发」。
 
 L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留本机独有的键。
 
@@ -56,8 +56,9 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | RTUNITINFO | DOUBLENET、DOUBLEMAINORMAINSLAVE、AYXID、BYXID、ACHANNELUSINGYXID、BCHANNELUSINGYXID、PORTA、PORTB | 双网语义和 A/B 链路状态遥信。 |
 | RTDIGITAL | YXSIGNALID、REALVALUE、STATUS、CURRENTTIMETAG | 遥信断面、遥信队列、SOE 队列。 |
 | RTANALOG | YCSIGNALID、REALVALUE、STATUS、CURRENTTIMETAG | 遥测断面、遥测队列。 |
-| CFGDIAODU | DIAODUID、NODEALIAID、DDNO、SECTALIAID、SLAVEPORTINSECTID、SLAVESTATIONID、ISUSED、PROTOCOLID | 调度通道：挂接的端口、公共地址、启用、规约。 |
-| CFGDIAODUSIG | NODEALIAID、DDNO、DDSEQID、SIGTYPE、UNITID、CHANNELID、VALIDFLAG、SIGSUBTYPE、YCSCOPE、SCALE、YXSOETRANSFER、CHANNELNAME（只用于日志） | 转发表：信息体地址、实时库点、上送形式与比例、SOE 转发。 |
+| CFGHOST | ID、NODEALIAID、SECTID、MASTERPORTINSECTID、DDNO、SLAVESTATIONID、ISUSED、PROTOCOLID、NETPORTPARAM、FULLSCALE、FILTERYX、FILTERYXSTATE、RESINFO、HOSTPORTDESCRIPTION | 对上转发通道实例：挂接监控口、引用转发表 DDNO、主站白名单、满码值、遥控使能闭锁遥信、规约参数。 |
+| CFGDIAODU | DIAODUID、NODEALIAID、DDNO、ISUSED、PROTOCOLID | 转发表头（多个 CFGHOST 可共享同一 DDNO）。 |
+| CFGDIAODUSIG | NODEALIAID、DDNO、DDSEQID、SIGTYPE、UNITID、CHANNELID、VALIDFLAG、SIGSUBTYPE、YCSCOPE、YCRANGE、SCALE、YXSOETRANSFER、CHANNELNAME（只用于日志） | 转发表：信息体地址、实时库点、上送形式与比例、变化死区（YCRANGE）、SOE 转发。 |
 | YCDDSCOPEMODEL | YCPROPERTYNAME、DDSCOPE | 遥测调度范围：按遥测属性名（RTANALOG.YCPROPERTYNAME）取归一化满度值。 |
 | CFGSECTION | SECTID、SECTALIAID、NODEALIAID | 按板卡别名找调度通道挂接的端口。 |
 
@@ -133,8 +134,8 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 - PORTPROTOCOLID 取值 3（Modbus RTU）和 103（IEC 103）没有在仓库里核对过（仓库不含 STDPROTOCOL 行数据），待与现场库核对。
 - 103 双串口切换有自检：A 侧断开后经 B 侧重新复位、总召唤，数据经 B 侧更新。
 - 103 点的绑定函数 `pointBindingOf` 有自检覆盖（经通道取到遥测、遥信）；RTANALOG、RTDIGITAL 的 FUN、INF 列装入配置来源还没有自检，前置测试库里没有 103 端口。
-- 调度转发只做 IEC 104（CFGDIAODU.PROTOCOLID 为 104）；其他调度规约的通道跳过并写日志。前置只用 `--config` 读 ini（不带 `--db`）时没有调度转发。
-- 调度转发只发单点遥信（M_SP），双点遥信、遥设（YS）、DDFUN/DDINF（103 调度）、HTSEQID、LOCKSVG、CFGDIAODU 的 NUMYC_*/NUMYX_* 点数都还不用；YCRANGE 疑为死区，未用于变化判断（变化按码值或品质变了就送）。
+- 调度转发只做 IEC 104（CFGHOST.PROTOCOLID 为 104）；其他调度规约的通道跳过并写日志。前置只用 `--config` 读 ini（不带 `--db`）时没有调度转发。
+- 调度转发只发单点遥信（M_SP），双点遥信、遥设（YS）、DDFUN/DDINF（103 调度）、HTSEQID、LOCKSVG、CFGDIAODU 的 NUMYC_*/NUMYX_* 点数都还不用；YCRANGE 用于遥测工程值变化死区抑制（品质变化不受死区抑制）。
 - 遥脉上送只带 IV：BCR 没有 SB、BL 位，而 STATUS 的 0x20 在遥脉上是置数（不是进位 CY）。
 - 调度遥控：选择等设备结果后回 ACTCON；执行写入命令队列即回 ACTCON，设备结果到达后回 ACTTERM；结果或超时为否定时回否定 ACTTERM。成功、拒绝、超时都从结果队列的只读游标读（`source` 为 scada 的结论，装置的结果经 scada 确认后给），按命令里的请求编号对上等待项。
 - 对时命令（C_CS_NA_1）按否定确认处理，不改本机时钟。
@@ -177,32 +178,34 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 - 改了的端口：停掉（点置无效并写明原因），按新配置重建通道、重绑点；
 - 删掉的端口：停掉；新加的端口：起来；起不来过、配置没改的端口再试一次；
 - 没改的端口：照常运行，链路不断、点不跳；
-- 调度转发通道按 DIAODUID 同样比较；五防配置重新读，换一个新的五防入口给全部转发通道（旧的留到前置退出，在途的校验还用得上）。
+- 调度转发通道按 CFGHOST.ID（hostId）同样比较；五防配置重新读，换一个新的五防入口给全部转发通道（旧的留到前置退出，在途的校验还用得上）。
 
 配置读不出时正在运行的端口不动，写日志，下一次版本再变时再试。每次重装写一行日志：哪个版本、改了哪些表、
 各端口停、重建、新起、照常各几个。改的表前置不用（画面、符号等）时不重装。
 
 ## 调度转发
 
-`arp_front --db` 从库装载时，每个启用的调度通道（CFGDIAODU）建一条 IEC 104 子站，规则见 `dispatch_forward_config.h`，
-取值约定见 `dispatch_convention.h` 和上表。调度通道挂接的端口不再按采集端口启动。
+`arp_front --db` 从库装载时，每个启用的对上通道（CFGHOST）建一条 IEC 104 子站（可多通道共享同一 CFGDIAODU/CFGDIAODUSIG 的 DDNO），规则见 `dispatch_forward_config.h`，
+取值约定见 `dispatch_convention.h` 和上表。监控口（PORTUSAGE=0）与已挂接对上通道的端口不再按采集端口启动。
 
 - 上送形式：遥测按 SIGSUBTYPE 选短浮点、归一化、标度化；遥信单点；遥脉只在电能召唤里回。
 - 品质：断面 STATUS 的 IV、NT、SB、BL、OV 原样上送（STATUS 低字节与 IEC 104 品质位同义，见 scada 的 `quality.h`）；
   码值越界置 OV；工程值不是有限数时按无效上送。
-- 人工置数的置数标识：本机键 SBFLAG（`[CFGDIAODU.<DIAODUID>]` 段，1 带、0 不带，缺省 1）。为 0 时上送前去掉 SB，
+- 人工置数的置数标识：本机键或 `CFGHOST.RESINFO` 里的 `SBFLAG`（`[CFGHOST.<ID>]` 段，1 带、0 不带，缺省 1）。为 0 时上送前去掉 SB，
   调度看到的是正常值；断面和本站显示不受影响。SOE 转发同样按这个开关。
 - 站召唤回全部点；组召唤（QOI 21..36）否定确认：转发表没有分组列。
-- 变化上送比较的是码值和品质：工程值变了但码值没变不送；品质变了（如封锁、置数）即使值不变也送。
+- 变化上送比较码值、工程值死区（YCRANGE）和品质：工程值变化幅度未达死区（且品质未变）时不送；品质变了（如封锁、置数）即使值不变也送。
+- 主站白名单：`CFGHOST.NETPORTPARAM` 配置了允许连接的主站 IP 时，非白名单来源连接立即拒绝。
+- 遥控使能闭锁：`CFGHOST.FILTERYX` 配置了允许遥控遥信时，仅当该遥信实时值等于 `FILTERYXSTATE` 才允许主站下发遥控。
 - 遥控：选择、执行先经五防（见下节「调度遥控与五防」），允许下发的与撤销一起写进实时库命令队列
   （操作员请求同一条路），每条命令带自己取的请求编号（实时库布局 12 的 `requestId`），经 scada 状态机后由前置的遥控下行
   送到装置。调度转发通道读 scada 写的结论（结果队列的只读游标 `readControlResultSince`，不出队），按请求编号对上等待项：
   选择、执行的成功是 scada 收到装置回执后给的，选择回 ACTCON、执行回 ACTTERM；scada 拒绝的立即回否定（选择、撤销回否定
   ACTCON / DEACTCON，执行回否定 ACTTERM）；撤销在 scada 接受时就有结论；没有结论的按遥控超时否定。
-- 遥控命令带来源（实时库布局 13）：`source` 为调度，`sourcePort` 是调度通道挂接端口的 CFGCOMMPORT.PORTID，`sourceChannel` 是 CFGDIAODU.DIAODUID，`sourceName` 是通道名（通道没有名字时是「调度通道 N」）。远方/就地不由前置判，由 scada 按 REMOTELOCALLOCK 和位置信号判（见 qt/src/scada/README.md「遥控约定」），被拒的照上一条的原流程回否定确认。
+- 遥控命令带来源（实时库布局 13）：`source` 为调度，`sourcePort` 是通道挂接端口的 CFGCOMMPORT.PORTID，`sourceChannel` 是 CFGHOST.ID，`sourceName` 是通道名（优先 `HOSTPORTDESCRIPTION`，否则端口名或「调度通道 N」）。远方/就地不由前置判，由 scada 按 REMOTELOCALLOCK 和位置信号判（见 qt/src/scada/README.md「遥控约定」），被拒的照上一条的原流程回否定确认。
 - 子站会话的端口参数按连接本身填（地址取对端、端口打开）：库里子站端口的 PARANETADDR 常常是空的。
 
-本机键（`[CFGDIAODU.<DIAODUID>]`）：
+本机键（`[CFGHOST.<ID>]`）：
 
 | 键 | 缺省 | 含义 |
 | --- | --- | --- |

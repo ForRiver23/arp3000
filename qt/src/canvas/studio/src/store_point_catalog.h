@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_STORE_POINT_CATALOG_H
 #define ARP_CANVAS_STORE_POINT_CATALOG_H
 
+#include "arp/canvas/studio_export.h"
+
 #include "arp/canvas/equip_point_catalog.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/sld_binding.h"
@@ -19,7 +21,7 @@ namespace arp {
 namespace canvas {
 
 /* 点表表名与 PointTableKind 互换：RTANALOG、RTDIGITAL、RTCONTROL、RTPOWER、ARPSET。 */
-bool pointKindOfTable(const QString &table, PointTableKind *kind);
+ARP_CANVAS_STUDIO_EXPORT bool pointKindOfTable(const QString &table, PointTableKind *kind);
 
 /* 一个点在厂站里的位置：点表行的 SITEID、BAYID、UNITID、EQUIPID，名称取 CFGSITE.SITENAME、
  * CFGBAY.BAYNAME、RTUNITINFO.UNITNAME、CFGEQUIP.EQUIPNAME。查不到的名称为空。 */
@@ -40,7 +42,7 @@ struct PointPlace {
  * 设备类型 STDEQUIPTYPE、四遥点表，装置型号经 CFGEQUIP.LINKUNITID → RTUNITINFO.UNITMODELID。
  * 日统计 HTDAYSTORE_DATA 不在缓存里，曲线面板的日统计列表为空。
  */
-class StorePointCatalog : public IEquipPointCatalog {
+class ARP_CANVAS_STUDIO_EXPORT StorePointCatalog : public IEquipPointCatalog {
 public:
     explicit StorePointCatalog(const arp::studio::StudioStore *store);
 

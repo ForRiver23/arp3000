@@ -150,16 +150,21 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
 
         settings.beginGroup(name);
         spec.program = settings.value(QStringLiteral("program")).toString().trimmed();
+        spec.module = settings.value(QStringLiteral("module")).toString().trimmed();
         spec.args = settings.value(QStringLiteral("args"))
                         .toString()
                         .split(QLatin1Char(' '), Qt::SkipEmptyParts);
-        const QStringList depends = settings.value(QStringLiteral("depends"))
-                                        .toString()
-                                        .split(QLatin1Char(','), Qt::SkipEmptyParts);
-        for (int d = 0; d < depends.size(); ++d) {
-            const QString dep = depends.at(d).trimmed();
-            if (!dep.isEmpty()) {
-                spec.dependsOn.append(dep);
+        // QSettings 的 IniFormat 会把未加引号的逗号分隔值直接解析成 QStringList；
+        // 调用 toStringList() 同时兼容单个依赖和逗号分隔的多个依赖。
+        const QStringList rawDepends = settings.value(QStringLiteral("depends")).toStringList();
+        for (int r = 0; r < rawDepends.size(); ++r) {
+            const QStringList parts =
+                rawDepends.at(r).split(QLatin1Char(','), Qt::SkipEmptyParts);
+            for (int d = 0; d < parts.size(); ++d) {
+                const QString dep = parts.at(d).trimmed();
+                if (!dep.isEmpty()) {
+                    spec.dependsOn.append(dep);
+                }
             }
         }
         readBool(&settings, QStringLiteral("autostart"), true, name, &spec.autostart, errors);
@@ -216,16 +221,27 @@ QStringList checkConfig(const LauncherConfig &config, const QStringList &searchD
         if (spec.restartLimit < 0 || spec.readyMs < 0) {
             errors << QStringLiteral("%1: restart_limit 与 ready_ms 不能为负").arg(spec.name);
         }
+        if (!spec.program.isEmpty() && !spec.module.isEmpty()) {
+            errors << QStringLiteral("%1: program 与 module 不能同时设置").arg(spec.name);
+        }
         if (!spec.autostart) {
             continue;
         }
-        if (spec.program.isEmpty()) {
+        if (spec.program.isEmpty() && spec.module.isEmpty()) {
             if (!spec.optional) {
-                errors << QStringLiteral("%1: 自启动进程缺少 program").arg(spec.name);
+                errors << QStringLiteral("%1: 自启动进程缺少 program 或 module").arg(spec.name);
             }
-        } else if (checkPrograms && !spec.optional &&
-                   resolveProgram(spec.program, searchDirs).isEmpty()) {
-            errors << QStringLiteral("%1: 找不到程序「%2」").arg(spec.name, spec.program);
+        } else if (checkPrograms && !spec.optional) {
+            if (!spec.module.isEmpty()) {
+                if (resolveProgram(serviceHostProgram(), searchDirs).isEmpty()) {
+                    errors << QStringLiteral("%1: 找不到服务宿主「%2」")
+                                  .arg(spec.name, serviceHostProgram());
+                } else if (resolveModule(spec.module, searchDirs).isEmpty()) {
+                    errors << QStringLiteral("%1: 找不到服务插件「%2」").arg(spec.name, spec.module);
+                }
+            } else if (resolveProgram(spec.program, searchDirs).isEmpty()) {
+                errors << QStringLiteral("%1: 找不到程序「%2」").arg(spec.name, spec.program);
+            }
         }
     }
 
@@ -289,6 +305,44 @@ QString resolveProgram(const QString &program, const QStringList &searchDirs) {
         }
     }
     return QStandardPaths::findExecutable(program);
+}
+
+QString serviceHostProgram() { return QStringLiteral("arp_service"); }
+
+QString resolveModule(const QString &module, const QStringList &searchDirs) {
+    if (module.isEmpty()) {
+        return QString();
+    }
+    const QFileInfo direct(module);
+    if (direct.isAbsolute() || module.contains(QLatin1Char('/')) ||
+        module.contains(QLatin1Char('\\'))) {
+        return direct.isFile() ? direct.absoluteFilePath() : QString();
+    }
+    QStringList names;
+#if defined(Q_OS_WIN)
+    names << (module + QStringLiteral(".dll")) << module;
+#elif defined(Q_OS_MAC)
+    names << (QStringLiteral("lib") + module + QStringLiteral(".dylib"))
+          << (module + QStringLiteral(".dylib")) << module;
+#else
+    names << (QStringLiteral("lib") + module + QStringLiteral(".so"))
+          << (module + QStringLiteral(".so")) << module;
+#endif
+    for (int i = 0; i < searchDirs.size(); ++i) {
+        const QDir base(searchDirs.at(i));
+        const QStringList subDirs = QStringList()
+                                    << base.filePath(QStringLiteral("modules")) << base.path();
+        for (int s = 0; s < subDirs.size(); ++s) {
+            const QDir dir(subDirs.at(s));
+            for (int n = 0; n < names.size(); ++n) {
+                const QFileInfo candidate(dir.filePath(names.at(n)));
+                if (candidate.isFile()) {
+                    return candidate.absoluteFilePath();
+                }
+            }
+        }
+    }
+    return QString();
 }
 
 }  // namespace launcher

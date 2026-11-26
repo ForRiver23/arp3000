@@ -1,6 +1,8 @@
 #ifndef ARP_UI_SESSION_CHANNEL_H
 #define ARP_UI_SESSION_CHANNEL_H
 
+#include "arp/ui/export.h"
+
 #include "arp/ui/session.h"
 
 #include <QString>
@@ -15,9 +17,9 @@ namespace ui {
  * 不传口令。通道名缺省为 arp_session_<操作系统用户名>。 */
 const char kSessionHeader[] = "arp_session 1";
 
-QString defaultSessionChannelName();
-QString encodeSessionState(const Session &session);
-bool decodeSessionState(const QString &line, Session *session);
+ARP_UI_EXPORT QString defaultSessionChannelName();
+ARP_UI_EXPORT QString encodeSessionState(const Session &session);
+ARP_UI_EXPORT bool decodeSessionState(const QString &line, Session *session);
 
 } // namespace ui
 } // namespace arp

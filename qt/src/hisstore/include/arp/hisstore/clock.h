@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_CLOCK_H
 #define ARP_HISSTORE_CLOCK_H
 
+#include "arp/hisstore/export.h"
+
 #include <QElapsedTimer>
 #include <QtGlobal>
 
@@ -14,7 +16,7 @@ namespace hisstore {
  * 外部时钟只给自检和基准用：时间就是 *source 的当前值，调用方改它就是走时，
  * 结果与机器快慢无关。source 必须比时钟和它的所有副本活得久。
  */
-class Clock {
+class ARP_HISSTORE_QUERY_EXPORT Clock {
 public:
     static Clock wall();
     static Clock accelerated(qint64 startMs, double scale);

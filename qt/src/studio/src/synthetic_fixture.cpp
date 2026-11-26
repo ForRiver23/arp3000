@@ -92,6 +92,8 @@ const int kBayCount = int(sizeof(kBayNames) / sizeof(kBayNames[0]));
 /* 第 8 间隔的装置通讯中断：该间隔的点品质无效（STATUS 带无效位 0x80，取值同
  * scada/include/arp/scada/quality.h 的 Invalid；1 是溢出位，不表示中断），装置离线。 */
 const int kOfflineBay = 8;
+// 前置机的逻辑节点：两台示例前置（主备）共用，板卡、端口、装置、点、调度与主机转发都挂在它下面。
+const int kFrontAlias = 10;
 const int kQualityInvalid = 0x80;
 
 /* 位置遥信的取值（REALVALUE）：1 分，2 合，3 不定；没有位置的设备为 0。 */
@@ -231,14 +233,10 @@ bool putPoint(StudioStore *store, const char *table, const char *idColumn, const
         *error = StudioUi::tr("示例数据与库结构不一致：表 %1 不存在").arg(QLatin1String(table));
         return false;
     }
-    const Cell common[] = {{idColumn, n(id)},
-                           {nameColumn, name},
-                           {"SITEID", n(1)},
-                           {"BAYID", n(bayId)},
-                           {"EQUIPID", n(equipId)},
-                           {"UNITID", n(bayId)},
-                           {"UNITMODELID", n(1)},
-                           {"NODEALIAID", n(1)},
+    const Cell common[] = {{idColumn, n(id)},       {nameColumn, name},
+                           {"SITEID", n(1)},        {"BAYID", n(bayId)},
+                           {"EQUIPID", n(equipId)}, {"UNITID", n(bayId)},
+                           {"UNITMODELID", n(1)},   {"NODEALIAID", n(kFrontAlias)},
                            {"POINTID", n(id)}};
     for (const Cell &cell : common) {
         const int column = def->indexOf(QLatin1String(cell.first));
@@ -267,6 +265,18 @@ bool fillStation(StudioStore *store, QString *error) {
         if (!put(store, "CFGBAY",
                  {{"BAYID", n(i + 1)}, {"BAYNAME", StudioUi::tr(kBayNames[i])}, {"SITEID", n(1)},
                   {"ABNORMALFLASHFLAG", n(0)}},
+                 error)) {
+            return false;
+        }
+    }
+    const struct {
+        int id;
+        const char *name;
+    } voltages[] = {{1, "110kV"}, {2, "35kV"}, {3, "10kV"}, {4, "0.4kV"}};
+    for (size_t v = 0; v < sizeof(voltages) / sizeof(voltages[0]); ++v) {
+        if (!put(store, "STDVOLTAGETYPE",
+                 {{"VOLTAGEID", n(voltages[v].id)},
+                  {"VOLTAGENAME", QLatin1String(voltages[v].name)}},
                  error)) {
             return false;
         }
@@ -313,7 +323,7 @@ bool fillUnits(StudioStore *store, QString *error) {
                   {"SITEID", n(1)},
                   {"BAYID", n(bayId)},
                   {"UNITMODELID", n(1)},
-                  {"NODEALIAID", n(1)},
+                  {"NODEALIAID", n(kFrontAlias)},
                   {"MAINPORTINSECTID", n(bayId == 1 ? 1 : 2)},
                   {"ONLINESTATUS", n(bayId == kOfflineBay ? 0 : 1)}},
                  error)) {
@@ -410,38 +420,72 @@ bool fillComm(StudioStore *store, QString *error) {
             return false;
         }
     }
-    /* 通讯组态树：一种板卡型号（两个缺省端口），节点 1 上一块板卡，两个示例端口挂在它上面。 */
+    /* 通讯组态树：一种板卡型号（两个缺省端口 COM1、ETH2），前置逻辑节点 10
+     * 上一块板卡，两个示例端口挂在它上面。 */
     if (!put(store, "SECTMODEL",
-             {{"ID", n(1)}, {"SECTTYPE", n(1)}, {"SECTTYPENAME", StudioUi::tr("示例通讯板")}, {"SECTPARA", n(0)}},
+             {{"ID", n(1)},
+              {"SECTTYPE", n(1)},
+              {"SECTTYPENAME", StudioUi::tr("示例通讯板")},
+              {"SECTPARA", n(0)}},
              error) ||
         !put(store, "PORTMODEL",
-             {{"ID", n(1)}, {"SECTTYPE", n(1)}, {"PORTINSECTID", n(1)}, {"PORTNAME", StudioUi::tr("示例串口")},
-              {"PORTTYPE", n(1)}, {"PORTPROTOCOLID", n(103)}, {"PARAASYNBAUD", n(9600)}},
+             {{"ID", n(1)},
+              {"SECTTYPE", n(1)},
+              {"PORTINSECTID", n(1)},
+              {"PORTNAME", QStringLiteral("COM1")},
+              {"PORTTYPE", n(2)},
+              {"PORTPROTOCOLID", n(103)},
+              {"PARAASYNBAUD", n(9600)},
+              {"PARAASYNDATABIT", n(8)},
+              {"PARAASYNSTOPBIT", n(0)},
+              {"PARAASYNCHECKBIT", n(0)}},
              error) ||
         !put(store, "PORTMODEL",
-             {{"ID", n(2)}, {"SECTTYPE", n(1)}, {"PORTINSECTID", n(2)}, {"PORTNAME", StudioUi::tr("示例网口")},
-              {"PORTTYPE", n(2)}, {"PORTPROTOCOLID", n(104)}, {"PARANETPORT", n(2404)}},
+             {{"ID", n(2)},
+              {"SECTTYPE", n(1)},
+              {"PORTINSECTID", n(2)},
+              {"PORTNAME", QStringLiteral("ETH2")},
+              {"PORTTYPE", n(6)},
+              {"PORTPROTOCOLID", n(104)},
+              {"PARANETPORT", n(2404)}},
              error) ||
         !put(store, "CFGSECTION",
-             {{"SECTID", n(1)}, {"SECTALIAID", n(1)}, {"SECTMODELID", n(1)}, {"SECTNAME", StudioUi::tr("示例通讯板 1")},
-              {"SITEID", n(1)}, {"NODEALIAID", n(1)}, {"SEQINNODE", n(1)}, {"SECTTYPE", n(1)}},
+             {{"SECTID", n(1)},
+              {"SECTALIAID", n(1)},
+              {"SECTMODELID", n(1)},
+              {"SECTNAME", StudioUi::tr("示例通讯板 1")},
+              {"SITEID", n(1)},
+              {"NODEALIAID", n(kFrontAlias)},
+              {"SEQINNODE", n(1)},
+              {"SECTTYPE", n(1)}},
              error)) {
         return false;
     }
-    const QString portNames[] = {StudioUi::tr("示例串口 1"), StudioUi::tr("示例网口 1")};
-    const char *portTypes[] = {"1", "2"};
+    const QString portNames[] = {QStringLiteral("COM1"), QStringLiteral("ETH2")};
+    const char *portTypes[] = {"2", "6"};
     const char *portProtocols[] = {"103", "104"};
     for (int i = 0; i < 2; ++i) {
         if (!put(store, "CFGCOMMPORT",
-                 {{"PORTID", n(i + 1)}, {"NODEALIAID", n(1)}, {"SITEID", n(1)}, {"PORTINSECTID", n(i + 1)},
-                  {"SECTID", n(1)}, {"PORTLOGICID", n(i + 1)},
-                  {"PORTNAME", portNames[i]}, {"PORTTYPE", QLatin1String(portTypes[i])},
-                  {"PORTPROTOCOLID", QLatin1String(portProtocols[i])}, {"IFOPENED", n(1)},
-                  {"PARAASYNBAUD", i == 0 ? n(9600) : QString()}},
+                 {{"PORTID", n(i + 1)},
+                  {"NODEALIAID", n(kFrontAlias)},
+                  {"SITEID", n(1)},
+                  {"PORTINSECTID", n(i + 1)},
+                  {"SECTID", n(1)},
+                  {"PORTLOGICID", n(i + 1)},
+                  {"PORTNAME", portNames[i]},
+                  {"PORTTYPE", QLatin1String(portTypes[i])},
+                  {"PORTUSAGE", n(1)},
+                  {"PORTPROTOCOLID", QLatin1String(portProtocols[i])},
+                  {"IFOPENED", n(1)},
+                  {"PARAASYNBAUD", i == 0 ? n(9600) : QString()},
+                  {"PARAASYNDATABIT", i == 0 ? n(8) : QString()},
+                  {"PARAASYNSTOPBIT", i == 0 ? n(0) : QString()}},
                  error)) {
             return false;
         }
     }
+    /* 站控层设备：两台服务器（主备）和一台操作员站只在网络配置里；两台前置机（主备，共用逻辑节点
+     * 10） 在网络配置里是两台，在通讯组态里合成一个通讯节点。 */
     for (int i = 1; i <= 2; ++i) {
         if (!put(store, "RTNODEINFO",
                  {{"NODEID", n(i)},
@@ -459,11 +503,47 @@ bool fillComm(StudioStore *store, QString *error) {
             return false;
         }
     }
+    if (!put(store, "RTNODEINFO",
+             {{"NODEID", n(3)},
+              {"NODENAME", StudioUi::tr("示例操作员站")},
+              {"NODEALIAID", n(3)},
+              {"NODEALIANAME", StudioUi::tr("操作员站")},
+              {"SITEID", n(1)},
+              {"NODETYPE", n(3)},
+              {"CARD1YXID", n(-1)},
+              {"CARD2YXID", n(-1)},
+              {"CARD3YXID", n(-1)},
+              {"HOSTSLAVEPROP", n(1)},
+              {"BDOUBLENET", n(1)}},
+             error)) {
+        return false;
+    }
+    for (int i = 1; i <= 2; ++i) {
+        if (!put(store, "RTNODEINFO",
+                 {{"NODEID", n(3 + i)},
+                  {"NODENAME", StudioUi::tr("示例前置 %1").arg(i)},
+                  {"NODEALIAID", n(kFrontAlias)},
+                  {"NODEALIANAME", StudioUi::tr("示例前置")},
+                  {"SITEID", n(1)},
+                  {"NODETYPE", n(1)},
+                  {"CARD1YXID", n(-1)},
+                  {"CARD2YXID", n(-1)},
+                  {"CARD3YXID", n(-1)},
+                  {"HOSTSLAVEPROP", n(i == 1 ? 1 : 0)},
+                  {"BDOUBLENET", n(1)},
+                  {"SERVERLINKYD", n(1)},
+                  {"DOUBLEMAINORMAINSLAVE", n(0)}},
+                 error)) {
+            return false;
+        }
+    }
     return put(store, "CFGHOST",
                {{"ID", n(1)},
                 {"SITEID", n(1)},
-                {"NODEALIAID", n(1)},
+                {"NODEALIAID", n(kFrontAlias)},
                 {"HOSTNO", n(1)},
+                {"DDNO", n(1)},
+                {"FULLSCALE", n(32767)},
                 {"ISUSED", n(1)},
                 {"PROTOCOLID", n(104)},
                 {"HOSTPORTDESCRIPTION", StudioUi::tr("示例调度主站")}},
@@ -471,7 +551,7 @@ bool fillComm(StudioStore *store, QString *error) {
            put(store, "CFGDIAODU",
                {{"DIAODUID", n(1)},
                 {"SITEID", n(1)},
-                {"NODEALIAID", n(1)},
+                {"NODEALIAID", n(kFrontAlias)},
                 {"DDNO", n(1)},
                 {"ISUSED", n(1)},
                 {"PROTOCOLID", n(104)},
@@ -480,7 +560,7 @@ bool fillComm(StudioStore *store, QString *error) {
            put(store, "CFGDIAODUSIG",
                {{"ID", n(1)},
                 {"SITEID", n(1)},
-                {"NODEALIAID", n(1)},
+                {"NODEALIAID", n(kFrontAlias)},
                 {"DDSEQID", n(1)},
                 {"HTSEQID", n(1)},
                 {"SIGTYPE", n(1)},

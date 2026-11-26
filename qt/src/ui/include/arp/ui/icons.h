@@ -1,6 +1,8 @@
 #ifndef ARP_UI_ICONS_H
 #define ARP_UI_ICONS_H
 
+#include "arp/ui/export.h"
+
 #include <QIcon>
 #include <QList>
 #include <QString>
@@ -103,7 +105,7 @@ enum class AppIcon {
     Archive,
 };
 
-class Icons {
+class ARP_UI_EXPORT Icons {
 public:
     static QIcon icon(IconKind kind);
     static QList<IconKind> all();

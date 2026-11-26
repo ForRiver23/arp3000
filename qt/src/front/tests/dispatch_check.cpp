@@ -24,6 +24,7 @@
 
 #include "arp/front/testing/check_config.h"
 
+#include "arp/core/service_launch.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
 #include "arp/front/config_port_source.h"
@@ -148,14 +149,15 @@ bool deleteAcquisitionPort(const QString& dbIni)
 }
 
 // 本机 ini：监听端口 0（系统选，自检不占固定端口）；
-// 调度二不带置数标识、遥测地址加基数、公共地址改 9。
+// 通道 2 的 SBFLAG=0 与 YCADDRBASE=16384 来自库中 CFGHOST.RESINFO，这里只覆盖 COMMONADDRESS=9 和监听端口，
+// 同时验证本机 ini 不覆写库中未在 ini 出现的 SBFLAG=0。
 bool writeFrontIni(const QString& path)
 {
     const QString body =
         QStringLiteral(
-            "[CFGDIAODU.1]\nPARANETPORT=0\n\n"
-            "[CFGDIAODU.2]\nPARANETPORT=0\nSBFLAG=0\nYCADDRBASE=%1\nCOMMONADDRESS=%2\n")
-            .arg(kYcBase2)
+            "[CFGHOST.1]\nPARANETPORT=0\n\n"
+            "[CFGHOST.2]\nPARANETPORT=0\nCOMMONADDRESS=%1\n\n"
+            "[CFGHOST.4]\nPARANETPORT=0\n")
             .arg(kCommonAddress2);
     return writeText(path, body);
 }
@@ -179,7 +181,7 @@ bool expectAnalog(const PortConfig& config, int pointId, qint64 signalId,
         || std::fabs(point->fullScale - fullScale) > 1e-9
         || std::fabs(point->scaleFactor - factor) > 1e-9) {
         return fail(
-            QStringLiteral("调度通道 %1 的遥测 %2 装配不对").arg(config.DIAODUID).arg(pointId));
+            QStringLiteral("调度通道 %1 的遥测 %2 装配不对").arg(config.hostId).arg(pointId));
     }
     return true;
 }
@@ -213,8 +215,12 @@ bool checkFirstDispatch(const PortConfig& one)
         || one.controls.at(1).pointId != 32) {
         return fail(QStringLiteral("调度一的遥信、遥脉或遥控装配不对"));
     }
+    const arp::front::PointBinding* deadbandPt = pointOf(one, arp::protocol::RoleAnalog, 1);
+    if (deadbandPt == nullptr || std::fabs(deadbandPt->ycDeadband - 5.0) > 1e-9) {
+        return fail(QStringLiteral("调度一遥测 1 的死区 YCRANGE 应为 5.0"));
+    }
     if (one.channelName != QStringLiteral("合成调度口1")) {
-        return fail(QStringLiteral("调度一的通道名应取挂接端口的名字，实际「%1」")
+        return fail(QStringLiteral("调度一的通道名应取 HOSTPORTDESCRIPTION/端口名，实际「%1」")
                         .arg(one.channelName));
     }
     return true;
@@ -224,12 +230,14 @@ bool checkLoaded(const QVector<PortConfig>& ports, const QVector<PortConfig>& fo
 {
     if (ports.size() != 1 || ports.at(0).port.PORTID != 13) {
         return fail(
-            QStringLiteral("采集端口应只剩 13（调度口 11、12 不按采集端口启动），实际 %1 个")
+            QStringLiteral("采集端口应只剩 13（监控口 11、12、14 不按采集端口启动），实际 %1 个")
                 .arg(ports.size()));
     }
-    if (forwards.size() != 2 || forwards.at(0).DIAODUID != 1 || forwards.at(1).DIAODUID != 2) {
+    if (forwards.size() != 3 || forwards.at(0).hostId != 1 || forwards.at(1).hostId != 2
+        || forwards.at(2).hostId != 4) {
         return fail(
-            QStringLiteral("调度转发通道应为 1、2（3 停用），实际 %1 个").arg(forwards.size()));
+            QStringLiteral("对上转发通道应为 CFGHOST 1、2、4（3 停用），实际 %1 个")
+                .arg(forwards.size()));
     }
     if (!checkFirstDispatch(forwards.at(0))) {
         return false;
@@ -239,11 +247,19 @@ bool checkLoaded(const QVector<PortConfig>& ports, const QVector<PortConfig>& fo
         || two.points.size() != 2 || pointOf(two, arp::protocol::RoleDigital, 1) == nullptr
         || !expectAnalog(two, kYcBase2 + 2, 3101, arp::front::AnalogForm::Normalized, 1200.0,
                          1.0)) {
-        return fail(QStringLiteral("调度二的端口、公共地址、置数标识或地址基数不对"));
+        return fail(QStringLiteral("调度二的端口、公共地址、RESINFO SBFLAG 或地址基数不对"));
+    }
+    // 通道 4 与通道 1 共享转发表 DDNO=1，并带 FULLSCALE=2047 和 NETPORTPARAM 白名单。
+    const PortConfig& four = forwards.at(2);
+    if (four.port.PORTID != 14 || four.forwardTableNo != 1 || four.fullScaleCode != 2047
+        || four.points.size() != 8 || four.controls.size() != 2
+        || four.allowedMasterIps.size() != 1
+        || four.allowedMasterIps.at(0) != QStringLiteral("192.0.2.10")) {
+        return fail(QStringLiteral("共享转发表通道 4 的 DDNO、FULLSCALE 或 NETPORTPARAM 装配不对"));
     }
     arp::front::writeStdout(
-        QStringLiteral("dispatch: loaded 2 channels, 8+2 points, 2 controls; "
-                       "dispatch ports kept out of acquisition\n"));
+        QStringLiteral("dispatch: loaded 3 CFGHOST channels (1 & 4 share DDNO=1, 3 disabled), "
+                       "8+2+8 points, YCRANGE deadband, FULLSCALE, NETPORTPARAM whitelist ok\n"));
     return true;
 }
 
@@ -416,7 +432,11 @@ public:
              << QStringLiteral("32") << QStringLiteral("--digital") << QStringLiteral("32")
              << QStringLiteral("--power") << QStringLiteral("32") << QStringLiteral("--run-for-ms")
              << QStringLiteral("120000");
-        m_process.start(QStringLiteral(ARP_FRONT_RTDBMNG_PATH), args);
+        QString hostProg;
+        QStringList hostArgs;
+        arp::core::resolveServiceLaunch(QStringLiteral(ARP_FRONT_RTDBMNG_PATH), args, &hostProg,
+                                        &hostArgs);
+        m_process.start(hostProg, hostArgs);
         if (!m_process.waitForStarted(kWaitMs)) {
             return false;
         }
@@ -477,14 +497,25 @@ bool writeSources()
     return true;
 }
 
-quint16 listenPortOf(const arp::front::FrontRuntime& runtime, qint64 diaoduId)
+quint16 listenPortOf(const arp::front::FrontRuntime& runtime, qint64 hostId)
 {
     for (int i = 0; i < runtime.forwardChannels().size(); ++i) {
-        if (runtime.forwardChannels().at(i)->config().DIAODUID == diaoduId) {
+        if (runtime.forwardChannels().at(i)->config().hostId == hostId) {
             return runtime.forwardChannels().at(i)->listenPort();
         }
     }
     return 0;
+}
+
+const arp::front::Iec104ForwardChannel* forwardChannelOf(const arp::front::FrontRuntime& runtime,
+                                                         qint64 hostId)
+{
+    for (int i = 0; i < runtime.forwardChannels().size(); ++i) {
+        if (runtime.forwardChannels().at(i)->config().hostId == hostId) {
+            return runtime.forwardChannels().at(i);
+        }
+    }
+    return nullptr;
 }
 
 bool interrogated(Master& master, quint8 qoi)
@@ -593,8 +624,49 @@ bool checkGroupAndChanges(Master& one)
         || object.counterValue != 4321) {
         return fail(QStringLiteral("电能召唤没有回遥脉 4321"));
     }
+    // 遥测死区（YCRANGE=5.0）：3103 当前 12.5，改 15.0（差 2.5 < 5.0）不发 COT 3；改 18.5（差 6.0 >= 5.0）发 COT 3。
+    if (!writeAnalog(3103, 15.0, 0)) {
+        return fail(QStringLiteral("写死区内遥测失败"));
+    }
+    pumpUntil([]() { return false; }, 300);
+    Iec104Object deadbandObj;
+    if (one.lastObject(arp::protocol::M_ME_NC_1, kCotSpontaneous, 1, &deadbandObj)
+        && std::fabs(deadbandObj.realValue - 15.0f) < 1e-4) {
+        return fail(QStringLiteral("遥测变化未越死区 YCRANGE=5.0 却上送了 COT 3"));
+    }
+    if (!writeAnalog(3103, 18.5, 0)) {
+        return fail(QStringLiteral("写越死区遥测失败"));
+    }
+    const bool deadbandPassed = pumpUntil(
+        [&one, &deadbandObj]() {
+            return one.lastObject(arp::protocol::M_ME_NC_1, kCotSpontaneous, 1, &deadbandObj)
+                   && deadbandObj.hasReal && std::fabs(deadbandObj.realValue - 18.5f) < 1e-4;
+        },
+        kWaitMs);
+    if (!deadbandPassed) {
+        return fail(QStringLiteral("遥测越过死区 YCRANGE=5.0 后没有按 COT 3 上送 18.5"));
+    }
     arp::front::writeStdout(QStringLiteral(
-        "dispatch: group GI rejected, overflow and quality changes sent, counter ok\n"));
+        "dispatch: group GI rejected, overflow, YCRANGE deadband, quality changes, counter ok\n"));
+    return true;
+}
+
+// NETPORTPARAM 白名单拒绝：通道 4 仅允许 192.0.2.10，本机回环 127.0.0.1 连入后应立即被断开。
+bool checkWhitelistRejection(const arp::front::FrontRuntime& runtime, quint16 port4)
+{
+    const arp::front::Iec104ForwardChannel* ch4 = forwardChannelOf(runtime, 4);
+    if (ch4 == nullptr || port4 == 0) {
+        return fail(QStringLiteral("找不到通道 4"));
+    }
+    QTcpSocket intruder;
+    intruder.connectToHost(QHostAddress::LocalHost, port4);
+    const bool closed = pumpUntil(
+        [&intruder]() { return intruder.state() == QAbstractSocket::UnconnectedState; }, 3000);
+    if (!closed || ch4->connectionCount() != 0) {
+        return fail(QStringLiteral("不在 NETPORTPARAM 白名单内的主站连接未被拒绝"));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("dispatch: NETPORTPARAM whitelist rejected unauthorized loopback client\n"));
     return true;
 }
 
@@ -704,9 +776,14 @@ public:
         if (!writeText(localIni, body)) {
             return false;
         }
-        m_process.start(QStringLiteral(ARP_FRONT_SCADA_PATH),
-                        QStringList() << QStringLiteral("--instance") << instance << QStringLiteral("--db-config")
-                                      << dbIni << QStringLiteral("--local-config") << localIni);
+        QString scadaProg;
+        QStringList scadaArgs;
+        arp::core::resolveServiceLaunch(
+            QStringLiteral(ARP_FRONT_SCADA_PATH),
+            QStringList() << QStringLiteral("--instance") << instance << QStringLiteral("--db-config")
+                          << dbIni << QStringLiteral("--local-config") << localIni,
+            &scadaProg, &scadaArgs);
+        m_process.start(scadaProg, scadaArgs);
         return m_process.waitForStarted(kWaitMs);
     }
 
@@ -946,16 +1023,18 @@ bool runEndToEnd(const QString& dbIni, const QString& frontIni)
     }
     const quint16 port1 = listenPortOf(runtime, 1);
     const quint16 port2 = listenPortOf(runtime, 2);
-    if (runtime.channelCount() != 0 || runtime.forwardChannels().size() != 2 || port1 == 0
-        || port2 == 0) {
-        return fail(QStringLiteral("前置应起 0 个采集通道、2 个调度转发通道"));
+    const quint16 port4 = listenPortOf(runtime, 4);
+    if (runtime.channelCount() != 0 || runtime.forwardChannels().size() != 3 || port1 == 0
+        || port2 == 0 || port4 == 0) {
+        return fail(QStringLiteral("前置应起 0 个采集通道、3 个对上转发通道"));
     }
     bool ok = writeSources();
     if (ok) {
         Master one(port1, kCommonAddress1);
         Master two(port2, kCommonAddress2);
         const QString dir = QFileInfo(dbIni).absolutePath();
-        ok = checkStation(one) && checkGroupAndChanges(one) && checkControl(one) && checkSecond(two)
+        ok = checkStation(one) && checkGroupAndChanges(one) && checkWhitelistRejection(runtime, port4)
+             && checkControl(one) && checkSecond(two)
              && checkManual(one, two, host.instance(), dbIni, dir)
              && checkScadaRefusal(one, host.instance(), dbIni, dir);
     }

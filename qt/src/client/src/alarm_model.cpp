@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QCoreApplication>
+#include <QSet>
 
 #include <algorithm>
 
@@ -302,6 +303,20 @@ QList<qint64> AlarmModel::ackAll(bool signalsOnly) {
     return acked;
 }
 
+QList<qint64> AlarmModel::unackedIds(bool signalsOnly) const {
+    QList<qint64> ids;
+    const QList<AlarmEvent> *lists[] = {&m_all, &m_pending};
+    for (int l = 0; l < 2; ++l) {
+        for (int i = 0; i < lists[l]->size(); ++i) {
+            const AlarmEvent &event = lists[l]->at(i);
+            if (!event.acked && (!signalsOnly || event.signalId > 0)) {
+                ids.append(event.id);
+            }
+        }
+    }
+    return ids;
+}
+
 QList<AlarmEvent> AlarmModel::unackedOfSignals(const QList<qint64> &signalIds) const {
     QList<AlarmEvent> found;
     const QList<AlarmEvent> *lists[] = {&m_all, &m_pending};
@@ -330,6 +345,31 @@ void AlarmModel::ackAllVisible()
     }
     if (changed && !m_visible.isEmpty()) {
         emit dataChanged(index(0, 0), index(m_visible.size() - 1, ColCount - 1));
+        emit countsChanged();
+    }
+}
+
+void AlarmModel::ackIds(const QList<qint64> &ids)
+{
+    QSet<qint64> wanted;
+    for (int i = 0; i < ids.size(); ++i) {
+        wanted.insert(ids.at(i));
+    }
+    bool changed = false;
+    QList<AlarmEvent> *lists[] = {&m_all, &m_pending};
+    for (int l = 0; l < 2; ++l) {
+        for (int i = 0; i < lists[l]->size(); ++i) {
+            AlarmEvent &event = (*lists[l])[i];
+            if (!event.acked && wanted.contains(event.id)) {
+                event.acked = true;
+                changed = true;
+            }
+        }
+    }
+    if (changed) {
+        if (!m_visible.isEmpty()) {
+            emit dataChanged(index(0, 0), index(m_visible.size() - 1, ColCount - 1));
+        }
         emit countsChanged();
     }
 }

@@ -59,12 +59,12 @@ arp::front::PortConfig iec103PortConfig()
 {
     arp::front::PortConfig config;
     config.port = arp::front::checkPortFor(0, arp::front::kProtocolIdIec103);
-    // 串口端口：类型 1，串口参数来自 CFGCOMMPORT 的 PARAASYN* 列（这里是合成值）。
-    config.port.PORTTYPE = 1;
+    // 串口端口：PORTTYPE=2，停止位编码 0=1 位（来自 CFGCOMMPORT 的 PARAASYN* 列）。
+    config.port.PORTTYPE = arp::protocol::CommPortTypeSerial;
     config.port.POLLINGINTV = kPollMs;
     config.port.serial.PARAASYNBAUD = 9600;
     config.port.serial.PARAASYNDATABIT = 8;
-    config.port.serial.PARAASYNSTOPBIT = 1;
+    config.port.serial.PARAASYNSTOPBIT = arp::protocol::SerialStopBitsOne;
     config.port.serial.PARAASYNCHECKBIT = 0;
     config.deviceName = QStringLiteral("synthetic-serial");
     config.kind = arp::front::PortKind::Iec103;

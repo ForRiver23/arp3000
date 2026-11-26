@@ -9,7 +9,7 @@
 ## 目标清单
 
 - `arp_ui`：静态库，公开头文件在 `include/arp/ui/`。
-- `arp_ui_palette_check`（ctest `ui_palette`）：核对调色板、状态色、会话、页面注册、行高、工具条图标、统一组件（状态色、按钮角色、文字角色、工具条），以及版面检查本身能查出放不下的控件。
+- `arp_ui_palette_check`（ctest `ui_palette`）：核对调色板、状态色、会话、页面注册、行高、工具条图标、统一组件（状态色、按钮角色、文字角色、工具条），Qt 自带控件的细线画法（标准图标单色、两两不同、禁用变浅；复选框一圈细边、细线勾、部分选中一道横线，菜单里只画勾；数字框和单行输入框一样高、按钮在右边一格；滚动条、进度条平的、没有颜色和渐变；提示框白底），以及版面检查本身能查出放不下的控件。
 - `arp_ui_session_check`（ctest `ui_session`）：登录共享通道。
 - `arp_ui_icon_check`（ctest `ui_icons`）：全部界面图标和启动图标各边长的 PNG 齐全、读得出、边长对、带透明通道、有笔画，界面图标两两不同；`QIcon` 按原尺寸取图不缩放、中间尺寸由大一档缩小、禁用态变灰；启动图标四角透明、中心不透明；提交的启动图标 PNG 与原稿（`tests/app_icon_painter.cpp`）逐像素一致，提交的 `.ico` 与 PNG 一致。界面图标只用一种墨色、与原稿（`tests/icon_painter.cpp`）逐像素一致。另有 `--generate-png <icons 目录>`（按原稿重画全部界面图标的 PNG）、`--generate-app-png <icons/apps 目录>`（按原稿重画全部启动图标的 PNG）、`--export-ico <目录>`（从 PNG 生成 `.ico`）和 `--export-png <文件>`（全部图标的样张：各边长、24 像素禁用态，以及启动图标）。
 - CMake 函数 `arp_ui_app_icon(<目标> <名字>)`：Windows 上把 `icons/apps/<名字>.ico` 编进可执行文件（资源 `IDI_ICON1`）。`qt/cmake/products.cmake` 的 `ARP_PRODUCT_ICONS` 给每个产品程序设了图标，模块里不用再调。
@@ -30,6 +30,7 @@
 | 高 DPI | 建 `QApplication` 前调 `Metrics::prepareHighDpi()`：按系统缩放原样缩放（125% 就是 1.25 倍，150% 就是 1.5 倍） | 各自设 `AA_EnableHighDpiScaling`；Qt 5 缺省取整，150% 会按 200% 画 |
 | 尺寸 | 按字体量（`fontMetrics`、`Metrics`），弹出窗口不超出屏幕 | 给文字控件写死像素宽度（`setMaximumWidth(72)` 之类） |
 | 确认框 | `Notice::confirm` | 各写一个 `QMessageBox::question` |
+| 改了就收不回的操作的确认框 | `Notice::confirmAction`（警告图标，按钮写动作，缺省取消） | `QMessageBox::question`（缺省按钮是「是」，回车就执行） |
 | 选择窗的树筛选 | `TreeFilter::apply` | 选点窗、选设备窗各写一个 filterItem |
 | 导出用的 CSV 文本 | `arp/ui/csv_text.h`（`csvField`、`csvLine`、`splitCsvLine`） | 历史查询、报表、点核对、通讯监视记录、组态各写一个 csvField |
 | 版面检查 | `LayoutAudit::findProblems(window, screen)`；程序加 `--layout-check <宽x高>`，CMake 里 `arp_ui_add_layout_tests(<模块> <目标>)` 注册 1k/2k 各缩放的 ctest | 只靠截图目测 |
@@ -37,13 +38,15 @@
 ## 公开接口
 
 - `Palette`：
-  - `paperPalette()` / `applyPaper(app)`：统一的纸面调色板，覆盖全部角色和 Active / Inactive / Disabled 三组，设置 `Style` 和应用字体。
+  - `paperPalette()` / `applyPaper(app)`：统一的纸面调色板，覆盖全部角色和 Active / Inactive / Disabled 三组，设置 `Style` 和应用字体。提示框白底（同菜单，2026-11-26 起不用 Windows 的淡黄）；Qt 的提示框另取系统调色板，`apply` / `applyPaper` 同时用 `QToolTip::setPalette` 设成程序的。
   - `monitorPalette()` / `apply(app)`：深色调色板，保留给深色底的场合；`isPaper(palette)` 判断浅底还是深底，状态色、按钮角色、文字角色按它取对应的一组（图标只有纸面一套）。
   - `clockFace()` / `clockInk()`：运行任务栏时钟的黑底亮绿字（NS3000 样式）。
-- `Style`：以 Fusion 为底的 `QProxyStyle`，`apply` / `applyPaper` 设置它。只改 Fusion 不合版式的画法：`QToolBox` 的分区标题画成整行平底，左边是和树一样的 + / − 方框（当前分区为 −），当前分区加粗，标题间只隔一条分隔线、不留布局间距（组态工具的配置导航）。下拉框按单行输入框画外框（同高、同边框和焦点色），右边一道细线折角当箭头，悬停铺浅的选中色（`docs/ui/studio-frame.md` 2.1「下拉框」）。树形视图（导航树和其它 `QTreeView`）的展开框是小方框里一个 + 或 −，分支是 1 像素点线，尺寸由 `Metrics::treeRowHeight` / `treeBoxSide` / `treeIndent` 按字高给出，导航树不画节点图标。
+- `Style`：以 Fusion 为底的 `QProxyStyle`，`apply` / `applyPaper` 设置它。只改 Fusion 不合版式的画法：`QToolBox` 的分区标题画成整行平底，左边是和树一样的 + / − 方框（当前分区为 −），当前分区加粗，标题间只隔一条分隔线、不留布局间距（组态工具的配置导航）。下拉框按单行输入框画外框（同高、同边框和焦点色），右边一道细线折角当箭头，悬停铺浅的选中色（`docs/ui/studio-frame.md` 2.1「下拉框」）。树形视图（导航树和其它 `QTreeView`）的展开框是小方框里一个 + 或 −，分支是 1 像素点线，尺寸由 `Metrics::treeRowHeight` / `treeBoxSide` / `treeIndent` 按字高给出，导航树不画节点图标。`setClassicLook(true)`（只有组态工具打开）把上、下方向的页签画成 NS3000 的经典凸起页签（外圈轮廓、左上亮边、右边两道暗边，选中的高出一截、和页面连成一片），关闭按钮是细线叉，深选中色的树悬停只铺很浅的一层，表格格子里的字左右各留一个间距、格线深一档、有焦点的当前格白底加一圈细框；钢蓝选中色是 `Palette::classicSelection()`，组态工具用 `Palette::applyClassicSelection(app)` 设成整个程序的选中色（`docs/ui/studio-frame.md` 第 2 节「页签样子」）。
+  - Qt 自带控件按界面图标的细线风格画（用户 2026-11-26「深入的检查一次ui与图标避免割裂 图标统一风格重新设计」，全部程序生效，`src/line_controls.h`、`src/line_glyphs.h`）：箭头一律是下拉框那种细线折角，大小随字高（数字框、工具按钮的下拉、子菜单、表头排序、滚动条两头、页签条滚动按钮）；复选框、表格格内的勾选是一个设备像素的方框加细线勾，部分选中是正中一道横线（同树的「−」），菜单里只画勾不画框；单选钮是一个像素的圆圈加实心圆点；数字框的外框同单行输入框、同高，右边一格上下两个折角；滚动条平底，滑块是灰色平块（悬停、拖动加深）；进度条白底细框、选中色平块（忙碌态仍是 Fusion 的动画）；分组框是一圈中灰细线；提示框白底深灰细框；分隔条平时只是一道空隙，悬停、拖动时铺浅的选中色，不画把手。悬停、按下铺浅的选中色，同下拉框。消息框图标 32（Fusion 是 48）。
+  - 标准图标（`QStyle::standardIcon`）换成同风格的单色细线图（`src/line_icon_engine.h` 的 `LineIconEngine`，按要的大小直接画、不缩放图片）：消息框的警告（三角叹号）、信息（圆里 i）、提问（圆里问号）、错误（圆里叉），日历翻页的左右折角，搜索框清除和停靠窗关闭的细线叉，停靠窗浮动的两个错开方框，工具栏放不下时的双折角。墨色 `#303030`，禁用取禁用字色。其余标准图标照旧取 Fusion 的（界面上用不到）。
 - `StatusTone` / `StatusColors`：正常、告警、超下限、检修、通讯中断，纸面和深色各一组。告警类只在未复归时着色，已恢复时退回正常（`apply` 恢复继承的调色板）。
 - `SymbolColors`：画面图元的墨色（深底、浅底两套）、合位红、分位绿、不定品红，以及按电压等级的配色（取值和出处见 `docs/ui/sld-style.md` 第 3 节）。合、分、不定是遥信位置色，不走 `StatusTone`。仪表类图元的面板色和边框色（`panel`、`bezel`）、曲线图面和网格（`chartFace`、`chartGrid`）、数码管的黑底、亮段和暗段（`ledFace`、`ledOn`、`ledOff`）、压板接线柱的铜色（`brass`）也在这里，取值见 `src/symbol_colors.cpp`。
-- `Metrics`：字体族（微软雅黑优先）、正文字号 10pt、间距 4、行高 = 字高 + 6。全程序只在这里定义字号。`prepareHighDpi()` 在建 `QApplication` 前调用：开高 DPI 缩放、高 DPI 图标，缩放比不取整（Qt 5.14 起的 `PassThrough`）。
+- `Metrics`：字体族（微软雅黑优先）、正文字号 10pt、间距 4、行高 = 字高 + 6。全程序只在这里定义字号。`prepareHighDpi()` 在建 `QApplication` 前调用：开高 DPI 缩放、高 DPI 图标，缩放比不取整（Qt 5.14 起的 `PassThrough`）。应用字体用灰度抗锯齿（`NoSubpixelAntialias`）、只做竖直方向的像素对齐（`PreferVerticalHinting`，Windows 上因此用 DirectWrite 画字）：ClearType 的彩色子像素在 150% 这类非整数缩放下字边发红发蓝、笔画粗细不匀（用户 2026-11-25「文字撕裂」「毛边过重」）。
 - `LayoutAudit`：版面检查。只看已显示的控件，按各自字体量：标签、按钮、复选框的宽高放不下文字；下拉框编辑区放不下选项；日期、数值框和只读输入框放不下内容；页签、表头文字被截短；表格行高小于字高，看得见的格子被截成「…」（悬停能看全文的不算）；工具条溢出；顶层窗口超出屏幕。`arp_ui_add_layout_tests(prefix target)`（本目录 CMakeLists 定义）注册 `<prefix>_layout_1k100` 到 `_2k150` 六个 ctest。
 - `Icons` / `IconKind`：界面图标，PNG 图片 `icons/<边长>/<名字>.png`（见下文「图标」），`Icons::sides()` 是提供的边长，`Icons::resource(kind, 边长)` 是某张图的资源路径。种类：文件与编辑（新建、打开、保存、撤销、重做、剪切、复制、粘贴、删除、检查），排列（六种对齐、两种等距、旋转、两种翻转），视图（放大、缩小、适合窗口、1:1、网格、吸附、标尺、预览），点表（表格、新增行、复制行、删除行、记录详情、导出、导入、刷新），告警框（确定所有、暂停、打印、历史查询、设置、隐藏、排序），运行入口（开始/应用、主接线图、告警、监视、组态工具、用户、电源），静音，导航树的分组（文件夹）和页（文档）。`Icons::attach(action, kind)` 配图标并把悬停提示设成「去掉助记符和省略号的文字 + 快捷键」，动作已有自定提示时保留；文字运行中会变的动作（撤销、重做）只用 `Icons::icon(kind)`。
 - `Icons::appIcon(AppIcon)`：产品程序的启动图标，共 13 种：有界面的 5 种（`Client`、`Studio`、`Launcher`、`DbConfig`、`Maint`）和后台程序的 8 种（`RealtimeDb`、`Front`、`Scada`、`Calc`、`History`、`Standby`、`Sound`、`Archive`）。主程序用 `QApplication::setWindowIcon` 设成窗口和任务栏图标；图片是 `icons/apps/<边长>/<名字>.png`，边长见 `Icons::appSides()`。
@@ -55,7 +58,7 @@
 - `TreeFilter::apply(tree, needle)`：选择窗的树按搜索框筛选，只看叶子的文字（不分大小写），找到的叶子连同上层留着，搜索字非空时全部展开。
 - `csv_text.h`：导出表格的 CSV 字段、行和拆行（含逗号、引号、回车、换行的字段加引号，引号写两遍）。
 - 下拉框弹出成有行数上限的下拉列表（`Style` 的 `SH_ComboBox_Popup` 为假）：Fusion 原来的菜单式弹出把所有条目一次摆开，几百个字体名铺满整屏。
-- `DataTable`、`CommandButton`（主操作 / 次要 / 撤销）、`StatusLabel`、`WrapLabel`、`Panel`、`Notice`（提示、警告、确定 / 取消确认）：公共控件。`DataTable::fitColumns(view, minChars, maxChars)` 让表格列宽按内容展开，多余的宽度留空，不把最后一列拉满（用户 2026-11-17 要求「列宽应该按需展开，多余部分允许空白」）。
+- `DataTable`、`CommandButton`（主操作 / 次要 / 撤销）、`StatusLabel`、`WrapLabel`、`Panel`、`Notice`（提示、警告、确定 / 取消确认；删除、导入、切换库这类操作用 `confirmAction`，按钮写动作、缺省取消）：公共控件。`DataTable::fitColumns(view, minChars, maxChars)` 让表格列宽按内容展开，多余的宽度留空，不把最后一列拉满（用户 2026-11-17 要求「列宽应该按需展开，多余部分允许空白」）。
 - `LoginDialog`、`SessionPublisher` / `SessionSubscriber`：共享登录窗和运行程序到组态工具的登录共享通道。
 - `QtTranslation`：Qt 自带对话框（选颜色、选文件、「确定」「取消」、输入框的右键菜单）的中文译文，`install(app)` / `remove(app)`，见下节。
 

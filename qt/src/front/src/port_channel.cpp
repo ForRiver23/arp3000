@@ -210,8 +210,8 @@ bool PortChannel::dualRequested() const
     }
     const protocol::DualNetBinding& binding = m_config.binding;
     const bool asked = binding.doubleNet != 0 || binding.bDoubleNet != 0;
-    if (m_config.port.PORTTYPE != 2) {
-        // 串口没有地址，双串口的条件是配置要求双网且给出了 B 侧设备名。
+    if (!protocol::isNetworkPortType(m_config.port.PORTTYPE)) {
+        // 串口/CAN 没有地址，双通道的条件是配置要求双网且给出了 B 侧设备名。
         return asked && !m_config.deviceNameB.isEmpty();
     }
     return asked && !m_config.port.net.PARANETADDR.isEmpty() &&
@@ -244,8 +244,9 @@ bool PortChannel::createTransports(QString* error)
     if (m_transports[0] != nullptr) {
         return true;
     }
-    if (m_config.port.PORTTYPE != 2) {
-        // 串口：A 侧用 DEVICENAME，双串口时 B 侧用 DEVICENAMEB。参数来自 CFGCOMMPORT 的 PARAASYN* 列。
+    if (protocol::isSerialPortType(m_config.port.PORTTYPE)
+        || protocol::isCanPortType(m_config.port.PORTTYPE)) {
+        // 串口/CAN：A 侧用 DEVICENAME，双通道时 B 侧用 DEVICENAMEB。参数来自 CFGCOMMPORT 的 PARAASYN* 列。
         if (m_config.deviceName.isEmpty()) {
             *error = name() + QStringLiteral(" 没有串口设备名（本机键 DEVICENAME）");
             return false;
@@ -263,6 +264,12 @@ bool PortChannel::createTransports(QString* error)
             m_transports[1] = serialB;
         }
         return true;
+    }
+    if (!protocol::isNetworkPortType(m_config.port.PORTTYPE)) {
+        *error = name()
+                 + QStringLiteral(" 端口类型 %1 无法建立传输层（仅支持 COM 2..5、ETH 6、CAN 1）")
+                       .arg(m_config.port.PORTTYPE);
+        return false;
     }
     const protocol::NetLink& net = m_config.port.net;
     if (forwardReceiver()) {
@@ -349,7 +356,7 @@ void PortChannel::rebuildSession()
 bool PortChannel::forwardReceiver() const
 {
     return m_config.kind == PortKind::Iec104 && m_config.iec104.isolation == Isolation::Forward
-           && m_config.port.PORTTYPE == 2;
+           && protocol::isNetworkPortType(m_config.port.PORTTYPE);
 }
 
 QString PortChannel::name() const

@@ -1,6 +1,8 @@
 #ifndef ARP_PROTO_DEBUG_MONITOR_PUBLISHER_H
 #define ARP_PROTO_DEBUG_MONITOR_PUBLISHER_H
 
+#include "arp/proto_debug/export.h"
+
 #include "arp/proto_debug/monitor_types.h"
 
 #include <QList>
@@ -17,7 +19,7 @@ namespace proto_debug {
 // 报文监视通道的发布方（前置进程一侧）：在本地套接字上监听，每条记录推给所有订阅方。
 // 订阅方读得慢、积压超过上限时，这一路暂时丢记录，不拖慢规约收发。
 // 端口状态另记一份（每个端口最新的一条）：订阅方连上时先发全部端口的状态，之后有变化再推。
-class MonitorPublisher : public QObject {
+class ARP_PROTO_DEBUG_EXPORT MonitorPublisher : public QObject {
     Q_OBJECT
 
 public:

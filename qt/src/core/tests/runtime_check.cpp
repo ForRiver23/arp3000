@@ -311,8 +311,18 @@ void checkLogDirRules(Tally *tally, const QString &dir) {
                arp::core::reportNameFor(QStringLiteral("C:/x/arp.front.exe")) ==
                    QStringLiteral("arp_front"),
            QStringLiteral("日志目录：报告名去掉扩展名并替换特殊字符"));
+    const QByteArray savedProg = qgetenv("ARP_PROGRAM_NAME");
+    qunsetenv("ARP_PROGRAM_NAME");
     expect(tally, arp::core::productName() == QString::fromLatin1(kProgram),
            QStringLiteral("日志目录：本进程的报告名"));
+    qputenv("ARP_PROGRAM_NAME", "arp_front");
+    expect(tally, arp::core::productName() == QStringLiteral("arp_front"),
+           QStringLiteral("日志目录：ARP_PROGRAM_NAME 覆盖报告名"));
+    if (savedProg.isEmpty()) {
+        qunsetenv("ARP_PROGRAM_NAME");
+    } else {
+        qputenv("ARP_PROGRAM_NAME", savedProg);
+    }
 }
 
 }  // namespace

@@ -1,0 +1,14 @@
+#ifndef ARP_PROTO_DEBUG_EXPORT_H
+#define ARP_PROTO_DEBUG_EXPORT_H
+
+#include <QtGlobal>
+
+#if defined(ARP_PROTO_DEBUG_BUILD)
+#  define ARP_PROTO_DEBUG_EXPORT Q_DECL_EXPORT
+#elif defined(ARP_PROTO_DEBUG_SHARED)
+#  define ARP_PROTO_DEBUG_EXPORT Q_DECL_IMPORT
+#else
+#  define ARP_PROTO_DEBUG_EXPORT
+#endif
+
+#endif  // ARP_PROTO_DEBUG_EXPORT_H

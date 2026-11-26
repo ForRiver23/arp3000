@@ -107,10 +107,10 @@ public:
         : m_session(iec103Name()), m_class1(), m_last(), m_expectFcb(true), m_duplicates(0), m_interrogations(0)
     {
         arp::protocol::CommPortLink port = arp::front::checkPortFor(0, arp::front::kProtocolIdIec103);
-        port.PORTTYPE = 1;
+        port.PORTTYPE = arp::protocol::CommPortTypeSerial;
         port.serial.PARAASYNBAUD = 9600;
         port.serial.PARAASYNDATABIT = 8;
-        port.serial.PARAASYNSTOPBIT = 1;
+        port.serial.PARAASYNSTOPBIT = arp::protocol::SerialStopBitsOne;
         m_session.setCommPort(port);
         m_session.setLinkAddress(kAddress);
         m_session.setCommonAddress(kAddress);
@@ -225,11 +225,11 @@ arp::front::PortConfig portConfig()
 {
     arp::front::PortConfig config;
     config.port = arp::front::checkPortFor(0, arp::front::kProtocolIdIec103);
-    config.port.PORTTYPE = 1;
+    config.port.PORTTYPE = arp::protocol::CommPortTypeSerial;
     config.port.POLLINGINTV = kPollMs;
     config.port.serial.PARAASYNBAUD = 9600;
     config.port.serial.PARAASYNDATABIT = 8;
-    config.port.serial.PARAASYNSTOPBIT = 1;
+    config.port.serial.PARAASYNSTOPBIT = arp::protocol::SerialStopBitsOne;
     config.deviceName = QStringLiteral("synthetic-serial");
     config.kind = arp::front::PortKind::Iec103;
     config.slaveAddress = kAddress;

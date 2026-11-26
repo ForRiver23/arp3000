@@ -1,6 +1,8 @@
 #ifndef ARP_WF_DEVICE_CHECKER_H
 #define ARP_WF_DEVICE_CHECKER_H
 
+#include "arp/wf/export.h"
+
 #include "arp/wf/checker.h"
 
 #include <QList>
@@ -17,7 +19,7 @@ struct DeviceAnswer;
 // 独立五防装置：经 DeviceDriver 向五防机请求允许或禁止，不看本系统的断面。
 // 一问一答：请求排队，上一个请求应答、超时或断线后才发下一个。
 // 超时（应答时间内没有应答）、断线（等应答时连接断开）、没连上，一律不通过，wfResult 为五防不可用。
-class DeviceChecker : public QObject, public Checker {
+class ARP_WF_EXPORT DeviceChecker : public QObject, public Checker {
     Q_OBJECT
 public:
     // config、driver 不归本类所有。

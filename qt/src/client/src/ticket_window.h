@@ -91,6 +91,9 @@ private:
     bool saveItems(const QList<arp::WFTICKETITEM> &items, QString *error);
     void setSummary(const QString &text);
     void setItemResult(qint64 itemIndex, const QString &text);
+    /* 执行器报来的某张票某一项的结果：正显示的票写进表格，别的票先记下。 */
+    void setItemResultFor(qint64 ticketId, qint64 itemIndex, const QString &text);
+    bool showing(qint64 ticketId) const;
     void pickOperation(qint64 EXECUTETYPE);
     void askItem(qint64 EXECUTETYPE);
     void onListActivated(QTableWidget *table);
@@ -101,7 +104,9 @@ private:
     // 执行器在等操作人：逐项方式的「下一项」、人工项和提示项的「确认完成」。
     bool m_waitProceed;
     bool m_waitConfirm;
-    QHash<qint64, QString> m_results;  // 票项号 → 结果列文字（预演、执行时的）
+    QHash<qint64, QString> m_results;  // 票项号 → 结果列文字（预演、执行时的），当前显示的票
+    // 没在显示的票的结果列文字（票号 → 票项号 → 文字）：切走再切回来时照样显示执行到哪一步。
+    QHash<qint64, QHash<qint64, QString> > m_otherResults;
     QHash<qint64, qint64> m_createModes;
     QTabWidget *m_lists;
     QTableWidget *m_operationList;

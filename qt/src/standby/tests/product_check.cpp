@@ -12,6 +12,7 @@
 // - SIGTERM 后两个节点和两个宿主都正常退出，不留共享段。
 
 #include "arp/core/process_stop.h"
+#include "arp/core/service_launch.h"
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
@@ -70,7 +71,10 @@ public:
         m_output.clear();
         m_process.setProcessChannelMode(QProcess::SeparateChannels);
         arp::core::prepareGracefulStop(&m_process);
-        m_process.start(program, args);
+        QString launchProg;
+        QStringList launchArgs;
+        arp::core::resolveServiceLaunch(program, args, &launchProg, &launchArgs);
+        m_process.start(launchProg, launchArgs);
     }
 
     bool waitReady(int timeoutMs)

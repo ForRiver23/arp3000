@@ -20,6 +20,7 @@ const int kPageKeyRole = Qt::UserRole + 1;
 const int kNodeKeyRole = Qt::UserRole + 2;
 const int kMimeTypeRole = Qt::UserRole + 3;
 const int kMimeDataRole = Qt::UserRole + 4;
+const int kObjectKeyRole = Qt::UserRole + 5;
 
 /* 导航树的行高取树形菜单的行高（字高加 2），文字在行里垂直居中（docs/ui/studio-frame.md
  * 图标与树形菜单）。 */
@@ -156,12 +157,14 @@ void NavigatorTree::setSearchPlaceholder(const QString &text) {
 }
 
 QTreeWidgetItem *NavigatorTree::addNode(QTreeWidgetItem *parent, const QString &text,
-                                        const QString &pageKey, const QString &nodeKey) {
+                                        const QString &pageKey, const QString &nodeKey,
+                                        const QString &objectKey) {
     QTreeWidgetItem *item = parent == nullptr ? new QTreeWidgetItem(m_tree)
                                               : new QTreeWidgetItem(parent);
     item->setText(0, text);
     item->setData(0, kPageKeyRole, pageKey);
     item->setData(0, kNodeKeyRole, nodeKey);
+    item->setData(0, kObjectKeyRole, objectKey);
     item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
     // 节点名不带编号（用户 2026-11-17「无需显示序号」）；编号写进悬停提示，「搜索名称或编号」照样能按编号搜。
     const QString number = keyNumber(pageKey.isEmpty() ? nodeKey : pageKey);
@@ -180,6 +183,10 @@ void NavigatorTree::setDragData(QTreeWidgetItem *item, const QString &mimeType,
 
 QString NavigatorTree::pageKeyOf(const QTreeWidgetItem *item) {
     return item == nullptr ? QString() : item->data(0, kPageKeyRole).toString();
+}
+
+QString NavigatorTree::objectKeyOf(const QTreeWidgetItem *item) {
+    return item == nullptr ? QString() : item->data(0, kObjectKeyRole).toString();
 }
 
 QString NavigatorTree::nodeKeyOf(const QTreeWidgetItem *item) {
@@ -258,7 +265,7 @@ void NavigatorTree::onActivated(QTreeWidgetItem *item, int column) {
     Q_UNUSED(column);
     const QString key = pageKeyOf(item);
     if (!key.isEmpty() && m_context != nullptr) {
-        m_context->requestOpen(key);
+        m_context->requestOpen(key, objectKeyOf(item));
     }
 }
 

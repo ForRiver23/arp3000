@@ -1,6 +1,8 @@
 #ifndef ARP_SYMBOLS_SYMBOL_CATALOG_H
 #define ARP_SYMBOLS_SYMBOL_CATALOG_H
 
+#include "arp/symbols/export.h"
+
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_tables.h"
 
@@ -17,7 +19,7 @@ namespace symbols
 // 种类定义只在 symbol_kind_info.cpp 一处。无画布、无绑点、无导入。
 // 界面文案走 tr()（源字符串为英文，译文由 studio 的 qt/i18n/ 维护）。
 // GRANAME、EQUIPTYPENAME 等描述列由调用方原样展示，不经 tr、不建翻译表。
-class SymbolCatalog
+class ARP_SYMBOLS_EXPORT SymbolCatalog
 {
     Q_DECLARE_TR_FUNCTIONS(SymbolCatalog)
 

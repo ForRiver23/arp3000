@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_MESSAGE_LOG_H
 #define ARP_STUDIO_MESSAGE_LOG_H
 
+#include "arp/studio/export.h"
+
 #include <QAbstractTableModel>
 #include <QDateTime>
 #include <QString>
@@ -28,7 +30,7 @@ struct MessageEntry {
  * 只给级别一列上色（arp_ui 的状态色），其余列用调色板的正文色。
  * 超过 kMaxEntries 行时丢掉最早的行，序号继续递增。
  */
-class MessageLog : public QAbstractTableModel {
+class ARP_STUDIO_CORE_EXPORT MessageLog : public QAbstractTableModel {
     Q_OBJECT
 public:
     enum Column { ColumnSequence, ColumnTime, ColumnLevel, ColumnModule, ColumnText, ColumnCount };

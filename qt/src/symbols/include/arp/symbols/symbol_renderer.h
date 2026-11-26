@@ -1,6 +1,8 @@
 #ifndef ARP_SYMBOLS_SYMBOL_RENDERER_H
 #define ARP_SYMBOLS_SYMBOL_RENDERER_H
 
+#include "arp/symbols/export.h"
+
 #include "arp/symbols/symbol_kind.h"
 
 #include <QColor>
@@ -95,7 +97,7 @@ struct SymbolLook
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。
 // 图形按 GB/T 4728 的电气简图符号和厂站监控画面的惯例画。
-class SymbolRenderer
+class ARP_SYMBOLS_EXPORT SymbolRenderer
 {
 public:
     // 双网元件（装置、交换机、计算机）：面板里自己写名称、型号，不另挂名称标注。

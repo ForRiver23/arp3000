@@ -13,6 +13,7 @@
 #include "arp/canvas/table_style.h"
 #include "arp/canvas/wiring_scene.h"
 
+#include "arp/core/service_launch.h"
 #include "arp/hisstore/memory_backend.h"
 #include "arp/hisstore/registration_list.h"
 #include "arp/realtime/live_data_source.h"
@@ -655,8 +656,14 @@ void checkSharedRoundTrip(const QString &hostExe)
 {
     const QString instance = QStringLiteral("runtime_check_%1").arg(QCoreApplication::applicationPid());
     QProcess host;
-    host.start(hostExe, QStringList() << QStringLiteral("--instance") << instance
-                                      << QStringLiteral("--run-for-ms") << QStringLiteral("15000"));
+    QString hostProg;
+    QStringList hostArgs;
+    arp::core::resolveServiceLaunch(hostExe,
+                                    QStringList() << QStringLiteral("--instance") << instance
+                                                  << QStringLiteral("--run-for-ms")
+                                                  << QStringLiteral("15000"),
+                                    &hostProg, &hostArgs);
+    host.start(hostProg, hostArgs);
     expect(host.waitForStarted(5000), "宿主进程启动");
     arp::realtime::RtdbLiveDataSource source;
     QString error;

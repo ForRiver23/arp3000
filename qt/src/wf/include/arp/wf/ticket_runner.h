@@ -1,6 +1,8 @@
 #ifndef ARP_WF_TICKET_RUNNER_H
 #define ARP_WF_TICKET_RUNNER_H
 
+#include "arp/wf/export.h"
+
 #include "arp/wf/operation.h"
 #include "arp/wf/state_view.h"
 #include "arp/wf/ticket.h"
@@ -38,7 +40,7 @@ class WfConfig;
 // 任一项失败（五防不通过、下发失败、遥控失败或超时、位置不到位、检查不符、操作人中止）即停下：
 // 该项记失败，后续项不再下发，票中止并归档。全部完成时票完成并归档。
 // 逐项方式（EXECUTEMODE 逐项）下每一项开始前发 itemReady，等 proceed。
-class TicketRunner : public QObject {
+class ARP_WF_EXPORT TicketRunner : public QObject {
     Q_OBJECT
 public:
     // config、store、checker 不归本类所有。checker 一般是 Gate。

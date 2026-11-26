@@ -28,11 +28,31 @@ bool ReportCell::parseCellRef(const QString &ref, int *rowOut, int *colOut)
 
 QString reportTypeTitle(int reportType)
 {
-    switch (reportType) {
+    switch (normalizeReportType(reportType)) {
     case kReportTypeMonthly:
         return QObject::tr("月报");
     case kReportTypeYearly:
         return QObject::tr("年报");
+    case kReportTypeBreakLimit:
+        return QObject::tr("越限报表");
+    case kReportTypeSoe:
+        return QObject::tr("SOE 报表");
+    case kReportTypeRlySoe:
+        return QObject::tr("保护事件报表");
+    case kReportTypeSelfCheck:
+        return QObject::tr("自检报表");
+    case kReportTypeOperation:
+        return QObject::tr("操作记录报表");
+    case kReportTypeEquipCheck:
+        return QObject::tr("设备检定报表");
+    case kReportTypeRlySetting:
+        return QObject::tr("保护定值报表");
+    case kReportTypeCos:
+        return QObject::tr("变位报表");
+    case kReportTypeSysError:
+        return QObject::tr("系统异常报表");
+    case kReportTypeVqc:
+        return QObject::tr("VQC 报表");
     default:
         return QObject::tr("日报");
     }
@@ -58,6 +78,358 @@ QString valueTypeTitle(int valueType)
     }
 }
 
+QString statTypeTitle(int statType)
+{
+    switch (statType) {
+    case kStatDayAnalogHour: return QObject::tr("整点值");
+    case kStatDayAnalogMax: return QObject::tr("最大值");
+    case kStatDayAnalogMin: return QObject::tr("最小值");
+    case kStatDayAnalogMaxTime: return QObject::tr("最大值发生时刻");
+    case kStatDayAnalogMinTime: return QObject::tr("最小值发生时刻");
+    case kStatDayAnalogAvg: return QObject::tr("平均值");
+    case kStatDayAnalogOkRatio: return QObject::tr("合格率");
+    case kStatDayAnalogUpRatio: return QObject::tr("越上限率");
+    case kStatDayAnalogLowRatio: return QObject::tr("越下限率");
+    case kStatDayAnalog15Min: return QObject::tr("15分钟值");
+    case kStatMonthAnalogDayMax: return QObject::tr("日最大值");
+    case kStatMonthAnalogDayMin: return QObject::tr("日最小值");
+    case kStatMonthAnalogDayMaxTime: return QObject::tr("日最大值发生时刻");
+    case kStatMonthAnalogDayMinTime: return QObject::tr("日最小值发生时刻");
+    case kStatMonthAnalogDayAvg: return QObject::tr("日平均值");
+    case kStatMonthAnalogMax: return QObject::tr("月最大值");
+    case kStatMonthAnalogMin: return QObject::tr("月最小值");
+    case kStatMonthAnalogMaxTime: return QObject::tr("月最大值时刻");
+    case kStatMonthAnalogMinTime: return QObject::tr("月最小值时刻");
+    case kStatMonthAnalogAvg: return QObject::tr("月平均值");
+    case kStatMonthAnalogOkRatio: return QObject::tr("月合格率");
+    case kStatMonthAnalogUpRatio: return QObject::tr("月越上限率");
+    case kStatMonthAnalogLowRatio: return QObject::tr("月越下限率");
+    case kStatYearAnalogMonthMax: return QObject::tr("月最大值");
+    case kStatYearAnalogMonthMin: return QObject::tr("月最小值");
+    case kStatYearAnalogMonthMaxTime: return QObject::tr("月最大值时刻");
+    case kStatYearAnalogMonthMinTime: return QObject::tr("月最小值时刻");
+    case kStatYearAnalogMonthAvg: return QObject::tr("月平均值");
+    case kStatYearAnalogMax: return QObject::tr("年最大值");
+    case kStatYearAnalogMaxTime: return QObject::tr("年最大值时刻");
+    case kStatYearAnalogMin: return QObject::tr("年最小值");
+    case kStatYearAnalogMinTime: return QObject::tr("年最小值时刻");
+    case kStatYearAnalogAvg: return QObject::tr("年平均值");
+    case kStatYearAnalogOkRatio: return QObject::tr("年合格率");
+    case kStatYearAnalogUpRatio: return QObject::tr("年越上限率");
+    case kStatYearAnalogLowRatio: return QObject::tr("年越下限率");
+    case kStatDayPowerHourMeter: return QObject::tr("电度量整点表计数");
+    case kStatDayPowerHourEnergy: return QObject::tr("整点时段电度量");
+    case kStatDayPowerMaxHourEnergy: return QObject::tr("最大整点时段电度量");
+    case kStatDayPowerMinHourEnergy: return QObject::tr("最小整点时段电度量");
+    case kStatDayPowerMaxHourTime: return QObject::tr("最大整点时段");
+    case kStatDayPowerMinHourTime: return QObject::tr("最小整点时段");
+    case kStatDayPowerAvgHourEnergy: return QObject::tr("平均整点时段电度量");
+    case kStatDayPowerSum: return QObject::tr("累计电度量");
+    case kStatDayPower15MinMeter: return QObject::tr("电度量15分钟表计数");
+    case kStatDayPowerValley: return QObject::tr("谷时段电度量");
+    case kStatDayPowerFlat: return QObject::tr("平时段电度量");
+    case kStatDayPowerMinuteMeter: return QObject::tr("分钟电度量表计数");
+    case kStatMonthPowerDayMaxHour: return QObject::tr("日最大整点时段电度量");
+    case kStatMonthPowerDayMinHour: return QObject::tr("日最小整点时段电度量");
+    case kStatMonthPowerDayMaxHourTime: return QObject::tr("日最大整点时段");
+    case kStatMonthPowerDayMinHourTime: return QObject::tr("日最小整点时段");
+    case kStatMonthPowerDayAvgHour: return QObject::tr("日平均整点时段电度量");
+    case kStatMonthPowerDaySum: return QObject::tr("日累计电度量");
+    case kStatMonthPowerMaxDay: return QObject::tr("最大日电度量");
+    case kStatMonthPowerMinDay: return QObject::tr("最小日电度量");
+    case kStatMonthPowerMaxDayDate: return QObject::tr("最大日电度日期");
+    case kStatMonthPowerMinDayDate: return QObject::tr("最小日电度日期");
+    case kStatMonthPowerAvgDay: return QObject::tr("平均日电度量");
+    case kStatMonthPowerSum: return QObject::tr("月累计电度量");
+    case kStatMonthPowerDayMeter: return QObject::tr("电度量日整点表计数");
+    case kStatYearPowerMonthSum: return QObject::tr("月累计电度量");
+    case kStatYearPowerMaxMonth: return QObject::tr("最大月电度量");
+    case kStatYearPowerMinMonth: return QObject::tr("最小月电度量");
+    case kStatYearPowerMaxMonthDate: return QObject::tr("最大月电度月");
+    case kStatYearPowerMinMonthDate: return QObject::tr("最小月电度月");
+    case kStatYearPowerAvgMonth: return QObject::tr("平均月电度量");
+    case kStatYearPowerSum: return QObject::tr("年累计电度量");
+    default: return QObject::tr("统计码 %1").arg(statType);
+    }
+}
+
+QList<int> statTypesFor(int reportType, int sigType)
+{
+    const int period = normalizeReportType(reportType);
+    const bool isPower = sigType == kSigTypePower;
+    QList<int> list;
+    if (!isPower) {
+        if (period == kReportTypeDaily) {
+            list << kStatDayAnalogHour << kStatDayAnalogMax << kStatDayAnalogMin
+                 << kStatDayAnalogMaxTime << kStatDayAnalogMinTime << kStatDayAnalogAvg
+                 << kStatDayAnalogOkRatio << kStatDayAnalogUpRatio << kStatDayAnalogLowRatio
+                 << kStatDayAnalog15Min;
+        } else if (period == kReportTypeMonthly) {
+            list << kStatMonthAnalogDayMax << kStatMonthAnalogDayMin
+                 << kStatMonthAnalogDayMaxTime << kStatMonthAnalogDayMinTime
+                 << kStatMonthAnalogDayAvg << kStatMonthAnalogMax << kStatMonthAnalogMin
+                 << kStatMonthAnalogMaxTime << kStatMonthAnalogMinTime << kStatMonthAnalogAvg
+                 << kStatMonthAnalogOkRatio << kStatMonthAnalogUpRatio << kStatMonthAnalogLowRatio;
+        } else {
+            list << kStatYearAnalogMonthMax << kStatYearAnalogMonthMin
+                 << kStatYearAnalogMonthMaxTime << kStatYearAnalogMonthMinTime
+                 << kStatYearAnalogMonthAvg << kStatYearAnalogMax << kStatYearAnalogMaxTime
+                 << kStatYearAnalogMin << kStatYearAnalogMinTime << kStatYearAnalogAvg
+                 << kStatYearAnalogOkRatio << kStatYearAnalogUpRatio << kStatYearAnalogLowRatio;
+        }
+        return list;
+    }
+    if (period == kReportTypeDaily) {
+        list << kStatDayPowerHourMeter << kStatDayPowerHourEnergy << kStatDayPowerMaxHourEnergy
+             << kStatDayPowerMinHourEnergy << kStatDayPowerMaxHourTime << kStatDayPowerMinHourTime
+             << kStatDayPowerAvgHourEnergy << kStatDayPowerSum << kStatDayPower15MinMeter
+             << kStatDayPowerMinuteMeter;
+    } else if (period == kReportTypeMonthly) {
+        list << kStatMonthPowerDayMaxHour << kStatMonthPowerDayMinHour
+             << kStatMonthPowerDayMaxHourTime << kStatMonthPowerDayMinHourTime
+             << kStatMonthPowerDayAvgHour << kStatMonthPowerDaySum << kStatMonthPowerDayMeter
+             << kStatMonthPowerMaxDay << kStatMonthPowerMinDay << kStatMonthPowerMaxDayDate
+             << kStatMonthPowerMinDayDate << kStatMonthPowerAvgDay << kStatMonthPowerSum;
+    } else {
+        list << kStatYearPowerMonthSum << kStatYearPowerMaxMonth << kStatYearPowerMinMonth
+             << kStatYearPowerMaxMonthDate << kStatYearPowerMinMonthDate
+             << kStatYearPowerAvgMonth << kStatYearPowerSum;
+    }
+    return list;
+}
+
+bool statTypeNeedsOffset(int statType)
+{
+    switch (statType) {
+    case kStatDayAnalogHour:
+    case kStatDayAnalog15Min:
+    case kStatMonthAnalogDayMax:
+    case kStatMonthAnalogDayMin:
+    case kStatMonthAnalogDayMaxTime:
+    case kStatMonthAnalogDayMinTime:
+    case kStatMonthAnalogDayAvg:
+    case kStatYearAnalogMonthMax:
+    case kStatYearAnalogMonthMin:
+    case kStatYearAnalogMonthMaxTime:
+    case kStatYearAnalogMonthMinTime:
+    case kStatYearAnalogMonthAvg:
+    case kStatDayPowerHourMeter:
+    case kStatDayPowerHourEnergy:
+    case kStatDayPower15MinMeter:
+    case kStatDayPowerMinuteMeter:
+    case kStatMonthPowerDayMaxHour:
+    case kStatMonthPowerDayMinHour:
+    case kStatMonthPowerDayMaxHourTime:
+    case kStatMonthPowerDayMinHourTime:
+    case kStatMonthPowerDayAvgHour:
+    case kStatMonthPowerDaySum:
+    case kStatMonthPowerDayMeter:
+    case kStatYearPowerMonthSum:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool statTypeIs15Min(int statType)
+{
+    return statType == kStatDayAnalog15Min || statType == kStatDayPower15MinMeter;
+}
+
+bool statTypeUsesMinutesOffset(int statType)
+{
+    return statTypeIs15Min(statType) || statType == kStatDayPowerMinuteMeter;
+}
+
+bool statTypeIsTimestamp(int statType)
+{
+    switch (statType) {
+    case kStatDayAnalogMaxTime:
+    case kStatDayAnalogMinTime:
+    case kStatMonthAnalogDayMaxTime:
+    case kStatMonthAnalogDayMinTime:
+    case kStatMonthAnalogMaxTime:
+    case kStatMonthAnalogMinTime:
+    case kStatYearAnalogMonthMaxTime:
+    case kStatYearAnalogMonthMinTime:
+    case kStatYearAnalogMaxTime:
+    case kStatYearAnalogMinTime:
+    case kStatDayPowerMaxHourTime:
+    case kStatDayPowerMinHourTime:
+    case kStatMonthPowerDayMaxHourTime:
+    case kStatMonthPowerDayMinHourTime:
+    case kStatMonthPowerMaxDayDate:
+    case kStatMonthPowerMinDayDate:
+    case kStatYearPowerMaxMonthDate:
+    case kStatYearPowerMinMonthDate:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool statTypeUsesUpLow(int statType)
+{
+    switch (statType) {
+    case kStatDayAnalogOkRatio:
+    case kStatDayAnalogUpRatio:
+    case kStatDayAnalogLowRatio:
+    case kStatMonthAnalogOkRatio:
+    case kStatMonthAnalogUpRatio:
+    case kStatMonthAnalogLowRatio:
+    case kStatYearAnalogOkRatio:
+    case kStatYearAnalogUpRatio:
+    case kStatYearAnalogLowRatio:
+        return true;
+    default:
+        return false;
+    }
+}
+
+int legacyValueTypeFromStat(int statType)
+{
+    switch (statType) {
+    case kStatDayAnalogMax:
+    case kStatDayAnalogMaxTime:
+    case kStatMonthAnalogDayMax:
+    case kStatMonthAnalogDayMaxTime:
+    case kStatMonthAnalogMax:
+    case kStatMonthAnalogMaxTime:
+    case kStatYearAnalogMonthMax:
+    case kStatYearAnalogMonthMaxTime:
+    case kStatYearAnalogMax:
+    case kStatYearAnalogMaxTime:
+    case kStatDayPowerMaxHourEnergy:
+    case kStatDayPowerMaxHourTime:
+    case kStatMonthPowerDayMaxHour:
+    case kStatMonthPowerDayMaxHourTime:
+    case kStatMonthPowerMaxDay:
+    case kStatMonthPowerMaxDayDate:
+    case kStatYearPowerMaxMonth:
+    case kStatYearPowerMaxMonthDate:
+        return kValueTypeMax;
+    case kStatDayAnalogMin:
+    case kStatDayAnalogMinTime:
+    case kStatMonthAnalogDayMin:
+    case kStatMonthAnalogDayMinTime:
+    case kStatMonthAnalogMin:
+    case kStatMonthAnalogMinTime:
+    case kStatYearAnalogMonthMin:
+    case kStatYearAnalogMonthMinTime:
+    case kStatYearAnalogMin:
+    case kStatYearAnalogMinTime:
+    case kStatDayPowerMinHourEnergy:
+    case kStatDayPowerMinHourTime:
+    case kStatMonthPowerDayMinHour:
+    case kStatMonthPowerDayMinHourTime:
+    case kStatMonthPowerMinDay:
+    case kStatMonthPowerMinDayDate:
+    case kStatYearPowerMinMonth:
+    case kStatYearPowerMinMonthDate:
+        return kValueTypeMin;
+    case kStatDayAnalogAvg:
+    case kStatMonthAnalogDayAvg:
+    case kStatMonthAnalogAvg:
+    case kStatYearAnalogMonthAvg:
+    case kStatYearAnalogAvg:
+    case kStatDayPowerAvgHourEnergy:
+    case kStatMonthPowerDayAvgHour:
+    case kStatMonthPowerAvgDay:
+    case kStatYearPowerAvgMonth:
+    case kStatDayAnalogOkRatio:
+    case kStatDayAnalogUpRatio:
+    case kStatDayAnalogLowRatio:
+    case kStatMonthAnalogOkRatio:
+    case kStatMonthAnalogUpRatio:
+    case kStatMonthAnalogLowRatio:
+    case kStatYearAnalogOkRatio:
+    case kStatYearAnalogUpRatio:
+    case kStatYearAnalogLowRatio:
+        return kValueTypeAvg;
+    case kStatDayPowerHourEnergy:
+    case kStatDayPowerSum:
+    case kStatMonthPowerDaySum:
+    case kStatMonthPowerSum:
+    case kStatYearPowerMonthSum:
+    case kStatYearPowerSum:
+        return kValueTypeSum;
+    case kStatDayAnalog15Min:
+    case kStatDayPower15MinMeter:
+    case kStatDayPowerMinuteMeter:
+        return kValueTypeCurvePoint;
+    default:
+        return kValueTypeRealtime;
+    }
+}
+
+int statTypeFromLegacy(int reportType, int sigType, int valueType, bool hasTimeSlot)
+{
+    const int period = normalizeReportType(reportType);
+    const bool isPower = sigType == kSigTypePower;
+    if (!isPower) {
+        if (period == kReportTypeDaily) {
+            if (valueType == kValueTypeMax) return kStatDayAnalogMax;
+            if (valueType == kValueTypeMin) return kStatDayAnalogMin;
+            if (valueType == kValueTypeAvg) return kStatDayAnalogAvg;
+            return kStatDayAnalogHour;
+        }
+        if (period == kReportTypeMonthly) {
+            if (hasTimeSlot) {
+                if (valueType == kValueTypeMin) return kStatMonthAnalogDayMin;
+                if (valueType == kValueTypeAvg) return kStatMonthAnalogDayAvg;
+                return kStatMonthAnalogDayMax;
+            }
+            if (valueType == kValueTypeMin) return kStatMonthAnalogMin;
+            if (valueType == kValueTypeAvg) return kStatMonthAnalogAvg;
+            return kStatMonthAnalogMax;
+        }
+        if (hasTimeSlot) {
+            if (valueType == kValueTypeMin) return kStatYearAnalogMonthMin;
+            if (valueType == kValueTypeAvg) return kStatYearAnalogMonthAvg;
+            return kStatYearAnalogMonthMax;
+        }
+        if (valueType == kValueTypeMin) return kStatYearAnalogMin;
+        if (valueType == kValueTypeAvg) return kStatYearAnalogAvg;
+        return kStatYearAnalogMax;
+    }
+    if (period == kReportTypeDaily) {
+        if (valueType == kValueTypeSum) return hasTimeSlot ? kStatDayPowerHourEnergy : kStatDayPowerSum;
+        if (valueType == kValueTypeMax) return kStatDayPowerMaxHourEnergy;
+        if (valueType == kValueTypeMin) return kStatDayPowerMinHourEnergy;
+        if (valueType == kValueTypeAvg) return kStatDayPowerAvgHourEnergy;
+        return kStatDayPowerHourMeter;
+    }
+    if (period == kReportTypeMonthly) {
+        if (hasTimeSlot) {
+            if (valueType == kValueTypeSum) return kStatMonthPowerDaySum;
+            if (valueType == kValueTypeMax) return kStatMonthPowerDayMaxHour;
+            if (valueType == kValueTypeMin) return kStatMonthPowerDayMinHour;
+            if (valueType == kValueTypeAvg) return kStatMonthPowerDayAvgHour;
+            return kStatMonthPowerDayMeter;
+        }
+        if (valueType == kValueTypeMax) return kStatMonthPowerMaxDay;
+        if (valueType == kValueTypeMin) return kStatMonthPowerMinDay;
+        if (valueType == kValueTypeAvg) return kStatMonthPowerAvgDay;
+        return kStatMonthPowerSum;
+    }
+    if (hasTimeSlot) {
+        return kStatYearPowerMonthSum;
+    }
+    if (valueType == kValueTypeMax) return kStatYearPowerMaxMonth;
+    if (valueType == kValueTypeMin) return kStatYearPowerMinMonth;
+    if (valueType == kValueTypeAvg) return kStatYearPowerAvgMonth;
+    return kStatYearPowerSum;
+}
+
+QString signalCellLabel(const ReportCell &cell)
+{
+    const QString name = cell.signalName.isEmpty() ? QObject::tr("登记 %1").arg(cell.linkId)
+                                                   : cell.signalName;
+    const QString kind = isStatCellType(cell.statType) ? statTypeTitle(cell.statType)
+                                                       : valueTypeTitle(cell.valueType);
+    return QObject::tr("%1·%2").arg(name, kind);
+}
+
 double roundReportNumber(double value, int digits)
 {
     if (!std::isfinite(value)) {
@@ -69,11 +441,23 @@ double roundReportNumber(double value, int digits)
     return value < 0.0 ? -rounded : rounded;
 }
 
+double truncateReportNumber(double value, int digits)
+{
+    if (!std::isfinite(value)) {
+        return value;
+    }
+    const double factor = std::pow(10.0, static_cast<double>(digits));
+    /* 先按 15 位有效数字消除二进制浮点误差（如 45.8 * 100 = 4579.999999999999 → 4580），再向零截断。 */
+    const double scaled = QString::number(std::fabs(value) * factor, 'g', 15).toDouble();
+    const double truncated = std::floor(scaled) / factor;
+    return value < 0.0 ? -truncated : truncated;
+}
+
 QString formatReportNumber(double value, int decimals)
 {
     const int places = qBound(0, decimals, 10);
-    QString text = QString::number(roundReportNumber(value, places), 'f', places);
-    /* -0.0 舍入后显示成 "-0"、"-0.00" 时去掉负号。 */
+    QString text = QString::number(truncateReportNumber(value, places), 'f', places);
+    /* -0.0 截断后显示成 "-0"、"-0.00" 时去掉负号。 */
     if (text.startsWith(QLatin1Char('-')) && text.toDouble() == 0.0) {
         text.remove(0, 1);
     }

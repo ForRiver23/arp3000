@@ -3,6 +3,7 @@
 #include "comm_conventions.h"
 
 #include "arp/config/comm_mount.h"
+#include "arp/studio/param_spec.h"
 #include "arp/studio/schema.h"
 #include "arp/studio/studio_store.h"
 
@@ -161,15 +162,48 @@ QString CommTreeEditor::nextValue(const QString &table, const QString &column, c
     return QString::number(top + 1);
 }
 
+// 通讯节点：只有承担对上、对下规约的节点类型（arp::studio::isCommNodeType），按逻辑号去重、按数值排；
+// 服务器、客户端、工程师站、WEB、五防客户端等不进通讯组态（不做兼容兜底，用户 2026-11-25）。
 QStringList CommTreeEditor::nodeAliases() const {
     QStringList aliases;
     for (int i = 0; i < m_store->rowCount(kNodes); ++i) {
-        const QString alias = m_store->cell(kNodes, i, QStringLiteral("NODEALIAID"));
-        if (!aliases.contains(alias)) {
+        if (!arp::studio::isCommNodeType(m_store->cell(kNodes, i, QStringLiteral("NODETYPE")))) {
+            continue;
+        }
+        const QString alias = m_store->cell(kNodes, i, QStringLiteral("NODEALIAID")).trimmed();
+        bool known = alias.isEmpty();
+        for (int k = 0; k < aliases.size() && !known; ++k) {
+            known = arp::studio::sameKey(aliases.at(k), alias);
+        }
+        if (!known) {
             aliases.append(alias);
         }
     }
+    std::sort(aliases.begin(), aliases.end(),
+              [](const QString &a, const QString &b) { return number(a) < number(b); });
     return aliases;
+}
+
+QStringList CommTreeEditor::machinesOfNode(const QString &nodeAlias) const {
+    QStringList machines;
+    for (int i = 0; i < m_store->rowCount(kNodes); ++i) {
+        if (arp::studio::isCommNodeType(m_store->cell(kNodes, i, QStringLiteral("NODETYPE"))) &&
+            arp::studio::sameKey(m_store->cell(kNodes, i, QStringLiteral("NODEALIAID")),
+                                 nodeAlias)) {
+            machines.append(m_store->primaryKeyOf(kNodes, i));
+        }
+    }
+    sortByColumn(m_store, kNodes, QStringLiteral("NODEID"), &machines);
+    return machines;
+}
+
+QStringList CommTreeEditor::portsOfNode(const QString &nodeAlias) const {
+    QStringList ports;
+    const QStringList boards = boardsOfNode(nodeAlias);
+    for (int b = 0; b < boards.size(); ++b) {
+        ports.append(portsOfBoard(boards.at(b)));
+    }
+    return ports;
 }
 
 QStringList CommTreeEditor::boardsOfNode(const QString &nodeAlias) const {
@@ -315,7 +349,7 @@ QStringList CommTreeEditor::hostsWithoutPort() const {
 
 PortKind CommTreeEditor::portKind(const QString &portId) const {
     const int type = static_cast<int>(number(cellOf(kPorts, portId, QStringLiteral("PORTTYPE"))));
-    if (type == kPortTypeSerial) {
+    if (isSerialPortType(type)) {
         return PortKind::Serial;
     }
     if (type == kPortTypeNetwork) {
@@ -325,9 +359,11 @@ PortKind CommTreeEditor::portKind(const QString &portId) const {
 }
 
 PortUse CommTreeEditor::portUse(const QString &portId) const {
-    return number(cellOf(kPorts, portId, QStringLiteral("PORTUSAGE"))) == kPortUsageMonitoring
-               ? PortUse::Monitoring
-               : PortUse::Acquisition;
+    const QString raw = cellOf(kPorts, portId, QStringLiteral("PORTUSAGE")).trimmed();
+    if (raw.isEmpty()) {
+        return PortUse::Acquisition;
+    }
+    return number(raw) == kPortUsageMonitoring ? PortUse::Monitoring : PortUse::Acquisition;
 }
 
 QString CommTreeEditor::protocolParam(const QString &portId, const QString &key) const {
@@ -399,18 +435,18 @@ void CommTreeEditor::addPortDefaults(const QString &sectId, PortKind kind, const
     values->insert(QStringLiteral("PORTPROTOCOLID"), QStringLiteral("0"));
     if (kind == PortKind::Serial) {
         values->insert(QStringLiteral("PORTTYPE"), QString::number(kPortTypeSerial));
-        values->insert(QStringLiteral("PORTNAME"), trEditor("串口 %1").arg(inSect));
+        values->insert(QStringLiteral("PORTNAME"), QStringLiteral("COM%1").arg(inSect));
         values->insert(QStringLiteral("PARAASYNBAUD"), QString::number(kDefaultBaud));
         values->insert(QStringLiteral("PARAASYNDATABIT"), QString::number(kDefaultDataBits));
         values->insert(QStringLiteral("PARAASYNSTOPBIT"), QString::number(kDefaultStopBits));
         values->insert(QStringLiteral("PARAASYNCHECKBIT"), QString::number(kParityNone));
     } else if (kind == PortKind::Network) {
         values->insert(QStringLiteral("PORTTYPE"), QString::number(kPortTypeNetwork));
-        values->insert(QStringLiteral("PORTNAME"), trEditor("网卡 %1").arg(inSect));
+        values->insert(QStringLiteral("PORTNAME"), QStringLiteral("ETH%1").arg(inSect));
         values->insert(QStringLiteral("PARANETPORT"), QString::number(kDefaultNetPort));
     } else {
         values->insert(QStringLiteral("PORTTYPE"), QString::number(kPortTypeCan));
-        values->insert(QStringLiteral("PORTNAME"), trEditor("CAN 口 %1").arg(inSect));
+        values->insert(QStringLiteral("PORTNAME"), QStringLiteral("CAN%1").arg(inSect));
         values->insert(QStringLiteral("PARACANMODE"), QStringLiteral("0"));
         values->insert(QStringLiteral("PARACANSPEED"), QString::number(kDefaultCanSpeed));
     }
@@ -431,8 +467,12 @@ int CommTreeEditor::addDefaultPorts(const QString &sectId, QString *error) {
     QStringList logicIds;
     for (int i = 0; i < m_store->rowCount(kPortModels); ++i) {
         const QString inSect = QString::number(number(m_store->cell(kPortModels, i, QStringLiteral("PORTINSECTID"))));
-        if (!arp::studio::sameKey(m_store->cell(kPortModels, i, QStringLiteral("SECTTYPE")), sectType)
-            || usedInSect.contains(inSect)) {
+        const int type =
+            static_cast<int>(number(m_store->cell(kPortModels, i, QStringLiteral("PORTTYPE"))));
+        // PORTTYPE=0 是板卡物理网口模板，仅用于统计板卡网卡数量，不实例化为独立业务端口。
+        if (!arp::studio::sameKey(m_store->cell(kPortModels, i, QStringLiteral("SECTTYPE")),
+                                  sectType) ||
+            type == kPortTypePhysicalNet || usedInSect.contains(inSect)) {
             continue;
         }
         usedInSect.append(inSect);
@@ -440,11 +480,11 @@ int CommTreeEditor::addDefaultPorts(const QString &sectId, QString *error) {
         const QString logicId = nextValue(kPorts, QStringLiteral("PORTLOGICID"), logicIds);
         ids.append(portId);
         logicIds.append(logicId);
-        const int type = static_cast<int>(number(m_store->cell(kPortModels, i, QStringLiteral("PORTTYPE"))));
+        const PortKind kind = type == kPortTypeNetwork
+                                  ? PortKind::Network
+                                  : (type == kPortTypeCan ? PortKind::Can : PortKind::Serial);
         QHash<QString, QString> values;
-        addPortDefaults(sectId, type == kPortTypeNetwork ? PortKind::Network
-                                : (type == kPortTypeCan ? PortKind::Can : PortKind::Serial),
-                        portId, logicId, inSect, &values);
+        addPortDefaults(sectId, kind, portId, logicId, inSect, &values);
         for (std::size_t c = 0; c < sizeof(kCopied) / sizeof(kCopied[0]); ++c) {
             const QString text = m_store->cell(kPortModels, i, QLatin1String(kCopied[c]));
             if (!text.trimmed().isEmpty()) {
@@ -552,6 +592,38 @@ bool CommTreeEditor::mountUnit(const QString &unitId, const QString &portId, QSt
     return push(command, error);
 }
 
+int CommTreeEditor::mountUnits(const QStringList &unitIds, const QString &portId, QString *error) {
+    if (rowOf(kPorts, portId) < 0) {
+        *error = trEditor("端口不存在");
+        return -1;
+    }
+    if (portUse(portId) != PortUse::Acquisition) {
+        *error = trEditor("监控口只挂调度通道和主机转发，装置要挂在采集口上");
+        return -1;
+    }
+    QHash<QString, QString> values;
+    values.insert(QStringLiteral("PORTLOGICID"),
+                  cellOf(kPorts, portId, QStringLiteral("PORTLOGICID")));
+    values.insert(QStringLiteral("NODEALIAID"),
+                  cellOf(kPorts, portId, QStringLiteral("NODEALIAID")));
+    values.insert(QStringLiteral("SECTID"), cellOf(kPorts, portId, QStringLiteral("SECTID")));
+    values.insert(QStringLiteral("MAINPORTINSECTID"),
+                  cellOf(kPorts, portId, QStringLiteral("PORTINSECTID")));
+    QUndoCommand *command = new QUndoCommand(trEditor("挂 %1 台装置").arg(unitIds.size()));
+    for (int i = 0; i < unitIds.size(); ++i) {
+        if (rowOf(kUnits, unitIds.at(i)) >= 0) {
+            new RowCommand(m_store, RowCommand::Update, kUnits, unitIds.at(i), values, &m_pushError,
+                           command);
+        }
+    }
+    const int count = command->childCount();
+    if (count == 0) {
+        delete command;
+        return 0;
+    }
+    return push(command, error) ? count : -1;
+}
+
 bool CommTreeEditor::unmountUnit(const QString &unitId, QString *error) {
     if (rowOf(kUnits, unitId) < 0) {
         *error = trEditor("装置不存在");
@@ -622,6 +694,7 @@ QString CommTreeEditor::addHost(const QString &portId, QString *error) {
     values.insert(QStringLiteral("HOSTNO"), nextValue(kHosts, QStringLiteral("HOSTNO"), QStringList()));
     values.insert(QStringLiteral("SITEID"), cellOf(kPorts, portId, QStringLiteral("SITEID")));
     values.insert(QStringLiteral("ISUSED"), QStringLiteral("1"));
+    values.insert(QStringLiteral("FULLSCALE"), QStringLiteral("32767"));
     values.insert(QStringLiteral("PROTOCOLID"), cellOf(kPorts, portId, QStringLiteral("PORTPROTOCOLID")));
     values.insert(QStringLiteral("HOSTPORTDESCRIPTION"), trEditor("主机转发 %1").arg(id));
     m_undo->beginMacro(trEditor("新建主机转发"));

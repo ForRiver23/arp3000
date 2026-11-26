@@ -960,6 +960,28 @@ static const RawColumn kSTDEQUIPTYPE[] = {
     {"SHORTOFEQUIPTYPECONTRON", "VARCHAR2(31)", 0, 31, nullptr},
 };
 
+// 电压等级：CFGEQUIP.VOLTID 指向 VOLTAGEID。一次设备的电压等级下拉、接线图着色都按它（NS3000
+// 的标准字典）。
+static const RawColumn kSTDVOLTAGETYPE[] = {
+    {"VOLTAGEID", "NUMBER", 1, 0, nullptr},
+    {"VOLTAGENAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"TAGINFO", "VARCHAR2(80)", 0, 80, nullptr},
+};
+
+// 历史存储登记：间隔页里遥测、遥脉的存储方式、周期改了，保存时同一个事务里增删改这里的登记行（arp_hisstore
+// 按它采样）。 SIGTYPE 1 遥测、3 遥脉；STOREMODE 1 分钟级、2 秒级。
+static const RawColumn kHTDAYSTORE[] = {
+    {"ID", "NUMBER", 1, 0, nullptr},
+    {"SIGTYPE", "NUMBER", 0, 0, nullptr},
+    {"SIGID", "NUMBER", 0, 0, nullptr},
+    {"SIGNAME", "VARCHAR2(50)", 0, 50, nullptr},
+    {"STOREMODE", "NUMBER", 0, 0, nullptr},
+    {"STOREPERIOD", "NUMBER", 0, 0, nullptr},
+    {"SITENAME", "VARCHAR2(50)", 0, 50, nullptr},
+    {"BAYNAME", "VARCHAR2(50)", 0, 50, nullptr},
+    {"EQUIPNAME", "VARCHAR2(50)", 0, 50, nullptr},
+};
+
 // 量纲：RTANALOG.SIGUNITNAMEID 指向 VALUNITID。画面上信号表格拖入遥测时带出单位（用户 2026-11-23
 // 「信号描述与单位都应该从拖动数据关联时自动填入」），只读不在组态里改。
 static const RawColumn kSTDVALUNIT[] = {
@@ -1036,6 +1058,62 @@ static const RawColumn kPORTMODEL[] = {
     {"PARACANSPEED", "NUMBER(10, 0)", 0, 0, nullptr},
 };
 
+// IEC 61850 六张配置与关联表（列名与列宽均来自 oracle_structure.sql）。
+static const RawColumn kLDTABLE61850[] = {
+    {"ID", "NUMBER", 1, 0, nullptr},
+    {"MODELID", "NUMBER", 1, 0, nullptr},
+    {"LDREF", "VARCHAR2(80)", 1, 80, nullptr},
+};
+
+static const RawColumn kRCBTABLE61850[] = {
+    {"ID", "NUMBER", 1, 0, nullptr},
+    {"MODELID", "NUMBER", 1, 0, nullptr},
+    {"LDNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"RCBNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"DATASETNAME", "VARCHAR2(80)", 1, 80, nullptr},
+};
+
+static const RawColumn kSGCBTABLE61850[] = {
+    {"ID", "NUMBER", 1, 0, nullptr},
+    {"DEVICEID", "NUMBER", 1, 0, nullptr},
+    {"LDNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"SGCBNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"MODELID", "NUMBER", 1, 0, nullptr},
+};
+
+static const RawColumn kGOCBTABLE61850[] = {
+    {"ID", "NUMBER", 1, 0, nullptr},
+    {"MODELID", "NUMBER", 1, 0, nullptr},
+    {"LDNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"GOCBNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"DATASETNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"APPID", "VARCHAR2(80)", 1, 80, nullptr},
+};
+
+static const RawColumn kVARASSOCTABLE61850[] = {
+    {"ID", "NUMBER", 1, 0, nullptr},
+    {"SCADALINKID", "NUMBER", 1, 0, nullptr},
+    {"DEVICEID", "NUMBER", 1, 0, nullptr},
+    {"MODELID", "NUMBER", 1, 0, nullptr},
+    {"APPDATATYPE", "NUMBER", 1, 0, nullptr},
+    {"MMSVARNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"MMSDATATYPE", "NUMBER", 1, 0, nullptr},
+    {"DATASETNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"MMSLEVEL", "VARCHAR2(80)", 1, 80, nullptr},
+};
+
+static const RawColumn kSOEASSOCTABLE61850[] = {
+    {"ID", "NUMBER", 1, 0, nullptr},
+    {"SCADALINKID", "NUMBER", 1, 0, nullptr},
+    {"DEVICEID", "NUMBER", 1, 0, nullptr},
+    {"MODELID", "NUMBER", 1, 0, nullptr},
+    {"DATASETNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"STATEIDX", "NUMBER", 1, 0, nullptr},
+    {"STVALLEVEL", "VARCHAR2(80)", 1, 80, nullptr},
+    {"QLEVEL", "VARCHAR2(80)", 1, 80, nullptr},
+    {"TLEVEL", "VARCHAR2(80)", 1, 80, nullptr},
+};
+
 static const RawTable kTables[] = {
     {"CFGSITE", "SITEID", kCFGSITE, 5},
     {"CFGBAY", "BAYID", kCFGBAY, 8},
@@ -1066,11 +1144,19 @@ static const RawTable kTables[] = {
     {"SCENEFILEINFO", "PICID", kSCENEFILEINFO, 6},
     {"STDEQUIPTYPE", "EQUIPTYPEID", kSTDEQUIPTYPE, 7},
     {"STDVALUNIT", "VALUNITID", kSTDVALUNIT, 3},
+    {"STDVOLTAGETYPE", "VOLTAGEID", kSTDVOLTAGETYPE, 3},
+    {"HTDAYSTORE", "ID", kHTDAYSTORE, 9},
     {"SYMBOLFILEINFO", "GRAID", kSYMBOLFILEINFO, 6},
     {"SYMBOLGRPINFO", "GRPID", kSYMBOLGRPINFO, 3},
     {"CFGSECTION", "SECTID", kCFGSECTION, 19},
     {"SECTMODEL", "ID", kSECTMODEL, 4},
     {"PORTMODEL", "ID", kPORTMODEL, 20},
+    {"LDTABLE61850", "ID", kLDTABLE61850, 3},
+    {"RCBTABLE61850", "ID", kRCBTABLE61850, 5},
+    {"SGCBTABLE61850", "ID", kSGCBTABLE61850, 5},
+    {"GOCBTABLE61850", "ID", kGOCBTABLE61850, 6},
+    {"VARASSOCTABLE61850", "ID", kVARASSOCTABLE61850, 9},
+    {"SOEASSOCTABLE61850", "ID", kSOEASSOCTABLE61850, 9},
 };
-static const int kTableCount = 34;
+static const int kTableCount = static_cast<int>(sizeof(kTables) / sizeof(kTables[0]));
 static const int kUnitModelPointColumnCount = 147;

@@ -1,6 +1,8 @@
 #ifndef ARP_DBMAINT_TABLE_CATALOG_H
 #define ARP_DBMAINT_TABLE_CATALOG_H
 
+#include "arp/dbmaint/archive_export.h"
+
 /*
  * 表目录：139 张业务表的列名、列序、类型、长度、可空、有没有缺省值和主键，以及「配置」「历史与日志」
  * 分组。
@@ -53,17 +55,17 @@ struct CatalogTable {
 };
 
 /* 全部表，按 oracle_structure.sql 里的顺序。 */
-const CatalogTable *catalogTables(int *count);
+ARP_DBMAINT_ARCHIVE_EXPORT const CatalogTable *catalogTables(int *count);
 /* 按表名找（区分大小写，与库里一致），找不到返回空指针。 */
-const CatalogTable *findCatalogTable(const QString &name);
+ARP_DBMAINT_ARCHIVE_EXPORT const CatalogTable *findCatalogTable(const QString &name);
 /* 结构版本：表目录规范文本的 SHA-256（十六进制）。 */
-QString catalogSchemaVersion();
+ARP_DBMAINT_ARCHIVE_EXPORT QString catalogSchemaVersion();
 
-QString tableName(const CatalogTable &table);
-QStringList columnNames(const CatalogTable &table);
+ARP_DBMAINT_ARCHIVE_EXPORT QString tableName(const CatalogTable &table);
+ARP_DBMAINT_ARCHIVE_EXPORT QStringList columnNames(const CatalogTable &table);
 /* 主键列在 columns 里的下标，按主键顺序；没有主键时为空。 */
-QVector<int> primaryKeyIndexes(const CatalogTable &table);
-int columnIndex(const CatalogTable &table, const QString &column);
+ARP_DBMAINT_ARCHIVE_EXPORT QVector<int> primaryKeyIndexes(const CatalogTable &table);
+ARP_DBMAINT_ARCHIVE_EXPORT int columnIndex(const CatalogTable &table, const QString &column);
 
 }  // namespace dbmaint
 }  // namespace arp

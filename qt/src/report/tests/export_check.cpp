@@ -108,6 +108,16 @@ void checkFiles(const QString &dir)
                && html.contains(QStringLiteral("<td align=\"right\">12.35</td>")),
            QStringLiteral("HTML 带编码、转义的标题和内容、缺数与右对齐的数"));
 
+    ReportDocument merged = doc;
+    merged.mergeCells(QRect(0, 0, 2, 1));
+    merged.cellAt(0, 0).bold = true;
+    merged.cellAt(0, 0).hAlign = 2;
+    const QString mergedHtml = ReportExporter::toHtml(merged, true, QStringLiteral("合并测试"));
+    expect(mergedHtml.contains(QStringLiteral("colspan=\"2\""))
+               && mergedHtml.contains(QStringLiteral("align=\"center\""))
+               && mergedHtml.contains(QStringLiteral("font-weight:bold")),
+           QStringLiteral("HTML 导出保留合并单元格与加粗居中样式"));
+
     QString error;
     const QString csvPath = dir + QStringLiteral("/out.csv");
     expect(ReportExporter::exportCsv(doc, true, csvPath, &error), QStringLiteral("写 CSV：") + error);

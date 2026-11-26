@@ -16,6 +16,7 @@
 #include <QEventLoop>
 #include <QHostAddress>
 #include <QList>
+#include <QNetworkProxy>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QSet>
@@ -376,6 +377,7 @@ void runSecurityScenario() {
     expect(restricted.startTransport(cfg), utf8("安全检查：受限节点启动"));
 
     QTcpSocket rogue;
+    rogue.setProxy(QNetworkProxy::NoProxy);
     expect(rogue.bind(QHostAddress(QHostAddress::LocalHost), 0), utf8("安全检查：未授权套接字绑回环"));
     rogue.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port(12)));
     expect(waitUntil([&]() {
@@ -392,6 +394,7 @@ void runSecurityScenario() {
     expect(guarded.startTransport(guardedCfg), utf8("安全检查：缓冲保护节点启动"));
 
     QTcpSocket flooder;
+    flooder.setProxy(QNetworkProxy::NoProxy);
     expect(flooder.bind(QHostAddress(QHostAddress::LocalHost), 0), utf8("安全检查：超限测试套接字绑回环"));
     flooder.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port(14)));
     expect(waitUntil([&]() { return flooder.state() == QAbstractSocket::ConnectedState; }, 3000),

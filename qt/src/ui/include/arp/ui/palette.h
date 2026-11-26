@@ -1,6 +1,8 @@
 #ifndef ARP_UI_PALETTE_H
 #define ARP_UI_PALETTE_H
 
+#include "arp/ui/export.h"
+
 #include <QColor>
 #include <QPalette>
 
@@ -12,7 +14,7 @@ namespace ui {
 /* 共享调色板。Fusion + QPalette 覆盖全部角色和 Active / Inactive / Disabled 三组，替代各模块原来的 QSS。
  * 程序统一用纸面调色板（applyPaper）；深色一组（monitorPalette）留给深色底的场合。
  * 颜色只在这里定义，界面文件不写色值。 */
-class Palette {
+class ARP_UI_EXPORT Palette {
 public:
     static QPalette monitorPalette();
     static void apply(QApplication *app);
@@ -30,6 +32,11 @@ public:
     static QPalette paperPalette();
     static void applyPaper(QApplication *app);
     static QColor paperHighlight();
+    /* NS3000（Qt 4 经典）的选中色：钢蓝底、白字。 */
+    static QColor classicSelection();
+    /* 组态工具照 NS3000 用钢蓝选中色（表格行、单格、导航树、文字选中），窗口失去焦点时也不变灰。
+     * 在 applyPaper 之后调。 */
+    static void applyClassicSelection(QApplication *app);
     static QColor paperMuted();
 
     /* 浅底（纸面）还是深底。状态色、按钮角色、文字角色和图标按它取对应的一组颜色。 */

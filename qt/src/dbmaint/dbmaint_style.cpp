@@ -10,7 +10,9 @@
 #include <QLayout>
 #include <QPushButton>
 #include <QTableView>
+#include <QVBoxLayout>
 
+#include "arp/ui/metrics.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/text_role.h"
 #include "arp/ui/widgets.h"
@@ -20,18 +22,7 @@ namespace dbmaint {
 
 int DbMaintStyle::gap()
 {
-    const int height = QFontMetrics(QApplication::font()).height();
-    if (height <= 1) {
-        return 4;
-    }
-    const int space = height / 6;
-    if (space < 2) {
-        return 2;
-    }
-    if (space > 4) {
-        return 4;
-    }
-    return space;
+    return ui::Metrics::gap();
 }
 
 int DbMaintStyle::textWidth(const QString &text)
@@ -44,21 +35,45 @@ int DbMaintStyle::textWidth(const QString &text)
 #endif
 }
 
+QVBoxLayout *DbMaintStyle::page(QWidget *page)
+{
+    QVBoxLayout *layout = new QVBoxLayout(page);
+    const int space = gap();
+    layout->setContentsMargins(space * 3, space * 3, space * 3, space * 3);
+    layout->setSpacing(space * 2);
+    return layout;
+}
+
 void DbMaintStyle::polish(QLayout *layout)
 {
     if (layout == 0) {
         return;
     }
     const int space = gap();
-    layout->setSpacing(space);
-    layout->setContentsMargins(space, space, space, space);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(space * 2);
     QFormLayout *form = qobject_cast<QFormLayout *>(layout);
     if (form != 0) {
-        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setHorizontalSpacing(space * 3);
+        form->setVerticalSpacing(space * 2);
+        form->setRowWrapPolicy(QFormLayout::DontWrapRows);
         form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
         form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
         form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     }
+}
+
+int DbMaintStyle::columnWidth()
+{
+    return textWidth(QString(40, QChar(0x4e2d)));
+}
+
+QWidget *DbMaintStyle::column(QLayout *layout, QWidget *parent)
+{
+    QWidget *box = new QWidget(parent);
+    box->setLayout(layout);
+    box->setMaximumWidth(columnWidth());
+    return box;
 }
 
 void DbMaintStyle::prepareView(QTableView *view)
@@ -115,9 +130,10 @@ QLabel *DbMaintStyle::title(const QString &text, QWidget *parent)
     return label;
 }
 
+/* 说明、结果用 WrapLabel：页在滚动区里，QScrollArea 不按换行后的高度分配，普通的换行标签会被挤扁。 */
 QLabel *DbMaintStyle::hint(const QString &text, QWidget *parent)
 {
-    QLabel *label = new QLabel(text, parent);
+    QLabel *label = new ui::WrapLabel(text, parent);
     ui::TextRoles::apply(label, ui::TextRole::Hint);
     label->setWordWrap(true);
     label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -126,9 +142,10 @@ QLabel *DbMaintStyle::hint(const QString &text, QWidget *parent)
 
 QLabel *DbMaintStyle::result(QWidget *parent)
 {
-    QLabel *label = new QLabel(parent);
+    QLabel *label = new ui::WrapLabel(QString(), parent);
     label->setMargin(gap());
     label->setWordWrap(true);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     return label;
 }

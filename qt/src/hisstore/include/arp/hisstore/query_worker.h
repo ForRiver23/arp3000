@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_QUERY_WORKER_H
 #define ARP_HISSTORE_QUERY_WORKER_H
 
+#include "arp/hisstore/export.h"
+
 #include <QObject>
 #include <QString>
 #include <QtGlobal>
@@ -22,7 +24,7 @@ class HistoryBackend;
  * 工作线程里一个查询能用的东西：历史后端，同一条连接上的配置库（用给定后端时为空指针），
  * 以及这个查询是否已被新的查询取代（长查询在分桶的 BucketSink 里看它，提前停下）。
  */
-class QueryContext {
+class ARP_HISSTORE_QUERY_EXPORT QueryContext {
 public:
     QueryContext(HistoryBackend *backend, arp::db::Database *database, quint64 ticket,
                  const std::atomic<quint64> *latest);
@@ -55,7 +57,7 @@ private:
  * 连接配置经一个只在工作线程里存在片刻的临时配置文件交给 arp_db（Database 只能从配置文件装载），
  * 文件里没有口令，装载后即删。
  */
-class QueryWorker : public QObject {
+class ARP_HISSTORE_QUERY_EXPORT QueryWorker : public QObject {
     Q_OBJECT
 
 public:

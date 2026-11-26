@@ -11,6 +11,8 @@
 #ifndef ARP_DB_SQL_DIALECT_H
 #define ARP_DB_SQL_DIALECT_H
 
+#include "arp/db/export.h"
+
 #include <QDate>
 #include <QDateTime>
 #include <QString>
@@ -22,7 +24,7 @@ struct DbValue;
 
 namespace db {
 
-class SqlDialect {
+class ARP_DB_EXPORT SqlDialect {
 public:
     enum class Kind { Sqlite, Oracle, Dameng, MySql, Unknown };
 

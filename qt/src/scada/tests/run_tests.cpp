@@ -143,6 +143,31 @@ void testDigitalChange()
     CHECK(hidden.valueChanged);
     CHECK(hidden.cos.isEmpty());
     CHECK(runtime.digital(7).REALVALUE == yx_value::Close);
+
+    RtDigital reversed;
+    reversed.YXSIGNALID = 10;
+    reversed.TYPE = 0;
+    reversed.PROPERTY = signal_property::Reverse;
+    runtime.setDigital(reversed);
+    DigitalSample revSample;
+    revSample.hasValue = true;
+    revSample.REALVALUE = yx_value::Open;
+    revSample.timeMs = 6000;
+    runtime.applyDigital(10, revSample);
+    CHECK(runtime.digital(10).REALVALUE == yx_value::Close);
+    revSample.REALVALUE = yx_value::Close;
+    revSample.timeMs = 7000;
+    DigitalUpdateResult revChanged = runtime.applyDigital(10, revSample);
+    CHECK(revChanged.valueChanged && runtime.digital(10).REALVALUE == yx_value::Open);
+    CHECK(revChanged.cos.size() == 1 && revChanged.cos.at(0).OLDVALUE == yx_value::Close
+          && revChanged.cos.at(0).NEWVALUE == yx_value::Open);
+    // 人工置数不反转，按置入原值落断面。
+    revSample.hasStatus = true;
+    revSample.STATUS = quality::Substituted;
+    revSample.REALVALUE = yx_value::Close;
+    revSample.timeMs = 8000;
+    runtime.applyDigital(10, revSample);
+    CHECK(runtime.digital(10).REALVALUE == yx_value::Close);
 }
 
 void testDigitalDebounceAndAlways()
@@ -250,6 +275,7 @@ void testAnalogLimit()
 
     RtAnalog low = row;
     low.YCSIGNALID = 12;
+    low.ALARMAVAILBLE = analog_alarm_mask::Bottom;
     low.ALARMTOP = 0;
     low.ALARMTOPDEATH = 0;
     low.ALARMBOTTOM = 10;
@@ -260,6 +286,22 @@ void testAnalogLimit()
     AnalogUpdateResult bottom = runtime.applyAnalog(12, sample);
     CHECK(bottom.limits.size() == 1);
     CHECK(bottom.limits.at(0).BREAKLIMITTYPE == break_limit::Bottom);
+
+    // 5 位独立掩码：0.0 作为下限时，只要 Bottom 位开启仍触发越下限；未开 Top 位时超上限不告警。
+    RtAnalog zeroBottom;
+    zeroBottom.YCSIGNALID = 15;
+    zeroBottom.ALARMAVAILBLE = analog_alarm_mask::Bottom;
+    zeroBottom.ALARMTOP = 50;
+    zeroBottom.ALARMBOTTOM = 0.0;
+    zeroBottom.ALARMBOTTOMDEATH = 0.0;
+    runtime.setAnalog(zeroBottom);
+    sample.REALVALUE = 80;
+    sample.timeMs = 5100;
+    CHECK(runtime.applyAnalog(15, sample).limits.isEmpty());
+    sample.REALVALUE = -1.0;
+    sample.timeMs = 5200;
+    AnalogUpdateResult zb = runtime.applyAnalog(15, sample);
+    CHECK(zb.limits.size() == 1 && zb.limits.at(0).BREAKLIMITTYPE == break_limit::Bottom);
 
     RtAnalog off = row;
     off.YCSIGNALID = 13;
@@ -274,6 +316,7 @@ void testAnalogLimit()
 
     RtAnalog hihi = row;
     hihi.YCSIGNALID = 14;
+    hihi.ALARMAVAILBLE = analog_alarm_mask::Top | analog_alarm_mask::HiTop;
     hihi.ALARMHITOP = 120;
     hihi.ALARMHITOPDEATH = 5;
     runtime.setAnalog(hihi);
@@ -292,7 +335,7 @@ void testAnalogDelayChangeAndQuality()
     runtime.setNowMs(5000);
     RtAnalog row;
     row.YCSIGNALID = 21;
-    row.ALARMAVAILBLE = 1;
+    row.ALARMAVAILBLE = analog_alarm_mask::Top | analog_alarm_mask::Change;
     row.ALARMTOP = 100;
     row.ALARMDELAYTIMER = 10;
     row.ALARMCHANGEVALUE = 5;

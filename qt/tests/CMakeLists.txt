@@ -22,6 +22,7 @@ if(ARP_BUILD_TESTS)
     target_link_libraries(arp_system_check PRIVATE
         arp_launcher_engine
         arp_core
+        arp_core_runtime
         arp_rtdb
         arp_db
         arp_front_test_support
@@ -29,14 +30,14 @@ if(ARP_BUILD_TESTS)
         Qt5::Network
     )
     arp_target_defaults(arp_system_check EXTRA_WARNINGS -Wpedantic)
-    add_dependencies(arp_system_check arp_rtdbmng arp_front arp_hisstore arp_scada arp_db_sqlite)
+    add_dependencies(arp_system_check arp_service arp_mod_rtdbmng arp_mod_front arp_mod_hisstore arp_mod_scada arp_db_sqlite)
 
     add_test(NAME system_flow
         COMMAND arp_system_check
-            $<TARGET_FILE:arp_rtdbmng>
-            $<TARGET_FILE:arp_front>
-            $<TARGET_FILE:arp_hisstore>
-            $<TARGET_FILE:arp_scada>
+            $<TARGET_FILE:arp_mod_rtdbmng>
+            $<TARGET_FILE:arp_mod_front>
+            $<TARGET_FILE:arp_mod_hisstore>
+            $<TARGET_FILE:arp_mod_scada>
             $<TARGET_FILE:arp_db_sqlite>
             ${ARP_SYSTEM_SCHEMA}
             ${ARP_SYSTEM_ROOT}/src/operate/tests/synthetic_fixture.sql

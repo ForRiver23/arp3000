@@ -3,6 +3,8 @@
 
 #include "arp/front/port_config.h"
 
+#include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QtGlobal>
 
 namespace arp {
@@ -27,9 +29,21 @@ const qint64 kDispatchAnalogShortFloat = 0;
 const qint64 kDispatchAnalogNormalized = 1;
 const qint64 kDispatchAnalogScaled = 2;
 
-// 归一化的满码值：满度值对应的码值。CFGHOST 有满码值列 FULLSCALE，CFGDIAODU 没有，
-// 按国内调度常用的 32767。
+// 归一化的缺省满码值：CFGHOST.FULLSCALE 未填或不大于 0 时取 32767。
 const int kDispatchFullCode = 32767;
+
+// CFGHOST.NETPORTPARAM 解析结果：逗号分隔的
+// 「上位机数量n(1..6), 端口号, 主站1_A网IP[, 主站1_B网IP], ..., 网关A[, 网关B]」。
+struct HostNetParam {
+    int masterCount;
+    int listenPort;
+    QStringList allowedIps;
+
+    HostNetParam() : masterCount(0), listenPort(0) {}
+};
+
+// 解析 CFGHOST.NETPORTPARAM，提取合法的上位机 IP 白名单与可选监听端口。空串或格式非法返回 false。
+bool parseHostNetPortParam(const QString& text, HostNetParam* out);
 
 AnalogForm dispatchAnalogFormOf(qint64 sigSubType);
 
@@ -44,8 +58,9 @@ double dispatchScaleFactorOf(double scale);
 // 转发表的 YCPTORCT、YCOFF 不再换算。overflow 为真表示超出范围、已截到边界（品质置 OV）；
 // 工程值不是有限数时调用方按无效上送。
 
-// 归一化：码值 = 工程值 / 满度值 × 满码值，四舍五入。满度值不大于 0 时按 1。
-qint16 dispatchNormalizedOf(double value, double fullScale, bool* overflow);
+// 归一化：码值 = 工程值 / 满度值 × 满码值，四舍五入。满度值不大于 0 时按 1；fullCode 不大于 0 时按 32767。
+qint16 dispatchNormalizedOf(double value, double fullScale, bool* overflow,
+                            int fullCode = kDispatchFullCode);
 // 标度化：码值 = 工程值 × 系数，四舍五入。
 qint16 dispatchScaledOf(double value, double factor, bool* overflow);
 // 短浮点：超出 float 范围的截到 float 的最大值。

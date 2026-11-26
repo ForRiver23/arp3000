@@ -260,6 +260,95 @@ void checkExcel(Engine *engine)
     expect(hint.kind == Value::Kind::Error && hint.message.contains(QStringLiteral("ISERROR")),
            QStringLiteral("IFERROR 提示用 ISERROR：") + hint.message);
     engine->release(unsupported);
+
+    /* 扩展 Excel 97 函数与文字结果模式（报表公式模式）。 */
+    Engine textEngine;
+    textEngine.setAllowTextResult(true);
+    auto evalExcel = [&textEngine](const QString &formula, const QVector<Value> &c = QVector<Value>(),
+                                   const QVector<QVector<Value> > &r = QVector<QVector<Value> >()) -> Value {
+        QString err;
+        const int h = textEngine.compileExcel(formula, nullptr, &err);
+        if (h == 0) {
+            return Value::makeError(err);
+        }
+        const Value v = textEngine.execute(h, c, r);
+        textEngine.release(h);
+        return v;
+    };
+    const Value condText = evalExcel(QStringLiteral("=IF(A1>50, \"超限\", \"正常\")"),
+                                     QVector<Value>() << Value::makeNumber(60.0));
+    expect(condText.isText() && condText.text == QStringLiteral("超限"),
+           QStringLiteral("IF 返回中文文字：%1").arg(condText.text));
+    const Value pctText = evalExcel(QStringLiteral("=\"合格率:\" & TEXT(0.956, \"0.0%\")"));
+    expect(pctText.isText() && pctText.text == QStringLiteral("合格率:95.6%"),
+           QStringLiteral("TEXT 百分比与 & 拼接：%1").arg(pctText.text));
+    const Value utf8Mid = evalExcel(QStringLiteral("=MID(\"变电站母线\", 2, 2)"));
+    expect(utf8Mid.isText() && utf8Mid.text == QStringLiteral("电站"),
+           QStringLiteral("MID 正确按 UTF-8 字符切分：%1").arg(utf8Mid.text));
+    expect(std::fabs(evalExcel(QStringLiteral("=LEN(\"变电站\")")).number - 3.0) < 1e-9,
+           QStringLiteral("LEN 按 UTF-8 字符计数"));
+    expect(std::fabs(evalExcel(QStringLiteral("=50%+TRUE")).number - 1.5) < 1e-9,
+           QStringLiteral("百分号后缀与 TRUE 常量"));
+    expect(std::fabs(evalExcel(QStringLiteral("=ISNUMBER(A1)"),
+                               QVector<Value>() << Value::makeMissing())
+                         .number)
+               < 1e-9,
+           QStringLiteral("ISNUMBER 对缺数返回 0"));
+    expect(std::fabs(evalExcel(QStringLiteral("=ERROR.TYPE(1/0)")).number - 2.0) < 1e-9,
+           QStringLiteral("ERROR.TYPE(#DIV/0!) 为 2"));
+    expect(std::fabs(evalExcel(QStringLiteral("=ROUNDUP(1.21,1)+ROUNDDOWN(1.29,1)+TRUNC(2.675,2)+INT(-2.3)"))
+                         .number
+                     - (1.3 + 1.2 + 2.67 - 3.0))
+               < 1e-9,
+           QStringLiteral("ROUNDUP/ROUNDDOWN/TRUNC/INT 正确"));
+    expect(std::fabs(evalExcel(QStringLiteral("=CEILING(4.2,0.5)+FLOOR(4.7,0.5)+EVEN(1.5)+ODD(2)")).number
+                     - (4.5 + 4.5 + 2.0 + 3.0))
+               < 1e-9,
+           QStringLiteral("CEILING/FLOOR/EVEN/ODD 正确"));
+    expect(std::fabs(evalExcel(QStringLiteral("=LOG(8,2)+LOG10(100)+LN(EXP(2))+FACT(5)+COMBIN(5,2)")).number
+                     - (3.0 + 2.0 + 2.0 + 120.0 + 10.0))
+               < 1e-9,
+           QStringLiteral("对数与组合函数正确"));
+    expect(std::fabs(evalExcel(QStringLiteral("=DEGREES(ATAN2(1,1))")).number - 45.0) < 1e-9,
+           QStringLiteral("Excel ATAN2(x,y) 与 DEGREES 正确"));
+
+    QVector<QVector<Value> > statRanges;
+    statRanges << (QVector<Value>() << Value::makeNumber(10.0) << Value::makeNumber(60.0)
+                                    << Value::makeNumber(80.0) << Value::makeMissing());
+    expect(std::fabs(evalExcel(QStringLiteral("=COUNTIF(A1:A4, \">50\")"), QVector<Value>(), statRanges).number - 2.0)
+               < 1e-9,
+           QStringLiteral("COUNTIF 条件计数"));
+    expect(std::fabs(evalExcel(QStringLiteral("=SUMIF(A1:A4, \">50\")"), QVector<Value>(), statRanges).number - 140.0)
+               < 1e-9,
+           QStringLiteral("SUMIF 条件求和"));
+    expect(std::fabs(evalExcel(QStringLiteral("=SUBTOTAL(9, A1:A3)"), QVector<Value>(),
+                               QVector<QVector<Value> >()
+                                   << (QVector<Value>() << Value::makeNumber(1.0) << Value::makeNumber(2.0)
+                                                        << Value::makeNumber(3.0)))
+                         .number
+                     - 6.0)
+               < 1e-9,
+           QStringLiteral("SUBTOTAL(9, ...) 求和"));
+
+    /* VLOOKUP / INDEX / MATCH（2x2 区域） */
+    QVector<QVector<Value> > lookupRanges;
+    lookupRanges << (QVector<Value>() << Value::makeText(QStringLiteral("甲")) << Value::makeNumber(100.0)
+                                      << Value::makeText(QStringLiteral("乙")) << Value::makeNumber(200.0));
+    expect(std::fabs(evalExcel(QStringLiteral("=VLOOKUP(\"乙\", A1:B2, 2, 0)"), QVector<Value>(), lookupRanges).number
+                     - 200.0)
+               < 1e-9,
+           QStringLiteral("VLOOKUP 精确查找"));
+    expect(std::fabs(evalExcel(QStringLiteral("=INDEX(A1:B2, 1, 2)"), QVector<Value>(), lookupRanges).number - 100.0)
+               < 1e-9,
+           QStringLiteral("INDEX 二维索引"));
+    expect(std::fabs(evalExcel(QStringLiteral("=MATCH(\"乙\", A1:A2, 0)"), QVector<Value>(),
+                               QVector<QVector<Value> >()
+                                   << (QVector<Value>() << Value::makeText(QStringLiteral("甲"))
+                                                        << Value::makeText(QStringLiteral("乙"))))
+                         .number
+                     - 2.0)
+               < 1e-9,
+           QStringLiteral("MATCH 精确匹配"));
 }
 
 void checkPrograms(Engine *engine)

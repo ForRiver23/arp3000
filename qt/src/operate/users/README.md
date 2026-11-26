@@ -37,6 +37,15 @@ NULL 的权限列按 0 处理，组不存在（`LEFT JOIN` 没有对上）时组
 
 `users()` 只列出有口令、并且至少有一项权限的用户，按 `PERSONID` 升序。`passwordRequired` 恒为真。
 
+## 登录与注销记录
+
+`recordLogin` / `recordLogout`（底层 `writeLoginLog`）在同一事务内同步写入现有两张审计表（按 `SqlDialect` 适配 SQLite / MySQL / Oracle / 达梦日期格式）：
+
+- `USERLOGINFO`：`LOGID` 递增、`USERID` 取 `CFGSYSUSER.PERSONID`、`USERNAME`（UTF-8 截断在 50 字节内）、`LOGTIME`、`LOGSTATUS`（`1` 登录、`0` 注销）。
+- `HTUSERLOG`：`LOCALID` 递增、`REMOTEID = 0`、`USERNAME`、`STARTTIME`、`LOGTYPE`（`1` 登录、`0` 注销）、`LOGTYPENAME`（`登录` / `注销` / `超时注销`）。
+
+`authenticate()` 本身不写日志，避免五防操作票监护人/操作人口令复核产生虚假登录记录；由客户端（`arp_client` 任务栏登录/注销/超时/退出）及独立本地登录的组态/维护工具（`arp_studio` / `arp_maint`）在会话切换时显式调用。
+
 ## 自检
 
-夹具是合成的：四个组（维护、操作、监视、停用）、五个用户（含一个库里没有口令的用户），口令都是测试值。核对各角色映射、口令错误、用户不存在、停用、空口令、列表内容，以及错误信息不带口令。
+夹具是合成的：四个组（维护、操作、监视、停用）、五个用户（含一个库里没有口令的用户），口令都是测试值。核对各角色映射、口令错误、用户不存在、停用、空口令、列表内容、错误信息不带口令，以及 `recordLogin` / `recordLogout` 写入 `USERLOGINFO` 与 `HTUSERLOG` 的列值和序号。

@@ -3,6 +3,7 @@
 
 #include "arp/acquire/front_tables.h"
 #include "arp/acquire/history_tables.h"
+#include "arp/acquire/iec61850_tables.h"
 #include "sysinfo_types.h"
 #include "arp/model/primary_equipment.h"
 #include "arp/model/signal_calc.h"
@@ -119,12 +120,20 @@ TableSpec<arp::SYMBOLFILEINFO> symbolFileInfoSpec();
 TableSpec<arp::SYMBOLGRPINFO> symbolGrpInfoSpec();
 TableSpec<arp::SYMBOLGRPPOLICYINFO> symbolGrpPolicyInfoSpec();
 TableSpec<arp::SIGNDATA> signDataSpec();
+TableSpec<arp::acquire::CFGHOST> hostSpec();
 TableSpec<arp::acquire::CFGDIAODU> dispatchSpec();
 TableSpec<arp::acquire::CFGDIAODUSIG> dispatchSignalSpec();
 TableSpec<arp::acquire::YCDDSCOPEMODEL> dispatchScopeModelSpec();
 TableSpec<arp::RTCALCULATION> rtCalculationSpec();
 TableSpec<arp::STDVALUNIT> stdValUnitSpec();
 TableSpec<arp::FUNCTABLE> funcTableSpec();
+TableSpec<arp::CFGUNITMODEL> cfgUnitModelSpec();
+TableSpec<arp::acquire::LDTABLE61850> ldTable61850Spec();
+TableSpec<arp::acquire::RCBTABLE61850> rcbTable61850Spec();
+TableSpec<arp::acquire::GOCBTABLE61850> gocbTable61850Spec();
+TableSpec<arp::acquire::SGCBTABLE61850> sgcbTable61850Spec();
+TableSpec<arp::acquire::VARASSOCTABLE61850> varAssocTable61850Spec();
+TableSpec<arp::acquire::SOEASSOCTABLE61850> soeAssocTable61850Spec();
 
 } // namespace config
 } // namespace arp

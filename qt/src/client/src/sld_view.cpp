@@ -419,6 +419,10 @@ QPoint SldView::viewPosOf(const QString &elementId) const {
 
 void SldView::setManualAllowed(bool allowed) { m_manualAllowed = allowed; }
 
+void SldView::setCurrentValueLookup(const std::function<bool(const QString &, double *)> &lookup) {
+    m_currentValue = lookup;
+}
+
 void SldView::setManualNoteLookup(
     const std::function<QString(const arp::canvas::ElementInfo &)> &lookup) {
     m_manualNoteLookup = lookup;
@@ -472,15 +476,20 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
         bool ok = false;
         double value = 0.0;
         const QString title = tr("人工置数");
+        // 缺省填现在的值（与点表页的人工置数一致）：直接回车不会把点置成 0 或「合」。
+        double current = 0.0;
+        const bool known = m_currentValue && m_currentValue(elementId, &current);
         if (analog) {
-            value =
-                QInputDialog::getDouble(this, title, tr("置数值："), 0.0, -1.0e9, 1.0e9, 3, &ok);
+            value = QInputDialog::getDouble(this, title, tr("置数值："), known ? current : 0.0, -1.0e9,
+                                            1.0e9, 3, &ok);
         } else {
             const QStringList choices = QStringList()
                                         << tr("0（分 / 复归）") << tr("1（合 / 动作）")
                                         << tr("2（不定）") << tr("3（无效）");
-            const QString picked =
-                QInputDialog::getItem(this, title, tr("置数值："), choices, 1, false, &ok);
+            const int now = known ? qRound(current) : 0;
+            const QString picked = QInputDialog::getItem(this, title, tr("置数值："), choices,
+                                                         now >= 0 && now < choices.size() ? now : 0,
+                                                         false, &ok);
             value = choices.indexOf(picked);
         }
         if (ok) {

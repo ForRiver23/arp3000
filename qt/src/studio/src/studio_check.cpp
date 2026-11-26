@@ -1,6 +1,7 @@
 #include "studio_check.h"
 
 #include "arp/canvas/analog_text.h"
+#include "arp/commcfg/register_studio.h"
 #include "arp/ui/symbol_colors.h"
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_scene_data.h"
@@ -23,17 +24,29 @@
 #include "arp/studio/param_form.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/record_grid.h"
+#include "record_model.h"
 #include "arp/studio/record_page.h"
 #include "arp/studio/schema.h"
+#include "arp/studio/seq_in_node.h"
+#include "arp/studio/studio_validator.h"
 #include "arp/ui/session_publisher.h"
+#include "bay_actions.h"
 #include "database_pages.h"
+#include "field_rules.h"
 #include "arp/studio/studio_app.h"
 #include "studio_modules.h"
 #include "arp/studio/studio_window.h"
 #include "synthetic_fixture.h"
+#include "overview_model.h"
+#include "overview_page.h"
 #include "unit_model.h"
+#include "unit_page.h"
 
+#include <QAbstractItemDelegate>
 #include <QAbstractItemModel>
+#include <QItemSelection>
+#include <QMetaProperty>
+#include <QStyleOptionViewItem>
 #include <QAction>
 #include <QAbstractButton>
 #include <QRegularExpression>
@@ -91,6 +104,7 @@
 #include <QUndoStack>
 
 #include <functional>
+#include <memory>
 #include <typeinfo>
 
 // QtWidgets 导出的快捷键分派（QTest 按键就是先调它）：自检用它模拟真按键。
@@ -149,9 +163,13 @@ QString sampleKey(const QString &prefix) {
     if (prefix == QLatin1String("db.sys")) {
         return QStringLiteral("db.sys:client");
     }
+    // 通讯节点页按逻辑通讯节点（NODEALIAID）开：示例前置主备共用逻辑号 10。
+    if (prefix == QLatin1String("comm.node")) {
+        return QStringLiteral("comm.node:10");
+    }
     if (prefix.startsWith(QLatin1String("seq.tickets")) || prefix == QLatin1String("seq.groups") ||
         prefix == QLatin1String("db.models") || prefix == QLatin1String("db.network") ||
-        prefix.startsWith(QLatin1String("maint."))) {
+        prefix == QLatin1String("db.sites") || prefix.startsWith(QLatin1String("maint."))) {
         return prefix;
     }
     return prefix + QStringLiteral(":1");
@@ -398,7 +416,7 @@ void checkSaveAndLocate(StudioApp *app, StudioWindow *window) {
         }
     }
     expect(!analogKey.isEmpty(), QStringLiteral("装置 1 下有遥测"));
-    window->openPage(QStringLiteral("db.site:1"));
+    window->openPage(QStringLiteral("db.sites"));
     app->context()->report(MessageLevel::Warning, QStringLiteral("自检"), QStringLiteral("定位到装置 1 的遥测"),
                            QStringLiteral("db.unit:1"), QStringLiteral("RTANALOG:") + analogKey);
     expect(window->activateMessage(app->messages()->rowCount() - 1), QStringLiteral("信息输出双击打开出处"));
@@ -573,18 +591,24 @@ void checkTemplates(StudioApp *app) {
            QStringLiteral("导入 ICD 模板成功：") + error);
     const int icdRow = app->store()->findRow(QStringLiteral("CFGUNITMODEL"),
                                              QStringLiteral("UNITMODELID"), icdModelId);
-    expect(icdRow >= 0 &&
-               app->store()->cell(QStringLiteral("CFGUNITMODEL"), icdRow, QStringLiteral("UNITMODELNAME")) ==
-                   QLatin1String("ARP_SYN_ICD") &&
-               app->store()->cell(QStringLiteral("CFGUNITMODEL"), icdRow, QStringLiteral("SERVERNAME61850")) ==
-                   QLatin1String("S1"),
-           QStringLiteral("TEMPLATE 名称回退到 IED type，站控层 AP 优先选带报告的 S1"));
+    expect(
+        icdRow >= 0 &&
+            app->store()->cell(QStringLiteral("CFGUNITMODEL"), icdRow,
+                               QStringLiteral("UNITMODELNAME")) == QLatin1String("ARP_SYN_ICD") &&
+            app->store()->cell(QStringLiteral("CFGUNITMODEL"), icdRow,
+                               QStringLiteral("UNITTYPE")) == QLatin1String("6") &&
+            app->store()->cell(QStringLiteral("CFGUNITMODEL"), icdRow,
+                               QStringLiteral("SERVERNAME61850")) == QLatin1String("TEMPLATE"),
+        QStringLiteral("TEMPLATE 名称回退到 IED type，UNITTYPE=6，SERVERNAME61850 为 IED 名"));
     expect(!importUnitModel(app->context(), icdPath, nullptr, &error),
            QStringLiteral("同名 ICD 模板重复导入被拒"));
+    error.clear();
     QVector<RecordRow> icdPoints;
     expect(app->store()->loadModelPoints(QStringLiteral("ARP_SYN_ICD"), &icdPoints, &error) &&
-               icdPoints.size() == 14,
-           QStringLiteral("ICD 模板点表读回 14 个点（WYE 展开 3 相 + 非数据集遥控/定值/铭牌）：") + error);
+               icdPoints.size() == 17,
+           QStringLiteral("ICD 模板点表读回 17 个点（WYE 展开 3 相 + LPHD.PhyNam 4 项 + "
+                          "非数据集遥控/定值/铭牌）：") +
+               error);
     const QVector<ModelPointKind> kinds = modelPointKinds();
     int classifiedKinds = 0;
     for (int k = 0; k < kinds.size(); ++k) {
@@ -592,23 +616,31 @@ void checkTemplates(StudioApp *app) {
             ++classifiedKinds;
         }
     }
-    expect(classifiedKinds == 10,
-           QStringLiteral("ICD 点表分到 10 个对应页签（遥测/遥信/遥控/遥脉/事件/保护测量值/软压板/定值/录波/装置信息）"));
+    expect(classifiedKinds == 7,
+           QStringLiteral(
+               "ICD 点表分到 7 个对应页签（五遥配置/事件/保护测量值/软压板/定值/录波/装置信息）"));
     const TableDef &ptDef = unitModelPointTable();
     bool foundPhaseA = false;
     bool foundPhaseC = false;
     bool foundGooseYx = false;
     bool foundSettingNoDs = false;
     bool foundCtrlNoDs = false;
+    bool foundSoftSwitchYx = false;
     for (int i = 0; i < icdPoints.size(); ++i) {
         const RecordRow &r = icdPoints.at(i);
         if (r.value(ptDef.indexOf(QStringLiteral("YCPROPERTYNAME"))) == QStringLiteral("A相电压") &&
             r.value(ptDef.indexOf(QStringLiteral("YCSADDR61850"))) == QLatin1String("YC_A") &&
-            r.value(ptDef.indexOf(QStringLiteral("YCLEVEL61850"))) == QLatin1String("cVal$mag$f") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCLEVEL61850"))) ==
+                QLatin1String("1,0,1,1,1,1") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCMMSDATATYPE61850"))) == QLatin1String("3") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCDATASETNAME61850"))) ==
+                QLatin1String("TEMPLATEMEAS/LLN0$dsAin") &&
             r.value(ptDef.indexOf(QStringLiteral("YCSCALE"))) == QLatin1String("0.01") &&
             r.value(ptDef.indexOf(QStringLiteral("YCMAXVALUE"))) == QLatin1String("120") &&
-            r.value(ptDef.indexOf(QStringLiteral("YCEXTINFO"))).contains(QStringLiteral("死区=500")) &&
-            r.value(ptDef.indexOf(QStringLiteral("YCEXTINFO"))).contains(QStringLiteral("偏移=0.5"))) {
+            r.value(ptDef.indexOf(QStringLiteral("YCEXTINFO")))
+                .contains(QStringLiteral("死区=500")) &&
+            r.value(ptDef.indexOf(QStringLiteral("YCEXTINFO")))
+                .contains(QStringLiteral("偏移=0.5"))) {
             foundPhaseA = true;
         }
         if (r.value(ptDef.indexOf(QStringLiteral("YCPROPERTYNAME"))) == QStringLiteral("C相电压") &&
@@ -616,24 +648,40 @@ void checkTemplates(StudioApp *app) {
             foundPhaseC = true;
         }
         if (r.value(ptDef.indexOf(QStringLiteral("YXTYPE"))) == QStringLiteral("断路器合位") &&
-            r.value(ptDef.indexOf(QStringLiteral("YXDATASETNAME61850"))) == QLatin1String("dsDin") &&
-            r.value(ptDef.indexOf(QStringLiteral("YXGOOSEDATASETNAME"))) == QLatin1String("dsGOOSE") &&
-            r.value(ptDef.indexOf(QStringLiteral("YXSOEQLEVEL61850"))) == QLatin1String("q")) {
+            r.value(ptDef.indexOf(QStringLiteral("YXDATASETNAME61850"))) ==
+                QLatin1String("TEMPLATEMEAS/LLN0$dsDin") &&
+            r.value(ptDef.indexOf(QStringLiteral("YXGOOSEDATASETNAME"))) ==
+                QLatin1String("TEMPLATEGOOSE/LLN0$dsGOOSE") &&
+            r.value(ptDef.indexOf(QStringLiteral("YXLEVEL61850"))) == QLatin1String("1,0,1") &&
+            r.value(ptDef.indexOf(QStringLiteral("YXSOEQLEVEL61850"))) == QLatin1String("1,0,2") &&
+            r.value(ptDef.indexOf(QStringLiteral("YXSOETLEVEL61850"))) == QLatin1String("1,0,3")) {
             foundGooseYx = true;
         }
+        if (r.value(ptDef.indexOf(QStringLiteral("YXTYPE"))) == QStringLiteral("过流保护软压板") &&
+            r.value(ptDef.indexOf(QStringLiteral("SOFTSWITCHNAME"))) ==
+                QStringLiteral("过流保护软压板")) {
+            foundSoftSwitchYx = true;
+        }
         if (r.value(ptDef.indexOf(QStringLiteral("DEFTYPENAME"))) == QStringLiteral("越限定值") &&
-            r.value(ptDef.indexOf(QStringLiteral("DEFSADDR61850"))) == QLatin1String("SG02")) {
+            r.value(ptDef.indexOf(QStringLiteral("DEFSADDR61850"))) == QLatin1String("SG02") &&
+            r.value(ptDef.indexOf(QStringLiteral("DEFDATASETNAME61850"))).isEmpty()) {
             foundSettingNoDs = true;
         }
-        if (r.value(ptDef.indexOf(QStringLiteral("YKTYPE"))) == QStringLiteral("复归")) {
+        if (r.value(ptDef.indexOf(QStringLiteral("YKTYPE"))) == QStringLiteral("复归") &&
+            r.value(ptDef.indexOf(QStringLiteral("YKMMSVARNAME61850"))) ==
+                QLatin1String("TEMPLATEMEAS/LLN0$CO$LEDRs$Oper$ctlVal")) {
             foundCtrlNoDs = true;
         }
     }
-    expect(foundPhaseA && foundPhaseC && foundGooseYx && foundSettingNoDs && foundCtrlNoDs,
-           QStringLiteral("WYE 分相、GOOSE/Report 分离、非数据集定值与遥控均准确解析"));
+    expect(
+        foundPhaseA && foundPhaseC && foundGooseYx && foundSettingNoDs && foundCtrlNoDs &&
+            foundSoftSwitchYx,
+        QStringLiteral(
+            "WYE 分相数值层级、GOOSE/Report 分离、软压板进遥信、非数据集定值与叶子遥控均准确解析"));
     int replacedCount = 0;
-    expect(replaceUnitModelPointsFromFile(app->context(), icdModelId, icdPath, &replacedCount, &error) &&
-               replacedCount == 14,
+    expect(replaceUnitModelPointsFromFile(app->context(), icdModelId, icdPath, &replacedCount,
+                                          &error) &&
+               replacedCount == 17,
            QStringLiteral("用 ICD 文件替换已有模板点表：") + error);
     const QList<GeneratedPoints> icdGen = generateUnitPoints(app->store(), icdPoints, unit);
     int icdYc = 0;
@@ -642,6 +690,7 @@ void checkTemplates(StudioApp *app) {
     int icdYm = 0;
     QString firstYxName;
     QString firstYkName;
+    QString firstYmMms;
     bool analogScaleDbMapped = false;
     for (int i = 0; i < icdGen.size(); ++i) {
         if (icdGen.at(i).table == QLatin1String("RTANALOG")) {
@@ -666,12 +715,16 @@ void checkTemplates(StudioApp *app) {
                 findTable(QStringLiteral("RTCONTROL"))->indexOf(QStringLiteral("CTRLSIGNALNAME")));
         } else if (icdGen.at(i).table == QLatin1String("RTPOWER")) {
             icdYm = icdGen.at(i).rows.size();
+            firstYmMms = icdGen.at(i).rows.first().value(
+                findTable(QStringLiteral("RTPOWER"))->indexOf(QStringLiteral("MMSVARNAME")));
         }
     }
-    expect(icdYc == 3 && icdYx == 1 && icdYk == 1 && icdYm == 1 && analogScaleDbMapped &&
+    expect(icdYc == 3 && icdYx == 2 && icdYk == 1 && icdYm == 1 && analogScaleDbMapped &&
                firstYxName.contains(QStringLiteral("断路器合位")) &&
-               firstYkName.contains(QStringLiteral("复归")),
-           QStringLiteral("ICD 模板生成 3 分相遥测(含系数/偏移/死区/限值/单位) 1 遥信 1 遥控 1 遥脉且保留中文信号名"));
+               firstYkName.contains(QStringLiteral("复归")) &&
+               firstYmMms == QLatin1String("TEMPLATEMEAS/MMTR1$ST$TotWh$actVal"),
+           QStringLiteral(
+               "ICD 模板生成 3 分相遥测 2 遥信(含软压板) 1 遥控 1 遥脉(含 BCR actVal MMSVARNAME)"));
     if (icdRow >= 0) {
         app->store()->removeRow(QStringLiteral("CFGUNITMODEL"), icdRow, &error);
     }
@@ -750,57 +803,463 @@ QByteArray icdRulesXml() {
         "</SCL>\n");
 }
 
-/* 模板点表里 MMS 变量名为 mmsVar 的那一行的 column 列；没有这一行时为空。 */
+/* 模板点表里任意 MMS 变量名列等于 mmsVar 的那一行的 column 列；没有这一行时为空。 */
 QString icdCell(const IcdUnitModel &model, const QString &mmsVar, const char *column) {
     const TableDef &def = unitModelPointTable();
-    for (int i = 0; i < model.varAssocs.size() && i < model.points.size(); ++i) {
-        if (model.varAssocs.at(i).mmsVarName == mmsVar) {
-            return model.points.at(i).value(def.indexOf(QLatin1String(column)));
+    static const char *const kVarCols[] = {"YCMMSVARNAME61850",
+                                           "YXMMSVARNAME61850",
+                                           "YKMMSVARNAME61850",
+                                           "YSMMSVARNAME61850",
+                                           "YMEXTINFO",
+                                           "EVENTMMSVARNAME61850",
+                                           "MEASUREMMSVARNAME61850",
+                                           "DEFMMSVARNAME61850",
+                                           "UNITINFOREF61850",
+                                           nullptr};
+    for (int i = 0; i < model.points.size(); ++i) {
+        const RecordRow &r = model.points.at(i);
+        for (int c = 0; kVarCols[c] != nullptr; ++c) {
+            if (r.value(def.indexOf(QLatin1String(kVarCols[c]))) == mmsVar) {
+                return r.value(def.indexOf(QLatin1String(column)));
+            }
         }
     }
     return QString();
 }
 
-/* ICD/CID 解析规则：接入点、描述的取法、四遥分类、可控对象的状态与控制（逐条对应实测发现的偏差）。 */
+/* ICD/CID 解析规则与 4 组综合自检夹具：接入点、描述、四遥分类、叶子路径、数值层级、
+ * 61850 控制块、无 DOI 模板、GB18030/UTF-8 BOM、命名空间属性与多 IED SCD。 */
 void checkIcdParsingRules() {
     IcdUnitModel m;
     QString error;
     expect(readIcdUnitModelBytes(icdRulesXml(), QStringLiteral("rules"), &m, &error),
            QStringLiteral("解析规则用的合成 CID：") + error);
+    const TableDef &ptDef = unitModelPointTable();
     bool otherAp = false;
-    for (int i = 0; i < m.varAssocs.size(); ++i) {
-        otherAp = otherAp || !m.varAssocs.at(i).mmsVarName.startsWith(QLatin1String("ARPCHKMEAS/"));
+    static const char *const kRefCols[] = {"YCMMSVARNAME61850",
+                                           "YXMMSVARNAME61850",
+                                           "YKMMSVARNAME61850",
+                                           "YSMMSVARNAME61850",
+                                           "DEFMMSVARNAME61850",
+                                           "UNITINFOREF61850",
+                                           nullptr};
+    for (int i = 0; i < m.points.size(); ++i) {
+        for (int c = 0; kRefCols[c] != nullptr; ++c) {
+            const QString ref = m.points.at(i).value(ptDef.indexOf(QLatin1String(kRefCols[c])));
+            if (!ref.isEmpty() && !ref.startsWith(QLatin1String("ARPCHKMEAS/"))) {
+                otherAp = true;
+            }
+        }
     }
     expect(m.logicalDevices == QStringList(QStringLiteral("ARPCHKMEAS")) && !otherAp,
            QStringLiteral("只取 MMS 服务端（S1）的逻辑设备，GOOSE、采样值接入点下的 LD 不进点表"));
+    expect(m.rcbs.size() == 2 && m.gocbs.size() == 1 &&
+               m.gocbs.first().gocbName == QLatin1String("ARPCHKPIGO/LLN0$GO$gocb1"),
+           QStringLiteral("提取 RCB 与跨 AP 的 GOCB 控制块"));
     const QString ld = QStringLiteral("ARPCHKMEAS/");
-    expect(icdCell(m, ld + QStringLiteral("LLN0$DC$Mod"), "UNITINFONAME61850") == QStringLiteral("模式") &&
-               icdCell(m, ld + QStringLiteral("SIML1$MX$TotHyd"), "YCPROPERTYNAME") == QStringLiteral("总烃") &&
-               icdCell(m, ld + QStringLiteral("LLN0$ST$FuncEna1"), "SOFTSWITCHNAME") == QStringLiteral("功能压板1") &&
-               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind1"), "YXTYPE") == QLatin1String("TWJ"),
-           QStringLiteral("描述：跳过重复对象名和占位词，实例上的英文缩写优先于模板里的通用名"));
-    expect(icdCell(m, ld + QStringLiteral("MMXU1$MX$PhV$phsA"), "YCPROPERTYNAME") == QStringLiteral("保护相电压 Ua1") &&
-               icdCell(m, ld + QStringLiteral("MMXU2$MX$PhV$phsA"), "YCPROPERTYNAME") == QStringLiteral("Ua幅值"),
+    expect(icdCell(m, ld + QStringLiteral("LLN0$DC$Mod$dU"), "UNITINFONAME61850") ==
+                   QStringLiteral("模式") &&
+               icdCell(m, ld + QStringLiteral("SIML1$MX$TotHyd$mag$f"), "YCPROPERTYNAME") ==
+                   QStringLiteral("总烃") &&
+               icdCell(m, ld + QStringLiteral("LLN0$ST$FuncEna1$stVal"), "SOFTSWITCHNAME") ==
+                   QStringLiteral("功能压板1") &&
+               icdCell(m, ld + QStringLiteral("LLN0$ST$FuncEna1$stVal"), "YXTYPE") ==
+                   QStringLiteral("功能压板1") &&
+               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind1$stVal"), "YXTYPE") ==
+                   QLatin1String("TWJ"),
+           QStringLiteral("描述：跳过占位词，软压板状态同时写入遥信与软压板列"));
+    expect(icdCell(m, ld + QStringLiteral("MMXU1$MX$PhV$phsA$cVal$mag$f"), "YCPROPERTYNAME") ==
+                   QStringLiteral("保护相电压 Ua1") &&
+               icdCell(m, ld + QStringLiteral("MMXU2$MX$PhV$phsA$cVal$mag$f"), "YCPROPERTYNAME") ==
+                   QStringLiteral("Ua幅值"),
            QStringLiteral("分相描述：对象的中文描述接相别标签，没有时取幅值上的中文描述"));
-    expect(icdCell(m, ld + QStringLiteral("SIML1$ST$GasAlm"), "YXLEVEL61850") == QLatin1String("stVal") &&
-               !icdCell(m, ld + QStringLiteral("ZBAT1$ST$CellAlm"), "YXTYPE").isEmpty() &&
-               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind2"), "YXTYPE") == QStringLiteral("检修硬压板") &&
-               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind3"), "YXTYPE") == QStringLiteral("软压板错"),
-           QStringLiteral("测量类 LN 里的告警、开入和告警数据集里的压板状态归遥信"));
-    expect(!icdCell(m, ld + QStringLiteral("PTRC1$ST$TrStrp"), "SOFTSWITCHNAME").isEmpty() &&
-               icdCell(m, ld + QStringLiteral("PTOC1$SG$Enable"), "DEFTYPENAME") == QStringLiteral("过流投入"),
-           QStringLiteral("status-only 的出口压板归软压板，定值组里的投退归定值"));
-    QString controlLevel;
-    for (int i = 0; i < m.varAssocs.size(); ++i) {
-        if (m.varAssocs.at(i).mmsVarName == ld + QStringLiteral("CSWI1$CO$Pos")) {
-            controlLevel = m.varAssocs.at(i).mmsLevel;
-        }
+    expect(icdCell(m, ld + QStringLiteral("SIML1$ST$GasAlm$stVal"), "YXLEVEL61850") ==
+                   QLatin1String("2,0,1") &&
+               !icdCell(m, ld + QStringLiteral("ZBAT1$ST$CellAlm$stVal"), "YXTYPE").isEmpty() &&
+               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind2$stVal"), "YXTYPE") ==
+                   QStringLiteral("检修硬压板") &&
+               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind3$stVal"), "YXTYPE") ==
+                   QStringLiteral("软压板错"),
+           QStringLiteral(
+               "测量类 LN 里的告警、开入和告警数据集里的压板状态归遥信并按 FCDA 序号编层级"));
+    expect(!icdCell(m, ld + QStringLiteral("PTRC1$ST$TrStrp$stVal"), "SOFTSWITCHNAME").isEmpty() &&
+               !icdCell(m, ld + QStringLiteral("PTRC1$ST$TrStrp$stVal"), "YXTYPE").isEmpty() &&
+               icdCell(m, ld + QStringLiteral("PTOC1$SG$Enable$setVal"), "DEFTYPENAME") ==
+                   QStringLiteral("过流投入"),
+           QStringLiteral("status-only 的出口压板同时写遥信与软压板，定值组里的投退归定值"));
+    expect(icdCell(m, ld + QStringLiteral("CSWI1$ST$Pos$stVal"), "YXDATASETNAME61850") ==
+                   QLatin1String("ARPCHKMEAS/LLN0$dsDin") &&
+               icdCell(m, ld + QStringLiteral("CSWI1$ST$Pos$stVal"), "YXLEVEL61850") ==
+                   QLatin1String("3,0,1") &&
+               icdCell(m, ld + QStringLiteral("CSWI1$ST$Pos$stVal"), "YXPROPERTY") ==
+                   QLatin1String("1") &&
+               icdCell(m, ld + QStringLiteral("CSWI1$ST$Pos$stVal"), "YXMMSDATATYPE61850") ==
+                   QLatin1String("16") &&
+               icdCell(m, ld + QStringLiteral("CSWI1$CO$Pos$Oper$ctlVal"), "YKTYPE") ==
+                   QStringLiteral("断路器位置"),
+           QStringLiteral("报告里的 DPC 可控对象：遥信为双点(YXPROPERTY=1, Dbpos=16)，遥控为 CO "
+                          "叶子 Oper$ctlVal"));
+
+    /* 夹具 1：标准六统一保护 CID（双网 Communication、BRCB max=4/SGCB/GOCB、mag+ang 双叶子、
+     * 软压板 ST+CO、ACD 方向事件 9 级层级、SBOw、ATCC/BSC 虚拟急停、Ed.1 APC、INC
+     * 遥设、LPHD.PhyNam）。 */
+    const QByteArray fullCid(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
+        " <Communication>\n"
+        "  <SubNetwork name=\"NetA\" type=\"8-MMS\">\n"
+        "   <ConnectedAP iedName=\"PROT_SYN\" apName=\"S1\"><Address>"
+        "    <P type=\"IP\">192.0.2.11</P><P type=\"IP-SUBNET\">255.255.255.0</P><P "
+        "type=\"MMS-Port\">102</P>"
+        "   </Address></ConnectedAP>\n"
+        "  </SubNetwork>\n"
+        "  <SubNetwork name=\"NetB\" type=\"8-MMS\">\n"
+        "   <ConnectedAP iedName=\"PROT_SYN\" apName=\"S1\"><Address>"
+        "    <P type=\"IP\">198.51.100.11</P><P type=\"IP-SUBNET\">255.255.255.0</P><P "
+        "type=\"MMS-Port\">102</P>"
+        "   </Address></ConnectedAP>\n"
+        "  </SubNetwork>\n"
+        " </Communication>\n"
+        " <IED name=\"PROT_SYN\" manufacturer=\"合成保护厂家\">\n"
+        "  <AccessPoint name=\"S1\"><Server>\n"
+        "   <LDevice inst=\"PROT\">\n"
+        "    <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
+        "     <DataSet name=\"dsAin\">\n"
+        "      <FCDA ldInst=\"PROT\" lnClass=\"MMXU\" lnInst=\"1\" doName=\"PhV\" fc=\"MX\"/>\n"
+        "     </DataSet>\n"
+        "     <DataSet name=\"dsDin\">\n"
+        "      <FCDA ldInst=\"PROT\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"IndDps\" fc=\"ST\"/>\n"
+        "      <FCDA ldInst=\"PROT\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"IndIns\" fc=\"ST\"/>\n"
+        "     </DataSet>\n"
+        "     <DataSet name=\"dsRelayEna\">\n"
+        "      <FCDA ldInst=\"PROT\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"EnaDiff\" fc=\"ST\"/>\n"
+        "     </DataSet>\n"
+        "     <DataSet name=\"dsTripInfo\">\n"
+        "      <FCDA ldInst=\"PROT\" lnClass=\"PTOC\" lnInst=\"1\" doName=\"Str\" fc=\"ST\"/>\n"
+        "     </DataSet>\n"
+        "     <DataSet name=\"dsYM\">\n"
+        "      <FCDA ldInst=\"PROT\" lnClass=\"MMTR\" lnInst=\"1\" doName=\"TotWh\" fc=\"ST\"/>\n"
+        "     </DataSet>\n"
+        "     <DataSet name=\"dsSetting\">\n"
+        "      <FCDA ldInst=\"PROT\" lnClass=\"PTOC\" lnInst=\"1\" doName=\"StrVal\" fc=\"SG\"/>\n"
+        "      <FCDA ldInst=\"PROT\" lnClass=\"PTOC\" lnInst=\"1\" doName=\"EnaCtl\" fc=\"SG\"/>\n"
+        "     </DataSet>\n"
+        "     <ReportControl name=\"brcbDin\" datSet=\"dsDin\" buffered=\"true\"><RptEnabled "
+        "max=\"4\"/></ReportControl>\n"
+        "     <ReportControl name=\"urcbAin\" datSet=\"dsAin\" buffered=\"false\"/>\n"
+        "     <SettingControl numOfSGs=\"8\" actSG=\"1\"/>\n"
+        "     <GSEControl name=\"gocb1\" datSet=\"dsDin\" appID=\"0001\"/>\n"
+        "    </LN0>\n"
+        "    <LN lnClass=\"LPHD\" inst=\"1\" lnType=\"T_LPHD\"/>\n"
+        "    <LN lnClass=\"MMXU\" inst=\"1\" lnType=\"T_MMXU\"><DOI name=\"PhV\" "
+        "desc=\"相电压\"><SDI name=\"phsA\"><DAI name=\"dU\"><Val>Ua</Val></DAI></SDI></DOI></LN>\n"
+        "    <LN lnClass=\"GGIO\" inst=\"1\" lnType=\"T_GGIO\">\n"
+        "     <DOI name=\"IndDps\"><DAI name=\"dU\"><Val>开关双点</Val></DAI></DOI>\n"
+        "     <DOI name=\"IndIns\"><DAI name=\"dU\"><Val>整型状态</Val></DAI></DOI>\n"
+        "     <DOI name=\"EnaDiff\"><DAI name=\"dU\"><Val>差动软压板</Val></DAI></DOI>\n"
+        "    </LN>\n"
+        "    <LN lnClass=\"PTOC\" inst=\"1\" lnType=\"T_PTOC\">\n"
+        "     <DOI name=\"Str\"><DAI name=\"dU\"><Val>过流方向启动</Val></DAI></DOI>\n"
+        "     <DOI name=\"StrVal\"><DAI name=\"dU\"><Val>过流定值</Val></DAI></DOI>\n"
+        "     <DOI name=\"EnaCtl\"><DAI name=\"dU\"><Val>过流控制字</Val></DAI></DOI>\n"
+        "    </LN>\n"
+        "    <LN lnClass=\"MMTR\" inst=\"1\" lnType=\"T_MMTR\"><DOI name=\"TotWh\"><DAI "
+        "name=\"dU\"><Val>有功电度</Val></DAI></DOI></LN>\n"
+        "    <LN lnClass=\"CSWI\" inst=\"1\" lnType=\"T_CSWI\"><DOI name=\"Pos\"><DAI "
+        "name=\"dU\"><Val>断路器控制</Val></DAI></DOI></LN>\n"
+        "    <LN lnClass=\"ATCC\" inst=\"1\" lnType=\"T_ATCC\"><DOI name=\"TapChg\"><DAI "
+        "name=\"dU\"><Val>主变调压</Val></DAI></DOI></LN>\n"
+        "    <LN lnClass=\"GAPC\" inst=\"1\" lnType=\"T_GAPC\">\n"
+        "     <DOI name=\"Apc1\"><DAI name=\"dU\"><Val>有功设点</Val></DAI></DOI>\n"
+        "     <DOI name=\"Inc1\"><DAI name=\"dU\"><Val>整型设点</Val></DAI></DOI>\n"
+        "    </LN>\n"
+        "   </LDevice>\n"
+        "  </Server></AccessPoint>\n"
+        " </IED>\n"
+        " <DataTypeTemplates>\n"
+        "  <LNodeType id=\"T_LLN0\" lnClass=\"LLN0\"/>\n"
+        "  <LNodeType id=\"T_LPHD\" lnClass=\"LPHD\"><DO name=\"PhyNam\" "
+        "type=\"DO_DPL\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_MMXU\" lnClass=\"MMXU\"><DO name=\"PhV\" "
+        "type=\"DO_WYE\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_GGIO\" lnClass=\"GGIO\"><DO name=\"IndDps\" type=\"DO_DPS\"/><DO "
+        "name=\"IndIns\" type=\"DO_INS\"/><DO name=\"EnaDiff\" type=\"DO_SPC_SBO\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_PTOC\" lnClass=\"PTOC\"><DO name=\"Str\" type=\"DO_ACD\"/><DO "
+        "name=\"StrVal\" type=\"DO_ASG\"/><DO name=\"EnaCtl\" type=\"DO_SPG\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_MMTR\" lnClass=\"MMTR\"><DO name=\"TotWh\" "
+        "type=\"DO_BCR\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_CSWI\" lnClass=\"CSWI\"><DO name=\"Pos\" "
+        "type=\"DO_DPC_SBO\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_ATCC\" lnClass=\"ATCC\"><DO name=\"TapChg\" "
+        "type=\"DO_BSC\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_GAPC\" lnClass=\"GAPC\"><DO name=\"Apc1\" type=\"DO_APC_ED1\"/><DO "
+        "name=\"Inc1\" type=\"DO_INC\"/></LNodeType>\n"
+        "  <DOType id=\"DO_DPL\" cdc=\"DPL\"><DA name=\"vendor\" fc=\"DC\" "
+        "bType=\"VisString255\"/><DA name=\"hwRev\" fc=\"DC\" bType=\"VisString255\"/><DA "
+        "name=\"swRev\" fc=\"DC\" bType=\"VisString255\"/><DA name=\"serNum\" fc=\"DC\" "
+        "bType=\"VisString255\"/></DOType>\n"
+        "  <DOType id=\"DO_WYE\" cdc=\"WYE\"><SDO name=\"phsA\" type=\"DO_CMV_MA\"/></DOType>\n"
+        "  <DOType id=\"DO_CMV_MA\" cdc=\"CMV\"><DA name=\"cVal\" fc=\"MX\" bType=\"Struct\" "
+        "type=\"DA_VEC\"/><DA name=\"q\" fc=\"MX\" bType=\"Quality\"/></DOType>\n"
+        "  <DOType id=\"DO_DPS\" cdc=\"DPS\"><DA name=\"stVal\" fc=\"ST\" bType=\"Dbpos\"/><DA "
+        "name=\"q\" fc=\"ST\" bType=\"Quality\"/><DA name=\"t\" fc=\"ST\" "
+        "bType=\"Timestamp\"/></DOType>\n"
+        "  <DOType id=\"DO_INS\" cdc=\"INS\"><DA name=\"stVal\" fc=\"ST\" bType=\"INT32\"/><DA "
+        "name=\"q\" fc=\"ST\" bType=\"Quality\"/></DOType>\n"
+        "  <DOType id=\"DO_SPC_SBO\" cdc=\"SPC\"><DA name=\"stVal\" fc=\"ST\" "
+        "bType=\"BOOLEAN\"/><DA name=\"q\" fc=\"ST\" bType=\"Quality\"/><DA name=\"t\" fc=\"ST\" "
+        "bType=\"Timestamp\"/><DA name=\"SBOw\" fc=\"CO\" bType=\"Struct\" "
+        "type=\"DA_CTL_B\"/></DOType>\n"
+        "  <DOType id=\"DO_DPC_SBO\" cdc=\"DPC\"><DA name=\"stVal\" fc=\"ST\" bType=\"Dbpos\"/><DA "
+        "name=\"SBOw\" fc=\"CO\" bType=\"Struct\" type=\"DA_CTL_B\"/></DOType>\n"
+        "  <DOType id=\"DO_BSC\" cdc=\"BSC\"><DA name=\"valWTr\" fc=\"ST\" bType=\"Struct\"/><DA "
+        "name=\"Oper\" fc=\"CO\" bType=\"Struct\" type=\"DA_CTL_T\"/></DOType>\n"
+        "  <DOType id=\"DO_APC_ED1\" cdc=\"APC\"><DA name=\"SBOw\" fc=\"CO\" bType=\"Struct\" "
+        "type=\"DA_APC_SBO\"/></DOType>\n"
+        "  <DOType id=\"DO_INC\" cdc=\"INC\"><DA name=\"Oper\" fc=\"CO\" bType=\"Struct\" "
+        "type=\"DA_CTL_I\"/></DOType>\n"
+        "  <DOType id=\"DO_ACD\" cdc=\"ACD\"><DA name=\"general\" fc=\"ST\" bType=\"BOOLEAN\"/><DA "
+        "name=\"phsA\" fc=\"ST\" bType=\"BOOLEAN\"/><DA name=\"dirPhsA\" fc=\"ST\" "
+        "bType=\"Enum\"/><DA name=\"q\" fc=\"ST\" bType=\"Quality\"/><DA name=\"t\" fc=\"ST\" "
+        "bType=\"Timestamp\"/></DOType>\n"
+        "  <DOType id=\"DO_BCR\" cdc=\"BCR\"><DA name=\"actVal\" fc=\"ST\" "
+        "bType=\"INT64\"/></DOType>\n"
+        "  <DOType id=\"DO_ASG\" cdc=\"ASG\"><DA name=\"setMag\" fc=\"SG\" bType=\"Struct\" "
+        "type=\"DA_AV\"/></DOType>\n"
+        "  <DOType id=\"DO_SPG\" cdc=\"SPG\"><DA name=\"setVal\" fc=\"SG\" "
+        "bType=\"BOOLEAN\"/></DOType>\n"
+        "  <DAType id=\"DA_AV\"><BDA name=\"f\" bType=\"FLOAT32\"/></DAType>\n"
+        "  <DAType id=\"DA_VEC\"><BDA name=\"mag\" bType=\"Struct\" type=\"DA_AV\"/><BDA "
+        "name=\"ang\" bType=\"Struct\" type=\"DA_AV\"/></DAType>\n"
+        "  <DAType id=\"DA_CTL_B\"><BDA name=\"ctlVal\" bType=\"BOOLEAN\"/></DAType>\n"
+        "  <DAType id=\"DA_CTL_T\"><BDA name=\"ctlVal\" bType=\"Tcmd\"/></DAType>\n"
+        "  <DAType id=\"DA_CTL_I\"><BDA name=\"ctlVal\" bType=\"INT32\"/></DAType>\n"
+        "  <DAType id=\"DA_APC_SBO\"><BDA name=\"setMag\" bType=\"Struct\" "
+        "type=\"DA_AV\"/></DAType>\n"
+        " </DataTypeTemplates>\n"
+        "</SCL>\n");
+    IcdUnitModel m1;
+    expect(readIcdUnitModelBytes(fullCid, QStringLiteral("full"), &m1, &error),
+           QStringLiteral("解析标准六统一保护 CID：") + error);
+    const QString p1 = QStringLiteral("PROT_SYNPROT/");
+    expect(m1.network.doubleNet && m1.network.ipA == QLatin1String("192.0.2.11") &&
+               m1.network.ipB == QLatin1String("198.51.100.11") && m1.network.portA == 102,
+           QStringLiteral("解析双网 Communication 参数"));
+    expect(m1.rcbs.size() == 5 &&
+               m1.rcbs.first().rcbName == QLatin1String("PROT_SYNPROT/LLN0$BR$brcbDin01") &&
+               m1.rcbs.at(3).rcbName == QLatin1String("PROT_SYNPROT/LLN0$BR$brcbDin04") &&
+               m1.rcbs.at(4).rcbName == QLatin1String("PROT_SYNPROT/LLN0$RP$urcbAin01") &&
+               m1.sgcbs.size() == 1 &&
+               m1.sgcbs.first().sgcbName == QLatin1String("PROT_SYNPROT/LLN0$SP$SGCB") &&
+               m1.gocbs.size() == 1 && m1.gocbs.first().appId == QLatin1String("0001"),
+           QStringLiteral("解析 RCB(BR 01..04 + RP 01) / SGCB / GOCB 控制块"));
+    expect(icdCell(m1, p1 + QStringLiteral("MMXU1$MX$PhV$phsA$cVal$mag$f"), "YCLEVEL61850") ==
+                   QLatin1String("1,0,1,1,1,1") &&
+               icdCell(m1, p1 + QStringLiteral("MMXU1$MX$PhV$phsA$cVal$ang$f"), "YCLEVEL61850") ==
+                   QLatin1String("1,0,1,1,2,1"),
+           QStringLiteral("同相幅值与相角双叶子不冲突且层级精确"));
+    expect(icdCell(m1, p1 + QStringLiteral("GGIO1$ST$IndDps$stVal"), "YXPROPERTY") ==
+                   QLatin1String("1") &&
+               icdCell(m1, p1 + QStringLiteral("GGIO1$ST$IndIns$stVal"), "YXPROPERTY") ==
+                   QLatin1String("2") &&
+               icdCell(m1, p1 + QStringLiteral("GGIO1$ST$IndIns$stVal"), "YXSOETLEVEL61850") ==
+                   QLatin1String("-1") &&
+               icdCell(m1, p1 + QStringLiteral("GGIO1$ST$EnaDiff$stVal"), "YXTYPE") ==
+                   QStringLiteral("差动软压板") &&
+               icdCell(m1, p1 + QStringLiteral("GGIO1$CO$EnaDiff$SBOw$ctlVal"), "YKTYPE") ==
+                   QStringLiteral("差动软压板"),
+           QStringLiteral("DPS/INS 属性与缺失时标填 -1，软压板同时产出遥信与 SBOw 遥控"));
+    expect(icdCell(m1, p1 + QStringLiteral("PTOC1$ST$Str$general"), "EVENTISDIRECTION61850") ==
+                   QLatin1String("1") &&
+               icdCell(m1, p1 + QStringLiteral("PTOC1$ST$Str$general"), "EVENTGENERALLEVEL61850") ==
+                   QLatin1String("1,0,1") &&
+               icdCell(m1, p1 + QStringLiteral("PTOC1$ST$Str$general"), "EVENTPHSALEVEL61850") ==
+                   QLatin1String("1,0,2") &&
+               icdCell(m1, p1 + QStringLiteral("PTOC1$ST$Str$general"), "EVENTPHSBLEVEL61850") ==
+                   QLatin1String("-1") &&
+               icdCell(m1, p1 + QStringLiteral("PTOC1$ST$Str$general"), "EVENTDIRPHSALEVEL61850") ==
+                   QLatin1String("1,0,3") &&
+               icdCell(m1, p1 + QStringLiteral("PTOC1$ST$Str$general"), "EVENTQLEVEL61850") ==
+                   QLatin1String("1,0,4") &&
+               icdCell(m1, p1 + QStringLiteral("PTOC1$ST$Str$general"), "EVENTTLEVEL61850") ==
+                   QLatin1String("1,0,5"),
+           QStringLiteral("ACD 保护事件 9 级数值层级与缺失项 -1 精确"));
+    expect(
+        icdCell(m1, p1 + QStringLiteral("CSWI1$CO$Pos$SBOw$ctlVal"), "YKTYPE") ==
+                QStringLiteral("断路器控制") &&
+            icdCell(m1, p1 + QStringLiteral("ATCC1$CO$TapChg$Oper$ctlVal"), "YKPROPERTY") ==
+                QLatin1String("3") &&
+            icdCell(m1, p1 + QStringLiteral("ATCC1$CO$TapChg$Oper$cStopVal_Ex"), "YKPROPERTY") ==
+                QLatin1String("4") &&
+            icdCell(m1, p1 + QStringLiteral("GAPC1$CO$Apc1$SBOw$setMag$f"), "YSNAME") ==
+                QStringLiteral("有功设点") &&
+            icdCell(m1, p1 + QStringLiteral("GAPC1$CO$Inc1$Oper$ctlVal"), "YSNAME") ==
+                QStringLiteral("整型设点") &&
+            icdCell(m1, p1 + QStringLiteral("PTOC1$SG$StrVal$setMag$f"), "DEFTYPE") ==
+                QLatin1String("1") &&
+            icdCell(m1, p1 + QStringLiteral("PTOC1$SG$EnaCtl$setVal"), "DEFTYPE") ==
+                QLatin1String("2") &&
+            icdCell(m1, p1 + QStringLiteral("MMTR1$ST$TotWh$actVal"), "YMTYPE") ==
+                QStringLiteral("有功电度") &&
+            icdCell(m1, p1 + QStringLiteral("LPHD1$DC$PhyNam$vendor"), "UNITINFONAME61850") ==
+                QStringLiteral("厂家") &&
+            icdCell(m1, p1 + QStringLiteral("LPHD1$DC$PhyNam$serNum"), "UNITINFONAME61850") ==
+                QStringLiteral("版本序列号"),
+        QStringLiteral("SBOw/ATCC虚拟急停/Ed.1 APC/INC遥设/DEFTYPE/BCR actVal/PhyNam 4项全部准确"));
+
+    /* 夹具 2：零 <DOI> 的通用 .icd 模板：依赖 DataTypeTemplates 展开 WYE 三相、CO 遥控与 PhyNam。
+     */
+    const QByteArray bareIcd(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
+        " <IED name=\"TEMPLATE\" type=\"BARE_ICD\">\n"
+        "  <AccessPoint name=\"S1\"><Server><LDevice inst=\"MEAS\">\n"
+        "   <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"TL\">\n"
+        "    <DataSet name=\"dsAin\"><FCDA ldInst=\"MEAS\" lnClass=\"MMXU\" lnInst=\"1\" "
+        "doName=\"PhV\" fc=\"MX\"/></DataSet>\n"
+        "    <ReportControl name=\"brcb1\" datSet=\"dsAin\" buffered=\"true\"/>\n"
+        "   </LN0>\n"
+        "   <LN lnClass=\"LPHD\" inst=\"1\" lnType=\"TP\"/>\n"
+        "   <LN lnClass=\"MMXU\" inst=\"1\" lnType=\"TM\"/>\n"
+        "   <LN lnClass=\"CSWI\" inst=\"1\" lnType=\"TC\"/>\n"
+        "  </LDevice></Server></AccessPoint>\n"
+        " </IED>\n"
+        " <DataTypeTemplates>\n"
+        "  <LNodeType id=\"TL\" lnClass=\"LLN0\"/>\n"
+        "  <LNodeType id=\"TP\" lnClass=\"LPHD\"><DO name=\"PhyNam\" type=\"D_DPL\"/></LNodeType>\n"
+        "  <LNodeType id=\"TM\" lnClass=\"MMXU\"><DO name=\"PhV\" type=\"D_WYE\" "
+        "desc=\"母线电压\"/></LNodeType>\n"
+        "  <LNodeType id=\"TC\" lnClass=\"CSWI\"><DO name=\"Pos\" type=\"D_DPC\" "
+        "desc=\"开关位置\"/></LNodeType>\n"
+        "  <DOType id=\"D_DPL\" cdc=\"DPL\"><DA name=\"vendor\" fc=\"DC\" "
+        "bType=\"VisString255\"/></DOType>\n"
+        "  <DOType id=\"D_WYE\" cdc=\"WYE\"><SDO name=\"phsA\" type=\"D_CMV\"/><SDO name=\"phsB\" "
+        "type=\"D_CMV\"/><SDO name=\"phsC\" type=\"D_CMV\"/></DOType>\n"
+        "  <DOType id=\"D_CMV\" cdc=\"CMV\"><DA name=\"cVal\" fc=\"MX\" "
+        "bType=\"Struct\"/></DOType>\n"
+        "  <DOType id=\"D_DPC\" cdc=\"DPC\"><DA name=\"SBOw\" fc=\"CO\" "
+        "bType=\"Struct\"/></DOType>\n"
+        " </DataTypeTemplates>\n"
+        "</SCL>\n");
+    IcdUnitModel m2;
+    expect(readIcdUnitModelBytes(bareIcd, QStringLiteral("bare"), &m2, &error),
+           QStringLiteral("解析零 DOI 通用 ICD：") + error);
+    expect(
+        !icdCell(m2, QStringLiteral("TEMPLATEMEAS/MMXU1$MX$PhV$phsA$cVal$mag$f"), "YCPROPERTYNAME")
+                .isEmpty() &&
+            !icdCell(m2, QStringLiteral("TEMPLATEMEAS/MMXU1$MX$PhV$phsC$cVal$mag$f"),
+                     "YCPROPERTYNAME")
+                 .isEmpty() &&
+            !icdCell(m2, QStringLiteral("TEMPLATEMEAS/CSWI1$CO$Pos$SBOw$ctlVal"), "YKTYPE")
+                 .isEmpty() &&
+            icdCell(m2, QStringLiteral("TEMPLATEMEAS/LPHD1$DC$PhyNam$vendor"),
+                    "UNITINFONAME61850") == QStringLiteral("厂家"),
+        QStringLiteral("零 DOI 通用 ICD 自动展开 WYE 三相、非数据集 CO 遥控和 LPHD.PhyNam"));
+
+    /* 夹具 3：GB18030 原生字节(Ⅰ段过流～保护) + UTF-8 BOM 伪 GB2312 头 + >255 FCDA 16 位层级拆分。
+     */
+    // GB18030 字节："Ⅰ段过流～保护" = A2 F1 B6 CE B9 FD C1 F7 A1 AB B1 A3 BB A4
+    QByteArray gbXml;
+    gbXml.append(
+        "<?xml version=\"1.0\" encoding=\"GB2312\"?>\n"
+        "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\"><IED name=\"GB_IED\">"
+        "<AccessPoint name=\"S1\"><Server><LDevice inst=\"LD0\"><LN0 lnClass=\"LLN0\" inst=\"\">"
+        "<DataSet name=\"dsDin\">");
+    for (int f = 1; f <= 260; ++f) {
+        gbXml.append("<FCDA ldInst=\"LD0\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind");
+        gbXml.append(QByteArray::number(f));
+        gbXml.append("\" daName=\"stVal\" fc=\"ST\"/>");
     }
-    expect(icdCell(m, ld + QStringLiteral("CSWI1$ST$Pos"), "YXDATASETNAME61850") == QLatin1String("dsDin") &&
-               icdCell(m, ld + QStringLiteral("CSWI1$ST$Pos"), "YXLEVEL61850") == QLatin1String("stVal") &&
-               icdCell(m, ld + QStringLiteral("CSWI1$CO$Pos"), "YKTYPE") == QStringLiteral("断路器位置") &&
-               controlLevel == QLatin1String("Oper$ctlVal"),
-           QStringLiteral("报告里的可控对象：遥信行按数据集读 stVal，遥控行用 CO 的 Oper$ctlVal"));
+    gbXml.append(
+        "</DataSet><ReportControl name=\"b1\" datSet=\"dsDin\" buffered=\"true\"/></LN0>"
+        "<LN lnClass=\"GGIO\" inst=\"1\"><DOI name=\"Ind260\"><DAI name=\"dU\"><Val>");
+    gbXml.append("\xA2\xF1\xB6\xCE\xB9\xFD\xC1\xF7\xA1\xAB\xB1\xA3\xBB\xA4", 14);
+    gbXml.append("</Val></DAI></DOI></LN></LDevice></Server></AccessPoint></IED></SCL>");
+    IcdUnitModel m3;
+    expect(readIcdUnitModelBytes(gbXml, QStringLiteral("gb"), &m3, &error),
+           QStringLiteral("解析 GB18030 + 260 条 FCDA：") + error);
+    expect(icdCell(m3, QStringLiteral("GB_IEDLD0/GGIO1$ST$Ind260$stVal"), "YXTYPE") ==
+                   QStringLiteral("Ⅰ段过流～保护") &&
+               icdCell(m3, QStringLiteral("GB_IEDLD0/GGIO1$ST$Ind260$stVal"), "YXLEVEL61850") ==
+                   QLatin1String("4,1"),
+           QStringLiteral("GB18030 扩展字符无乱码，第 260 条 FCDA 层级精确拆分为 4,1"));
+
+    QByteArray bomFakeGb("\xEF\xBB\xBF", 3);
+    bomFakeGb.append(
+        "<?xml version=\"1.0\" encoding=\"GB2312\"?>\n"
+        "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\"><IED name=\"BOM_IED\">"
+        "<AccessPoint name=\"S1\"><Server><LDevice inst=\"LD0\"><LN0 lnClass=\"LLN0\" inst=\"\">"
+        "<DataSet name=\"dsDin\"><FCDA ldInst=\"LD0\" lnClass=\"GGIO\" lnInst=\"1\" "
+        "doName=\"Ind1\" daName=\"stVal\" fc=\"ST\"/></DataSet>"
+        "<ReportControl name=\"b1\" datSet=\"dsDin\"/></LN0>"
+        "<LN lnClass=\"GGIO\" inst=\"1\"><DOI name=\"Ind1\"><DAI "
+        "name=\"dU\"><Val>UTF8伪声明中文</Val></DAI></DOI></LN>"
+        "</LDevice></Server></AccessPoint></IED></SCL>");
+    IcdUnitModel m3b;
+    expect(readIcdUnitModelBytes(bomFakeGb, QStringLiteral("bom"), &m3b, &error) &&
+               icdCell(m3b, QStringLiteral("BOM_IEDLD0/GGIO1$ST$Ind1$stVal"), "YXTYPE") ==
+                   QStringLiteral("UTF8伪声明中文"),
+           QStringLiteral("UTF-8 BOM 配 GB2312 伪声明无乱码"));
+
+    /* 夹具 4：命名空间前缀 esg:sAddr、2 层嵌套 SDO、50 汉字截断与多 IED SCD（G1 在 S1 前且同名
+     * PROT）。 */
+    const QString long50Cjk = QString(50, QChar(0x7535));  // 50 个「电」字（150 字节）
+    const QByteArray scdXml =
+        QStringLiteral(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<scl:SCL xmlns:scl=\"http://www.iec.ch/61850/2003/SCL\" "
+            "xmlns:esg=\"http://example.invalid/esg\">\n"
+            " <scl:IED name=\"IED_ONE\"><scl:AccessPoint name=\"S1\"><scl:Server><scl:LDevice "
+            "inst=\"LD1\"/></scl:Server></scl:AccessPoint></scl:IED>\n"
+            " <scl:IED name=\"IED_TWO\">\n"
+            "  <scl:AccessPoint name=\"G1\"><scl:Server><scl:LDevice inst=\"PROT\"><scl:LN0 "
+            "lnClass=\"LLN0\" inst=\"\"><scl:GSEControl name=\"g1\" "
+            "datSet=\"dsG\"/></scl:LN0></scl:LDevice></scl:Server></scl:AccessPoint>\n"
+            "  <scl:AccessPoint name=\"S1\"><scl:Server><scl:LDevice inst=\"PROT\">\n"
+            "   <scl:LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T0\">\n"
+            "    <scl:DataSet name=\"dsAin\"><scl:FCDA ldInst=\"PROT\" lnClass=\"MHAI\" "
+            "lnInst=\"1\" doName=\"HA\" fc=\"MX\"/></scl:DataSet>\n"
+            "    <scl:ReportControl name=\"brcb1\" datSet=\"dsAin\" buffered=\"true\"/>\n"
+            "   </scl:LN0>\n"
+            "   <scl:LN lnClass=\"MHAI\" inst=\"1\" lnType=\"TMH\">\n"
+            "    <scl:DOI name=\"HA\"><scl:SDI name=\"phsAHar\"><scl:SDI name=\"h3\"><scl:DAI "
+            "name=\"dU\" "
+            "esg:sAddr=\"101\"><scl:Val>%1</scl:Val></scl:DAI></scl:SDI></scl:SDI></scl:DOI>\n"
+            "   </scl:LN>\n"
+            "  </scl:LDevice></scl:Server></scl:AccessPoint>\n"
+            " </scl:IED>\n"
+            " <scl:IED name=\"IED_THREE\"><scl:AccessPoint name=\"S1\"><scl:Server><scl:LDevice "
+            "inst=\"LD3\"/></scl:Server></scl:AccessPoint></scl:IED>\n"
+            " <scl:DataTypeTemplates>\n"
+            "  <scl:LNodeType id=\"T0\" lnClass=\"LLN0\"/>\n"
+            "  <scl:LNodeType id=\"TMH\" lnClass=\"MHAI\"><scl:DO name=\"HA\" "
+            "type=\"D_HWYE\"/></scl:LNodeType>\n"
+            "  <scl:DOType id=\"D_HWYE\" cdc=\"HWYE\"><scl:SDO name=\"phsAHar\" "
+            "type=\"D_HSEQ\"/></scl:DOType>\n"
+            "  <scl:DOType id=\"D_HSEQ\" cdc=\"HMV\"><scl:SDO name=\"h3\" "
+            "type=\"D_CMV\"/></scl:DOType>\n"
+            "  <scl:DOType id=\"D_CMV\" cdc=\"CMV\"><scl:DA name=\"cVal\" fc=\"MX\" "
+            "bType=\"Struct\"/></scl:DOType>\n"
+            " </scl:DataTypeTemplates>\n"
+            "</scl:SCL>\n")
+            .arg(long50Cjk)
+            .toUtf8();
+    QStringList scdIeds;
+    expect(listSclIeds(scdXml, &scdIeds, &error) && scdIeds.size() == 3 &&
+               scdIeds.at(1) == QLatin1String("IED_TWO"),
+           QStringLiteral("多 IED SCD 列出 3 台装置"));
+    IcdUnitModel m4;
+    expect(readIcdUnitModelBytes(scdXml, QStringLiteral("scd"), &m4, &error,
+                                 QStringLiteral("IED_TWO")),
+           QStringLiteral("按指定 targetIedName 解析 SCD 目标装置：") + error);
+    const QString harRef = QStringLiteral("IED_TWOPROT/MHAI1$MX$HA$phsAHar$h3$cVal$mag$f");
+    const QString clippedName = icdCell(m4, harRef, "YCPROPERTYNAME");
+    expect(m4.logicalDevices == QStringList(QStringLiteral("IED_TWOPROT")) &&
+               icdCell(m4, harRef, "YCSADDR61850") == QLatin1String("101") &&
+               icdCell(m4, harRef, "YCLEVEL61850") == QLatin1String("1,0,1,1,1,1,1") &&
+               !clippedName.isEmpty() && clippedName.toUtf8().size() <= 80,
+           QStringLiteral(
+               "G1 在前不吞 S1 同名 PROT，esg:sAddr、2 层嵌套 SDO 与 UTF-8 字节安全截断全部准确"));
 }
 
 /* 空格分开的一串词。 */
@@ -829,6 +1288,14 @@ QStringList headerNames(QAbstractItemModel *model, int role) {
         names.append(model->headerData(c, Qt::Horizontal, role).toString());
     }
     return names;
+}
+
+QStringList tabTexts(const QTabWidget *tabs) {
+    QStringList texts;
+    for (int i = 0; tabs != nullptr && i < tabs->count(); ++i) {
+        texts.append(tabs->tabText(i));
+    }
+    return texts;
 }
 
 /* 模板页里一类点的表格（kindId 见 modelPointKinds）。 */
@@ -887,10 +1354,17 @@ void checkModelPage(StudioWindow *window, const QString &modelId,
     for (int i = 0; i < page->tabs()->count(); ++i) {
         tabs.append(page->tabs()->tabText(i));
     }
-    // 用户要的十四类里，谐波系数、保留参数在模板点表里没有对应的列，不列。
-    QStringList wanted = words("模板参数 遥测 遥信 遥控 遥调 遥脉 事件 保护测量值 软压板 定值 录波通道");
-    wanted << QStringLiteral("CPU 地址") << QStringLiteral("装置信息");
-    expect(tabs == wanted, key + QStringLiteral(" 的页签：") + tabs.join(QLatin1Char(' ')));
+    // 按 NS3000 模板页的次序（用户 2026-11-25 截图）；谐波系数、保留参数列模板记录上的值。
+    expect(
+        tabs ==
+            words(
+                "模板参数 五遥配置 事件 保护测量值 软压板 定值 录波通道 CPU地址 谐波系数 保留参数 "
+                "装置信息"),
+        key + QStringLiteral(" 的页签：") + tabs.join(QLatin1Char(' ')));
+    QTableView *reserve = page->findChild<QTableView *>(QStringLiteral("grid.modelParams.reserve"));
+    expect(reserve != nullptr && reserve->model()->rowCount() == 5 &&
+               reserve->model()->index(0, 2).data().toString().startsWith(QStringLiteral("0x")),
+           key + QStringLiteral(" 的保留参数页列 RES1～RES5，十六进制"));
     const QVector<ModelPointKind> kinds = modelPointKinds();
     for (int k = 0; k < kinds.size(); ++k) {
         const ModelPointKind &kind = kinds.at(k);
@@ -945,8 +1419,12 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
         expect(sysTitles == words("后台服务器运行参数 后台客户端运行参数 保护工程师站运行参数 五防系统参数"),
                QStringLiteral("系统参数四项顺序正确：") + sysTitles.join(QLatin1Char(' ')));
         expect(NavigatorTree::pageKeyOf(network) == QLatin1String("db.network") &&
-                   network->childCount() == app->store()->rowCount(QStringLiteral("RTNODEINFO")),
-               QStringLiteral("「网络配置」节点打开总览表并列出全部站控层设备"));
+                   network->childCount() == app->store()->rowCount(QStringLiteral("RTNODEINFO")) &&
+                   (network->childCount() == 0 ||
+                    (NavigatorTree::pageKeyOf(network->child(0)) == QLatin1String("db.network") &&
+                     NavigatorTree::objectKeyOf(network->child(0)).startsWith(
+                         QLatin1String("RTNODEINFO:")))),
+               QStringLiteral("「网络配置」照 NS3000 列出各台设备，双击打开总览并选中它（不各建页）"));
     }
 
     RecordPage *wf = qobject_cast<RecordPage *>(window->openPage(QStringLiteral("db.sys:wf")));
@@ -979,31 +1457,41 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
                view->model()->index(0, 9).data(Qt::DisplayRole).toString() == QStringLiteral("未配置"),
            QStringLiteral("网络配置表翻译厂站名、类型与未配置状态"));
 
-    /* 厂站配置下：二次设备配置节点打开 24 列总览表，间隔配置下不再重复挂载二次装置，间隔页也无装置页签。 */
+    /* 厂站配置下：先「间隔配置」（工程上先建间隔、再在间隔里定义装置和
+     * IO），后「二次设备配置」总览；
+     * 间隔下不再重复挂载二次装置，装置清单在间隔页的「二次设备」页签。 */
     QTreeWidgetItem *sites = nav->tree()->topLevelItem(2);
     expect(sites != nullptr && sites->childCount() >= 1, QStringLiteral("「厂站配置」下有厂站"));
     if (sites != nullptr && sites->childCount() >= 1) {
         QTreeWidgetItem *site = sites->child(0);
-        expect(site->childCount() == 2, QStringLiteral("厂站下有「二次设备配置」和「间隔配置」两支"));
+        expect(site->childCount() == 2 && site->child(0)->text(0) == QStringLiteral("二次设备配置") &&
+                   site->child(1)->text(0) == QStringLiteral("间隔配置"),
+               QStringLiteral("厂站下照 NS3000 先「二次设备配置」、后「间隔配置」两支"));
         if (site->childCount() == 2) {
             QTreeWidgetItem *unitsBranch = site->child(0);
             QTreeWidgetItem *baysBranch = site->child(1);
             expect(NavigatorTree::pageKeyOf(unitsBranch) == QLatin1String("db.units:1") &&
                        unitsBranch->childCount() == app->store()->rowCount(QStringLiteral("RTUNITINFO")),
                    QStringLiteral("「二次设备配置」节点打开总览页并列出本站全部装置"));
-            bool bayHasNoUnits = baysBranch->childCount() > 0;
-            for (int i = 0; i < baysBranch->childCount(); ++i) {
-                bayHasNoUnits = bayHasNoUnits && (baysBranch->child(i)->childCount() == 0);
+            int siteBays = 0;
+            for (int r = 0; r < app->store()->rowCount(QStringLiteral("CFGBAY")); ++r) {
+                siteBays += sameKey(app->store()->cell(QStringLiteral("CFGBAY"), r,
+                                                       QStringLiteral("SITEID")),
+                                    QStringLiteral("1"))
+                                ? 1
+                                : 0;
             }
-            expect(bayHasNoUnits, QStringLiteral("「间隔配置」下各间隔不再重复列二次装置"));
+            expect(baysBranch->childCount() == siteBays && siteBays > 0 &&
+                       baysBranch->child(0)->childCount() == 0,
+                   QStringLiteral("「间隔配置」下只列间隔名称，不列一次设备和装置"));
         }
     }
 
-    RecordPage *bayPage = qobject_cast<RecordPage *>(window->openPage(QStringLiteral("db.bay:1")));
-    expect(bayPage != nullptr && bayPage->tabs()->count() == 2 &&
-               bayPage->tabs()->tabText(0) == QStringLiteral("间隔参数") &&
-               bayPage->tabs()->tabText(1) == QStringLiteral("一次设备"),
-           QStringLiteral("间隔页只保留「间隔参数」和「一次设备」，不再显示「间隔内装置」"));
+    RecordPage *unitTabs =
+        qobject_cast<RecordPage *>(window->openPage(QStringLiteral("db.unit:1")));
+    expect(unitTabs != nullptr &&
+               tabTexts(unitTabs->tabs()) == words("装置参数 遥测 遥信 遥控 遥脉 遥设 一次设备"),
+           QStringLiteral("装置页配齐装置参数、五遥点表与一次设备（间隔只建间隔）"));
 
     ConfigPage *unitsPage = window->openPage(QStringLiteral("db.units:1"));
     expect(unitsPage != nullptr && unitsPage->pageTitle() == QStringLiteral("二次设备配置"),
@@ -1019,20 +1507,28 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
                                         "单元模板 所属间隔 主从状态遥信 AB网互为备用 "
                                         "A网IP A网端口 B网IP B网端口 C网IP C网端口 "
                                         "通讯规约 通讯地址 A网通道状态 B网通道状态 C网通道状态 "
-                                        "A网使用遥信 B网使用遥信 C网使用遥信"),
-                   QStringLiteral("二次设备总览表 24 列标题正确：") + unitHeaders.join(QLatin1Char(' ')));
+                                        "A网使用遥信 B网使用遥信 C网使用遥信 录波文件调取方式"),
+                   QStringLiteral("二次设备总览表 25 列标题正确：") +
+                       unitHeaders.join(QLatin1Char(' ')));
             expect(headerNames(unitsView->model(), Qt::ToolTipRole) == unitListColumns(),
-                   QStringLiteral("二次设备总览表 24 列映射列正确"));
+                   QStringLiteral("二次设备总览表 25 列映射列正确"));
             expect(unitsView->verticalHeader()->isVisible() &&
                        !unitsView->horizontalHeader()->stretchLastSection(),
                    QStringLiteral("二次设备总览表显示行号且列宽按内容展开"));
-            expect(unitsView->model()->rowCount() == app->store()->rowCount(QStringLiteral("RTUNITINFO")) &&
-                       unitsView->model()->index(0, 5).data(Qt::DisplayRole).toString() == QStringLiteral("服务器") &&
-                       unitsView->model()->index(0, 6).data(Qt::DisplayRole).toString() == syntheticModelName() &&
-                       unitsView->model()->index(0, 7).data(Qt::DisplayRole).toString() == QStringLiteral("110kV 出线") &&
-                       unitsView->model()->index(0, 9).data(Qt::DisplayRole).toString() == QStringLiteral("否") &&
-                       unitsView->model()->index(0, 16).data(Qt::DisplayRole).toString() == QStringLiteral("未配置") &&
-                       unitsView->model()->index(0, 18).data(Qt::DisplayRole).toString() == QStringLiteral("未配置"),
+            expect(unitsView->model()->rowCount() ==
+                           app->store()->rowCount(QStringLiteral("RTUNITINFO")) &&
+                       unitsView->model()->index(0, 5).data(Qt::DisplayRole).toString() ==
+                           QStringLiteral("示例前置") &&
+                       unitsView->model()->index(0, 6).data(Qt::DisplayRole).toString() ==
+                           syntheticModelName() &&
+                       unitsView->model()->index(0, 7).data(Qt::DisplayRole).toString() ==
+                           QStringLiteral("110kV 出线") &&
+                       unitsView->model()->index(0, 9).data(Qt::DisplayRole).toString() ==
+                           QStringLiteral("否") &&
+                       unitsView->model()->index(0, 16).data(Qt::DisplayRole).toString() ==
+                           QStringLiteral("未配置") &&
+                       unitsView->model()->index(0, 18).data(Qt::DisplayRole).toString() ==
+                           QStringLiteral("未配置"),
                    QStringLiteral("二次设备总览表翻译逻辑节点、模板、间隔、双网、规约与通道遥信"));
             emit unitsView->doubleClicked(unitsView->model()->index(0, 0));
             settle();
@@ -1041,6 +1537,656 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
                    QStringLiteral("双击二次设备总览表一行打开对应装置页"));
         }
     }
+}
+
+/* 自检数据：照 fromRow 那一行（为负时用空行）抄一行，换上新的主键和 values
+ * 里的列，写进缓存。返回新主键。 */
+QString insertCopy(StudioStore *store, const QString &table, int fromRow,
+                   const QHash<QString, QString> &values) {
+    const TableDef *def = findTable(table);
+    RecordRow row = fromRow >= 0 ? store->row(table, fromRow) : store->blankRow(table);
+    const QString id = store->suggestId(table);
+    row[def->indexOf(def->primaryKey)] = id;
+    for (QHash<QString, QString>::const_iterator it = values.constBegin(); it != values.constEnd();
+         ++it) {
+        const int column = def->indexOf(it.key());
+        if (column >= 0) {
+            row[column] = it.value();
+        }
+    }
+    QString error;
+    expect(store->insertRow(table, row, &error),
+           QStringLiteral("自检数据：写入 %1：%2").arg(table, error));
+    return id;
+}
+
+int rowsWhere(const StudioStore *store, const QString &table, const QString &column,
+              const QString &value) {
+    int count = 0;
+    for (int r = 0; r < store->rowCount(table); ++r) {
+        count += sameKey(store->cell(table, r, column), value) ? 1 : 0;
+    }
+    return count;
+}
+
+int firstRowWhere(const StudioStore *store, const QString &table, const QString &column,
+                  const QString &value) {
+    for (int r = 0; r < store->rowCount(table); ++r) {
+        if (sameKey(store->cell(table, r, column), value)) {
+            return r;
+        }
+    }
+    return -1;
+}
+
+/*
+ * 网络配置与通讯节点的分工（用户
+ * 2026-11-25）：网络配置列全部站控层设备；通讯组态只列通讯类节点，主备前置按
+ * 逻辑号合成一项；通讯节点页不含 RTNODEINFO
+ * 的参数表单、没有含糊的「主机」页签；主机转发页叫「主机转发」；通讯树上的端口写
+ * COM、ETH，不重复名字；最后一台、还挂着通讯配置的通讯节点不能删，同逻辑号下的备机能删。
+ */
+void checkNetworkAndCommNodes(StudioApp *app, StudioWindow *window) {
+    StudioStore *store = app->store();
+    ConfigPage *netPage = window->openPage(QStringLiteral("db.network"));
+    QTableView *netView = netPage != nullptr
+                              ? netPage->findChild<QTableView *>(QStringLiteral("grid.RTNODEINFO"))
+                              : nullptr;
+    expect(netView != nullptr &&
+               netView->model()->rowCount() == store->rowCount(QStringLiteral("RTNODEINFO")) &&
+               store->rowCount(QStringLiteral("RTNODEINFO")) == 5,
+           QStringLiteral("网络配置列出全部站控层设备（两台服务器、操作员站、两台前置）"));
+
+    NavigatorTree *nav = window->findChild<NavigatorTree *>(QStringLiteral("nav.comm"));
+    QTreeWidgetItem *root = nav != nullptr ? nav->tree()->topLevelItem(0) : nullptr;
+    expect(root != nullptr && root->childCount() == 1 &&
+               NavigatorTree::pageKeyOf(root->child(0)) == QLatin1String("comm.node:10") &&
+               root->child(0)->text(0) == QStringLiteral("示例前置"),
+           QStringLiteral("通讯组态只列通讯类节点，主备前置按逻辑号 10 合成「示例前置」一项"));
+    QStringList portTexts;
+    if (root != nullptr && root->childCount() > 0) {
+        QTreeWidgetItemIterator it(root->child(0));
+        for (; *it != nullptr; ++it) {
+            if (NavigatorTree::pageKeyOf(*it).startsWith(QLatin1String("comm.port:"))) {
+                portTexts.append((*it)->text(0));
+            }
+        }
+    }
+    expect(portTexts.size() == 2 && portTexts.at(0) == QStringLiteral("COM1 · IEC 103 · 采集") &&
+               portTexts.at(1) == QStringLiteral("ETH2 · IEC 104 · 采集"),
+           QStringLiteral("通讯树上的端口写 COM1、ETH2，不重复名字：") +
+               portTexts.join(QStringLiteral(" | ")));
+
+    ConfigPage *nodePage = window->openPage(QStringLiteral("comm.node:10"));
+    QTabWidget *tabs = nodePage != nullptr
+                           ? nodePage->findChild<QTabWidget *>(QStringLiteral("comm.node.tabs"))
+                           : nullptr;
+    QStringList tabTitles;
+    for (int i = 0; tabs != nullptr && i < tabs->count(); ++i) {
+        tabTitles.append(tabs->tabText(i));
+    }
+    expect(
+        nodePage != nullptr && qobject_cast<RecordPage *>(nodePage) == nullptr &&
+            nodePage->findChildren<ParamForm *>().isEmpty() &&
+            tabTitles == words("关联主机 通讯板卡 对下采集口 对上监控口 对上调度转发 对上主机转发"),
+        QStringLiteral("通讯节点页不改站控层设备，只列对上对下的规约配置：") +
+            tabTitles.join(QLatin1Char(' ')));
+    QTableView *machines =
+        nodePage != nullptr
+            ? nodePage->findChild<QTableView *>(QStringLiteral("comm.node.machines"))
+            : nullptr;
+    QTableView *acquisition =
+        nodePage != nullptr
+            ? nodePage->findChild<QTableView *>(QStringLiteral("comm.node.acquisition"))
+            : nullptr;
+    expect(machines != nullptr && machines->model()->rowCount() == 2 && acquisition != nullptr &&
+               acquisition->model()->rowCount() == 2 &&
+               acquisition->model()->index(0, 1).data().toString() == QStringLiteral("COM"),
+           QStringLiteral("通讯节点页列出两台关联主机和两个对下采集口（类型写 COM）"));
+    expect(window->openPage(QStringLiteral("comm.node:1")) == nullptr,
+           QStringLiteral("服务器的逻辑号打不开通讯节点页（不做兼容兜底）"));
+
+    ConfigPage *hostPage = window->openPage(QStringLiteral("comm.host:1"));
+    expect(hostPage != nullptr && hostPage->pageTitle().startsWith(QStringLiteral("主机转发 ")),
+           QStringLiteral("CFGHOST 的页叫「主机转发」"));
+
+    expect(stationDeviceRemovalBlocker(store, QStringLiteral("5")).isEmpty(),
+           QStringLiteral("同一逻辑号下还有主机时，可以删备用前置"));
+    RecordRow lone = store->row(QStringLiteral("RTNODEINFO"),
+                                store->findRow(QStringLiteral("RTNODEINFO"),
+                                               QStringLiteral("NODEID"), QStringLiteral("4")));
+    expect(stationDeviceRemovalBlocker(store, QStringLiteral("1")).isEmpty(),
+           QStringLiteral("没有通讯配置的服务器可以删"));
+    QString error;
+    store->removeRow(
+        QStringLiteral("RTNODEINFO"),
+        store->findRow(QStringLiteral("RTNODEINFO"), QStringLiteral("NODEID"), QStringLiteral("5")),
+        &error);
+    const QString blocker = stationDeviceRemovalBlocker(store, QStringLiteral("4"));
+    expect(blocker.contains(QStringLiteral("最后一台")) &&
+               blocker.contains(QStringLiteral("通讯板卡")),
+           QStringLiteral("最后一台、还挂着通讯配置的通讯节点不能删：") + blocker);
+    RecordRow backup = lone;
+    const TableDef *nodeDef = findTable(QStringLiteral("RTNODEINFO"));
+    backup[nodeDef->indexOf(QStringLiteral("NODEID"))] = QStringLiteral("5");
+    backup[nodeDef->indexOf(QStringLiteral("NODENAME"))] = QStringLiteral("示例前置 2");
+    backup[nodeDef->indexOf(QStringLiteral("HOSTSLAVEPROP"))] = QStringLiteral("0");
+    expect(store->insertRow(QStringLiteral("RTNODEINFO"), backup, &error),
+           QStringLiteral("放回备用前置：") + error);
+    window->setCloseAnswer(CloseAnswer::Discard);
+    window->closePages(QStringList()
+                           << QStringLiteral("db.network") << QStringLiteral("comm.node:10")
+                           << QStringLiteral("comm.host:1"),
+                       QString());
+    settle();
+}
+
+QString unitCell(const StudioStore *store, const QString &unitId, const char *column) {
+    const int row =
+        firstRowWhere(store, QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), unitId);
+    return row < 0 ? QString()
+                   : store->cell(QStringLiteral("RTUNITINFO"), row, QLatin1String(column));
+}
+
+/* 像用户那样在 index 上改值提交：委托建编辑器、填值、写回（Ctrl/Shift 多选了同一列时一起改）。 */
+void commitCell(QAbstractItemView *view, const QModelIndex &index, const QString &value) {
+    QAbstractItemDelegate *delegate = view->itemDelegate(index);
+    std::unique_ptr<QWidget> editor(
+        delegate->createEditor(view->viewport(), QStyleOptionViewItem(), index));
+    delegate->setEditorData(editor.get(), index);
+    QComboBox *box = qobject_cast<QComboBox *>(editor.get());
+    if (box != nullptr) {
+        box->setCurrentIndex(box->findData(value));
+    } else {
+        editor->metaObject()->userProperty().write(editor.get(), value);
+    }
+    delegate->setModelData(editor.get(), view->model(), index);
+}
+
+/* Ctrl/Shift 多选：选中 column 列的 rows 这几格，当前格是第一格。 */
+void selectCells(QAbstractItemView *view, int column, const QList<int> &rows) {
+    QAbstractItemModel *model = view->model();
+    QItemSelection selection;
+    for (int i = 0; i < rows.size(); ++i) {
+        selection.select(model->index(rows.at(i), column), model->index(rows.at(i), column));
+    }
+    view->selectionModel()->setCurrentIndex(model->index(rows.first(), column),
+                                            QItemSelectionModel::NoUpdate);
+    view->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect);
+}
+
+QStringList columnTexts(QAbstractItemView *view, int column, const QList<int> &rows) {
+    QStringList texts;
+    for (int i = 0; i < rows.size(); ++i) {
+        texts.append(view->model()->index(rows.at(i), column).data(Qt::EditRole).toString());
+    }
+    return texts;
+}
+
+/* 按主键取一行的一列（去掉首尾空白）；没有这一行时为空。 */
+QString cellByKey(const StudioStore *store, const QString &table, const QString &key,
+                  const char *column) {
+    const TableDef *def = findTable(table);
+    const int row = def == nullptr ? -1 : store->findRow(table, def->primaryKey, key);
+    return row < 0 ? QString() : store->cell(table, row, QLatin1String(column)).trimmed();
+}
+
+/* 总览页里一列的序号（按表头的原列名）。 */
+int overviewSection(QTableView *view, const QString &column) {
+    return headerNames(view->model(), Qt::ToolTipRole).indexOf(column);
+}
+
+/* 「间隔配置」只有一个总览表：只列间隔自己的参数，名称、变比这些在表里就地改、Ctrl/Shift
+ * 成批改，保存时一个事务写库；树上不列单个间隔（用户
+ * 2026-11-25「全部的参数应该在间隔配置在总览界面改」）。 */
+void checkBaysOverview(StudioApp *app, StudioWindow *window) {
+    NavigatorTree *nav = window->findChild<NavigatorTree *>(QStringLiteral("nav.database"));
+    QTreeWidgetItem *sites = nav != nullptr ? nav->tree()->topLevelItem(2) : nullptr;
+    QTreeWidgetItem *site = sites != nullptr ? sites->child(0) : nullptr;
+    QTreeWidgetItem *branch = site != nullptr ? site->child(1) : nullptr;
+    expect(branch != nullptr && branch->text(0) == QStringLiteral("间隔配置") &&
+               NavigatorTree::pageKeyOf(branch) == QLatin1String("db.bays:1") &&
+               branch->childCount() > 1,
+           QStringLiteral("「间隔配置」节点打开本站间隔总览页，下面列间隔名称"));
+    if (branch != nullptr && branch->childCount() > 1) {
+        emit nav->tree()->itemActivated(branch->child(1), 0);
+        settle();
+        OverviewPage *opened = dynamic_cast<OverviewPage *>(window->currentPage());
+        expect(opened != nullptr && opened->pageKey() == QLatin1String("db.bays:1") &&
+                   QStringLiteral("CFGBAY:") +
+                           opened->model()->keyAt(opened->view()->currentIndex().row()) ==
+                       NavigatorTree::objectKeyOf(branch->child(1)),
+               QStringLiteral("双击树上的间隔：打开间隔总览并选中这个间隔，不另建页"));
+    }
+    OverviewPage *page =
+        dynamic_cast<OverviewPage *>(window->openPage(QStringLiteral("db.bays:1")));
+    QTableView *view = page != nullptr ? page->view() : nullptr;
+    expect(page != nullptr && page->pageTitle() == QStringLiteral("间隔配置") &&
+               page->pageToolBars().size() == 1 && view != nullptr &&
+               view->objectName() == QLatin1String("grid.CFGBAY"),
+           QStringLiteral("间隔配置总览页有标题、工具条和间隔表"));
+    if (view == nullptr) {
+        return;
+    }
+    checkIconBar(page->pageToolBars().value(0), QStringLiteral("间隔工具条"));
+    const QStringList headers = headerNames(view->model(), Qt::DisplayRole);
+    expect(headers == (QStringList()
+                       << QStringLiteral("间隔名称") << QStringLiteral("间隔ID")
+                       << QStringLiteral("PT 变比") << QStringLiteral("CT 变比")
+                       << QStringLiteral("异常闪烁") << QStringLiteral("开关分闸告警报文")
+                       << QStringLiteral("五防间隔闭锁状态遥信")),
+           QStringLiteral("间隔总览只列间隔自己的参数：") + headers.join(QLatin1Char(' ')));
+    StudioStore *store = app->store();
+    const int bays =
+        rowsWhere(store, QStringLiteral("CFGBAY"), QStringLiteral("SITEID"), QStringLiteral("1"));
+    expect(view->model()->rowCount() == bays && bays >= 2 &&
+               page->statusHint() == QStringLiteral("共 %1 个间隔").arg(bays),
+           QStringLiteral("间隔总览列出本站全部间隔，状态栏写个数：") + page->statusHint());
+    const int name = overviewSection(view, QStringLiteral("BAYNAME"));
+    const int id = overviewSection(view, QStringLiteral("BAYID"));
+    const int pt = overviewSection(view, QStringLiteral("PT"));
+    const int lock = overviewSection(view, QStringLiteral("BAYWFLOCKYXID"));
+    const QString bay0 = view->model()->index(0, id).data().toString();
+    const QString bay1 = view->model()->index(1, id).data().toString();
+    expect((view->model()->flags(view->model()->index(0, name)) & Qt::ItemIsEditable) &&
+               (view->model()->flags(view->model()->index(0, pt)) & Qt::ItemIsEditable) &&
+               !(view->model()->flags(view->model()->index(0, id)) & Qt::ItemIsEditable),
+           QStringLiteral("间隔名称、变比在表里能改，间隔ID 只读"));
+    bool ownBay = true;
+    const QVector<ParamChoice> lockChoices = page->model()->choicesAt(0, lock);
+    for (int i = 1; i < lockChoices.size(); ++i) {
+        ownBay = ownBay && sameKey(cellByKey(store, QStringLiteral("RTDIGITAL"),
+                                             lockChoices.at(i).value, "BAYID"),
+                                   bay0);
+    }
+    expect(lockChoices.size() > 1 && lockChoices.first().value == QLatin1String("-1") && ownBay,
+           QStringLiteral("五防闭锁遥信每行只列本间隔的遥信，第一项是未配置"));
+    const QString ptBefore0 = cellByKey(store, QStringLiteral("CFGBAY"), bay0, "PT");
+    const QString ptBefore1 = cellByKey(store, QStringLiteral("CFGBAY"), bay1, "PT");
+    selectCells(view, pt, QList<int>() << 0 << 1);
+    commitCell(view, view->model()->index(0, pt), QStringLiteral("220"));
+    expect(columnTexts(view, pt, QList<int>() << 0 << 1) == words("220 220") &&
+               page->isModified() && page->undoStack()->count() == 1 &&
+               cellByKey(store, QStringLiteral("CFGBAY"), bay0, "PT") == ptBefore0,
+           QStringLiteral("间隔总览 Ctrl/Shift 选两格改 PT：一起改、一步撤销，保存前库里不变"));
+    const QString name0 = view->model()->index(0, name).data().toString();
+    view->setCurrentIndex(view->model()->index(0, name));
+    page->pasteText(QStringLiteral("\n"));
+    selectCells(view, name, QList<int>() << 1);
+    page->pasteText(name0 + QStringLiteral("\n"));
+    QString error;
+    expect(!page->save(&error) && error.contains(QStringLiteral("重名")),
+           QStringLiteral("两个间隔改成同名时不保存，并说明：") + error);
+    page->undoStack()->undo();
+    expect(page->replaceAll(name0, name0 + QStringLiteral("甲")) == 1 &&
+               view->model()->index(0, name).data().toString() == name0 + QStringLiteral("甲"),
+           QStringLiteral("查找替换改名称列，一步撤销"));
+    page->undoStack()->undo();
+    expect(page->save(&error) && !page->isModified() &&
+               cellByKey(store, QStringLiteral("CFGBAY"), bay0, "PT").toDouble() == 220.0 &&
+               cellByKey(store, QStringLiteral("CFGBAY"), bay1, "PT").toDouble() == 220.0 &&
+               cellByKey(store, QStringLiteral("CFGBAY"), bay0, "BAYNAME") == name0,
+           QStringLiteral("保存间隔总览：两个间隔的 PT 写进库：") + error);
+    selectCells(view, pt, QList<int>() << 0);
+    commitCell(view, view->model()->index(0, pt), ptBefore0);
+    selectCells(view, pt, QList<int>() << 1);
+    commitCell(view, view->model()->index(1, pt), ptBefore1);
+    expect(page->save(&error), QStringLiteral("变比改回原值：") + error);
+    page->focusObject(QStringLiteral("CFGBAY:") + bay1);
+    expect(view->currentIndex().row() == 1 && page->supportsEdit(EditAction::Delete) &&
+               page->supportsEdit(EditAction::Copy),
+           QStringLiteral("间隔总览定位到间隔后可以删除、复制"));
+    window->closePages(QStringList() << QStringLiteral("db.bays:1"), QString());
+    settle();
+}
+
+/* 厂站配置：点「厂站配置」打开厂站总览，名称、类型（电压等级）、供电局名称在表里改（用户
+ * 2026-11-25）。 */
+void checkSitesOverview(StudioApp *app, StudioWindow *window) {
+    NavigatorTree *nav = window->findChild<NavigatorTree *>(QStringLiteral("nav.database"));
+    QTreeWidgetItem *sites = nav != nullptr ? nav->tree()->topLevelItem(2) : nullptr;
+    expect(sites != nullptr && NavigatorTree::pageKeyOf(sites) == QLatin1String("db.sites") &&
+               sites->childCount() > 0 &&
+               NavigatorTree::pageKeyOf(sites->child(0)) == QLatin1String("db.sites"),
+           QStringLiteral("「厂站配置」和厂站节点都打开厂站总览"));
+    OverviewPage *page = dynamic_cast<OverviewPage *>(window->openPage(QStringLiteral("db.sites")));
+    QTableView *view = page != nullptr ? page->view() : nullptr;
+    expect(view != nullptr && headerNames(view->model(), Qt::DisplayRole) ==
+                                  words("厂站名称 厂站ID 厂站类型 供电局名称"),
+           QStringLiteral("厂站总览列厂站名称、厂站ID、厂站类型、供电局名称"));
+    if (view == nullptr) {
+        return;
+    }
+    const int type = overviewSection(view, QStringLiteral("SITETYPE"));
+    const int gdj = overviewSection(view, QStringLiteral("GDJNAME"));
+    expect(view->model()->index(0, type).data().toString() == QStringLiteral("110kV") &&
+               page->model()->choicesAt(0, type).size() ==
+                   app->store()->rowCount(QStringLiteral("STDVOLTAGETYPE")),
+           QStringLiteral("厂站类型显示电压等级，下拉列电压等级表"));
+    const QString before =
+        cellByKey(app->store(), QStringLiteral("CFGSITE"), QStringLiteral("1"), "GDJNAME");
+    selectCells(view, gdj, QList<int>() << 0);
+    commitCell(view, view->model()->index(0, gdj), QStringLiteral("自检供电局"));
+    QString error;
+    expect(page->save(&error) &&
+               cellByKey(app->store(), QStringLiteral("CFGSITE"), QStringLiteral("1"), "GDJNAME") ==
+                   QStringLiteral("自检供电局"),
+           QStringLiteral("厂站总览改供电局名称，保存写库：") + error);
+    selectCells(view, gdj, QList<int>() << 0);
+    commitCell(view, view->model()->index(0, gdj), before);
+    expect(page->save(&error), QStringLiteral("供电局名称改回原值：") + error);
+    window->closePages(QStringList() << QStringLiteral("db.sites"), QString());
+    settle();
+}
+
+/* 网络配置：名称、IP 在总览表里就地改，IP 不合法不保存；状态遥信、逻辑号在右键「修改…」的框里改。
+ */
+void checkNetworkOverviewEdit(StudioApp *app, StudioWindow *window) {
+    OverviewPage *page =
+        dynamic_cast<OverviewPage *>(window->openPage(QStringLiteral("db.network")));
+    QTableView *view = page != nullptr ? page->view() : nullptr;
+    expect(view != nullptr, QStringLiteral("网络配置是总览页"));
+    if (view == nullptr) {
+        return;
+    }
+    const int ip = overviewSection(view, QStringLiteral("NODEIP1"));
+    const int card = overviewSection(view, QStringLiteral("CARD1YXID"));
+    const int alias = overviewSection(view, QStringLiteral("NODEALIAID"));
+    expect((view->model()->flags(view->model()->index(0, ip)) & Qt::ItemIsEditable) &&
+               !(view->model()->flags(view->model()->index(0, card)) & Qt::ItemIsEditable) &&
+               !(view->model()->flags(view->model()->index(0, alias)) & Qt::ItemIsEditable),
+           QStringLiteral("网络配置表里 IP 能改，网卡状态遥信、逻辑ID 只读（在节点配置框里改）"));
+    const QString node = page->model()->keyAt(0);
+    const QString before = cellByKey(app->store(), QStringLiteral("RTNODEINFO"), node, "NODEIP1");
+    selectCells(view, ip, QList<int>() << 0);
+    commitCell(view, view->model()->index(0, ip), QStringLiteral("10.1.2"));
+    QString error;
+    expect(!page->save(&error) && !error.isEmpty(),
+           QStringLiteral("网络配置表里填了不合法的 IP 不保存：") + error);
+    page->undoStack()->undo();
+    selectCells(view, ip, QList<int>() << 0);
+    commitCell(view, view->model()->index(0, ip), QStringLiteral("10.1.2.3"));
+    expect(page->save(&error) && cellByKey(app->store(), QStringLiteral("RTNODEINFO"), node,
+                                           "NODEIP1") == QStringLiteral("10.1.2.3"),
+           QStringLiteral("网络配置表里改 IP，保存写库：") + error);
+    selectCells(view, ip, QList<int>() << 0);
+    commitCell(view, view->model()->index(0, ip), before);
+    expect(page->save(&error), QStringLiteral("IP 改回原值：") + error);
+    window->closePages(QStringList() << QStringLiteral("db.network"), QString());
+    settle();
+}
+
+/* 点表：Ctrl/Shift 选中同一列的几格后改一格，选中的这一列一起改、一步撤销；一个值粘贴到多格都填上。
+ */
+void checkGridBatchEdit(StudioWindow *window) {
+    RecordPage *page = qobject_cast<RecordPage *>(window->openPage(QStringLiteral("db.unit:1")));
+    RecordGrid *grid = nullptr;
+    for (int i = 0; page != nullptr && i < page->grids().size(); ++i) {
+        if (page->grids().at(i)->buffer()->table() == QLatin1String("RTANALOG")) {
+            grid = page->grids().at(i);
+        }
+    }
+    expect(grid != nullptr && grid->view()->model()->rowCount() >= 4,
+           QStringLiteral("装置页有至少 4 个遥测，用来试成批改"));
+    if (grid == nullptr || grid->view()->model()->rowCount() < 4) {
+        return;
+    }
+    QTableView *view = grid->view();
+    const int column = grid->model()->sectionOf(QStringLiteral("STOREPERIOD"));
+    const QList<int> rows = QList<int>() << 0 << 1 << 2;
+    const QStringList before = columnTexts(view, column, rows);
+    const QString fourth = view->model()->index(3, column).data(Qt::EditRole).toString();
+    const int steps = page->undoStack()->count();
+    selectCells(view, column, rows);
+    commitCell(view, view->model()->index(0, column), QStringLiteral("17"));
+    expect(columnTexts(view, column, rows) == words("17 17 17") &&
+               view->model()->index(3, column).data(Qt::EditRole).toString() == fourth &&
+               page->undoStack()->count() == steps + 1,
+           QStringLiteral("点表多选同一列改一格：选中的三格一起改、没选的不动、算一步撤销"));
+    page->undoStack()->undo();
+    expect(columnTexts(view, column, rows) == before, QStringLiteral("撤销一步，三格都回到原值"));
+    selectCells(view, column, rows);
+    grid->pasteText(QStringLiteral("29\n"));
+    expect(columnTexts(view, column, rows) == words("29 29 29") &&
+               page->undoStack()->count() == steps + 1,
+           QStringLiteral("一个值粘贴到选中的多格：都填上，算一步撤销"));
+    page->undoStack()->undo();
+    selectCells(view, column, QList<int>() << 1);
+    commitCell(view, view->model()->index(1, column), QStringLiteral("31"));
+    expect(view->model()->index(1, column).data(Qt::EditRole).toString() == QStringLiteral("31") &&
+               view->model()->index(0, column).data(Qt::EditRole).toString() == before.at(0),
+           QStringLiteral("只选一格时只改这一格"));
+    window->setCloseAnswer(CloseAnswer::Discard);
+    window->closePages(QStringList() << QStringLiteral("db.unit:1"), QString());
+    settle();
+}
+
+/* 二次设备配置总览：Ctrl/Shift
+ * 多选，通讯参数几列就地成批改，所属间隔这类连带别的表的列不能在这里改；
+ * 改动进撤销栈、页标成已修改，保存时一个事务写库（用户 2026-11-25）。 */
+void checkUnitListBatchEdit(StudioApp *app, StudioWindow *window) {
+    ConfigPage *page = window->openPage(QStringLiteral("db.units:1"));
+    QTableView *view = page != nullptr
+                           ? page->findChild<QTableView *>(QStringLiteral("grid.RTUNITINFO"))
+                           : nullptr;
+    expect(view != nullptr && view->model()->rowCount() >= 3 &&
+               view->selectionMode() == QAbstractItemView::ExtendedSelection,
+           QStringLiteral("二次设备配置总览可以 Ctrl/Shift 多选"));
+    if (view == nullptr || view->model()->rowCount() < 3) {
+        return;
+    }
+    const QStringList columns = unitListColumns();
+    const int port = columns.indexOf(QStringLiteral("PORTA"));
+    const int bay = columns.indexOf(QStringLiteral("BAYID"));
+    const int net = columns.indexOf(QStringLiteral("DOUBLENET"));
+    expect((view->model()->flags(view->model()->index(0, port)) & Qt::ItemIsEditable) &&
+               !(view->model()->flags(view->model()->index(0, bay)) & Qt::ItemIsEditable),
+           QStringLiteral("总览里通讯参数能改，所属间隔不能改（在装置页里改，点要跟着移）"));
+    const QList<int> rows = QList<int>() << 0 << 1 << 2;
+    QStringList ids;
+    for (int i = 0; i < rows.size(); ++i) {
+        ids.append(view->model()
+                       ->index(rows.at(i), columns.indexOf(QStringLiteral("UNITID")))
+                       .data(Qt::EditRole)
+                       .toString());
+    }
+    const QStringList before = columnTexts(view, port, rows);
+    selectCells(view, port, rows);
+    commitCell(view, view->model()->index(0, port), QStringLiteral("2404"));
+    selectCells(view, net, rows);
+    commitCell(view, view->model()->index(0, net), QStringLiteral("1"));
+    expect(
+        columnTexts(view, port, rows) == words("2404 2404 2404") &&
+            columnTexts(view, net, rows) == words("1 1 1") && page->isModified() &&
+            page->undoStack()->count() == 2,
+        QStringLiteral("总览多选改 A 网端口、AB 网互为备用：选中的行一起改，两步撤销，页已修改"));
+    const StudioStore *store = app->store();
+    expect(unitCell(store, ids.at(0), "PORTA") == before.at(0), QStringLiteral("没保存前库里不变"));
+    QString error;
+    expect(page->save(&error) && !page->isModified() && page->undoStack()->count() == 0,
+           QStringLiteral("保存总览的修改：") + error);
+    bool written = true;
+    for (int i = 0; i < ids.size(); ++i) {
+        written = written && unitCell(store, ids.at(i), "PORTA") == QLatin1String("2404") &&
+                  unitCell(store, ids.at(i), "DOUBLENET") == QLatin1String("1");
+    }
+    expect(written, QStringLiteral("保存后三台装置的 A 网端口、AB 网互为备用都写进库"));
+    window->setCloseAnswer(CloseAnswer::Discard);
+    window->closePages(QStringList() << QStringLiteral("db.units:1"), QString());
+    settle();
+}
+
+/*
+ * 二次设备与间隔：间隔页有本间隔的装置清单；总览能按名称、间隔筛选、按列排序；装置页的厂站、模板只读、
+ * 所属间隔只列本厂站的；换间隔保存时名下的点一起移过去，新加的点按装置现在的间隔带缺省值；
+ * 装置在别处删掉后，打开的装置页标为已删除、不能保存，也不会写出挂在已删除装置上的点。
+ */
+void checkUnitAndBayRules(StudioApp *app, StudioWindow *window) {
+    StudioStore *store = app->store();
+    QString error;
+    expect(app->login(QStringLiteral("维护"), QString(), &error),
+           QStringLiteral("维护登录：") + error);
+    const QString site = store->cell(QStringLiteral("CFGSITE"), 0, QStringLiteral("SITEID"));
+    QHash<QString, QString> values;
+    values.insert(QStringLiteral("BAYNAME"), QStringLiteral("自检间隔甲"));
+    values.insert(QStringLiteral("SITEID"), site);
+    const QString bayA = insertCopy(store, QStringLiteral("CFGBAY"), -1, values);
+    values.insert(QStringLiteral("BAYNAME"), QStringLiteral("自检间隔乙"));
+    const QString bayB = insertCopy(store, QStringLiteral("CFGBAY"), -1, values);
+    values.clear();
+    values.insert(QStringLiteral("SITENAME"), QStringLiteral("自检别的厂站"));
+    const QString otherSite = insertCopy(store, QStringLiteral("CFGSITE"), -1, values);
+    values.clear();
+    values.insert(QStringLiteral("BAYNAME"), QStringLiteral("别的厂站的间隔"));
+    values.insert(QStringLiteral("SITEID"), otherSite);
+    const QString otherBay = insertCopy(store, QStringLiteral("CFGBAY"), -1, values);
+    values.clear();
+    values.insert(QStringLiteral("UNITNAME"), QStringLiteral("自检装置"));
+    values.insert(QStringLiteral("SITEID"), site);
+    values.insert(QStringLiteral("BAYID"), bayA);
+    const QString unit = insertCopy(store, QStringLiteral("RTUNITINFO"),
+                                    firstRowWhere(store, QStringLiteral("RTUNITINFO"),
+                                                  QStringLiteral("UNITID"), QStringLiteral("1")),
+                                    values);
+    values.clear();
+    values.insert(QStringLiteral("UNITID"), unit);
+    values.insert(QStringLiteral("SITEID"), site);
+    values.insert(QStringLiteral("BAYID"), bayA);
+    values.insert(QStringLiteral("YCSIGNALNAME"), QStringLiteral("自检装置遥测"));
+    const int analogTemplate = firstRowWhere(store, QStringLiteral("RTANALOG"),
+                                             QStringLiteral("UNITID"), QStringLiteral("1"));
+    const QString point = insertCopy(store, QStringLiteral("RTANALOG"), analogTemplate, values);
+
+    ConfigPage *unitsPage = window->openPage(QStringLiteral("db.units:") + site);
+    QLineEdit *search =
+        unitsPage != nullptr
+            ? unitsPage->findChild<QLineEdit *>(QStringLiteral("grid.RTUNITINFO.search"))
+            : nullptr;
+    QComboBox *bayFilter =
+        unitsPage != nullptr
+            ? unitsPage->findChild<QComboBox *>(QStringLiteral("grid.RTUNITINFO.bay"))
+            : nullptr;
+    QTableView *unitsView =
+        unitsPage != nullptr ? unitsPage->findChild<QTableView *>(QStringLiteral("grid.RTUNITINFO"))
+                             : nullptr;
+    expect(search != nullptr && bayFilter != nullptr && unitsView != nullptr,
+           QStringLiteral("二次设备总览有搜索框和间隔筛选"));
+    if (search != nullptr && bayFilter != nullptr && unitsView != nullptr) {
+        const int all = unitsView->model()->rowCount();
+        search->setText(QStringLiteral("自检装"));
+        expect(unitsView->model()->rowCount() == 1 &&
+                   unitsView->model()->index(0, 0).data().toString() == QStringLiteral("自检装置"),
+               QStringLiteral("二次设备总览按名称筛选"));
+        search->clear();
+        bayFilter->setCurrentIndex(bayFilter->findData(bayA));
+        expect(unitsView->model()->rowCount() == 1, QStringLiteral("二次设备总览按所属间隔筛选"));
+        bayFilter->setCurrentIndex(0);
+        expect(unitsView->model()->rowCount() == all, QStringLiteral("筛选清掉后列出全部装置"));
+        unitsView->sortByColumn(1, Qt::DescendingOrder);
+        qlonglong maxId = 0;
+        for (int r = 0; r < store->rowCount(QStringLiteral("RTUNITINFO")); ++r) {
+            if (sameKey(store->cell(QStringLiteral("RTUNITINFO"), r, QStringLiteral("SITEID")),
+                        site)) {
+                maxId = qMax(maxId,
+                             store->cell(QStringLiteral("RTUNITINFO"), r, QStringLiteral("UNITID"))
+                                 .toLongLong());
+            }
+        }
+        expect(unitsView->model()->index(0, 1).data().toString().toLongLong() == maxId,
+               QStringLiteral("二次设备总览点表头按单元ID从大到小排（按数，不按字）"));
+        unitsView->sortByColumn(-1, Qt::AscendingOrder);
+    }
+
+    RecordPage *unitPage =
+        qobject_cast<RecordPage *>(window->openPage(QStringLiteral("db.unit:") + unit));
+    ParamForm *form = unitPage != nullptr ? unitPage->forms().value(0) : nullptr;
+    RecordGrid *analogGrid = unitPage != nullptr ? unitPage->grids().value(0) : nullptr;
+    expect(form != nullptr && analogGrid != nullptr, QStringLiteral("打开自检装置的装置页"));
+    if (form == nullptr || analogGrid == nullptr) {
+        return;
+    }
+    const auto editable = [form](const char *column) {
+        return form->focusColumn(QLatin1String(column)) &&
+               (form->view()->currentIndex().flags() & Qt::ItemIsEditable) != 0;
+    };
+    expect(!editable("SITEID") && !editable("UNITMODELID") && editable("BAYID"),
+           QStringLiteral("装置页的厂站、二次设备模板只读，所属间隔可以改"));
+    ParamSpec bayChoice;
+    bayChoice.column = QStringLiteral("BAYID");
+    bayChoice.kind = ParamKind::Choice;
+    bayChoice.source = ParamSource::Bay;
+    bayChoice.filterColumn = QStringLiteral("SITEID");
+    bayChoice.filterValue = site;
+    bool onlySite = true;
+    bool hasA = false;
+    const QVector<ParamChoice> choices = choicesOf(bayChoice, store);
+    for (int i = 0; i < choices.size(); ++i) {
+        onlySite = onlySite && !sameKey(choices.at(i).value, otherBay);
+        hasA = hasA || sameKey(choices.at(i).value, bayA);
+    }
+    expect(onlySite && hasA, QStringLiteral("所属间隔的选项只列本厂站的间隔"));
+
+    RecordBuffer *unitBuffer = form->buffer();
+    const int bayColumn = unitBuffer->definition()->indexOf(QStringLiteral("BAYID"));
+    unitPage->undoStack()->push(RecordBuffer::makeSetCell(unitBuffer, 0, bayColumn, bayB));
+    expect(sameKey(analogGrid->rowDefaults().value(QStringLiteral("BAYID")), bayB),
+           QStringLiteral("改了间隔还没保存时，新加的点已按新间隔带缺省值"));
+    QString saveError;
+    expect(unitPage->save(&saveError), QStringLiteral("换间隔后保存：") + saveError);
+    const int pointRow =
+        store->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"), point);
+    expect(pointRow >= 0 &&
+               sameKey(store->cell(QStringLiteral("RTANALOG"), pointRow, QStringLiteral("BAYID")),
+                       bayB) &&
+               sameKey(store->cell(QStringLiteral("RTUNITINFO"),
+                                   store->findRow(QStringLiteral("RTUNITINFO"),
+                                                  QStringLiteral("UNITID"), unit),
+                                   QStringLiteral("BAYID")),
+                       bayB),
+           QStringLiteral("换间隔保存后，装置名下的点一起移到新间隔（同一次保存）"));
+
+    unitPage->tabs()->setCurrentWidget(analogGrid);
+    window->editAction(EditAction::New)->trigger();
+    expect(unitPage->isModified(), QStringLiteral("装置页新加了一个点、还没保存"));
+    store->beginBatch();
+    for (int r = store->rowCount(QStringLiteral("RTANALOG")) - 1; r >= 0; --r) {
+        if (sameKey(store->cell(QStringLiteral("RTANALOG"), r, QStringLiteral("UNITID")), unit)) {
+            store->removeRow(QStringLiteral("RTANALOG"), r, &error);
+        }
+    }
+    store->removeRow(QStringLiteral("RTUNITINFO"),
+                     store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), unit),
+                     &error);
+    expect(store->endBatch(&error), QStringLiteral("在别处删掉自检装置：") + error);
+    settle();
+    QString deletedError;
+    expect(unitPage->recordDeleted() && !unitPage->isEditable() && !unitPage->isModified() &&
+               !unitPage->save(&deletedError) &&
+               deletedError.contains(QStringLiteral("已被删除")) &&
+               unitPage->pageTitle().contains(QStringLiteral("已删除")),
+           QStringLiteral("装置在别处删掉后，打开的装置页标为已删除、不能保存：") + deletedError);
+    expect(rowsWhere(store, QStringLiteral("RTANALOG"), QStringLiteral("UNITID"), unit) == 0,
+           QStringLiteral("没有写出挂在已删除装置上的点"));
+
+    RecordBuffer orphan(store, QStringLiteral("RTANALOG"), QStringLiteral("UNITID"), unit);
+    RecordRow orphanRow = store->row(QStringLiteral("RTANALOG"), analogTemplate);
+    const TableDef *analogDef = findTable(QStringLiteral("RTANALOG"));
+    orphanRow[analogDef->indexOf(analogDef->primaryKey)] =
+        store->suggestId(QStringLiteral("RTANALOG"));
+    orphanRow[analogDef->indexOf(QStringLiteral("UNITID"))] = unit;
+    orphanRow[analogDef->indexOf(QStringLiteral("YCSIGNALNAME"))] = QStringLiteral("自检孤儿点");
+    QUndoStack orphanUndo;
+    orphanUndo.push(RecordBuffer::makeInsert(&orphan, 0, orphanRow));
+    QString orphanError;
+    expect(!orphan.save(&orphanError) && orphanError.contains(QStringLiteral("已被删除")) &&
+               rowsWhere(store, QStringLiteral("RTANALOG"), QStringLiteral("UNITID"), unit) == 0,
+           QStringLiteral("所属装置已被删除时新加的点不写进库，并说明原因：") + orphanError);
+
+    window->setCloseAnswer(CloseAnswer::Discard);
+    window->closePages(
+        QStringList() << QStringLiteral("db.unit:") + unit << QStringLiteral("db.units:") + site,
+        QString());
+    settle();
 }
 
 /* 二次设备模板配置：模板列表只列四列；模板页按种类分页签，每页只列这个模板的点。 */
@@ -1074,25 +2220,23 @@ void checkTemplatePages(StudioApp *app, StudioWindow *window) {
            QStringLiteral("模板列表随配置库刷新，一个模板一行"));
 
     QHash<QString, QStringList> first;
-    first.insert(QStringLiteral("yc"), words("1 2"));
-    first.insert(QStringLiteral("yx"), words("3"));
-    first.insert(QStringLiteral("yk"), words("4"));
+    first.insert(QStringLiteral("five"), words("1 2 3 4"));
     checkModelPage(window, QStringLiteral("1"), first);
     QHash<QString, QStringList> other;
-    const QStringList singles = words("yx yk ys ym measure softswitch setting cpu unitinfo");
+    const QStringList singles = words("measure softswitch setting cpu unitinfo");
     for (int i = 0; i < singles.size(); ++i) {
         other.insert(singles.at(i), words("1"));
     }
-    other.insert(QStringLiteral("yc"), words("1 2 3"));
+    other.insert(QStringLiteral("five"), words("1 2 3"));
     other.insert(QStringLiteral("wave"), words("1 2 3"));
     other.insert(QStringLiteral("event"), words("1 2"));
     checkModelPage(window, second, other);
-    QTableView *analog = modelPointView(window, second, QStringLiteral("yc"));
+    QTableView *analog = modelPointView(window, second, QStringLiteral("five"));
     expect(columnTexts(analog, QStringLiteral("YCPROPERTYNAME")) == words("Ua Ub Uc"),
            QStringLiteral("第二个模板的遥测是它自己的三个点"));
     expect(columnTexts(analog, QStringLiteral("YCMMSVARNAME61850")).size() == 3,
            QStringLiteral("有内容的 61850 列才列出"));
-    QTableView *firstAnalog = modelPointView(window, QStringLiteral("1"), QStringLiteral("yc"));
+    QTableView *firstAnalog = modelPointView(window, QStringLiteral("1"), QStringLiteral("five"));
     expect(firstAnalog != nullptr &&
                columnTexts(firstAnalog, QStringLiteral("YCMMSVARNAME61850")).isEmpty(),
            QStringLiteral("没有内容的 61850 列不列"));
@@ -1171,12 +2315,32 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
     const QString breaker = firstOfKind(page, arp::symbols::SymbolKindBreaker);
     expect(!breaker.isEmpty(), QStringLiteral("样例画面里有断路器"));
     const int messages = app->messages()->rowCount();
-    expect(!page->dropData(QLatin1String(kSignalMimeType), signalMimeData(QStringLiteral("RTANALOG"), QStringLiteral("1")),
-                           QPointF(), breaker),
-           QStringLiteral("遥测拖到断路器上被拒绝"));
-    expect(app->messages()->rowCount() > messages &&
-               app->messages()->entry(app->messages()->rowCount() - 1).level == MessageLevel::Warning,
-           QStringLiteral("拒绝的原因写到信息输出"));
+    // 遥测拖到断路器上：在落点放一个遥测显示元件叠在设备上，断路器的关联不动（用户 2026-11-25
+    // 「图形组态的遥测显示元件可以放置在设备内」）。
+    const int elementsBefore = page->document()->sceneData().elements().size();
+    const int steps = page->editor()->undoStack()->index();
+    const arp::canvas::PointBinding *breakerBinding =
+        page->document()->sceneData().bindingForElement(breaker);
+    const qint64 breakerSignal = breakerBinding != nullptr ? breakerBinding->signalId : -1;
+    expect(page->dropData(QLatin1String(kSignalMimeType),
+                          signalMimeData(QStringLiteral("RTANALOG"), QStringLiteral("1")),
+                          QPointF(300.0, 300.0), breaker),
+           QStringLiteral("遥测拖到断路器上"));
+    settle();
+    const arp::canvas::CanvasElement &shown = page->document()->sceneData().elements().last();
+    const arp::canvas::PointBinding *shownBinding =
+        page->document()->sceneData().bindingForElement(shown.id);
+    breakerBinding = page->document()->sceneData().bindingForElement(breaker);
+    expect(page->document()->sceneData().elements().size() == elementsBefore + 1 &&
+               shown.graId == arp::symbols::SymbolKindAnalogDisplay && shownBinding != nullptr &&
+               shownBinding->tableKind == arp::canvas::PointTableKind::RtAnalog &&
+               (breakerBinding != nullptr ? breakerBinding->signalId : -1) == breakerSignal,
+           QStringLiteral("遥测拖到断路器上：落点放一个遥测显示元件，断路器的关联不动"));
+    while (page->editor()->undoStack()->index() > steps) {
+        page->editor()->undoStack()->undo();
+    }
+    settle();
+    expect(app->messages()->rowCount() > messages, QStringLiteral("关联的结果写到信息输出"));
     const QString transformer = firstOfKind(page, arp::symbols::SymbolKindTransformer2);
     if (!transformer.isEmpty()) {
         expect(!page->dropData(QLatin1String(kSignalMimeType),
@@ -1306,6 +2470,16 @@ void checkPicturePopups(StudioWindow *window) {
         expect(!d.props().backgroundImage.isEmpty() && d.props().backgroundImageName == QStringLiteral("bg.png") &&
                    d.props().refreshMs == 1500 && !d.props().allowControl && d.layers().first().interlock,
                QStringLiteral("画面属性的背景图片、刷新间隔、遥控允许、五防图层写进画面"));
+        // 背景图片真的画在画面底下（用户 2026-11-25「无法将图片作为界面背景」）。
+        arp::canvas::WiringScene *canvas = page->findChild<arp::canvas::WiringScene *>();
+        QImage shot(4, 4, QImage::Format_RGB32);
+        shot.fill(Qt::white);
+        if (canvas != nullptr) {
+            QPainter painter(&shot);
+            canvas->render(&painter, QRectF(0, 0, 4, 4), QRectF(1, 1, 2, 2));
+        }
+        expect(canvas != nullptr && shot.pixelColor(1, 1) == QColor(30, 60, 90),
+               QStringLiteral("背景图片画在画面底下：") + shot.pixelColor(1, 1).name());
         window->undoAction()->trigger();
         settle();
         expect(page->document()->sceneData().props().backgroundImage.isEmpty() &&
@@ -1313,6 +2487,22 @@ void checkPicturePopups(StudioWindow *window) {
                QStringLiteral("撤销画面属性"));
     }
     props->reject();
+    settle();
+    // 图片元件把本机的图片原样存进画面（用户 2026-11-25「图片现有为虚假元件并非从本机导入图片到界面」）。
+    const QString picture = page->insertImage(imagePath, QPointF(520.0, 520.0));
+    const arp::canvas::CanvasElement *inserted =
+        page->document()->sceneData().findElement(picture);
+    arp::canvas::CanvasSceneData reloaded;
+    QString loadError;
+    const bool roundTrip =
+        reloaded.loadFromQtContent(page->document()->sceneData().toQtContent(), &loadError);
+    const arp::canvas::CanvasElement *kept = reloaded.findElement(picture);
+    expect(inserted != nullptr && !inserted->style.imageData.isEmpty() &&
+               inserted->style.imagePath == QStringLiteral("bg.png") && inserted->width == 8.0 &&
+               inserted->height == 6.0 && roundTrip && kept != nullptr &&
+               kept->style.imageData == inserted->style.imageData,
+           QStringLiteral("插入图片：图片存进画面、按原大放，存盘读回还在：") + loadError);
+    window->undoAction()->trigger();
     settle();
     QAction *layerAction = page->findChild<QAction *>(QStringLiteral("picture.layers"));
     if (layerAction != nullptr) {
@@ -2288,11 +3478,18 @@ void checkDialogKinds(arp::canvas::PicturePage *page) {
     };
     QStringList wrong;
     int inserted = 0;
+    // 图片元件要先选图片文件（插入菜单弹文件框），自检直接给一个临时图片。
+    QTemporaryDir pictureDir;
+    const QString picturePath = pictureDir.filePath(QStringLiteral("element.png"));
+    QImage pictureImage(6, 4, QImage::Format_RGB32);
+    pictureImage.fill(QColor(200, 120, 40));
+    pictureImage.save(picturePath, "PNG");
     for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
         const QPointF at(80.0 + 30.0 * k, 80.0);
-        const QString id = kinds[k].graId != 0
-                               ? page->insertSymbol(kinds[k].graId, QString(), at)
-                               : page->insertShape(QLatin1String(kinds[k].shape), at);
+        const QString shape = QLatin1String(kinds[k].shape);
+        const QString id = kinds[k].graId != 0 ? page->insertSymbol(kinds[k].graId, QString(), at)
+                           : shape == QLatin1String("image") ? page->insertImage(picturePath, at)
+                                                             : page->insertShape(shape, at);
         settle();
         inserted += id.isEmpty() ? 0 : 1;
         QDialog *dialog = openElementDialog(page, id);
@@ -3411,6 +4608,38 @@ void checkSymbolPalette(StudioApp *app, StudioWindow *window) {
  * 也跟着换。 */
 void checkAnnunciatorRelink(StudioApp *app, arp::canvas::PicturePage *page,
                             const QString &tileId, const QString &firstLabel) {
+    // 光字牌的字和牌子一体（用户 2026-11-25「光字牌元件拖动信号关联应该将文字与元件合并避免后期移动
+    // 导致的错位」）：字不能单独选中、拖开；以前单独挪开过的字，拖遥信关联时收回牌面。
+    page->editor()->edit(QStringLiteral("自检挪开光字牌的字"),
+                         [tileId](arp::canvas::CanvasSceneData &d) -> int {
+                             for (int i = 0; i < d.elements().size(); ++i) {
+                                 if (d.elements().at(i).id == tileId) {
+                                     d.elements()[i].nameLabel.placed = true;
+                                     d.elements()[i].nameLabel.dx = 200.0;
+                                     return 1;
+                                 }
+                             }
+                             return 0;
+                         });
+    settle();
+    page->dropData(QLatin1String(kSignalMimeType),
+                   signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("2")), QPointF(),
+                   tileId);
+    settle();
+    {
+        const arp::canvas::CanvasElement *merged = elementById(page, tileId);
+        arp::canvas::WiringScene *scene = page->findChild<arp::canvas::WiringScene *>();
+        arp::canvas::NameLabelItem *name = scene != nullptr ? scene->nameLabelOf(tileId) : nullptr;
+        expect(merged != nullptr && !merged->nameLabel.placed && name != nullptr &&
+                   name->mergedWithSymbol() && !(name->flags() & QGraphicsItem::ItemIsMovable) &&
+                   !(name->flags() & QGraphicsItem::ItemIsSelectable) &&
+                   name->acceptedMouseButtons() == Qt::NoButton &&
+                   page->elementRect(tileId).contains(name->mapRectToScene(name->nameRect())),
+               QStringLiteral("光字牌拖遥信关联：字合回牌面，不能单独选中、拖开"));
+    }
+    page->editor()->undoStack()->undo();
+    page->editor()->undoStack()->undo();
+    settle();
     expect(page->dropData(QLatin1String(kSignalMimeType),
                           signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("2")),
                           QPointF(), tileId),
@@ -3497,7 +4726,7 @@ void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
     QString portId;
     int portRow = -1;
     for (int r = 0; r < store->rowCount(portsTable); ++r) {
-        if (store->cell(portsTable, r, QStringLiteral("PORTUSAGE")) != QLatin1String("1") &&
+        if (store->cell(portsTable, r, QStringLiteral("PORTUSAGE")) != QLatin1String("0") &&
             !store->cell(portsTable, r, QStringLiteral("SECTID")).trimmed().isEmpty()) {
             portRow = r;
             portId = store->primaryKeyOf(portsTable, r);
@@ -3648,6 +4877,870 @@ void checkBulkDelete(StudioWindow *window) {
     expect(elementCount(page) == originalCount, QStringLiteral("撤回批量生成图元"));
 }
 
+/* ------------------------------------------------------------------ 工程主线 */
+
+/* 工程主线里建的间隔与两台装置：一台建时按模板生成点，一台之后在装置页里按需导入。 */
+struct FlowBay {
+    QString bay;
+    QString name;
+    QString generated;
+    QString later;
+};
+
+const char *pointNameColumn(const QString &table) {
+    if (table == QLatin1String("RTANALOG")) {
+        return "YCSIGNALNAME";
+    }
+    if (table == QLatin1String("RTDIGITAL")) {
+        return "YXSIGNALNAME";
+    }
+    if (table == QLatin1String("RTCONTROL")) {
+        return "CTRLSIGNALNAME";
+    }
+    if (table == QLatin1String("RTPOWER")) {
+        return "YMSIGNALNAME";
+    }
+    return "YSSIGNALNAME";
+}
+
+/* 一台装置在一张点表里的点名（只数挂在 bayId 间隔下的）。 */
+QStringList unitPointNames(const StudioStore *store, const QString &table, const QString &unitId,
+                           const QString &bayId) {
+    QStringList names;
+    for (int r = 0; r < store->rowCount(table); ++r) {
+        if (sameKey(store->cell(table, r, QStringLiteral("UNITID")), unitId) &&
+            sameKey(store->cell(table, r, QStringLiteral("BAYID")), bayId)) {
+            names.append(store->cell(table, r, QLatin1String(pointNameColumn(table))));
+        }
+    }
+    return names;
+}
+
+bool allPrefixed(const QStringList &names, const QString &prefix) {
+    for (int i = 0; i < names.size(); ++i) {
+        if (!names.at(i).startsWith(prefix)) {
+            return false;
+        }
+    }
+    return !names.isEmpty();
+}
+
+/* HTDAYSTORE 里一个点的登记行；没有时 -1。 */
+int storeRegistration(const StudioStore *store, const QString &sigType, const QString &sigId) {
+    for (int r = 0; r < store->rowCount(QStringLiteral("HTDAYSTORE")); ++r) {
+        if (sameKey(store->cell(QStringLiteral("HTDAYSTORE"), r, QStringLiteral("SIGTYPE")),
+                    sigType) &&
+            sameKey(store->cell(QStringLiteral("HTDAYSTORE"), r, QStringLiteral("SIGID")), sigId)) {
+            return r;
+        }
+    }
+    return -1;
+}
+
+/* 保存一页，失败时报出原因（原因在保存之后再拼进消息）。 */
+bool expectSaved(RecordPage *page, const QString &what) {
+    QString error;
+    const bool saved = page->save(&error);
+    expect(saved, what + error);
+    return saved;
+}
+
+/* 新建间隔只建间隔；装置在二次设备配置里建、选所属间隔，点描述自动带间隔名（用户
+ * 2026-11-25「间隔只创建间隔 间隔内多少设备与设备点表信息均在二次设备内配置」）。 */
+FlowBay checkNewBay(StudioApp *app) {
+    StudioStore *store = app->store();
+    FlowBay flow;
+    NewBayRequest request;
+    request.name = QStringLiteral("自检 2201 线");
+    request.pt = QStringLiteral("2200");
+    request.ct = QStringLiteral("600");
+    NewBayRequest bad = request;
+    bad.name = cellByKey(store, QStringLiteral("CFGBAY"), QStringLiteral("1"), "BAYNAME");
+    expect(!newBayProblem(store, QStringLiteral("1"), bad).isEmpty(),
+           QStringLiteral("新建间隔：本厂站重名的间隔被拒"));
+    bad = request;
+    bad.pt = QStringLiteral("abc");
+    expect(!newBayProblem(store, QStringLiteral("1"), bad).isEmpty(),
+           QStringLiteral("新建间隔：PT 变比不是数被拒"));
+    QString error;
+    expect(createBayRecord(app->context(), QStringLiteral("1"), request, &flow.bay, &error) &&
+               !flow.bay.isEmpty(),
+           QStringLiteral("新建间隔：") + error);
+    flow.name = request.name;
+    expect(
+        cellByKey(store, QStringLiteral("CFGBAY"), flow.bay, "BAYNAME") == request.name &&
+            sameKey(cellByKey(store, QStringLiteral("CFGBAY"), flow.bay, "SITEID"),
+                    QStringLiteral("1")) &&
+            cellByKey(store, QStringLiteral("CFGBAY"), flow.bay, "PT").toDouble() == 2200.0 &&
+            cellByKey(store, QStringLiteral("CFGBAY"), flow.bay, "CT").toDouble() == 600.0 &&
+            rowsWhere(store, QStringLiteral("RTUNITINFO"), QStringLiteral("BAYID"), flow.bay) == 0,
+        QStringLiteral("新建的间隔带名称、厂站与 PT、CT 变比，只建间隔不带装置"));
+    NewUnitRequest protect;
+    protect.name = QStringLiteral("自检 2201 保护测控");
+    protect.bayId = flow.bay;
+    protect.modelId = QStringLiteral("1");
+    NewUnitRequest terminal = protect;
+    terminal.name = QStringLiteral("自检 2201 智能终端");
+    terminal.generate = false;
+    int created = 0;
+    int none = -1;
+    expect(createUnitRecord(app->context(), QStringLiteral("1"), protect, &flow.generated, &created,
+                            &error) &&
+               createUnitRecord(app->context(), QStringLiteral("1"), terminal, &flow.later, &none,
+                                &error) &&
+               created == 4 && none == 0,
+           QStringLiteral("在间隔里建两台装置，一台按模板生成 4 个点、一台先不生成：") + error);
+    const QString prefix = request.name + QLatin1Char(' ');
+    const QStringList analogs =
+        unitPointNames(store, QStringLiteral("RTANALOG"), flow.generated, flow.bay);
+    const QStringList digitals =
+        unitPointNames(store, QStringLiteral("RTDIGITAL"), flow.generated, flow.bay);
+    const QStringList controls =
+        unitPointNames(store, QStringLiteral("RTCONTROL"), flow.generated, flow.bay);
+    expect(analogs.size() == 2 && digitals.size() == 1 && controls.size() == 1 &&
+               allPrefixed(analogs, prefix) && allPrefixed(digitals, prefix) &&
+               allPrefixed(controls, prefix),
+           QStringLiteral("马上生成的装置按模板建好点，点描述是「间隔名 测点名」：") +
+               analogs.join(QLatin1Char('|')));
+    expect(rowsWhere(store, QStringLiteral("RTANALOG"), QStringLiteral("UNITID"), flow.later) == 0,
+           QStringLiteral("没勾「马上生成」的装置先不建点"));
+    return flow;
+}
+
+/* 装置页里按需信号导入：同间隔已有的点名不收；改过导入名后收下，保存时写库；再开时都标成已导入。 */
+void checkSignalImport(StudioApp *app, StudioWindow *window, const FlowBay &flow) {
+    StudioStore *store = app->store();
+    UnitPage *page =
+        dynamic_cast<UnitPage *>(window->openPage(QStringLiteral("db.unit:") + flow.later));
+    expect(page != nullptr &&
+               tabTexts(page->tabs()) == words("装置参数 遥测 遥信 遥控 遥脉 遥设 一次设备") &&
+               page->pointGrid(QStringLiteral("RTANALOG"))->buffer()->count() == 0,
+           QStringLiteral("按需导入的装置的装置页打开，点表还是空的"));
+    if (page == nullptr) {
+        return;
+    }
+    std::unique_ptr<SignalImportDialog> dialog(page->createImportDialog(window));
+    expect(dialog->importableCount(QStringLiteral("RTANALOG")) == 2 &&
+               dialog->importableCount(QStringLiteral("RTDIGITAL")) == 1 &&
+               dialog->importableCount(QStringLiteral("RTCONTROL")) == 1,
+           QStringLiteral("信号导入：按本装置的模板列出全部可导入的点"));
+    QString error;
+    expect(!dialog->collect(&error) && error.contains(QStringLiteral("已经有了")),
+           QStringLiteral("信号导入：导入名与同间隔别的装置的点重名时不收，并说明：") + error);
+    const char *tables[] = {"RTANALOG", "RTDIGITAL", "RTCONTROL", "RTPOWER", "ARPSET"};
+    for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); ++t) {
+        QTableWidget *view = dialog->findChild<QTableWidget *>(QStringLiteral("signalImport.") +
+                                                               QLatin1String(tables[t]));
+        for (int r = 0; view != nullptr && r < view->rowCount(); ++r) {
+            view->item(r, 4)->setText(view->item(r, 4)->text() + QStringLiteral("（终端）"));
+        }
+    }
+    expect(dialog->collect(&error) && dialog->points().size() == 4,
+           QStringLiteral("信号导入：改过导入名后收下 4 个点：") + error);
+    expect(
+        page->importPoints(dialog->points()) == 4 && page->isModified() &&
+            rowsWhere(store, QStringLiteral("RTANALOG"), QStringLiteral("UNITID"), flow.later) == 0,
+        QStringLiteral("导入的点进装置页，保存前不写库"));
+    expectSaved(page, QStringLiteral("保存信号导入："));
+    const QStringList analogs =
+        unitPointNames(store, QStringLiteral("RTANALOG"), flow.later, flow.bay);
+    expect(analogs.size() == 2 && allPrefixed(analogs, flow.name + QLatin1Char(' ')),
+           QStringLiteral("保存后导入的点写进库，挂在所属间隔、名称带间隔名"));
+    dialog.reset(page->createImportDialog(window));
+    expect(dialog->importableCount(QStringLiteral("RTANALOG")) == 0,
+           QStringLiteral("再开信号导入：已经导入的点标成已导入"));
+}
+
+/* 一次设备在装置页里配：开关类设备连带位置遥信与遥控，同一次保存写回四处；解绑、删除时引用一并清掉。
+ */
+void checkEquipLinking(StudioApp *app, UnitPage *page, const FlowBay &flow) {
+    StudioStore *store = app->store();
+    const QString yx = store->primaryKeyOf(QStringLiteral("RTDIGITAL"),
+                                           firstRowWhere(store, QStringLiteral("RTDIGITAL"),
+                                                         QStringLiteral("UNITID"), flow.generated));
+    const QString yk = store->primaryKeyOf(QStringLiteral("RTCONTROL"),
+                                           firstRowWhere(store, QStringLiteral("RTCONTROL"),
+                                                         QStringLiteral("UNITID"), flow.generated));
+    EquipEdit edit;
+    edit.values.insert(QStringLiteral("EQUIPNAME"), QStringLiteral("自检 2201 断路器"));
+    edit.values.insert(QStringLiteral("EQUIPDISPLABEL"), QStringLiteral("2201"));
+    edit.values.insert(QStringLiteral("EQUIPTYPE"), QStringLiteral("1"));
+    edit.values.insert(QStringLiteral("VOLTID"), QStringLiteral("1"));
+    edit.values.insert(QStringLiteral("LINKUNITID"), flow.generated);
+    edit.stateYx = yx;
+    edit.control = yk;
+    const QString equip = page->applyEquipEdit(QString(), edit);
+    const EquipEdit pending = page->equipEditOf(equip);
+    expect(!equip.isEmpty() && pending.stateYx == yx && pending.control == yk &&
+               page->equipBuffer()->count() == 1,
+           QStringLiteral("一次设备：装置页里添加断路器，位置遥信与遥控一起绑上（还没保存）"));
+    expectSaved(page, QStringLiteral("保存一次设备："));
+    const QString equips = QStringLiteral("CFGEQUIP");
+    expect(sameKey(cellByKey(store, equips, equip, "STATEYXID"), yx) &&
+               sameKey(cellByKey(store, equips, equip, "BAYID"), flow.bay) &&
+               sameKey(cellByKey(store, equips, equip, "LINKUNITID"), flow.generated) &&
+               sameKey(cellByKey(store, QStringLiteral("RTDIGITAL"), yx, "EQUIPID"), equip) &&
+               sameKey(cellByKey(store, QStringLiteral("RTDIGITAL"), yx, "LINKCTRLID"), yk) &&
+               sameKey(cellByKey(store, QStringLiteral("RTCONTROL"), yk, "EQUIPID"), equip),
+           QStringLiteral(
+               "一次设备联动：设备挂在装置所属间隔、关联本装置；STATEYXID、RTDIGITAL.EQUIPID "
+               "与 LINKCTRLID、RTCONTROL.EQUIPID 同一次保存写回"));
+    edit.stateYx.clear();
+    edit.control.clear();
+    page->applyEquipEdit(equip, edit);
+    expectSaved(page, QStringLiteral("保存一次设备解绑："));
+    expect(sameKey(cellByKey(store, equips, equip, "STATEYXID"), QStringLiteral("-1")) &&
+               cellByKey(store, QStringLiteral("RTDIGITAL"), yx, "LINKCTRLID").isEmpty() &&
+               sameKey(cellByKey(store, QStringLiteral("RTCONTROL"), yk, "EQUIPID"),
+                       QStringLiteral("0")),
+           QStringLiteral("一次设备解绑：位置遥信写 -1，旧遥信不再指向遥控，旧遥控的 EQUIPID 回到 "
+                          "0（列不许空）"));
+    edit.stateYx = yx;
+    edit.control = yk;
+    page->applyEquipEdit(equip, edit);
+    QString error;
+    expect(page->removeEquip(equip, &error), QStringLiteral("删除一次设备：") + error);
+    expectSaved(page, QStringLiteral("保存删除一次设备："));
+    expect(store->findRow(equips, QStringLiteral("EQUIPID"), equip) < 0 &&
+               sameKey(cellByKey(store, QStringLiteral("RTDIGITAL"), yx, "EQUIPID"),
+                       QStringLiteral("0")) &&
+               sameKey(cellByKey(store, QStringLiteral("RTCONTROL"), yk, "EQUIPID"),
+                       QStringLiteral("0")) &&
+               cellByKey(store, QStringLiteral("RTDIGITAL"), yx, "LINKCTRLID").isEmpty(),
+           QStringLiteral("删除绑着点的一次设备：点上的引用先清掉，同一次保存删掉设备"));
+}
+
+/* 装置页的变比与历史存储：所属间隔的 PT×CT 写进选中点的变比；存储方式、周期改了，同一次保存登记
+ * HTDAYSTORE。 */
+void checkRatioAndStorage(StudioApp *app, UnitPage *page, const FlowBay &flow) {
+    StudioStore *store = app->store();
+    RecordGrid *analog = page->pointGrid(QStringLiteral("RTANALOG"));
+    RecordBuffer *buffer = analog->buffer();
+    const int ratioColumn = buffer->definition()->indexOf(QStringLiteral("PTORCT"));
+    QList<int> lines;
+    for (int i = 0; i < buffer->count(); ++i) {
+        lines << i;
+    }
+    QString error;
+    expect(page->applyRatio(analog, lines, UnitPage::Ratio::PtCt, &error) && lines.size() == 2 &&
+               buffer->value(0, ratioColumn).toDouble() == 1320000.0 &&
+               buffer->value(lines.last(), ratioColumn).toDouble() == 1320000.0,
+           QStringLiteral("应用间隔变比：所属间隔的 PT×CT 写进选中遥测的变比：") + error);
+    expect(!page->applyRatio(page->pointGrid(QStringLiteral("RTDIGITAL")), QList<int>() << 0,
+                             UnitPage::Ratio::Pt, &error),
+           QStringLiteral("变比不能用在遥信上"));
+    expect(!page->applyStorage(analog, lines, 1, 7, &error) && !error.isEmpty(),
+           QStringLiteral("分钟级存储的周期不能整除 1440 时被拒：") + error);
+    expect(page->applyStorage(analog, QList<int>() << 0 << 1, 1, 15, &error),
+           QStringLiteral("批量设置历史存储：分钟级 15 分钟：") + error);
+    RecordGrid *power = page->pointGrid(QStringLiteral("RTPOWER"));
+    RecordRow pulse = power->buffer()->newRow(power->rowDefaults());
+    const TableDef *powerDef = power->buffer()->definition();
+    pulse[powerDef->indexOf(QStringLiteral("UNITID"))] = flow.generated;
+    pulse[powerDef->indexOf(QStringLiteral("YMSIGNALNAME"))] =
+        flow.name + QStringLiteral(" 正向有功电度");
+    page->undoStack()->push(
+        RecordBuffer::makeInsert(power->buffer(), power->buffer()->count(), pulse));
+    expect(page->applyStorage(power, QList<int>() << power->buffer()->count() - 1, 2, 10, &error),
+           QStringLiteral("遥脉设置秒级存储：") + error);
+    const QString first = buffer->keyOf(0);
+    const QString pulseId = power->buffer()->keyOf(power->buffer()->count() - 1);
+    expectSaved(page, QStringLiteral("保存变比与存储："));
+    const QString reg = QStringLiteral("HTDAYSTORE");
+    const int yc = storeRegistration(store, QStringLiteral("1"), first);
+    const int ym = storeRegistration(store, QStringLiteral("3"), pulseId);
+    expect(
+        yc >= 0 &&
+            sameKey(store->cell(reg, yc, QStringLiteral("STOREMODE")), QStringLiteral("1")) &&
+            sameKey(store->cell(reg, yc, QStringLiteral("STOREPERIOD")), QStringLiteral("15")) &&
+            store->cell(reg, yc, QStringLiteral("BAYNAME")) == flow.name &&
+            store->cell(reg, yc, QStringLiteral("SIGNAME")) ==
+                cellByKey(store, QStringLiteral("RTANALOG"), first, "YCSIGNALNAME") &&
+            !store->cell(reg, yc, QStringLiteral("SITENAME")).isEmpty(),
+        QStringLiteral("保存时登记 HTDAYSTORE：遥测（SIGTYPE 1）、分钟级 15 分钟、带厂站和间隔名"));
+    expect(
+        ym >= 0 && sameKey(store->cell(reg, ym, QStringLiteral("STOREMODE")), QStringLiteral("2")),
+        QStringLiteral("保存时登记 HTDAYSTORE：遥脉（SIGTYPE 3）秒级"));
+    expect(cellByKey(store, QStringLiteral("RTANALOG"), first, "PTORCT").toDouble() == 1320000.0,
+           QStringLiteral("变比随同一次保存写库"));
+    expect(page->applyStorage(analog, QList<int>() << 0, 0, 0, &error),
+           QStringLiteral("改成不存储：") + error);
+    page->undoStack()->push(
+        RecordBuffer::makeRemove(power->buffer(), power->buffer()->count() - 1));
+    expectSaved(page, QStringLiteral("保存改成不存储与删点："));
+    expect(storeRegistration(store, QStringLiteral("1"), first) < 0 &&
+               storeRegistration(store, QStringLiteral("3"), pulseId) < 0 &&
+               storeRegistration(store, QStringLiteral("1"), buffer->keyOf(1)) >= 0,
+           QStringLiteral("改成不存储、删掉的点：登记一起删，其余的留着"));
+}
+
+/* 间隔总览的右键三项（对齐 NS3000）：添加一次设备、五遥信号导入、间隔信号单元选择，都直接写库。 */
+void checkBayActions(StudioApp *app, const FlowBay &flow) {
+    StudioStore *store = app->store();
+    EquipEdit edit;
+    edit.values.insert(QStringLiteral("EQUIPNAME"), QStringLiteral("自检 2201 刀闸"));
+    edit.values.insert(QStringLiteral("EQUIPTYPE"), QStringLiteral("2"));
+    edit.values.insert(QStringLiteral("LINKUNITID"), flow.later);
+    QString equip;
+    QString error;
+    expect(
+        insertBayEquip(store, flow.bay, edit, &equip, &error) &&
+            sameKey(cellByKey(store, QStringLiteral("CFGEQUIP"), equip, "BAYID"), flow.bay) &&
+            sameKey(cellByKey(store, QStringLiteral("CFGEQUIP"), equip, "LINKUNITID"), flow.later),
+        QStringLiteral("间隔右键添加一次设备：设备挂在间隔下、关联选的装置，直接写库：") + error);
+    NewUnitRequest spare;
+    spare.name = QStringLiteral("自检 2201 备用装置");
+    spare.bayId = flow.bay;
+    spare.modelId = QStringLiteral("1");
+    spare.generate = false;
+    QString spareId;
+    expect(createUnitRecord(app->context(), QStringLiteral("1"), spare, &spareId, nullptr, &error),
+           QStringLiteral("间隔里再建一台不生成点的装置：") + error);
+    std::unique_ptr<SignalImportDialog> dialog(
+        createBayImportDialog(app->context(), flow.bay, spareId, nullptr));
+    QTableWidget *analogs =
+        dialog->findChild<QTableWidget *>(QStringLiteral("signalImport.RTANALOG"));
+    for (int r = 0; analogs != nullptr && r < analogs->rowCount(); ++r) {
+        analogs->item(r, 4)->setText(analogs->item(r, 4)->text() + QStringLiteral("（备用）"));
+    }
+    const char *others[] = {"RTDIGITAL", "RTCONTROL"};
+    for (size_t t = 0; t < sizeof(others) / sizeof(others[0]); ++t) {
+        QTableWidget *view = dialog->findChild<QTableWidget *>(QStringLiteral("signalImport.") +
+                                                               QLatin1String(others[t]));
+        for (int r = 0; view != nullptr && r < view->rowCount(); ++r) {
+            view->item(r, 0)->setCheckState(Qt::Unchecked);
+        }
+    }
+    expect(dialog->collect(&error) && dialog->points().size() == 2 &&
+               insertBaySignals(store, flow.bay, spareId, dialog->points(), &error) == 2 &&
+               rowsWhere(store, QStringLiteral("RTANALOG"), QStringLiteral("UNITID"), spareId) == 2,
+           QStringLiteral("间隔右键五遥信号导入：选装置、勾两个遥测，直接写库：") + error);
+    const int spareAnalog =
+        firstRowWhere(store, QStringLiteral("RTANALOG"), QStringLiteral("UNITID"), spareId);
+    expect(
+        setBayUnits(store, flow.bay, QStringList() << flow.generated << flow.later, &error) &&
+            !sameKey(cellByKey(store, QStringLiteral("RTUNITINFO"), spareId, "BAYID"), flow.bay) &&
+            spareAnalog >= 0 &&
+            !sameKey(store->cell(QStringLiteral("RTANALOG"), spareAnalog, QStringLiteral("BAYID")),
+                     flow.bay) &&
+            sameKey(cellByKey(store, QStringLiteral("RTUNITINFO"), flow.later, "BAYID"), flow.bay),
+        QStringLiteral("间隔信号单元选择：取消勾选的装置移出间隔，名下的点跟着移：") + error);
+    expect(setBayUnits(store, flow.bay, QStringList() << flow.generated << flow.later << spareId,
+                       &error) &&
+               sameKey(cellByKey(store, QStringLiteral("RTUNITINFO"), spareId, "BAYID"), flow.bay),
+           QStringLiteral("间隔信号单元选择：勾上的装置移进间隔：") + error);
+    QString copyId;
+    expect(copyBay(store, flow.bay, QStringLiteral("1"), &copyId, &error) &&
+               cellByKey(store, QStringLiteral("CFGBAY"), copyId, "BAYNAME") ==
+                   flow.name + QStringLiteral(" 副本") &&
+               cellByKey(store, QStringLiteral("CFGBAY"), copyId, "PT").toDouble() == 2200.0 &&
+               rowsWhere(store, QStringLiteral("RTUNITINFO"), QStringLiteral("BAYID"), copyId) == 0,
+           QStringLiteral("间隔右键复制、粘贴：照抄间隔参数，名称加「副本」，不带装置：") + error);
+    expect(moveBayToSite(store, copyId, QStringLiteral("1"), &error) &&
+               replaceBayNames(store, QStringLiteral("1"), QStringLiteral(" 副本"),
+                               QStringLiteral(" 备用"), &error) == 1 &&
+               cellByKey(store, QStringLiteral("CFGBAY"), copyId, "BAYNAME") ==
+                   flow.name + QStringLiteral(" 备用"),
+           QStringLiteral("间隔右键查找替换：本站间隔名称里的字全部换掉：") + error);
+    store->beginBatch();
+    store->removeRow(QStringLiteral("CFGBAY"),
+                     store->findRow(QStringLiteral("CFGBAY"), QStringLiteral("BAYID"), copyId),
+                     &error);
+    const char *const tables[] = {"RTANALOG", "RTDIGITAL", "RTCONTROL", "RTPOWER", "ARPSET"};
+    for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); ++t) {
+        const QString table = QLatin1String(tables[t]);
+        for (int r = store->rowCount(table) - 1; r >= 0; --r) {
+            if (sameKey(store->cell(table, r, QStringLiteral("UNITID")), spareId)) {
+                store->removeRow(table, r, &error);
+            }
+        }
+    }
+    store->removeRow(
+        QStringLiteral("RTUNITINFO"),
+        store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), spareId), &error);
+    store->removeRow(QStringLiteral("CFGEQUIP"),
+                     store->findRow(QStringLiteral("CFGEQUIP"), QStringLiteral("EQUIPID"), equip),
+                     &error);
+    expect(store->endBatch(&error), QStringLiteral("清掉自检备用装置和刀闸：") + error);
+}
+
+/* 服务器运行参数（对齐 NS3000）：单 / 双服务器、单 /
+ * 双前置是下拉；默认主服务器只列服务器；校时设置列前置逻辑号。 */
+void checkServerParams(StudioApp *app) {
+    const QVector<ParamSpec> specs = sysParamSpecs(QStringLiteral("server"));
+    const auto specOf = [&specs](const char *column) {
+        for (int i = 0; i < specs.size(); ++i) {
+            if (specs.at(i).column == QLatin1String(column)) {
+                return specs.at(i);
+            }
+        }
+        return ParamSpec();
+    };
+    const auto values = [app](const ParamSpec &spec) {
+        QStringList list;
+        const QVector<ParamChoice> choices = choicesOf(spec, app->store());
+        for (int i = 0; i < choices.size(); ++i) {
+            list << choices.at(i).value;
+        }
+        return list;
+    };
+    expect(specOf("SERVERMODE").kind == ParamKind::Choice &&
+               values(specOf("SERVERMODE")) == words("0 1") &&
+               specOf("FRONTERMODE").kind == ParamKind::Choice &&
+               values(specOf("FRONTERMODE")) == words("0 1"),
+           QStringLiteral("主备服务器、主备前置机模式是「否 / 是」下拉"));
+    QStringList servers;
+    const StudioStore *store = app->store();
+    for (int r = 0; r < store->rowCount(QStringLiteral("RTNODEINFO")); ++r) {
+        if (store->cell(QStringLiteral("RTNODEINFO"), r, QStringLiteral("NODETYPE")).trimmed() ==
+            QLatin1String("2")) {
+            servers << store->cell(QStringLiteral("RTNODEINFO"), r, QStringLiteral("NODENAME"));
+        }
+    }
+    expect(!servers.isEmpty() && values(specOf("DEFAULTMAINSERVER")) == servers,
+           QStringLiteral("默认主服务器只列服务器类节点：") +
+               values(specOf("DEFAULTMAINSERVER")).join(QLatin1Char('|')));
+    const QStringList fronts = values(specOf("CHECKTIMEALIAFRONTER"));
+    expect(fronts.contains(QStringLiteral("0")) && fronts.contains(QStringLiteral("10")) &&
+               !fronts.contains(QStringLiteral("1")) && !fronts.contains(QStringLiteral("3")),
+           QStringLiteral("后台校时设置列「不接受校时」与前置逻辑号，不列服务器和操作员站：") +
+               fronts.join(QLatin1Char('|')));
+}
+
+/* 信号树：不属于间隔的公用装置单列「未归属间隔」组；遥控、遥调按控制类别（CONTROLTYPE）分。 */
+void checkSignalTreeGroups(StudioApp *app, StudioWindow *window) {
+    StudioStore *store = app->store();
+    QHash<QString, QString> values;
+    values.insert(QStringLiteral("UNITNAME"), QStringLiteral("自检公用测控"));
+    values.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    values.insert(QStringLiteral("BAYID"), QStringLiteral("0"));
+    const QString unit = insertCopy(store, QStringLiteral("RTUNITINFO"),
+                                    firstRowWhere(store, QStringLiteral("RTUNITINFO"),
+                                                  QStringLiteral("UNITID"), QStringLiteral("1")),
+                                    values);
+    const int controlTemplate = firstRowWhere(store, QStringLiteral("RTCONTROL"),
+                                              QStringLiteral("UNITID"), QStringLiteral("1"));
+    values.clear();
+    values.insert(QStringLiteral("UNITID"), unit);
+    values.insert(QStringLiteral("BAYID"), QStringLiteral("0"));
+    values.insert(QStringLiteral("CTRLSIGNALNAME"), QStringLiteral("自检公用遥控"));
+    values.insert(QStringLiteral("CONTROLTYPE"), QStringLiteral("1"));
+    const QString switching =
+        insertCopy(store, QStringLiteral("RTCONTROL"), controlTemplate, values);
+    values.insert(QStringLiteral("CTRLSIGNALNAME"), QStringLiteral("自检公用遥调"));
+    values.insert(QStringLiteral("CONTROLTYPE"), QStringLiteral("5"));
+    const QString regulating =
+        insertCopy(store, QStringLiteral("RTCONTROL"), controlTemplate, values);
+    settle();
+    NavigatorTree *tree = window->findChild<NavigatorTree *>(QStringLiteral("nav.signals"));
+    QHash<QString, QTreeWidgetItem *> items;
+    for (QTreeWidgetItemIterator it(tree != nullptr ? tree->tree() : nullptr);
+         tree != nullptr && *it != nullptr; ++it) {
+        items.insert(NavigatorTree::nodeKeyOf(*it), *it);
+    }
+    QTreeWidgetItem *loose = items.value(QStringLiteral("sig.bay.none:1"));
+    QTreeWidgetItem *unitItem = items.value(QStringLiteral("sig.unit:") + unit);
+    expect(loose != nullptr && loose->text(0) == QStringLiteral("未归属间隔") &&
+               unitItem != nullptr && unitItem->parent() == loose,
+           QStringLiteral("信号树：不属于间隔的公用装置列在「未归属间隔」组下"));
+    QTreeWidgetItem *yk = items.value(QStringLiteral("sig.point:RTCONTROL:") + switching);
+    QTreeWidgetItem *yt = items.value(QStringLiteral("sig.point:RTCONTROL:") + regulating);
+    expect(yk != nullptr && yt != nullptr && yk->parent()->text(0) == QStringLiteral("遥控") &&
+               yt->parent()->text(0) == QStringLiteral("遥调"),
+           QStringLiteral("信号树：CONTROLTYPE 0～3 列在遥控下，4～7 列在遥调下"));
+    QString error;
+    store->beginBatch();
+    store->removeRow(
+        QStringLiteral("RTCONTROL"),
+        store->findRow(QStringLiteral("RTCONTROL"), QStringLiteral("CTRLSIGNALID"), regulating),
+        &error);
+    store->removeRow(
+        QStringLiteral("RTCONTROL"),
+        store->findRow(QStringLiteral("RTCONTROL"), QStringLiteral("CTRLSIGNALID"), switching),
+        &error);
+    store->removeRow(QStringLiteral("RTUNITINFO"),
+                     store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), unit),
+                     &error);
+    expect(store->endBatch(&error), QStringLiteral("清掉自检公用装置：") + error);
+}
+
+/* 对上通讯：调度转发表批量加信号，调度序号接着编、一次撤销，不在点表里的跳过。 */
+void checkForwardBatch(StudioApp *app, StudioWindow *window, const FlowBay &flow) {
+    StudioStore *store = app->store();
+    RecordPage *page = qobject_cast<RecordPage *>(window->openPage(QStringLiteral("comm.dd:1")));
+    RecordGrid *grid = nullptr;
+    for (int i = 0; page != nullptr && i < page->grids().size(); ++i) {
+        if (page->grids().at(i)->buffer()->table() == QLatin1String("CFGDIAODUSIG")) {
+            grid = page->grids().at(i);
+        }
+    }
+    bool hasBatch = false;
+    const QList<QAction *> actions =
+        page != nullptr ? page->recordToolBar()->actions() : QList<QAction *>();
+    for (int i = 0; i < actions.size(); ++i) {
+        hasBatch = hasBatch || actions.at(i)->objectName() == QLatin1String("comm.dd.batchAdd");
+    }
+    expect(grid != nullptr && hasBatch, QStringLiteral("调度转发页有转发表和「批量添加信号…」"));
+    if (grid == nullptr) {
+        return;
+    }
+    RecordBuffer *buffer = grid->buffer();
+    const int seqColumn = buffer->definition()->indexOf(QStringLiteral("DDSEQID"));
+    const int typeColumn = buffer->definition()->indexOf(QStringLiteral("SIGTYPE"));
+    qlonglong seq = 0;
+    for (int i = 0; i < buffer->count(); ++i) {
+        seq = qMax(seq, buffer->value(i, seqColumn).toLongLong());
+    }
+    const int before = buffer->count();
+    const int undoBefore = page->undoStack()->count();
+    QList<QPair<QString, QString> > points;
+    const char *tables[] = {"RTANALOG", "RTDIGITAL", "RTCONTROL"};
+    for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); ++t) {
+        const QString table = QLatin1String(tables[t]);
+        for (int r = 0; r < store->rowCount(table); ++r) {
+            if (sameKey(store->cell(table, r, QStringLiteral("UNITID")), flow.generated)) {
+                points << qMakePair(table, store->primaryKeyOf(table, r));
+            }
+        }
+    }
+    points << qMakePair(QStringLiteral("RTANALOG"), QStringLiteral("987654321"));
+    const int added = arp::commcfg::appendForwardSignals(page, points);
+    QStringList seqs;
+    QStringList types;
+    for (int i = before; i < buffer->count(); ++i) {
+        seqs << buffer->value(i, seqColumn);
+        types << buffer->value(i, typeColumn);
+    }
+    expect(
+        added == 4 && buffer->count() == before + 4 && page->undoStack()->count() == undoBefore + 1,
+        QStringLiteral("对上批量加转发信号：一次加 4 条、一次撤销，不在点表里的跳过"));
+    expect(seqs == (QStringList() << QString::number(seq + 1) << QString::number(seq + 2)
+                                  << QString::number(seq + 3) << QString::number(seq + 4)) &&
+               types == words("1 1 2 4"),
+           QStringLiteral(
+               "批量加的转发信号调度序号接着编，信号类型按点表（1 遥测、2 遥信、4 遥控）：") +
+               seqs.join(QLatin1Char(' ')));
+    page->undoStack()->undo();
+    expect(buffer->count() == before, QStringLiteral("撤销一次去掉整批转发信号"));
+}
+
+/*
+ * 工程主线（用户 2026-11-25，对齐
+ * NS3000）：间隔只建间隔；装置建时选所属间隔、点描述带间隔名；在装置页
+ * 按需信号导入、配一次设备（开关连带位置遥信与遥控）、变比和历史存储（同步
+ * HTDAYSTORE）；间隔右键添加
+ * 一次设备、五遥信号导入、间隔信号单元选择；服务器运行参数是单双机下拉；信号树有
+ * 「未归属间隔」组、遥调按控制类别分；对上转发表批量加信号（对下批量挂装置在
+ * arp_commcfg_tree_check）。
+ */
+void checkEngineeringFlow(StudioApp *app, StudioWindow *window) {
+    const FlowBay flow = checkNewBay(app);
+    if (flow.generated.isEmpty() || flow.later.isEmpty()) {
+        return;
+    }
+    checkSignalImport(app, window, flow);
+    UnitPage *page =
+        dynamic_cast<UnitPage *>(window->openPage(QStringLiteral("db.unit:") + flow.generated));
+    expect(page != nullptr, QStringLiteral("打开按模板生成了点的装置的装置页"));
+    if (page != nullptr) {
+        checkEquipLinking(app, page, flow);
+        checkRatioAndStorage(app, page, flow);
+    }
+    checkBayActions(app, flow);
+    checkServerParams(app);
+    checkSignalTreeGroups(app, window);
+    checkForwardBatch(app, window, flow);
+    window->setCloseAnswer(CloseAnswer::Discard);
+    window->closePages(QStringList() << QStringLiteral("db.unit:") + flow.generated
+                                     << QStringLiteral("db.unit:") + flow.later
+                                     << QStringLiteral("comm.dd:1"),
+                       QString());
+    settle();
+}
+
+void checkSeqInNodeAndValidators(StudioApp *app, StudioWindow *window) {
+    // 1) P0-5：信号位掩码与限值/互斥规则（含 0.0 下限合法、死区重叠拒绝、延时/计次互斥）。
+    {
+        const TableDef *ycDef = findTable(QStringLiteral("RTANALOG"));
+        const TableDef *yxDef = findTable(QStringLiteral("RTDIGITAL"));
+        StudioStore tmp;
+        RecordRow ycOk = tmp.blankRow(QStringLiteral("RTANALOG"));
+        ycOk[ycDef->indexOf(QStringLiteral("YCSIGNALID"))] = QStringLiteral("1");
+        ycOk[ycDef->indexOf(QStringLiteral("YCSIGNALNAME"))] = QStringLiteral("正常遥测");
+        ycOk[ycDef->indexOf(QStringLiteral("ALARMAVAILBLE"))] = QStringLiteral("3");  // 上限 + 下限
+        ycOk[ycDef->indexOf(QStringLiteral("ALARMTOP"))] = QStringLiteral("100");
+        ycOk[ycDef->indexOf(QStringLiteral("ALARMBOTTOM"))] = QStringLiteral("0");
+        ycOk[ycDef->indexOf(QStringLiteral("ALARMTOPDEATH"))] = QStringLiteral("5");
+        ycOk[ycDef->indexOf(QStringLiteral("ALARMBOTTOMDEATH"))] = QStringLiteral("5");
+        expect(checkSignalRowRules(QStringLiteral("RTANALOG"), ycOk).isEmpty(),
+               QStringLiteral("P0-5：ALARMAVAILBLE=0x03 且下限 0.0、上限 100 合法"));
+
+        RecordRow ycBadOrder = ycOk;
+        ycBadOrder[ycDef->indexOf(QStringLiteral("ALARMTOP"))] = QStringLiteral("50");
+        ycBadOrder[ycDef->indexOf(QStringLiteral("ALARMBOTTOM"))] = QStringLiteral("60");
+        expect(!checkSignalRowRules(QStringLiteral("RTANALOG"), ycBadOrder).isEmpty(),
+               QStringLiteral("P0-5：上限小于下限时拒绝"));
+
+        RecordRow ycBadDeadband = ycOk;
+        ycBadDeadband[ycDef->indexOf(QStringLiteral("ALARMTOPDEATH"))] = QStringLiteral("60");
+        ycBadDeadband[ycDef->indexOf(QStringLiteral("ALARMBOTTOMDEATH"))] = QStringLiteral("50");
+        expect(!checkSignalRowRules(QStringLiteral("RTANALOG"), ycBadDeadband).isEmpty(),
+               QStringLiteral("P0-5：上下限死区重叠时拒绝"));
+
+        RecordRow ycBadChange = ycOk;
+        ycBadChange[ycDef->indexOf(QStringLiteral("ALARMAVAILBLE"))] = QStringLiteral("16");
+        ycBadChange[ycDef->indexOf(QStringLiteral("ALARMCHANGEVALUE"))] = QStringLiteral("0");
+        expect(!checkSignalRowRules(QStringLiteral("RTANALOG"), ycBadChange).isEmpty(),
+               QStringLiteral("P0-5：投入差值告警(0x10)但差值<=0 时拒绝"));
+
+        RecordRow ycBadProp = ycOk;
+        ycBadProp[ycDef->indexOf(QStringLiteral("PROPERTY"))] = QStringLiteral("9");  // 0x08 | 0x01
+        expect(!checkSignalRowRules(QStringLiteral("RTANALOG"), ycBadProp).isEmpty(),
+               QStringLiteral("P0-5：PROPERTY 计算量(0x08)与通道采集(0x01)互斥"));
+
+        RecordRow yxOk = tmp.blankRow(QStringLiteral("RTDIGITAL"));
+        yxOk[yxDef->indexOf(QStringLiteral("YXSIGNALID"))] = QStringLiteral("1");
+        yxOk[yxDef->indexOf(QStringLiteral("YXSIGNALNAME"))] = QStringLiteral("正常遥信");
+        yxOk[yxDef->indexOf(QStringLiteral("ALARMFLAGOPEN"))] = QStringLiteral("15");
+        yxOk[yxDef->indexOf(QStringLiteral("ALARMFLAGCLOSE"))] = QStringLiteral("5");
+        expect(checkSignalRowRules(QStringLiteral("RTDIGITAL"), yxOk).isEmpty(),
+               QStringLiteral("P0-5：遥信 4 位告警掩码 0..15 合法"));
+
+        RecordRow yxBadMutex = yxOk;
+        yxBadMutex[yxDef->indexOf(QStringLiteral("DELAYALARMONFLAG"))] = QStringLiteral("1");
+        yxBadMutex[yxDef->indexOf(QStringLiteral("FILTERALARMONFLAG"))] = QStringLiteral("1");
+        expect(!checkSignalRowRules(QStringLiteral("RTDIGITAL"), yxBadMutex).isEmpty(),
+               QStringLiteral("P0-5：遥信延时告警与计次过滤严格互斥"));
+
+        RecordRow yxBadMask = yxOk;
+        yxBadMask[yxDef->indexOf(QStringLiteral("ALARMFLAGOPEN"))] = QStringLiteral("16");
+        expect(!checkSignalRowRules(QStringLiteral("RTDIGITAL"), yxBadMask).isEmpty(),
+               QStringLiteral("P0-5：遥信告警掩码越界(>15)拒绝"));
+
+        expect(formatAlarmAvailableMask(0x13).contains(QStringLiteral("上限")) &&
+                   formatAlarmAvailableMask(0x13).contains(QStringLiteral("下限")) &&
+                   formatAlarmAvailableMask(0x13).contains(QStringLiteral("差值")) &&
+                   formatDigitalAlarmFlagMask(0x05).contains(QStringLiteral("推画面")) &&
+                   formatDigitalAlarmFlagMask(0x05).contains(QStringLiteral("告警窗")) &&
+                   formatSignalPropertyMask(0x21, true).contains(QStringLiteral("取反")),
+               QStringLiteral("P0-5：位掩码文案格式化正确"));
+    }
+
+    // 2) P0-4：SEQINNODE
+    // 全量重算器（主备双机共享槽位、模板全集排序、合成双点、遥控合跳停、幂等性）。
+    {
+        StudioStore store;
+        QString err;
+        const auto addRow = [&store, &err](const char *table,
+                                           const QHash<QString, QString> &vals) -> bool {
+            const QString t = QLatin1String(table);
+            const TableDef *def = findTable(t);
+            RecordRow row = store.blankRow(t);
+            for (QHash<QString, QString>::const_iterator it = vals.constBegin();
+                 it != vals.constEnd(); ++it) {
+                row[def->indexOf(it.key())] = it.value();
+            }
+            return store.appendFixture(t, row, &err);
+        };
+        QHash<QString, QString> site;
+        site.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        site.insert(QStringLiteral("SITENAME"), QStringLiteral("合成站"));
+        expect(addRow("CFGSITE", site), QStringLiteral("SEQINNODE 夹具厂站：") + err);
+
+        QHash<QString, QString> bay;
+        bay.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        bay.insert(QStringLiteral("BAYNAME"), QStringLiteral("合成间隔"));
+        bay.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        expect(addRow("CFGBAY", bay), QStringLiteral("SEQINNODE 夹具间隔：") + err);
+
+        QHash<QString, QString> model;
+        model.insert(QStringLiteral("UNITMODELID"), QStringLiteral("10"));
+        model.insert(QStringLiteral("UNITMODELNAME"), QStringLiteral("M_SEQ"));
+        model.insert(QStringLiteral("UNITTYPE"), QStringLiteral("1"));
+        expect(addRow("CFGUNITMODEL", model), QStringLiteral("SEQINNODE 夹具模板：") + err);
+
+        const TableDef &ptDef = unitModelPointTable();
+        QVector<RecordRow> tplPts;
+        const auto mkTpl = [&ptDef](int id, const char *col, const char *val) {
+            RecordRow r(ptDef.columns.size());
+            r[ptDef.indexOf(QStringLiteral("ID"))] = QString::number(id);
+            r[ptDef.indexOf(QLatin1String(col))] = QLatin1String(val);
+            return r;
+        };
+        tplPts << mkTpl(1, "YCTYPE", "1") << mkTpl(2, "YCTYPE", "1") << mkTpl(3, "YXTYPE", "1")
+               << mkTpl(4, "YXTYPE", "1") << mkTpl(5, "YKTYPE", "1") << mkTpl(6, "YKTYPE", "1")
+               << mkTpl(7, "YMTYPE", "1") << mkTpl(8, "YSTYPE", "1");
+        expect(store.saveModelPoints(QStringLiteral("M_SEQ"), tplPts, &err),
+               QStringLiteral("SEQINNODE 模板点表写入：") + err);
+
+        // 主备双机（UNITID=101, 102，共用 UNITLOGICID=1）与独立装置（UNITID=103，UNITLOGICID=2）
+        const int uIds[] = {101, 102, 103};
+        const int uLogics[] = {1, 1, 2};
+        for (int i = 0; i < 3; ++i) {
+            QHash<QString, QString> u;
+            u.insert(QStringLiteral("UNITID"), QString::number(uIds[i]));
+            u.insert(QStringLiteral("UNITNAME"), QStringLiteral("装置%1").arg(uIds[i]));
+            u.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+            u.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+            u.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+            u.insert(QStringLiteral("UNITLOGICID"), QString::number(uLogics[i]));
+            u.insert(QStringLiteral("UNITLOGICNAME"), QStringLiteral("逻辑装置%1").arg(uLogics[i]));
+            u.insert(QStringLiteral("UNITMODELID"), QStringLiteral("10"));
+            expect(addRow("RTUNITINFO", u), QStringLiteral("SEQINNODE 夹具装置：") + err);
+        }
+        // 为主备机 101/102 和 103 分别放遥测点 1、2（故意倒序插入），验证模板槽位与双机共享
+        const int ycUnit[] = {101, 102, 103};
+        const int ycPt[] = {2, 2, 1};
+        for (int i = 0; i < 3; ++i) {
+            QHash<QString, QString> yc;
+            yc.insert(QStringLiteral("YCSIGNALID"), QString::number(i + 1));
+            yc.insert(QStringLiteral("YCSIGNALNAME"), QStringLiteral("遥测%1").arg(i + 1));
+            yc.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+            yc.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+            yc.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+            yc.insert(QStringLiteral("UNITID"), QString::number(ycUnit[i]));
+            yc.insert(QStringLiteral("UNITMODELID"), QStringLiteral("10"));
+            yc.insert(QStringLiteral("POINTID"), QString::number(ycPt[i]));
+            expect(addRow("RTANALOG", yc), QStringLiteral("SEQINNODE 夹具遥测：") + err);
+        }
+        // 合成双点遥信（CLOSEPOINTID=3, OPENPOINTID=4）与带急停的遥控（CLOSE=5, TRIP=6, STOP=99）
+        QHash<QString, QString> yx;
+        yx.insert(QStringLiteral("YXSIGNALID"), QStringLiteral("1"));
+        yx.insert(QStringLiteral("YXSIGNALNAME"), QStringLiteral("双点位置"));
+        yx.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        yx.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        yx.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+        yx.insert(QStringLiteral("UNITID"), QStringLiteral("101"));
+        yx.insert(QStringLiteral("UNITMODELID"), QStringLiteral("10"));
+        yx.insert(QStringLiteral("POINTID"), QStringLiteral("3"));
+        yx.insert(QStringLiteral("CLOSEPOINTID"), QStringLiteral("3"));
+        yx.insert(QStringLiteral("OPENPOINTID"), QStringLiteral("4"));
+        expect(addRow("RTDIGITAL", yx), QStringLiteral("SEQINNODE 夹具遥信：") + err);
+
+        QHash<QString, QString> yk;
+        yk.insert(QStringLiteral("CTRLSIGNALID"), QStringLiteral("1"));
+        yk.insert(QStringLiteral("CTRLSIGNALNAME"), QStringLiteral("调压遥控"));
+        yk.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        yk.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        yk.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+        yk.insert(QStringLiteral("UNITID"), QStringLiteral("101"));
+        yk.insert(QStringLiteral("UNITMODELID"), QStringLiteral("10"));
+        yk.insert(QStringLiteral("CLOSEPOINTID"), QStringLiteral("5"));
+        yk.insert(QStringLiteral("TRIPPOINTID"), QStringLiteral("6"));
+        yk.insert(QStringLiteral("STOPPOINTID"), QStringLiteral("99"));
+        expect(addRow("RTCONTROL", yk), QStringLiteral("SEQINNODE 夹具遥控：") + err);
+
+        SeqInNodeReport rep1;
+        expect(rebuildSeqInNode(&store, QString(), &rep1, &err) && rep1.nodesProcessed == 1 &&
+                   rep1.unitsProcessed == 3 && rep1.totalUpdated() > 0,
+               QStringLiteral("P0-4：首次 SEQINNODE 重算成功：") + err);
+        expect(store.cell(QStringLiteral("RTUNITINFO"), 0, QStringLiteral("UNITINNODESEQID")) ==
+                       QLatin1String("1") &&
+                   store.cell(QStringLiteral("RTUNITINFO"), 1, QStringLiteral("UNITINNODESEQID")) ==
+                       QLatin1String("1") &&
+                   store.cell(QStringLiteral("RTUNITINFO"), 2, QStringLiteral("UNITINNODESEQID")) ==
+                       QLatin1String("2"),
+               QStringLiteral("P0-4：主备双机共享节点内装置序 1，独立装置排 2"));
+        expect(store.cell(QStringLiteral("RTANALOG"), 0, QStringLiteral("SEQINNODE")) ==
+                       QLatin1String("2") &&
+                   store.cell(QStringLiteral("RTANALOG"), 1, QStringLiteral("SEQINNODE")) ==
+                       QLatin1String("2") &&
+                   store.cell(QStringLiteral("RTANALOG"), 2, QStringLiteral("SEQINNODE")) ==
+                       QLatin1String("3"),
+               QStringLiteral("P0-4：模板点 2 在双机均得 SEQINNODE=2，下一逻辑装置点 1 紧接得 3"));
+        expect(store.cell(QStringLiteral("RTDIGITAL"), 0, QStringLiteral("SEQINNODE")) ==
+                       QLatin1String("1") &&
+                   store.cell(QStringLiteral("RTDIGITAL"), 0, QStringLiteral("CLOSESEQINNODE")) ==
+                       QLatin1String("1") &&
+                   store.cell(QStringLiteral("RTDIGITAL"), 0, QStringLiteral("OPENSEQINNODE")) ==
+                       QLatin1String("2"),
+               QStringLiteral("P0-4：合成双点遥信 CLOSESEQINNODE/OPENSEQINNODE 精确映射"));
+        expect(store.cell(QStringLiteral("RTCONTROL"), 0, QStringLiteral("CLOSESEQINNODE")) ==
+                       QLatin1String("1") &&
+                   store.cell(QStringLiteral("RTCONTROL"), 0, QStringLiteral("TRIPSEQINNODE")) ==
+                       QLatin1String("2") &&
+                   store.cell(QStringLiteral("RTCONTROL"), 0, QStringLiteral("STOPSEQINNODE")) ==
+                       QLatin1String("3"),
+               QStringLiteral("P0-4：遥控合/分/急停三序号精确映射（含模板外扩展急停槽位）"));
+
+        SeqInNodeReport rep2;
+        expect(rebuildSeqInNode(&store, QString(), &rep2, &err) && rep2.totalUpdated() == 0,
+               QStringLiteral("P0-4：二次重算严格幂等（0 行更新）"));
+
+        // 3) P0-6：StudioValidator 9 类全库校验规则命中与结构化定位键。
+        QHash<QString, QString> eq1;
+        eq1.insert(QStringLiteral("EQUIPID"), QStringLiteral("1"));
+        eq1.insert(QStringLiteral("EQUIPNAME"), QStringLiteral("断路器A"));
+        eq1.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        eq1.insert(QStringLiteral("STATEYXID"), QStringLiteral("9999"));  // 悬空 FK
+        eq1.insert(QStringLiteral("WFEQUIPSN"), QStringLiteral("SN-001"));
+        addRow("CFGEQUIP", eq1);
+
+        QHash<QString, QString> chDupYc;
+        chDupYc.insert(QStringLiteral("YCSIGNALID"), QStringLiteral("98"));
+        chDupYc.insert(QStringLiteral("YCSIGNALNAME"), QStringLiteral("通道冲突遥测"));
+        chDupYc.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        chDupYc.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        chDupYc.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+        chDupYc.insert(QStringLiteral("UNITID"), QStringLiteral("101"));
+        chDupYc.insert(QStringLiteral("UNITMODELID"), QStringLiteral("10"));
+        chDupYc.insert(QStringLiteral("POINTID"), QStringLiteral("2"));  // 与遥测 1 通道重占
+        addRow("RTANALOG", chDupYc);
+
+        QHash<QString, QString> badYc;
+        badYc.insert(QStringLiteral("YCSIGNALID"), QStringLiteral("99"));
+        badYc.insert(QStringLiteral("YCSIGNALNAME"), QStringLiteral("遥测1"));  // 同间隔重名
+        badYc.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        badYc.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        badYc.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+        badYc.insert(QStringLiteral("UNITID"), QStringLiteral("101"));
+        badYc.insert(QStringLiteral("UNITMODELID"), QStringLiteral("10"));
+        badYc.insert(QStringLiteral("POINTID"), QStringLiteral("2"));
+        badYc.insert(QStringLiteral("YCSN"), QStringLiteral("SN-001"));  // 与 WFEQUIPSN 跨表冲突
+        badYc.insert(QStringLiteral("PROPERTY"), QStringLiteral("8"));   // 计算量但 CALCID=0
+        addRow("RTANALOG", badYc);
+
+        QHash<QString, QString> badUnit;
+        badUnit.insert(QStringLiteral("UNITID"), QStringLiteral("104"));
+        badUnit.insert(QStringLiteral("UNITNAME"), QStringLiteral("双机冲突装置"));
+        badUnit.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        badUnit.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        badUnit.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+        badUnit.insert(QStringLiteral("UNITLOGICID"), QStringLiteral("1"));
+        badUnit.insert(QStringLiteral("UNITLOGICNAME"), QStringLiteral("写错的逻辑名"));
+        badUnit.insert(QStringLiteral("UNITMODELID"), QStringLiteral("10"));
+        badUnit.insert(QStringLiteral("IPA"), QStringLiteral("999.0.0.1"));  // 非法 IPv4
+        addRow("RTUNITINFO", badUnit);
+
+        const QVector<ValidationIssue> issues = validateDatabaseConfig(&store);
+        QSet<QString> ruleIds;
+        bool allHaveText = true;
+        for (int i = 0; i < issues.size(); ++i) {
+            ruleIds.insert(issues.at(i).ruleId);
+            if (issues.at(i).text.isEmpty()) {
+                allHaveText = false;
+            }
+        }
+        expect(
+            allHaveText && ruleIds.contains(QStringLiteral("DB.FK")) &&
+                ruleIds.contains(QStringLiteral("DB.DUP_NAME")) &&
+                ruleIds.contains(QStringLiteral("DB.CH_CONFLICT")) &&
+                ruleIds.contains(QStringLiteral("DB.UNIT_NET")) &&
+                ruleIds.contains(QStringLiteral("DB.TWIN_UNIT")) &&
+                ruleIds.contains(QStringLiteral("DB.SN_UNIQUE")) &&
+                ruleIds.contains(QStringLiteral("DB.CALC_REF")),
+            QStringLiteral(
+                "P0-6：StudioValidator "
+                "命中悬空外键/同级重名/通道重占/非法IP/双机逻辑名冲突/跨表SN唯一/计算量引用规则"));
+    }
+
+    // 4) 外框「全库与通讯配置检查」联动双击定位。
+    const int beforeLogs = app->context()->messages()->rowCount();
+    window->checkProject();
+    expect(app->context()->messages()->rowCount() > beforeLogs,
+           QStringLiteral("P0-6：StudioWindow::checkProject 触发数据库与通讯全库校验并输出消息"));
+}
+
 void checkTaskbarSession(StudioApp *app) {
     app->logout();
     const QString channel = QStringLiteral("arp_studio_check_%1_%2")
@@ -3699,8 +5792,17 @@ int runStudioCheck() {
     checkIcdParsingRules();
     checkTemplatePages(&app, window);
     checkNetworkConfig(&app, window);
+    checkBaysOverview(&app, window);
+    checkSitesOverview(&app, window);
+    checkNetworkOverviewEdit(&app, window);
+    checkGridBatchEdit(window);
+    checkUnitListBatchEdit(&app, window);
+    checkUnitAndBayRules(&app, window);
+    checkNetworkAndCommNodes(&app, window);
     checkCommUndoAndLegacyMount(&app, window);
     checkBulkDelete(window);
+    checkEngineeringFlow(&app, window);
+    checkSeqInNodeAndValidators(&app, window);
     checkTaskbarSession(&app);
 
     window->setCloseAnswer(CloseAnswer::Discard);

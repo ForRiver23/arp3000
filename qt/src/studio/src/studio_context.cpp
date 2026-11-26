@@ -50,14 +50,23 @@ void StudioContext::report(MessageLevel level, const QString &module, const QStr
     }
 }
 
-void StudioContext::requestOpen(const QString &pageKey) {
+void StudioContext::requestOpen(const QString &pageKey, const QString &objectKey) {
     if (!pageKey.isEmpty()) {
-        emit openRequested(pageKey);
+        emit openRequested(pageKey, objectKey);
     }
 }
 
 void StudioContext::notifyPagesChanged(const QString &keyPrefix) {
     emit pagesChanged(keyPrefix);
+}
+
+bool StudioContext::closePages(const QStringList &pageKeys, const QString &keepKey) {
+    return !m_pageCloser || m_pageCloser(pageKeys, keepKey);
+}
+
+void StudioContext::setPageCloser(
+    const std::function<bool(const QStringList &, const QString &)> &closer) {
+    m_pageCloser = closer;
 }
 
 }  // namespace studio

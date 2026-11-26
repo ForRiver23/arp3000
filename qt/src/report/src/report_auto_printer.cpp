@@ -200,7 +200,6 @@ bool ReportAutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString 
     }
     const QString title = QObject::tr("%1 %2").arg(document.meta().REPORTNAME, period.title());
     QPrinter printer(QPrinter::HighResolution);
-    ReportPrinter::prepare(&printer, document, title, m_settings);
     if (!m_pdfDirectory.isEmpty()) {
         printer.setOutputFormat(QPrinter::PdfFormat);
         printer.setOutputFileName(QDir(m_pdfDirectory)
@@ -208,6 +207,7 @@ bool ReportAutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString 
                                                     .arg(reportId)
                                                     .arg(period.start().toString(QStringLiteral("yyyyMMdd")))));
     }
+    ReportPrinter::prepare(&printer, document, title, m_settings);
     if (!ReportPrinter::print(document, true, title, &printer, &raw)) {
         *error = logFailure(where, QObject::tr("自动打印失败：打印机不可用"), raw);
         return false;

@@ -7,11 +7,13 @@
 #ifndef ARP_CORE_STOP_SIGNAL_H
 #define ARP_CORE_STOP_SIGNAL_H
 
+#include "arp/core/export.h"
+
 namespace arp {
 namespace core {
 
 // 只记最后一次装的回调。
-void installStopHandler(void (*onStop)());
+ARP_CORE_EXPORT void installStopHandler(void (*onStop)());
 
 }  // namespace core
 }  // namespace arp

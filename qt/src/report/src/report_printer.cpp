@@ -83,7 +83,12 @@ void ReportPrinter::prepare(QPrinter *printer, const ReportDocument &document, c
 {
     printer->setDocName(title);
     printer->setCopyCount(document.printCopies());
-    printer->setPageLayout(loadPageLayout(document.meta().REPORTID, settings));
+    const QPageLayout layout = loadPageLayout(document.meta().REPORTID, settings);
+    if (!printer->setPageLayout(layout)) {
+        /* 物理打印机不支持已保存的纸张（如 A3）时保留方向和边距，避免整套版面回落。 */
+        printer->setPageOrientation(layout.orientation());
+        printer->setPageMargins(layout.margins(QPageLayout::Millimeter), QPageLayout::Millimeter);
+    }
 }
 
 bool ReportPrinter::print(const ReportDocument &document, bool runValues, const QString &title, QPrinter *printer,

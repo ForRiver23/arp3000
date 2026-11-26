@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_SIGNAL_POINT_RECORDS_H
 #define ARP_CANVAS_SIGNAL_POINT_RECORDS_H
 
+#include "arp/canvas/export.h"
+
 // 绑点可选点表：RTANALOG、RTDIGITAL、RTCONTROL、RTPOWER、ARPSET。
 // 运行状态图元另读已有的 SYSINFOTABLE、RTNODEINFO、RTUNITINFO 列，不新增表。
 // 字段子集用于点选与写回，列名与 oracle_structure.sql 一致。
@@ -27,10 +29,10 @@ enum class PointTableKind {
 // 闭锁绑点的内部列码，对应已有 SYSINFOTABLE.REMOTELOCALLOCK。界面不显示列名。
 const qint64 kRemoteLocalLockCode = 2;
 
-const char *pointTableName(PointTableKind kind);
-QString pointTableTitle(PointTableKind kind);
+ARP_CANVAS_EXPORT const char *pointTableName(PointTableKind kind);
+ARP_CANVAS_EXPORT QString pointTableTitle(PointTableKind kind);
 
-qint64 remapPointKeyForBinding(const PointBinding &binding, qint64 fallbackPointId = 0);
+ARP_CANVAS_EXPORT qint64 remapPointKeyForBinding(const PointBinding &binding, qint64 fallbackPointId = 0);
 
 struct RtAnalogRow {
     qint64 YCSIGNALID = 0;
@@ -123,7 +125,7 @@ struct ArpSetRow {
     qint64 POINTID = 0;
 };
 
-qint64 primaryKeyForKind(PointTableKind kind,
+ARP_CANVAS_EXPORT qint64 primaryKeyForKind(PointTableKind kind,
                          const RtAnalogRow &row,
                          const RtDigitalRow &yx,
                          const RtControlRow &yk,

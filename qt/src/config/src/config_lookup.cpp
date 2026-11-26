@@ -48,6 +48,11 @@ const ConfigRow<arp::RTUNITINFO> *findUnit(const ConfigSnapshot &snapshot, qint6
     return firstWhere(snapshot.units, &arp::RTUNITINFO::UNITID, unitId);
 }
 
+const ConfigRow<arp::CFGUNITMODEL> *findUnitModel(const ConfigSnapshot &snapshot,
+                                                  qint64 unitModelId) {
+    return firstWhere(snapshot.unitModels, &arp::CFGUNITMODEL::UNITMODELID, unitModelId);
+}
+
 const ConfigRow<arp::RTANALOG> *findAnalog(const ConfigSnapshot &snapshot, qint64 ycSignalId) {
     return firstWhere(snapshot.analogs, &arp::RTANALOG::YCSIGNALID, ycSignalId);
 }

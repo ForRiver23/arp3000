@@ -1,6 +1,8 @@
 #ifndef ARP_REALTIME_MEMORY_STORE_H
 #define ARP_REALTIME_MEMORY_STORE_H
 
+#include "arp/realtime/export.h"
+
 #include "column_spec.h"
 
 #include <QDateTime>
@@ -78,7 +80,7 @@ struct SignalBinding {
     qint64 calcId;
 };
 
-class MemoryStore : public QObject {
+class ARP_REALTIME_EXPORT MemoryStore : public QObject {
     Q_OBJECT
 
 public:
@@ -155,7 +157,7 @@ private:
     int lastSoeMsec_;
 };
 
-QVector<SignalBinding> signalBindings(const MemoryStore *store);
+ARP_REALTIME_EXPORT QVector<SignalBinding> signalBindings(const MemoryStore *store);
 
 } // namespace arp
 

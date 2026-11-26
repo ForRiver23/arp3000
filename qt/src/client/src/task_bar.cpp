@@ -288,7 +288,7 @@ TaskBar::TaskBar(QWidget *parent)
     prepareWindow(m_alarms);
 
     m_loginTimer->setSingleShot(true);
-    connect(m_loginTimer, &QTimer::timeout, this, &TaskBar::logout);
+    connect(m_loginTimer, &QTimer::timeout, this, [this]() { endSession(true); });
 
     /* 告警声音与弹出（docs/ui/alarm-window.md 第 6 节）：设置存本机 ini，声音由 arp_soundplay 放。
      * 自检和截图不读写设置文件，也不去连本机可能正在运行的声音进程。 */
@@ -348,6 +348,8 @@ TaskBar::TaskBar(QWidget *parent)
     });
     m_sld->setManualNoteLookup(
         [this](const arp::canvas::ElementInfo &info) { return manualNoteOf(info); });
+    m_sld->setCurrentValueLookup(
+        [this](const QString &elementId, double *value) { return currentManualValue(elementId, value); });
     m_manualReason = [this](int pointType, qint64 pointId) {
         return manualReasonFromLog(pointType, pointId);
     };
@@ -1281,7 +1283,13 @@ bool TaskBar::loginWith(const QString &personName, const QString &password, QStr
     if (!m_directory->authenticate(personName, password, &role, error)) {
         return false;
     }
-    m_session.begin(personName.trimmed(), role);
+    const QString trimmed = personName.trimmed();
+    const QString previousUser = m_session.isLoggedIn() ? m_session.userName() : QString();
+    m_session.begin(trimmed, role);
+    if (!previousUser.isEmpty() && previousUser != trimmed) {
+        m_directory->recordLogout(previousUser, false);
+    }
+    m_directory->recordLogin(trimmed);
     /* 登录有效时长到了自动注销（登录窗口右边的时长选项）。 */
     m_loginTimer->start(m_loginMinutes * 60 * 1000);
     refreshSessionUi();
@@ -1313,8 +1321,18 @@ void TaskBar::useDatabaseUsers(arp::db::Database *db)
 
 void TaskBar::logout()
 {
+    endSession(false);
+}
+
+void TaskBar::endSession(bool timedOut)
+{
+    const bool wasLoggedIn = m_session.isLoggedIn();
+    const QString previousUser = m_session.userName();
     m_loginTimer->stop();
     m_session.end();
+    if (wasLoggedIn && !previousUser.isEmpty()) {
+        m_directory->recordLogout(previousUser, timedOut);
+    }
     refreshSessionUi();
     publishSession();
 }
@@ -1663,6 +1681,7 @@ void TaskBar::onExit()
         && !ui::Notice::confirm(this, tr("退出系统"), tr("退出后，本机的后台进程会全部停止。确定退出系统？"))) {
         return;
     }
+    logout();
     m_guard->stop();
     QApplication::closeAllWindows();
     QApplication::quit();
@@ -1757,6 +1776,8 @@ void TaskBar::attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeC
     m_alarmTimer->setInterval(periodMs);
     connect(m_alarmTimer, &QTimer::timeout, this, &TaskBar::onAlarmPoll);
     connect(m_alarms, SIGNAL(ackRequested(QList<qint64>)), this, SLOT(onAlarmAckRequested(QList<qint64>)));
+    m_alarms->setAckHandler(
+        [this](const QList<qint64> &ids, QString *error) { return acknowledgeAlarms(ids, error); });
     m_alarmTimer->start();
     onAlarmPoll();
 }
@@ -1792,14 +1813,58 @@ void TaskBar::deliverAlarms(const QList<AlarmEvent> &events) {
 
 void TaskBar::onAlarmAckRequested(const QList<qint64> &eventIds)
 {
-    if (m_alarmFeed) {
-        /* 只有 COS 写确认队列；其它表的确认只改告警模型（见 client/README.md）。 */
-        const QString person = m_session.isLoggedIn() ? m_session.userName() : tr("值班员");
-        for (int i = 0; i < eventIds.size(); ++i) {
-            m_alarmFeed->acknowledgeCos(eventIds.at(i), person);
+    Q_UNUSED(eventIds);
+    refreshAlarmChrome();
+}
+
+/* 全站清闪（只要遥信）、全站总复归（全部）：与告警窗的确认同一条路，要登录，写成了的才标为已确认。 */
+void TaskBar::acknowledgeAll(bool signalsOnly)
+{
+    QString error;
+    const QList<qint64> done = acknowledgeAlarms(m_alarms->model()->unackedIds(signalsOnly), &error);
+    m_alarms->model()->ackIds(done);
+    onAlarmAckRequested(done);
+}
+
+bool TaskBar::ackAllowed(QString *why)
+{
+    if (manualAllowed()) {
+        return true;
+    }
+    *why = tr("确认告警要先用值班员或维护用户登录");
+    m_messageLabel->setText(*why);
+    if (!inCheck()) {
+        ui::Notice::warning(m_alarms != nullptr ? static_cast<QWidget *>(m_alarms) : this, tr("确认告警"), *why);
+    }
+    return false;
+}
+
+/* 告警窗的确认：要值班员或维护登录，确认人写登录的用户。COS 写进确认队列，写成了才算确认；
+ * 其它表的确认只改告警模型（见 client/README.md）。没写成的照样是未确认，原因写进信息区。 */
+QList<qint64> TaskBar::acknowledgeAlarms(const QList<qint64> &ids, QString *error)
+{
+    QList<qint64> done;
+    if (!ackAllowed(error)) {
+        return done;
+    }
+    const QString person = m_session.userName();
+    int failed = 0;
+    for (int i = 0; i < ids.size(); ++i) {
+        if (m_alarmFeed && m_alarmFeed->isCos(ids.at(i))) {
+            if (m_alarmFeed->acknowledgeCos(ids.at(i), person)) {
+                done.append(ids.at(i));
+            } else {
+                ++failed;
+            }
+        } else {
+            done.append(ids.at(i));
         }
     }
-    refreshAlarmChrome();
+    if (failed > 0) {
+        *error = tr("%1 条变位确认没有写进实时库（实时库未连接或确认队列满），这几条仍是未确认").arg(failed);
+        m_messageLabel->setText(*error);
+    }
+    return done;
 }
 
 bool TaskBar::isSwitchUnconfirmed(const QString &elementId) const
@@ -1815,7 +1880,11 @@ bool TaskBar::confirmSwitch(const QString &elementId)
     if (!m_refresher->stateOf(elementId).unconfirmed) {
         return false;
     }
-    const QString person = m_session.isLoggedIn() ? m_session.userName() : tr("值班员");
+    QString why;
+    if (!ackAllowed(&why)) {
+        return false;
+    }
+    const QString person = m_session.userName();
     if (!m_refresher->confirmChange(elementId, person)) {
         return false;
     }
@@ -1868,11 +1937,11 @@ bool TaskBar::runSystemFunction(int function) {
         case arp::canvas::SystemFunction::StationClearFlash:
             // 全站的遥信变位告警确认时，COS 写确认队列，各画面上的变位随之确认（闪烁停下）。
             clearPictureFlash();
-            onAlarmAckRequested(m_alarms->model()->ackAll(true));
+            acknowledgeAll(true);
             return true;
         case arp::canvas::SystemFunction::StationReset:
             clearPictureFlash();
-            onAlarmAckRequested(m_alarms->model()->ackAll(false));
+            acknowledgeAll(false);
             if (m_sound != nullptr) {
                 m_sound->silence();
             }
@@ -1887,6 +1956,11 @@ bool TaskBar::runSystemFunction(int function) {
 void TaskBar::onSwitchClicked(const QString &elementId)
 {
     if (m_refresher == nullptr || elementId.isEmpty() || !m_refresher->stateOf(elementId).unconfirmed) {
+        return;
+    }
+    // 先看能不能确认（要登录），免得问完「确认变位？」再说没登录。
+    QString why;
+    if (!ackAllowed(&why)) {
         return;
     }
     /* 自检时不弹框，直接确认（与其它弹框的处理一致）。 */
@@ -1925,12 +1999,16 @@ void TaskBar::setManualReasonLookup(
 }
 
 /* 右键菜单选的人工操作：先问一声再下发（自检不弹框）；人工置数的值已在输入框里确认过。 */
+/* 置合、置分、人工置数、取消置数、封锁、解除封锁一律先确认：写设备名、点名、点号、当前值和要置的值，
+ * 缺省按钮是取消。置数改的是断面上的位置，五防也按它判断，误点一下的后果和遥控一样重。 */
 void TaskBar::onManualRequested(const QString &elementId, int action, double value) {
-    if (!inCheck() && action != 1) {
-        const QString what =
-            action == 2 ? tr("取消置数") : (action == 3 ? tr("封锁") : tr("解除封锁"));
-        if (!ui::Notice::confirm(m_sld, tr("人工操作"),
-                                 tr("确定对 %1 %2？").arg(elementId, what))) {
+    if (!inCheck()) {
+        QList<ManualTarget> targets;
+        QString why;
+        if (manualAllowed() && manualTargetsOf(elementId, action, value, &targets, &why) &&
+            !ui::Notice::confirmAction(m_sld, tr("人工操作"),
+                                       manualConfirmText(elementId, action, targets),
+                                       manualActionText(elementId, action, value))) {
             return;
         }
     }
@@ -1946,31 +2024,8 @@ bool TaskBar::requestManual(const QString &elementId, int action, double value, 
         m_messageLabel->setText(*error);
         return false;
     }
-    arp::canvas::ElementBinding binding;
-    if (m_refresher == nullptr || m_source == nullptr ||
-        !m_refresher->bindingOf(elementId, &binding)) {
-        *error = tr("这个图元没有关联实时数据");
-        return false;
-    }
-    // 要下发的点：遥测一个；遥信是合位点，双点开关加上分位点（置合时合位 1、分位 0，置分反过来）。
-    struct Target {
-        int type;
-        qint64 id;
-        double value;
-    };
-    QList<Target> targets;
-    if (binding.kind == arp::canvas::RuntimeKind::Telemetry) {
-        targets.append(Target{1, binding.analogPointId, value});
-    } else if (binding.kind == arp::canvas::RuntimeKind::Switch ||
-               binding.kind == arp::canvas::RuntimeKind::Indicator) {
-        targets.append(Target{2, binding.closedPointId, value});
-        if (binding.doublePoint && binding.openPointId > 0) {
-            const double open = action == 1 && (value == 0.0 || value == 1.0) ? 1.0 - value : value;
-            targets.append(Target{2, binding.openPointId, open});
-        }
-    }
-    if (targets.isEmpty()) {
-        *error = tr("这个图元没有关联实时数据");
+    QList<ManualTarget> targets;
+    if (!manualTargetsOf(elementId, action, value, &targets, error)) {
         return false;
     }
     const QString person = m_session.userName();
@@ -1991,11 +2046,96 @@ bool TaskBar::requestManual(const QString &elementId, int action, double value, 
             return false;
         }
     }
-    m_messageLabel->setText(tr("已下发%1：%2").arg(what, elementId));
+    const QString device = m_sld != nullptr ? m_sld->describe(elementId).name : QString();
+    m_messageLabel->setText(tr("已下发%1：%2").arg(what, device.isEmpty() ? elementId : device));
     for (int i = 0; i < targets.size(); ++i) {
         verifyManual(targets.at(i).type, targets.at(i).id, expected, what);
     }
     return true;
+}
+
+bool TaskBar::manualTargetsOf(const QString &elementId, int action, double value,
+                              QList<ManualTarget> *targets, QString *error) const {
+    arp::canvas::ElementBinding binding;
+    if (m_refresher == nullptr || m_source == nullptr ||
+        !m_refresher->bindingOf(elementId, &binding)) {
+        *error = tr("这个图元没有关联实时数据");
+        return false;
+    }
+    targets->clear();
+    if (binding.kind == arp::canvas::RuntimeKind::Telemetry) {
+        targets->append(ManualTarget{1, binding.analogPointId, value});
+    } else if (binding.kind == arp::canvas::RuntimeKind::Switch ||
+               binding.kind == arp::canvas::RuntimeKind::Indicator) {
+        targets->append(ManualTarget{2, binding.closedPointId, value});
+        if (binding.doublePoint && binding.openPointId > 0) {
+            const double open = action == 1 && (value == 0.0 || value == 1.0) ? 1.0 - value : value;
+            targets->append(ManualTarget{2, binding.openPointId, open});
+        }
+    }
+    if (targets->isEmpty()) {
+        *error = tr("这个图元没有关联实时数据");
+        return false;
+    }
+    return true;
+}
+
+/* 确认框按钮上的动作：开关的置数 1、0 就是右键菜单里的「置合」「置分」。 */
+QString TaskBar::manualActionText(const QString &elementId, int action, double value) const {
+    if (action == 1) {
+        arp::canvas::ElementBinding binding;
+        const bool isSwitch = m_refresher != nullptr && m_refresher->bindingOf(elementId, &binding) &&
+                              binding.kind == arp::canvas::RuntimeKind::Switch;
+        if (isSwitch && (value == 0.0 || value == 1.0)) {
+            return value == 1.0 ? tr("置合") : tr("置分");
+        }
+        return tr("人工置数");
+    }
+    return action == 2 ? tr("取消置数") : (action == 3 ? tr("封锁") : tr("解除封锁"));
+}
+
+QString TaskBar::manualConfirmText(const QString &elementId, int action,
+                                   const QList<ManualTarget> &targets) const {
+    const arp::canvas::ElementInfo info = m_sld->describe(elementId);
+    QStringList lines;
+    lines << tr("设备：%1").arg(info.name.isEmpty() ? elementId : info.name);
+    const auto number = [](double value) { return QString::number(value, 'g', 10); };
+    for (int i = 0; i < targets.size(); ++i) {
+        const ManualTarget &target = targets.at(i);
+        // 信息卡的信号行与下发的点同序：遥测一行；开关先合位（或位置）、再分位。
+        const bool named = i < info.lines.size() && !info.lines.at(i).name.isEmpty();
+        const QString name = named ? info.lines.at(i).name : (target.type == 1 ? tr("遥测") : tr("遥信"));
+        arp::realtime::LivePoint point;
+        const bool read = m_source != nullptr && (target.type == 1 ? m_source->analog(target.id, &point)
+                                                                  : m_source->digital(target.id, &point));
+        const QString now = read ? number(point.value) : tr("读不到");
+        if (action == 1) {
+            lines << tr("%1（点号 %2）：当前 %3 → 置为 %4").arg(name).arg(target.id).arg(now, number(target.value));
+        } else {
+            lines << tr("%1（点号 %2）：当前 %3").arg(name).arg(target.id).arg(now);
+        }
+    }
+    if (action == 1 && targets.first().type == 2) {
+        lines << tr("置数后的位置画在主接线图上，五防校验也按它判断。");
+    } else if (action == 3) {
+        lines << tr("封锁后这个点的值不再随现场刷新，直到解除封锁。");
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+bool TaskBar::currentManualValue(const QString &elementId, double *value) const {
+    QList<ManualTarget> targets;
+    QString error;
+    arp::realtime::LivePoint point;
+    if (!manualTargetsOf(elementId, 1, 0.0, &targets, &error)) {
+        return false;
+    }
+    const ManualTarget &first = targets.first();
+    const bool read = first.type == 1 ? m_source->analog(first.id, &point) : m_source->digital(first.id, &point);
+    if (read) {
+        *value = point.value;
+    }
+    return read;
 }
 
 /* 下发后等 scada 执行（约 3 s，自检里立即核对）：断面的人工状态不是预期的，就把原因写进信息区。 */

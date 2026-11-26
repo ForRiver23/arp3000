@@ -173,6 +173,84 @@ int main(int argc, char **argv) {
     expect(!sampleDir.authenticate(QString::fromUtf8("合成操作员"), QString(), &role, &message),
            "示例库模式下设了口令的用户仍须输入正确口令");
 
+    /* 仅核对口令（authenticate）不会写登录日志，避免五防复核口令产生虚假登录记录。 */
+    {
+        QList<arp::DbRow> beforeRows;
+        expectStep(db.queryRows(QStringLiteral("SELECT COUNT(*) FROM \"USERLOGINFO\""),
+                                QList<arp::DbParam>(), &beforeRows, &error),
+                   "核对 authenticate 不写 USERLOGINFO", error);
+        qint64 beforeCount = -1;
+        expect(!beforeRows.isEmpty() && beforeRows.at(0).at(0).readInteger(&beforeCount) && beforeCount == 0,
+               "authenticate 后 USERLOGINFO 仍为空");
+    }
+
+    /* 显式记录登录、手工注销、超时注销，同步写入 USERLOGINFO 与 HTUSERLOG。 */
+    directory.recordLogin(QString::fromUtf8("合成维护员"));
+    directory.recordLogout(QString::fromUtf8("合成维护员"), false);
+    directory.recordLogout(QString::fromUtf8("合成操作员"), true);
+
+    {
+        QList<arp::DbRow> loginRows;
+        expectStep(
+            db.queryRows(QStringLiteral("SELECT \"LOGID\", \"USERID\", \"USERNAME\", \"LOGTIME\", \"LOGSTATUS\" "
+                                        "FROM \"USERLOGINFO\" ORDER BY \"LOGID\""),
+                         QList<arp::DbParam>(), &loginRows, &error),
+            "读取 USERLOGINFO", error);
+        expect(loginRows.size() == 3, "USERLOGINFO 写入 3 条记录");
+        if (loginRows.size() == 3) {
+            qint64 id0 = 0, uid0 = 0, st0 = -1;
+            qint64 id1 = 0, uid1 = 0, st1 = -1;
+            qint64 id2 = 0, uid2 = 0, st2 = -1;
+            loginRows.at(0).at(0).readInteger(&id0);
+            loginRows.at(0).at(1).readInteger(&uid0);
+            loginRows.at(0).at(4).readInteger(&st0);
+            loginRows.at(1).at(0).readInteger(&id1);
+            loginRows.at(1).at(1).readInteger(&uid1);
+            loginRows.at(1).at(4).readInteger(&st1);
+            loginRows.at(2).at(0).readInteger(&id2);
+            loginRows.at(2).at(1).readInteger(&uid2);
+            loginRows.at(2).at(4).readInteger(&st2);
+            expect(id0 == 1 && uid0 == 1 && loginRows.at(0).at(2).text() == QString::fromUtf8("合成维护员")
+                       && !loginRows.at(0).at(3).text().isEmpty() && st0 == 1,
+                   "USERLOGINFO 第 1 条为维护员登录（LOGSTATUS=1）");
+            expect(id1 == 2 && uid1 == 1 && st1 == 0, "USERLOGINFO 第 2 条为维护员注销（LOGSTATUS=0）");
+            expect(id2 == 3 && uid2 == 2 && loginRows.at(2).at(2).text() == QString::fromUtf8("合成操作员")
+                       && st2 == 0,
+                   "USERLOGINFO 第 3 条为操作员超时注销（LOGSTATUS=0）");
+        }
+
+        QList<arp::DbRow> htRows;
+        expectStep(
+            db.queryRows(QStringLiteral("SELECT \"LOCALID\", \"REMOTEID\", \"USERNAME\", \"STARTTIME\", "
+                                        "\"LOGTYPE\", \"LOGTYPENAME\" FROM \"HTUSERLOG\" ORDER BY \"LOCALID\""),
+                         QList<arp::DbParam>(), &htRows, &error),
+            "读取 HTUSERLOG", error);
+        expect(htRows.size() == 3, "HTUSERLOG 写入 3 条记录");
+        if (htRows.size() == 3) {
+            qint64 lid0 = 0, rid0 = -1, t0 = -1;
+            qint64 lid1 = 0, rid1 = -1, t1 = -1;
+            qint64 lid2 = 0, rid2 = -1, t2 = -1;
+            htRows.at(0).at(0).readInteger(&lid0);
+            htRows.at(0).at(1).readInteger(&rid0);
+            htRows.at(0).at(4).readInteger(&t0);
+            htRows.at(1).at(0).readInteger(&lid1);
+            htRows.at(1).at(1).readInteger(&rid1);
+            htRows.at(1).at(4).readInteger(&t1);
+            htRows.at(2).at(0).readInteger(&lid2);
+            htRows.at(2).at(1).readInteger(&rid2);
+            htRows.at(2).at(4).readInteger(&t2);
+            expect(lid0 == 1 && rid0 == 0 && t0 == 1
+                       && htRows.at(0).at(5).text() == QString::fromUtf8("登录"),
+                   "HTUSERLOG 第 1 条为登录");
+            expect(lid1 == 2 && rid1 == 0 && t1 == 0
+                       && htRows.at(1).at(5).text() == QString::fromUtf8("注销"),
+                   "HTUSERLOG 第 2 条为注销");
+            expect(lid2 == 3 && rid2 == 0 && t2 == 0
+                       && htRows.at(2).at(5).text() == QString::fromUtf8("超时注销"),
+                   "HTUSERLOG 第 3 条为超时注销");
+        }
+    }
+
     db.close();
     QFile::remove(dbPath);
     QFile::remove(iniPath);

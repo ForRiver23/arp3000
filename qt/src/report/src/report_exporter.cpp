@@ -33,6 +33,48 @@ bool writeFile(const QString &filePath, const QByteArray &bytes, QString *error)
     return true;
 }
 
+QString htmlCellOpenTag(const ReportCell &cell, const CellSpan &span, bool defaultNumericRight)
+{
+    QString attrs;
+    if (span.rowSpan > 1) {
+        attrs += QStringLiteral(" rowspan=\"%1\"").arg(span.rowSpan);
+    }
+    if (span.colSpan > 1) {
+        attrs += QStringLiteral(" colspan=\"%1\"").arg(span.colSpan);
+    }
+    if (cell.hAlign == 1) {
+        attrs += QStringLiteral(" align=\"left\"");
+    } else if (cell.hAlign == 2) {
+        attrs += QStringLiteral(" align=\"center\"");
+    } else if (cell.hAlign == 3 || (cell.hAlign == 0 && defaultNumericRight)) {
+        attrs += QStringLiteral(" align=\"right\"");
+    }
+    if (cell.vAlign == 1) {
+        attrs += QStringLiteral(" valign=\"top\"");
+    } else if (cell.vAlign == 2) {
+        attrs += QStringLiteral(" valign=\"middle\"");
+    } else if (cell.vAlign == 3) {
+        attrs += QStringLiteral(" valign=\"bottom\"");
+    }
+    QStringList styles;
+    if (cell.bold) {
+        styles << QStringLiteral("font-weight:bold");
+    }
+    if (cell.italic) {
+        styles << QStringLiteral("font-style:italic");
+    }
+    if (cell.underline) {
+        styles << QStringLiteral("text-decoration:underline");
+    }
+    if (cell.fontSize > 0) {
+        styles << QStringLiteral("font-size:%1pt").arg(cell.fontSize);
+    }
+    if (!styles.isEmpty()) {
+        attrs += QStringLiteral(" style=\"%1\"").arg(styles.join(QLatin1Char(';')));
+    }
+    return QStringLiteral("<td%1>").arg(attrs);
+}
+
 } // namespace
 
 QString ReportExporter::cellText(const ReportDocument &document, int row, int col, bool runValues)
@@ -44,9 +86,12 @@ QString ReportExporter::cellText(const ReportDocument &document, int row, int co
     switch (cell.cellType) {
     case kCellTypeFormula:
         return cell.formula;
-    case kCellTypeSignal:
-        return QObject::tr("%1·%2").arg(cell.signalName.isEmpty() ? QString::number(cell.linkId) : cell.signalName,
-                                         valueTypeTitle(cell.valueType));
+    case kCellTypeSignal: {
+        const QString name = cell.signalName.isEmpty() ? QString::number(cell.linkId) : cell.signalName;
+        const QString kind = isStatCellType(cell.statType) ? statTypeTitle(cell.statType)
+                                                           : valueTypeTitle(cell.valueType);
+        return QObject::tr("%1·%2").arg(name, kind);
+    }
     case kCellTypeTimeLabel:
         return QObject::tr("时段 %1").arg(cell.offsetTime);
     default:
@@ -78,11 +123,15 @@ QString ReportExporter::toHtml(const ReportDocument &document, bool runValues, c
     for (int row = 0; row < document.rowCount(); ++row) {
         html += QStringLiteral("<tr>");
         for (int col = 0; col < document.colCount(); ++col) {
+            if (document.isCoveredByMerge(row, col)) {
+                continue;
+            }
             const ReportCell &cell = document.cellAt(row, col);
-            const bool number = runValues
+            const CellSpan span = document.spanAt(row, col);
+            const bool number = runValues && !cell.hasRunText
                                 && (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeFormula
                                     || cell.cellType == kCellTypeStaticNumber);
-            html += number ? QStringLiteral("<td align=\"right\">") : QStringLiteral("<td>");
+            html += htmlCellOpenTag(cell, span, number);
             html += cellText(document, row, col, runValues).toHtmlEscaped();
             html += QStringLiteral("</td>");
         }

@@ -1,0 +1,820 @@
+#include "arp/protocol/mms_pdu.h"
+
+namespace arp {
+namespace protocol {
+
+namespace {
+
+// IEC 61850-8-1 TimeOfEntry（6 字节 BTime6：4 字节当日毫秒 + 2 字节自 1984-01-01 天数）。
+const qint64 kEpoch1984Ms = 441763200000LL;
+
+bool decodeBTime6Ms(const QByteArray& bytes, qint64* outMs)
+{
+    if (outMs == nullptr || bytes.size() != 6) {
+        return false;
+    }
+    const quint32 msOfDay = (static_cast<quint32>(static_cast<quint8>(bytes.at(0))) << 24)
+                            | (static_cast<quint32>(static_cast<quint8>(bytes.at(1))) << 16)
+                            | (static_cast<quint32>(static_cast<quint8>(bytes.at(2))) << 8)
+                            | static_cast<quint32>(static_cast<quint8>(bytes.at(3)));
+    const quint16 daysSince1984 =
+        static_cast<quint16>((static_cast<quint8>(bytes.at(4)) << 8)
+                             | static_cast<quint8>(bytes.at(5)));
+    *outMs = kEpoch1984Ms + static_cast<qint64>(daysSince1984) * 86400000LL
+             + static_cast<qint64>(msOfDay);
+    return true;
+}
+
+QByteArray encodeDomainSpecificObjectName(const QString& domainId, const QString& itemId)
+{
+    QByteArray seq;
+    seq.append(BerWriter::encodeTlv(BerUniversal, false, 26, domainId.toUtf8()));
+    seq.append(BerWriter::encodeTlv(BerUniversal, false, 26, itemId.toUtf8()));
+    return BerWriter::encodeContextConstructed(1, seq);
+}
+
+QByteArray encodeSingleVarSpec(const QString& domainId, const QString& itemId)
+{
+    // VariableSpecification -> name [0] -> ObjectName -> domain-specific [1]
+    const QByteArray objName = encodeDomainSpecificObjectName(domainId, itemId);
+    const QByteArray varSpec = BerWriter::encodeContextConstructed(0, objName);
+    const QByteArray entry = BerWriter::encodeSequence(varSpec);
+    return BerWriter::encodeContextConstructed(0, entry);
+}
+
+bool decodeObjectName(const BerNode& objNameNode, QString* domainId, QString* itemId)
+{
+    if (domainId == nullptr || itemId == nullptr) {
+        return false;
+    }
+    if (objNameNode.isContext(0)) {
+        *domainId = QString();
+        *itemId = objNameNode.asVisibleString();
+        return true;
+    }
+    if (objNameNode.isContext(1) && objNameNode.children.size() >= 2) {
+        *domainId = objNameNode.children.at(0).asVisibleString();
+        *itemId = objNameNode.children.at(1).asVisibleString();
+        return true;
+    }
+    return false;
+}
+
+bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool* isReport,
+                                 MmsLastApplError* applError, bool* isApplError)
+{
+    if (isReport != nullptr) {
+        *isReport = false;
+    }
+    if (isApplError != nullptr) {
+        *isApplError = false;
+    }
+    // InformationReport SEQUENCE { variableAccessSpecification [0], listOfAccessResult [1] }
+    QString listName;
+    const BerNode* varAccess = infoRpt.findContext(0);
+    if (varAccess != nullptr && !varAccess->children.isEmpty()) {
+        const BerNode& first = varAccess->children.at(0);
+        if (first.isContext(1) && !first.children.isEmpty()) {
+            QString dom;
+            QString item;
+            if (decodeObjectName(first.children.at(0), &dom, &item)) {
+                listName = item;
+            }
+        } else if (first.isContext(0) && !first.children.isEmpty()) {
+            const BerNode& seq = first.children.at(0);
+            if (!seq.children.isEmpty() && seq.children.at(0).isContext(0)
+                && !seq.children.at(0).children.isEmpty()) {
+                QString dom;
+                QString item;
+                if (decodeObjectName(seq.children.at(0).children.at(0), &dom, &item)) {
+                    listName = item;
+                }
+            }
+        }
+    }
+    const BerNode* resultList = infoRpt.findContext(1);
+    if (resultList == nullptr) {
+        return false;
+    }
+    QVector<BerNode> items;
+    for (int i = 0; i < resultList->children.size(); ++i) {
+        const BerNode& res = resultList->children.at(i);
+        // AccessResult CHOICE: failure [0] | success Data (context tag 1..17)
+        if (res.isContext(0)) {
+            continue;
+        }
+        items.append(res);
+    }
+
+    if (listName == QStringLiteral("LastApplError") && !items.isEmpty()) {
+        if (applError != nullptr && isApplError != nullptr) {
+            *applError = MmsLastApplError();
+            const BerNode& st = items.at(0);
+            if (st.children.size() >= 5) {
+                applError->cntrlObj = st.children.at(0).asVisibleString();
+                qint64 errVal = 0;
+                st.children.at(1).asInt64(&errVal);
+                applError->error = static_cast<int>(errVal);
+                qint64 ctlNum = 0;
+                st.children.at(3).asInt64(&ctlNum);
+                applError->ctlNum = static_cast<int>(ctlNum);
+                qint64 causeVal = 0;
+                st.children.at(4).asInt64(&causeVal);
+                applError->addCause = static_cast<int>(causeVal);
+                *isApplError = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    if (listName != QStringLiteral("RPT") && items.size() < 3) {
+        return false;
+    }
+    if (report == nullptr || isReport == nullptr || items.size() < 3) {
+        return false;
+    }
+
+    *report = MmsReport();
+    int idx = 0;
+    report->rptId = items.at(idx++).asVisibleString();
+    QByteArray optBytes;
+    int optUnused = 0;
+    if (!items.at(idx++).asBitString(&optBytes, &optUnused) || optBytes.isEmpty()) {
+        return false;
+    }
+    const quint8 optHi = static_cast<quint8>(optBytes.at(0));
+    const quint8 optLo = optBytes.size() >= 2 ? static_cast<quint8>(optBytes.at(1)) : 0;
+    report->optFlds = static_cast<quint16>((optHi << 8) | optLo);
+
+    if ((report->optFlds & kOptFldSeqNum) != 0 && idx < items.size()) {
+        quint64 seq = 0;
+        items.at(idx++).asUint64(&seq);
+        report->seqNum = static_cast<int>(seq);
+    }
+    if ((report->optFlds & kOptFldTimeOfEntry) != 0 && idx < items.size()) {
+        const BerNode& toe = items.at(idx++);
+        if (toe.rawValue.size() == 6) {
+            report->hasTimeOfEntry = decodeBTime6Ms(toe.rawValue, &report->timeOfEntryMs);
+        } else if (toe.rawValue.size() == 8) {
+            report->hasTimeOfEntry = toe.asUtcTimeMs(&report->timeOfEntryMs);
+        }
+    }
+    if ((report->optFlds & kOptFldDataSet) != 0 && idx < items.size()) {
+        report->dataSetRef = items.at(idx++).asVisibleString();
+    }
+    if ((report->optFlds & kOptFldBufOvfl) != 0 && idx < items.size()) {
+        items.at(idx++).asBool(&report->bufOvfl);
+    }
+    if ((report->optFlds & kOptFldEntryId) != 0 && idx < items.size()) {
+        report->entryId = items.at(idx++).rawValue;
+    }
+    if ((report->optFlds & kOptFldConfRev) != 0 && idx < items.size()) {
+        quint64 rev = 0;
+        items.at(idx++).asUint64(&rev);
+        report->confRev = static_cast<quint32>(rev);
+    }
+    if ((report->optFlds & kOptFldSegmentation) != 0) {
+        // SubSeqNum + MoreSegmentsFollow
+        if (idx + 2 <= items.size()) {
+            idx += 2;
+        }
+    }
+    if (idx >= items.size()) {
+        return false;
+    }
+    int incUnused = 0;
+    if (!items.at(idx++).asBitString(&report->inclusionBits, &incUnused)) {
+        return false;
+    }
+    report->inclusionBitCount = report->inclusionBits.size() * 8 - incUnused;
+    for (int bit = 0; bit < report->inclusionBitCount; ++bit) {
+        const int byteIdx = bit / 8;
+        const int bitShift = 7 - (bit % 8);
+        if ((static_cast<quint8>(report->inclusionBits.at(byteIdx)) & (1u << bitShift)) != 0) {
+            report->includedIndices0.append(bit);
+        }
+    }
+
+    const int n = report->includedIndices0.size();
+    if ((report->optFlds & kOptFldDataRef) != 0) {
+        for (int i = 0; i < n && idx < items.size(); ++i) {
+            report->dataRefs.append(items.at(idx++).asVisibleString());
+        }
+    }
+    for (int i = 0; i < n && idx < items.size(); ++i) {
+        report->values.append(items.at(idx++));
+    }
+    if ((report->optFlds & kOptFldReasonCode) != 0) {
+        for (int i = 0; i < n && idx < items.size(); ++i) {
+            QByteArray rBits;
+            int rUnused = 0;
+            if (items.at(idx++).asBitString(&rBits, &rUnused) && !rBits.isEmpty()) {
+                report->reasonCodes.append(static_cast<quint8>(rBits.at(0)));
+            } else {
+                report->reasonCodes.append(0);
+            }
+        }
+    }
+    *isReport = true;
+    return true;
+}
+
+}  // namespace
+
+int iec61850DbposToScada(const QByteArray& bits, int unusedBits)
+{
+    const int bitCount = bits.size() * 8 - unusedBits;
+    if (bits.isEmpty() || bitCount < 2) {
+        return -1;
+    }
+    const int raw = (static_cast<quint8>(bits.at(0)) >> 6) & 0x03;
+    switch (raw) {
+        case 0:
+            return 2;  // 00b 中间态
+        case 1:
+            return 0;  // 01b 分位
+        case 2:
+            return 1;  // 10b 合位
+        case 3:
+            return 3;  // 11b 坏态
+        default:
+            return -1;
+    }
+}
+
+int iec61850QualityToScada(const QByteArray& bits, int unusedBits)
+{
+    const int bitCount = bits.size() * 8 - unusedBits;
+    if (bits.isEmpty() || bitCount < 2) {
+        return 0x80;
+    }
+    const quint8 b0 = static_cast<quint8>(bits.at(0));
+    const quint8 b1 = bits.size() >= 2 ? static_cast<quint8>(bits.at(1)) : 0;
+    int status = 0;
+    // Validity (bits 0..1): 00=Good, 非00=Invalid/Questionable
+    if ((b0 & 0xC0) != 0) {
+        status |= 0x80;
+    }
+    // DetailQual: bit2=Overflow(0x20), bit3=OutOfRange(0x10), bit4=BadRef(0x08),
+    // bit5=Oscillatory(0x04), bit6=Failure(0x02), bit7=OldData(0x01)
+    if ((b0 & 0x20) != 0) {
+        status |= 0x01;  // OV
+    }
+    if ((b0 & 0x1E) != 0) {
+        status |= 0x80;  // IV
+    }
+    if ((b0 & 0x01) != 0) {
+        status |= 0x40;  // NT (OldData)
+    }
+    // Byte 1: bit8=Inconsistent(0x80), bit9=Inaccurate(0x40), bit10=Source/Substituted(0x20),
+    // bit11=Test(0x10), bit12=OperatorBlocked(0x08)
+    if (bitCount >= 10 && (b1 & 0xC0) != 0) {
+        status |= 0x80;  // IV
+    }
+    if (bitCount >= 11 && (b1 & 0x20) != 0) {
+        status |= 0x20;  // SB
+    }
+    if (bitCount >= 12 && (b1 & 0x18) != 0) {
+        status |= 0x10;  // BL (Test / OperatorBlocked)
+    }
+    return status;
+}
+
+QString rewriteRcbInstanceName(const QString& rcbName, int rcbNo)
+{
+    if (rcbNo <= 0 || rcbName.isEmpty()) {
+        return rcbName;
+    }
+    const QString suffix = QStringLiteral("%1").arg(rcbNo, 2, 10, QLatin1Char('0'));
+    if (rcbName.size() >= 2 && rcbName.at(rcbName.size() - 1).isDigit()
+        && rcbName.at(rcbName.size() - 2).isDigit()) {
+        return rcbName.left(rcbName.size() - 2) + suffix;
+    }
+    return rcbName + suffix;
+}
+
+QString buildRcbRptId(const QString& rcbName, int rcbNo)
+{
+    const bool buffered = rcbName.contains(QStringLiteral("$BR$"));
+    const int lastDollar = rcbName.lastIndexOf(QLatin1Char('$'));
+    const QString tail = lastDollar >= 0 ? rcbName.mid(lastDollar + 1) : rcbName;
+    const int effectiveNo = rcbNo > 0 ? rcbNo : 1;
+    return QStringLiteral("%1%2_%3")
+        .arg(buffered ? QStringLiteral("BR") : QStringLiteral("UR"))
+        .arg(effectiveNo, 2, 10, QLatin1Char('0'))
+        .arg(tail);
+}
+
+bool splitMmsObjectRef(const QString& fullRef, QString* domainId, QString* itemId)
+{
+    if (domainId == nullptr || itemId == nullptr) {
+        return false;
+    }
+    const int slash = fullRef.indexOf(QLatin1Char('/'));
+    if (slash <= 0 || slash + 1 >= fullRef.size()) {
+        return false;
+    }
+    *domainId = fullRef.left(slash);
+    *itemId = fullRef.mid(slash + 1);
+    return true;
+}
+
+QString rewriteControlVarName(const QString& mmsVarName, const QString& targetLeaf)
+{
+    const QString sbow = QStringLiteral("$SBOw");
+    const QString oper = QStringLiteral("$Oper");
+    const QString cancel = QStringLiteral("$Cancel");
+    QString base = mmsVarName;
+    if (base.endsWith(sbow)) {
+        base.chop(sbow.size());
+    } else if (base.endsWith(oper)) {
+        base.chop(oper.size());
+    } else if (base.endsWith(cancel)) {
+        base.chop(cancel.size());
+    }
+    return base + QLatin1Char('$') + targetLeaf;
+}
+
+QByteArray encodeMmsBool(bool value)
+{
+    return BerWriter::encodeContextPrimitive(MmsDataBoolean, BerWriter::encodeBoolBytes(value));
+}
+
+QByteArray encodeMmsInt(qint64 value)
+{
+    return BerWriter::encodeContextPrimitive(MmsDataInteger, BerWriter::encodeIntegerBytes(value));
+}
+
+QByteArray encodeMmsUnsigned(quint64 value)
+{
+    return BerWriter::encodeContextPrimitive(MmsDataUnsigned,
+                                             BerWriter::encodeUnsignedBytes(value));
+}
+
+QByteArray encodeMmsFloat32(float value)
+{
+    return BerWriter::encodeContextPrimitive(MmsDataFloat, BerWriter::encodeFloat32Bytes(value));
+}
+
+QByteArray encodeMmsOctetString(const QByteArray& bytes)
+{
+    return BerWriter::encodeContextPrimitive(MmsDataOctetString, bytes);
+}
+
+QByteArray encodeMmsVisibleString(const QString& text)
+{
+    return BerWriter::encodeContextPrimitive(MmsDataVisibleString, text.toUtf8());
+}
+
+QByteArray encodeMmsBitString(const QByteArray& bits, int unusedBits)
+{
+    return BerWriter::encodeContextPrimitive(MmsDataBitString,
+                                             BerWriter::encodeBitStringBytes(bits, unusedBits));
+}
+
+QByteArray encodeMmsUtcTime(qint64 epochMs, quint8 quality)
+{
+    return BerWriter::encodeContextPrimitive(MmsDataUtcTime,
+                                             BerWriter::encodeUtcTimeBytes(epochMs, quality));
+}
+
+QByteArray encodeMmsStructure(const QVector<QByteArray>& members)
+{
+    QByteArray body;
+    for (int i = 0; i < members.size(); ++i) {
+        body.append(members.at(i));
+    }
+    return BerWriter::encodeContextConstructed(MmsDataStructure, body);
+}
+
+QByteArray encodeMmsControlStruct(bool ctlBoolVal, int ctlValMode, double numericVal,
+                                  quint8 orCat, const QByteArray& orIdent, quint8 ctlNum,
+                                  qint64 timeMs, bool test, quint8 check, bool isCancel)
+{
+    QVector<QByteArray> members;
+    if (ctlValMode == 1) {
+        members.append(encodeMmsInt(static_cast<qint64>(numericVal)));
+    } else if (ctlValMode == 2) {
+        QVector<QByteArray> mag;
+        mag.append(encodeMmsFloat32(static_cast<float>(numericVal)));
+        members.append(encodeMmsStructure(mag));
+    } else {
+        members.append(encodeMmsBool(ctlBoolVal));
+    }
+    // Originator { orCat (int8), orIdent (octet-string) }
+    QVector<QByteArray> origin;
+    origin.append(encodeMmsInt(orCat));
+    origin.append(encodeMmsOctetString(orIdent));
+    members.append(encodeMmsStructure(origin));
+    members.append(encodeMmsUnsigned(ctlNum));
+    members.append(encodeMmsUtcTime(timeMs));
+    members.append(encodeMmsBool(test));
+    if (!isCancel) {
+        // Check: 2-bit BitString (bit0=synchrocheck, bit1=interlock-check)
+        QByteArray checkBytes(1, static_cast<char>((check & 0x03) << 6));
+        members.append(encodeMmsBitString(checkBytes, 6));
+    }
+    return encodeMmsStructure(members);
+}
+
+QByteArray encodeMmsInitiateRequest(qint32 maxPduSize)
+{
+    QByteArray initDetail;
+    // proposedVersionNumber = 1
+    initDetail.append(BerWriter::encodeContextPrimitive(0, BerWriter::encodeIntegerBytes(1)));
+    // proposedParameterCBB: 11 bits (str1, str2, vnam, valt, vlis)
+    initDetail.append(BerWriter::encodeContextPrimitive(
+        1, BerWriter::encodeBitStringBytes(QByteArray::fromHex("F100"), 5)));
+    // servicesSupportedCalling: 85 bits
+    initDetail.append(BerWriter::encodeContextPrimitive(
+        2, BerWriter::encodeBitStringBytes(QByteArray::fromHex("EE1C00000408000079EF18"), 3)));
+
+    QByteArray body;
+    body.append(BerWriter::encodeContextPrimitive(0, BerWriter::encodeIntegerBytes(maxPduSize)));
+    body.append(BerWriter::encodeContextPrimitive(1, BerWriter::encodeIntegerBytes(10)));
+    body.append(BerWriter::encodeContextPrimitive(2, BerWriter::encodeIntegerBytes(10)));
+    body.append(BerWriter::encodeContextPrimitive(3, BerWriter::encodeIntegerBytes(10)));
+    body.append(BerWriter::encodeContextConstructed(4, initDetail));
+    return BerWriter::encodeContextConstructed(8, body);  // 0xA8
+}
+
+QByteArray encodeMmsInitiateResponse(qint32 maxPduSize)
+{
+    QByteArray initDetail;
+    initDetail.append(BerWriter::encodeContextPrimitive(0, BerWriter::encodeIntegerBytes(1)));
+    initDetail.append(BerWriter::encodeContextPrimitive(
+        1, BerWriter::encodeBitStringBytes(QByteArray::fromHex("F100"), 5)));
+    initDetail.append(BerWriter::encodeContextPrimitive(
+        2, BerWriter::encodeBitStringBytes(QByteArray::fromHex("EE1C00000408000079EF18"), 3)));
+
+    QByteArray body;
+    body.append(BerWriter::encodeContextPrimitive(0, BerWriter::encodeIntegerBytes(maxPduSize)));
+    body.append(BerWriter::encodeContextPrimitive(1, BerWriter::encodeIntegerBytes(10)));
+    body.append(BerWriter::encodeContextPrimitive(2, BerWriter::encodeIntegerBytes(10)));
+    body.append(BerWriter::encodeContextPrimitive(3, BerWriter::encodeIntegerBytes(10)));
+    body.append(BerWriter::encodeContextConstructed(4, initDetail));
+    return BerWriter::encodeContextConstructed(9, body);  // 0xA9
+}
+
+bool decodeMmsInitiateResponse(const QByteArray& mmsPdu, qint32* maxPduSize)
+{
+    BerNode root;
+    if (!BerReader::decode(mmsPdu, &root) || !root.isContext(9)) {
+        return false;
+    }
+    if (maxPduSize != nullptr) {
+        qint64 val = 65000;
+        const BerNode* sz = root.findContext(0);
+        if (sz != nullptr) {
+            sz->asInt64(&val);
+        }
+        *maxPduSize = static_cast<qint32>(val);
+    }
+    return true;
+}
+
+QByteArray encodeMmsGetNameListRequest(quint32 invokeId, int objectClass,
+                                       const QString& domainScope, const QString& continueAfter)
+{
+    QByteArray svcBody;
+    // objectClass [0] -> basicObjectClass [0]
+    svcBody.append(BerWriter::encodeContextConstructed(
+        0, BerWriter::encodeContextPrimitive(0, BerWriter::encodeIntegerBytes(objectClass))));
+    // objectScope [1] -> vmdSpecific [0] NULL | domainSpecific [1] VisibleString
+    if (domainScope.isEmpty()) {
+        svcBody.append(BerWriter::encodeContextConstructed(
+            1, BerWriter::encodeContextPrimitive(0, QByteArray())));
+    } else {
+        svcBody.append(BerWriter::encodeContextConstructed(
+            1, BerWriter::encodeContextPrimitive(1, domainScope.toUtf8())));
+    }
+    if (!continueAfter.isEmpty()) {
+        svcBody.append(BerWriter::encodeContextPrimitive(2, continueAfter.toUtf8()));
+    }
+    QByteArray reqBody;
+    reqBody.append(BerWriter::encodeInteger(invokeId));
+    reqBody.append(BerWriter::encodeContextConstructed(MmsServiceGetNameList, svcBody));
+    return BerWriter::encodeContextConstructed(0, reqBody);  // 0xA0
+}
+
+QByteArray encodeMmsGetNameListResponse(quint32 invokeId, const QStringList& names,
+                                        bool moreFollows)
+{
+    QByteArray idList;
+    for (int i = 0; i < names.size(); ++i) {
+        idList.append(BerWriter::encodeTlv(BerUniversal, false, 26, names.at(i).toUtf8()));
+    }
+    QByteArray svcBody;
+    svcBody.append(BerWriter::encodeContextConstructed(0, idList));
+    svcBody.append(BerWriter::encodeContextPrimitive(1, BerWriter::encodeBoolBytes(moreFollows)));
+
+    QByteArray respBody;
+    respBody.append(BerWriter::encodeInteger(invokeId));
+    respBody.append(BerWriter::encodeContextConstructed(MmsServiceGetNameList, svcBody));
+    return BerWriter::encodeContextConstructed(1, respBody);  // 0xA1
+}
+
+QByteArray encodeMmsReadRequest(quint32 invokeId, const QString& domainId, const QString& itemId)
+{
+    QByteArray svcBody;
+    // variableAccessSpecification [1] -> listOfVariable [0]
+    svcBody.append(
+        BerWriter::encodeContextConstructed(1, encodeSingleVarSpec(domainId, itemId)));
+    QByteArray reqBody;
+    reqBody.append(BerWriter::encodeInteger(invokeId));
+    reqBody.append(BerWriter::encodeContextConstructed(MmsServiceRead, svcBody));
+    return BerWriter::encodeContextConstructed(0, reqBody);
+}
+
+QByteArray encodeMmsReadResponse(quint32 invokeId, const QVector<QByteArray>& encodedValues)
+{
+    QByteArray list;
+    for (int i = 0; i < encodedValues.size(); ++i) {
+        list.append(encodedValues.at(i));
+    }
+    QByteArray svcBody;
+    svcBody.append(BerWriter::encodeContextConstructed(1, list));
+    QByteArray respBody;
+    respBody.append(BerWriter::encodeInteger(invokeId));
+    respBody.append(BerWriter::encodeContextConstructed(MmsServiceRead, svcBody));
+    return BerWriter::encodeContextConstructed(1, respBody);
+}
+
+QByteArray encodeMmsWriteRequest(quint32 invokeId, const QString& domainId, const QString& itemId,
+                                 const QByteArray& encodedMmsData)
+{
+    QByteArray svcBody;
+    // variableAccessSpecification -> listOfVariable [0]
+    svcBody.append(encodeSingleVarSpec(domainId, itemId));
+    // listOfData [0]
+    svcBody.append(BerWriter::encodeContextConstructed(0, encodedMmsData));
+
+    QByteArray reqBody;
+    reqBody.append(BerWriter::encodeInteger(invokeId));
+    reqBody.append(BerWriter::encodeContextConstructed(MmsServiceWrite, svcBody));
+    return BerWriter::encodeContextConstructed(0, reqBody);
+}
+
+QByteArray encodeMmsWriteResponse(quint32 invokeId, bool success, int dataAccessError)
+{
+    QByteArray item = success ? BerWriter::encodeContextPrimitive(1, QByteArray())
+                              : BerWriter::encodeContextPrimitive(
+                                    0, BerWriter::encodeIntegerBytes(dataAccessError));
+    QByteArray respBody;
+    respBody.append(BerWriter::encodeInteger(invokeId));
+    respBody.append(BerWriter::encodeContextConstructed(MmsServiceWrite, item));
+    return BerWriter::encodeContextConstructed(1, respBody);
+}
+
+QByteArray encodeMmsGetVarAccessAttrRequest(quint32 invokeId, const QString& domainId,
+                                            const QString& itemId)
+{
+    const QByteArray name =
+        BerWriter::encodeContextConstructed(0, encodeDomainSpecificObjectName(domainId, itemId));
+    QByteArray reqBody;
+    reqBody.append(BerWriter::encodeInteger(invokeId));
+    reqBody.append(BerWriter::encodeContextConstructed(MmsServiceGetVarAccessAttr, name));
+    return BerWriter::encodeContextConstructed(0, reqBody);
+}
+
+QByteArray encodeMmsGetVarAccessAttrResponse(quint32 invokeId, const QByteArray& typeSpecTlv)
+{
+    QByteArray svcBody;
+    svcBody.append(BerWriter::encodeContextPrimitive(0, BerWriter::encodeBoolBytes(false)));
+    svcBody.append(BerWriter::encodeContextConstructed(2, typeSpecTlv));
+    QByteArray respBody;
+    respBody.append(BerWriter::encodeInteger(invokeId));
+    respBody.append(BerWriter::encodeContextConstructed(MmsServiceGetVarAccessAttr, svcBody));
+    return BerWriter::encodeContextConstructed(1, respBody);
+}
+
+QByteArray encodeMmsConfirmedError(quint32 invokeId, int errorClass, int errorCode)
+{
+    QByteArray errClassNode = BerWriter::encodeContextConstructed(
+        0, BerWriter::encodeContextPrimitive(static_cast<quint32>(errorClass),
+                                             BerWriter::encodeIntegerBytes(errorCode)));
+    QByteArray body;
+    body.append(BerWriter::encodeContextPrimitive(0, BerWriter::encodeIntegerBytes(invokeId)));
+    body.append(BerWriter::encodeContextConstructed(2, errClassNode));
+    return BerWriter::encodeContextConstructed(2, body);  // 0xA2
+}
+
+QByteArray encodeMmsInformationReport(const QString& listName,
+                                      const QVector<QByteArray>& encodedValues)
+{
+    // variableAccessSpecification [0] -> variableListName [1] -> vmd-specific [0] VisibleString
+    const QByteArray vmdName = BerWriter::encodeContextPrimitive(0, listName.toUtf8());
+    const QByteArray varListName = BerWriter::encodeContextConstructed(1, vmdName);
+    const QByteArray varAccess = BerWriter::encodeContextConstructed(0, varListName);
+    QByteArray resItems;
+    for (int i = 0; i < encodedValues.size(); ++i) {
+        resItems.append(encodedValues.at(i));
+    }
+    QByteArray infoBody;
+    infoBody.append(varAccess);
+    infoBody.append(BerWriter::encodeContextConstructed(1, resItems));
+    // Unconfirmed-PDU [3] -> InformationReport [0]
+    return BerWriter::encodeContextConstructed(3,
+                                               BerWriter::encodeContextConstructed(0, infoBody));
+}
+
+bool decodeMmsPdu(const QByteArray& mmsPdu, MmsPduKind* kind, MmsConfirmedRespInfo* resp,
+                  MmsConfirmedErrorInfo* err, MmsReport* report, bool* isReport,
+                  MmsLastApplError* applError, bool* isApplError)
+{
+    if (kind != nullptr) {
+        *kind = MmsUnknown;
+    }
+    if (isReport != nullptr) {
+        *isReport = false;
+    }
+    if (isApplError != nullptr) {
+        *isApplError = false;
+    }
+    BerNode root;
+    if (!BerReader::decode(mmsPdu, &root) || root.tagClass != BerContext) {
+        return false;
+    }
+    if (root.tagNumber == 8) {
+        if (kind != nullptr) {
+            *kind = MmsInitiateReq;
+        }
+        return true;
+    }
+    if (root.tagNumber == 9) {
+        if (kind != nullptr) {
+            *kind = MmsInitiateResp;
+        }
+        return true;
+    }
+    if (root.tagNumber == 0) {
+        if (kind != nullptr) {
+            *kind = MmsConfirmedReq;
+        }
+        return true;
+    }
+    if (root.tagNumber == 4) {
+        if (kind != nullptr) {
+            *kind = MmsReject;
+        }
+        return true;
+    }
+    if (root.tagNumber == 1) {
+        if (kind != nullptr) {
+            *kind = MmsConfirmedResp;
+        }
+        if (resp != nullptr && root.children.size() >= 2) {
+            *resp = MmsConfirmedRespInfo();
+            quint64 inv = 0;
+            root.children.at(0).asUint64(&inv);
+            resp->invokeId = static_cast<quint32>(inv);
+            const BerNode& svc = root.children.at(1);
+            resp->serviceTag = static_cast<int>(svc.tagNumber);
+            if (svc.tagNumber == MmsServiceGetNameList) {
+                const BerNode* list = svc.findContext(0);
+                if (list != nullptr) {
+                    for (int i = 0; i < list->children.size(); ++i) {
+                        resp->nameList.append(list->children.at(i).asVisibleString());
+                    }
+                }
+            } else if (svc.tagNumber == MmsServiceRead) {
+                const BerNode* list = svc.findContext(1);
+                if (list != nullptr) {
+                    resp->readResults = list->children;
+                }
+            } else if (svc.tagNumber == MmsServiceWrite) {
+                if (!svc.children.isEmpty()) {
+                    const BerNode& first = svc.children.at(0);
+                    if (first.isContext(1)) {
+                        resp->writeOk = true;
+                        resp->dataAccessError = -1;
+                    } else if (first.isContext(0)) {
+                        qint64 code = 0;
+                        first.asInt64(&code);
+                        resp->writeOk = false;
+                        resp->dataAccessError = static_cast<int>(code);
+                    }
+                }
+            } else if (svc.tagNumber == MmsServiceGetVarAccessAttr) {
+                const BerNode* ts = svc.findContext(2);
+                if (ts != nullptr && !ts->children.isEmpty()) {
+                    resp->typeSpec = ts->children.at(0);
+                }
+            }
+        }
+        return true;
+    }
+    if (root.tagNumber == 2) {
+        if (kind != nullptr) {
+            *kind = MmsConfirmedError;
+        }
+        if (err != nullptr) {
+            *err = MmsConfirmedErrorInfo();
+            const BerNode* invNode = root.findContext(0);
+            if (invNode != nullptr) {
+                quint64 inv = 0;
+                invNode->asUint64(&inv);
+                err->invokeId = static_cast<quint32>(inv);
+            }
+            const BerNode* svcErr = root.findContext(2);
+            if (svcErr != nullptr) {
+                const BerNode* errCls = svcErr->findContext(0);
+                if (errCls != nullptr && !errCls->children.isEmpty()) {
+                    err->errorClass = static_cast<int>(errCls->children.at(0).tagNumber);
+                    qint64 code = 0;
+                    errCls->children.at(0).asInt64(&code);
+                    err->errorCode = static_cast<int>(code);
+                }
+            }
+        }
+        return true;
+    }
+    if (root.tagNumber == 3) {
+        if (kind != nullptr) {
+            *kind = MmsUnconfirmed;
+        }
+        const BerNode* infoRpt = root.findContext(0);
+        if (infoRpt != nullptr) {
+            return decodeInformationReportNode(*infoRpt, report, isReport, applError, isApplError);
+        }
+        return true;
+    }
+    return false;
+}
+
+bool decodeMmsConfirmedRequest(const QByteArray& mmsPdu, MmsConfirmedReqInfo* out)
+{
+    if (out == nullptr) {
+        return false;
+    }
+    *out = MmsConfirmedReqInfo();
+    BerNode root;
+    if (!BerReader::decode(mmsPdu, &root) || !root.isContext(0) || root.children.size() < 2) {
+        return false;
+    }
+    quint64 inv = 0;
+    if (!root.children.at(0).asUint64(&inv)) {
+        return false;
+    }
+    out->invokeId = static_cast<quint32>(inv);
+    const BerNode& svc = root.children.at(1);
+    out->serviceTag = static_cast<int>(svc.tagNumber);
+
+    if (svc.tagNumber == MmsServiceGetNameList) {
+        const BerNode* oc = svc.findContext(0);
+        if (oc != nullptr && !oc->children.isEmpty()) {
+            qint64 v = 0;
+            oc->children.at(0).asInt64(&v);
+            out->objectClass = static_cast<int>(v);
+        }
+        const BerNode* scope = svc.findContext(1);
+        if (scope != nullptr && !scope->children.isEmpty() && scope->children.at(0).isContext(1)) {
+            out->domainId = scope->children.at(0).asVisibleString();
+        }
+        return true;
+    }
+    if (svc.tagNumber == MmsServiceRead) {
+        const BerNode* vas = svc.findContext(1);
+        if (vas != nullptr && !vas->children.isEmpty() && vas->children.at(0).isContext(0)
+            && !vas->children.at(0).children.isEmpty()) {
+            const BerNode& seq = vas->children.at(0).children.at(0);
+            if (!seq.children.isEmpty() && seq.children.at(0).isContext(0)
+                && !seq.children.at(0).children.isEmpty()) {
+                return decodeObjectName(seq.children.at(0).children.at(0), &out->domainId,
+                                        &out->itemId);
+            }
+        }
+        return false;
+    }
+    if (svc.tagNumber == MmsServiceWrite) {
+        if (svc.children.size() >= 2) {
+            const BerNode& listVar = svc.children.at(0);
+            if (listVar.isContext(0) && !listVar.children.isEmpty()) {
+                const BerNode& seq = listVar.children.at(0);
+                if (!seq.children.isEmpty() && seq.children.at(0).isContext(0)
+                    && !seq.children.at(0).children.isEmpty()) {
+                    decodeObjectName(seq.children.at(0).children.at(0), &out->domainId,
+                                     &out->itemId);
+                }
+            }
+            const BerNode& dataList = svc.children.at(1);
+            if (dataList.isContext(0) && !dataList.children.isEmpty()) {
+                out->writeData = dataList.children.at(0);
+            }
+            return !out->itemId.isEmpty();
+        }
+        return false;
+    }
+    if (svc.tagNumber == MmsServiceGetVarAccessAttr) {
+        const BerNode* name = svc.findContext(0);
+        if (name != nullptr && !name->children.isEmpty()) {
+            return decodeObjectName(name->children.at(0), &out->domainId, &out->itemId);
+        }
+        return false;
+    }
+    return false;
+}
+
+}  // namespace protocol
+}  // namespace arp

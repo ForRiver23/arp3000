@@ -1,6 +1,8 @@
 #ifndef ARP_DBMAINT_ARCHIVE_WRITER_H
 #define ARP_DBMAINT_ARCHIVE_WRITER_H
 
+#include "arp/dbmaint/archive_export.h"
+
 #include "arp/db/database.h"
 #include "arp/dbmaint/archive_types.h"
 
@@ -17,7 +19,7 @@ namespace dbmaint {
  * 没有 finish（出错、取消、析构）时删掉 .part，不留下半个文件。
  * 用法：open → 每张表 beginTable、若干 writeRow、endTable → finish。
  */
-class ArchiveWriter {
+class ARP_DBMAINT_ARCHIVE_EXPORT ArchiveWriter {
 public:
     ArchiveWriter();
     ~ArchiveWriter();

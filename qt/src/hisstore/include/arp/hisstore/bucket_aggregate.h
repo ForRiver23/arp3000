@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_BUCKET_AGGREGATE_H
 #define ARP_HISSTORE_BUCKET_AGGREGATE_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/history_point.h"
@@ -23,7 +25,7 @@ enum class BucketValue { Average, Maximum, Minimum, Last, Sum, Weighted, ValidRa
  * 都早于 toMs；第 i 个桶是 [起点 i, 起点 i+1)，最后一个到 toMs。夏令时切换那天按本机时间对齐
  * （那天的桶可能是 23 或 25 小时）。toMs 不晚于 fromMs 时为空。
  */
-QList<qint64> bucketStarts(qint64 fromMs, qint64 toMs, BucketWidth width);
+ARP_HISSTORE_QUERY_EXPORT QList<qint64> bucketStarts(qint64 fromMs, qint64 toMs, BucketWidth width);
 
 /*
  * 一个桶 [startMs, endMs) 的统计。
@@ -34,7 +36,7 @@ QList<qint64> bucketStarts(qint64 fromMs, qint64 toMs, BucketWidth width);
  *  - integral：遥测的累计，对时间的积分 ∑(v·Δt)，单位值·小时。
  *  - energy：遥脉的累计，表底在 (startMs, endMs] 上的增量和回零段，同 energyDelta。
  */
-struct BucketStats {
+struct ARP_HISSTORE_QUERY_EXPORT BucketStats {
     qint64 startMs;
     qint64 endMs;
     HistoryAggregate aggregate;
@@ -59,7 +61,7 @@ struct BucketStats {
  * keyIndex 是登记在查询的 keys 里的下标（同一登记在 keys 里出现几次就给几次）。
  * onBucket 返回假时聚合停止（例如查询被新的查询取代），之后不再有结果。
  */
-class BucketSink {
+class ARP_HISSTORE_QUERY_EXPORT BucketSink {
 public:
     virtual ~BucketSink();
     virtual bool onBucket(int keyIndex, int bucketIndex, const BucketStats &bucket) = 0;
@@ -72,7 +74,7 @@ public:
  * 区间起点（含）之前的点只用来定起始状态和表底起点；晚于 toMs 的点不起作用；toMs 时刻的点
  * 只计入表底增量（终点含 toMs）。
  */
-class BucketAggregator {
+class ARP_HISSTORE_QUERY_EXPORT BucketAggregator {
 public:
     /*
      * starts 严格升序，toMs 晚于最后一个起点。sink 为空时逐桶结果留在 buckets()；
@@ -125,7 +127,7 @@ private:
 };
 
 /* 在按时间升序的 points 上按桶聚合（内存里的点，如曲线的包络、导出）。total 可为空指针。 */
-QVector<BucketStats> aggregateBuckets(const QList<HistoryPoint> &points,
+ARP_HISSTORE_QUERY_EXPORT QVector<BucketStats> aggregateBuckets(const QList<HistoryPoint> &points,
                                       const QList<qint64> &starts, qint64 toMs,
                                       BucketStats *total);
 

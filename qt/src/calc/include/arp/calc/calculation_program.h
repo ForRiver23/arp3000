@@ -25,7 +25,7 @@ class Engine;
  * 不读写 MIDCODE、SCRIPTMIDCODE 等中间码列（原系统的编码格式未知），也不读写其余列。
  * NS3000 原有的表达式写法与 Lua 不同，转换器要等现场样例，见 README。
  */
-class CalculationProgram {
+class ARP_CALC_EXPORT CalculationProgram {
 public:
     explicit CalculationProgram(Engine *engine);
     ~CalculationProgram();

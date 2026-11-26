@@ -86,14 +86,3 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME import_wizard COMMAND arp_import_wizard_check)
     set_tests_properties(import_wizard PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
-
-# 组态工具「系统维护 → 数据导入」的页，由 arp_studio 链接。arp_studio_core 在顶层排在 import 之后，按目标名链接。
-if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    add_library(arp_import_studio STATIC
-        studio/include/arp/import/register_studio.h
-        studio/src/import_page.cpp
-    )
-    target_include_directories(arp_import_studio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include)
-    target_link_libraries(arp_import_studio PUBLIC arp_import arp_studio_core Qt5::Widgets Qt5::Core)
-    arp_target_defaults(arp_import_studio)
-endif()

@@ -6,8 +6,9 @@
 #include <QComboBox>
 #include <QDir>
 #include <QEventLoop>
+#include <QHBoxLayout>
+#include <QListWidget>
 #include <QLocale>
-#include <QPushButton>
 #include <QMetaType>
 #include <QPixmap>
 #include <QTimer>
@@ -62,17 +63,6 @@ int capturePages(arp::dbmaint::DbMaintWindow *window, const QString &directory)
     if (!window->grab().save(dir.filePath(QString::fromLatin1("compact-history.png")))) {
         return 1;
     }
-    const QList<QPushButton *> buttons = window->findChildren<QPushButton *>();
-    for (int i = 0; i < buttons.size(); ++i) {
-        if (buttons.at(i)->text() == QString::fromUtf8("折叠导航")) {
-            buttons.at(i)->click();
-            break;
-        }
-    }
-    QApplication::processEvents();
-    if (!window->grab().save(dir.filePath(QString::fromLatin1("collapsed-history.png")))) {
-        return 1;
-    }
     return 0;
 }
 
@@ -98,14 +88,25 @@ int main(int argc, char **argv)
     if (!arp::dbmaint::seedDemo(&session, &error)) {
         return 1;
     }
+    // 演示框先于窗口建：窗口嵌进去后先析构，从框的子对象里摘掉自己，不会被删两次。
+    QWidget frame;
     arp::dbmaint::DbMaintWindow window;
     window.setSession(&session);
     window.start();
     if (!shotDir.isEmpty()) {
         return capturePages(&window, shotDir);
     }
-    window.resize(1280, 800);
-    window.show();
-    window.selectPage(0);
+    // 单独演示时没有系统维护的配置导航，左边放一列项目名代替。
+    QHBoxLayout *layout = new QHBoxLayout(&frame);
+    QListWidget *pages = new QListWidget(&frame);
+    pages->addItems(arp::dbmaint::DbMaintWindow::pageTitles());
+    pages->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Expanding);
+    layout->addWidget(pages);
+    layout->addWidget(&window, 1);
+    QObject::connect(pages, &QListWidget::currentRowChanged, &window,
+                     [&window](int row) { window.selectPage(row); });
+    pages->setCurrentRow(0);
+    frame.resize(1280, 800);
+    frame.show();
     return app.exec();
 }

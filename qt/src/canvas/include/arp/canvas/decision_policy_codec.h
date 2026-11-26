@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_DECISION_POLICY_CODEC_H
 #define ARP_CANVAS_DECISION_POLICY_CODEC_H
 
+#include "arp/canvas/export.h"
+
 // 状态→效果编码在 SYMBOLGRPPOLICYINFO.REMARK（VARCHAR2），不另建 JSON。
 
 #include <QColor>
@@ -20,7 +22,7 @@ struct DecisionStateEffect {
     QColor strokeColor;
 };
 
-class DecisionPolicyCodec {
+class ARP_CANVAS_EXPORT DecisionPolicyCodec {
 public:
     static QString encodeRemark(const DecisionStateEffect &state0, const DecisionStateEffect &state1);
     static bool decodeRemark(const QString &remark, int state, DecisionStateEffect *out);

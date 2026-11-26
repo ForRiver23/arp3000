@@ -1,6 +1,8 @@
 #ifndef ARP_UI_TEXT_ROLE_H
 #define ARP_UI_TEXT_ROLE_H
 
+#include "arp/ui/export.h"
+
 class QWidget;
 
 namespace arp {
@@ -13,7 +15,7 @@ enum class TextRole {
     Hint
 };
 
-class TextRoles {
+class ARP_UI_EXPORT TextRoles {
 public:
     static void apply(QWidget *widget, TextRole role);
 };

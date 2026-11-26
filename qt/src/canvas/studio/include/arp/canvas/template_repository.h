@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_TEMPLATE_REPOSITORY_H
 #define ARP_CANVAS_TEMPLATE_REPOSITORY_H
 
+#include "arp/canvas/studio_export.h"
+
 #include "arp/canvas/scene_edit.h"
 
 #include <QByteArray>
@@ -47,7 +49,7 @@ struct TemplateEntry {
  *     FILECONTENT 模板内容（画面内容的格式）、LASTMODIFYTIME。
  * 新建、改名、删除各记一个在线修改版本（来源画面）。没接库时模板只放在内存里（自检、离线演示）。
  */
-class TemplateRepository : public QObject {
+class ARP_CANVAS_STUDIO_EXPORT TemplateRepository : public QObject {
     Q_OBJECT
 public:
     static const qint64 kTemplateGroup = 7;

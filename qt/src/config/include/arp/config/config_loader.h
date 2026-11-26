@@ -2,6 +2,7 @@
 #define ARP_CONFIG_CONFIG_LOADER_H
 
 #include "arp/config/config_snapshot.h"
+#include "arp/config/export.h"
 
 #include <QList>
 #include <QString>
@@ -18,7 +19,7 @@ namespace config {
  * 失败时返回 false，error 里有表名、主键、列名和原始文本；此时 out 的内容不完整，不要使用。
  * 本类没有状态，多次调用互不影响。
  */
-class ConfigLoader {
+class ARP_CONFIG_EXPORT ConfigLoader {
 public:
     bool load(arp::db::Database &db, ConfigSnapshot *out, QString *error) const;
 
@@ -52,7 +53,9 @@ public:
     bool loadSymbolPolicies(arp::db::Database &db, QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> *out,
                             QString *error) const;
     bool loadSigns(arp::db::Database &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const;
-    /* 调度转发表（CFGDIAODU、CFGDIAODUSIG）。 */
+    /* 对上转发：监控通道（CFGHOST）与调度转发表（CFGDIAODU、CFGDIAODUSIG）。 */
+    bool loadHosts(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGHOST>> *out,
+                   QString *error) const;
     bool loadDispatches(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGDIAODU>> *out,
                         QString *error) const;
     bool loadDispatchSignals(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> *out,
@@ -61,6 +64,25 @@ public:
     bool loadDispatchScopeModels(arp::db::Database &db,
                                  QList<ConfigRow<arp::acquire::YCDDSCOPEMODEL>> *out,
                                  QString *error) const;
+    /* 装置型号模板（CFGUNITMODEL，按 UNITMODELID 升序）及 IEC 61850 六张配置表（按 ID 升序）。 */
+    bool loadUnitModels(arp::db::Database &db, QList<ConfigRow<arp::CFGUNITMODEL>> *out,
+                        QString *error) const;
+    bool loadIec61850Lds(arp::db::Database &db, QList<ConfigRow<arp::acquire::LDTABLE61850>> *out,
+                         QString *error) const;
+    bool loadIec61850Rcbs(arp::db::Database &db, QList<ConfigRow<arp::acquire::RCBTABLE61850>> *out,
+                          QString *error) const;
+    bool loadIec61850Gocbs(arp::db::Database &db,
+                           QList<ConfigRow<arp::acquire::GOCBTABLE61850>> *out,
+                           QString *error) const;
+    bool loadIec61850Sgcbs(arp::db::Database &db,
+                           QList<ConfigRow<arp::acquire::SGCBTABLE61850>> *out,
+                           QString *error) const;
+    bool loadIec61850VarAssocs(arp::db::Database &db,
+                               QList<ConfigRow<arp::acquire::VARASSOCTABLE61850>> *out,
+                               QString *error) const;
+    bool loadIec61850SoeAssocs(arp::db::Database &db,
+                               QList<ConfigRow<arp::acquire::SOEASSOCTABLE61850>> *out,
+                               QString *error) const;
     /* 计算量（RTCALCULATION），按 CALCID 升序；表达式与中间码按字节装载。不在 load() 里。 */
     bool loadCalculations(arp::db::Database &db, QList<ConfigRow<arp::RTCALCULATION>> *out,
                           QString *error) const;

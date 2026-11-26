@@ -1,6 +1,8 @@
 #ifndef ARP_UI_METRICS_H
 #define ARP_UI_METRICS_H
 
+#include "arp/ui/export.h"
+
 #include <QString>
 
 class QApplication;
@@ -10,7 +12,7 @@ namespace arp {
 namespace ui {
 
 /* 字体、字号、间距和行高的唯一来源。各模块不再自己定字号。 */
-class Metrics {
+class ARP_UI_EXPORT Metrics {
 public:
     static QString fontFamily();
     static int bodyPointSize();

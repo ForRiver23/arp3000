@@ -1,6 +1,8 @@
 #ifndef ARP_PROTOCOL_IEC104_SLAVE_SESSION_H
 #define ARP_PROTOCOL_IEC104_SLAVE_SESSION_H
 
+#include "arp/protocol/export.h"
+
 #include "arp/protocol/iec104_session.h"
 
 #include <QtCore/QDateTime>
@@ -20,7 +22,7 @@ enum Iec104PointKind {
     Iec104PointScaled = 5       // M_ME_NB_1 / M_ME_TE_1
 };
 
-struct Iec104SlavePoint {
+struct ARP_PROTOCOL_EXPORT Iec104SlavePoint {
     quint32 pointId;
     Iec104PointKind kind;
     bool on;             // 单点：合为 true
@@ -39,7 +41,7 @@ struct Iec104SlavePoint {
 };
 
 // 主站发来的一条命令，子站不执行，交给上层。
-struct Iec104SlaveCommand {
+struct ARP_PROTOCOL_EXPORT Iec104SlaveCommand {
     // C_SC_NA_1、C_DC_NA_1、C_RC_NA_1、C_SE_NA_1..C_SE_NC_1、带时标的命令、C_CS_NA_1 等。
     int typeId;
     quint32 pointId;
@@ -70,7 +72,7 @@ enum Iec104SlaveEventKind {
 };
 
 // 子站从主站收到、需要上层处理的一件事。
-struct Iec104SlaveEvent {
+struct ARP_PROTOCOL_EXPORT Iec104SlaveEvent {
     Iec104SlaveEventKind kind;
     quint8 qoi;  // 总召唤的询问标识（20 站召唤，21..36 组召唤），kind 为 Iec104EventGi 时有效
     Iec104SlaveCommand command;  // 命令、对时、计数量召唤（infoByte 为 QCC）、读命令时有效
@@ -87,7 +89,7 @@ struct Iec104SlaveEvent {
 //   - 总召唤应答按类型分组、地址连续的用 SQ=1 压缩，其余合成多信息体的 SQ=0 ASDU。
 // 每个出站函数先清空 out，再放进这次应发出的全部帧（含会话排队的 S、U 帧）；调用方按序写到连接上。
 // onTick 要按几十毫秒的间隔调用；返回 SessionRetryExceeded 或 SessionUnexpected 时连接必须关闭。
-class Iec104SlaveSession {
+class ARP_PROTOCOL_EXPORT Iec104SlaveSession {
 public:
     Iec104SlaveSession(const ProtocolName& name, const CommPortLink& port, quint16 commonAddress);
     ~Iec104SlaveSession();

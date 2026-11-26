@@ -22,6 +22,24 @@ enum Value {
 };
 }
 
+// RTANALOG.ALARMAVAILBLE：5 位独立允许掩码（每位独立控制对应限值，不把 0.0 当未配置）。
+namespace analog_alarm_mask {
+enum Value {
+    Top = 0x01,        // 越上限
+    Bottom = 0x02,     // 越下限
+    HiTop = 0x04,      // 越上上限
+    LowBottom = 0x08,  // 越下下限
+    Change = 0x10      // 变化越限
+};
+}
+
+// RTDIGITAL.PROPERTY / RTANALOG.PROPERTY 属性位掩码。
+namespace signal_property {
+enum Value {
+    Reverse = 0x20  // 极性取反（单点遥信原始采集值 0/1 反转；人工置数不反转）
+};
+}
+
 namespace oper_type {
 enum Value {
     Trip = 0,

@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_PICTURE_REPOSITORY_H
 #define ARP_CANVAS_PICTURE_REPOSITORY_H
 
+#include "arp/canvas/studio_export.h"
+
 #include "arp/canvas/picture_store.h"
 
 #include <QByteArray>
@@ -38,7 +40,7 @@ class CanvasSceneData;
  * 没接库时用内存里的合成画面（MockCanvasData 的样例），修改不写库。
  * 每个 StudioContext 一份（of()），画面清单变化时发出 changed()。
  */
-class PictureRepository : public QObject {
+class ARP_CANVAS_STUDIO_EXPORT PictureRepository : public QObject {
     Q_OBJECT
 public:
     static PictureRepository *of(arp::studio::StudioContext *context);

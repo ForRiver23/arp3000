@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_RECORD_BUFFER_H
 #define ARP_STUDIO_RECORD_BUFFER_H
 
+#include "arp/studio/export.h"
+
 #include "arp/studio/studio_store.h"
 
 #include <QHash>
@@ -22,7 +24,7 @@ struct TableDef;
  * 改动先记在这里（经撤销栈的命令），保存时按差异写回：删掉的行 DELETE，新增的行 INSERT，
  * 改过的行 UPDATE。没有过滤列时取整张表。
  */
-class RecordBuffer : public QObject {
+class ARP_STUDIO_CORE_EXPORT RecordBuffer : public QObject {
     Q_OBJECT
 public:
     typedef std::function<bool(const StudioStore *store, int row)> RowFilter;
@@ -71,6 +73,13 @@ public:
     bool validateAll(QStringList *problems, QList<int> *lines) const;
     /* 写回：成功的行立即记成已保存；中途失败时返回 false，剩下的改动仍留在副本里。 */
     bool save(QString *error);
+    /* 保存前的记账。一页几张表在同一个事务里保存，外层回滚时各表都退回保存前（改动仍在副本里）。 */
+    struct Snapshot {
+        QVector<Line> lines;
+        QStringList loadedKeys;
+    };
+    Snapshot snapshot() const;
+    void restore(const Snapshot &snapshot);
 
     static QUndoCommand *makeSetCell(RecordBuffer *buffer, int index, int column,
                                      const QString &value, QUndoCommand *parent = nullptr);
@@ -88,6 +97,7 @@ signals:
 
 private:
     int storeRowOf(const Line &line) const;
+    bool parentsPresent(QString *error) const;
 
     StudioStore *m_store;
     QString m_table;

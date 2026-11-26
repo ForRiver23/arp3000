@@ -18,8 +18,6 @@ static const char kCleanupPreview[] = "cleanup-preview";
 static const char kCleanupCommit[] = "cleanup-commit";
 static const char kRetention[] = "retention";
 static const char kHistory[] = "history";
-static const char kOpenLibrary[] = "open-library";
-static const char kUseMemory[] = "use-memory";
 }
 
 class TaskWorker : public QObject {
@@ -27,7 +25,6 @@ class TaskWorker : public QObject {
 
 public:
     explicit TaskWorker(QAtomicInt *cancel, QObject *parent = 0);
-    ~TaskWorker();
 
     void setSession(Session *session);
 
@@ -39,8 +36,6 @@ public slots:
     void commitCleanup(QStringList tables);
     void writeRetention(QString id, QString years, QString operatorName);
     void loadHistory(QString table);
-    void openLibrary(QString iniPath);
-    void useMemory();
 
 signals:
     void taskProgress(int done, int total, QString text);
@@ -53,15 +48,13 @@ signals:
                       QStringList totals, QStringList deletes, QStringList selectable);
 
 private:
-    Session *active() const;
     bool begin(const QString &token);
     void finish();
     QVector<QStringList> gridRows(const SqlResult &result) const;
 
     QAtomicInt *m_cancel;
-    Session *m_injected;
-    LibrarySession *m_library;
-    bool m_useLibrary;
+    // 宿主给的会话（系统维护里接组态外框的配置库连接），不转让所有权。
+    Session *m_session;
     bool m_busy;
     bool m_planValid;
     CleanupPlan m_plan;

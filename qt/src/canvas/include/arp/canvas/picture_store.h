@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_PICTURE_STORE_H
 #define ARP_CANVAS_PICTURE_STORE_H
 
+#include "arp/canvas/export.h"
+
 #include <QList>
 #include <QString>
 #include <QtGlobal>
@@ -31,13 +33,13 @@ struct PictureEntry {
 };
 
 /* 组态工具与运行画面共用的画面读取，只读，经 arp::db::Database 用绑定参数查。 */
-bool listPictures(arp::db::Database &db, QList<PictureEntry> *out, QString *error);
+ARP_CANVAS_EXPORT bool listPictures(arp::db::Database &db, QList<PictureEntry> *out, QString *error);
 
 /* 按 PICID 读画面内容（QTCONTENT，arp_canvas 的格式）解进 document，entry 带回这一行的清单信息
  * （可以为空指针）。画面不存在或内容解不开时返回假，error 写给运行和维护人员看的原因。
  * 没有存过（hasContent 为假）时照样返回真、document 是空画面：组态工具从空白开始画；
  * 运行画面看 entry->hasContent 自己提示。 */
-bool loadPicture(arp::db::Database &db, qint64 picId, CanvasDocument *document, PictureEntry *entry,
+ARP_CANVAS_EXPORT bool loadPicture(arp::db::Database &db, qint64 picId, CanvasDocument *document, PictureEntry *entry,
                  QString *error);
 
 } // namespace canvas

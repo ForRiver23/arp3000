@@ -134,6 +134,11 @@ NameLabelItem::NameLabelItem(NodeGraphicsItem *node, const QString &text, const 
     if (m_node != nullptr) {
         m_node->attachNameLabel(this);
     }
+    if (mergedWithSymbol()) {
+        setFlag(ItemIsMovable, false);
+        setFlag(ItemIsSelectable, false);
+        setAcceptedMouseButtons(Qt::NoButton);
+    }
     measure();
     follow();
 }
@@ -180,11 +185,12 @@ bool NameLabelItem::nameFaded() const {
 
 QRectF NameLabelItem::valueRect() const { return m_valueRect; }
 
-/* 光字牌、没单独挪过的名称写在牌面里；挪过的照普通名称摆。 */
-bool NameLabelItem::onTile() const {
-    return m_node != nullptr && m_node->graId() == arp::symbols::SymbolKindAnnunciatorPanel &&
-           !m_label.placed;
+bool NameLabelItem::mergedWithSymbol() const {
+    return m_node != nullptr && m_node->graId() == arp::symbols::SymbolKindAnnunciatorPanel;
 }
+
+/* 光字牌的字总写在牌面里；以前单独挪开过（存了偏移）的也收回牌面，不再错位。 */
+bool NameLabelItem::onTile() const { return mergedWithSymbol(); }
 
 QFont NameLabelItem::shownFont() const {
     const QFont base = nameLabelFont(m_label, isBus());
@@ -348,7 +354,7 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
  * 跟着摆，标注自己再挪一次也落在同一处）。 */
 QVariant NameLabelItem::itemChange(GraphicsItemChange change, const QVariant &value) {
     if (change == ItemPositionHasChanged && !m_following && !m_runtime && m_node != nullptr &&
-        !m_node->isSelected()) {
+        !m_node->isSelected() && !mergedWithSymbol()) {
         m_label.placed = true;
         m_label.dx = pos().x() - m_node->pos().x();
         m_label.dy = pos().y() - m_node->pos().y();

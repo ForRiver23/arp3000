@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_SAME_MODEL_COPY_PANEL_H
 #define ARP_CANVAS_SAME_MODEL_COPY_PANEL_H
 
+#include "arp/canvas/export.h"
+
 #include "canvas_save_service.h"
 #include "equip_point_catalog.h"
 #include "same_model_copy_service.h"
@@ -20,7 +22,7 @@ namespace canvas {
 class CanvasDocument;
 class ICanvasDbSession;
 
-class RemapPreviewModel : public QAbstractTableModel {
+class ARP_CANVAS_EXPORT RemapPreviewModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:
@@ -38,7 +40,7 @@ private:
     QList<SameModelRemapRow> rows_;
 };
 
-class SameModelCopyPanel : public QWidget {
+class ARP_CANVAS_EXPORT SameModelCopyPanel : public QWidget {
     Q_OBJECT
 
 public:

@@ -7,6 +7,7 @@
 
 #include <QBrush>
 #include <QDate>
+#include <QFont>
 #include <QGuiApplication>
 #include <QPalette>
 
@@ -54,12 +55,9 @@ QString ReportGridModel::designText(const ReportCell &cell) const
     switch (cell.cellType) {
     case kCellTypeFormula:
         return cell.formula;
-    case kCellTypeSignal: {
-        const QString name = cell.signalName.isEmpty() ? tr("登记 %1").arg(cell.linkId) : cell.signalName;
-        return tr("%1·%2").arg(name, valueTypeTitle(cell.valueType));
-    }
+    case kCellTypeSignal:
+        return signalCellLabel(cell);
     case kCellTypeTimeLabel: {
-        /* 按今天所在的周期给出时段文字，让设计者看到这一格对应哪个时段。 */
         const QString label = ReportPeriod(m_document->reportType(), QDate::currentDate())
                                   .slotLabel(cell.offsetTime);
         return label.isEmpty() ? tr("时段 %1").arg(cell.offsetTime) : label;
@@ -79,7 +77,6 @@ QVariant ReportGridModel::data(const QModelIndex &index, int role) const
         return m_mode == RunMode ? cell.runDisplay() : designText(cell);
     }
     if (role == Qt::EditRole) {
-        /* 编辑器里显示可以直接改的原文；信号、时间单元格输入后变成文字，所以从空白开始。 */
         if (cell.cellType == kCellTypeFormula) {
             return cell.formula;
         }
@@ -90,16 +87,34 @@ QVariant ReportGridModel::data(const QModelIndex &index, int role) const
             return cell.runMessage.isEmpty() ? QVariant() : QVariant(cell.runMessage);
         }
         if (cell.cellType == kCellTypeSignal) {
-            return tr("登记 %1，信号 %2，%3").arg(cell.linkId).arg(cell.signalId).arg(valueTypeTitle(cell.valueType));
+            const QString kind = isStatCellType(cell.statType) ? statTypeTitle(cell.statType)
+                                                               : valueTypeTitle(cell.valueType);
+            QString tip = tr("登记 %1，信号 %2，%3").arg(cell.linkId).arg(cell.signalId).arg(kind);
+            if (isStatCellType(cell.statType) && statTypeNeedsOffset(cell.statType)) {
+                tip += tr("，偏移 %1").arg(cell.offsetTime);
+            }
+            if (isStatCellType(cell.statType) && statTypeUsesUpLow(cell.statType)) {
+                tip += tr("，下限 %1 / 上限 %2").arg(cell.lowLimit).arg(cell.upLimit);
+            }
+            return tip;
         }
         return QVariant();
+    }
+    if (role == Qt::FontRole && (cell.bold || cell.italic || cell.underline || cell.fontSize > 0)) {
+        QFont font = QGuiApplication::font();
+        font.setBold(cell.bold);
+        font.setItalic(cell.italic);
+        font.setUnderline(cell.underline);
+        if (cell.fontSize > 0) {
+            font.setPointSize(cell.fontSize);
+        }
+        return font;
     }
     if (role == Qt::BackgroundRole) {
         if (m_mode == EditMode) {
             const QColor color = kindColor(cell.cellType);
             return color.isValid() ? QVariant(QBrush(color)) : QVariant();
         }
-        // 缺数格用通讯中断同色调的淡底：都是「没有数」，与设计时公式格的提醒色分开。
         if (cell.missing || cell.hasError) {
             return QBrush(ui::StatusColors::background(QGuiApplication::palette(),
                                                        ui::StatusTone::CommBreak, true));
@@ -118,13 +133,27 @@ QVariant ReportGridModel::data(const QModelIndex &index, int role) const
         }
         return QVariant();
     }
-    if (role == Qt::TextAlignmentRole && m_mode == RunMode && cell.cellType == kCellTypeTimeLabel) {
-        return QVariant(Qt::AlignCenter);
-    }
-    if (role == Qt::TextAlignmentRole && m_mode == RunMode
-        && (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeFormula
-            || cell.cellType == kCellTypeStaticNumber)) {
-        return QVariant(Qt::AlignRight | Qt::AlignVCenter);
+    if (role == Qt::TextAlignmentRole) {
+        if (cell.hAlign != 0 || cell.vAlign != 0) {
+            int align = 0;
+            align |= cell.hAlign == 1 ? Qt::AlignLeft
+                   : cell.hAlign == 2 ? Qt::AlignHCenter
+                   : cell.hAlign == 3 ? Qt::AlignRight : Qt::AlignLeft;
+            align |= cell.vAlign == 1 ? Qt::AlignTop
+                   : cell.vAlign == 3 ? Qt::AlignBottom : Qt::AlignVCenter;
+            return QVariant(align);
+        }
+        if (m_mode == RunMode && cell.cellType == kCellTypeTimeLabel) {
+            return QVariant(Qt::AlignCenter);
+        }
+        if (m_mode == RunMode && cell.hasRunText) {
+            return QVariant(Qt::AlignCenter);
+        }
+        if (m_mode == RunMode
+            && (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeFormula
+                || cell.cellType == kCellTypeStaticNumber)) {
+            return QVariant(Qt::AlignRight | Qt::AlignVCenter);
+        }
     }
     return QVariant();
 }
@@ -149,16 +178,27 @@ bool ReportGridModel::setData(const QModelIndex &index, const QVariant &value, i
     const QString text = value.toString();
     const bool keepNumber = cell.cellType == kCellTypeStaticNumber && !text.startsWith(QLatin1Char('='));
     if (!keepNumber) {
-        /* 换类型时清掉信号绑定等旧内容，只留编号，保存时按 UPDATE 处理。 */
         const int row = cell.row;
         const int col = cell.col;
         const qint64 cellId = cell.cellId;
         const int decimals = cell.decimalPlaces;
+        const bool bold = cell.bold;
+        const bool italic = cell.italic;
+        const bool underline = cell.underline;
+        const int hAlign = cell.hAlign;
+        const int vAlign = cell.vAlign;
+        const int fontSize = cell.fontSize;
         cell = ReportCell();
         cell.row = row;
         cell.col = col;
         cell.cellId = cellId;
         cell.decimalPlaces = decimals;
+        cell.bold = bold;
+        cell.italic = italic;
+        cell.underline = underline;
+        cell.hAlign = hAlign;
+        cell.vAlign = vAlign;
+        cell.fontSize = fontSize;
     }
     if (text.startsWith(QLatin1Char('='))) {
         cell.cellType = kCellTypeFormula;

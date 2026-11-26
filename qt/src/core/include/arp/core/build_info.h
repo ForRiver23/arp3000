@@ -6,21 +6,23 @@
 #ifndef ARP_CORE_BUILD_INFO_H
 #define ARP_CORE_BUILD_INFO_H
 
+#include "arp/core/export.h"
+
 #include <string>
 
 namespace arp {
 namespace core {
 
 // 登记编译时间（本机时间，形如 2026-11-17 10:20:30）。只给 arp_build_stamp 调。
-void setBuildTime(const char *text);
+ARP_CORE_EXPORT void setBuildTime(const char *text);
 
 // 登记过的编译时间；没登记时是空串。
-std::string buildTime();
+ARP_CORE_EXPORT std::string buildTime();
 
 // 版本说明，UTF-8，换行结尾：
 //   <program> <版本> (<提交号>)        取不到提交号时没有括号部分
 //   编译时间：<时间>                    登记过才有这一行
-std::string versionText(const std::string &program);
+ARP_CORE_EXPORT std::string versionText(const std::string &program);
 
 }  // namespace core
 }  // namespace arp

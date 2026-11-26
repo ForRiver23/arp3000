@@ -1,0 +1,549 @@
+#include "arp/front/iec61850_port_channel.h"
+
+#include "arp/front/front_log.h"
+#include "arp/front/iec61850_front_driver.h"
+#include "arp/front/rtdb_sink.h"
+#include "arp/scada/records.h"
+
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QSaveFile>
+#include <QtCore/QSet>
+
+namespace arp {
+namespace front {
+
+namespace {
+
+const int kControlTickMs = 100;
+const int kMaxSoeDedupeEntries = 256;
+const qint64 kSoeDedupeWindowMs = 10000;
+// NS3000-S VARASSOCTABLE61850.APPDATATYPE: 1=遥测(RTANALOG), 2=遥信(RTDIGITAL), 3=遥脉(RTPOWER)。
+const int kAppTypeAnalog = 1;
+const int kAppTypeDigital = 2;
+const int kAppTypePower = 3;
+// NS3000-S MMSDATATYPE: 16=Dbpos 双点。
+const int kMmsTypeDbpos = 16;
+
+QString shortDataSetName(const QString& ref)
+{
+    const int dollar = ref.lastIndexOf(QLatin1Char('$'));
+    return dollar >= 0 ? ref.mid(dollar + 1) : ref;
+}
+
+bool dataSetMatches(const QString& cfgFull, const QString& cfgShort, const QString& rptRef,
+                    const QString& rptShort)
+{
+    if (cfgFull.isEmpty() || rptRef.isEmpty()) {
+        return false;
+    }
+    if (cfgFull == rptRef) {
+        return true;
+    }
+    return !cfgShort.isEmpty() && cfgShort == rptShort;
+}
+
+bool decodeDigitalValue(const protocol::BerNode& node, int mmsDataType, double* outVal)
+{
+    if (outVal == nullptr) {
+        return false;
+    }
+    if (node.isContext(protocol::MmsDataBoolean)) {
+        bool b = false;
+        if (!node.asBool(&b)) {
+            return false;
+        }
+        *outVal = b ? 1.0 : 0.0;
+        return true;
+    }
+    if (node.isContext(protocol::MmsDataBitString)) {
+        QByteArray bits;
+        int unused = 0;
+        if (!node.asBitString(&bits, &unused) || bits.isEmpty()) {
+            return false;
+        }
+        const int bitCount = bits.size() * 8 - unused;
+        if (mmsDataType == kMmsTypeDbpos || bitCount == 2) {
+            const int dbpos = protocol::iec61850DbposToScada(bits, unused);
+            if (dbpos < 0) {
+                return false;
+            }
+            *outVal = static_cast<double>(dbpos);
+            return true;
+        }
+        *outVal = node.bitAt(0) ? 1.0 : 0.0;
+        return true;
+    }
+    if (node.isContext(protocol::MmsDataInteger)) {
+        qint64 v = 0;
+        if (!node.asInt64(&v)) {
+            return false;
+        }
+        *outVal = static_cast<double>(v);
+        return true;
+    }
+    if (node.isContext(protocol::MmsDataUnsigned)) {
+        quint64 v = 0;
+        if (!node.asUint64(&v)) {
+            return false;
+        }
+        *outVal = static_cast<double>(v);
+        return true;
+    }
+    return false;
+}
+
+bool decodeNumericValue(const protocol::BerNode& node, double* outVal)
+{
+    if (outVal == nullptr) {
+        return false;
+    }
+    if (node.isContext(protocol::MmsDataFloat)) {
+        return node.asFloat32(outVal);
+    }
+    if (node.isContext(protocol::MmsDataInteger)) {
+        qint64 v = 0;
+        if (!node.asInt64(&v)) {
+            return false;
+        }
+        *outVal = static_cast<double>(v);
+        return true;
+    }
+    if (node.isContext(protocol::MmsDataUnsigned)) {
+        quint64 v = 0;
+        if (!node.asUint64(&v)) {
+            return false;
+        }
+        *outVal = static_cast<double>(v);
+        return true;
+    }
+    return false;
+}
+
+// 从 DO 级构造节点同层扫描可选 13 位 Quality 与 8 字节 UtcTime（无显式 SOE 关联时用）。
+void scanSiblingQualityAndTime(const protocol::BerNode& root, int* status, qint64* timeMs,
+                               bool* hasTime)
+{
+    if (!root.constructed) {
+        return;
+    }
+    for (int i = 0; i < root.children.size(); ++i) {
+        const protocol::BerNode& child = root.children.at(i);
+        if (child.isContext(protocol::MmsDataBitString)) {
+            QByteArray bits;
+            int unused = 0;
+            if (child.asBitString(&bits, &unused) && bits.size() * 8 - unused == 13) {
+                *status = protocol::iec61850QualityToScada(bits, unused);
+            }
+        } else if (child.isContext(protocol::MmsDataUtcTime)) {
+            qint64 ms = 0;
+            if (child.asUtcTimeMs(&ms)) {
+                *timeMs = ms;
+                *hasTime = true;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+Iec61850PortChannel::Iec61850PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent)
+    : PortChannel(config, sink, parent)
+    , m_iec61850(nullptr)
+    , m_iecDriver(nullptr)
+    , m_pending()
+    , m_controlTimer()
+{
+    compileBindings();
+    m_controlTimer.setInterval(kControlTickMs);
+    connect(&m_controlTimer, SIGNAL(timeout()), this, SLOT(onControlTimer()));
+}
+
+Iec61850PortChannel::~Iec61850PortChannel()
+{
+    destroySession();
+}
+
+void Iec61850PortChannel::compileBindings()
+{
+    m_vars.clear();
+    m_soes.clear();
+    const Iec61850UnitConfig& u = portConfig().iec61850;
+    for (int i = 0; i < u.vars.size(); ++i) {
+        const Iec61850VarBinding& src = u.vars.at(i);
+        ParsedVar pv;
+        if (!protocol::parseIec61850LevelPath(src.mmsLevel, &pv.path)) {
+            continue;
+        }
+        pv.scadaLinkId = src.scadaLinkId;
+        pv.appDataType = src.appDataType;
+        pv.mmsDataType = src.mmsDataType;
+        pv.dataSetName = src.dataSetName;
+        pv.shortDataSet = shortDataSetName(src.dataSetName);
+        m_vars.append(pv);
+    }
+    for (int i = 0; i < u.soes.size(); ++i) {
+        const Iec61850SoeBinding& src = u.soes.at(i);
+        ParsedSoe ps;
+        if (!protocol::parseIec61850LevelPath(src.stValLevel, &ps.stValPath)) {
+            continue;
+        }
+        ps.scadaLinkId = src.scadaLinkId;
+        ps.dataSetName = src.dataSetName;
+        ps.shortDataSet = shortDataSetName(src.dataSetName);
+        if (src.qLevel != QStringLiteral("-1") && !src.qLevel.isEmpty()) {
+            protocol::parseIec61850LevelPath(src.qLevel, &ps.qPath);
+        }
+        if (src.tLevel != QStringLiteral("-1") && !src.tLevel.isEmpty()) {
+            protocol::parseIec61850LevelPath(src.tLevel, &ps.tPath);
+        }
+        m_soes.append(ps);
+    }
+}
+
+QString Iec61850PortChannel::entryIdFilePath() const
+{
+    const Iec61850UnitConfig& u = portConfig().iec61850;
+    const QString dir = u.entryIdDir.isEmpty()
+                            ? QDir(QDir::tempPath()).filePath(QStringLiteral("arp3000_61850_entryids"))
+                            : u.entryIdDir;
+    const qint64 id = u.unitId > 0 ? u.unitId : -portConfig().port.PORTID;
+    return QDir(dir).filePath(QStringLiteral("unit_%1_entryids.dat").arg(static_cast<qlonglong>(id)));
+}
+
+QHash<QString, QByteArray> Iec61850PortChannel::loadEntryIds() const
+{
+    QHash<QString, QByteArray> result;
+    QFile file(entryIdFilePath());
+    if (!file.open(QIODevice::ReadOnly)) {
+        return result;
+    }
+    while (!file.atEnd()) {
+        const QByteArray rawLine = file.readLine().trimmed();
+        if (rawLine.isEmpty()) {
+            continue;
+        }
+        const int eq = rawLine.indexOf('=');
+        if (eq <= 0 || eq + 1 >= rawLine.size()) {
+            continue;
+        }
+        const QString key = QString::fromUtf8(rawLine.left(eq)).trimmed();
+        const QByteArray eid = QByteArray::fromHex(rawLine.mid(eq + 1).trimmed());
+        if (!key.isEmpty() && !eid.isEmpty()) {
+            result.insert(key, eid);
+        }
+    }
+    return result;
+}
+
+void Iec61850PortChannel::saveEntryIds() const
+{
+    const QString path = entryIdFilePath();
+    const QFileInfo info(path);
+    QDir().mkpath(info.absolutePath());
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        logError(name() + QStringLiteral(" 无法写入 EntryID 持久化文件：%1").arg(path));
+        return;
+    }
+    for (QHash<QString, QByteArray>::const_iterator it = m_entryIds.constBegin();
+         it != m_entryIds.constEnd(); ++it) {
+        if (it.value().isEmpty()) {
+            continue;
+        }
+        QByteArray line = it.key().toUtf8();
+        line.append('=');
+        line.append(it.value().toHex());
+        line.append('\n');
+        file.write(line);
+    }
+    if (!file.commit()) {
+        logError(name() + QStringLiteral(" 原子提交 EntryID 文件失败：%1").arg(path));
+    }
+}
+
+bool Iec61850PortChannel::buildSession()
+{
+    protocol::ProtocolName pname;
+    pname.protocolsId = portConfig().binding.protocolsId;
+    pname.protocolId = kProtocolIdIec61850;
+    pname.protocolName = QStringLiteral("IEC 61850");
+    pname.realProtocolId = QStringLiteral("IEC61850-MMS");
+    pname.tagInfo = QStringLiteral("61850");
+
+    m_iec61850 = new protocol::Iec61850ClientSession(pname);
+    m_iec61850->setCommPort(portConfig().port);
+    m_iec61850->setTimeoutConfig(portConfig().timeout);
+
+    const Iec61850UnitConfig& u = portConfig().iec61850;
+    protocol::Iec61850SessionConfig scfg;
+    scfg.iedName = u.iedName;
+    scfg.aRcbNo = u.aRcbNo > 0 ? u.aRcbNo : 1;
+    scfg.bRcbNo = u.bRcbNo > 0 ? u.bRcbNo : 2;
+    scfg.keepaliveIntervalMs = u.keepaliveIntervalMs > 0 ? u.keepaliveIntervalMs : 20000;
+    scfg.requestTimeoutMs = u.requestTimeoutMs > 0 ? u.requestTimeoutMs : 5000;
+    scfg.rcbSilentTimeoutMs = u.rcbSilentTimeoutMs;
+    scfg.rcbs = u.rcbs;
+    m_iec61850->setConfig(scfg);
+
+    m_entryIds = loadEntryIds();
+    m_iec61850->setInitialEntryIds(m_entryIds);
+
+    if (dualRequested()) {
+        protocol::DualNetBinding binding = portConfig().binding;
+        // IEC 61850 双网并行独立建链：双网同时收发报告，由通道层按 (YXID, 值, 时标) 去重 SOE。
+        binding.doubleMainOrMainSlave = 1;
+        m_iec61850->setDualNet(binding);
+    }
+
+    m_iecDriver = new Iec61850FrontDriver(m_iec61850, transport(protocol::NetSideA),
+                                          transport(protocol::NetSideB), this);
+    m_driver = m_iecDriver;
+    connect(m_iecDriver, SIGNAL(reportReceived(arp::protocol::Iec61850ReportEvent)), this,
+            SLOT(onReport(arp::protocol::Iec61850ReportEvent)));
+    connect(m_iecDriver, SIGNAL(controlEventReceived(arp::protocol::Iec61850ControlEvent)), this,
+            SLOT(onControlEvent(arp::protocol::Iec61850ControlEvent)));
+    connect(m_iecDriver, SIGNAL(entryIdUpdated(QString, QByteArray)), this,
+            SLOT(onEntryIdUpdated(QString, QByteArray)));
+
+    if (m_pending.active) {
+        m_pending.active = false;
+        reportControl(m_pending.ctrlSignalId, m_pending.controlStep,
+                      arp::scada::control_result::Timeout);
+    }
+    m_controlTimer.start();
+    return true;
+}
+
+void Iec61850PortChannel::destroySession()
+{
+    m_controlTimer.stop();
+    delete m_iec61850;
+    m_iec61850 = nullptr;
+    m_iecDriver = nullptr;
+}
+
+const Iec61850ControlBinding* Iec61850PortChannel::findIec61850Control(qint64 ctrlSignalId) const
+{
+    const QVector<Iec61850ControlBinding>& list = portConfig().iec61850.controls;
+    for (int i = 0; i < list.size(); ++i) {
+        if (list.at(i).ctrlSignalId == ctrlSignalId) {
+            return &list.at(i);
+        }
+    }
+    return nullptr;
+}
+
+bool Iec61850PortChannel::handleCommand(const ControlBinding& binding,
+                                        const rtdb::CommandValue& command)
+{
+    Q_UNUSED(binding);
+    if (m_iecDriver == nullptr) {
+        return false;
+    }
+    const qint64 ctrlId = command.CTRLSIGNALID;
+    const int step = static_cast<int>(command.controlStep);
+    const Iec61850ControlBinding* cb = findIec61850Control(ctrlId);
+    if (cb == nullptr || cb->mmsVarName.isEmpty() || m_pending.active) {
+        reportControl(ctrlId, step, arp::scada::control_result::Rejected);
+        return true;
+    }
+
+    QString varRef = cb->mmsVarName;
+    if (command.OPERTYPE == arp::scada::oper_type::Stop && !cb->stopMmsVarName.isEmpty()) {
+        varRef = cb->stopMmsVarName;
+    }
+    int ctlValMode = 0;
+    double numVal = command.SETTINGVALUE;
+    const bool boolVal = command.OPERTYPE == arp::scada::oper_type::Close;
+    if (command.CONTROLTYPE == arp::scada::control_type::SetpointFloat) {
+        ctlValMode = 2;
+    } else if (command.CONTROLTYPE == arp::scada::control_type::SetpointScaled
+               || command.CONTROLTYPE == arp::scada::control_type::SetpointNormalized
+               || command.CONTROLTYPE == arp::scada::control_type::RegulatingStep) {
+        ctlValMode = 1;
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_pending.active = true;
+    m_pending.ctrlSignalId = ctrlId;
+    m_pending.controlStep = step;
+    m_pending.deadlineMs = now + portConfig().controlTimeoutMs;
+
+    if (!m_iecDriver->requestControl(ctrlId, varRef, step, boolVal, ctlValMode, numVal, 0x03)) {
+        m_pending.active = false;
+        reportControl(ctrlId, step, arp::scada::control_result::Rejected);
+    }
+    return true;
+}
+
+void Iec61850PortChannel::onControlTimer()
+{
+    if (!m_pending.active || QDateTime::currentMSecsSinceEpoch() < m_pending.deadlineMs) {
+        return;
+    }
+    m_pending.active = false;
+    reportControl(m_pending.ctrlSignalId, m_pending.controlStep,
+                  arp::scada::control_result::Timeout);
+}
+
+void Iec61850PortChannel::onControlEvent(const protocol::Iec61850ControlEvent& event)
+{
+    if (m_pending.active && m_pending.ctrlSignalId == event.ctrlSignalId
+        && m_pending.controlStep == event.controlStep) {
+        m_pending.active = false;
+    }
+    int result = arp::scada::control_result::Rejected;
+    if (event.success) {
+        result = arp::scada::control_result::Success;
+    } else if (event.addCause == -2) {
+        result = arp::scada::control_result::Timeout;
+    }
+    if (!event.success && !event.detail.isEmpty()) {
+        logError(name() + QStringLiteral(" 61850 遥控 %1 拒绝：%2")
+                              .arg(static_cast<qlonglong>(event.ctrlSignalId))
+                              .arg(event.detail));
+    }
+    reportControl(event.ctrlSignalId, event.controlStep, result);
+}
+
+void Iec61850PortChannel::onEntryIdUpdated(const QString& rcbKey, const QByteArray& entryId)
+{
+    if (rcbKey.isEmpty() || entryId.isEmpty()) {
+        return;
+    }
+    m_entryIds.insert(rcbKey, entryId);
+    saveEntryIds();
+}
+
+bool Iec61850PortChannel::isDuplicateSoe(qint64 yxSignalId, int value, qint64 timeMs, qint64 nowMs)
+{
+    for (int i = m_recentSoes.size() - 1; i >= 0; --i) {
+        const SoeDedupeEntry& e = m_recentSoes.at(i);
+        if (nowMs - e.recvMs > kSoeDedupeWindowMs) {
+            m_recentSoes.remove(i);
+            continue;
+        }
+        if (e.yxSignalId == yxSignalId && e.value == value && e.timeMs == timeMs) {
+            return true;
+        }
+    }
+    if (m_recentSoes.size() >= kMaxSoeDedupeEntries) {
+        m_recentSoes.removeFirst();
+    }
+    SoeDedupeEntry entry;
+    entry.yxSignalId = yxSignalId;
+    entry.value = value;
+    entry.timeMs = timeMs;
+    entry.recvMs = nowMs;
+    m_recentSoes.append(entry);
+    return false;
+}
+
+void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
+{
+    if (sink() == nullptr) {
+        return;
+    }
+    const protocol::MmsReport& rpt = event.report;
+    const QString rptShort = shortDataSetName(rpt.dataSetRef);
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const qint64 defaultTimeMs = rpt.hasTimeOfEntry ? rpt.timeOfEntryMs : nowMs;
+    const int count = qMin(rpt.includedIndices0.size(), rpt.values.size());
+
+    for (int i = 0; i < count; ++i) {
+        const int fcdaIdx0 = rpt.includedIndices0.at(i);
+        const protocol::BerNode& root = rpt.values.at(i);
+        const quint8 reason = i < rpt.reasonCodes.size() ? rpt.reasonCodes.at(i) : 0;
+        // 防 GI/完整性风暴：仅当 ReasonCode 包含 dchg(0x40) 时才入 SOE 队列。
+        const bool emitSoe = (reason & protocol::kReasonDchg) != 0;
+        QSet<qint64> handledDigital;
+
+        // 1. 先按 SOEASSOCTABLE61850 解码遥信（带显式 STVALLEVEL/QLEVEL/TLEVEL）。
+        for (int s = 0; s < m_soes.size(); ++s) {
+            const ParsedSoe& soe = m_soes.at(s);
+            if (soe.stValPath.fcdaIndex0 != fcdaIdx0
+                || !dataSetMatches(soe.dataSetName, soe.shortDataSet, rpt.dataSetRef, rptShort)) {
+                continue;
+            }
+            const protocol::BerNode* valNode = root.nodeAtPath(soe.stValPath.memberPath);
+            if (valNode == nullptr) {
+                continue;
+            }
+            double val = 0.0;
+            if (!decodeDigitalValue(*valNode, 0, &val)) {
+                continue;
+            }
+            int status = 0;
+            if (soe.qPath.valid && soe.qPath.fcdaIndex0 == fcdaIdx0) {
+                const protocol::BerNode* qNode = root.nodeAtPath(soe.qPath.memberPath);
+                if (qNode != nullptr) {
+                    QByteArray qBits;
+                    int qUnused = 0;
+                    if (qNode->asBitString(&qBits, &qUnused)) {
+                        status = protocol::iec61850QualityToScada(qBits, qUnused);
+                    }
+                }
+            }
+            qint64 timeMs = defaultTimeMs;
+            if (soe.tPath.valid && soe.tPath.fcdaIndex0 == fcdaIdx0) {
+                const protocol::BerNode* tNode = root.nodeAtPath(soe.tPath.memberPath);
+                qint64 tVal = 0;
+                if (tNode != nullptr && tNode->asUtcTimeMs(&tVal)) {
+                    timeMs = tVal;
+                }
+            }
+            sink()->writeDigital(soe.scadaLinkId, val, status, timeMs);
+            handledDigital.insert(soe.scadaLinkId);
+            if (emitSoe && !isDuplicateSoe(soe.scadaLinkId, static_cast<int>(val), timeMs, nowMs)) {
+                sink()->writeSoe(soe.scadaLinkId, val, status, timeMs);
+            }
+        }
+
+        // 2. 按 VARASSOCTABLE61850 解码遥测、其余遥信与遥脉。
+        int siblingStatus = 0;
+        qint64 siblingTimeMs = defaultTimeMs;
+        bool hasSiblingTime = false;
+        scanSiblingQualityAndTime(root, &siblingStatus, &siblingTimeMs, &hasSiblingTime);
+
+        for (int v = 0; v < m_vars.size(); ++v) {
+            const ParsedVar& var = m_vars.at(v);
+            if (var.path.fcdaIndex0 != fcdaIdx0
+                || !dataSetMatches(var.dataSetName, var.shortDataSet, rpt.dataSetRef, rptShort)) {
+                continue;
+            }
+            if (var.appDataType == kAppTypeDigital && handledDigital.contains(var.scadaLinkId)) {
+                continue;
+            }
+            const protocol::BerNode* valNode = root.nodeAtPath(var.path.memberPath);
+            if (valNode == nullptr) {
+                continue;
+            }
+            const qint64 timeMs = hasSiblingTime ? siblingTimeMs : defaultTimeMs;
+            if (var.appDataType == kAppTypeAnalog) {
+                double val = 0.0;
+                if (decodeNumericValue(*valNode, &val)) {
+                    sink()->writeAnalog(var.scadaLinkId, val, siblingStatus, timeMs);
+                }
+            } else if (var.appDataType == kAppTypeDigital) {
+                double val = 0.0;
+                if (decodeDigitalValue(*valNode, var.mmsDataType, &val)) {
+                    sink()->writeDigital(var.scadaLinkId, val, siblingStatus, timeMs);
+                    if (emitSoe
+                        && !isDuplicateSoe(var.scadaLinkId, static_cast<int>(val), timeMs, nowMs)) {
+                        sink()->writeSoe(var.scadaLinkId, val, siblingStatus, timeMs);
+                    }
+                }
+            } else if (var.appDataType == kAppTypePower) {
+                double val = 0.0;
+                if (decodeNumericValue(*valNode, &val)) {
+                    sink()->writePower(var.scadaLinkId, val, siblingStatus, timeMs);
+                }
+            }
+        }
+    }
+}
+
+}  // namespace front
+}  // namespace arp

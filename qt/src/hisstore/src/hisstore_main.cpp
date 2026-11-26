@@ -19,6 +19,7 @@
 #include "arp/db/database.h"
 
 #include "arp/core/build_info.h"
+#include "arp/core/service_plugin_api.h"
 #include "arp/core/stop_signal.h"
 #include "arp/core/text.h"
 
@@ -420,16 +421,20 @@ int runHisstore(const Options &options) {
 } // namespace hisstore
 } // namespace arp
 
-int main(int argc, char *argv[]) {
+extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[]) {
     arp::core::setupConsoleUtf8();
-    QCoreApplication app(argc, argv);
+    QStringList rawArgs;
+    for (int i = 0; i < argc; ++i) {
+        rawArgs.append(QString::fromUtf8(argv[i] != nullptr ? argv[i] : ""));
+    }
+    int qtArgc = argc;
+    QCoreApplication app(qtArgc, argv);
     // 不接退出请求的话进程被直接结束，内存里的数据来不及写。
     arp::core::installStopHandler(&arp::hisstore::requestStop);
 
     arp::hisstore::Options options;
     bool exitNow = false;
-    const int parsed = arp::hisstore::parseOptions(QCoreApplication::arguments(), &options,
-                                                   &exitNow);
+    const int parsed = arp::hisstore::parseOptions(rawArgs, &options, &exitNow);
     if (parsed != arp::hisstore::kExitOk) {
         return parsed;
     }

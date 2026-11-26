@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_DAY_RECORD_H
 #define ARP_HISSTORE_DAY_RECORD_H
 
+#include "arp/hisstore/export.h"
+
 #include <QByteArray>
 #include <QList>
 #include <QtGlobal>
@@ -19,7 +21,7 @@ namespace hisstore {
  * 整点值（CLOCKVALUE）第 h 项是第 h 个整点内最后一个有效时段的值，没有则缺数。
  * 时段按 1440 分钟计算，夏令时切换日的时段会错开一小时。本部署不跨夏令时。
  */
-struct DayStats {
+struct ARP_HISSTORE_QUERY_EXPORT DayStats {
     bool hasValue;
     double maxValue;
     double minValue;
@@ -31,7 +33,7 @@ struct DayStats {
     DayStats();
 };
 
-class DayRecord {
+class ARP_HISSTORE_QUERY_EXPORT DayRecord {
 public:
     enum {
         kMinutesPerDay = 1440

@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_WIRING_SCENE_H
 #define ARP_CANVAS_WIRING_SCENE_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
@@ -29,7 +31,7 @@ class NameLabelItem;
 class NodeGraphicsItem;
 class ShapeItem;
 
-class WiringScene : public QGraphicsScene {
+class ARP_CANVAS_EXPORT WiringScene : public QGraphicsScene {
     Q_OBJECT
 
 public:
@@ -169,7 +171,7 @@ private:
 
 // 图元节点。形状由 arp::symbols::SymbolRenderer 画，端子取自 SymbolKindTable；名称是单独的
 // NameLabelItem（不随图元旋转、缩放），图元移动、变形、显隐时由这里通知它。
-class NodeGraphicsItem : public QGraphicsItem {
+class ARP_CANVAS_EXPORT NodeGraphicsItem : public QGraphicsItem {
 public:
     NodeGraphicsItem(const QString &elementId, const QString &label, qint64 graId, QGraphicsItem *parent = 0);
     ~NodeGraphicsItem() override;

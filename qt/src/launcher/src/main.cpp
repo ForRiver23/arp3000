@@ -159,8 +159,13 @@ int main(int argc, char *argv[]) {
                    .arg(configPath);
         for (int i = 0; i < config.processes.size(); ++i) {
             const arp::launcher::ProcessSpec &spec = config.processes.at(i);
-            if (spec.autostart && spec.optional &&
-                arp::launcher::resolveProgram(spec.program, searchDirs).isEmpty()) {
+            const bool missing =
+                !spec.module.isEmpty()
+                    ? (arp::launcher::resolveProgram(arp::launcher::serviceHostProgram(), searchDirs)
+                           .isEmpty() ||
+                       arp::launcher::resolveModule(spec.module, searchDirs).isEmpty())
+                    : arp::launcher::resolveProgram(spec.program, searchDirs).isEmpty();
+            if (spec.autostart && spec.optional && missing) {
                 out << QStringLiteral(
                            "提示：可选程序 %1 未安装，启动时标为 blocked，不影响其他进程\n")
                            .arg(spec.name);

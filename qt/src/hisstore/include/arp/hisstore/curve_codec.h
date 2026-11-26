@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_CURVE_CODEC_H
 #define ARP_HISSTORE_CURVE_CODEC_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/hisstore/history_point.h"
 
 #include <QByteArray>
@@ -19,7 +21,7 @@ namespace hisstore {
  * 解码时魔数、版本、点数和长度任一不符就整体失败，不做部分解码。
  * 报表和画面以后读这种格式时，用本类，不要另写解码。
  */
-class CurveCodec {
+class ARP_HISSTORE_QUERY_EXPORT CurveCodec {
 public:
     enum {
         kMagic = 0x43525631,

@@ -25,6 +25,8 @@
 #include <QUndoStack>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace arp {
 namespace studio {
 
@@ -45,7 +47,8 @@ RecordPage::RecordPage(const QString &pageKey, const QString &title, const QStri
       m_recordAction(nullptr),
       m_exportAction(nullptr),
       m_modified(false),
-      m_saving(false) {
+      m_saving(false),
+      m_deleted(false) {
     setObjectName(QStringLiteral("page.") + pageKey);
     m_tabs->setTabPosition(QTabWidget::South);
     m_tabs->setDocumentMode(true);
@@ -122,6 +125,9 @@ ParamForm *RecordPage::addForm(const RecordFormSpec &spec) {
     form->setEditable(isEditable());
     m_buffers.append(buffer);
     m_forms.append(form);
+    if (!spec.key.isEmpty() && def != nullptr) {
+        m_formRecords.append(qMakePair(spec.table, spec.key));
+    }
     m_tabs->addTab(form, spec.title.isEmpty() ? tableLabel(spec.table) : spec.title);
     connect(form->view()->selectionModel(), &QItemSelectionModel::currentChanged, this,
             [this]() { emit statusHintChanged(); });
@@ -147,6 +153,13 @@ RecordGrid *RecordPage::addGrid(const RecordGridSpec &spec) {
     if (!spec.columns.isEmpty() || !spec.columnTitles.isEmpty()) {
         grid->setColumns(spec.columns, spec.columnTitles);
     }
+    for (QHash<QString, std::function<QVector<ParamChoice>()> >::const_iterator it =
+             spec.choices.constBegin();
+         it != spec.choices.constEnd(); ++it) {
+        grid->setColumnChoices(it.key(), it.value());
+    }
+    grid->setAllowAdd(spec.allowAdd);
+    m_saveOrder.insert(buffer, spec.saveOrder);
     grid->setEditable(isEditable());
     m_buffers.append(buffer);
     m_grids.append(grid);
@@ -204,6 +217,10 @@ void RecordPage::setPageTitle(const QString &title) {
 }
 
 bool RecordPage::isModified() const {
+    // 记录已被删除的页不再算有修改：关页时不问保存（保存不了），改动随记录一起作废。
+    if (m_deleted) {
+        return false;
+    }
     for (int i = 0; i < m_buffers.size(); ++i) {
         if (m_buffers.at(i)->isModified()) {
             return true;
@@ -241,6 +258,13 @@ bool RecordPage::collectProblems(QStringList *problems) const {
 }
 
 bool RecordPage::save(QString *error) {
+    if (m_deleted) {
+        if (error != nullptr) {
+            *error =
+                StudioUi::tr("「%1」对应的记录已被删除，不能保存。请关闭这一页。").arg(m_title);
+        }
+        return false;
+    }
     QStringList problems;
     if (!collectProblems(&problems)) {
         QStringList details;
@@ -265,11 +289,41 @@ bool RecordPage::save(QString *error) {
         }
         return false;
     }
+    // 一页里的几张表（装置参数和它的五张点表……）在同一个事务里保存：任何一张失败，整页回滚，
+    // 各表的记账都退回保存前，不会出现参数存进去了、点表没存进去的半截状态。
+    QVector<RecordBuffer::Snapshot> before;
+    for (int i = 0; i < m_buffers.size(); ++i) {
+        before.append(m_buffers.at(i)->snapshot());
+    }
     m_saving = true;
-    bool ok = true;
-    for (int i = 0; ok && i < m_buffers.size(); ++i) {
-        if (m_buffers.at(i)->isModified()) {
-            ok = m_buffers.at(i)->save(error);
+    StudioStore *store = m_context->store();
+    store->beginBatch();
+    bool ok = beforeSave(error);
+    QList<RecordBuffer *> ordered = m_buffers;
+    std::stable_sort(ordered.begin(), ordered.end(), [this](RecordBuffer *a, RecordBuffer *b) {
+        return m_saveOrder.value(a, 0) < m_saveOrder.value(b, 0);
+    });
+    for (int i = 0; ok && i < ordered.size(); ++i) {
+        if (ordered.at(i)->isModified()) {
+            ok = ordered.at(i)->save(error);
+        }
+    }
+    if (ok) {
+        ok = afterBuffersSaved(error);
+    }
+    if (!ok) {
+        store->failBatch(error != nullptr ? *error : QString());
+    }
+    QString commitError;
+    if (!store->endBatch(&commitError) && ok) {
+        ok = false;
+        if (error != nullptr) {
+            *error = commitError;
+        }
+    }
+    if (!ok) {
+        for (int i = 0; i < m_buffers.size(); ++i) {
+            m_buffers.at(i)->restore(before.at(i));
         }
     }
     m_saving = false;
@@ -280,6 +334,10 @@ bool RecordPage::save(QString *error) {
     refreshModified();
     return ok;
 }
+
+bool RecordPage::beforeSave(QString *) { return true; }
+
+bool RecordPage::afterBuffersSaved(QString *) { return true; }
 
 void RecordPage::afterSave() {}
 
@@ -304,7 +362,7 @@ bool RecordPage::supportsEdit(EditAction action) const {
     switch (action) {
     case EditAction::New:
         if (grid != nullptr) {
-            return isEditable();
+            return isEditable() && grid->allowAdd();
         }
         for (int i = 0; i < m_forms.size(); ++i) {
             if (m_tabs->currentWidget() == m_forms.at(i)) {
@@ -408,6 +466,7 @@ void RecordPage::runCheck(StudioContext *context) {
 }
 
 void RecordPage::setEditable(bool editable) {
+    editable = editable && !m_deleted;
     for (int i = 0; i < m_forms.size(); ++i) {
         m_forms.at(i)->setEditable(editable);
     }
@@ -429,8 +488,47 @@ QString RecordPage::statusHint() const {
     return selected > 0 ? base + StudioUi::tr("，选中 %1 条").arg(selected) : base;
 }
 
+bool RecordPage::recordDeleted() const { return m_deleted; }
+
+bool RecordPage::formRecordGone() const {
+    for (int i = 0; i < m_formRecords.size(); ++i) {
+        const TableDef *def = findTable(m_formRecords.at(i).first);
+        if (def != nullptr &&
+            m_context->store()->findRow(m_formRecords.at(i).first, def->primaryKey,
+                                        m_formRecords.at(i).second) < 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 主记录在别处被删掉了（另一页、导航树、切库重读）：页面转只读、标题注明已删除，
+ * 免得之后保存时改过的行写不回去，或者把新加的点挂到不存在的装置上。 */
+void RecordPage::markDeleted() {
+    m_deleted = true;
+    m_undo->clear();
+    for (int i = 0; i < m_buffers.size(); ++i) {
+        m_buffers.at(i)->reload();
+    }
+    setEditable(false);
+    const QString base = m_title;
+    setPageTitle(StudioUi::tr("%1（已删除）").arg(base));
+    m_context->report(
+        MessageLevel::Warning, m_module,
+        StudioUi::tr("「%1」对应的记录已被删除，这一页不能再保存，请关闭。").arg(base), m_key);
+    refreshInspector();
+    refreshModified();
+}
+
 void RecordPage::onStoreChanged() {
-    if (m_saving || isModified()) {
+    if (m_saving) {
+        return;
+    }
+    if (!m_deleted && formRecordGone()) {
+        markDeleted();
+        return;
+    }
+    if (m_deleted || isModified()) {
         return;
     }
     m_undo->clear();
@@ -503,8 +601,8 @@ void RecordPage::updateActions() {
     const bool editable = isEditable() && grid != nullptr;
     const bool selected = grid != nullptr && !grid->selectedLines().isEmpty();
     if (m_addAction != nullptr) {
-        m_addAction->setEnabled(editable);
-        m_copyRowAction->setEnabled(editable && selected);
+        m_addAction->setEnabled(editable && grid->allowAdd());
+        m_copyRowAction->setEnabled(editable && selected && grid->allowAdd());
         m_removeAction->setEnabled(editable && selected);
         m_recordAction->setEnabled(selected);
         m_exportAction->setEnabled(grid != nullptr);

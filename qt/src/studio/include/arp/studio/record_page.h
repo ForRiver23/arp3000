@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_RECORD_PAGE_H
 #define ARP_STUDIO_RECORD_PAGE_H
 
+#include "arp/studio/export.h"
+
 #include "arp/studio/config_page.h"
 #include "arp/studio/param_spec.h"
 
@@ -44,6 +46,12 @@ struct RecordGridSpec {
     QStringList columns;
     /* 列标题（键是原列名），覆盖通用的中文列名。 */
     QHash<QString, QString> columnTitles;
+    /* 按选项显示、下拉编辑的列（原列名 → 选项），例如所属设备、单位、存储方式、控制类别。 */
+    QHash<QString, std::function<QVector<ParamChoice>()> > choices;
+    /* 能不能在这张表里直接新增、复制行。 */
+    bool allowAdd = true;
+    /* 一页里各表的保存次序，小的先存（例如先清点上的设备引用，再删一次设备）。参数表单是 0。 */
+    int saveOrder = 0;
 };
 
 /* 一个参数表单页签：table 里主键为 key 的那一行；key 为空时取表的第一行。 */
@@ -59,7 +67,7 @@ struct RecordFormSpec {
  * 全部改动进同一个撤销栈；保存前逐项按字段规则校验，不通过的写到信息输出，双击定位。
  * 对象键的写法：「表名:主键」定位到点表的行，「表名#列名」定位到参数表单的一项。
  */
-class RecordPage : public ConfigPage {
+class ARP_STUDIO_CORE_EXPORT RecordPage : public ConfigPage {
     Q_OBJECT
 public:
     RecordPage(const QString &pageKey, const QString &title, const QString &module,
@@ -94,9 +102,16 @@ public:
 
     /* 逐项校验；problems 每条是「对象键\t原因」。 */
     bool collectProblems(QStringList *problems) const;
+    /* 这一页的参数表单对应的记录（装置、间隔、厂站……）已经不在库里了：页面只读，不能保存。 */
+    bool recordDeleted() const;
 
 protected:
     void setPageTitle(const QString &title);
+    /* 保存时在同一个事务里先做的附加改动（例如装置换了间隔时连带移动它的点）。返回假时整页不保存。
+     */
+    virtual bool beforeSave(QString *error);
+    /* 保存时各缓冲区写回之后、事务提交之前的附加同步（例如重算 61850 装置变量与 SOE 关联）。 */
+    virtual bool afterBuffersSaved(QString *error);
     /* 保存成功后的附加动作，例如通知导航刷新。 */
     virtual void afterSave();
 
@@ -109,6 +124,8 @@ private slots:
 private:
     void buildToolBar();
     void updateActions();
+    bool formRecordGone() const;
+    void markDeleted();
 
     QString m_key;
     QString m_title;
@@ -128,6 +145,10 @@ private:
     QAction *m_exportAction;
     bool m_modified;
     bool m_saving;
+    /* 带主键的参数表单对应的记录（表名、主键）；任何一条不在库里了，这一页就算已删除。 */
+    QList<QPair<QString, QString> > m_formRecords;
+    QHash<RecordBuffer *, int> m_saveOrder;
+    bool m_deleted;
 };
 
 }  // namespace studio

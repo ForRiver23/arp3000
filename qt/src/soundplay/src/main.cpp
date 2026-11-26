@@ -1,4 +1,5 @@
 #include "arp/core/build_info.h"
+#include "arp/core/service_plugin_api.h"
 #include "arp/core/text.h"
 #include "arp/soundplay/sound_backend.h"
 #include "arp/soundplay/sound_player.h"
@@ -41,10 +42,14 @@ void printError(const QString &text) {
 
 }  // namespace
 
-int main(int argc, char **argv) {
+extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char **argv) {
     arp::core::setupConsoleUtf8();
-    QCoreApplication app(argc, argv);
-    const QStringList args = QCoreApplication::arguments();
+    QStringList args;
+    for (int i = 0; i < argc; ++i) {
+        args.append(QString::fromUtf8(argv[i] != nullptr ? argv[i] : ""));
+    }
+    int qtArgc = argc;
+    QCoreApplication app(qtArgc, argv);
     QString instance;
     QString backendName = QStringLiteral("auto");
     int gapMs = 400;

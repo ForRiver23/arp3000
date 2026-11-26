@@ -1,6 +1,8 @@
 #ifndef ARP_PROTO_DEBUG_SCHEMA_COLUMNS_H
 #define ARP_PROTO_DEBUG_SCHEMA_COLUMNS_H
 
+#include "arp/proto_debug/export.h"
+
 namespace arp {
 namespace proto_debug {
 
@@ -16,12 +18,12 @@ enum SchemaTable {
     kSchemaTableCount = 6
 };
 
-const char* schemaTableName(SchemaTable table);
-int schemaColumnCount(SchemaTable table);
-const char* schemaColumnName(SchemaTable table, int index);
+ARP_PROTO_DEBUG_EXPORT const char* schemaTableName(SchemaTable table);
+ARP_PROTO_DEBUG_EXPORT int schemaColumnCount(SchemaTable table);
+ARP_PROTO_DEBUG_EXPORT const char* schemaColumnName(SchemaTable table, int index);
 
 // table 或 column 为空、或不在上述白名单中时返回 false。
-bool isMonitorColumn(const char* table, const char* column);
+ARP_PROTO_DEBUG_EXPORT bool isMonitorColumn(const char* table, const char* column);
 
 }  // namespace proto_debug
 }  // namespace arp

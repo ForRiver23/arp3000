@@ -7,6 +7,7 @@
 #include "standby_pair_node.h"
 
 #include "arp/core/cli.h"
+#include "arp/core/service_plugin_api.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
 
@@ -48,10 +49,15 @@ void printError(const QString &text)
 
 } // namespace
 
-int main(int argc, char *argv[])
+extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
 {
     arp::core::setupConsoleUtf8();
-    QCoreApplication app(argc, argv);
+    std::vector<std::string> args;
+    for (int i = 0; i < argc; ++i) {
+        args.push_back(argv[i] != nullptr ? std::string(argv[i]) : std::string());
+    }
+    int qtArgc = argc;
+    QCoreApplication app(qtArgc, argv);
     arp::core::Cli cli(kProgram,
                        "用法：arp_standby --instance <实时库实例> --name <本机节点名> "
                        "--db-config <ini> [选项]");
@@ -65,11 +71,6 @@ int main(int argc, char *argv[])
     cli.addOption("bus-name", true, "总线上的进程名，两台节点相同，缺省 standby_node");
     cli.addOption("start-wait-ms", true, "启动等待对端心跳的最长时间（毫秒），缺省 5000");
     int exitCode = arp::core::kExitOk;
-    std::vector<std::string> args;
-    const QStringList arguments = QCoreApplication::arguments();
-    for (int i = 0; i < arguments.size(); ++i) {
-        args.push_back(arguments.at(i).toStdString());
-    }
     if (cli.parse(args, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
     }

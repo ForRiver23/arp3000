@@ -11,7 +11,7 @@ namespace soundplay {
 
 /* 一段要放的声音：PCM 采样（小端、交错）和整份 WAV 文件（Windows 的 PlaySound 直接放内存里的
  * WAV）。 */
-struct SoundClip {
+struct ARP_SOUNDPLAY_CORE_EXPORT SoundClip {
     int sampleRate = 0;
     int channels = 0;
     int bitsPerSample = 0;

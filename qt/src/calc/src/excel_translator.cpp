@@ -38,6 +38,7 @@ public:
         : m_text(text)
         , m_pos(0)
         , m_depth(0)
+        , m_usesRangeMeta(false)
     {
     }
 
@@ -54,7 +55,19 @@ public:
         if (m_pos < m_text.size()) {
             return fail(QObject::tr("第 %1 个字符处有多余的内容。").arg(m_pos + 1));
         }
-        *lua = QStringLiteral("local C, R = ...\nreturn __SCALAR(%1)\n").arg(expression);
+        QString header = QStringLiteral("local C, R = ...\n");
+        if (m_usesRangeMeta && !ranges.isEmpty()) {
+            for (int i = 0; i < ranges.size(); ++i) {
+                const ExcelReference &ref = ranges.at(i);
+                const int rows = ref.lastRow - ref.row + 1;
+                const int cols = ref.lastCol - ref.col + 1;
+                header += QStringLiteral("if R and R[%1] then R[%1].rows=%2 R[%1].cols=%3 end\n")
+                              .arg(i + 1)
+                              .arg(rows)
+                              .arg(cols);
+            }
+        }
+        *lua = header + QStringLiteral("return __RESULT(%1)\n").arg(expression);
         return true;
     }
 
@@ -106,7 +119,7 @@ private:
 
     bool comparison(QString *out)
     {
-        if (!additive(out)) {
+        if (!concat(out)) {
             return false;
         }
         for (;;) {
@@ -127,11 +140,26 @@ private:
                 return true;
             }
             QString right;
-            if (!additive(&right)) {
+            if (!concat(&right)) {
                 return false;
             }
             *out = QStringLiteral("%1(%2, %3)").arg(QLatin1String(name), *out, right);
         }
+    }
+
+    bool concat(QString *out)
+    {
+        if (!additive(out)) {
+            return false;
+        }
+        while (match(QLatin1Char('&'))) {
+            QString right;
+            if (!additive(&right)) {
+                return false;
+            }
+            *out = QStringLiteral("CONCAT(%1, %2)").arg(*out, right);
+        }
+        return true;
     }
 
     bool additive(QString *out)
@@ -207,7 +235,18 @@ private:
             *out = QStringLiteral("__SCALAR(%1)").arg(inner);
             return true;
         }
-        return primary(out);
+        return postfix(out);
+    }
+
+    bool postfix(QString *out)
+    {
+        if (!primary(out)) {
+            return false;
+        }
+        while (match(QLatin1Char('%'))) {
+            *out = QStringLiteral("MUL(%1, 0.01)").arg(*out);
+        }
+        return true;
     }
 
     /* 读一个单元格引用（可带 $）；不是引用时位置不动。 */
@@ -287,6 +326,27 @@ private:
         return true;
     }
 
+    bool stringLiteral(QString *out)
+    {
+        ++m_pos; // 跳过起始双引号
+        QString value;
+        while (m_pos < m_text.size()) {
+            const QChar ch = m_text.at(m_pos);
+            ++m_pos;
+            if (ch == QLatin1Char('"')) {
+                if (m_pos < m_text.size() && m_text.at(m_pos) == QLatin1Char('"')) {
+                    value.append(QLatin1Char('"'));
+                    ++m_pos;
+                    continue;
+                }
+                *out = luaString(value);
+                return true;
+            }
+            value.append(ch);
+        }
+        return fail(QObject::tr("文字缺少右引号。"));
+    }
+
     bool primary(QString *out)
     {
         const QChar first = peek();
@@ -304,6 +364,9 @@ private:
             --m_depth;
             return match(QLatin1Char(')')) || fail(QObject::tr("缺少右括号。"));
         }
+        if (first == QLatin1Char('"')) {
+            return stringLiteral(out);
+        }
         if (first.isDigit() || first == QLatin1Char('.')) {
             return number(out);
         }
@@ -311,10 +374,15 @@ private:
             return fail(QObject::tr("第 %1 个字符处需要数字、单元格或函数。").arg(m_pos + 1));
         }
         const int start = m_pos;
-        while (m_pos < m_text.size()
-               && (m_text.at(m_pos).isLetterOrNumber() || m_text.at(m_pos) == QLatin1Char('$')
-                   || m_text.at(m_pos) == QLatin1Char('_'))) {
-            ++m_pos;
+        while (m_pos < m_text.size()) {
+            const QChar ch = m_text.at(m_pos);
+            if (ch.isLetterOrNumber() || ch == QLatin1Char('$') || ch == QLatin1Char('_')) {
+                ++m_pos;
+            } else if (ch == QLatin1Char('.') && m_pos + 1 < m_text.size() && m_text.at(m_pos + 1).isLetter()) {
+                ++m_pos;
+            } else {
+                break;
+            }
         }
         const QString identifier = m_text.mid(start, m_pos - start);
         if (match(QLatin1Char('('))) {
@@ -329,6 +397,15 @@ private:
         }
         if (peek() == QLatin1Char(':')) {
             return fail(QObject::tr("区域 %1:… 只能用作函数参数。").arg(identifier));
+        }
+        const QString upper = identifier.toUpper();
+        if (upper == QLatin1String("TRUE")) {
+            *out = QStringLiteral("1.0");
+            return true;
+        }
+        if (upper == QLatin1String("FALSE")) {
+            *out = QStringLiteral("0.0");
+            return true;
         }
         QString plain = identifier;
         plain.remove(QLatin1Char('$'));
@@ -394,13 +471,21 @@ private:
             *out = QStringLiteral("__UNKNOWN(%1)").arg(luaString(name));
             return true;
         }
-        *out = QStringLiteral("%1(%2)").arg(name, args.join(QStringLiteral(", ")));
+        if (name == QLatin1String("VLOOKUP") || name == QLatin1String("INDEX")
+            || name == QLatin1String("MATCH") || name == QLatin1String("ROWS")
+            || name == QLatin1String("COLUMNS")) {
+            m_usesRangeMeta = true;
+        }
+        QString luaName = name;
+        luaName.replace(QLatin1Char('.'), QLatin1Char('_'));
+        *out = QStringLiteral("%1(%2)").arg(luaName, args.join(QStringLiteral(", ")));
         return true;
     }
 
     QString m_text;
     int m_pos;
     int m_depth;
+    bool m_usesRangeMeta;
 };
 
 } // namespace
@@ -451,11 +536,37 @@ bool ExcelTranslator::parseCellRef(const QString &ref, int *row, int *col)
 
 QStringList ExcelTranslator::supportedFunctions()
 {
-    return QStringList() << QStringLiteral("SUM") << QStringLiteral("AVERAGE") << QStringLiteral("MAX")
-                         << QStringLiteral("MIN") << QStringLiteral("COUNT") << QStringLiteral("IF")
-                         << QStringLiteral("AND") << QStringLiteral("OR") << QStringLiteral("NOT")
-                         << QStringLiteral("ISERROR") << QStringLiteral("ROUND") << QStringLiteral("ABS")
-                         << QStringLiteral("SQRT") << QStringLiteral("POWER") << QStringLiteral("MOD");
+    return QStringList()
+           /* 统计与条件汇总 */
+           << QStringLiteral("SUM") << QStringLiteral("AVERAGE") << QStringLiteral("MAX")
+           << QStringLiteral("MIN") << QStringLiteral("COUNT") << QStringLiteral("COUNTA")
+           << QStringLiteral("COUNTBLANK") << QStringLiteral("PRODUCT") << QStringLiteral("MEDIAN")
+           << QStringLiteral("STDEV") << QStringLiteral("VAR") << QStringLiteral("SUBTOTAL")
+           << QStringLiteral("COUNTIF") << QStringLiteral("SUMIF") << QStringLiteral("SUMPRODUCT")
+           /* 逻辑与信息 */
+           << QStringLiteral("IF") << QStringLiteral("AND") << QStringLiteral("OR")
+           << QStringLiteral("NOT") << QStringLiteral("TRUE") << QStringLiteral("FALSE")
+           << QStringLiteral("ISERROR") << QStringLiteral("ISNUMBER") << QStringLiteral("ISBLANK")
+           << QStringLiteral("ISTEXT") << QStringLiteral("ERROR.TYPE")
+           /* 舍入与数学 */
+           << QStringLiteral("ROUND") << QStringLiteral("ROUNDUP") << QStringLiteral("ROUNDDOWN")
+           << QStringLiteral("INT") << QStringLiteral("TRUNC") << QStringLiteral("CEILING")
+           << QStringLiteral("FLOOR") << QStringLiteral("EVEN") << QStringLiteral("ODD")
+           << QStringLiteral("ABS") << QStringLiteral("SIGN") << QStringLiteral("SQRT")
+           << QStringLiteral("POWER") << QStringLiteral("MOD") << QStringLiteral("PI")
+           /* 指数、对数、三角与组合 */
+           << QStringLiteral("EXP") << QStringLiteral("LN") << QStringLiteral("LOG")
+           << QStringLiteral("LOG10") << QStringLiteral("SIN") << QStringLiteral("COS")
+           << QStringLiteral("TAN") << QStringLiteral("ASIN") << QStringLiteral("ACOS")
+           << QStringLiteral("ATAN") << QStringLiteral("ATAN2") << QStringLiteral("RADIANS")
+           << QStringLiteral("DEGREES") << QStringLiteral("FACT") << QStringLiteral("COMBIN")
+           /* 查找与引用 */
+           << QStringLiteral("VLOOKUP") << QStringLiteral("INDEX") << QStringLiteral("MATCH")
+           << QStringLiteral("ROWS") << QStringLiteral("COLUMNS")
+           /* 文本 */
+           << QStringLiteral("TEXT") << QStringLiteral("LEN") << QStringLiteral("LEFT")
+           << QStringLiteral("RIGHT") << QStringLiteral("MID") << QStringLiteral("CONCATENATE")
+           << QStringLiteral("TRIM");
 }
 
 QStringList ExcelTranslator::unsupportedFunctionsWithAlternatives()

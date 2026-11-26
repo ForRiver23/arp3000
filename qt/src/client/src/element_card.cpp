@@ -8,8 +8,11 @@
 #include <QFont>
 #include <QGridLayout>
 #include <QLabel>
+#include <QPainter>
 #include <QPalette>
 #include <QStringList>
+#include <QStyle>
+#include <QStyleOption>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -19,14 +22,20 @@ namespace {
 
 const char kTimeFormat[] = "yyyy-MM-dd HH:mm:ss";
 
+/* 分隔线：浅灰细线（纸面的中灰），不抢字的眼。 */
 QFrame *separator(QWidget *parent) {
     QFrame *line = new QFrame(parent);
     line->setFrameShape(QFrame::HLine);
     line->setFrameShadow(QFrame::Plain);
     QPalette palette = line->palette();
-    palette.setColor(QPalette::WindowText, arp::ui::Palette::muted());
+    palette.setColor(QPalette::WindowText, palette.color(QPalette::Mid));
     line->setPalette(palette);
     return line;
+}
+
+/* 列名、厂站间隔这些次要文字：纸面的次要字色。 */
+QColor secondary(const QWidget *widget) {
+    return widget->palette().color(QPalette::PlaceholderText);
 }
 
 void tint(QLabel *label, const QColor &color) {
@@ -50,10 +59,12 @@ ElementCard::ElementCard(QWidget *parent)
     // 浮在画面上、不抢焦点、不进任务栏。
     setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
-    setPalette(arp::ui::Palette::monitorPalette());
-    setAutoFillBackground(true);
-    setFrameShape(QFrame::Box);
-    setFrameShadow(QFrame::Plain);
+    // 同程序里的悬停提示：纸面调色板，白底黑字、深灰细框（paintEvent）。原先是深色调色板的蓝灰底，
+    // 在白色的任务栏、菜单和提示中间像一块别处来的灰块（用户 2026-11-26「主界面鼠标选中颜色需要
+    // 重新考虑」）。
+    // 不设前景角色：子控件会跟着继承，标签、分隔线就不认各自设的字色了。
+    setPalette(arp::ui::Palette::paperPalette());
+    setFrameShape(QFrame::NoFrame);
 
     const int gap = arp::ui::Metrics::gap();
     QVBoxLayout *root = new QVBoxLayout(this);
@@ -66,7 +77,7 @@ ElementCard::ElementCard(QWidget *parent)
     titleFont.setPointSize(titleFont.pointSize() + 2);
     m_title->setFont(titleFont);
     m_place = new QLabel(this);
-    tint(m_place, arp::ui::Palette::muted());
+    tint(m_place, secondary(this));
     m_state = new QLabel(this);
     m_signalBox = new QWidget(this);
     m_signalGrid = new QGridLayout(m_signalBox);
@@ -133,7 +144,7 @@ void ElementCard::fillSignals(const arp::canvas::ElementInfo &info) {
                                               << tr("品质") << tr("时标");
     for (int c = 0; c < headers.size(); ++c) {
         QLabel *head = addLabel(headers.at(c), m_signalBox);
-        tint(head, arp::ui::Palette::muted());
+        tint(head, secondary(this));
         m_signalGrid->addWidget(head, 0, c);
     }
     for (int i = 0; i < info.lines.size(); ++i) {
@@ -177,6 +188,14 @@ void ElementCard::fillAlarms(const arp::canvas::ElementInfo &info) {
                       true));
         m_alarmList->addWidget(row);
     }
+}
+
+void ElementCard::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+    QPainter painter(this);
+    QStyleOptionFrame option;
+    option.initFrom(this);
+    style()->drawPrimitive(QStyle::PE_PanelTipLabel, &option, &painter, this);
 }
 
 QString ElementCard::plainText() const {

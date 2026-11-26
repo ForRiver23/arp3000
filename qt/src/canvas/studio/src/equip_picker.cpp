@@ -121,8 +121,19 @@ void EquipPickerDialog::fill(const arp::studio::StudioStore *store) {
                 const QString name = store->cell(equipTable, row, QStringLiteral("EQUIPNAME")).trimmed();
                 const QString type = typeNames.value(
                     store->cell(equipTable, row, QStringLiteral("EQUIPTYPE")).toLongLong());
+                // 列调度标识（有的话）、设备名称和设备类型，画接线图时按调度编号找设备。
+                const QString label =
+                    store->cell(equipTable, row, QStringLiteral("EQUIPDISPLABEL")).trimmed();
+                QStringList parts;
+                if (!label.isEmpty() && !name.startsWith(label)) {
+                    parts << label;
+                }
+                parts << (name.isEmpty() ? QString::number(id) : name);
+                if (!type.isEmpty()) {
+                    parts << trPicker("（%1）").arg(type);
+                }
                 QTreeWidgetItem *equip = new QTreeWidgetItem(bay);
-                equip->setText(0, QStringLiteral("%1  %2").arg(id).arg(name));
+                equip->setText(0, parts.join(QLatin1Char(' ')));
                 equip->setData(0, kEquipRole, id);
                 equip->setToolTip(0, type.isEmpty() ? trPicker("设备号 %1").arg(id)
                                                     : trPicker("%1，设备号 %2").arg(type).arg(id));

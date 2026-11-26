@@ -2,6 +2,7 @@
 #define ARP_CONFIG_CONFIG_VALUES_H
 
 #include "arp/config/config_row.h"
+#include "arp/config/export.h"
 
 #include "arp/model/signal_calc.h"
 
@@ -17,11 +18,12 @@ namespace config {
  * 库里是 NULL 的列、表里没有的列名都给无效的 QVariant：调用方按自己的缺省值处理。
  * 列名与类型来自装载规格，与 load* 读的列一致。
  */
-QVariant columnValue(const ConfigRow<arp::RTANALOG> &row, const QString &column);
-QVariant columnValue(const ConfigRow<arp::RTDIGITAL> &row, const QString &column);
-QVariant columnValue(const ConfigRow<arp::RTCONTROL> &row, const QString &column);
-QVariant columnValue(const ConfigRow<arp::RTPOWER> &row, const QString &column);
-QVariant columnValue(const ConfigRow<arp::RTCALCULATION> &row, const QString &column);
+ARP_CONFIG_EXPORT QVariant columnValue(const ConfigRow<arp::RTANALOG> &row, const QString &column);
+ARP_CONFIG_EXPORT QVariant columnValue(const ConfigRow<arp::RTDIGITAL> &row, const QString &column);
+ARP_CONFIG_EXPORT QVariant columnValue(const ConfigRow<arp::RTCONTROL> &row, const QString &column);
+ARP_CONFIG_EXPORT QVariant columnValue(const ConfigRow<arp::RTPOWER> &row, const QString &column);
+ARP_CONFIG_EXPORT QVariant columnValue(const ConfigRow<arp::RTCALCULATION> &row,
+                                       const QString &column);
 
 } // namespace config
 } // namespace arp

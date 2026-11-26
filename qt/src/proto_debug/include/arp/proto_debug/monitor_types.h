@@ -1,6 +1,8 @@
 #ifndef ARP_PROTO_DEBUG_MONITOR_TYPES_H
 #define ARP_PROTO_DEBUG_MONITOR_TYPES_H
 
+#include "arp/proto_debug/export.h"
+
 #include <QByteArray>
 #include <QDateTime>
 #include <QString>
@@ -66,7 +68,7 @@ enum WatchProfile {
 };
 
 // 端口或节点引用。编号对应已有表，-1 表示这条记录没有该编号。
-struct PortNodeRef {
+struct ARP_PROTO_DEBUG_EXPORT PortNodeRef {
     qint64 portId;        // CFGCOMMPORT.PORTID
     qint64 portLogicId;   // CFGCOMMPORT.PORTLOGICID
     qint64 portInSectId;  // CFGCOMMPORT.PORTINSECTID 或 PORTMODEL.PORTINSECTID
@@ -84,7 +86,7 @@ struct PortNodeRef {
 // A 网通道对应 RTNODEINFO.CARD1STATUS，B 网通道对应 RTNODEINFO.CARD2STATUS。
 // 报文落在哪张网看 CFGCOMMPORT.BOUNDNET，是否双网看 RTNODEINFO.BDOUBLENET。
 // -1 表示这条记录没有带上该列。本库不把原值改写成另一套状态码。
-struct DualNetChannel {
+struct ARP_PROTO_DEBUG_EXPORT DualNetChannel {
     qint64 bDoubleNet;   // RTNODEINFO.BDOUBLENET
     qint64 abFlag;       // RTNODEINFO.ABFLAG
     qint64 card1Status;  // RTNODEINFO.CARD1STATUS
@@ -98,7 +100,7 @@ struct DualNetChannel {
 
 // 一条监视记录。解析失败时 raw 和 hexText 仍保留。
 // 没有遥测值、遥信状态等实时量字段，调试开关无法改写运行值。
-struct DebugRecord {
+struct ARP_PROTO_DEBUG_EXPORT DebugRecord {
     QDateTime time;
     MessageDirection direction;
     MonitorModule module;
@@ -117,7 +119,7 @@ struct DebugRecord {
 };
 
 // 已观察到的报文。本库只封存，不构造待发送帧。
-struct ObservedDraft {
+struct ARP_PROTO_DEBUG_EXPORT ObservedDraft {
     QDateTime time;
     MessageDirection direction;
     MonitorModule module;
@@ -144,7 +146,7 @@ enum PortLinkState {
 
 // 一个端口的状态。不是报文，不进报文列表：前置在订阅方连上时先发全部端口的，之后状态变化时再发
 // （见 README「端口状态」）。
-struct PortStatus {
+struct ARP_PROTO_DEBUG_EXPORT PortStatus {
     qint64 portId;          // CFGCOMMPORT.PORTID
     PortLinkState link;
     QDateTime downSince;    // link 为断时断开的起始时刻；通或不知道时无效
@@ -155,27 +157,27 @@ struct PortStatus {
     PortStatus();
 };
 
-const char* moduleName(MonitorModule module);
-const char* categoryName(MessageCategory category);
-const char* directionName(MessageDirection direction);
-const char* iec61850DebugItemName(Iec61850DebugItem item);
-const char* profileName(WatchProfile profile);
+ARP_PROTO_DEBUG_EXPORT const char* moduleName(MonitorModule module);
+ARP_PROTO_DEBUG_EXPORT const char* categoryName(MessageCategory category);
+ARP_PROTO_DEBUG_EXPORT const char* directionName(MessageDirection direction);
+ARP_PROTO_DEBUG_EXPORT const char* iec61850DebugItemName(Iec61850DebugItem item);
+ARP_PROTO_DEBUG_EXPORT const char* profileName(WatchProfile profile);
 
-bool isDirectOnlyCategory(MessageCategory category);
-bool isDirectProfile(WatchProfile profile);
+ARP_PROTO_DEBUG_EXPORT bool isDirectOnlyCategory(MessageCategory category);
+ARP_PROTO_DEBUG_EXPORT bool isDirectProfile(WatchProfile profile);
 
 // 空格分隔的大写十六进制。不修改 raw。
-QString formatHex(const QByteArray& raw);
-QString formatRecordTime(const QDateTime& time);
+ARP_PROTO_DEBUG_EXPORT QString formatHex(const QByteArray& raw);
+ARP_PROTO_DEBUG_EXPORT QString formatRecordTime(const QDateTime& time);
 
 // 展示 A/B 双网通道。只拼已有列的原值，缺列时写“未上送”。
-QString formatDualNetStatus(const DualNetChannel& channel);
+ARP_PROTO_DEBUG_EXPORT QString formatDualNetStatus(const DualNetChannel& channel);
 
 // 补齐十六进制原文。解析失败或解析说明为空时保留原文，不把记录作废。
-void retainOriginal(DebugRecord* record);
+ARP_PROTO_DEBUG_EXPORT void retainOriginal(DebugRecord* record);
 
 // 拷贝草稿并封存。不修改草稿里的原始字节。
-DebugRecord sealObserved(const ObservedDraft& draft);
+ARP_PROTO_DEBUG_EXPORT DebugRecord sealObserved(const ObservedDraft& draft);
 
 }  // namespace proto_debug
 }  // namespace arp

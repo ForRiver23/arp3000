@@ -1,0 +1,14 @@
+#ifndef ARP_REALTIME_EXPORT_H
+#define ARP_REALTIME_EXPORT_H
+
+#include <QtGlobal>
+
+#if defined(ARP_REALTIME_BUILD)
+#  define ARP_REALTIME_EXPORT Q_DECL_EXPORT
+#elif defined(ARP_REALTIME_SHARED)
+#  define ARP_REALTIME_EXPORT Q_DECL_IMPORT
+#else
+#  define ARP_REALTIME_EXPORT
+#endif
+
+#endif  // ARP_REALTIME_EXPORT_H

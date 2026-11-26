@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_STUDIO_I18N_H
 #define ARP_STUDIO_STUDIO_I18N_H
 
+#include "arp/studio/export.h"
+
 #include <QObject>
 #include <QString>
 #include <QTranslator>
@@ -14,7 +16,7 @@ namespace studio {
  * 只有切到英文时才加载 arp3000_en_US.qm；文件缺失就留在中文。
  * 选择写在 QSettings 的 ui/language，不写 SQL。
  */
-class StudioI18n : public QObject {
+class ARP_STUDIO_CORE_EXPORT StudioI18n : public QObject {
     Q_OBJECT
 public:
     static void install(QCoreApplication* app);

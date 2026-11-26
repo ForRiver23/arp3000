@@ -1,6 +1,8 @@
 #ifndef ARP_FRONT_TCP_SERVER_TRANSPORT_H
 #define ARP_FRONT_TCP_SERVER_TRANSPORT_H
 
+#include "arp/front/export.h"
+
 #include "arp/front/byte_transport.h"
 
 #include <QtCore/QString>
@@ -17,7 +19,7 @@ namespace front {
 // 让上层会话清空旧连接的半帧缓冲），唯一的连接断开时发 disconnected，照常监听等下一次连接。
 // 监听端口为 0 时由系统选，第一次监听后记住实际端口，之后重新监听仍用它。
 // 若设了允许对端地址（setAllowedPeers），非白名单来源的新连接会被直接拒绝，不会踢掉现有连接。
-class TcpServerTransport : public ByteTransport {
+class ARP_FRONT_TRANSPORT_EXPORT TcpServerTransport : public ByteTransport {
     Q_OBJECT
 public:
     explicit TcpServerTransport(QObject* parent = nullptr);

@@ -1,6 +1,8 @@
 #ifndef ARP_WF_TICKET_BUILDER_H
 #define ARP_WF_TICKET_BUILDER_H
 
+#include "arp/wf/export.h"
+
 #include "wf_types.h"
 
 #include <QCoreApplication>
@@ -21,7 +23,7 @@ class WfConfig;
 //    插在操作项前、后的人工项；
 //  - 操作项的状态遥信取 CFGEQUIP.STATEYXID；该遥信有对应遥控时是遥控项，否则是人工项。
 // 取值约定见 wf_convention.h。
-class TicketBuilder {
+class ARP_WF_EXPORT TicketBuilder {
     Q_DECLARE_TR_FUNCTIONS(arp::wf::TicketBuilder)
 
 public:
@@ -49,7 +51,7 @@ private:
 };
 
 // 把票项重新从 1 编号（删项、插项之后用）。
-void renumberItems(QList<arp::WFTICKETITEM> *items);
+ARP_WF_EXPORT void renumberItems(QList<arp::WFTICKETITEM> *items);
 
 }  // namespace wf
 }  // namespace arp

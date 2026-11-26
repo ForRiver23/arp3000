@@ -8,7 +8,10 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QItemSelectionModel>
+#include <QList>
 #include <QPixmap>
+#include <QTableView>
 #include <QRect>
 #include <QTabWidget>
 #include <QToolBox>
@@ -79,6 +82,17 @@ bool saveWindowSnaps(StudioWindow *window, const QString &file, QString *error) 
     QTabWidget *tabs = window->documentTabs();
     for (int i = 0; i < tabs->count(); ++i) {
         tabs->setCurrentIndex(i);
+        // 页里有选中格的表格时把焦点给它，截图里看得到当前格的样子。
+        const QList<QTableView *> views = tabs->widget(i)->findChildren<QTableView *>();
+        for (int v = 0; v < views.size(); ++v) {
+            if (views.at(v)->isVisible() && views.at(v)->selectionModel() != nullptr &&
+                views.at(v)->selectionModel()->hasSelection()) {
+                // 窗口不上屏，平台不会把它设成活动窗口，焦点就落不到表格上：截图时直接设。
+                QApplication::setActiveWindow(window);
+                views.at(v)->setFocus();
+                break;
+            }
+        }
         settleEvents();
         if (!window->grab().save(pageFile(file, i + 1), "PNG")) {
             *error = QStringLiteral("无法写入截图 ") + pageFile(file, i + 1);

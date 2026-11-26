@@ -12,7 +12,8 @@ set(CMAKE_AUTORCC OFF)
 
 find_package(Qt5 REQUIRED COMPONENTS Core Network)
 
-add_library(arp_launcher_engine STATIC
+add_library(arp_launcher_engine SHARED
+    include/arp/launcher/export.h
     include/arp/launcher/config.h
     include/arp/launcher/launcher.h
     include/arp/launcher/status_server.h
@@ -44,6 +45,7 @@ target_link_libraries(arp_launcher_engine
 )
 
 arp_target_defaults(arp_launcher_engine EXTRA_WARNINGS -Wpedantic -Werror)
+arp_shared_export(arp_launcher_engine ARP_LAUNCHER_ENGINE)
 
 # 产品程序。
 add_executable(arp_launcher src/main.cpp)

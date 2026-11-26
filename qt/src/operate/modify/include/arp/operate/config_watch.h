@@ -1,6 +1,8 @@
 #ifndef ARP_OPERATE_CONFIG_WATCH_H
 #define ARP_OPERATE_CONFIG_WATCH_H
 
+#include "arp/operate/export.h"
+
 #include <QElapsedTimer>
 #include <QSet>
 #include <QString>
@@ -26,14 +28,14 @@ namespace operate {
  */
 
 // 库里当前的版本：CFGMODIFYINDEXLOG 最大的 INDEXID，没有记录时为 0。
-bool readConfigVersion(db::Database *db, qint64 *version, QString *error);
+ARP_OPERATE_MODIFY_EXPORT bool readConfigVersion(db::Database *db, qint64 *version, QString *error);
 
 // 版本 (after, upTo] 之间改过的表（RTMODIFYONLINE.TABLENAME，大写原名）。
-bool readChangedTables(db::Database *db, qint64 after, qint64 upTo, QSet<QString> *tables,
-                       QString *error);
+ARP_OPERATE_MODIFY_EXPORT bool readChangedTables(db::Database *db, qint64 after, qint64 upTo,
+                                                 QSet<QString> *tables, QString *error);
 
 // 一个进程一个：记下装配置时的版本，段头变了以后判断要不要重装。
-class ConfigWatch {
+class ARP_OPERATE_MODIFY_EXPORT ConfigWatch {
 public:
     // tables：本进程装配置用到的表（大写原名）。
     explicit ConfigWatch(const QStringList &tables);

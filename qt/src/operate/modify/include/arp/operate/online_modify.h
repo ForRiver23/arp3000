@@ -1,6 +1,8 @@
 #ifndef ARP_OPERATE_ONLINE_MODIFY_H
 #define ARP_OPERATE_ONLINE_MODIFY_H
 
+#include "arp/operate/export.h"
+
 #include <QCoreApplication>
 #include <QString>
 #include <QVector>
@@ -38,7 +40,7 @@ enum OnlineModifySource {
 };
 
 // 一张表里一行的改动。recordId 是这一行的主键值；主键不是单个整数列时写 0。
-struct OnlineModifyChange {
+struct ARP_OPERATE_MODIFY_EXPORT OnlineModifyChange {
     QString tableName;
     qint64 recordId;
     int modifyType;
@@ -52,7 +54,7 @@ struct OnlineModifyChange {
     static OnlineModifyChange remove(const QString &tableName, qint64 recordId);
 };
 
-struct OnlineModifyRequest {
+struct ARP_OPERATE_MODIFY_EXPORT OnlineModifyRequest {
     // CFGMODIFYINDEXLOG.MODIFYCONTENT，超过 80 字截断。
     QString summary;
     // 修改人、保存人，不能为空。
@@ -68,11 +70,11 @@ struct OnlineModifyRequest {
 
 // 表号（TABLETYPE、TABLEMODIFYTIME.TABLEID）：表在 oracle_structure.sql 里的建表顺序，从 1 起。
 // 表名不在结构文件里时返回 0。原系统表号未知（待用户提供）。
-qint64 tableTypeOf(const QString &tableName);
+ARP_OPERATE_MODIFY_EXPORT qint64 tableTypeOf(const QString &tableName);
 // 结构文件里的全部表名，按建表顺序（自检拿它对照导出）。
-QVector<QString> knownTableNames();
+ARP_OPERATE_MODIFY_EXPORT QVector<QString> knownTableNames();
 
-class OnlineModifyLog {
+class ARP_OPERATE_MODIFY_EXPORT OnlineModifyLog {
     Q_DECLARE_TR_FUNCTIONS(OnlineModifyLog)
 
 public:

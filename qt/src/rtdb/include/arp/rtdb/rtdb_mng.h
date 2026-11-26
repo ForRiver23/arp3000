@@ -1,6 +1,8 @@
 #ifndef ARP_RTDB_RTDB_MNG_H
 #define ARP_RTDB_RTDB_MNG_H
 
+#include "arp/rtdb/export.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -319,16 +321,16 @@ struct QueueCursor {
 
 // 遥控请求编号（CommandValue::requestId）：高 32 位是本进程号，低 32 位是从随机起点自增的序号，
 // 跨进程唯一（同一进程号重新起来时起点不同），不会是 0。线程安全。
-std::int64_t newRequestId();
+ARP_RTDB_EXPORT std::int64_t newRequestId();
 
 // 定长文本字段（AckValue::ackPerson、ManualCommand::operatorName、CommandValue 的操作人、监护人与来源名称）。
 // copyUtf8Field：UTF-8 文本写进 size 字节的字段，超过 size - 1 字节时在字符边界上截断（不留半个汉字），其余补 0。
 // utf8Field：读出字段里的文本，到第一个 0 为止，没有 0 时取满 size 字节。
-void copyUtf8Field(const std::string &utf8, char *field, std::size_t size);
-std::string utf8Field(const char *field, std::size_t size);
+ARP_RTDB_EXPORT void copyUtf8Field(const std::string &utf8, char *field, std::size_t size);
+ARP_RTDB_EXPORT std::string utf8Field(const char *field, std::size_t size);
 
 // 整个进程共用 instance() 持有的那一个库句柄。
-class RtdbMng {
+class ARP_RTDB_EXPORT RtdbMng {
 public:
     static RtdbMng &instance();
 

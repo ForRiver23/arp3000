@@ -46,7 +46,8 @@ else()
 endif()
 add_custom_target(arp_studio_translations DEPENDS ${ARP_STUDIO_QM_FILES})
 
-add_library(arp_studio_core STATIC
+add_library(arp_studio_core SHARED
+  include/arp/studio/export.h
   include/arp/studio/config_page.h
   include/arp/studio/message_log.h
   include/arp/studio/navigator_tree.h
@@ -54,13 +55,21 @@ add_library(arp_studio_core STATIC
   include/arp/studio/record_buffer.h
   include/arp/studio/record_grid.h
   include/arp/studio/record_page.h
+  include/arp/studio/seq_in_node.h
   include/arp/studio/studio_app.h
   include/arp/studio/studio_context.h
   include/arp/studio/studio_snapshot.h
   include/arp/studio/studio_store.h
+  include/arp/studio/studio_validator.h
   include/arp/studio/studio_window.h
   src/column_labels.cpp
   src/config_page.cpp
+  src/bay_actions.cpp
+  src/bay_actions.h
+  src/bay_dialogs.cpp
+  src/bay_dialogs.h
+  src/cell_batch.cpp
+  src/cell_batch.h
   src/database_pages.cpp
   src/database_section.cpp
   src/field_rules.cpp
@@ -68,6 +77,10 @@ add_library(arp_studio_core STATIC
   src/message_log.cpp
   src/navigator_section.cpp
   src/navigator_tree.cpp
+  src/overview_model.cpp
+  src/overview_model.h
+  src/overview_page.cpp
+  src/overview_page.h
   src/param_form.cpp
   src/param_spec.cpp
   src/record_buffer.cpp
@@ -77,6 +90,7 @@ add_library(arp_studio_core STATIC
   src/record_page.cpp
   src/register_studio.cpp
   src/schema.cpp
+  src/seq_in_node.cpp
   src/sequence_section.cpp
   src/store_user_directory.cpp
   src/studio_app.cpp
@@ -85,15 +99,19 @@ add_library(arp_studio_core STATIC
   src/studio_registry.cpp
   src/studio_snapshot.cpp
   src/studio_store.cpp
+  src/studio_validator.cpp
   src/studio_window.cpp
   src/synthetic_fixture.cpp
   src/unit_model.cpp
+  src/unit_page.cpp
+  src/unit_page.h
 )
 target_include_directories(arp_studio_core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(arp_studio_core PUBLIC arp_ui arp_db arp_core arp_operate_users arp_operate_modify Qt5::Widgets Qt5::Core)
 arp_target_defaults(arp_studio_core)
+arp_shared_export(arp_studio_core ARP_STUDIO_CORE)
 set_target_properties(arp_studio_core PROPERTIES
   AUTOMOC ON)
 

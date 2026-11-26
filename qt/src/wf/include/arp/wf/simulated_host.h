@@ -1,6 +1,8 @@
 #ifndef ARP_WF_SIMULATED_HOST_H
 #define ARP_WF_SIMULATED_HOST_H
 
+#include "arp/wf/export.h"
+
 #include "arp/wf/device_driver.h"
 
 #include <QByteArray>
@@ -22,7 +24,7 @@ namespace wf {
 //  Deny   禁止，带原因编码和提示文字；
 //  Silent 收到请求不应答（对端看到超时）；
 //  Drop   收到请求就断开链路（对端看到断线）。
-class SimulatedHost : public QObject {
+class ARP_WF_EXPORT SimulatedHost : public QObject {
     Q_OBJECT
 public:
     enum class Behavior { Allow, Deny, Silent, Drop };

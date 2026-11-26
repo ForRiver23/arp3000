@@ -152,7 +152,8 @@ public:
         }
         Qt::ItemFlags result = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
         if (m_editable && index.column() == ColumnValue && m_buffer->count() > 0 &&
-            m_specs.at(index.row()).kind != ParamKind::ReadOnly) {
+            m_specs.at(index.row()).kind != ParamKind::ReadOnly &&
+            !m_specs.at(index.row()).readOnly) {
             result |= Qt::ItemIsEditable;
         }
         return result;
@@ -455,7 +456,7 @@ QStringList ParamForm::problems() const {
     }
     for (int r = 0; r < m_model->rowCount(); ++r) {
         const ParamSpec &spec = m_model->spec(r);
-        if (spec.kind == ParamKind::ReadOnly) {
+        if (spec.kind == ParamKind::ReadOnly || spec.readOnly) {
             continue;
         }
         const QString reason = checkParam(spec, m_buffer->table(), m_model->rawValue(r));

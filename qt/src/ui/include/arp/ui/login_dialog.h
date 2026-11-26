@@ -1,6 +1,8 @@
 #ifndef ARP_UI_LOGIN_DIALOG_H
 #define ARP_UI_LOGIN_DIALOG_H
 
+#include "arp/ui/export.h"
+
 #include "arp/ui/user_directory.h"
 
 #include <QDialog>
@@ -21,7 +23,7 @@ namespace ui {
  * 下面「确认」「取消」。只收集输入，口令核对由调用方经 UserDirectory 做；口令不回显。
  * 有效时长到了由调用方注销；不需要时长的程序（组态工具）把右边一组隐藏。
  */
-class LoginDialog : public QDialog {
+class ARP_UI_EXPORT LoginDialog : public QDialog {
     Q_OBJECT
 
 public:

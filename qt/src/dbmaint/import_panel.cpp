@@ -4,6 +4,7 @@
 #include "arp/db/database.h"
 #include "arp/dbmaint/package_service.h"
 #include "arp/dbmaint/table_titles.h"
+#include "arp/ui/widgets.h"
 #include "dbmaint_style.h"
 
 #include <QComboBox>
@@ -13,7 +14,6 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTableWidget>
@@ -37,8 +37,7 @@ QTableWidgetItem *cell(const QString &text, bool number) {
 
 ImportPanel::ImportPanel(QWidget *parent)
     : QWidget(parent), m_database(nullptr), m_busy(false), m_previewRows(0), m_previewConflicts(0) {
-    QVBoxLayout *layout = new QVBoxLayout(this);
-    DbMaintStyle::polish(layout);
+    QVBoxLayout *layout = DbMaintStyle::page(this);
     layout->addWidget(DbMaintStyle::title(tr("配置库导入"), this));
     layout->addWidget(DbMaintStyle::hint(
         tr("先预览：核对文件内容并与库里已有的数据比对，没有问题才能导入。导入一次做完，中途出错时库保持原样。"
@@ -49,12 +48,11 @@ ImportPanel::ImportPanel(QWidget *parent)
 
     QFormLayout *form = new QFormLayout();
     DbMaintStyle::polish(form);
-    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     QHBoxLayout *fileRow = new QHBoxLayout();
     DbMaintStyle::polish(fileRow);
     m_path = new QLineEdit(this);
     m_path->setPlaceholderText(tr("数据包或表格文件"));
-    m_browse = DbMaintStyle::button(tr("浏览"), false, this);
+    m_browse = DbMaintStyle::button(tr("浏览…"), false, this);
     fileRow->addWidget(m_path, 1);
     fileRow->addWidget(m_browse);
     form->addRow(tr("文件"), fileRow);
@@ -63,37 +61,38 @@ ImportPanel::ImportPanel(QWidget *parent)
     for (const QString &table : tables) {
         m_table->addItem(tableTitle(table), table);
     }
-    form->addRow(tr("表格文件的内容"), m_table);
+    form->addRow(tr("表格内容"), m_table);
     m_policy = new QComboBox(this);
     m_policy->addItem(tr("遇到内容不同的同编号数据时停止"), static_cast<int>(ConflictPolicy::Stop));
     m_policy->addItem(tr("保留库里已有的数据，只加新的"), static_cast<int>(ConflictPolicy::Skip));
     m_policy->addItem(tr("用文件内容覆盖库里同编号的数据"), static_cast<int>(ConflictPolicy::Overwrite));
     m_policy->addItem(tr("先清除范围内原有的数据再导入"), static_cast<int>(ConflictPolicy::Replace));
     form->addRow(tr("冲突处理"), m_policy);
-    layout->addLayout(form);
+    layout->addWidget(DbMaintStyle::column(form, this));
+
+    // 按钮紧跟表单（先预览、再导入），下面是预览结果，不用滚到页底才找得到按钮。
+    QHBoxLayout *buttons = new QHBoxLayout();
+    DbMaintStyle::polish(buttons);
+    m_preview = DbMaintStyle::button(tr("预览"), false, this);
+    m_preview->setObjectName(QStringLiteral("import.preview"));
+    m_commit = DbMaintStyle::button(tr("导入"), true, this);
+    m_commit->setObjectName(QStringLiteral("import.run"));
+    buttons->addWidget(m_preview);
+    buttons->addWidget(m_commit);
+    buttons->addStretch(1);
+    layout->addLayout(buttons);
 
     m_grid = new QTableWidget(0, 6, this);
     m_grid->setHorizontalHeaderLabels(QStringList() << tr("内容") << tr("文件行数") << tr("新增") << tr("相同")
                                                     << tr("不同") << tr("问题"));
     m_grid->verticalHeader()->setVisible(false);
-    m_grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    m_grid->horizontalHeader()->setStretchLastSection(true);
+    DbMaintStyle::prepareView(m_grid);
     layout->addWidget(m_grid, 1);
     m_problems = new QPlainTextEdit(this);
     m_problems->setReadOnly(true);
     m_problems->setPlaceholderText(tr("预览发现的问题列在这里"));
     m_problems->setMaximumHeight(fontMetrics().height() * 6);
     layout->addWidget(m_problems);
-
-    QHBoxLayout *buttons = new QHBoxLayout();
-    DbMaintStyle::polish(buttons);
-    m_preview = DbMaintStyle::button(tr("预览"), false, this);
-    m_preview->setObjectName(QStringLiteral("import.preview"));
-    m_commit = DbMaintStyle::button(tr("确认导入"), true, this);
-    buttons->addWidget(m_preview);
-    buttons->addWidget(m_commit);
-    buttons->addStretch(1);
-    layout->addLayout(buttons);
     m_result = DbMaintStyle::result(this);
     layout->addWidget(m_result);
 
@@ -204,15 +203,13 @@ void ImportPanel::runImport() {
         return;
     }
     const ConflictPolicy policy = static_cast<ConflictPolicy>(m_policy->currentData().toInt());
-    QMessageBox box(QMessageBox::Question, tr("确认导入"),
-                    tr("按「%1」导入 %2 行，其中 %3 行与库里内容不同。导入一次做完，出错时库保持原样。")
-                        .arg(m_policy->currentText())
-                        .arg(m_previewRows)
-                        .arg(m_previewConflicts),
-                    QMessageBox::Yes | QMessageBox::No, this);
-    box.setButtonText(QMessageBox::Yes, tr("确认"));
-    box.setButtonText(QMessageBox::No, tr("取消"));
-    if (box.exec() != QMessageBox::Yes) {
+    if (!ui::Notice::confirmAction(
+            this, tr("确认导入"),
+            tr("按「%1」导入 %2 行，其中 %3 行与库里内容不同。导入一次做完，出错时库保持原样。")
+                .arg(m_policy->currentText())
+                .arg(m_previewRows)
+                .arg(m_previewConflicts),
+            tr("导入"))) {
         return;
     }
     QString error;

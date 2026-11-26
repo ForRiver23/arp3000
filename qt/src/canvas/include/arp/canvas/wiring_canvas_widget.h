@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_WIRING_CANVAS_WIDGET_H
 #define ARP_CANVAS_WIRING_CANVAS_WIDGET_H
 
+#include "arp/canvas/export.h"
+
 #include "canvas_db_session.h"
 #include "canvas_document.h"
 #include "canvas_save_service.h"
@@ -24,7 +26,7 @@ class QListWidgetItem;
 namespace arp {
 namespace canvas {
 
-class WiringCanvasWidget : public QWidget {
+class ARP_CANVAS_EXPORT WiringCanvasWidget : public QWidget {
     Q_OBJECT
 
 public:

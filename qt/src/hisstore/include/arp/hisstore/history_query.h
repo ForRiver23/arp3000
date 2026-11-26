@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_HISTORY_QUERY_H
 #define ARP_HISSTORE_HISTORY_QUERY_H
 
+#include "arp/hisstore/export.h"
+
 #include "arp/hisstore/bucket_aggregate.h"
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
@@ -45,7 +47,7 @@ struct SeriesKey {
  * 因为每段开头都有承接前值的点（分钟级每个时段都有点，秒级段的第一个点在段起点），
  * 所以只回溯一段就够。t1 之前两段以外的值不会被查到。
  */
-class HistoryQuery {
+class ARP_HISSTORE_QUERY_EXPORT HistoryQuery {
 public:
     explicit HistoryQuery(HistoryBackend *backend);
 

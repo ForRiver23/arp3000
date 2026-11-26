@@ -21,6 +21,7 @@
 #include "standby_pair_node.h"
 
 #include "arp/core/cli.h"
+#include "arp/core/service_launch.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
 
@@ -175,18 +176,31 @@ bool makeDatabase(const QString &dir, const QString &name, const Tools &tools, Q
 bool startHost(Machine *m, const Tools &tools)
 {
     m->host.setProcessChannelMode(QProcess::MergedChannels);
-    m->host.start(tools.host, QStringList() << QStringLiteral("--instance") << m->instance
-                                            << QStringLiteral("--analog") << QStringLiteral("64")
-                                            << QStringLiteral("--digital") << QStringLiteral("64")
-                                            << QStringLiteral("--power") << QStringLiteral("16"));
+    QString hostProg;
+    QStringList hostArgs;
+    arp::core::resolveServiceLaunch(tools.host,
+                                    QStringList() << QStringLiteral("--instance") << m->instance
+                                                  << QStringLiteral("--analog")
+                                                  << QStringLiteral("64")
+                                                  << QStringLiteral("--digital")
+                                                  << QStringLiteral("64")
+                                                  << QStringLiteral("--power")
+                                                  << QStringLiteral("16"),
+                                    &hostProg, &hostArgs);
+    m->host.start(hostProg, hostArgs);
     return m->host.waitForStarted(kWaitMs) && waitForToken(&m->host, "ARP_READY", kWaitMs);
 }
 
 bool startScada(Machine *m, const Tools &tools)
 {
     m->scada.setProcessChannelMode(QProcess::MergedChannels);
-    m->scada.start(tools.scada, QStringList() << QStringLiteral("--instance") << m->instance
-                                              << QStringLiteral("--db-config") << m->ini);
+    QString scadaProg;
+    QStringList scadaArgs;
+    arp::core::resolveServiceLaunch(tools.scada,
+                                    QStringList() << QStringLiteral("--instance") << m->instance
+                                                  << QStringLiteral("--db-config") << m->ini,
+                                    &scadaProg, &scadaArgs);
+    m->scada.start(scadaProg, scadaArgs);
     return m->scada.waitForStarted(kWaitMs) && waitForToken(&m->scada, "ARP_READY", kWaitMs);
 }
 

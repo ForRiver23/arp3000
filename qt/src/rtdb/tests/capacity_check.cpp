@@ -15,6 +15,7 @@
 //      段头跟着变、计数加一；现场数据心跳停了超过 10 秒算停了，从没写过不算。
 // 实例名都用 --instance-auto（进程号加随机后缀），库在 QTemporaryDir 里，自检隔离。
 
+#include "arp/core/service_launch.h"
 #include "arp/rtdb/capacity_plan.h"
 #include "arp/rtdb/capacity_warning.h"
 #include "arp/rtdb/rtdb_mng.h"
@@ -233,9 +234,14 @@ HostRun runHost(const QString &host, const QStringList &args)
     HostRun run;
     run.exitCode = -1;
     QProcess process;
-    process.start(host, QStringList() << QStringLiteral("--instance-auto")
-                                      << QStringLiteral("--run-for-ms") << QStringLiteral("50")
-                                      << args);
+    QString program;
+    QStringList launchArgs;
+    arp::core::resolveServiceLaunch(host,
+                                    QStringList() << QStringLiteral("--instance-auto")
+                                                  << QStringLiteral("--run-for-ms")
+                                                  << QStringLiteral("50") << args,
+                                    &program, &launchArgs);
+    process.start(program, launchArgs);
     if (!process.waitForFinished(kHostTimeoutMs)) {
         process.kill();
         process.waitForFinished(kHostTimeoutMs);
@@ -398,7 +404,11 @@ void checkHost(const QString &host, const QString &driver, const QString &schema
                    "the requested capacity is printed before the failure");
 
     QProcess help;
-    help.start(host, QStringList() << QStringLiteral("--help"));
+    QString helpProg;
+    QStringList helpArgs;
+    arp::core::resolveServiceLaunch(host, QStringList() << QStringLiteral("--help"), &helpProg,
+                                    &helpArgs);
+    help.start(helpProg, helpArgs);
     help.waitForFinished(kHostTimeoutMs);
     expectContains(QString::fromUtf8(help.readAllStandardOutput()), QStringLiteral("--db-config"),
                    "--help lists --db-config");
@@ -443,10 +453,17 @@ void checkConfigVersion(const QString &host, const QString &ini)
                                  .arg(QRandomGenerator::global()->generate(), 8, 16,
                                       QLatin1Char('0'));
     QProcess process;
-    process.start(host, QStringList() << QStringLiteral("--instance") << instance
-                                      << QStringLiteral("--db-config") << ini
-                                      << QStringLiteral("--config-poll-ms") << QStringLiteral("100")
-                                      << QStringLiteral("--run-for-ms") << QStringLiteral("15000"));
+    QString program;
+    QStringList launchArgs;
+    arp::core::resolveServiceLaunch(host,
+                                    QStringList() << QStringLiteral("--instance") << instance
+                                                  << QStringLiteral("--db-config") << ini
+                                                  << QStringLiteral("--config-poll-ms")
+                                                  << QStringLiteral("100")
+                                                  << QStringLiteral("--run-for-ms")
+                                                  << QStringLiteral("15000"),
+                                    &program, &launchArgs);
+    process.start(program, launchArgs);
     expectTrue(waitForReady(&process, kHostTimeoutMs), "config: host with --db-config ready");
     RtdbMng &db = RtdbMng::instance();
     expectEq(db.attachShared(instance.toStdString()), arp::rtdb::kOk, "config: attach");
@@ -495,8 +512,11 @@ void checkAdopt(const QString &host)
                                            << QStringLiteral("--analog") << QStringLiteral("64")
                                            << QStringLiteral("--run-for-ms")
                                            << QStringLiteral("15000");
+    QString adoptProg;
+    QStringList adoptArgs;
+    arp::core::resolveServiceLaunch(host, args, &adoptProg, &adoptArgs);
     QProcess first;
-    first.start(host, args);
+    first.start(adoptProg, adoptArgs);
     expectTrue(waitForReady(&first, kHostTimeoutMs), "adopt: first host ready");
     RtdbMng &db = RtdbMng::instance();
     expectEq(db.attachShared(instance.toStdString()), arp::rtdb::kOk, "adopt: attach");
@@ -509,7 +529,7 @@ void checkAdopt(const QString &host)
     first.waitForFinished(5000);
 
     QProcess second;
-    second.start(host, args);
+    second.start(adoptProg, adoptArgs);
     QElapsedTimer clock;
     clock.start();
     QByteArray output;

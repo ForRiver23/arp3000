@@ -7,11 +7,18 @@ endif()
 
 find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network)
 
-add_library(arp_ui STATIC
+add_library(arp_ui SHARED
+    include/arp/ui/export.h
     src/about.cpp
     include/arp/ui/about.h
     src/palette.cpp
     src/style.cpp
+    src/line_glyphs.cpp
+    src/line_glyphs.h
+    src/line_controls.cpp
+    src/line_controls.h
+    src/line_icon_engine.cpp
+    src/line_icon_engine.h
     src/icons.cpp
     icons/arp_ui_icons.qrc
     src/text_role.cpp
@@ -43,6 +50,7 @@ target_include_directories(arp_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # arp_core：「关于」与命令行 -v 用同一份版本说明（arp/core/build_info.h）。
 target_link_libraries(arp_ui PUBLIC arp_core Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network)
 arp_target_defaults(arp_ui EXTRA_WARNINGS -Wpedantic)
+arp_shared_export(arp_ui ARP_UI)
 set_target_properties(arp_ui PROPERTIES
     AUTOMOC ON
     AUTORCC ON

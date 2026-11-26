@@ -18,6 +18,7 @@
 //
 // 全部人工点可以存成 JSON（toJson / fromJson），scada 用它在重启后恢复（是否恢复由本机配置决定）。
 
+#include "arp/scada/export.h"
 #include "arp/scada/records.h"
 
 #include <QJsonObject>
@@ -67,7 +68,7 @@ struct ManualResult {
     bool fromField = false;
 };
 
-class ManualOverrides {
+class ARP_SCADA_RUN_EXPORT ManualOverrides {
 public:
     ManualOverrides();
 

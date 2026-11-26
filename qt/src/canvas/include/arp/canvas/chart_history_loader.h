@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CHART_HISTORY_LOADER_H
 #define ARP_CANVAS_CHART_HISTORY_LOADER_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/chart_painter.h"
 
 #include <QDateTime>
@@ -38,14 +40,14 @@ struct ChartHistoryResult {
  *
  * 不可用品质区间或没有数据的桶写入 NaN，画图时断开不连线或跳过该柱。
  */
-bool sceneHasHistoryCharts(const CanvasSceneData &scene);
+ARP_CANVAS_EXPORT bool sceneHasHistoryCharts(const CanvasSceneData &scene);
 
-bool loadChartHistoryElement(const CanvasSceneData &scene, const CanvasElement &element,
+ARP_CANVAS_EXPORT bool loadChartHistoryElement(const CanvasSceneData &scene, const CanvasElement &element,
                              hisstore::HistoryBackend *backend,
                              const hisstore::RegistrationList &registrations, const QDateTime &now,
                              QList<ChartSeries> *out, QString *error);
 
-QList<ChartHistoryResult> loadChartHistoryScene(const CanvasSceneData &scene,
+ARP_CANVAS_EXPORT QList<ChartHistoryResult> loadChartHistoryScene(const CanvasSceneData &scene,
                                                 hisstore::HistoryBackend *backend,
                                                 const hisstore::RegistrationList &registrations,
                                                 const QDateTime &now, QString *error);

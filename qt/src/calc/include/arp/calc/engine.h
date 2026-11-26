@@ -43,7 +43,7 @@ class PointSource;
  *
  * 不是线程安全的：一个线程用一个引擎。
  */
-class Engine {
+class ARP_CALC_EXPORT Engine {
 public:
     struct Limits {
         qint64 maxSteps;
@@ -66,6 +66,13 @@ public:
 
     /* 取点接口，可为空（这时取点函数都返回 MISSING）。引擎不拥有它。 */
     void setPointSource(PointSource *source);
+
+    /*
+     * 是否允许返回文字结果（Value::Kind::Text）。
+     * 缺省为 false，保证计算量脚本返回字符串时仍报错；报表公式引擎设为 true，支持 IF(..., "超限", "正常")、TEXT 等。
+     */
+    void setAllowTextResult(bool allow);
+    bool allowTextResult() const;
 
     /*
      * 编译 Lua：先当表达式（自动加 return），不行再当语句块（用 return 给出结果）。
@@ -120,6 +127,7 @@ private:
     qint64 m_steps;
     bool m_stepLimitHit;
     bool m_ready;
+    bool m_allowTextResult;
     QString m_initError;
     QSet<QString> m_builtins;
 };

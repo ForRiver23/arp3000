@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CHART_PAINTER_H
 #define ARP_CANVAS_CHART_PAINTER_H
 
+#include "arp/canvas/export.h"
+
 #include "arp/canvas/chart_style.h"
 
 #include <QList>
@@ -24,14 +26,14 @@ typedef QVector<QPointF> ChartSeries;
  * 纵轴两位小数的刻度值、横轴刻度值、日期，各条曲线按自己的颜色和样式（折线、阶梯、柱形）画。
  * clockEndMs 大于 0 时横轴按时刻写：右端是这个时刻，刻度写「时:分」（实时曲线）。
  */
-void paintChart(QPainter *painter, const QRectF &rect, const ChartStyle &style,
+ARP_CANVAS_EXPORT void paintChart(QPainter *painter, const QRectF &rect, const ChartStyle &style,
                 const QList<ChartSeries> &series, qint64 clockEndMs = 0);
 
 /* 编辑画面上的示意数据：每条曲线一段平滑起伏，落在纵轴范围中间，看得出各条线的颜色和样式。 */
-QList<ChartSeries> sampleChartSeries(const ChartStyle &style);
+ARP_CANVAS_EXPORT QList<ChartSeries> sampleChartSeries(const ChartStyle &style);
 
 /* 自检用：paintChart 在 rect 里画曲线的区域（扣掉标题、图例、刻度值）。 */
-QRectF chartPlotRect(const QRectF &rect, const ChartStyle &style);
+ARP_CANVAS_EXPORT QRectF chartPlotRect(const QRectF &rect, const ChartStyle &style);
 
 }  // namespace canvas
 }  // namespace arp

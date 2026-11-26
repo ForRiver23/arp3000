@@ -1,6 +1,8 @@
 #ifndef ARP_WF_TICKET_STORE_H
 #define ARP_WF_TICKET_STORE_H
 
+#include "arp/wf/export.h"
+
 #include "arp/wf/ticket.h"
 #include "wf_types.h"
 
@@ -26,7 +28,7 @@ namespace wf {
 // 新行的 ID 取该表 MAX(ID) + 1（表没有序列）。多个写方同时开票时可能撞号，
 // 现在只有一个写方（操作员站）。
 // 库支持事务时多条语句放在一个事务里；不支持时逐条提交。
-class TicketStore {
+class ARP_WF_EXPORT TicketStore {
     Q_DECLARE_TR_FUNCTIONS(arp::wf::TicketStore)
 
 public:

@@ -8,6 +8,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/qt_translation.h"
+#include "arp/ui/style.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -24,7 +25,7 @@ void printHelp() {
     out.setCodec("UTF-8");
     out << QStringLiteral(
         "用法：arp_maint [选项]\n"
-        "系统维护：用户与权限、数据导入、数据库维护、连接配置。外框同组态工具，\n"
+        "系统维护：用户与权限、数据库维护、连接配置。外框同组态工具，\n"
         "只给维护角色用（CFGSYSUSERGROUP.SUPERUSERGROUP 非零的组里的用户）。\n"
         "\n"
         "选项：\n"
@@ -85,6 +86,12 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("arp_maint"));
     QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::Maint));
     arp::ui::Palette::applyPaper(&app);
+    // 外框和组态工具是同一套，页签、导航树、表格、选中色也照组态工具的经典样子画（用户 2026-11-26
+    // 系统维护截图：原先是 Fusion 的粗叉关闭钮、灰色选中）。
+    if (arp::ui::Style *style = dynamic_cast<arp::ui::Style *>(QApplication::style())) {
+        style->setClassicLook(true);
+    }
+    arp::ui::Palette::applyClassicSelection(&app);
     arp::ui::QtTranslation::install(&app);
 
     QString dbConfig;

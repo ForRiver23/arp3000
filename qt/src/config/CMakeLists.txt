@@ -13,13 +13,14 @@ set(CMAKE_AUTOMOC OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 # 配置装载库：经 arp_db 读配置表，装成 arp_model 与 arp_acquire 的结构。
-add_library(arp_config STATIC
+add_library(arp_config SHARED
     src/config_loader.cpp
     src/config_lookup.cpp
     src/comm_mount.cpp
     src/table_specs.cpp
     src/config_values.cpp
     src/table_specs.h
+    include/arp/config/export.h
     include/arp/config/config_row.h
     include/arp/config/config_snapshot.h
     include/arp/config/config_loader.h
@@ -29,8 +30,9 @@ add_library(arp_config STATIC
 
 target_include_directories(arp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(arp_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arp_config PUBLIC arp_db arp_model arp_acquire arp_operate_hmi arp_symbols Qt5::Core)
+target_link_libraries(arp_config PUBLIC arp_db arp_model arp_acquire arp_operate_hmi arp_symbols_headers Qt5::Core)
 arp_target_defaults(arp_config EXTRA_WARNINGS -Wpedantic)
+arp_shared_export(arp_config ARP_CONFIG)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

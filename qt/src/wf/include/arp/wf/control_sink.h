@@ -1,6 +1,8 @@
 #ifndef ARP_WF_CONTROL_SINK_H
 #define ARP_WF_CONTROL_SINK_H
 
+#include "arp/wf/export.h"
+
 #include "arp/wf/operation.h"
 
 #include <QString>
@@ -23,11 +25,11 @@ struct ControlOrder {
 };
 
 // 按请求和五防结果填命令。
-ControlOrder controlOrderOf(const OperationRequest &request, const CheckResult &result);
+ARP_WF_EXPORT ControlOrder controlOrderOf(const OperationRequest &request, const CheckResult &result);
 
 // 遥控出口（调用方实现）。下发后遥控结果（成功、失败、超时）由调用方取到后交回
 // TicketRunner::controlFinished。
-class ControlSink {
+class ARP_WF_EXPORT ControlSink {
 public:
     ControlSink() = default;
     virtual ~ControlSink();

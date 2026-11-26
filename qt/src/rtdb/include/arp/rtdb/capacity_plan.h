@@ -53,16 +53,16 @@ const int kManualQueueDepth = 64;
 
 // 按配置库点数定点数上限（analogPoints、digitalPoints、powerPoints），其余项为 0。
 // 负数按 0 算；超过 int 的按 int 最大值算（建段时会因为太大而失败，并报出来）。
-Capacity pointLimitsFor(const PointCounts &counts);
+ARP_RTDB_EXPORT Capacity pointLimitsFor(const PointCounts &counts);
 
 // 连不上配置库时的点数上限，其余项为 0。
-Capacity defaultPointLimits();
+ARP_RTDB_EXPORT Capacity defaultPointLimits();
 
 // 按 capacity 里的点数上限填全部队列深度（覆盖原值）。
-void setQueueDepths(Capacity *capacity);
+ARP_RTDB_EXPORT void setQueueDepths(Capacity *capacity);
 
 // 一行文字，启动输出用：analog=… digital=… power=… yc-queue=… 等，名字与 arp_rtdbmng 的选项一致。
-std::string capacityText(const Capacity &capacity);
+ARP_RTDB_EXPORT std::string capacityText(const Capacity &capacity);
 
 } // namespace rtdb
 } // namespace arp

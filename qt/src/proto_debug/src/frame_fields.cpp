@@ -17,6 +17,8 @@ FrameProtocol frameProtocolOf(qint64 protocolId) {
             return FrameProtocol::Iec103;
         case kProtocolIdCan:
             return FrameProtocol::Can;
+        case kProtocolIdIec61850:
+            return FrameProtocol::Iec61850;
         default:
             return FrameProtocol::Unknown;
     }
@@ -47,6 +49,11 @@ FrameFields parseFrameFields(FrameProtocol protocol, const QByteArray& frame, bo
         case FrameProtocol::Can: {
             FieldWriter writer(QStringLiteral("CAN"), frame);
             parseCanFields(&writer);
+            return writer.result();
+        }
+        case FrameProtocol::Iec61850: {
+            FieldWriter writer(QStringLiteral("IEC 61850"), frame);
+            parseIec61850Fields(&writer);
             return writer.result();
         }
         case FrameProtocol::Unknown:

@@ -128,6 +128,20 @@ void checkLoad(test::Checks &checks, const WfConfig &config) {
                   QStringLiteral("无规则设备没有规则"));
     checks.expectInt(config.controlOfDigital(1001), 2001, QStringLiteral("遥信 1001 对应的遥控"));
     checks.expectInt(config.controlOfDigital(1006), 0, QStringLiteral("手动刀闸没有遥控"));
+    // 未关联设备的遥信（EQUIPID=0、LINKCTRLID=0）不能误匹配到同样 EQUIPID=0 的遥控。
+    WfTables unlinked = t;
+    arp::RTDIGITAL looseYx;
+    looseYx.YXSIGNALID = 9001;
+    looseYx.EQUIPID = 0;
+    looseYx.LINKCTRLID = 0;
+    unlinked.digitals.append(looseYx);
+    arp::RTCONTROL looseCtrl;
+    looseCtrl.CTRLSIGNALID = 9002;
+    looseCtrl.EQUIPID = 0;
+    unlinked.controls.append(looseCtrl);
+    const WfConfig unlinkedConfig(unlinked);
+    checks.expectInt(unlinkedConfig.controlOfDigital(9001), 0,
+                     QStringLiteral("未关联一次设备的遥信不能误匹配 EQUIPID=0 的遥控"));
 }
 
 void checkIntegrated(test::Checks &checks, const WfConfig &config) {

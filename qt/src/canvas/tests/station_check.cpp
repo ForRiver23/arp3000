@@ -4,6 +4,7 @@
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
 
+#include "arp/core/service_launch.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/db/database.h"
@@ -181,8 +182,14 @@ int main(int argc, char **argv)
 
     const QString instance = QStringLiteral("station_check_%1").arg(QCoreApplication::applicationPid());
     QProcess host;
-    host.start(args.at(4), QStringList() << QStringLiteral("--instance") << instance
-                                         << QStringLiteral("--run-for-ms") << QStringLiteral("20000"));
+    QString hostProg;
+    QStringList hostArgs;
+    arp::core::resolveServiceLaunch(args.at(4),
+                                    QStringList() << QStringLiteral("--instance") << instance
+                                                  << QStringLiteral("--run-for-ms")
+                                                  << QStringLiteral("20000"),
+                                    &hostProg, &hostArgs);
+    host.start(hostProg, hostArgs);
     expect(host.waitForStarted(5000), "宿主进程启动");
     arp::realtime::RtdbLiveDataSource source;
     QElapsedTimer wait;

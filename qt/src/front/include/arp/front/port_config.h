@@ -2,9 +2,11 @@
 #define ARP_FRONT_PORT_CONFIG_H
 
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QVector>
 
 #include "arp/protocol/dual_net.h"
+#include "arp/protocol/iec61850_session.h"
 #include "arp/protocol/port_link.h"
 #include "arp/protocol/types.h"
 #include "arp/proto_debug/frame_fields.h"
@@ -19,7 +21,7 @@ namespace front {
 // 正式取值由 arp_config 读 SYSINFOTABLE 后替换；这里只是没有装入时的兜底。
 const int kDefaultOperTimeoutMs = 15000;
 
-enum class PortKind { Unsupported, Iec104, ModbusTcp, ModbusRtu, Iec103, Can };
+enum class PortKind { Unsupported, Iec104, ModbusTcp, ModbusRtu, Iec103, Can, Iec61850 };
 
 // 调度转发的遥测上送形式：短浮点、归一化、标度化。由转发表的 SIGSUBTYPE 决定，取值约定见
 // dispatch_convention.h。采集端口不用。
@@ -33,10 +35,11 @@ struct PointBinding {
     // 所属装置通讯地址（RTUNITINFO.COMMADDR）。小于 0 表示沿用端口级的 slaveAddress / commonAddress。
     int deviceAddress;
     bool soeTransfer;  // 遥信是否转发 SOE（转发表 YXSOETRANSFER 为真），只对遥信有效
-    // 以下三项只对调度转发的遥测有效。
+    // 以下四项只对调度转发的遥测有效。
     AnalogForm analogForm;
     double fullScale;    // 归一化的满度值（工程量）：满度值对应满码值；不大于 0 表示没有配置
     double scaleFactor;  // 标度化的系数：上送值 = 工程值 × 系数
+    double ycDeadband;   // 遥测越死区上送阈值（CFGDIAODUSIG.YCRANGE，工程量）；不大于 0 表示不抑制
 
     PointBinding()
         : role(protocol::RoleNone),
@@ -46,7 +49,8 @@ struct PointBinding {
           soeTransfer(false),
           analogForm(AnalogForm::ShortFloat),
           fullScale(0.0),
-          scaleFactor(1.0)
+          scaleFactor(1.0),
+          ycDeadband(0.0)
     {
     }
 };
@@ -165,6 +169,78 @@ struct ControlBinding {
     }
 };
 
+// IEC 61850 变量关联（VARASSOCTABLE61850）：APPDATATYPE 1=遥测(RTANALOG)、2=遥信(RTDIGITAL)、3=遥脉(RTPOWER)。
+struct Iec61850VarBinding {
+    qint64 scadaLinkId;
+    int appDataType;
+    int mmsDataType;
+    QString mmsVarName;
+    QString dataSetName;
+    QString mmsLevel;
+
+    Iec61850VarBinding()
+        : scadaLinkId(0), appDataType(0), mmsDataType(0)
+    {
+    }
+};
+
+// IEC 61850 SOE 关联（SOEASSOCTABLE61850）：显式指定状态值/品质/时标的层级路径。
+struct Iec61850SoeBinding {
+    qint64 scadaLinkId;
+    QString dataSetName;
+    int stateIdx;
+    QString stValLevel;
+    QString qLevel;
+    QString tLevel;
+
+    Iec61850SoeBinding()
+        : scadaLinkId(0), stateIdx(0)
+    {
+    }
+};
+
+// IEC 61850 遥控绑定（RTCONTROL.MMSVARNAME / YTSTOPMMSVARNAME）。
+struct Iec61850ControlBinding {
+    qint64 ctrlSignalId;
+    QString mmsVarName;
+    QString stopMmsVarName;
+    int controlType;
+
+    Iec61850ControlBinding()
+        : ctrlSignalId(0), controlType(0)
+    {
+    }
+};
+
+// IEC 61850 装置级运行配置（来自 RTUNITINFO + CFGUNITMODEL + 6 张 *61850 表）。
+struct Iec61850UnitConfig {
+    qint64 unitId;
+    qint64 modelId;
+    QString iedName;
+    QString serverName;
+    int aRcbNo;
+    int bRcbNo;
+    int keepaliveIntervalMs;
+    int requestTimeoutMs;
+    int rcbSilentTimeoutMs;
+    QString entryIdDir;
+    QVector<protocol::Iec61850RcbConfig> rcbs;
+    QVector<Iec61850VarBinding> vars;
+    QVector<Iec61850SoeBinding> soes;
+    QVector<Iec61850ControlBinding> controls;
+
+    Iec61850UnitConfig()
+        : unitId(0),
+          modelId(0),
+          aRcbNo(1),
+          bRcbNo(2),
+          keepaliveIntervalMs(20000),
+          requestTimeoutMs(5000),
+          rcbSilentTimeoutMs(120000)
+    {
+    }
+};
+
 // 一个端口的全部配置。port 是 CFGCOMMPORT 的一行，binding 是 RTUNITINFO 的双网列。
 // deviceName 是串口设备名，属于本机配置，不进数据库。
 struct PortConfig {
@@ -182,11 +258,26 @@ struct PortConfig {
     int controlTimeoutMs;  // 选择、执行、撤销等待对端确认的时间
     PortKind kind;
     Iec104Options iec104;  // IEC 104 端口的本机键
-    // 调度转发通道（Iec104ForwardChannel）才有：调度通道 CFGDIAODU.DIAODUID，采集端口为 0。
-    qint64 DIAODUID;
-    // 调度转发：人工置数的点上送时是否带置数标识（品质描述的 SB 位）。本机键 SBFLAG，缺省带。
+    Iec61850UnitConfig iec61850;  // IEC 61850 装置级配置
+    // 对上转发通道（Iec104ForwardChannel）才有：主机转发通道 CFGHOST.ID，采集端口为 0。
+    qint64 hostId;
+    // 关联的转发表号 CFGHOST.DDNO（多条 CFGHOST 通道可共享同一张 CFGDIAODU/CFGDIAODUSIG 转发表）。
+    qint64 forwardTableNo;
+    // 归一化满码值（CFGHOST.FULLSCALE，不大于 0 时缺省 32767）。
+    int fullScaleCode;
+    // 允许接入的主站 IP 白名单（来自 CFGHOST.NETPORTPARAM）；为空表示不限制接入主站地址。
+    QStringList allowedMasterIps;
+    // 遥控总投入允许遥信（CFGHOST.FILTERYX 信号 ID，0 表示不校验；CFGHOST.FILTERYXSTATE 为允许值，缺省 1）。
+    qint64 controlEnableYxId;
+    int controlEnableYxState;
+    // 信息体地址基数（RESINFO 或本机 ini 的 YX/YC/YM/YKADDRBASE），用于本机覆盖时先扣旧基数再加新基数。
+    int yxAddrBase;
+    int ycAddrBase;
+    int ymAddrBase;
+    int ykAddrBase;
+    // 对上转发：人工置数的点上送时是否带置数标识（品质描述的 SB 位）。RESINFO 或本机键 SBFLAG，缺省带。
     bool forwardSubstituted;
-    // 调度转发：调度通道的名字，取挂接端口的 CFGCOMMPORT.PORTNAME。
+    // 对上转发：通道名称，优先取 CFGHOST.HOSTPORTDESCRIPTION，为空时取挂接端口 CFGCOMMPORT.PORTNAME。
     // 调度遥控的操作人写成「调度：名字」。
     QString channelName;
 
@@ -195,7 +286,15 @@ struct PortConfig {
           slaveAddress(0),
           controlTimeoutMs(kDefaultOperTimeoutMs),
           kind(PortKind::Unsupported),
-          DIAODUID(0),
+          hostId(0),
+          forwardTableNo(0),
+          fullScaleCode(32767),
+          controlEnableYxId(0),
+          controlEnableYxState(1),
+          yxAddrBase(0),
+          ycAddrBase(0),
+          ymAddrBase(0),
+          ykAddrBase(0),
           forwardSubstituted(true)
     {
     }
@@ -207,6 +306,7 @@ struct PortConfig {
 const qint64 kProtocolIdModbusRtu = proto_debug::kProtocolIdModbusRtu;  // 待现场确认
 const qint64 kProtocolIdIec103 = proto_debug::kProtocolIdIec103;        // 待现场确认
 const qint64 kProtocolIdCan = proto_debug::kProtocolIdCan;              // 待现场确认
+const qint64 kProtocolIdIec61850 = proto_debug::kProtocolIdIec61850;
 
 // IEC 103 的点号：FUN*256+INF。FUN、INF 各一字节，合成后在点表里唯一定位。
 inline int iec103PointKey(qint64 fun, qint64 inf)
@@ -247,6 +347,9 @@ inline PortKind portKindOf(qint64 protocolId)
     }
     if (protocolId == kProtocolIdCan) {
         return PortKind::Can;
+    }
+    if (protocolId == kProtocolIdIec61850) {
+        return PortKind::Iec61850;
     }
     return PortKind::Unsupported;
 }

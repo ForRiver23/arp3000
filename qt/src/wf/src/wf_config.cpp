@@ -100,6 +100,9 @@ qint64 WfConfig::controlOfDigital(qint64 YXSIGNALID) const {
     if (digital->LINKCTRLID > 0 && findControl(digital->LINKCTRLID) != nullptr) {
         return digital->LINKCTRLID;
     }
+    if (digital->EQUIPID <= 0) {
+        return 0;
+    }
     for (const arp::RTCONTROL &control : m_tables.controls) {
         if (control.EQUIPID == digital->EQUIPID) {
             return control.CTRLSIGNALID;

@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_WIRING_CANVAS_VIEW_H
 #define ARP_CANVAS_WIRING_CANVAS_VIEW_H
 
+#include "arp/canvas/export.h"
+
 #include "wiring_scene.h"
 
 #include <QGraphicsView>
@@ -8,7 +10,7 @@
 namespace arp {
 namespace canvas {
 
-class WiringCanvasView : public QGraphicsView {
+class ARP_CANVAS_EXPORT WiringCanvasView : public QGraphicsView {
     Q_OBJECT
 
 public:

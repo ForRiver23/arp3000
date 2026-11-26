@@ -39,6 +39,14 @@ Value Value::makeBlank()
     return out;
 }
 
+Value Value::makeText(const QString &value)
+{
+    Value out;
+    out.kind = Kind::Text;
+    out.text = value;
+    return out;
+}
+
 PointSource::~PointSource()
 {
 }

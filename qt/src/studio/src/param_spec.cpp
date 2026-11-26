@@ -108,10 +108,24 @@ QVector<ParamSpec> serverSpecs() {
     QVector<ParamSpec> specs;
     specs << listed("NETMODE", StudioUi::tr("网络属性"),
                     QStringList() << StudioUi::tr("单网") << StudioUi::tr("双网"));
-    specs << integer("SERVERMODE", StudioUi::tr("主备服务器模式"));
-    specs << sourced("DEFAULTMAINSERVER", StudioUi::tr("默认主服务器"), ParamSource::NodeName);
-    specs << integer("CHECKTIMEALIAFRONTER", StudioUi::tr("后台校时设置"));
-    specs.last().note = StudioUi::tr("接受校时的前置机逻辑号");
+    // 对齐 NS3000 的服务器运行参数：主备服务器、主备前置是「否 /
+    // 是」，默认主服务器只列服务器类节点，后台校时设置是「不接受校时」或某个前置逻辑节点。
+    specs << listed(
+        "SERVERMODE", StudioUi::tr("主备服务器模式"),
+        QStringList() << StudioUi::tr("否（单服务器）") << StudioUi::tr("是（主备双服务器）"));
+    specs << listed(
+        "FRONTERMODE", StudioUi::tr("主备前置机模式"),
+        QStringList() << StudioUi::tr("否（单前置）") << StudioUi::tr("是（主备双前置）"));
+    ParamSpec mainServer =
+        sourced("DEFAULTMAINSERVER", StudioUi::tr("默认主服务器"), ParamSource::NodeName);
+    mainServer.filterColumn = QStringLiteral("NODETYPE");
+    mainServer.filterValue = QStringLiteral("2");
+    specs << mainServer;
+    ParamSpec checkTime =
+        sourced("CHECKTIMEALIAFRONTER", StudioUi::tr("后台校时设置"), ParamSource::FrontAlias);
+    // 0 为不接受校时（前置逻辑号从 1 编起；取值待现场确认）。
+    checkTime.choices.append(ParamChoice{QStringLiteral("0"), StudioUi::tr("不接受校时")});
+    specs << checkTime;
     specs << listed("STATIONZF", StudioUi::tr("后台转发功能"),
                     QStringList() << StudioUi::tr("不使用") << StudioUi::tr("使用"));
     specs << text("FAULTREMCFG", StudioUi::tr("事故追忆配置"),
@@ -248,10 +262,16 @@ QString choiceText(const QVector<ParamChoice> &choices, const QString &value) {
 }
 
 void appendRows(QVector<ParamChoice> *choices, const StudioStore *store, const char *table,
-                const char *keyColumn, const char *nameColumn, bool nameIsValue) {
+                const char *keyColumn, const char *nameColumn, bool nameIsValue,
+                const ParamSpec *spec = nullptr) {
     const QString tableName = QLatin1String(table);
     const int rows = store->rowCount(tableName);
+    const bool filtered = spec != nullptr && !spec->filterColumn.isEmpty();
     for (int r = 0; r < rows; ++r) {
+        if (filtered && store->cell(tableName, r, spec->filterColumn).trimmed() !=
+                            spec->filterValue.trimmed()) {
+            continue;
+        }
         const QString key = store->cell(tableName, r, QLatin1String(keyColumn));
         const QString name = store->cell(tableName, r, QLatin1String(nameColumn));
         ParamChoice choice;
@@ -309,15 +329,27 @@ QVector<ParamSpec> sysParamSpecs(const QString &which) {
     return QVector<ParamSpec>();
 }
 
-QVector<ParamSpec> nodeParamSpecs() {
+bool isCommNodeType(int nodeType) {
+    return nodeType == 1 || nodeType == 9 || nodeType == 11 || nodeType == 12 || nodeType == 13 ||
+           nodeType == 14;
+}
+
+bool isCommNodeType(const QString &raw) {
+    bool ok = false;
+    const int value = raw.trimmed().toInt(&ok);
+    return ok && isCommNodeType(value);
+}
+
+QVector<ParamSpec> nodeParamSpecs(bool commOnly) {
     QVector<ParamSpec> specs;
     specs << text("NODENAME", StudioUi::tr("节点名称"));
     specs << text("NODEALIANAME", StudioUi::tr("节点别名"));
     specs << integer("NODEALIAID", StudioUi::tr("节点逻辑号"));
     specs << sourced("SITEID", StudioUi::tr("隶属厂站"), ParamSource::Site);
-    specs << listed("NODETYPE", StudioUi::tr("节点类型"),
+    specs << listed("NODETYPE", StudioUi::tr("服务器类型"),
                     QStringList() << StudioUi::tr("未配置") << StudioUi::tr("前置机")
                                   << StudioUi::tr("服务器") << StudioUi::tr("客户端")
+                                  << StudioUi::tr("配置客户端") << StudioUi::tr("网关")
                                   << StudioUi::tr("浏览客户端") << StudioUi::tr("保护工程师站")
                                   << StudioUi::tr("WEB 服务器") << StudioUi::tr("远动工作站")
                                   << StudioUi::tr("五防客户端") << StudioUi::tr("总控")
@@ -326,9 +358,9 @@ QVector<ParamSpec> nodeParamSpecs() {
     specs << address("NODEIP1", StudioUi::tr("A 网地址"));
     specs << address("NODEIP2", StudioUi::tr("B 网地址"));
     specs << address("NODEIP3", StudioUi::tr("C 网地址"));
-    specs << digital("CARD1YXID", StudioUi::tr("A 网状态信号"));
-    specs << digital("CARD2YXID", StudioUi::tr("B 网状态信号"));
-    specs << digital("CARD3YXID", StudioUi::tr("C 网状态信号"));
+    specs << digital("CARD1YXID", StudioUi::tr("A 网网卡状态信号"));
+    specs << digital("CARD2YXID", StudioUi::tr("B 网网卡状态信号"));
+    specs << digital("CARD3YXID", StudioUi::tr("C 网网卡状态信号"));
     ParamSpec role = text("HOSTSLAVEPROP", StudioUi::tr("主备属性"));
     role.kind = ParamKind::Choice;
     role.choices.append(ParamChoice{QStringLiteral("0"), StudioUi::tr("备机")});
@@ -336,8 +368,11 @@ QVector<ParamSpec> nodeParamSpecs() {
     specs << role;
     specs << listed("BDOUBLENET", StudioUi::tr("双网"),
                     QStringList() << StudioUi::tr("单网") << StudioUi::tr("双网"));
-    specs << flag("SERVERLINKYD", StudioUi::tr("后台 SCADA 主动连接该通讯节点"));
-    specs << flag("DOUBLEMAINORMAINSLAVE", StudioUi::tr("远动工作站/总控/保信子站双主运行模式"));
+    if (commOnly) {
+        specs << flag("SERVERLINKYD", StudioUi::tr("后台 SCADA 主动连接该通讯节点"));
+        specs << flag("DOUBLEMAINORMAINSLAVE",
+                      StudioUi::tr("远动工作站/总控/保信子站双主运行模式"));
+    }
     return specs;
 }
 
@@ -403,13 +438,13 @@ QVector<ParamChoice> choicesOf(const ParamSpec &spec, const StudioStore *store) 
     }
     switch (spec.source) {
     case ParamSource::Digital:
-        appendRows(&choices, store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", false);
+        appendRows(&choices, store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", false, &spec);
         break;
     case ParamSource::Site:
         appendRows(&choices, store, "CFGSITE", "SITEID", "SITENAME", false);
         break;
     case ParamSource::Bay:
-        appendRows(&choices, store, "CFGBAY", "BAYID", "BAYNAME", false);
+        appendRows(&choices, store, "CFGBAY", "BAYID", "BAYNAME", false, &spec);
         break;
     case ParamSource::Unit:
         appendRows(&choices, store, "RTUNITINFO", "UNITID", "UNITNAME", false);
@@ -418,8 +453,24 @@ QVector<ParamChoice> choicesOf(const ParamSpec &spec, const StudioStore *store) 
         appendRows(&choices, store, "CFGUNITMODEL", "UNITMODELID", "UNITMODELNAME", false);
         break;
     case ParamSource::NodeName:
-        appendRows(&choices, store, "RTNODEINFO", "NODEID", "NODENAME", true);
+        appendRows(&choices, store, "RTNODEINFO", "NODEID", "NODENAME", true, &spec);
         break;
+    case ParamSource::FrontAlias: {
+        const QString nodes = QStringLiteral("RTNODEINFO");
+        QStringList seen;
+        for (int r = 0; r < store->rowCount(nodes); ++r) {
+            const QString alias = store->cell(nodes, r, QStringLiteral("NODEALIAID")).trimmed();
+            if (alias.isEmpty() || seen.contains(alias) ||
+                !isCommNodeType(store->cell(nodes, r, QStringLiteral("NODETYPE")))) {
+                continue;
+            }
+            seen.append(alias);
+            const QString name = store->cell(nodes, r, QStringLiteral("NODEALIANAME")).trimmed();
+            choices.append(
+                ParamChoice{alias, name.isEmpty() ? alias : alias + QStringLiteral("  ") + name});
+        }
+        break;
+    }
     case ParamSource::None:
         break;
     }

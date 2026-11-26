@@ -28,31 +28,27 @@
 
 | 表 | 用法 |
 |----|------|
-| `REPORTINFOU` | 报表定义，读写。本模块写 `REPORTID`、`REPORTNAME`、`REPORTTYPE`、`ROWDATA`、`COLDATA`、`ROWQUERY`、`COLQUERY`；其余列（`SITEID`、`BASEDATE`、`OFFSETTIME`、`ROWCAPTION`、`COLCAPTION`、`ISQUERYSHOW`、`ISAUTOPRINT`、`PRINTTIME`、`PRINTCOPIES`、`REFRESHSEQCOL`）读出时的原值原样写回，空值仍为空 |
-| `CELLINFOU` | 单元格，读写。本模块不解释的 `CELLVALUE`、`BAYID`、`EQUIPID`、`UP`、`LOW`、`ADDID` 原样写回 |
-| `RPTTIMECELLU` | 时间单元格，读写 |
+| `REPORTINFOU` | 报表定义，读写。`REPORTTYPE` 按 NS3000-S 位域编码保存（`17` 日报、`18` 月报、`19` 年报；读出兼容旧版 `1/2/3` 及 `20`）；运行后同步 `BASEDATE`（Unix 秒）与 `OFFSETTIME`（查询跨度）；其余列原样保留 |
+| `CELLINFOU` | 单元格，读写。支持 NS3000-S 全部 47 种 16 位位域统计码（`4352～8966`，同时回填 `VALUETYPE` 与 `UP`/`LOW` 限值），并兼容旧版 `CELLTYPE = 0～4` + `VALUETYPE = 0～5`；超出 50 字符的公式/文字在 `COMMENT1` 存前 50 字摘要，完整内容存 `REPORTFILEINFOU` |
+| `RPTTIMECELLU` | 时间单元格，读写。日报 `OFFSETTIME < 100` 为小时偏移，`>= 100` 为 15 分钟格 `(offset - 100) * 15` 分钟 |
+| `REPORTFILEINFOU` | 工作簿版面表，读写（`ID = REPORTID`，`CONTENT` 存 UTF-8 JSON 工作簿：合并单元格、单元格样式、列宽行高、统计口径、整点分钟偏移、查询范围格与任意长度公式/文本）；旧表 `REPORTFILEINFO` 只读回退，非 JSON 二进制内容自动忽略 |
+| `REPORTMODEL` | 报表周期模板，只读：新建报表时按 `REPORTTYPE` 读默认跨度、行列数、打印份数等 |
+| `RULEINFOU`、`RULEINFO` | 事件报表过滤规则表（`REPORTTYPE & 0xF0 == 64`）：本轮定义结构并在删除报表时一并清理 |
 | `REPORTINFO`、`CELLINFO`、`RPTTIMECELL` | 旧表，只读：U 表里没有的报表从这里读入，保存时以原编号写进 U 表；删除报表时一起删 |
-| `REPORTINFO1`、`REPORTMODEL` | 用途没有查证，不读不写 |
-| `WEBREPORT` | 运行结果存档，写和读：每次存档一行，`DATE_BEGIN`/`DATE_END` 是周期，`DATE_OPER` 是存档时间，`WEBFILE` 是运行结果的 HTML，`WEBCREATED=1`，`ERRCODE` 是缺数单元格个数。各列用法按列名推断，待现场确认 |
-| `REPORTFILEINFO`、`REPORTFILEINFOU` | 不读不写。看列（`FILENAME`、`VERSION`、`CONTENT`）像是原系统报表设计器的版面文件，格式未知；列宽、合并单元格等版面目前不保存 |
+| `WEBREPORT` | 运行结果存档，写和读：每次存档一行，`DATE_BEGIN`/`DATE_END` 是周期，`DATE_OPER` 是存档时间，`WEBFILE` 是运行结果的 HTML，`WEBCREATED=1`，`ERRCODE` 是缺数单元格个数 |
 | `HTDAYSTORE` | 历史登记，只读：信号单元格的 `LINKID` 就是它的 `ID`；读法、选信号的树、按信号找用 hisstore 的 `RegistrationList`，与历史查询、曲线查询共用一份（只有遥测、遥脉，按厂站、间隔、设备、点名排） |
 | `HTDAYSTORE_DATA` | 历史数据，只读，经 hisstore 的 `RelationalBackend` 与 `HistoryQuery` 读（`CURVEVALUE` 用 `CurveCodec` 解码），不另写解码 |
 
 编号：三张 U 表都没有主键约束。新报表的 `REPORTID` 取 `REPORTINFOU`、`REPORTINFO` 的最大值加一；新单元格的 `CELLID`、新时间单元格的 `TIMECELLID` 取各自表的最大值加一，全表唯一。读入时同一编号有两行的，保存时第二行换新号。
 
-保存：先校验，`REPORTNAME` 为空或超过 480 字节（`VARCHAR2(480)`）、`COMMENT1` 超过 50 个字符（`NVARCHAR2(50)`）、`SIGNALNAME`/`BAYNAME`/`EQUIPNAME` 超过 80 个字符时一行都不写。定义、单元格、时间单元格的增改删按行比对：已有的行 UPDATE、新行 INSERT、去掉的行 DELETE。支持事务的驱动（`Database::supportsTransactions()`）下整份报表在一个事务里提交，中途失败整体回滚，库里的报表与保存前完全一致，调用方的文档也不改编号；旧驱动退回逐条自动提交，那时中途失败可能只写了一部分。存档（`WEBREPORT`）的编号和插入同样放在一个事务里。空的文本单元格不写。
+保存：先校验，`REPORTNAME` 为空或超过 480 字节（`VARCHAR2(480)`）、`SIGNALNAME`/`BAYNAME`/`EQUIPNAME` 超过 80 个字符时一行都不写；超过 50 字符的公式和文本完整写进 `REPORTFILEINFOU`，不再被 `COMMENT1` 50 字符限制拦住。定义、工作簿、单元格、时间单元格在支持事务的驱动下置于同一事务原子提交。
 
-## 单元格
+## 单元格与统计码
 
-| 类别 | `CELLTYPE` | 存放 |
-|------|-----------|------|
-| 文本 | 0 | `COMMENT1` |
-| 公式 | 1 | `COMMENT1`，以 `=` 开头 |
-| 信号 | 2 | `LINKID`（`HTDAYSTORE.ID`）、`SIGNALID`、`SIGTYPE`、`VALUETYPE`、`SIGNALNAME`、`BAYNAME`、`EQUIPNAME`、`XIAOSHUWEI`（小数位，空时取库默认 1，0 表示整数） |
-| 时间 | 3 | 存 `RPTTIMECELLU`（`CELLROW`、`CELLCOL`、`OFFSETTIME`），不写 `CELLINFOU`；读入时 `CELLINFOU` 里 `CELLTYPE=3` 的行也认作时间单元格，保存后转到 `RPTTIMECELLU` |
-| 数值 | 4 | `COMMENT1` |
-
-报表周期 `REPORTTYPE`：1 日报、2 月报、3 年报。时间轴：`ROWQUERY=1` 横向，`COLQUERY=1` 纵向。运行时缺数显示 `*`。
+- **周期编码 `REPORTTYPE`**：`17` 日报、`18` 月报、`19` 年报（读入兼容旧 `1/2/3`），事件报表常量 `65～73、80` 保留编码。
+- **NS3000-S 47 种统计码（`CELLINFOU.CELLTYPE`）**：`(信号类 << 12) | (周期 << 8) | 子类型`（`4352～4361` 日报遥测、`4608～4620` 月报遥测、`4864～4876` 年报遥测、`8448～8459` 日报电度、`8704～8716` 月报电度、`8960～8966` 年报电度），覆盖整点值、15 分钟值、日/月/年极值及精确发生时刻、均值、合格率/越上限率/越下限率、电度表底、整点时段电度量与累计电度量。
+- **统计口径**：支持 `MaxMinValueMode = 0`（全量有效采样点聚合，默认）与 `1`（仅按 24 个整点值统计），以及整点分钟偏移（0～59 分）和自定义查询起始时分与跨度。
+- **小数显示**：按 NS3000-S 原行为**向零截断**到 `XIAOSHUWEI` 位（先按 15 位有效数字消除二进制浮点误差，避免 `45.8` 截成 `45.79`）；Excel 公式内的 `ROUND(...)` 仍保持标准半数远离零四舍五入。
 
 ## 运行
 
@@ -101,7 +97,7 @@
 
 - 报表页的「打印」菜单：打印预览、打印（选打印机）、页面设置、份数与自动打印。
 - 份数取 `REPORTINFOU.PRINTCOPIES`（空或小于 1 按 1 份）。打印机自己支持多份时交给打印机；不支持时（如输出到 PDF）逐份重复。Qt 5.15 的 `QTextDocument::print` 在 PDF 上不重复份数，所以分页与重复由本模块自己画（`src/paged_render.cpp`，导出 PDF 也用它）。
-- 页面设置（纸张、方向、边距）是本机的版面习惯，按报表编号存在 `QSettings`（`report/print/<编号>/…`），不进配置库：库里没有对应的列（`REPORTFILEINFOU` 的格式未知）。
+- 页面设置（纸张、方向、边距）是本机的版面习惯，按报表编号存在 `QSettings`（`report/print/<编号>/…`），工作簿单元格版面（合并格、样式、列宽行高）则存进 `REPORTFILEINFOU`。
 
 ### 定时自动打印
 
@@ -136,15 +132,15 @@ Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COM
 
 由计算引擎 `arp_calc`（`qt/src/calc`，Lua 5.4 沙箱）执行：公式先翻译成 Lua，函数库与计算量共用一份。每个不同的公式在一次运行里只编译一次；求值前先取齐它引用的单元格和区域（引用其他公式单元格时在这里递归，带缓存和循环引用检测），再执行一次，Lua 执行不嵌套。
 
-- 运算符，优先级从高到低：负号、`^`、`* /`、`+ -`、比较 `= <> < > <= >=`（结果 1 或 0）。
+- 运算符，优先级从高到低：百分号 `%`、负号、`^`、`* /`、`+ -`、字符串拼接 `&`、比较 `= <> < > <= >=`（结果 1 或 0）。支持双引号文字字面量与 `TRUE`/`FALSE`。
 - 引用：`A1`、`$A$1`；区域 `A1:B3` 只能作函数参数。
-- 函数：`SUM` `AVERAGE` `MAX` `MIN` `COUNT` `IF` `AND` `OR` `NOT` `ISERROR` `ROUND` `ABS` `SQRT` `POWER` `MOD`。
+- 函数：经 `arp_calc` 支持约 66 个 Excel 97 函数，含统计汇总（`SUM AVERAGE MAX MIN COUNT COUNTA COUNTBLANK PRODUCT MEDIAN STDEV VAR SUBTOTAL COUNTIF SUMIF SUMPRODUCT`）、逻辑信息（`IF AND OR NOT TRUE FALSE ISERROR ISNUMBER ISBLANK ISTEXT ERROR.TYPE`）、数学三角（`ROUND ROUNDUP ROUNDDOWN INT TRUNC CEILING FLOOR EVEN ODD ABS SIGN SQRT POWER MOD PI EXP LN LOG LOG10 SIN COS TAN ASIN ACOS ATAN ATAN2 RADIANS DEGREES FACT COMBIN`）、查找引用（`VLOOKUP INDEX MATCH ROWS COLUMNS`）与文本（`TEXT LEN LEFT RIGHT MID CONCATENATE TRIM`）。
 - 取值：
-  - 信号单元格取运行结果的原值（不经小数位舍入）；没有历史数据是缺数。
-  - 文本、数值单元格的内容能解析成数字就是数字。
-  - 直接引用空单元格或非数字文字得到缺数。区域里的空单元格和文字被统计函数跳过，与 Excel 一致。
+  - 信号单元格取运行结果的原值（不经小数位截断）；没有历史数据是缺数。
+  - 文本、数值单元格的内容能解析成数字就是数字；公式引擎开启 `setAllowTextResult(true)` 后，支持文字公式和文字单元格直通显示。
+  - 直接引用空单元格或非数字文字（算术运算时）得到缺数。区域里的空单元格和文字被统计函数跳过，与 Excel 一致。
 - 缺数与错误：任一参与运算的值缺数，结果缺数；语法错、除数为零、循环引用是错误。两者运行时都显示 `*`，属性栏写出原因。`ISERROR` 对两者都为真，`IF(ISERROR(B2), 0, B2)` 可把缺数换成 0。
-- `ROUND` 与显示的小数位都按 Excel 舍入：半数远离零，先按 15 位有效数字规整（2.675 保留两位得 2.68）。`MOD` 结果与除数同号，不截成整数。
+- `ROUND` 按 Excel 舍入（半数远离零，先按 15 位有效数字规整，2.675 保留两位得 2.68）；单元格最终显示的小数位按 NS3000-S 原行为向零截断。`MOD` 结果与除数同号，不截成整数。
 - 每个公式单元格只算一次；循环引用（`A1=B1`、`B1=A1`）和超过 256 层的引用链得到错误，不会无限递归。
 
 不支持（Excel 2007 以后）：

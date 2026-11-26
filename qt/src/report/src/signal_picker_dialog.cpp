@@ -9,6 +9,7 @@
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -27,30 +28,34 @@ namespace report {
 namespace {
 
 const int kIndexRole = Qt::UserRole + 1;
-// 缺省的小数位与库里一致（小数位为空时取 1）。
 const int kDefaultDecimals = 1;
 
-/* 分组节点（厂站、间隔、设备）：只能展开，不能勾。 */
-QTreeWidgetItem *groupItem(QTreeWidget *tree, QTreeWidgetItem *parent, const QString &name) {
-    QTreeWidgetItem *item =
-        parent == nullptr ? new QTreeWidgetItem(tree) : new QTreeWidgetItem(parent);
+QTreeWidgetItem *groupItem(QTreeWidget *tree, QTreeWidgetItem *parent, const QString &name)
+{
+    QTreeWidgetItem *item = parent == nullptr ? new QTreeWidgetItem(tree) : new QTreeWidgetItem(parent);
     item->setText(0, name);
     item->setFlags(Qt::ItemIsEnabled);
     return item;
 }
 
-QString pointText(const HTDAYSTORE &item) {
+QString pointText(const HTDAYSTORE &item)
+{
     const QString mode = item.STOREMODE == hisstore::kStoreSecond ? SignalPickerDialog::tr("秒级")
                                                                   : SignalPickerDialog::tr("分钟");
-    const QString name =
-        item.SIGNAME.isEmpty() ? SignalPickerDialog::tr("登记 %1").arg(item.ID) : item.SIGNAME;
+    const QString name = item.SIGNAME.isEmpty() ? SignalPickerDialog::tr("登记 %1").arg(item.ID)
+                                                : item.SIGNAME;
     return SignalPickerDialog::tr("%1（%2）").arg(name, mode);
 }
 
-}  // namespace
+} // namespace
 
-SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, QWidget *parent)
-    : QDialog(parent), m_registrations(registrations), m_updating(false) {
+SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, QWidget *parent,
+                                       int reportType)
+    : QDialog(parent)
+    , m_registrations(registrations)
+    , m_reportType(normalizeReportType(reportType))
+    , m_updating(false)
+{
     setObjectName(QStringLiteral("report.signalPicker"));
     setWindowTitle(tr("选信号"));
     const int gap = ui::Metrics::gap();
@@ -110,17 +115,21 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     QHBoxLayout *valueRow = new QHBoxLayout;
     m_valueType = new QComboBox(this);
     m_valueType->setObjectName(QStringLiteral("picker.valueType"));
-    const int types[] = {kValueTypeRealtime, kValueTypeMax, kValueTypeMin,
-                         kValueTypeAvg,      kValueTypeSum, kValueTypeCurvePoint};
-    for (int i = 0; i < 6; ++i) {
-        m_valueType->addItem(valueTypeTitle(types[i]), types[i]);
-    }
+    m_valueType->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_offsetLabel = new QLabel(tr("起始偏移"), this);
+    m_startOffset = new QSpinBox(this);
+    m_startOffset->setObjectName(QStringLiteral("picker.startOffset"));
+    m_startOffset->setRange(0, 1440);
+    m_startOffset->setValue(0);
     m_decimals = new QSpinBox(this);
     m_decimals->setObjectName(QStringLiteral("picker.decimals"));
     m_decimals->setRange(0, 10);
     m_decimals->setValue(kDefaultDecimals);
-    valueRow->addWidget(new QLabel(tr("取值"), this));
+    valueRow->addWidget(new QLabel(tr("统计类型"), this));
     valueRow->addWidget(m_valueType);
+    valueRow->addSpacing(gap * 2);
+    valueRow->addWidget(m_offsetLabel);
+    valueRow->addWidget(m_startOffset);
     valueRow->addSpacing(gap * 2);
     valueRow->addWidget(new QLabel(tr("小数位"), this));
     valueRow->addWidget(m_decimals);
@@ -132,26 +141,83 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     valueRow->addWidget(buttons);
     layout->addLayout(valueRow);
 
+    m_limitRow = new QWidget(this);
+    QHBoxLayout *limitLayout = new QHBoxLayout(m_limitRow);
+    limitLayout->setContentsMargins(0, 0, 0, 0);
+    limitLayout->setSpacing(gap);
+    m_lowLimit = new QDoubleSpinBox(m_limitRow);
+    m_lowLimit->setRange(-1e9, 1e9);
+    m_lowLimit->setDecimals(3);
+    m_lowLimit->setValue(0.0);
+    m_upLimit = new QDoubleSpinBox(m_limitRow);
+    m_upLimit->setRange(-1e9, 1e9);
+    m_upLimit->setDecimals(3);
+    m_upLimit->setValue(100.0);
+    limitLayout->addWidget(new QLabel(tr("合格下限 (LOW)"), m_limitRow));
+    limitLayout->addWidget(m_lowLimit);
+    limitLayout->addSpacing(gap * 2);
+    limitLayout->addWidget(new QLabel(tr("合格上限 (UP)"), m_limitRow));
+    limitLayout->addWidget(m_upLimit);
+    limitLayout->addStretch(1);
+    layout->addWidget(m_limitRow);
+
     buildTree();
+    refreshStatTypes();
     applyFilter();
     connect(m_filter, &QLineEdit::textChanged, this, [this]() { applyFilter(); });
     const auto filterOnClick =
         static_cast<void (QButtonGroup::*)(QAbstractButton *)>(&QButtonGroup::buttonClicked);
-    connect(m_kind, filterOnClick, this, [this]() { applyFilter(); });
+    connect(m_kind, filterOnClick, this, [this]() {
+        refreshStatTypes();
+        applyFilter();
+    });
     connect(m_mode, filterOnClick, this, [this]() { applyFilter(); });
+    connect(m_valueType, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+            [this](int) { refreshStatOptions(); });
     connect(m_tree, &QTreeWidget::itemChanged, this,
             [this](QTreeWidgetItem *item) { onItemChanged(item); });
     connect(up, &QPushButton::clicked, this, [this]() { moveSelected(m_list->currentRow(), -1); });
-    connect(down, &QPushButton::clicked, this,
-            [this]() { moveSelected(m_list->currentRow(), 1); });
+    connect(down, &QPushButton::clicked, this, [this]() { moveSelected(m_list->currentRow(), 1); });
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     const QFontMetrics metrics(font());
-    resize(metrics.averageCharWidth() * 100, metrics.height() * 30);
+    resize(metrics.averageCharWidth() * 104, metrics.height() * 32);
 }
 
-/* 树按登记自己的厂站、间隔、设备名分组（hisstore 共用登记清单的树）；名称为空的放在「（未分组）」下。 */
-void SignalPickerDialog::buildTree() {
+void SignalPickerDialog::refreshStatTypes()
+{
+    m_valueType->clear();
+    const QList<int> codes = statTypesFor(m_reportType, m_kind->checkedId());
+    for (int i = 0; i < codes.size(); ++i) {
+        m_valueType->addItem(statTypeTitle(codes.at(i)), codes.at(i));
+    }
+    refreshStatOptions();
+}
+
+void SignalPickerDialog::refreshStatOptions()
+{
+    const int code = statType();
+    const bool needsOff = statTypeNeedsOffset(code);
+    m_startOffset->setEnabled(needsOff);
+    m_offsetLabel->setEnabled(needsOff);
+    if (statTypeIs15Min(code)) {
+        m_offsetLabel->setText(tr("起始15分格"));
+        m_startOffset->setRange(0, 96);
+    } else if (m_reportType == kReportTypeMonthly) {
+        m_offsetLabel->setText(tr("起始日偏移"));
+        m_startOffset->setRange(0, 30);
+    } else if (m_reportType == kReportTypeYearly) {
+        m_offsetLabel->setText(tr("起始月偏移"));
+        m_startOffset->setRange(0, 11);
+    } else {
+        m_offsetLabel->setText(tr("起始小时"));
+        m_startOffset->setRange(0, 24);
+    }
+    m_limitRow->setVisible(statTypeUsesUpLow(code));
+}
+
+void SignalPickerDialog::buildTree()
+{
     m_updating = true;
     const QString none = tr("（未分组）");
     hisstore::RegistrationList list;
@@ -174,8 +240,7 @@ void SignalPickerDialog::buildTree() {
                     QTreeWidgetItem *point = new QTreeWidgetItem(equip);
                     point->setText(0, pointText(m_registrations.at(index)));
                     point->setData(0, kIndexRole, index);
-                    point->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable |
-                                    Qt::ItemIsSelectable);
+                    point->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable);
                     point->setCheckState(0, Qt::Unchecked);
                 }
             }
@@ -185,8 +250,8 @@ void SignalPickerDialog::buildTree() {
     m_updating = false;
 }
 
-/* 过滤：类型、粒度要相符，搜索字在点名或它的厂站、间隔、设备名里。没有点的分组藏起来。 */
-void SignalPickerDialog::applyFilter() {
+void SignalPickerDialog::applyFilter()
+{
     const QString text = m_filter->text().trimmed();
     for (int s = 0; s < m_tree->topLevelItemCount(); ++s) {
         QTreeWidgetItem *site = m_tree->topLevelItem(s);
@@ -200,12 +265,10 @@ void SignalPickerDialog::applyFilter() {
                 for (int p = 0; p < equip->childCount(); ++p) {
                     QTreeWidgetItem *point = equip->child(p);
                     const HTDAYSTORE &item = m_registrations.at(point->data(0, kIndexRole).toInt());
-                    const QString haystack =
-                        item.SIGNAME + item.SITENAME + item.BAYNAME + item.EQUIPNAME;
-                    const bool shown =
-                        item.SIGTYPE == m_kind->checkedId() &&
-                        item.STOREMODE == m_mode->checkedId() &&
-                        (text.isEmpty() || haystack.contains(text, Qt::CaseInsensitive));
+                    const QString haystack = item.SIGNAME + item.SITENAME + item.BAYNAME + item.EQUIPNAME;
+                    const bool shown = item.SIGTYPE == m_kind->checkedId()
+                                       && item.STOREMODE == m_mode->checkedId()
+                                       && (text.isEmpty() || haystack.contains(text, Qt::CaseInsensitive));
                     point->setHidden(!shown);
                     equipShown = equipShown || shown;
                 }
@@ -219,7 +282,8 @@ void SignalPickerDialog::applyFilter() {
     }
 }
 
-int SignalPickerDialog::visiblePoints() const {
+int SignalPickerDialog::visiblePoints() const
+{
     int count = 0;
     for (QTreeWidgetItemIterator it(m_tree); *it != nullptr; ++it) {
         if (!(*it)->data(0, kIndexRole).isNull() && !(*it)->isHidden()) {
@@ -229,7 +293,8 @@ int SignalPickerDialog::visiblePoints() const {
     return count;
 }
 
-void SignalPickerDialog::onItemChanged(QTreeWidgetItem *item) {
+void SignalPickerDialog::onItemChanged(QTreeWidgetItem *item)
+{
     if (m_updating || item->data(0, kIndexRole).isNull()) {
         return;
     }
@@ -243,14 +308,16 @@ void SignalPickerDialog::onItemChanged(QTreeWidgetItem *item) {
     refreshChosen();
 }
 
-void SignalPickerDialog::refreshChosen() {
+void SignalPickerDialog::refreshChosen()
+{
     m_list->clear();
     for (int i = 0; i < m_chosen.size(); ++i) {
         m_list->addItem(tr("%1. %2").arg(i + 1).arg(pointText(m_registrations.at(m_chosen.at(i)))));
     }
 }
 
-int SignalPickerDialog::indexOf(qint64 registrationId) const {
+int SignalPickerDialog::indexOf(qint64 registrationId) const
+{
     for (int i = 0; i < m_registrations.size(); ++i) {
         if (m_registrations.at(i).ID == registrationId) {
             return i;
@@ -259,7 +326,8 @@ int SignalPickerDialog::indexOf(qint64 registrationId) const {
     return -1;
 }
 
-void SignalPickerDialog::check(qint64 registrationId, bool on) {
+void SignalPickerDialog::check(qint64 registrationId, bool on)
+{
     const int index = indexOf(registrationId);
     for (QTreeWidgetItemIterator it(m_tree); *it != nullptr; ++it) {
         if (!(*it)->data(0, kIndexRole).isNull() && (*it)->data(0, kIndexRole).toInt() == index) {
@@ -268,11 +336,13 @@ void SignalPickerDialog::check(qint64 registrationId, bool on) {
     }
 }
 
-void SignalPickerDialog::setFilterText(const QString &text) {
+void SignalPickerDialog::setFilterText(const QString &text)
+{
     m_filter->setText(text);
 }
 
-void SignalPickerDialog::moveSelected(int row, int delta) {
+void SignalPickerDialog::moveSelected(int row, int delta)
+{
     const int target = row + delta;
     if (row < 0 || row >= m_chosen.size() || target < 0 || target >= m_chosen.size()) {
         return;
@@ -282,7 +352,8 @@ void SignalPickerDialog::moveSelected(int row, int delta) {
     m_list->setCurrentRow(target);
 }
 
-QList<HTDAYSTORE> SignalPickerDialog::selected() const {
+QList<HTDAYSTORE> SignalPickerDialog::selected() const
+{
     QList<HTDAYSTORE> out;
     for (int i = 0; i < m_chosen.size(); ++i) {
         out.append(m_registrations.at(m_chosen.at(i)));
@@ -290,12 +361,39 @@ QList<HTDAYSTORE> SignalPickerDialog::selected() const {
     return out;
 }
 
-int SignalPickerDialog::valueType() const {
+int SignalPickerDialog::statType() const
+{
     return m_valueType->currentData().toInt();
 }
 
-int SignalPickerDialog::decimals() const {
+int SignalPickerDialog::valueType() const
+{
+    return legacyValueTypeFromStat(statType());
+}
+
+qint64 SignalPickerDialog::startOffset() const
+{
+    return m_startOffset->value();
+}
+
+int SignalPickerDialog::decimals() const
+{
     return m_decimals->value();
+}
+
+bool SignalPickerDialog::hasLimits() const
+{
+    return statTypeUsesUpLow(statType());
+}
+
+double SignalPickerDialog::upLimit() const
+{
+    return m_upLimit->value();
+}
+
+double SignalPickerDialog::lowLimit() const
+{
+    return m_lowLimit->value();
 }
 
 } // namespace report

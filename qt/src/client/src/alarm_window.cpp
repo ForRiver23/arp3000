@@ -5,6 +5,7 @@
 #include "arp/ui/icons.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
+#include "arp/ui/widgets.h"
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -240,18 +241,49 @@ void AlarmWindow::loadSampleAlarms()
     }
 }
 
+void AlarmWindow::setAckHandler(
+    const std::function<QList<qint64>(const QList<qint64> &, QString *)> &handler)
+{
+    m_ackHandler = handler;
+}
+
 void AlarmWindow::onAckAll()
 {
     QList<qint64> ids;
+    int accidents = 0;
     const QList<AlarmEvent> events = m_model->visibleEvents();
     for (int i = 0; i < events.size(); ++i) {
         if (!events.at(i).acked) {
             ids.append(events.at(i).id);
+            accidents += events.at(i).category == AlarmCategory::Accident ? 1 : 0;
         }
     }
-    m_model->ackAllVisible();
-    if (!ids.isEmpty()) {
-        emit ackRequested(ids);
+    if (ids.isEmpty()) {
+        return;
+    }
+    // 事故告警一确认就停长鸣、停闪：一并确认前先问一声（缺省取消），免得还没看清是哪条事故。
+    if (accidents > 0 && isVisible() && !testAttribute(Qt::WA_DontShowOnScreen) &&
+        !ui::Notice::confirmAction(this, tr("确定所有"),
+                                   tr("要确认的 %1 条告警里有 %2 条事故告警。确定全部确认？")
+                                       .arg(ids.size())
+                                       .arg(accidents),
+                                   tr("全部确认"))) {
+        return;
+    }
+    acknowledge(ids);
+}
+
+/* 先交给确认的去向（核对登录、写确认队列），写成了的才在模型里标为已确认。 */
+void AlarmWindow::acknowledge(const QList<qint64> &ids)
+{
+    QList<qint64> done = ids;
+    if (m_ackHandler) {
+        QString error;
+        done = m_ackHandler(ids, &error);
+    }
+    m_model->ackIds(done);
+    if (!done.isEmpty()) {
+        emit ackRequested(done);
     }
 }
 
@@ -383,9 +415,7 @@ void AlarmWindow::onRowActivated(const QModelIndex &index)
     if (index.row() < 0 || index.row() >= events.size() || events.at(index.row()).acked) {
         return;
     }
-    const qint64 id = events.at(index.row()).id;
-    m_model->ackRow(index.row());
-    emit ackRequested(QList<qint64>() << id);
+    acknowledge(QList<qint64>() << events.at(index.row()).id);
 }
 
 void AlarmWindow::refreshCounts()

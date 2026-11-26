@@ -1,6 +1,8 @@
 #ifndef ARP_UI_SYMBOL_COLORS_H
 #define ARP_UI_SYMBOL_COLORS_H
 
+#include "arp/ui/export.h"
+
 #include <QColor>
 #include <QList>
 #include <QString>
@@ -12,7 +14,7 @@ namespace ui {
  * 合、分、不定三色是遥信位置色：合闸红、分闸绿、不定品红，与 StatusTone 的告警类无关。
  * 电压等级配色不是数据库列。STDVOLTAGETYPE 只有 VOLTAGEID、VOLTAGENAME、TAGINFO，没有颜色列，
  * 这一组颜色是本项目约定。 */
-class SymbolColors {
+class ARP_UI_EXPORT SymbolColors {
 public:
     // 墨色。onDark 为真时用于深色底（浅色线条），否则用于浅色底（深色线条）。
     static QColor ink(bool onDark);
