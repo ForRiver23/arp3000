@@ -588,6 +588,38 @@ int Style::styleHint(StyleHint hint, const QStyleOption *option, const QWidget *
 void Style::drawComplexControl(ComplexControl control, const QStyleOptionComplex *option,
                                QPainter *painter, const QWidget *widget) const
 {
+    if (control == CC_ToolButton) {
+        if (const QStyleOptionToolButton *btn =
+                qstyleoption_cast<const QStyleOptionToolButton *>(option)) {
+            const bool instantMenu =
+                (btn->features & QStyleOptionToolButton::HasMenu) &&
+                !(btn->features & QStyleOptionToolButton::MenuButtonPopup) &&
+                !btn->text.isEmpty();
+            if (instantMenu) {
+                if (btn->subControls & SC_ToolButton) {
+                    drawPrimitive(PE_PanelButtonTool, btn, painter, widget);
+                }
+                const int arrowW = arrowCellWidth(btn->fontMetrics);
+                QStyleOptionToolButton label = *btn;
+                label.features &= ~QStyleOptionToolButton::HasMenu;
+                label.rect = visualRect(
+                    btn->direction, btn->rect,
+                    btn->rect.adjusted(0, 0, -qMax(0, arrowW - 2), 0));
+                drawControl(CE_ToolButtonLabel, &label, painter, widget);
+                const QRect arrowRect = visualRect(
+                    btn->direction, btn->rect,
+                    QRect(btn->rect.right() - arrowW + 1, btn->rect.top(), arrowW,
+                          btn->rect.height()));
+                const bool enabled = (btn->state & State_Enabled) != 0;
+                const QColor ink = btn->palette.color(
+                    enabled ? QPalette::Active : QPalette::Disabled, QPalette::ButtonText);
+                drawChevron(painter, QRectF(arrowRect), Qt::DownArrow, ink,
+                            chevronHalfWidth(btn->fontMetrics) * 0.9,
+                            glyphPenWidth(btn->fontMetrics));
+                return;
+            }
+        }
+    }
     if (control == CC_ComboBox) {
         if (const QStyleOptionComboBox *box = qstyleoption_cast<const QStyleOptionComboBox *>(option)) {
             drawComboBox(this, box, painter, widget);
@@ -648,6 +680,18 @@ QRect Style::subControlRect(ComplexControl control, const QStyleOptionComplex *o
 QSize Style::sizeFromContents(ContentsType type, const QStyleOption *option, const QSize &size,
                               const QWidget *widget) const
 {
+    if (type == CT_ToolButton) {
+        if (const QStyleOptionToolButton *btn =
+                qstyleoption_cast<const QStyleOptionToolButton *>(option)) {
+            if ((btn->features & QStyleOptionToolButton::HasMenu) &&
+                !(btn->features & QStyleOptionToolButton::MenuButtonPopup) &&
+                !btn->text.isEmpty()) {
+                QSize result = QProxyStyle::sizeFromContents(type, option, size, widget);
+                result.rwidth() += qMax(0, arrowCellWidth(btn->fontMetrics) - 2);
+                return result;
+            }
+        }
+    }
     if (type == CT_SpinBox) {
         if (const QStyleOptionSpinBox *spin =
                 qstyleoption_cast<const QStyleOptionSpinBox *>(option)) {

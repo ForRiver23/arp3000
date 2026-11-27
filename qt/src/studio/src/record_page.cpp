@@ -62,11 +62,13 @@ RecordPage::RecordPage(const QString &pageKey, const QString &title, const QStri
     m_inspector->setColumnCount(2);
     m_inspector->setHorizontalHeaderLabels(QStringList() << StudioUi::tr("字段") << StudioUi::tr("值"));
     m_inspector->verticalHeader()->setVisible(false);
-    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）。
-    m_inspector->horizontalHeader()->setStretchLastSection(false);
-    m_inspector->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_inspector->setAlternatingRowColors(true);
+    m_inspector->setWordWrap(true);
+    m_inspector->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_inspector->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_inspector->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_inspector->verticalHeader()->setDefaultSectionSize(
+    m_inspector->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_inspector->verticalHeader()->setMinimumSectionSize(
         arp::ui::Metrics::rowHeight(m_inspector->fontMetrics()));
 
     buildToolBar();
@@ -129,8 +131,14 @@ ParamForm *RecordPage::addForm(const RecordFormSpec &spec) {
         m_formRecords.append(qMakePair(spec.table, spec.key));
     }
     m_tabs->addTab(form, spec.title.isEmpty() ? tableLabel(spec.table) : spec.title);
-    connect(form->view()->selectionModel(), &QItemSelectionModel::currentChanged, this,
-            [this]() { emit statusHintChanged(); });
+    connect(form->view()->selectionModel(), &QItemSelectionModel::currentChanged, this, [this]() {
+        refreshInspector();
+        emit statusHintChanged();
+    });
+    connect(buffer, &RecordBuffer::cellUpdated, this, [this](int, int) { refreshInspector(); });
+    if (m_tabs->currentWidget() == form) {
+        refreshInspector();
+    }
     return form;
 }
 
@@ -551,11 +559,32 @@ void RecordPage::refreshModified() {
 
 void RecordPage::refreshInspector() {
     m_inspector->setRowCount(0);
+    if (ParamForm *form = qobject_cast<ParamForm *>(m_tabs->currentWidget())) {
+        const QList<QPair<QString, QString> > details = form->currentFieldDetails();
+        for (int i = 0; i < details.size(); ++i) {
+            const int row = m_inspector->rowCount();
+            m_inspector->insertRow(row);
+            m_inspector->setItem(row, 0, new QTableWidgetItem(details.at(i).first));
+            QTableWidgetItem *val = new QTableWidgetItem(details.at(i).second);
+            val->setToolTip(details.at(i).second);
+            m_inspector->setItem(row, 1, val);
+        }
+        return;
+    }
     RecordGrid *grid = currentGrid();
-    if (grid == nullptr || grid->selectedLines().isEmpty()) {
+    if (grid == nullptr) {
         return;
     }
     RecordBuffer *buffer = grid->buffer();
+    if (grid->selectedLines().isEmpty()) {
+        m_inspector->insertRow(0);
+        m_inspector->setItem(0, 0, new QTableWidgetItem(StudioUi::tr("数据表")));
+        m_inspector->setItem(0, 1, new QTableWidgetItem(tableLabel(buffer->table())));
+        m_inspector->insertRow(1);
+        m_inspector->setItem(1, 0, new QTableWidgetItem(StudioUi::tr("记录数")));
+        m_inspector->setItem(1, 1, new QTableWidgetItem(QString::number(buffer->count())));
+        return;
+    }
     const TableDef *def = buffer->definition();
     const int line = grid->selectedLines().first();
     if (def == nullptr || line < 0 || line >= buffer->count()) {
@@ -571,8 +600,10 @@ void RecordPage::refreshInspector() {
         QTableWidgetItem *name = new QTableWidgetItem(columnLabel(column.name));
         name->setToolTip(column.name);
         m_inspector->setItem(row, 0, name);
-        m_inspector->setItem(row, 1, new QTableWidgetItem(
-                                         presentationText(column, buffer->table(), buffer->value(line, c))));
+        const QString text = presentationText(column, buffer->table(), buffer->value(line, c));
+        QTableWidgetItem *val = new QTableWidgetItem(text);
+        val->setToolTip(text);
+        m_inspector->setItem(row, 1, val);
     }
 }
 

@@ -14,6 +14,7 @@
 #include "arp/studio/studio_store.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/text_role.h"
 #include "arp/ui/widgets.h"
 
 #include "arp/commcfg/comm_tree_editor.h"
@@ -28,6 +29,7 @@
 #include <QDialogButtonBox>
 #include <QDropEvent>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
@@ -38,6 +40,7 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QScreen>
+#include <QScrollArea>
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableView>
@@ -1120,42 +1123,92 @@ QVector<arp::studio::ParamSpec> portParams(PortKind kind, const StudioStore *sto
 }
 
 // 规约参数页签：表里没有列的规约参数，写进端口的附加信息（「键=值」），经通讯组态的撤销栈。
+// 分组排布（安全隔离与时标 / IEC 104 周期 / Modbus 重试），输入框限制自然宽度并在右侧显示规则提示。
 QWidget *protocolParamTab(StudioContext *context, const QString &portId) {
     struct Item {
         const char *key;
         const char *label;
         const char *hint;
+        int group;
     };
     static const Item kItems[] = {
         {"ISOLATION", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "隔离方式"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "NONE 无隔离，FORWARD 正向隔离")},
-        {"GIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "总召唤周期"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
-        {"CIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤周期"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
-        {"CSPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "对时周期"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，空为缺省")},
-        {"QCC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤限定词"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "0..255，空为 5")},
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "NONE 无隔离 / FORWARD 正向隔离"), 0},
         {"CP56TIMEBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "时标基准"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "UTC 或 LOCAL（北京时间）")},
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "UTC 或 LOCAL（北京时间）"), 0},
         {"ONEWAYTIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单向接收中断判定"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，空为 180")},
-        {"RESPONSETIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "Modbus 应答超时"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，空为缺省")},
-        {"RETRYCOUNT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "Modbus 超时重发次数"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "次，0 不重发，空为 3")},
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，留空默认 180"), 0},
+        {"GIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "总召唤周期"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
+        {"CIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤周期"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
+        {"CSPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "对时周期"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
+        {"QCC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤限定词"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "0..255，留空默认 5"), 1},
+        {"RESPONSETIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "应答超时"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认"), 2},
+        {"RETRYCOUNT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "超时重发次数"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "次，0 不重发，留空默认 3"), 2},
     };
-    QWidget *tab = new QWidget;
-    QFormLayout *layout = new QFormLayout(tab);
+    const QString groupTitles[3] = {
+        trComm("安全隔离与时标"),
+        trComm("IEC 104 召唤与对时"),
+        trComm("Modbus 应答与重试"),
+    };
+
+    QScrollArea *scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+
+    QWidget *canvas = new QWidget(scroll);
+    QVBoxLayout *outer = new QVBoxLayout(canvas);
+    const int gap = arp::ui::Metrics::gap();
+    outer->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    outer->setSpacing(gap * 2);
+
+    QWidget *column = new QWidget(canvas);
+    const int chars = column->fontMetrics().averageCharWidth();
+    column->setMaximumWidth(chars * 92);
+    QVBoxLayout *colLayout = new QVBoxLayout(column);
+    colLayout->setContentsMargins(0, 0, 0, 0);
+    colLayout->setSpacing(gap * 2);
+
+    QFormLayout *forms[3] = {nullptr, nullptr, nullptr};
+    for (int g = 0; g < 3; ++g) {
+        QGroupBox *box = new QGroupBox(groupTitles[g], column);
+        QFormLayout *form = new QFormLayout(box);
+        form->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+        form->setHorizontalSpacing(gap * 2);
+        form->setVerticalSpacing(gap);
+        form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+        forms[g] = form;
+        colLayout->addWidget(box);
+    }
+
     CommTreeEditor *editor = new CommTreeEditor(context->store(), commUndoStack(context));
-    QObject::connect(tab, &QObject::destroyed, [editor]() { delete editor; });
+    QObject::connect(scroll, &QObject::destroyed, [editor]() { delete editor; });
     for (std::size_t i = 0; i < sizeof(kItems) / sizeof(kItems[0]); ++i) {
         const QString key = QLatin1String(kItems[i].key);
-        QLineEdit *edit = new QLineEdit(editor->protocolParam(portId, key));
+        QWidget *fieldRow = new QWidget(column);
+        QHBoxLayout *rowLayout = new QHBoxLayout(fieldRow);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(gap * 2);
+
+        QLineEdit *edit = new QLineEdit(editor->protocolParam(portId, key), fieldRow);
         edit->setObjectName(QStringLiteral("comm.param.") + key);
         edit->setPlaceholderText(trComm(kItems[i].hint));
+        edit->setMinimumWidth(chars * 22);
+        edit->setMaximumWidth(chars * 30);
         edit->setEnabled(context->canEdit());
+
+        QLabel *hint = new QLabel(trComm(kItems[i].hint), fieldRow);
+        arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
+        hint->setWordWrap(true);
+
+        rowLayout->addWidget(edit);
+        rowLayout->addWidget(hint, 1);
+
         QObject::connect(edit, &QLineEdit::editingFinished, [context, editor, portId, key, edit]() {
             if (edit->text().trimmed() == editor->protocolParam(portId, key)) {
                 return;
@@ -1175,10 +1228,21 @@ QWidget *protocolParamTab(StudioContext *context, const QString &portId) {
         QObject::connect(context, &StudioContext::sessionChanged, edit, [context, edit]() {
             edit->setEnabled(context->canEdit());
         });
-        layout->addRow(trComm(kItems[i].label), edit);
+        forms[kItems[i].group]->addRow(trComm(kItems[i].label), fieldRow);
     }
-    layout->addRow(new QLabel(trComm("前置机本机配置里写了同一项时，以本机为准。")));
-    return tab;
+
+    QLabel *note = new QLabel(trComm("前置机本机配置里写了同一项时，以本机为准。"), column);
+    arp::ui::TextRoles::apply(note, arp::ui::TextRole::Hint);
+    colLayout->addWidget(note);
+
+    QHBoxLayout *alignRow = new QHBoxLayout;
+    alignRow->setContentsMargins(0, 0, 0, 0);
+    alignRow->addWidget(column, 1);
+    alignRow->addStretch(0);
+    outer->addLayout(alignRow);
+    outer->addStretch(1);
+    scroll->setWidget(canvas);
+    return scroll;
 }
 
 arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *context, QWidget *parent) {

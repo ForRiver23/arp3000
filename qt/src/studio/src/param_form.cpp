@@ -412,10 +412,10 @@ ParamForm::ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUnd
 }
 
 void ParamForm::fitColumns() {
-    arp::ui::DataTable::fitColumns(m_view, 8, 40);
-    // 取值列至少 16 个字宽：空着的参数也能看出是可以填的格子，编辑时不挤。
+    arp::ui::DataTable::fitColumns(m_view, 10, 48);
+    // 取值列至少 28 个字宽：下拉名称、IP 地址和长路径都能完整展开，右侧留白更均衡。
     QHeaderView *header = m_view->horizontalHeader();
-    const int least = fontMetrics().averageCharWidth() * 16;
+    const int least = fontMetrics().averageCharWidth() * 28;
     if (header->sectionSize(ParamFormModel::ColumnValue) < least) {
         header->resizeSection(ParamFormModel::ColumnValue, least);
     }
@@ -465,6 +465,40 @@ QStringList ParamForm::problems() const {
         }
     }
     return result;
+}
+
+QList<QPair<QString, QString> > ParamForm::currentFieldDetails() const {
+    QList<QPair<QString, QString> > rows;
+    if (m_model->rowCount() == 0) {
+        return rows;
+    }
+    int row = m_view->currentIndex().isValid() ? m_view->currentIndex().row() : 0;
+    if (row < 0 || row >= m_model->rowCount()) {
+        row = 0;
+    }
+    const ParamSpec &item = m_model->spec(row);
+    const TableDef *def = m_buffer->definition();
+    const ColumnDef *column =
+        def == nullptr ? nullptr : &def->columns.at(m_model->tableColumn(row));
+    rows.append(qMakePair(StudioUi::tr("参数名称"), item.label));
+    rows.append(qMakePair(StudioUi::tr("数据库列"), item.column));
+    const QString shown = displayText(item, m_buffer->store(), m_model->rawValue(row));
+    rows.append(qMakePair(StudioUi::tr("当前取值"),
+                          shown.isEmpty() ? StudioUi::tr("（空）") : shown));
+    if (!item.unit.isEmpty()) {
+        rows.append(qMakePair(StudioUi::tr("单位"), item.unit));
+    }
+    const QString range = rangeText(item, column);
+    if (!range.isEmpty()) {
+        rows.append(qMakePair(StudioUi::tr("取值范围"), range));
+    }
+    if (!item.note.isEmpty()) {
+        rows.append(qMakePair(StudioUi::tr("说明"), item.note));
+    }
+    const bool ro = item.kind == ParamKind::ReadOnly || item.readOnly;
+    rows.append(qMakePair(StudioUi::tr("编辑属性"),
+                          ro ? StudioUi::tr("只读") : StudioUi::tr("可编辑")));
+    return rows;
 }
 
 void ParamForm::refreshNotice() {

@@ -68,7 +68,7 @@ StudioWindow *openSamplePages(StudioApp *app, const QSize &size, QString *error)
                              << QStringLiteral("db.sites") << QStringLiteral("db.units:1")
                              << QStringLiteral("db.sys:client") << QStringLiteral("db.network")
                              << QStringLiteral("seq.ticket:1") << QStringLiteral("comm.node:10")
-                             << QStringLiteral("picture:1");
+                             << QStringLiteral("comm.port:1") << QStringLiteral("picture:1");
     StudioWindow *window = openSampleWindow(app, size, keys, QStringLiteral("图形组态"), error);
     if (window != nullptr) {
         selectSampleCells(window);
