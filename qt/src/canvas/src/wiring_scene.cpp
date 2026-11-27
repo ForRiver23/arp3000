@@ -826,10 +826,10 @@ void WiringScene::rebuildItems()
         if (unmonitored.contains(element.layerId)) {
             continue;
         }
-        // 运行画面的基本图形用与编辑时同一个画法（数值框仍是图元，显示实时值）。
+        // 运行画面的基本图形（含遥测数值框 @shape:analog）用与编辑时同一个画法，按 DisplayState 显示实时值。
         // 编辑态启用 editShapes_ 时直接建 ShapeItem，省去先建占位 NodeGraphicsItem 再删掉换掉。
         const QString shape = shapeKindOf(element);
-        if (runtimeLook_ && !shape.isEmpty() && shape != QLatin1String("analog")) {
+        if (runtimeLook_ && !shape.isEmpty()) {
             addRuntimeShape(element);
         } else if (!runtimeLook_ && editShapes_ && !shape.isEmpty()) {
             addEditShape(element);
@@ -1393,6 +1393,12 @@ void WiringScene::applyDisplayState(const DisplayState &state)
     if (node != 0) {
         node->setFlashPhase(flashOn_);
         node->setDisplayState(state);
+        return;
+    }
+    ShapeItem *shape = runtimeShape(state.elementId);
+    if (shape != 0) {
+        shape->setFlashPhase(flashOn_);
+        shape->setDisplayState(state);
     }
 }
 
@@ -1410,9 +1416,10 @@ void WiringScene::setFlashPhase(bool on)
     for (NodeIndex::const_iterator it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
         it.value()->setFlashPhase(on);
     }
-    // 「系统时间」控件随闪烁相位（半秒）换一次字，秒数不落后。
+    // 「系统时间」控件随闪烁相位（半秒）换一次字，遥测数值框随相位闪烁。
     for (QHash<QString, ShapeItem *>::const_iterator it = shapes_.constBegin();
          it != shapes_.constEnd(); ++it) {
+        it.value()->setFlashPhase(on);
         const CanvasElement &element = it.value()->element();
         if (controlLinkOf(element) == ControlLink::System &&
             systemFunctionOf(element) == SystemFunction::SystemTime) {

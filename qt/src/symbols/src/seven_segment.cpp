@@ -124,11 +124,16 @@ void drawSevenSegment(QPainter *painter, const QRectF &rect, const QString &text
     for (int i = 0; i < text.size(); ++i) {
         const QChar c = text.at(i);
         const QRectF cell(x, y, digit * cellRatio(c), height);
-        if (c.isDigit() || c == QLatin1Char('-')) {
+        if (c.isDigit()) {
             const QRectF digitCell(x, y, digit, height);
-            drawDigit(painter, c.isDigit() ? digitCell : digitCell.adjusted(-digit * 0.1, 0.0,
-                                                                            -digit * 0.1, 0.0),
-                      segmentsOf(c), on, off);
+            drawDigit(painter, digitCell, segmentsOf(c), on, off);
+        } else if (c == QLatin1Char('-')) {
+            // 连字符只画中间一横，不在窄格里铺整组 7 段暗底，避免压到左右数字。
+            const qreal t = digit * 0.2;
+            const qreal inset = cell.width() * 0.14;
+            painter->setBrush(on);
+            painter->drawPolygon(
+                horizontalSegment(cell.left() + inset, cell.right() - inset, cell.center().y(), t));
         } else if (c == QLatin1Char(':') || c == QLatin1Char('.')) {
             drawDots(painter, cell, c == QLatin1Char(':'), on);
         }

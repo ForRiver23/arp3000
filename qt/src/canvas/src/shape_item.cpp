@@ -4,6 +4,7 @@
 #include "arp/canvas/wiring_scene.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
+#include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
 
 #include <QCursor>
@@ -75,7 +76,12 @@ QSizeF shapeSize(const CanvasElement &element, const QString &shape) {
 }
 
 ShapeItem::ShapeItem(const CanvasElement &element)
-    : m_element(element), m_shape(shapeKindOf(element)), m_runtime(false) {
+    : m_element(element),
+      m_shape(shapeKindOf(element)),
+      m_display(),
+      m_hasDisplay(false),
+      m_flashOn(true),
+      m_runtime(false) {
     setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
     setPos(element.x, element.y);
     // 图元改了就整个重建，字的范围在这里量一次（boundingRect 调用极频繁）。
@@ -86,9 +92,18 @@ QRectF ShapeItem::body() const {
     return m_textBounds.isEmpty() ? frame() : frame().united(m_textBounds);
 }
 
+QRectF ShapeItem::manualBadgeRect() const {
+    const QRectF r = frame();
+    return QRectF(r.left() - 20.0, r.top(), 18.0, 18.0);
+}
+
 QRectF ShapeItem::boundingRect() const {
     const qreal pad = qMax<qreal>(m_element.style.lineWidth, 1.0) + 4.0;
-    return body().adjusted(-pad, -pad, pad, pad);
+    QRectF r = body().adjusted(-pad, -pad, pad, pad);
+    if (m_runtime && m_shape == QLatin1String("analog")) {
+        r = r.united(manualBadgeRect());
+    }
+    return r;
 }
 
 void ShapeItem::setElement(const CanvasElement &element) {
@@ -114,6 +129,11 @@ void ShapeItem::setRuntime(bool runtime) {
     } else {
         unsetCursor();
     }
+    if (m_shape == QLatin1String("analog")) {
+        prepareGeometryChange();
+        m_textBounds = measureText();
+        update();
+    }
 }
 
 void ShapeItem::setDisplayText(const QString &text) {
@@ -124,6 +144,30 @@ void ShapeItem::setDisplayText(const QString &text) {
     m_displayText = text;
     m_textBounds = measureText();
     update();
+}
+
+void ShapeItem::setDisplayState(const DisplayState &state) {
+    const bool textChanged = !m_hasDisplay || m_display.text != state.text;
+    m_display = state;
+    m_hasDisplay = true;
+    if (isVisible() != m_display.visible) {
+        setVisible(m_display.visible);
+    }
+    if (textChanged) {
+        prepareGeometryChange();
+        m_textBounds = measureText();
+    }
+    update();
+}
+
+void ShapeItem::setFlashPhase(bool on) {
+    if (m_flashOn == on) {
+        return;
+    }
+    m_flashOn = on;
+    if (m_hasDisplay && m_display.blink) {
+        update();
+    }
 }
 
 const QImage &ShapeItem::image() {
@@ -178,7 +222,58 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
                                                                     : QBrush(QColor(48, 48, 48)));
         painter->drawRoundedRect(r, 4.0, 4.0);
     } else if (m_shape == QLatin1String("analog")) {
-        painter->drawRect(r);
+        const bool alarm = m_runtime && m_hasDisplay && m_display.overLimit && !m_display.interrupted;
+        const bool dim = m_runtime && m_hasDisplay && m_display.blink && !m_flashOn;
+        painter->save();
+        if (dim) {
+            painter->setOpacity(0.15);
+        }
+        if (alarm) {
+            const QColor alarmBg = arp::ui::StatusColors::background(arp::ui::StatusTone::Alarm, true);
+            const QColor alarmFg = arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true);
+            painter->setBrush(alarmBg);
+            painter->setPen(QPen(alarmFg, qMax<qreal>(style.lineWidth, 1.5)));
+        }
+        if (style.lineWidth > 0.0 || alarm || (style.filled && style.fillColor.isValid())) {
+            if (!alarm && style.lineWidth <= 0.0) {
+                painter->setPen(Qt::NoPen);
+            }
+            painter->drawRoundedRect(r, 4.0, 4.0);
+        }
+        QRectF textRect;
+        int align = 0;
+        const QString text = textLayout(&textRect, &align);
+        if (!text.isEmpty()) {
+            painter->setFont(textFont());
+            painter->setPen(alarm
+                                ? arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true)
+                                : (style.textColor.isValid() ? style.textColor : ink));
+            painter->drawText(textRect, align, text);
+        }
+        painter->restore();
+        if (m_runtime && m_hasDisplay && m_display.manual != 0) {
+            const bool blocked = m_display.manual == 2;
+            const QRectF badge = manualBadgeRect();
+            painter->save();
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(blocked ? arp::ui::SymbolColors::manualBlocked()
+                                      : arp::ui::SymbolColors::manualSet());
+            painter->drawRoundedRect(badge, 2.0, 2.0);
+            QFont font = painter->font();
+            font.setPixelSize(14);
+            font.setBold(true);
+            painter->setFont(font);
+            painter->setPen(QColor(255, 255, 255));
+            painter->drawText(badge, Qt::AlignCenter,
+                              blocked ? WiringScene::tr("封") : WiringScene::tr("置"));
+            painter->restore();
+        }
+        if (isSelected()) {
+            painter->setPen(QPen(arp::ui::Palette::highlight().lighter(150), 1.0, Qt::DashLine));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRect(body().adjusted(-3.0, -3.0, 3.0, 3.0));
+        }
+        return;
     }
     QRectF textRect;
     int align = 0;
@@ -241,10 +336,14 @@ QString ShapeItem::textLayout(QRectF *rect, int *align) const {
         return m_displayText.isEmpty() ? m_element.label : m_displayText;
     }
     if (m_shape == QLatin1String("analog")) {
-        // 编辑时显示格式本身，带上前后缀，对齐按属性窗里选的。
         const ShapeStyle &style = m_element.style;
-        *rect = r.adjusted(4.0, 0.0, -4.0, 0.0);
+        *rect = r.adjusted(6.0, 0.0, -6.0, 0.0);
         *align = style.textAlign != 0 ? style.textAlign : int(Qt::AlignRight | Qt::AlignVCenter);
+        if (m_runtime) {
+            return m_hasDisplay && !m_display.text.isEmpty() ? m_display.text
+                                                             : QStringLiteral("--");
+        }
+        // 编辑时显示格式本身，带上前后缀，对齐按属性窗里选的。
         const QString format =
             style.valueFormat.isEmpty() ? QStringLiteral("##.###") : style.valueFormat;
         return style.prefix + (style.showValue ? format : QString()) + style.suffix;

@@ -337,6 +337,11 @@ QString SldView::frameElement(const QString &id) {
         }
     }
     if (target.isNull()) {
+        if (const arp::canvas::ShapeItem *shape = m_scene->runtimeShape(id)) {
+            target = shape->mapRectToScene(shape->body());
+        }
+    }
+    if (target.isNull()) {
         return QString();
     }
     // 看得见：整幅铺满时本来就在视图里；放大看局部时滚过去。框比白底块再大一圈，闪两下（亮灭各两次）。
@@ -402,6 +407,12 @@ QString SldView::elementAtViewPos(const QPoint &viewPos) const {
                 dynamic_cast<arp::canvas::NameLabelItem *>(hits.at(i))) {
             return label->elementId();
         }
+        if (const arp::canvas::ShapeItem *shape =
+                dynamic_cast<arp::canvas::ShapeItem *>(hits.at(i))) {
+            if (arp::canvas::shapeKindOf(shape->element()) == QLatin1String("analog")) {
+                return shape->elementId();
+            }
+        }
     }
     return QString();
 }
@@ -430,7 +441,11 @@ void SldView::setManualNoteLookup(
 
 int SldView::manualStateOf(const QString &elementId) const {
     const arp::canvas::NodeGraphicsItem *node = nodeOf(elementId);
-    return node != nullptr && node->hasDisplayState() ? node->displayState().manual : 0;
+    if (node != nullptr) {
+        return node->hasDisplayState() ? node->displayState().manual : 0;
+    }
+    const arp::canvas::ShapeItem *shape = m_scene->runtimeShape(elementId);
+    return shape != nullptr && shape->hasDisplayState() ? shape->displayState().manual : 0;
 }
 
 QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {

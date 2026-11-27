@@ -154,8 +154,17 @@ QString NameLabelItem::elementId() const {
     return m_node != nullptr ? m_node->elementId() : QString();
 }
 
+bool isPanelGraId(qint64 graId) {
+    return graId == arp::symbols::SymbolKindTelemetryTable ||
+           graId == arp::symbols::SymbolKindDigitalTable ||
+           graId == arp::symbols::SymbolKindRealtimeCurve ||
+           graId == arp::symbols::SymbolKindHistCurve ||
+           graId == arp::symbols::SymbolKindStatChart ||
+           graId == arp::symbols::SymbolKindClock;
+}
+
 bool NameLabelItem::isBus() const {
-    if (m_node == nullptr) {
+    if (m_node == nullptr || isPanelGraId(m_node->graId())) {
         return false;
     }
     const QRectF body = m_node->symbolRect();
@@ -220,7 +229,7 @@ void NameLabelItem::measure() {
 QPointF NameLabelItem::autoPosition() const {
     const QRectF body = m_node->sceneSymbolRect();
     const QSizeF size = m_nameSize;
-    if (isBus()) {
+    if (isBus() || isPanelGraId(m_node->graId())) {
         return QPointF(body.left(), body.top() - size.height() - kAboveGap);
     }
     if (m_node->graId() == arp::symbols::SymbolKindFeeder) {
@@ -303,7 +312,7 @@ void NameLabelItem::paintValue(QPainter *painter) {
         painter->setBrush(arp::ui::StatusColors::background(arp::ui::StatusTone::Alarm, true));
         painter->drawRect(
             QRectF(m_valueRect.left(), m_valueRect.top(), width, m_valueRect.height()));
-        painter->setPen(QColor(0, 0, 0));
+        painter->setPen(arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true));
     } else {
         painter->setPen(QColor(255, 255, 255));
     }

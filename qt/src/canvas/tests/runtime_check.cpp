@@ -1151,6 +1151,57 @@ void checkRuntimeShapes() {
     legacy.style.targetPicId = 3;
     expect(controlLinkOf(legacy) == ControlLink::Picture,
            QStringLiteral("只设了跳转画面的旧按钮照旧是画面跳转"));
+
+    // 遥测数值框（@shape:analog）在运行画面上以 ShapeItem 显示实时值、越限反色与人工置数标记。
+    CanvasDocument analogDoc;
+    analogDoc.sceneData().ensureDefaultLayers();
+    CanvasElement analogBox;
+    analogBox.id = QStringLiteral("ycbox");
+    analogBox.layerId = analogDoc.sceneData().layers().first().id;
+    analogBox.kind = QLatin1String(kShapeKindPrefix) + QStringLiteral("analog");
+    analogBox.x = 120.0;
+    analogBox.y = 80.0;
+    analogBox.width = 180.0;
+    analogBox.height = 36.0;
+    analogBox.style.prefix = QStringLiteral("Ia=");
+    analogBox.style.suffix = QStringLiteral("A");
+    analogBox.style.valueFormat = QStringLiteral("###.#");
+    analogDoc.sceneData().elements().append(analogBox);
+    CanvasElement narrowTable;
+    narrowTable.id = QStringLiteral("yxtbl");
+    narrowTable.layerId = analogDoc.sceneData().layers().first().id;
+    narrowTable.graId = arp::symbols::SymbolKindDigitalTable;
+    narrowTable.label = QStringLiteral("遥信表");
+    narrowTable.x = 120.0;
+    narrowTable.y = 200.0;
+    narrowTable.width = 240.0;
+    narrowTable.height = 160.0;
+    analogDoc.sceneData().elements().append(narrowTable);
+
+    WiringScene analogScene;
+    analogScene.setRuntimeLook(true);
+    analogScene.setDocument(&analogDoc);
+    ShapeItem *ycItem = analogScene.runtimeShape(QStringLiteral("ycbox"));
+    expect(ycItem != nullptr && analogScene.nameLabelOf(QStringLiteral("ycbox")) == nullptr,
+           QStringLiteral("运行画面 @shape:analog 走 ShapeItem，不落入空 NodeGraphicsItem"));
+    if (ycItem != nullptr) {
+        DisplayState st;
+        st.elementId = QStringLiteral("ycbox");
+        st.text = QStringLiteral("Ia=68.5A");
+        st.overLimit = true;
+        st.blink = true;
+        st.manual = 1;
+        analogScene.applyDisplayState(st);
+        expect(ycItem->hasDisplayState() && ycItem->displayState().text == QStringLiteral("Ia=68.5A")
+                   && ycItem->displayState().overLimit && ycItem->displayState().manual == 1,
+               QStringLiteral("@shape:analog 接收实时 DisplayState（值/越限/置数）"));
+    }
+    NameLabelItem *tblLabel = analogScene.nameLabelOf(QStringLiteral("yxtbl"));
+    NodeGraphicsItem *tblNode = tblLabel != nullptr ? tblLabel->node() : nullptr;
+    expect(tblLabel != nullptr && tblNode != nullptr
+               && tblLabel->pos().y() < tblNode->sceneSymbolRect().top()
+               && qAbs(tblLabel->pos().x() - tblNode->sceneSymbolRect().left()) < 0.5,
+           QStringLiteral("宽小于两倍高的信号表格名称仍摆在左上上方，不挤出右侧"));
 }
 
 /* A/B 双网元件（用户 2026-11-17）：编成双网绑定，A网、B网按遥信值和品质得出正常、中断、数据无效，
