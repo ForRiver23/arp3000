@@ -208,7 +208,7 @@ QColor faceColor(SymbolState state)
 }
 
 /* 光字牌（用户 2026-11-17 给的 NS3000 截图）：浅灰粗边框的牌子，牌面按「红绿黄白」（faceColor）；
- * 牌面上的字是关联遥信的描述，由名称标注写在牌子正中。闪烁脉冲相为实心明黄底 + 粗状态色内框（sld-style 第 4 节）。 */
+ * 牌面上的字是关联遥信的描述，由名称标注写在牌子正中。闪烁暗相为同色深实心底 + 亮状态色粗内框（sld-style 第 4 节）。 */
 void paintAnnunciatorPanel(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
@@ -221,7 +221,7 @@ void paintAnnunciatorPanel(ShapeContext &ctx)
     const QColor face = faceColor(ctx.state());
     if (ctx.blinkAlt()) {
         p->setPen(roundPen(face, qMax<qreal>(2.4, w * 1.4)));
-        p->setBrush(QColor(0xFF, 0xD0, 0x00));
+        p->setBrush(darkPulseFill(face));
     } else {
         p->setPen(roundPen(ui::SymbolColors::bezel(false), w * 0.6));
         p->setBrush(face);
@@ -230,7 +230,7 @@ void paintAnnunciatorPanel(ShapeContext &ctx)
 }
 
 /* 信号灯：灯圈加灯罩，左上一道高光。灯面按「红绿黄白」（faceColor，sld-style 第 8 节）。
- * 闪烁脉冲相为实心明黄高亮灯罩 + 粗状态色外环，保留高光不镂空。 */
+ * 闪烁暗相为深同色实心灯罩 + 粗状态色外环，保留高光、不串黄不镂空。 */
 void paintSignalLamp(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
@@ -245,7 +245,7 @@ void paintSignalLamp(ShapeContext &ctx)
     const QRectF lens = box.adjusted(ring * 1.6, ring * 1.6, -ring * 1.6, -ring * 1.6);
     if (ctx.blinkAlt()) {
         p->setPen(roundPen(dome, qMax<qreal>(1.6, lens.width() * 0.08)));
-        p->setBrush(QColor(0xFF, 0xE0, 0x33));
+        p->setBrush(darkPulseFill(dome));
     } else {
         p->setPen(roundPen(ctx.ink(), w * 0.6));
         p->setBrush(dome);
@@ -292,7 +292,7 @@ void paintHardStrap(ShapeContext &ctx)
     const QRectF body(-width / 2.0, -(length - width / 2.0), width, length);
     if (ctx.blinkAlt()) {
         p->setPen(roundPen(pos, qMax<qreal>(2.0, w * 1.4)));
-        p->setBrush(QColor(0xFF, 0xE0, 0x33));
+        p->setBrush(darkPulseFill(pos));
     } else {
         p->setPen(roundPen(ink, w * 0.6));
         p->setBrush(pos);
@@ -307,14 +307,14 @@ void paintHardStrap(ShapeContext &ctx)
 
 /* 软压板：横置双端接线柱加中间连片。合（投入）时连片横直接通两柱、实心红；
  * 分（退出）时连片绕左柱向上摆开约 32°、实心绿，右接线柱露空心环；不定品红虚线。
- * 闪烁脉冲相体实不镂空（明黄芯 + 状态色粗边）。 */
+ * 闪烁暗相体实不镂空（深同色芯 + 亮状态色粗边）。 */
 void paintSoftStrap(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
     const QRectF r = ctx.rect();
     const QColor color = ctx.position();
     const bool alt = ctx.blinkAlt();
-    const QColor bodyFill = alt ? QColor(0xFF, 0xE0, 0x33) : color;
+    const QColor bodyFill = alt ? darkPulseFill(color) : color;
     const qreal radius = qMin(r.height() * 0.26, r.width() * 0.13);
     const QPointF left(r.left() + r.width() * 0.10 + radius, r.center().y() + r.height() * 0.08);
     const QPointF right(r.right() - r.width() * 0.10 - radius, left.y());
@@ -361,7 +361,7 @@ void paintSoftStrap(ShapeContext &ctx)
 /* 投入退出（GRAID 5004）：独立的拨动开关指示牌（默认 76×32）。
  * 合/投入：鲜红底 + 右侧白滑块 + 左「投入」粗白字；分/退出：鲜绿底 + 左侧白滑块 + 右「退出」粗黑字；
  * 不定：品红底 + 居中滑块 + 「不定」；未接数据（Normal）：编辑态示意底。
- * 闪烁脉冲相：实心明黄底（#FFD000）+ 状态色粗边框 + 粗黑字。 */
+ * 闪烁暗相：同色深实心底 + 亮状态色粗边框 + 粗白字。 */
 void paintInOut(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
@@ -408,8 +408,8 @@ void paintInOut(ShapeContext &ctx)
     const qreal border = qBound<qreal>(1.4, qMin(r.width(), r.height()) * 0.06, 2.4);
     const QRectF pill = r.adjusted(border * 0.5, border * 0.5, -border * 0.5, -border * 0.5);
     const qreal rad = pill.height() * 0.5;
-    p->setPen(roundPen(alt ? edge : edge, alt ? border * 1.4 : border));
-    p->setBrush(alt ? QColor(0xFF, 0xD0, 0x00) : bg);
+    p->setPen(roundPen(edge, alt ? border * 1.4 : border));
+    p->setBrush(alt ? darkPulseFill(bg) : bg);
     p->drawRoundedRect(pill, rad, rad);
 
     const qreal pad = qMax<qreal>(2.0, pill.height() * 0.13);
@@ -450,7 +450,7 @@ void paintInOut(ShapeContext &ctx)
         }
         font.setPixelSize(px);
         p->setFont(font);
-        p->setPen(alt ? QColor(0x11, 0x11, 0x11) : fg);
+        p->setPen(alt ? QColor(255, 255, 255) : fg);
         p->drawText(textRect, Qt::AlignCenter, text);
         p->restore();
     }
@@ -484,13 +484,13 @@ void paintInterlock(ShapeContext &ctx)
     p->drawPath(path);
     if (ctx.blinkAlt()) {
         p->setPen(roundPen(pos, qMax<qreal>(2.0, w * 1.4)));
-        p->setBrush(QColor(0xFF, 0xE0, 0x33));
+        p->setBrush(darkPulseFill(pos));
     } else {
         p->setPen(roundPen(ink, w * 0.7));
         p->setBrush(pos);
     }
     p->drawRoundedRect(body, body.width() * 0.12, body.width() * 0.12);
-    const QColor hole = ctx.blinkAlt() ? QColor(0x11, 0x11, 0x11) : ui::SymbolColors::ink(!ctx.onDark());
+    const QColor hole = ctx.blinkAlt() ? QColor(0xE8, 0xEE, 0xF4) : ui::SymbolColors::ink(!ctx.onDark());
     p->setPen(Qt::NoPen);
     p->setBrush(hole);
     const QPointF keyhole = at(body, 0.5, 0.42);

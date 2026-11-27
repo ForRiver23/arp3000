@@ -226,18 +226,19 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
         const bool blinkAlt = m_runtime && m_hasDisplay && m_display.blink && !m_flashOn;
         const QColor alarmFill(0xD6, 0x1F, 0x1F);
         const QColor alarmEdge(0xFF, 0x5A, 0x5A);
-        const QColor pulseFill(0xFF, 0xD0, 0x00);
-        const QColor pulseEdge(0xFF, 0x2A, 0x2A);
+        const QColor reverseFill(0x38, 0x06, 0x06);
+        const QColor reverseEdge(0xFF, 0x3B, 0x3B);
+        const QColor baseInk = style.textColor.isValid() ? style.textColor : ink;
         painter->save();
         if (alarm) {
-            // 越限闪烁双相高对比（sld-style 第 4 节）：亮相红底白字 ↔ 脉冲相明黄底红框黑字。
-            painter->setBrush(blinkAlt ? pulseFill : alarmFill);
-            painter->setPen(QPen(blinkAlt ? pulseEdge : alarmEdge,
+            // 越限反显闪烁（sld-style 第 4 节）：亮相红底白字 ↔ 暗相深红底亮红框亮红字（不串黄）。
+            painter->setBrush(blinkAlt ? reverseFill : alarmFill);
+            painter->setPen(QPen(blinkAlt ? reverseEdge : alarmEdge,
                                  qMax<qreal>(style.lineWidth, blinkAlt ? 1.8 : 1.4)));
             painter->drawRoundedRect(r, 2.0, 2.0);
         } else if (blinkAlt) {
-            painter->setBrush(pulseFill);
-            painter->setPen(QPen(pulseEdge, qMax<qreal>(style.lineWidth, 1.8)));
+            painter->setBrush(baseInk.darker(320));
+            painter->setPen(QPen(baseInk, qMax<qreal>(style.lineWidth, 1.8)));
             painter->drawRoundedRect(r, 2.0, 2.0);
         } else if (style.lineWidth > 0.0 || (style.filled && style.fillColor.isValid())) {
             if (style.lineWidth <= 0.0) {
@@ -251,10 +252,13 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
         if (!text.isEmpty()) {
             QFont font = textFont();
             const bool interrupted = m_runtime && m_hasDisplay && m_display.interrupted;
-            QColor textColor = style.textColor.isValid() ? style.textColor : ink;
-            if (alarm || blinkAlt) {
+            QColor textColor = baseInk;
+            if (alarm) {
                 font.setBold(true);
-                textColor = blinkAlt ? QColor(0x11, 0x11, 0x11) : QColor(255, 255, 255);
+                textColor = blinkAlt ? QColor(0xFF, 0x66, 0x66) : QColor(255, 255, 255);
+            } else if (blinkAlt) {
+                font.setBold(true);
+                textColor = QColor(255, 255, 255);
             } else if (interrupted) {
                 textColor = arp::ui::StatusColors::foreground(arp::ui::StatusTone::CommBreak, true);
             }

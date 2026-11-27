@@ -1997,7 +1997,20 @@ void checkBlinkAndWidgets() {
                softLbl->nameRect().height() < busLbl->nameRect().height(),
            QStringLiteral("软压板与投退压板按普通元件 14pt 右置标注，不再误判为母线"));
 
-    // 断路器、光字牌、远方就地、遥控按钮、遥测显示的双相渲染对比（非透明消失）。
+    // 断路器、光字牌、远方就地、遥控按钮、遥测显示的同色明暗/反显双相闪烁对比（一色一义，绝不串黄）。
+    const auto hasYellowPixels = [](const QImage &img) {
+        int count = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor c = img.pixelColor(x, y);
+                if (c.red() > 200 && c.green() > 170 && c.blue() < 80) {
+                    ++count;
+                }
+            }
+        }
+        return count > 0;
+    };
+
     DisplayState cbSt;
     cbSt.elementId = QStringLiteral("cb");
     cbSt.position = SwitchPosition::Closed;
@@ -2007,7 +2020,8 @@ void checkBlinkAndWidgets() {
     const QImage cbBright = renderNode(scene, QStringLiteral("cb"));
     scene.setFlashPhase(false);
     const QImage cbAlt = renderNode(scene, QStringLiteral("cb"));
-    expect(cbBright != cbAlt, QStringLiteral("断路器闪烁亮相实心与暗相空心轮廓不同"));
+    expect(cbBright != cbAlt && !hasYellowPixels(cbAlt),
+           QStringLiteral("断路器同色明暗实心闪：两相明显区分且不串黄"));
 
     DisplayState tileSt;
     tileSt.elementId = QStringLiteral("tile");
@@ -2018,7 +2032,8 @@ void checkBlinkAndWidgets() {
     const QImage tileBright = renderNode(scene, QStringLiteral("tile"));
     scene.setFlashPhase(false);
     const QImage tileAlt = renderNode(scene, QStringLiteral("tile"));
-    expect(tileBright != tileAlt, QStringLiteral("光字牌动作闪烁亮相红底白字与暗相黑底红框不同"));
+    expect(tileBright != tileAlt && !hasYellowPixels(tileAlt),
+           QStringLiteral("光字牌动作同色明暗闪：亮红底白字↔深红底红框白字且不串黄"));
 
     DisplayState rlSt;
     rlSt.elementId = QStringLiteral("rl");
@@ -2053,9 +2068,11 @@ void checkBlinkAndWidgets() {
     scene.applyDisplayState(ycSt);
     scene.setFlashPhase(true);
     const QImage ycAlarm = renderNode(scene, QStringLiteral("yc6001"));
-    expect(ycNorm != ycAlarm && ycLbl != nullptr &&
+    scene.setFlashPhase(false);
+    const QImage ycAlt = renderNode(scene, QStringLiteral("yc6001"));
+    expect(ycNorm != ycAlarm && ycAlarm != ycAlt && !hasYellowPixels(ycAlt) && ycLbl != nullptr &&
                qAbs(ycLbl->boundingRect().height() - ycLblBefore.height()) < 0.5,
-           QStringLiteral("遥测显示元件窗内直出实时值与越限状态，标注不再重复画值"));
+           QStringLiteral("遥测显示元件越限红白反显闪（不串黄），标注不再重复画值"));
 }
 
 int main(int argc, char **argv)

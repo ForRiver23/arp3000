@@ -35,8 +35,8 @@ void paintBreaker(ShapeContext &ctx, bool handcart)
         ctx.fillRect(50 - half, top, half * 2, bottom - top, pos);
         ctx.rect(50 - half, top, half * 2, bottom - top, pos);
     } else if (solid && ctx.blinkAlt()) {
-        // 闪烁脉冲相：实心明黄高亮 + 状态色粗边框（绝不镂空成黑框，保留分合色相且与空心分闸区分）。
-        ctx.fillRect(50 - half, top, half * 2, bottom - top, QColor(0xFF, 0xE0, 0x33));
+        // 闪烁暗相（一色一义、同色明暗实心闪）：深同色实心底 + 亮状态色粗边框，不镂空成黑框，不串黄。
+        ctx.fillRect(50 - half, top, half * 2, bottom - top, darkPulseFill(pos));
         ctx.rect(50 - half, top, half * 2, bottom - top, pos, 2.2);
     } else {
         ctx.rect(50 - half, top, half * 2, bottom - top, pos);
@@ -60,8 +60,8 @@ void paintDisconnector(ShapeContext &ctx)
     ctx.line(38, 36, 62, 36, ink);
     ctx.line(50, 71, 50, 100, ink);
     ctx.circle(50, 68, 3, ink);
-    const QColor bladeColor = ctx.blinkAlt() ? QColor(0xFF, 0xE0, 0x33) : pos;
-    const qreal bladeWidth = ctx.blinkAlt() ? 2.0 : 1.2;
+    const QColor bladeColor = ctx.blinkAlt() ? pos.darker(240) : pos;
+    const qreal bladeWidth = ctx.blinkAlt() ? 1.4 : 1.2;
     if (ctx.state() == SymbolState::Open) {
         ctx.line(50, 68, 66, 40, bladeColor, bladeWidth);
     } else {
@@ -77,8 +77,8 @@ void paintEarthingSwitch(ShapeContext &ctx)
     ctx.line(50, 0, 50, 36, ink);
     ctx.line(38, 36, 62, 36, ink);
     ctx.circle(50, 68, 3, ink);
-    const QColor bladeColor = ctx.blinkAlt() ? QColor(0xFF, 0xE0, 0x33) : pos;
-    const qreal bladeWidth = ctx.blinkAlt() ? 2.0 : 1.2;
+    const QColor bladeColor = ctx.blinkAlt() ? pos.darker(240) : pos;
+    const qreal bladeWidth = ctx.blinkAlt() ? 1.4 : 1.2;
     if (ctx.state() == SymbolState::Open) {
         ctx.line(50, 68, 66, 40, bladeColor, bladeWidth);
     } else {

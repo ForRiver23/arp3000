@@ -5,6 +5,7 @@
 #include "arp/symbols/symbol_renderer.h"
 #include "symbol_shape_context.h"
 
+#include <QColor>
 #include <QRectF>
 
 class QPainter;
@@ -12,6 +13,17 @@ class QPainter;
 namespace arp {
 namespace symbols {
 namespace detail {
+
+// 同色暗相底色（国内变电站 SCADA「一色一义、不串黄」规范）：
+// 将状态色压暗为深色实心底（约 1/3 明度，例如 #FF0000 -> #550000、#00FF00 -> #005500），
+// 在纯黑画布上既保持明显明暗跳变，又绝不镂空混同黑底、绝不串色成黄。
+inline QColor darkPulseFill(const QColor &color)
+{
+    if (!color.isValid()) {
+        return QColor(0x38, 0x38, 0x38);
+    }
+    return color.darker(300);
+}
 
 // 一次设备、新能源、一次补充。voltageKv 只对母线生效。
 void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);

@@ -558,7 +558,7 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
     if (policyColors && display_.fillColor.isValid()) {
         if (blinkAlt) {
             painter->setPen(QPen(display_.fillColor, 2.2));
-            painter->setBrush(QColor(0xFF, 0xD0, 0x00));
+            painter->setBrush(display_.fillColor.darker(300));
         } else {
             painter->setPen(Qt::NoPen);
             painter->setBrush(display_.fillColor);

@@ -310,7 +310,7 @@ void NameLabelItem::paintValue(QPainter *painter) {
         return;
     }
     // 遥测值（sld-runtime 第 5 节、sld-style 第 4 节）：白字；通讯中断时是 ***；
-    // 越限时亮相红底白字 ↔ 脉冲相明黄底红框黑字，体实不镂空。
+    // 越限时亮相红底白字 ↔ 暗相深红底亮红框亮红字（经典反显闪，一色一义不串黄）。
     const DisplayState &display = m_node->displayState();
     const bool blinkAlt = m_node->isBlinking() && !m_node->flashOn();
     QFont font = nameLabelFont(NameLabel(), false);
@@ -319,11 +319,11 @@ void NameLabelItem::paintValue(QPainter *painter) {
         painter->setFont(font);
         const qreal width = QFontMetricsF(font).horizontalAdvance(display.text) + kValuePad * 2.0;
         const QRectF box(m_valueRect.left(), m_valueRect.top(), width, m_valueRect.height());
-        const QColor border = blinkAlt ? QColor(0xFF, 0x2A, 0x2A) : QColor(0xFF, 0x5A, 0x5A);
+        const QColor border = blinkAlt ? QColor(0xFF, 0x3B, 0x3B) : QColor(0xFF, 0x5A, 0x5A);
         painter->setPen(QPen(border, blinkAlt ? 1.8 : 1.4));
-        painter->setBrush(blinkAlt ? QColor(0xFF, 0xD0, 0x00) : QColor(0xD6, 0x1F, 0x1F));
+        painter->setBrush(blinkAlt ? QColor(0x38, 0x06, 0x06) : QColor(0xD6, 0x1F, 0x1F));
         painter->drawRoundedRect(box, 2.0, 2.0);
-        painter->setPen(blinkAlt ? QColor(0x11, 0x11, 0x11) : QColor(255, 255, 255));
+        painter->setPen(blinkAlt ? QColor(0xFF, 0x66, 0x66) : QColor(255, 255, 255));
     } else {
         painter->setFont(font);
         painter->setPen(QColor(255, 255, 255));
@@ -348,7 +348,7 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         if (onTile()) {
             // 光字牌（sld-style 第 4、12 节）：
             // 亮相：正常绿/检修黄/中断白底用黑字；动作红/不定品红底用粗白字（高对比可读）。
-            // 脉冲相：牌面为实心明黄底 + 粗状态色框，文字用粗深黑字（两相均清晰）。
+            // 暗相：牌面为同色深实心底 + 亮状态色粗内框，文字用粗亮白字（一色一义、两相清晰）。
             QFont font = shownFont();
             const bool blinkAlt = m_runtime && m_node->isBlinking() && !m_node->flashOn();
             const bool hasDisplay = m_runtime && m_node->hasDisplayState();
@@ -364,7 +364,7 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
                                                      : arp::ui::SymbolColors::ink(false);
             if (blinkAlt) {
                 font.setBold(true);
-                tileInk = QColor(0x11, 0x11, 0x11);
+                tileInk = QColor(255, 255, 255);
             } else if (!m_label.color.isValid() && (alarmRed || indet)) {
                 font.setBold(true);
                 tileInk = QColor(255, 255, 255);
