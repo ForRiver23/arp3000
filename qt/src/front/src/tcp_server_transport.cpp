@@ -1,6 +1,7 @@
 #include "arp/front/tcp_server_transport.h"
 
 #include <QtNetwork/QHostAddress>
+#include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
 
@@ -15,6 +16,8 @@ TcpServerTransport::TcpServerTransport(QObject* parent)
       m_bindAddress(),
       m_allowedPeers()
 {
+    // 厂站监听端口直接绑定本机网卡，不受系统代理配置干扰。
+    m_server->setProxy(QNetworkProxy::NoProxy);
     connect(m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
 }
 

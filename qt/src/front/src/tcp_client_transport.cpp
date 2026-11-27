@@ -1,8 +1,9 @@
 #include "arp/front/tcp_client_transport.h"
 
-#include <QtNetwork/QTcpSocket>
-
 #include "arp/protocol/port_link.h"
+
+#include <QtNetwork/QNetworkProxy>
+#include <QtNetwork/QTcpSocket>
 
 namespace arp {
 namespace front {
@@ -26,6 +27,8 @@ TcpClientTransport::TcpClientTransport(QObject* parent)
       m_wanted(false),
       m_opened(false)
 {
+    // 厂站工业规约直连现场装置，不走操作系统 HTTP/SOCKS 代理。
+    m_socket->setProxy(QNetworkProxy::NoProxy);
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
     m_connectTimer.setSingleShot(true);

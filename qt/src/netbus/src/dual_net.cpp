@@ -256,6 +256,11 @@ bool DualNetPath::busPlaneUp(BusKind bus, NetPlane plane) const {
     return candidate != 0 && candidate->enabled && !candidate->fault;
 }
 
+bool DualNetPath::isPinned(BusKind bus, NetPlane plane) const {
+    const Link* candidate = linkAt(bus, plane);
+    return candidate != 0 && candidate->pinned;
+}
+
 bool DualNetPath::linkUp(BusKind bus) const {
     if (bus == kBusManagement) {
         return true;
@@ -263,12 +268,20 @@ bool DualNetPath::linkUp(BusKind bus) const {
     return busPlaneUp(bus, kNetA) || busPlaneUp(bus, kNetB);
 }
 
-void DualNetPath::sendMask(BusKind bus, bool* useA, bool* useB) const {
+void DualNetPath::sendMask(BusKind bus, bool* useA, bool* useB, bool highPriority) const {
     if (useA == 0 || useB == 0) {
         return;
     }
     *useA = busPlaneUp(bus, kNetA) && outboundUp(bus, kNetA);
     *useB = busPlaneUp(bus, kNetB) && outboundUp(bus, kNetB);
+    if (highPriority && !(*useA) && !(*useB)) {
+        // 全部平面因收不到对端保活而故障（例如单向防火墙阻断）时，高优先级心跳仍经
+        // 未被人工钉住且出站连通的平面继续发给对端，避免单向阻断演变为双向静默双主。
+        const Link* a = linkAt(bus, kNetA);
+        const Link* b = linkAt(bus, kNetB);
+        *useA = (a != 0 && a->enabled && !a->pinned && a->outUp);
+        *useB = (b != 0 && b->enabled && !b->pinned && b->outUp);
+    }
 }
 
 bool DualNetPath::tryRecover(Link* candidate) {

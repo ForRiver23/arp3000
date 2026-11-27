@@ -361,6 +361,66 @@ void runKeepaliveScenario() {
            utf8("保活切网后不再经 A 平面写出"));
 }
 
+// 第 5b 项：全平面单向静默（如单向防火墙只阻断回程）时，普通报文停发，高优先级心跳仍经
+// 未钉住的出站健康链路送达对端；人工钉住故障后高优先级也停发。
+void runOneWayPriorityScenario() {
+    const QHostAddress host(QHostAddress::LocalHost);
+    QTcpServer silentTcp;
+    QUdpSocket silentUdp;
+    expect(silentTcp.listen(host, static_cast<quint16>(port(6))) &&
+               silentUdp.bind(host, static_cast<quint16>(port(6))),
+           utf8("单向回归：静默回程端口就绪"));
+
+    netbus::NetBus receiver;
+    netbus::NetBus sender;
+    registerNames(receiver);
+    registerNames(sender);
+    expect(receiver.setLayout(netbus::kNetLayoutSingleA) &&
+               sender.setLayout(netbus::kNetLayoutSingleA),
+           utf8("单向回归：双端均设为单 A 平面（全平面仅此一条）"));
+
+    netbus::TransportParams rxCfg;
+    rxCfg.planes[0] = plane(port(4), port(6));
+    rxCfg.heartbeatMs = kHeartbeatMs;
+    netbus::TransportParams txCfg;
+    txCfg.planes[0] = plane(port(5), port(4));
+    txCfg.heartbeatMs = kHeartbeatMs;
+
+    expect(receiver.startTransport(rxCfg) && sender.startTransport(txCfg),
+           utf8("单向回归：单向拓扑启动（sender->receiver 通，receiver->silent 断回程）"));
+    expect(waitUntil([&]() {
+        return sender.transportConnected(netbus::kBusTcp, netbus::kNetA) &&
+               receiver.transportConnected(netbus::kBusTcp, netbus::kNetA);
+    }, 4000), utf8("单向回归：出站 TCP 套接字已建连"));
+
+    expect(waitUntil([&]() {
+        return !sender.planeUp(netbus::kBusTcp, netbus::kNetA) &&
+               !sender.planeUp(netbus::kBusUdp, netbus::kNetA);
+    }, 4000), utf8("单向回归：收不到回程保活，sender 全平面均判故障"));
+
+    const netbus::NodeEndpoint ep = netbus::NodeEndpoint::fieldNamePlaceholder();
+    expect(!sender.send(rtdbName(), calcName(), netbus::kBusTcp, ep, QByteArray("norm-tcp")) &&
+               !sender.send(rtdbName(), calcName(), netbus::kBusUdp, ep, QByteArray("norm-udp")),
+           utf8("单向回归：全平面保活故障时普通业务报文停发"));
+
+    expect(sender.sendPriority(rtdbName(), calcName(), netbus::kBusTcp, ep, QByteArray("hb-tcp")) &&
+               sender.sendPriority(rtdbName(), calcName(), netbus::kBusUdp, ep, QByteArray("hb-udp")),
+           utf8("单向回归：全平面保活故障时高优先级心跳允许借未钉住出站链路探测发送"));
+
+    QList<QByteArray> tcpGot;
+    QList<QByteArray> udpGot;
+    expect(waitUntil([&]() {
+        drain(receiver, netbus::kBusTcp, calcName(), &tcpGot);
+        drain(receiver, netbus::kBusUdp, calcName(), &udpGot);
+        return tcpGot.contains(QByteArray("hb-tcp")) && udpGot.contains(QByteArray("hb-udp"));
+    }, 3000), utf8("单向回归：对端成功收到经健康单向链路发来的 TCP/UDP 高优先级心跳"));
+
+    sender.failNet(netbus::kNetA);
+    expect(!sender.sendPriority(rtdbName(), calcName(), netbus::kBusTcp, ep, QByteArray("hb-pin")) &&
+               !sender.sendPriority(rtdbName(), calcName(), netbus::kBusUdp, ep, QByteArray("hb-pin")),
+           utf8("单向回归：人工钉住故障后高优先级报文同样不再发送"));
+}
+
 // 安全防护：未授权对端 IP 被拒绝，异常大缓冲（超 256 KB 未成帧）被断开。
 void runSecurityScenario() {
     netbus::NetBus restricted;
@@ -671,6 +731,9 @@ int main(int argc, char** argv) {
     }
     if (!overBudget()) {
         runCrossProcessScenario();
+    }
+    if (!overBudget()) {
+        runOneWayPriorityScenario();
     }
     if (overBudget()) {
         say(stderr, ascii(kProgramName) + utf8(": 超过 30 秒总时限，后续项目未完成"));

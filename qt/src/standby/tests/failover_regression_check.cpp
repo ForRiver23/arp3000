@@ -105,22 +105,25 @@ struct NodeStatus {
 NodeStatus readStatus(const QString &path)
 {
     NodeStatus out;
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return out;
+    // Windows 上对端进程 QSaveFile::commit() 替换文件的瞬间 open 可能短暂遇到共享冲突，重试几次避开瞬态竞争。
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly)) {
+            const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
+            if (doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                out.valid = true;
+                out.role = obj.value(QStringLiteral("role")).toInt();
+                out.peerRole = obj.value(QStringLiteral("peerRole")).toInt();
+                out.started = obj.value(QStringLiteral("started")).toBool();
+                out.bidirectional = obj.value(QStringLiteral("bidirectional")).toBool(true);
+                out.witnessReachable = obj.value(QStringLiteral("witnessReachable")).toBool(true);
+                out.epoch = static_cast<qint64>(obj.value(QStringLiteral("epoch")).toDouble());
+                return out;
+            }
+        }
+        QThread::msleep(5);
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll());
-    if (!doc.isObject()) {
-        return out;
-    }
-    const QJsonObject obj = doc.object();
-    out.valid = true;
-    out.role = obj.value(QStringLiteral("role")).toInt();
-    out.peerRole = obj.value(QStringLiteral("peerRole")).toInt();
-    out.started = obj.value(QStringLiteral("started")).toBool();
-    out.bidirectional = obj.value(QStringLiteral("bidirectional")).toBool(true);
-    out.witnessReachable = obj.value(QStringLiteral("witnessReachable")).toBool(true);
-    out.epoch = static_cast<qint64>(obj.value(QStringLiteral("epoch")).toDouble());
     return out;
 }
 

@@ -1,6 +1,7 @@
 #include "clickhouse_http.h"
 
 #include <QElapsedTimer>
+#include <QNetworkProxy>
 #include <QTcpSocket>
 #include <QUrl>
 
@@ -299,6 +300,7 @@ bool clickHousePost(const ClickHouseEndpoint &endpoint, const QString &query,
     clock.start();
     const QString where = QStringLiteral("%1:%2").arg(endpoint.host).arg(endpoint.port);
     QTcpSocket socket;
+    socket.setProxy(QNetworkProxy::NoProxy);
     socket.connectToHost(endpoint.host, endpoint.port);
     if (!socket.waitForConnected(totalTimeoutMs)) {
         setError(error, QStringLiteral("连不上 ClickHouse %1：%2").arg(where, socket.errorString()),

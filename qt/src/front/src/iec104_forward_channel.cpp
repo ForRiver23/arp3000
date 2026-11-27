@@ -11,6 +11,7 @@
 #include <QtCore/QHash>
 #include <QtCore/QPointer>
 #include <QtNetwork/QHostAddress>
+#include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QTcpSocket>
 
 #include <cmath>
@@ -78,6 +79,7 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
       m_reconnectTimer(),
       m_nextPushMs(0)
 {
+    m_server.setProxy(QNetworkProxy::NoProxy);
     m_scanTimer.setInterval(kScanMs);
     connect(&m_scanTimer, SIGNAL(timeout()), this, SLOT(onScanTimer()));
     connect(&m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
@@ -295,6 +297,7 @@ void Iec104ForwardChannel::onReconnectTimer()
         return;
     }
     m_connecting = new QTcpSocket(this);
+    m_connecting->setProxy(QNetworkProxy::NoProxy);
     connect(m_connecting, SIGNAL(connected()), this, SLOT(onClientConnected()));
     connect(m_connecting, SIGNAL(error(QAbstractSocket::SocketError)), this, SLOT(onClientError()));
     m_connecting->connectToHost(m_config.port.net.PARANETADDR,

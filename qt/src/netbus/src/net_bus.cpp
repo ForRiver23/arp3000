@@ -365,7 +365,7 @@ public:
         const quint64 sequence = ++nextSeq[busSlot];
         bool useA = false;
         bool useB = false;
-        dual.sendMask(kind, &useA, &useB);
+        dual.sendMask(kind, &useA, &useB, highPriority);
         const bool use[2] = {useA, useB};
         const bool sameThread = (transportThread == 0 || QThread::currentThread() == transportThread);
         bool sent = false;
@@ -410,9 +410,11 @@ public:
         if (frame.heartbeat) {
             return;
         }
-        // 故障/人工切网/出站未通的平面禁止把数据帧写进 DedupWindow 或收件箱，
-        // 防止故障平面抢先污染去重窗口而把健康平面后到的合法副本吞掉。
-        if (!dual.busPlaneUp(kind, plane)) {
+        // 若该总线仍有其他健康平面，或本平面被人工切网钉住，则禁止本平面写入去重窗与收件箱，
+        // 防止故障平面抢先污染去重窗口而把健康平面后到的合法副本吞掉；
+        // 若双平面均因出站受阻而无健康平面（例如单向阻断），允许非人工钉住的入站帧继续上交，
+        // 以便上层主备心跳持续识别单向链路并主动降备防脑裂。
+        if (!dual.busPlaneUp(kind, plane) && (dual.linkUp(kind) || dual.isPinned(kind, plane))) {
             return;
         }
         counters[busSlot][planeSlot].received += 1;

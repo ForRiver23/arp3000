@@ -36,9 +36,10 @@ public:
     bool recoverPlane(NetPlane plane);
 
     bool busPlaneUp(BusKind bus, NetPlane plane) const;
+    bool isPinned(BusKind bus, NetPlane plane) const;
     bool linkUp(BusKind bus) const;
-    // 发送掩码：逻辑可用且套接字已连通。接收只看逻辑可用，排队报文不因套接字状态丢失。
-    void sendMask(BusKind bus, bool* useA, bool* useB) const;
+    // 发送掩码：逻辑可用且套接字已连通；高优先级帧在全部平面因保活超时故障时可借未钉住且出站连通的平面探测发送。
+    void sendMask(BusKind bus, bool* useA, bool* useB, bool highPriority = false) const;
     DualNetStatus status() const;
     bool agrees() const;
 
