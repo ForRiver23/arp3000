@@ -1928,6 +1928,136 @@ void checkAnnunciatorText() {
     }
 }
 
+/* 电力 SCADA 双相闪烁、软压板字号对齐、远方就地、遥控实际状态与遥测显示实时值。 */
+void checkBlinkAndWidgets() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const QString layer = data.layers().first().id;
+
+    auto addEl = [&](const QString &id, arp::symbols::SymbolKind kind, const QString &label,
+                     qreal x, qreal y, qreal w, qreal h) {
+        CanvasElement e;
+        e.id = id;
+        e.layerId = layer;
+        e.graId = kind;
+        e.label = label;
+        e.x = x;
+        e.y = y;
+        e.width = w;
+        e.height = h;
+        data.elements().append(e);
+    };
+    addEl(QStringLiteral("soft"), arp::symbols::SymbolKindSoftStrap, QStringLiteral("保护软压板"), 40, 40, 0.0, 0.0);
+    addEl(QStringLiteral("inout"), arp::symbols::SymbolKindInOut, QStringLiteral("投退压板"), 40, 120, 0.0, 0.0);
+    addEl(QStringLiteral("bus"), arp::symbols::SymbolKindBusbar, QStringLiteral("35kV母线"), 40, 200, 0.0, 0.0);
+    addEl(QStringLiteral("cb"), arp::symbols::SymbolKindBreaker, QStringLiteral("844"), 40, 280, 0.0, 0.0);
+    addEl(QStringLiteral("tile"), arp::symbols::SymbolKindAnnunciatorPanel, QStringLiteral("线路保护"), 160, 280, 110, 44);
+    addEl(QStringLiteral("rl"), arp::symbols::SymbolKindRemoteLocal, QStringLiteral("远方就地"), 320, 280, 0.0, 0.0);
+    addEl(QStringLiteral("yk"), arp::symbols::SymbolKindRemoteControl, QStringLiteral("844遥控"), 440, 280, 0.0, 0.0);
+    addEl(QStringLiteral("yc6001"), arp::symbols::SymbolKindAnalogDisplay, QStringLiteral("Ia"), 560, 280, 0.0, 0.0);
+
+    PointBinding ykBind;
+    ykBind.elementId = QStringLiteral("yk");
+    ykBind.tableKind = PointTableKind::RtControl;
+    ykBind.signalId = 7001;
+    data.setBinding(ykBind);
+
+    PointBinding ycBind;
+    ycBind.elementId = QStringLiteral("yc6001");
+    ycBind.tableKind = PointTableKind::RtAnalog;
+    ycBind.signalId = 5001;
+    data.setBinding(ycBind);
+
+    RuntimeCatalog catalog;
+    catalog.linkedControlByYx.insert(4001, 7001);
+    catalog.linkedDigitalByCtrl.insert(7001, 4001);
+    const QList<ElementBinding> compiled = compileBindings(data, catalog);
+    bool ykMapped = false;
+    for (int i = 0; i < compiled.size(); ++i) {
+        if (compiled.at(i).elementId == QStringLiteral("yk")) {
+            ykMapped = compiled.at(i).kind == RuntimeKind::Switch && compiled.at(i).closedPointId == 4001;
+        }
+    }
+    expect(ykMapped, QStringLiteral("遥控按钮按 LINKCTRLID 关联开关遥信显示实际合分状态"));
+
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDarkCanvas(true);
+    scene.setDocument(&document);
+
+    // 软压板与投入退出不按母线算（字号 14pt 非粗体，摆在图元右侧而非上方）。
+    NameLabelItem *softLbl = scene.nameLabelOf(QStringLiteral("soft"));
+    NameLabelItem *inoutLbl = scene.nameLabelOf(QStringLiteral("inout"));
+    NameLabelItem *busLbl = scene.nameLabelOf(QStringLiteral("bus"));
+    expect(softLbl != nullptr && inoutLbl != nullptr && busLbl != nullptr &&
+               softLbl->pos().x() > softLbl->node()->sceneSymbolRect().right() &&
+               inoutLbl->pos().x() > inoutLbl->node()->sceneSymbolRect().right() &&
+               busLbl->pos().y() < busLbl->node()->sceneSymbolRect().top() &&
+               softLbl->nameRect().height() < busLbl->nameRect().height(),
+           QStringLiteral("软压板与投退压板按普通元件 14pt 右置标注，不再误判为母线"));
+
+    // 断路器、光字牌、远方就地、遥控按钮、遥测显示的双相渲染对比（非透明消失）。
+    DisplayState cbSt;
+    cbSt.elementId = QStringLiteral("cb");
+    cbSt.position = SwitchPosition::Closed;
+    cbSt.blink = true;
+    scene.applyDisplayState(cbSt);
+    scene.setFlashPhase(true);
+    const QImage cbBright = renderNode(scene, QStringLiteral("cb"));
+    scene.setFlashPhase(false);
+    const QImage cbAlt = renderNode(scene, QStringLiteral("cb"));
+    expect(cbBright != cbAlt, QStringLiteral("断路器闪烁亮相实心与暗相空心轮廓不同"));
+
+    DisplayState tileSt;
+    tileSt.elementId = QStringLiteral("tile");
+    tileSt.position = SwitchPosition::Closed;
+    tileSt.blink = true;
+    scene.applyDisplayState(tileSt);
+    scene.setFlashPhase(true);
+    const QImage tileBright = renderNode(scene, QStringLiteral("tile"));
+    scene.setFlashPhase(false);
+    const QImage tileAlt = renderNode(scene, QStringLiteral("tile"));
+    expect(tileBright != tileAlt, QStringLiteral("光字牌动作闪烁亮相红底白字与暗相黑底红框不同"));
+
+    DisplayState rlSt;
+    rlSt.elementId = QStringLiteral("rl");
+    rlSt.position = SwitchPosition::Closed;
+    scene.applyDisplayState(rlSt);
+    const QImage rlRemote = renderNode(scene, QStringLiteral("rl"));
+    rlSt.position = SwitchPosition::Open;
+    scene.applyDisplayState(rlSt);
+    const QImage rlLocal = renderNode(scene, QStringLiteral("rl"));
+    expect(rlRemote != rlLocal, QStringLiteral("远方就地元件远方态与就地态高对比区分"));
+
+    DisplayState ykSt;
+    ykSt.elementId = QStringLiteral("yk");
+    ykSt.position = SwitchPosition::Closed;
+    scene.applyDisplayState(ykSt);
+    const QImage ykClosed = renderNode(scene, QStringLiteral("yk"));
+    ykSt.position = SwitchPosition::Open;
+    scene.applyDisplayState(ykSt);
+    const QImage ykOpen = renderNode(scene, QStringLiteral("yk"));
+    expect(ykClosed != ykOpen, QStringLiteral("遥控按钮运行态仅显示实际合/分状态"));
+
+    NameLabelItem *ycLbl = scene.nameLabelOf(QStringLiteral("yc6001"));
+    const QRectF ycLblBefore = ycLbl != nullptr ? ycLbl->boundingRect() : QRectF();
+    DisplayState ycSt;
+    ycSt.elementId = QStringLiteral("yc6001");
+    ycSt.text = QStringLiteral("38.5");
+    scene.applyDisplayState(ycSt);
+    const QImage ycNorm = renderNode(scene, QStringLiteral("yc6001"));
+    ycSt.text = QStringLiteral("68.0");
+    ycSt.overLimit = true;
+    ycSt.blink = true;
+    scene.applyDisplayState(ycSt);
+    scene.setFlashPhase(true);
+    const QImage ycAlarm = renderNode(scene, QStringLiteral("yc6001"));
+    expect(ycNorm != ycAlarm && ycLbl != nullptr &&
+               qAbs(ycLbl->boundingRect().height() - ycLblBefore.height()) < 0.5,
+           QStringLiteral("遥测显示元件窗内直出实时值与越限状态，标注不再重复画值"));
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -1955,6 +2085,7 @@ int main(int argc, char **argv)
     checkSignalTables();
     checkTableFallback();
     checkAnnunciatorText();
+    checkBlinkAndWidgets();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

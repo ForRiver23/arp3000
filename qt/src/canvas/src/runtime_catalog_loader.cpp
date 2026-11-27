@@ -30,6 +30,9 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
         catalog.digitalPlaces.insert(row.row.YXSIGNALID, place);
         if (!row.isNull(QStringLiteral("LINKCTRLID")) && row.row.LINKCTRLID > 0) {
             catalog.linkedControlByYx.insert(row.row.YXSIGNALID, row.row.LINKCTRLID);
+            if (!catalog.linkedDigitalByCtrl.contains(row.row.LINKCTRLID)) {
+                catalog.linkedDigitalByCtrl.insert(row.row.LINKCTRLID, row.row.YXSIGNALID);
+            }
         }
         /* ALARMSIGNALTYPE 可空；空值不进告警的三个页签。 */
         if (!row.isNull(QStringLiteral("ALARMSIGNALTYPE"))) {
@@ -54,6 +57,10 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
         place.siteId = row.row.SITEID;
         place.bayId = row.row.BAYID;
         catalog.analogPlaces.insert(row.row.YCSIGNALID, place);
+        if (!row.isNull(QStringLiteral("LINKCTRLID")) && row.row.LINKCTRLID > 0 &&
+            !catalog.linkedAnalogByCtrl.contains(row.row.LINKCTRLID)) {
+            catalog.linkedAnalogByCtrl.insert(row.row.LINKCTRLID, row.row.YCSIGNALID);
+        }
     }
     for (int i = 0; i < snapshot.controls.size(); ++i) {
         const arp::RTCONTROL &control = snapshot.controls.at(i).row;

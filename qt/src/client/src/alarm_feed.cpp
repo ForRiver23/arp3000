@@ -3,13 +3,20 @@
 #include "arp/realtime/live_data_source.h"
 #include "arp/db/database.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QStringList>
 #include <QtGlobal>
 
 namespace arp {
 namespace client {
 
 namespace {
+
+QString trFeed(const char *text)
+{
+    return QCoreApplication::translate("arp::client::DbAlarmFeed", text);
+}
 
 /* 事件 id = 表内游标 * 10 + 表标记，各表的 id 互不重叠。 */
 const qint64 kCosTag = 1;
@@ -29,7 +36,7 @@ qint64 longOf(const DbValue &value)
 
 QString textOf(const DbValue &value)
 {
-    return value.isNull() ? QString() : value.text();
+    return value.isNull() ? QString() : value.text().trimmed();
 }
 
 QDateTime timeOf(const DbValue &value, qint64 msec)
@@ -65,9 +72,43 @@ bool queryAfter(arp::db::Database *db, const QString &sql, qint64 cursor, QList<
     return db->queryRows(sql, QList<DbParam>() << DbParam::integerParam(cursor), rows, &error);
 }
 
+QString joinNonEmpty(const QStringList &parts)
+{
+    QStringList kept;
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString item = parts.at(i).trimmed();
+        if (!item.isEmpty()) {
+            kept << item;
+        }
+    }
+    return kept.join(QLatin1Char(' '));
+}
+
 QString spaced(const QString &a, const QString &b)
 {
-    return a + QStringLiteral(" ") + b;
+    return joinNonEmpty(QStringList() << a << b);
+}
+
+QString breakLimitTypeText(qint64 type, bool recovered)
+{
+    if (recovered) {
+        return trFeed("越限复归");
+    }
+    switch (type) {
+    case 1:
+        return trFeed("越上限");
+    case 2:
+        return trFeed("越下限");
+    case 3:
+        return trFeed("越上上限");
+    case 4:
+        return trFeed("越下下限");
+    case 5:
+        return trFeed("变化越限");
+    default:
+        break;
+    }
+    return trFeed("越限");
 }
 
 } // namespace
@@ -98,6 +139,7 @@ DbAlarmFeed::DbAlarmFeed(arp::db::Database *db, const QHash<qint64, int> &signal
     : m_db(db),
       m_signalTypes(signalTypeByYx),
       m_ackSource(ackSource),
+      m_catalogLoaded(false),
       m_lastCos(0),
       m_lastSoe(0),
       m_lastBreakLimit(0),
@@ -115,12 +157,99 @@ void DbAlarmFeed::setSignalTypes(const QHash<qint64, int> &signalTypeByYx)
     m_signalTypes = signalTypeByYx;
 }
 
+void DbAlarmFeed::reloadCatalog()
+{
+    m_catalogLoaded = false;
+    m_siteNames.clear();
+    m_bayNames.clear();
+    m_siteByBay.clear();
+    m_yxPlaces.clear();
+    m_ycPlaces.clear();
+    m_ctrlPlaces.clear();
+    ensureCatalogLoaded();
+}
+
+void DbAlarmFeed::ensureCatalogLoaded()
+{
+    if (m_catalogLoaded || m_db == nullptr || !m_db->isOpen()) {
+        return;
+    }
+    m_catalogLoaded = true;
+    QList<DbRow> rows;
+    QString error;
+    if (m_db->queryRows(QStringLiteral("SELECT \"SITEID\", \"SITENAME\" FROM \"CFGSITE\""),
+                        QList<DbParam>(), &rows, &error)) {
+        for (int i = 0; i < rows.size(); ++i) {
+            if (rows.at(i).size() >= 2 && !rows.at(i).at(0).isNull()) {
+                m_siteNames.insert(longOf(rows.at(i).at(0)), textOf(rows.at(i).at(1)));
+            }
+        }
+    }
+    rows.clear();
+    if (m_db->queryRows(
+            QStringLiteral("SELECT \"BAYID\", \"BAYNAME\", \"SITEID\" FROM \"CFGBAY\""),
+            QList<DbParam>(), &rows, &error)) {
+        for (int i = 0; i < rows.size(); ++i) {
+            if (rows.at(i).size() >= 3 && !rows.at(i).at(0).isNull()) {
+                const qint64 bayId = longOf(rows.at(i).at(0));
+                m_bayNames.insert(bayId, textOf(rows.at(i).at(1)));
+                m_siteByBay.insert(bayId, longOf(rows.at(i).at(2)));
+            }
+        }
+    }
+    auto loadPlaces = [this](const QString &sql, QHash<qint64, PlaceRef> *target) {
+        QList<DbRow> list;
+        QString err;
+        if (!m_db->queryRows(sql, QList<DbParam>(), &list, &err)) {
+            return;
+        }
+        for (int i = 0; i < list.size(); ++i) {
+            if (list.at(i).size() >= 3 && !list.at(i).at(0).isNull()) {
+                PlaceRef ref;
+                ref.siteId = longOf(list.at(i).at(1));
+                ref.bayId = longOf(list.at(i).at(2));
+                target->insert(longOf(list.at(i).at(0)), ref);
+            }
+        }
+    };
+    loadPlaces(
+        QStringLiteral("SELECT \"YXSIGNALID\", \"SITEID\", \"BAYID\" FROM \"RTDIGITAL\""),
+        &m_yxPlaces);
+    loadPlaces(
+        QStringLiteral("SELECT \"YCSIGNALID\", \"SITEID\", \"BAYID\" FROM \"RTANALOG\""),
+        &m_ycPlaces);
+    loadPlaces(
+        QStringLiteral("SELECT \"CTRLSIGNALID\", \"SITEID\", \"BAYID\" FROM \"RTCONTROL\""),
+        &m_ctrlPlaces);
+}
+
+void DbAlarmFeed::resolvePlace(qint64 siteId, qint64 bayId, const PlaceRef &fallback,
+                               QString *siteName, QString *bayName) const
+{
+    const qint64 resolvedBay = bayId > 0 ? bayId : fallback.bayId;
+    qint64 resolvedSite = siteId > 0 ? siteId : fallback.siteId;
+    if (resolvedSite <= 0 && resolvedBay > 0) {
+        resolvedSite = m_siteByBay.value(resolvedBay, 0);
+    }
+    if (bayName->isEmpty() && resolvedBay > 0) {
+        *bayName = m_bayNames.value(resolvedBay);
+    }
+    if (siteName->isEmpty()) {
+        if (resolvedSite > 0) {
+            *siteName = m_siteNames.value(resolvedSite);
+        } else if (m_siteNames.size() == 1) {
+            *siteName = m_siteNames.constBegin().value();
+        }
+    }
+}
+
 QList<AlarmEvent> DbAlarmFeed::poll()
 {
     QList<AlarmEvent> out;
     if (m_db == nullptr || !m_db->isOpen()) {
         return out;
     }
+    ensureCatalogLoaded();
     pollCos(&out);
     pollSoe(&out);
     pollBreakLimit(&out);
@@ -138,8 +267,8 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
     if (!queryAfter(m_db,
                     QStringLiteral("SELECT \"LOCALID\", \"YXID\", \"YXNAME\", \"OLDVALUE\", "
                                    "\"NEWVALUE\", \"STARTTIME\", \"MSEC\", \"SITENAME\", "
-                                   "\"BAYNAME\" FROM \"HTCOSLOG\" WHERE \"LOCALID\" > ? "
-                                   "ORDER BY \"LOCALID\""),
+                                   "\"BAYNAME\", \"SITEID\", \"BAYID\" FROM \"HTCOSLOG\" "
+                                   "WHERE \"LOCALID\" > ? ORDER BY \"LOCALID\""),
                     m_lastCos, &rows)) {
         return;
     }
@@ -151,8 +280,11 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
         const QDateTime time = timeOf(row.at(5), longOf(row.at(6)));
         const QString text = spaced(textOf(row.at(2)), textOf(row.at(3)) + QStringLiteral(" -> ")
                                                        + textOf(row.at(4)));
+        QString site = textOf(row.at(7));
+        QString bay = textOf(row.at(8));
+        resolvePlace(longOf(row.at(9)), longOf(row.at(10)), m_yxPlaces.value(yxId), &site, &bay);
         AlarmEvent event =
-            makeEvent(localId, kCosTag, time, textOf(row.at(7)), textOf(row.at(8)), text,
+            makeEvent(localId, kCosTag, time, site, bay, text,
                       categoryOfCos(hasType, hasType ? m_signalTypes.value(yxId) : 0));
         event.signalId = yxId;
         out->append(event);
@@ -169,18 +301,23 @@ void DbAlarmFeed::pollSoe(QList<AlarmEvent> *out)
     QList<DbRow> rows;
     if (!queryAfter(m_db,
                     QStringLiteral("SELECT \"LOCALID\", \"YXID\", \"YXNAME\", \"EVENTNAME\", "
-                                   "\"STARTTIME\", \"STARTMS\", \"SITENAME\", \"BAYNAME\" "
-                                   "FROM \"HTSOELOG\" WHERE \"LOCALID\" > ? ORDER BY \"LOCALID\""),
+                                   "\"STARTTIME\", \"STARTMS\", \"SITENAME\", \"BAYNAME\", "
+                                   "\"SITEID\", \"BAYID\" FROM \"HTSOELOG\" "
+                                   "WHERE \"LOCALID\" > ? ORDER BY \"LOCALID\""),
                     m_lastSoe, &rows)) {
         return;
     }
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         const qint64 localId = longOf(row.at(0));
+        const qint64 yxId = longOf(row.at(1));
+        QString site = textOf(row.at(6));
+        QString bay = textOf(row.at(7));
+        resolvePlace(longOf(row.at(8)), longOf(row.at(9)), m_yxPlaces.value(yxId), &site, &bay);
         AlarmEvent event = makeEvent(
-            localId, kSoeTag, timeOf(row.at(4), longOf(row.at(5))), textOf(row.at(6)),
-            textOf(row.at(7)), spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::Soe);
-        event.signalId = longOf(row.at(1));
+            localId, kSoeTag, timeOf(row.at(4), longOf(row.at(5))), site, bay,
+            spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::Soe);
+        event.signalId = yxId;
         out->append(event);
         m_lastSoe = qMax(m_lastSoe, localId);
     }
@@ -191,7 +328,9 @@ void DbAlarmFeed::pollBreakLimit(QList<AlarmEvent> *out)
     QList<DbRow> rows;
     if (!queryAfter(m_db,
                     QStringLiteral("SELECT \"LOCALID\", \"SIGNALID\", \"SIGNALNAME\", "
-                                   "\"EVENTNAME\", \"STARTTIME\", \"SITENAME\", \"BAYNAME\" "
+                                   "\"EVENTNAME\", \"STARTTIME\", \"SITENAME\", \"BAYNAME\", "
+                                   "\"SITEID\", \"BAYID\", \"BREAKLIMITTYPE\", \"BREAKVALUE\", "
+                                   "\"LIMITVALUE\", \"RECOVERD\", \"RECOVERVALUE\" "
                                    "FROM \"HTBREAKLIMITLOG\" WHERE \"LOCALID\" > ? "
                                    "ORDER BY \"LOCALID\""),
                     m_lastBreakLimit, &rows)) {
@@ -200,9 +339,25 @@ void DbAlarmFeed::pollBreakLimit(QList<AlarmEvent> *out)
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         const qint64 localId = longOf(row.at(0));
-        out->append(makeEvent(localId, kBreakLimitTag, timeOf(row.at(4), 0), textOf(row.at(5)),
-                              textOf(row.at(6)), spaced(textOf(row.at(2)), textOf(row.at(3))),
-                              AlarmCategory::OverLimit));
+        const qint64 signalId = longOf(row.at(1));
+        const QString sigName = textOf(row.at(2));
+        QString eventText = textOf(row.at(3));
+        if (eventText.isEmpty()) {
+            const bool recovered = longOf(row.at(12)) != 0;
+            const QString typeText = breakLimitTypeText(longOf(row.at(9)), recovered);
+            const QString valText = recovered ? textOf(row.at(13)) : textOf(row.at(10));
+            const QString limText = textOf(row.at(11));
+            if (!recovered && !valText.isEmpty() && !limText.isEmpty()) {
+                eventText = trFeed("%1 %2（限值 %3）").arg(typeText, valText, limText);
+            } else {
+                eventText = spaced(typeText, valText);
+            }
+        }
+        QString site = textOf(row.at(5));
+        QString bay = textOf(row.at(6));
+        resolvePlace(longOf(row.at(7)), longOf(row.at(8)), m_ycPlaces.value(signalId), &site, &bay);
+        out->append(makeEvent(localId, kBreakLimitTag, timeOf(row.at(4), 0), site, bay,
+                              spaced(sigName, eventText), AlarmCategory::OverLimit));
         m_lastBreakLimit = qMax(m_lastBreakLimit, localId);
     }
 }
@@ -211,7 +366,8 @@ void DbAlarmFeed::pollOperation(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT \"LOCALID\", \"CTRLSIGNAME\", \"OPERATIONMSG\", "
+                    QStringLiteral("SELECT \"LOCALID\", \"CTRLSIGID\", \"CTRLTYPE\", "
+                                   "\"CTRLSIGNAME\", \"OPERATIONMSG\", \"OPERATIONRESULT\", "
                                    "\"STARTTIME\", \"SITENAME\", \"BAYNAME\" "
                                    "FROM \"HTOPERATIONLOG\" WHERE \"LOCALID\" > ? "
                                    "ORDER BY \"LOCALID\""),
@@ -221,8 +377,27 @@ void DbAlarmFeed::pollOperation(QList<AlarmEvent> *out)
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         const qint64 localId = longOf(row.at(0));
-        out->append(makeEvent(localId, kOperationTag, timeOf(row.at(3), 0), textOf(row.at(4)),
-                              textOf(row.at(5)), spaced(textOf(row.at(1)), textOf(row.at(2))),
+        const qint64 ctrlSigId = longOf(row.at(1));
+        const qint64 ctrlType = longOf(row.at(2));
+        PlaceRef place;
+        if (ctrlType == 101) {
+            place = m_ycPlaces.value(ctrlSigId);
+        } else if (ctrlType == 102) {
+            place = m_yxPlaces.value(ctrlSigId);
+        } else {
+            place = m_ctrlPlaces.value(ctrlSigId);
+            if (place.siteId == 0 && place.bayId == 0) {
+                place = m_yxPlaces.contains(ctrlSigId) ? m_yxPlaces.value(ctrlSigId)
+                                                       : m_ycPlaces.value(ctrlSigId);
+            }
+        }
+        QString site = textOf(row.at(7));
+        QString bay = textOf(row.at(8));
+        resolvePlace(0, 0, place, &site, &bay);
+        const QString text =
+            joinNonEmpty(QStringList() << textOf(row.at(3)) << textOf(row.at(4))
+                                       << textOf(row.at(5)));
+        out->append(makeEvent(localId, kOperationTag, timeOf(row.at(6), 0), site, bay, text,
                               AlarmCategory::Operation));
         m_lastOperation = qMax(m_lastOperation, localId);
     }
@@ -242,9 +417,12 @@ void DbAlarmFeed::pollProtection(QList<AlarmEvent> *out)
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         const qint64 localId = longOf(row.at(0));
+        QString site = textOf(row.at(1));
+        QString bay = textOf(row.at(2));
+        resolvePlace(0, 0, PlaceRef(), &site, &bay);
         out->append(makeEvent(localId, kProtectionTag, timeOf(row.at(4), longOf(row.at(5))),
-                              textOf(row.at(1)), textOf(row.at(2)),
-                              spaced(textOf(row.at(3)), textOf(row.at(6))), AlarmCategory::Protection));
+                              site, bay, spaced(textOf(row.at(3)), textOf(row.at(6))),
+                              AlarmCategory::Protection));
         m_lastProtection = qMax(m_lastProtection, localId);
     }
 }
@@ -253,17 +431,20 @@ void DbAlarmFeed::pollVqc(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT \"LOCALID\", \"SITENAME\", \"ACTDEVICENAME\", "
-                                   "\"ACTRESULT\", \"ACTTIME\" FROM \"HTVQCLOG\" "
-                                   "WHERE \"LOCALID\" > ? ORDER BY \"LOCALID\""),
+                    QStringLiteral("SELECT \"LOCALID\", \"SITENAME\", \"SITEID\", "
+                                   "\"ACTDEVICENAME\", \"ACTRESULT\", \"ACTTIME\" "
+                                   "FROM \"HTVQCLOG\" WHERE \"LOCALID\" > ? ORDER BY \"LOCALID\""),
                     m_lastVqc, &rows)) {
         return;
     }
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         const qint64 localId = longOf(row.at(0));
-        out->append(makeEvent(localId, kVqcTag, timeOf(row.at(4), 0), textOf(row.at(1)), QString(),
-                              spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::Vqc));
+        QString site = textOf(row.at(1));
+        QString bay;
+        resolvePlace(longOf(row.at(2)), 0, PlaceRef(), &site, &bay);
+        out->append(makeEvent(localId, kVqcTag, timeOf(row.at(5), 0), site, bay,
+                              spaced(textOf(row.at(3)), textOf(row.at(4))), AlarmCategory::Vqc));
         m_lastVqc = qMax(m_lastVqc, localId);
     }
 }
@@ -281,7 +462,10 @@ void DbAlarmFeed::pollSysError(QList<AlarmEvent> *out)
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         const qint64 localId = longOf(row.at(0));
-        out->append(makeEvent(localId, kSysErrorTag, timeOf(row.at(4), 0), textOf(row.at(1)), QString(),
+        QString site = textOf(row.at(1));
+        QString bay;
+        resolvePlace(0, 0, PlaceRef(), &site, &bay);
+        out->append(makeEvent(localId, kSysErrorTag, timeOf(row.at(4), 0), site, bay,
                               spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::SystemComm));
         m_lastSysError = qMax(m_lastSysError, localId);
     }
@@ -292,29 +476,35 @@ void DbAlarmFeed::pollTickets(QList<AlarmEvent> *out)
     /* 操作票用 ID 作游标：执行中的票进「五防」，完成的票（带执行结果）同样进「五防」。 */
     QList<DbRow> rows;
     if (queryAfter(m_db,
-                   QStringLiteral("SELECT \"ID\", \"WFEXECUTETICKETNAME\", \"SITEID\", "
+                   QStringLiteral("SELECT \"ID\", \"WFEXECUTETICKETNAME\", \"SITEID\", \"BAYID\", "
                                   "\"RUNMODE\", \"STARTTIME\" FROM \"WFEXECUTETICKET\" "
                                   "WHERE \"ID\" > ? ORDER BY \"ID\""),
                    m_lastExecTicket, &rows)) {
         for (int i = 0; i < rows.size(); ++i) {
             const DbRow &row = rows.at(i);
             const qint64 id = longOf(row.at(0));
-            out->append(makeEvent(id, kExecTicketTag, timeOf(row.at(4), 0), QString(), QString(),
-                                  spaced(textOf(row.at(1)), textOf(row.at(3))), AlarmCategory::Wufang));
+            QString site;
+            QString bay;
+            resolvePlace(longOf(row.at(2)), longOf(row.at(3)), PlaceRef(), &site, &bay);
+            out->append(makeEvent(id, kExecTicketTag, timeOf(row.at(5), 0), site, bay,
+                                  spaced(textOf(row.at(1)), textOf(row.at(4))), AlarmCategory::Wufang));
             m_lastExecTicket = qMax(m_lastExecTicket, id);
         }
     }
     rows.clear();
     if (queryAfter(m_db,
-                   QStringLiteral("SELECT \"ID\", \"WFHISTORYTICKETNAME\", \"SITEID\", "
+                   QStringLiteral("SELECT \"ID\", \"WFHISTORYTICKETNAME\", \"SITEID\", \"BAYID\", "
                                   "\"RUNMODE\", \"STARTTIME\" FROM \"WFHISTORYTICKET\" "
                                   "WHERE \"ID\" > ? ORDER BY \"ID\""),
                    m_lastHistTicket, &rows)) {
         for (int i = 0; i < rows.size(); ++i) {
             const DbRow &row = rows.at(i);
             const qint64 id = longOf(row.at(0));
-            out->append(makeEvent(id, kHistTicketTag, timeOf(row.at(4), 0), QString(), QString(),
-                                  spaced(textOf(row.at(1)), textOf(row.at(3))), AlarmCategory::Wufang));
+            QString site;
+            QString bay;
+            resolvePlace(longOf(row.at(2)), longOf(row.at(3)), PlaceRef(), &site, &bay);
+            out->append(makeEvent(id, kHistTicketTag, timeOf(row.at(5), 0), site, bay,
+                                  spaced(textOf(row.at(1)), textOf(row.at(4))), AlarmCategory::Wufang));
             m_lastHistTicket = qMax(m_lastHistTicket, id);
         }
     }

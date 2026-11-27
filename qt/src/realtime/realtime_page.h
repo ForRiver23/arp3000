@@ -48,9 +48,11 @@ public:
     // settings 为空时用缺省的 QSettings（组织 arp3000，应用 realtime）；自检传入临时文件。
     explicit RealtimePage(QWidget *parent = 0, QSettings *settings = 0);
 
-    // 全部页数（七）；前 tableTabCount() 页（六）是表页，最后一页是对点。
+    // 全部页数：默认六张运行表；调试阶段开启 setPointCheckVisible(true) 后在末尾显示第七页「对点」。
     int tabCount() const;
     int tableTabCount() const;
+    bool pointCheckVisible() const;
+    void setPointCheckVisible(bool visible);
     PointCheckModel *pointCheck() const;
     void setCurrentTab(int index);
     int currentTab() const;
@@ -159,6 +161,8 @@ private:
     // 已读到的越限记录的最大 LOCALID。
     qint64 lastBreakLimitId_;
     QString source_;
+    QWidget *checkPage_;
+    bool pointCheckVisible_;
     PointCheckModel *check_;
     QSortFilterProxyModel *checkProxy_;
     QTableView *checkView_;

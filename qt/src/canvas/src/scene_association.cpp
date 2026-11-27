@@ -16,10 +16,11 @@ namespace {
 
 bool isSwitchKind(qint64 graId)
 {
-    // 横向图元按竖向的那种认。
+    // 横向图元按竖向的那种认；手车开关同样属于开关类。
     const arp::symbols::SymbolKind base = arp::symbols::SymbolKindTable::baseKind(graId);
     return base == arp::symbols::SymbolKindBreaker || base == arp::symbols::SymbolKindDisconnector
-           || base == arp::symbols::SymbolKindEarthingSwitch;
+           || base == arp::symbols::SymbolKindEarthingSwitch
+           || base == arp::symbols::SymbolKindHandcart;
 }
 
 /* 运行状态类点（节点、装置、系统参数）不带装置号。 */

@@ -17,10 +17,10 @@ QString trProfile(const char *text) {
 }
 
 bool isSwitch(qint64 graId) {
-    // 横向图元按竖向的那种认。
+    // 横向图元按竖向的那种认；手车开关同样是开关类一次设备。
     const symbols::SymbolKind base = symbols::SymbolKindTable::baseKind(graId);
     return base == symbols::SymbolKindBreaker || base == symbols::SymbolKindDisconnector ||
-           base == symbols::SymbolKindEarthingSwitch;
+           base == symbols::SymbolKindEarthingSwitch || base == symbols::SymbolKindHandcart;
 }
 
 bool isTransformer(qint64 graId) {

@@ -64,6 +64,8 @@ public:
 
     // 暂停时新事件只进待插队列并计数，恢复后补入。
     void addEvent(AlarmEvent event);
+    /* 清空全部事件（接入真实配置库事件流前清掉离线的合成样例）。 */
+    void clear();
     void setPaused(bool paused);
     bool paused() const { return m_paused; }
     int pendingCount() const { return m_pending.size(); }

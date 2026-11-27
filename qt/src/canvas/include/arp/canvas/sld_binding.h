@@ -80,6 +80,9 @@ struct RuntimeCatalog {
     QHash<qint64, QString> setNames;
     QHash<qint64, QString> analogUnits;
     QHash<qint64, qint64> linkedControlByYx;
+    /* 反向映射：由遥控/遥调点号查关联的状态遥信（RTDIGITAL.LINKCTRLID）与回读遥测（RTANALOG.LINKCTRLID）。 */
+    QHash<qint64, qint64> linkedDigitalByCtrl;
+    QHash<qint64, qint64> linkedAnalogByCtrl;
     QHash<qint64, SignalPlace> digitalPlaces;
     QHash<qint64, SignalPlace> analogPlaces;
     QHash<qint64, EquipPlace> equips;

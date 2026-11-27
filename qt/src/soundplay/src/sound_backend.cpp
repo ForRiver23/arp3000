@@ -8,6 +8,8 @@ namespace soundplay {
 
 SoundBackend::~SoundBackend() {}
 
+void SoundBackend::setVolume(int volumePercent) { Q_UNUSED(volumePercent); }
+
 QString NullBackend::name() const { return QStringLiteral("none"); }
 
 bool NullBackend::start(const SoundClip &clip, QString *error) {
@@ -18,7 +20,7 @@ bool NullBackend::start(const SoundClip &clip, QString *error) {
 
 void NullBackend::stop() {}
 
-RecordingBackend::RecordingBackend(const QString &file) : m_file(file) {}
+RecordingBackend::RecordingBackend(const QString &file) : m_file(file), m_volume(100) {}
 
 QString RecordingBackend::name() const { return QStringLiteral("record"); }
 
@@ -30,7 +32,17 @@ bool RecordingBackend::start(const SoundClip &clip, QString *error) {
 
 void RecordingBackend::stop() { record(QStringLiteral("stop")); }
 
+void RecordingBackend::setVolume(int volumePercent) {
+    const int clamped = qBound(0, volumePercent, 100);
+    if (m_volume != clamped) {
+        m_volume = clamped;
+        record(QStringLiteral("volume %1").arg(clamped));
+    }
+}
+
 QStringList RecordingBackend::events() const { return m_events; }
+
+int RecordingBackend::volume() const { return m_volume; }
 
 int RecordingBackend::startCount() const {
     int count = 0;

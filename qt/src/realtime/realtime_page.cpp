@@ -221,6 +221,8 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
       fromDb_(false),
       catalogFailed_(false),
       lastBreakLimitId_(realtime::kNoBreakLimit),
+      checkPage_(0),
+      pointCheckVisible_(false),
       check_(0),
       checkProxy_(0),
       checkView_(0),
@@ -282,7 +284,9 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
     tabs_->addTab(makePlainTab(3), tr(tableSpecAt(3).tabTitle));
     tabs_->addTab(makeCalculationTab(4), tr(tableSpecAt(4).tabTitle));
     tabs_->addTab(makePlainTab(5), tr(tableSpecAt(5).tabTitle));
-    tabs_->addTab(makeCheckTab(), tr("对点"));
+    // 对点属于调试阶段功能，默认不对普通运行用户开放；由调试工具入口调用 setPointCheckVisible(true) 启用。
+    checkPage_ = makeCheckTab();
+    checkPage_->hide();
 
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setContentsMargins(kMargin, kMargin, kMargin, kMargin);
@@ -427,6 +431,31 @@ int RealtimePage::tabCount() const
 int RealtimePage::tableTabCount() const
 {
     return tab_.size();
+}
+
+bool RealtimePage::pointCheckVisible() const
+{
+    return pointCheckVisible_;
+}
+
+void RealtimePage::setPointCheckVisible(bool visible)
+{
+    if (pointCheckVisible_ == visible) {
+        return;
+    }
+    pointCheckVisible_ = visible;
+    if (checkPage_ == 0) {
+        return;
+    }
+    const int idx = tabs_->indexOf(checkPage_);
+    if (visible && idx < 0) {
+        tabs_->addTab(checkPage_, tr("对点"));
+        checkPage_->show();
+        fitColumns(checkView_);
+    } else if (!visible && idx >= 0) {
+        tabs_->removeTab(idx);
+        checkPage_->hide();
+    }
 }
 
 PointCheckModel *RealtimePage::pointCheck() const
@@ -998,9 +1027,9 @@ RealtimeWindow::RealtimeWindow(QWidget *parent, QSettings *settings)
     filter->setClearButtonEnabled(true);
     filter->setMinimumWidth(filter->fontMetrics().averageCharWidth() * 30);
     bar->addWidget(filter);
-    // 筛选词作用于全部页签：换页后仍按同一个词过滤。
+    // 筛选词作用于全部页签（含调试对点页）：换页后仍按同一个词过滤。
     connect(filter, &QLineEdit::textChanged, this, [this](const QString &text) {
-        for (int index = 0; index < page_->tabCount(); ++index) {
+        for (int index = 0; index <= page_->tableTabCount(); ++index) {
             page_->setFilter(index, text);
         }
     });

@@ -213,14 +213,16 @@ public:
     bool openControl(const QString &elementId);
     /* 「应用功能 → 操作票」。返回操作票窗口。 */
     TicketWindow *openTickets();
-    /* 「应用功能 → 历史查询」，也由告警窗「历史查询」打开。返回历史查询窗口。 */
+    /* 「应用功能 → 历史与曲线查询」，也由告警窗「历史查询」打开。返回合并后的窗口（内含采样值、事件、曲线查询）。 */
     arp::history::HistoryWindow *openHistory();
     /* 告警窗「历史查询」：打开事件页，按告警窗的分类勾类别、选级别（history_link.h）。 */
     void openHistoryFor(AlarmCategory category);
     /* 历史查询双击事件：在主接线图上框出绑到这个点的图元；没有图元用到时在历史查询里说明。 */
     void locateFromHistory(int pointKind, qint64 pointId);
-    /* 「应用功能 → 曲线查询」，也由历史查询「转到曲线」、主接线图遥测图元右键「曲线」打开。 */
+    /* 打开合并的「历史与曲线查询」窗口并切到「曲线查询」页签。 */
     arp::trend::TrendWindow *openTrend();
+    /* 「调试工具 → 调试对点」：仅维护人员可用，打开独立的对点调试窗。 */
+    bool openPointCheck();
     /* 刷新当前运行画面里的历史曲线和统计图（从 HTDAYSTORE_DATA 取数；now 无效时取当前时刻）。 */
     void refreshHistoryCharts(const QDateTime &now = QDateTime());
 
@@ -235,6 +237,7 @@ private slots:
     void onLoginRequested();
     void onLaunchStudio();
     void onOpenRealtime();
+    void onOpenPointCheck();
     void onShowSld();
     void onShowAlarms();
     void onOpenReport();
@@ -312,6 +315,7 @@ private:
     AlarmWindow *m_alarms;
     arp::ui::LoginDialog *m_login;
     arp::RealtimeWindow *m_realtime;
+    arp::RealtimeWindow *m_pointCheckWindow;
     QWidget *m_reportWindow;
     QWidget *m_protocolWindow;
     QWidget *m_historyWindow;

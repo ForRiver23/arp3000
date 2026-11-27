@@ -49,6 +49,8 @@ public:
     QList<AlarmEvent> poll() override;
     /* 在线改了配置后换上新的遥信告警类型（RTDIGITAL.ALARMSIGNALTYPE 的映射）；已读到的位置不动。 */
     void setSignalTypes(const QHash<qint64, int> &signalTypeByYx);
+    /* 重新从配置库装入厂站/间隔名称及点表归属（补全事件表里未冗余写入的 SITENAME、BAYNAME）。 */
+    void reloadCatalog();
 
     /* 确认一条 COS：写确认队列。eventId 是 poll 给出的事件 id；非 COS 或未知返回 false。 */
     bool acknowledgeCos(qint64 eventId, const QString &person);
@@ -60,6 +62,15 @@ private:
         qint64 yxId;
         qint64 timeTag;
     };
+
+    struct PlaceRef {
+        qint64 siteId = 0;
+        qint64 bayId = 0;
+    };
+
+    void ensureCatalogLoaded();
+    void resolvePlace(qint64 siteId, qint64 bayId, const PlaceRef &fallback,
+                      QString *siteName, QString *bayName) const;
 
     void pollCos(QList<AlarmEvent> *out);
     void pollSoe(QList<AlarmEvent> *out);
@@ -73,6 +84,13 @@ private:
     arp::db::Database *m_db;
     QHash<qint64, int> m_signalTypes;
     arp::realtime::LiveDataSource *m_ackSource;
+    bool m_catalogLoaded;
+    QHash<qint64, QString> m_siteNames;
+    QHash<qint64, QString> m_bayNames;
+    QHash<qint64, qint64> m_siteByBay;
+    QHash<qint64, PlaceRef> m_yxPlaces;
+    QHash<qint64, PlaceRef> m_ycPlaces;
+    QHash<qint64, PlaceRef> m_ctrlPlaces;
     qint64 m_lastCos;
     qint64 m_lastSoe;
     qint64 m_lastBreakLimit;

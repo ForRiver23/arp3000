@@ -13,6 +13,7 @@ SoundPlayer::SoundPlayer(SoundBackend *backend, QObject *parent)
       m_played(0),
       m_gapMs(400),
       m_fixedMs(0),
+      m_volume(100),
       m_playing(false),
       m_muted(false),
       m_backendFailed(false) {
@@ -41,6 +42,8 @@ void SoundPlayer::setLogger(const std::function<void(const QString &)> &logger) 
 bool SoundPlayer::isPlaying() const { return m_playing; }
 
 bool SoundPlayer::isMuted() const { return m_muted; }
+
+int SoundPlayer::volume() const { return m_volume; }
 
 SoundLevel SoundPlayer::level() const { return m_level; }
 
@@ -79,6 +82,10 @@ void SoundPlayer::execute(const SoundCommand &command) {
                 halt();
             }
             return;
+        case SoundCommand::Volume:
+            m_volume = qBound(0, command.volumePercent, 100);
+            m_backend->setVolume(m_volume);
+            return;
         case SoundCommand::Ping:
         case SoundCommand::Invalid:
             return;
@@ -86,6 +93,7 @@ void SoundPlayer::execute(const SoundCommand &command) {
 }
 
 void SoundPlayer::startOnce() {
+    m_backend->setVolume(m_volume);
     QString error;
     if (!m_backend->start(m_clip, &error)) {
         // 没有声卡时同一个原因只记一次，照常按时长排，有了声卡（比如热插拔）下一遍就响。

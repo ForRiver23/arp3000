@@ -12,6 +12,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSlider>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -19,7 +20,7 @@ namespace arp {
 namespace client {
 
 AlarmSettingsDialog::AlarmSettingsDialog(const AlarmSoundSettings &settings, QWidget *parent)
-    : QDialog(parent), m_settings(settings) {
+    : QDialog(parent), m_settings(settings), m_volumeSlider(nullptr), m_volumeLabel(nullptr) {
     setObjectName(QStringLiteral("alarm.settings"));
     setWindowTitle(tr("告警声音与弹出"));
     setModal(true);
@@ -85,9 +86,39 @@ AlarmSettingsDialog::AlarmSettingsDialog(const AlarmSoundSettings &settings, QWi
         m_rows.append(row);
     }
     grid->setColumnStretch(3, 1);
+
+    // 告警音量调节与试听（接入系统音频后在界面与系统音量合成器均可调）。
+    QHBoxLayout *volRow = new QHBoxLayout;
+    volRow->setSpacing(gap * 2);
+    QLabel *volTitle = new QLabel(tr("告警音量："), this);
+    arp::ui::TextRoles::apply(volTitle, arp::ui::TextRole::Title);
+    m_volumeSlider = new QSlider(Qt::Horizontal, this);
+    m_volumeSlider->setObjectName(QStringLiteral("alarm.settings.volume"));
+    m_volumeSlider->setRange(0, 100);
+    m_volumeSlider->setSingleStep(5);
+    m_volumeSlider->setPageStep(10);
+    m_volumeSlider->setValue(settings.volume());
+    m_volumeLabel = new QLabel(QStringLiteral("%1%").arg(settings.volume()), this);
+    m_volumeLabel->setObjectName(QStringLiteral("alarm.settings.volumeLabel"));
+    m_volumeLabel->setMinimumWidth(m_volumeLabel->fontMetrics().horizontalAdvance(QStringLiteral("100%")) + gap);
+    m_volumeLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    QPushButton *testBtn = new QPushButton(tr("试听"), this);
+    testBtn->setObjectName(QStringLiteral("alarm.settings.test"));
+    connect(m_volumeSlider, &QSlider::valueChanged, this, [this](int value) {
+        m_volumeLabel->setText(QStringLiteral("%1%").arg(value));
+        emit volumePreviewRequested(value);
+    });
+    connect(testBtn, &QPushButton::clicked, this, [this]() {
+        emit testSoundRequested(m_volumeSlider->value());
+    });
+    volRow->addWidget(volTitle);
+    volRow->addWidget(m_volumeSlider, 1);
+    volRow->addWidget(m_volumeLabel);
+    volRow->addWidget(testBtn);
+
     arp::ui::WrapLabel *hint =
         new arp::ui::WrapLabel(tr("确认告警（在告警窗确认，或点画面上的图元确认）后停止闪烁和响声。"
-                                  "多级告警同时存在时按最高一级响。"
+                                  "多级告警同时存在时按最高一级响；告警音量支持界面与系统音量合成器调节。"
                                   "设置只存在本机。"),
                                this);
     arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
@@ -101,6 +132,7 @@ AlarmSettingsDialog::AlarmSettingsDialog(const AlarmSoundSettings &settings, QWi
     root->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     root->setSpacing(gap * 3);
     root->addLayout(grid);
+    root->addLayout(volRow);
     root->addWidget(hint);
     root->addWidget(buttons);
 }
@@ -115,6 +147,9 @@ AlarmSoundSettings AlarmSettingsDialog::settings() const {
         setting.repeat = row.repeat->value();
         setting.popup = row.popup->isChecked();
         result.setLevel(row.level, setting);
+    }
+    if (m_volumeSlider != nullptr) {
+        result.setVolume(m_volumeSlider->value());
     }
     return result;
 }

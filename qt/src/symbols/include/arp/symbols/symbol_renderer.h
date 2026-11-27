@@ -34,8 +34,11 @@ struct SymbolLook
           tagged(false),
           lineScale(1.0),
           lineStyle(1),
+          fontPointSize(0),
           bold(false),
-          italic(false)
+          italic(false),
+          blinkAlt(false),
+          overLimit(false)
     {
         windings[0] = WindingNone;
         windings[1] = WindingNone;
@@ -72,10 +75,11 @@ struct SymbolLook
     // （用户 2026-11-17「线宽线形需要能够配置」）。只用于一次设备和新能源这类线条图元；仪表类图元不变。
     qreal lineScale;
     int lineStyle;
-    // 图元里写的字（光字牌、信号灯的信号描述，双网元件的名称和型号，动态元件的读数）的字体、粗体、
-    // 斜体，取画面里图元样式的这几项（格式工具栏、右键「文字样式…」改的就是它们）；字体为空用界面字体。
-    // 字号仍按图元大小自动定。
+    // 图元里写的字（光字牌、信号灯的信号描述，双网元件的名称和型号，动态元件的读数）的字体、字号、粗体、
+    // 斜体，取画面里图元样式的这几项（格式工具栏、右键「文字样式…」改的就是它们）；字体为空用界面字体，
+    // fontPointSize 为 0 时按图元大小自动定。
     QString fontFamily;
+    int fontPointSize;
     bool bold;
     bool italic;
     // 变压器各侧绕组的接线方式（WindingConnection）：0 高压侧、1 中压侧（三绕组）、2 低压侧。
@@ -93,6 +97,11 @@ struct SymbolLook
     bool gaugeHasAux;
     // 风机叶片的转角（度），运行画面按出力转动。
     qreal animAngle;
+    // 闪烁交替相位（true 为暗相/反相）：开关画空心轮廓、信号灯画亮环、光字牌画黑底反色框，
+    // 不再用低透明度让图元在纯黑画布上消失（docs/ui/sld-style.md 第 4 节）。
+    bool blinkAlt;
+    // 遥测越限标记：遥测显示（6001）、遥调（6003）在数码管窗内以醒目告警红反色与闪烁提示。
+    bool overLimit;
 };
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。

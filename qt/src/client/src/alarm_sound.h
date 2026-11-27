@@ -46,6 +46,7 @@ public:
 
     static LevelSetting defaults(SoundLevel level);
     static QList<SoundLevel> levels();
+    static const int kDefaultVolume = 80;
     /* <程序目录>/../conf/alarm_sound.ini。 */
     static QString defaultPath();
 
@@ -53,6 +54,9 @@ public:
     void setLevel(SoundLevel level, const LevelSetting &setting);
     bool muted() const;
     void setMuted(bool muted);
+    /* 告警音量百分比（0..100，缺省 80）。 */
+    int volume() const;
+    void setVolume(int percent);
 
     /* 文件不存在时保留缺省值，返回 true；读坏的项按缺省。 */
     bool load(const QString &path);
@@ -61,6 +65,7 @@ public:
 private:
     LevelSetting m_levels[4];
     bool m_muted;
+    int m_volume;
 };
 
 /* 声音命令的去处：程序里是发给 arp_soundplay 的通道，自检里是记录。 */
@@ -80,6 +85,7 @@ public:
 private:
     arp::soundplay::SoundChannel *m_channel;
     bool m_muted;
+    int m_volume;
 };
 
 /* 不出声：自检和截图时用，不去连本机可能正在运行的声音进程。 */
@@ -104,6 +110,9 @@ public:
     void eventsArrived(const QList<AlarmEvent> &events);
     void setMuted(bool muted);
     bool isMuted() const;
+    /* 同步告警音量（0..100）到音频进程，立即生效。 */
+    void setVolume(int percent);
+    int volume() const;
     /* 清音（画面控件）：停下正在响的声音，不改静音设置；之后新来的告警照常响。 */
     void silence();
     /* 试音（画面控件的事故试音、报警试音）：这一级按设置的声音响一遍；静音时声音进程不响。 */

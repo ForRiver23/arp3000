@@ -16,9 +16,27 @@ const int kEarthingGraId = 3;
 
 bool isSwitchGraId(qint64 graId)
 {
-    // 横向图元按竖向的那种认。
+    // 横向图元按竖向的那种认；手车开关与遥控按钮按关联开关状态显示合/分。
     const qint64 base = symbols::SymbolKindTable::baseKind(graId);
-    return base == kBreakerGraId || base == kIsolatorGraId || base == kEarthingGraId;
+    return base == kBreakerGraId || base == kIsolatorGraId || base == kEarthingGraId ||
+           base == symbols::SymbolKindHandcart || graId == symbols::SymbolKindRemoteControl;
+}
+
+qint64 linkedDigitalForControl(const RuntimeCatalog &catalog, qint64 ctrlId)
+{
+    if (ctrlId <= 0) {
+        return 0;
+    }
+    if (catalog.linkedDigitalByCtrl.contains(ctrlId)) {
+        return catalog.linkedDigitalByCtrl.value(ctrlId);
+    }
+    for (QHash<qint64, qint64>::const_iterator it = catalog.linkedControlByYx.constBegin();
+         it != catalog.linkedControlByYx.constEnd(); ++it) {
+        if (it.value() == ctrlId) {
+            return it.key();
+        }
+    }
+    return 0;
 }
 
 QList<DecisionStateEffect> defaultStates()
@@ -113,6 +131,16 @@ QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const Runtim
         }
         if (point != nullptr && point->tableKind == PointTableKind::RtAnalog) {
             analogId = point->signalId;
+        }
+        // 遥控按钮按关联遥信（RTDIGITAL.LINKCTRLID）实时显示开关实际合分状态；
+        // 遥调按钮按关联遥测（RTANALOG.LINKCTRLID）实时显示当前档位/设定回读值。
+        if (point != nullptr && point->tableKind == PointTableKind::RtControl &&
+            point->signalId > 0) {
+            if (element.graId == symbols::SymbolKindRemoteControl && digitalId == 0) {
+                digitalId = linkedDigitalForControl(catalog, point->signalId);
+            } else if (element.graId == symbols::SymbolKindSetpoint && analogId == 0) {
+                analogId = catalog.linkedAnalogByCtrl.value(point->signalId, 0);
+            }
         }
         if (digitalId == 0 && element.decision.signalKind == PointTableKind::RtDigital) {
             digitalId = element.decision.signalId;

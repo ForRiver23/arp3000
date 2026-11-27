@@ -33,6 +33,7 @@ public:
 
     bool isPlaying() const;
     bool isMuted() const;
+    int volume() const;
     SoundLevel level() const;
     /* 当前这次 play 已经放了几遍。 */
     int playedCount() const;
@@ -50,6 +51,7 @@ private:
     int m_played;
     int m_gapMs;
     int m_fixedMs;
+    int m_volume;
     bool m_playing;
     bool m_muted;
     bool m_backendFailed;

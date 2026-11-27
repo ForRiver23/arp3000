@@ -512,19 +512,42 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
         return;
     }
     painter->save();
-    if (isBlinking() && !flashOn_) {
-        painter->setOpacity(kBlinkDimOpacity);
-    }
+    const bool blinkAlt = isBlinking() && !flashOn_;
     symbols::SymbolLook look = look_;
     look.onDark = true;
+    look.blinkAlt = blinkAlt;
+    look.overLimit = hasDisplay_ && display_.overLimit;
     look.tagged = look_.tagged || (hasDisplay_ && display_.tagged);
-    // 通讯中断提示（sld-runtime 第 3、4 节）：开关和状态信号画在白底块上，底块比图形大一圈，不闪；
-    // 数值量只把数换成 ***（第 5 节）。
+    if (hasDisplay_ && (info_.kind == symbols::SymbolKindAnalogDisplay ||
+                        info_.kind == symbols::SymbolKindSetpoint)) {
+        look.text = display_.text;
+    }
+    // 通讯中断提示（sld-runtime 第 3、4 节）：开关和状态信号画在紧凑反白底块上，不外扩遮挡邻近线路；
+    // 数值量只把数换成 ***；自带面板/胶囊的遥控、遥测显示、遥调、远方就地、网络状态、投入退出直接在面板内标示。
     const bool interrupted = hasDisplay_ && display_.interrupted;
-    if (interrupted && display_.text.isEmpty()) {
+    const bool ownFaceMark = info_.kind == symbols::SymbolKindAnalogDisplay ||
+                             info_.kind == symbols::SymbolKindRemoteControl ||
+                             info_.kind == symbols::SymbolKindSetpoint ||
+                             info_.kind == symbols::SymbolKindRemoteLocal ||
+                             info_.kind == symbols::SymbolKindNetStatus ||
+                             info_.kind == symbols::SymbolKindInOut;
+    if (interrupted && display_.text.isEmpty() && !ownFaceMark) {
+        const symbols::SymbolKind base = symbols::SymbolKindTable::baseKind(info_.kind);
+        const bool narrowSwitch = base == symbols::SymbolKindBreaker ||
+                                  base == symbols::SymbolKindHandcart ||
+                                  base == symbols::SymbolKindDisconnector ||
+                                  base == symbols::SymbolKindEarthingSwitch ||
+                                  info_.kind == symbols::SymbolKindHardStrap;
+        QRectF backdrop = body;
+        if (narrowSwitch) {
+            const bool horizontal = base != info_.kind;
+            const qreal ix = body.width() * (horizontal ? 0.08 : 0.24);
+            const qreal iy = body.height() * (horizontal ? 0.24 : 0.08);
+            backdrop = body.adjusted(ix, iy, -ix, -iy);
+        }
         painter->setPen(Qt::NoPen);
         painter->setBrush(arp::ui::SymbolColors::interruptedBlock());
-        painter->drawRect(body.adjusted(-4.0, -4.0, 4.0, 4.0));
+        painter->drawRoundedRect(backdrop, 3.0, 3.0);
         // 白底块上按浅底画：线条用深色墨，合红分绿不变；黄、青这些电压色在白底上看不清。
         // 通讯中断优先于检修：不再铺检修的黄底。
         look.onDark = false;
@@ -533,17 +556,22 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
     // 显示策略的背景决策（底色）和颜色决策（图形颜色）；通讯中断时不用，开关类的颜色不由策略定。
     const bool policyColors = hasDisplay_ && !interrupted;
     if (policyColors && display_.fillColor.isValid()) {
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(display_.fillColor);
+        if (blinkAlt) {
+            painter->setPen(QPen(display_.fillColor, 2.2));
+            painter->setBrush(QColor(0xFF, 0xD0, 0x00));
+        } else {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(display_.fillColor);
+        }
         painter->drawRoundedRect(body.adjusted(-4.0, -4.0, 4.0, 4.0), 4.0, 4.0);
     }
     if (policyColors && display_.strokeColor.isValid() && info_.stateCount < 3) {
         look.inkOverride = display_.strokeColor;
     }
-    // 信号灯、光字牌按「红绿黄白」：通讯中断时灯面画白（其余图元在白底块上照常画）。
+    // 信号灯、光字牌按「红绿黄白」：通讯中断时灯面画白；自带面板的遥控/遥测显示/遥调走 CommBreak。
     symbols::SymbolState state = shownState();
     if (interrupted && (info_.kind == symbols::SymbolKindSignalLamp ||
-                        info_.kind == symbols::SymbolKindAnnunciatorPanel)) {
+                        info_.kind == symbols::SymbolKindAnnunciatorPanel || ownFaceMark)) {
         state = symbols::SymbolState::CommBreak;
     }
     symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), state, body, look);
@@ -915,6 +943,7 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element, const Point
     look.lineScale = element.style.lineWidth > 0.0 ? element.style.lineWidth : 1.0;
     look.lineStyle = element.style.lineStyle;
     look.fontFamily = element.style.fontFamily;
+    look.fontPointSize = element.style.fontPointSize;
     look.bold = element.style.bold;
     look.italic = element.style.italic;
     look.windings[0] = element.windingHigh;

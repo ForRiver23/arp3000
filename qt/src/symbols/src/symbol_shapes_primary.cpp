@@ -31,17 +31,23 @@ void paintBreaker(ShapeContext &ctx, bool handcart)
     ctx.line(50, bottom, 50, 100, ink);
     const bool solid = ctx.state() == SymbolState::Closed || ctx.state() == SymbolState::Open ||
                        ctx.state() == SymbolState::Indeterminate;
-    if (solid) {
+    if (solid && !ctx.blinkAlt()) {
         ctx.fillRect(50 - half, top, half * 2, bottom - top, pos);
+        ctx.rect(50 - half, top, half * 2, bottom - top, pos);
+    } else if (solid && ctx.blinkAlt()) {
+        // 闪烁脉冲相：实心明黄高亮 + 状态色粗边框（绝不镂空成黑框，保留分合色相且与空心分闸区分）。
+        ctx.fillRect(50 - half, top, half * 2, bottom - top, QColor(0xFF, 0xE0, 0x33));
+        ctx.rect(50 - half, top, half * 2, bottom - top, pos, 2.2);
+    } else {
+        ctx.rect(50 - half, top, half * 2, bottom - top, pos);
     }
-    ctx.rect(50 - half, top, half * 2, bottom - top, pos);
     if (handcart) {
         QVector<QPointF> upper;
-        upper << QPointF(40, 12) << QPointF(50, 4) << QPointF(60, 12);
-        ctx.polyline(upper, ink);
+        upper << QPointF(38, 14) << QPointF(50, 3) << QPointF(62, 14);
+        ctx.polyline(upper, ink, 1.3);
         QVector<QPointF> lower;
-        lower << QPointF(40, 88) << QPointF(50, 96) << QPointF(60, 88);
-        ctx.polyline(lower, ink);
+        lower << QPointF(38, 86) << QPointF(50, 97) << QPointF(62, 86);
+        ctx.polyline(lower, ink, 1.3);
     }
 }
 
@@ -54,10 +60,12 @@ void paintDisconnector(ShapeContext &ctx)
     ctx.line(38, 36, 62, 36, ink);
     ctx.line(50, 71, 50, 100, ink);
     ctx.circle(50, 68, 3, ink);
+    const QColor bladeColor = ctx.blinkAlt() ? QColor(0xFF, 0xE0, 0x33) : pos;
+    const qreal bladeWidth = ctx.blinkAlt() ? 2.0 : 1.2;
     if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 68, 66, 40, pos, 1.2);
+        ctx.line(50, 68, 66, 40, bladeColor, bladeWidth);
     } else {
-        ctx.line(50, 68, 50, 36, pos, 1.2);
+        ctx.line(50, 68, 50, 36, bladeColor, bladeWidth);
     }
 }
 
@@ -69,10 +77,12 @@ void paintEarthingSwitch(ShapeContext &ctx)
     ctx.line(50, 0, 50, 36, ink);
     ctx.line(38, 36, 62, 36, ink);
     ctx.circle(50, 68, 3, ink);
+    const QColor bladeColor = ctx.blinkAlt() ? QColor(0xFF, 0xE0, 0x33) : pos;
+    const qreal bladeWidth = ctx.blinkAlt() ? 2.0 : 1.2;
     if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 68, 66, 40, pos, 1.2);
+        ctx.line(50, 68, 66, 40, bladeColor, bladeWidth);
     } else {
-        ctx.line(50, 68, 50, 36, pos, 1.2);
+        ctx.line(50, 68, 50, 36, bladeColor, bladeWidth);
     }
     const QColor earth = ctx.earthInk();
     ctx.line(50, 71, 50, 80, earth);
@@ -476,6 +486,9 @@ void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &loo
     switch (kind) {
     case SymbolKindBreaker:
         paintBreaker(ctx, look.handcart);
+        break;
+    case SymbolKindHandcart:
+        paintBreaker(ctx, true);
         break;
     case SymbolKindDisconnector:
         paintDisconnector(ctx);

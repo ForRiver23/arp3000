@@ -223,19 +223,24 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
         painter->drawRoundedRect(r, 4.0, 4.0);
     } else if (m_shape == QLatin1String("analog")) {
         const bool alarm = m_runtime && m_hasDisplay && m_display.overLimit && !m_display.interrupted;
-        const bool dim = m_runtime && m_hasDisplay && m_display.blink && !m_flashOn;
+        const bool blinkAlt = m_runtime && m_hasDisplay && m_display.blink && !m_flashOn;
+        const QColor alarmFill(0xD6, 0x1F, 0x1F);
+        const QColor alarmEdge(0xFF, 0x5A, 0x5A);
+        const QColor pulseFill(0xFF, 0xD0, 0x00);
+        const QColor pulseEdge(0xFF, 0x2A, 0x2A);
         painter->save();
-        if (dim) {
-            painter->setOpacity(0.15);
-        }
         if (alarm) {
-            const QColor alarmBg = arp::ui::StatusColors::background(arp::ui::StatusTone::Alarm, true);
-            const QColor alarmFg = arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true);
-            painter->setBrush(alarmBg);
-            painter->setPen(QPen(alarmFg, qMax<qreal>(style.lineWidth, 1.0)));
-        }
-        if (style.lineWidth > 0.0 || alarm || (style.filled && style.fillColor.isValid())) {
-            if (!alarm && style.lineWidth <= 0.0) {
+            // 越限闪烁双相高对比（sld-style 第 4 节）：亮相红底白字 ↔ 脉冲相明黄底红框黑字。
+            painter->setBrush(blinkAlt ? pulseFill : alarmFill);
+            painter->setPen(QPen(blinkAlt ? pulseEdge : alarmEdge,
+                                 qMax<qreal>(style.lineWidth, blinkAlt ? 1.8 : 1.4)));
+            painter->drawRoundedRect(r, 2.0, 2.0);
+        } else if (blinkAlt) {
+            painter->setBrush(pulseFill);
+            painter->setPen(QPen(pulseEdge, qMax<qreal>(style.lineWidth, 1.8)));
+            painter->drawRoundedRect(r, 2.0, 2.0);
+        } else if (style.lineWidth > 0.0 || (style.filled && style.fillColor.isValid())) {
+            if (style.lineWidth <= 0.0) {
                 painter->setPen(Qt::NoPen);
             }
             painter->drawRect(r);
@@ -244,14 +249,16 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
         int align = 0;
         const QString text = textLayout(&textRect, &align);
         if (!text.isEmpty()) {
-            painter->setFont(textFont());
+            QFont font = textFont();
             const bool interrupted = m_runtime && m_hasDisplay && m_display.interrupted;
             QColor textColor = style.textColor.isValid() ? style.textColor : ink;
-            if (alarm) {
-                textColor = arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true);
+            if (alarm || blinkAlt) {
+                font.setBold(true);
+                textColor = blinkAlt ? QColor(0x11, 0x11, 0x11) : QColor(255, 255, 255);
             } else if (interrupted) {
                 textColor = arp::ui::StatusColors::foreground(arp::ui::StatusTone::CommBreak, true);
             }
+            painter->setFont(font);
             painter->setPen(textColor);
             painter->drawText(textRect, align, text);
         }

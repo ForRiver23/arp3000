@@ -50,15 +50,17 @@ enum SymbolKind {
     SymbolKindFeeder = 28,
     SymbolKindBayDoor = 29,
     SymbolKindGroundWire = 30,
+    SymbolKindHandcart = 31,
     SymbolKindStationTransformer = 52,
     SymbolKindGroundingTransformer = 53,
     SymbolKindOltcTransformer = 54,
 
     // 横向的开关（GRPID 1，用户 2026-11-17「断路器也需要横向与纵向」）：图形是竖向的转 90°，
-    // 端子在左右两端。GRATYPE 和设备类型取竖向的那个（1、2、3），GRAID 另编，按 GRAID 区分横竖。
+    // 端子在左右两端。GRATYPE 和设备类型取竖向的那个（1、2、3、31），GRAID 另编，按 GRAID 区分横竖。
     SymbolKindBreakerHorizontal = 101,
     SymbolKindDisconnectorHorizontal = 102,
     SymbolKindEarthingSwitchHorizontal = 103,
+    SymbolKindHandcartHorizontal = 104,
 
     // 曲线统计（GRPID 3）。GRAID 3001 到 3003，GRATYPE 301 到 303。
     SymbolKindRealtimeCurve = 3001,

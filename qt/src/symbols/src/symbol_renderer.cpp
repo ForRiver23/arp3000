@@ -43,6 +43,22 @@ QColor voltageColor(double kv)
 }
 
 
+// 通讯中断 / 检修底块贴紧图元主体（缩小反白面积，不在窄开关四周铺满大块纯白）。
+QRectF statusBackdropRect(SymbolKind kind, const QRectF &rect)
+{
+    const SymbolKind base = SymbolKindTable::baseKind(kind);
+    const bool narrowSwitch = base == SymbolKindBreaker || base == SymbolKindHandcart ||
+                              base == SymbolKindDisconnector || base == SymbolKindEarthingSwitch ||
+                              kind == SymbolKindHardStrap;
+    if (!narrowSwitch) {
+        return rect;
+    }
+    const bool horizontal = base != kind;
+    const qreal ix = rect.width() * (horizontal ? 0.08 : 0.24);
+    const qreal iy = rect.height() * (horizontal ? 0.24 : 0.08);
+    return rect.adjusted(ix, iy, -ix, -iy);
+}
+
 // 图形本体（不含检修挂牌）：按种类分到各组的画法。
 void paintShape(QPainter *painter, SymbolKind kind, SymbolState state, const QRectF &rect,
                 const SymbolLook &look)
@@ -60,6 +76,7 @@ void paintShape(QPainter *painter, SymbolKind kind, SymbolState state, const QRe
     }
     detail::ShapeContext ctx(painter, rect, state, look.onDark, lineColor, lowSideColor);
     ctx.setStroke(look.lineScale, static_cast<Qt::PenStyle>(look.lineStyle));
+    ctx.setBlinkAlt(look.blinkAlt);
     if (isCurveKind(kind)) {
         detail::paintCurveShape(ctx, kind);
     } else if (isTableKind(kind)) {
@@ -169,15 +186,21 @@ void SymbolRenderer::paint(QPainter *painter,
     // 通讯中断在图元下面铺白底、检修（含挂牌）铺黄底，图元照常画在底上（按浅底的墨色），不变灰、
     // 不盖住图元；信号灯和光字牌直接把灯面画成白、黄（faceColor）。通讯中断优先于检修。
     SymbolLook shown = look;
-    const bool ownFace = kind == SymbolKindSignalLamp || kind == SymbolKindAnnunciatorPanel;
+    const bool ownFace = kind == SymbolKindSignalLamp || kind == SymbolKindAnnunciatorPanel ||
+                         kind == SymbolKindAnalogDisplay || kind == SymbolKindRemoteControl ||
+                         kind == SymbolKindSetpoint || kind == SymbolKindRemoteLocal ||
+                         kind == SymbolKindNetStatus || kind == SymbolKindInOut;
     const bool maintenance = state == SymbolState::Maintenance || look.tagged;
     if (ownFace) {
         if (state != SymbolState::CommBreak && maintenance) {
             state = SymbolState::Maintenance;
         }
     } else if (state == SymbolState::CommBreak || maintenance) {
-        painter->fillRect(rect, state == SymbolState::CommBreak ? ui::SymbolColors::interruptedBlock()
-                                                                : ui::SymbolColors::maintenanceTag());
+        const QRectF backdrop = statusBackdropRect(kind, rect);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(state == SymbolState::CommBreak ? ui::SymbolColors::interruptedBlock()
+                                                          : ui::SymbolColors::maintenanceTag());
+        painter->drawRoundedRect(backdrop, 3.0, 3.0);
         shown.onDark = false;
         if (state == SymbolState::CommBreak || state == SymbolState::Maintenance) {
             state = SymbolState::Normal;
@@ -185,7 +208,7 @@ void SymbolRenderer::paint(QPainter *painter,
     }
     shown.tagged = false;
     if (isCatalogMark(kind)) {
-        detail::paintCatalogMark(painter, kind, rect, shown.onDark, state);
+        detail::paintCatalogMark(painter, kind, rect, state, shown);
         painter->restore();
         return;
     }

@@ -53,6 +53,13 @@ SoundCommand SoundCommand::mute(bool on) {
     return command;
 }
 
+SoundCommand SoundCommand::volume(int percent) {
+    SoundCommand command;
+    command.kind = Volume;
+    command.volumePercent = qBound(0, percent, 100);
+    return command;
+}
+
 SoundCommand SoundCommand::ping() {
     SoundCommand command;
     command.kind = Ping;
@@ -74,6 +81,8 @@ QByteArray SoundCommand::encode() const {
             return "stop\n";
         case Mute:
             return muted ? "mute on\n" : "mute off\n";
+        case Volume:
+            return "volume " + QByteArray::number(qBound(0, volumePercent, 100)) + '\n';
         case Ping:
             return "ping\n";
         case Invalid:
@@ -93,6 +102,14 @@ SoundCommand SoundCommand::decode(const QByteArray &line) {
     }
     if (text == QLatin1String("mute on") || text == QLatin1String("mute off")) {
         return mute(text.endsWith(QLatin1String("on")));
+    }
+    if (text.startsWith(QLatin1String("volume "))) {
+        bool ok = false;
+        const int percent = text.mid(7).trimmed().toInt(&ok);
+        if (ok && percent >= 0 && percent <= 100) {
+            return volume(percent);
+        }
+        return command;
     }
     if (!text.startsWith(QLatin1String("play "))) {
         return command;

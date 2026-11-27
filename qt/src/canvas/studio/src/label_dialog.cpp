@@ -28,11 +28,9 @@ QString trLabel(const char *text) {
     return QCoreApplication::translate("arp::canvas::LabelDialog", text);
 }
 
-/* 母线这类横向图元的名称缺省 16pt 粗体，与 NameLabelItem 一样按图形的宽高比判断。 */
+/* 只有母线名称缺省 16pt 粗体，与 NameLabelItem::isBus() 一致（软压板等窄高元件不按母线算）。 */
 bool isBusKind(qint64 graId) {
-    const QSizeF size =
-        arp::symbols::SymbolKindTable::info(static_cast<arp::symbols::SymbolKind>(graId)).size;
-    return size.height() > 0.0 && size.width() >= 2.0 * size.height();
+    return graId == arp::symbols::SymbolKindBusbar;
 }
 
 /* 字号按磅：像素字号按 96 DPI 折回去。 */

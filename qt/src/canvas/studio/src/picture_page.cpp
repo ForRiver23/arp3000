@@ -164,7 +164,7 @@ void applyPictureScale(CanvasElement *element, const symbols::SymbolKindInfo &in
 bool carriesDefaultName(qint64 graId) {
     const symbols::SymbolKind base = symbols::SymbolKindTable::baseKind(graId);
     if (base == symbols::SymbolKindBusbar || base == symbols::SymbolKindBreaker ||
-        base == symbols::SymbolKindDisconnector) {
+        base == symbols::SymbolKindDisconnector || base == symbols::SymbolKindHandcart) {
         return true;
     }
     return symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId)).grpId == symbols::kGrpNewEnergy;

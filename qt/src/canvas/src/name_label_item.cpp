@@ -32,7 +32,6 @@ const qreal kValuePad = 4.0;
 const qreal kSelectPad = 2.0;
 const qreal kBoundsPad = 3.0;
 const qreal kFadedOpacity = 0.35;
-const qreal kBlinkDimOpacity = 0.15;
 
 // 光字牌牌面上的字（用户 2026-11-23「光字牌也是拖动时将描述展示在光字牌」）：在牌面里折行、
 // 居中，放不下时字号往下减，最小 9 像素，再放不下末行省略。牌面边框与 symbols 的
@@ -163,21 +162,20 @@ bool isPanelGraId(qint64 graId) {
            graId == arp::symbols::SymbolKindClock;
 }
 
-/* 新能源动态元件（2001..2005）在图元本体内部已画出实时值、辅助量和进度条，标注不再重复画值。 */
+/* 新能源动态元件（2001..2005）与自带数码管窗的遥测显示（6001）、遥调（6003）在图元本体内部已画出实时值，
+ * 标注不再在名称下方重复画值。 */
 bool isSelfDisplayGauge(qint64 graId) {
     return graId == arp::symbols::SymbolKindStorageSoc ||
            graId == arp::symbols::SymbolKindPvOutput ||
            graId == arp::symbols::SymbolKindWindOutput ||
            graId == arp::symbols::SymbolKindWindDirection ||
-           graId == arp::symbols::SymbolKindIrradiance;
+           graId == arp::symbols::SymbolKindIrradiance ||
+           graId == arp::symbols::SymbolKindAnalogDisplay ||
+           graId == arp::symbols::SymbolKindSetpoint;
 }
 
 bool NameLabelItem::isBus() const {
-    if (m_node == nullptr || isPanelGraId(m_node->graId())) {
-        return false;
-    }
-    const QRectF body = m_node->symbolRect();
-    return body.width() >= 2.0 * body.height();
+    return m_node != nullptr && m_node->graId() == arp::symbols::SymbolKindBusbar;
 }
 
 /* 编辑画面带上决策预览的标记（ON、替换图元号），运行画面只写名称。 */
@@ -311,18 +309,23 @@ void NameLabelItem::paintValue(QPainter *painter) {
     if (m_valueRect.isNull() || m_node == nullptr) {
         return;
     }
-    // 遥测值（sld-runtime 第 5 节）：白字；通讯中断时是 ***；越限反色，只在越限未复归时。
+    // 遥测值（sld-runtime 第 5 节、sld-style 第 4 节）：白字；通讯中断时是 ***；
+    // 越限时亮相红底白字 ↔ 脉冲相明黄底红框黑字，体实不镂空。
     const DisplayState &display = m_node->displayState();
-    const QFont font = nameLabelFont(NameLabel(), false);
-    painter->setFont(font);
+    const bool blinkAlt = m_node->isBlinking() && !m_node->flashOn();
+    QFont font = nameLabelFont(NameLabel(), false);
     if (display.overLimit && !display.interrupted) {
+        font.setBold(true);
+        painter->setFont(font);
         const qreal width = QFontMetricsF(font).horizontalAdvance(display.text) + kValuePad * 2.0;
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(arp::ui::StatusColors::background(arp::ui::StatusTone::Alarm, true));
-        painter->drawRect(
-            QRectF(m_valueRect.left(), m_valueRect.top(), width, m_valueRect.height()));
-        painter->setPen(arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true));
+        const QRectF box(m_valueRect.left(), m_valueRect.top(), width, m_valueRect.height());
+        const QColor border = blinkAlt ? QColor(0xFF, 0x2A, 0x2A) : QColor(0xFF, 0x5A, 0x5A);
+        painter->setPen(QPen(border, blinkAlt ? 1.8 : 1.4));
+        painter->setBrush(blinkAlt ? QColor(0xFF, 0xD0, 0x00) : QColor(0xD6, 0x1F, 0x1F));
+        painter->drawRoundedRect(box, 2.0, 2.0);
+        painter->setPen(blinkAlt ? QColor(0x11, 0x11, 0x11) : QColor(255, 255, 255));
     } else {
+        painter->setFont(font);
         painter->setPen(QColor(255, 255, 255));
     }
     painter->drawText(m_valueRect.adjusted(kValuePad, 0.0, 0.0, 0.0),
@@ -337,18 +340,37 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         return;
     }
     painter->save();
-    if (m_runtime && m_node->isBlinking() && !m_node->flashOn()) {
-        painter->setOpacity(kBlinkDimOpacity);
-    } else if (nameFaded()) {
+    // 电力 SCADA 规范（sld-style 第 4 节）：普通设备名称标注常亮不闪，仅编辑态隐藏名称半透提示。
+    if (nameFaded()) {
         painter->setOpacity(kFadedOpacity);
     }
     if (nameShown()) {
         if (onTile()) {
-            // 光字牌的字在绿底（动作时红底）的牌子上，没设颜色时用黑字；在牌面里折行居中。
-            const QFont font = shownFont();
+            // 光字牌（sld-style 第 4、12 节）：
+            // 亮相：正常绿/检修黄/中断白底用黑字；动作红/不定品红底用粗白字（高对比可读）。
+            // 脉冲相：牌面为实心明黄底 + 粗状态色框，文字用粗深黑字（两相均清晰）。
+            QFont font = shownFont();
+            const bool blinkAlt = m_runtime && m_node->isBlinking() && !m_node->flashOn();
+            const bool hasDisplay = m_runtime && m_node->hasDisplayState();
+            const DisplayState &display = m_node->displayState();
+            const bool interrupted = hasDisplay && display.interrupted;
+            const bool maintenance =
+                !interrupted && (m_node->look().tagged || (hasDisplay && display.tagged));
+            const bool alarmRed = !interrupted && !maintenance && hasDisplay &&
+                                  display.position == SwitchPosition::Closed;
+            const bool indet = !interrupted && !maintenance && hasDisplay &&
+                               display.position == SwitchPosition::Indeterminate;
+            QColor tileInk = m_label.color.isValid() ? m_label.color
+                                                     : arp::ui::SymbolColors::ink(false);
+            if (blinkAlt) {
+                font.setBold(true);
+                tileInk = QColor(0x11, 0x11, 0x11);
+            } else if (!m_label.color.isValid() && (alarmRed || indet)) {
+                font.setBold(true);
+                tileInk = QColor(255, 255, 255);
+            }
             painter->setFont(font);
-            painter->setPen(m_label.color.isValid() ? m_label.color
-                                                    : arp::ui::SymbolColors::ink(false));
+            painter->setPen(tileInk);
             painter->drawText(nameRect(), kTileTextFlags,
                               elideAnnunciatorText(shownText(), font, m_nameSize));
         } else {

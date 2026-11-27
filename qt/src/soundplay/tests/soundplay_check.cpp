@@ -58,6 +58,9 @@ void checkCommands() {
         SoundCommand::stop(),
         SoundCommand::mute(true),
         SoundCommand::mute(false),
+        SoundCommand::volume(0),
+        SoundCommand::volume(65),
+        SoundCommand::volume(100),
         SoundCommand::ping()};
     bool same = true;
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
@@ -65,11 +68,14 @@ void checkCommands() {
         const SoundCommand back = SoundCommand::decode(line.trimmed());
         same = same && line.endsWith('\n') && back.kind == commands[i].kind &&
                back.level == commands[i].level && back.repeat == commands[i].repeat &&
-               back.file == commands[i].file && back.muted == commands[i].muted;
+               back.file == commands[i].file && back.muted == commands[i].muted &&
+               back.volumePercent == commands[i].volumePercent;
     }
-    expect(same, QStringLiteral("命令编码、解码往返（文件名可以带空格）"));
+    expect(same, QStringLiteral("命令编码、解码往返（含音量与带空格文件名）"));
     expect(SoundCommand::decode("play loud 3").kind == SoundCommand::Invalid &&
                SoundCommand::decode("play accident -1").kind == SoundCommand::Invalid &&
+               SoundCommand::decode("volume 120").kind == SoundCommand::Invalid &&
+               SoundCommand::decode("volume -5").kind == SoundCommand::Invalid &&
                SoundCommand::decode("rm -rf").kind == SoundCommand::Invalid,
            QStringLiteral("认不出的行不执行"));
     expect(soundSocketName(QString()) == QStringLiteral("arp_soundplay_main"),
@@ -89,6 +95,11 @@ void checkClips() {
         QStringLiteral("事故提示音 1 秒、预告 0.5 秒"));
     expect(!SoundClip::parseWav(QByteArray("RIFF0000JUNK"), &back, &error),
            QStringLiteral("不是 WAV 的拒绝"));
+    const SoundClip half = accident.scaled(50);
+    const SoundClip silent = accident.scaled(0);
+    expect(half.isValid() && half.pcm.size() == accident.pcm.size() && half.pcm != accident.pcm &&
+               silent.isValid() && silent.pcm == QByteArray(accident.pcm.size(), 0),
+           QStringLiteral("按音量缩放 PCM 采样（50% 衰减、0% 静音）"));
 }
 
 /* 进程内：假后端记事件，每遍按 20 ms 算、间隔 10 ms。 */
@@ -121,6 +132,9 @@ void checkPlayer() {
     player.execute(SoundCommand::play(SoundLevel::Accident, 0, QString()));
     waitUntil([]() { return false; }, 100);
     expect(!player.isPlaying() && backend.startCount() == stopped, QStringLiteral("静音时不响"));
+    player.execute(SoundCommand::volume(45));
+    expect(player.volume() == 45 && backend.volume() == 45,
+           QStringLiteral("音量命令实时同步到播放器与后端"));
     player.execute(SoundCommand::mute(false));
     player.execute(
         SoundCommand::play(SoundLevel::Forecast, 1, QStringLiteral("/不存在/的文件.wav")));

@@ -21,8 +21,8 @@ class EventPage;
 class SamplePage;
 
 /*
- * 历史查询窗口（docs/ui/history-query.md）：「采样值」「事件」两个页签。客户端的工具窗，只开一个；
- * 从告警窗、曲线查询打开时切到对应页签、换上带来的条件并查询。
+ * 历史与曲线查询窗口（docs/ui/history-query.md）：内置「采样值」「事件」页签，并支持嵌入曲线页签
+ * （setTrendWidget），让历史查询与曲线查询在同一窗口内无缝切换。
  */
 class HistoryWindow : public QWidget {
     Q_OBJECT
@@ -34,6 +34,11 @@ public:
     void setDatabase(db::Database *db);
     SamplePage *samplePage() const;
     EventPage *eventPage() const;
+    /* 嵌入曲线查询页（如 arp::trend::TrendWindow），归本窗口页签托管。 */
+    void setTrendWidget(QWidget *trendWidget);
+    QWidget *trendWidget() const;
+    void showTrendTab();
+    QTabWidget *tabWidget() const;
 
     /* 打开「事件」页：时间缺省今日，勾这些类别、选这个级别，查第一页。 */
     void showEvents(const QList<EventCategory> &categories, EventLevel level);
@@ -50,6 +55,7 @@ private:
     QTabWidget *m_tabs;
     SamplePage *m_samples;
     EventPage *m_events;
+    QWidget *m_trend;
 };
 
 }  // namespace history

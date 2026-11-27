@@ -11,7 +11,8 @@
 namespace arp {
 namespace history {
 
-HistoryWindow::HistoryWindow(QWidget *parent) : QWidget(parent) {
+HistoryWindow::HistoryWindow(QWidget *parent)
+    : QWidget(parent), m_tabs(nullptr), m_samples(nullptr), m_events(nullptr), m_trend(nullptr) {
     setObjectName(QStringLiteral("history.window"));
     const int gap = ui::Metrics::gap();
     QVBoxLayout *layout = new QVBoxLayout(this);
@@ -40,6 +41,32 @@ void HistoryWindow::setDatabase(db::Database *db) {
 SamplePage *HistoryWindow::samplePage() const { return m_samples; }
 
 EventPage *HistoryWindow::eventPage() const { return m_events; }
+
+void HistoryWindow::setTrendWidget(QWidget *trendWidget) {
+    if (m_trend == trendWidget) {
+        return;
+    }
+    if (m_trend != nullptr) {
+        const int idx = m_tabs->indexOf(m_trend);
+        if (idx >= 0) {
+            m_tabs->removeTab(idx);
+        }
+    }
+    m_trend = trendWidget;
+    if (m_trend != nullptr) {
+        m_tabs->addTab(m_trend, tr("曲线查询"));
+    }
+}
+
+QWidget *HistoryWindow::trendWidget() const { return m_trend; }
+
+void HistoryWindow::showTrendTab() {
+    if (m_trend != nullptr) {
+        m_tabs->setCurrentWidget(m_trend);
+    }
+}
+
+QTabWidget *HistoryWindow::tabWidget() const { return m_tabs; }
 
 void HistoryWindow::showEvents(const QList<EventCategory> &categories, EventLevel level) {
     m_tabs->setCurrentWidget(m_events);

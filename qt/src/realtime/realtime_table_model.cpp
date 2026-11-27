@@ -1,6 +1,7 @@
 #include "realtime_table_model.h"
 
 #include "memory_store.h"
+#include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
 
@@ -42,7 +43,7 @@ QString formatReal(double value)
     return text;
 }
 
-// 品质异常的颜色：无效和过期按断链灰；闭锁、人工置数、测试按检修色；溢出按告警低色。
+// 品质异常的颜色：无效和过期按断链紫灰；闭锁、人工置数、测试按检修蓝；溢出按告警红。
 ui::StatusTone qualityTone(qint64 bits)
 {
     if ((bits & (kQualityInvalid | kQualityNonTopical)) != 0) {
@@ -51,7 +52,17 @@ ui::StatusTone qualityTone(qint64 bits)
     if ((bits & (kQualityBlocked | kQualitySubstituted | kQualityTest)) != 0) {
         return ui::StatusTone::Maintenance;
     }
-    return ui::StatusTone::LowAlarm;
+    return ui::StatusTone::Alarm;
+}
+
+// 品质、越限处于正常状态时的绿色着色（浅底深绿字 / 暗底亮绿字）。
+QVariant normalStatusBrush(int role, const QPalette &palette)
+{
+    const bool paper = ui::Palette::isPaper(palette);
+    if (role == Qt::BackgroundRole) {
+        return QBrush(paper ? QColor(220, 252, 231) : QColor(20, 68, 40));
+    }
+    return QBrush(paper ? QColor(21, 128, 61) : QColor(110, 231, 150));
 }
 
 // 遥信告警信号类型的颜色：事故红，预告低色，告知用检修色。只着字色，不着底色。
@@ -203,8 +214,12 @@ QVariant RealtimeTableModel::data(const QModelIndex &index, int role) const
         return displayText(row, column);
     }
     if (role == Qt::TextAlignmentRole) {
-        const ColumnKind kind = tableSpec(kind_).columns[column].kind;
-        if (kind == ColumnKind::Integer || kind == ColumnKind::Real) {
+        const ColumnSpec &field = tableSpec(kind_).columns[column];
+        if (isMonitorTable(kind_) &&
+            (qstrcmp(field.name, "BAYID") == 0 || qstrcmp(field.name, "UNITID") == 0)) {
+            return int(Qt::AlignLeft | Qt::AlignVCenter);
+        }
+        if (field.kind == ColumnKind::Integer || field.kind == ColumnKind::Real) {
             return int(Qt::AlignRight | Qt::AlignVCenter);
         }
         return int(Qt::AlignLeft | Qt::AlignVCenter);
@@ -383,12 +398,17 @@ QString RealtimeTableModel::monitorReal(int row, const ColumnSpec &field,
     return text;
 }
 
-// 监视页的整数列：间隔名称、品质标签、越限标签、遥信状态、告警级别。其余整数列返回假，走通用格式。
+// 监视页的整数列：间隔名称、装置名称、品质标签、越限标签、遥信状态、告警级别。其余整数列返回假，走通用格式。
 bool RealtimeTableModel::monitorInteger(int row, const char *name, qint64 number,
                                         QString *text) const
 {
     if (qstrcmp(name, "BAYID") == 0) {
         *text = store_->bayName(number);
+        return true;
+    }
+    if (qstrcmp(name, "UNITID") == 0) {
+        const QString dev = store_->deviceName(number);
+        *text = !dev.isEmpty() ? dev : (number > 0 ? QString::number(number) : QString());
         return true;
     }
     if (qstrcmp(name, "STATUS") == 0) {
@@ -416,7 +436,7 @@ bool RealtimeTableModel::monitorInteger(int row, const char *name, qint64 number
     return false;
 }
 
-// 监视页的颜色：品质标签、遥信状态、越限标签、告警级别。正常不着底色；越限只在未复归时着色。
+// 监视页的颜色：品质标签（正常绿、异常按等级着色）、遥信状态、越限标签（正常绿、高限红、低限/变化琥珀）、告警级别。
 QVariant RealtimeTableModel::monitorColor(int row, int column, int role) const
 {
     const char *name = tableSpec(kind_).columns[column].name;
@@ -425,7 +445,7 @@ QVariant RealtimeTableModel::monitorColor(int row, int column, int role) const
 
     if (qstrcmp(name, "STATUS") == 0) {
         if (bits == 0) {
-            return QVariant();
+            return normalStatusBrush(role, palette);
         }
         return toneBrush(role, palette, qualityTone(bits));
     }
@@ -449,7 +469,7 @@ QVariant RealtimeTableModel::monitorColor(int row, int column, int role) const
     if (kind_ == TableKind::Analog && qstrcmp(name, "BREAKLIMIT") == 0) {
         const LimitState state = limitState(row);
         if (state == LimitState::Normal) {
-            return QVariant();
+            return normalStatusBrush(role, palette);
         }
         const bool high = state == LimitState::High || state == LimitState::HighHigh;
         return toneBrush(role, palette, high ? ui::StatusTone::Alarm : ui::StatusTone::LowAlarm);
@@ -477,11 +497,19 @@ bool RealtimeTableModel::hoverLimitCell(int column) const
     return qstrcmp(name, "REALVALUE") == 0 || qstrcmp(name, "BREAKLIMIT") == 0;
 }
 
-// 表头：间隔列在监视页写作「间隔」，其余用规格里的中文名。
+// 表头：监视页里间隔写「间隔」、装置写「装置」、加系数写「偏移」，其余用规格里的中文名。
 QString RealtimeTableModel::headerText(const ColumnSpec &field) const
 {
-    if (isMonitorTable(kind_) && qstrcmp(field.name, "BAYID") == 0) {
-        return tr("间隔");
+    if (isMonitorTable(kind_)) {
+        if (qstrcmp(field.name, "BAYID") == 0) {
+            return tr("间隔");
+        }
+        if (qstrcmp(field.name, "UNITID") == 0) {
+            return tr("装置");
+        }
+        if (qstrcmp(field.name, "ADDPARA") == 0) {
+            return tr("偏移");
+        }
     }
     return tr(field.header);
 }

@@ -10,8 +10,10 @@ namespace arp {
 namespace soundplay {
 
 /*
- * 放声音的后端：开始放一段（不等放完就返回）、停下。放几次、什么时候再放由 SoundPlayer 按时长排。
- * 系统后端：Windows 用 winmm 的 PlaySound；Linux 运行时加载 ALSA（libasound.so.2）放 PCM，
+ * 放声音的后端：开始放一段（不等放完就返回）、停下、设音量（0..100）。放几次、什么时候再放由
+ * SoundPlayer 按时长排。
+ * 系统后端：Windows 用 winmm 的 waveOut（接入系统音量合成器，支持 waveOutSetVolume）；
+ * Linux 运行时加载 ALSA（libasound.so.2，依次尝试 default/pipewire/pulse/plughw）放 PCM，
  * 机器上没有 ALSA 或打不开声卡时 start 返回 false 并给出原因，调用方只记日志。
  */
 class ARP_SOUNDPLAY_CORE_EXPORT SoundBackend {
@@ -20,6 +22,7 @@ public:
     virtual QString name() const = 0;
     virtual bool start(const SoundClip &clip, QString *error) = 0;
     virtual void stop() = 0;
+    virtual void setVolume(int volumePercent);
 };
 
 /* 本机的系统后端。 */
@@ -41,14 +44,17 @@ public:
     QString name() const override;
     bool start(const SoundClip &clip, QString *error) override;
     void stop() override;
+    void setVolume(int volumePercent) override;
     QStringList events() const;
     int startCount() const;
+    int volume() const;
 
 private:
     void record(const QString &line);
 
     QString m_file;
     QStringList m_events;
+    int m_volume = 100;
 };
 
 }  // namespace soundplay

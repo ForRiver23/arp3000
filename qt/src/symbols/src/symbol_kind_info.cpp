@@ -143,6 +143,8 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeInfo(SymbolKindFeeder, 28, kGrpPrimary, "馈线", "一次设备", "FDR", 48, 48, 1, bothEnds));
     t.append(makeInfo(SymbolKindBayDoor, 29, kGrpPrimary, "网门", "开/闭", "GATE", 48, 48, 1, none));
     t.append(makeInfo(SymbolKindGroundWire, 30, kGrpPrimary, "地线", "与接地刀闸分开", "EGND", 48, 48, 1, topOnly()));
+    const SymbolKindInfo handcart = makeInfo(SymbolKindHandcart, 31, kGrpPrimary, "手车开关", "一次设备;手车断路器", "HC", 48, 48, 3, bothEnds);
+    t.append(handcart);
     t.append(makeInfo(SymbolKindStationTransformer, 52, kGrpPrimary, "站用变", "绕组数为 2", "SVT", 48, 48, 1, bothEnds));
     t.append(makeInfo(SymbolKindGroundingTransformer, 53, kGrpPrimary, "接地变", "绕组数为 2", "GTF", 48, 48, 1, topOnly()));
     t.append(makeInfo(SymbolKindOltcTransformer, 54, kGrpPrimary, "有载调压", "绕组数为 2", "OLTC", 48, 48, 1, bothEnds));
@@ -151,6 +153,7 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeHorizontal(t.at(0), SymbolKindBreakerHorizontal));
     t.append(makeHorizontal(t.at(1), SymbolKindDisconnectorHorizontal));
     t.append(makeHorizontal(t.at(2), SymbolKindEarthingSwitchHorizontal));
+    t.append(makeHorizontal(handcart, SymbolKindHandcartHorizontal));
 
     // 曲线统计。GRATYPE 为 301 到 303。
     // 放到画面上是一张完整的图表，缺省 480×280（用户 2026-11-17）。
@@ -165,11 +168,11 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeInfo(SymbolKindHardStrap, 0, kGrpSecondary, "硬压板", "绑:RTDIGITAL.YXID,ARPSET.YSSIGNALID", "", 28, 48, 3, none));
 
     // 运行状态与四遥显示。标注型图元，GRATYPE 为 0。
-    t.append(makeInfo(SymbolKindRemoteLocal, 0, kGrpRunStatus, "远方就地", "远方/就地", "", 56, 36, 1, none));
-    t.append(makeInfo(SymbolKindNetStatus, 0, kGrpRunStatus, "网络状态", "断线/正常", "", 56, 36, 1, none));
+    t.append(makeInfo(SymbolKindRemoteLocal, 0, kGrpRunStatus, "远方就地", "远方/就地", "", 108, 44, 1, none));
+    t.append(makeInfo(SymbolKindNetStatus, 0, kGrpRunStatus, "网络状态", "断线/正常", "", 88, 36, 1, none));
     // 五防、投入退出按位置画：合为闭锁、投入（红），分为解锁、退出（绿）。
     t.append(makeInfo(SymbolKindInterlock, 0, kGrpRunStatus, "五防", "闭锁/解锁;绑:RTDIGITAL.YXID", "", 36, 40, 3, none));
-    t.append(makeInfo(SymbolKindInOut, 0, kGrpRunStatus, "投入退出", "投入/退出;绑:RTDIGITAL.YXID", "", 56, 24, 3, none));
+    t.append(makeInfo(SymbolKindInOut, 0, kGrpRunStatus, "投入退出", "投入/退出;绑:RTDIGITAL.YXID", "", 76, 32, 3, none));
     t.append(makeInfo(SymbolKindClock, 0, kGrpRunStatus, "时间", "系统时间，数码管", "", 180, 28, 1, none));
     // A/B 双网：两路各关联一个遥信（装置 RTUNITINFO.AYXID、BYXID；节点 RTNODEINFO.CARD1YXID、CARD2YXID）。
     t.append(makeInfo(SymbolKindDualNetDevice, 0, kGrpRunStatus, "双网装置", "A网/B网;绑:RTUNITINFO.AYXID,BYXID", "", 200, 110, 1, none));

@@ -85,6 +85,37 @@ int SoundClip::durationMs() const {
     return rate <= 0 ? 0 : int(qint64(pcm.size()) * 1000 / rate);
 }
 
+SoundClip SoundClip::scaled(int volumePercent) const {
+    const int clamped = qBound(0, volumePercent, 100);
+    if (!isValid() || clamped >= 100) {
+        return *this;
+    }
+    SoundClip out = *this;
+    const double factor = clamped / 100.0;
+    if (bitsPerSample == 16) {
+        const int count = pcm.size() / 2;
+        QByteArray buf(count * 2, 0);
+        for (int i = 0; i < count; ++i) {
+            const qint16 s = qFromLittleEndian<qint16>(
+                reinterpret_cast<const uchar *>(pcm.constData() + i * 2));
+            const int v = qBound(-32768, qRound(s * factor), 32767);
+            qToLittleEndian<qint16>(static_cast<qint16>(v),
+                                    reinterpret_cast<uchar *>(buf.data() + i * 2));
+        }
+        out.pcm = buf;
+    } else if (bitsPerSample == 8) {
+        QByteArray buf(pcm.size(), 0);
+        for (int i = 0; i < pcm.size(); ++i) {
+            const int centered = static_cast<unsigned char>(pcm.at(i)) - 128;
+            const int v = qBound(0, 128 + qRound(centered * factor), 255);
+            buf[i] = static_cast<char>(static_cast<unsigned char>(v));
+        }
+        out.pcm = buf;
+    }
+    out.wav = wavOf(out);
+    return out;
+}
+
 bool SoundClip::parseWav(const QByteArray &bytes, SoundClip *clip, QString *error) {
     if (bytes.size() < 12 || !bytes.startsWith("RIFF") || bytes.mid(8, 4) != "WAVE") {
         *error = QStringLiteral("不是 WAV 文件");

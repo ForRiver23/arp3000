@@ -587,15 +587,17 @@ const char *sqlColumnAt(TableKind kind, int index)
 namespace {
 
 const char *const kAnalogMonitorColumns[] = {
-    "YCSIGNALNAME", "REALVALUE", "STATUS", "BREAKLIMIT", "CURRENTTIMETAG", "BAYID",
+    "YCSIGNALNAME", "REALVALUE", "STATUS", "BREAKLIMIT", "CURRENTTIMETAG",
+    "BAYID",        "UNITID",    "PTORCT", "TIMESPARA",  "ADDPARA",
 };
 
 const char *const kDigitalMonitorColumns[] = {
-    "YXSIGNALNAME", "REALVALUE", "STATUS", "ALARMSIGNALTYPE", "CURRENTTIMETAG", "BAYID",
+    "YXSIGNALNAME", "REALVALUE", "STATUS", "ALARMSIGNALTYPE", "CURRENTTIMETAG", "BAYID", "UNITID",
 };
 
 const char *const kPowerMonitorColumns[] = {
-    "YMSIGNALNAME", "REALVALUE", "STATUS", "CURRENTTIMETAG", "BAYID",
+    "YMSIGNALNAME", "REALVALUE", "STATUS",    "CURRENTTIMETAG", "BAYID",
+    "UNITID",       "PTORCT",    "TIMESPARA", "ADDPARA",
 };
 
 const char *const kAnalogLimitColumns[] = {

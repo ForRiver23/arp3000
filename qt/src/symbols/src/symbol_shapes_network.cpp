@@ -74,6 +74,24 @@ void drawElided(QPainter *painter, const QRectF &box, const QString &text, const
                       metrics.elidedText(text, Qt::ElideRight, box.width()));
 }
 
+/* 面板内长名称优先轻微缩字以完整展示，缩到 minPixel 仍放不下才末尾省略。 */
+void drawFittedElided(QPainter *painter, const QRectF &box, const QString &text, const QFont &base,
+                      int minPixel, const QColor &color, Qt::Alignment align)
+{
+    if (text.isEmpty() || box.width() <= 0.0) {
+        return;
+    }
+    QFont font = base;
+    const int startPx = qMax(minPixel, font.pixelSize());
+    for (int px = startPx; px >= minPixel; --px) {
+        font.setPixelSize(px);
+        if (QFontMetricsF(font).horizontalAdvance(text) <= box.width() + 0.5) {
+            break;
+        }
+    }
+    drawElided(painter, box, text, font, color, align);
+}
+
 /* 装置：竖放的机箱，左上一排指示灯，下面两道插槽。 */
 void deviceIcon(QPainter *painter, const QRectF &box, const QColor &ink, qreal pen)
 {
@@ -168,7 +186,7 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
 {
     const qreal h = rect.height();
     const qreal w = rect.width();
-    const qreal pad = h * 0.07;
+    const qreal pad = h * 0.06;
     const qreal pen = qMax<qreal>(1.0, h * 0.018);
     const QColor text = ui::SymbolColors::netText();
     const QColor sub = ui::SymbolColors::netSubText();
@@ -179,11 +197,11 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
     shade.setColorAt(1.0, ui::SymbolColors::netPanel());
     painter->setPen(QPen(ui::SymbolColors::netEdge(), pen));
     painter->setBrush(shade);
-    painter->drawRoundedRect(rect.adjusted(pen / 2.0, pen / 2.0, -pen / 2.0, -pen / 2.0), h * 0.1,
-                             h * 0.1);
+    painter->drawRoundedRect(rect.adjusted(pen / 2.0, pen / 2.0, -pen / 2.0, -pen / 2.0), h * 0.09,
+                             h * 0.09);
 
-    // 左上角设备图标，右边名称、型号。
-    const QRectF icon(rect.left() + pad * 1.4, rect.top() + pad, h * 0.4, h * 0.4);
+    // 左上角设备图标，右边名称、型号。图标略收紧，给中文设备名与型号留出充足宽度。
+    const QRectF icon(rect.left() + pad * 1.2, rect.top() + pad * 1.1, h * 0.34, h * 0.34);
     if (kind == SymbolKindDualNetSwitch) {
         switchIcon(painter, icon, text, pen);
     } else if (kind == SymbolKindDualNetComputer) {
@@ -191,18 +209,30 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
     } else {
         deviceIcon(painter, icon, text, pen);
     }
-    const qreal textLeft = icon.right() + pad * 1.2;
-    const qreal textWidth = rect.right() - pad * 1.4 - textLeft;
-    // 从画笔的字体出发：图元样式的字体、粗体、斜体（SymbolRenderer::paint 设好的）。
+    const qreal textLeft = icon.right() + pad * 1.0;
+    const qreal textWidth = rect.right() - pad * 1.2 - textLeft;
+    // 从画笔的字体出发：图元样式的字体、字号（设了 fontPointSize 时按 96 DPI 折算，不超出面板高度）、粗体、斜体。
+    const int configuredPx =
+        look.fontPointSize > 0 ? qRound(look.fontPointSize * 96.0 / 72.0) : 0;
+    const int namePx = configuredPx > 0 ? qBound(10, configuredPx, qMax(12, qRound(h * 0.22)))
+                                        : qMax(10, qRound(h * 0.145));
+    const int subPx = configuredPx > 0 ? qBound(9, qRound(namePx * 0.80), qMax(10, qRound(h * 0.16)))
+                                       : qMax(9, qRound(h * 0.115));
+    const int bodyPx = configuredPx > 0 ? qBound(9, qRound(namePx * 0.84), qMax(11, qRound(h * 0.17)))
+                                        : qMax(10, qRound(h * 0.125));
     QFont nameFont = painter->font();
-    nameFont.setPixelSize(qMax(6, qRound(h * 0.15)));
+    nameFont.setPixelSize(namePx);
     nameFont.setBold(true);
-    QFont small = painter->font();
-    small.setPixelSize(qMax(5, qRound(h * 0.12)));
-    drawElided(painter, QRectF(textLeft, icon.top(), textWidth, h * 0.2), look.text, nameFont, text,
-               Qt::AlignLeft);
-    drawElided(painter, QRectF(textLeft, icon.top() + h * 0.21, textWidth, h * 0.17), look.subText,
-               small, sub, Qt::AlignLeft);
+    QFont subFont = painter->font();
+    subFont.setPixelSize(subPx);
+    QFont bodyFont = painter->font();
+    bodyFont.setPixelSize(bodyPx);
+    QFont statusFont = bodyFont;
+    statusFont.setBold(true);
+    drawFittedElided(painter, QRectF(textLeft, icon.top(), textWidth, h * 0.20), look.text,
+                     nameFont, qMax(8, qRound(h * 0.10)), text, Qt::AlignLeft);
+    drawFittedElided(painter, QRectF(textLeft, icon.top() + h * 0.20, textWidth, h * 0.17),
+                     look.subText, subFont, qMax(7, qRound(h * 0.085)), sub, Qt::AlignLeft);
 
     // 通讯状态：标签、状态灯、状态字。
     const int a = look.netStates[0];
@@ -210,36 +240,36 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
     QString stateText;
     QColor stateColor;
     communication(a, b, &stateText, &stateColor);
-    const QRectF statusRow(rect.left() + pad * 1.4, rect.top() + h * 0.5, w - pad * 2.8, h * 0.16);
+    const QRectF statusRow(rect.left() + pad * 1.2, rect.top() + h * 0.49, w - pad * 2.4, h * 0.18);
     const QString label = trNet("通讯状态");
-    const qreal labelWidth = QFontMetricsF(small).horizontalAdvance(label);
+    const qreal labelWidth = QFontMetricsF(bodyFont).horizontalAdvance(label);
     drawElided(painter,
-               QRectF(statusRow.left(), statusRow.top(), labelWidth + 1.0, statusRow.height()),
-               label, small, sub, Qt::AlignLeft);
-    const qreal led = statusRow.height() * 0.62;
+               QRectF(statusRow.left(), statusRow.top(), labelWidth + 2.0, statusRow.height()),
+               label, bodyFont, sub, Qt::AlignLeft);
+    const qreal led = statusRow.height() * 0.56;
     const QRectF lamp(statusRow.left() + labelWidth + pad, statusRow.center().y() - led / 2.0, led,
                       led);
     painter->setPen(QPen(text, qMax<qreal>(1.0, pen * 0.6)));
     painter->setBrush(stateColor);
     painter->drawEllipse(lamp);
     drawElided(painter,
-               QRectF(lamp.right() + pad * 0.6, statusRow.top(),
-                      statusRow.right() - lamp.right() - pad * 0.6, statusRow.height()),
-               stateText, small, stateColor, Qt::AlignLeft);
+               QRectF(lamp.right() + pad * 0.7, statusRow.top(),
+                      statusRow.right() - lamp.right() - pad * 0.7, statusRow.height()),
+               stateText, statusFont, stateColor, Qt::AlignLeft);
 
     // A网、B网两个网口，各带标签。
-    const qreal portH = h * 0.2;
+    const qreal portH = h * 0.20;
     const qreal portW = portH * 1.15;
-    const qreal rowTop = rect.bottom() - pad - portH;
-    const qreal half = (w - pad * 2.8) / 2.0;
+    const qreal rowTop = rect.bottom() - pad * 1.1 - portH;
+    const qreal half = (w - pad * 2.4) / 2.0;
     const QString names[2] = {trNet("A网"), trNet("B网")};
     const int states[2] = {a, b};
     for (int i = 0; i < 2; ++i) {
-        const qreal left = rect.left() + pad * 1.4 + half * i;
+        const qreal left = rect.left() + pad * 1.2 + half * i;
         const QRectF port(left, rowTop, portW, portH);
         portIcon(painter, port, netColor(states[i]), text, pen * 0.8, states[i] == NetInvalid);
-        drawElided(painter, QRectF(port.right() + pad * 0.6, rowTop, half - portW - pad, portH),
-                   names[i], small, text, Qt::AlignLeft);
+        drawElided(painter, QRectF(port.right() + pad * 0.7, rowTop, half - portW - pad, portH),
+                   names[i], bodyFont, text, Qt::AlignLeft);
     }
 }
 

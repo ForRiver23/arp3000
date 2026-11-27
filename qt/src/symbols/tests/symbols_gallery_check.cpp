@@ -212,6 +212,7 @@ bool checkTable(int *failures)
         const bool positional = info.baseKind == arp::symbols::SymbolKindDisconnector ||
                                 info.baseKind == arp::symbols::SymbolKindBreaker ||
                                 info.baseKind == arp::symbols::SymbolKindEarthingSwitch ||
+                                info.baseKind == arp::symbols::SymbolKindHandcart ||
                                 info.kind == arp::symbols::SymbolKindSoftStrap ||
                                 info.kind == arp::symbols::SymbolKindHardStrap ||
                                 info.kind == arp::symbols::SymbolKindInterlock ||

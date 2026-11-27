@@ -65,6 +65,7 @@
 #include <QSettings>
 #include <QSize>
 #include <QStringList>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QThread>
@@ -208,19 +209,36 @@ bool checkRealtime(TaskBar *bar, QString *error)
         return failWith(error, QObject::tr("无法打开实时数据"));
     }
     QApplication::processEvents();
-    const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
-    if (rt == nullptr || rt->page() == nullptr || rt->page()->tabCount() != 7
-        || rt->page()->tableTabCount() != 6) {
-        return failWith(error, QObject::tr("实时页不是六张表加对点"));
+    const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>(QStringLiteral("realtime.window"));
+    if (rt == nullptr || rt->page() == nullptr || rt->page()->tabCount() != 6
+        || rt->page()->tableTabCount() != 6 || rt->page()->pointCheckVisible()) {
+        return failWith(error, QObject::tr("面向用户的实时数据页应只含六张运行表，不开放对点页"));
     }
     const QStringList titles = QStringList()
         << QObject::tr("遥测") << QObject::tr("遥信") << QObject::tr("遥脉")
-        << QObject::tr("遥控") << QObject::tr("计算量") << QObject::tr("越限告警")
-        << QObject::tr("对点");
+        << QObject::tr("遥控") << QObject::tr("计算量") << QObject::tr("越限告警");
     for (int i = 0; i < titles.size(); ++i) {
         if (rt->page()->tabTitle(i) != titles.at(i)) {
             return failWith(error, QObject::tr("实时页签名不符：") + rt->page()->tabTitle(i));
         }
+    }
+    // 调试对点归入「调试工具」且仅维护权限可打开。
+    const QAction *pcAction = bar->findChild<QAction *>(QStringLiteral("menu.pointCheck"));
+    if (pcAction == nullptr) {
+        return failWith(error, QObject::tr("调试工具里缺少「调试对点」"));
+    }
+    bar->logout();
+    if (bar->openPointCheck()) {
+        return failWith(error, QObject::tr("未登录时不应允许打开调试对点"));
+    }
+    QString loginError;
+    if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError) || !bar->openPointCheck()) {
+        return failWith(error, QObject::tr("维护用户无法打开调试对点"));
+    }
+    const arp::RealtimeWindow *pc =
+        bar->findChild<arp::RealtimeWindow *>(QStringLiteral("pointcheck.window"));
+    if (pc == nullptr || !pc->page()->pointCheckVisible() || pc->page()->tabCount() != 7) {
+        return failWith(error, QObject::tr("调试对点窗口未启用对点页签"));
     }
     if (bar->sldView()->windowTitle() != QObject::tr("主接线图")) {
         return failWith(error, QObject::tr("主接线图标题被实时页替换"));
@@ -344,7 +362,7 @@ bool checkManualPort(TaskBar *bar, QString *error)
     if (!bar->openRealtime()) {
         return failWith(error, QObject::tr("无法打开实时数据"));
     }
-    arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
+    arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>(QStringLiteral("realtime.window"));
     if (rt == nullptr || rt->page() == nullptr) {
         return failWith(error, QObject::tr("实时页不存在"));
     }
@@ -710,12 +728,58 @@ bool checkAlarmSound(TaskBar *bar, QString *error) {
     window->hide();
     RecordingSoundSink sink;
     bar->setSoundSink(&sink);
-    if (bar->alarmFlashing() || sink.lines != QStringList(QStringLiteral("mute off"))) {
+    const QStringList initLines = QStringList()
+                                  << QStringLiteral("mute off")
+                                  << QStringLiteral("volume %1")
+                                         .arg(AlarmSoundSettings::kDefaultVolume);
+    if (bar->alarmFlashing() || sink.lines != initLines) {
         return failWith(
             error,
-            QObject::tr("全部确认后告警灯还在闪：%1").arg(sink.lines.join(QStringLiteral(" | "))));
+            QObject::tr("全部确认后告警灯还在闪或音量未同步：%1")
+                .arg(sink.lines.join(QStringLiteral(" | "))));
     }
     sink.lines.clear();
+    // 告警音量调节：界面调节同步到声音命令，并能正常存入与读回本机 ini。
+    bar->alarmSound()->setVolume(55);
+    if (bar->alarmSound()->volume() != 55 ||
+        sink.lines != QStringList(QStringLiteral("volume 55"))) {
+        return failWith(error, QObject::tr("告警音量调节没有同步到音频后端：%1")
+                                   .arg(sink.lines.join(QStringLiteral(" | "))));
+    }
+    {
+        QTemporaryDir volDir;
+        AlarmSoundSettings saved;
+        saved.setVolume(42);
+        QString saveErr;
+        AlarmSoundSettings loaded;
+        if (!saved.save(volDir.filePath(QStringLiteral("alarm_sound.ini")), &saveErr) ||
+            !loaded.load(volDir.filePath(QStringLiteral("alarm_sound.ini"))) ||
+            loaded.volume() != 42) {
+            return failWith(error, QObject::tr("告警音量配置没有正确读写：%1").arg(saveErr));
+        }
+        AlarmSettingsDialog dlg(saved);
+        if (dlg.settings().volume() != 42) {
+            return failWith(error, QObject::tr("告警设置弹窗没有回显已保存的音量"));
+        }
+    }
+    bar->alarmSound()->setVolume(AlarmSoundSettings::kDefaultVolume);
+    sink.lines.clear();
+
+    // 告警窗最小化后点击任务栏告警窗按钮应完整恢复，不再丢失。
+    QToolButton *alarmBtn = bar->findChild<QToolButton *>(QStringLiteral("taskbar.alarm"));
+    if (alarmBtn == nullptr) {
+        return failWith(error, QObject::tr("找不到任务栏告警按钮"));
+    }
+    alarmBtn->click();
+    QApplication::processEvents();
+    window->showMinimized();
+    QApplication::processEvents();
+    alarmBtn->click();
+    QApplication::processEvents();
+    if (!window->isVisible() || window->isMinimized()) {
+        return failWith(error, QObject::tr("告警窗最小化后未能经任务栏恢复显示"));
+    }
+    window->hide();
 
     RecordingLiveSource &source = liveSource();
     arp::realtime::LivePoint point;
@@ -1320,18 +1384,21 @@ bool checkHistoryLink(TaskBar *bar, QString *error) {
     return true;
 }
 
-/* 曲线查询：历史查询显示「转到曲线」，转过去打开曲线查询；主接线图上遥测图元的右键菜单有「曲线」，
- * 点它打开曲线查询（自检里没有配置库，曲线查询写明这个点没有历史登记）。 */
+/* 历史与曲线合并查询：同一窗口含「采样值」「事件」「曲线查询」三页签；「转到曲线」和主接线图遥测右键「曲线」
+ * 都在同一窗口内切到「曲线查询」页签。 */
 bool checkTrendLink(TaskBar *bar, QString *error) {
     arp::history::HistoryWindow *history = bar->openHistory();
+    if (history->trendWidget() == nullptr || history->tabWidget()->count() != 3) {
+        return failWith(error, QObject::tr("历史查询与曲线查询未合并为同一三页签窗口"));
+    }
     QPushButton *toCurve = history->findChild<QPushButton *>(QStringLiteral("history.toCurve"));
     if (toCurve == nullptr || toCurve->isHidden()) {
         return failWith(error, QObject::tr("历史查询没有显示「转到曲线」"));
     }
     emit history->curveRequested(QList<qint64>(), QDateTime::currentDateTime().addDays(-1),
                                  QDateTime::currentDateTime(), 0);
-    if (bar->findChild<arp::trend::TrendWindow *>() == nullptr) {
-        return failWith(error, QObject::tr("「转到曲线」没有打开曲线查询"));
+    if (history->tabWidget()->currentWidget() != history->trendWidget()) {
+        return failWith(error, QObject::tr("「转到曲线」没有切换到同窗曲线查询页签"));
     }
     const QList<arp::canvas::ElementBinding> bindings = arp::canvas::compileBindings(
         bar->sldView()->document().sceneData(), arp::canvas::RuntimeCatalog());
@@ -1350,8 +1417,11 @@ bool checkTrendLink(TaskBar *bar, QString *error) {
         return failWith(error, QObject::tr("遥测图元 %1 的右键菜单没有「曲线」").arg(telemetry));
     }
     curve->trigger();
-    arp::trend::TrendWindow *trend = bar->findChild<arp::trend::TrendWindow *>();
-    const QString status = trend->findChild<QLabel *>(QStringLiteral("trend.status"))->text();
+    arp::trend::TrendWindow *trend =
+        qobject_cast<arp::trend::TrendWindow *>(history->trendWidget());
+    const QString status =
+        trend != nullptr ? trend->findChild<QLabel *>(QStringLiteral("trend.status"))->text()
+                         : QString();
     delete menu;
     if (!status.contains(QObject::tr("没有"))) {
         return failWith(error, QObject::tr("没有历史登记的点打开曲线时没有说明：%1").arg(status));
@@ -1359,16 +1429,17 @@ bool checkTrendLink(TaskBar *bar, QString *error) {
     return true;
 }
 
-/* 统一组件：报表、报文监视也打开后，全部窗口零样式表、整程序纸面调色板，工具条按钮都有悬停文字。 */
+/* 统一组件：报表、报文监视、历史与曲线查询也打开后，全部窗口零样式表、整程序纸面调色板，工具条按钮都有悬停文字。 */
 bool checkUnifiedUi(TaskBar *bar, QString *error) {
-    const char *windows[] = {"menu.report", "menu.protocol", "menu.history", "menu.trend"};
-    for (int i = 0; i < 4; ++i) {
+    const char *windows[] = {"menu.report", "menu.protocol", "menu.history"};
+    for (int i = 0; i < 3; ++i) {
         QAction *open = bar->findChild<QAction *>(QLatin1String(windows[i]));
         if (open == nullptr) {
             return failWith(error, QObject::tr("开始菜单缺少：%1").arg(QLatin1String(windows[i])));
         }
         open->trigger();
     }
+    bar->openTrend();
     QApplication::processEvents();
     if (bar->findChild<arp::RealtimeWindow *>() == nullptr || !qApp->styleSheet().isEmpty()) {
         return failWith(error, QObject::tr("界面使用了样式表"));
@@ -1443,8 +1514,7 @@ int runClientLayoutCheck(const QSize &screen) {
     bar.placeForSnap(screen);
     bar.showAll();
     bar.openRealtime();
-    const char *windows[] = {"menu.alarm",   "menu.report", "menu.protocol",
-                             "menu.history", "menu.trend",  "menu.login"};
+    const char *windows[] = {"menu.alarm", "menu.report", "menu.protocol", "menu.history", "menu.login"};
     for (size_t i = 0; i < sizeof(windows) / sizeof(windows[0]); ++i) {
         QAction *open = bar.findChild<QAction *>(QLatin1String(windows[i]));
         if (open != nullptr) {

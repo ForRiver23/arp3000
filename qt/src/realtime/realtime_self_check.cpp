@@ -425,33 +425,43 @@ void checkMonitorView(RealtimePage *page, QSettings *settings, QStringList *erro
     checkShown(page, 0,
                QStringList() << QStringLiteral("YCSIGNALNAME") << QStringLiteral("REALVALUE")
                              << QStringLiteral("STATUS") << QStringLiteral("BREAKLIMIT")
-                             << QStringLiteral("CURRENTTIMETAG") << QStringLiteral("BAYID"),
+                             << QStringLiteral("CURRENTTIMETAG") << QStringLiteral("BAYID")
+                             << QStringLiteral("UNITID") << QStringLiteral("PTORCT")
+                             << QStringLiteral("TIMESPARA") << QStringLiteral("ADDPARA"),
                errors);
     checkShown(page, 1,
                QStringList() << QStringLiteral("YXSIGNALNAME") << QStringLiteral("REALVALUE")
                              << QStringLiteral("STATUS") << QStringLiteral("ALARMSIGNALTYPE")
-                             << QStringLiteral("CURRENTTIMETAG") << QStringLiteral("BAYID"),
+                             << QStringLiteral("CURRENTTIMETAG") << QStringLiteral("BAYID")
+                             << QStringLiteral("UNITID"),
                errors);
     checkShown(page, 2,
                QStringList() << QStringLiteral("YMSIGNALNAME") << QStringLiteral("REALVALUE")
                              << QStringLiteral("STATUS") << QStringLiteral("CURRENTTIMETAG")
-                             << QStringLiteral("BAYID"),
+                             << QStringLiteral("BAYID") << QStringLiteral("UNITID")
+                             << QStringLiteral("PTORCT") << QStringLiteral("TIMESPARA")
+                             << QStringLiteral("ADDPARA"),
                errors);
 
     checkDefaultOrder(page, 0,
                       QStringList() << QStringLiteral("信号名称") << QStringLiteral("实时值")
                                     << QStringLiteral("品质") << QStringLiteral("越限")
-                                    << QStringLiteral("时标") << QStringLiteral("间隔"),
+                                    << QStringLiteral("时标") << QStringLiteral("间隔")
+                                    << QStringLiteral("装置") << QStringLiteral("变比")
+                                    << QStringLiteral("乘系数") << QStringLiteral("偏移"),
                       errors);
     checkDefaultOrder(page, 1,
                       QStringList() << QStringLiteral("信号名称") << QStringLiteral("状态")
                                     << QStringLiteral("品质") << QStringLiteral("告警级别")
-                                    << QStringLiteral("时标") << QStringLiteral("间隔"),
+                                    << QStringLiteral("时标") << QStringLiteral("间隔")
+                                    << QStringLiteral("装置"),
                       errors);
     checkDefaultOrder(page, 2,
                       QStringList() << QStringLiteral("名称") << QStringLiteral("值")
                                     << QStringLiteral("品质") << QStringLiteral("时标")
-                                    << QStringLiteral("间隔"),
+                                    << QStringLiteral("间隔") << QStringLiteral("装置")
+                                    << QStringLiteral("变比") << QStringLiteral("乘系数")
+                                    << QStringLiteral("偏移"),
                       errors);
 
     // 显示过的隐藏列，在新开的页面里仍然显示。
@@ -563,17 +573,29 @@ void checkMonitorView(RealtimePage *page, QSettings *settings, QStringList *erro
         item.STATUS = 0;
         pumpThrough(store, item, errors);
         if (cellText(analog, normalRow, analogStatus) != QStringLiteral("正常")
-            || backgroundAt(analog, normalRow, analogStatus).isValid()) {
-            fail(errors, QStringLiteral("品质恢复后仍有颜色"));
+            || !greenDominant(foregroundAt(analog, normalRow, analogStatus))) {
+            fail(errors, QStringLiteral("品质恢复正常后未显示绿色"));
+        }
+        if (!greenDominant(foregroundAt(analog, normalRow, analogBreak))) {
+            fail(errors, QStringLiteral("越限正常时未显示绿色"));
+        }
+        if (highRow >= 0 && !backgroundAt(analog, highRow, analogBreak).isValid()) {
+            fail(errors, QStringLiteral("越上限告警时未着色"));
         }
     }
 
-    // 间隔列：表头写「间隔」，样例里能取到名称的显示名称。
+    // 间隔列与装置列：表头写「间隔」「装置」，样例里能取到名称的显示名称。
     const int bayColumn = columnOf(page, 0, "BAYID");
+    const int unitColumn = columnOf(page, 0, "UNITID");
     if (page->columnHeader(0, bayColumn) != QStringLiteral("间隔")
         || (normalRow >= 0
             && cellText(analog, normalRow, bayColumn) != QStringLiteral("示例 1 号间隔"))) {
         fail(errors, QStringLiteral("间隔列没有显示名称"));
+    }
+    if (page->columnHeader(0, unitColumn) != QStringLiteral("装置")
+        || (normalRow >= 0
+            && cellText(analog, normalRow, unitColumn) != QStringLiteral("示例 1 号测控"))) {
+        fail(errors, QStringLiteral("装置列没有显示名称"));
     }
 }
 
@@ -715,8 +737,8 @@ void checkWindow(QStringList *errors)
         QApplication::processEvents();
     }
     RealtimePage *page = window.page();
-    if (page->tabCount() != 7 || page->tableTabCount() != 6) {
-        fail(errors, QStringLiteral("窗口页签数不是六张表加对点"));
+    if (page->tabCount() != 6 || page->tableTabCount() != 6 || page->pointCheckVisible()) {
+        fail(errors, QStringLiteral("普通用户实时数据窗口默认应只显示六张运行表，不开放对点页"));
     }
     const QStringList titles = QStringList()
         << QStringLiteral("遥测")
@@ -724,8 +746,7 @@ void checkWindow(QStringList *errors)
         << QStringLiteral("遥脉")
         << QStringLiteral("遥控")
         << QStringLiteral("计算量")
-        << QStringLiteral("越限告警")
-        << QStringLiteral("对点");
+        << QStringLiteral("越限告警");
     for (int index = 0; index < titles.size(); ++index) {
         if (page->tabTitle(index) != titles.at(index)) {
             fail(errors, QStringLiteral("页签文案不符：") + page->tabTitle(index));
@@ -734,6 +755,11 @@ void checkWindow(QStringList *errors)
             fail(errors, QStringLiteral("越限表不在最后一页"));
         }
     }
+    page->setPointCheckVisible(true);
+    if (page->tabCount() != 7 || page->tabTitle(6) != QStringLiteral("对点")) {
+        fail(errors, QStringLiteral("调试开启对点页后第七页不是对点"));
+    }
+    page->setPointCheckVisible(false);
     if (page->tableName(5) != QLatin1String("HTBREAKLIMITLOG")) {
         fail(errors, QStringLiteral("最后一页不是 HTBREAKLIMITLOG"));
     }
@@ -888,12 +914,14 @@ void checkWindow(QStringList *errors)
             fail(errors, QStringLiteral("正常遥测被着色或没有单位：") + normalValue);
         }
         if (cellText(analog, normalRow, analogStatus) != QStringLiteral("正常")
-            || backgroundAt(analog, normalRow, analogStatus).isValid()) {
-            fail(errors, QStringLiteral("正常品质不是中文或被涂红"));
+            || !greenDominant(foregroundAt(analog, normalRow, analogStatus))
+            || redDominant(backgroundAt(analog, normalRow, analogStatus))) {
+            fail(errors, QStringLiteral("正常品质不是中文或未显示绿色"));
         }
         if (cellText(analog, normalRow, analogBreak) != QStringLiteral("正常")
-            || backgroundAt(analog, normalRow, analogBreak).isValid()) {
-            fail(errors, QStringLiteral("未越限被着色"));
+            || !greenDominant(foregroundAt(analog, normalRow, analogBreak))
+            || redDominant(backgroundAt(analog, normalRow, analogBreak))) {
+            fail(errors, QStringLiteral("未越限未显示绿色"));
         }
         const QString highValue = cellText(analog, highRow, analogValue);
         const QColor highBg = backgroundAt(analog, highRow, analogBreak);
@@ -963,9 +991,14 @@ void checkWindow(QStringList *errors)
         }
         for (int row = 0; row < view->model()->rowCount(); ++row) {
             for (int column = 0; column < view->model()->columnCount(); ++column) {
+                const QString colName =
+                    view->model()->headerData(column, Qt::Horizontal, Qt::UserRole).toString();
+                if (colName == QLatin1String("STATUS") || colName == QLatin1String("BREAKLIMIT")) {
+                    continue;
+                }
                 const QColor color = backgroundAt(view, row, column);
                 if (greenDominant(color)) {
-                    fail(errors, view->objectName() + QStringLiteral(" 出现绿底"));
+                    fail(errors, view->objectName() + QStringLiteral(" 非状态列出现绿底"));
                 }
             }
         }
@@ -1121,6 +1154,7 @@ void checkPointCheck(QStringList *errors)
     QSettings settings(dir.path() + QStringLiteral("/check.ini"), QSettings::IniFormat);
     RealtimePage page(0, &settings);
     page.setPumpEnabled(false);
+    page.setPointCheckVisible(true);
     PointCheckModel *check = page.pointCheck();
     const QList<qint64> devices = check->devices();
     if (devices != (QList<qint64>() << 21 << 22 << 23 << 24)) {

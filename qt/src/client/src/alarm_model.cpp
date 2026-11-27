@@ -204,6 +204,17 @@ void AlarmModel::addEvent(AlarmEvent event)
     emit countsChanged();
 }
 
+void AlarmModel::clear()
+{
+    beginResetModel();
+    m_all.clear();
+    m_pending.clear();
+    m_visible.clear();
+    m_nextId = 1;
+    endResetModel();
+    emit countsChanged();
+}
+
 void AlarmModel::setPaused(bool paused)
 {
     if (m_paused == paused) {

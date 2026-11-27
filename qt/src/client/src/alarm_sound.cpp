@@ -59,7 +59,7 @@ QString soundLevelTitle(SoundLevel level) {
     return QString();
 }
 
-AlarmSoundSettings::AlarmSoundSettings() : m_muted(false) {
+AlarmSoundSettings::AlarmSoundSettings() : m_muted(false), m_volume(kDefaultVolume) {
     const QList<SoundLevel> all = levels();
     for (int i = 0; i < all.size(); ++i) {
         m_levels[indexOf(all.at(i))] = defaults(all.at(i));
@@ -99,6 +99,10 @@ bool AlarmSoundSettings::muted() const { return m_muted; }
 
 void AlarmSoundSettings::setMuted(bool muted) { m_muted = muted; }
 
+int AlarmSoundSettings::volume() const { return m_volume; }
+
+void AlarmSoundSettings::setVolume(int percent) { m_volume = qBound(0, percent, 100); }
+
 bool AlarmSoundSettings::load(const QString &path) {
     if (!QFileInfo::exists(path)) {
         return true;
@@ -122,6 +126,9 @@ bool AlarmSoundSettings::load(const QString &path) {
         m_levels[indexOf(all.at(i))] = setting;
     }
     m_muted = ini.value(QStringLiteral("general/muted"), false).toBool();
+    bool volOk = false;
+    const int vol = ini.value(QStringLiteral("general/volume"), kDefaultVolume).toInt(&volOk);
+    m_volume = volOk ? qBound(0, vol, 100) : kDefaultVolume;
     return ini.status() == QSettings::NoError;
 }
 
@@ -140,6 +147,7 @@ bool AlarmSoundSettings::save(const QString &path, QString *error) const {
         ini.endGroup();
     }
     ini.setValue(QStringLiteral("general/muted"), m_muted);
+    ini.setValue(QStringLiteral("general/volume"), m_volume);
     ini.sync();
     if (ini.status() != QSettings::NoError) {
         if (error != nullptr) {
@@ -153,13 +161,16 @@ bool AlarmSoundSettings::save(const QString &path, QString *error) const {
 SoundSink::~SoundSink() {}
 
 ChannelSoundSink::ChannelSoundSink(arp::soundplay::SoundChannel *channel)
-    : m_channel(channel), m_muted(false) {}
+    : m_channel(channel), m_muted(false), m_volume(AlarmSoundSettings::kDefaultVolume) {}
 
 void ChannelSoundSink::send(const arp::soundplay::SoundCommand &command) {
     if (command.kind == arp::soundplay::SoundCommand::Mute) {
         m_muted = command.muted;
+    } else if (command.kind == arp::soundplay::SoundCommand::Volume) {
+        m_volume = qBound(0, command.volumePercent, 100);
     } else if (!m_channel->isConnected()) {
         m_channel->send(arp::soundplay::SoundCommand::mute(m_muted));
+        m_channel->send(arp::soundplay::SoundCommand::volume(m_volume));
     }
     m_channel->send(command);
 }
@@ -175,11 +186,13 @@ AlarmSoundController::AlarmSoundController(AlarmModel *model, AlarmSoundSettings
       m_playing(SoundLevel::None) {
     connect(m_model, &AlarmModel::countsChanged, this, [this]() { onCountsChanged(); });
     m_sink->send(arp::soundplay::SoundCommand::mute(m_settings->muted()));
+    m_sink->send(arp::soundplay::SoundCommand::volume(m_settings->volume()));
 }
 
 void AlarmSoundController::setSink(SoundSink *sink) {
     m_sink = sink;
     m_sink->send(arp::soundplay::SoundCommand::mute(m_settings->muted()));
+    m_sink->send(arp::soundplay::SoundCommand::volume(m_settings->volume()));
 }
 
 int AlarmSoundController::unacked(SoundLevel level) const {
@@ -237,6 +250,13 @@ void AlarmSoundController::setMuted(bool muted) {
 }
 
 bool AlarmSoundController::isMuted() const { return m_settings->muted(); }
+
+void AlarmSoundController::setVolume(int percent) {
+    m_settings->setVolume(percent);
+    m_sink->send(arp::soundplay::SoundCommand::volume(m_settings->volume()));
+}
+
+int AlarmSoundController::volume() const { return m_settings->volume(); }
 
 void AlarmSoundController::silence() {
     m_sink->send(arp::soundplay::SoundCommand::stop());

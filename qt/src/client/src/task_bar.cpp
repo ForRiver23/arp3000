@@ -130,8 +130,17 @@ QString withExeSuffix(const QString &path)
 #endif
 }
 
-/* 任务栏置顶后，作为它子窗口的主接线图在 Windows 上也会变成置顶，全屏后盖住告警窗、实时数据和组态工具。
- * 显示前解除这个所有关系，任务栏仍置顶，画面窗口可以互相切换。 */
+/* 独立工具窗统一标志：显式保留标题栏、系统菜单与最小化/最大化/关闭按钮（防止有父窗口时最小化按钮缺失）。 */
+Qt::WindowFlags standardToolWindowFlags()
+{
+    return Qt::Window | Qt::WindowTitleHint | Qt::WindowSystemMenuHint |
+           Qt::WindowMinimizeButtonHint | Qt::WindowMaximizeButtonHint |
+           Qt::WindowCloseButtonHint;
+}
+
+/* 任务栏置顶后，作为它子窗口的主接线图、告警窗与工具窗在 Windows 上会被设为由任务栏拥有：
+ * 一方面会变成置顶盖住其它窗口，另一方面最小化时不会进入 Windows 任务栏而掉到屏幕角落丢失。
+ * 显示前（WS_VISIBLE 从 0→1 之前）解除所有关系并补齐 WS_EX_APPWINDOW 与最小化/最大化按钮样式。 */
 void releaseTopmostOwner(QWidget *window)
 {
 #if defined(Q_OS_WIN)
@@ -140,8 +149,15 @@ void releaseTopmostOwner(QWidget *window)
     }
     HWND hwnd = reinterpret_cast<HWND>(window->winId());
     SetWindowLongPtr(hwnd, GWLP_HWNDPARENT, 0);
+    const bool frameless = (window->windowFlags() & Qt::FramelessWindowHint) != 0;
+    if (!frameless) {
+        const LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
+        SetWindowLongPtr(hwnd, GWL_STYLE, style | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+        const LONG_PTR exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, (exStyle | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW);
+    }
     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 #else
     Q_UNUSED(window);
 #endif
@@ -152,8 +168,26 @@ void showInFront(QWidget *window)
     if (window == nullptr) {
         return;
     }
-    window->show();
+    // 先于 show() 解除拥有关系并加 WS_EX_APPWINDOW，确保 Windows 外壳立即登记任务栏项，最小化可正常还原。
     releaseTopmostOwner(window);
+    if (window->isMinimized()) {
+        // 最小化后直接 show() 不会恢复窗口；清除最小化标志并恢复正常尺寸。
+        window->setWindowState((window->windowState() & ~Qt::WindowMinimized) | Qt::WindowActive);
+        window->showNormal();
+    } else {
+        window->show();
+    }
+    releaseTopmostOwner(window);
+#if defined(Q_OS_WIN)
+    if (!window->testAttribute(Qt::WA_DontShowOnScreen)) {
+        HWND hwnd = reinterpret_cast<HWND>(window->winId());
+        if (IsIconic(hwnd)) {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetForegroundWindow(hwnd);
+    }
+#endif
     window->raise();
     window->activateWindow();
 }
@@ -220,6 +254,7 @@ TaskBar::TaskBar(QWidget *parent)
       m_alarms(nullptr),
       m_login(nullptr),
       m_realtime(nullptr),
+      m_pointCheckWindow(nullptr),
       m_reportWindow(nullptr),
       m_protocolWindow(nullptr),
       m_historyWindow(nullptr),
@@ -278,10 +313,10 @@ TaskBar::TaskBar(QWidget *parent)
     m_sld->setWindowTitle(tr("主接线图"));
     prepareWindow(m_sld);
 
-    // 告警窗是独立弹窗；尺寸按字体量出，不写死像素，多分辨率下一致。
+    // 告警窗是独立弹窗；显式保留最小化/最大化/关闭按钮，尺寸按字体量出，不写死像素。
     m_alarms = new AlarmWindow(this);
     m_alarms->setObjectName(QStringLiteral("alarm.window"));
-    m_alarms->setWindowFlags(Qt::Window);
+    m_alarms->setWindowFlags(standardToolWindowFlags());
     m_alarms->setWindowTitle(tr("告警窗口"));
     // 宽度至少放得下整条工具栏和各列（都按字体量出），高度约 24 行字。
     const QFontMetrics alarmMetrics(m_alarms->font());
@@ -544,12 +579,9 @@ QMenu *TaskBar::buildStartMenu()
     QAction *tickets = apps->addAction(tr("操作票"));
     tickets->setObjectName(QStringLiteral("menu.tickets"));
     connect(tickets, &QAction::triggered, this, &TaskBar::onOpenTickets);
-    QAction *history = apps->addAction(tr("历史查询"));
+    QAction *history = apps->addAction(tr("历史与曲线查询"));
     history->setObjectName(QStringLiteral("menu.history"));
     connect(history, &QAction::triggered, this, [this]() { openHistory(); });
-    QAction *trend = apps->addAction(tr("曲线查询"));
-    trend->setObjectName(QStringLiteral("menu.trend"));
-    connect(trend, &QAction::triggered, this, [this]() { openTrend(); });
 
     QMenu *maintenance = menu->addMenu(ui::Icons::icon(ui::IconKind::Settings), tr("维护工具"));
     m_studioAction = maintenance->addAction(tr("组态工具"));
@@ -563,6 +595,9 @@ QMenu *TaskBar::buildStartMenu()
     QAction *protocol = debugging->addAction(tr("报文监视"));
     protocol->setObjectName(QStringLiteral("menu.protocol"));
     connect(protocol, &QAction::triggered, this, &TaskBar::onOpenProtocol);
+    QAction *pointCheck = debugging->addAction(tr("调试对点"));
+    pointCheck->setObjectName(QStringLiteral("menu.pointCheck"));
+    connect(pointCheck, &QAction::triggered, this, &TaskBar::onOpenPointCheck);
 
     menu->addSeparator();
     m_loginAction = menu->addAction(ui::Icons::icon(ui::IconKind::User), tr("用户登录"));
@@ -826,33 +861,51 @@ void TaskBar::saveSoundSettings() {
     }
 }
 
-/* 告警窗「设置」：模态，确定后存本机 ini。自检不弹框。 */
+/* 告警窗「设置」：模态，确定后存本机 ini 并同步告警音量。自检不弹框。 */
 void TaskBar::onAlarmSettings() {
     if (inCheck()) {
         return;
     }
+    const int oldVolume = m_soundSettings->volume();
     AlarmSettingsDialog dialog(*m_soundSettings, m_alarms);
+    connect(&dialog, &AlarmSettingsDialog::volumePreviewRequested, this,
+            [this](int percent) { m_sound->setVolume(percent); });
+    connect(&dialog, &AlarmSettingsDialog::testSoundRequested, this, [this](int percent) {
+        m_sound->setVolume(percent);
+        m_sound->testSound(SoundLevel::Forecast);
+    });
     if (dialog.exec() != QDialog::Accepted) {
+        m_sound->setVolume(oldVolume);
         return;
     }
     *m_soundSettings = dialog.settings();
+    m_sound->setVolume(m_soundSettings->volume());
     saveSoundSettings();
     refreshAlarmChrome();
 }
 
 void TaskBar::showAlarmWindow()
 {
-    if (!m_alarms->isVisible()) {
+    const QRect host = m_sld->geometry();
+    auto placeAtCorner = [this, &host]() {
         fitAboveBar(m_alarms);
-        // 首次弹出放在主接线图右下角、任务栏上方；之后保持值班员拖到的位置。
-        const QRect host = m_sld->geometry();
+        // 首次弹出或窗体移出主画面区域时，放在主接线图右下角、任务栏上方；之后保持值班员拖到的位置。
         const int margin = fontMetrics().height();
         QPoint at(host.right() - m_alarms->width() - margin, host.bottom() - m_alarms->height() - margin);
         at.setX(qMax(at.x(), host.left()));
         at.setY(qMax(at.y(), host.top()));
         m_alarms->move(at);
+    };
+    if (!m_alarms->isVisible()) {
+        placeAtCorner();
+        showInFront(m_alarms);
+        return;
     }
     showInFront(m_alarms);
+    if (!host.isEmpty() && !host.intersects(m_alarms->geometry())) {
+        placeAtCorner();
+        showInFront(m_alarms);
+    }
 }
 
 /* 弹出的窗口不超出任务栏上方的区域（主接线图占的就是这块，placeOnScreen / placeForSnap 摆好）。
@@ -1033,6 +1086,7 @@ void TaskBar::reloadConfiguration(bool pictures)
     nav.historyRegistrationsLoaded = false;
     if (m_alarmFeed) {
         m_alarmFeed->setSignalTypes(catalog.alarmSignalTypeByYx);
+        m_alarmFeed->reloadCatalog();
     }
     bool stillThere = false;
     for (int i = 0; i < entries.size(); ++i) {
@@ -1069,6 +1123,9 @@ void TaskBar::reloadConfiguration(bool pictures)
     refreshPictureMenu();
     if (m_realtime != nullptr && m_db != nullptr && m_db->isOpen()) {
         m_realtime->page()->loadCatalog(m_db, nullptr);
+    }
+    if (m_pointCheckWindow != nullptr && m_db != nullptr && m_db->isOpen()) {
+        m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
     }
     m_configReloads += 1;
     m_messageLabel->setText(tr("配置已修改，画面和点表已按最新配置更新"));
@@ -1417,7 +1474,7 @@ QWidget *TaskBar::toolWindow(QWidget **slot, const QString &title, const std::fu
 {
     if (*slot == nullptr) {
         *slot = create();
-        (*slot)->setParent(this, Qt::Window);
+        (*slot)->setParent(this, standardToolWindowFlags());
         (*slot)->setWindowTitle(title);
         const QFontMetrics metrics((*slot)->font());
         (*slot)->resize(metrics.averageCharWidth() * 150, metrics.height() * 40);
@@ -1584,15 +1641,20 @@ TicketWindow *TaskBar::openTickets()
     }));
 }
 
-/* 历史数据和事件都在配置库里（历史数据经 hisstore 的关系库后端读）；没有配置库连接时窗口写明
- * 没有接入。「转到曲线」打开曲线查询并带上所选点、时间和粒度。 */
+/* 历史查询与曲线查询合并为同一窗口（「采样值」「事件」「曲线查询」三页签）：
+ * 历史采样值、事件与曲线在同一窗口内互转，不再弹出两套割裂窗口。 */
 arp::history::HistoryWindow *TaskBar::openHistory()
 {
     return static_cast<arp::history::HistoryWindow *>(
-        toolWindow(&m_historyWindow, tr("历史查询"), [this]() -> QWidget * {
+        toolWindow(&m_historyWindow, tr("历史与曲线查询"), [this]() -> QWidget * {
             arp::history::HistoryWindow *window = new arp::history::HistoryWindow;
             window->setDatabase(m_reportDb);
             window->samplePage()->setCurveAvailable(true);
+            arp::trend::TrendWindow *trend = new arp::trend::TrendWindow(window);
+            trend->setDatabase(m_reportDb);
+            trend->setLiveSource(m_source);
+            window->setTrendWidget(trend);
+            m_trendWindow = trend;
             connect(window, &arp::history::HistoryWindow::locateRequested, this,
                     &TaskBar::locateFromHistory);
             connect(window, &arp::history::HistoryWindow::curveRequested, this,
@@ -1600,20 +1662,7 @@ arp::history::HistoryWindow *TaskBar::openHistory()
                            int granularity) {
                         openTrend()->showCurves(ids, from, to, granularity);
                     });
-            return window;
-        }));
-}
-
-/* 曲线查询：历史数据在配置库里（同历史查询），实时滚动取主接线图用的同一份断面。
- * 统计表右键「查看数据」在历史查询的采样值页打开。 */
-arp::trend::TrendWindow *TaskBar::openTrend()
-{
-    return static_cast<arp::trend::TrendWindow *>(
-        toolWindow(&m_trendWindow, tr("曲线查询"), [this]() -> QWidget * {
-            arp::trend::TrendWindow *window = new arp::trend::TrendWindow;
-            window->setDatabase(m_reportDb);
-            window->setLiveSource(m_source);
-            connect(window, &arp::trend::TrendWindow::dataRequested, this,
+            connect(trend, &arp::trend::TrendWindow::dataRequested, this,
                     [this](const QList<qint64> &ids, const QDateTime &from, const QDateTime &to,
                            int granularity) {
                         openHistory()->showSamples(
@@ -1621,6 +1670,14 @@ arp::trend::TrendWindow *TaskBar::openTrend()
                     });
             return window;
         }));
+}
+
+/* 打开合并后的「历史与曲线查询」窗口并直接切到「曲线查询」页签。 */
+arp::trend::TrendWindow *TaskBar::openTrend()
+{
+    arp::history::HistoryWindow *history = openHistory();
+    history->showTrendTab();
+    return static_cast<arp::trend::TrendWindow *>(m_trendWindow);
 }
 
 /* 主接线图上遥测图元的右键「曲线」：这个遥测点当天的曲线。 */
@@ -1716,11 +1773,17 @@ void TaskBar::onOpenRealtime()
     openRealtime();
 }
 
+void TaskBar::onOpenPointCheck()
+{
+    openPointCheck();
+}
+
 bool TaskBar::openRealtime()
 {
     if (m_realtime == nullptr) {
         m_realtime = new arp::RealtimeWindow(this);
         m_realtime->setObjectName(QStringLiteral("realtime.window"));
+        m_realtime->page()->setPointCheckVisible(false);
         m_realtime->page()->setManualPort(m_manualPort.get());
         /* 有配置库时点表目录从库里装，实时值读本机实时库断面（与主接线图同一个附着）；
          * 没有配置库时窗口里是样例数据。装不进来时窗口状态栏写明；库给的原文带表名，不上界面。 */
@@ -1728,11 +1791,42 @@ bool TaskBar::openRealtime()
             m_realtime->page()->loadCatalog(m_db, nullptr);
             m_realtime->page()->setLiveSource(m_instance.isEmpty() ? nullptr : &m_live);
         }
-        m_realtime->setWindowFlags(Qt::Window);
+        m_realtime->setWindowFlags(standardToolWindowFlags());
         prepareWindow(m_realtime);
         fitAboveBar(m_realtime);
     }
     showInFront(m_realtime);
+    return true;
+}
+
+/* 「调试工具 → 调试对点」：对点属于调试阶段功能，不对普通值班用户开放，须以维护身份登录后使用。 */
+bool TaskBar::openPointCheck()
+{
+    if (m_session.role() != arp::ui::Role::Maintenance) {
+        const QString msg = tr("对点属于调试阶段功能，请先使用维护账户登录");
+        m_messageLabel->setText(msg);
+        if (!inCheck()) {
+            ui::Notice::information(this, tr("调试对点"), msg);
+            openLogin();
+        }
+        return false;
+    }
+    if (m_pointCheckWindow == nullptr) {
+        m_pointCheckWindow = new arp::RealtimeWindow(this);
+        m_pointCheckWindow->setObjectName(QStringLiteral("pointcheck.window"));
+        m_pointCheckWindow->setWindowTitle(tr("调试对点"));
+        m_pointCheckWindow->page()->setPointCheckVisible(true);
+        m_pointCheckWindow->page()->setManualPort(m_manualPort.get());
+        if (m_db != nullptr && m_db->isOpen()) {
+            m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
+            m_pointCheckWindow->page()->setLiveSource(m_instance.isEmpty() ? nullptr : &m_live);
+        }
+        m_pointCheckWindow->setWindowFlags(standardToolWindowFlags());
+        prepareWindow(m_pointCheckWindow);
+        fitAboveBar(m_pointCheckWindow);
+    }
+    m_pointCheckWindow->page()->setCurrentTab(m_pointCheckWindow->page()->tableTabCount());
+    showInFront(m_pointCheckWindow);
     return true;
 }
 
@@ -1789,6 +1883,8 @@ void TaskBar::attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeC
         return;
     }
     m_db = db;
+    // 接入真实配置库告警流前清掉离线的合成样例，只显示库里的真实厂站事件。
+    m_alarms->model()->clear();
     m_alarmFeed.reset(new DbAlarmFeed(db, catalog.alarmSignalTypeByYx, &m_live));
     m_alarmTimer = new QTimer(this);
     m_alarmTimer->setInterval(periodMs);

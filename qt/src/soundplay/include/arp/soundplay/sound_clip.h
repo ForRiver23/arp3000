@@ -22,6 +22,8 @@ struct ARP_SOUNDPLAY_CORE_EXPORT SoundClip {
     bool isValid() const;
     int durationMs() const;
     int bytesPerFrame() const;
+    /* 按音量百分比（0..100）缩放 PCM 采样并重新生成 WAV，便于跨平台一致调节响度。 */
+    SoundClip scaled(int volumePercent) const;
 
     /* 读 WAV 文件：只认未压缩 PCM，8 位或 16 位，1 或 2 声道。 */
     static bool loadWav(const QString &path, SoundClip *clip, QString *error);
