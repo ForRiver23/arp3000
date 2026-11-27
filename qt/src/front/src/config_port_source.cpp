@@ -187,6 +187,11 @@ void appendUnitPointsAndControls(const config::ConfigSnapshot &snapshot, const R
         PointBinding pb = pointBindingOf(protocol::RoleAnalog, kind, point.POINTID, point.SEQINNODE,
                                          point.FUN, point.INF, point.YCSIGNALID);
         pb.deviceAddress = unitAddress;
+        pb.analogScale = point.SCALE;
+        pb.analogScope = point.SCOPE;
+        pb.analogTimesPara = point.TIMESPARA;
+        pb.analogAddPara = point.ADDPARA;
+        pb.analogPtOrCt = point.PTORCT;
         config->points.append(pb);
     }
     const QList<const config::ConfigRow<RTDIGITAL> *> digitals =
@@ -207,6 +212,9 @@ void appendUnitPointsAndControls(const config::ConfigSnapshot &snapshot, const R
         PointBinding pb = pointBindingOf(protocol::RolePower, kind, point.POINTID, seq, 0, 0,
                                          point.YMSIGNALID);
         pb.deviceAddress = unitAddress;
+        pb.analogTimesPara = point.TIMESPARA;
+        pb.analogAddPara = point.ADDPARA;
+        pb.analogPtOrCt = point.PTORCT;
         config->points.append(pb);
     }
     const QList<const config::ConfigRow<RTCONTROL> *> controls =

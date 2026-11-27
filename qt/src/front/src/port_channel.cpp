@@ -582,6 +582,24 @@ const int kModbusMaxBlockCoils = 2000;
 const int kModbusMaxBlockRegisters = 120;
 const std::int64_t kModbusQualityInvalid = 0x80;
 
+// 按 RTANALOG / RTPOWER 的 SCALE、SCOPE、TIMESPARA、ADDPARA、PTORCT 将原始码换算为工程量
+// （与 scada::engineerFromRaw 口径一致；全 0 时原值返回，不改变未配系数的点）。
+double applyPointEngineering(const PointBinding& pt, double raw)
+{
+    double value = raw;
+    if (pt.analogScale != 0.0 && pt.analogScope != 0.0) {
+        value = raw * pt.analogScale / pt.analogScope;
+    }
+    if (pt.analogTimesPara != 0.0) {
+        value *= pt.analogTimesPara;
+    }
+    value += pt.analogAddPara;
+    if (pt.analogPtOrCt != 0.0) {
+        value *= pt.analogPtOrCt;
+    }
+    return value;
+}
+
 int effectiveModbusFunction(const PortConfig& config, const PointBinding& pt)
 {
     if (pt.modbusFunction > 0) {
@@ -842,7 +860,7 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
         }
         const bool finite = std::isfinite(value);
         const std::int64_t status = finite ? 0 : kModbusQualityInvalid;
-        const double safeVal = finite ? value : 0.0;
+        const double safeVal = finite ? applyPointEngineering(pt, value) : 0.0;
         pointReadOk(pt);
         if (m_sink != nullptr) {
             if (pt.role == protocol::RolePower) {

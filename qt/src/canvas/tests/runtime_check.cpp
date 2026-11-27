@@ -1324,13 +1324,20 @@ void checkGauges() {
            QStringLiteral("主测点无效时字是 ***，算通讯中断"));
 
     NodeGraphicsItem *turbine = nullptr;
+    NameLabelItem *socLabel = nullptr;
     const QList<QGraphicsItem *> items = scene.items();
     for (int k = 0; k < items.size(); ++k) {
         NodeGraphicsItem *candidate = dynamic_cast<NodeGraphicsItem *>(items.at(k));
         if (candidate != nullptr && candidate->elementId() == QStringLiteral("wind")) {
             turbine = candidate;
         }
+        NameLabelItem *lbl = dynamic_cast<NameLabelItem *>(items.at(k));
+        if (lbl != nullptr && lbl->elementId() == QStringLiteral("soc")) {
+            socLabel = lbl;
+        }
     }
+    expect(socLabel != nullptr && socLabel->shape().isEmpty(),
+           QStringLiteral("新能源动态元件自绘数值，NameLabelItem 不再额外叠加重复数值框"));
     expect(turbine != nullptr && turbine->advanceAnimation(0.1),
            QStringLiteral("风机有出力时叶片转动"));
     source.setAnalog(403, 0.0, 0, now);

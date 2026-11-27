@@ -2,6 +2,7 @@
 #define ARP_FRONT_MODBUS_TCP_PORT_CHANNEL_H
 
 #include "arp/front/port_channel.h"
+#include "arp/protocol/modbus_rtu_session.h"
 
 #include <QtCore/QTimer>
 
@@ -36,16 +37,21 @@ private slots:
     void onPollTimer();
     void onMessage(const arp::protocol::ModbusMessage& message);
     void onControlTimer();
+    void trySendControl();
 
 private:
-    // 已发出、等待写响应的遥控。
+    // 已接收或已发出、等待写响应的遥控/遥调（与 ModbusRtuPortChannel 同构，轮询在途时先排队）。
     struct PendingControl {
         bool active;
+        bool sent;
         qint64 ctrlSignalId;
         int controlStep;
         qint64 deadlineMs;
+        protocol::ModbusRequest request;
 
-        PendingControl() : active(false), ctrlSignalId(0), controlStep(0), deadlineMs(0) {}
+        PendingControl()
+            : active(false), sent(false), ctrlSignalId(0), controlStep(0), deadlineMs(0), request()
+        {}
     };
 
     void finishControl(int result);

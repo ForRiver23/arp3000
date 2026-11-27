@@ -163,6 +163,15 @@ bool isPanelGraId(qint64 graId) {
            graId == arp::symbols::SymbolKindClock;
 }
 
+/* 新能源动态元件（2001..2005）在图元本体内部已画出实时值、辅助量和进度条，标注不再重复画值。 */
+bool isSelfDisplayGauge(qint64 graId) {
+    return graId == arp::symbols::SymbolKindStorageSoc ||
+           graId == arp::symbols::SymbolKindPvOutput ||
+           graId == arp::symbols::SymbolKindWindOutput ||
+           graId == arp::symbols::SymbolKindWindDirection ||
+           graId == arp::symbols::SymbolKindIrradiance;
+}
+
 bool NameLabelItem::isBus() const {
     if (m_node == nullptr || isPanelGraId(m_node->graId())) {
         return false;
@@ -217,8 +226,8 @@ void NameLabelItem::measure() {
         m_nameSize = nameLabelSize(shownText(), nameLabelFont(m_label, isBus()));
     }
     m_valueRect = QRectF();
-    if (m_runtime && m_node != nullptr && m_node->hasDisplayState() &&
-        !m_node->displayState().text.isEmpty()) {
+    if (m_runtime && m_node != nullptr && !isSelfDisplayGauge(m_node->graId()) &&
+        m_node->hasDisplayState() && !m_node->displayState().text.isEmpty()) {
         const QFont font = nameLabelFont(NameLabel(), false);
         const qreal width =
             QFontMetricsF(font).horizontalAdvance(m_node->displayState().text) + kValuePad * 2.0;

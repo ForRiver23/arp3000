@@ -56,6 +56,13 @@ struct PointBinding {
     int modbusFunction;
     ModbusDataType modbusDataType;
     int modbusWordSwap;  // -1 沿用端口级，0 高字在前（AB CD），1 低字在前（CD AB）
+    // 遥测/遥脉工程量换算系数（来自 RTANALOG / RTPOWER 的 SCALE、SCOPE、TIMESPARA、ADDPARA、PTORCT）。
+    // 全为 0 时按原值入库（与 scada::engineerFromRaw 口径一致）。
+    double analogScale;
+    double analogScope;
+    double analogTimesPara;
+    double analogAddPara;
+    double analogPtOrCt;
 
     PointBinding()
         : role(protocol::RoleNone),
@@ -69,7 +76,12 @@ struct PointBinding {
           ycDeadband(0.0),
           modbusFunction(0),
           modbusDataType(ModbusDataType::Default),
-          modbusWordSwap(-1)
+          modbusWordSwap(-1),
+          analogScale(0.0),
+          analogScope(0.0),
+          analogTimesPara(0.0),
+          analogAddPara(0.0),
+          analogPtOrCt(0.0)
     {
     }
 };

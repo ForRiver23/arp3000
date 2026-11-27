@@ -94,7 +94,7 @@ QRectF ShapeItem::body() const {
 
 QRectF ShapeItem::manualBadgeRect() const {
     const QRectF r = frame();
-    return QRectF(r.left() - 20.0, r.top(), 18.0, 18.0);
+    return QRectF(r.right() + 2.0, r.center().y() - 9.0, 18.0, 18.0);
 }
 
 QRectF ShapeItem::boundingRect() const {
@@ -232,22 +232,27 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
             const QColor alarmBg = arp::ui::StatusColors::background(arp::ui::StatusTone::Alarm, true);
             const QColor alarmFg = arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true);
             painter->setBrush(alarmBg);
-            painter->setPen(QPen(alarmFg, qMax<qreal>(style.lineWidth, 1.5)));
+            painter->setPen(QPen(alarmFg, qMax<qreal>(style.lineWidth, 1.0)));
         }
         if (style.lineWidth > 0.0 || alarm || (style.filled && style.fillColor.isValid())) {
             if (!alarm && style.lineWidth <= 0.0) {
                 painter->setPen(Qt::NoPen);
             }
-            painter->drawRoundedRect(r, 4.0, 4.0);
+            painter->drawRect(r);
         }
         QRectF textRect;
         int align = 0;
         const QString text = textLayout(&textRect, &align);
         if (!text.isEmpty()) {
             painter->setFont(textFont());
-            painter->setPen(alarm
-                                ? arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true)
-                                : (style.textColor.isValid() ? style.textColor : ink));
+            const bool interrupted = m_runtime && m_hasDisplay && m_display.interrupted;
+            QColor textColor = style.textColor.isValid() ? style.textColor : ink;
+            if (alarm) {
+                textColor = arp::ui::StatusColors::foreground(arp::ui::StatusTone::Alarm, true);
+            } else if (interrupted) {
+                textColor = arp::ui::StatusColors::foreground(arp::ui::StatusTone::CommBreak, true);
+            }
+            painter->setPen(textColor);
             painter->drawText(textRect, align, text);
         }
         painter->restore();

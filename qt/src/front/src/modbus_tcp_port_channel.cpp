@@ -46,9 +46,10 @@ ModbusTcpPortChannel::~ModbusTcpPortChannel()
 
 bool ModbusTcpPortChannel::buildSession()
 {
-    // 重建会话时把还没等来应答的写命令报超时，免得上层等满整个控制超时。
+    // 重建会话时把还没等来应答或仍在排队的写命令报回：没发出的一定没执行（拒绝），已发出的状态不明（超时）。
     if (m_pending.active) {
-        finishControl(arp::scada::control_result::Timeout);
+        finishControl(m_pending.sent ? arp::scada::control_result::Timeout
+                                     : arp::scada::control_result::Rejected);
     }
     protocol::ProtocolName name;
     name.protocolsId = portConfig().binding.protocolsId;
@@ -88,9 +89,32 @@ void ModbusTcpPortChannel::destroySession()
     m_modbusDriver = nullptr;
 }
 
+void ModbusTcpPortChannel::trySendControl()
+{
+    if (!m_pending.active || m_pending.sent || m_modbusDriver == nullptr || m_modbus == nullptr) {
+        return;
+    }
+    if (m_modbus->linkState() == protocol::LinkStateTimeout) {
+        return;
+    }
+    if (m_modbus->hasOutstanding()) {
+        return;
+    }
+    if (!m_modbusDriver->sendRequest(m_pending.request)) {
+        finishControl(arp::scada::control_result::Rejected);
+        return;
+    }
+    m_pending.sent = true;
+}
+
 void ModbusTcpPortChannel::onPollTimer()
 {
     if (m_modbusDriver == nullptr || m_blocks.isEmpty() || m_modbus->hasOutstanding()) {
+        return;
+    }
+    // 排队的写命令优先发出，避免高频率轮询抢占遥控/遥调。
+    if (m_pending.active && !m_pending.sent) {
+        trySendControl();
         return;
     }
     if (!m_modbusDriver->sideOpen(protocol::NetSideA)) {
@@ -137,7 +161,7 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
         return true;
     }
-    if (m_pending.active || m_modbus->hasOutstanding()) {
+    if (m_pending.active) {
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
@@ -169,15 +193,18 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
             protocol::ModbusRtuSession::setpointPoint(targetPointId, 0, ctrlSignalId),
             protocol::ModbusWriteSingleRegister, slave, registers, &request);
     }
-    if (bound != protocol::SessionOk || !m_modbusDriver->sendRequest(request)) {
+    if (bound != protocol::SessionOk) {
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
     m_pending.active = true;
+    m_pending.sent = false;
+    m_pending.request = request;
     m_pending.ctrlSignalId = ctrlSignalId;
     m_pending.controlStep = controlStep;
     m_pending.deadlineMs =
         static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) + portConfig().controlTimeoutMs;
+    trySendControl();
     return true;
 }
 
@@ -186,21 +213,28 @@ void ModbusTcpPortChannel::onControlTimer()
     if (m_pending.active
         && static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) >= m_pending.deadlineMs) {
         // 遥控已判超时，必须撤销底层会话的重发挂起，避免超时后仍继续向现场重发写命令。
-        if (m_modbus != nullptr) {
+        if (m_pending.sent && m_modbus != nullptr) {
             m_modbus->cancelOutstanding();
         }
         finishControl(arp::scada::control_result::Timeout);
+        return;
+    }
+    if (m_pending.active && !m_pending.sent) {
+        trySendControl();
     }
 }
 
 void ModbusTcpPortChannel::finishControl(int result)
 {
     m_pending.active = false;
+    m_pending.sent = false;
     reportControl(m_pending.ctrlSignalId, m_pending.controlStep, result);
 }
 
 void ModbusTcpPortChannel::onMessage(const protocol::ModbusMessage& message)
 {
+    // 当前在途轮询应答收完后立即发出排队的写命令。
+    QTimer::singleShot(0, this, SLOT(trySendControl()));
     const bool isControl = message.role == protocol::RoleCommand || message.role == protocol::RoleSetpoint;
     if (isControl) {
         if (m_pending.active && message.signalId == m_pending.ctrlSignalId) {
