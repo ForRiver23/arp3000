@@ -35,8 +35,7 @@ ShapeContext::ShapeContext(QPainter *painter,
       m_lowSideColor(lowSideColor),
       m_weight(0.0),
       m_lineScale(1.0),
-      m_penStyle(Qt::SolidLine),
-      m_blinkAlt(false)
+      m_penStyle(Qt::SolidLine)
 {
     m_weight = qMin(rect.width(), rect.height()) / 24.0;
     if (m_weight < 1.0) {

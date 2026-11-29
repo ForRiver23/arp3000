@@ -183,6 +183,40 @@ const QImage &ShapeItem::image() {
     return m_image;
 }
 
+// 遥测数值框：越限时红底亮红边、粗白字（sld-style 第 4 节），通讯中断时字取中断色。
+void ShapeItem::paintAnalogValue(QPainter *painter, const QRectF &r, const QColor &ink) {
+    const ShapeStyle &style = m_element.style;
+    const bool alarm = m_runtime && m_hasDisplay && m_display.overLimit && !m_display.interrupted;
+    painter->save();
+    if (alarm) {
+        painter->setBrush(QColor(0xD6, 0x1F, 0x1F));
+        painter->setPen(QPen(QColor(0xFF, 0x5A, 0x5A), qMax<qreal>(style.lineWidth, 1.4)));
+        painter->drawRoundedRect(r, 2.0, 2.0);
+    } else if (style.lineWidth > 0.0 || (style.filled && style.fillColor.isValid())) {
+        if (style.lineWidth <= 0.0) {
+            painter->setPen(Qt::NoPen);
+        }
+        painter->drawRect(r);
+    }
+    QRectF textRect;
+    int align = 0;
+    const QString text = textLayout(&textRect, &align);
+    if (!text.isEmpty()) {
+        QFont font = textFont();
+        QColor textColor = style.textColor.isValid() ? style.textColor : ink;
+        if (alarm) {
+            font.setBold(true);
+            textColor = QColor(255, 255, 255);
+        } else if (m_runtime && m_hasDisplay && m_display.interrupted) {
+            textColor = arp::ui::StatusColors::foreground(arp::ui::StatusTone::CommBreak, true);
+        }
+        painter->setFont(font);
+        painter->setPen(textColor);
+        painter->drawText(textRect, align, text);
+    }
+    painter->restore();
+}
+
 void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) {
     Q_UNUSED(option);
     Q_UNUSED(widget);
@@ -222,51 +256,11 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
                                                                     : QBrush(QColor(48, 48, 48)));
         painter->drawRoundedRect(r, 4.0, 4.0);
     } else if (m_shape == QLatin1String("analog")) {
-        const bool alarm = m_runtime && m_hasDisplay && m_display.overLimit && !m_display.interrupted;
-        const bool blinkAlt = m_runtime && m_hasDisplay && m_display.blink && !m_flashOn;
-        const QColor alarmFill(0xD6, 0x1F, 0x1F);
-        const QColor alarmEdge(0xFF, 0x5A, 0x5A);
-        const QColor reverseFill(0x38, 0x06, 0x06);
-        const QColor reverseEdge(0xFF, 0x3B, 0x3B);
-        const QColor baseInk = style.textColor.isValid() ? style.textColor : ink;
-        painter->save();
-        if (alarm) {
-            // 越限反显闪烁（sld-style 第 4 节）：亮相红底白字 ↔ 暗相深红底亮红框亮红字（不串黄）。
-            painter->setBrush(blinkAlt ? reverseFill : alarmFill);
-            painter->setPen(QPen(blinkAlt ? reverseEdge : alarmEdge,
-                                 qMax<qreal>(style.lineWidth, blinkAlt ? 1.8 : 1.4)));
-            painter->drawRoundedRect(r, 2.0, 2.0);
-        } else if (blinkAlt) {
-            painter->setBrush(baseInk.darker(320));
-            painter->setPen(QPen(baseInk, qMax<qreal>(style.lineWidth, 1.8)));
-            painter->drawRoundedRect(r, 2.0, 2.0);
-        } else if (style.lineWidth > 0.0 || (style.filled && style.fillColor.isValid())) {
-            if (style.lineWidth <= 0.0) {
-                painter->setPen(Qt::NoPen);
-            }
-            painter->drawRect(r);
+        // 闪烁同 NS3000 的数值（CNumbericRefresh 没配第二个背景时隐现）：灭相框和字都不画，
+        // 人工置数、封锁的标记照常。
+        if (!(m_runtime && m_hasDisplay && m_display.blink && !m_flashOn)) {
+            paintAnalogValue(painter, r, ink);
         }
-        QRectF textRect;
-        int align = 0;
-        const QString text = textLayout(&textRect, &align);
-        if (!text.isEmpty()) {
-            QFont font = textFont();
-            const bool interrupted = m_runtime && m_hasDisplay && m_display.interrupted;
-            QColor textColor = baseInk;
-            if (alarm) {
-                font.setBold(true);
-                textColor = blinkAlt ? QColor(0xFF, 0x66, 0x66) : QColor(255, 255, 255);
-            } else if (blinkAlt) {
-                font.setBold(true);
-                textColor = QColor(255, 255, 255);
-            } else if (interrupted) {
-                textColor = arp::ui::StatusColors::foreground(arp::ui::StatusTone::CommBreak, true);
-            }
-            painter->setFont(font);
-            painter->setPen(textColor);
-            painter->drawText(textRect, align, text);
-        }
-        painter->restore();
         if (m_runtime && m_hasDisplay && m_display.manual != 0) {
             const bool blocked = m_display.manual == 2;
             const QRectF badge = manualBadgeRect();
@@ -331,6 +325,8 @@ QRectF ShapeItem::frame() const {
 QFont ShapeItem::textFont() const {
     const ShapeStyle &style = m_element.style;
     QFont font(style.fontFamily.isEmpty() ? arp::ui::Metrics::fontFamily() : style.fontFamily);
+    // 同程序字体的画法（灰度抗锯齿），黑底上的字不出 ClearType 的彩边。
+    arp::ui::Metrics::applyTextRendering(&font);
     const int points = style.fontPointSize > 0 ? style.fontPointSize : 12;
     font.setPixelSize(qMax(1, qRound(points * 96.0 / 72.0)));
     font.setBold(style.bold);

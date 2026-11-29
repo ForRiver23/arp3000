@@ -2,6 +2,7 @@
 #include "arp/canvas/chart_history_loader.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/control_action.h"
+#include "arp/canvas/decision_appearance.h"
 #include "arp/canvas/decision_policy_codec.h"
 #include "arp/canvas/element_info.h"
 #include "arp/canvas/name_label_item.h"
@@ -1928,6 +1929,76 @@ void checkAnnunciatorText() {
     }
 }
 
+/* 通讯中断（用户 2026-11-27「通讯中断反白不应该保留原色彩吗」）：动作的光字牌、信号灯留红色，
+ * 光字牌边框整圈白，信号灯画在白底块上。 */
+void checkInterruptedFaces() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const qint64 kinds[] = {arp::symbols::SymbolKindAnnunciatorPanel,
+                            arp::symbols::SymbolKindSignalLamp};
+    for (int i = 0; i < 2; ++i) {
+        CanvasElement element;
+        element.id = QStringLiteral("cut%1").arg(i);
+        element.layerId = data.layers().first().id;
+        element.graId = kinds[i];
+        element.x = i * 200.0;
+        data.elements().append(element);
+    }
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDarkCanvas(true);
+    scene.setDocument(&document);
+    for (int i = 0; i < 2; ++i) {
+        DisplayState state;
+        state.elementId = QStringLiteral("cut%1").arg(i);
+        state.position = SwitchPosition::Closed;
+        state.lampOn = true;
+        state.interrupted = true;
+        scene.applyDisplayState(state);
+        const QImage image = renderNode(scene, state.elementId);
+        const QColor centre = image.isNull() ? QColor() : image.pixelColor(image.width() / 2,
+                                                                           image.height() / 2);
+        const QColor corner = image.isNull() ? QColor() : image.pixelColor(image.width() - 2,
+                                                                           image.height() - 2);
+        expect(!image.isNull() && centre.red() > 200 && centre.green() < 80 &&
+                   qGray(corner.rgb()) > 240,
+               QStringLiteral("%1通讯中断留最后的红色、外圈白：中 %2 角 %3")
+                   .arg(i == 0 ? QStringLiteral("光字牌") : QStringLiteral("信号灯"),
+                        centre.name(), corner.name()));
+    }
+}
+
+/* 通讯中断的白底块只铺在图形本体上（用户 2026-11-27「优化反白区域」）：电流互感器的圈外是白块，
+ * 图元框的角上不铺白；伸出块外的引线在黑底上照常是亮的，不是深色墨。 */
+void checkInterruptedBlock() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    CanvasElement element;
+    element.id = QStringLiteral("ct");
+    element.layerId = data.layers().first().id;
+    element.graId = arp::symbols::SymbolKindCurrentTransformer;
+    data.elements().append(element);
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDarkCanvas(true);
+    scene.setDocument(&document);
+    DisplayState state;
+    state.elementId = element.id;
+    state.interrupted = true;
+    scene.applyDisplayState(state);
+    const QImage image = renderNode(scene, element.id);
+    const bool rendered = image.width() == 48 && image.height() == 48;
+    const QColor corner = rendered ? image.pixelColor(2, 2) : QColor();
+    const QColor block = rendered ? image.pixelColor(13, 24) : QColor();
+    const QColor lead = rendered ? image.pixelColor(24, 2) : QColor();
+    expect(rendered && qGray(corner.rgb()) < 20 && qGray(block.rgb()) > 240 &&
+               qGray(lead.rgb()) > 128,
+           QStringLiteral("通讯中断白底块不贴身或引线变暗：角 %1 块 %2 引线 %3")
+               .arg(corner.name(), block.name(), lead.name()));
+}
+
 /* 电力 SCADA 双相闪烁、软压板字号对齐、远方就地、遥控实际状态与遥测显示实时值。 */
 void checkBlinkAndWidgets() {
     CanvasDocument document;
@@ -1955,7 +2026,9 @@ void checkBlinkAndWidgets() {
     addEl(QStringLiteral("tile"), arp::symbols::SymbolKindAnnunciatorPanel, QStringLiteral("线路保护"), 160, 280, 110, 44);
     addEl(QStringLiteral("rl"), arp::symbols::SymbolKindRemoteLocal, QStringLiteral("远方就地"), 320, 280, 0.0, 0.0);
     addEl(QStringLiteral("yk"), arp::symbols::SymbolKindRemoteControl, QStringLiteral("844遥控"), 440, 280, 0.0, 0.0);
-    addEl(QStringLiteral("yc6001"), arp::symbols::SymbolKindAnalogDisplay, QStringLiteral("Ia"), 560, 280, 0.0, 0.0);
+    addEl(QStringLiteral("yc6001"), arp::symbols::SymbolKindAnalogDisplay, QStringLiteral("Ia"),
+          620, 280, 0.0, 0.0);
+    addEl(QStringLiteral("door"), arp::symbols::SymbolKindBayDoor, QString(), 760, 280, 0.0, 0.0);
 
     PointBinding ykBind;
     ykBind.elementId = QStringLiteral("yk");
@@ -1997,43 +2070,37 @@ void checkBlinkAndWidgets() {
                softLbl->nameRect().height() < busLbl->nameRect().height(),
            QStringLiteral("软压板与投退压板按普通元件 14pt 右置标注，不再误判为母线"));
 
-    // 断路器、光字牌、远方就地、遥控按钮、遥测显示的同色明暗/反显双相闪烁对比（一色一义，绝不串黄）。
-    const auto hasYellowPixels = [](const QImage &img) {
+    // 闪烁同 NS3000（sld-style 第 4 节）：亮相照常画，灭相整个图元不画。亮着的像素按灰度 > 40 数。
+    const auto litPixels = [](const QImage &img) {
         int count = 0;
         for (int y = 0; y < img.height(); ++y) {
             for (int x = 0; x < img.width(); ++x) {
-                const QColor c = img.pixelColor(x, y);
-                if (c.red() > 200 && c.green() > 170 && c.blue() < 80) {
-                    ++count;
-                }
+                count += qGray(img.pixel(x, y)) > 40 ? 1 : 0;
             }
         }
-        return count > 0;
+        return count;
+    };
+    const auto blinksOnOff = [&](const DisplayState &state) {
+        scene.applyDisplayState(state);
+        scene.setFlashPhase(true);
+        const int on = litPixels(renderNode(scene, state.elementId));
+        scene.setFlashPhase(false);
+        const int off = litPixels(renderNode(scene, state.elementId));
+        scene.setFlashPhase(true);
+        return on > 0 && off == 0;
     };
 
     DisplayState cbSt;
     cbSt.elementId = QStringLiteral("cb");
     cbSt.position = SwitchPosition::Closed;
     cbSt.blink = true;
-    scene.applyDisplayState(cbSt);
-    scene.setFlashPhase(true);
-    const QImage cbBright = renderNode(scene, QStringLiteral("cb"));
-    scene.setFlashPhase(false);
-    const QImage cbAlt = renderNode(scene, QStringLiteral("cb"));
-    expect(cbBright != cbAlt && !hasYellowPixels(cbAlt),
-           QStringLiteral("断路器同色明暗实心闪：两相明显区分且不串黄"));
+    expect(blinksOnOff(cbSt), QStringLiteral("断路器闪烁：亮相照常画，灭相整个不画"));
 
     DisplayState tileSt;
     tileSt.elementId = QStringLiteral("tile");
     tileSt.position = SwitchPosition::Closed;
     tileSt.blink = true;
-    scene.applyDisplayState(tileSt);
-    scene.setFlashPhase(true);
-    const QImage tileBright = renderNode(scene, QStringLiteral("tile"));
-    scene.setFlashPhase(false);
-    const QImage tileAlt = renderNode(scene, QStringLiteral("tile"));
-    expect(tileBright != tileAlt && !hasYellowPixels(tileAlt),
-           QStringLiteral("光字牌动作同色明暗闪：亮红底白字↔深红底红框白字且不串黄"));
+    expect(blinksOnOff(tileSt), QStringLiteral("光字牌闪烁：牌子连字一起隐现"));
 
     DisplayState rlSt;
     rlSt.elementId = QStringLiteral("rl");
@@ -2066,13 +2133,41 @@ void checkBlinkAndWidgets() {
     ycSt.overLimit = true;
     ycSt.blink = true;
     scene.applyDisplayState(ycSt);
-    scene.setFlashPhase(true);
     const QImage ycAlarm = renderNode(scene, QStringLiteral("yc6001"));
-    scene.setFlashPhase(false);
-    const QImage ycAlt = renderNode(scene, QStringLiteral("yc6001"));
-    expect(ycNorm != ycAlarm && ycAlarm != ycAlt && !hasYellowPixels(ycAlt) && ycLbl != nullptr &&
+    expect(ycNorm != ycAlarm && blinksOnOff(ycSt) && ycLbl != nullptr &&
                qAbs(ycLbl->boundingRect().height() - ycLblBefore.height()) < 0.5,
-           QStringLiteral("遥测显示元件越限红白反显闪（不串黄），标注不再重复画值"));
+           QStringLiteral("遥测显示元件越限红底白字、闪烁时隐现，标注不再重复画值"));
+
+    // 没有位置色的图元（网门接了遥信、变位未确认）同样隐现。
+    DisplayState doorSt;
+    doorSt.elementId = QStringLiteral("door");
+    doorSt.position = SwitchPosition::Closed;
+    doorSt.blink = true;
+    expect(blinksOnOff(doorSt), QStringLiteral("网门这类图元闪烁时同样隐现"));
+
+    // 编辑画面预览决策的闪烁：画面自己按 500 ms 翻相位隐现，不再铺淡黄底；清掉预览后回到亮相。
+    WiringScene editor;
+    editor.setDarkCanvas(true);
+    editor.setDocument(&document);
+    DecisionPreviewStyle preview;
+    preview.fillColor = QColor(0, 204, 0);
+    editor.applyDecisionPreview(QStringLiteral("cb"), preview);
+    const QImage steady = renderNode(editor, QStringLiteral("cb"));
+    preview.blink = true;
+    editor.applyDecisionPreview(QStringLiteral("cb"), preview);
+    const QImage previewOn = renderNode(editor, QStringLiteral("cb"));
+    QImage previewOff = previewOn;
+    QElapsedTimer waited;
+    waited.start();
+    while (previewOff == previewOn && waited.elapsed() < 2000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        previewOff = renderNode(editor, QStringLiteral("cb"));
+    }
+    editor.clearDecisionPreview(QStringLiteral("cb"));
+    const QImage cleared = renderNode(editor, QStringLiteral("cb"));
+    expect(previewOn == steady && litPixels(previewOff) * 10 < litPixels(steady) &&
+               litPixels(cleared) > 0,
+           QStringLiteral("编辑画面预览闪烁按 500 ms 隐现，清掉预览后回到亮相"));
 }
 
 int main(int argc, char **argv)
@@ -2102,6 +2197,8 @@ int main(int argc, char **argv)
     checkSignalTables();
     checkTableFallback();
     checkAnnunciatorText();
+    checkInterruptedFaces();
+    checkInterruptedBlock();
     checkBlinkAndWidgets();
     const QStringList args = app.arguments();
     if (args.size() < 2) {

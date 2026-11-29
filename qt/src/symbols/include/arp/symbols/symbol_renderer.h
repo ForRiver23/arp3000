@@ -32,12 +32,12 @@ struct SymbolLook
           lowVoltageKv(0.0),
           handcart(false),
           tagged(false),
+          interrupted(false),
           lineScale(1.0),
           lineStyle(1),
           fontPointSize(0),
           bold(false),
           italic(false),
-          blinkAlt(false),
           overLimit(false)
     {
         windings[0] = WindingNone;
@@ -66,6 +66,11 @@ struct SymbolLook
     // 挂牌：在图形右上角叠标志牌，不改图形颜色（docs/ui/sld-runtime.md 第 3 节）。
     // 与开关位置同时显示；SymbolState::Maintenance 也画同一块牌，用于没有位置信息的场合。
     bool tagged;
+    // 通讯中断，与位置同时显示（用户 2026-11-27「通讯中断反白不应该保留原色彩吗」）：图形本体
+    // 画在贴身的白底块上，位置色不变，块外的引线照常（「优化反白区域」）；光字牌盖满图元框，
+    // 不铺底块，边框画白。SymbolState::CommBreak 也这样画，用于没有位置信息的场合（按正常画）。
+    // 双网、新能源动态元件和自带面板的标注图元不看它。
+    bool interrupted;
     // 时间图元显示的文字（运行画面每次重画时给当前时间，格式 yy-MM-dd HH:mm:ss）；空时画当前时间。
     // 双网元件的设备名称也放这里。
     QString text;
@@ -97,10 +102,7 @@ struct SymbolLook
     bool gaugeHasAux;
     // 风机叶片的转角（度），运行画面按出力转动。
     qreal animAngle;
-    // 闪烁交替相位（true 为暗相/反相）：开关画空心轮廓、信号灯画亮环、光字牌画黑底反色框，
-    // 不再用低透明度让图元在纯黑画布上消失（docs/ui/sld-style.md 第 4 节）。
-    bool blinkAlt;
-    // 遥测越限标记：遥测显示（6001）、遥调（6003）在数码管窗内以醒目告警红反色与闪烁提示。
+    // 遥测越限标记：遥测显示（6001）、遥调（6003）的数码管窗换告警红底白字；闪烁由画面整个隐现。
     bool overLimit;
 };
 
@@ -134,6 +136,9 @@ public:
 
     // 是否为目录型标注图元（远方就地、遥测显示等）。
     static bool isCatalogMark(SymbolKind kind);
+
+    // 光字牌的牌面：rect 去掉四周凸边框剩下的矩形。名称标注把信号描述写在这里面。
+    static QRectF annunciatorFace(const QRectF &rect);
 };
 
 } // namespace symbols

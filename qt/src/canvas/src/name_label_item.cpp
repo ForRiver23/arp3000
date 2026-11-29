@@ -2,6 +2,7 @@
 
 #include "arp/canvas/wiring_scene.h"
 #include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
@@ -34,14 +35,16 @@ const qreal kBoundsPad = 3.0;
 const qreal kFadedOpacity = 0.35;
 
 // 光字牌牌面上的字（用户 2026-11-23「光字牌也是拖动时将描述展示在光字牌」）：在牌面里折行、
-// 居中，放不下时字号往下减，最小 9 像素，再放不下末行省略。牌面边框与 symbols 的
-// paintAnnunciatorPanel 一致（短边的 0.1，至少 2），字离边框再留 2。
+// 居中，放不下时字号往下减，最小 9 像素，再放不下末行省略。字写在 symbols 画的牌面
+// （SymbolRenderer::annunciatorFace）里，离牌面的边再留 2。
 const int kTileMinPixelSize = 9;
 const qreal kTilePad = 2.0;
 const int kTileTextFlags = Qt::AlignCenter | Qt::TextWordWrap;
 
 QFont pixelFont(const QString &family, int points, bool bold, bool italic) {
     QFont font(family.isEmpty() ? arp::ui::Metrics::fontFamily() : family);
+    // 同程序字体的画法（灰度抗锯齿），黑底上的白字不出 ClearType 的彩边。
+    arp::ui::Metrics::applyTextRendering(&font);
     font.setPixelSize(qMax(1, qRound(points * 96.0 / 72.0)));
     font.setBold(bold);
     font.setItalic(italic);
@@ -79,8 +82,8 @@ QSizeF nameLabelSize(const QString &text, const QFont &font) {
 }
 
 QRectF annunciatorTextRect(const QRectF &body) {
-    const qreal frame = qMax<qreal>(2.0, qMin(body.width(), body.height()) * 0.1) + kTilePad;
-    const QRectF inner = body.adjusted(frame, frame, -frame, -frame);
+    const QRectF inner = arp::symbols::SymbolRenderer::annunciatorFace(body).adjusted(
+        kTilePad, kTilePad, -kTilePad, -kTilePad);
     return inner.isValid() ? inner : QRectF(body.center(), QSizeF(0.0, 0.0));
 }
 
@@ -90,10 +93,17 @@ QFont fitAnnunciatorFont(const QString &text, const QFont &base, const QSizeF &b
         return font;
     }
     const QRectF area(QPointF(0.0, 0.0), box);
+    const auto fits = [&](const QFont &f) {
+        const QRectF used = QFontMetricsF(f).boundingRect(area, kTileTextFlags, text);
+        return used.width() <= box.width() + 0.5 && used.height() <= box.height() + 0.5;
+    };
+    // 动作红、不定品红时字加粗（paint）：粗体也放得下才用这个字号，变位时字号不跳、粗字不被省略。
+    QFont bold = base;
+    bold.setBold(true);
     for (int px = qMax(base.pixelSize(), kTileMinPixelSize); px >= kTileMinPixelSize; --px) {
         font.setPixelSize(px);
-        const QRectF used = QFontMetricsF(font).boundingRect(area, kTileTextFlags, text);
-        if (used.width() <= box.width() + 0.5 && used.height() <= box.height() + 0.5) {
+        bold.setPixelSize(px);
+        if (fits(font) && fits(bold)) {
             return font;
         }
     }
@@ -306,24 +316,22 @@ QPainterPath NameLabelItem::shape() const {
 }
 
 void NameLabelItem::paintValue(QPainter *painter) {
-    if (m_valueRect.isNull() || m_node == nullptr) {
+    // 遥测值（sld-runtime 第 5 节、sld-style 第 4 节）：白字；通讯中断时是 ***；越限时红底白字。
+    // 闪烁同 NS3000 的数值：灭相不画。
+    if (m_valueRect.isNull() || m_node == nullptr || m_node->blinkHidden()) {
         return;
     }
-    // 遥测值（sld-runtime 第 5 节、sld-style 第 4 节）：白字；通讯中断时是 ***；
-    // 越限时亮相红底白字 ↔ 暗相深红底亮红框亮红字（经典反显闪，一色一义不串黄）。
     const DisplayState &display = m_node->displayState();
-    const bool blinkAlt = m_node->isBlinking() && !m_node->flashOn();
     QFont font = nameLabelFont(NameLabel(), false);
     if (display.overLimit && !display.interrupted) {
         font.setBold(true);
         painter->setFont(font);
         const qreal width = QFontMetricsF(font).horizontalAdvance(display.text) + kValuePad * 2.0;
         const QRectF box(m_valueRect.left(), m_valueRect.top(), width, m_valueRect.height());
-        const QColor border = blinkAlt ? QColor(0xFF, 0x3B, 0x3B) : QColor(0xFF, 0x5A, 0x5A);
-        painter->setPen(QPen(border, blinkAlt ? 1.8 : 1.4));
-        painter->setBrush(blinkAlt ? QColor(0x38, 0x06, 0x06) : QColor(0xD6, 0x1F, 0x1F));
+        painter->setPen(QPen(QColor(0xFF, 0x5A, 0x5A), 1.4));
+        painter->setBrush(QColor(0xD6, 0x1F, 0x1F));
         painter->drawRoundedRect(box, 2.0, 2.0);
-        painter->setPen(blinkAlt ? QColor(0xFF, 0x66, 0x66) : QColor(255, 255, 255));
+        painter->setPen(QColor(255, 255, 255));
     } else {
         painter->setFont(font);
         painter->setPen(QColor(255, 255, 255));
@@ -346,33 +354,32 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     }
     if (nameShown()) {
         if (onTile()) {
-            // 光字牌（sld-style 第 4、12 节）：
-            // 亮相：正常绿/检修黄/中断白底用黑字；动作红/不定品红底用粗白字（高对比可读）。
-            // 暗相：牌面为同色深实心底 + 亮状态色粗内框，文字用粗亮白字（一色一义、两相清晰）。
+            // 光字牌（sld-style 第 4、12 节）：正常绿、检修黄底用黑字，动作红、不定品红底用粗白字；
+            // 通讯中断时牌面留最后的位置色，字也照位置色配。字是牌面的一部分，闪烁的灭相随牌子
+            // 一起不画（同 NS3000 的光字牌）。
             QFont font = shownFont();
-            const bool blinkAlt = m_runtime && m_node->isBlinking() && !m_node->flashOn();
+            const bool hidden = m_node->blinkHidden();
             const bool hasDisplay = m_runtime && m_node->hasDisplayState();
             const DisplayState &display = m_node->displayState();
             const bool interrupted = hasDisplay && display.interrupted;
             const bool maintenance =
                 !interrupted && (m_node->look().tagged || (hasDisplay && display.tagged));
-            const bool alarmRed = !interrupted && !maintenance && hasDisplay &&
-                                  display.position == SwitchPosition::Closed;
-            const bool indet = !interrupted && !maintenance && hasDisplay &&
-                               display.position == SwitchPosition::Indeterminate;
+            const bool alarmRed =
+                !maintenance && hasDisplay && display.position == SwitchPosition::Closed;
+            const bool indet =
+                !maintenance && hasDisplay && display.position == SwitchPosition::Indeterminate;
             QColor tileInk = m_label.color.isValid() ? m_label.color
                                                      : arp::ui::SymbolColors::ink(false);
-            if (blinkAlt) {
-                font.setBold(true);
-                tileInk = QColor(255, 255, 255);
-            } else if (!m_label.color.isValid() && (alarmRed || indet)) {
+            if (!m_label.color.isValid() && (alarmRed || indet)) {
                 font.setBold(true);
                 tileInk = QColor(255, 255, 255);
             }
-            painter->setFont(font);
-            painter->setPen(tileInk);
-            painter->drawText(nameRect(), kTileTextFlags,
-                              elideAnnunciatorText(shownText(), font, m_nameSize));
+            if (!hidden) {
+                painter->setFont(font);
+                painter->setPen(tileInk);
+                painter->drawText(nameRect(), kTileTextFlags,
+                                  elideAnnunciatorText(shownText(), font, m_nameSize));
+            }
         } else {
             painter->setFont(nameLabelFont(m_label, isBus()));
             painter->setPen(nameLabelColor(m_label, m_runtime || m_node->look().onDark));

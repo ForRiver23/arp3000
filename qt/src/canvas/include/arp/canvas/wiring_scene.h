@@ -109,6 +109,12 @@ protected:
     // 铺画布底色。局部重画时把重画区边上的设备像素整个盖住，见实现里的说明。
     void drawBackground(QPainter *painter, const QRectF &rect) override;
 
+private:
+    // 编辑画面有图元在预览决策的闪烁时，自己按运行画面的节拍翻闪烁相位；都不预览了停下、回到亮相。
+    void updatePreviewFlash();
+
+protected:
+
     /* 编辑态直接按基本图形建 ShapeItem（不先建占位 NodeGraphicsItem 再删掉换掉）。 */
     void setEditShapes(bool on) { editShapes_ = on; }
     /* 只按文档重建场景里的图元与连线项，不重算连线路径（供子类修饰完再统一刷新）。 */
@@ -167,6 +173,7 @@ private:
     bool darkCanvas_;
     bool editShapes_;
     QTimer *animTimer_;
+    QTimer *previewFlashTimer_;
 };
 
 // 图元节点。形状由 arp::symbols::SymbolRenderer 画，端子取自 SymbolKindTable；名称是单独的
@@ -206,6 +213,9 @@ public:
     bool isBlinking() const { return hasDisplay_ && display_.blink; }
     void setFlashPhase(bool on);
     bool flashOn() const { return flashOn_; }
+    // 闪烁的灭相（同 NS3000，sld-style 第 4 节）：运行时按 DisplayState 的闪烁，编辑画面按决策
+    // 预览的闪烁，相位为灭时整个图元不画。名称标注、人工置数和封锁的标记不闪。
+    bool blinkHidden() const;
 
     // 曲线、统计图元件按 frame 的尺寸画成完整的图表（chart_painter.h），不按图符缩放，字不变形。
     void setChart(const ChartStyle &style, const QSizeF &frame);
@@ -248,6 +258,7 @@ private:
     QRectF manualBadgeRect() const;
     symbols::SymbolState shownState() const;
     void paintRuntime(QPainter *painter);
+    void paintManualBadge(QPainter *painter);
 
     QString elementId_;
     QString label_;

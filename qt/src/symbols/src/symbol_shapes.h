@@ -5,7 +5,6 @@
 #include "arp/symbols/symbol_renderer.h"
 #include "symbol_shape_context.h"
 
-#include <QColor>
 #include <QRectF>
 
 class QPainter;
@@ -14,23 +13,12 @@ namespace arp {
 namespace symbols {
 namespace detail {
 
-// 同色暗相底色（国内变电站 SCADA「一色一义、不串黄」规范）：
-// 将状态色压暗为深色实心底（约 1/3 明度，例如 #FF0000 -> #550000、#00FF00 -> #005500），
-// 在纯黑画布上既保持明显明暗跳变，又绝不镂空混同黑底、绝不串色成黄。
-inline QColor darkPulseFill(const QColor &color)
-{
-    if (!color.isValid()) {
-        return QColor(0x38, 0x38, 0x38);
-    }
-    return color.darker(300);
-}
-
 // 一次设备、新能源、一次补充。voltageKv 只对母线生效。
 void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
 
-// 曲线统计与二次目录项。
+// 曲线统计与二次目录项。光字牌通讯中断时边框画白（look.interrupted）。
 void paintCurveShape(ShapeContext &ctx, SymbolKind kind);
-void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind);
+void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
 // 信号表格（遥测表格、遥信表格）的图元库小图：白底小表，深色表头一行，下面几行示意内容。
 // 放到画面上的完整表格由 canvas 的 table_painter.h 按实际尺寸画。
 void paintTableShape(ShapeContext &ctx, SymbolKind kind);
@@ -45,7 +33,7 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
 void paintGauge(QPainter *painter, SymbolKind kind, const QRectF &rect, const SymbolLook &look);
 
 // 目录型标注图元（远方就地、网络状态、遥测显示、遥控、遥调）。直接按矩形画；
-// state 决定旋钮指向、网口指示灯与遥控实际合分状态；look.text、look.overLimit、look.blinkAlt 驱动实时数值与闪烁。
+// state 决定旋钮指向、网口指示灯与遥控实际合分状态；look.text、look.overLimit 驱动实时数值与越限。
 void paintCatalogMark(QPainter *painter, SymbolKind kind, const QRectF &rect, SymbolState state,
                       const SymbolLook &look);
 

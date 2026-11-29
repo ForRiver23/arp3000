@@ -6,6 +6,7 @@
 #include <QString>
 
 class QApplication;
+class QFont;
 class QFontMetrics;
 
 namespace arp {
@@ -24,6 +25,10 @@ public:
     static int treeBoxSide(const QFontMetrics &metrics);
     static int treeIndent(const QFontMetrics &metrics);
     static void applyFont(QApplication *app);
+    /* 字的画法：灰度抗锯齿、按像素对齐。程序字体用它；画面、报表里按名字另起的字体
+     * （QFont(family) 不带程序字体的这两项）也要用它，否则 Windows 按 ClearType 画，
+     * 字边发蓝发橙。 */
+    static void applyTextRendering(QFont *font);
 
     /* 高 DPI：按系统缩放原样缩放（125% 就是 1.25 倍，150% 就是 1.5 倍），字和控件一起放大。
      * 必须在建 QApplication 之前调用；各界面程序的 main 都用它，不再各自设属性。 */

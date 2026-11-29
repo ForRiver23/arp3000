@@ -21,7 +21,7 @@
 ## 目标清单
 
 - `arp_symbols`：静态库，公开头文件在 `include/arp/symbols/`。
-- `arp_symbols_gallery_check`（ctest `symbols_gallery`）：遍历全部种类与状态，断言图形非空、合红分绿、端子在包围盒内；检查样例主接线图的端口号与图元不重叠。
+- `arp_symbols_gallery_check`（ctest `symbols_gallery`）：遍历全部种类与状态，断言图形非空、合红分绿、端子在包围盒内，通讯中断、检修的底块贴身、块外引线是电压色；检查样例主接线图的端口号与图元不重叠。
   `--snap <目录>` 另外输出 `symbols_gallery.png`（白底）、`symbols_gallery_dark.png`（黑底）与 `main_wiring.png`。截图用 `QT_QPA_PLATFORM=windows`。
 
 ## 公开接口
@@ -29,7 +29,7 @@
 - `SymbolKindTable`：种类表。`info(kind)` 返回名称、GRATYPE、GRPID、默认尺寸、状态数、端子表；`editState(kind)` 是编辑画面和图元库里画用的状态（有分合位置的按分位）；`windingCount(kind)` 是变压器的绕组数。
 - `SymbolLook::windings`：变压器各侧绕组的接线方式（`WindingConnection`：无、Y、YN、Δ），画在绕组圆里（docs/ui/sld-style.md 第 3 节前）。
 - `SymbolTerminal`：端子的归一化坐标（包围盒内 0 到 1）和向外的轴向单位方向。连线从端子伸出后正交走线。
-- `SymbolRenderer`：`paint(painter, kind, state, rect, look)` 画图形；`paintName` 画名称标注，名称与图形分开，由调用方决定是否显示。
+- `SymbolRenderer`：`paint(painter, kind, state, rect, look)` 画图形；`paintName` 画名称标注，名称与图形分开，由调用方决定是否显示。`annunciatorFace(rect)` 是光字牌凸边框里面的牌面，canvas 把信号描述写在这里面（2026-11-27）。`SymbolLook::interrupted`、`tagged` 时图形本体画在贴身的白、黄底块上，块的范围按种类取本体坐标，引线留在块外照黑底画（2026-11-27）。
 - `SymbolState`：常态、分、合、不定、检修、通讯中断。只影响绘制，不入库。不定态只画品红一帧（不定品红，`SymbolColors::indeterminate`），闪烁由调用方的时钟控制。
 - `SymbolCatalog`、`SymbolCanvasDisplay`：分组、策略和库行的派生。
 

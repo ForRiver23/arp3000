@@ -23,7 +23,7 @@
 
 - `arp_canvas`：静态库。
 - `arp_canvas_demo`：画面编辑演示（独立配置时编入）。
-- `arp_canvas_runtime_check`（ctest `canvas_runtime`）：品质位判可信度（无效位 0x80 为品质无效、非当前值 0x40 按过期、溢出和测试位不算通讯中断，位定义同 scada 的 `quality.h`）、决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`；运行画面的名称标注（自动摆放、按偏移摆放、跟着图元走、隐藏和避雷器不画、遥测值在名称下方、点名称等于点图元）；悬停信息卡的内容（设备名、厂站间隔、双点开关的合位分位、关联遥控、隐藏关联、遥测单位、遥控图元、没关联不弹、品质无效与断链）；编辑画面的悬停提示。
+- `arp_canvas_runtime_check`（ctest `canvas_runtime`）：品质位判可信度（无效位 0x80 为品质无效、非当前值 0x40 按过期、溢出和测试位不算通讯中断，位定义同 scada 的 `quality.h`）、决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`；运行画面的名称标注（自动摆放、按偏移摆放、跟着图元走、隐藏和避雷器不画、遥测值在名称下方、点名称等于点图元）；悬停信息卡的内容（设备名、厂站间隔、双点开关的合位分位、关联遥控、隐藏关联、遥测单位、遥控图元、没关联不弹、品质无效与断链）；通讯中断的白底块只铺图形本体、块外引线不变暗；编辑画面的悬停提示。
 - `arp_canvas_station_check`（ctest `canvas_station`）：临时 SQLite 库装入合成夹具，样例站绑定，子进程 `arp_rtdbmng` 写值，核对刷新结果；断面上点的品质置无效位（前置通讯中断时的做法，值保持）后开关画通讯中断、遥测显示 `***`、中断点数跟着变，清掉后恢复；运行目录里信息卡用的厂站、间隔、单位、遥设描述。
 - `arp_canvas_editor_check`（ctest `canvas_editor`）：编辑命令层。每个命令执行、撤销、重做后逐项回到期望状态；剪贴板跨画面粘贴带过绑点；绑点类型检查；四类关联问题逐项检出；QTCONTENT 往返（含第 12 版的名称标注，旧版读进来是自动摆放）。
 - `arp_canvas_palette_check`（ctest `canvas_palette`）：图元库预览的颜色。预览黑底；一次设备按所选电压等级着色（缺省 35kV，换 110kV 全部一次设备变色，「不着色」时没有彩色），没有端子的图元不随等级变；母线预览保留厚度；拖出的数据带电压等级。颜色按色调比。`--snap <目录>` 另存预览总表和面板截图。
@@ -39,7 +39,7 @@
 
 悬停信息卡的内容（`element_info`，docs/ui/sld-runtime.md 第 6 节）：`describeElement` 按画面、运行目录和刷新器最近一次读数（`SldRefresher::lastDigital`、`lastAnalog`）拼出设备名、厂站、间隔、开关位置、挂牌和每个关联信号的描述、值、品质、时标；未确认告警由运行程序填。编辑画面的悬停提示只写图元名和信号描述，运行画面不给提示。
 
-名称标注（`name_label_item`，docs/ui/sld-style.md 第 6 节）：图元的设备名、设备编号是单独的场景项 `NameLabelItem`，不是图元的子项（图元旋转、缩放时字不转）。图元移动、变形、显隐、透明度、层次变化时由 `NodeGraphicsItem::itemChange` 通知它跟着走；编辑画面上单独拖动名称时把偏移写回画面数据（`WiringScene::syncNameLabel`），图元也选中的一起拖时偏移不变。运行画面上遥测值写在名称下方一行，点名称等于点图元。组态工具里双击名称弹出文字属性窗（`studio/src/label_dialog`）。光字牌（4001）的名称是关联遥信的描述，没单独拖开时写在牌面里（`annunciatorTextRect`）：折行居中，放不下时缩字号到最小 9 像素（`fitAnnunciatorFont`），再放不下末尾省略（`elideAnnunciatorText`），牌子缩放后重新量（用户 2026-11-23）。关联遥信时名称跟着写成描述的图元由 `scene_association.h` 的 `takesSignalDescription` 定（光字牌、信号灯、软硬压板、投入退出），拖放、属性窗选点、信号关联面板都用它。
+名称标注（`name_label_item`，docs/ui/sld-style.md 第 6 节）：图元的设备名、设备编号是单独的场景项 `NameLabelItem`，不是图元的子项（图元旋转、缩放时字不转）。图元移动、变形、显隐、透明度、层次变化时由 `NodeGraphicsItem::itemChange` 通知它跟着走；编辑画面上单独拖动名称时把偏移写回画面数据（`WiringScene::syncNameLabel`），图元也选中的一起拖时偏移不变。运行画面上遥测值写在名称下方一行，点名称等于点图元。组态工具里双击名称弹出文字属性窗（`studio/src/label_dialog`）。光字牌（4001）的名称是关联遥信的描述，没单独拖开时写在牌面里（`annunciatorTextRect`，牌面取 symbols 的 `SymbolRenderer::annunciatorFace`）：折行居中，放不下时缩字号到最小 9 像素（`fitAnnunciatorFont`，按粗体也放得下来定），再放不下末尾省略（`elideAnnunciatorText`），牌子缩放后重新量（用户 2026-11-23）。关联遥信时名称跟着写成描述的图元由 `scene_association.h` 的 `takesSignalDescription` 定（光字牌、信号灯、软硬压板、投入退出），拖放、属性窗选点、信号关联面板都用它。
 
 `WiringScene::setDarkCanvas(true)` 让编辑态也用黑底：图元、名称、端子和连线按深色底取色（组态工具的画面编辑器用它）。
 

@@ -19,35 +19,40 @@ const qreal kPi = 3.141592653589793;
 
 // 断路器：窄高矩形，宽:高约 1:3（docs/ui/sld-style.md 第 4 节）。合、分、不定都是实心，
 // 颜色取位置色（合红、分绿、不定品红）；无位置（常态、检修、通讯中断）画空心框。
-// 手车开关在上下引线上各加一个开口向外的尖角触头。
+// 手车开关在上下引线上加开口向外的尖角触头：合位各一道，分位各两道（用户 2026-11-27「手车是否
+// 考虑合位单箭头分位双箭头」，两道表示触头拉开），不定和没有位置的画一道。触头颜色同本体的
+// 位置色（用户 2026-11-27「颜色需与断路器一致」）。
 void paintBreaker(ShapeContext &ctx, bool handcart)
 {
     const QColor ink = ctx.ink();
     const QColor pos = ctx.position();
-    const qreal top = handcart ? 20 : 16;
-    const qreal bottom = handcart ? 80 : 84;
+    const qreal top = handcart ? 24 : 16;
+    const qreal bottom = handcart ? 76 : 84;
     const qreal half = (bottom - top) / 6.0;
     ctx.line(50, 0, 50, top, ink);
     ctx.line(50, bottom, 50, 100, ink);
     const bool solid = ctx.state() == SymbolState::Closed || ctx.state() == SymbolState::Open ||
                        ctx.state() == SymbolState::Indeterminate;
-    if (solid && !ctx.blinkAlt()) {
+    if (solid) {
         ctx.fillRect(50 - half, top, half * 2, bottom - top, pos);
-        ctx.rect(50 - half, top, half * 2, bottom - top, pos);
-    } else if (solid && ctx.blinkAlt()) {
-        // 闪烁暗相（一色一义、同色明暗实心闪）：深同色实心底 + 亮状态色粗边框，不镂空成黑框，不串黄。
-        ctx.fillRect(50 - half, top, half * 2, bottom - top, darkPulseFill(pos));
-        ctx.rect(50 - half, top, half * 2, bottom - top, pos, 2.2);
-    } else {
-        ctx.rect(50 - half, top, half * 2, bottom - top, pos);
     }
+    ctx.rect(50 - half, top, half * 2, bottom - top, pos);
     if (handcart) {
-        QVector<QPointF> upper;
-        upper << QPointF(38, 14) << QPointF(50, 3) << QPointF(62, 14);
-        ctx.polyline(upper, ink, 1.3);
-        QVector<QPointF> lower;
-        lower << QPointF(38, 86) << QPointF(50, 97) << QPointF(62, 86);
-        ctx.polyline(lower, ink, 1.3);
+        // 一道时尖角高 12；两道时各高 8、相隔 11，线细一点，两道之间留出明显的空（用户
+        // 2026-11-27「双箭头应该有间距」）。
+        const bool drawnOut = ctx.state() == SymbolState::Open;
+        const qreal rise = drawnOut ? 8.0 : 12.0;
+        const qreal weight = drawnOut ? 1.0 : 1.3;
+        for (int i = 0; i < (drawnOut ? 2 : 1); ++i) {
+            const qreal tip = drawnOut ? 1.0 + i * 11.0 : 4.0;
+            QVector<QPointF> upper;
+            upper << QPointF(38, tip + rise) << QPointF(50, tip) << QPointF(62, tip + rise);
+            ctx.polyline(upper, pos, weight);
+            QVector<QPointF> lower;
+            lower << QPointF(38, 100 - tip - rise) << QPointF(50, 100 - tip)
+                  << QPointF(62, 100 - tip - rise);
+            ctx.polyline(lower, pos, weight);
+        }
     }
 }
 
@@ -60,12 +65,10 @@ void paintDisconnector(ShapeContext &ctx)
     ctx.line(38, 36, 62, 36, ink);
     ctx.line(50, 71, 50, 100, ink);
     ctx.circle(50, 68, 3, ink);
-    const QColor bladeColor = ctx.blinkAlt() ? pos.darker(240) : pos;
-    const qreal bladeWidth = ctx.blinkAlt() ? 1.4 : 1.2;
     if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 68, 66, 40, bladeColor, bladeWidth);
+        ctx.line(50, 68, 66, 40, pos, 1.2);
     } else {
-        ctx.line(50, 68, 50, 36, bladeColor, bladeWidth);
+        ctx.line(50, 68, 50, 36, pos, 1.2);
     }
 }
 
@@ -77,12 +80,10 @@ void paintEarthingSwitch(ShapeContext &ctx)
     ctx.line(50, 0, 50, 36, ink);
     ctx.line(38, 36, 62, 36, ink);
     ctx.circle(50, 68, 3, ink);
-    const QColor bladeColor = ctx.blinkAlt() ? pos.darker(240) : pos;
-    const qreal bladeWidth = ctx.blinkAlt() ? 1.4 : 1.2;
     if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 68, 66, 40, bladeColor, bladeWidth);
+        ctx.line(50, 68, 66, 40, pos, 1.2);
     } else {
-        ctx.line(50, 68, 50, 36, bladeColor, bladeWidth);
+        ctx.line(50, 68, 50, 36, pos, 1.2);
     }
     const QColor earth = ctx.earthInk();
     ctx.line(50, 71, 50, 80, earth);

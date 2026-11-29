@@ -14,8 +14,10 @@
 #include "arp/canvas/mock_canvas_data.h"
 #include "arp/canvas/wiring_canvas_view.h"
 #include "arp/canvas/wiring_scene.h"
+#include "arp/ui/symbol_colors.h"
 
 #include <QApplication>
+#include <QColor>
 #include <QDir>
 #include <QImage>
 #include <QPainter>
@@ -570,6 +572,185 @@ bool checkGauges(int *failures)
     return *failures == before;
 }
 
+/* 光字牌（用户 2026-11-27「光字牌白边收敛做类3d效果」）：缺省 56×36 的凸边框 2～3 像素，
+ * 上、左两面比下、右两面亮，牌面上半比下半亮、还是绿的。按 2 倍画在黑底上量。 */
+bool checkAnnunciator(int *failures)
+{
+    const int before = *failures;
+    const QRectF rect(0.0, 0.0, 56.0, 36.0);
+    const QRectF face = SymbolRenderer::annunciatorFace(rect);
+    const qreal bevel = face.left() - rect.left();
+    if (bevel < 2.0 || bevel > 3.0 || face.bottom() < rect.bottom() - 3.0) {
+        fail(failures, QString::fromUtf8("光字牌边框宽 %1 像素，应在 2～3 像素").arg(bevel));
+    }
+    QImage image(112, 72, QImage::Format_ARGB32);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.scale(2.0, 2.0);
+    SymbolLook look;
+    look.onDark = true;
+    SymbolRenderer::paint(&painter, arp::symbols::SymbolKindAnnunciatorPanel, SymbolState::Open,
+                          rect, look);
+    painter.end();
+    const int top = qGray(image.pixel(56, 1));
+    const int left = qGray(image.pixel(1, 36));
+    const int bottom = qGray(image.pixel(56, 70));
+    const int right = qGray(image.pixel(110, 36));
+    if (qMin(top, left) < qMax(bottom, right) + 60) {
+        fail(failures, QString::fromUtf8("光字牌边框不显凸：上 %1 左 %2 下 %3 右 %4")
+                           .arg(top).arg(left).arg(bottom).arg(right));
+    }
+    const QColor upper = image.pixelColor(56, int(face.top() * 2.0) + 4);
+    const QColor lower = image.pixelColor(56, int(face.bottom() * 2.0) - 3);
+    const QColor middle = image.pixelColor(30, 36);
+    if (qGray(upper.rgb()) <= qGray(lower.rgb()) + 20 || middle.green() < 200 ||
+        middle.red() > 60 || middle.blue() > 60) {
+        fail(failures, QString::fromUtf8("光字牌牌面不是上亮下暗的绿：上 %1 下 %2 中 %3")
+                           .arg(upper.name(), lower.name(), middle.name()));
+    }
+
+    // 通讯中断（用户 2026-11-27「通讯中断反白不应该保留原色彩吗」）：动作的光字牌、信号灯留红色，
+    // 光字牌边框整圈白，信号灯画在白底块上。
+    const SymbolKind kinds[] = {arp::symbols::SymbolKindAnnunciatorPanel,
+                                arp::symbols::SymbolKindSignalLamp};
+    for (int k = 0; k < 2; ++k) {
+        QImage cut(112, 72, QImage::Format_ARGB32);
+        cut.fill(Qt::black);
+        QPainter cutPainter(&cut);
+        cutPainter.setRenderHint(QPainter::Antialiasing, true);
+        cutPainter.scale(2.0, 2.0);
+        look.interrupted = true;
+        SymbolRenderer::paint(&cutPainter, kinds[k], SymbolState::Closed,
+                              k == 0 ? rect : QRectF(10.0, 0.0, 36.0, 36.0), look);
+        cutPainter.end();
+        const QColor centre = cut.pixelColor(56, 36);
+        const QColor edge = cut.pixelColor(k == 0 ? 110 : 88, k == 0 ? 70 : 69);
+        if (centre.red() < 200 || centre.green() > 80 || qGray(edge.rgb()) < 240) {
+            fail(failures, QString::fromUtf8("图元 %1 通讯中断时没留红色或没画白：中 %2 边 %3")
+                               .arg(kinds[k])
+                               .arg(centre.name(), edge.name()));
+        }
+    }
+    return *failures == before;
+}
+
+// 手车上端触头有几道：沿离中线 6% 的竖线（避开引线，在本体以上）数有几段墨迹；colour 是
+// 这条线上最亮的一点（触头的颜色）。
+int handcartTipStrokes(SymbolState state, QColor *colour)
+{
+    QImage image(144, 144, QImage::Format_ARGB32);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    SymbolLook look;
+    look.onDark = true;
+    SymbolRenderer::paint(&painter, arp::symbols::SymbolKindHandcart, state,
+                          QRectF(0.0, 0.0, 144.0, 144.0), look);
+    painter.end();
+    int strokes = 0;
+    bool inside = false;
+    for (int y = 0; y < 144 * 22 / 100; ++y) {
+        const QColor pixel = image.pixelColor(144 * 44 / 100, y);
+        const bool lit = qGray(pixel.rgb()) > 60;
+        strokes += lit && !inside ? 1 : 0;
+        inside = lit;
+        if (qGray(pixel.rgb()) > qGray(colour->rgb())) {
+            *colour = pixel;
+        }
+    }
+    return strokes;
+}
+
+/* 手车（用户 2026-11-27「手车是否考虑合位单箭头分位双箭头」「双箭头应该有间距」「颜色需与
+ * 断路器一致」）：分位上下各两道分开的尖角，合位一道；尖角取本体的位置色，合红分绿。 */
+bool checkHandcart(int *failures)
+{
+    const int before = *failures;
+    QColor red(Qt::black);
+    QColor green(Qt::black);
+    const int closed = handcartTipStrokes(SymbolState::Closed, &red);
+    const int open = handcartTipStrokes(SymbolState::Open, &green);
+    if (red.red() < 200 || red.green() > 80 || green.green() < 200 || green.red() > 80) {
+        fail(failures, QString::fromUtf8("手车触头没取位置色：合位 %1，分位 %2")
+                           .arg(red.name(), green.name()));
+    }
+    if (closed != 1 || open != 2) {
+        fail(failures, QString::fromUtf8("手车触头应是合位一道、分位两道：合位 %1 道，分位 %2 道")
+                           .arg(closed)
+                           .arg(open));
+    }
+    return *failures == before;
+}
+
+// 颜色相近：三个分量都差不到 40（抗锯齿的边上会掺一点底色）。
+bool nearColor(const QColor &a, const QColor &b)
+{
+    return qAbs(a.red() - b.red()) < 40 && qAbs(a.green() - b.green()) < 40 &&
+           qAbs(a.blue() - b.blue()) < 40;
+}
+
+/* 通讯中断白底块、检修黄底块（用户 2026-11-27「优化反白区域」）：只铺在图形本体上，不铺满图元框；
+ * 伸出底块的引线在黑底上照常是电压色，浅底上照常画出来。48×48 的图元放大 2 倍画，按逻辑坐标
+ * 取点。 */
+bool checkStatusBackdrop(int *failures)
+{
+    const int before = *failures;
+    const QColor voltage = arp::ui::SymbolColors::voltage(10.0);
+    struct Probe
+    {
+        SymbolKind kind;
+        bool onDark;
+        bool tagged;
+        QPointF corner;   // 块外、引线外的一点：黑底上应是黑
+        QPointF block;    // 块里、图形外的一点：应是底块色
+        QPointF lead;     // 块外的引线：黑底上电压色，浅底上墨色
+    };
+    const Probe probes[] = {
+        {arp::symbols::SymbolKindCurrentTransformer, true, false, QPointF(3, 3), QPointF(13.5, 24),
+         QPointF(24, 4)},
+        {arp::symbols::SymbolKindBreaker, true, false, QPointF(6, 24), QPointF(16, 24),
+         QPointF(24, 2)},
+        {arp::symbols::SymbolKindCurrentTransformer, true, true, QPointF(3, 3), QPointF(13.5, 24),
+         QPointF(24, 4)},
+        {arp::symbols::SymbolKindBreaker, false, false, QPointF(6, 24), QPointF(16, 24),
+         QPointF(24, 2)},
+    };
+    const int count = sizeof(probes) / sizeof(probes[0]);
+    for (int i = 0; i < count; ++i) {
+        const Probe &probe = probes[i];
+        const QColor ground = probe.onDark ? QColor(Qt::black) : QColor(Qt::white);
+        QImage image(96, 96, QImage::Format_ARGB32);
+        image.fill(ground);
+        QPainter painter(&image);
+        painter.scale(2.0, 2.0);
+        SymbolLook look;
+        look.onDark = probe.onDark;
+        look.voltageKv = 10.0;
+        look.interrupted = !probe.tagged;
+        look.tagged = probe.tagged;
+        SymbolRenderer::paint(&painter, probe.kind, SymbolState::Closed, QRectF(0, 0, 48, 48),
+                              look);
+        painter.end();
+        const QColor corner = image.pixelColor((probe.corner * 2.0).toPoint());
+        const QColor block = image.pixelColor((probe.block * 2.0).toPoint());
+        const QColor lead = image.pixelColor((probe.lead * 2.0).toPoint());
+        const QColor blockColor = probe.tagged ? arp::ui::SymbolColors::maintenanceTag()
+                                               : arp::ui::SymbolColors::interruptedBlock();
+        const bool leadOk = probe.onDark ? nearColor(lead, voltage) : qGray(lead.rgb()) < 128;
+        if (corner != ground || !nearColor(block, blockColor) || !leadOk) {
+            fail(failures, QString::fromUtf8("图元 %1 %2%3底块不贴身或引线不对：角 %4 块 %5 "
+                                             "引线 %6")
+                               .arg(probe.kind)
+                               .arg(probe.onDark ? QString::fromUtf8("黑底")
+                                                 : QString::fromUtf8("浅底"),
+                                    probe.tagged ? QString::fromUtf8("检修")
+                                                 : QString::fromUtf8("通讯中断"),
+                                    corner.name(), block.name(), lead.name()));
+        }
+    }
+    return *failures == before;
+}
+
 // onDark：黑底（运行画面、组态画布和图元库的底色），否则白底（draw 的纸面）。
 bool writeGallery(const QString &path, bool onDark)
 {
@@ -697,6 +878,9 @@ int main(int argc, char **argv)
     checkWindings(&failures);
     checkDualNet(&failures);
     checkGauges(&failures);
+    checkAnnunciator(&failures);
+    checkHandcart(&failures);
+    checkStatusBackdrop(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();

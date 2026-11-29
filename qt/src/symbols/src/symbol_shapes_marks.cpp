@@ -65,21 +65,17 @@ QRectF square(const QPointF &center, qreal side)
 
 /* 远方就地：占满面板（默认 108×44）的高对比三段式转换开关（sld-style 第 12 节）。
  * 宽面板显示「远方」+ 圆形旋转指针 + 「就地」；窄/正方形尺寸自动切换为「远」「就」。
- * 合/常态=远方（左亮红白字、红箭头指左）；分=就地（右亮绿黑字、绿箭头指右）；不定=品红竖指。
- * 闪烁暗相激活块切至同色深底 + 亮状态色粗边 + 粗白字，指针与边框同色压暗，不串黄不镂空。 */
+ * 合/常态=远方（左亮红白字、红箭头指左）；分=就地（右亮绿黑字、绿箭头指右）；不定=品红竖指。 */
 void paintRemoteLocalBadge(QPainter *painter, const QRectF &box, const QString &text,
                            bool active, const QColor &activeBg, const QColor &activeFg,
-                           const QColor &activeEdge, bool onDark, bool blinkAlt)
+                           const QColor &activeEdge, bool onDark)
 {
     const qreal radius = qMin(box.width(), box.height()) * 0.20;
     const QColor idleBg = onDark ? QColor(0x20, 0x28, 0x34) : QColor(0xD8, 0xDE, 0xE6);
     const QColor idleFg = onDark ? QColor(0x76, 0x82, 0x92) : QColor(0x72, 0x7C, 0x88);
     const QColor idleEdge = onDark ? QColor(0x38, 0x44, 0x56) : QColor(0xB4, 0xBE, 0xCA);
 
-    if (active && blinkAlt) {
-        painter->setPen(QPen(activeEdge, 1.8));
-        painter->setBrush(darkPulseFill(activeBg));
-    } else if (active) {
+    if (active) {
         painter->setPen(QPen(activeEdge, 1.1));
         painter->setBrush(activeBg);
     } else {
@@ -105,18 +101,17 @@ void paintRemoteLocalBadge(QPainter *painter, const QRectF &box, const QString &
     }
     font.setPixelSize(px);
     painter->setFont(font);
-    painter->setPen(active ? (blinkAlt ? QColor(255, 255, 255) : activeFg) : idleFg);
+    painter->setPen(active ? activeFg : idleFg);
     painter->drawText(box, Qt::AlignCenter, text);
     painter->restore();
 }
 
 void paintRemoteLocalKnob(QPainter *painter, const QPointF &center, qreal diameter, qreal angleDeg,
-                          const QColor &accent, bool onDark, bool blinkAlt)
+                          const QColor &accent, bool onDark)
 {
     const QRectF dial = square(center, diameter);
     const QColor dialBg = onDark ? QColor(0x0D, 0x11, 0x18) : QColor(0xF6, 0xF8, 0xFB);
-    const QColor arrowColor = blinkAlt ? accent.darker(210) : accent;
-    painter->setPen(QPen(blinkAlt ? accent.darker(180) : accent, qMax<qreal>(1.6, diameter * 0.09)));
+    painter->setPen(QPen(accent, qMax<qreal>(1.6, diameter * 0.09)));
     painter->setBrush(dialBg);
     painter->drawEllipse(dial);
 
@@ -134,15 +129,14 @@ void paintRemoteLocalKnob(QPainter *painter, const QPointF &center, qreal diamet
             << QPointF(-r * 0.16, -r * 0.12)
             << QPointF(-r * 0.38, -r * 0.12);
     painter->setPen(Qt::NoPen);
-    painter->setBrush(arrowColor);
+    painter->setBrush(accent);
     painter->drawPolygon(pointer);
     painter->setBrush(dialBg);
     painter->drawEllipse(QPointF(0.0, 0.0), r * 0.12, r * 0.12);
     painter->restore();
 }
 
-void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c, SymbolState state,
-                      bool blinkAlt)
+void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c, SymbolState state)
 {
     const bool isLocal = state == SymbolState::Open;
     const bool isIndet = state == SymbolState::Indeterminate;
@@ -167,7 +161,7 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
                                        : (isMaint ? QColor(0x3B, 0x32, 0x08)
                                                   : (c.onDark ? QColor(0x14, 0x1B, 0x26)
                                                               : QColor(0xEC, 0xF0, 0xF5)));
-    painter->setPen(QPen(blinkAlt ? stateAccent.darker(180) : stateAccent, border));
+    painter->setPen(QPen(stateAccent, border));
     painter->setBrush(plateBg);
     painter->drawRoundedRect(plate, radius, radius);
 
@@ -187,11 +181,11 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
         const QRectF leftBox(inner.left(), inner.top(), badgeW, inner.height());
         const QRectF rightBox(inner.right() - badgeW, inner.top(), badgeW, inner.height());
         paintRemoteLocalBadge(painter, leftBox, leftText, isRemote, remoteFill,
-                              QColor(255, 255, 255), remoteBright, c.onDark, blinkAlt);
+                              QColor(255, 255, 255), remoteBright, c.onDark);
         paintRemoteLocalBadge(painter, rightBox, rightText, isLocal, localFill,
-                              QColor(0x06, 0x1A, 0x0B), localBright, c.onDark, blinkAlt);
+                              QColor(0x06, 0x1A, 0x0B), localBright, c.onDark);
         const qreal angle = isRemote ? -90.0 : (isLocal ? 90.0 : 0.0);
-        paintRemoteLocalKnob(painter, inner.center(), dialD, angle, stateAccent, c.onDark, blinkAlt);
+        paintRemoteLocalKnob(painter, inner.center(), dialD, angle, stateAccent, c.onDark);
     } else {
         // 近似正方形面板：上排左右「远」「就」色块 + 下方旋钮指针（-45° / +45° / 0°）。
         const qreal topH = inner.height() * 0.36;
@@ -199,22 +193,21 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
         const QRectF leftBox(inner.left(), inner.top(), badgeW, topH);
         const QRectF rightBox(inner.left() + badgeW + gap, inner.top(), badgeW, topH);
         paintRemoteLocalBadge(painter, leftBox, QString::fromUtf8("远"), isRemote, remoteFill,
-                              QColor(255, 255, 255), remoteBright, c.onDark, blinkAlt);
+                              QColor(255, 255, 255), remoteBright, c.onDark);
         paintRemoteLocalBadge(painter, rightBox, QString::fromUtf8("就"), isLocal, localFill,
-                              QColor(0x06, 0x1A, 0x0B), localBright, c.onDark, blinkAlt);
+                              QColor(0x06, 0x1A, 0x0B), localBright, c.onDark);
         const qreal dialAreaTop = inner.top() + topH + gap;
         const qreal dialD = qMax<qreal>(8.0, qMin(inner.width() * 0.68, inner.bottom() - dialAreaTop));
         const QPointF dialCenter(inner.center().x(), dialAreaTop + (inner.bottom() - dialAreaTop) * 0.5);
         const qreal angle = isRemote ? -45.0 : (isLocal ? 45.0 : 0.0);
-        paintRemoteLocalKnob(painter, dialCenter, dialD, angle, stateAccent, c.onDark, blinkAlt);
+        paintRemoteLocalKnob(painter, dialCenter, dialD, angle, stateAccent, c.onDark);
     }
 }
 
 /* 网络（通讯）状态（GRAID 5002，默认 88×36）：高对比工业网卡状态牌。
- * 左侧带针脚的 RJ45 网口图标（按当前链路状态填色：连通绿、断开红加白叉、不定品红、同色暗相闪），
+ * 左侧带针脚的 RJ45 网口图标（按当前链路状态填色：连通绿、断开红加白叉、不定品红），
  * 右侧带状态圆灯与粗体中文状态字（「正常」/「中断」/「不定」）；窄/正方形尺寸自动仅画高亮网口。 */
-void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, SymbolState state,
-                    bool blinkAlt)
+void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, SymbolState state)
 {
     const bool broken = state == SymbolState::Open;
     const bool indet = state == SymbolState::Indeterminate;
@@ -230,7 +223,6 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
                                                : (broken ? QColor(0xB8, 0x1A, 0x1A)
                                                          : (indet ? ui::SymbolColors::indeterminate()
                                                                   : QColor(0x00, 0xB8, 0x4A))));
-    const QColor jackFill = blinkAlt ? darkPulseFill(baseJack) : baseJack;
     const QString statusText = commBreak ? QString::fromUtf8("中断")
                                          : (maint ? QString::fromUtf8("检修")
                                                   : (broken ? QString::fromUtf8("中断")
@@ -240,9 +232,8 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     const qreal border = qBound<qreal>(1.4, qMin(rect.width(), rect.height()) * 0.055, 2.2);
     const QRectF plate = rect.adjusted(border * 0.5, border * 0.5, -border * 0.5, -border * 0.5);
     const qreal radius = qMin(plate.width(), plate.height()) * 0.22;
-    const QColor plateBg = blinkAlt ? stateColor.darker(420)
-                                    : (c.onDark ? QColor(0x13, 0x1B, 0x26) : QColor(0xEC, 0xF1, 0xF6));
-    painter->setPen(QPen(stateColor, blinkAlt ? border * 1.3 : border));
+    const QColor plateBg = c.onDark ? QColor(0x13, 0x1B, 0x26) : QColor(0xEC, 0xF1, 0xF6);
+    painter->setPen(QPen(stateColor, border));
     painter->setBrush(plateBg);
     painter->drawRoundedRect(plate, radius, radius);
 
@@ -258,7 +249,7 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     const auto at = [&shell](qreal fx, qreal fy) {
         return QPointF(shell.left() + shell.width() * fx, shell.top() + shell.height() * fy);
     };
-    painter->setPen(QPen(blinkAlt ? stateColor.darker(180) : stateColor, qMax<qreal>(1.1, iconSide * 0.05)));
+    painter->setPen(QPen(stateColor, qMax<qreal>(1.1, iconSide * 0.05)));
     painter->setBrush(c.onDark ? QColor(0x0B, 0x10, 0x17) : QColor(0xFF, 0xFF, 0xFF));
     painter->drawRoundedRect(shell, iconSide * 0.14, iconSide * 0.14);
 
@@ -266,7 +257,7 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     jack << at(0.16, 0.24) << at(0.84, 0.24) << at(0.84, 0.72) << at(0.68, 0.72) << at(0.68, 0.88)
          << at(0.32, 0.88) << at(0.32, 0.72) << at(0.16, 0.72);
     painter->setPen(Qt::NoPen);
-    painter->setBrush(jackFill);
+    painter->setBrush(baseJack);
     painter->drawPolygon(jack);
 
     // 顶部铜针脚
@@ -277,7 +268,7 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
         painter->drawLine(at(fx, 0.28), at(fx, 0.44));
     }
     if (broken) {
-        // 断线时插孔中央画醒目白色斜叉（两相均保持清晰）
+        // 断线时插孔中央画醒目白色斜叉
         painter->setPen(QPen(QColor(255, 255, 255), qMax<qreal>(1.4, iconSide * 0.09), Qt::SolidLine,
                              Qt::RoundCap));
         painter->drawLine(at(0.34, 0.50), at(0.66, 0.78));
@@ -293,7 +284,7 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     const qreal dotD = qBound<qreal>(5.0, inner.height() * 0.30, 9.0);
     const QRectF dotRect(rightLeft, inner.center().y() - dotD * 0.5, dotD, dotD);
     painter->setPen(Qt::NoPen);
-    painter->setBrush(blinkAlt ? stateColor.darker(260) : stateColor);
+    painter->setBrush(stateColor);
     painter->drawEllipse(dotRect);
 
     const QRectF textBox(dotRect.right() + 3.0, inner.top(),
@@ -311,8 +302,7 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     }
     font.setPixelSize(px);
     painter->setFont(font);
-    painter->setPen(blinkAlt ? QColor(255, 255, 255)
-                             : (c.onDark ? stateColor : stateColor.darker(145)));
+    painter->setPen(c.onDark ? stateColor : stateColor.darker(145));
     painter->drawText(textBox, Qt::AlignVCenter | Qt::AlignLeft, statusText);
     painter->restore();
 }
@@ -372,7 +362,8 @@ bool canDrawSevenSegment(const QString &text)
     return true;
 }
 
-/* 在数码管窗内画实时值：纯数值用七段数码管，含 *** 或单位/符号时用等宽粗体字；越限红白反显闪烁。 */
+/* 在数码管窗内画实时值：纯数值用七段数码管，含 *** 或单位/符号时用等宽粗体字；越限时窗底换告警红、
+ * 字换白。 */
 void paintLedReading(QPainter *painter, const QRectF &window, const QRectF &digits,
                      const QString &shown, SymbolState state, const SymbolLook &look)
 {
@@ -381,13 +372,11 @@ void paintLedReading(QPainter *painter, const QRectF &window, const QRectF &digi
     const bool alarm = look.overLimit && !interrupted;
     const QColor alarmFill(0xD6, 0x1F, 0x1F);
     const QColor alarmEdge(0xFF, 0x5A, 0x5A);
-    const QColor reverseFill(0x38, 0x06, 0x06);
-    const QColor reverseEdge(0xFF, 0x3B, 0x3B);
 
     if (alarm) {
         const qreal radius = qMin(window.width(), window.height()) * 0.14;
-        painter->setPen(QPen(look.blinkAlt ? reverseEdge : alarmEdge, look.blinkAlt ? 1.8 : 1.4));
-        painter->setBrush(look.blinkAlt ? reverseFill : alarmFill);
+        painter->setPen(QPen(alarmEdge, 1.4));
+        painter->setBrush(alarmFill);
         painter->drawRoundedRect(window, radius, radius);
     } else {
         paintLedWindow(painter, window);
@@ -396,8 +385,8 @@ void paintLedReading(QPainter *painter, const QRectF &window, const QRectF &digi
     QColor onColor = ui::SymbolColors::ledOn();
     QColor offColor = ui::SymbolColors::ledOff();
     if (alarm) {
-        onColor = look.blinkAlt ? QColor(0xFF, 0x66, 0x66) : QColor(255, 255, 255);
-        offColor = look.blinkAlt ? QColor(0x5C, 0x12, 0x12) : QColor(0xA4, 0x18, 0x18);
+        onColor = QColor(255, 255, 255);
+        offColor = QColor(0xA4, 0x18, 0x18);
     } else if (interrupted) {
         onColor = QColor(255, 255, 255);
         offColor = QColor(0x38, 0x38, 0x38);
@@ -456,21 +445,16 @@ void paintAnalogDisplay(QPainter *painter, const QRectF &rect, const MarkColors 
         led = QColor(0x78, 0x84, 0x92);
     }
     const QRectF dotRect(window.right() - pad * 0.6 - dot, window.top() + pad * 0.6, dot, dot);
-    if (alarm && look.blinkAlt) {
-        painter->setPen(QPen(QColor(0xFF, 0x4D, 0x4F), 1.2));
-        painter->setBrush(QColor(0x7A, 0x14, 0x14));
-    } else {
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(led);
-    }
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(led);
     painter->drawEllipse(dotRect);
 }
 
 /* 遥控：编辑态（Normal）画左红「合」、右绿「分」双键以示元件类型；
  * 运行态只按关联开关的实际位置画当前状态（合=红「合」，分=绿「分」，不定=品红「不定」，
- * 通讯中断=灰白「中断」），闪烁暗相以同色深底 + 亮状态色粗框 + 粗白字脉冲。 */
+ * 通讯中断=灰白「中断」）。 */
 void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors &c,
-                        SymbolState state, bool blinkAlt)
+                        SymbolState state)
 {
     const QRectF plate = paintMarkPlate(painter, rect, c);
     const qreal gap = qMin(plate.width(), plate.height()) * 0.12;
@@ -520,13 +504,8 @@ void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors 
 
     const QRectF key = plate.adjusted(gap, gap, -gap, -gap);
     const qreal radius = qMin(key.width(), key.height()) * 0.2;
-    if (blinkAlt) {
-        painter->setPen(QPen(edge, 2.0));
-        painter->setBrush(raisedBrush(key, darkPulseFill(fill)));
-    } else {
-        painter->setPen(QPen(edge, 1.1));
-        painter->setBrush(raisedBrush(key, fill));
-    }
+    painter->setPen(QPen(edge, 1.1));
+    painter->setBrush(raisedBrush(key, fill));
     painter->drawRoundedRect(key, radius, radius);
 
     painter->save();
@@ -542,7 +521,7 @@ void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors 
     }
     font.setPixelSize(px);
     painter->setFont(font);
-    painter->setPen(blinkAlt ? QColor(255, 255, 255) : textColor);
+    painter->setPen(textColor);
     painter->drawText(key, Qt::AlignCenter, text);
     painter->restore();
 }
@@ -597,16 +576,16 @@ void paintCatalogMark(QPainter *painter, SymbolKind kind, const QRectF &rect, Sy
     painter->save();
     switch (kind) {
     case SymbolKindRemoteLocal:
-        paintRemoteLocal(painter, rect, c, state, look.blinkAlt);
+        paintRemoteLocal(painter, rect, c, state);
         break;
     case SymbolKindNetStatus:
-        paintNetStatus(painter, rect, c, state, look.blinkAlt);
+        paintNetStatus(painter, rect, c, state);
         break;
     case SymbolKindAnalogDisplay:
         paintAnalogDisplay(painter, rect, c, state, look);
         break;
     case SymbolKindRemoteControl:
-        paintRemoteControl(painter, rect, c, state, look.blinkAlt);
+        paintRemoteControl(painter, rect, c, state);
         break;
     case SymbolKindSetpoint:
         paintSetpoint(painter, rect, c, state, look);

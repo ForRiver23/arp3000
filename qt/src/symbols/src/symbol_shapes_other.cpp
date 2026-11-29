@@ -7,10 +7,12 @@
 #include <QDateTime>
 #include <QFont>
 #include <QFontMetrics>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
 #include <QPointF>
+#include <QPolygonF>
 #include <QVector>
 
 namespace arp {
@@ -187,8 +189,9 @@ void paintStatChart(ShapeContext &ctx)
 
 // ---- 二次 ----
 
-/* 信号灯、光字牌的灯面「红绿黄白」（用户 2026-11-17）：动作（合）红、正常（分或未接数据）绿、
- * 检修黄、通讯中断白；不定品红（黄色已是检修色）。 */
+/* 信号灯、光字牌的灯面（用户 2026-11-17）：动作（合）红、正常（分或未接数据）绿、检修黄；
+ * 不定品红（黄色已是检修色）。通讯中断不在这里：灯面留位置色，白底块由 SymbolRenderer::paint
+ * 铺（用户 2026-11-27）。 */
 QColor faceColor(SymbolState state)
 {
     switch (state) {
@@ -199,7 +202,6 @@ QColor faceColor(SymbolState state)
     case SymbolState::Maintenance:
         return ui::SymbolColors::maintenanceTag();
     case SymbolState::CommBreak:
-        return ui::SymbolColors::interruptedBlock();
     case SymbolState::Open:
     case SymbolState::Normal:
         break;
@@ -207,30 +209,55 @@ QColor faceColor(SymbolState state)
     return ui::SymbolColors::open();
 }
 
-/* 光字牌（用户 2026-11-17 给的 NS3000 截图）：浅灰粗边框的牌子，牌面按「红绿黄白」（faceColor）；
- * 牌面上的字是关联遥信的描述，由名称标注写在牌子正中。闪烁暗相为同色深实心底 + 亮状态色粗内框（sld-style 第 4 节）。 */
-void paintAnnunciatorPanel(ShapeContext &ctx)
+/* 光字牌（用户 2026-11-17 给的 NS3000 截图；2026-11-27「白边收敛做类3d效果」）：窄的浅灰凸边框，
+ * 上、左两面亮，下、右两面暗，像凸起的牌子；牌面按位置色（faceColor）嵌在里面，上、左内沿
+ * 一道阴影是凹进去的边，牌面上亮下暗一点，像灯光从里面透出来。通讯中断（interrupted）时边框
+ * 整圈画白、不分亮暗，牌面留最后的位置色（用户 2026-11-27「通讯中断反白不应该保留原色彩吗」）。
+ * 牌面上的字是关联遥信的描述，由名称标注写在牌面（SymbolRenderer::annunciatorFace）里。 */
+void paintAnnunciatorPanel(ShapeContext &ctx, bool interrupted)
 {
     QPainter *p = ctx.painter();
     const QRectF r = ctx.rect();
-    const qreal w = ctx.weight();
-    const qreal frame = qMax<qreal>(2.0, qMin(r.width(), r.height()) * 0.1);
-    p->setPen(roundPen(ui::SymbolColors::ink(false), w * 0.5));
-    p->setBrush(ui::SymbolColors::panel(false));
-    p->drawRect(r.adjusted(w * 0.25, w * 0.25, -w * 0.25, -w * 0.25));
-    const QColor face = faceColor(ctx.state());
-    if (ctx.blinkAlt()) {
-        p->setPen(roundPen(face, qMax<qreal>(2.4, w * 1.4)));
-        p->setBrush(darkPulseFill(face));
+    const QRectF face = SymbolRenderer::annunciatorFace(r);
+    p->setPen(Qt::NoPen);
+    if (interrupted) {
+        p->setBrush(ui::SymbolColors::interruptedBlock());
+        p->drawRect(r);
     } else {
-        p->setPen(roundPen(ui::SymbolColors::bezel(false), w * 0.6));
-        p->setBrush(face);
+        // 先整块铺暗面，再盖亮面的上、左两条，两块之间的斜接缝不漏底。
+        p->setBrush(ui::SymbolColors::bezel(false));
+        p->drawRect(r);
+        QPolygonF lit;
+        lit << r.bottomLeft() << r.topLeft() << r.topRight() << face.topRight() << face.topLeft()
+            << face.bottomLeft();
+        p->setBrush(ui::SymbolColors::panel(false));
+        p->drawPolygon(lit);
     }
-    p->drawRect(r.adjusted(frame, frame, -frame, -frame));
+    if (!ctx.onDark() && !interrupted) {
+        // 浅色底（图元库）上亮面和底色分不开，外面描一圈。
+        p->setPen(roundPen(ui::SymbolColors::bezel(false), 1.0));
+        p->setBrush(Qt::NoBrush);
+        p->drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
+        p->setPen(Qt::NoPen);
+    }
+    const QColor color = faceColor(ctx.state());
+    QLinearGradient glow(face.topLeft(), face.bottomLeft());
+    glow.setColorAt(0.0, color.lighter(130));
+    glow.setColorAt(0.45, color);
+    glow.setColorAt(1.0, color.darker(112));
+    p->setBrush(glow);
+    p->drawRect(face);
+    const qreal inset = qMax<qreal>(1.0, (face.left() - r.left()) * 0.5);
+    QPolygonF shadow;
+    shadow << face.bottomLeft() << face.topLeft() << face.topRight()
+           << QPointF(face.right() - inset, face.top() + inset)
+           << QPointF(face.left() + inset, face.top() + inset)
+           << QPointF(face.left() + inset, face.bottom() - inset);
+    p->setBrush(QColor(0, 0, 0, 90));
+    p->drawPolygon(shadow);
 }
 
-/* 信号灯：灯圈加灯罩，左上一道高光。灯面按「红绿黄白」（faceColor，sld-style 第 8 节）。
- * 闪烁暗相为深同色实心灯罩 + 粗状态色外环，保留高光、不串黄不镂空。 */
+/* 信号灯：灯圈加灯罩，左上一道高光。灯面按「红绿黄白」（faceColor，sld-style 第 8 节）。 */
 void paintSignalLamp(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
@@ -238,18 +265,12 @@ void paintSignalLamp(ShapeContext &ctx)
     const QRectF box = fitAspect(ctx.rect(), 1.0);
     const QColor dome = faceColor(ctx.state());
     const qreal ring = box.width() * 0.08;
-    p->setPen(roundPen(ctx.blinkAlt() ? dome : ui::SymbolColors::bezel(ctx.onDark()),
-                       ctx.blinkAlt() ? qMax<qreal>(2.0, ring * 1.35) : ring));
+    p->setPen(roundPen(ui::SymbolColors::bezel(ctx.onDark()), ring));
     p->setBrush(Qt::NoBrush);
     p->drawEllipse(box.adjusted(ring / 2.0, ring / 2.0, -ring / 2.0, -ring / 2.0));
     const QRectF lens = box.adjusted(ring * 1.6, ring * 1.6, -ring * 1.6, -ring * 1.6);
-    if (ctx.blinkAlt()) {
-        p->setPen(roundPen(dome, qMax<qreal>(1.6, lens.width() * 0.08)));
-        p->setBrush(darkPulseFill(dome));
-    } else {
-        p->setPen(roundPen(ctx.ink(), w * 0.6));
-        p->setBrush(dome);
-    }
+    p->setPen(roundPen(ctx.ink(), w * 0.6));
+    p->setBrush(dome);
     p->drawEllipse(lens);
     QColor glare = ui::SymbolColors::chartFace();
     glare.setAlpha(150);
@@ -290,13 +311,8 @@ void paintHardStrap(ShapeContext &ctx)
     p->translate(pivot);
     p->rotate(angle);
     const QRectF body(-width / 2.0, -(length - width / 2.0), width, length);
-    if (ctx.blinkAlt()) {
-        p->setPen(roundPen(pos, qMax<qreal>(2.0, w * 1.4)));
-        p->setBrush(darkPulseFill(pos));
-    } else {
-        p->setPen(roundPen(ink, w * 0.6));
-        p->setBrush(pos);
-    }
+    p->setPen(roundPen(ink, w * 0.6));
+    p->setBrush(pos);
     p->drawRoundedRect(body, width / 2.0, width / 2.0);
     p->setPen(roundPen(ui::SymbolColors::ledFace(), qMax<qreal>(1.0, width * 0.16)));
     const qreal band = width * 0.32;
@@ -306,15 +322,12 @@ void paintHardStrap(ShapeContext &ctx)
 }
 
 /* 软压板：横置双端接线柱加中间连片。合（投入）时连片横直接通两柱、实心红；
- * 分（退出）时连片绕左柱向上摆开约 32°、实心绿，右接线柱露空心环；不定品红虚线。
- * 闪烁暗相体实不镂空（深同色芯 + 亮状态色粗边）。 */
+ * 分（退出）时连片绕左柱向上摆开约 32°、实心绿，右接线柱露空心环；不定品红虚线。 */
 void paintSoftStrap(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
     const QRectF r = ctx.rect();
     const QColor color = ctx.position();
-    const bool alt = ctx.blinkAlt();
-    const QColor bodyFill = alt ? darkPulseFill(color) : color;
     const qreal radius = qMin(r.height() * 0.26, r.width() * 0.13);
     const QPointF left(r.left() + r.width() * 0.10 + radius, r.center().y() + r.height() * 0.08);
     const QPointF right(r.right() - r.width() * 0.10 - radius, left.y());
@@ -331,26 +344,26 @@ void paintSoftStrap(ShapeContext &ctx)
         p->save();
         p->translate(left);
         p->rotate(-30.0);
-        p->setPen(alt ? roundPen(color, outline) : Qt::NoPen);
-        p->setBrush(bodyFill);
+        p->setPen(Qt::NoPen);
+        p->setBrush(color);
         p->drawRoundedRect(QRectF(0.0, -barH / 2.0, span, barH), barH / 2.0, barH / 2.0);
         p->restore();
 
-        p->setPen(alt ? roundPen(color, outline) : Qt::NoPen);
-        p->setBrush(bodyFill);
+        p->setPen(Qt::NoPen);
+        p->setBrush(color);
         p->drawEllipse(left, radius, radius);
     } else if (ctx.state() == SymbolState::Indeterminate) {
-        p->setPen(alt ? roundPen(color, outline) : Qt::NoPen);
-        p->setBrush(bodyFill);
+        p->setPen(Qt::NoPen);
+        p->setBrush(color);
         p->drawEllipse(left, radius, radius);
         p->drawEllipse(right, radius, radius);
-        QPen dashed(bodyFill, barH * 0.85, Qt::DashLine, Qt::FlatCap);
+        QPen dashed(color, barH * 0.85, Qt::DashLine, Qt::FlatCap);
         p->setPen(dashed);
         p->drawLine(left, right);
     } else {
         // 投入（合）：水平粗连片贯通左右两接线柱。
-        p->setPen(alt ? roundPen(color, outline) : Qt::NoPen);
-        p->setBrush(bodyFill);
+        p->setPen(Qt::NoPen);
+        p->setBrush(color);
         p->drawRoundedRect(QRectF(left.x(), left.y() - barH / 2.0, right.x() - left.x(), barH),
                            barH / 2.0, barH / 2.0);
         p->drawEllipse(left, radius, radius);
@@ -360,14 +373,12 @@ void paintSoftStrap(ShapeContext &ctx)
 
 /* 投入退出（GRAID 5004）：独立的拨动开关指示牌（默认 76×32）。
  * 合/投入：鲜红底 + 右侧白滑块 + 左「投入」粗白字；分/退出：鲜绿底 + 左侧白滑块 + 右「退出」粗黑字；
- * 不定：品红底 + 居中滑块 + 「不定」；未接数据（Normal）：编辑态示意底。
- * 闪烁暗相：同色深实心底 + 亮状态色粗边框 + 粗白字。 */
+ * 不定：品红底 + 居中滑块 + 「不定」；未接数据（Normal）：编辑态示意底。 */
 void paintInOut(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
     const QRectF r = ctx.rect();
     const qreal w = ctx.weight();
-    const bool alt = ctx.blinkAlt();
     const bool isOpen = ctx.state() == SymbolState::Open;
     const bool isIndet = ctx.state() == SymbolState::Indeterminate;
     const bool isCommBreak = ctx.state() == SymbolState::CommBreak;
@@ -408,8 +419,8 @@ void paintInOut(ShapeContext &ctx)
     const qreal border = qBound<qreal>(1.4, qMin(r.width(), r.height()) * 0.06, 2.4);
     const QRectF pill = r.adjusted(border * 0.5, border * 0.5, -border * 0.5, -border * 0.5);
     const qreal rad = pill.height() * 0.5;
-    p->setPen(roundPen(edge, alt ? border * 1.4 : border));
-    p->setBrush(alt ? darkPulseFill(bg) : bg);
+    p->setPen(roundPen(edge, border));
+    p->setBrush(bg);
     p->drawRoundedRect(pill, rad, rad);
 
     const qreal pad = qMax<qreal>(2.0, pill.height() * 0.13);
@@ -450,7 +461,7 @@ void paintInOut(ShapeContext &ctx)
         }
         font.setPixelSize(px);
         p->setFont(font);
-        p->setPen(alt ? QColor(255, 255, 255) : fg);
+        p->setPen(fg);
         p->drawText(textRect, Qt::AlignCenter, text);
         p->restore();
     }
@@ -482,15 +493,10 @@ void paintInterlock(ShapeContext &ctx)
     p->setBrush(Qt::NoBrush);
     p->setPen(roundPen(ink, box.width() * 0.11));
     p->drawPath(path);
-    if (ctx.blinkAlt()) {
-        p->setPen(roundPen(pos, qMax<qreal>(2.0, w * 1.4)));
-        p->setBrush(darkPulseFill(pos));
-    } else {
-        p->setPen(roundPen(ink, w * 0.7));
-        p->setBrush(pos);
-    }
+    p->setPen(roundPen(ink, w * 0.7));
+    p->setBrush(pos);
     p->drawRoundedRect(body, body.width() * 0.12, body.width() * 0.12);
-    const QColor hole = ctx.blinkAlt() ? QColor(0xE8, 0xEE, 0xF4) : ui::SymbolColors::ink(!ctx.onDark());
+    const QColor hole = ui::SymbolColors::ink(!ctx.onDark());
     p->setPen(Qt::NoPen);
     p->setBrush(hole);
     const QPointF keyhole = at(body, 0.5, 0.42);
@@ -603,12 +609,12 @@ void paintTableShape(ShapeContext &ctx, SymbolKind kind)
     p->restore();
 }
 
-void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind)
+void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look)
 {
     ctx.painter()->save();
     switch (kind) {
     case SymbolKindAnnunciatorPanel:
-        paintAnnunciatorPanel(ctx);
+        paintAnnunciatorPanel(ctx, look.interrupted);
         break;
     case SymbolKindSignalLamp:
         paintSignalLamp(ctx);

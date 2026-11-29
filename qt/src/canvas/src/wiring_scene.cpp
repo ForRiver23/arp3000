@@ -42,8 +42,6 @@ namespace {
 // 端子小圆点的半径，以及鼠标命中端子的距离。
 const qreal kPortDotRadius = 2.0;
 const qreal kPortHitRadius = 8.0;
-// 运行外观（docs/ui/sld-style.md）闪烁暗相的透明度。名称和遥测值由 NameLabelItem 画。
-const qreal kBlinkDimOpacity = 0.15;
 // 名称标注压在自己的图元上面、下一个图元下面（图元的 Z 值按次序每个加 1）。
 const qreal kLabelZOffset = 0.5;
 // 人工置数、封锁的小方牌边长（场景单位），挂在图形左侧、与图形顶边对齐，隔开 2。
@@ -92,6 +90,9 @@ public:
 };
 
 const int kAnimationMs = 100;
+// 编辑画面预览决策的闪烁时翻相位的节拍，同运行画面（sld_refresher 的 500 ms，
+// NS3000 画面刷新的缺省周期）。
+const int kPreviewFlashMs = 500;
 const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
 const qint64 kCurveStatGraId = 3003;
@@ -430,12 +431,17 @@ void NodeGraphicsItem::setFlashPhase(bool on)
     if (graId_ == symbols::SymbolKindClock) {
         update();
     }
-    if (isBlinking()) {
+    if (isBlinking() || decisionBlink_) {
         update();
         if (nameLabel_ != 0) {
             nameLabel_->update();
         }
     }
+}
+
+bool NodeGraphicsItem::blinkHidden() const
+{
+    return (runtime_ ? isBlinking() : decisionBlink_) && !flashOn_;
 }
 
 symbols::SymbolState NodeGraphicsItem::shownState() const
@@ -511,19 +517,25 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
         paintChart(painter, body, chartStyle_, chartSeries_, clock ? end : 0);
         return;
     }
+    // 闪烁同 NS3000（CDeviceRefresh 没配第二个图符时隐现图元）：灭相整个图元不画，底块、策略底色
+    // 一起；人工置数、封锁的标记照常画。
+    if (blinkHidden()) {
+        paintManualBadge(painter);
+        return;
+    }
     painter->save();
-    const bool blinkAlt = isBlinking() && !flashOn_;
     symbols::SymbolLook look = look_;
     look.onDark = true;
-    look.blinkAlt = blinkAlt;
     look.overLimit = hasDisplay_ && display_.overLimit;
     look.tagged = look_.tagged || (hasDisplay_ && display_.tagged);
     if (hasDisplay_ && (info_.kind == symbols::SymbolKindAnalogDisplay ||
                         info_.kind == symbols::SymbolKindSetpoint)) {
         look.text = display_.text;
     }
-    // 通讯中断提示（sld-runtime 第 3、4 节）：开关和状态信号画在紧凑反白底块上，不外扩遮挡邻近线路；
-    // 数值量只把数换成 ***；自带面板/胶囊的遥控、遥测显示、遥调、远方就地、网络状态、投入退出直接在面板内标示。
+    // 通讯中断提示（sld-runtime 第 3、4 节）：开关和状态信号的图形本体画在贴身的白底块上，块外的
+    // 引线照常，信号灯、光字牌外圈画白、灯面牌面留最后的位置色，都由 symbols 画
+    // （SymbolLook::interrupted，用户 2026-11-27「优化反白区域」）；带数值的只把数换成 ***；
+    // 自带面板/胶囊的遥控、遥测显示、遥调、远方就地、网络状态、投入退出直接在面板内标示。
     const bool interrupted = hasDisplay_ && display_.interrupted;
     const bool ownFaceMark = info_.kind == symbols::SymbolKindAnalogDisplay ||
                              info_.kind == symbols::SymbolKindRemoteControl ||
@@ -532,51 +544,31 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
                              info_.kind == symbols::SymbolKindNetStatus ||
                              info_.kind == symbols::SymbolKindInOut;
     if (interrupted && display_.text.isEmpty() && !ownFaceMark) {
-        const symbols::SymbolKind base = symbols::SymbolKindTable::baseKind(info_.kind);
-        const bool narrowSwitch = base == symbols::SymbolKindBreaker ||
-                                  base == symbols::SymbolKindHandcart ||
-                                  base == symbols::SymbolKindDisconnector ||
-                                  base == symbols::SymbolKindEarthingSwitch ||
-                                  info_.kind == symbols::SymbolKindHardStrap;
-        QRectF backdrop = body;
-        if (narrowSwitch) {
-            const bool horizontal = base != info_.kind;
-            const qreal ix = body.width() * (horizontal ? 0.08 : 0.24);
-            const qreal iy = body.height() * (horizontal ? 0.24 : 0.08);
-            backdrop = body.adjusted(ix, iy, -ix, -iy);
-        }
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(arp::ui::SymbolColors::interruptedBlock());
-        painter->drawRoundedRect(backdrop, 3.0, 3.0);
-        // 白底块上按浅底画：线条用深色墨，合红分绿不变；黄、青这些电压色在白底上看不清。
-        // 通讯中断优先于检修：不再铺检修的黄底。
-        look.onDark = false;
-        look.tagged = false;
+        look.interrupted = true;
     }
     // 显示策略的背景决策（底色）和颜色决策（图形颜色）；通讯中断时不用，开关类的颜色不由策略定。
     const bool policyColors = hasDisplay_ && !interrupted;
     if (policyColors && display_.fillColor.isValid()) {
-        if (blinkAlt) {
-            painter->setPen(QPen(display_.fillColor, 2.2));
-            painter->setBrush(display_.fillColor.darker(300));
-        } else {
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(display_.fillColor);
-        }
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(display_.fillColor);
         painter->drawRoundedRect(body.adjusted(-4.0, -4.0, 4.0, 4.0), 4.0, 4.0);
     }
     if (policyColors && display_.strokeColor.isValid() && info_.stateCount < 3) {
         look.inkOverride = display_.strokeColor;
     }
-    // 信号灯、光字牌按「红绿黄白」：通讯中断时灯面画白；自带面板的遥控/遥测显示/遥调走 CommBreak。
+    // 自带面板的遥控、遥测显示、遥调等通讯中断时走 CommBreak，在面板里标示。
     symbols::SymbolState state = shownState();
-    if (interrupted && (info_.kind == symbols::SymbolKindSignalLamp ||
-                        info_.kind == symbols::SymbolKindAnnunciatorPanel || ownFaceMark)) {
+    if (interrupted && ownFaceMark) {
         state = symbols::SymbolState::CommBreak;
     }
     symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), state, body, look);
     painter->restore();
-    // 人工置数、封锁的标记（sld-style 第 11 节）：图形左上角一块小方牌，不闪。
+    paintManualBadge(painter);
+}
+
+// 人工置数、封锁的标记（sld-style 第 11 节）：图形左上角一块小方牌，不闪。
+void NodeGraphicsItem::paintManualBadge(QPainter *painter)
+{
     if (hasDisplay_ && display_.manual != 0) {
         const bool blocked = display_.manual == 2;
         const QRectF badge = manualBadgeRect();
@@ -632,18 +624,19 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
         return;
     }
     const QRectF body = symbolRect();
-    if (decisionBlink_ || decisionFillActive_) {
-        // 决策闪烁与预览底色画在图形底下，颜色由决策配置给出。
-        const QColor fill = decisionBlink_ ? QColor(255, 235, 180) : decisionFill_;
+    // 预览决策的闪烁时同运行画面隐现（WiringScene 按 500 ms 翻相位），灭相只留端子和选中框。
+    const bool hidden = blinkHidden();
+    if (decisionFillActive_ && !hidden) {
+        // 背景决策的预览底色画在图形底下。
         painter->setPen(Qt::NoPen);
-        painter->setBrush(fill);
+        painter->setBrush(decisionFill_);
         painter->drawRoundedRect(body.adjusted(-4.0, -4.0, 4.0, 4.0), 4.0, 4.0);
     }
-    if (chart_) {
+    if (chart_ && !hidden) {
         // 编辑时画示意数据，看得出标题、图例、刻度和各条线的颜色、样式。
         paintChart(painter, body, chartStyle_, sampleChartSeries(chartStyle_), 0);
     }
-    if (table_) {
+    if (table_ && !hidden) {
         // 编辑时画示意值（用户 2026-11-23），第一个空行提示拖入信号。
         paintSignalTable(painter, body, tableStyle_, sampleTableValues(tableStyle_, tableFormat_),
                          look_.onDark, true);
@@ -653,7 +646,7 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
     const symbols::SymbolState state = symbolState_ == symbols::SymbolState::Normal
                                            ? symbols::SymbolKindTable::editState(kind)
                                            : symbolState_;
-    if (!chart_ && !table_) {
+    if (!chart_ && !table_ && !hidden) {
         symbols::SymbolRenderer::paint(painter, kind, state, body, look_);
     }
 
@@ -734,7 +727,8 @@ WiringScene::WiringScene(QObject *parent)
       flashOn_(true),
       darkCanvas_(false),
       editShapes_(false),
-      animTimer_(new QTimer(this)) {
+      animTimer_(new QTimer(this)),
+      previewFlashTimer_(new QTimer(this)) {
     setSceneRect(-520.0, -80.0, 1040.0, 1000.0);
     // 风机出力元件的叶片每 100 ms 转一点，只在运行画面上有风机时走。
     animTimer_->setInterval(kAnimationMs);
@@ -743,6 +737,8 @@ WiringScene::WiringScene(QObject *parent)
             animated_.at(i)->advanceAnimation(kAnimationMs / 1000.0);
         }
     });
+    previewFlashTimer_->setInterval(kPreviewFlashMs);
+    connect(previewFlashTimer_, &QTimer::timeout, this, [this]() { setFlashPhase(!flashOn_); });
 }
 
 void WiringScene::setDarkCanvas(bool dark)
@@ -1394,6 +1390,7 @@ void WiringScene::applyDecisionPreview(const QString &elementId, const DecisionP
     if (node != 0) {
         node->applyDecisionEffect(style);
     }
+    updatePreviewFlash();
 }
 
 void WiringScene::clearDecisionPreview(const QString &elementId)
@@ -1402,6 +1399,26 @@ void WiringScene::clearDecisionPreview(const QString &elementId)
     if (node != 0) {
         node->resetDecisionEffect();
     }
+    updatePreviewFlash();
+}
+
+void WiringScene::updatePreviewFlash()
+{
+    bool previewing = false;
+    for (NodeIndex::const_iterator it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
+        if (it.value()->decisionBlink_) {
+            previewing = true;
+            break;
+        }
+    }
+    if (previewing && !runtimeLook_) {
+        if (!previewFlashTimer_->isActive()) {
+            previewFlashTimer_->start();
+        }
+        return;
+    }
+    previewFlashTimer_->stop();
+    setFlashPhase(true);
 }
 
 void WiringScene::setRuntimeLook(bool runtime)

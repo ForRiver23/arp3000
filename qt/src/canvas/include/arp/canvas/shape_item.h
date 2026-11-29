@@ -71,6 +71,8 @@ private:
     /* 要画的字、画在哪个框里、怎么对齐；不画字的图形返回空串。 */
     QString textLayout(QRectF *rect, int *align) const;
     QRectF measureText() const;
+    /* 遥测数值框：外框 r，墨色 ink（图形颜色缺省）。 */
+    void paintAnalogValue(QPainter *painter, const QRectF &r, const QColor &ink);
     /* 图片元件要画的图：画面内容里存的图片（解一次，字节变了再解），老画面按文件名读。 */
     const QImage &image();
 

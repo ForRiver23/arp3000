@@ -31,8 +31,6 @@ public:
     SymbolState state() const { return m_state; }
     bool onDark() const { return m_onDark; }
     qreal weight() const { return m_weight; }
-    bool blinkAlt() const { return m_blinkAlt; }
-    void setBlinkAlt(bool alt) { m_blinkAlt = alt; }
 
     // 墨色：有电压色时取电压色；通讯中断时换成灰色。检修不改颜色，只叠挂牌。
     QColor ink() const;
@@ -76,7 +74,6 @@ private:
     qreal m_weight;
     qreal m_lineScale;
     Qt::PenStyle m_penStyle;
-    bool m_blinkAlt;
 };
 
 } // namespace detail

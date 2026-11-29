@@ -67,13 +67,19 @@ void Metrics::applyFont(QApplication *app)
     }
     QFont font(fontFamily());
     font.setPointSize(bodyPointSize());
-    // 灰度抗锯齿、只在竖直方向对齐像素（用户 2026-11-25「文字撕裂」「毛边过重」）：Windows 缺省的
-    // ClearType 按彩色子像素画，150% 这类非整数缩放下字边发红发蓝、笔画粗细不匀；只做竖直对齐时
-    // Qt 改用 DirectWrite 画字，横笔对齐像素、字形不被硬拉，中文笔画匀称。
-    font.setStyleHint(QFont::SansSerif,
-                      QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
-    font.setHintingPreference(QFont::PreferVerticalHinting);
+    applyTextRendering(&font);
     app->setFont(font);
+}
+
+void Metrics::applyTextRendering(QFont *font)
+{
+    // 灰度抗锯齿（用户 2026-11-25「文字撕裂」「毛边过重」，2026-11-27「字体毛边」）：Windows 缺省的
+    // ClearType 按彩色子像素画，150% 这类非整数缩放下字边发蓝发橙。Qt 5.15 只做竖直对齐、不对齐时
+    // 走 DirectWrite，它不认 NoSubpixelAntialias，照样画彩边（实测黑底白字一半亮像素带彩）；全对齐
+    // 走 GDI，认灰度抗锯齿，没有彩边，笔画对齐像素也更清楚。
+    font->setStyleHint(QFont::SansSerif,
+                       QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    font->setHintingPreference(QFont::PreferFullHinting);
 }
 
 void Metrics::prepareHighDpi()
