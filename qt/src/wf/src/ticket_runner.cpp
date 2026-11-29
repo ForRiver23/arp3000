@@ -4,6 +4,7 @@
 
 #include "arp/wf/checker.h"
 #include "arp/wf/control_sink.h"
+#include "arp/wf/sign_store.h"
 #include "arp/wf/ticket_store.h"
 #include "arp/wf/wf_config.h"
 #include "arp/wf/wf_convention.h"
@@ -25,6 +26,16 @@ void setError(QString *error, const QString &message) {
     }
 }
 
+qint64 equipIdOfSignItem(const WfConfig &config, const arp::WFTICKETITEM &item) {
+    if (item.YXID > 0) {
+        return config.equipOfDigital(item.YXID);
+    }
+    if (item.YXID < 0) {
+        return -item.YXID;
+    }
+    return 0;
+}
+
 }  // namespace
 
 TicketRunner::TicketRunner(const WfConfig *config, TicketStore *store, Checker *checker,
@@ -35,12 +46,15 @@ TicketRunner::TicketRunner(const WfConfig *config, TicketStore *store, Checker *
       m_checker(checker),
       m_live(nullptr),
       m_sink(nullptr),
+      m_signStore(nullptr),
       m_controlTimeoutMs(kControlResultTimeoutMs),
       m_positionTimeoutMs(kPositionTimeoutMs),
       m_positionPollMs(kDefaultPositionPollMs),
       m_phase(Phase::Idle),
       m_token(0),
-      m_index(-1) {
+      m_rehearsalInitialState(TicketState::Draft),
+      m_index(-1),
+      m_nextSimSignId(-1) {
     m_controlTimer.setSingleShot(true);
     connect(&m_controlTimer, &QTimer::timeout, this, &TicketRunner::onControlTimeout);
     connect(&m_positionTimer, &QTimer::timeout, this, &TicketRunner::onPositionPoll);
@@ -51,6 +65,8 @@ TicketRunner::~TicketRunner() {}
 void TicketRunner::setLiveView(const StateView *view) { m_live = view; }
 
 void TicketRunner::setControlSink(ControlSink *sink) { m_sink = sink; }
+
+void TicketRunner::setSignStore(SignStore *store) { m_signStore = store; }
 
 void TicketRunner::setControlResultTimeoutMs(int ms) {
     m_controlTimeoutMs = ms > 0 ? ms : kControlResultTimeoutMs;
@@ -95,9 +111,13 @@ bool TicketRunner::rehearse(qint64 ticketId, QString *error) {
         return false;
     }
     m_ticket = ticket;
+    m_rehearsalInitialState = ticket.state();
     m_execution = arp::WFEXECUTETICKET();
     // 模拟断面：复制实时断面（WFINITIALSTATE 其他取值待确认，同样取实时断面）。
     m_view.reset(new SimulatedStateView(m_live, true));
+    // 模拟在挂牌集合：取当前在线挂牌副本，预演中的挂/摘牌项只推演本副本，绝不改动实时配置或数据库。
+    m_simSigns = m_config->tables().activeSigns;
+    m_nextSimSignId = -1;
     m_phase = Phase::Rehearsing;
     ++m_token;
     scheduleRehearsal(0);
@@ -146,6 +166,88 @@ void TicketRunner::rehearseItem(int index) {
         }
         return;
     }
+    if (item.EXECUTETYPE == kExecuteTypePlaceSign) {
+        const qint64 equipId = equipIdOfSignItem(*m_config, item);
+        const arp::CFGEQUIP *equip = m_config->findEquip(equipId);
+        const arp::CFGSIGNMODEL *model = m_config->findSignModel(item.OPERTYPE);
+        CheckResult res;
+        res.source = CheckSource::SafetySign;
+        if (equip == nullptr || model == nullptr) {
+            res.allowed = false;
+            res.wfResult = WfResultRejected;
+            res.permit = Permit::Refused;
+            res.message = equip == nullptr ? tr("挂牌项找不到目标设备")
+                                           : tr("挂牌项找不到标志牌模板 %1").arg(item.OPERTYPE);
+            res.cause = res.message;
+            emit rehearsalItemChecked(m_ticket.head.ID, item.ITEMINDEX, res);
+            finishRehearsal(false, item.ITEMINDEX,
+                            tr("第 %1 项：%2").arg(item.ITEMINDEX).arg(res.message));
+            return;
+        }
+        arp::HISSIGNDATA simSign;
+        simSign.ID = m_nextSimSignId--;
+        simSign.MODELID = model->SIGNID;
+        simSign.EQUIPID = equipId;
+        simSign.SIGNONLINE = 1;
+        simSign.CREATEPERSON = tr("模拟预演");
+        m_simSigns.append(simSign);
+        res.allowed = true;
+        res.wfResult = WfResultPassed;
+        res.permit = Permit::Passed;
+        res.message = tr("模拟挂牌：%1").arg(model->SIGNNAME.trimmed());
+        emit rehearsalItemChecked(m_ticket.head.ID, item.ITEMINDEX, res);
+        scheduleRehearsal(index + 1);
+        return;
+    }
+    if (item.EXECUTETYPE == kExecuteTypeRemoveSign) {
+        const qint64 equipId = equipIdOfSignItem(*m_config, item);
+        const arp::CFGEQUIP *equip = m_config->findEquip(equipId);
+        const qint64 modelId = item.OPERTYPE;
+        CheckResult res;
+        res.source = CheckSource::SafetySign;
+        if (equip == nullptr || (modelId > 0 && m_config->findSignModel(modelId) == nullptr)) {
+            res.allowed = false;
+            res.wfResult = WfResultRejected;
+            res.permit = Permit::Refused;
+            res.message = equip == nullptr ? tr("摘牌项找不到目标设备")
+                                           : tr("摘牌项找不到标志牌模板 %1").arg(modelId);
+            res.cause = res.message;
+            emit rehearsalItemChecked(m_ticket.head.ID, item.ITEMINDEX, res);
+            finishRehearsal(false, item.ITEMINDEX,
+                            tr("第 %1 项：%2").arg(item.ITEMINDEX).arg(res.message));
+            return;
+        }
+        int removed = 0;
+        QList<arp::HISSIGNDATA> kept;
+        for (int i = 0; i < m_simSigns.size(); ++i) {
+            const arp::HISSIGNDATA &s = m_simSigns.at(i);
+            const bool active = s.SIGNONLINE != 0 && !s.OVERTIME.isValid();
+            if (active && s.EQUIPID == equipId && (modelId <= 0 || s.MODELID == modelId)) {
+                ++removed;
+            } else {
+                kept.append(s);
+            }
+        }
+        if (removed == 0) {
+            res.allowed = false;
+            res.wfResult = WfResultRejected;
+            res.permit = Permit::Refused;
+            res.message = tr("设备上没有可摘除的对应在挂标志牌");
+            res.cause = res.message;
+            emit rehearsalItemChecked(m_ticket.head.ID, item.ITEMINDEX, res);
+            finishRehearsal(false, item.ITEMINDEX,
+                            tr("第 %1 项：%2").arg(item.ITEMINDEX).arg(res.message));
+            return;
+        }
+        m_simSigns = kept;
+        res.allowed = true;
+        res.wfResult = WfResultPassed;
+        res.permit = Permit::Passed;
+        res.message = tr("模拟摘牌成功（摘除 %1 块）").arg(removed);
+        emit rehearsalItemChecked(m_ticket.head.ID, item.ITEMINDEX, res);
+        scheduleRehearsal(index + 1);
+        return;
+    }
     checkItem(index, true);
 }
 
@@ -172,12 +274,22 @@ void TicketRunner::onRehearsalChecked(quint64 token, int index, const CheckResul
 
 void TicketRunner::finishRehearsal(bool passed, qint64 failedItem, const QString &message) {
     const qint64 ticketId = m_ticket.head.ID;
+    const TicketState initialState = m_rehearsalInitialState;
     m_phase = Phase::Finishing;
     ++m_token;
     QString text = message;
     QString error;
-    if (!m_store->setState(ticketId, passed ? TicketState::Rehearsed : TicketState::Draft,
-                           &error)) {
+    TicketState nextState = TicketState::Draft;
+    if (passed) {
+        if (initialState == TicketState::Approved || initialState == TicketState::ReadyToExecute) {
+            nextState = TicketState::ReadyToExecute;
+        } else if (initialState == TicketState::PendingReview) {
+            nextState = TicketState::PendingReview;
+        } else {
+            nextState = TicketState::Rehearsed;
+        }
+    }
+    if (!m_store->setState(ticketId, nextState, &error)) {
         passed = false;
         text = tr("预演结果没能存进库里：%1").arg(error);
     }
@@ -220,7 +332,21 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
             return false;
         }
     } else {
-        if (m_config->rehearsalRequired() && ticket.state() != TicketState::Rehearsed) {
+        const TicketState st = ticket.state();
+        if (m_config->reviewRequired()) {
+            if (m_config->rehearsalRequired()) {
+                if (st != TicketState::ReadyToExecute) {
+                    setError(error, st == TicketState::Approved
+                                        ? tr("该票已审核批准，但尚未通过模拟预演，不能执行")
+                                        : tr("该票尚未通过审核批准与模拟预演，不能执行"));
+                    return false;
+                }
+            } else if (st != TicketState::Approved && st != TicketState::ReadyToExecute) {
+                setError(error, tr("该票尚未通过审核批准，不能执行"));
+                return false;
+            }
+        } else if (m_config->rehearsalRequired() && st != TicketState::Rehearsed &&
+                   st != TicketState::ReadyToExecute) {
             setError(error, tr("该票未通过模拟预演，不能执行"));
             return false;
         }
@@ -337,6 +463,49 @@ void TicketRunner::startItem(int index) {
         case kExecuteTypeControl:
             checkItem(index, false);
             return;
+        case kExecuteTypePlaceSign: {
+            if (m_signStore == nullptr) {
+                failItem(tr("未配置挂牌存储服务，不能执行挂牌项"));
+                return;
+            }
+            const qint64 equipId = equipIdOfSignItem(*m_config, item);
+            PlaceSignRequest req;
+            req.MODELID = item.OPERTYPE;
+            req.EQUIPID = equipId;
+            req.CREATEPERSON = m_execution.OPERATOR;
+            PlaceSignResult placed;
+            QString signErr;
+            if (!m_signStore->placeSign(req, &placed, &signErr)) {
+                failItem(tr("自动挂牌失败：%1").arg(signErr));
+                return;
+            }
+            emit signsChanged();
+            completeItem(tr("已自动挂牌（记录 %1）").arg(placed.historyRow.ID));
+            return;
+        }
+        case kExecuteTypeRemoveSign: {
+            if (m_signStore == nullptr) {
+                failItem(tr("未配置挂牌存储服务，不能执行摘牌项"));
+                return;
+            }
+            const qint64 equipId = equipIdOfSignItem(*m_config, item);
+            int removed = 0;
+            int remaining = 0;
+            QString signErr;
+            if (!m_signStore->removeSignsForEquip(equipId, item.OPERTYPE, m_execution.OPERATOR,
+                                                  m_execution.SUPERVISOR, &removed, &remaining,
+                                                  &signErr)) {
+                failItem(tr("自动摘牌失败：%1").arg(signErr));
+                return;
+            }
+            if (removed == 0) {
+                failItem(tr("设备上没有可摘除的对应在挂标志牌"));
+                return;
+            }
+            emit signsChanged();
+            completeItem(tr("已自动摘牌 %1 块（设备剩余在挂 %2 块）").arg(removed).arg(remaining));
+            return;
+        }
         default:
             failItem(tr("票项的执行方式不认识"));
             return;
@@ -563,6 +732,10 @@ OperationRequest TicketRunner::requestOf(const arp::WFTICKETITEM &item, bool reh
     request.operatorName = m_execution.OPERATOR;
     request.supervisorName = m_execution.SUPERVISOR;
     request.rehearsal = rehearsal;
+    if (rehearsal) {
+        request.hasSimulatedSigns = true;
+        request.simulatedActiveSigns = m_simSigns;
+    }
     request.ticketId = m_ticket.head.ID;
     request.ticketItem = item.ITEMINDEX;
     return request;
@@ -589,8 +762,11 @@ void TicketRunner::resetRun() {
     m_phase = Phase::Idle;
     m_index = -1;
     m_ticket = Ticket();
+    m_rehearsalInitialState = TicketState::Draft;
     m_execution = arp::WFEXECUTETICKET();
     m_view.reset();
+    m_simSigns.clear();
+    m_nextSimSignId = -1;
 }
 
 }  // namespace wf

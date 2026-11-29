@@ -65,6 +65,8 @@ public:
 
     // 未预演通过的票能不能执行（CFGWFSYSPARAM.ISNEEDREHEARSEBEFOREEXE，见 wf_convention.h）。
     bool rehearsalRequired() const;
+    // 开票后是否必须经过审核批准才能执行（CFGWFSYSPARAM.ISNEEDCHECKAFTERTICKET）。
+    bool reviewRequired() const;
 
     // 按主键查找，找不到返回空指针。
     const arp::CFGBAY *findBay(qint64 BAYID) const;
@@ -87,9 +89,13 @@ public:
 
     // 作用于指定设备/间隔/厂站的全部在线挂牌（含提示牌与闭锁牌，按各牌模板 BANOBJECT 匹配）。
     QList<arp::HISSIGNDATA> activeSignsFor(qint64 EQUIPID, qint64 CTRLSIGNALID = 0) const;
+    QList<arp::HISSIGNDATA> activeSignsForIn(qint64 EQUIPID, qint64 CTRLSIGNALID,
+                                             const QList<arp::HISSIGNDATA> &signs) const;
 
     // 挂牌硬闭锁校验：汇总全部生效闭锁标志牌（支持同设备多牌叠加与设备/间隔/厂站三级作用范围）。
     SignBlockInfo checkSignBlock(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE) const;
+    SignBlockInfo checkSignBlockIn(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE,
+                                   const QList<arp::HISSIGNDATA> &signs) const;
 
     // 一次操作要校验的有效规则（取法见 wf_convention.h），按 RULEID 升序。
     QList<const arp::CFGWFRULE *> rulesFor(qint64 EQUIPID, qint64 CTRLSIGNALID,

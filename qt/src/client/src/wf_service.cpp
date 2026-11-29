@@ -116,6 +116,11 @@ void WfService::rebuildRunner() {
         m_runner = new wf::TicketRunner(&m_config, m_store.get(), &m_liveGate, this);
         m_runner->setLiveView(&liveView());
         m_runner->setControlSink(m_sink);
+        m_runner->setSignStore(m_signStore.get());
+        connect(m_runner, &wf::TicketRunner::signsChanged, this, [this]() {
+            refreshActiveSigns();
+            emit configChanged();
+        });
     }
     m_sink->setRunner(m_runner);
     emit runnerChanged();

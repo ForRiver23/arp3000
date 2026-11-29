@@ -57,6 +57,12 @@ QString stateText(wf::TicketState state) {
             return TicketWindow::tr("已完成");
         case wf::TicketState::Aborted:
             return TicketWindow::tr("已中止");
+        case wf::TicketState::PendingReview:
+            return TicketWindow::tr("待审核");
+        case wf::TicketState::Approved:
+            return TicketWindow::tr("已审核");
+        case wf::TicketState::ReadyToExecute:
+            return TicketWindow::tr("已审核且预演通过");
     }
     return QString();
 }
@@ -71,6 +77,10 @@ QString itemTypeText(qint64 EXECUTETYPE) {
             return TicketWindow::tr("提示");
         case wf::kExecuteTypeCheck:
             return TicketWindow::tr("检查");
+        case wf::kExecuteTypePlaceSign:
+            return TicketWindow::tr("挂牌");
+        case wf::kExecuteTypeRemoveSign:
+            return TicketWindow::tr("摘牌");
         default:
             break;
     }
@@ -801,7 +811,16 @@ bool TicketWindow::canExecute() const {
         return false;
     }
     const wf::TicketState state = m_ticket.state();
-    if (state == wf::TicketState::Rehearsed || state == wf::TicketState::Executing) {
+    if (state == wf::TicketState::Executing) {
+        return true;
+    }
+    if (m_service->config().reviewRequired()) {
+        if (m_service->config().rehearsalRequired()) {
+            return state == wf::TicketState::ReadyToExecute;
+        }
+        return state == wf::TicketState::Approved || state == wf::TicketState::ReadyToExecute;
+    }
+    if (state == wf::TicketState::Rehearsed || state == wf::TicketState::ReadyToExecute) {
         return true;
     }
     return state == wf::TicketState::Draft && !m_service->config().rehearsalRequired();

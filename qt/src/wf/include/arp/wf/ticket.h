@@ -11,9 +11,18 @@
 namespace arp {
 namespace wf {
 
-// 票的状态：开票 → 预演 → 执行 → 完成 / 中止（完成、中止时同时归档到历史票）。
-// 存在 WFTICKET.OPERRESULT（取值见 wf_convention.h）。改票项后回到已开票，要重新预演。
-enum class TicketState { Draft, Rehearsed, Executing, Completed, Aborted };
+// 票的状态：开票 → [待审核 → 已审核] → 预演通过/就绪 → 执行 → 完成 / 中止（完成、中止时归档到历史票）。
+// 存在 WFTICKET.OPERRESULT（取值见 wf_convention.h）。改票项后回到已开票，要重新预演和审核。
+enum class TicketState {
+    Draft,
+    Rehearsed,
+    Executing,
+    Completed,
+    Aborted,
+    PendingReview,
+    Approved,
+    ReadyToExecute
+};
 
 ARP_WF_EXPORT TicketState ticketStateOf(qint64 OPERRESULT);
 ARP_WF_EXPORT qint64 operResultOf(TicketState state);

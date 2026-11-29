@@ -14,9 +14,12 @@ void Gate::check(const OperationRequest &original, const StateView &view, Callba
     completeRequest(*m_config, &request);
 
     // 1. 挂牌硬闭锁（最高优先级，绝不受 ISWFEXIST / WFLOCK / NEEDWFCHECK / WFINVALIDYK 旁路；
-    //    本站人机、操作票与远方调度 IEC 104 遥控均强制生效）。
+    //    本站人机、操作票与远方调度 IEC 104 遥控均强制生效；仅模拟预演态允许使用预演推演牌集）。
     const SignBlockInfo signBlock =
-        m_config->checkSignBlock(request.EQUIPID, request.CTRLSIGNALID, request.OPERTYPE);
+        (request.rehearsal && request.hasSimulatedSigns)
+            ? m_config->checkSignBlockIn(request.EQUIPID, request.CTRLSIGNALID, request.OPERTYPE,
+                                         request.simulatedActiveSigns)
+            : m_config->checkSignBlock(request.EQUIPID, request.CTRLSIGNALID, request.OPERTYPE);
     if (signBlock.blocked) {
         CheckResult refused;
         refused.allowed = false;

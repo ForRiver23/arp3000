@@ -62,6 +62,8 @@ add_library(arp_standby_pair STATIC
     src/node_config.h
     src/node_info_writer.cpp
     src/node_info_writer.h
+    src/sign_sync.cpp
+    src/sign_sync.h
     src/standby_pair_node.cpp
     src/standby_pair_node.h
     src/state_relay.cpp

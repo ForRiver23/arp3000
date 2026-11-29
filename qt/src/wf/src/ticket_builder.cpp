@@ -129,6 +129,57 @@ bool TicketBuilder::appendOperation(qint64 EQUIPID, qint64 OPERTYPE,
     return true;
 }
 
+bool TicketBuilder::appendPlaceSign(qint64 EQUIPID, qint64 MODELID, QList<arp::WFTICKETITEM> *items,
+                                    QString *error) const {
+    const arp::CFGEQUIP *equip = m_config->findEquip(EQUIPID);
+    if (equip == nullptr) {
+        if (error != nullptr) {
+            *error = tr("找不到该设备");
+        }
+        return false;
+    }
+    const arp::CFGSIGNMODEL *model = m_config->findSignModel(MODELID);
+    if (model == nullptr) {
+        if (error != nullptr) {
+            *error = tr("找不到标志牌模板 %1").arg(MODELID);
+        }
+        return false;
+    }
+    // 有状态遥信时记 STATEYXID（便于通用查找），无遥信设备以 -EQUIPID 编码目标设备编号。
+    const qint64 yxOrEquip = equip->STATEYXID > 0 ? equip->STATEYXID : -EQUIPID;
+    const QString term =
+        tr("在%1悬挂「%2」").arg(equip->EQUIPNAME.trimmed(), model->SIGNNAME.trimmed());
+    appendItem(kExecuteTypePlaceSign, term, yxOrEquip, MODELID, items);
+    return true;
+}
+
+bool TicketBuilder::appendRemoveSign(qint64 EQUIPID, qint64 MODELID,
+                                     QList<arp::WFTICKETITEM> *items, QString *error) const {
+    const arp::CFGEQUIP *equip = m_config->findEquip(EQUIPID);
+    if (equip == nullptr) {
+        if (error != nullptr) {
+            *error = tr("找不到该设备");
+        }
+        return false;
+    }
+    QString term;
+    if (MODELID > 0) {
+        const arp::CFGSIGNMODEL *model = m_config->findSignModel(MODELID);
+        if (model == nullptr) {
+            if (error != nullptr) {
+                *error = tr("找不到标志牌模板 %1").arg(MODELID);
+            }
+            return false;
+        }
+        term = tr("摘除%1「%2」").arg(equip->EQUIPNAME.trimmed(), model->SIGNNAME.trimmed());
+    } else {
+        term = tr("摘除%1全部标示牌").arg(equip->EQUIPNAME.trimmed());
+    }
+    const qint64 yxOrEquip = equip->STATEYXID > 0 ? equip->STATEYXID : -EQUIPID;
+    appendItem(kExecuteTypeRemoveSign, term, yxOrEquip, MODELID, items);
+    return true;
+}
+
 void renumberItems(QList<arp::WFTICKETITEM> *items) {
     for (int i = 0; i < items->size(); ++i) {
         (*items)[i].ITEMINDEX = i + 1;

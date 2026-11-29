@@ -542,7 +542,40 @@ int runCheck(const Tools &tools)
                 static_cast<long long>(executeMs),
                 static_cast<long long>(controlClock.elapsed()));
 
-    // 4. 杀主机：备机升主，未确认的告警还在，新的变位序号接着编，置数能在新主机上取消。
+    // 3b. 主备双机独立库挂牌实时同步：主机挂「禁止合闸」牌，备机独立库自动同步 CFGSIGNMODEL / HISSIGNDATA / SIGNDATA。
+    const qint64 ctrlEquipId = scalar(a.ini, QStringLiteral("SELECT EQUIPID FROM RTCONTROL WHERE CTRLSIGNALID = 1"));
+    expect(ctrlEquipId > 0, "safety sign sync: control 1 has valid EQUIPID");
+    {
+        arp::db::Database masterDb;
+        QString dbErr;
+        const bool seeded = masterDb.loadFromIni(a.ini, &dbErr) && masterDb.open(&dbErr)
+            && masterDb.exec(QStringLiteral(
+                                 "INSERT INTO \"CFGSIGNMODEL\" (\"SIGNID\", \"SIGNNAME\", \"BANOBJECT\", "
+                                 "\"BANTYPE\", \"ORGSIZEX\", \"ORGSIZEY\", \"SHOWTYPE\") "
+                                 "VALUES (801, '禁止合闸，有人工作', 0, 1, 64, 32, 1)"),
+                             &dbErr)
+            && masterDb.exec(QStringLiteral(
+                                 "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", \"POINTX\", "
+                                 "\"POINTY\", \"SIZEX\", \"SIZEY\", \"CREATEPERSON\", \"CREATETIME\", "
+                                 "\"SIGNONLINE\") VALUES (801, 801, %1, 10, 20, 64, 32, '检修甲', "
+                                 "'2026-11-29 12:00:00', 1)")
+                                 .arg(ctrlEquipId),
+                             &dbErr)
+            && masterDb.exec(QStringLiteral(
+                                 "INSERT INTO \"SIGNDATA\" (\"LOCALID\", \"REMOTEID\", \"SIGNINDEX\", "
+                                 "\"PICNAME\", \"SIGNTYPE\", \"POINTX\", \"POINTY\", \"TEXTCOLOR\", "
+                                 "\"BACKCOLOR\", \"TEXTNAME\", \"SHOWTEXT\", \"NOACTIVE\") "
+                                 "VALUES (801, 0, 801, 'main.svg', 801, 10, 20, 0, 0, '禁止合闸，有人工作', 1, 0)"),
+                             &dbErr);
+        expect(seeded, "safety sign sync: master placed safety sign in node_a DB");
+    }
+    expect(waitUntil([&]() {
+        return scalar(b.ini, QStringLiteral("SELECT COUNT(*) FROM CFGSIGNMODEL WHERE SIGNID = 801")) == 1
+            && scalar(b.ini, QStringLiteral("SELECT COUNT(*) FROM HISSIGNDATA WHERE ID = 801 AND SIGNONLINE = 1")) == 1
+            && scalar(b.ini, QStringLiteral("SELECT COUNT(*) FROM SIGNDATA WHERE LOCALID = 801 AND NOACTIVE = 0")) == 1;
+    }, kWaitMs), "safety sign sync: standby DB received CFGSIGNMODEL, HISSIGNDATA and SIGNDATA");
+
+    // 4. 杀主机：备机升主，未确认的告警还在，新的变位序号接着编，置数能在新主机上取消，挂牌硬闭锁在倒换后不失防。
     expect(waitUntil([&]() { return eventsDigest(a.ini) == eventsDigest(b.ini); }, kWaitMs),
            "databases equal before the failover");
     const qint64 maxBefore = scalar(b.ini, QStringLiteral("SELECT MAX(LOCALID) FROM HTCOSLOG"));
@@ -591,7 +624,74 @@ int runCheck(const Tools &tools)
     expect(waitUntil([&]() { return manualOn(b, 21.0, arp::rtdb::ManualStateNone); }, kWaitMs),
            "the new master cancelled the inherited manual set");
 
-    // 5. 原主机重启：粘滞主备下 node_b 保持主，node_a 以备加入，故障期间新增的行复制回 node_a 库。
+    // 4b. 倒换后安全红线验证：新主机（node_b）上的 scada 对远方调度合闸命令必须立即执行「挂牌硬闭锁」，绝不下发。
+    {
+        arp::rtdb::QueueCursor postFailCursor = arp::rtdb::QueueCursor();
+        expect(withRealtime(b, [&](RtdbMng &db) {
+            arp::rtdb::CommandValue staleDown = arp::rtdb::CommandValue();
+            while (db.popControlDown(&staleDown)) {
+            }
+            postFailCursor = db.cursorAtEnd(arp::rtdb::kQueueControlResult);
+            return true;
+        }), "safety sign failover: prepared cursor on promoted master");
+        const qint64 dispatchReqId = arp::rtdb::newRequestId();
+        expect(withRealtime(b, [&](RtdbMng &db) {
+            arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+            command.CTRLSIGNALID = 1;
+            command.CONTROLTYPE = 0;
+            command.OPERTYPE = 1;
+            command.controlStep = 1;
+            command.source = arp::rtdb::CommandSourceDispatch;
+            command.sourceChannel = 1;
+            command.wfResult = arp::rtdb::WfResultPassed;
+            command.requestId = dispatchReqId;
+            command.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+            arp::rtdb::copyUtf8Field("调度：省调主站", command.operatorName, sizeof(command.operatorName));
+            arp::rtdb::copyUtf8Field("省调主站", command.sourceName, sizeof(command.sourceName));
+            return db.writeCommand(command) == arp::rtdb::kOk;
+        }), "safety sign failover: dispatch close sent to promoted master");
+        expect(waitUntil([&]() {
+            return withRealtime(b, [&](RtdbMng &db) {
+                std::vector<arp::rtdb::ControlResult> rows;
+                std::uint64_t lost = 0;
+                db.readControlResultSince(&postFailCursor, &rows, 32, &lost);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    if (rows[i].source == arp::rtdb::ControlResultSourceScada
+                        && rows[i].requestId == dispatchReqId) {
+                        return rows[i].resultCode == 1
+                            && arp::rtdb::utf8Field(rows[i].reason, sizeof(rows[i].reason))
+                                   == "挂牌硬闭锁";
+                    }
+                }
+                return false;
+            });
+        }, kWaitMs), "safety sign failover: promoted master hard-blocked dispatch close after failover");
+        expect(withRealtime(b, [](RtdbMng &db) {
+            arp::rtdb::CommandValue down = arp::rtdb::CommandValue();
+            return !db.popControlDown(&down);
+        }), "safety sign failover: hard-blocked dispatch close never entered downlink queue");
+
+        // 新主机上摘除 801 号牌并新挂 802 号牌，供下一步原主机恢复后验证反向同步与摘牌收敛。
+        arp::db::Database newMasterDb;
+        QString dbErr;
+        const bool updatedOnB = newMasterDb.loadFromIni(b.ini, &dbErr) && newMasterDb.open(&dbErr)
+            && newMasterDb.exec(QStringLiteral(
+                                    "UPDATE \"HISSIGNDATA\" SET \"SIGNONLINE\" = 0, \"OVERPERSON\" = '检修甲', "
+                                    "\"OVERTIME\" = '2026-11-29 12:10:00' WHERE \"ID\" = 801"),
+                                &dbErr)
+            && newMasterDb.exec(QStringLiteral("UPDATE \"SIGNDATA\" SET \"NOACTIVE\" = 1 WHERE \"LOCALID\" = 801"),
+                                &dbErr)
+            && newMasterDb.exec(QStringLiteral(
+                                    "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", \"POINTX\", "
+                                    "\"POINTY\", \"SIZEX\", \"SIZEY\", \"CREATEPERSON\", \"CREATETIME\", "
+                                    "\"SIGNONLINE\") VALUES (802, 801, %1, 15, 25, 64, 32, '检修乙', "
+                                    "'2026-11-29 12:12:00', 1)")
+                                    .arg(ctrlEquipId),
+                                &dbErr);
+        expect(updatedOnB, "safety sign failover: promoted master closed sign 801 and placed sign 802");
+    }
+
+    // 5. 原主机重启：粘滞主备下 node_b 保持主，node_a 以备加入，故障期间新增的行与摘牌同步回 node_a 库。
     QElapsedTimer backClock;
     backClock.start();
     startNode(&a, base, base + 2, base + 1, base + 3, busName);
@@ -601,6 +701,11 @@ int runCheck(const Tools &tools)
     expect(startScada(&a, tools), "restarted scada on node_a");
     expect(waitUntil([&]() { return eventsDigest(a.ini) == eventsDigest(b.ini); }, kWaitMs),
            "rows added during the failover copied back to restarted node_a");
+    expect(waitUntil([&]() {
+        return scalar(a.ini, QStringLiteral("SELECT SIGNONLINE FROM HISSIGNDATA WHERE ID = 801")) == 0
+            && scalar(a.ini, QStringLiteral("SELECT NOACTIVE FROM SIGNDATA WHERE LOCALID = 801")) == 1
+            && scalar(a.ini, QStringLiteral("SELECT SIGNONLINE FROM HISSIGNDATA WHERE ID = 802")) == 1;
+    }, kWaitMs), "safety sign sync: restarted node_a converged sign 801 removal and sign 802 placement");
     std::printf("%s: node_a rejoined as standby and databases equal %lld ms after its restart\n",
                 kProgramName, static_cast<long long>(backClock.elapsed()));
 

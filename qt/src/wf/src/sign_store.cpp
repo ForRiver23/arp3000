@@ -382,35 +382,57 @@ bool SignStore::placeSign(const PlaceSignRequest &request, PlaceSignResult *out,
 
 bool SignStore::removeSign(qint64 signHistoryId, const QString &OVERPERSON, int *remainingOnEquip,
                            QString *error) {
+    RemoveSignRequest req;
+    req.signHistoryId = signHistoryId;
+    req.OVERPERSON = OVERPERSON;
+    req.requireSamePersonOrSupervisor = false;
+    return removeSign(req, remainingOnEquip, error);
+}
+
+bool SignStore::removeSign(const RemoveSignRequest &request, int *remainingOnEquip,
+                           QString *error) {
     if (m_db == nullptr) {
         setError(error, tr("数据库未打开"));
         return false;
     }
-    if (signHistoryId <= 0) {
+    if (request.signHistoryId <= 0) {
         setError(error, tr("挂牌记录编号无效"));
         return false;
     }
-    const QString person = fitUtf8(OVERPERSON.trimmed(), kSignTextBytes);
+    const QString person = fitUtf8(request.OVERPERSON.trimmed(), kSignTextBytes);
     if (person.isEmpty()) {
         setError(error, tr("摘牌人不能为空"));
         return false;
     }
+    const QString supervisor = fitUtf8(request.supervisorName.trimmed(), kSignTextBytes);
 
     QList<DbRow> rows;
     QList<DbParam> key;
-    key << sql::integerParam(signHistoryId);
+    key << sql::integerParam(request.signHistoryId);
     if (!m_db->queryRows(historySelect(*m_db) + QStringLiteral("WHERE \"ID\" = ?"), key, &rows,
                          error)) {
         return false;
     }
     if (rows.isEmpty()) {
-        setError(error, tr("找不到挂牌记录 %1").arg(signHistoryId));
+        setError(error, tr("找不到挂牌记录 %1").arg(request.signHistoryId));
         return false;
     }
     const arp::HISSIGNDATA current = historySignOf(rows.first());
     if (current.SIGNONLINE == 0 || current.OVERTIME.isValid()) {
-        setError(error, tr("挂牌记录 %1 已经摘除").arg(signHistoryId));
+        setError(error, tr("挂牌记录 %1 已经摘除").arg(request.signHistoryId));
         return false;
+    }
+    const QString creator = current.CREATEPERSON.trimmed();
+    const bool samePerson = creator.isEmpty() || creator == person;
+    if (request.requireSamePersonOrSupervisor && !samePerson) {
+        if (supervisor.isEmpty()) {
+            setError(error, tr("原挂牌人为「%1」，非本人摘牌须填写监护人/值长确认").arg(creator));
+            return false;
+        }
+        if (supervisor == person) {
+            setError(error, tr("代摘牌确认的监护人不能与摘牌人相同"));
+            return false;
+        }
     }
 
     QList<DbRow> picRows;
@@ -422,12 +444,18 @@ bool SignStore::removeSign(qint64 signHistoryId, const QString &OVERPERSON, int 
     }
 
     operate::OnlineModifyRequest modReq;
-    modReq.summary = tr("设备 %1 摘牌（记录 %2）").arg(current.EQUIPID).arg(signHistoryId);
+    modReq.summary =
+        (!samePerson && !supervisor.isEmpty())
+            ? tr("设备 %1 代摘牌（记录 %2，原挂牌人：%3，监护确认：%4）")
+                  .arg(current.EQUIPID)
+                  .arg(request.signHistoryId)
+                  .arg(creator, supervisor)
+            : tr("设备 %1 摘牌（记录 %2）").arg(current.EQUIPID).arg(request.signHistoryId);
     modReq.modifyUser = person;
-    modReq.saveUser = person;
+    modReq.saveUser = supervisor.isEmpty() ? person : supervisor;
     modReq.source = operate::OnlineModifySourcePicture;
     modReq.changes.append(
-        operate::OnlineModifyChange::update(QStringLiteral("HISSIGNDATA"), signHistoryId));
+        operate::OnlineModifyChange::update(QStringLiteral("HISSIGNDATA"), request.signHistoryId));
     for (int i = 0; i < picRows.size(); ++i) {
         if (!picRows.at(i).isEmpty()) {
             modReq.changes.append(operate::OnlineModifyChange::update(
@@ -435,6 +463,7 @@ bool SignStore::removeSign(qint64 signHistoryId, const QString &OVERPERSON, int 
         }
     }
 
+    const qint64 signHistoryId = request.signHistoryId;
     const QDateTime overTime = sql::nowToSecond();
     db::Database *db = m_db;
     qint64 version = 0;
@@ -480,6 +509,139 @@ bool SignStore::removeSign(qint64 signHistoryId, const QString &OVERPERSON, int 
     if (remainingOnEquip != nullptr) {
         QList<arp::HISSIGNDATA> left;
         if (!listActiveSignsForEquip(current.EQUIPID, &left, error)) {
+            return false;
+        }
+        *remainingOnEquip = left.size();
+    }
+    return true;
+}
+
+bool SignStore::removeSignsForEquip(qint64 EQUIPID, qint64 MODELID, const QString &OVERPERSON,
+                                    const QString &supervisorName, int *removedCount,
+                                    int *remainingOnEquip, QString *error) {
+    if (removedCount != nullptr) {
+        *removedCount = 0;
+    }
+    if (m_db == nullptr) {
+        setError(error, tr("数据库未打开"));
+        return false;
+    }
+    if (EQUIPID <= 0) {
+        setError(error, tr("设备编号无效"));
+        return false;
+    }
+    const QString person = fitUtf8(OVERPERSON.trimmed(), kSignTextBytes);
+    if (person.isEmpty()) {
+        setError(error, tr("摘牌人不能为空"));
+        return false;
+    }
+    const QString supervisor = fitUtf8(supervisorName.trimmed(), kSignTextBytes);
+
+    QList<arp::HISSIGNDATA> active;
+    if (!listActiveSignsForEquip(EQUIPID, &active, error)) {
+        return false;
+    }
+    QList<qint64> targetIds;
+    for (int i = 0; i < active.size(); ++i) {
+        if (MODELID <= 0 || active.at(i).MODELID == MODELID) {
+            targetIds.append(active.at(i).ID);
+        }
+    }
+    if (targetIds.isEmpty()) {
+        if (remainingOnEquip != nullptr) {
+            *remainingOnEquip = active.size();
+        }
+        return true;
+    }
+
+    QList<qint64> picIds;
+    for (int i = 0; i < targetIds.size(); ++i) {
+        QList<DbRow> picRows;
+        QList<DbParam> key;
+        key << sql::integerParam(targetIds.at(i));
+        if (!m_db->queryRows(
+                QStringLiteral("SELECT \"LOCALID\" FROM \"SIGNDATA\" "
+                               "WHERE \"SIGNINDEX\" = ? AND \"NOACTIVE\" = 0"),
+                key, &picRows, error)) {
+            return false;
+        }
+        for (int j = 0; j < picRows.size(); ++j) {
+            if (!picRows.at(j).isEmpty()) {
+                picIds.append(picRows.at(j).first().toInteger());
+            }
+        }
+    }
+
+    operate::OnlineModifyRequest modReq;
+    modReq.summary = MODELID > 0
+                         ? tr("操作票批量摘牌：设备 %1 模板 %2（共 %3 块）")
+                               .arg(EQUIPID)
+                               .arg(MODELID)
+                               .arg(targetIds.size())
+                         : tr("操作票批量摘牌：设备 %1 全部牌（共 %2 块）")
+                               .arg(EQUIPID)
+                               .arg(targetIds.size());
+    modReq.modifyUser = person;
+    modReq.saveUser = supervisor.isEmpty() ? person : supervisor;
+    modReq.source = operate::OnlineModifySourcePicture;
+    for (int i = 0; i < targetIds.size(); ++i) {
+        modReq.changes.append(
+            operate::OnlineModifyChange::update(QStringLiteral("HISSIGNDATA"), targetIds.at(i)));
+    }
+    for (int i = 0; i < picIds.size(); ++i) {
+        modReq.changes.append(
+            operate::OnlineModifyChange::update(QStringLiteral("SIGNDATA"), picIds.at(i)));
+    }
+
+    const QDateTime overTime = sql::nowToSecond();
+    db::Database *db = m_db;
+    qint64 version = 0;
+    int removed = 0;
+    operate::OnlineModifyLog modLog(db);
+    const bool committed = modLog.commit(
+        modReq,
+        [db, &targetIds, &person, &overTime, &removed](QString *applyError) -> bool {
+            const QString slot = sql::dateSlot(*db);
+            const QString updateHis =
+                QStringLiteral(
+                    "UPDATE \"HISSIGNDATA\" SET \"OVERPERSON\" = ?, \"OVERTIME\" = %1, "
+                    "\"SIGNONLINE\" = 0 WHERE \"ID\" = ? AND \"SIGNONLINE\" <> 0 "
+                    "AND \"OVERTIME\" IS NULL")
+                    .arg(slot);
+            const QString updatePic = QStringLiteral(
+                "UPDATE \"SIGNDATA\" SET \"NOACTIVE\" = 1 "
+                "WHERE \"SIGNINDEX\" = ? AND \"NOACTIVE\" = 0");
+            for (int i = 0; i < targetIds.size(); ++i) {
+                QList<DbParam> hisParams;
+                hisParams << sql::textParam(person) << sql::dateParam(overTime)
+                          << sql::integerParam(targetIds.at(i));
+                qint64 affected = 0;
+                if (!db->execParams(updateHis, hisParams, &affected, applyError)) {
+                    return false;
+                }
+                if (affected > 0) {
+                    removed += static_cast<int>(affected);
+                }
+                QList<DbParam> picParams;
+                picParams << sql::integerParam(targetIds.at(i));
+                if (!db->execParams(updatePic, picParams, applyError)) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        &version, error);
+    if (!committed) {
+        return false;
+    }
+
+    publishVersionIfAttached(version);
+    if (removedCount != nullptr) {
+        *removedCount = removed;
+    }
+    if (remainingOnEquip != nullptr) {
+        QList<arp::HISSIGNDATA> left;
+        if (!listActiveSignsForEquip(EQUIPID, &left, error)) {
             return false;
         }
         *remainingOnEquip = left.size();

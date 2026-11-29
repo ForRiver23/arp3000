@@ -35,6 +35,12 @@ public:
     // 接一个人工项、提示项或检查项（YXID、OPERTYPE 只对检查项有意义）。
     void appendItem(qint64 EXECUTETYPE, const QString &OPERTERM, qint64 YXID, qint64 OPERTYPE,
                     QList<arp::WFTICKETITEM> *items) const;
+    // 接一个自动挂牌项（EXECUTETYPE = kExecuteTypePlaceSign，OPERTYPE = MODELID）。
+    bool appendPlaceSign(qint64 EQUIPID, qint64 MODELID, QList<arp::WFTICKETITEM> *items,
+                         QString *error) const;
+    // 接一个自动摘牌项（EXECUTETYPE = kExecuteTypeRemoveSign，OPERTYPE = MODELID，0 为摘除全部牌）。
+    bool appendRemoveSign(qint64 EQUIPID, qint64 MODELID, QList<arp::WFTICKETITEM> *items,
+                          QString *error) const;
 
     // 操作项的文字（已按列宽截断）。
     QString termOf(qint64 EQUIPID, qint64 OPERTYPE) const;

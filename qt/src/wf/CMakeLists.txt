@@ -36,6 +36,7 @@ add_library(arp_wf SHARED
     include/arp/wf/state_view.h
     include/arp/wf/ticket.h
     include/arp/wf/ticket_builder.h
+    include/arp/wf/ticket_formatter.h
     include/arp/wf/ticket_runner.h
     include/arp/wf/ticket_store.h
     include/arp/wf/wf_config.h
@@ -60,6 +61,7 @@ add_library(arp_wf SHARED
     src/state_view.cpp
     src/ticket.cpp
     src/ticket_builder.cpp
+    src/ticket_formatter.cpp
     src/ticket_runner.cpp
     src/ticket_store.cpp
     src/wf_config.cpp

@@ -48,13 +48,24 @@ public:
     // 改票项：整体替换，票回到已开票（要重新预演）。执行中、已结束的票不能改。
     bool replaceItems(qint64 ticketId, const QList<arp::WFTICKETITEM> &items, QString *error);
     bool setState(qint64 ticketId, TicketState state, QString *error);
+    // 审核流转：提交审核（Draft/Rehearsed -> PendingReview）、批准（PendingReview -> Approved）、
+    // 退回修改（PendingReview/Approved/ReadyToExecute -> Draft）。
+    bool submitForReview(qint64 ticketId, QString *error);
+    bool approve(qint64 ticketId, QString *error);
+    bool rejectReview(qint64 ticketId, QString *error);
     // 删票（票头和票项）。执行中的票不能删。
     bool remove(qint64 ticketId, QString *error);
 
-    // 取下一个票号（CFGWFTICKETTEMPLATEPARA.TICKETNO 加 1 写回），display 是带前缀、
-    // 补零的票号文字。
+    // 取下一个票号（CFGWFTICKETTEMPLATEPARA.TICKETNO 递增或按 TICKETNOGROWMODE 跨月/跨年清零后写回），
+    // display 是带前缀（支持 {YYYY}/{MM}/{YYYYMM}）、补零的票号文字。
     // 没有编号参数行时从 1 起，不写回。
     bool nextTicketNo(qint64 *TICKETNO, QString *display, QString *error);
+    bool nextTicketNoAt(const QDateTime &when, qint64 *TICKETNO, QString *display, QString *error);
+
+    // 读打印模板参数（WFTICKETTEMPLATEPARA，取 ID 最小的一行）；无行时 found 为假。
+    bool loadPrintTemplate(arp::WFTICKETTEMPLATEPARA *out, bool *found, QString *error);
+    // 读票号与页眉页脚参数（CFGWFTICKETTEMPLATEPARA，取 ID 最小的一行）；无行时 found 为假。
+    bool loadTicketTemplatePara(arp::CFGWFTICKETTEMPLATEPARA *out, bool *found, QString *error);
 
     // 开始执行：写执行票，票头改为执行中。row.ID 必须是票号（WFTICKET.ID）。
     bool beginExecution(const arp::WFEXECUTETICKET &row, QString *error);

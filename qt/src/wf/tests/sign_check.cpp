@@ -18,12 +18,14 @@
 
 #include "check_support.h"
 
+#include "arp/wf/control_sink.h"
 #include "arp/wf/gate.h"
 #include "arp/wf/integrated_checker.h"
 #include "arp/wf/rule_evaluator.h"
 #include "arp/wf/sign_store.h"
 #include "arp/wf/state_view.h"
 #include "arp/wf/ticket_builder.h"
+#include "arp/wf/ticket_formatter.h"
 #include "arp/wf/ticket_runner.h"
 #include "arp/wf/ticket_store.h"
 #include "arp/wf/wf_config.h"
@@ -462,6 +464,428 @@ void checkBayWfLockAndTicketRehearsal(test::Checks &checks, db::Database *db, Si
                   QStringLiteral("摘牌后同一张操作票预演通过：") + msg);
 }
 
+class InstantControlSink : public ControlSink {
+public:
+    InstantControlSink(TicketRunner *runner, SimulatedStateView *live, const WfConfig *config)
+        : m_runner(runner), m_live(live), m_config(config), sentCount(0) {}
+
+    bool sendControl(const ControlOrder &order, QString *error) override {
+        Q_UNUSED(error);
+        ++sentCount;
+        double target = 0.0;
+        if (targetPositionOf(order.OPERTYPE, &target)) {
+            const arp::RTCONTROL *ctrl = m_config->findControl(order.CTRLSIGNALID);
+            if (ctrl != nullptr) {
+                const arp::CFGEQUIP *eq = m_config->findEquip(ctrl->EQUIPID);
+                if (eq != nullptr && eq->STATEYXID > 0) {
+                    m_live->setDigital(eq->STATEYXID, target);
+                }
+            }
+        }
+        const qint64 tid = order.ticketId;
+        const qint64 itemIdx = order.ticketItem;
+        TicketRunner *runner = m_runner;
+        QTimer::singleShot(0, runner, [runner, tid, itemIdx]() {
+            runner->controlFinished(tid, itemIdx, true, QStringLiteral("模拟装置执行成功"));
+        });
+        return true;
+    }
+
+    TicketRunner *m_runner;
+    SimulatedStateView *m_live;
+    const WfConfig *m_config;
+    int sentCount;
+};
+
+void checkResponsibilityAndTicketSignItems(test::Checks &checks, db::Database *db,
+                                           SignStore *store) {
+    std::printf("== 摘牌权责校验与操作票自动挂/摘牌预演及执行\n");
+    QString error;
+
+    // 1. 「谁挂牌、谁摘牌」：非原挂牌人无监护确认拒摘，自监护拒摘，带监护确认代摘成功。
+    PlaceSignRequest req;
+    req.MODELID = 1;
+    req.EQUIPID = 101;
+    req.CREATEPERSON = QStringLiteral("原挂牌员甲");
+    PlaceSignResult placed;
+    checks.expect(store->placeSign(req, &placed, &error), QStringLiteral("原挂牌员甲挂牌成功"));
+
+    RemoveSignRequest bad1;
+    bad1.signHistoryId = placed.historyRow.ID;
+    bad1.OVERPERSON = QStringLiteral("值班员乙");
+    bad1.requireSamePersonOrSupervisor = true;
+    checks.expect(!store->removeSign(bad1, nullptr, &error),
+                  QStringLiteral("非原挂牌人未填监护确认拒摘"));
+
+    RemoveSignRequest bad2 = bad1;
+    bad2.supervisorName = QStringLiteral("值班员乙");
+    checks.expect(!store->removeSign(bad2, nullptr, &error),
+                  QStringLiteral("代摘牌不能由摘牌人自己充当监护人"));
+
+    RemoveSignRequest okDelegated = bad1;
+    okDelegated.supervisorName = QStringLiteral("当值值长丙");
+    int rem = -1;
+    checks.expect(store->removeSign(okDelegated, &rem, &error) && rem == 0,
+                  QStringLiteral("带值长监护确认代摘牌成功且设备剩余 0 块"));
+
+    // 2. 操作票自动摘牌 + 送电（RemoveSign -> Close）与错序拦截（Close -> RemoveSign）。
+    PlaceSignRequest req2;
+    req2.MODELID = 1;
+    req2.EQUIPID = 101;
+    req2.CREATEPERSON = QStringLiteral("检修甲");
+    PlaceSignResult placed2;
+    checks.expect(store->placeSign(req2, &placed2, &error), QStringLiteral("为送电票挂一块禁合牌"));
+
+    WfTables tables;
+    checks.expect(test::loadTables(db, &tables, &error), QStringLiteral("加载含在线挂牌的五防配置"));
+    WfConfig config(tables);
+    LuaRuleEvaluator evaluator;
+    IntegratedChecker integrated(&config, &evaluator);
+    Gate gate(&config, &integrated);
+    SimulatedStateView live;
+    live.setDigital(1001, 0);
+    live.setDigital(1002, 1);
+    live.setDigital(1003, 1);
+    live.setDigital(1004, 0);
+    live.setDigital(1006, 1);  // 规则 7 要求手动刀闸 106 在合位
+    live.setDigital(1007, 0);  // 间隔未闭锁
+
+    TicketStore ticketStore(db);
+    TicketBuilder builder(&config);
+
+    // 2a. 错序票：先合断路器再摘牌 -> 预演必须在第 1 项被挂牌硬闭锁拦截！
+    Ticket wrongOrder;
+    wrongOrder.head.TICKETTYPE = kTicketTypeOperation;
+    wrongOrder.head.NAME = QStringLiteral("错序送电票");
+    checks.expect(builder.appendOperation(101, kOperTypeClose, &wrongOrder.items, &error) &&
+                      builder.appendRemoveSign(101, 1, &wrongOrder.items, &error) &&
+                      ticketStore.create(&wrongOrder, &error),
+                  QStringLiteral("生成错序送电票"));
+
+    // 2b. 正序票：先摘牌再合断路器 -> 模拟预演自动推演摘牌并通过；真实执行自动摘牌后合闸成功！
+    Ticket energize;
+    energize.head.TICKETTYPE = kTicketTypeOperation;
+    energize.head.NAME = QStringLiteral("正序摘牌送电票");
+    checks.expect(builder.appendRemoveSign(101, 1, &energize.items, &error) &&
+                      builder.appendOperation(101, kOperTypeClose, &energize.items, &error) &&
+                      ticketStore.create(&energize, &error),
+                  QStringLiteral("生成正序摘牌送电票"));
+
+    TicketRunner runner(&config, &ticketStore, &gate);
+    runner.setLiveView(&live);
+    runner.setSignStore(store);
+    InstantControlSink sink(&runner, &live, &config);
+    runner.setControlSink(&sink);
+    QObject::connect(&runner, &TicketRunner::signsChanged, [&config, store]() {
+        QList<arp::HISSIGNDATA> fresh;
+        QString err;
+        if (store->listActiveSigns(&fresh, &err)) {
+            config.setActiveSigns(fresh);
+        }
+    });
+
+    auto runRehearsal = [&runner](qint64 ticketId, bool *passed, QString *msg) {
+        QEventLoop loop;
+        bool done = false;
+        QObject::connect(&runner, &TicketRunner::rehearsalFinished, &loop,
+                         [&](qint64 id, bool ok, qint64, const QString &text) {
+                             if (id == ticketId) {
+                                 *passed = ok;
+                                 *msg = text;
+                                 done = true;
+                                 loop.quit();
+                             }
+                         });
+        QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+        QString err;
+        if (!runner.rehearse(ticketId, &err)) {
+            *passed = false;
+            *msg = err;
+            return false;
+        }
+        if (!done) {
+            loop.exec();
+        }
+        return done;
+    };
+
+    auto runExecution = [&runner](qint64 ticketId, const arp::WFEXECUTETICKET &who, bool *completed,
+                                  QString *msg) {
+        QEventLoop loop;
+        bool done = false;
+        QObject::connect(&runner, &TicketRunner::itemAwaitingConfirmation, &loop,
+                         [&runner, ticketId](qint64 id, qint64) {
+                             if (id == ticketId) {
+                                 QTimer::singleShot(0, &runner, &TicketRunner::confirmItem);
+                             }
+                         });
+        QObject::connect(&runner, &TicketRunner::executionFinished, &loop,
+                         [&](qint64 id, bool ok, qint64, const QString &text) {
+                             if (id == ticketId) {
+                                 *completed = ok;
+                                 *msg = text;
+                                 done = true;
+                                 loop.quit();
+                             }
+                         });
+        QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+        QString err;
+        if (!runner.execute(ticketId, who, &err)) {
+            *completed = false;
+            *msg = err;
+            return false;
+        }
+        if (!done) {
+            loop.exec();
+        }
+        return done;
+    };
+
+    bool ok = false;
+    QString msg;
+    checks.expect(runRehearsal(wrongOrder.head.ID, &ok, &msg) && !ok &&
+                      msg.contains(QStringLiteral("挂牌硬闭锁")),
+                  QStringLiteral("错序送电票（先合后摘）预演被挂牌硬闭锁拦下：") + msg);
+
+    ok = false;
+    msg.clear();
+    checks.expect(runRehearsal(energize.head.ID, &ok, &msg) && ok,
+                  QStringLiteral("正序送电票（先摘后合）预演推演摘牌并通过：") + msg);
+    // 预演绝不能真的改动数据库里的在线挂牌！
+    QList<arp::HISSIGNDATA> afterRehearse;
+    checks.expect(store->listActiveSignsForEquip(101, &afterRehearse, &error) &&
+                      afterRehearse.size() == 1,
+                  QStringLiteral("预演推演摘牌不修改真实数据库挂牌"));
+
+    arp::WFEXECUTETICKET who;
+    who.OPERATOR = QStringLiteral("操作人甲");
+    who.SUPERVISOR = QStringLiteral("监护人乙");
+    who.WATCH = QStringLiteral("值长丙");
+    who.EXECUTEMODE = kExecuteModeContinuous;
+    who.CREATETICKETMODE = kCreateModeDiagram;
+    ok = false;
+    msg.clear();
+    checks.expect(runExecution(energize.head.ID, who, &ok, &msg) && ok && sink.sentCount == 1,
+                  QStringLiteral("正序送电票真实执行自动摘牌并合闸成功：") + msg);
+    QList<arp::HISSIGNDATA> afterExec;
+    checks.expect(store->listActiveSignsForEquip(101, &afterExec, &error) && afterExec.isEmpty(),
+                  QStringLiteral("送电票执行后数据库在线挂牌已自动摘除"));
+
+    // 3. 停电检修票（Open -> Check -> PlaceSign）：若在 PlaceSign 后误加 Close，预演必须拦下！
+    Ticket badOutage;
+    badOutage.head.TICKETTYPE = kTicketTypeOperation;
+    badOutage.head.NAME = QStringLiteral("停电挂牌后误合闸票");
+    checks.expect(builder.appendOperation(101, kOperTypeOpen, &badOutage.items, &error) &&
+                      builder.appendPlaceSign(101, 1, &badOutage.items, &error) &&
+                      builder.appendOperation(101, kOperTypeClose, &badOutage.items, &error) &&
+                      ticketStore.create(&badOutage, &error),
+                  QStringLiteral("生成停电挂牌后误合闸票"));
+    ok = true;
+    msg.clear();
+    checks.expect(runRehearsal(badOutage.head.ID, &ok, &msg) && !ok &&
+                      msg.contains(QStringLiteral("挂牌硬闭锁")),
+                  QStringLiteral("预演捕获停电自动挂牌后的违规合闸项：") + msg);
+
+    Ticket outage;
+    outage.head.TICKETTYPE = kTicketTypeOperation;
+    outage.head.NAME = QStringLiteral("标准停电挂牌票");
+    checks.expect(builder.appendOperation(101, kOperTypeOpen, &outage.items, &error),
+                  QStringLiteral("停电票加拉开断路器项"));
+    builder.appendItem(kExecuteTypeCheck, QStringLiteral("检查断路器确在分位"), 1001, kOperTypeOpen,
+                       &outage.items);
+    checks.expect(builder.appendPlaceSign(101, 1, &outage.items, &error) &&
+                      ticketStore.create(&outage, &error),
+                  QStringLiteral("生成标准停电挂牌票"));
+    ok = false;
+    msg.clear();
+    checks.expect(runRehearsal(outage.head.ID, &ok, &msg) && ok,
+                  QStringLiteral("标准停电挂牌票预演通过：") + msg);
+    ok = false;
+    msg.clear();
+    checks.expect(runExecution(outage.head.ID, who, &ok, &msg) && ok,
+                  QStringLiteral("标准停电挂牌票执行完成：") + msg);
+    QList<arp::HISSIGNDATA> afterOutage;
+    checks.expect(store->listActiveSignsForEquip(101, &afterOutage, &error) &&
+                      afterOutage.size() == 1 && afterOutage.first().MODELID == 1,
+                  QStringLiteral("停电票执行后已自动挂牌落库并生效"));
+    // 清理挂牌
+    checks.expect(store->removeSign(afterOutage.first().ID, QStringLiteral("操作人甲"), nullptr,
+                                    &error),
+                  QStringLiteral("清理停电票挂牌"));
+}
+
+void checkReviewGrowModeAndFormatter(test::Checks &checks, db::Database *db) {
+    std::printf("== 审核流、按月/按年票号清零与票面分页格式化\n");
+    QString error;
+
+    // 1. 开启开票后审核（ISNEEDCHECKAFTERTICKET = 1），核对审核状态流。
+    checks.expect(
+        db->exec(QStringLiteral("UPDATE CFGWFSYSPARAM SET ISNEEDCHECKAFTERTICKET = 1, "
+                                "ISNEEDREHEARSEBEFOREEXE = 1"),
+                 &error),
+        QStringLiteral("开启操作票审核与预演双重门槛"));
+    WfTables tables;
+    checks.expect(test::loadTables(db, &tables, &error), QStringLiteral("重新装载审核参数配置"));
+    WfConfig config(tables);
+    checks.expect(config.reviewRequired() && config.rehearsalRequired(),
+                  QStringLiteral("配置正确读取 ISNEEDCHECKAFTERTICKET=1"));
+    LuaRuleEvaluator evaluator;
+    IntegratedChecker integrated(&config, &evaluator);
+    Gate gate(&config, &integrated);
+    SimulatedStateView live;
+    live.setDigital(1001, 0);
+    live.setDigital(1002, 1);
+    live.setDigital(1003, 1);
+    live.setDigital(1004, 0);
+    live.setDigital(1007, 0);
+
+    TicketStore store(db);
+    TicketBuilder builder(&config);
+    Ticket t;
+    t.head.TICKETTYPE = kTicketTypeOperation;
+    t.head.NAME = QStringLiteral("审核流验证票<110kV>");
+    builder.appendItem(kExecuteTypePrompt, QStringLiteral("核对设备名称编号"), 0, 0, &t.items);
+    builder.appendItem(kExecuteTypePrompt, QStringLiteral("验电确认无电压"), 0, 0, &t.items);
+    builder.appendItem(kExecuteTypePrompt, QStringLiteral("检查接地良好"), 0, 0, &t.items);
+    builder.appendItem(kExecuteTypePrompt, QStringLiteral("悬挂标示牌"), 0, 0, &t.items);
+    builder.appendItem(kExecuteTypePrompt, QStringLiteral("汇报调度操作完毕"), 0, 0, &t.items);
+    checks.expect(store.create(&t, &error), QStringLiteral("创建审核流验证票"));
+
+    TicketRunner runner(&config, &store, &gate);
+    runner.setLiveView(&live);
+    InstantControlSink sink(&runner, &live, &config);
+    runner.setControlSink(&sink);
+
+    arp::WFEXECUTETICKET who;
+    who.OPERATOR = QStringLiteral("操作甲");
+    who.SUPERVISOR = QStringLiteral("监护乙");
+    who.WATCH = QStringLiteral("值长丙");
+    who.EXECUTEMODE = kExecuteModeContinuous;
+    checks.expect(!runner.execute(t.head.ID, who, &error),
+                  QStringLiteral("未审核未预演的票拒绝执行"));
+
+    // 提交审核 -> 退回修改 -> 重新提交 -> 批准 -> 未预演仍拒执行 -> 预演通过变为 ReadyToExecute
+    checks.expect(store.submitForReview(t.head.ID, &error), QStringLiteral("提交审核"));
+    checks.expect(store.rejectReview(t.head.ID, &error), QStringLiteral("审核退回修改回到 Draft"));
+    Ticket reloaded;
+    checks.expect(store.load(t.head.ID, &reloaded, &error) && reloaded.state() == TicketState::Draft,
+                  QStringLiteral("退回后状态为 Draft"));
+    checks.expect(store.submitForReview(t.head.ID, &error) && store.approve(t.head.ID, &error),
+                  QStringLiteral("再次提交审核并批准为 Approved"));
+    checks.expect(!runner.execute(t.head.ID, who, &error),
+                  QStringLiteral("已审核但未预演时仍拒绝执行"));
+
+    // 对 Approved 票执行预演 -> 升级为 ReadyToExecute
+    {
+        QEventLoop loop;
+        bool passed = false;
+        QObject::connect(&runner, &TicketRunner::rehearsalFinished, &loop,
+                         [&](qint64 id, bool ok, qint64, const QString &) {
+                             if (id == t.head.ID) {
+                                 passed = ok;
+                                 loop.quit();
+                             }
+                         });
+        QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+        checks.expect(runner.rehearse(t.head.ID, &error), QStringLiteral("对已批准票发起预演"));
+        loop.exec();
+        checks.expect(passed && store.load(t.head.ID, &reloaded, &error) &&
+                          reloaded.state() == TicketState::ReadyToExecute,
+                      QStringLiteral("已批准票预演通过后进入 ReadyToExecute"));
+    }
+
+    // 2. 票号按月清零与按年清零 + {YYYYMM} 前缀替换
+    checks.expect(
+        db->exec(QStringLiteral(
+                     "UPDATE CFGWFTICKETTEMPLATEPARA SET TICKETNO = 12, TICKETNOLENGTH = 4, "
+                     "PREFIXOFTICKETNO = 'CZ-{YYYYMM}-', TICKETNOGROWMODE = 1"),
+                 &error),
+        QStringLiteral("配置按月清零票号参数"));
+    qint64 no1 = 0;
+    QString disp1;
+    const QDateTime sameMonth = QDateTime::fromString(QStringLiteral("2026-11-29 10:00:00"),
+                                                      QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    // 清理前面用例归档的历史票，使按月/按年票号清零的时间锚点完全确定（不依赖本机系统日期）。
+    checks.expect(
+        db->exec(QStringLiteral("DELETE FROM WFHISTORYTICKET"), &error) &&
+            db->exec(QStringLiteral("DELETE FROM WFEXECUTETICKET"), &error) &&
+            db->exec(QStringLiteral(
+                         "INSERT INTO WFHISTORYTICKET (ID, WFHISTORYTICKETNAME, STARTTIME, TICKETNO, "
+                         "EXECUTERESULT) VALUES (9901, '十一月历史票', '2026-11-15 09:00:00', 12, 1)"),
+                     &error),
+        QStringLiteral("写入 2026-11 历史票时间锚点"));
+    checks.expect(store.nextTicketNoAt(sameMonth, &no1, &disp1, &error) && no1 == 13 &&
+                      disp1 == QStringLiteral("CZ-202611-0013"),
+                  QStringLiteral("同月票号顺延递增：") + disp1);
+
+    const QDateTime nextMonth = QDateTime::fromString(QStringLiteral("2026-12-01 08:00:00"),
+                                                      QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    qint64 no2 = 0;
+    QString disp2;
+    checks.expect(store.nextTicketNoAt(nextMonth, &no2, &disp2, &error) && no2 == 1 &&
+                      disp2 == QStringLiteral("CZ-202612-0001"),
+                  QStringLiteral("跨月票号自动清零从 1 重编：") + disp2);
+
+    checks.expect(
+        db->exec(QStringLiteral(
+                     "UPDATE CFGWFTICKETTEMPLATEPARA SET TICKETNO = 88, "
+                     "PREFIXOFTICKETNO = 'ND-{YYYY}-', TICKETNOGROWMODE = 2"),
+                 &error),
+        QStringLiteral("配置按年清零票号参数"));
+    const QDateTime nextYear = QDateTime::fromString(QStringLiteral("2027-01-01 00:05:00"),
+                                                     QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    qint64 no3 = 0;
+    QString disp3;
+    checks.expect(store.nextTicketNoAt(nextYear, &no3, &disp3, &error) && no3 == 1 &&
+                      disp3 == QStringLiteral("ND-2027-0001"),
+                  QStringLiteral("跨年票号自动清零从 1 重编：") + disp3);
+
+    // 3. WFTICKETTEMPLATEPARA 装载与 TicketFormatter 分页/HTML/纯文本输出
+    checks.expect(
+        db->exec(QStringLiteral(
+                     "INSERT INTO WFTICKETTEMPLATEPARA (ID, TEMPLATENAME, TEMPLATEDIR, "
+                     "PAGENOBEGINX, PAGENOBEGINY, ITEMNOBEGINX, ITEMNOBEGINY, PAGEROWS, PAGECOLS, "
+                     "TASKNAMEBEGINX, TASKNAMEBEGINY, TASKNAMEROWS, TASKNAMECOLS, ITEMBEGINX, "
+                     "ITEMBEGINY, ITEMROWS, ITEMCOLS, REMARKBEGINX, REMARKBEGINY, REMARKROWS, "
+                     "REMARKCOLS, TASKNAMEPARA, PAGENOBEGIN, PAGENOADDPARA, PAGENOPREFIX, "
+                     "PAGENODIGIT, UPFOLLOW, UPFOLLOWPOSPARA, DOWNFOLLOW, DOWNFOLLOWPOSPARA) "
+                     "VALUES (1, '变电站倒闸操作票标准模板', '', 0, 0, 0, 0, 2, 1, 0, 0, 1, 1, 0, "
+                     "0, 2, 1, 0, 0, 1, 1, 0, 1, 1, 'P', 2, '承上页续', 0, '接下页续', 0)"),
+                 &error),
+        QStringLiteral("写入 WFTICKETTEMPLATEPARA 打印模板"));
+    arp::WFTICKETTEMPLATEPARA printTpl;
+    bool tplFound = false;
+    checks.expect(store.loadPrintTemplate(&printTpl, &tplFound, &error) && tplFound &&
+                      printTpl.ITEMROWS == 2,
+                  QStringLiteral("装载打印模板成功"));
+    const QList<TicketPrintPage> pages = TicketFormatter::paginate(reloaded, &printTpl);
+    checks.expect(pages.size() == 3 && pages.at(0).pageNoText == QStringLiteral("P01") &&
+                      pages.at(0).upFollowText.isEmpty() &&
+                      pages.at(0).downFollowText == QStringLiteral("接下页续") &&
+                      pages.at(1).upFollowText == QStringLiteral("承上页续") &&
+                      pages.at(1).downFollowText == QStringLiteral("接下页续") &&
+                      pages.at(2).pageNoText == QStringLiteral("P03") &&
+                      pages.at(2).downFollowText.isEmpty() && pages.at(2).items.size() == 1,
+                  QStringLiteral("5 项按每页 2 项分为 3 页，页号与承上页/接下页正确"));
+
+    TicketPrintMeta meta;
+    meta.stationName = QStringLiteral("测试变电站");
+    meta.bayName = QStringLiteral("110kV 出线间隔");
+    meta.ticketNoDisplay = disp2;
+    meta.operatorName = QStringLiteral("操作甲");
+    meta.supervisorName = QStringLiteral("监护乙");
+    meta.watchName = QStringLiteral("值长丙");
+    meta.executeResultText = QStringLiteral("已就绪");
+    const QString html = TicketFormatter::formatHtml(reloaded, meta, &printTpl);
+    const QString plain = TicketFormatter::formatText(reloaded, meta, &printTpl);
+    checks.expect(html.contains(QStringLiteral("&lt;110kV&gt;")) &&
+                      html.contains(QStringLiteral("变电站倒闸操作票标准模板")) &&
+                      html.contains(QStringLiteral("接下页续")) &&
+                      plain.contains(QStringLiteral("CZ-202612-0001")) &&
+                      plain.contains(QStringLiteral("汇报调度操作完毕")),
+                  QStringLiteral("HTML 转义与纯文本票面输出完整"));
+}
+
 int run(const QStringList &args) {
     test::Checks checks(kProgram);
     QTemporaryDir dir;
@@ -476,6 +900,8 @@ int run(const QStringList &args) {
     checkSignStoreAndStacking(checks, &db, &store);
     checkHardInterlockCannotBeBypassed(checks, &db, &store);
     checkBayWfLockAndTicketRehearsal(checks, &db, &store);
+    checkResponsibilityAndTicketSignItems(checks, &db, &store);
+    checkReviewGrowModeAndFormatter(checks, &db);
     return checks.finish();
 }
 

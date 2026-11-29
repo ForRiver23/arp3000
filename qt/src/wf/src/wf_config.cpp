@@ -85,6 +85,13 @@ bool WfConfig::rehearsalRequired() const {
     return m_sysParam.ISNEEDREHEARSEBEFOREEXE != 0;
 }
 
+bool WfConfig::reviewRequired() const {
+    if (!m_hasSysParam) {
+        return false;
+    }
+    return m_sysParam.ISNEEDCHECKAFTERTICKET != 0;
+}
+
 const arp::CFGBAY *WfConfig::findBay(qint64 BAYID) const {
     const auto it = m_bayIndex.constFind(BAYID);
     return it == m_bayIndex.constEnd() ? nullptr : &m_tables.bays.at(it.value());
@@ -170,8 +177,13 @@ qint64 WfConfig::bayWfLockYxIdFor(qint64 EQUIPID, qint64 CTRLSIGNALID) const {
 }
 
 QList<arp::HISSIGNDATA> WfConfig::activeSignsFor(qint64 EQUIPID, qint64 CTRLSIGNALID) const {
+    return activeSignsForIn(EQUIPID, CTRLSIGNALID, m_tables.activeSigns);
+}
+
+QList<arp::HISSIGNDATA> WfConfig::activeSignsForIn(qint64 EQUIPID, qint64 CTRLSIGNALID,
+                                                   const QList<arp::HISSIGNDATA> &signs) const {
     QList<arp::HISSIGNDATA> out;
-    if (m_tables.activeSigns.isEmpty()) {
+    if (signs.isEmpty()) {
         return out;
     }
     qint64 targetEquipId = EQUIPID;
@@ -207,7 +219,7 @@ QList<arp::HISSIGNDATA> WfConfig::activeSignsFor(qint64 EQUIPID, qint64 CTRLSIGN
         return out;
     }
 
-    for (const arp::HISSIGNDATA &sign : m_tables.activeSigns) {
+    for (const arp::HISSIGNDATA &sign : signs) {
         if (!signRowActive(sign) || sign.EQUIPID <= 0) {
             continue;
         }
@@ -243,8 +255,13 @@ QList<arp::HISSIGNDATA> WfConfig::activeSignsFor(qint64 EQUIPID, qint64 CTRLSIGN
 }
 
 SignBlockInfo WfConfig::checkSignBlock(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE) const {
+    return checkSignBlockIn(EQUIPID, CTRLSIGNALID, OPERTYPE, m_tables.activeSigns);
+}
+
+SignBlockInfo WfConfig::checkSignBlockIn(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE,
+                                         const QList<arp::HISSIGNDATA> &activeSigns) const {
     SignBlockInfo info;
-    const QList<arp::HISSIGNDATA> signs = activeSignsFor(EQUIPID, CTRLSIGNALID);
+    const QList<arp::HISSIGNDATA> signs = activeSignsForIn(EQUIPID, CTRLSIGNALID, activeSigns);
     if (signs.isEmpty()) {
         return info;
     }

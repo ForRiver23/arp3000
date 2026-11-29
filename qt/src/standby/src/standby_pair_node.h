@@ -11,6 +11,7 @@
 #include "image_sync.h"
 #include "modify_sync.h"
 #include "node_info_writer.h"
+#include "sign_sync.h"
 #include "standby_machine.h"
 #include "state_relay.h"
 
@@ -177,6 +178,7 @@ private:
     int m_nodeInfoWrites;
     int m_nodeInfoFailures;
     EventSyncStats m_eventStats;
+    SignSyncStats m_signStats;
     // 对端心跳最近一次到达的时刻、序号与网卡状态，以及双向链路确认时间戳。
     qint64 m_lastPeerHeartbeatMs;
     qint64 m_firstPeerHeartbeatMs;

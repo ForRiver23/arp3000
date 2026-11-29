@@ -15,6 +15,12 @@ TicketState ticketStateOf(qint64 OPERRESULT) {
             return TicketState::Completed;
         case kTicketResultAborted:
             return TicketState::Aborted;
+        case kTicketResultPendingReview:
+            return TicketState::PendingReview;
+        case kTicketResultApproved:
+            return TicketState::Approved;
+        case kTicketResultReadyToExecute:
+            return TicketState::ReadyToExecute;
         default:
             return TicketState::Draft;
     }
@@ -30,6 +36,12 @@ qint64 operResultOf(TicketState state) {
             return kTicketResultCompleted;
         case TicketState::Aborted:
             return kTicketResultAborted;
+        case TicketState::PendingReview:
+            return kTicketResultPendingReview;
+        case TicketState::Approved:
+            return kTicketResultApproved;
+        case TicketState::ReadyToExecute:
+            return kTicketResultReadyToExecute;
         case TicketState::Draft:
             break;
     }

@@ -6,9 +6,11 @@
 #include "arp/wf/operation.h"
 #include "arp/wf/state_view.h"
 #include "arp/wf/ticket.h"
+#include "sign_types.h"
 #include "wf_types.h"
 
 #include <QElapsedTimer>
+#include <QList>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -21,6 +23,7 @@ namespace wf {
 
 class Checker;
 class ControlSink;
+class SignStore;
 class TicketStore;
 class WfConfig;
 
@@ -48,9 +51,10 @@ public:
                  QObject *parent = nullptr);
     ~TicketRunner() override;
 
-    // 实时断面与遥控出口，执行前要设好。不归本类所有。
+    // 实时断面、遥控出口与挂牌存取，执行前要设好。不归本类所有。
     void setLiveView(const StateView *view);
     void setControlSink(ControlSink *sink);
+    void setSignStore(SignStore *store);
     void setControlResultTimeoutMs(int ms);
     void setPositionTimeoutMs(int ms);
     void setPositionPollMs(int ms);
@@ -86,6 +90,8 @@ signals:
     void itemFinished(qint64 ticketId, qint64 itemIndex, bool succeeded, const QString &message);
     void executionFinished(qint64 ticketId, bool completed, qint64 stoppedItem,
                            const QString &message);
+    // 票内挂牌/摘牌项已落库提交，提示调用方刷新配置缓存与界面标示牌。
+    void signsChanged();
 
 private:
     enum class Phase {
@@ -124,6 +130,7 @@ private:
     Checker *m_checker;
     const StateView *m_live;
     ControlSink *m_sink;
+    SignStore *m_signStore;
     int m_controlTimeoutMs;
     int m_positionTimeoutMs;
     int m_positionPollMs;
@@ -131,9 +138,12 @@ private:
     Phase m_phase;
     quint64 m_token;  // 每次开始、中止都换一个，作废还没回来的校验回调
     Ticket m_ticket;
+    TicketState m_rehearsalInitialState;
     arp::WFEXECUTETICKET m_execution;
     int m_index;                                 // 当前项在 m_ticket.items 里的下标
     std::unique_ptr<SimulatedStateView> m_view;  // 预演的模拟断面或执行断面
+    QList<arp::HISSIGNDATA> m_simSigns;          // 预演中随挂/摘牌项推演的虚拟在挂牌集合
+    qint64 m_nextSimSignId;
     QTimer m_controlTimer;
     QTimer m_positionTimer;
     QElapsedTimer m_positionClock;

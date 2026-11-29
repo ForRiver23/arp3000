@@ -39,6 +39,14 @@ struct PlaceSignResult {
     qint64 configVersion = 0;
 };
 
+// 摘牌请求：支持「谁挂牌谁摘牌」权责校验；非原挂牌人摘牌在开启校验时须填写监护人/值长代摘确认。
+struct RemoveSignRequest {
+    qint64 signHistoryId = 0;
+    QString OVERPERSON;
+    QString supervisorName;
+    bool requireSamePersonOrSupervisor = false;
+};
+
 // 挂牌与摘牌的数据读写（CFGSIGNMODEL、HISSIGNDATA、SIGNDATA），表与列严格来自 oracle_structure.sql。
 //  - 支持同设备多牌叠加：多次挂牌各自生成独立 HISSIGNDATA 记录，互不覆盖。
 //  - 挂牌/摘牌均经 OnlineModifyLog 在同一事务内提交并递增改库版本，同时在实时库已打开时立即
@@ -71,6 +79,13 @@ public:
     // remainingOnEquip（可为空）返回该设备上仍剩余的在线挂牌块数（用于提示同设备多牌叠加状态）。
     bool removeSign(qint64 signHistoryId, const QString &OVERPERSON, int *remainingOnEquip,
                     QString *error);
+    bool removeSign(const RemoveSignRequest &request, int *remainingOnEquip, QString *error);
+
+    // 批量摘除指定设备上的在挂标示牌（MODELID > 0 仅摘该模板，MODELID == 0 摘该设备全部在挂牌）。
+    // 供操作票摘牌项执行使用；同一事务原子提交并发布配置版本。
+    bool removeSignsForEquip(qint64 EQUIPID, qint64 MODELID, const QString &OVERPERSON,
+                             const QString &supervisorName, int *removedCount,
+                             int *remainingOnEquip, QString *error);
 
     // 供 WfConfigLoader / DispatchWf / ScadaConfigSource 共用的静态只读装载。
     static bool loadModels(db::Database &db, QList<arp::CFGSIGNMODEL> *out, QString *error);

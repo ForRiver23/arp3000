@@ -2,7 +2,9 @@
 #define ARP_WF_OPERATION_H
 
 #include "arp/wf/wf_convention.h"
+#include "sign_types.h"
 
+#include <QList>
 #include <QString>
 #include <QtGlobal>
 
@@ -21,6 +23,10 @@ struct OperationRequest {
     bool rehearsal = false;  // 预演（模拟断面上校验），不是真操作
     qint64 ticketId = 0;     // 票内操作：WFTICKET.ID；单项遥控为 0
     qint64 ticketItem = 0;   // 票内操作：WFTICKETITEM.ITEMINDEX；单项遥控为 0
+    // 仅当 rehearsal == true 时生效：模拟预演过程中经挂/摘牌票项推演后的在挂牌集合；
+    // 真实操作（rehearsal == false）严禁使用该字段，始终以实时库/配置库真实挂牌为准。
+    bool hasSimulatedSigns = false;
+    QList<arp::HISSIGNDATA> simulatedActiveSigns;
 };
 
 // 校验结果从哪里来。

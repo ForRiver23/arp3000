@@ -274,6 +274,7 @@ public:
         int nodeInfoWrites = 0;
         int nodeInfoFailures = 0;
         EventSyncStats eventStats;
+        SignSyncStats signStats;
         QVector<dbmodify::VersionSyncSnapshot> incomingModifySnapshots;
     };
 
@@ -283,6 +284,7 @@ public:
         , m_stop(false)
         , m_hasNodeInfo(false)
         , m_rolesResolved(false)
+        , m_localPrimary(false)
         , m_nicUpA(true)
         , m_nicUpB(options.planeB)
         , m_witnessReachable(options.witnessEndpoints.isEmpty())
@@ -319,11 +321,12 @@ public:
         }
     }
 
-    void setRolesResolved(bool resolved)
+    void setRolesResolved(bool resolved, bool localPrimary)
     {
         QMutexLocker locker(&m_mutex);
-        if (m_rolesResolved != resolved) {
+        if (m_rolesResolved != resolved || m_localPrimary != localPrimary) {
             m_rolesResolved = resolved;
+            m_localPrimary = localPrimary;
             m_wake.wakeOne();
         }
     }
@@ -333,6 +336,15 @@ public:
         QMutexLocker locker(&m_mutex);
         if (m_eventInbox.size() < kMaxWorkerEventInbox) {
             m_eventInbox.append(payload);
+            m_wake.wakeOne();
+        }
+    }
+
+    void pushSignMessage(const QByteArray &payload)
+    {
+        QMutexLocker locker(&m_mutex);
+        if (m_signInbox.size() < kMaxWorkerEventInbox) {
+            m_signInbox.append(payload);
             m_wake.wakeOne();
         }
     }
@@ -363,6 +375,7 @@ public:
         out.nodeInfoWrites = m_nodeInfoWrites;
         out.nodeInfoFailures = m_nodeInfoFailures;
         out.eventStats = m_eventStats;
+        out.signStats = m_signStats;
         out.incomingModifySnapshots.swap(m_loadedSnapshots);
         return out;
     }
@@ -373,10 +386,12 @@ protected:
         arp::db::Database nodeInfoDb;
         arp::db::Database modifyDb;
         arp::db::Database eventDb;
+        arp::db::Database signDb;
         NodeInfoWriter nodeInfo;
         ModifyLogStore modifyStore;
         dbmodify::DbModifyServer workerModifyServer;
         EventSync events;
+        SignSync signs;
 
         if (!m_options.dbConfig.isEmpty()) {
             QString dbError;
@@ -387,6 +402,7 @@ protected:
             }
             modifyStore.configure(&modifyDb, m_options.dbConfig);
             events.configure(&eventDb, m_options.dbConfig);
+            signs.configure(&signDb, m_options.dbConfig);
         }
 
         const bool checkNicA = needsInterfaceCheck(m_options.localAddressA);
@@ -410,7 +426,9 @@ protected:
             NodeInfoState desiredLocal;
             NodeInfoState desiredPeer;
             bool rolesResolved = false;
+            bool localPrimary = false;
             QVector<QByteArray> inbox;
+            QVector<QByteArray> signInbox;
             QVector<dbmodify::VersionSyncSnapshot> flushQueue;
             {
                 QMutexLocker locker(&m_mutex);
@@ -420,7 +438,9 @@ protected:
                     desiredLocal = m_desiredLocal;
                     desiredPeer = m_desiredPeer;
                     rolesResolved = m_rolesResolved;
+                    localPrimary = m_localPrimary;
                     inbox.swap(m_eventInbox);
+                    signInbox.swap(m_signInbox);
                     flushQueue.swap(m_flushSnapshots);
                 }
             }
@@ -505,6 +525,10 @@ protected:
                     events.handleMessage(inbox.at(i), now, m_bus, m_options.busName);
                 }
                 events.tick(now, rolesResolved, m_bus, m_options.busName);
+                for (int i = 0; i < signInbox.size(); ++i) {
+                    signs.handleMessage(signInbox.at(i), now, m_bus, m_options.busName);
+                }
+                signs.tick(now, rolesResolved, localPrimary, m_bus, m_options.busName);
             }
 
             {
@@ -524,18 +548,20 @@ protected:
                 m_nodeInfoWrites = nodeInfo.writes();
                 m_nodeInfoFailures = nodeInfo.failures();
                 m_eventStats = events.stats();
+                m_signStats = signs.stats();
                 for (int i = 0; i < outSnapshots.size(); ++i) {
                     m_loadedSnapshots.append(outSnapshots.at(i));
                 }
                 if (m_stop) {
                     break;
                 }
-                if (m_eventInbox.isEmpty() && m_flushSnapshots.isEmpty()) {
+                if (m_eventInbox.isEmpty() && m_signInbox.isEmpty() && m_flushSnapshots.isEmpty()) {
                     m_wake.wait(&m_mutex, 50);
                 }
             }
         }
 
+        signDb.close();
         eventDb.close();
         modifyDb.close();
         nodeInfoDb.close();
@@ -551,7 +577,9 @@ private:
     NodeInfoState m_desiredLocal;
     NodeInfoState m_desiredPeer;
     bool m_rolesResolved;
+    bool m_localPrimary;
     QVector<QByteArray> m_eventInbox;
+    QVector<QByteArray> m_signInbox;
     QVector<dbmodify::VersionSyncSnapshot> m_flushSnapshots;
     bool m_nicUpA;
     bool m_nicUpB;
@@ -568,6 +596,7 @@ private:
     int m_nodeInfoWrites;
     int m_nodeInfoFailures;
     EventSyncStats m_eventStats;
+    SignSyncStats m_signStats;
     QVector<dbmodify::VersionSyncSnapshot> m_loadedSnapshots;
 };
 
@@ -596,6 +625,7 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_nodeInfoWrites(0)
     , m_nodeInfoFailures(0)
     , m_eventStats()
+    , m_signStats()
     , m_lastPeerHeartbeatMs(-1)
     , m_firstPeerHeartbeatMs(-1)
     , m_lastBidirectionalAckMs(-1)
@@ -1011,6 +1041,10 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
             if (m_worker) {
                 m_worker->pushEventMessage(payload);
             }
+        } else if (SignSync::isSignMessage(payload)) {
+            if (m_worker) {
+                m_worker->pushSignMessage(payload);
+            }
         } else if (StateRelay::isRelayMessage(payload)) {
             m_relay.handleMessage(payload);
         }
@@ -1071,6 +1105,7 @@ void StandbyPairNode::syncWorkerState()
     m_nodeInfoWrites = snap.nodeInfoWrites;
     m_nodeInfoFailures = snap.nodeInfoFailures;
     m_eventStats = snap.eventStats;
+    m_signStats = snap.signStats;
 
     if (m_modifyStoreReady && !m_options.dbConfig.isEmpty()
         && m_modifyServer.currentVersion() > m_lastExportedModifyVersion) {
@@ -1106,7 +1141,7 @@ void StandbyPairNode::updateModifyRoles(qint64 nowMs)
     m_rolesResolved = decision.ok && !decision.standbyNodeIds.isEmpty();
     m_localPrimary = m_rolesResolved && decision.primaryNodeId == kModifyLocalNodeId;
     if (m_worker) {
-        m_worker->setRolesResolved(m_rolesResolved);
+        m_worker->setRolesResolved(m_rolesResolved, m_localPrimary);
     }
 }
 
@@ -1312,6 +1347,19 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     eventsObject[QStringLiteral("failures")] = QString::number(m_eventStats.failures);
     eventsObject[QStringLiteral("lastError")] = m_eventStats.lastError;
     status[QStringLiteral("events")] = eventsObject;
+    QJsonObject signsObject;
+    signsObject[QStringLiteral("localMaxHis")] = QString::number(m_signStats.localMaxHis);
+    signsObject[QStringLiteral("peerMaxHis")] = QString::number(m_signStats.peerMaxHis);
+    signsObject[QStringLiteral("localMaxData")] = QString::number(m_signStats.localMaxData);
+    signsObject[QStringLiteral("peerMaxData")] = QString::number(m_signStats.peerMaxData);
+    signsObject[QStringLiteral("modelsApplied")] = QString::number(m_signStats.modelsApplied);
+    signsObject[QStringLiteral("historyInserted")] = QString::number(m_signStats.historyInserted);
+    signsObject[QStringLiteral("historyClosed")] = QString::number(m_signStats.historyClosed);
+    signsObject[QStringLiteral("signDataInserted")] = QString::number(m_signStats.signDataInserted);
+    signsObject[QStringLiteral("signDataClosed")] = QString::number(m_signStats.signDataClosed);
+    signsObject[QStringLiteral("failures")] = QString::number(m_signStats.failures);
+    signsObject[QStringLiteral("lastError")] = m_signStats.lastError;
+    status[QStringLiteral("signs")] = signsObject;
     const StateRelayStats &relay = m_relay.stats();
     QJsonObject relayObject;
     relayObject[QStringLiteral("acksForwarded")] = QString::number(relay.acksForwarded);

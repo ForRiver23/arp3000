@@ -308,6 +308,49 @@ bool TicketStore::setState(qint64 ticketId, TicketState state, QString *error) {
     return true;
 }
 
+bool TicketStore::submitForReview(qint64 ticketId, QString *error) {
+    Ticket ticket;
+    if (!load(ticketId, &ticket, error)) {
+        return false;
+    }
+    if (ticket.items.isEmpty()) {
+        *error = tr("该票没有票项，不能提交审核");
+        return false;
+    }
+    const TicketState st = ticket.state();
+    if (st != TicketState::Draft && st != TicketState::Rehearsed) {
+        *error = tr("当前状态不允许提交审核");
+        return false;
+    }
+    return setState(ticketId, TicketState::PendingReview, error);
+}
+
+bool TicketStore::approve(qint64 ticketId, QString *error) {
+    Ticket ticket;
+    if (!load(ticketId, &ticket, error)) {
+        return false;
+    }
+    if (ticket.state() != TicketState::PendingReview) {
+        *error = tr("只有待审核状态的操作票才能批准");
+        return false;
+    }
+    return setState(ticketId, TicketState::Approved, error);
+}
+
+bool TicketStore::rejectReview(qint64 ticketId, QString *error) {
+    Ticket ticket;
+    if (!load(ticketId, &ticket, error)) {
+        return false;
+    }
+    const TicketState st = ticket.state();
+    if (st != TicketState::PendingReview && st != TicketState::Approved &&
+        st != TicketState::ReadyToExecute) {
+        *error = tr("当前状态不能退回修改");
+        return false;
+    }
+    return setState(ticketId, TicketState::Draft, error);
+}
+
 bool TicketStore::remove(qint64 ticketId, QString *error) {
     Ticket ticket;
     if (!load(ticketId, &ticket, error)) {
@@ -331,10 +374,56 @@ bool TicketStore::remove(qint64 ticketId, QString *error) {
     return batch.commit(error);
 }
 
+namespace {
+
+bool latestTicketStartTime(db::Database *db, QDateTime *latest, QString *error) {
+    *latest = QDateTime();
+    const QString col = sql::dateColumn(*db, "STARTTIME");
+    const char *tables[] = {"WFEXECUTETICKET", "WFHISTORYTICKET"};
+    for (int t = 0; t < 2; ++t) {
+        QList<DbRow> rows;
+        if (!db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE STARTTIME IS NOT NULL "
+                                          "ORDER BY STARTTIME DESC")
+                               .arg(col, QLatin1String(tables[t])),
+                           QList<DbParam>(), &rows, error)) {
+            return false;
+        }
+        for (int i = 0; i < rows.size(); ++i) {
+            sql::Cells c(rows.at(i));
+            const QDateTime dt = c.date();
+            if (dt.isValid()) {
+                if (!latest->isValid() || dt > *latest) {
+                    *latest = dt;
+                }
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+QString expandTicketPrefix(QString prefix, const QDateTime &when) {
+    const QDate date = when.isValid() ? when.date() : QDate::currentDate();
+    const QString yyyy = QString::number(date.year()).rightJustified(4, QLatin1Char('0'));
+    const QString mm = QString::number(date.month()).rightJustified(2, QLatin1Char('0'));
+    prefix.replace(QStringLiteral("{YYYYMM}"), yyyy + mm);
+    prefix.replace(QStringLiteral("{YYYY}"), yyyy);
+    prefix.replace(QStringLiteral("{MM}"), mm);
+    return prefix;
+}
+
+}  // namespace
+
 bool TicketStore::nextTicketNo(qint64 *TICKETNO, QString *display, QString *error) {
+    return nextTicketNoAt(sql::nowToSecond(), TICKETNO, display, error);
+}
+
+bool TicketStore::nextTicketNoAt(const QDateTime &when, qint64 *TICKETNO, QString *display,
+                                 QString *error) {
+    const QDateTime now = when.isValid() ? when : sql::nowToSecond();
     QList<DbRow> rows;
-    if (!m_db->queryRows(QStringLiteral("SELECT ID, TICKETNO, TICKETNOLENGTH, PREFIXOFTICKETNO "
-                                        "FROM CFGWFTICKETTEMPLATEPARA ORDER BY ID"),
+    if (!m_db->queryRows(QStringLiteral("SELECT ID, TICKETNO, TICKETNOLENGTH, PREFIXOFTICKETNO, "
+                                        "TICKETNOGROWMODE FROM CFGWFTICKETTEMPLATEPARA ORDER BY ID"),
                          QList<DbParam>(), &rows, error)) {
         return false;
     }
@@ -354,9 +443,29 @@ bool TicketStore::nextTicketNo(qint64 *TICKETNO, QString *display, QString *erro
     }
     sql::Cells c(rows.first());
     const qint64 id = c.integer();
-    const qint64 next = c.integer() + 1;
+    const qint64 prevNo = c.integer();
     const qint64 length = c.integer();
-    const QString prefix = c.text();
+    const QString rawPrefix = c.text();
+    const qint64 growMode = c.integer();
+
+    qint64 next = prevNo + 1;
+    if (growMode == kTicketNoGrowMonthly || growMode == kTicketNoGrowYearly) {
+        QDateTime lastTime;
+        if (!latestTicketStartTime(m_db, &lastTime, error)) {
+            return false;
+        }
+        if (lastTime.isValid()) {
+            const bool rolledOver =
+                (growMode == kTicketNoGrowMonthly)
+                    ? (lastTime.date().year() != now.date().year() ||
+                       lastTime.date().month() != now.date().month())
+                    : (lastTime.date().year() != now.date().year());
+            if (rolledOver) {
+                next = 1;
+            }
+        }
+    }
+
     QList<DbParam> params;
     params << sql::integerParam(next) << sql::integerParam(id);
     if (!m_db->execParams(
@@ -365,8 +474,94 @@ bool TicketStore::nextTicketNo(qint64 *TICKETNO, QString *display, QString *erro
         return false;
     }
     *TICKETNO = next;
-    *display = prefix + QString::number(next).rightJustified(
-                            static_cast<int>(qMax<qint64>(length, 0)), QLatin1Char('0'));
+    *display = expandTicketPrefix(rawPrefix, now) +
+               QString::number(next).rightJustified(static_cast<int>(qMax<qint64>(length, 0)),
+                                                    QLatin1Char('0'));
+    return true;
+}
+
+bool TicketStore::loadPrintTemplate(arp::WFTICKETTEMPLATEPARA *out, bool *found, QString *error) {
+    *found = false;
+    QList<DbRow> rows;
+    const QString query = QStringLiteral(
+        "SELECT ID, TEMPLATENAME, TEMPLATEDIR, PAGENOBEGINX, PAGENOBEGINY, ITEMNOBEGINX, "
+        "ITEMNOBEGINY, PAGEROWS, PAGECOLS, TASKNAMEBEGINX, TASKNAMEBEGINY, TASKNAMEROWS, "
+        "TASKNAMECOLS, ITEMBEGINX, ITEMBEGINY, ITEMROWS, ITEMCOLS, REMARKBEGINX, REMARKBEGINY, "
+        "REMARKROWS, REMARKCOLS, TASKNAMEPARA, PAGENOBEGIN, PAGENOADDPARA, PAGENOPREFIX, "
+        "PAGENODIGIT, UPFOLLOW, UPFOLLOWPOSPARA, DOWNFOLLOW, DOWNFOLLOWPOSPARA "
+        "FROM WFTICKETTEMPLATEPARA ORDER BY ID");
+    if (!m_db->queryRows(query, QList<DbParam>(), &rows, error)) {
+        return false;
+    }
+    if (rows.isEmpty()) {
+        return true;
+    }
+    sql::Cells c(rows.first());
+    arp::WFTICKETTEMPLATEPARA tpl;
+    tpl.ID = c.integer();
+    tpl.TEMPLATENAME = c.text();
+    tpl.TEMPLATEDIR = c.text();
+    tpl.PAGENOBEGINX = c.integer();
+    tpl.PAGENOBEGINY = c.integer();
+    tpl.ITEMNOBEGINX = c.integer();
+    tpl.ITEMNOBEGINY = c.integer();
+    tpl.PAGEROWS = c.integer();
+    tpl.PAGECOLS = c.integer();
+    tpl.TASKNAMEBEGINX = c.integer();
+    tpl.TASKNAMEBEGINY = c.integer();
+    tpl.TASKNAMEROWS = c.integer();
+    tpl.TASKNAMECOLS = c.integer();
+    tpl.ITEMBEGINX = c.integer();
+    tpl.ITEMBEGINY = c.integer();
+    tpl.ITEMROWS = c.integer();
+    tpl.ITEMCOLS = c.integer();
+    tpl.REMARKBEGINX = c.integer();
+    tpl.REMARKBEGINY = c.integer();
+    tpl.REMARKROWS = c.integer();
+    tpl.REMARKCOLS = c.integer();
+    tpl.TASKNAMEPARA = c.integer();
+    tpl.PAGENOBEGIN = c.integer();
+    tpl.PAGENOADDPARA = c.integer();
+    tpl.PAGENOPREFIX = c.text();
+    tpl.PAGENODIGIT = c.integer();
+    tpl.UPFOLLOW = c.text();
+    tpl.UPFOLLOWPOSPARA = c.integer();
+    tpl.DOWNFOLLOW = c.text();
+    tpl.DOWNFOLLOWPOSPARA = c.integer();
+    *out = tpl;
+    *found = true;
+    return true;
+}
+
+bool TicketStore::loadTicketTemplatePara(arp::CFGWFTICKETTEMPLATEPARA *out, bool *found,
+                                         QString *error) {
+    *found = false;
+    QList<DbRow> rows;
+    const QString query = QStringLiteral(
+        "SELECT ID, TICKETNO, TICKETNOLENGTH, PREFIXOFTICKETNO, TICKETNOGROWMODE, TASKNAMESHOW, "
+        "UPFOLLOWPROP, UPFOLLOWDESC, DOWNFOLLOWPROP, DOWNFOLLOWDESC, TICKETPRINTFILEID "
+        "FROM CFGWFTICKETTEMPLATEPARA ORDER BY ID");
+    if (!m_db->queryRows(query, QList<DbParam>(), &rows, error)) {
+        return false;
+    }
+    if (rows.isEmpty()) {
+        return true;
+    }
+    sql::Cells c(rows.first());
+    arp::CFGWFTICKETTEMPLATEPARA para;
+    para.ID = c.integer();
+    para.TICKETNO = c.integer();
+    para.TICKETNOLENGTH = c.integer();
+    para.PREFIXOFTICKETNO = c.text();
+    para.TICKETNOGROWMODE = c.integer();
+    para.TASKNAMESHOW = c.integer();
+    para.UPFOLLOWPROP = c.integer();
+    para.UPFOLLOWDESC = c.text();
+    para.DOWNFOLLOWPROP = c.integer();
+    para.DOWNFOLLOWDESC = c.text();
+    para.TICKETPRINTFILEID = c.integer();
+    *out = para;
+    *found = true;
     return true;
 }
 

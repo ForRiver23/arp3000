@@ -143,17 +143,22 @@ const qint64 kTicketTypePresaved = 3;   // 预存票
 const qint64 kTicketTypeTempSaved = 4;  // 暂存票
 
 // WFTICKET.OPERRESULT：票的状态。待现场确认。
-const qint64 kTicketResultDraft = 0;      // 已开票（或改过票项，要重新预演）
-const qint64 kTicketResultRehearsed = 1;  // 预演通过
-const qint64 kTicketResultExecuting = 2;  // 执行中
-const qint64 kTicketResultCompleted = 3;  // 已完成（已归档）
-const qint64 kTicketResultAborted = 4;    // 已中止（已归档）
+const qint64 kTicketResultDraft = 0;           // 已开票（或改过票项，要重新预演/审核）
+const qint64 kTicketResultRehearsed = 1;       // 预演通过（无需审核时可直接执行）
+const qint64 kTicketResultExecuting = 2;       // 执行中
+const qint64 kTicketResultCompleted = 3;       // 已完成（已归档）
+const qint64 kTicketResultAborted = 4;         // 已中止（已归档）
+const qint64 kTicketResultPendingReview = 5;   // 待审核（已提交值长/审核人复核）
+const qint64 kTicketResultApproved = 6;        // 已审核批准（若要求预演，须再通过模拟预演）
+const qint64 kTicketResultReadyToExecute = 7;  // 已审核且预演通过，具备执行条件
 
 // WFTICKETITEM.EXECUTETYPE：票项的执行方式。待现场确认。
-const qint64 kExecuteTypeControl = 1;  // 遥控项：经五防校验后下发遥控
-const qint64 kExecuteTypeManual = 2;   // 人工项：现场操作，操作人确认
-const qint64 kExecuteTypePrompt = 3;   // 提示项：只提示，操作人确认
-const qint64 kExecuteTypeCheck = 4;    // 检查项：核对状态遥信在目标位置
+const qint64 kExecuteTypeControl = 1;     // 遥控项：经五防校验后下发遥控
+const qint64 kExecuteTypeManual = 2;      // 人工项：现场操作，操作人确认
+const qint64 kExecuteTypePrompt = 3;      // 提示项：只提示，操作人确认
+const qint64 kExecuteTypeCheck = 4;       // 检查项：核对状态遥信在目标位置
+const qint64 kExecuteTypePlaceSign = 5;   // 挂牌项：自动在设备挂指定模板标示牌（OPERTYPE=MODELID）
+const qint64 kExecuteTypeRemoveSign = 6;  // 摘牌项：自动摘除设备在挂标示牌（OPERTYPE=MODELID，0 为全部）
 
 // WFTICKETITEM.OPERRESULT：票项的执行结果。待现场确认。
 const qint64 kItemResultNone = 0;    // 未执行
@@ -182,7 +187,11 @@ const qint64 kCreateModeManual = 4;    // 手工编辑
 // WFEXECUTETICKET.ID、WFHISTORYTICKET.ID 与 WFTICKET.ID 同值。
 
 // 编号 CFGWFTICKETTEMPLATEPARA：取 ID 最小的一行。TICKETNO 是上一次用过的号，开始执行时加 1 写回；
-// 显示为 PREFIXOFTICKETNO 加上补零到 TICKETNOLENGTH 位的号。TICKETNOGROWMODE 暂只按一直递增。
+// 显示为 PREFIXOFTICKETNO（支持 {YYYY}、{MM}、{YYYYMM} 替换）加上补零到 TICKETNOLENGTH 位的号。
+// CFGWFTICKETTEMPLATEPARA.TICKETNOGROWMODE（票号递增方式，待现场确认）：
+const qint64 kTicketNoGrowContinuous = 0;  // 一直递增（不清零）
+const qint64 kTicketNoGrowMonthly = 1;     // 按月清零（跨自然月自动从 1 重编）
+const qint64 kTicketNoGrowYearly = 2;      // 按年清零（跨自然年自动从 1 重编）
 
 // 术语里设备名的写法：{EQUIPNAME} 换成 CFGEQUIP.EQUIPNAME。原系统术语的占位写法待现场确认。
 const char kTermEquipNameToken[] = "{EQUIPNAME}";
