@@ -7,6 +7,7 @@
 #include "arp/front/tcp_client_transport.h"
 
 #include <QCoreApplication>
+#include <QPointer>
 
 namespace arp {
 namespace wf {
@@ -84,6 +85,35 @@ bool deviceLinkOf(const WfConfig &config, DeviceLink *out, QString *error) {
     return false;
 }
 
+bool keyLinkFromConfig(const arp::CFGWFKEYCOMMPARAM &row, KeyLink *out, QString *error) {
+    KeyLink link;
+    link.keyId = row.KEYID;
+    link.keyTypeId = row.KEYTYPEID;
+    link.serialDevice = row.SERIALPORTNAME.trimmed();
+    link.serial.PARAASYNBAUD = static_cast<int>(row.BAUDRATE);
+    link.serial.PARAASYNDATABIT = static_cast<int>(row.DATABIT);
+    link.serial.PARAASYNSTOPBIT = static_cast<int>(row.STOPBIT);
+    link.serial.PARAASYNCHECKBIT = static_cast<int>(row.CHECKBIT);
+    if (link.serialDevice.isEmpty()) {
+        *error = linkText(QT_TRANSLATE_NOOP("arp::wf::DeviceLink", "电脑钥匙串口名未设置"));
+        return false;
+    }
+    if (!protocol::serialLinkUsable(link.serial)) {
+        *error =
+            linkText(QT_TRANSLATE_NOOP("arp::wf::DeviceLink", "电脑钥匙串口参数设置有误"));
+        return false;
+    }
+    *out = link;
+    return true;
+}
+
+front::ByteTransport *createKeyTransport(const KeyLink &link, QObject *parent) {
+    front::SerialTransport *serial = new front::SerialTransport(parent);
+    serial->setDeviceName(link.serialDevice);
+    serial->setSerialLink(link.serial);
+    return serial;
+}
+
 front::ByteTransport *createDeviceTransport(const DeviceLink &link, QObject *parent) {
     if (link.kind == DeviceLink::Kind::Serial) {
         front::SerialTransport *serial = new front::SerialTransport(parent);
@@ -91,9 +121,140 @@ front::ByteTransport *createDeviceTransport(const DeviceLink &link, QObject *par
         serial->setSerialLink(link.serial);
         return serial;
     }
+    if (!link.addressB.trimmed().isEmpty()) {
+        const int portB = link.portB > 0 ? link.portB : link.port;
+        return new RedundantDeviceTransport(link.addressA, link.port, link.addressB, portB, parent);
+    }
     front::TcpClientTransport *tcp = new front::TcpClientTransport(parent);
     tcp->setEndpoint(link.addressA, link.port);
     return tcp;
+}
+
+RedundantDeviceTransport::RedundantDeviceTransport(const QString &hostA, int portA,
+                                                   const QString &hostB, int portB,
+                                                   QObject *parent)
+    : front::ByteTransport(parent),
+      m_activeChannel(0),
+      m_wantOpen(false),
+      m_connectTimeoutMs(1500),
+      m_current(nullptr) {
+    m_hosts[0] = hostA.trimmed();
+    m_ports[0] = portA;
+    m_hosts[1] = hostB.trimmed();
+    m_ports[1] = portB > 0 ? portB : portA;
+    m_connectTimer.setSingleShot(true);
+    connect(&m_connectTimer, &QTimer::timeout, this, &RedundantDeviceTransport::failoverToOther);
+}
+
+RedundantDeviceTransport::~RedundantDeviceTransport() {
+    m_wantOpen = false;
+    m_connectTimer.stop();
+    if (m_current != nullptr) {
+        m_current->disconnect(this);
+        m_current->close();
+        m_current = nullptr;
+    }
+}
+
+void RedundantDeviceTransport::setConnectTimeoutMs(int ms) {
+    m_connectTimeoutMs = ms > 0 ? ms : 1500;
+}
+
+void RedundantDeviceTransport::open() {
+    m_wantOpen = true;
+    m_activeChannel = 0;
+    connectActive();
+}
+
+void RedundantDeviceTransport::close() {
+    const bool wasOpen = isOpen();
+    m_wantOpen = false;
+    m_connectTimer.stop();
+    if (m_current != nullptr) {
+        m_current->disconnect(this);
+        m_current->close();
+        m_current->deleteLater();
+        m_current = nullptr;
+    }
+    if (wasOpen) {
+        emit disconnected();
+    }
+}
+
+bool RedundantDeviceTransport::isOpen() const {
+    return m_current != nullptr && m_current->isOpen();
+}
+
+qint64 RedundantDeviceTransport::write(const QByteArray &data) {
+    if (m_current == nullptr || !m_current->isOpen()) {
+        setErrorText(tr("独立五防双网口链路尚未建立"));
+        return -1;
+    }
+    const qint64 n = m_current->write(data);
+    if (n < 0) {
+        setErrorText(m_current->errorText());
+    }
+    return n;
+}
+
+void RedundantDeviceTransport::connectActive() {
+    m_connectTimer.stop();
+    if (m_current != nullptr) {
+        m_current->disconnect(this);
+        m_current->close();
+        m_current->deleteLater();
+        m_current = nullptr;
+    }
+    if (!m_wantOpen) {
+        return;
+    }
+    front::TcpClientTransport *tcp = new front::TcpClientTransport(this);
+    tcp->setEndpoint(m_hosts[m_activeChannel], m_ports[m_activeChannel]);
+    tcp->setReconnectIntervalMs(0);
+    tcp->setConnectTimeoutMs(m_connectTimeoutMs);
+    m_current = tcp;
+    connect(tcp, &front::ByteTransport::opened, this, [this]() {
+        m_connectTimer.stop();
+        emit opened();
+    });
+    connect(tcp, &front::ByteTransport::bytesReceived, this,
+            &front::ByteTransport::bytesReceived);
+    connect(tcp, &front::ByteTransport::disconnected, this, [this]() {
+        emit disconnected();
+        if (m_wantOpen) {
+            failoverToOther();
+        }
+    });
+    connect(tcp, &front::ByteTransport::errorOccurred, this, [this](const QString &msg) {
+        setErrorText(msg);
+        emit errorOccurred(msg);
+        if (m_wantOpen) {
+            failoverToOther();
+        }
+    });
+    m_connectTimer.start(m_connectTimeoutMs);
+    tcp->open();
+}
+
+void RedundantDeviceTransport::failoverToOther() {
+    if (!m_wantOpen) {
+        return;
+    }
+    m_connectTimer.stop();
+    if (m_current != nullptr) {
+        m_current->disconnect(this);
+        m_current->close();
+        m_current->deleteLater();
+        m_current = nullptr;
+    }
+    m_activeChannel = (m_activeChannel == 0 && !m_hosts[1].isEmpty()) ? 1 : 0;
+    emit channelSwitched(m_activeChannel);
+    QPointer<RedundantDeviceTransport> self(this);
+    QTimer::singleShot(50, this, [self]() {
+        if (!self.isNull() && self->m_wantOpen) {
+            self->connectActive();
+        }
+    });
 }
 
 }  // namespace wf

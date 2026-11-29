@@ -26,6 +26,8 @@ add_library(arp_wf SHARED
     include/arp/wf/device_link.h
     include/arp/wf/gate.h
     include/arp/wf/integrated_checker.h
+    include/arp/wf/key_transfer.h
+    include/arp/wf/ns3000_rule_translator.h
     include/arp/wf/operation.h
     include/arp/wf/rtdb_state_view.h
     include/arp/wf/rule_evaluator.h
@@ -39,9 +41,12 @@ add_library(arp_wf SHARED
     include/arp/wf/ticket_formatter.h
     include/arp/wf/ticket_runner.h
     include/arp/wf/ticket_store.h
+    include/arp/wf/topology_checker.h
+    include/arp/wf/topology_graph.h
     include/arp/wf/wf_config.h
     include/arp/wf/wf_config_loader.h
     include/arp/wf/wf_convention.h
+    include/arp/wf/wf_host_protocol.h
     src/checker.cpp
     src/control_sink.cpp
     src/device_checker.cpp
@@ -49,6 +54,8 @@ add_library(arp_wf SHARED
     src/device_link.cpp
     src/gate.cpp
     src/integrated_checker.cpp
+    src/key_transfer.cpp
+    src/ns3000_rule_translator.cpp
     src/rtdb_state_view.cpp
     src/rule_evaluator.cpp
     src/sign_store.cpp
@@ -64,9 +71,12 @@ add_library(arp_wf SHARED
     src/ticket_formatter.cpp
     src/ticket_runner.cpp
     src/ticket_store.cpp
+    src/topology_checker.cpp
+    src/topology_graph.cpp
     src/wf_config.cpp
     src/wf_config_loader.cpp
     src/wf_convention.cpp
+    src/wf_host_protocol.cpp
 )
 target_include_directories(arp_wf
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -131,4 +141,21 @@ if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND T
     add_dependencies(arp_wf_sign_check arp_db_sqlite)
     add_test(NAME wf_sign
         COMMAND arp_wf_sign_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
+
+    # 一次电气拓扑防误与 NS3000 规则翻译：带电/接地岛着色、临时地线牌联动、双母线等电位倒母线、
+    # 故障安全品质拦截、组合校验器与原生风格布尔表达式翻译。
+    add_executable(arp_wf_topology_check tests/topology_check.cpp)
+    target_link_libraries(arp_wf_topology_check PRIVATE arp_wf_test_support arp_wf)
+    arp_wf_use_cxx11(arp_wf_topology_check)
+    add_dependencies(arp_wf_topology_check arp_db_sqlite)
+    add_test(NAME wf_topology
+        COMMAND arp_wf_topology_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
+
+    # 独立五防主机标准规约、双网口自动切换与电脑钥匙传票/清票/回传归档自检。
+    add_executable(arp_wf_protocol_key_check tests/protocol_key_check.cpp)
+    target_link_libraries(arp_wf_protocol_key_check PRIVATE arp_wf_test_support arp_wf Qt5::Network)
+    arp_wf_use_cxx11(arp_wf_protocol_key_check)
+    add_dependencies(arp_wf_protocol_key_check arp_db_sqlite)
+    add_test(NAME wf_protocol_key
+        COMMAND arp_wf_protocol_key_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
 endif()

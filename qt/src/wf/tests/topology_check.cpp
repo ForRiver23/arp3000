@@ -1,0 +1,430 @@
+/*
+ * arp_wf_topology_check：一次电气拓扑防误（带电/接地岛、临时地线牌联动、双母线等电位倒母线、
+ * 组合防误校验器）与 NS3000 原生风格规则翻译器自检（ctest wf_topology）。
+ *
+ * 用法：arp_wf_topology_check <arp_db_sqlite 驱动> <01_schema.sql> <wf_fixture.sql>
+ *       arp_wf_topology_check --help | --version
+ */
+
+#include "check_support.h"
+
+#include "arp/wf/gate.h"
+#include "arp/wf/integrated_checker.h"
+#include "arp/wf/ns3000_rule_translator.h"
+#include "arp/wf/rule_evaluator.h"
+#include "arp/wf/state_view.h"
+#include "arp/wf/topology_checker.h"
+#include "arp/wf/topology_graph.h"
+#include "arp/wf/wf_config.h"
+#include "arp/wf/wf_convention.h"
+
+#include "arp/db/database.h"
+#include "arp/scada/quality.h"
+
+#include <QCoreApplication>
+#include <QSet>
+#include <QTemporaryDir>
+
+#include <cstdio>
+
+namespace arp {
+namespace wf {
+namespace {
+
+const char kProgram[] = "arp_wf_topology_check";
+const char kSummary[] = "一次电气拓扑防误与 NS3000 规则翻译自检";
+
+CheckResult runChecker(Checker *checker, const OperationRequest &req, const StateView &view) {
+    CheckResult out;
+    checker->check(req, view, [&out](const CheckResult &r) { out = r; });
+    return out;
+}
+
+// 构造典型双母线带母联接线图：
+//   节点：1 电源A -> 10 母线I；2 电源B（可选独立源）-> 20 母线II；
+//         30 母联中点A、31 母联中点B（母联：QS_Tie_I[501] - QF_Tie[502] - QS_Tie_II[503]）
+//         40 间隔1中点、41 线路1中点、42 负荷1、99 大地
+//   支路（间隔1出线）：
+//         101 母线I刀闸 QS1_I (10 - 40, yx 1002)
+//         102 母线II刀闸 QS1_II (20 - 40, yx 1003)
+//         103 断路器 QF1 (40 - 41, yx 1001)
+//         104 线路接地刀闸 QE1 (41 - 99, yx 1004)
+//         105 负荷连接导线 (41 - 42, 常通)
+TopologyGraph buildDualBusGraph(bool bus2HasIndependentSource) {
+    TopologyGraph g;
+    TopoNode src1;
+    src1.nodeId = 1;
+    src1.name = QStringLiteral("上级进线电源A");
+    src1.kind = TopoNodeKind::Source;
+    src1.alwaysEnergized = true;
+    g.addNode(src1);
+
+    TopoNode bus1;
+    bus1.nodeId = 10;
+    bus1.name = QStringLiteral("110kV I段母线");
+    bus1.kind = TopoNodeKind::Bus;
+    g.addNode(bus1);
+
+    TopoNode bus2;
+    bus2.nodeId = 20;
+    bus2.name = QStringLiteral("110kV II段母线");
+    bus2.kind = bus2HasIndependentSource ? TopoNodeKind::Source : TopoNodeKind::Bus;
+    bus2.alwaysEnergized = bus2HasIndependentSource;
+    g.addNode(bus2);
+
+    TopoNode tieA;
+    tieA.nodeId = 30;
+    tieA.name = QStringLiteral("母联I侧");
+    g.addNode(tieA);
+
+    TopoNode tieB;
+    tieB.nodeId = 31;
+    tieB.name = QStringLiteral("母联II侧");
+    g.addNode(tieB);
+
+    TopoNode bayMid;
+    bayMid.nodeId = 40;
+    bayMid.name = QStringLiteral("出线1刀闸汇合点");
+    g.addNode(bayMid);
+
+    TopoNode lineNode;
+    lineNode.nodeId = 41;
+    lineNode.name = QStringLiteral("出线1线路侧");
+    lineNode.equipId = 101;
+    g.addNode(lineNode);
+
+    TopoNode load1;
+    load1.nodeId = 42;
+    load1.name = QStringLiteral("出线1负荷");
+    load1.kind = TopoNodeKind::Load;
+    g.addNode(load1);
+
+    TopoNode gnd;
+    gnd.nodeId = 99;
+    gnd.name = QStringLiteral("大地");
+    gnd.kind = TopoNodeKind::Ground;
+    g.addNode(gnd);
+
+    TopoEdge feed;
+    feed.edgeId = 1;
+    feed.name = QStringLiteral("进线母线连线");
+    feed.kind = TopoEdgeKind::Wire;
+    feed.nodeA = 1;
+    feed.nodeB = 10;
+    feed.normallyClosed = true;
+    g.addEdge(feed);
+
+    TopoEdge qsTie1;
+    qsTie1.edgeId = 501;
+    qsTie1.equipId = 501;
+    qsTie1.name = QStringLiteral("母联I母刀闸");
+    qsTie1.kind = TopoEdgeKind::Disconnector;
+    qsTie1.nodeA = 10;
+    qsTie1.nodeB = 30;
+    qsTie1.stateYxId = 5001;
+    g.addEdge(qsTie1);
+
+    TopoEdge qfTie;
+    qfTie.edgeId = 502;
+    qfTie.equipId = 502;
+    qfTie.name = QStringLiteral("母联断路器");
+    qfTie.kind = TopoEdgeKind::Breaker;
+    qfTie.nodeA = 30;
+    qfTie.nodeB = 31;
+    qfTie.stateYxId = 5002;
+    g.addEdge(qfTie);
+
+    TopoEdge qsTie2;
+    qsTie2.edgeId = 503;
+    qsTie2.equipId = 503;
+    qsTie2.name = QStringLiteral("母联II母刀闸");
+    qsTie2.kind = TopoEdgeKind::Disconnector;
+    qsTie2.nodeA = 31;
+    qsTie2.nodeB = 20;
+    qsTie2.stateYxId = 5003;
+    g.addEdge(qsTie2);
+
+    TopoEdge qs1;
+    qs1.edgeId = 102;
+    qs1.equipId = 102;
+    qs1.name = QStringLiteral("出线1 I母刀闸");
+    qs1.kind = TopoEdgeKind::Disconnector;
+    qs1.nodeA = 10;
+    qs1.nodeB = 40;
+    qs1.stateYxId = 1002;
+    qs1.currentYcId = 3001;
+    g.addEdge(qs1);
+
+    TopoEdge qs2;
+    qs2.edgeId = 103;
+    qs2.equipId = 103;
+    qs2.name = QStringLiteral("出线1 II母刀闸");
+    qs2.kind = TopoEdgeKind::Disconnector;
+    qs2.nodeA = 20;
+    qs2.nodeB = 40;
+    qs2.stateYxId = 1003;
+    g.addEdge(qs2);
+
+    TopoEdge qf1;
+    qf1.edgeId = 101;
+    qf1.equipId = 101;
+    qf1.name = QStringLiteral("出线1断路器");
+    qf1.kind = TopoEdgeKind::Breaker;
+    qf1.nodeA = 40;
+    qf1.nodeB = 41;
+    qf1.stateYxId = 1001;
+    g.addEdge(qf1);
+
+    TopoEdge qe1;
+    qe1.edgeId = 104;
+    qe1.equipId = 104;
+    qe1.name = QStringLiteral("出线1接地刀闸");
+    qe1.kind = TopoEdgeKind::GroundSwitch;
+    qe1.nodeA = 41;
+    qe1.nodeB = 99;
+    qe1.stateYxId = 1004;
+    g.addEdge(qe1);
+
+    TopoEdge toLoad;
+    toLoad.edgeId = 105;
+    toLoad.name = QStringLiteral("出线电缆");
+    toLoad.kind = TopoEdgeKind::Wire;
+    toLoad.nodeA = 41;
+    toLoad.nodeB = 42;
+    toLoad.normallyClosed = true;
+    g.addEdge(toLoad);
+
+    return g;
+}
+
+void checkTopologyCoreRules(test::Checks &checks, const WfConfig &config) {
+    checks.section(QStringLiteral("一次拓扑带电/接地岛、防误五项与双母线等电位倒母线"));
+    const TopologyGraph g = buildDualBusGraph(false);
+    TopologyChecker checker(&config, &g);
+
+    // 初始：母联分位，出线1在 I 母运行（QS1_I=1, QF1=1, QS1_II=0, QE1=0）。
+    SimulatedStateView view;
+    view.setDigital(5001, 1);
+    view.setDigital(5002, 0);
+    view.setDigital(5003, 1);
+    view.setDigital(1002, 1);
+    view.setDigital(1003, 0);
+    view.setDigital(1001, 1);
+    view.setDigital(1004, 0);
+
+    const TopoState liveState = g.evaluate(view);
+    checks.expect(liveState.nodeEnergized.value(10) && liveState.nodeEnergized.value(40) &&
+                      liveState.nodeEnergized.value(41) && !liveState.nodeEnergized.value(20) &&
+                      !liveState.hasShortCircuit,
+                  QStringLiteral("带电着色：I母与出线1带电，II母失电，无短路"));
+
+    // 1. 第 3 防：出线1带电时严禁合接地刀闸 QE1(104)。
+    OperationRequest closeQe;
+    closeQe.EQUIPID = 104;
+    closeQe.OPERTYPE = kOperTypeClose;
+    CheckResult r = runChecker(&checker, closeQe, view);
+    checks.expect(!r.allowed && r.source == CheckSource::Topology &&
+                      r.message.contains(QStringLiteral("防带电合接地刀闸")),
+                  QStringLiteral("带电合接地刀闸被拓扑防误拒绝：") + r.message);
+
+    // 2. 第 2 防：母联未合且断路器 QF1 在合位，严禁带负荷拉 I 母刀闸 QS1_I(102)！
+    OperationRequest openQs1;
+    openQs1.EQUIPID = 102;
+    openQs1.OPERTYPE = kOperTypeOpen;
+    r = runChecker(&checker, openQs1, view);
+    checks.expect(!r.allowed && r.source == CheckSource::Topology &&
+                      r.message.contains(QStringLiteral("防带负荷拉隔离开关")),
+                  QStringLiteral("断路器合位时拉 I 母刀闸被拒绝：") + r.message);
+
+    // 3. 双母线等电位倒母线：合上母联断路器 QF_Tie(5002=1)，此时 II 母经母联与 I 母等电位！
+    view.setDigital(5002, 1);
+    const TopoState tieClosed = g.evaluate(view);
+    checks.expect(tieClosed.nodeEnergized.value(20),
+                  QStringLiteral("合母联后 II 母带电并与 I 母等电位"));
+
+    OperationRequest closeQs2;
+    closeQs2.EQUIPID = 103;
+    closeQs2.OPERTYPE = kOperTypeClose;
+    r = runChecker(&checker, closeQs2, view);
+    checks.expect(r.allowed, QStringLiteral("双母线等电位倒母线：合 II 母刀闸合法放行"));
+
+    // II 母刀闸合上后，拉 I 母刀闸同样存在经 II 母与母联的等电位旁通路径 -> 合法放行！
+    view.setDigital(1003, 1);
+    r = runChecker(&checker, openQs1, view);
+    checks.expect(r.allowed, QStringLiteral("双母线等电位倒母线：拉 I 母刀闸合法放行"));
+
+    // 此时若拉掉母联断路器（5002=0），I 母刀闸已分（1002=0），II 母失电；恢复 5002=1 后再拉 1002=0，
+    // 尝试在 QF1 合位拉唯一运行刀闸 QS1_II(103)（无旁通）-> 必须拒绝！
+    view.setDigital(1002, 0);
+    OperationRequest openQs2;
+    openQs2.EQUIPID = 103;
+    openQs2.OPERTYPE = kOperTypeOpen;
+    r = runChecker(&checker, openQs2, view);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("防带负荷拉隔离开关")),
+                  QStringLiteral("无旁通路径且断路器合位，拉 II 母刀闸被拒绝：") + r.message);
+
+    // 4. 断开断路器 QF1(1001=0) 后，拉 II 母刀闸合法；断路器分位后线路失电，合接地刀闸 QE1(104) 合法！
+    view.setDigital(1001, 0);
+    r = runChecker(&checker, openQs2, view);
+    checks.expect(r.allowed, QStringLiteral("断路器分位后拉 II 母刀闸允许"));
+    view.setDigital(1003, 0);
+    r = runChecker(&checker, closeQe, view);
+    checks.expect(r.allowed, QStringLiteral("线路停电隔离后合接地刀闸允许"));
+
+    // 5. 第 4 防：接地刀闸合位（1004=1）时严禁合断路器 QF1(101)！
+    view.setDigital(1004, 1);
+    const TopoState gndState = g.evaluate(view);
+    checks.expect(gndState.nodeGrounded.value(41) && !gndState.hasShortCircuit,
+                  QStringLiteral("地刀合位后线路侧进入接地岛"));
+    OperationRequest closeQf1;
+    closeQf1.EQUIPID = 101;
+    closeQf1.OPERTYPE = kOperTypeClose;
+    r = runChecker(&checker, closeQf1, view);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("防带接地线")),
+                  QStringLiteral("带接地刀闸合断路器被拒绝：") + r.message);
+
+    // 6. 临时接地线挂牌联动：拉开实体地刀（1004=0），但给设备 101 挂一块「已接地（临时接地线）」牌（MODELID=99）！
+    view.setDigital(1004, 0);
+    WfTables signTables = config.tables();
+    arp::HISSIGNDATA gndSign;
+    gndSign.ID = 999;
+    gndSign.MODELID = 99;
+    gndSign.EQUIPID = 101;
+    gndSign.SIGNONLINE = 1;
+    signTables.activeSigns.append(gndSign);
+    WfConfig signCfg(signTables);
+    TopologyChecker groundTagChecker(&signCfg, &g);
+    QSet<qint64> gndModels;
+    gndModels.insert(99);
+    groundTagChecker.setGroundSignModelIds(gndModels);
+    r = runChecker(&groundTagChecker, closeQf1, view);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("防带接地线")),
+                  QStringLiteral("挂临时接地线牌（无实体地刀遥信）同样触发拓扑防带地线合闸：") +
+                      r.message);
+
+    // 7. 遥测负荷电流兜底判据：即使断路器遥信误报分位，若刀闸电流遥测有效且 > 0.5A 仍禁拉刀闸！
+    view.setDigital(1002, 1);
+    view.setDigital(1001, 0);
+    view.setAnalog(3001, 12.5);
+    r = runChecker(&checker, openQs1, view);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("负荷电流")),
+                  QStringLiteral("遥测监测到负荷电流 12.5A 时拒绝拉隔离开关：") + r.message);
+    view.setAnalog(3001, 0.0);
+
+    // 8. 故障安全：相邻开关遥信品质坏（IV）时拒绝操作！
+    view.setDigital(1001, 0.0, scada::quality::Invalid);
+    r = runChecker(&checker, openQs1, view);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("状态不明")),
+                  QStringLiteral("相关一次设备遥信品质不可用时 fail-safe 拒绝：") + r.message);
+
+    // 9. 独立双电源严禁用隔离开关直接合环并列（无旁通路径）！
+    const TopologyGraph dualSrc = buildDualBusGraph(true);
+    TopologyChecker dualSrcChecker(&config, &dualSrc);
+    SimulatedStateView srcView;
+    srcView.setDigital(5001, 1);
+    srcView.setDigital(5002, 0);
+    srcView.setDigital(5003, 1);
+    srcView.setDigital(1002, 1);
+    srcView.setDigital(1003, 0);
+    srcView.setDigital(1001, 0);
+    srcView.setDigital(1004, 0);
+    r = runChecker(&dualSrcChecker, closeQs2, srcView);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("合环或并列")),
+                  QStringLiteral("禁止用隔离开关直接合环并列两独立电源：") + r.message);
+}
+
+void checkCompositeAndNs3000Translator(test::Checks &checks, const WfConfig &config) {
+    checks.section(QStringLiteral("组合校验器（拓扑+公式）与 NS3000 原生风格规则翻译"));
+    const TopologyGraph g = buildDualBusGraph(false);
+    TopologyChecker topo(&config, &g);
+    LuaRuleEvaluator eval;
+    IntegratedChecker formula(&config, &eval);
+    CompositeChecker composite(&topo, &formula);
+    Gate gate(&config, &composite);
+
+    // 出线1停电隔离，拓扑允许合 QF1(101)，但夹具规则 7 要求手动刀闸 1006=1：
+    // 设 1006=0 -> 拓扑通过，组合校验器在公式规则 7 处拦截！
+    SimulatedStateView view;
+    view.setDigital(5001, 0);
+    view.setDigital(5002, 0);
+    view.setDigital(5003, 0);
+    view.setDigital(1001, 0);
+    view.setDigital(1002, 1);
+    view.setDigital(1003, 0);
+    view.setDigital(1004, 0);
+    view.setDigital(1006, 0);
+    OperationRequest closeQf1;
+    closeQf1.EQUIPID = 101;
+    closeQf1.CTRLSIGNALID = 2001;
+    closeQf1.OPERTYPE = kOperTypeClose;
+    CheckResult r = runChecker(&gate, closeQf1, view);
+    checks.expect(!r.allowed && r.source == CheckSource::Rule && r.RULEID == 7,
+                  QStringLiteral("组合校验器：拓扑通过后再经公式规则 7 拦截：") + r.message);
+
+    // 设 1006=1 -> 拓扑与公式双重通过！
+    view.setDigital(1006, 1);
+    r = runChecker(&gate, closeQf1, view);
+    checks.expect(r.allowed && r.wfResult == WfResultPassed,
+                  QStringLiteral("组合校验器：拓扑与公式全部满足放行"));
+
+    // NS3000 规则翻译器 + LuaRuleEvaluator 实测
+    Ns3000RuleTranslator translator;
+    LuaRuleEvaluator nsEval(&translator);
+    QString lua;
+    QString err;
+    checks.expect(translator.toLua(QStringLiteral("YX[1001] == 0 && YX(1004) != 1 && !(@1003 == 1)"),
+                                   &lua, &err),
+                  QStringLiteral("翻译 C/SCADA 风格布尔公式成功：") + lua);
+    RuleOutcome o1 = nsEval.evaluate(QStringLiteral("YX[1001] == 0 && YX(1004) != 1 && !(@1003 == 1)"),
+                                     view);
+    checks.expect(o1.verdict == RuleOutcome::Verdict::Satisfied,
+                  QStringLiteral("翻译后的 C 风格公式求值为满足"));
+
+    view.setDigital(1004, 1);
+    RuleOutcome o2 = nsEval.evaluate(QStringLiteral("YX[1001] = 0 AND YX[1004] <> 1"), view);
+    checks.expect(o2.verdict == RuleOutcome::Verdict::Violated,
+                  QStringLiteral("翻译后的 AND/<>/单等号公式在条件不满足时判违反"));
+
+    // 既有 ALL/NEED 写法原样透传，保留负提示编码！
+    RuleOutcome o3 = nsEval.evaluate(QStringLiteral("NEED(EQ(yx(1004), 0), 14)"), view);
+    checks.expect(o3.verdict == RuleOutcome::Verdict::Violated && o3.warningCode == 14,
+                  QStringLiteral("既有 Lua ALL/NEED 表达式原样透传并保留提示编码 14"));
+
+    // 括号不匹配拒绝
+    checks.expect(!translator.toLua(QStringLiteral("(YX[1001] == 0"), &lua, &err),
+                  QStringLiteral("未闭合括号表达式被翻译器安全拒绝"));
+}
+
+int run(const QStringList &args) {
+    test::Checks checks(kProgram);
+    QTemporaryDir dir;
+    db::Database db;
+    QString error;
+    if (!test::openFixture(args, dir, &db, &error)) {
+        std::fprintf(stderr, "%s: %s\n", kProgram, error.toUtf8().constData());
+        return 1;
+    }
+    WfTables tables;
+    if (!test::loadTables(&db, &tables, &error)) {
+        std::fprintf(stderr, "%s: %s\n", kProgram, error.toUtf8().constData());
+        return 1;
+    }
+    WfConfig config(tables);
+    checkTopologyCoreRules(checks, config);
+    checkCompositeAndNs3000Translator(checks, config);
+    return checks.finish();
+}
+
+}  // namespace
+}  // namespace wf
+}  // namespace arp
+
+int main(int argc, char *argv[]) {
+    QCoreApplication app(argc, argv);
+    const QStringList args = QCoreApplication::arguments();
+    const int early = arp::wf::test::standardOptions(args, arp::wf::kProgram, arp::wf::kSummary);
+    if (early >= 0) {
+        return early;
+    }
+    return arp::wf::run(args);
+}

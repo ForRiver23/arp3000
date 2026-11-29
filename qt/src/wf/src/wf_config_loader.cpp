@@ -222,6 +222,77 @@ bool loadHosts(db::Database &db, QList<arp::WFHOSTCFG> *out, QString *error) {
         out, error);
 }
 
+bool loadSigMaps(db::Database &db, QList<arp::WFSIGMAP> *out, QString *error) {
+    return loadTable(
+        db, QStringLiteral("WFSIGMAP"),
+        QStringLiteral("WFKEY, SEQNUM, UNITID, CHANNELID, MMSVARNAME, POINTTYPE, UNITLOGICID"),
+        [](sql::Cells &c, arp::WFSIGMAP *r) {
+            r->WFKEY = c.integer();
+            r->SEQNUM = c.integer();
+            r->UNITID = c.integer();
+            r->CHANNELID = c.integer();
+            r->MMSVARNAME = c.text();
+            r->POINTTYPE = c.integer();
+            r->UNITLOGICID = c.integer();
+        },
+        out, error);
+}
+
+bool loadEquipLocks(db::Database &db, QList<arp::CFGWFEQUIPLOCK> *out, QString *error) {
+    const QString select = QStringLiteral(
+        "ID, EQUIPLOCKID, EQUIPID, OPERTYPE, WFLOCKTYPEID, LOCKCODE, LOCKYKID, RFIDCODE, "
+        "REPEATOPERCONTROLTIMES, TAGINFO");
+    return loadTable(
+        db, QStringLiteral("CFGWFEQUIPLOCK"), select,
+        [](sql::Cells &c, arp::CFGWFEQUIPLOCK *r) {
+            r->ID = c.integer();
+            r->EQUIPLOCKID = c.integer();
+            r->EQUIPID = c.integer();
+            r->OPERTYPE = c.integer();
+            r->WFLOCKTYPEID = c.integer();
+            r->LOCKCODE = c.integer();
+            r->LOCKYKID = c.integer();
+            r->RFIDCODE = c.text();
+            r->REPEATOPERCONTROLTIMES = c.integer();
+            r->TAGINFO = c.text();
+        },
+        out, error);
+}
+
+bool loadLockTypes(db::Database &db, QList<arp::STDWFLOCKTYPE> *out, QString *error) {
+    return loadTable(
+        db, QStringLiteral("STDWFLOCKTYPE"),
+        QStringLiteral("ID, WFLOCKTYPEID, WFLOCKTYPENAME, SHORTOFLOCKTYPE, WFLOCKTYPEVALUE, TAGINFO"),
+        [](sql::Cells &c, arp::STDWFLOCKTYPE *r) {
+            r->ID = c.integer();
+            r->WFLOCKTYPEID = c.integer();
+            r->WFLOCKTYPENAME = c.text();
+            r->SHORTOFLOCKTYPE = c.text();
+            r->WFLOCKTYPEVALUE = c.integer();
+            r->TAGINFO = c.text();
+        },
+        out, error);
+}
+
+bool loadKeyCommParams(db::Database &db, QList<arp::CFGWFKEYCOMMPARAM> *out, QString *error) {
+    const QString select = QStringLiteral(
+        "ID, KEYID, HOSTNAME, KEYTYPEID, SERIALPORTNAME, BAUDRATE, STOPBIT, DATABIT, CHECKBIT");
+    return loadTable(
+        db, QStringLiteral("CFGWFKEYCOMMPARAM"), select,
+        [](sql::Cells &c, arp::CFGWFKEYCOMMPARAM *r) {
+            r->ID = c.integer();
+            r->KEYID = c.integer();
+            r->HOSTNAME = c.text();
+            r->KEYTYPEID = c.integer();
+            r->SERIALPORTNAME = c.text();
+            r->BAUDRATE = c.integer();
+            r->STOPBIT = c.integer();
+            r->DATABIT = c.integer();
+            r->CHECKBIT = c.integer();
+        },
+        out, error);
+}
+
 }  // namespace
 
 bool WfConfigLoader::load(db::Database &db, WfTables *out, QString *error) const {
@@ -248,6 +319,10 @@ bool WfConfigLoader::load(db::Database &db, WfTables *out, QString *error) const
            loadLinkDefines(db, &out->linkDefines, error) &&
            loadTicketTemplates(db, &out->ticketTemplates, error) &&
            loadHosts(db, &out->hosts, error) &&
+           loadSigMaps(db, &out->sigMaps, error) &&
+           loadEquipLocks(db, &out->equipLocks, error) &&
+           loadLockTypes(db, &out->lockTypes, error) &&
+           loadKeyCommParams(db, &out->keyCommParams, error) &&
            SignStore::loadModels(db, &out->signModels, error) &&
            SignStore::loadActiveSigns(db, &out->activeSigns, error);
 }

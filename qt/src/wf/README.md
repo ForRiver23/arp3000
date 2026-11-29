@@ -23,7 +23,10 @@
 | `arp_wf_test_support` | 自检公共部分 | | 临时 SQLite 库、核对计数、等事件循环 |
 | `arp_wf_integrated_check` | 自检 | `wf_integrated` | 一体化五防与五防入口 |
 | `arp_wf_device_check` | 自检 | `wf_device` | 独立五防装置（模拟五防机）与链路参数 |
-| `arp_wf_ticket_check` | 自检 | `wf_ticket` | 操作票 |
+| `arp_wf_ticket_check` | 自检 | `wf_ticket` | 操作票（含挂/摘牌票项、审核、票号滚动、票面排版） |
+| `arp_wf_sign_check` | 自检 | `wf_sign` | 挂牌硬闭锁、监护摘牌权限、间隔五防闭锁 |
+| `arp_wf_topology_check` | 自检 | `wf_topology` | 一次电气拓扑防误（带电/接地岛、临时地线牌、双母线倒母线）、组合校验器、NS3000 原生规则翻译 |
+| `arp_wf_protocol_key_check` | 自检 | `wf_protocol_key` | 独立五防主机 CRC-16 标准规约、WFSIGMAP 对位、A/B 双网口自动切换、电脑钥匙传票/清票/回传归档 |
 
 为了不让五防链上整个前置，前置的字节传输拆成了 `arp_front_transport`（`arp_front_io` 公开链接它，原用法不变）。
 
@@ -36,11 +39,14 @@
 | `operation.h` | `OperationRequest`、`CheckResult`、`CheckSource` |
 | `state_view.h`、`rtdb_state_view.h` | `StateView`；`SimulatedStateView`（预演的模拟断面、执行时叠加人工项）；`RtdbStateView`（实时库断面） |
 | `checker.h`、`gate.h` | `Checker`（结果走回调）、`completeRequest`；`Gate`（五防入口）、`decidePermit`（是否允许下发） |
-| `rule_translator.h`、`rule_evaluator.h`、`integrated_checker.h` | 规则写法转换挂接点、Lua 求值（`arp_calc`）、一体化校验器 |
-| `device_driver.h`、`device_checker.h`、`device_link.h` | 五防装置驱动接口、独立装置校验器、链路参数与建传输 |
+| `rule_translator.h`、`ns3000_rule_translator.h`、`rule_evaluator.h`、`integrated_checker.h` | 规则写法转换挂接点、NS3000 经典布尔公式翻译器、Lua 求值（`arp_calc`）、一体化校验器 |
+| `topology_graph.h`、`topology_checker.h` | 一次电气接线图带电/接地岛分析、拓扑防误校验器（防误五项、临时地线牌联动、双母线等电位倒母线、品质故障安全）与组合校验器 `CompositeChecker` |
+| `sign_store.h` | 安全挂牌库（`CFGSIGNMODEL` / `HISSIGNDATA` / `SIGNDATA`），含原子事务、监护摘牌权限、改库版本广播 |
+| `device_driver.h`、`device_checker.h`、`device_link.h` | 五防装置驱动接口、独立装置校验器、链路参数（含 `RedundantDeviceTransport` A/B 双网口切换与 `KeyLink`） |
+| `wf_host_protocol.h`、`key_transfer.h` | 独立五防主机 CRC-16 标准规约（`WFSIGMAP` 全遥信/COS 对位、解锁问询、心跳）与电脑钥匙传票/清票/回传归档（`CFGWFEQUIPLOCK` / `STDWFLOCKTYPE` / `CFGWFKEYCOMMPARAM`） |
 | `simulated_device_driver.h`、`simulated_host.h` | 模拟五防机的驱动与模拟五防机（模拟专用） |
 | `control_sink.h` | `ControlOrder`（命令要带的字段）、`ControlSink`（遥控出口，调用方实现） |
-| `ticket.h`、`ticket_builder.h`、`ticket_store.h`、`ticket_runner.h` | 票、开票、票的库存取、预演与执行 |
+| `ticket.h`、`ticket_builder.h`、`ticket_store.h`、`ticket_runner.h`、`ticket_formatter.h` | 票、开票（含挂/摘牌项）、票的库存取（含月/年重置编号与审核流）、预演与执行、票面分页 HTML/文本打印排版 |
 
 ## 一、方式选择与是否允许下发
 

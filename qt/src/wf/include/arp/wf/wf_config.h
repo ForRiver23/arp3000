@@ -33,6 +33,10 @@ struct WfTables {
     QList<arp::CFGWFLINKDEFINE> linkDefines;
     QList<arp::CFGWFTICKETTEMPLATEPARA> ticketTemplates;  // 只用 ID 最小的一行
     QList<arp::WFHOSTCFG> hosts;
+    QList<arp::WFSIGMAP> sigMaps;
+    QList<arp::CFGWFEQUIPLOCK> equipLocks;
+    QList<arp::STDWFLOCKTYPE> lockTypes;
+    QList<arp::CFGWFKEYCOMMPARAM> keyCommParams;
     QList<arp::CFGSIGNMODEL> signModels;
     QList<arp::HISSIGNDATA> activeSigns;  // 仅在线未摘牌行（SIGNONLINE 非 0 且 OVERTIME 为空）
 };
@@ -76,6 +80,14 @@ public:
     const arp::CFGSIGNMODEL *findSignModel(qint64 SIGNID) const;
     // CFGWFRULEWARNINGTYPE 里 WARNINGCODE 等于 code 的第一行。
     const arp::CFGWFRULEWARNINGTYPE *findWarning(qint64 WARNINGCODE) const;
+    // 设备编码锁（CFGWFEQUIPLOCK）：按 EQUIPID 与 OPERTYPE 匹配，找不到回退 EQUIPID 任意操作行。
+    const arp::CFGWFEQUIPLOCK *findEquipLock(qint64 EQUIPID, qint64 OPERTYPE) const;
+    // 锁类型标准（STDWFLOCKTYPE）：按 WFLOCKTYPEID 查找。
+    const arp::STDWFLOCKTYPE *findLockType(qint64 WFLOCKTYPEID) const;
+    // 电脑钥匙通讯参数（CFGWFKEYCOMMPARAM）：优先匹配 HOSTNAME（空串取 ID 最小行）。
+    const arp::CFGWFKEYCOMMPARAM *findKeyCommParam(const QString &hostName = QString()) const;
+    // 五防遥信对位映射表（WFSIGMAP，按 SEQNUM 升序）。
+    QList<arp::WFSIGMAP> signalMaps() const;
 
     // 遥信所属设备：RTDIGITAL.EQUIPID；找不到遥信时为 0。
     qint64 equipOfDigital(qint64 YXSIGNALID) const;

@@ -126,6 +126,55 @@ const arp::CFGWFRULEWARNINGTYPE *WfConfig::findWarning(qint64 WARNINGCODE) const
     return nullptr;
 }
 
+const arp::CFGWFEQUIPLOCK *WfConfig::findEquipLock(qint64 EQUIPID, qint64 OPERTYPE) const {
+    const arp::CFGWFEQUIPLOCK *fallback = nullptr;
+    for (const arp::CFGWFEQUIPLOCK &row : m_tables.equipLocks) {
+        if (row.EQUIPID != EQUIPID) {
+            continue;
+        }
+        if (row.OPERTYPE == OPERTYPE) {
+            return &row;
+        }
+        if (fallback == nullptr) {
+            fallback = &row;
+        }
+    }
+    return fallback;
+}
+
+const arp::STDWFLOCKTYPE *WfConfig::findLockType(qint64 WFLOCKTYPEID) const {
+    for (const arp::STDWFLOCKTYPE &row : m_tables.lockTypes) {
+        if (row.WFLOCKTYPEID == WFLOCKTYPEID) {
+            return &row;
+        }
+    }
+    return nullptr;
+}
+
+const arp::CFGWFKEYCOMMPARAM *WfConfig::findKeyCommParam(const QString &hostName) const {
+    const QString wanted = hostName.trimmed();
+    if (!wanted.isEmpty()) {
+        for (const arp::CFGWFKEYCOMMPARAM &row : m_tables.keyCommParams) {
+            if (row.HOSTNAME.trimmed().compare(wanted, Qt::CaseInsensitive) == 0) {
+                return &row;
+            }
+        }
+    }
+    const int idx = firstById(m_tables.keyCommParams);
+    return idx >= 0 ? &m_tables.keyCommParams.at(idx) : nullptr;
+}
+
+QList<arp::WFSIGMAP> WfConfig::signalMaps() const {
+    QList<arp::WFSIGMAP> out = m_tables.sigMaps;
+    std::stable_sort(out.begin(), out.end(), [](const arp::WFSIGMAP &a, const arp::WFSIGMAP &b) {
+        if (a.SEQNUM != b.SEQNUM) {
+            return a.SEQNUM < b.SEQNUM;
+        }
+        return a.WFKEY < b.WFKEY;
+    });
+    return out;
+}
+
 qint64 WfConfig::equipOfDigital(qint64 YXSIGNALID) const {
     const arp::RTDIGITAL *digital = findDigital(YXSIGNALID);
     return digital == nullptr ? 0 : digital->EQUIPID;

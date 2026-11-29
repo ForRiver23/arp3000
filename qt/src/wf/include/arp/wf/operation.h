@@ -39,6 +39,7 @@ enum class CheckSource {
     Config,        // 五防配置有误：方式不认识、规则写错、没有校验器
     SafetySign,    // 挂牌硬闭锁（CFGSIGNMODEL + HISSIGNDATA），不可旁路
     BayLock,       // 间隔五防闭锁遥信（CFGBAY.BAYWFLOCKYXID）
+    Topology,      // 一次电气拓扑防误（带电/接地岛/等电位旁通判据）
 };
 
 // 一次校验的结果。各校验器（一体化、独立装置）给的是校验结论：allowed 即 wfResult 为通过，message
