@@ -3,15 +3,19 @@
 
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/element_info.h"
+#include "arp/canvas/sign_badge_item.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
 #include "arp/canvas/wiring_scene.h"
 
+#include <QHash>
 #include <QList>
 #include <QPoint>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QWidget>
+#include <QtGlobal>
 
 #include <functional>
 
@@ -128,6 +132,30 @@ public:
     /* 正在框出的图元（框闪完后为空），自检用。 */
     QString framedElement() const;
 
+    /* 安全标示牌（sld-runtime 第 8.3 节）：各设备在挂的牌（按 CFGEQUIP.EQUIPID）。关联了设备的图元在
+     * 图形右上角外侧画角标（闭锁类红底白字、提示类黄底黑字，同类多块写「禁合×2」），图形按挂牌画
+     * 黄底块；信息卡列出各块。换画面后照样按设备找。 */
+    void setEquipSigns(const QHash<qint64, QList<arp::canvas::ElementSignInfo> > &signs);
+    /* 图元现在画的角标（自检用）。 */
+    QList<arp::canvas::SignBadge> signBadgesOf(const QString &elementId) const;
+    /* 图元关联的一次设备：图元的设备号，没有时取绑定点的设备号；都没有时为 0。 */
+    qint64 equipOfElement(const QString &elementId) const;
+    /* 图元在画面上的坐标（CanvasElement 的 x、y），挂牌写 SIGNDATA 用。 */
+    QPointF elementPos(const QString &elementId) const;
+
+    /* 模拟预演（sld-runtime 第 8.4 节）：画面顶部「模拟预演态（未下发真实遥控）」提示条，
+     * 关联了 YXSIGNALID 的开关按 setSimulatedPosition 给的位置画（不闪、不画通讯中断），
+     * 实时刷新照收不画；endSimulation 后按收到的最新实时状态恢复。
+     * 换画面时模拟位置照样套到新画面。 */
+    void beginSimulation(const QString &title);
+    void setSimulatedPosition(qint64 YXSIGNALID, bool closed);
+    void endSimulation();
+    bool simulating() const { return m_simulating; }
+    /* 提示条上的字；不在模拟预演态时为空。 */
+    QString simulationNoticeText() const;
+    /* 图元现在画的显示状态（自检用）；没有时 elementId 为空。 */
+    arp::canvas::DisplayState shownStateOf(const QString &elementId) const;
+
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void showEvent(QShowEvent *event) override;
@@ -160,6 +188,10 @@ private:
     void onElementSelected(const QString &elementId);
     /* 换了画面以后的收尾：收卡、清框、清中断提示、重新铺满。 */
     void resetForNewPicture();
+    /* 按 m_signs 给当前画面的图元画角标。 */
+    void applySignBadges();
+    /* 把模拟位置套到绑了这个遥信的图元上（先记下它的实时状态）。 */
+    void applySimulatedPosition(qint64 YXSIGNALID, bool closed);
 
     arp::canvas::CanvasDocument m_document;
     arp::canvas::WiringScene *m_scene;
@@ -198,6 +230,14 @@ private:
     bool m_panMoved;
     QPoint m_panFrom;
     bool m_zoomed;
+    // 安全标示牌：设备号 → 在挂牌。
+    QHash<qint64, QList<arp::canvas::ElementSignInfo> > m_signs;
+    // 模拟预演：提示条、各遥信的模拟位置；被模拟盖住的图元记下的最新实时状态（没有实时状态的另记）。
+    QLabel *m_simulationBar;
+    bool m_simulating;
+    QHash<qint64, bool> m_simPositions;
+    QHash<QString, arp::canvas::DisplayState> m_simSaved;
+    QSet<QString> m_simWithoutState;
 };
 
 } // namespace client

@@ -42,7 +42,8 @@
   - 实时数据七页（六张表加对点）、零样式表、单击变位确认；进程守护：任务栏不显示守护状态，配置里的任务栏自己跳过，后台进程故障进信息区，已有守护时不重复拉起，停止后状态套接字关闭。
 
 - `arp_client_wf`：静态库，五防的客户端一侧（遥控通道 `control_channel`、装配 `WfService`、人员核对 `DutyPeopleBox`、遥控确认对话框 `ControlDialog`、操作票窗口 `TicketWindow`）。
-- `arp_client_wf_check`（ctest `client_wf`）：见 docs/ui/wf-client.md 第 4 节。参数：`<arp_db_sqlite> <01_schema.sql> <tests/wf_fixture.sql> <arp_rtdbmng> [--snap <目录>]`。
+- 挂牌与摘牌（docs/ui/wf-client.md 第 4 节）：主接线图右键「挂牌…」（`PlaceSignDialog`）「摘牌…」（`RemoveSignDialog`，非本人摘牌要监护人代摘确认），落库后 `WfService::reloadSigns` 发 `signsChanged`，任务栏按 `signInfoByEquip`（`sld_signs`）重画角标（sld-runtime.md 第 8.3 节）。操作票窗口另有加挂牌项、加摘牌项，审核一栏（提交审核、审核批准、退回修改），「打印 / 导出票面…」（`TicketPrintDialog`），预演时发模拟遥信覆盖信号，主接线图进入模拟预演态（sld-runtime.md 第 8.4 节）。
+- `arp_client_wf_check`（ctest `client_wf`）：见 docs/ui/wf-client.md 第 5 节。参数：`<arp_db_sqlite> <01_schema.sql> <tests/wf_fixture.sql> <arp_rtdbmng> [--snap <目录>]`。
 
 - `arp_client_sound_check`（ctest `client_sound`）：分类 → 级别、闪烁、响声次数、自动弹出的对照表；用记录的声音去处核对事故响到确认、事故响着时来预告不打断、预告 3 遍、告知不响、已确认的不响、多级按最高级、静音；设置 ini 往返（临时目录）、坏值按缺省、设置窗；告警打印到 PDF（临时目录）非空、页签灯随闪烁相位亮灭。
 

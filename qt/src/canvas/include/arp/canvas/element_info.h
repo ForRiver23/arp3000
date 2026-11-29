@@ -8,6 +8,7 @@
 #include <QDateTime>
 #include <QList>
 #include <QString>
+#include <QtGlobal>
 
 namespace arp {
 namespace canvas {
@@ -40,6 +41,18 @@ struct ElementAlarmInfo {
     bool accident = false;
 };
 
+/* 设备上一块在挂的安全标示牌（HISSIGNDATA 一行与它的模板 CFGSIGNMODEL），由运行程序按五防的挂牌
+ * 快照填（docs/ui/sld-runtime.md 第 8.3 节）。闭锁语义的取值归五防，画布只按 blocking 分底色。 */
+struct ElementSignInfo {
+    qint64 ID = 0;          // HISSIGNDATA.ID
+    QString SIGNNAME;       // CFGSIGNMODEL.SIGNNAME
+    QString banText;        // 闭锁语义的说法（禁止合闸、仅提示……）
+    QString shortText;      // 角标上的短字（禁合、禁分、禁操、警示）
+    bool blocking = false;  // 闭锁类（禁合、禁分、全禁）为真，提示类为假
+    QString CREATEPERSON;   // HISSIGNDATA.CREATEPERSON
+    QDateTime CREATETIME;   // HISSIGNDATA.CREATETIME
+};
+
 /* 图元的悬停信息卡内容。没有关联信号（lines 为空）时不弹卡。 */
 struct ElementInfo {
     QString elementId;
@@ -59,6 +72,10 @@ struct ElementInfo {
     QList<qint64> analogIds;
     // 人工置数、封锁的说明（谁、什么时候起），由运行程序按 scada 的本机记录填；没有时为空。
     QString manualNote;
+    // 图元关联的一次设备（CanvasElement.equipId，没有时取绑定点的设备）；没有时为 0。
+    qint64 equipId = 0;
+    // 这个设备上全部在挂的安全标示牌，按 HISSIGNDATA.ID 升序；由运行程序填。
+    QList<ElementSignInfo> signs;
 };
 
 /* 品质的说法：正常、中断、无效、过期。 */

@@ -9,8 +9,12 @@
 #include "control_dialog.h"
 #include "history_link.h"
 #include "memory_user_directory.h"
+#include "place_sign_dialog.h"
 #include "port_names.h"
 #include "process_guard.h"
+#include "remove_sign_dialog.h"
+#include "sign_names.h"
+#include "sld_signs.h"
 #include "sld_view.h"
 #include "ticket_window.h"
 #include "wf_service.h"
@@ -373,6 +377,8 @@ TaskBar::TaskBar(QWidget *parent)
         addWfActions(menu, elementId);
         addCurveAction(menu, elementId);
     });
+    // 在挂的安全标示牌：本机挂摘牌、票内挂摘牌项、配置重装后都会发 signsChanged。
+    connect(m_wf, &WfService::signsChanged, this, [this]() { refreshSignBadges(); });
     // 画面上的跳转按钮、空白处右键「返回上一幅画面」（sld-runtime 第 8 节）。
     connect(m_sld, &SldView::pictureRequested, this, [this](qint64 picId) { showPicture(picId); });
     connect(m_sld, &SldView::systemFunctionRequested, this,
@@ -1125,7 +1131,7 @@ void TaskBar::reloadConfiguration(bool pictures)
         m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
     }
     if (m_wf != nullptr) {
-        m_wf->refreshActiveSigns();
+        m_wf->reloadSigns();
     }
     m_configReloads += 1;
     m_messageLabel->setText(tr("配置已修改，画面和点表已按最新配置更新"));
@@ -1582,6 +1588,8 @@ void TaskBar::addWfActions(QMenu *menu, const QString &elementId)
     if (control <= 0 && !ticketable) {
         return;
     }
+    // 挂牌、摘牌放在遥控之前：先看清设备上有没有牌再遥控。
+    addSignActions(menu, elementId, equip);
     if (!menu->actions().isEmpty()) {
         menu->addSeparator();
     }
@@ -1614,6 +1622,68 @@ void TaskBar::addWfActions(QMenu *menu, const QString &elementId)
     }
 }
 
+/* 绑了设备的图元：「挂牌…」「摘牌…」，要值班员或维护登录；设备上没有在挂牌时「摘牌…」不能点。 */
+void TaskBar::addSignActions(QMenu *menu, const QString &elementId, qint64 equip) {
+    if (equip <= 0 || m_wf->config().findEquip(equip) == nullptr) {
+        return;
+    }
+    if (!menu->actions().isEmpty()) {
+        menu->addSeparator();
+    }
+    const bool usable = manualAllowed() && m_wf->signStore() != nullptr;
+    const int count = equipSigns(m_wf->config(), equip).size();
+    QAction *place = menu->addAction(tr("挂牌…"));
+    place->setObjectName(QStringLiteral("wf.placeSign"));
+    place->setEnabled(usable);
+    connect(place, &QAction::triggered, this, [this, elementId]() { openPlaceSign(elementId); });
+    QAction *remove =
+        menu->addAction(count > 0 ? tr("摘牌…（在挂 %1 块）").arg(count) : tr("摘牌…"));
+    remove->setObjectName(QStringLiteral("wf.removeSign"));
+    remove->setEnabled(usable && count > 0);
+    connect(remove, &QAction::triggered, this, [this, elementId]() { openRemoveSign(elementId); });
+}
+
+QString TaskBar::currentPictureFileName() const {
+    const PictureNavigator &nav = *m_pictureNav;
+    for (int i = 0; i < nav.entries.size(); ++i) {
+        if (nav.entries.at(i).picId == nav.current) {
+            return nav.entries.at(i).fileName;
+        }
+    }
+    return QString();
+}
+
+PlaceSignDialog *TaskBar::openPlaceSign(const QString &elementId) {
+    const qint64 equip = equipOfElement(elementId);
+    if (equip <= 0 || !manualAllowed() || m_wf->signStore() == nullptr) {
+        return nullptr;
+    }
+    PlaceSignDialog *dialog = new PlaceSignDialog(m_wf, equip, currentPictureFileName(),
+                                                  m_sld->elementPos(elementId), m_sld);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    connect(dialog, &PlaceSignDialog::signPlaced, this,
+            [this, dialog](qint64, qint64) { m_messageLabel->setText(dialog->message()); });
+    prepareWindow(dialog);
+    dialog->open();
+    return dialog;
+}
+
+RemoveSignDialog *TaskBar::openRemoveSign(const QString &elementId) {
+    const qint64 equip = equipOfElement(elementId);
+    if (equip <= 0 || !manualAllowed() || m_wf->signStore() == nullptr) {
+        return nullptr;
+    }
+    RemoveSignDialog *dialog = new RemoveSignDialog(m_wf, equip, m_sld);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    connect(dialog, &RemoveSignDialog::signRemoved, this,
+            [this, dialog](qint64, qint64, int) { m_messageLabel->setText(dialog->message()); });
+    prepareWindow(dialog);
+    dialog->open();
+    return dialog;
+}
+
+void TaskBar::refreshSignBadges() { m_sld->setEquipSigns(signInfoByEquip(m_wf->config())); }
+
 bool TaskBar::openControl(const QString &elementId)
 {
     qint64 yx = 0;
@@ -1638,9 +1708,19 @@ void TaskBar::onOpenTickets()
 
 TicketWindow *TaskBar::openTickets()
 {
-    return static_cast<TicketWindow *>(toolWindow(&m_ticketWindow, tr("操作票"), [this]() -> QWidget * {
-        return new TicketWindow(m_wf);
-    }));
+    return static_cast<TicketWindow *>(
+        toolWindow(&m_ticketWindow, tr("操作票"), [this]() -> QWidget * {
+            TicketWindow *window = new TicketWindow(m_wf);
+            // 模拟预演联动主接线图（sld-runtime 第 8.4 节）：
+            // 预演时叠加模拟位置和提示条，结束后恢复。
+            connect(window, &TicketWindow::rehearsalSimulationStarted, m_sld,
+                    [this](qint64, const QString &name) { m_sld->beginSimulation(name); });
+            connect(window, &TicketWindow::rehearsalPositionSimulated, m_sld,
+                    &SldView::setSimulatedPosition);
+            connect(window, &TicketWindow::rehearsalSimulationFinished, m_sld,
+                    [this](qint64) { m_sld->endSimulation(); });
+            return window;
+        }));
 }
 
 /* 历史查询与曲线查询合并为同一窗口（「采样值」「事件」「曲线查询」三页签）：

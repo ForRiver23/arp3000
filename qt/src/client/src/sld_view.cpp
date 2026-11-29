@@ -93,8 +93,9 @@ SldView::SldView(QWidget *parent)
       m_emptyNotice(new QLabel(this)),
       m_panning(false),
       m_panMoved(false),
-      m_zoomed(false)
-{
+      m_zoomed(false),
+      m_simulationBar(new QLabel(this)),
+      m_simulating(false) {
     setObjectName(QStringLiteral("sld.view"));
     connect(m_scene, &arp::canvas::WiringScene::elementSelectionChanged, this,
             &SldView::onElementSelected);
@@ -150,9 +151,27 @@ SldView::SldView(QWidget *parent)
     m_frameTimer->setInterval(250);
     connect(m_frameTimer, &QTimer::timeout, this, [this]() { onFrameTick(); });
 
+    // 模拟预演态：画面顶部醒目的紫底白字粗体一条（sld-runtime 第 8.4 节），与合红分绿、检修黄、
+    // 通讯中断白、断链红都分得开；只在预演期间显示。
+    m_simulationBar->setObjectName(QStringLiteral("sld.simulation"));
+    m_simulationBar->setAlignment(Qt::AlignCenter);
+    m_simulationBar->setWordWrap(true);
+    m_simulationBar->setAutoFillBackground(true);
+    QPalette simulationPalette = m_simulationBar->palette();
+    simulationPalette.setColor(QPalette::Window, QColor(106, 27, 154));
+    simulationPalette.setColor(QPalette::WindowText, QColor(255, 255, 255));
+    m_simulationBar->setPalette(simulationPalette);
+    QFont simulationFont = m_simulationBar->font();
+    simulationFont.setPointSize(16);
+    simulationFont.setBold(true);
+    m_simulationBar->setFont(simulationFont);
+    m_simulationBar->setContentsMargins(0, 4, 0, 4);
+    m_simulationBar->hide();
+
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    layout->addWidget(m_simulationBar);
     layout->addWidget(m_offline);
     layout->addWidget(m_interruptBar);
     layout->addWidget(m_view, 1);
@@ -198,6 +217,7 @@ void SldView::loadSampleStation()
          it != states.constEnd(); ++it) {
         m_scene->setElementState(it.key(), it.value());
     }
+    applySignBadges();
 }
 
 void SldView::showDocument(const arp::canvas::CanvasDocument &document)
@@ -208,6 +228,7 @@ void SldView::showDocument(const arp::canvas::CanvasDocument &document)
     m_emptyNotice->clear();
     m_view->show();
     resetForNewPicture();
+    applySignBadges();
 }
 
 void SldView::showEmpty(const QString &message)
@@ -241,6 +262,15 @@ void SldView::resetForNewPicture()
     m_locateIndex = -1;
     updateInterruptBar();
     fitDiagram();
+    // 场景重建了，旧画面上被模拟盖住的图元都没了；模拟位置按遥信套到新画面上。
+    m_simSaved.clear();
+    m_simWithoutState.clear();
+    if (m_simulating) {
+        for (QHash<qint64, bool>::const_iterator it = m_simPositions.constBegin();
+             it != m_simPositions.constEnd(); ++it) {
+            applySimulatedPosition(it.key(), it.value());
+        }
+    }
 }
 
 void SldView::onElementSelected(const QString &elementId)
@@ -387,6 +417,10 @@ void SldView::setAlarmLookup(
 arp::canvas::ElementInfo SldView::describe(const QString &elementId) const {
     arp::canvas::ElementInfo info =
         arp::canvas::describeElement(m_document.sceneData(), m_catalog, m_refresher, elementId);
+    if (info.equipId > 0) {
+        info.signs = m_signs.value(info.equipId);
+        info.tagged = info.tagged || !info.signs.isEmpty();
+    }
     if (!info.lines.isEmpty() && m_alarmLookup) {
         info.alarms = m_alarmLookup(info.digitalIds);
     }
@@ -399,6 +433,11 @@ arp::canvas::ElementInfo SldView::describe(const QString &elementId) const {
 QString SldView::elementAtViewPos(const QPoint &viewPos) const {
     const QList<QGraphicsItem *> hits = m_view->items(viewPos);
     for (int i = 0; i < hits.size(); ++i) {
+        // 角标不收鼠标，但停在角标上看的是这个设备的牌：信息卡认它的图元。
+        if (const arp::canvas::SignBadgeItem *badge =
+                dynamic_cast<arp::canvas::SignBadgeItem *>(hits.at(i))) {
+            return badge->elementId();
+        }
         if (const arp::canvas::NodeGraphicsItem *node =
                 dynamic_cast<arp::canvas::NodeGraphicsItem *>(hits.at(i))) {
             return node->elementId();
@@ -564,7 +603,7 @@ QWidget *SldView::canvasViewport() const { return m_view->viewport(); }
 /* 卡摆在鼠标右下方，放不下时翻到左边、上边，不出屏幕。 */
 bool SldView::showCardFor(const QString &elementId, const QPoint &globalPos) {
     const arp::canvas::ElementInfo info = describe(elementId);
-    if (info.lines.isEmpty()) {
+    if (info.lines.isEmpty() && info.signs.isEmpty()) {
         hideCard();
         return false;
     }
@@ -610,7 +649,7 @@ void SldView::refreshCard() {
         return;
     }
     const arp::canvas::ElementInfo info = describe(m_card->elementId());
-    if (info.lines.isEmpty()) {
+    if (info.lines.isEmpty() && info.signs.isEmpty()) {
         hideCard();
         return;
     }
@@ -863,12 +902,143 @@ void SldView::applyChartSeries(const QString &elementId,
 
 void SldView::applyDisplayState(const arp::canvas::DisplayState &state)
 {
+    // 模拟预演盖住的图元：实时状态记下来不画，预演结束时按它恢复。
+    if (m_simulating &&
+        (m_simSaved.contains(state.elementId) || m_simWithoutState.contains(state.elementId))) {
+        m_simSaved.insert(state.elementId, state);
+        m_simWithoutState.remove(state.elementId);
+        return;
+    }
     m_scene->applyDisplayState(state);
     if (m_card->isVisible() && state.elementId == m_card->elementId()) {
         refreshCard();
     }
 }
 
+void SldView::setEquipSigns(const QHash<qint64, QList<arp::canvas::ElementSignInfo> > &signs) {
+    m_signs = signs;
+    applySignBadges();
+    if (m_card->isVisible()) {
+        refreshCard();
+    }
+}
+
+void SldView::applySignBadges() {
+    const QList<arp::canvas::CanvasElement> &elements = m_document.sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const qint64 equip = equipOfElement(elements.at(i).id);
+        m_scene->setElementSigns(elements.at(i).id,
+                                 equip > 0 ? arp::canvas::signBadgesOf(m_signs.value(equip))
+                                           : QList<arp::canvas::SignBadge>());
+    }
+}
+
+QList<arp::canvas::SignBadge> SldView::signBadgesOf(const QString &elementId) const {
+    return m_scene->elementSigns(elementId);
+}
+
+qint64 SldView::equipOfElement(const QString &elementId) const {
+    const arp::canvas::CanvasElement *element = m_document.sceneData().findElement(elementId);
+    if (element == nullptr) {
+        return 0;
+    }
+    if (element->equipId > 0) {
+        return element->equipId;
+    }
+    const arp::canvas::PointBinding *binding = m_document.sceneData().bindingForElement(elementId);
+    return binding != nullptr && binding->equipId > 0 ? binding->equipId : 0;
+}
+
+QPointF SldView::elementPos(const QString &elementId) const {
+    const arp::canvas::CanvasElement *element = m_document.sceneData().findElement(elementId);
+    return element != nullptr ? QPointF(element->x, element->y) : QPointF();
+}
+
+void SldView::beginSimulation(const QString &title) {
+    if (m_simulating) {
+        endSimulation();
+    }
+    m_simulating = true;
+    m_simulationBar->setText(title.isEmpty() ? tr("模拟预演态（未下发真实遥控）")
+                                             : tr("模拟预演态（未下发真实遥控）：%1").arg(title));
+    m_simulationBar->show();
+}
+
+void SldView::setSimulatedPosition(qint64 YXSIGNALID, bool closed) {
+    if (!m_simulating || YXSIGNALID <= 0) {
+        return;
+    }
+    m_simPositions.insert(YXSIGNALID, closed);
+    applySimulatedPosition(YXSIGNALID, closed);
+}
+
+void SldView::applySimulatedPosition(qint64 YXSIGNALID, bool closed) {
+    const QList<arp::canvas::CanvasElement> &elements = m_document.sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const QString &id = elements.at(i).id;
+        const arp::canvas::PointBinding *binding = m_document.sceneData().bindingForElement(id);
+        if (binding == nullptr || binding->tableKind != arp::canvas::PointTableKind::RtDigital ||
+            binding->signalId != YXSIGNALID) {
+            continue;
+        }
+        const arp::canvas::NodeGraphicsItem *node = nodeOf(id);
+        if (node == nullptr) {
+            continue;
+        }
+        if (!m_simSaved.contains(id) && !m_simWithoutState.contains(id)) {
+            if (node->hasDisplayState()) {
+                m_simSaved.insert(id, node->displayState());
+            } else {
+                m_simWithoutState.insert(id);
+            }
+        }
+        // 模拟断面上的位置是确定的：不闪、不画通讯中断，其余（挂牌、人工标记、策略色）照实时的。
+        arp::canvas::DisplayState state =
+            m_simSaved.contains(id) ? m_simSaved.value(id) : arp::canvas::DisplayState();
+        state.elementId = id;
+        state.position =
+            closed ? arp::canvas::SwitchPosition::Closed : arp::canvas::SwitchPosition::Open;
+        state.credibility = arp::canvas::Credibility::Normal;
+        state.interrupted = false;
+        state.blink = false;
+        state.unconfirmed = false;
+        state.visible = true;
+        m_scene->applyDisplayState(state);
+    }
+}
+
+void SldView::endSimulation() {
+    if (!m_simulating) {
+        return;
+    }
+    m_simulating = false;
+    m_simulationBar->hide();
+    m_simulationBar->clear();
+    for (QHash<QString, arp::canvas::DisplayState>::const_iterator it = m_simSaved.constBegin();
+         it != m_simSaved.constEnd(); ++it) {
+        m_scene->applyDisplayState(it.value());
+    }
+    for (QSet<QString>::const_iterator it = m_simWithoutState.constBegin();
+         it != m_simWithoutState.constEnd(); ++it) {
+        m_scene->clearDisplayState(*it);
+    }
+    m_simSaved.clear();
+    m_simWithoutState.clear();
+    m_simPositions.clear();
+    if (m_card->isVisible()) {
+        refreshCard();
+    }
+}
+
+QString SldView::simulationNoticeText() const {
+    return m_simulating && !m_simulationBar->isHidden() ? m_simulationBar->text() : QString();
+}
+
+arp::canvas::DisplayState SldView::shownStateOf(const QString &elementId) const {
+    const arp::canvas::NodeGraphicsItem *node = nodeOf(elementId);
+    return node != nullptr && node->hasDisplayState() ? node->displayState()
+                                                      : arp::canvas::DisplayState();
+}
 
 } // namespace client
 } // namespace arp

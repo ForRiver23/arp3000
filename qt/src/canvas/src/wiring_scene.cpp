@@ -170,6 +170,7 @@ NodeGraphicsItem::NodeGraphicsItem(const QString &elementId, const QString &labe
       length_(0.0),
       runtime_(false),
       hasDisplay_(false),
+      signTagged_(false),
       flashOn_(true),
       nameLabel_(0),
       chart_(false),
@@ -421,6 +422,32 @@ void NodeGraphicsItem::setDisplayState(const DisplayState &state)
     }
 }
 
+void NodeGraphicsItem::clearDisplayState() {
+    if (!hasDisplay_) {
+        return;
+    }
+    display_ = DisplayState();
+    hasDisplay_ = false;
+    if (!decisionHidden_ && !isVisible()) {
+        setVisible(true);
+    }
+    update();
+    if (nameLabel_ != 0) {
+        nameLabel_->refresh();
+    }
+}
+
+void NodeGraphicsItem::setSignTagged(bool tagged) {
+    if (signTagged_ == tagged) {
+        return;
+    }
+    signTagged_ = tagged;
+    update();
+    if (nameLabel_ != 0) {
+        nameLabel_->update();
+    }
+}
+
 void NodeGraphicsItem::setFlashPhase(bool on)
 {
     if (flashOn_ == on) {
@@ -527,7 +554,7 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
     symbols::SymbolLook look = look_;
     look.onDark = true;
     look.overLimit = hasDisplay_ && display_.overLimit;
-    look.tagged = look_.tagged || (hasDisplay_ && display_.tagged);
+    look.tagged = look_.tagged || signTagged_ || (hasDisplay_ && display_.tagged);
     if (hasDisplay_ && (info_.kind == symbols::SymbolKindAnalogDisplay ||
                         info_.kind == symbols::SymbolKindSetpoint)) {
         look.text = display_.text;
@@ -800,6 +827,7 @@ void WiringScene::clearSceneItems()
     }
     nodes_.clear();
     shapes_.clear();
+    signBadges_.clear();
     animated_.clear();
     animTimer_->stop();
     wireRubberBand_ = 0;
@@ -1446,6 +1474,47 @@ void WiringScene::applyDisplayState(const DisplayState &state)
         shape->setFlashPhase(flashOn_);
         shape->setDisplayState(state);
     }
+}
+
+void WiringScene::clearDisplayState(const QString &elementId) {
+    NodeGraphicsItem *node = findNode(elementId);
+    if (node != 0) {
+        node->clearDisplayState();
+    }
+}
+
+void WiringScene::setElementSigns(const QString &elementId, const QList<SignBadge> &badges) {
+    NodeGraphicsItem *node = findNode(elementId);
+    SignBadgeItem *item = signBadges_.value(elementId, 0);
+    if (node == 0 || !runtimeLook_ || badges.isEmpty()) {
+        if (item != 0) {
+            signBadges_.remove(elementId);
+            removeItem(item);
+            delete item;
+        }
+        if (node != 0) {
+            node->setSignTagged(false);
+        }
+        return;
+    }
+    if (item == 0) {
+        item = new SignBadgeItem(elementId);
+        // 压在全部图元和名称上面：角标摆在图形外侧，不盖住别的图形的主符号。
+        item->setZValue(1.0e6);
+        addItem(item);
+        signBadges_.insert(elementId, item);
+    }
+    item->setBadges(badges, node->sceneSymbolRect());
+    node->setSignTagged(true);
+}
+
+QList<SignBadge> WiringScene::elementSigns(const QString &elementId) const {
+    const SignBadgeItem *item = signBadges_.value(elementId, 0);
+    return item != 0 ? item->badges() : QList<SignBadge>();
+}
+
+SignBadgeItem *WiringScene::signBadgeItem(const QString &elementId) const {
+    return signBadges_.value(elementId, 0);
 }
 
 void WiringScene::applyChartSeries(const QString &elementId, const QList<ChartSeries> &series,

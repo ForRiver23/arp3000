@@ -180,6 +180,11 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
         return info;
     }
     info.name = element->label;
+    info.equipId = element->equipId;
+    if (info.equipId <= 0) {
+        const PointBinding *point = scene.bindingForElement(elementId);
+        info.equipId = point != nullptr ? point->equipId : 0;
+    }
     ElementBinding binding;
     if (refresher == nullptr || !refresher->bindingOf(elementId, &binding)) {
         const QList<ElementBinding> all = compileBindings(scene, catalog);

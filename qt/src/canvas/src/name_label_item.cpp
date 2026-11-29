@@ -363,7 +363,8 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
             const DisplayState &display = m_node->displayState();
             const bool interrupted = hasDisplay && display.interrupted;
             const bool maintenance =
-                !interrupted && (m_node->look().tagged || (hasDisplay && display.tagged));
+                !interrupted &&
+                (m_node->look().tagged || m_node->signTagged() || (hasDisplay && display.tagged));
             const bool alarmRed =
                 !maintenance && hasDisplay && display.position == SwitchPosition::Closed;
             const bool indet =

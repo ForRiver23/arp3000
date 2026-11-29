@@ -24,6 +24,14 @@ add_library(arp_client_wf STATIC
     src/control_dialog.h
     src/duty_people.cpp
     src/duty_people.h
+    src/place_sign_dialog.cpp
+    src/place_sign_dialog.h
+    src/remove_sign_dialog.cpp
+    src/remove_sign_dialog.h
+    src/sign_names.cpp
+    src/sign_names.h
+    src/ticket_print_dialog.cpp
+    src/ticket_print_dialog.h
     src/ticket_window.cpp
     src/ticket_window.h
     src/wf_service.cpp
@@ -37,13 +45,15 @@ set_target_properties(arp_client_wf PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_link_libraries(arp_client_wf PUBLIC arp_wf arp_ui arp_rtdb Qt5::Widgets Qt5::Core)
+# 票面打印（ticket_print_dialog）用 Qt5::PrintSupport，顶层 find_package 已带上。
+target_link_libraries(arp_client_wf PUBLIC arp_wf arp_ui arp_rtdb Qt5::Widgets Qt5::PrintSupport Qt5::Core)
 
 add_executable(arp_client
     src/main.cpp
     src/client_check.cpp
     src/task_bar.cpp
     src/sld_view.cpp
+    src/sld_signs.cpp
     src/element_card.cpp
     src/alarm_model.cpp
     src/alarm_window.cpp
@@ -143,15 +153,18 @@ endif()
 # 没有五防、模拟五防机超时、读不回结果）和操作票（预演不通过不能执行、预演通过后执行、归档）；
 # 起 arp_rtdbmng（实例名唯一）核对结论经实时库回到对话框和操作票。
 if(ARP_BUILD_TESTS)
-    add_executable(arp_client_wf_check tests/wf_check.cpp)
+    # 主接线图的挂牌角标、信息卡和模拟预演联动一起核对：把运行画面的 SldView 也编进来。
+    add_executable(arp_client_wf_check tests/wf_check.cpp src/sld_view.cpp src/sld_signs.cpp
+        src/element_card.cpp)
+    target_include_directories(arp_client_wf_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_options(arp_client_wf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
     set_target_properties(arp_client_wf_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
     )
-    target_link_libraries(arp_client_wf_check PRIVATE arp_client_wf arp_wf arp_db arp_core arp_core_runtime
-        Qt5::Widgets Qt5::Core)
+    target_link_libraries(arp_client_wf_check PRIVATE arp_client_wf arp_wf arp_canvas arp_realtime arp_ui
+        arp_db arp_core arp_core_runtime Qt5::Widgets Qt5::PrintSupport Qt5::Core)
     add_dependencies(arp_client_wf_check arp_service arp_db_sqlite arp_mod_rtdbmng)
     add_test(NAME client_wf COMMAND arp_client_wf_check
         $<TARGET_FILE:arp_db_sqlite>

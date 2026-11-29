@@ -7,6 +7,7 @@
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/canvas/chart_painter.h"
+#include "arp/canvas/sign_badge_item.h"
 #include "arp/canvas/sld_decision.h"
 #include "arp/canvas/table_painter.h"
 #include "canvas_document.h"
@@ -30,6 +31,7 @@ namespace canvas {
 class NameLabelItem;
 class NodeGraphicsItem;
 class ShapeItem;
+class SignBadgeItem;
 
 class ARP_CANVAS_EXPORT WiringScene : public QGraphicsScene {
     Q_OBJECT
@@ -81,6 +83,15 @@ public:
     bool darkCanvas() const { return darkCanvas_; }
     // 运行时按决策结果更新一个图元；只重画这个图元。
     void applyDisplayState(const DisplayState &state);
+    // 去掉刷新器给的显示状态，图元回到静态外观（模拟预演结束时，预演前还没有显示状态的图元用）。
+    void clearDisplayState(const QString &elementId);
+    // 一次设备的安全标示牌角标（sign_badge_item.h，docs/ui/sld-runtime.md 第 8.3 节）：
+    // 贴在图形本体右上角外侧，图形按「挂牌」画黄底块。badges 为空时去掉。
+    // 只在运行外观下画；换画面（重建场景）后由调用方重给。
+    void setElementSigns(const QString &elementId, const QList<SignBadge> &badges);
+    QList<SignBadge> elementSigns(const QString &elementId) const;
+    // 图元的角标项；没有挂牌时为空。自检、悬停认图元用。
+    SignBadgeItem *signBadgeItem(const QString &elementId) const;
     // 运行画面上的基本图形（控件的系统量、自检用）；没有返回空。
     ShapeItem *runtimeShape(const QString &elementId) const;
     // 曲线元件的运行数据（刷新器的 chartSampled 接到这里）。
@@ -162,6 +173,8 @@ private:
     NodeIndex nodes_;
     // 基本图形（运行态或编辑态由 setEditShapes 开启时都直接按 ShapeItem 建并建索引）。
     QHash<QString, ShapeItem *> shapes_;
+    // 安全标示牌角标（运行画面），按图元号。
+    QHash<QString, SignBadgeItem *> signBadges_;
     // 运行画面上转叶片的风机出力元件，animTimer_ 每 100 ms 推一次。
     QList<NodeGraphicsItem *> animated_;
     QHash<int, QHash<qint64, QString> > pointNames_;
@@ -208,7 +221,11 @@ public:
     const symbols::SymbolLook &look() const { return look_; }
     void setRuntime(bool runtime);
     void setDisplayState(const DisplayState &state);
+    void clearDisplayState();
     bool hasDisplayState() const { return hasDisplay_; }
+    // 设备上有在挂的安全标示牌：同检修，图形画在黄底块上（sld-style 第 4 节）。
+    void setSignTagged(bool tagged);
+    bool signTagged() const { return signTagged_; }
     const DisplayState &displayState() const { return display_; }
     bool isBlinking() const { return hasDisplay_ && display_.blink; }
     void setFlashPhase(bool on);
@@ -278,6 +295,7 @@ private:
     bool runtime_;
     bool hasDisplay_;
     DisplayState display_;
+    bool signTagged_;
     bool flashOn_;
     NameLabelItem *nameLabel_;
     bool chart_;

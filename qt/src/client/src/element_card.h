@@ -39,6 +39,7 @@ private:
     void clearRows();
     void fillSignals(const arp::canvas::ElementInfo &info);
     void fillAlarms(const arp::canvas::ElementInfo &info);
+    void fillSigns(const arp::canvas::ElementInfo &info);
 
     QString m_elementId;
     int m_accentLevel;
@@ -49,6 +50,8 @@ private:
     QGridLayout *m_signalGrid;
     QWidget *m_alarmBox;
     QVBoxLayout *m_alarmList;
+    QWidget *m_signBox;
+    QVBoxLayout *m_signList;
     QList<QLabel *> m_rows;
 };
 

@@ -55,7 +55,9 @@ ElementCard::ElementCard(QWidget *parent)
       m_signalBox(nullptr),
       m_signalGrid(nullptr),
       m_alarmBox(nullptr),
-      m_alarmList(nullptr) {
+      m_alarmList(nullptr),
+      m_signBox(nullptr),
+      m_signList(nullptr) {
     setObjectName(QStringLiteral("sld.card"));
     // 浮在画面上、不抢焦点、不进任务栏。
     setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
@@ -87,9 +89,15 @@ ElementCard::ElementCard(QWidget *parent)
     m_alarmList = new QVBoxLayout(m_alarmBox);
     m_alarmList->setContentsMargins(0, 0, 0, 0);
     m_alarmList->setSpacing(gap);
+    m_signBox = new QWidget(this);
+    m_signBox->setObjectName(QStringLiteral("sld.card.signs"));
+    m_signList = new QVBoxLayout(m_signBox);
+    m_signList->setContentsMargins(0, 0, 0, 0);
+    m_signList->setSpacing(gap);
     root->addWidget(m_title);
     root->addWidget(m_place);
     root->addWidget(m_state);
+    root->addWidget(m_signBox);
     root->addWidget(separator(this));
     root->addWidget(m_signalBox);
     root->addWidget(separator(this));
@@ -124,9 +132,13 @@ void ElementCard::setInfo(const arp::canvas::ElementInfo &info) {
     if (!info.position.isEmpty()) {
         state << tr("位置：%1").arg(info.position);
     }
-    state << (info.tagged
-                  ? (info.tagText.isEmpty() ? tr("挂牌：已挂牌") : tr("挂牌：%1").arg(info.tagText))
-                  : tr("挂牌：无"));
+    if (!info.signs.isEmpty()) {
+        state << tr("挂牌：%1 块").arg(info.signs.size());
+    } else {
+        state << (info.tagged ? (info.tagText.isEmpty() ? tr("挂牌：已挂牌")
+                                                        : tr("挂牌：%1").arg(info.tagText))
+                              : tr("挂牌：无"));
+    }
     if (!info.manualNote.isEmpty()) {
         state << info.manualNote;
     }
@@ -136,6 +148,7 @@ void ElementCard::setInfo(const arp::canvas::ElementInfo &info) {
     for (int i = 0; i < info.alarms.size(); ++i) {
         m_accentLevel = qMax(m_accentLevel, info.alarms.at(i).accident ? 2 : 1);
     }
+    fillSigns(info);
     fillSignals(info);
     fillAlarms(info);
     adjustSize();
@@ -205,6 +218,30 @@ void ElementCard::fillAlarms(const arp::canvas::ElementInfo &info) {
                       alarm.accident ? arp::ui::StatusTone::Alarm : arp::ui::StatusTone::LowAlarm,
                       true));
         m_alarmList->addWidget(row);
+    }
+}
+
+/* 这个设备在挂的安全标示牌，一块一行：名称、闭锁语义、挂牌人、挂牌时间；闭锁类用告警色写名称。
+ * 没有在挂牌时这一栏不占地方。 */
+void ElementCard::fillSigns(const arp::canvas::ElementInfo &info) {
+    m_signBox->setVisible(!info.signs.isEmpty());
+    for (int i = 0; i < info.signs.size(); ++i) {
+        const arp::canvas::ElementSignInfo &sign = info.signs.at(i);
+        const QString time = sign.CREATETIME.isValid()
+                                 ? sign.CREATETIME.toString(QLatin1String(kTimeFormat))
+                                 : tr("时间未记");
+        const QString person =
+            sign.CREATEPERSON.trimmed().isEmpty() ? tr("未记名") : sign.CREATEPERSON.trimmed();
+        QLabel *row = addLabel(tr("【%1】%2  %3  挂牌人：%4  %5")
+                                   .arg(sign.shortText, sign.SIGNNAME, sign.banText, person, time),
+                               m_signBox);
+        QFont rowFont = row->font();
+        rowFont.setBold(sign.blocking);
+        row->setFont(rowFont);
+        tint(row,
+             arp::ui::StatusColors::paperForeground(
+                 sign.blocking ? arp::ui::StatusTone::Alarm : arp::ui::StatusTone::LowAlarm, true));
+        m_signList->addWidget(row);
     }
 }
 

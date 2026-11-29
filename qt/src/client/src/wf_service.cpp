@@ -97,6 +97,7 @@ bool WfService::load(db::Database *db, QString *error) {
 void WfService::setTables(const wf::WfTables &tables) {
     m_config.reset(tables);
     emit configChanged();
+    emit signsChanged();
 }
 
 void WfService::setDatabase(db::Database *db) {
@@ -118,7 +119,7 @@ void WfService::rebuildRunner() {
         m_runner->setControlSink(m_sink);
         m_runner->setSignStore(m_signStore.get());
         connect(m_runner, &wf::TicketRunner::signsChanged, this, [this]() {
-            refreshActiveSigns();
+            reloadSigns();
             emit configChanged();
         });
     }
@@ -141,6 +142,12 @@ bool WfService::refreshActiveSigns(QString *error) {
     m_config.setSignModels(models);
     m_config.setActiveSigns(signs);
     return true;
+}
+
+bool WfService::reloadSigns(QString *error) {
+    const bool ok = refreshActiveSigns(error);
+    emit signsChanged();
+    return ok;
 }
 
 void WfService::setDeviceChecker(wf::Checker *checker) { m_device = checker; }

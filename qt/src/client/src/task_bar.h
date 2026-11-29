@@ -82,6 +82,8 @@ class SldView;
 class SoundSink;
 class RtdbControlResultSource;
 class RtdbControlWriter;
+class PlaceSignDialog;
+class RemoveSignDialog;
 class TicketWindow;
 class WfService;
 struct AlarmEvent;
@@ -213,6 +215,12 @@ public:
     bool openControl(const QString &elementId);
     /* 「应用功能 → 操作票」。返回操作票窗口。 */
     TicketWindow *openTickets();
+    /* 主接线图右键「挂牌…」「摘牌…」（wf-client 第 4 节）：图元关联的一次设备；没有设备或没登录时
+     * 返回空。对话框模态、关窗即删，自检拿返回值直接操作。 */
+    PlaceSignDialog *openPlaceSign(const QString &elementId);
+    RemoveSignDialog *openRemoveSign(const QString &elementId);
+    /* 按五防的挂牌快照重画主接线图的标示牌角标。 */
+    void refreshSignBadges();
     /* 「应用功能 → 历史与曲线查询」，也由告警窗「历史查询」打开。返回合并后的窗口（内含采样值、事件、曲线查询）。 */
     arp::history::HistoryWindow *openHistory();
     /* 告警窗「历史查询」：打开事件页，按告警窗的分类勾类别、选级别（history_link.h）。 */
@@ -266,6 +274,9 @@ private:
     qint64 controlOfElement(const QString &elementId, qint64 *yxId) const;
     qint64 equipOfElement(const QString &elementId) const;
     void addWfActions(QMenu *menu, const QString &elementId);
+    void addSignActions(QMenu *menu, const QString &elementId, qint64 equip);
+    /* 当前画面的文件名（SIGNDATA.PICNAME）；没接库时为空。 */
+    QString currentPictureFileName() const;
     void addCurveAction(QMenu *menu, const QString &elementId);
     bool manualAllowed() const;
     /* 确认告警、确认变位要值班员或维护登录（确认人记实名）；不能确认时给出原因并写进信息区。 */

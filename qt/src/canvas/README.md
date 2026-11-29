@@ -37,6 +37,8 @@
 
 数值量的显示格式（`analog_text.h`）：`d+.dd` 整数位不限、两位小数；`ddd.d` 整数位至少三位补 0；`##.##`（旧写法）同 `d`。运行时遥测文字按图元上的格式、前后缀和符号拼（`TelemetryReading::textFormat`）。
 
+安全标示牌角标（`sign_badge_item`，docs/ui/sld-runtime.md 第 8.3 节）：`signBadgesOf` 把一个设备的在挂牌（`ElementSignInfo`，运行程序按 `HISSIGNDATA`、`CFGSIGNMODEL` 填）按短字合成角标，`WiringScene::setElementSigns` 在图形本体右上角外侧画一摞小牌（闭锁类红底白字、提示类黄底黑字），图形按挂牌画黄底块；`WiringScene::clearDisplayState` 让模拟预演结束后原来没有实时状态的图元回到静态外观。
+
 悬停信息卡的内容（`element_info`，docs/ui/sld-runtime.md 第 6 节）：`describeElement` 按画面、运行目录和刷新器最近一次读数（`SldRefresher::lastDigital`、`lastAnalog`）拼出设备名、厂站、间隔、开关位置、挂牌和每个关联信号的描述、值、品质、时标；未确认告警由运行程序填。编辑画面的悬停提示只写图元名和信号描述，运行画面不给提示。
 
 名称标注（`name_label_item`，docs/ui/sld-style.md 第 6 节）：图元的设备名、设备编号是单独的场景项 `NameLabelItem`，不是图元的子项（图元旋转、缩放时字不转）。图元移动、变形、显隐、透明度、层次变化时由 `NodeGraphicsItem::itemChange` 通知它跟着走；编辑画面上单独拖动名称时把偏移写回画面数据（`WiringScene::syncNameLabel`），图元也选中的一起拖时偏移不变。运行画面上遥测值写在名称下方一行，点名称等于点图元。组态工具里双击名称弹出文字属性窗（`studio/src/label_dialog`）。光字牌（4001）的名称是关联遥信的描述，没单独拖开时写在牌面里（`annunciatorTextRect`，牌面取 symbols 的 `SymbolRenderer::annunciatorFace`）：折行居中，放不下时缩字号到最小 9 像素（`fitAnnunciatorFont`，按粗体也放得下来定），再放不下末尾省略（`elideAnnunciatorText`），牌子缩放后重新量（用户 2026-11-23）。关联遥信时名称跟着写成描述的图元由 `scene_association.h` 的 `takesSignalDescription` 定（光字牌、信号灯、软硬压板、投入退出），拖放、属性窗选点、信号关联面板都用它。

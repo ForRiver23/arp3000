@@ -72,6 +72,9 @@ public:
     wf::TicketRunner *runner() const;
     /* 从已打开的库热刷新标志牌模板与在线挂牌快照；无库或失败时保留现有缓存。 */
     bool refreshActiveSigns(QString *error = nullptr);
+    /* 挂牌、摘牌落库之后：热刷新挂牌快照并发 signsChanged（主接线图角标、信息卡、对话框跟着变）。
+     */
+    bool reloadSigns(QString *error = nullptr);
     TicketControlSink *sink() const;
     ControlCommandWriter *writer() const;
     ControlResultSource *results() const;
@@ -91,6 +94,8 @@ signals:
     void configChanged();
     /* 操作票的执行器换了（换了库）：界面要重新连它的信号。 */
     void runnerChanged();
+    /* 在挂的安全标示牌变了（本机挂牌、摘牌，票内挂摘牌项执行，或配置重装后重读）。 */
+    void signsChanged();
 
 private:
     /* 按当前配置的五防方式交给一体化或独立装置校验器（Gate 的内层）。 */
