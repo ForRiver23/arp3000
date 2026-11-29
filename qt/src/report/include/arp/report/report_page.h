@@ -16,6 +16,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <memory>
 
 class QComboBox;
 class QDoubleSpinBox;
@@ -29,6 +30,7 @@ class QModelIndex;
 class QPushButton;
 class QSpinBox;
 class QStackedWidget;
+class QStandardItemModel;
 class QTableView;
 class QTextBrowser;
 class QToolButton;
@@ -37,6 +39,9 @@ class QUndoStack;
 
 namespace arp {
 
+namespace hisstore {
+class QueryWorker;
+}
 namespace db {
 class Database;
 }
@@ -44,23 +49,29 @@ class Database;
 namespace report {
 
 /*
- * 报表页（docs/ui/rpt-window.md）：左边是按周期分组的报表清单和所选报表的存档，中间是报表，右边
- * 是单元格属性（只在设计时有）。两种状态：
- *  - 查看（运行模式，缺省）：选报表、选日期（前后翻一个周期），点「运行」看结果，打印、导出、存档，
- *    打开以前的存档（只读）；
- *  - 设计（编辑模式，要宿主放开，客户端里是维护角色）：新建、保存、另存为、删除，公式栏，铺信号、
- *    设时间轴，撤销重做，运行试算（结果只在属性栏，不改设计内容）。
+ * 报表页（docs/ui/rpt-window.md）。运行态和编辑态分开，建页时定、之后不变，同原报表工具分
+ * run-view、run-edit 两种启动：
+ *  - Viewer（运行态，arp_client 的报表窗口）：左边是按周期分组的报表清单和所选报表的存档，中间是
+ *    只读的报表。选报表、选日期（前后翻一个周期），点「运行」看结果，打印、导出、存档，打开以前的
+ *    存档。每次运行前从库里重读报表定义，组态工具里存的修改下一次运行就生效；改不了报表。
+ *  - Designer（编辑态，组态工具的「报表组态」）：一页一张报表或一个模板，中间是设计网格，右边是
+ *    单元格属性。保存、另存为、另存为模板，公式栏，信号关联、时间关联、清除关联，合并、拆分，
+ *    报表设置，撤销重做，运行试算（结果只在属性栏，不改设计内容）。新建、删除在组态工具的导航里。
  *
- * 宿主（arp_studio、arp_client）只需 new 出来并 setDatabase。下面不弹对话框的方法供宿主和自检调用，
- * 界面上的按钮在确认后调用同样的方法。isModified、modifiedChanged、pageTitle、titleChanged
- * 与 docs/ui/studio-frame.md 第 3 节 ConfigPage 的同名接口一致，挂进组态工具时直接转接。
+ * 宿主只需 new 出来并 setDatabase。下面不弹对话框的方法供宿主和自检调用，界面上的按钮在确认后
+ * 调用同样的方法。isModified、modifiedChanged、pageTitle、titleChanged、undoStack 与
+ * docs/ui/studio-frame.md 第 3 节 ConfigPage 的同名接口一致，挂进组态工具时直接转接。
  */
 class ReportPage : public QWidget {
     Q_OBJECT
 
 public:
-    explicit ReportPage(QWidget *parent = nullptr);
+    enum class Role { Viewer, Designer };
+
+    explicit ReportPage(Role role, QWidget *parent = nullptr);
     ~ReportPage() override;
+
+    Role role() const;
 
     /* 配置库连接。为空时只能在内存里编辑和运行（信号单元格显示缺数）。页面不拥有连接。 */
     void setDatabase(arp::db::Database *db);
@@ -68,17 +79,26 @@ public:
     ReportDocument *document();
     const ReportDocument *document() const;
 
-    /* 换成 reportType 周期的新报表（起始版面见 ReportDocument::startingLayout），不询问是否保存。 */
-    void newReport(int reportType);
+    /* 编辑态：换成一张还没存的新报表（宿主按模板生成，见 ReportTemplateStore::createReport），
+     * 不询问是否保存。 */
+    void newReport(const ReportDocument &document);
     bool openReport(qint64 reportId, QString *error);
+    /* 编辑态：改一个模板。templateId 为 0 时打开 reportType 的内置模板，保存时存成库里的新模板。 */
+    bool openTemplate(qint64 templateId, int reportType, QString *error);
+    bool isTemplate() const;
+    /* 正在改的模板的编号（REPORTMODEL.REPORTID），内置的或不是模板时为 0。 */
+    qint64 templateId() const;
+    /* 存报表；改的是模板时存模板（ReportTemplateStore）。 */
     bool saveReport(QString *error);
+    /* 另存为新报表（模板时另存为新模板），成功后页面就是新的那份。 */
     bool saveReportAs(const QString &name, QString *error);
-    /* 删除当前报表（库里的），之后换成一张新日报。没保存过的报表只清空。 */
-    bool deleteReport(QString *error);
+    /* 编辑态：把当前报表另存为模板（不带信号关联，见 ReportTemplateStore::templateOf），页面还是
+     * 这张报表。 */
+    bool saveAsTemplate(const QString &name, qint64 *templateId, QString *error);
     bool runReport(const QDate &date, QString *error);
     bool runReport(const ReportPeriod &period, QString *error);
     const RunDiagnostics &lastDiagnostics() const;
-    /* 打印当前内容（运行模式打运行结果，编辑模式打设计内容）到准备好的打印机。 */
+    /* 打印当前内容（运行态打运行结果，编辑态打设计内容）到准备好的打印机。 */
     bool printTo(QPrinter *printer, QString *error);
     /* 按本报表准备打印机：份数、文档名、本机记住的页面设置。 */
     void preparePrinter(QPrinter *printer);
@@ -97,9 +117,23 @@ public:
                        double upLimit = 100.0, bool hasLowLimit = false, double lowLimit = 0.0);
     int fillTimeAxis(const QRect &area);
     int fillTimeAxis(const QRect &area, qint64 startOffset, bool fifteenMinuteMode);
+    /* 把 (row, col) 设为查询时段格并打开 ISQUERYSHOW，运行时写查询的起止时间；已经是它时关掉。 */
+    bool toggleQueryRangeCell(int row, int col);
     int clearSelectionBindings(const QRect &area);
     bool mergeSelection(const QRect &area);
     bool unmergeSelection(const QRect &area);
+
+    /*
+     * Excel 式的行列和剪贴板（同原报表工具的 F1J 表格），编辑态才做，每次记一条撤销：
+     * 插入 count 行（列）到 index 前、删掉从 index 起的 count 行（列），公式引用跟着改；
+     * 复制、剪切一块到剪贴板（本程序里带信号和时间关联，别的程序拿到的是按 Tab 分隔的字），
+     * 粘贴到 (row, col) 起（本程序复制的整块贴，别的程序的字按 Tab、换行分到格子里）。
+     */
+    bool insertLines(bool rows, int index, int count);
+    bool removeLines(bool rows, int index, int count);
+    bool copyCells(const QRect &area);
+    bool cutCells(const QRect &area);
+    bool pasteCells(int row, int col);
 
     bool refreshReportList(QString *error);
     QList<ReportSummary> reportList() const;
@@ -107,14 +141,18 @@ public:
     bool registrations(QList<HTDAYSTORE> *out, QString *error) const;
 
     bool isModified() const;
+    /* 页签上的名字：报表名，模板加「（模板）」。同 ConfigPage，不带修改记号，由外框加。 */
     QString pageTitle() const;
-    bool isEditMode() const;
     ReportGridModel *gridModel();
 
-    /* 能不能进设计状态（客户端按登录的角色给，缺省能）。不能时「设计」按钮不可用，已在设计状态的
-     * 退回查看。 */
-    void setDesignAllowed(bool allowed);
-    bool designAllowed() const;
+    /* 编辑态：组态工具里登录的不是维护角色时只读（同原工具的编辑程序要登录才能改）。 */
+    void setEditable(bool editable);
+    bool isEditable() const;
+    /* 编辑态挂进组态工具时，保存、撤销、重做由外框的菜单和工具条做，页里这几个按钮和快捷键不要
+     * （同一个快捷键两处都有时 Qt 哪个都不触发）。 */
+    void setFrameCommands(bool frame);
+    /* 编辑态右边的单元格属性栏。组态工具把它放进外框的属性停靠窗；运行态为空。 */
+    QWidget *propertyPanel() const;
     /* 运行日期；改日期不自动运行，点「运行」才运行。stepPeriod 前后翻 delta 个周期。 */
     QDate runDate() const;
     void setRunDate(const QDate &date);
@@ -123,31 +161,36 @@ public:
     QList<WEBREPORT> archives() const;
     bool openArchive(qint64 archiveId, QString *error);
     bool showingArchive() const;
-    /* 设计时试算：按运行日期算一遍，结果只在属性栏显示，设计内容不变。 */
+    /* 编辑态试算：按运行日期算一遍，结果只在属性栏显示，设计内容不变。 */
     bool trialRun(QString *error);
     QString trialText(int row, int col) const;
     /* 设计修改的撤销栈：每次修改一条，打开、新建、保存后清空。 */
     QUndoStack *undoStack() const;
+    /*
+     * 后台运行当前周期（运行态的「运行」、F5）：在 hisstore 的查询线程里按这条连接的配置另开连接
+     * 运行，窗口不卡（年报读一年的分钟数据要一两秒）；跑完换上结果，发 runCompleted。期间再运行
+     * 以新的为准，换报表时作废。没有接库时就地运行（只给提示）。
+     */
+    void startRun();
+    bool isRunning() const;
     /* 报表上方的标题：报表名，运行后加周期，看存档时加「（存档）」。 */
     QString headingText() const;
     /* 运行结果下面的一行：缺数个数与运行时间。 */
     QString runSummary() const;
 
-public slots:
-    void setEditMode();
-    void setRunMode();
-
 signals:
     void modifiedChanged(bool modified);
     void titleChanged();
     void reportSaved(qint64 reportId);
+    /* 存了模板（保存、另存为、另存为模板）。 */
+    void templateSaved(qint64 templateId);
     void runCompleted(bool ok);
 
 private slots:
-    void onNewTriggered();
     void onSaveClicked();
     void onSaveAsClicked();
-    void onDeleteClicked();
+    void onSaveAsTemplateClicked();
+    void onReportSettingsClicked();
     void onRunClicked();
     void onQueryOptionsClicked();
     void onExportCsv();
@@ -156,13 +199,13 @@ private slots:
     void onPrintPreview();
     void onPrintClicked();
     void onPageSetup();
-    void onPrintSettings();
     void onArchiveClicked();
     void onReportActivated(qint64 reportId);
     void onRefreshList();
     void onPickSignals();
-    void onFillTimeAxis();
-    void onFillTimeAxis15Min();
+    void onTimeAssociation();
+    void onQueryRangeCell();
+    void onTableMenu(const QPoint &pos);
     void onMergeCells();
     void onUnmergeCells();
     void onClearBindings();
@@ -183,6 +226,8 @@ private:
     friend class DocumentEditCommand;
 
     void buildToolbar();
+    void buildViewerBar(QWidget *top);
+    void buildDesignerBars(QWidget *top);
     void buildSide();
     void buildDetail();
     void recordEdit(const QString &text);
@@ -193,18 +238,26 @@ private:
     void replaceDocument(const ReportDocument &document, bool modified);
     void syncHeader();
     void setModified(bool modified);
-    bool confirmDiscard();
+    void announceSaved();
     QRect selectedArea() const;
     ReportCell *currentCell();
     int applyToSelection(const std::function<bool(ReportCell *)> &change);
-    void refreshModeUi();
+    void refreshUi();
     void refreshDetail();
     void refreshFormulaBar(const ReportCell *cell, bool batch);
     void refreshTrialValue();
     void syncTableSpans();
     void fitColumns();
+    void fitRows();
+    bool showArchiveGrid(const QString &html);
     ReportPeriod currentRunPeriod() const;
+    struct PendingRun;
+    void cancelRun();
+    void onRunFinished(quint64 ticket, bool ok, const QString &error);
+    void finishRun(const ReportPeriod &period, const RunDiagnostics &diagnostics, bool ok);
 
+    const Role m_role;
+    const bool m_design; // m_role 是 Designer
     ReportDocument m_document;
     ReportGridModel m_model;
     arp::db::Database *m_db;
@@ -214,33 +267,38 @@ private:
     bool m_hasRun;
     QDate m_lastRunDate;
     QTime m_queryStartTime;
-    int m_lastRunSpan;
+    int m_runSpan; // 运行态的时间区段（REPORTINFOU.OFFSETTIME），运行后记进库
     QDateTime m_ranAt;
     RunDiagnostics m_lastDiagnostics;
-    bool m_editMode;
     bool m_detailLock;
     bool m_fittingColumns;
-
-    bool m_designAllowed;
+    bool m_editable;
+    bool m_isTemplate;
+    qint64 m_templateId;
     ReportDocument m_snapshot;  // 上一次修改后的设计内容，撤销记录的「之前」
     ReportDocument m_trial;     // 试算的结果
     bool m_hasTrial;
     QList<WEBREPORT> m_archives;
     bool m_showingArchive;
     QString m_archiveTitle;
+    QString m_archiveNote;
     QUndoStack *m_undo;
+    hisstore::QueryWorker *m_runWorker;
+    quint64 m_runTicket;
+    std::shared_ptr<PendingRun> m_pendingRun;
 
-    QToolButton *m_viewButton;
-    QToolButton *m_designButton;
-    QWidget *m_viewBar;
-    QWidget *m_designBar2;
     QList<QWidget *> m_runOutputs;
+    QList<QWidget *> m_editors;      // 编辑态只读时不能用的按钮和输入框
+    QList<QWidget *> m_frameButtons; // 外框有同样命令时藏起来的保存、撤销、重做
+    QList<QAction *> m_frameActions;
     QTreeWidget *m_reportTree;
     QListWidget *m_archiveList;
     QLabel *m_listHint;
     QLabel *m_heading;
     QStackedWidget *m_center;
     QTextBrowser *m_archiveView;
+    QTableView *m_archiveTable;
+    QStandardItemModel *m_archiveModel;
     QWidget *m_formulaBar;
     QLabel *m_runSummary;
     QWidget *m_detailColumn;
@@ -248,10 +306,9 @@ private:
     QComboBox *m_periodCombo;
     QComboBox *m_axisCombo;
     QDateEdit *m_runDate;
-    QWidget *m_designGroup;
     QPushButton *m_saveButton;
-    QPushButton *m_runButton;
-    QPushButton *m_timeAxis15mButton;
+    QPushButton *m_saveAsTemplateButton;
+    QPushButton *m_pickButton;
     QLabel *m_sheetHint;
     QTableView *m_table;
     QLabel *m_emptyHint;
@@ -280,7 +337,7 @@ private:
     QLabel *m_runValueLabel;
 };
 
-ReportPage *createReportPage(QWidget *parent, arp::db::Database *db);
+ReportPage *createReportPage(ReportPage::Role role, QWidget *parent, arp::db::Database *db);
 
 } // namespace report
 } // namespace arp

@@ -28,6 +28,10 @@ bool ReportCell::parseCellRef(const QString &ref, int *rowOut, int *colOut)
 
 QString reportTypeTitle(int reportType)
 {
+    // 原报表工具新建时的「日报(时刻)」：15 分钟一行的日报，存成日报 17。
+    if (reportType == kReportTypeDailyLegacy20) {
+        return QObject::tr("日报(时刻)");
+    }
     switch (normalizeReportType(reportType)) {
     case kReportTypeMonthly:
         return QObject::tr("月报");

@@ -18,5 +18,7 @@ bool PortTable::portInfo(qint64 portId, PortInfo *info) const {
     return true;
 }
 
+QList<qint64> PortTable::portIds() const { return m_ports.keys(); }
+
 }  // namespace proto_page
 }  // namespace arp

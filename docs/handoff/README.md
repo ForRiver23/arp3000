@@ -206,6 +206,9 @@
   本站不区分工作站（工作站名只记进 ORIGSTATION）。
 - 2026-11-17：注释与文档同步用 Haiku 5.5 子代理（已写进 CLAUDE.md）。
 - 2026-11-14：系统维护程序 arp_maint 的维护权限按超级用户组（CFGSYSUSERGROUP.SUPERUSERGROUP 非零），不另设权限位。
+- 2026-11-27：**报表的运行态与编辑态分开**：客户端的报表窗口只看、运行、打印、存档，改报表挪到组态工具的「报表组态」
+  （维护角色），同原报表工具的 run-view / run-edit；**编辑态新建报表按模板**（内置日报、月报、年报照原工具 bin/model 的
+  版式；库里的模板一行一个存 REPORTMODEL，版面存 REPORTFILEINFOU 的负 ID）。见 docs/ui/rpt-window.md 第 2、3、9 节。
 
 ## 三、等用户提供或确认
 

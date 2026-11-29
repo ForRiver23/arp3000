@@ -1,5 +1,6 @@
 #include "arp/proto_page/monitor_table_model.h"
 
+#include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_page_ui.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/status_tone.h"
@@ -87,7 +88,12 @@ QVariant MonitorTableModel::data(const QModelIndex &index, int role) const {
     const bool failed = ProtoPageUi::parseFailed(record);
     switch (role) {
         case Qt::DisplayRole:
+            return displayText(index.row(), column);
         case Qt::ToolTipRole:
+            // 端口列悬停写端口挂在哪里（节点、板卡、端口名）。
+            if (column == kColPort && hasPort(record.endpoint.portId)) {
+                return ProtoPageUi::portPlaceText(record.endpoint.portId, m_directory);
+            }
             return displayText(index.row(), column);
         case Qt::ForegroundRole:
             if (column == kColDirection) {

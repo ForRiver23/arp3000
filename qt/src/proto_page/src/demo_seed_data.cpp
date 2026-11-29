@@ -83,15 +83,26 @@ MonitorRecordList buildDemoMonitorRecords() {
     return rows;
 }
 
+/* 演示的组态：一个前置节点，网口板上 ETH1（104）、ETH2（Modbus TCP），串口板上 COM1（103，断开）
+ * 和没启用的 COM2。 */
 std::unique_ptr<PortDirectory> buildDemoPortDirectory() {
     std::unique_ptr<PortTable> table(new PortTable);
-    const char *const names[] = {"1 号口", "2 号口", "3 号口"};
-    const char *const protocols[] = {"IEC104", "Modbus TCP", "IEC103"};
-    for (int i = 0; i < 3; ++i) {
+    const char *const names[] = {"ETH1", "ETH2", "COM1", "COM2"};
+    const char *const protocols[] = {"IEC 104", "Modbus TCP", "IEC 103", "IEC 103"};
+    const char *const boards[] = {"网口板", "串口板"};
+    for (int i = 0; i < 4; ++i) {
         PortInfo info;
         info.name = QString::fromUtf8(names[i]);
         info.protocolName = QString::fromUtf8(protocols[i]);
-        info.link = i == 2 ? PortLink::Down : PortLink::Up;
+        info.usage = QString::fromUtf8("采集");
+        info.node = 1;
+        info.nodeName = QString::fromUtf8("前置机");
+        info.board = i < 2 ? 1 : 2;
+        info.boardName = QString::fromUtf8(boards[info.board - 1]);
+        info.boardOrder = info.board;
+        info.order = i % 2 + 1;
+        info.opened = i != 3;
+        info.link = i == 2 ? PortLink::Down : (i == 3 ? PortLink::Unknown : PortLink::Up);
         if (i == 2) {
             info.downSince = QDateTime::currentDateTime().addSecs(-130);
         }

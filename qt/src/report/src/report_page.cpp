@@ -8,6 +8,8 @@
 #include "arp/report/report_printer.h"
 #include "arp/report/report_run_engine.h"
 #include "arp/report/report_signal_mapper.h"
+#include "arp/report/report_template.h"
+#include "arp/hisstore/query_worker.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/status_tone.h"
@@ -17,8 +19,9 @@
 #include "signal_picker_dialog.h"
 
 #include <QAction>
-#include <QButtonGroup>
+#include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateEdit>
@@ -37,6 +40,7 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPageSetupDialog>
 #include <QPrintDialog>
 #include <QPrintPreviewDialog>
@@ -48,14 +52,20 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStandardItemModel>
 #include <QStringList>
 #include <QTableView>
 #include <QTextBrowser>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextFrame>
+#include <QTextTable>
 #include <QTimeEdit>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QUndoCommand>
 #include <QUndoStack>
+#include <QUuid>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -63,7 +73,7 @@ namespace report {
 
 namespace {
 
-// 用户还没答复的取值（docs/ui/rpt-window.md 第 7 节），集中在这里，答复后只改这里：
+// 用户还没答复的取值（docs/ui/rpt-window.md 第 8 节），集中在这里，答复后只改这里：
 // 换了运行日期不自动运行，点「运行」才运行。
 const bool kRunWhenDateChanges = false;
 
@@ -86,6 +96,92 @@ void showNotice(QWidget *parent, QMessageBox::Icon icon, const QString &title, c
     box.setStandardButtons(QMessageBox::Ok);
     box.setButtonText(QMessageBox::Ok, QObject::tr("确定"));
     box.exec();
+}
+
+/* 本程序复制的一块：剪贴板里放一个记号，记号对得上时贴整块（带信号、时间关联和样式）。 */
+const char kClipMime[] = "application/x-arp-report-cells";
+
+struct CellClip {
+    QByteArray token;
+    ReportDocument block;
+    QPoint origin; // 复制的左上格，x 列、y 行
+};
+
+CellClip &cellClip()
+{
+    static CellClip clip;
+    return clip;
+}
+
+/* 别的程序贴过来的字：一行一个表格行，Tab 分格；= 开头的是公式，能读成数的是数，别的是文字。 */
+bool textBlock(const QString &text, ReportDocument *block)
+{
+    QStringList lines = text.split(QLatin1Char('\n'));
+    while (!lines.isEmpty() && lines.last().trimmed().isEmpty()) {
+        lines.removeLast();
+    }
+    int cols = 0;
+    for (int r = 0; r < lines.size(); ++r) {
+        cols = qMax(cols, lines.at(r).count(QLatin1Char('\t')) + 1);
+    }
+    if (lines.isEmpty()) {
+        return false;
+    }
+    block->resize(lines.size(), cols);
+    for (int r = 0; r < lines.size(); ++r) {
+        QString line = lines.at(r);
+        if (line.endsWith(QLatin1Char('\r'))) {
+            line.chop(1);
+        }
+        const QStringList fields = line.split(QLatin1Char('\t'));
+        for (int c = 0; c < fields.size(); ++c) {
+            ReportCell &cell = block->cellAt(r, c);
+            const QString value = fields.at(c).trimmed();
+            bool number = false;
+            value.toDouble(&number);
+            if (value.startsWith(QLatin1Char('='))) {
+                cell.cellType = kCellTypeFormula;
+                cell.formula = value;
+            } else {
+                cell.cellType = number ? kCellTypeStaticNumber : kCellTypeText;
+                cell.text = value;
+            }
+        }
+    }
+    return true;
+}
+
+bool askConfirm(QWidget *parent, const QString &title, const QString &text, const QString &ok)
+{
+    QMessageBox box(parent);
+    box.setIcon(QMessageBox::Question);
+    box.setWindowTitle(title);
+    box.setText(text);
+    box.setStandardButtons(QMessageBox::Ok | QMessageBox::Cancel);
+    box.setButtonText(QMessageBox::Ok, ok);
+    box.setButtonText(QMessageBox::Cancel, QObject::tr("取消"));
+    return box.exec() == QMessageBox::Ok;
+}
+
+/* 信号关联前列出来的计划，同原报表工具：每列（行）关联哪个信号，太长时中间写省略号。 */
+QString signalPlan(const QRect &area, bool vertical, const QList<HTDAYSTORE> &chosen)
+{
+    const int steps = vertical ? area.height() : area.width();
+    QString plan = vertical ? QObject::tr("将按列依次关联 %1 个信号，每列 %2 个时段：\n")
+                            : QObject::tr("将按行依次关联 %1 个信号，每行 %2 个时段：\n");
+    plan = plan.arg(chosen.size()).arg(steps);
+    for (int k = 0; k < chosen.size(); ++k) {
+        if (k == 12 && chosen.size() > 14) {
+            plan += QStringLiteral("  ……\n");
+            k = chosen.size() - 2;
+            continue;
+        }
+        const QString lane = vertical
+                                 ? QObject::tr("%1 列").arg(ReportCell::colLetter(area.left() + k))
+                                 : QObject::tr("第 %1 行").arg(area.top() + k + 1);
+        plan += QStringLiteral("  %1：%2\n").arg(lane, chosen.at(k).SIGNAME);
+    }
+    return plan + QObject::tr("\n确定关联吗？");
 }
 
 QString askSavePath(QWidget *parent, const QString &title, const QString &filter)
@@ -133,6 +229,31 @@ QWidget *labeledRow(const QString &text, QWidget *field, QLabel **labelOut = nul
     return row;
 }
 
+QDateEdit *dateEdit(QWidget *parent)
+{
+    QDateEdit *edit = new QDateEdit(QDate::currentDate(), parent);
+    edit->setObjectName(QStringLiteral("report.date"));
+    edit->setCalendarPopup(true);
+    return edit;
+}
+
+/* 表格的行高：1.6 倍字高，与告警窗一致。 */
+int rowHeightFor(const QFont &font)
+{
+    return QFontMetrics(font).height() * 8 / 5;
+}
+
+/* 选区的写法：A6:A29，一格时只写一格。 */
+QString areaText(const QRect &area)
+{
+    const QString first = ReportCell::colLetter(area.left()) + QString::number(area.top() + 1);
+    if (area.width() <= 1 && area.height() <= 1) {
+        return first;
+    }
+    return first + QLatin1Char(':') + ReportCell::colLetter(area.right())
+           + QString::number(area.bottom() + 1);
+}
+
 QToolButton *toolButton(const QString &text, ui::IconKind icon, QWidget *parent, const char *name)
 {
     QToolButton *button = new QToolButton(parent);
@@ -169,7 +290,79 @@ QWidget *legendItem(const QColor &color, const QString &text, QWidget *parent)
     return item;
 }
 
+/* 列宽按内容量，限在 8 到 36 个字符宽之间；报表存了显式列宽的列沿用。 */
+void fitColumnWidths(QTableView *view, const QHash<int, int> &savedWidths)
+{
+    const int charWidth = view->fontMetrics().averageCharWidth();
+    view->resizeColumnsToContents();
+    for (int col = 0; col < view->model()->columnCount(); ++col) {
+        const int savedWidth = savedWidths.value(col, 0);
+        view->setColumnWidth(
+            col, savedWidth > 0 ? savedWidth
+                                : qBound(charWidth * 8, view->columnWidth(col), charWidth * 36));
+    }
+}
+
+/* 存档 HTML 里的第一张表；没有表格时为空。 */
+QTextTable *firstTable(const QTextDocument &document)
+{
+    const QList<QTextFrame *> frames = document.rootFrame()->childFrames();
+    for (int i = 0; i < frames.size(); ++i) {
+        if (QTextTable *table = qobject_cast<QTextTable *>(frames.at(i))) {
+            return table;
+        }
+    }
+    return nullptr;
+}
+
+/* 表里一格摆成网格的一项：文字、水平对齐、粗体斜体下划线和字号、字色和底色。 */
+QStandardItem *archiveItem(const QTextTableCell &cell, const QFont &baseFont)
+{
+    QTextCursor cursor = cell.firstCursorPosition();
+    const QTextCharFormat format = cursor.charFormat();
+    // HTML 的 align="right" 解析出来带 AlignAbsolute，去掉，同运行结果的格一样随界面方向。
+    const Qt::Alignment align =
+        cursor.blockFormat().alignment() & (Qt::AlignHorizontal_Mask & ~Qt::AlignAbsolute);
+    cursor.setPosition(cell.lastCursorPosition().position(), QTextCursor::KeepAnchor);
+    // 格里换段是 U+2029；空格写的 &nbsp; 是不断行空格，trimmed 一并去掉。
+    QStandardItem *item = new QStandardItem(
+        cursor.selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n')).trimmed());
+    item->setEditable(false);
+    item->setTextAlignment(align | Qt::AlignVCenter);
+    const bool bold = format.fontWeight() > QFont::Normal;
+    if (bold || format.fontItalic() || format.fontUnderline() || format.fontPointSize() > 0) {
+        QFont font = baseFont;
+        font.setBold(bold);
+        font.setItalic(format.fontItalic());
+        font.setUnderline(format.fontUnderline());
+        if (format.fontPointSize() > 0) {
+            font.setPointSizeF(format.fontPointSize());
+        }
+        item->setFont(font);
+    }
+    if (format.foreground().style() != Qt::NoBrush) {
+        item->setForeground(format.foreground());
+    }
+    if (cell.format().background().style() != Qt::NoBrush) {
+        item->setBackground(cell.format().background());
+    }
+    return item;
+}
+
 } // namespace
+
+/* 一次后台运行：文档副本和周期在界面线程备好，引擎在查询线程里把结果写进副本。 */
+struct ReportPage::PendingRun {
+    PendingRun(const ReportDocument &source, const ReportPeriod &runPeriod)
+        : document(source), period(runPeriod), reportId(source.meta().REPORTID)
+    {
+    }
+
+    ReportDocument document;
+    ReportPeriod period;
+    RunDiagnostics diagnostics;
+    qint64 reportId;
+};
 
 /* 一次设计修改：整份设计内容的前后两份（文档按值保存，开销小）。 */
 class DocumentEditCommand : public QUndoCommand {
@@ -199,27 +392,45 @@ private:
     bool m_first;
 };
 
-ReportPage::ReportPage(QWidget *parent)
+ReportPage::ReportPage(Role role, QWidget *parent)
     : QWidget(parent)
+    , m_role(role)
+    , m_design(role == Role::Designer)
     , m_db(nullptr)
     , m_settings(nullptr)
     , m_modified(false)
     , m_hasRun(false)
     , m_queryStartTime(0, 0)
-    , m_lastRunSpan(0)
-    , m_editMode(false)
+    , m_runSpan(0)
     , m_detailLock(false)
     , m_fittingColumns(false)
-    , m_designAllowed(true)
+    , m_editable(true)
+    , m_isTemplate(false)
+    , m_templateId(0)
     , m_hasTrial(false)
     , m_showingArchive(false)
     , m_undo(new QUndoStack(this))
+    , m_runWorker(new hisstore::QueryWorker(this))
+    , m_runTicket(0)
+    , m_reportTree(nullptr)
+    , m_archiveList(nullptr)
+    , m_listHint(nullptr)
+    , m_formulaBar(nullptr)
+    , m_detailColumn(nullptr)
+    , m_nameEdit(nullptr)
+    , m_periodCombo(nullptr)
+    , m_axisCombo(nullptr)
+    , m_saveButton(nullptr)
+    , m_saveAsTemplateButton(nullptr)
+    , m_pickButton(nullptr)
+    , m_sheetHint(nullptr)
+    , m_contentEdit(nullptr)
 {
     setObjectName(QStringLiteral("ReportPage"));
     m_document = ReportDocument::startingLayout(kReportTypeDaily, tr("新建日报"));
     m_snapshot = m_document;
     m_model.setDocument(&m_document);
-    m_model.setMode(ReportGridModel::RunMode);
+    m_model.setMode(m_design ? ReportGridModel::EditMode : ReportGridModel::RunMode);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
     const int gap = ui::Metrics::gap();
@@ -234,22 +445,42 @@ ReportPage::ReportPage(QWidget *parent)
     topDivider->setPalette(divPalette);
     layout->addWidget(topDivider);
     buildSide();
-    buildDetail();
+    if (m_design) {
+        buildDetail();
+    }
     syncHeader();
-    refreshModeUi();
+    refreshUi();
+    fitRows();
+    connect(m_runWorker, &hisstore::QueryWorker::finished, this, &ReportPage::onRunFinished);
 }
 
 ReportPage::~ReportPage()
 {
 }
 
+ReportPage::Role ReportPage::role() const
+{
+    return m_role;
+}
+
 void ReportPage::buildToolbar()
 {
-    QVBoxLayout *root = static_cast<QVBoxLayout *>(layout());
     QWidget *top = new QWidget(this);
     top->setObjectName(QStringLiteral("ReportToolbar"));
-    QHBoxLayout *bar = row(top);
+    static_cast<QVBoxLayout *>(layout())->addWidget(top);
+    if (m_design) {
+        buildDesignerBars(top);
+    } else {
+        buildViewerBar(top);
+    }
+}
 
+/* 运行态的工具栏：收起清单；前后翻一个周期、日期、今天、时段、运行；打印、导出、存档；刷新清单。
+ * 快捷键同原报表工具的运行程序：F5 运行，Ctrl+P 打印。 */
+void ReportPage::buildViewerBar(QWidget *top)
+{
+    QHBoxLayout *bar = row(top);
+    m_runDate = dateEdit(top);
     // 窗口窄时把左边的报表清单收起来，表格占满。
     QToolButton *sideToggle = new QToolButton(top);
     sideToggle->setObjectName(QStringLiteral("report.sideToggle"));
@@ -257,216 +488,214 @@ void ReportPage::buildToolbar()
     sideToggle->setCheckable(true);
     sideToggle->setChecked(true);
     sideToggle->setToolTip(tr("显示或收起报表清单"));
-    bar->addWidget(sideToggle);
-    connect(sideToggle, &QToolButton::toggled, this, [this](bool shown) {
-        QWidget *side = findChild<QWidget *>(QStringLiteral("ReportSide"));
-        if (side != nullptr) {
-            side->setVisible(shown);
-        }
-    });
-
-    // 查看：前后翻一个周期、日期、今天、运行；打印、导出、存档。
-    m_viewBar = new QWidget(top);
-    QHBoxLayout *view = row(m_viewBar);
-    QToolButton *previous = new QToolButton(m_viewBar);
+    QToolButton *previous = new QToolButton(top);
     previous->setObjectName(QStringLiteral("report.previous"));
     previous->setArrowType(Qt::LeftArrow);
     previous->setToolTip(tr("上一个周期"));
-    m_runDate = new QDateEdit(QDate::currentDate(), m_viewBar);
-    m_runDate->setObjectName(QStringLiteral("report.date"));
-    m_runDate->setCalendarPopup(true);
-    QToolButton *next = new QToolButton(m_viewBar);
+    QToolButton *next = new QToolButton(top);
     next->setObjectName(QStringLiteral("report.next"));
     next->setArrowType(Qt::RightArrow);
     next->setToolTip(tr("下一个周期"));
-    QPushButton *today = new QPushButton(tr("今天"), m_viewBar);
-    QToolButton *queryOptions = new QToolButton(m_viewBar);
+    QPushButton *today = new QPushButton(tr("今天"), top);
+    QToolButton *queryOptions = new QToolButton(top);
     queryOptions->setObjectName(QStringLiteral("report.queryOptions"));
-    queryOptions->setText(tr("选项…"));
-    queryOptions->setToolTip(tr("设置查询起始时间、跨度、整点分钟偏移与极值统计口径"));
-    m_runButton = new ui::CommandButton(tr("运行"), ui::CommandRole::Primary, m_viewBar);
-    m_runButton->setObjectName(QStringLiteral("report.run"));
-    QToolButton *printButton = toolButton(tr("打印"), ui::IconKind::Print, m_viewBar, "report.print");
+    queryOptions->setText(tr("时段…"));
+    queryOptions->setToolTip(tr("查询的起始时分（日报）和时间区段"));
+    QPushButton *run = new ui::CommandButton(tr("运行"), ui::CommandRole::Primary, top);
+    run->setObjectName(QStringLiteral("report.run"));
+    run->setToolTip(tr("运行所选周期（F5）"));
+    QToolButton *printButton = toolButton(tr("打印"), ui::IconKind::Print, top, "report.print");
+    printButton->setToolTip(tr("打印（Ctrl+P）"));
     printButton->setPopupMode(QToolButton::InstantPopup);
     QMenu *printMenu = new QMenu(printButton);
     printMenu->addAction(tr("打印预览…"), this, SLOT(onPrintPreview()));
     printMenu->addAction(tr("打印…"), this, SLOT(onPrintClicked()));
     printMenu->addAction(tr("页面设置…"), this, SLOT(onPageSetup()));
-    printMenu->addSeparator();
-    printMenu->addAction(tr("份数与自动打印…"), this, SLOT(onPrintSettings()));
     printButton->setMenu(printMenu);
-    QToolButton *exportButton = toolButton(tr("导出"), ui::IconKind::Export, m_viewBar, "ReportExport");
+    QToolButton *exportButton = toolButton(tr("导出"), ui::IconKind::Export, top, "ReportExport");
     exportButton->setPopupMode(QToolButton::InstantPopup);
     QMenu *exportMenu = new QMenu(exportButton);
     exportMenu->addAction(tr("CSV…"), this, SLOT(onExportCsv()));
     exportMenu->addAction(tr("HTML…"), this, SLOT(onExportHtml()));
     exportMenu->addAction(tr("PDF…"), this, SLOT(onExportPdf()));
     exportButton->setMenu(exportMenu);
-    QToolButton *archiveButton = toolButton(tr("存档"), ui::IconKind::Save, m_viewBar, "report.archive");
+    QToolButton *archiveButton = toolButton(tr("存档"), ui::IconKind::Save, top, "report.archive");
     archiveButton->setToolTip(tr("把这次运行的结果存档，以后可以在左边的存档里打开"));
-    view->addWidget(previous);
-    view->addWidget(m_runDate);
-    view->addWidget(next);
-    view->addWidget(today);
-    view->addWidget(queryOptions);
-    view->addWidget(m_runButton);
-    view->addSpacing(ui::Metrics::gap() * 3);
-    view->addWidget(printButton);
-    view->addWidget(exportButton);
-    view->addWidget(archiveButton);
-    m_runOutputs << printButton << exportButton << archiveButton;
-
-    // 设计：新建、保存、另存为、删除，名称、周期、时间轴。
-    m_designGroup = new QWidget(top);
-    QHBoxLayout *design = row(m_designGroup);
-    QToolButton *newButton = toolButton(tr("新建"), ui::IconKind::New, m_designGroup, "report.new");
-    newButton->setPopupMode(QToolButton::InstantPopup);
-    QMenu *newMenu = new QMenu(newButton);
-    const int types[] = {kReportTypeDaily, kReportTypeMonthly, kReportTypeYearly};
-    for (int i = 0; i < 3; ++i) {
-        QAction *action = newMenu->addAction(reportTypeTitle(types[i]), this, SLOT(onNewTriggered()));
-        action->setData(types[i]);
-    }
-    newButton->setMenu(newMenu);
-    m_saveButton = new ui::CommandButton(tr("保存"), ui::CommandRole::Primary, m_designGroup);
-    m_saveButton->setObjectName(QStringLiteral("report.save"));
-    QToolButton *saveAsButton = toolButton(tr("另存为"), ui::IconKind::Save, m_designGroup, "report.saveAs");
-    QToolButton *deleteButton = toolButton(tr("删除"), ui::IconKind::Delete, m_designGroup, "report.delete");
-    m_nameEdit = new QLineEdit(m_designGroup);
-    m_nameEdit->setObjectName(QStringLiteral("report.name"));
-    m_nameEdit->setPlaceholderText(tr("报表名称"));
-    m_periodCombo = new QComboBox(m_designGroup);
-    for (int i = 0; i < 3; ++i) {
-        m_periodCombo->addItem(reportTypeTitle(types[i]), types[i]);
-    }
-    m_periodCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    m_axisCombo = new QComboBox(m_designGroup);
-    m_axisCombo->addItem(tr("横向"), kTimeAxisHorizontal);
-    m_axisCombo->addItem(tr("纵向"), kTimeAxisVertical);
-    m_axisCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    design->addWidget(newButton);
-    design->addWidget(m_saveButton);
-    design->addWidget(saveAsButton);
-    design->addWidget(deleteButton);
-    design->addSpacing(ui::Metrics::gap() * 3);
-    design->addWidget(new QLabel(tr("名称"), m_designGroup));
-    design->addWidget(m_nameEdit, 1);
-    design->addWidget(new QLabel(tr("周期"), m_designGroup));
-    design->addWidget(m_periodCombo);
-    design->addWidget(new QLabel(tr("时间轴"), m_designGroup));
-    design->addWidget(m_axisCombo);
-
-    // 右端：查看、设计两态切换和刷新清单。
-    m_viewButton = new QToolButton(top);
-    m_viewButton->setObjectName(QStringLiteral("report.view"));
-    m_viewButton->setText(tr("查看"));
-    m_viewButton->setCheckable(true);
-    m_designButton = new QToolButton(top);
-    m_designButton->setObjectName(QStringLiteral("report.design"));
-    m_designButton->setText(tr("设计"));
-    m_designButton->setCheckable(true);
-    QButtonGroup *modes = new QButtonGroup(this);
-    modes->setExclusive(true);
-    modes->addButton(m_viewButton);
-    modes->addButton(m_designButton);
     QToolButton *reload = new QToolButton(top);
     reload->setObjectName(QStringLiteral("report.reload"));
     reload->setIcon(ui::Icons::icon(ui::IconKind::Reload));
     reload->setToolTip(tr("刷新清单"));
-    bar->addWidget(m_viewBar);
-    bar->addWidget(m_designGroup, 1);
-    bar->addStretch(0);
-    bar->addWidget(m_viewButton);
-    bar->addWidget(m_designButton);
+    bar->addWidget(sideToggle);
+    bar->addWidget(previous);
+    bar->addWidget(m_runDate);
+    bar->addWidget(next);
+    bar->addWidget(today);
+    bar->addWidget(queryOptions);
+    bar->addWidget(run);
+    bar->addSpacing(ui::Metrics::gap() * 3);
+    bar->addWidget(printButton);
+    bar->addWidget(exportButton);
+    bar->addWidget(archiveButton);
+    bar->addStretch(1);
     bar->addWidget(reload);
-    root->addWidget(top);
+    m_runOutputs << printButton << exportButton << archiveButton;
 
-    // 设计的第二行：撤销、重做，铺信号、设时间轴，运行试算。
-    m_designBar2 = new QWidget(this);
-    QHBoxLayout *second = row(m_designBar2);
-    QAction *undo = m_undo->createUndoAction(this, tr("撤销"));
-    QAction *redo = m_undo->createRedoAction(this, tr("重做"));
-    undo->setIcon(ui::Icons::icon(ui::IconKind::Undo));
-    redo->setIcon(ui::Icons::icon(ui::IconKind::Redo));
-    undo->setShortcut(QKeySequence::Undo);
-    undo->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    redo->setShortcut(QKeySequence::Redo);
-    redo->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    QShortcut *saveShortcut = new QShortcut(QKeySequence::Save, this);
-    saveShortcut->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(saveShortcut, &QShortcut::activated, this, [this]() {
-        if (m_editMode && m_saveButton != nullptr && m_saveButton->isEnabled()) {
-            m_saveButton->click();
+    QShortcut *runShortcut = new QShortcut(QKeySequence(Qt::Key_F5), this);
+    runShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(runShortcut, &QShortcut::activated, this, &ReportPage::onRunClicked);
+    QShortcut *printShortcut = new QShortcut(QKeySequence::Print, this);
+    printShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(printShortcut, &QShortcut::activated, this, [this]() {
+        if (!m_showingArchive) {
+            onPrintClicked();
         }
     });
-    QToolButton *undoButton = new QToolButton(m_designBar2);
-    undoButton->setObjectName(QStringLiteral("report.undo"));
-    undoButton->setDefaultAction(undo);
-    undoButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    QToolButton *redoButton = new QToolButton(m_designBar2);
-    redoButton->setObjectName(QStringLiteral("report.redo"));
-    redoButton->setDefaultAction(redo);
-    redoButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    QPushButton *pickButton = new QPushButton(tr("铺信号…"), m_designBar2);
-    pickButton->setObjectName(QStringLiteral("report.pickSignals"));
-    pickButton->setToolTip(tr("先在表格里选一块区域"));
-    QPushButton *timeButton = new QPushButton(tr("设为时间轴"), m_designBar2);
-    timeButton->setObjectName(QStringLiteral("report.timeAxis"));
-    timeButton->setToolTip(tr("把选区的第一列（纵向）或第一行（横向）设成时段"));
-    m_timeAxis15mButton = new QPushButton(tr("15分钟轴"), m_designBar2);
-    m_timeAxis15mButton->setObjectName(QStringLiteral("report.timeAxis15m"));
-    m_timeAxis15mButton->setToolTip(tr("仅日报可用：按 15 分钟步长设置时间轴（OFFSETTIME >= 100）"));
-    QPushButton *mergeButton = new QPushButton(tr("合并"), m_designBar2);
-    mergeButton->setObjectName(QStringLiteral("report.merge"));
-    QPushButton *unmergeButton = new QPushButton(tr("拆分"), m_designBar2);
-    unmergeButton->setObjectName(QStringLiteral("report.unmerge"));
-    QPushButton *clearButton = new QPushButton(tr("清空"), m_designBar2);
-    clearButton->setObjectName(QStringLiteral("report.clearCells"));
-    clearButton->setToolTip(tr("清空选区内的信号绑定、时间单元格、公式与文字"));
-    QPushButton *trialButton = new QPushButton(tr("运行试算"), m_designBar2);
-    trialButton->setObjectName(QStringLiteral("report.trial"));
-    trialButton->setToolTip(tr("按运行日期算一遍，结果显示在右边的属性里"));
-    second->addWidget(undoButton);
-    second->addWidget(redoButton);
-    second->addSpacing(ui::Metrics::gap() * 2);
-    second->addWidget(pickButton);
-    second->addWidget(timeButton);
-    second->addWidget(m_timeAxis15mButton);
-    second->addSpacing(ui::Metrics::gap() * 2);
-    second->addWidget(mergeButton);
-    second->addWidget(unmergeButton);
-    second->addWidget(clearButton);
-    second->addSpacing(ui::Metrics::gap() * 2);
-    second->addWidget(trialButton);
-    second->addStretch(1);
-    root->addWidget(m_designBar2);
-
+    connect(sideToggle, &QToolButton::toggled, this, [this](bool shown) {
+        QWidget *side = findChild<QWidget *>(QStringLiteral("ReportSide"));
+        if (side != nullptr) {
+            side->setVisible(shown);
+        }
+    });
     connect(previous, &QToolButton::clicked, this, [this]() { stepPeriod(-1); });
     connect(next, &QToolButton::clicked, this, [this]() { stepPeriod(1); });
     connect(today, &QPushButton::clicked, this, [this]() { setRunDate(QDate::currentDate()); });
     connect(queryOptions, &QToolButton::clicked, this, &ReportPage::onQueryOptionsClicked);
     connect(m_runDate, &QDateEdit::dateChanged, this, [this]() {
-        if (kRunWhenDateChanges && !m_editMode) {
+        if (kRunWhenDateChanges) {
             onRunClicked();
         }
     });
+    connect(run, SIGNAL(clicked()), this, SLOT(onRunClicked()));
     connect(archiveButton, &QToolButton::clicked, this, &ReportPage::onArchiveClicked);
-    connect(m_viewButton, &QToolButton::clicked, this, &ReportPage::setRunMode);
-    connect(m_designButton, &QToolButton::clicked, this, &ReportPage::setEditMode);
     connect(reload, &QToolButton::clicked, this, &ReportPage::onRefreshList);
+}
+
+/*
+ * 编辑态的两行工具栏。第一行：保存、另存为、另存为模板，名称、周期、时间轴，报表设置；第二行：
+ * 撤销、重做，信号关联、时间关联、清除关联、查询时段格，合并、拆分，试算日期与运行试算。
+ * 几个关联的叫法同原报表工具的编辑程序。保存、撤销、重做的快捷键挂在整页上（Ctrl+S、Ctrl+Z、
+ * Ctrl+Y），挂进组态工具时交给外框（setFrameCommands）。
+ */
+void ReportPage::buildDesignerBars(QWidget *top)
+{
+    QHBoxLayout *design = row(top);
+    m_saveButton = new ui::CommandButton(tr("保存"), ui::CommandRole::Primary, top);
+    m_saveButton->setObjectName(QStringLiteral("report.save"));
+    QToolButton *saveAsButton = toolButton(tr("另存为"), ui::IconKind::Save, top, "report.saveAs");
+    m_saveAsTemplateButton = new QPushButton(tr("另存为模板…"), top);
+    m_saveAsTemplateButton->setObjectName(QStringLiteral("report.saveAsTemplate"));
+    m_saveAsTemplateButton->setToolTip(tr("把这张报表的版面存成模板，不带信号关联"));
+    m_nameEdit = new QLineEdit(top);
+    m_nameEdit->setObjectName(QStringLiteral("report.name"));
+    m_nameEdit->setPlaceholderText(tr("报表名称"));
+    m_periodCombo = new QComboBox(top);
+    const int types[] = {kReportTypeDaily, kReportTypeMonthly, kReportTypeYearly};
+    for (int i = 0; i < 3; ++i) {
+        m_periodCombo->addItem(reportTypeTitle(types[i]), types[i]);
+    }
+    m_periodCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_axisCombo = new QComboBox(top);
+    m_axisCombo->addItem(tr("横向"), kTimeAxisHorizontal);
+    m_axisCombo->addItem(tr("纵向"), kTimeAxisVertical);
+    m_axisCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    QPushButton *settingsButton = new QPushButton(tr("报表设置…"), top);
+    settingsButton->setObjectName(QStringLiteral("report.settings"));
+    settingsButton->setToolTip(tr("行数与列数、统计口径、整点分钟偏移、打印份数与自动打印"));
+    design->addWidget(m_saveButton);
+    design->addWidget(saveAsButton);
+    design->addWidget(m_saveAsTemplateButton);
+    design->addSpacing(ui::Metrics::gap() * 3);
+    design->addWidget(new QLabel(tr("名称"), top));
+    design->addWidget(m_nameEdit, 1);
+    design->addWidget(new QLabel(tr("周期"), top));
+    design->addWidget(m_periodCombo);
+    design->addWidget(new QLabel(tr("时间轴"), top));
+    design->addWidget(m_axisCombo);
+    design->addWidget(settingsButton);
+
+    QWidget *second = new QWidget(this);
+    second->setObjectName(QStringLiteral("ReportDesignBar"));
+    QHBoxLayout *edits = row(second);
+    QAction *saveAction = new QAction(tr("保存"), this);
+    saveAction->setShortcut(QKeySequence::Save);
+    QAction *undo = m_undo->createUndoAction(this, tr("撤销"));
+    QAction *redo = m_undo->createRedoAction(this, tr("重做"));
+    undo->setIcon(ui::Icons::icon(ui::IconKind::Undo));
+    redo->setIcon(ui::Icons::icon(ui::IconKind::Redo));
+    undo->setShortcut(QKeySequence::Undo);
+    redo->setShortcut(QKeySequence::Redo);
+    m_frameActions << saveAction << undo << redo;
+    for (int i = 0; i < m_frameActions.size(); ++i) {
+        m_frameActions.at(i)->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        addAction(m_frameActions.at(i));
+    }
+    QToolButton *undoButton = new QToolButton(second);
+    undoButton->setObjectName(QStringLiteral("report.undo"));
+    undoButton->setDefaultAction(undo);
+    undoButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    QToolButton *redoButton = new QToolButton(second);
+    redoButton->setObjectName(QStringLiteral("report.redo"));
+    redoButton->setDefaultAction(redo);
+    redoButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_frameButtons << m_saveButton << undoButton << redoButton;
+    m_pickButton = new QPushButton(tr("信号关联…"), second);
+    m_pickButton->setObjectName(QStringLiteral("report.pickSignals"));
+    m_pickButton->setToolTip(tr("先在表格里选一块区域，再选信号和统计类别"));
+    QPushButton *timeButton = new QPushButton(tr("时间关联…"), second);
+    timeButton->setObjectName(QStringLiteral("report.timeAxis"));
+    timeButton->setToolTip(tr("把选区的第一列（纵向）或第一行（横向）设成时段"));
+    QPushButton *clearButton = new QPushButton(tr("清除关联"), second);
+    clearButton->setObjectName(QStringLiteral("report.clearCells"));
+    clearButton->setToolTip(tr("清除选区里的信号关联、时间关联、公式和文字"));
+    QPushButton *queryCellButton = new QPushButton(tr("查询时段格"), second);
+    queryCellButton->setObjectName(QStringLiteral("report.queryCell"));
+    queryCellButton->setToolTip(tr("运行时在当前格写查询的起止时间；再点一次取消"));
+    QPushButton *mergeButton = new QPushButton(tr("合并"), second);
+    mergeButton->setObjectName(QStringLiteral("report.merge"));
+    QPushButton *unmergeButton = new QPushButton(tr("拆分"), second);
+    unmergeButton->setObjectName(QStringLiteral("report.unmerge"));
+    m_runDate = dateEdit(second);
+    m_runDate->setToolTip(tr("试算的日期"));
+    QPushButton *trialButton = new QPushButton(tr("运行试算"), second);
+    trialButton->setObjectName(QStringLiteral("report.trial"));
+    trialButton->setToolTip(tr("按左边的日期算一遍，结果显示在右边的属性里"));
+    edits->addWidget(undoButton);
+    edits->addWidget(redoButton);
+    edits->addSpacing(ui::Metrics::gap() * 2);
+    edits->addWidget(m_pickButton);
+    edits->addWidget(timeButton);
+    edits->addWidget(clearButton);
+    edits->addWidget(queryCellButton);
+    edits->addSpacing(ui::Metrics::gap() * 2);
+    edits->addWidget(mergeButton);
+    edits->addWidget(unmergeButton);
+    edits->addSpacing(ui::Metrics::gap() * 2);
+    edits->addWidget(m_runDate);
+    edits->addWidget(trialButton);
+    edits->addStretch(1);
+    static_cast<QVBoxLayout *>(layout())->addWidget(second);
+    m_editors << m_saveButton << saveAsButton << m_nameEdit << m_periodCombo << m_axisCombo
+              << settingsButton << timeButton << clearButton << queryCellButton << mergeButton
+              << unmergeButton;
+
+    connect(saveAction, &QAction::triggered, this, [this]() {
+        if (m_editable) {
+            onSaveClicked();
+        }
+    });
     connect(m_nameEdit, SIGNAL(editingFinished()), this, SLOT(onNameEdited()));
     connect(m_periodCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onPeriodTypeChanged(int)));
     connect(m_axisCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onTimeAxisChanged(int)));
-    connect(m_runButton, SIGNAL(clicked()), this, SLOT(onRunClicked()));
     connect(m_saveButton, SIGNAL(clicked()), this, SLOT(onSaveClicked()));
     connect(saveAsButton, SIGNAL(clicked()), this, SLOT(onSaveAsClicked()));
-    connect(deleteButton, SIGNAL(clicked()), this, SLOT(onDeleteClicked()));
-    connect(pickButton, SIGNAL(clicked()), this, SLOT(onPickSignals()));
-    connect(timeButton, SIGNAL(clicked()), this, SLOT(onFillTimeAxis()));
-    connect(m_timeAxis15mButton, SIGNAL(clicked()), this, SLOT(onFillTimeAxis15Min()));
+    connect(m_saveAsTemplateButton, SIGNAL(clicked()), this, SLOT(onSaveAsTemplateClicked()));
+    connect(settingsButton, SIGNAL(clicked()), this, SLOT(onReportSettingsClicked()));
+    connect(m_pickButton, SIGNAL(clicked()), this, SLOT(onPickSignals()));
+    connect(timeButton, SIGNAL(clicked()), this, SLOT(onTimeAssociation()));
+    connect(clearButton, SIGNAL(clicked()), this, SLOT(onClearBindings()));
+    connect(queryCellButton, SIGNAL(clicked()), this, SLOT(onQueryRangeCell()));
     connect(mergeButton, SIGNAL(clicked()), this, SLOT(onMergeCells()));
     connect(unmergeButton, SIGNAL(clicked()), this, SLOT(onUnmergeCells()));
-    connect(clearButton, SIGNAL(clicked()), this, SLOT(onClearBindings()));
     connect(trialButton, &QPushButton::clicked, this, [this]() {
         QString error;
         if (!trialRun(&error) && !error.isEmpty()) {
@@ -478,32 +707,59 @@ void ReportPage::buildToolbar()
 void ReportPage::buildSide()
 {
     const int gap = ui::Metrics::gap();
-    QWidget *sideBody = new QWidget(this);
-    sideBody->setObjectName(QStringLiteral("ReportSideBody"));
-    QVBoxLayout *sideLayout = new QVBoxLayout(sideBody);
-    sideLayout->setContentsMargins(0, 0, gap, 0);
-    sideLayout->setSpacing(gap);
-    QLineEdit *search = new QLineEdit(sideBody);
-    search->setObjectName(QStringLiteral("report.search"));
-    search->setPlaceholderText(tr("搜索报表"));
-    search->setClearButtonEnabled(true);
-    sideLayout->addWidget(search);
-    m_listHint = new QLabel(tr("没有连接配置库。"), sideBody);
-    ui::TextRoles::apply(m_listHint, ui::TextRole::Hint);
-    m_listHint->setWordWrap(true);
-    sideLayout->addWidget(m_listHint);
-    m_reportTree = new QTreeWidget(sideBody);
-    m_reportTree->setObjectName(QStringLiteral("ReportNav"));
-    m_reportTree->setHeaderHidden(true);
-    m_reportTree->setRootIsDecorated(true);
-    sideLayout->addWidget(m_reportTree, 3);
-    sideLayout->addSpacing(gap);
-    QLabel *archiveTitle = new QLabel(tr("存档"), sideBody);
-    ui::TextRoles::apply(archiveTitle, ui::TextRole::Title);
-    sideLayout->addWidget(archiveTitle);
-    m_archiveList = new QListWidget(sideBody);
-    m_archiveList->setObjectName(QStringLiteral("report.archives"));
-    sideLayout->addWidget(m_archiveList, 2);
+    QSplitter *split = new QSplitter(Qt::Horizontal, this);
+    split->setObjectName(QStringLiteral("ReportSplit"));
+    split->setChildrenCollapsible(false);
+    static_cast<QVBoxLayout *>(layout())->addWidget(split, 1);
+    // 运行态左边是报表清单和存档；编辑态的清单在组态工具的导航里。
+    if (!m_design) {
+        QWidget *sideBody = new QWidget(this);
+        sideBody->setObjectName(QStringLiteral("ReportSideBody"));
+        QVBoxLayout *sideLayout = new QVBoxLayout(sideBody);
+        sideLayout->setContentsMargins(0, 0, gap, 0);
+        sideLayout->setSpacing(gap);
+        QLineEdit *search = new QLineEdit(sideBody);
+        search->setObjectName(QStringLiteral("report.search"));
+        search->setPlaceholderText(tr("搜索报表"));
+        search->setClearButtonEnabled(true);
+        sideLayout->addWidget(search);
+        m_listHint = new QLabel(tr("没有连接配置库。"), sideBody);
+        ui::TextRoles::apply(m_listHint, ui::TextRole::Hint);
+        m_listHint->setWordWrap(true);
+        sideLayout->addWidget(m_listHint);
+        m_reportTree = new QTreeWidget(sideBody);
+        m_reportTree->setObjectName(QStringLiteral("ReportNav"));
+        m_reportTree->setHeaderHidden(true);
+        m_reportTree->setRootIsDecorated(true);
+        sideLayout->addWidget(m_reportTree, 3);
+        sideLayout->addSpacing(gap);
+        QLabel *archiveTitle = new QLabel(tr("存档"), sideBody);
+        ui::TextRoles::apply(archiveTitle, ui::TextRole::Title);
+        sideLayout->addWidget(archiveTitle);
+        m_archiveList = new QListWidget(sideBody);
+        m_archiveList->setObjectName(QStringLiteral("report.archives"));
+        m_archiveList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        m_archiveList->setTextElideMode(Qt::ElideRight);
+        sideLayout->addWidget(m_archiveList, 2);
+        split->addWidget(makeColumn(sideBody, QStringLiteral("ReportSide")));
+        connect(search, &QLineEdit::textChanged, this, &ReportPage::filterReports);
+        connect(m_reportTree, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) {
+            if (!item->data(0, kReportIdRole).isNull()) {
+                onReportActivated(item->data(0, kReportIdRole).toLongLong());
+            }
+        });
+        connect(m_reportTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item) {
+            if (!item->data(0, kReportIdRole).isNull()) {
+                onReportActivated(item->data(0, kReportIdRole).toLongLong());
+            }
+        });
+        connect(m_archiveList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+            QString error;
+            if (!openArchive(item->data(kReportIdRole).toLongLong(), &error)) {
+                showNotice(this, QMessageBox::Warning, tr("存档"), error);
+            }
+        });
+    }
 
     QWidget *center = new QWidget(this);
     QVBoxLayout *centerLayout = new QVBoxLayout(center);
@@ -517,79 +773,96 @@ void ReportPage::buildSide()
     headingFont.setPointSizeF(headingFont.pointSizeF() * 1.25);
     m_heading->setFont(headingFont);
     centerLayout->addWidget(m_heading);
-    m_formulaBar = new QWidget(center);
-    QHBoxLayout *formula = row(m_formulaBar);
-    QLabel *fx = new QLabel(tr("fx"), m_formulaBar);
-    ui::TextRoles::apply(fx, ui::TextRole::Title);
-    m_contentEdit = new QLineEdit(m_formulaBar);
-    m_contentEdit->setObjectName(QStringLiteral("report.formula"));
-    m_contentEdit->setPlaceholderText(contentHint());
-    formula->addWidget(fx);
-    formula->addWidget(m_contentEdit, 1);
-    centerLayout->addWidget(m_formulaBar);
-    m_sheetHint = new QLabel(tr("空表。输入文字，以 = 开头写公式；选一块区域后铺信号或设为时间轴。"), center);
-    ui::TextRoles::apply(m_sheetHint, ui::TextRole::Hint);
-    m_sheetHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    centerLayout->addWidget(m_sheetHint);
+    if (m_design) {
+        m_formulaBar = new QWidget(center);
+        QHBoxLayout *formula = row(m_formulaBar);
+        QLabel *fx = new QLabel(tr("fx"), m_formulaBar);
+        ui::TextRoles::apply(fx, ui::TextRole::Title);
+        m_contentEdit = new QLineEdit(m_formulaBar);
+        m_contentEdit->setObjectName(QStringLiteral("report.formula"));
+        m_contentEdit->setPlaceholderText(contentHint());
+        formula->addWidget(fx);
+        formula->addWidget(m_contentEdit, 1);
+        centerLayout->addWidget(m_formulaBar);
+        m_sheetHint = new QLabel(
+            tr("空表。输入文字，以 = 开头写公式；选一块区域后做信号关联或时间关联。"), center);
+        ui::TextRoles::apply(m_sheetHint, ui::TextRole::Hint);
+        m_sheetHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        centerLayout->addWidget(m_sheetHint);
+        connect(m_contentEdit, SIGNAL(returnPressed()), this, SLOT(onContentEdited()));
+    }
     m_center = new QStackedWidget(center);
     m_table = new QTableView(m_center);
     m_table->setObjectName(QStringLiteral("ReportTable"));
     m_table->setModel(&m_model);
+    if (m_design) {
+        // 同原报表工具的 F1J 表格：右键剪切、复制、粘贴，插入、删除行列。
+        m_table->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(m_table, &QWidget::customContextMenuRequested, this, &ReportPage::onTableMenu);
+        const QKeySequence::StandardKey keys[] = {QKeySequence::Cut, QKeySequence::Copy,
+                                                  QKeySequence::Paste};
+        for (int i = 0; i < 3; ++i) {
+            QShortcut *shortcut = new QShortcut(QKeySequence(keys[i]), m_table);
+            shortcut->setContext(Qt::WidgetShortcut);
+            connect(shortcut, &QShortcut::activated, this, [this, i]() {
+                const QRect area = selectedArea();
+                if (i == 1) {
+                    copyCells(area);
+                } else if (i == 0) {
+                    cutCells(area);
+                } else if (area.isValid()) {
+                    pasteCells(area.top(), area.left());
+                }
+            });
+        }
+    }
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     m_table->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
-    // 行高 1.6 倍字高，与告警窗一致。
     m_table->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    m_table->verticalHeader()->setDefaultSectionSize(m_table->fontMetrics().height() * 8 / 5);
+    m_table->verticalHeader()->setDefaultSectionSize(rowHeightFor(m_table->font()));
+    // 存档按格摆回同样的网格（只读，行号列号都在）；存档里没有表格时退回原样显示 HTML。
+    m_archiveModel = new QStandardItemModel(this);
+    m_archiveTable = new QTableView(m_center);
+    m_archiveTable->setObjectName(QStringLiteral("report.archiveTable"));
+    m_archiveTable->setModel(m_archiveModel);
+    m_archiveTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_archiveTable->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+    m_archiveTable->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    m_archiveTable->verticalHeader()->setDefaultSectionSize(
+        m_table->verticalHeader()->defaultSectionSize());
     m_archiveView = new QTextBrowser(m_center);
     m_archiveView->setObjectName(QStringLiteral("report.archiveView"));
     m_center->addWidget(m_table);
+    m_center->addWidget(m_archiveTable);
     m_center->addWidget(m_archiveView);
     centerLayout->addWidget(m_center, 1);
     m_runSummary = new QLabel(center);
     m_runSummary->setObjectName(QStringLiteral("report.summary"));
     m_runSummary->setWordWrap(true);
+    m_runSummary->setVisible(!m_design);
     ui::TextRoles::apply(m_runSummary, ui::TextRole::Hint);
     centerLayout->addWidget(m_runSummary);
-
-    QSplitter *split = new QSplitter(Qt::Horizontal, this);
-    split->setObjectName(QStringLiteral("ReportSplit"));
-    split->setChildrenCollapsible(false);
-    split->addWidget(makeColumn(sideBody, QStringLiteral("ReportSide")));
     split->addWidget(center);
-    split->setStretchFactor(0, 0);
-    split->setStretchFactor(1, 1);
-    static_cast<QVBoxLayout *>(layout())->addWidget(split, 1);
+    split->setStretchFactor(split->indexOf(center), 1);
+    if (!m_design) {
+        split->setStretchFactor(0, 0);
+        const int charWidth = QFontMetrics(font()).averageCharWidth();
+        split->setSizes(QList<int>() << charWidth * 30 << charWidth * 100);
+    }
 
-    connect(search, &QLineEdit::textChanged, this, &ReportPage::filterReports);
-    connect(m_reportTree, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) {
-        if (!item->data(0, kReportIdRole).isNull()) {
-            onReportActivated(item->data(0, kReportIdRole).toLongLong());
-        }
-    });
-    connect(m_reportTree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item) {
-        if (!item->data(0, kReportIdRole).isNull()) {
-            onReportActivated(item->data(0, kReportIdRole).toLongLong());
-        }
-    });
-    connect(m_archiveList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-        QString error;
-        if (!openArchive(item->data(kReportIdRole).toLongLong(), &error)) {
-            showNotice(this, QMessageBox::Warning, tr("存档"), error);
-        }
-    });
-    connect(m_contentEdit, SIGNAL(returnPressed()), this, SLOT(onContentEdited()));
     connect(m_table->selectionModel(), SIGNAL(currentChanged(QModelIndex,QModelIndex)), this,
             SLOT(onCurrentCellChanged()));
     connect(m_table->selectionModel(), SIGNAL(selectionChanged(QItemSelection,QItemSelection)), this,
             SLOT(onCurrentCellChanged()));
     connect(&m_model, SIGNAL(cellEdited(int,int)), this, SLOT(onCellEdited()));
-    connect(m_table->horizontalHeader(), &QHeaderView::sectionResized, this,
-            [this](int logicalIndex, int, int newSize) {
-                if (m_editMode && !m_fittingColumns && logicalIndex >= 0 && newSize > 0) {
-                    m_document.columnWidths().insert(logicalIndex, newSize);
-                    setModified(true);
-                }
-            });
+    connect(
+        m_table->horizontalHeader(), &QHeaderView::sectionResized, this,
+        [this](int logicalIndex, int, int newSize) {
+            if (m_design && m_editable && !m_fittingColumns && logicalIndex >= 0 && newSize > 0) {
+                m_document.columnWidths().insert(logicalIndex, newSize);
+                setModified(true);
+            }
+        });
 }
 
 void ReportPage::buildDetail()
@@ -705,10 +978,9 @@ void ReportPage::buildDetail()
     QScrollArea *column = makeColumn(detailBody, QStringLiteral("ReportDetail"));
     m_detailColumn = column;
     split->addWidget(column);
-    split->setStretchFactor(2, 0);
-    const QFontMetrics metrics(font());
-    split->setSizes(QList<int>() << metrics.averageCharWidth() * 30 << metrics.averageCharWidth() * 100
-                                 << metrics.averageCharWidth() * 32);
+    split->setStretchFactor(1, 0);
+    const int charWidth = QFontMetrics(font()).averageCharWidth();
+    split->setSizes(QList<int>() << charWidth * 100 << charWidth * 32);
 
     connect(m_typeCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onTypeChanged(int)));
     connect(m_valueTypeCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onValueTypeChanged(int)));
@@ -724,10 +996,14 @@ void ReportPage::buildDetail()
 
 void ReportPage::setDatabase(arp::db::Database *db)
 {
+    cancelRun();
     m_db = db;
-    QString error;
-    refreshReportList(&error);
-    refreshArchives();
+    m_runWorker->useDatabase(db);
+    if (!m_design) {
+        QString error;
+        refreshReportList(&error);
+        refreshArchives();
+    }
 }
 
 ReportDocument *ReportPage::document()
@@ -755,15 +1031,49 @@ bool ReportPage::isModified() const
     return m_modified;
 }
 
-bool ReportPage::isEditMode() const
+bool ReportPage::isTemplate() const
 {
-    return m_editMode;
+    return m_isTemplate;
+}
+
+qint64 ReportPage::templateId() const
+{
+    return m_templateId;
+}
+
+void ReportPage::setEditable(bool editable)
+{
+    m_editable = editable;
+    refreshUi();
+}
+
+bool ReportPage::isEditable() const
+{
+    return m_design && m_editable;
+}
+
+void ReportPage::setFrameCommands(bool frame)
+{
+    // 与 buildDesignerBars 里 m_frameActions 的次序一致：保存、撤销、重做。
+    const QKeySequence::StandardKey keys[] = {QKeySequence::Save, QKeySequence::Undo,
+                                              QKeySequence::Redo};
+    for (int i = 0; i < m_frameActions.size(); ++i) {
+        m_frameActions.at(i)->setShortcut(frame ? QKeySequence() : QKeySequence(keys[i]));
+    }
+    for (int i = 0; i < m_frameButtons.size(); ++i) {
+        m_frameButtons.at(i)->setVisible(!frame);
+    }
+}
+
+QWidget *ReportPage::propertyPanel() const
+{
+    return m_detailColumn;
 }
 
 QString ReportPage::pageTitle() const
 {
     const QString name = m_document.meta().REPORTNAME.isEmpty() ? tr("未命名报表") : m_document.meta().REPORTNAME;
-    return m_modified ? name + QLatin1Char('*') : name;
+    return m_isTemplate ? tr("%1（模板）").arg(name) : name;
 }
 
 void ReportPage::setModified(bool modified)
@@ -792,13 +1102,15 @@ void ReportPage::restoreDocument(const ReportDocument &document)
     m_hasTrial = false;
     m_model.reload();
     syncTableSpans();
+    fitRows();
     syncHeader();
     setModified(true);
-    refreshModeUi();
+    refreshUi();
 }
 
 void ReportPage::replaceDocument(const ReportDocument &document, bool modified)
 {
+    cancelRun();
     m_document = document;
     m_snapshot = document;
     m_hasRun = false;
@@ -808,55 +1120,41 @@ void ReportPage::replaceDocument(const ReportDocument &document, bool modified)
     const QDateTime savedBase = m_document.baseDateTime();
     m_queryStartTime = savedBase.isValid() ? QTime(savedBase.time().hour(), savedBase.time().minute(), 0)
                                            : QTime(0, 0);
-    m_lastRunSpan = m_document.querySpan();
+    m_runSpan = m_document.querySpan();
     m_undo->clear();
     m_model.reload();
     syncTableSpans();
+    fitRows();
     syncHeader();
     setModified(modified);
     emit titleChanged();
     refreshArchives();
-    refreshModeUi();
+    refreshUi();
     fitColumns();
 }
 
 void ReportPage::syncHeader()
 {
-    m_detailLock = true;
-    m_nameEdit->setText(m_document.meta().REPORTNAME);
-    m_periodCombo->setCurrentIndex(qMax(0, m_periodCombo->findData(m_document.reportType())));
-    m_axisCombo->setCurrentIndex(qMax(0, m_axisCombo->findData(m_document.timeAxisOrientation())));
-    /* 运行日期的格式跟周期走：日报选到日，月报选到月，年报选到年。 */
+    /* 日期的格式跟周期走：日报选到日，月报选到月，年报选到年。 */
     const int type = m_document.reportType();
     m_runDate->setDisplayFormat(type == kReportTypeYearly    ? QStringLiteral("yyyy")
                                 : type == kReportTypeMonthly ? QStringLiteral("yyyy-MM")
                                                              : QStringLiteral("yyyy-MM-dd"));
-    if (m_timeAxis15mButton != nullptr) {
-        m_timeAxis15mButton->setEnabled(type == kReportTypeDaily);
+    if (!m_design) {
+        return;
     }
+    m_detailLock = true;
+    m_nameEdit->setText(m_document.meta().REPORTNAME);
+    m_periodCombo->setCurrentIndex(qMax(0, m_periodCombo->findData(m_document.reportType())));
+    m_axisCombo->setCurrentIndex(qMax(0, m_axisCombo->findData(m_document.timeAxisOrientation())));
     m_detailLock = false;
 }
 
-void ReportPage::newReport(int reportType)
+void ReportPage::newReport(const ReportDocument &document)
 {
-    const int normalized = normalizeReportType(reportType);
-    const QString name = tr("新建%1").arg(reportTypeTitle(normalized));
-    ReportDocument doc;
-    bool usedModel = false;
-    if (m_db != nullptr) {
-        REPORTMODEL model;
-        bool found = false;
-        QString modelError;
-        if (ReportRepository(m_db).loadReportModel(normalized, &model, &found, &modelError) && found) {
-            doc = ReportDocument::startingLayout(model, name);
-            usedModel = true;
-        }
-    }
-    if (!usedModel) {
-        doc = ReportDocument::startingLayout(normalized, name);
-    }
-    replaceDocument(doc, true);
-    setEditMode();
+    m_isTemplate = false;
+    m_templateId = 0;
+    replaceDocument(document, true);
 }
 
 bool ReportPage::openReport(qint64 reportId, QString *error)
@@ -867,6 +1165,8 @@ bool ReportPage::openReport(qint64 reportId, QString *error)
     if (!repo.loadReport(reportId, &loaded, error, &warnings)) {
         return false;
     }
+    m_isTemplate = false;
+    m_templateId = 0;
     replaceDocument(loaded, false);
     if (!warnings.isEmpty() && error != nullptr) {
         *error = warnings.join(QLatin1Char('\n'));
@@ -874,60 +1174,85 @@ bool ReportPage::openReport(qint64 reportId, QString *error)
     return true;
 }
 
-bool ReportPage::saveReport(QString *error)
+bool ReportPage::openTemplate(qint64 templateId, int reportType, QString *error)
 {
-    ReportRepository repo(m_db);
-    if (!repo.saveReport(&m_document, error)) {
+    ReportDocument loaded;
+    if (!ReportTemplateStore(m_db).load(templateId, reportType, &loaded, error)) {
         return false;
     }
-    // 保存给新行分配了编号：撤销不能退回到没有编号的样子。
-    m_snapshot = m_document;
-    m_undo->clear();
-    setModified(false);
-    QString listError;
-    refreshReportList(&listError);
-    refreshArchives();
-    emit reportSaved(m_document.meta().REPORTID);
+    m_isTemplate = true;
+    m_templateId = templateId;
+    replaceDocument(loaded, false);
     return true;
 }
 
-bool ReportPage::saveReportAs(const QString &name, QString *error)
+/* 存好以后：保存给新行分配了编号，撤销不能退回到没有编号的样子；标题跟着变，告诉宿主。 */
+void ReportPage::announceSaved()
 {
-    ReportRepository repo(m_db);
-    if (!repo.saveReportAs(&m_document, name, error)) {
-        return false;
-    }
     m_snapshot = m_document;
     m_undo->clear();
     syncHeader();
     setModified(false);
     emit titleChanged();
-    QString listError;
-    refreshReportList(&listError);
-    refreshArchives();
-    emit reportSaved(m_document.meta().REPORTID);
+    refreshHeading();
+    if (m_isTemplate) {
+        emit templateSaved(m_templateId);
+    } else {
+        emit reportSaved(m_document.meta().REPORTID);
+    }
+}
+
+bool ReportPage::saveReport(QString *error)
+{
+    if (m_isTemplate) {
+        qint64 id = m_templateId;
+        if (!ReportTemplateStore(m_db).save(m_document, &id, error)) {
+            return false;
+        }
+        m_templateId = id;
+    } else if (!ReportRepository(m_db).saveReport(&m_document, error)) {
+        return false;
+    }
+    announceSaved();
     return true;
 }
 
-bool ReportPage::deleteReport(QString *error)
+bool ReportPage::saveReportAs(const QString &name, QString *error)
 {
-    const qint64 reportId = m_document.meta().REPORTID;
-    if (reportId > 0) {
-        ReportRepository repo(m_db);
-        if (!repo.deleteReport(reportId, error)) {
+    if (m_isTemplate) {
+        ReportDocument copy = m_document;
+        copy.meta().REPORTNAME = name;
+        qint64 id = 0;
+        if (!ReportTemplateStore(m_db).save(copy, &id, error)) {
             return false;
         }
+        m_document = copy;
+        m_templateId = id;
+    } else if (!ReportRepository(m_db).saveReportAs(&m_document, name, error)) {
+        return false;
     }
-    replaceDocument(ReportDocument::startingLayout(kReportTypeDaily, tr("新建日报")), false);
-    QString listError;
-    refreshReportList(&listError);
+    announceSaved();
+    return true;
+}
+
+bool ReportPage::saveAsTemplate(const QString &name, qint64 *templateId, QString *error)
+{
+    qint64 id = 0;
+    if (!ReportTemplateStore(m_db).save(ReportTemplateStore::templateOf(m_document, name), &id,
+                                        error)) {
+        return false;
+    }
+    if (templateId != nullptr) {
+        *templateId = id;
+    }
+    emit templateSaved(id);
     return true;
 }
 
 ReportPeriod ReportPage::currentRunPeriod() const
 {
     const int type = m_document.reportType();
-    const int span = m_document.querySpan();
+    const int span = m_runSpan;
     const int minOff = m_document.minutesOffset();
     if (type == kReportTypeDaily && (m_queryStartTime != QTime(0, 0) || span > 0 || minOff > 0)) {
         return ReportPeriod(type, QDateTime(m_runDate->date(), m_queryStartTime), span, minOff);
@@ -946,20 +1271,88 @@ bool ReportPage::runReport(const QDate &date, QString *error)
 
 bool ReportPage::runReport(const ReportPeriod &period, QString *error)
 {
+    cancelRun();
     m_runDate->setDate(period.start().date());
     ReportRunEngine engine(&m_document, m_db);
     const bool ok = engine.run(period, error);
-    m_lastDiagnostics = engine.diagnostics();
+    finishRun(period, engine.diagnostics(), ok);
+    return ok;
+}
+
+void ReportPage::startRun()
+{
+    const ReportPeriod period = currentRunPeriod();
+    if (m_db == nullptr) {
+        QString error;
+        if (!runReport(period, &error) && !error.isEmpty()) {
+            showNotice(this, QMessageBox::Warning, tr("运行报表"), error);
+        }
+        return;
+    }
+    std::shared_ptr<PendingRun> run(new PendingRun(m_document, period));
+    m_pendingRun = run;
+    m_runTicket = m_runWorker->submit([run](const hisstore::QueryContext &context, QString *error) {
+        ReportRunEngine engine(&run->document, context.database());
+        const bool ok = engine.run(run->period, error);
+        run->diagnostics = engine.diagnostics();
+        return ok;
+    });
+    refreshHeading();
+}
+
+bool ReportPage::isRunning() const
+{
+    return m_runTicket != 0;
+}
+
+/* 没回来的后台运行作废（换报表、进设计、同步运行前）。 */
+void ReportPage::cancelRun()
+{
+    m_pendingRun.reset();
+    m_runTicket = 0;
+}
+
+void ReportPage::onRunFinished(quint64 ticket, bool ok, const QString &error)
+{
+    if (ticket == 0 || ticket != m_runTicket || m_pendingRun == nullptr) {
+        return;
+    }
+    const std::shared_ptr<PendingRun> run = m_pendingRun;
+    cancelRun();
+    if (run->reportId != m_document.meta().REPORTID || m_design || m_modified) {
+        refreshHeading();
+        return;
+    }
+    // 结果只在运行字段里，设计内容就是交出去的那一份，整份换上。
+    m_document = run->document;
+    m_model.reload();
+    syncTableSpans();
+    m_runDate->setDate(run->period.start().date());
+    finishRun(run->period, run->diagnostics, ok);
+    // 查询的起点和跨度记进库，下次打开沿用（同 NS3000-S）；在后台运行回来以后写，不和查询线程抢库。
+    if (m_db != nullptr && run->reportId > 0) {
+        QString saveError;
+        ReportRepository(m_db).saveQueryParams(run->reportId, run->period.start(),
+                                               run->period.isCustomRange() ? run->period.span() : 0,
+                                               &saveError);
+    }
+    if (!ok && !error.isEmpty()) {
+        showNotice(this, QMessageBox::Warning, tr("运行报表"), error);
+    }
+}
+
+void ReportPage::finishRun(const ReportPeriod &period, const RunDiagnostics &diagnostics, bool ok)
+{
+    m_lastDiagnostics = diagnostics;
     m_hasRun = true;
     m_lastRunDate = period.start().date();
-    m_lastRunSpan = period.isCustomRange() ? period.span() : 0;
     m_ranAt = QDateTime::currentDateTime();
     m_showingArchive = false;
     // 运行结果写在单元格的运行字段里，不算设计修改；撤销记录的「之前」跟着换成带结果的这份。
     m_snapshot = m_document;
-    setRunMode();
+    refreshUi();
+    fitColumns();
     emit runCompleted(ok);
-    return ok;
 }
 
 const RunDiagnostics &ReportPage::lastDiagnostics() const
@@ -1023,7 +1416,7 @@ void ReportPage::preparePrinter(QPrinter *printer)
 
 bool ReportPage::printTo(QPrinter *printer, QString *error)
 {
-    return ReportPrinter::print(m_document, !m_editMode, exportTitle(), printer, error);
+    return ReportPrinter::print(m_document, !m_design, exportTitle(), printer, error);
 }
 
 bool ReportPage::archiveRun(qint64 *archiveId, QString *error)
@@ -1048,6 +1441,9 @@ QList<WEBREPORT> ReportPage::archives() const
 void ReportPage::refreshArchives()
 {
     m_archives.clear();
+    if (m_archiveList == nullptr) {
+        return;
+    }
     m_archiveList->clear();
     const qint64 reportId = m_document.meta().REPORTID;
     QString error;
@@ -1058,10 +1454,15 @@ void ReportPage::refreshArchives()
     for (int i = 0; i < m_archives.size(); ++i) {
         const WEBREPORT &row = m_archives.at(i);
         const QString period = ReportPeriod(m_document.reportType(), row.DATE_BEGIN.date()).title();
+        // 两行：周期，存档时间（到秒，同一分钟存两次也分得开）。左栏窄，一行放不下。
         QListWidgetItem *item = new QListWidgetItem(
-            tr("%1　存于 %2").arg(period, row.DATE_OPER.toString(QStringLiteral("MM-dd hh:mm"))),
+            tr("%1\n存于 %2").arg(period, row.DATE_OPER.toString(QStringLiteral("MM-dd hh:mm:ss"))),
             m_archiveList);
         item->setData(kReportIdRole, row.ID);
+        item->setToolTip(
+            tr("%1，存于 %2，缺数 %3 格")
+                .arg(period, row.DATE_OPER.toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")))
+                .arg(row.ERRCODE));
     }
 }
 
@@ -1071,7 +1472,10 @@ bool ReportPage::openArchive(qint64 archiveId, QString *error)
     if (!ReportArchive(m_db).loadArchive(archiveId, &row, error)) {
         return false;
     }
-    m_archiveView->setHtml(QString::fromUtf8(row.WEBFILE));
+    const QString html = QString::fromUtf8(row.WEBFILE);
+    if (!showArchiveGrid(html)) {
+        m_archiveView->setHtml(html);
+    }
     for (int i = 0; i < m_archiveList->count(); ++i) {
         if (m_archiveList->item(i)->data(kReportIdRole).toLongLong() == archiveId) {
             m_archiveList->setCurrentRow(i);
@@ -1081,8 +1485,58 @@ bool ReportPage::openArchive(qint64 archiveId, QString *error)
     m_archiveTitle = tr("%1 %2（存档）")
                          .arg(m_document.meta().REPORTNAME,
                               ReportPeriod(m_document.reportType(), row.DATE_BEGIN.date()).title());
+    m_archiveNote = tr("这是 %1 存的档，缺数 %2 格；点左边的报表名回到运行结果。")
+                        .arg(row.DATE_OPER.toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")))
+                        .arg(row.ERRCODE);
     m_showingArchive = true;
-    setRunMode();
+    refreshUi();
+    return true;
+}
+
+/*
+ * 存档（WEBREPORT.WEBFILE，存的是 HTML）按格摆回网格，同运行结果一样带行号列号：用 QTextDocument
+ * 解析，取第一张表的文字、对齐、字形、底色和合并；网格至少同报表一样大。存档里没有表格（旧系统
+ * 写的别的内容）时返回 false。
+ */
+bool ReportPage::showArchiveGrid(const QString &html)
+{
+    QTextDocument document;
+    document.setHtml(html);
+    const QTextTable *table = firstTable(document);
+    m_archiveModel->clear();
+    m_archiveTable->clearSpans();
+    if (table == nullptr) {
+        return false;
+    }
+    m_archiveModel->setRowCount(qMax(table->rows(), m_model.rowCount()));
+    m_archiveModel->setColumnCount(qMax(table->columns(), m_model.columnCount()));
+    QStringList letters;
+    for (int col = 0; col < m_archiveModel->columnCount(); ++col) {
+        letters << ReportCell::colLetter(col);
+    }
+    m_archiveModel->setHorizontalHeaderLabels(letters);
+    // 存档里用了大字号（标题）的行按最大的字加高，同运行结果的网格。
+    QVector<int> rowHeights(m_archiveModel->rowCount(), rowHeightFor(m_archiveTable->font()));
+    for (int row = 0; row < table->rows(); ++row) {
+        for (int col = 0; col < table->columns(); ++col) {
+            const QTextTableCell cell = table->cellAt(row, col);
+            if (cell.row() != row || cell.column() != col) {
+                continue; // 合并区里被盖住的格
+            }
+            QStandardItem *item = archiveItem(cell, m_archiveTable->font());
+            m_archiveModel->setItem(row, col, item);
+            if (cell.rowSpan() > 1 || cell.columnSpan() > 1) {
+                m_archiveTable->setSpan(row, col, cell.rowSpan(), cell.columnSpan());
+            }
+            if (cell.rowSpan() == 1 && item->data(Qt::FontRole).isValid()) {
+                rowHeights[row] = qMax(rowHeights.at(row), rowHeightFor(item->font()));
+            }
+        }
+    }
+    for (int row = 0; row < rowHeights.size(); ++row) {
+        m_archiveTable->setRowHeight(row, rowHeights.at(row));
+    }
+    fitColumnWidths(m_archiveTable, m_document.columnWidths());
     return true;
 }
 
@@ -1093,7 +1547,7 @@ bool ReportPage::showingArchive() const
 
 QString ReportPage::exportTitle() const
 {
-    if (!m_hasRun || m_editMode) {
+    if (!m_hasRun || m_design) {
         return m_document.meta().REPORTNAME;
     }
     return tr("%1 %2").arg(m_document.meta().REPORTNAME,
@@ -1113,20 +1567,27 @@ QString ReportPage::runSummary() const
 void ReportPage::refreshHeading()
 {
     m_runSummary->setToolTip(QString());
-    if (m_showingArchive && !m_editMode) {
-        m_heading->setText(m_archiveTitle);
-    } else {
-        // 离开存档时左边存档表的选中也一起去掉，免得看着像还在看存档。
-        m_archiveList->clearSelection();
-        m_archiveList->setCurrentItem(nullptr);
-        m_heading->setText(m_editMode ? m_document.meta().REPORTNAME : exportTitle());
+    if (m_design) {
+        m_heading->setText(m_isTemplate ? tr("%1（模板）").arg(m_document.meta().REPORTNAME)
+                                        : m_document.meta().REPORTNAME);
+        return;
     }
-    if (m_editMode || m_showingArchive) {
-        m_runSummary->clear();
+    // 看存档时下面一行写存档时间和缺数。
+    if (m_showingArchive) {
+        m_heading->setText(m_archiveTitle);
+        m_runSummary->setText(m_archiveNote);
+        return;
+    }
+    // 离开存档时左边存档表的选中也一起去掉，免得看着像还在看存档。
+    m_archiveList->clearSelection();
+    m_archiveList->setCurrentItem(nullptr);
+    m_heading->setText(exportTitle());
+    if (m_runTicket != 0) {
+        m_runSummary->setText(tr("正在运行……"));
         return;
     }
     if (!m_hasRun) {
-        m_runSummary->setText(tr("选好日期后点「运行」。"));
+        m_runSummary->setText(tr("选好日期后点「运行」（F5）。"));
         return;
     }
     QStringList reasons;
@@ -1171,7 +1632,7 @@ int ReportPage::mapSignals(const QRect &area, const QList<HTDAYSTORE> &registrat
     if (mapped > 0) {
         m_model.refresh();
         recordEdit(tr("铺信号"));
-        refreshModeUi();
+        refreshUi();
     }
     return mapped;
 }
@@ -1186,7 +1647,7 @@ int ReportPage::mapStatSignals(const QRect &area, const QList<HTDAYSTORE> &regis
     if (mapped > 0) {
         m_model.refresh();
         recordEdit(tr("铺信号"));
-        refreshModeUi();
+        refreshUi();
     }
     return mapped;
 }
@@ -1202,7 +1663,7 @@ int ReportPage::fillTimeAxis(const QRect &area, qint64 startOffset, bool fifteen
     if (filled > 0) {
         m_model.refresh();
         recordEdit(fifteenMinuteMode ? tr("设为15分钟时间轴") : tr("设为时间轴"));
-        refreshModeUi();
+        refreshUi();
     }
     return filled;
 }
@@ -1213,9 +1674,106 @@ int ReportPage::clearSelectionBindings(const QRect &area)
     if (cleared > 0) {
         m_model.refresh();
         recordEdit(tr("清空选区"));
-        refreshModeUi();
+        refreshUi();
     }
     return cleared;
+}
+
+bool ReportPage::insertLines(bool rows, int index, int count)
+{
+    if (!m_design || !m_editable
+        || !(rows ? m_document.insertRows(index, count) : m_document.insertColumns(index, count))) {
+        return false;
+    }
+    m_model.reload();
+    syncTableSpans();
+    fitRows();
+    recordEdit(rows ? tr("插入行") : tr("插入列"));
+    refreshUi();
+    return true;
+}
+
+bool ReportPage::removeLines(bool rows, int index, int count)
+{
+    if (!m_design || !m_editable
+        || !(rows ? m_document.removeRows(index, count) : m_document.removeColumns(index, count))) {
+        return false;
+    }
+    m_model.reload();
+    syncTableSpans();
+    fitRows();
+    recordEdit(rows ? tr("删除行") : tr("删除列"));
+    refreshUi();
+    return true;
+}
+
+bool ReportPage::copyCells(const QRect &area)
+{
+    if (!area.intersects(QRect(0, 0, m_document.colCount(), m_document.rowCount()))) {
+        return false;
+    }
+    const ReportDocument block = m_document.copyArea(area);
+    CellClip &clip = cellClip();
+    clip.block = block;
+    clip.origin = QPoint(qMax(0, area.left()), qMax(0, area.top()));
+    clip.token = QUuid::createUuid().toByteArray();
+    QStringList lines;
+    for (int r = 0; r < block.rowCount(); ++r) {
+        QStringList fields;
+        for (int c = 0; c < block.colCount(); ++c) {
+            const ReportCell &cell = block.cellAt(r, c);
+            fields.append(cell.cellType == kCellTypeFormula ? cell.formula : cell.runDisplay());
+        }
+        lines.append(fields.join(QLatin1Char('\t')));
+    }
+    QMimeData *data = new QMimeData;
+    data->setText(lines.join(QLatin1Char('\n')));
+    data->setData(QLatin1String(kClipMime), clip.token);
+    QApplication::clipboard()->setMimeData(data);
+    return true;
+}
+
+bool ReportPage::cutCells(const QRect &area)
+{
+    if (!m_design || !m_editable || !copyCells(area)) {
+        return false;
+    }
+    const QRect target =
+        area.intersected(QRect(0, 0, m_document.colCount(), m_document.rowCount()));
+    for (int r = target.top(); r <= target.bottom(); ++r) {
+        for (int c = target.left(); c <= target.right(); ++c) {
+            m_document.cellAt(r, c).clearKeepingStyle();
+        }
+    }
+    m_model.refresh();
+    recordEdit(tr("剪切"));
+    refreshUi();
+    return true;
+}
+
+bool ReportPage::pasteCells(int row, int col)
+{
+    if (!m_design || !m_editable) {
+        return false;
+    }
+    const QMimeData *data = QApplication::clipboard()->mimeData();
+    if (data == nullptr) {
+        return false;
+    }
+    const CellClip &clip = cellClip();
+    const bool ours = !clip.token.isEmpty() && data->data(QLatin1String(kClipMime)) == clip.token;
+    ReportDocument block = ours ? clip.block : ReportDocument();
+    const QPoint from = ours ? clip.origin : QPoint(col, row);
+    if ((!ours && !textBlock(data->text(), &block))
+        || m_document.pasteArea(block, from.y(), from.x(), row, col) == 0) {
+        return false;
+    }
+    m_model.reload();
+    syncTableSpans();
+    fitRows();
+    recordEdit(tr("粘贴"));
+    refreshUi();
+    return true;
 }
 
 bool ReportPage::mergeSelection(const QRect &area)
@@ -1225,7 +1783,7 @@ bool ReportPage::mergeSelection(const QRect &area)
     }
     syncTableSpans();
     recordEdit(tr("合并单元格"));
-    refreshModeUi();
+    refreshUi();
     return true;
 }
 
@@ -1236,13 +1794,34 @@ bool ReportPage::unmergeSelection(const QRect &area)
     }
     syncTableSpans();
     recordEdit(tr("拆分单元格"));
-    refreshModeUi();
+    refreshUi();
+    return true;
+}
+
+bool ReportPage::toggleQueryRangeCell(int row, int col)
+{
+    if (!m_document.contains(row, col)) {
+        return false;
+    }
+    if (m_document.showQueryRange() && m_document.queryRangeCell() == QPoint(col, row)) {
+        m_document.setShowQueryRange(false);
+    } else {
+        m_document.setQueryRangeCell(row, col);
+        m_document.setShowQueryRange(true);
+    }
+    m_model.refresh();
+    recordEdit(tr("改查询时段格"));
+    refreshUi();
     return true;
 }
 
 bool ReportPage::refreshReportList(QString *error)
 {
     m_reports.clear();
+    // 编辑态没有清单，报表列在组态工具的导航里。
+    if (m_reportTree == nullptr) {
+        return true;
+    }
     m_reportTree->clear();
     if (m_db == nullptr) {
         m_listHint->setText(tr("没有连接配置库。"));
@@ -1250,29 +1829,38 @@ bool ReportPage::refreshReportList(QString *error)
         return true;
     }
     ReportRepository repo(m_db);
-    if (!repo.listReports(&m_reports, error)) {
+    QList<ReportSite> sites;
+    if (!repo.listReports(&m_reports, error) || !repo.listSites(&sites, error)) {
         m_listHint->setText(tr("读报表清单失败：%1").arg(*error));
         m_listHint->setVisible(true);
         return false;
     }
-    // 按周期分组：日报、月报、年报。
+    // 同原报表工具的树：厂站 → 日报、月报、年报 → 报表；空的分组不显示。
+    const QList<ReportSiteGroup> groups = groupReportsBySite(sites, m_reports);
     const int types[] = {kReportTypeDaily, kReportTypeMonthly, kReportTypeYearly};
-    for (int t = 0; t < 3; ++t) {
-        QTreeWidgetItem *group = new QTreeWidgetItem(m_reportTree);
-        group->setText(0, reportTypeTitle(types[t]));
-        group->setFlags(Qt::ItemIsEnabled);
-        for (int i = 0; i < m_reports.size(); ++i) {
-            const ReportSummary &summary = m_reports.at(i);
-            if (summary.REPORTTYPE != types[t]) {
-                continue;
+    for (int g = 0; g < groups.size(); ++g) {
+        QTreeWidgetItem *site = new QTreeWidgetItem(m_reportTree);
+        site->setText(0, groups.at(g).SITENAME);
+        site->setFlags(Qt::ItemIsEnabled);
+        for (int t = 0; t < 3; ++t) {
+            QTreeWidgetItem *group = new QTreeWidgetItem(site);
+            group->setText(0, reportTypeTitle(types[t]));
+            group->setFlags(Qt::ItemIsEnabled);
+            const QList<ReportSummary> &reports = groups.at(g).reports;
+            for (int i = 0; i < reports.size(); ++i) {
+                if (reports.at(i).REPORTTYPE != types[t]) {
+                    continue;
+                }
+                QTreeWidgetItem *item = new QTreeWidgetItem(group);
+                item->setText(0, reports.at(i).legacy
+                                     ? tr("%1（旧版）").arg(reports.at(i).REPORTNAME)
+                                     : reports.at(i).REPORTNAME);
+                item->setData(0, kReportIdRole, reports.at(i).REPORTID);
+                item->setToolTip(0, tr("编号 %1").arg(reports.at(i).REPORTID));
             }
-            QTreeWidgetItem *item = new QTreeWidgetItem(group);
-            item->setText(0, summary.legacy ? tr("%1（旧版）").arg(summary.REPORTNAME)
-                                            : summary.REPORTNAME);
-            item->setData(0, kReportIdRole, summary.REPORTID);
-            item->setToolTip(0, tr("编号 %1").arg(summary.REPORTID));
+            group->setHidden(group->childCount() == 0);
         }
-        group->setHidden(group->childCount() == 0);
+        site->setHidden(groups.at(g).reports.isEmpty());
     }
     m_reportTree->expandAll();
     m_listHint->setText(tr("配置库里还没有报表。"));
@@ -1282,16 +1870,22 @@ bool ReportPage::refreshReportList(QString *error)
 
 void ReportPage::filterReports(const QString &text)
 {
-    for (int g = 0; g < m_reportTree->topLevelItemCount(); ++g) {
-        QTreeWidgetItem *group = m_reportTree->topLevelItem(g);
-        bool any = false;
-        for (int i = 0; i < group->childCount(); ++i) {
-            const bool shown =
-                text.isEmpty() || group->child(i)->text(0).contains(text, Qt::CaseInsensitive);
-            group->child(i)->setHidden(!shown);
-            any = any || shown;
+    for (int s = 0; s < m_reportTree->topLevelItemCount(); ++s) {
+        QTreeWidgetItem *site = m_reportTree->topLevelItem(s);
+        bool siteShown = false;
+        for (int g = 0; g < site->childCount(); ++g) {
+            QTreeWidgetItem *group = site->child(g);
+            bool any = false;
+            for (int i = 0; i < group->childCount(); ++i) {
+                const bool shown =
+                    text.isEmpty() || group->child(i)->text(0).contains(text, Qt::CaseInsensitive);
+                group->child(i)->setHidden(!shown);
+                any = any || shown;
+            }
+            group->setHidden(!any);
+            siteShown = siteShown || any;
         }
-        group->setHidden(!any);
+        site->setHidden(!siteShown);
     }
 }
 
@@ -1304,33 +1898,6 @@ bool ReportPage::registrations(QList<HTDAYSTORE> *out, QString *error) const
 {
     ReportHistoryReader reader(m_db);
     return reader.registrations(out, error);
-}
-
-bool ReportPage::confirmDiscard()
-{
-    if (!m_modified) {
-        return true;
-    }
-    QMessageBox box(this);
-    box.setIcon(QMessageBox::Question);
-    box.setWindowTitle(tr("报表"));
-    box.setText(tr("「%1」有未保存的修改。").arg(m_document.meta().REPORTNAME));
-    box.setStandardButtons(QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
-    box.setButtonText(QMessageBox::Save, tr("保存"));
-    box.setButtonText(QMessageBox::Discard, tr("不保存"));
-    box.setButtonText(QMessageBox::Cancel, tr("取消"));
-    const int answer = box.exec();
-    if (answer == QMessageBox::Cancel) {
-        return false;
-    }
-    if (answer == QMessageBox::Save) {
-        QString error;
-        if (!saveReport(&error)) {
-            showNotice(this, QMessageBox::Warning, tr("保存失败"), error);
-            return false;
-        }
-    }
-    return true;
 }
 
 QRect ReportPage::selectedArea() const
@@ -1355,69 +1922,37 @@ ReportCell *ReportPage::currentCell()
     return &m_document.cellAt(current.row(), current.column());
 }
 
-void ReportPage::setDesignAllowed(bool allowed)
+void ReportPage::refreshUi()
 {
-    m_designAllowed = allowed;
-    if (!allowed && m_editMode) {
-        setRunMode();
-    }
-    refreshModeUi();
-}
-
-bool ReportPage::designAllowed() const
-{
-    return m_designAllowed;
-}
-
-void ReportPage::setEditMode()
-{
-    if (!m_designAllowed) {
-        refreshModeUi();
-        return;
-    }
-    m_editMode = true;
-    m_showingArchive = false;
-    m_model.setMode(ReportGridModel::EditMode);
-    refreshModeUi();
-    fitColumns();
-}
-
-void ReportPage::setRunMode()
-{
-    m_editMode = false;
-    m_model.setMode(ReportGridModel::RunMode);
-    refreshModeUi();
-    fitColumns();
-}
-
-void ReportPage::refreshModeUi()
-{
-    m_viewButton->setChecked(!m_editMode);
-    m_designButton->setChecked(m_editMode);
-    m_designButton->setEnabled(m_designAllowed);
-    m_designButton->setToolTip(m_designAllowed ? tr("修改报表") : tr("用维护用户登录后可以修改报表"));
-    m_viewBar->setVisible(!m_editMode);
-    m_designGroup->setVisible(m_editMode);
-    m_designBar2->setVisible(m_editMode);
-    m_formulaBar->setVisible(m_editMode);
-    m_detailColumn->setVisible(m_editMode);
-    m_center->setCurrentWidget(m_showingArchive && !m_editMode ? static_cast<QWidget *>(m_archiveView)
-                                                               : static_cast<QWidget *>(m_table));
+    QWidget *archivePage = m_archiveModel->columnCount() > 0
+                               ? static_cast<QWidget *>(m_archiveTable)
+                               : static_cast<QWidget *>(m_archiveView);
+    m_center->setCurrentWidget(m_showingArchive ? archivePage : m_table);
     // 看存档时打印、导出、存档对着的是运行结果，先不让点。
     for (int i = 0; i < m_runOutputs.size(); ++i) {
         m_runOutputs.at(i)->setEnabled(!m_showingArchive);
     }
-    m_table->setEditTriggers(m_editMode ? QAbstractItemView::AllEditTriggers : QAbstractItemView::NoEditTriggers);
-    bool blank = true;
-    for (int row = 0; row < m_document.rowCount() && blank; ++row) {
-        for (int col = 0; col < m_document.colCount(); ++col) {
-            if (!m_document.cellAt(row, col).isBlank()) {
-                blank = false;
-                break;
+    const bool editing = m_design && m_editable;
+    m_table->setEditTriggers(editing ? QAbstractItemView::AllEditTriggers
+                                     : QAbstractItemView::NoEditTriggers);
+    if (m_design) {
+        for (int i = 0; i < m_editors.size(); ++i) {
+            m_editors.at(i)->setEnabled(m_editable);
+        }
+        // 模板不带信号关联，另存为模板也只对报表。
+        m_pickButton->setEnabled(editing && !m_isTemplate);
+        m_saveAsTemplateButton->setEnabled(editing && !m_isTemplate);
+        bool blank = true;
+        for (int row = 0; row < m_document.rowCount() && blank; ++row) {
+            for (int col = 0; col < m_document.colCount(); ++col) {
+                if (!m_document.cellAt(row, col).isBlank()) {
+                    blank = false;
+                    break;
+                }
             }
         }
+        m_sheetHint->setVisible(blank && editing);
     }
-    m_sheetHint->setVisible(blank && m_editMode);
     refreshHeading();
     refreshDetail();
 }
@@ -1425,6 +1960,9 @@ void ReportPage::refreshModeUi()
 /* 右栏属性。选中多格时只留能一起改的两项（取值、小数位），改动用到选中的每个适用的格。 */
 void ReportPage::refreshDetail()
 {
+    if (!m_design) {
+        return;
+    }
     const ReportCell *cell = currentCell();
     const int selected = m_table->selectionModel()->selectedIndexes().size();
     const bool batch = selected > 1;
@@ -1489,7 +2027,7 @@ void ReportPage::refreshDetail()
                                m_lowLimitSpin,   m_upLimitSpin,     m_boldButton,       m_alignLeftButton,
                                m_alignCenterButton, m_alignRightButton};
     for (QWidget *field : fields) {
-        field->setEnabled(m_editMode);
+        field->setEnabled(m_editable);
     }
     m_runValueRow->setVisible(!batch);
     refreshTrialValue();
@@ -1501,7 +2039,7 @@ void ReportPage::refreshFormulaBar(const ReportCell *cell, bool batch)
 {
     const int type = cell != nullptr ? cell->cellType : kCellTypeText;
     const bool fixed = type == kCellTypeSignal || type == kCellTypeTimeLabel;
-    m_contentEdit->setEnabled(cell != nullptr && m_editMode && !batch && !fixed);
+    m_contentEdit->setEnabled(cell != nullptr && m_editable && !batch && !fixed);
     if (cell == nullptr || batch) {
         m_contentEdit->clear();
     } else {
@@ -1510,9 +2048,9 @@ void ReportPage::refreshFormulaBar(const ReportCell *cell, bool batch)
     if (batch) {
         m_contentEdit->setPlaceholderText(tr("选中了多个格，内容逐格改"));
     } else if (cell != nullptr && type == kCellTypeSignal) {
-        m_contentEdit->setPlaceholderText(tr("信号格，换信号用「铺信号…」"));
+        m_contentEdit->setPlaceholderText(tr("信号格，换信号用「信号关联…」"));
     } else if (cell != nullptr && type == kCellTypeTimeLabel) {
-        m_contentEdit->setPlaceholderText(tr("时间格，由时间轴按周期生成"));
+        m_contentEdit->setPlaceholderText(tr("时间格，换时段用「时间关联…」"));
     } else {
         m_contentEdit->setPlaceholderText(contentHint());
     }
@@ -1542,23 +2080,33 @@ void ReportPage::syncTableSpans()
     }
 }
 
-/* 列宽按内容量（查看时量结果，设计时量设计内容），限在 8 到 36 个字符宽之间；
- * 若工作簿保存了显式列宽则优先沿用。 */
+/* 列宽按内容量（查看时量结果，设计时量设计内容）；若工作簿保存了显式列宽则优先沿用。 */
 void ReportPage::fitColumns()
 {
     m_fittingColumns = true;
-    const int charWidth = m_table->fontMetrics().averageCharWidth();
-    m_table->resizeColumnsToContents();
-    for (int col = 0; col < m_model.columnCount(); ++col) {
-        const int savedWidth = m_document.columnWidths().value(col, 0);
-        if (savedWidth > 0) {
-            m_table->setColumnWidth(col, savedWidth);
-        } else {
-            m_table->setColumnWidth(col,
-                                    qBound(charWidth * 8, m_table->columnWidth(col), charWidth * 36));
+    fitColumnWidths(m_table, m_document.columnWidths());
+    m_fittingColumns = false;
+}
+
+/* 格里用了大字号（模板的标题）的行按最大的字加高，其余 1.6 倍字高；合并到几行的格不算。 */
+void ReportPage::fitRows()
+{
+    const int base = rowHeightFor(m_table->font());
+    for (int row = 0; row < m_document.rowCount(); ++row) {
+        int height = base;
+        for (int col = 0; col < m_document.colCount(); ++col) {
+            const ReportCell &cell = m_document.cellAt(row, col);
+            if (cell.fontSize > 0 && m_document.spanAt(row, col).rowSpan <= 1) {
+                QFont font = m_table->font();
+                font.setPointSize(cell.fontSize);
+                font.setBold(cell.bold);
+                height = qMax(height, rowHeightFor(font));
+            }
+        }
+        if (m_table->rowHeight(row) != height) {
+            m_table->setRowHeight(row, height);
         }
     }
-    m_fittingColumns = false;
 }
 
 /* 把一次改动用到选中的每一格（没有选区时用当前格），返回改了几格；
@@ -1588,13 +2136,13 @@ void ReportPage::onCurrentCellChanged()
 void ReportPage::onCellEdited()
 {
     recordEdit(tr("改单元格"));
-    refreshModeUi();
+    refreshUi();
 }
 
 void ReportPage::onTypeChanged(int index)
 {
     ReportCell *cell = currentCell();
-    if (m_detailLock || index < 0 || !m_editMode || cell == nullptr) {
+    if (m_detailLock || index < 0 || !m_editable || cell == nullptr) {
         return;
     }
     cell->cellType = m_typeCombo->itemData(index).toInt();
@@ -1603,13 +2151,13 @@ void ReportPage::onTypeChanged(int index)
     }
     m_model.refresh();
     recordEdit(tr("改类型"));
-    refreshModeUi();
+    refreshUi();
 }
 
 void ReportPage::onContentEdited()
 {
     const QModelIndex current = m_table->currentIndex();
-    if (m_detailLock || !m_editMode || !current.isValid()) {
+    if (m_detailLock || !m_editable || !current.isValid()) {
         return;
     }
     m_model.setData(current, m_contentEdit->text(), Qt::EditRole);
@@ -1617,7 +2165,7 @@ void ReportPage::onContentEdited()
 
 void ReportPage::onValueTypeChanged(int index)
 {
-    if (m_detailLock || index < 0 || !m_editMode) {
+    if (m_detailLock || index < 0 || !m_editable) {
         return;
     }
     const int code = m_valueTypeCombo->itemData(index).toInt();
@@ -1645,7 +2193,7 @@ void ReportPage::onValueTypeChanged(int index)
 void ReportPage::onLimitsChanged()
 {
     ReportCell *cell = currentCell();
-    if (m_detailLock || !m_editMode || cell == nullptr || cell->cellType != kCellTypeSignal) {
+    if (m_detailLock || !m_editable || cell == nullptr || cell->cellType != kCellTypeSignal) {
         return;
     }
     cell->hasLowLimit = true;
@@ -1659,7 +2207,7 @@ void ReportPage::onLimitsChanged()
 void ReportPage::onStyleToggled()
 {
     ReportCell *cell = currentCell();
-    if (m_detailLock || !m_editMode || cell == nullptr) {
+    if (m_detailLock || !m_editable || cell == nullptr) {
         return;
     }
     QObject *src = sender();
@@ -1679,7 +2227,7 @@ void ReportPage::onStyleToggled()
 
 void ReportPage::onDecimalsChanged(int value)
 {
-    if (m_detailLock || !m_editMode) {
+    if (m_detailLock || !m_editable) {
         return;
     }
     const int changed = applyToSelection([value](ReportCell *cell) {
@@ -1699,7 +2247,7 @@ void ReportPage::onDecimalsChanged(int value)
 void ReportPage::onOffsetChanged(int value)
 {
     ReportCell *cell = currentCell();
-    if (m_detailLock || cell == nullptr) {
+    if (m_detailLock || !m_editable || cell == nullptr) {
         return;
     }
     cell->offsetTime = value;
@@ -1738,33 +2286,26 @@ void ReportPage::onTimeAxisChanged(int index)
     recordEdit(tr("改时间轴"));
 }
 
-void ReportPage::onNewTriggered()
-{
-    QAction *action = qobject_cast<QAction *>(sender());
-    if (action == nullptr || !confirmDiscard()) {
-        return;
-    }
-    newReport(action->data().toInt());
-}
-
 void ReportPage::onReportActivated(qint64 reportId)
 {
-    if (reportId == m_document.meta().REPORTID && !m_showingArchive) {
-        return;
-    }
     if (reportId == m_document.meta().REPORTID) {
-        m_showingArchive = false;
-        refreshModeUi();
-        return;
-    }
-    if (!confirmDiscard()) {
+        if (m_showingArchive) {
+            m_showingArchive = false;
+            refreshUi();
+        }
         return;
     }
     QString error;
     if (!openReport(reportId, &error)) {
         showNotice(this, QMessageBox::Warning, tr("打开报表"), error);
-    } else if (!error.isEmpty()) {
+        return;
+    }
+    if (!error.isEmpty()) {
         showNotice(this, QMessageBox::Information, tr("打开报表"), error);
+    }
+    // 同原报表工具的运行程序：打开报表就召唤一次当前周期的数据（rpt-window.md 第 2.1 节）。
+    if (m_role == Role::Viewer) {
+        startRun();
     }
 }
 
@@ -1787,7 +2328,7 @@ void ReportPage::onSaveAsClicked()
 {
     QInputDialog dialog(this);
     dialog.setWindowTitle(tr("另存为"));
-    dialog.setLabelText(tr("新报表的名称："));
+    dialog.setLabelText(m_isTemplate ? tr("新模板的名称：") : tr("新报表的名称："));
     dialog.setTextValue(m_document.meta().REPORTNAME);
     dialog.setOkButtonText(tr("保存"));
     dialog.setCancelButtonText(tr("取消"));
@@ -1800,30 +2341,28 @@ void ReportPage::onSaveAsClicked()
     }
 }
 
-void ReportPage::onDeleteClicked()
+void ReportPage::onSaveAsTemplateClicked()
 {
-    QMessageBox box(this);
-    box.setIcon(QMessageBox::Warning);
-    box.setWindowTitle(tr("删除报表"));
-    box.setText(tr("删除「%1」？报表的全部单元格一起删掉。").arg(m_document.meta().REPORTNAME));
-    box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
-    box.setButtonText(QMessageBox::Yes, tr("删除"));
-    box.setButtonText(QMessageBox::No, tr("取消"));
-    box.setDefaultButton(QMessageBox::No);
-    if (box.exec() != QMessageBox::Yes) {
+    QInputDialog dialog(this);
+    dialog.setWindowTitle(tr("另存为模板"));
+    dialog.setLabelText(tr("模板的名称（信号关联不带进模板）："));
+    dialog.setTextValue(tr("%1模板").arg(m_document.meta().REPORTNAME));
+    dialog.setOkButtonText(tr("保存"));
+    dialog.setCancelButtonText(tr("取消"));
+    if (dialog.exec() != QDialog::Accepted) {
         return;
     }
     QString error;
-    if (!deleteReport(&error)) {
-        showNotice(this, QMessageBox::Warning, tr("删除失败"), error);
+    if (!saveAsTemplate(dialog.textValue(), nullptr, &error)) {
+        showNotice(this, QMessageBox::Warning, tr("另存为模板失败"), error);
     }
 }
 
+/* 同原报表工具的运行程序：每次运行前从库里重读报表定义，组态工具里改完不用重开窗口。 */
 void ReportPage::onRunClicked()
 {
-    /* 对齐 NS3000-S：未修改的已存报表在点「运行」前自动重读库定义，组态修改后无需重启查看端。 */
     const qint64 reportId = m_document.meta().REPORTID;
-    if (m_db != nullptr && !m_modified && reportId > 0) {
+    if (m_db != nullptr && reportId > 0) {
         ReportDocument fresh;
         QString reloadError;
         if (ReportRepository(m_db).loadReport(reportId, &fresh, &reloadError)) {
@@ -1831,25 +2370,18 @@ void ReportPage::onRunClicked()
             m_snapshot = fresh;
             m_model.reload();
             syncTableSpans();
+            fitRows();
         }
     }
-    const ReportPeriod period = currentRunPeriod();
-    QString error;
-    const bool ok = runReport(period, &error);
-    if (m_db != nullptr && reportId > 0) {
-        QString saveErr;
-        ReportRepository(m_db).saveQueryParams(reportId, period.start(),
-                                               period.isCustomRange() ? period.span() : 0, &saveErr);
-    }
-    if (!ok && !error.isEmpty()) {
-        showNotice(this, QMessageBox::Warning, tr("运行报表"), error);
-    }
+    startRun();
 }
 
+/* 运行态的「时段…」，同原工具召唤数据的查询时间设置：起始时分（日报）和时间区段。时间区段运行后
+ * 记进 REPORTINFOU.OFFSETTIME，下次打开沿用。 */
 void ReportPage::onQueryOptionsClicked()
 {
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("查询与统计选项"));
+    dialog.setWindowTitle(tr("查询时段"));
     QFormLayout *form = new QFormLayout(&dialog);
     const int type = m_document.reportType();
     QTimeEdit *startTime = new QTimeEdit(m_queryStartTime, &dialog);
@@ -1857,23 +2389,13 @@ void ReportPage::onQueryOptionsClicked()
     startTime->setEnabled(type == kReportTypeDaily);
     QSpinBox *spanSpin = new QSpinBox(&dialog);
     spanSpin->setRange(0, type == kReportTypeMonthly ? 31 : (type == kReportTypeYearly ? 12 : 25));
-    spanSpin->setSpecialValueText(tr("整周期默认"));
-    spanSpin->setValue(m_document.querySpan());
-    QSpinBox *minOffSpin = new QSpinBox(&dialog);
-    minOffSpin->setRange(0, 59);
-    minOffSpin->setValue(m_document.minutesOffset());
-    minOffSpin->setEnabled(type == kReportTypeDaily);
-    QComboBox *statModeCombo = new QComboBox(&dialog);
-    statModeCombo->addItem(tr("全部有效采样点（默认）"), kStatModeFullSamples);
-    statModeCombo->addItem(tr("仅按 24 个整点值统计"), kStatModeHourlyClock);
-    statModeCombo->setCurrentIndex(qMax(0, statModeCombo->findData(m_document.maxMinMode())));
-    QCheckBox *showRange = new QCheckBox(tr("在表内显示查询时间范围"), &dialog);
-    showRange->setChecked(m_document.showQueryRange());
+    spanSpin->setSpecialValueText(tr("整个周期"));
+    spanSpin->setSuffix(type == kReportTypeMonthly  ? tr(" 天")
+                        : type == kReportTypeYearly ? tr(" 个月")
+                                                    : tr(" 小时"));
+    spanSpin->setValue(m_runSpan);
     form->addRow(tr("起始时分（日报）"), startTime);
-    form->addRow(tr("查询跨度（0 为默认）"), spanSpin);
-    form->addRow(tr("整点分钟偏移（分）"), minOffSpin);
-    form->addRow(tr("极值/均值口径"), statModeCombo);
-    form->addRow(QString(), showRange);
+    form->addRow(tr("时间区段"), spanSpin);
     QDialogButtonBox *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
@@ -1885,56 +2407,210 @@ void ReportPage::onQueryOptionsClicked()
         return;
     }
     m_queryStartTime = startTime->time();
-    m_document.setQuerySpan(spanSpin->value());
-    m_document.setMinutesOffset(minOffSpin->value());
+    m_runSpan = spanSpin->value();
+}
+
+/* 编辑态的「报表设置…」：网格大小，统计口径和整点分钟偏移，打印份数与自动打印（运行态的值班
+ * 工作站按它自动打印上一期）。 */
+void ReportPage::onReportSettingsClicked()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("报表设置"));
+    QFormLayout *form = new QFormLayout(&dialog);
+    QSpinBox *rows = new QSpinBox(&dialog);
+    rows->setRange(1, ReportDocument::kMaxRows);
+    rows->setValue(m_document.rowCount());
+    QSpinBox *cols = new QSpinBox(&dialog);
+    cols->setRange(1, ReportDocument::kMaxCols);
+    cols->setValue(m_document.colCount());
+    QComboBox *statModeCombo = new QComboBox(&dialog);
+    statModeCombo->addItem(tr("全部有效采样点（默认）"), kStatModeFullSamples);
+    statModeCombo->addItem(tr("仅按 24 个整点值统计"), kStatModeHourlyClock);
+    statModeCombo->setCurrentIndex(qMax(0, statModeCombo->findData(m_document.maxMinMode())));
+    QSpinBox *minOffSpin = new QSpinBox(&dialog);
+    minOffSpin->setRange(0, 59);
+    minOffSpin->setValue(m_document.minutesOffset());
+    minOffSpin->setEnabled(m_document.reportType() == kReportTypeDaily);
+    QSpinBox *copies = new QSpinBox(&dialog);
+    copies->setRange(1, 99);
+    copies->setValue(m_document.printCopies());
+    QCheckBox *automatic = new QCheckBox(tr("到时间自动打印上一期"), &dialog);
+    automatic->setChecked(m_document.autoPrint());
+    automatic->setToolTip(
+        tr("日报每天、月报每月 1 日、年报每年 1 月 1 日到这个时间打印上一期，打完自动"
+           "存档；由打开了自动打印的值班工作站负责。"));
+    QTimeEdit *time = new QTimeEdit(m_document.printTime(), &dialog);
+    time->setDisplayFormat(QStringLiteral("HH:mm"));
+    time->setEnabled(automatic->isChecked());
+    connect(automatic, &QCheckBox::toggled, time, &QWidget::setEnabled);
+    form->addRow(tr("行数"), rows);
+    form->addRow(tr("列数"), cols);
+    form->addRow(tr("极值/均值口径"), statModeCombo);
+    form->addRow(tr("整点分钟偏移（分）"), minOffSpin);
+    form->addRow(tr("打印份数"), copies);
+    form->addRow(QString(), automatic);
+    form->addRow(tr("打印时间"), time);
+    QDialogButtonBox *buttons =
+        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+    form->addRow(buttons);
+    connect(buttons, SIGNAL(accepted()), &dialog, SLOT(accept()));
+    connect(buttons, SIGNAL(rejected()), &dialog, SLOT(reject()));
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const bool resized =
+        rows->value() != m_document.rowCount() || cols->value() != m_document.colCount();
+    if (!resized && statModeCombo->currentData().toInt() == m_document.maxMinMode()
+        && minOffSpin->value() == m_document.minutesOffset()
+        && copies->value() == m_document.printCopies()
+        && automatic->isChecked() == m_document.autoPrint()
+        && time->time() == m_document.printTime()) {
+        return;
+    }
+    m_document.resize(rows->value(), cols->value());
     m_document.setMaxMinMode(statModeCombo->currentData().toInt());
-    m_document.setShowQueryRange(showRange->isChecked());
+    m_document.setMinutesOffset(minOffSpin->value());
+    m_document.setPrintCopies(copies->value());
+    m_document.setAutoPrint(automatic->isChecked());
+    m_document.setPrintTime(time->time());
+    if (resized) {
+        m_model.reload();
+        syncTableSpans();
+        fitRows();
+    }
+    recordEdit(tr("改报表设置"));
+    refreshUi();
 }
 
 void ReportPage::onPickSignals()
 {
     const QRect area = selectedArea();
     if (!area.isValid()) {
-        showNotice(this, QMessageBox::Information, tr("铺信号"), tr("先在表格里选一块区域。"));
+        showNotice(this, QMessageBox::Information, tr("信号关联"), tr("先在表格里选一块区域。"));
         return;
     }
     QList<HTDAYSTORE> all;
     QString error;
     if (!registrations(&all, &error)) {
-        showNotice(this, QMessageBox::Warning, tr("铺信号"), error);
+        showNotice(this, QMessageBox::Warning, tr("信号关联"), error);
         return;
     }
     if (all.isEmpty()) {
-        showNotice(this, QMessageBox::Information, tr("铺信号"), tr("还没有登记历史存储的信号。"));
+        showNotice(this, QMessageBox::Information, tr("信号关联"),
+                   tr("还没有登记历史存储的信号。"));
         return;
     }
+    // 标题写出选区，同原工具的信号关联对话框。
     SignalPickerDialog dialog(all, this, m_document.reportType());
-    if (dialog.exec() != QDialog::Accepted) {
+    dialog.setWindowTitle(tr("信号关联 %1").arg(areaText(area)));
+    if (dialog.exec() != QDialog::Accepted || !dialog.hasSignal()) {
         return;
     }
-    const QList<HTDAYSTORE> chosen = dialog.selected();
-    mapStatSignals(area, chosen, dialog.statType(), dialog.startOffset(), dialog.decimals(),
+    // 同原工具（SigDialog）：选区有几列（纵向时间轴；横向是几行）就从选的信号起按所在设备的
+    // 信号表往后取几个，一列（行）一个；信号不够时一个都不关联，不止一个时先列出来确认。
+    const QRect target =
+        area.intersected(QRect(0, 0, m_document.colCount(), m_document.rowCount()));
+    const bool vertical = m_document.timeAxisOrientation() == kTimeAxisVertical;
+    const int lanes = vertical ? target.width() : target.height();
+    int available = 0;
+    const QList<HTDAYSTORE> chosen = dialog.signalsFrom(lanes, &available);
+    const HTDAYSTORE first = dialog.signal();
+    if (chosen.size() < lanes) {
+        showNotice(this, QMessageBox::Warning, tr("信号关联"),
+                   tr("选中了 %1 %2，需要 %1 个信号；设备「%3」从「%4」往后只有 %5 个。")
+                       .arg(lanes)
+                       .arg(vertical ? tr("列") : tr("行"))
+                       .arg(first.EQUIPNAME, first.SIGNAME)
+                       .arg(available));
+        return;
+    }
+    if (lanes > 1
+        && !askConfirm(this, tr("信号关联"), signalPlan(target, vertical, chosen), tr("关联"))) {
+        return;
+    }
+    mapStatSignals(target, chosen, dialog.statType(), dialog.startOffset(), dialog.decimals(),
                    dialog.hasLimits(), dialog.upLimit(), dialog.hasLimits(), dialog.lowLimit());
 }
 
-void ReportPage::onFillTimeAxis()
+/* 时间关联，同原工具：选一列（竖排）或一行（横排），日报选小时或 15 分钟，设从第几个时段开始。 */
+void ReportPage::onTimeAssociation()
 {
     const QRect area = selectedArea();
     if (!area.isValid()) {
-        showNotice(this, QMessageBox::Information, tr("时间轴"), tr("先在表格里选一块区域。"));
+        showNotice(this, QMessageBox::Information, tr("时间关联"), tr("先在表格里选一块区域。"));
         return;
     }
-    fillTimeAxis(area, 0, false);
+    const int type = m_document.reportType();
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("时间关联 %1").arg(areaText(area)));
+    QFormLayout *form = new QFormLayout(&dialog);
+    QComboBox *unit = new QComboBox(&dialog);
+    unit->setObjectName(QStringLiteral("report.timeUnit"));
+    unit->addItem(tr("小时"), false);
+    unit->addItem(tr("15 分钟"), true);
+    unit->setEnabled(type == kReportTypeDaily);
+    QSpinBox *start = new QSpinBox(&dialog);
+    start->setObjectName(QStringLiteral("report.timeStart"));
+    start->setRange(0, type == kReportTypeMonthly ? 30 : type == kReportTypeYearly ? 11 : 95);
+    start->setToolTip(tr("第一格是第几个时段，从 0 起"));
+    form->addRow(tr("时间单位（日报）"), unit);
+    form->addRow(tr("时间偏移量"), start);
+    QDialogButtonBox *buttons =
+        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("设置"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+    form->addRow(buttons);
+    connect(buttons, SIGNAL(accepted()), &dialog, SLOT(accept()));
+    connect(buttons, SIGNAL(rejected()), &dialog, SLOT(reject()));
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    fillTimeAxis(area, start->value(), unit->currentData().toBool());
 }
 
-void ReportPage::onFillTimeAxis15Min()
+void ReportPage::onTableMenu(const QPoint &pos)
 {
     const QRect area = selectedArea();
     if (!area.isValid()) {
-        showNotice(this, QMessageBox::Information, tr("15分钟时间轴"), tr("先在表格里选一块区域。"));
         return;
     }
-    fillTimeAxis(area, 0, true);
+    QMenu menu(this);
+    QAction *cut = menu.addAction(tr("剪切"), [this, area]() { cutCells(area); });
+    menu.addAction(tr("复制"), [this, area]() { copyCells(area); });
+    QAction *paste =
+        menu.addAction(tr("粘贴"), [this, area]() { pasteCells(area.top(), area.left()); });
+    menu.addSeparator();
+    QAction *insertRow = menu.addAction(tr("插入 %1 行").arg(area.height()), [this, area]() {
+        insertLines(true, area.top(), area.height());
+    });
+    QAction *removeRow =
+        menu.addAction(tr("删除第 %1～%2 行").arg(area.top() + 1).arg(area.bottom() + 1),
+                       [this, area]() { removeLines(true, area.top(), area.height()); });
+    QAction *insertCol = menu.addAction(tr("插入 %1 列").arg(area.width()), [this, area]() {
+        insertLines(false, area.left(), area.width());
+    });
+    QAction *removeCol = menu.addAction(
+        tr("删除 %1～%2 列")
+            .arg(ReportCell::colLetter(area.left()), ReportCell::colLetter(area.right())),
+        [this, area]() { removeLines(false, area.left(), area.width()); });
+    const QList<QAction *> edits = QList<QAction *>() << cut << paste << insertRow << removeRow
+                                                      << insertCol << removeCol;
+    for (int i = 0; i < edits.size(); ++i) {
+        edits.at(i)->setEnabled(m_editable);
+    }
+    menu.exec(m_table->viewport()->mapToGlobal(pos));
+}
+
+void ReportPage::onQueryRangeCell()
+{
+    const QModelIndex current = m_table->currentIndex();
+    if (!current.isValid()) {
+        showNotice(this, QMessageBox::Information, tr("查询时段格"), tr("先在表格里选一格。"));
+        return;
+    }
+    toggleQueryRangeCell(current.row(), current.column());
 }
 
 void ReportPage::onMergeCells()
@@ -1972,7 +2648,7 @@ void ReportPage::onExportCsv()
         return;
     }
     QString error;
-    if (!ReportExporter::exportCsv(m_document, !m_editMode, path, &error)) {
+    if (!ReportExporter::exportCsv(m_document, !m_design, path, &error)) {
         showNotice(this, QMessageBox::Warning, tr("导出 CSV"), error);
     }
 }
@@ -1984,7 +2660,7 @@ void ReportPage::onExportHtml()
         return;
     }
     QString error;
-    if (!ReportExporter::exportHtml(m_document, !m_editMode, exportTitle(), path, &error)) {
+    if (!ReportExporter::exportHtml(m_document, !m_design, exportTitle(), path, &error)) {
         showNotice(this, QMessageBox::Warning, tr("导出 HTML"), error);
     }
 }
@@ -1996,7 +2672,7 @@ void ReportPage::onExportPdf()
         return;
     }
     QString error;
-    if (!ReportExporter::exportPdf(m_document, !m_editMode, exportTitle(), path, &error)) {
+    if (!ReportExporter::exportPdf(m_document, !m_design, exportTitle(), path, &error)) {
         showNotice(this, QMessageBox::Warning, tr("导出 PDF"), error);
     }
 }
@@ -2051,50 +2727,9 @@ void ReportPage::onPageSetup()
     }
 }
 
-void ReportPage::onPrintSettings()
+ReportPage *createReportPage(ReportPage::Role role, QWidget *parent, arp::db::Database *db)
 {
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("份数与自动打印"));
-    QFormLayout *form = new QFormLayout(&dialog);
-    QSpinBox *copies = new QSpinBox(&dialog);
-    copies->setRange(1, 99);
-    copies->setValue(m_document.printCopies());
-    QCheckBox *automatic = new QCheckBox(tr("到时间自动打印上一期"), &dialog);
-    automatic->setChecked(m_document.autoPrint());
-    QTimeEdit *time = new QTimeEdit(m_document.printTime(), &dialog);
-    time->setDisplayFormat(QStringLiteral("HH:mm"));
-    time->setEnabled(automatic->isChecked());
-    connect(automatic, &QCheckBox::toggled, time, &QWidget::setEnabled);
-    QLabel *hint = new QLabel(tr("日报每天、月报每月 1 日、年报每年 1 月 1 日到这个时间打印上一期，打完自动存档；"
-                                 "由打开了自动打印的值班工作站负责。"),
-                              &dialog);
-    hint->setWordWrap(true);
-    ui::TextRoles::apply(hint, ui::TextRole::Hint);
-    form->addRow(tr("份数"), copies);
-    form->addRow(QString(), automatic);
-    form->addRow(tr("打印时间"), time);
-    form->addRow(hint);
-    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
-    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
-    form->addRow(buttons);
-    connect(buttons, SIGNAL(accepted()), &dialog, SLOT(accept()));
-    connect(buttons, SIGNAL(rejected()), &dialog, SLOT(reject()));
-    if (dialog.exec() != QDialog::Accepted) {
-        return;
-    }
-    if (copies->value() != m_document.printCopies() || automatic->isChecked() != m_document.autoPrint()
-        || time->time() != m_document.printTime()) {
-        m_document.setPrintCopies(copies->value());
-        m_document.setAutoPrint(automatic->isChecked());
-        m_document.setPrintTime(time->time());
-        recordEdit(tr("改打印设置"));
-    }
-}
-
-ReportPage *createReportPage(QWidget *parent, arp::db::Database *db)
-{
-    ReportPage *page = new ReportPage(parent);
+    ReportPage *page = new ReportPage(role, parent);
     page->setDatabase(db);
     return page;
 }

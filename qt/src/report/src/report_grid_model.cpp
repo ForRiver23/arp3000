@@ -67,6 +67,13 @@ QString ReportGridModel::designText(const ReportCell &cell) const
     }
 }
 
+bool ReportGridModel::isQueryPlaceholder(const ReportCell &cell) const
+{
+    const QPoint query = m_document->queryRangeCell();
+    return m_mode == EditMode && m_document->showQueryRange() && cell.row == query.y()
+           && cell.col == query.x() && cell.isBlank();
+}
+
 QVariant ReportGridModel::data(const QModelIndex &index, int role) const
 {
     if (!index.isValid() || m_document == nullptr) {
@@ -74,7 +81,14 @@ QVariant ReportGridModel::data(const QModelIndex &index, int role) const
     }
     const ReportCell &cell = m_document->cellAt(index.row(), index.column());
     if (role == Qt::DisplayRole) {
+        if (isQueryPlaceholder(cell)) {
+            return tr("查询时段");
+        }
         return m_mode == RunMode ? cell.runDisplay() : designText(cell);
+    }
+    if (role == Qt::ForegroundRole && isQueryPlaceholder(cell)) {
+        return QBrush(
+            QGuiApplication::palette().color(QPalette::Active, QPalette::PlaceholderText));
     }
     if (role == Qt::EditRole) {
         if (cell.cellType == kCellTypeFormula) {
@@ -85,6 +99,9 @@ QVariant ReportGridModel::data(const QModelIndex &index, int role) const
     if (role == Qt::ToolTipRole) {
         if (m_mode == RunMode) {
             return cell.runMessage.isEmpty() ? QVariant() : QVariant(cell.runMessage);
+        }
+        if (isQueryPlaceholder(cell)) {
+            return tr("运行时在这一格写查询的起止时间");
         }
         if (cell.cellType == kCellTypeSignal) {
             const QString kind = isStatCellType(cell.statType) ? statTypeTitle(cell.statType)

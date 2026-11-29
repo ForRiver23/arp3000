@@ -165,6 +165,7 @@ private:
     bool m_fileMode;
     bool m_quiet;
     bool m_narrow;
+    bool m_columnsSized;
 };
 
 }  // namespace proto_page

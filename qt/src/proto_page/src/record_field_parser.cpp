@@ -1,5 +1,6 @@
 #include "arp/proto_page/record_field_parser.h"
 
+#include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_page_ui.h"
 
 #include "arp/proto_debug/frame_fields.h"
@@ -43,7 +44,7 @@ QList<ParsedField> basicFields(const MonitorRecord &record, const QString &portL
     fields << field(0, ProtoPageUi::tr("时间"), ProtoPageUi::recordFullTimeText(record.time));
     fields << field(0, ProtoPageUi::tr("方向"), ProtoPageUi::directionText(record.direction));
     fields << field(0, ProtoPageUi::tr("模块"), ProtoPageUi::moduleText(record.module));
-    if (record.endpoint.portId >= 0) {
+    if (hasPort(record.endpoint.portId)) {
         fields << field(0, ProtoPageUi::tr("端口"), portLabel);
     }
     fields << field(0, ProtoPageUi::tr("类别"), ProtoPageUi::categoryText(record.category));

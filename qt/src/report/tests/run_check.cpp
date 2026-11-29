@@ -5,6 +5,7 @@
  * 逐格核对：时刻值、最大、最小、时间加权平均、遥脉电量、遥测积分、附加偏移、秒级登记、
  * 按 SIGID 找登记、缺数与无效品质、没有登记、晚于「现在」的时段为空、月报超出本月的日子为空、
  * 公式引用信号单元格、没有数据库时的提示。合成数据，日期取 2026 年 1 月（不跨夏令时）。
+ * --bench：20 个遥测分钟级一年，打印日报、月报、年报的运行耗时。
  */
 
 #include "arp/core/cli.h"
@@ -21,6 +22,7 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QList>
 #include <QString>
@@ -372,6 +374,107 @@ void checkMonthlyAndYearly(arp::db::Database *db)
     expect(shown(year, 1, 4).isEmpty(), QStringLiteral("四月晚于现在，为空"));
 }
 
+/* 性能用的登记：count 个遥测分钟级（101 起编号），从 first 起 days 天，每分钟一个点。 */
+bool writeBenchHistory(arp::db::Database *db, int count, const QDate &first, int days,
+                       QString *error)
+{
+    for (int i = 0; i < count; ++i) {
+        if (!db->exec(
+                QStringLiteral("INSERT INTO HTDAYSTORE (ID, SIGTYPE, SIGID, SIGNAME, STOREMODE, "
+                               "STOREPERIOD, SITENAME, BAYNAME, EQUIPNAME) VALUES "
+                               "(%1, 1, %1, '性能遥测%2', 1, 60, '测试站', '性能间隔', '测试设备')")
+                    .arg(101 + i)
+                    .arg(i + 1),
+                error)) {
+            return false;
+        }
+    }
+    arp::hisstore::RelationalBackend backend(db);
+    QList<Segment> batch;
+    for (int d = 0; d < days; ++d) {
+        for (int i = 0; i < count; ++i) {
+            Segment segment;
+            segment.linkId = 101 + i;
+            segment.storeMode = arp::hisstore::kStoreMinute;
+            segment.startMs = QDateTime(first.addDays(d), QTime(0, 0)).toMSecsSinceEpoch();
+            segment.periodMs = 60000;
+            for (int m = 0; m < 1440; ++m) {
+                segment.points.append(
+                    HistoryPoint(segment.startMs + m * 60000LL,
+                                 100.0 * (i + 1) + std::sin((d * 1440 + m) / 300.0) * 20.0, 0));
+            }
+            batch << segment;
+        }
+        if (!backend.writeSegments(batch, error)) {
+            return false;
+        }
+        batch.clear();
+    }
+    return true;
+}
+
+/* 性能用的报表：rows×count 个信号格，第一列是时间单元格，每格取 valueType。 */
+ReportDocument benchReport(int reportType, int rows, int count, int valueType)
+{
+    using namespace arp::report;
+    ReportDocument doc;
+    doc.meta().REPORTNAME = QStringLiteral("性能报表");
+    doc.meta().REPORTTYPE = reportType;
+    doc.setTimeAxisOrientation(kTimeAxisVertical);
+    doc.resize(rows + 1, count + 1);
+    for (int r = 0; r < rows; ++r) {
+        ReportCell &time = doc.cellAt(1 + r, 0);
+        time.cellType = kCellTypeTimeLabel;
+        time.offsetTime = r;
+        for (int i = 0; i < count; ++i) {
+            signal(&doc, 1 + r, 1 + i, 101 + i, valueType, 2);
+        }
+    }
+    return doc;
+}
+
+/* --bench：20 个遥测分钟级一年，运行日报、月报、年报，打印耗时（不判对错）。 */
+int runBench(const QString &driver, const QString &schema)
+{
+    using namespace arp::report;
+    QTemporaryDir dir;
+    arp::db::Database db;
+    QString error;
+    const QDate first(2025, 1, 1);
+    QElapsedTimer timer;
+    timer.start();
+    if (!dir.isValid() || !buildDatabase(driver, schema, dir.path(), &db, &error)
+        || !writeBenchHistory(&db, 20, first, 365, &error)) {
+        errorStream() << kProgram << QStringLiteral(": 建性能库失败：") << error << "\n";
+        return 1;
+    }
+    std::printf("写入 20 个信号一年的分钟数据：%.0f ms\n", timer.nsecsElapsed() / 1e6);
+    struct Case {
+        const char *name;
+        int type;
+        int rows;
+        int valueType;
+    };
+    const Case cases[] = {{"日报 24 行 时刻值", kReportTypeDaily, 24, kValueTypeRealtime},
+                          {"日报 24 行 平均", kReportTypeDaily, 24, kValueTypeAvg},
+                          {"月报 31 行 最大", kReportTypeMonthly, 31, kValueTypeMax},
+                          {"月报 31 行 平均", kReportTypeMonthly, 31, kValueTypeAvg},
+                          {"年报 12 行 最大", kReportTypeYearly, 12, kValueTypeMax},
+                          {"年报 12 行 平均", kReportTypeYearly, 12, kValueTypeAvg}};
+    std::printf("情形\t信号格\t运行 ms\n");
+    for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); ++k) {
+        ReportDocument doc = benchReport(cases[k].type, cases[k].rows, 20, cases[k].valueType);
+        ReportRunEngine engine(&doc, &db);
+        engine.setNow(QDateTime(QDate(2026, 6, 1), QTime(0, 0)).toMSecsSinceEpoch());
+        timer.restart();
+        const bool ok = engine.run(QDate(2025, 6, 15), &error);
+        std::printf("%s\t%d\t%.1f%s\n", cases[k].name, cases[k].rows * 20,
+                    timer.nsecsElapsed() / 1e6, ok ? "" : " 出错");
+    }
+    db.close();
+    return 0;
+}
+
 void checkWithoutDatabase()
 {
     ReportDocument doc = dailyDocument();
@@ -516,8 +619,11 @@ void checkStatCodes(arp::db::Database *db)
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
-    arp::core::Cli cli(kProgram, "用法：arp_report_run_check <arp_db_sqlite 驱动> <01_schema.sql>\n"
-                                 "在临时 SQLite 库里写入已知历史，核对报表运行的取数。");
+    arp::core::Cli cli(kProgram,
+                       "用法：arp_report_run_check [--bench] <arp_db_sqlite 驱动> <01_schema.sql>\n"
+                       "在临时 SQLite 库里写入已知历史，核对报表运行的取数。");
+    cli.addOption("bench", false,
+                  "20 个遥测分钟级一年，打印日报、月报、年报的运行耗时（不判对错）");
     int exitCode = 0;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
@@ -527,6 +633,9 @@ int main(int argc, char **argv)
         return arp::core::kExitUsage;
     }
     const QStringList args = QCoreApplication::arguments();
+    if (cli.has("bench")) {
+        return runBench(args.at(args.size() - 2), args.at(args.size() - 1));
+    }
     QTemporaryDir dir;
     arp::db::Database db;
     QString error;

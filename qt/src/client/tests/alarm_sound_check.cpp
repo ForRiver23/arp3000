@@ -124,7 +124,8 @@ void checkController() {
     int popups = 0;
     QObject::connect(&controller, &arp::client::AlarmSoundController::popupRequested,
                      [&popups]() { ++popups; });
-    expect(sink.takeAll() == QStringLiteral("mute off"), QStringLiteral("起来时先对齐静音状态"));
+    expect(sink.takeAll() == QStringLiteral("mute off | volume 80"),
+           QStringLiteral("起来时先对齐静音与音量状态"));
     expect(!controller.wantsFlash() && !controller.wantsPopup(),
            QStringLiteral("没有告警时不闪不弹"));
 
@@ -182,10 +183,15 @@ void checkController() {
     controller.setMuted(false);
     expect(sink.takeAll() == QStringLiteral("mute off"), QStringLiteral("取消静音"));
 
-    /* 换了去处后先对齐静音状态。 */
+    controller.setVolume(45);
+    expect(sink.takeAll() == QStringLiteral("volume 45") && settings.volume() == 45,
+           QStringLiteral("调音量发 volume 并记进设置"));
+
+    /* 换了去处后先对齐静音与音量状态。 */
     RecordingSink other;
     controller.setSink(&other);
-    expect(other.takeAll() == QStringLiteral("mute off"), QStringLiteral("换去处时发静音状态"));
+    expect(other.takeAll() == QStringLiteral("mute off | volume 45"),
+           QStringLiteral("换去处时发静音与音量状态"));
 
     /* 声音文件和次数按设置发。 */
     arp::client::LevelSetting forecast = settings.level(SoundLevel::Forecast);
@@ -215,6 +221,7 @@ void checkSettingsFile(const QTemporaryDir &dir) {
     notice.popup = true;
     settings.setLevel(SoundLevel::Notice, notice);
     settings.setMuted(true);
+    settings.setVolume(65);
     QString error;
     expect(settings.save(path, &error), QStringLiteral("存设置：") + error);
 
@@ -222,7 +229,8 @@ void checkSettingsFile(const QTemporaryDir &dir) {
     expect(loaded.load(path), QStringLiteral("读设置"));
     const arp::client::LevelSetting back = loaded.level(SoundLevel::Notice);
     expect(
-        back.sound && back.repeat == 2 && back.file == notice.file && back.popup && loaded.muted(),
+        back.sound && back.repeat == 2 && back.file == notice.file && back.popup && loaded.muted() &&
+            loaded.volume() == 65,
         QStringLiteral("设置往返不一致"));
     expect(loaded.level(SoundLevel::Accident).repeat == 0 &&
                loaded.level(SoundLevel::Forecast).repeat == 3,

@@ -13,12 +13,10 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
-#include <QListWidget>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScreen>
 #include <QSpinBox>
-#include <QSplitter>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
@@ -55,6 +53,7 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     : QDialog(parent)
     , m_registrations(registrations)
     , m_reportType(normalizeReportType(reportType))
+    , m_current(-1)
     , m_updating(false)
 {
     setObjectName(QStringLiteral("report.signalPicker"));
@@ -89,29 +88,15 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     filterRow->addWidget(second);
     layout->addLayout(filterRow);
 
-    QSplitter *split = new QSplitter(Qt::Horizontal, this);
-    m_tree = new QTreeWidget(split);
+    m_tree = new QTreeWidget(this);
     m_tree->setObjectName(QStringLiteral("picker.tree"));
     m_tree->setHeaderHidden(true);
-    QWidget *right = new QWidget(split);
-    QVBoxLayout *rightLayout = new QVBoxLayout(right);
-    rightLayout->setContentsMargins(0, 0, 0, 0);
-    rightLayout->addWidget(new QLabel(tr("已选（按铺的顺序）"), right));
-    m_list = new QListWidget(right);
-    m_list->setObjectName(QStringLiteral("picker.chosen"));
-    rightLayout->addWidget(m_list, 1);
-    QHBoxLayout *moveRow = new QHBoxLayout;
-    QPushButton *up = new QPushButton(tr("上移"), right);
-    QPushButton *down = new QPushButton(tr("下移"), right);
-    moveRow->addStretch(1);
-    moveRow->addWidget(up);
-    moveRow->addWidget(down);
-    rightLayout->addLayout(moveRow);
-    split->addWidget(m_tree);
-    split->addWidget(right);
-    split->setStretchFactor(0, 3);
-    split->setStretchFactor(1, 2);
-    layout->addWidget(split, 1);
+    m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    layout->addWidget(m_tree, 1);
+    m_chosen = new QLabel(this);
+    m_chosen->setObjectName(QStringLiteral("picker.chosen"));
+    m_chosen->setWordWrap(true);
+    layout->addWidget(m_chosen);
 
     QHBoxLayout *valueRow = new QHBoxLayout;
     m_valueType = new QComboBox(this);
@@ -137,7 +122,8 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     valueRow->addStretch(1);
     QDialogButtonBox *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
+    m_ok = buttons->button(QDialogButtonBox::Ok);
+    m_ok->setText(tr("确定"));
     buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
     valueRow->addWidget(buttons);
     layout->addLayout(valueRow);
@@ -165,6 +151,7 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     buildTree();
     refreshStatTypes();
     applyFilter();
+    onCurrentChanged(nullptr);
     connect(m_filter, &QLineEdit::textChanged, this, [this]() { applyFilter(); });
     const auto filterOnClick =
         static_cast<void (QButtonGroup::*)(QAbstractButton *)>(&QButtonGroup::buttonClicked);
@@ -175,10 +162,8 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     connect(m_mode, filterOnClick, this, [this]() { applyFilter(); });
     connect(m_valueType, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
             [this](int) { refreshStatOptions(); });
-    connect(m_tree, &QTreeWidget::itemChanged, this,
-            [this](QTreeWidgetItem *item) { onItemChanged(item); });
-    connect(up, &QPushButton::clicked, this, [this]() { moveSelected(m_list->currentRow(), -1); });
-    connect(down, &QPushButton::clicked, this, [this]() { moveSelected(m_list->currentRow(), 1); });
+    connect(m_tree, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem *item) { onCurrentChanged(item); });
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     const QFontMetrics metrics(font());
@@ -250,8 +235,7 @@ void SignalPickerDialog::buildTree()
                     QTreeWidgetItem *point = new QTreeWidgetItem(equip);
                     point->setText(0, pointText(m_registrations.at(index)));
                     point->setData(0, kIndexRole, index);
-                    point->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable);
-                    point->setCheckState(0, Qt::Unchecked);
+                    point->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
                 }
             }
         }
@@ -303,47 +287,78 @@ int SignalPickerDialog::visiblePoints() const
     return count;
 }
 
-void SignalPickerDialog::onItemChanged(QTreeWidgetItem *item)
+/* 点了树里的一个点就是选了它；点在设备、间隔上不算选。 */
+void SignalPickerDialog::onCurrentChanged(QTreeWidgetItem *item)
 {
-    if (m_updating || item->data(0, kIndexRole).isNull()) {
+    if (m_updating) {
         return;
     }
-    const int index = item->data(0, kIndexRole).toInt();
-    const bool on = item->checkState(0) == Qt::Checked;
-    if (on && !m_chosen.contains(index)) {
-        m_chosen.append(index);
-    } else if (!on) {
-        m_chosen.removeAll(index);
+    m_current = item != nullptr && !item->data(0, kIndexRole).isNull()
+                    ? item->data(0, kIndexRole).toInt()
+                    : -1;
+    m_ok->setEnabled(m_current >= 0);
+    if (m_current < 0) {
+        m_chosen->setText(tr("在树里点一个信号。选区不止一列（行）时，从它起按所在设备的信号表往后"
+                             "依次关联。"));
+        return;
     }
-    refreshChosen();
+    const HTDAYSTORE &chosen = m_registrations.at(m_current);
+    m_chosen->setText(tr("已选：%1 / %2").arg(chosen.EQUIPNAME, pointText(chosen)));
 }
 
-void SignalPickerDialog::refreshChosen()
+QTreeWidgetItem *SignalPickerDialog::pointItem(int index) const
 {
-    m_list->clear();
-    for (int i = 0; i < m_chosen.size(); ++i) {
-        m_list->addItem(tr("%1. %2").arg(i + 1).arg(pointText(m_registrations.at(m_chosen.at(i)))));
+    for (QTreeWidgetItemIterator it(m_tree); *it != nullptr; ++it) {
+        if (!(*it)->data(0, kIndexRole).isNull() && (*it)->data(0, kIndexRole).toInt() == index) {
+            return *it;
+        }
     }
+    return nullptr;
 }
 
-int SignalPickerDialog::indexOf(qint64 registrationId) const
+void SignalPickerDialog::selectSignal(qint64 registrationId)
 {
     for (int i = 0; i < m_registrations.size(); ++i) {
         if (m_registrations.at(i).ID == registrationId) {
-            return i;
+            m_tree->setCurrentItem(pointItem(i));
+            return;
         }
     }
-    return -1;
 }
 
-void SignalPickerDialog::check(qint64 registrationId, bool on)
+bool SignalPickerDialog::hasSignal() const
 {
-    const int index = indexOf(registrationId);
-    for (QTreeWidgetItemIterator it(m_tree); *it != nullptr; ++it) {
-        if (!(*it)->data(0, kIndexRole).isNull() && (*it)->data(0, kIndexRole).toInt() == index) {
-            (*it)->setCheckState(0, on ? Qt::Checked : Qt::Unchecked);
+    return m_current >= 0;
+}
+
+HTDAYSTORE SignalPickerDialog::signal() const
+{
+    return m_current >= 0 ? m_registrations.at(m_current) : HTDAYSTORE();
+}
+
+QList<HTDAYSTORE> SignalPickerDialog::signalsFrom(int count, int *available) const
+{
+    QList<HTDAYSTORE> out;
+    *available = 0;
+    const QTreeWidgetItem *item = pointItem(m_current);
+    if (item == nullptr || item->parent() == nullptr) {
+        return out;
+    }
+    const HTDAYSTORE &first = m_registrations.at(m_current);
+    const QTreeWidgetItem *equip = item->parent();
+    bool started = false;
+    for (int i = 0; i < equip->childCount(); ++i) {
+        const HTDAYSTORE &point = m_registrations.at(equip->child(i)->data(0, kIndexRole).toInt());
+        started = started || equip->child(i) == item;
+        if (!started || point.SIGTYPE != first.SIGTYPE || point.STOREMODE != first.STOREMODE) {
+            continue;
+        }
+        ++*available;
+        if (out.size() < count) {
+            out.append(point);
         }
     }
+    return out;
 }
 
 void SignalPickerDialog::setFilterText(const QString &text)
@@ -351,25 +366,6 @@ void SignalPickerDialog::setFilterText(const QString &text)
     m_filter->setText(text);
 }
 
-void SignalPickerDialog::moveSelected(int row, int delta)
-{
-    const int target = row + delta;
-    if (row < 0 || row >= m_chosen.size() || target < 0 || target >= m_chosen.size()) {
-        return;
-    }
-    m_chosen.move(row, target);
-    refreshChosen();
-    m_list->setCurrentRow(target);
-}
-
-QList<HTDAYSTORE> SignalPickerDialog::selected() const
-{
-    QList<HTDAYSTORE> out;
-    for (int i = 0; i < m_chosen.size(); ++i) {
-        out.append(m_registrations.at(m_chosen.at(i)));
-    }
-    return out;
-}
 
 int SignalPickerDialog::statType() const
 {

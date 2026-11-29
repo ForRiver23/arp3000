@@ -5,12 +5,16 @@
 #include "arp/history/sample_data.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
+#include "arp/ui/status_tone.h"
 
 #include <QDateTime>
 #include <QFontMetrics>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QStyle>
+#include <QStyleOption>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -21,6 +25,7 @@ namespace {
 
 const qint64 kMinSpanMs = 10000;
 const int kDragThreshold = 4;
+const int kStrokeChunk = 256;
 
 QColor faded(const QColor &color, int alpha) {
     QColor out = color;
@@ -28,13 +33,45 @@ QColor faded(const QColor &color, int alpha) {
     return out;
 }
 
+QString valueText(const Reading &reading) {
+    if (!reading.found) {
+        return QStringLiteral("—");
+    }
+    const QString number = QString::number(reading.value, 'f', 2);
+    return reading.unit.isEmpty() ? number : number + QLatin1Char(' ') + reading.unit;
+}
+
+/* 读数卡的三栏宽：名称（太长时从中间省略）、值和单位、品质（只写不正常的）。 */
+struct CardColumns {
+    int name = 0;
+    int value = 0;
+    int quality = 0;
+};
+
+CardColumns cardColumns(const QFontMetrics &metrics, const QList<Reading> &readings) {
+    CardColumns columns;
+    const int nameLimit = metrics.averageCharWidth() * 28;
+    for (int i = 0; i < readings.size(); ++i) {
+        const Reading &reading = readings.at(i);
+        columns.name = qMax(columns.name, qMin(nameLimit, metrics.horizontalAdvance(reading.name)));
+        columns.value = qMax(columns.value, metrics.horizontalAdvance(valueText(reading)));
+        if (!reading.good) {
+            columns.quality = qMax(columns.quality, metrics.horizontalAdvance(reading.quality));
+        }
+    }
+    return columns;
+}
+
 }  // namespace
 
 TrendPlot::TrendPlot(QWidget *parent)
     : QWidget(parent),
+      m_layerValid(false),
+      m_vertices(0),
       m_from(0),
       m_to(3600000),
       m_style(LineStyle::Step),
+      m_points(PointStyle::None),
       m_mode(DrawMode::Points),
       m_interactive(true),
       m_hasCursor(false),
@@ -46,11 +83,11 @@ TrendPlot::TrendPlot(QWidget *parent)
       m_panTo(0) {
     setObjectName(QStringLiteral("trend.plot"));
     setMouseTracking(true);
-    setAutoFillBackground(true);
-    setBackgroundRole(QPalette::Base);
+    setAttribute(Qt::WA_OpaquePaintEvent, true);
     setFocusPolicy(Qt::StrongFocus);
     const QFontMetrics metrics(font());
     setMinimumSize(metrics.averageCharWidth() * 40, metrics.height() * 12);
+    relayout();
 }
 
 void TrendPlot::setCurves(const QList<TrendCurve> &curves) {
@@ -60,7 +97,6 @@ void TrendPlot::setCurves(const QList<TrendCurve> &curves) {
         m_shifted << m_curves.at(i).shiftedPoints();
     }
     rebuildAxes();
-    update();
     emit cursorChanged();
 }
 
@@ -70,7 +106,6 @@ void TrendPlot::setRange(qint64 fromMs, qint64 toMs) {
     m_from = fromMs;
     m_to = qMax(fromMs + 1, toMs);
     rebuildAxes();
-    update();
     emit cursorChanged();
 }
 
@@ -80,15 +115,21 @@ qint64 TrendPlot::toMs() const { return m_to; }
 
 void TrendPlot::setLineStyle(LineStyle style) {
     m_style = style;
-    update();
+    invalidate();
 }
 
 LineStyle TrendPlot::lineStyle() const { return m_style; }
 
+void TrendPlot::setPointStyle(PointStyle style) {
+    m_points = style;
+    invalidate();
+}
+
+PointStyle TrendPlot::pointStyle() const { return m_points; }
+
 void TrendPlot::setDrawMode(DrawMode mode) {
     m_mode = mode;
     rebuildAxes();
-    update();
 }
 
 DrawMode TrendPlot::drawMode() const { return m_mode; }
@@ -137,11 +178,8 @@ void TrendPlot::rebuildAxes() {
                 }
             }
         } else {
-            const hisstore::HistoryAggregate aggregate =
-                hisstore::aggregatePoints(m_shifted.at(i), m_from, m_to, nullptr);
-            has = aggregate.hasValue;
-            low = aggregate.minValue;
-            high = aggregate.maxValue;
+            // 只扫区间里的点（二分找起点），不对整条曲线做统计。
+            has = valueRange(m_shifted.at(i), m_from, m_to, &low, &high);
         }
         if (has) {
             lows[axis] = any.at(axis) ? qMin(lows.at(axis), low) : low;
@@ -156,6 +194,8 @@ void TrendPlot::rebuildAxes() {
         axis.right = a % 2 == 1;
         axis.slot = a / 2;
     }
+    relayout();
+    invalidate();
 }
 
 int TrendPlot::axisWidth() const {
@@ -163,7 +203,9 @@ int TrendPlot::axisWidth() const {
     return metrics.horizontalAdvance(QStringLiteral("-000000.0")) + ui::Metrics::gap();
 }
 
-QRect TrendPlot::plotRect() const {
+/* 坐标框：左右按纵轴条数留出刻度宽，上面留单位和游标时刻，下面留两行刻度文字。字体、大小、纵轴条数
+ * 变了才重算（每个点换坐标都要用它，改前每次都重新量字）。 */
+void TrendPlot::relayout() {
     const QFontMetrics metrics(font());
     const int leftAxes = (m_axes.size() + 1) / 2;
     const int rightAxes = m_axes.size() / 2;
@@ -172,49 +214,45 @@ QRect TrendPlot::plotRect() const {
     const int right = width() - qMax(1, rightAxes) * axisWidth() - gap;
     const int top = metrics.height() * 2 + metrics.ascent() / 2 + gap;
     const int bottom = height() - metrics.height() * 3;
-    return QRect(QPoint(left, top), QPoint(qMax(left + 10, right), qMax(top + 10, bottom)));
+    m_area = QRect(QPoint(left, top), QPoint(qMax(left + 10, right), qMax(top + 10, bottom)));
 }
+
+void TrendPlot::invalidate() {
+    m_layerValid = false;
+    update();
+}
+
+QRect TrendPlot::plotRect() const { return m_area; }
+
+int TrendPlot::drawnVertices() const { return m_vertices; }
 
 int TrendPlot::axisOf(int curveIndex) const {
     return curveIndex >= 0 && curveIndex < m_axisOfCurve.size() ? m_axisOfCurve.at(curveIndex) : -1;
 }
 
 double TrendPlot::xOf(qint64 timeMs) const {
-    const QRect plot = plotRect();
-    return plot.left() + static_cast<double>(timeMs - m_from) * plot.width() / (m_to - m_from);
+    return m_area.left() + static_cast<double>(timeMs - m_from) * m_area.width() / (m_to - m_from);
 }
 
 qint64 TrendPlot::timeAt(int x) const {
-    const QRect plot = plotRect();
-    return m_from + static_cast<qint64>(static_cast<double>(x - plot.left()) * (m_to - m_from) /
-                                        qMax(1, plot.width()));
+    return m_from + static_cast<qint64>(static_cast<double>(x - m_area.left()) * (m_to - m_from) /
+                                        qMax(1, m_area.width()));
 }
 
+/* 与 pixelRuns 同一个换算（坐标框按浮点算），游标处的圆点正好落在线上。 */
 double TrendPlot::yOf(const Axis &axis, double value) const {
-    const QRect plot = plotRect();
-    return plot.bottom() - (value - axis.low) * plot.height() / (axis.high - axis.low);
+    const QRectF area(m_area);
+    return area.bottom() - (value - axis.low) * area.height() / (axis.high - axis.low);
 }
 
 void TrendPlot::paintEvent(QPaintEvent *) {
+    const qreal ratio = devicePixelRatioF();
+    if (!m_layerValid || m_layer.size() != size() * ratio || m_layer.devicePixelRatioF() != ratio) {
+        renderLayer();
+    }
     QPainter painter(this);
+    painter.drawPixmap(0, 0, m_layer);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    const QRect plot = plotRect();
-    painter.fillRect(rect(), palette().color(QPalette::Base));
-    drawAxes(&painter);
-    if (m_curves.isEmpty()) {
-        painter.setPen(palette().color(QPalette::Disabled, QPalette::Text));
-        painter.drawText(plot, Qt::AlignCenter, tr("在左边勾选要看的点"));
-        return;
-    }
-    painter.save();
-    painter.setClipRect(plot.adjusted(0, -1, 1, 1));
-    drawGaps(&painter);
-    for (int i = 0; i < m_curves.size(); ++i) {
-        if (m_curves.at(i).visible) {
-            drawCurve(&painter, i);
-        }
-    }
-    painter.restore();
     if (m_dragging) {
         painter.setPen(QPen(palette().color(QPalette::Highlight), 1, Qt::DashLine));
         painter.setBrush(faded(palette().color(QPalette::Highlight), 40));
@@ -223,9 +261,61 @@ void TrendPlot::paintEvent(QPaintEvent *) {
     drawCursor(&painter);
 }
 
+/* 缓存图：坐标轴、底带、曲线。数据、范围、画法、大小、字体或调色板变了才重画。 */
+void TrendPlot::renderLayer() {
+    const qreal ratio = devicePixelRatioF();
+    m_layer = QPixmap(size() * ratio);
+    m_layer.setDevicePixelRatio(ratio);
+    m_layer.fill(palette().color(QPalette::Base));
+    QPainter painter(&m_layer);
+    painter.setFont(font());
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    drawAxes(&painter);
+    m_vertices = 0;
+    if (m_curves.isEmpty()) {
+        painter.setPen(palette().color(QPalette::Disabled, QPalette::Text));
+        painter.drawText(m_area, Qt::AlignCenter, tr("在左边勾选要看的点"));
+    } else {
+        painter.setClipRect(m_area.adjusted(0, -1, 1, 1));
+        drawGaps(&painter);
+        for (int i = 0; i < m_curves.size(); ++i) {
+            if (m_curves.at(i).visible) {
+                m_vertices += drawCurve(&painter, i);
+            }
+        }
+    }
+    m_layerValid = true;
+}
+
+void TrendPlot::resizeEvent(QResizeEvent *event) {
+    QWidget::resizeEvent(event);
+    relayout();
+    invalidate();
+}
+
+void TrendPlot::changeEvent(QEvent *event) {
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::PaletteChange ||
+        event->type() == QEvent::StyleChange) {
+        relayout();
+        invalidate();
+    }
+}
+
+/* 时间刻度的间隔：刻度文字不重叠（按字宽量）。 */
+qint64 TrendPlot::tickStepMs() const {
+    const QFontMetrics metrics(font());
+    const qint64 msPerPixel = qMax<qint64>(1, (m_to - m_from) / qMax(1, m_area.width()));
+    const int labelWidth =
+        metrics.horizontalAdvance(QStringLiteral("00:00:00")) + ui::Metrics::gap() * 3;
+    qint64 step = 0;
+    timeTicks(m_from, m_to, msPerPixel * labelWidth, &step);
+    return step;
+}
+
 /* 坐标轴：时间刻度（跨日时第二行写日期）、竖虚网格；各纵轴的刻度、单位，第一条纵轴画横虚网格。 */
 void TrendPlot::drawAxes(QPainter *painter) const {
-    const QRect plot = plotRect();
+    const QRect plot = m_area;
     const QFontMetrics metrics(font());
     const bool paper = ui::Palette::isPaper(palette());
     const QColor text = palette().color(QPalette::Text);
@@ -303,9 +393,15 @@ void TrendPlot::drawAxes(QPainter *painter) const {
     }
 }
 
+/* 工作线程预先算好的不可用区间、包络是不是正对着现在的范围。 */
+bool TrendPlot::precomputed(const TrendCurve &curve) const {
+    return curve.rangeToMs > curve.rangeFromMs && m_from - curve.shiftMs == curve.rangeFromMs &&
+           m_to - curve.shiftMs == curve.rangeToMs;
+}
+
 /* 断开处的底带：每条曲线一条，叠在绘图区底部。 */
 void TrendPlot::drawGaps(QPainter *painter) const {
-    const QRect plot = plotRect();
+    const QRect plot = m_area;
     const int band = qMax(3, QFontMetrics(font()).height() / 4);
     const QColor color = palette().color(QPalette::Mid).lighter(130);
     for (int i = 0; i < m_curves.size(); ++i) {
@@ -322,6 +418,11 @@ void TrendPlot::drawGaps(QPainter *painter) const {
                                        curve.buckets.at(b).endMs + curve.shiftMs);
                 }
             }
+        } else if (precomputed(curve)) {
+            for (int g = 0; g < curve.gaps.size(); ++g) {
+                spans << qMakePair(curve.gaps.at(g).startMs + curve.shiftMs,
+                                   curve.gaps.at(g).endMs + curve.shiftMs);
+            }
         } else {
             const QList<hisstore::TimeInterval> gaps = curveGaps(m_shifted.at(i), m_from, m_to);
             for (int g = 0; g < gaps.size(); ++g) {
@@ -336,16 +437,19 @@ void TrendPlot::drawGaps(QPainter *painter) const {
     }
 }
 
-void TrendPlot::drawCurve(QPainter *painter, int index) const {
+/* 画一条曲线，返回画了几个点。 */
+int TrendPlot::drawCurve(QPainter *painter, int index) const {
     const TrendCurve &curve = m_curves.at(index);
     const int axisIndex = axisOf(index);
     if (axisIndex < 0) {
-        return;
+        return 0;
     }
     const Axis &axis = m_axes.at(axisIndex);
-    QPen pen(curve.color, 1.8, curve.penStyle, Qt::RoundCap, Qt::RoundJoin);
+    // 线宽 1.5（PlotJuggler 用 1.3）：八条叠在一起也分得清，比原来的 1.8 利落。
+    QPen pen(curve.color, 1.5, curve.penStyle, Qt::RoundCap, Qt::RoundJoin);
     painter->setPen(pen);
     painter->setBrush(Qt::NoBrush);
+    int vertices = 0;
     if (m_mode == DrawMode::Buckets) {
         for (int b = 0; b < curve.buckets.size(); ++b) {
             const BucketBar &bar = curve.buckets.at(b);
@@ -361,41 +465,67 @@ void TrendPlot::drawCurve(QPainter *painter, int index) const {
             const double mid = (x1 + x2) / 2.0;
             painter->drawLine(QPointF(mid, yOf(axis, bar.minimum)),
                               QPointF(mid, yOf(axis, bar.maximum)));
+            vertices += 4;
         }
-        return;
+        return vertices;
     }
     if (m_mode == DrawMode::Envelope) {
+        const int width = qMax(1, m_area.width());
         const QList<EnvelopeColumn> columns =
-            envelope(m_shifted.at(index), m_from, m_to, qMax(1, plotRect().width()));
+            precomputed(curve) && curve.envelope.size() == width
+                ? curve.envelope
+                : envelope(m_shifted.at(index), m_from, m_to, width);
         QPainterPath average;
         bool open = false;
+        painter->setPen(QPen(faded(curve.color, 90), 1));
         for (int c = 0; c < columns.size(); ++c) {
             const EnvelopeColumn &column = columns.at(c);
-            const double x = plotRect().left() + c + 0.5;
+            const double x = m_area.left() + c + 0.5;
             if (!column.valid) {
                 open = false;
                 continue;
             }
-            painter->setPen(QPen(faded(curve.color, 90), 1));
             painter->drawLine(QPointF(x, yOf(axis, column.minimum)),
                               QPointF(x, yOf(axis, column.maximum)));
             const QPointF at(x, yOf(axis, column.average));
             open ? average.lineTo(at) : average.moveTo(at);
             open = true;
+            vertices += 3;
         }
         painter->setPen(pen);
         painter->drawPath(average);
-        return;
+        return vertices;
     }
-    const QList<QList<QPointF> > runs = curveRuns(m_shifted.at(index), m_from, m_to, m_style);
-    for (int r = 0; r < runs.size(); ++r) {
-        QPainterPath path;
-        for (int p = 0; p < runs.at(r).size(); ++p) {
-            const QPointF at(xOf(static_cast<qint64>(runs.at(r).at(p).x())),
-                             yOf(axis, runs.at(r).at(p).y()));
-            p == 0 ? path.moveTo(at) : path.lineTo(at);
+    if (m_points != PointStyle::Only) {
+        const QList<QPolygonF> runs = pixelRuns(m_shifted.at(index), m_from, m_to, m_style,
+                                                QRectF(m_area), axis.low, axis.high);
+        // 长折线分成几百个点一截来画（相邻两截共用一个点）：抗锯齿描边一整条上万个点的折线很慢。
+        for (int r = 0; r < runs.size(); ++r) {
+            const QPolygonF &run = runs.at(r);
+            for (int at = 0; at + 1 < run.size() || (at == 0 && run.size() == 1);
+                 at += kStrokeChunk) {
+                painter->drawPolyline(run.constData() + at,
+                                      qMin(kStrokeChunk + 1, run.size() - at));
+            }
+            vertices += run.size();
         }
-        painter->drawPath(path);
+    }
+    if (m_points != PointStyle::None) {
+        const QPolygonF dots =
+            pixelPoints(m_shifted.at(index), m_from, m_to, QRectF(m_area), axis.low, axis.high);
+        if (m_points == PointStyle::Only) {
+            painter->setPen(QPen(curve.color, 3.5, Qt::SolidLine, Qt::RoundCap));
+            painter->drawPoints(dots);
+            vertices += dots.size();
+        } else if (dots.size() * 4 <= m_area.width()) {
+            // 线上的点：底色描一圈再点色，压在线上也看得出是点。
+            painter->setPen(
+                QPen(palette().color(QPalette::Base), 7.0, Qt::SolidLine, Qt::RoundCap));
+            painter->drawPoints(dots);
+            painter->setPen(QPen(curve.color, 4.5, Qt::SolidLine, Qt::RoundCap));
+            painter->drawPoints(dots);
+            vertices += dots.size();
+        }
     }
     if (curve.isEnergy()) {
         const QList<qint64> resets = resetMarks(index);
@@ -403,18 +533,20 @@ void TrendPlot::drawCurve(QPainter *painter, int index) const {
         for (int i = 0; i < resets.size(); ++i) {
             const double x = xOf(resets.at(i));
             painter->setPen(QPen(curve.color, 1, Qt::DashLine));
-            painter->drawLine(QPointF(x, plotRect().top()), QPointF(x, plotRect().bottom()));
+            painter->drawLine(QPointF(x, m_area.top()), QPointF(x, m_area.bottom()));
             painter->setPen(curve.color);
-            painter->drawText(QPointF(x + 3, plotRect().top() + metrics.height()), tr("回零"));
+            painter->drawText(QPointF(x + 3, m_area.top() + metrics.height()), tr("回零"));
         }
     }
+    return vertices;
 }
 
+/* 游标：竖线、顶上的时刻、各曲线在游标处的圆点和旁边的读数卡。 */
 void TrendPlot::drawCursor(QPainter *painter) const {
     if (!m_hasCursor) {
         return;
     }
-    const QRect plot = plotRect();
+    const QRect plot = m_area;
     const double x = xOf(m_cursor);
     if (x < plot.left() || x > plot.right()) {
         return;
@@ -434,6 +566,124 @@ void TrendPlot::drawCursor(QPainter *painter) const {
     painter->drawRoundedRect(box, 3.0, 3.0);
     painter->setPen(QColor(255, 255, 255));
     painter->drawText(box, Qt::AlignCenter, label);
+
+    // 圆点：曲线在游标处的值，底色描边，压在线上也看得清。
+    const QList<Reading> list = readings();
+    const double radius = qMax(3.0, metrics.ascent() / 4.0);
+    for (int i = 0; i < list.size(); ++i) {
+        const Reading &reading = list.at(i);
+        const int axisIndex = axisOf(reading.curve);
+        if (!reading.found || !reading.good || axisIndex < 0) {
+            continue;
+        }
+        const double y = yOf(m_axes.at(axisIndex), reading.value);
+        if (y < plot.top() || y > plot.bottom()) {
+            continue;
+        }
+        painter->setPen(QPen(palette().color(QPalette::Base), 1.5));
+        painter->setBrush(reading.color);
+        painter->drawEllipse(QPointF(x, y), radius, radius);
+    }
+    drawCard(painter, list);
+}
+
+/*
+ * 读数卡的位置和大小：贴着游标放在右边，放不下时放左边，顶到坐标框上沿。第一行是时刻，下面每条显示的
+ * 曲线一行：色块、名称、值和单位，品质不正常时再写品质。
+ */
+QRect TrendPlot::cardRectFor(const QList<Reading> &readings) const {
+    if (!m_hasCursor || readings.isEmpty()) {
+        return QRect();
+    }
+    const QFontMetrics metrics(font());
+    const int gap = ui::Metrics::gap();
+    const CardColumns columns = cardColumns(metrics, readings);
+    int width = metrics.ascent() + gap + columns.name + gap * 3 + columns.value;
+    if (columns.quality > 0) {
+        width += gap * 2 + columns.quality;
+    }
+    const QString head =
+        QDateTime::fromMSecsSinceEpoch(m_cursor).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) +
+        (m_fixed ? QStringLiteral("  ") + tr("已固定") : QString());
+    width = qMax(width, metrics.horizontalAdvance(head)) + gap * 4;
+    const int height = metrics.height() * (readings.size() + 1) + gap * 5;
+    // 左右：游标右边放得下放右边，否则放左边；两边都放不下时放空处多的一边，可以压到纵轴刻度上，
+    // 不压游标线。
+    const int cursorX = qRound(xOf(m_cursor));
+    const int rightRoom = m_area.right() - gap - (cursorX + gap * 3);
+    const int leftRoom = (cursorX - gap * 3) - (m_area.left() + gap);
+    int left = cursorX + gap * 3;
+    if (width > rightRoom && (width <= leftRoom || leftRoom > rightRoom)) {
+        left = qMax(0, cursorX - gap * 3 - width);
+    }
+    // 上下：躲开游标处的圆点（各曲线这一刻的值），圆点大多在上半时放到下面。
+    double dots = 0.0;
+    int count = 0;
+    for (int i = 0; i < readings.size(); ++i) {
+        const int axisIndex = axisOf(readings.at(i).curve);
+        if (readings.at(i).found && readings.at(i).good && axisIndex >= 0) {
+            dots += yOf(m_axes.at(axisIndex), readings.at(i).value);
+            ++count;
+        }
+    }
+    int top = m_area.top() + gap * 2;
+    if (count > 0 && dots / count < m_area.center().y()) {
+        top = qMax(m_area.top(), m_area.bottom() - gap * 2 - height);
+    }
+    return QRect(left, top, width, height);
+}
+
+QRect TrendPlot::cardRect() const { return cardRectFor(readings()); }
+
+void TrendPlot::drawCard(QPainter *painter, const QList<Reading> &readings) const {
+    const QRect card = cardRectFor(readings);
+    if (card.isEmpty()) {
+        return;
+    }
+    // 底和框同程序里的悬停提示（Style 画 PE_PanelTipLabel）。
+    QStyleOptionFrame option;
+    option.initFrom(this);
+    option.rect = card;
+    style()->drawPrimitive(QStyle::PE_PanelTipLabel, &option, painter, this);
+    const QFontMetrics metrics(font());
+    const int gap = ui::Metrics::gap();
+    const QColor text = palette().color(QPalette::ToolTipText);
+    const QColor muted = palette().color(QPalette::PlaceholderText);
+    const QColor bad = ui::StatusColors::foreground(palette(), ui::StatusTone::CommBreak, true);
+    int y = card.top() + gap * 2;
+    const int left = card.left() + gap * 2;
+    painter->setPen(text);
+    const QString time =
+        QDateTime::fromMSecsSinceEpoch(m_cursor).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    painter->drawText(QPoint(left, y + metrics.ascent()), time);
+    if (m_fixed) {
+        painter->setPen(muted);
+        painter->drawText(QPoint(left + metrics.horizontalAdvance(time + QStringLiteral("  ")),
+                                 y + metrics.ascent()),
+                          tr("已固定"));
+    }
+    y += metrics.height() + gap;
+    const CardColumns columns = cardColumns(metrics, readings);
+    const int swatch = metrics.ascent();
+    const int nameX = left + swatch + gap;
+    const int valueRight = nameX + columns.name + gap * 3 + columns.value;
+    for (int i = 0; i < readings.size(); ++i) {
+        const Reading &reading = readings.at(i);
+        const int base = y + metrics.ascent();
+        painter->fillRect(
+            QRect(left, y + (metrics.height() - swatch) / 2 + 1, swatch - 2, swatch - 2),
+            reading.color);
+        painter->setPen(text);
+        painter->drawText(QPoint(nameX, base),
+                          metrics.elidedText(reading.name, Qt::ElideMiddle, columns.name));
+        const QString value = valueText(reading);
+        painter->drawText(QPoint(valueRight - metrics.horizontalAdvance(value), base), value);
+        if (!reading.good) {
+            painter->setPen(bad);
+            painter->drawText(QPoint(valueRight + gap * 2, base), reading.quality);
+        }
+        y += metrics.height();
+    }
 }
 
 void TrendPlot::setCursorAt(qint64 timeMs, bool fixed) {
@@ -457,7 +707,7 @@ bool TrendPlot::cursorFixed() const { return m_hasCursor && m_fixed; }
 
 qint64 TrendPlot::cursorMs() const { return m_cursor; }
 
-/* 游标处各条显示的曲线的读数：不晚于游标的最后一个点；分段统计时是所在段的平均。 */
+/* 游标处各条显示的曲线的读数：不晚于游标的最后一个点（二分查找）；分段统计时是所在段的平均。 */
 QList<Reading> TrendPlot::readings() const {
     QList<Reading> out;
     if (!m_hasCursor) {
@@ -469,6 +719,7 @@ QList<Reading> TrendPlot::readings() const {
             continue;
         }
         Reading reading;
+        reading.curve = i;
         reading.name = curve.name;
         reading.color = curve.color;
         reading.unit = curve.unit;
@@ -527,6 +778,28 @@ void TrendPlot::zoomAt(qint64 centerMs, double factor) {
     emit rangeRequested(from, from + span);
 }
 
+/* 显示的曲线里，timeMs 之后（forward）或之前最近的一个数据点；没有时原样返回。 */
+qint64 TrendPlot::adjacentPoint(qint64 timeMs, bool forward) const {
+    qint64 best = timeMs;
+    bool found = false;
+    for (int i = 0; i < m_curves.size(); ++i) {
+        if (!m_curves.at(i).visible) {
+            continue;
+        }
+        const QList<hisstore::HistoryPoint> &points = m_shifted.at(i);
+        const int index = forward ? upperIndex(points, timeMs) : upperIndex(points, timeMs - 1) - 1;
+        if (index < 0 || index >= points.size()) {
+            continue;
+        }
+        const qint64 at = points.at(index).timeMs;
+        if (!found || (forward ? at < best : at > best)) {
+            best = at;
+            found = true;
+        }
+    }
+    return best;
+}
+
 void TrendPlot::mousePressEvent(QMouseEvent *event) {
     m_pressAt = event->pos();
     m_dragTo = event->pos();
@@ -538,12 +811,11 @@ void TrendPlot::mousePressEvent(QMouseEvent *event) {
 }
 
 void TrendPlot::mouseMoveEvent(QMouseEvent *event) {
-    const QRect plot = plotRect();
     if (m_panning) {
         const qint64 shift = timeAt(m_pressAt.x()) - timeAt(event->pos().x());
         m_from = m_panFrom + shift;
         m_to = m_panTo + shift;
-        update();
+        invalidate();
         return;
     }
     if ((event->buttons() & Qt::LeftButton) && m_interactive &&
@@ -553,7 +825,7 @@ void TrendPlot::mouseMoveEvent(QMouseEvent *event) {
         update();
         return;
     }
-    if (!m_fixed && plot.contains(event->pos())) {
+    if (!m_fixed && m_area.contains(event->pos())) {
         setCursorAt(timeAt(event->pos().x()), false);
     }
 }
@@ -580,9 +852,34 @@ void TrendPlot::mouseReleaseEvent(QMouseEvent *event) {
     if (m_fixed) {
         m_fixed = false;
         setCursorAt(timeAt(event->pos().x()), false);
-    } else if (plotRect().contains(event->pos())) {
+    } else if (m_area.contains(event->pos())) {
         setCursorAt(timeAt(event->pos().x()), true);
     }
+}
+
+void TrendPlot::mouseDoubleClickEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && m_interactive) {
+        emit resetRequested();
+    }
+}
+
+/* 左右方向键：游标跳到前后一个数据点（Shift：一个刻度）并固定；Esc 取消游标。 */
+void TrendPlot::keyPressEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_Escape && m_hasCursor) {
+        clearCursor();
+        return;
+    }
+    if (event->key() != Qt::Key_Left && event->key() != Qt::Key_Right) {
+        QWidget::keyPressEvent(event);
+        return;
+    }
+    const bool forward = event->key() == Qt::Key_Right;
+    const qint64 from = m_hasCursor ? m_cursor : (forward ? m_from - 1 : m_to);
+    qint64 to = (event->modifiers() & Qt::ShiftModifier)
+                    ? from + (forward ? tickStepMs() : -tickStepMs())
+                    : adjacentPoint(from, forward);
+    to = qBound(m_from, to, m_to - 1);
+    setCursorAt(to, true);
 }
 
 void TrendPlot::wheelEvent(QWheelEvent *event) {

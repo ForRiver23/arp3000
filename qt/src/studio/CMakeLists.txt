@@ -115,7 +115,7 @@ arp_shared_export(arp_studio_core ARP_STUDIO_CORE)
 set_target_properties(arp_studio_core PROPERTIES
   AUTOMOC ON)
 
-# 产品程序。图形组态、通讯组态各自的库提供 registerStudio，这里直接链接。系统维护（用户与权限、
+# 产品程序。图形组态、报表组态、通讯组态各自的库提供 registerStudio，这里直接链接。系统维护（用户与权限、
 # 数据导入、数据库维护、连接配置）拆成了 arp_maint（qt/src/maint），组态工具不带。
 add_executable(arp_studio
   src/db_self_check.cpp
@@ -127,7 +127,7 @@ add_executable(arp_studio
   src/studio_snap.cpp
 )
 target_include_directories(arp_studio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(arp_studio PRIVATE arp_studio_core arp_canvas_studio arp_commcfg_studio
+target_link_libraries(arp_studio PRIVATE arp_studio_core arp_canvas_studio arp_report_studio arp_commcfg_studio
   arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
 arp_target_defaults(arp_studio)
 set_target_properties(arp_studio PROPERTIES

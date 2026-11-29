@@ -1,8 +1,10 @@
 /*
- * arp_client_ports_check：报文监视的端口名从配置库读出来。
+ * arp_client_ports_check：报文监视的端口从配置库读出来，名字和挂法同组态树。
  *   arp_client_ports_check <arp_db_sqlite> <01_schema.sql>
- * 在临时 SQLite 库里放合成的两个端口和一条规约名，核对端口表里的名称与规约名，规约编号查不到时
- * 只有端口名；报文表的端口列按端口表写；没有打开的库报错。
+ * 在临时 SQLite 库里放合成的两个节点、两块板卡、三个通讯口（一个是物理网口模板）和几个装置，核对：
+ * 端口名（COM1、ETH1 自起的名字）、规约名（查不到写「未选规约」）、用途、所属节点（别名一样用别名，
+ * 否则名称用「/」连）、板卡和次序、是否启用；没挂通讯口的 61850 装置按 -UNITID 列出、写装置名，挂了
+ * 口的、不是 61850 的、装置号 1 的不列；端口名的写法；没有打开的库报错。
  */
 
 #include "port_names.h"
@@ -89,37 +91,88 @@ int main(int argc, char **argv) {
         printLine(stderr, QStringLiteral("arp_client_ports_check: 建不了临时库：") + error);
         return 1;
     }
+    const char *const nodeColumns =
+        "INSERT INTO \"RTNODEINFO\" (\"NODEID\", \"NODENAME\", \"NODEALIAID\", "
+        "\"NODEALIANAME\", \"SITEID\", \"NODETYPE\", \"HOSTSLAVEPROP\") VALUES ";
+    const char *const sectionColumns =
+        "INSERT INTO \"CFGSECTION\" (\"SECTID\", \"SECTNAME\", \"NODEALIAID\", \"SEQINNODE\", "
+        "\"SECTTYPE\") VALUES ";
+    const char *const portColumns =
+        "INSERT INTO \"CFGCOMMPORT\" (\"PORTID\", \"PORTNAME\", \"NODEALIAID\", \"SECTID\", "
+        "\"PORTINSECTID\", \"PORTTYPE\", \"PORTPROTOCOLID\", \"PORTUSAGE\", \"IFOPENED\", "
+        "\"PORTLOGICID\") VALUES ";
+    const char *const modelColumns =
+        "INSERT INTO \"CFGUNITMODEL\" (\"UNITMODELID\", \"UNITMODELNAME\", "
+        "\"BHEVENTTERMINALSTART\", \"BHSELFTERMINALSTART\", \"UNITTYPE\", \"SUPPORTOPERPROP\", "
+        "\"VIRTUALFLAG\", \"COMPANYNAME\") VALUES ";
+    const char *const unitColumns =
+        "INSERT INTO \"RTUNITINFO\" (\"UNITID\", \"UNITNAME\", \"SITEID\", \"NODEALIAID\", "
+        "\"UNITMODELID\", \"UNITOPERPROP\", \"RETURNTYPE\", \"PORTLOGICID\", \"PROTOCOL\", "
+        "\"POWERON\") VALUES ";
     const QStringList inserts =
         QStringList()
         << QStringLiteral(
-               "INSERT INTO \"PROTOCOLS\" (\"ID\", \"PROTOCOLID\", \"PROTOCOLNAME\") "
-               "VALUES (1, 104, '合成规约104')")
-        << QStringLiteral(
-               "INSERT INTO \"CFGCOMMPORT\" (\"PORTID\", \"PORTNAME\", \"NODEALIAID\", "
-               "\"PORTINSECTID\", \"PORTTYPE\", \"PORTPROTOCOLID\") "
-               "VALUES (1, '合成端口一', 1, 1, 2, 104)")
-        << QStringLiteral(
-               "INSERT INTO \"CFGCOMMPORT\" (\"PORTID\", \"PORTNAME\", \"NODEALIAID\", "
-               "\"PORTINSECTID\", \"PORTTYPE\", \"PORTPROTOCOLID\") "
-               "VALUES (7, '合成端口七', 1, 2, 0, 999)");
+               "INSERT INTO \"PROTOCOLS\" (\"ID\", \"PROTOCOLID\", "
+               "\"PROTOCOLNAME\") VALUES (1, 104, '合成规约104'), "
+               "(2, 61850, '合成规约61850')")
+        << QString::fromUtf8(nodeColumns) + QStringLiteral(
+                                                "(11, '合成前置甲', 1, '合成前置', 1, 1, 1), "
+                                                "(12, '合成前置乙', 1, '合成前置', 1, 1, 2), "
+                                                "(21, '合成远动甲', 2, '甲', 1, 9, 1), "
+                                                "(22, '合成远动乙', 2, '乙', 1, 9, 2)")
+        << QString::fromUtf8(sectionColumns) +
+               QStringLiteral("(3, '合成网口板', 1, 2, 0), (4, '合成串口板', 1, 1, 0)")
+        << QString::fromUtf8(portColumns) + QStringLiteral(
+                                                "(1, '合成端口一', 1, 3, 1, 6, 104, 1, 1, 101), "
+                                                "(7, 'COM 2', 2, NULL, 2, 2, 999, 0, NULL, 107), "
+                                                "(8, '合成模板', 1, 3, 3, 0, 104, 1, 1, 108)")
+        << QString::fromUtf8(modelColumns) + QStringLiteral(
+                                                 "(1, '合成61850型', 0, 0, 6, 0, 0, '合成厂'), "
+                                                 "(2, '合成型', 0, 0, 1, 0, 0, '合成厂')")
+        << QString::fromUtf8(unitColumns) +
+               QStringLiteral(
+                   "(1, '合成装置一', 1, 1, 1, 0, 0, NULL, NULL, NULL), "
+                   "(5, '合成装置五', 1, 1, 1, 0, 0, NULL, NULL, 0), "
+                   "(6, '合成装置六', 1, 2, 2, 0, 0, NULL, 61850, NULL), "
+                   "(9, '合成装置九', 1, 1, 1, 0, 0, 101, NULL, NULL), "
+                   "(10, '合成装置十', 1, 1, 2, 0, 0, NULL, 104, NULL)");
     for (int i = 0; i < inserts.size(); ++i) {
         expect(db.exec(inserts.at(i), &error), QStringLiteral("写合成数据失败：") + error);
     }
-    expect(arp::loadPortNames(&db, &table, &error) && table.size() == 2,
-           QStringLiteral("没有读出两个端口：") + error);
+    expect(arp::loadPortNames(&db, &table, &error) &&
+               table.portIds() == (QList<qint64>() << -6 << -5 << 1 << 7),
+           QStringLiteral("列出的不是 1、7 号口和 5、6 号 61850 装置：") + error);
     arp::proto_page::PortInfo first;
-    arp::proto_page::PortInfo seventh;
-    expect(table.portInfo(1, &first) && first.name == QStringLiteral("合成端口一") &&
+    expect(table.portInfo(1, &first) && first.name == QStringLiteral("ETH1 合成端口一") &&
                first.protocolName == QStringLiteral("合成规约104") &&
-               first.link == arp::proto_page::PortLink::Unknown,
-           QStringLiteral("1 号端口的名称或规约名不对"));
-    expect(table.portInfo(7, &seventh) && seventh.name == QStringLiteral("合成端口七") &&
-               seventh.protocolName.isEmpty(),
-           QStringLiteral("规约查不到时不是只有端口名"));
-    expect(arp::proto_page::ProtoPageUi::portLabel(1, &table) ==
-                   QStringLiteral("合成端口一 合成规约104") &&
-               arp::proto_page::ProtoPageUi::portLabel(5, &table) == QStringLiteral("端口 5"),
-           QStringLiteral("端口名的写法不对"));
+               first.usage == QStringLiteral("采集") && first.node == 1 &&
+               first.nodeName == QStringLiteral("合成前置") && first.board == 3 &&
+               first.boardName == QStringLiteral("合成网口板") && first.boardOrder == 2 &&
+               first.order == 1 && first.opened && first.link == arp::proto_page::PortLink::Unknown,
+           QStringLiteral("1 号口的名称、规约、用途、节点、板卡或启用不对：") + first.name +
+               first.nodeName);
+    arp::proto_page::PortInfo seventh;
+    expect(table.portInfo(7, &seventh) && seventh.name == QStringLiteral("COM2") &&
+               seventh.protocolName == QStringLiteral("未选规约") &&
+               seventh.usage == QStringLiteral("监控") && seventh.node == 2 &&
+               seventh.nodeName == QStringLiteral("合成远动甲 / 合成远动乙") &&
+               seventh.board == -1 && !seventh.opened,
+           QStringLiteral("7 号口（名字就是短名、规约查不到、监控口、不归板卡、启用为空）不对：") +
+               seventh.name + seventh.nodeName);
+    arp::proto_page::PortInfo fifth;
+    arp::proto_page::PortInfo sixth;
+    expect(table.portInfo(-5, &fifth) && fifth.name == QStringLiteral("合成装置五") &&
+               fifth.protocolName == QStringLiteral("合成规约61850") && fifth.node == 1 &&
+               fifth.nodeName == QStringLiteral("合成前置") && fifth.board == -1 && !fifth.opened &&
+               table.portInfo(-6, &sixth) && sixth.opened,
+           QStringLiteral("没挂口的 61850 装置名称、节点或启用（POWERON）不对"));
+    expect(
+        arp::proto_page::ProtoPageUi::portLabel(1, &table) ==
+                QStringLiteral("ETH1 合成端口一 · 合成规约104 · 采集") &&
+            arp::proto_page::ProtoPageUi::portLabel(-6, &table) ==
+                QStringLiteral("合成装置六 · 合成规约61850") &&
+            arp::proto_page::ProtoPageUi::portLabel(5, &table) == QStringLiteral("端口 5"),
+        QStringLiteral("端口名的写法不对：") + arp::proto_page::ProtoPageUi::portLabel(1, &table));
     if (g_failures > 0) {
         return 1;
     }

@@ -8,6 +8,7 @@
 
 - `include/arp/report/`：对外头文件，别的模块用 `#include "arp/report/xxx.h"`。
 - `src/`：实现（`db_values.h` 是内部工具）。`tests/`：自检。`demo/`：演示程序，只在 `ARP_BUILD_DEMOS` 下编。
+- `studio/`：组态工具的「报表组态」分区（库 `arp_report_studio`），对外头文件 `studio/include/arp/report/register_studio.h`。
 
 外观：零 QSS，跟随 `arp_ui` 的共享调色板、`CommandButton` 角色、`StatusColors`、`TextRoles` 和 `Icons`，不自定颜色。
 
@@ -15,14 +16,16 @@
 
 | 目标 | 类别 | 说明 |
 |------|------|------|
-| `arp_report` | 库 | 文档、公式、存取、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_query`（只读查询层）、`arp_calc`（公式） |
-| `arp_report_demo` | 演示 | `arp_report_demo [--db-config <ini>]`，独立窗口打开报表页 |
+| `arp_report` | 库 | 文档、公式、存取、模板、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_query`（只读查询层）、`arp_calc`（公式） |
+| `arp_report_studio` | 库 | 组态工具的「报表组态」分区：导航树、新建报表对话框、编辑页 `ReportDesignPage`。链 `arp_report`、`arp_studio_core`；只有 `arp_studio` 链，`arp_client` 不链 |
+| `arp_report_demo` | 演示 | `arp_report_demo [--design] [--db-config <ini>]`，独立窗口打开报表页（缺省运行态，`--design` 编辑态） |
 | `arp_report_formula_check` | 自检 | ctest `report_formula` |
 | `arp_report_store_check` | 自检 | ctest `report_store` |
-| `arp_report_run_check` | 自检 | ctest `report_run` |
+| `arp_report_run_check` | 自检 | ctest `report_run`；`--bench` 打印 20 个信号一年数据上日报、月报、年报的运行耗时 |
 | `arp_report_export_check` | 自检 | ctest `report_export` |
 | `arp_report_print_check` | 自检 | ctest `report_print` |
-| `arp_report_page_check` | 自检 | ctest `report_page`（`--check`）；不给 `--check` 时用合成库打开报表页窗口供手工查看 |
+| `arp_report_page_check` | 自检 | ctest `report_page`（`--check`）；不给 `--check` 时用合成库打开报表页窗口供手工查看（`--design` 编辑态） |
+| `arp_report_studio_check` | 自检 | ctest `report_studio` |
 
 ## 对应的表
 
@@ -31,8 +34,8 @@
 | `REPORTINFOU` | 报表定义，读写。`REPORTTYPE` 按 NS3000-S 位域编码保存（`17` 日报、`18` 月报、`19` 年报；读出兼容旧版 `1/2/3` 及 `20`）；运行后同步 `BASEDATE`（Unix 秒）与 `OFFSETTIME`（查询跨度）；其余列原样保留 |
 | `CELLINFOU` | 单元格，读写。支持 NS3000-S 全部 47 种 16 位位域统计码（`4352～8966`，同时回填 `VALUETYPE` 与 `UP`/`LOW` 限值），并兼容旧版 `CELLTYPE = 0～4` + `VALUETYPE = 0～5`；超出 50 字符的公式/文字在 `COMMENT1` 存前 50 字摘要，完整内容存 `REPORTFILEINFOU` |
 | `RPTTIMECELLU` | 时间单元格，读写。日报 `OFFSETTIME < 100` 为小时偏移，`>= 100` 为 15 分钟格 `(offset - 100) * 15` 分钟 |
-| `REPORTFILEINFOU` | 工作簿版面表，读写（`ID = REPORTID`，`CONTENT` 存 UTF-8 JSON 工作簿：合并单元格、单元格样式、列宽行高、统计口径、整点分钟偏移、查询范围格与任意长度公式/文本）；旧表 `REPORTFILEINFO` 只读回退，非 JSON 二进制内容自动忽略 |
-| `REPORTMODEL` | 报表周期模板，只读：新建报表时按 `REPORTTYPE` 读默认跨度、行列数、打印份数等 |
+| `REPORTFILEINFOU` | 工作簿版面表，读写（报表 `ID = REPORTID`，模板 `ID = -REPORTMODEL.REPORTID`，`CONTENT` 存 UTF-8 JSON 工作簿：网格行列数、时间轴方向、合并单元格、单元格样式、列宽行高、统计口径、整点分钟偏移、查询范围格与任意长度公式/文本）；旧表 `REPORTFILEINFO` 只读回退，非 JSON 二进制内容自动忽略 |
+| `REPORTMODEL` | 新建报表用的模板，读写：一行一个模板（名称、周期和新报表的缺省参数 `OFFSETTIME`、`ROWDATA`/`COLDATA`（数据区左上格）、`ROWQUERY`/`COLQUERY`（查询时段格）、`ISQUERYSHOW`、`ISAUTOPRINT`、`PRINTCOPIES`；类型 20 是原工具的日报(时刻)），版面存 `REPORTFILEINFOU` 的 `ID = -REPORTID`（见下「模板」）。`BASEDATE`、`PRINTTIME`、`SITEID`、`ROWCAPTION`、`COLCAPTION`、`REFRESHSEQCOL` 不写 |
 | `RULEINFOU`、`RULEINFO` | 事件报表过滤规则表（`REPORTTYPE & 0xF0 == 64`）：本轮定义结构并在删除报表时一并清理 |
 | `REPORTINFO`、`CELLINFO`、`RPTTIMECELL` | 旧表，只读：U 表里没有的报表从这里读入，保存时以原编号写进 U 表；删除报表时一起删 |
 | `WEBREPORT` | 运行结果存档，写和读：每次存档一行，`DATE_BEGIN`/`DATE_END` 是周期，`DATE_OPER` 是存档时间，`WEBFILE` 是运行结果的 HTML，`WEBCREATED=1`，`ERRCODE` 是缺数单元格个数 |
@@ -69,24 +72,52 @@
 - **现在**：晚于现在的时段不取数，显示为空（不是 `*`）；包含现在的时段只统计到现在。
 - **缺数**：没有登记、没有数据、品质不可用时显示 `*`，属性栏写出原因。数据库出错时其余单元格照常算完，`run` 返回假并给出第一条错误。
 - **读库次数**：每个登记按全部单元格的时段范围预读一次（`PrefetchBackend`），之后的查询在内存里做。
+- **耗时**（`arp_report_run_check --bench`，本机 MSVC，20 个遥测分钟级、SQLite）：日报 24 行 480 格约 50 ms，月报 31 行 620 格约 120 ms，年报 12 行 240 格约 1.1 s；年报的时间几乎都在读一年的历史（同样 20 个登记一年的原始点用 `rawRanges` 读要 1.8 s），报表本身的统计不是瓶颈。报表页的「运行」因此放在后台线程（见下）。
+
+## REPORTINFOU 几列的意思
+
+同原报表工具（`ReportDocument::syncLayoutColumns`，存库前填，行列从 0 起）：`ROWQUERY`/`COLQUERY` 是查询时段格，不写时都是 0；`ROWDATA`/`COLDATA` 是数据区左上格（信号格里最上一行、最左一列，没有信号格时沿用原值，新建时 B6）；`ROWCAPTION`/`COLCAPTION` 不解释、原样保留（新建时 A3）。网格行列数和时间轴方向存在工作簿里，时间轴方向在时间单元格排成一列或一行时按它们的排法。原工具建的报表没有工作簿，按 `ROWQUERY`/`COLQUERY` 定查询时段格。
+
+## 行列和剪贴板
+
+`ReportDocument::insertRows`/`removeRows`/`insertColumns`/`removeColumns`：后面的格子、合并格、列宽行高、查询时段格跟着挪，公式里的单格和区域引用跟着改（插在区域中间撑大，删掉一部分缩小，整个删掉写 `#REF!`，引号里的字不动）。`copyArea`/`pasteArea`：整块复制粘贴，贴出来的是新行（库里的编号去掉），公式里不带 `$` 的引用挪同样的行列数。编辑页的网格右键和 Ctrl+X/C/V 用它们。
+
+## 模板
+
+`ReportTemplateStore`：新建报表用的模板，同原报表工具 `bin/model` 下的日报、月报、年报模板。界面见 `docs/ui/rpt-window.md` 第 3 节。
+
+- 内置模板（`builtInLayout`）：日报、月报、年报、日报(时刻)（类型 20，96 行 15 分钟一格，存成日报 17）各一套，A～J 十列：第 1 行合并写标题（报表名），第 2 行合并是查询时段格（`ISQUERYSHOW` 打开），第 3～5 行表头（「时间」占三行，三个间隔各三列，Ia、P、Q），第 6 行起 A 列是一个周期的时间单元格，下面留 4 行写统计。
+- 库里的模板：`REPORTMODEL` 一行一个，版面存 `REPORTFILEINFOU`，`ID` 取 `-REPORTID`（报表编号都是正数，不会撞），`FILENAME` 空着（原报表工具按 `FILENAME` 取、改、删报表文件，写了模板名会被同名报表改掉、删掉），内容同报表的 JSON 工作簿，另带时间单元格（`"times"`）；不写 `CELLINFOU`、`RPTTIMECELLU`。存模板时 `REPORTMODEL` 与版面在支持事务的驱动下一起提交。编号新建时取 `REPORTMODEL` 的最大值加一。
+- 旧系统的 `REPORTMODEL` 行只有缺省参数、没有版面：用同周期的内置版面加它的参数。编号不是正数的行和事件报表的行不列。
+- `createReport`：按模板生成还没存的报表，名称写进 `REPORTNAME` 和标题格 A1（同原工具），厂站写 `SITEID`。`templateOf`：报表做成模板，信号格清空（样式留着），厂站、上次查询的起点去掉。
+- 校验：模板名为空或超过 `REPORTMODEL.REPORTNAME` 的 80 字节（`VARCHAR2(80)`）时不存。
 
 ## 报表页
 
-`ReportPage`：报表窗口，版面与交互见 `docs/ui/rpt-window.md`。分「查看」（缺省）和「设计」两种状态。
+`ReportPage`：报表窗口，版面与交互见 `docs/ui/rpt-window.md`。运行态和编辑态分开（第 2 节），建页时给角色，之后不变，同原报表工具分 `run-view`、`run-edit` 两种启动。
 
-- 查看：左边报表清单（按日报、月报、年报分组，可搜索，只在旧表里的标「旧版」）和所选报表的存档（`WEBREPORT`）；中间标题、结果表格和一行运行情况。前后翻一个周期、选日期、「运行」（换日期不自动运行）；打印、导出、存档。点存档在中间只读显示存档的 HTML。
-- 设计（`setDesignAllowed(true)` 之后才能进，客户端只对维护角色放开）：新建（日报、月报、年报，起始版面是纵向时间轴、A 列一个周期的时间单元格）、保存、另存为、删除；改名称、周期、时间轴方向；公式栏（`fx`）；撤销、重做（整份快照，保存或换报表时清空）；「铺信号…」弹选信号窗（厂站 → 间隔 → 设备 → 点的树，按遥测或遥脉、分钟或秒级过滤，已选列表定顺序，取值类型和小数位对这一批生效）；「设为时间轴」；「运行试算」（在副本上运行，结果只显示在右栏，不改设计内容）。
-- 属性：类型、内容、取值类型、小数位（`XIAOSHUWEI`）、偏移（时间单元格是时段偏移，信号单元格是附加偏移）、试算值和缺数原因。多选时只留取值和小数位，一次改到选中的每个适用的格。
-- 换报表前有未保存的修改时询问「保存 / 不保存 / 取消」。
+- 运行态 `Role::Viewer`（`arp_client` 的报表窗口）：左边报表清单（厂站 → 日报、月报、年报 → 报表，`groupReportsBySite`；可搜索，只在旧表里的标「旧版」；点开报表就运行一次，同原工具的运行程序）和所选报表的存档（`WEBREPORT`）；中间标题、只读的结果网格和一行运行情况。前后翻一个周期、选日期、「时段…」（起始时分、时间区段）、「运行」（F5，换日期不自动运行）；打印（Ctrl+P）、导出、存档。网格是整张的（行号列号都在，同现场报表工具；只有打印、导出不带）。点存档把存档的 HTML 用 `QTextDocument` 解析，按格摆回同样的网格只读显示（没有表格的旧存档原样显示 HTML）。没有设计的按钮，格改不了。
+- 「运行」和 F5：先从库里重读报表定义（编辑态存的修改这一次就生效），再走 `startRun`：文档副本交给 hisstore 的 `QueryWorker`，在查询线程里按这条连接的配置另开连接运行引擎，跑完换上结果、写查询起点和时间区段（`saveQueryParams`）；窗口不卡。期间再运行以新的为准，换报表时作废。`runReport` 仍就地运行（宿主、自检、自动打印用）。
+- 编辑态 `Role::Designer`（组态工具的报表组态，见下）：一页一张报表或一个模板。保存、另存为、另存为模板（`saveAsTemplate`）；改名称、周期、时间轴方向；「报表设置…」（行数列数、统计口径、整点分钟偏移、打印份数与自动打印）；公式栏（`fx`）；撤销、重做（整份快照，保存或换报表时清空）；「信号关联…」弹选信号窗（厂站 → 间隔 → 设备 → 点的树，按遥测或遥脉、分钟或秒级过滤，已选列表定顺序，统计类别、偏移、小数位、限值对这一批生效）；「时间关联…」（日报选小时或 15 分钟，时间偏移量）；「清除关联」；「查询时段格」（`toggleQueryRangeCell`）；合并、拆分；「运行试算」（在副本上运行，结果只显示在属性栏，不改设计内容）。打开模板（`openTemplate`）时信号关联和另存为模板不能用。`setEditable(false)` 只读；`setFrameCommands(true)` 把保存、撤销、重做交给宿主的外框；`propertyPanel` 是属性栏，宿主可以挪走。
+- 属性：类型、内容、取值类型、小数位（`XIAOSHUWEI`）、偏移（时间单元格是时段偏移，信号单元格是附加偏移）、限值、格式、试算值和缺数原因。多选时只留取值和小数位，一次改到选中的每个适用的格。
+- 用了大字号的行（模板的标题）按字加高，存档网格也一样。
 
-宿主接口：`new ReportPage` 后 `setDatabase`、`setDesignAllowed`。`newReport`、`openReport`、`saveReport`、`saveReportAs`、`deleteReport`、`runReport`、`trialRun`、`archiveRun`、`openArchive`、`mapSignals`、`fillTimeAxis`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致。
+宿主接口：`new ReportPage(role)` 后 `setDatabase`。`newReport`、`openReport`、`openTemplate`、`saveReport`、`saveReportAs`、`saveAsTemplate`、`runReport`、`trialRun`、`archiveRun`、`openArchive`、`mapSignals`、`fillTimeAxis`、`toggleQueryRangeCell`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged`、`undoStack` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致（`pageTitle` 不带修改记号，由外框加）。
+
+## 报表组态（组态工具）
+
+`arp_report_studio`（`studio/`）：`registerStudio` 注册「报表组态」分区（排在图形组态后面）和页工厂（前缀 `report`），由 `arp_studio` 调用。
+
+- 导航：「模板」下是内置模板和库里的模板，下面厂站 → 日报、月报、年报 → 报表。右键：新建报表…（厂站、类型、模板、名称，名称缺省厂站名加类型；按模板生成后马上存进库再打开，同原工具）、新建模板…、另存为模板…、删除报表、删除模板、刷新。删除先确认、先关开着的页。
+- 页键：报表 `report:<REPORTID>`，库里的模板 `report:model:<编号>`，内置模板 `report:builtin:<REPORTTYPE>`。内置模板改了保存就存成库里的模板，页键跟着变。没有接库时只有内置模板能打开来看。
+- 编辑页 `ReportDesignPage`：编辑态的 `ReportPage` 挂成 `ConfigPage`，保存、撤销、重做用外框的，属性放进外框的属性栏，登录的不是维护角色时只读；存了以后通知导航刷新。
 
 ## 导出与存档
 
 `ReportExporter`：运行模式导出运行结果（缺数为 `*`），编辑模式导出设计内容（公式原文、信号名·取值类型、时段）。
 
 - CSV：UTF-8 带 BOM（中文 Windows 的 Excel 靠它认出 UTF-8），行尾 CRLF，含逗号、引号、换行的字段按 RFC 4180 加引号。
-- HTML：整页，标题是「报表名 周期」，文字全部转义。
+- HTML：整页，标题是「报表名 周期」，文字全部转义。标题和表格居中，细线（`border-collapse`），只排用到的范围（`ReportDocument::usedRange`，后面空着的行列不画），中间的空格写一个空格占住宽高；没设对齐的格同屏幕上的运行结果（时段和文字结果居中，数值靠右）；存档、PDF、打印用同一份。
 - PDF：同一份 HTML 经 `QTextDocument` 画到 `QPdfWriter`（Qt Gui），A4 纵向。
 - 打印：见下一节。
 - 存档：`ReportArchive` 把运行结果写进 `WEBREPORT`，可按报表列出、按编号读回。
@@ -95,7 +126,7 @@
 
 `ReportPrinter`（Qt PrintSupport）：内容与导出 HTML 相同，按打印机的可打印区域分页（字号按打印机分辨率换算）。
 
-- 报表页的「打印」菜单：打印预览、打印（选打印机）、页面设置、份数与自动打印。
+- 运行态的「打印」菜单：打印预览、打印（选打印机）、页面设置；份数与自动打印在编辑态的「报表设置…」里改。
 - 份数取 `REPORTINFOU.PRINTCOPIES`（空或小于 1 按 1 份）。打印机自己支持多份时交给打印机；不支持时（如输出到 PDF）逐份重复。Qt 5.15 的 `QTextDocument::print` 在 PDF 上不重复份数，所以分页与重复由本模块自己画（`src/paged_render.cpp`，导出 PDF 也用它）。
 - 页面设置（纸张、方向、边距）是本机的版面习惯，按报表编号存在 `QSettings`（`report/print/<编号>/…`），工作簿单元格版面（合并格、样式、列宽行高）则存进 `REPORTFILEINFOU`。
 
@@ -158,7 +189,8 @@ Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COM
 |------|----------|------|
 | `arp_report_formula_check` | `report_formula` | 公式（经 `arp_calc` 执行）与整表求值：优先级与比较、文本数字、区域、缺数与错误、舍入、引用写法、碰不到沙箱内部、循环引用与长引用链 |
 | `arp_report_run_check` | `report_run` | 用 hisstore 的 `RelationalBackend` 写入已知曲线，运行日报、月报、年报逐格核对：时刻值、最大、最小、时间加权平均、电量、遥测积分、附加偏移、秒级登记、按 `SIGID` 找登记、无效品质与没有登记、晚于现在为空、月报超出本月为空、公式引用信号、没有数据库。参数同 `report_store` |
-| `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页的数据流后退出——新建日报、读登记、铺信号与时间轴、格里写公式、保存、清单刷新、打开、运行读历史、另存为、超长拒绝、删除、没有配置库时不崩；报表窗口——缺省查看、设计要放开、换日期不自动运行、翻周期、存档清单与打开存档、公式栏、撤销重做、试算不改设计、多选改小数位、列宽、左栏收起、选信号窗。`--snap <目录>` 另存四张截图 |
+| `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页后退出——编辑态新建日报、读登记、信号关联与时间关联、格里写公式、保存、打开、另存为、长公式与合并格、超长拒绝、没有配置库时不崩；运行态清单、运行读历史、存档；两态分开（运行态改不了格、没有设计的按钮，编辑态没有运行打印存档，编辑态存的修改运行态下一次运行就生效，只读，外框接管保存撤销）；模板（内置模板的版面、存成库里的模板、报表另存为模板、按模板建的报表运行后标题和查询时段）；报表窗口——换日期不自动运行、翻周期、存档清单与打开存档、公式栏、撤销重做、试算不改设计、多选改小数位、列宽、查询时段格、左栏收起、选信号窗。`--snap <目录>` 另存五张截图 |
+| `arp_report_studio_check` | `report_studio` | 临时 SQLite 库上核对报表组态分区：注册、导航列内置模板、内置模板改了存成库里的模板（页键跟着变）、按模板建的报表列进导航、编辑页的属性和保存撤销交给外框、只读、打不开的键写信息输出、没有接库时只有内置模板能看。参数同 `report_store` |
 | `arp_report_export_check` | `report_export` | CSV（BOM、CRLF、加引号）、HTML（转义、标题、缺数）、PDF 文件头、写不了的路径报错；临时 SQLite 库上存档进 `WEBREPORT`、列出、读回 |
 | `arp_report_print_check` | `report_print` | 不用真实打印机，打到 PDF：打印设置的存取与 OLE 日期换算、本机页面设置、两份的页数是一份的两倍、报表页的打印接口；定时自动打印——不到时间不打、到时间打上一期（日报、月报补打）、同一进程与重启后都不重打、第二天再打、没打开的不打、本机开关 |
-| `arp_report_store_check` | `report_store` | 临时 SQLite 库上的存取：新建、读回、按行同步、`RPTTIMECELLU`、不解释的列原样保留（含 NULL）、超长拒绝且库不变、另存为、清单、旧表读入、坏行处理、删除。参数：`<arp_db_sqlite> <01_schema.sql>` |
+| `arp_report_store_check` | `report_store` | 临时 SQLite 库上的存取：新建、读回、按行同步、`RPTTIMECELLU`、不解释的列原样保留（含 NULL）、超长拒绝且库不变、模板（旧系统的行、存模板、读回、按模板新建、另存为模板、删模板）、另存为、清单、旧表读入、坏行处理、删除。参数：`<arp_db_sqlite> <01_schema.sql>` |

@@ -4,7 +4,8 @@
  * 新报表 INSERT 与编号分配、读回一致、改动按行同步（CELLID 不变、去掉的行删除）、
  * RPTTIMECELLU 写入、不解释的列原样保留（含 NULL）、COMMENT1 超长拒绝保存且库不变、
  * 另存为、清单、旧表 REPORTINFO 读入后写进 U 表、坐标越界与重号行的处理、删除，
- * 以及保存中途写失败时整份报表在事务里整体回滚。
+ * 以及保存中途写失败时整份报表在事务里整体回滚；模板（REPORTMODEL 与 REPORTFILEINFOU 里 ID 取负数
+ * 的版面）：旧系统只有缺省参数的行、存模板、读回、按模板新建报表、报表另存为模板、删模板。
  */
 
 #include "arp/core/cli.h"
@@ -12,10 +13,12 @@
 #include "arp/report/report_constants.h"
 #include "arp/report/report_document.h"
 #include "arp/report/report_repository.h"
+#include "arp/report/report_template.h"
 
 #include <QCoreApplication>
 #include <QFile>
 #include <QList>
+#include <QPoint>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -160,9 +163,26 @@ void checkNewAndReload(arp::db::Database *db)
            QStringLiteral("REPORTINFOU.REPORTTYPE 按 NS3000-S 编码存 17"));
     expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFOU WHERE ID = 1")) == 1,
            QStringLiteral("工作簿 JSON 写进 REPORTFILEINFOU"));
-    expect(number(db, QStringLiteral("SELECT COLQUERY FROM REPORTINFOU WHERE REPORTID = 1")) == 1
-               && number(db, QStringLiteral("SELECT ROWDATA FROM REPORTINFOU WHERE REPORTID = 1")) == 6,
-           QStringLiteral("REPORTINFOU 的网格大小与时间轴方向"));
+    // 同原报表工具：ROWDATA、COLDATA 是数据区左上格（信号格 B2），ROWQUERY、COLQUERY 是查询
+    // 时段格（样例没有，都是 0）；网格大小、时间轴方向在工作簿里。
+    expect(
+        number(db, QStringLiteral("SELECT ROWDATA FROM REPORTINFOU WHERE REPORTID = 1")) == 1
+            && number(db, QStringLiteral("SELECT COLDATA FROM REPORTINFOU WHERE REPORTID = 1")) == 1
+            && number(db, QStringLiteral("SELECT ROWQUERY FROM REPORTINFOU WHERE REPORTID = 1"))
+                   == 0
+            && number(db, QStringLiteral("SELECT COLQUERY FROM REPORTINFOU WHERE REPORTID = 1"))
+                   == 0,
+        QStringLiteral("REPORTINFOU 的 ROWDATA、COLDATA、ROWQUERY、COLQUERY 同原报表工具"));
+    ReportDocument queried = doc;
+    queried.setQueryRangeCell(4, 0);
+    queried.setShowQueryRange(true);
+    expect(repo.saveReport(&queried, &error)
+               && number(db, QStringLiteral("SELECT ROWQUERY FROM REPORTINFOU WHERE REPORTID = 1"))
+                      == 4
+               && number(db, QStringLiteral("SELECT COLQUERY FROM REPORTINFOU WHERE REPORTID = 1"))
+                      == 0,
+           QStringLiteral("查询时段格写进 ROWQUERY、COLQUERY：") + error);
+    expect(repo.saveReport(&doc, &error), QStringLiteral("改回没有查询时段格：") + error);
     expect(number(db, cellCount(1)) == 5, QStringLiteral("只写非空单元格：5 行 CELLINFOU"));
     expect(number(db, timeCount(1)) == 3, QStringLiteral("时间单元格写进 RPTTIMECELLU：3 行"));
     expect(number(db, QStringLiteral("SELECT COUNT(DISTINCT CELLID) FROM CELLINFOU")) == 5,
@@ -303,15 +323,6 @@ void checkValidation(arp::db::Database *db)
                && reloaded.cellAt(2, 1).hasLowLimit && reloaded.cellAt(2, 1).lowLimit == 90.25,
            QStringLiteral("NS3000-S 统计码与 UP/LOW 限值往返一致"));
 
-    /* REPORTMODEL 缺省模板读取。 */
-    exec(db, QStringLiteral("INSERT INTO REPORTMODEL (REPORTID, REPORTNAME, REPORTTYPE, OFFSETTIME, ROWDATA, COLDATA, PRINTCOPIES) "
-                            "VALUES (1, '日报模板', 17, 24, 30, 10, 2)"));
-    arp::report::REPORTMODEL model;
-    bool foundModel = false;
-    expect(repo.loadReportModel(arp::report::kReportTypeDaily, &model, &foundModel, &error) && foundModel
-               && model.OFFSETTIME == 24 && model.ROWDATA == 30 && model.PRINTCOPIES == 2,
-           QStringLiteral("REPORTMODEL 模板缺省参数可读回：") + error);
-
     /* 非法校验：空名称、超 80 字符信号名仍拒绝保存。 */
     doc.cellAt(1, 1).signalName = QString(81, QChar(0x4fe1));
     expect(!repo.saveReport(&doc, &error) && error.contains(QStringLiteral("80")),
@@ -321,6 +332,168 @@ void checkValidation(arp::db::Database *db)
     expect(!repo.saveReport(&doc, &error), QStringLiteral("空名称拒绝保存"));
     expect(ReportRepository::validate(sampleDocument(QStringLiteral("ok"))).isEmpty(),
            QStringLiteral("样例报表通过校验"));
+}
+
+/*
+ * 模板：旧系统的 REPORTMODEL 行没有版面，用同周期的内置版面加它的缺省参数；存一个新模板以后版面
+ * （含时间单元格、合并格、标题字号）从 REPORTFILEINFOU 的 -REPORTID 读回，不写 CELLINFOU、
+ * RPTTIMECELLU；按模板新建的报表标题格写报表名、存进 REPORTINFOU；报表另存为模板不带信号；删模板
+ * 两张表一起删，生成过的报表还在。
+ */
+void checkTemplates(arp::db::Database *db)
+{
+    using arp::report::ReportTemplateStore;
+    using arp::report::ReportTemplateSummary;
+    ReportTemplateStore store(db);
+    QString error;
+    exec(db,
+         QStringLiteral("INSERT INTO REPORTMODEL (REPORTID, REPORTNAME, REPORTTYPE, OFFSETTIME, "
+                        "ROWDATA, COLDATA, ROWQUERY, COLQUERY, PRINTCOPIES) "
+                        "VALUES (1, '旧日报模板', 17, 24, 5, 1, 1, 0, 2)"));
+    exec(db, QStringLiteral("INSERT INTO REPORTMODEL (REPORTID, REPORTNAME, REPORTTYPE) "
+                            "VALUES (0, '编号为零', 17)"));
+    QList<ReportTemplateSummary> listed;
+    expect(store.list(&listed, &error) && listed.size() == 1 && listed.first().REPORTID == 1,
+           QStringLiteral("模板清单只列编号为正的周期模板：") + error);
+    ReportDocument old;
+    expect(store.load(1, 0, &old, &error) && old.rowCount() == 33 && old.colCount() == 10
+               && old.queryRangeCell() == QPoint(0, 1) && old.meta().ROWDATA == 5
+               && old.meta().COLDATA == 1 && old.querySpan() == 24 && old.printCopies() == 2
+               && old.cellAt(0, 0).text == QStringLiteral("旧日报模板")
+               && old.cellAt(5, 0).cellType == arp::report::kCellTypeTimeLabel
+               && old.cellAt(28, 0).offsetTime == 23 && old.meta().REPORTID == 0,
+           QStringLiteral("旧系统的模板行用内置日报版面加它的缺省参数：") + error);
+
+    ReportDocument monthly = ReportTemplateStore::builtInLayout(arp::report::kReportTypeMonthly,
+                                                                QStringLiteral("月报样板"));
+    monthly.cellAt(37, 1).cellType = arp::report::kCellTypeFormula;
+    monthly.cellAt(37, 1).formula = QStringLiteral("=MAX(B6:B36)");
+    qint64 templateId = 0;
+    const qint64 cellsBefore = number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU"));
+    const qint64 timesBefore = number(db, QStringLiteral("SELECT COUNT(*) FROM RPTTIMECELLU"));
+    expect(
+        store.save(monthly, &templateId, &error) && templateId == 2
+            && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFOU WHERE ID = -2")) == 1
+            && number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU")) == cellsBefore
+            && number(db, QStringLiteral("SELECT COUNT(*) FROM RPTTIMECELLU")) == timesBefore,
+        QStringLiteral("存模板：REPORTMODEL 新编号 2，版面在 REPORTFILEINFOU 的 -2，不写单元格表：")
+            + error);
+    // 原报表工具按 FILENAME 取、改、删报表文件，模板版面的 FILENAME 空着，同名报表碰不到它。
+    expect(text(db, QStringLiteral("SELECT FILENAME FROM REPORTFILEINFOU WHERE ID = -2"))
+               == QStringLiteral("<NULL>"),
+           QStringLiteral("模板版面的 FILENAME 空着"));
+    ReportDocument back;
+    expect(store.load(templateId, 0, &back, &error)
+               && back.reportType() == arp::report::kReportTypeMonthly
+               && back.cellAt(35, 0).cellType == arp::report::kCellTypeTimeLabel
+               && back.cellAt(35, 0).offsetTime == 30
+               && back.cellAt(37, 1).formula == QStringLiteral("=MAX(B6:B36)")
+               && back.spanAt(0, 0).colSpan == 10 && back.cellAt(0, 0).fontSize > 0
+               && back.showQueryRange() && back.queryRangeCell() == QPoint(0, 1),
+           QStringLiteral("模板读回：时间单元格、公式、合并格、标题字号、查询时段格：") + error);
+
+    ReportDocument report = ReportTemplateStore::createReport(back, QStringLiteral("全站月报"), 3);
+    expect(report.meta().REPORTID == 0 && report.cellAt(0, 0).text == QStringLiteral("全站月报")
+               && report.keptMetaColumns().value(QStringLiteral("SITEID")).toString()
+                      == QStringLiteral("3"),
+           QStringLiteral("按模板新建：标题格写报表名，厂站写 SITEID"));
+    ReportRepository repo(db);
+    expect(repo.saveReport(&report, &error) && report.meta().REPORTID > 0
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM RPTTIMECELLU WHERE REPORTID = %1")
+                                 .arg(report.meta().REPORTID))
+                      == 31,
+           QStringLiteral("按模板新建的报表存进 REPORTINFOU，31 个时间单元格进 RPTTIMECELLU：")
+               + error);
+
+    ReportDocument withSignal = report;
+    withSignal.cellAt(5, 1).cellType = arp::report::kCellTypeSignal;
+    withSignal.cellAt(5, 1).linkId = 7;
+    withSignal.cellAt(5, 1).bold = true;
+    const ReportDocument stripped =
+        ReportTemplateStore::templateOf(withSignal, QStringLiteral("月报二"));
+    expect(stripped.cellAt(5, 1).cellType == arp::report::kCellTypeText
+               && stripped.cellAt(5, 1).linkId == 0 && stripped.cellAt(5, 1).bold
+               && stripped.cellAt(0, 0).text == QStringLiteral("月报二")
+               && !stripped.keptMetaColumns().contains(QStringLiteral("SITEID")),
+           QStringLiteral("报表另存为模板：信号去掉、样式留着，厂站不带"));
+    qint64 secondId = 0;
+    expect(store.save(stripped, &secondId, &error) && secondId == 3,
+           QStringLiteral("存第二个模板：") + error);
+
+    ReportDocument tooLong = back;
+    tooLong.meta().REPORTNAME = QString(30, QChar(0x6a21));
+    qint64 rejected = 0;
+    expect(!store.save(tooLong, &rejected, &error) && rejected == 0,
+           QStringLiteral("模板名超过 80 字节拒绝保存：") + error);
+
+    expect(
+        store.remove(templateId, &error)
+            && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTMODEL WHERE REPORTID = 2"))
+                   == 0
+            && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFOU WHERE ID = -2")) == 0
+            && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU WHERE REPORTID = %1")
+                              .arg(report.meta().REPORTID))
+                   == 1,
+        QStringLiteral("删模板：两张表一起删，用它生成的报表还在：") + error);
+    QString missing;
+    expect(!store.load(templateId, 0, &back, &missing) && !missing.isEmpty(),
+           QStringLiteral("删掉的模板读不出来"));
+    expect(repo.deleteReport(report.meta().REPORTID, &error),
+           QStringLiteral("清掉这张报表：") + error);
+    exec(db, QStringLiteral("DELETE FROM REPORTMODEL"));
+    exec(db, QStringLiteral("DELETE FROM REPORTFILEINFOU WHERE ID < 0"));
+
+    // 日报(时刻)：原工具的「日报模版2」，96 行 15 分钟一格，存成日报；旧系统类型 20 的模板行
+    // 同样画。
+    const ReportDocument quarter = ReportTemplateStore::builtInLayout(
+        arp::report::kReportTypeDailyLegacy20, QStringLiteral("日报(时刻)"));
+    expect(quarter.reportType() == arp::report::kReportTypeDaily && quarter.rowCount() == 105
+               && quarter.cellAt(100, 0).cellType == arp::report::kCellTypeTimeLabel
+               && quarter.cellAt(100, 0).offsetTime == arp::report::kTimeOffset15MinBase + 95,
+           QStringLiteral("内置日报(时刻)：96 行 15 分钟时间格，类型存日报"));
+    exec(db, QStringLiteral("INSERT INTO REPORTMODEL (REPORTID, REPORTNAME, REPORTTYPE) "
+                            "VALUES (3, '日报模版2', 20)"));
+    QList<ReportTemplateSummary> quarterList;
+    ReportDocument quarterModel;
+    expect(store.list(&quarterList, &error) && quarterList.size() == 1
+               && quarterList.first().REPORTTYPE == arp::report::kReportTypeDailyLegacy20
+               && store.load(3, 0, &quarterModel, &error) && quarterModel.rowCount() == 105,
+           QStringLiteral("旧系统类型 20 的模板行按日报(时刻)的版面：") + error);
+    exec(db, QStringLiteral("DELETE FROM REPORTMODEL"));
+}
+
+/* 报表清单按厂站分（同原报表工具的树）：厂站按给的次序都列，对不上的归「未指定厂站」。 */
+void checkSiteGroups()
+{
+    using arp::report::ReportSite;
+    using arp::report::ReportSiteGroup;
+    using arp::report::ReportSummary;
+    QList<ReportSite> sites;
+    ReportSite a;
+    a.SITEID = 2;
+    a.SITENAME = QStringLiteral("甲站");
+    ReportSite b;
+    b.SITEID = 5;
+    b.SITENAME = QStringLiteral("乙站");
+    sites << a << b;
+    QList<ReportSummary> reports;
+    ReportSummary r1;
+    r1.REPORTID = 1;
+    r1.SITEID = 5;
+    ReportSummary r2;
+    r2.REPORTID = 2;
+    r2.SITEID = 9;
+    reports << r1 << r2;
+    const QList<ReportSiteGroup> groups = arp::report::groupReportsBySite(sites, reports);
+    expect(groups.size() == 3 && groups.at(0).SITENAME == QStringLiteral("甲站")
+               && groups.at(0).reports.isEmpty() && groups.at(1).reports.size() == 1
+               && groups.at(1).reports.first().REPORTID == 1 && groups.at(2).SITEID == 0
+               && groups.at(2).reports.first().REPORTID == 2,
+           QStringLiteral("报表按厂站分，对不上的归未指定厂站"));
+    const QList<ReportSiteGroup> bare =
+        arp::report::groupReportsBySite(QList<ReportSite>(), reports);
+    expect(bare.size() == 1 && bare.first().reports.size() == 2,
+           QStringLiteral("没有厂站时只有一组"));
 }
 
 void checkSaveAsAndList(arp::db::Database *db)
@@ -557,6 +730,8 @@ int main(int argc, char **argv)
     checkUpdate(&db);
     checkKeptColumns(&db);
     checkValidation(&db);
+    checkTemplates(&db);
+    checkSiteGroups();
     checkSaveAsAndList(&db);
     checkLegacy(&db);
     checkDamagedRows(&db);

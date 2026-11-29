@@ -338,7 +338,7 @@ void checkListFailure(const QString &ini, QSettings *settings, const QString &di
 
 void checkPage(arp::db::Database *db, QSettings *settings, const QString &dir)
 {
-    arp::report::ReportPage page;
+    arp::report::ReportPage page(arp::report::ReportPage::Role::Viewer);
     page.setDatabase(db);
     page.setSettings(settings);
     QString error;

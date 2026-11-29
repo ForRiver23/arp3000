@@ -13,7 +13,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
-class QListWidget;
+class QPushButton;
 class QSpinBox;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -23,9 +23,10 @@ namespace arp {
 namespace report {
 
 /*
- * 选信号窗（docs/ui/rpt-window.md 第 3 节 + NS3000-S 47 种统计码）：
- * 左边按 厂站 → 间隔 → 设备 → 点 的树从历史登记里勾选，支持按名称、遥测/遥脉、分钟/秒级过滤；
- * 右边是已选的点，按铺的顺序排，可上移、下移；
+ * 选信号窗（docs/ui/rpt-window.md 第 4 节 + NS3000-S 47 种统计码），同原报表工具的信号关联：
+ * 按 厂站 → 间隔 → 设备 → 点 的树从历史登记里选一个信号，支持按名称、遥测/遥脉、分钟/秒级过滤；
+ * 选区不止一列（行）时，从它起按所在设备的信号表（树里同设备、同类、同存储周期的点的次序）
+ * 往后依次取（signalsFrom）。
  * 下面按报表周期与信号类型联动列出 NS3000-S 统计码、起始偏移、合格率上下限（仅合格率/越限率启用）与小数位。
  */
 class SignalPickerDialog : public QDialog {
@@ -35,8 +36,14 @@ public:
     explicit SignalPickerDialog(const QList<HTDAYSTORE> &registrations, QWidget *parent = nullptr,
                                 int reportType = kReportTypeDaily);
 
-    /* 已选的登记，按右边列表的顺序。 */
-    QList<HTDAYSTORE> selected() const;
+    bool hasSignal() const;
+    /* 选的信号。 */
+    HTDAYSTORE signal() const;
+    /*
+     * 从选的信号起，按它所在设备的信号表往后取 count 个（同遥测/遥脉、同存储周期，按树里的次序），
+     * 不够时取到末尾；available 写从它起一共有几个。
+     */
+    QList<HTDAYSTORE> signalsFrom(int count, int *available) const;
     int statType() const;
     int valueType() const;
     qint64 startOffset() const;
@@ -45,10 +52,9 @@ public:
     double upLimit() const;
     double lowLimit() const;
 
-    /* 自检用：按登记编号勾选（加到已选列表末尾）、按名称筛选、调整顺序。 */
-    void check(qint64 registrationId, bool on);
+    /* 自检用：按登记编号选信号、按名称筛选。 */
+    void selectSignal(qint64 registrationId);
     void setFilterText(const QString &text);
-    void moveSelected(int row, int delta);
     /* 树里看得见的点数。 */
     int visiblePoints() const;
 
@@ -57,18 +63,18 @@ private:
     void applyFilter();
     void refreshStatTypes();
     void refreshStatOptions();
-    void onItemChanged(QTreeWidgetItem *item);
-    void refreshChosen();
-    int indexOf(qint64 registrationId) const;
+    void onCurrentChanged(QTreeWidgetItem *item);
+    QTreeWidgetItem *pointItem(int index) const;
 
     QList<HTDAYSTORE> m_registrations;
     int m_reportType;
-    QList<int> m_chosen;
+    int m_current;
     QLineEdit *m_filter;
     QButtonGroup *m_kind;
     QButtonGroup *m_mode;
     QTreeWidget *m_tree;
-    QListWidget *m_list;
+    QLabel *m_chosen;
+    QPushButton *m_ok;
     QComboBox *m_valueType;
     QLabel *m_offsetLabel;
     QSpinBox *m_startOffset;

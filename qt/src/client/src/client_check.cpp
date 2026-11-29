@@ -338,15 +338,15 @@ bool checkReportDatabase(TaskBar *bar, QString *error) {
             // 清单成功读出，说明页面没拿到连接（没有连接时直接返回成功）。
             problem = QObject::tr("报表页没有拿到配置库连接");
         } else {
-            // 报表设计只给维护角色：注销后不能进设计，维护登录后可以。
-            bar->logout();
-            const bool loggedOut = page->designAllowed();
+            // 报表窗口是运行态：维护登录了也改不了报表，改报表在组态工具的报表组态。
             QString loginError;
-            const bool maintOk = bar->loginWith(QObject::tr("维护"), QString(), &loginError) &&
-                                 page->designAllowed();
+            const bool maintOk = bar->loginWith(QObject::tr("维护"), QString(), &loginError);
+            const bool viewer =
+                page->role() == arp::report::ReportPage::Role::Viewer &&
+                page->findChild<QWidget *>(QStringLiteral("report.save")) == nullptr;
             bar->logout();
-            if (loggedOut || !maintOk) {
-                problem = QObject::tr("报表设计权限没有跟着登录角色走");
+            if (!maintOk || !viewer) {
+                problem = QObject::tr("客户端的报表窗口不是只看的运行态");
             }
         }
     }

@@ -117,6 +117,21 @@ struct ReportCell {
         return bold || italic || underline || hAlign != 0 || vAlign != 0 || fontSize > 0;
     }
 
+    /* 换成空白文本格：位置和版面样式留着，内容和信号、时间关联都去掉。 */
+    void clearKeepingStyle()
+    {
+        ReportCell blank;
+        blank.row = row;
+        blank.col = col;
+        blank.bold = bold;
+        blank.italic = italic;
+        blank.underline = underline;
+        blank.hAlign = hAlign;
+        blank.vAlign = vAlign;
+        blank.fontSize = fontSize;
+        *this = blank;
+    }
+
     /* 清掉运行结果，设计内容不变。 */
     void clearRun()
     {

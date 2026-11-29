@@ -1,11 +1,18 @@
 #include "arp/proto_page/monitor_record_detail.h"
 
 #include "arp/proto_page/proto_page_ui.h"
+#include "arp/ui/icons.h"
+#include "arp/ui/metrics.h"
 #include "arp/ui/status_tone.h"
+#include "arp/ui/text_role.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -13,6 +20,7 @@
 #include <QStringList>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
@@ -42,7 +50,11 @@ QFont monospaceFont(const QFont &base) {
 }  // namespace
 
 MonitorRecordDetail::MonitorRecordDetail(QWidget *parent)
-    : QWidget(parent), m_parser(nullptr), m_highlighted(0) {
+    : QWidget(parent),
+      m_hexMeta(nullptr),
+      m_copyHex(nullptr),
+      m_parser(nullptr),
+      m_highlighted(0) {
     setObjectName(QStringLiteral("MonitorRecordDetail"));
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -52,18 +64,58 @@ MonitorRecordDetail::MonitorRecordDetail(QWidget *parent)
     m_fields->setObjectName(QStringLiteral("MonitorParseTree"));
     m_fields->setColumnCount(2);
     m_fields->setHeaderLabels(QStringList() << tr("解析") << tr("取值"));
-    m_fields->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_fields->setAlternatingRowColors(true);
+    m_fields->setUniformRowHeights(true);
+    m_fields->setIndentation(qMax(12, ui::Metrics::treeIndent(m_fields->fontMetrics()) - 4));
+    m_fields->header()->setSectionResizeMode(0, QHeaderView::Interactive);
     m_fields->header()->setStretchLastSection(true);
-    m_hex = new QPlainTextEdit(m_split);
+
+    QWidget *hexPane = new QWidget(m_split);
+    QVBoxLayout *hexLayout = new QVBoxLayout(hexPane);
+    hexLayout->setContentsMargins(0, 0, 0, 0);
+    hexLayout->setSpacing(ui::Metrics::gap() / 2);
+    QHBoxLayout *hexBar = new QHBoxLayout;
+    hexBar->setContentsMargins(0, 0, 0, 0);
+    hexBar->setSpacing(ui::Metrics::gap());
+    m_hexMeta = new QLabel(tr("十六进制原文"), hexPane);
+    m_hexMeta->setObjectName(QStringLiteral("MonitorHexMeta"));
+    ui::TextRoles::apply(m_hexMeta, ui::TextRole::Hint);
+    m_copyHex = new QToolButton(hexPane);
+    m_copyHex->setObjectName(QStringLiteral("MonitorHexCopyButton"));
+    m_copyHex->setText(tr("复制原文"));
+    m_copyHex->setIcon(ui::Icons::icon(ui::IconKind::Copy));
+    m_copyHex->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_copyHex->setAutoRaise(true);
+    m_copyHex->setEnabled(false);
+    connect(m_copyHex, &QToolButton::clicked, this, [this]() {
+        if (m_raw.isEmpty()) {
+            return;
+        }
+        QStringList bytes;
+        bytes.reserve(m_raw.size());
+        for (int i = 0; i < m_raw.size(); ++i) {
+            const unsigned char b = static_cast<unsigned char>(m_raw.at(i));
+            bytes << QStringLiteral("%1").arg(b, 2, 16, QLatin1Char('0')).toUpper();
+        }
+        QApplication::clipboard()->setText(bytes.join(QLatin1Char(' ')));
+    });
+    hexBar->addWidget(m_hexMeta, 1);
+    hexBar->addWidget(m_copyHex);
+    hexLayout->addLayout(hexBar);
+
+    m_hex = new QPlainTextEdit(hexPane);
     m_hex->setObjectName(QStringLiteral("MonitorHexView"));
     m_hex->setReadOnly(true);
     m_hex->setLineWrapMode(QPlainTextEdit::NoWrap);
     m_hex->setFont(monospaceFont(font()));
+    hexLayout->addWidget(m_hex, 1);
+
     m_split->addWidget(m_fields);
-    m_split->addWidget(m_hex);
-    m_split->setStretchFactor(0, 1);
-    m_split->setStretchFactor(1, 1);
+    m_split->addWidget(hexPane);
+    m_split->setStretchFactor(0, 11);
+    m_split->setStretchFactor(1, 9);
     layout->addWidget(m_split);
+    connect(m_split, &QSplitter::splitterMoved, this, [this](int, int) { fitFieldColumns(); });
     connect(m_fields, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *item) {
         const int index = item == nullptr ? -1 : item->data(0, kFieldRole).toInt();
         if (index >= 0 && index < m_current.size()) {
@@ -76,8 +128,9 @@ MonitorRecordDetail::MonitorRecordDetail(QWidget *parent)
 
 void MonitorRecordDetail::setFieldParser(const RecordFieldParser *parser) { m_parser = parser; }
 
-/* 解析树按 level 挂父子；第一层展开。 */
+/* 解析树按 level 挂父子；展开到规约字段层（含 APCI 控制域、ASDU 信息体），便于一眼读出数值。 */
 void MonitorRecordDetail::setRecord(const MonitorRecord &record, const QString &portLabel) {
+    m_raw = record.raw;
     m_current =
         m_parser != nullptr ? m_parser->parseFields(record) : basicFields(record, portLabel);
     m_fields->clear();
@@ -92,20 +145,25 @@ void MonitorRecordDetail::setRecord(const MonitorRecord &record, const QString &
             parents.isEmpty() ? new QTreeWidgetItem(m_fields) : new QTreeWidgetItem(parents.last());
         item->setText(0, field.name);
         item->setText(1, field.value);
+        item->setToolTip(0, field.name);
         item->setToolTip(1, field.value);
         item->setData(0, kFieldRole, i);
         parents << item;
     }
-    // 展开到规约下面一层（APCI、ASDU 这一级），再往下的字段点开看。
-    m_fields->expandToDepth(1);
+    m_fields->expandToDepth(2);
     m_hex->setPlainText(hexDump(record.raw));
+    m_copyHex->setEnabled(!m_raw.isEmpty());
     highlightBytes(-1, 0);
+    fitSplit();
 }
 
 void MonitorRecordDetail::clear() {
+    m_raw.clear();
     m_current.clear();
     m_fields->clear();
     m_hex->clear();
+    m_copyHex->setEnabled(false);
+    updateHexMeta(-1, 0);
 }
 
 void MonitorRecordDetail::setOrientation(Qt::Orientation orientation) {
@@ -118,20 +176,66 @@ void MonitorRecordDetail::resizeEvent(QResizeEvent *event) {
     fitSplit();
 }
 
-/* 左右排时原文区给足一整行（偏移、16 字节、字符）的宽度，余下给解析，解析至少占三分之一；
- * 上下排时解析在上、占多一些：原文通常只有几行。 */
+/* 解析树第 0 列宽度按内容定宽，上限占目标宽度的 46%（保底足够容纳 4 层缩进和字段名），
+ * 避免字段名被压成「...」，同时把一半以上宽度留给「取值」列。 */
+void MonitorRecordDetail::fitFieldColumns(int availableWidth) {
+    const int viewportW =
+        availableWidth > 0 ? availableWidth : m_fields->viewport()->width();
+    if (viewportW <= 0) {
+        return;
+    }
+    m_fields->resizeColumnToContents(0);
+    const int content = m_fields->columnWidth(0) + ui::Metrics::gap() * 2;
+    const int chars = m_fields->fontMetrics().averageCharWidth();
+    const int minCol0 = chars * 18;
+    const int maxCol0 = qMax(minCol0, viewportW * 46 / 100);
+    m_fields->setColumnWidth(0, qBound(minCol0, content, maxCol0));
+}
+
+/* 左右排时用等宽字体精确量出 16 字节原文行宽，上限占 46%，把 54%+ 宽度留给解析树；
+ * 上下排时解析在上占 62%、原文在下占 38%（常见报文只有几行十六进制）。 */
 void MonitorRecordDetail::fitSplit() {
     if (m_split->orientation() == Qt::Vertical) {
         const int total = m_split->height();
-        m_split->setSizes(QList<int>() << total * 3 / 5 << total - total * 3 / 5);
+        m_split->setSizes(QList<int>() << total * 62 / 100 << total - total * 62 / 100);
+        fitFieldColumns(m_split->width() - m_fields->frameWidth() * 2 -
+                        m_fields->verticalScrollBar()->sizeHint().width());
         return;
     }
     const int total = m_split->width();
-    const int line = m_hex->fontMetrics().averageCharWidth() * (kAsciiStart + kBytesPerLine + 2);
-    const int hex = qMin(line + m_hex->frameWidth() * 2 +
-                             m_hex->verticalScrollBar()->sizeHint().width(),
-                         total * 2 / 3);
-    m_split->setSizes(QList<int>() << total - hex << hex);
+    if (total <= 0) {
+        return;
+    }
+    const QString sampleLine(kAsciiStart + kBytesPerLine + 1, QLatin1Char('0'));
+    const int line = m_hex->fontMetrics().horizontalAdvance(sampleLine);
+    const int needed = line + m_hex->frameWidth() * 2 +
+                       m_hex->verticalScrollBar()->sizeHint().width() + 16;
+    const int hex = qMin(needed, total * 43 / 100);
+    const int treeWidth = qMax(0, total - hex - m_split->handleWidth());
+    m_split->setSizes(QList<int>() << treeWidth << hex);
+    fitFieldColumns(treeWidth - m_fields->frameWidth() * 2 -
+                    m_fields->verticalScrollBar()->sizeHint().width());
+}
+
+void MonitorRecordDetail::updateHexMeta(int offset, int length) {
+    if (m_hexMeta == nullptr) {
+        return;
+    }
+    if (m_raw.isEmpty()) {
+        m_hexMeta->setText(tr("十六进制原文"));
+        return;
+    }
+    if (offset >= 0 && length > 0) {
+        const int end = qMin(m_raw.size() - 1, offset + length - 1);
+        m_hexMeta->setText(
+            tr("十六进制原文 · 共 %1 字节 · 选中 0x%2..0x%3（%4 字节）")
+                .arg(m_raw.size())
+                .arg(QString::number(offset, 16).rightJustified(2, QLatin1Char('0')).toUpper())
+                .arg(QString::number(end, 16).rightJustified(2, QLatin1Char('0')).toUpper())
+                .arg(end - offset + 1));
+    } else {
+        m_hexMeta->setText(tr("十六进制原文 · 共 %1 字节").arg(m_raw.size()));
+    }
 }
 
 QString MonitorRecordDetail::hexDump(const QByteArray &raw) {
@@ -187,6 +291,7 @@ void MonitorRecordDetail::highlightBytes(int offset, int length) {
                           selections.at(i).cursor.selectionStart() + 1) /
                          3;
     }
+    updateHexMeta(offset, m_highlighted > 0 ? m_highlighted : 0);
 }
 
 int MonitorRecordDetail::selectField(int index) {

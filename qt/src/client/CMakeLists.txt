@@ -121,7 +121,7 @@ if(ARP_BUILD_TESTS)
     set_tests_properties(client_sound PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
-# 报文监视的端口名：临时 SQLite 库放合成的端口和规约名，核对从配置库读出的名称。
+# 报文监视的端口：临时 SQLite 库放合成的节点、板卡、端口和 61850 装置，核对从配置库读出的名称和挂法。
 if(ARP_BUILD_TESTS)
     add_executable(arp_client_ports_check tests/port_names_check.cpp src/port_names.cpp)
     target_include_directories(arp_client_ports_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -131,7 +131,7 @@ if(ARP_BUILD_TESTS)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
     )
-    target_link_libraries(arp_client_ports_check PRIVATE arp_db arp_proto_page Qt5::Widgets Qt5::Core)
+    target_link_libraries(arp_client_ports_check PRIVATE arp_db arp_config arp_proto_page Qt5::Widgets Qt5::Core)
     add_dependencies(arp_client_ports_check arp_db_sqlite)
     add_test(NAME client_ports COMMAND arp_client_ports_check
         $<TARGET_FILE:arp_db_sqlite>

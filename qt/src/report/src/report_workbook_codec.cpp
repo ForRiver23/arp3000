@@ -98,7 +98,7 @@ void decodeCell(const QJsonObject &obj, ReportDocument *document)
 
 } // namespace
 
-QByteArray encodeReportWorkbook(const ReportDocument &document)
+QByteArray encodeReportWorkbook(const ReportDocument &document, bool withTimeCells)
 {
     QJsonObject root;
     root.insert(QStringLiteral("format"), QLatin1String(kWorkbookFormat));
@@ -107,6 +107,7 @@ QByteArray encodeReportWorkbook(const ReportDocument &document)
     root.insert(QStringLiteral("cols"), document.colCount());
     root.insert(QStringLiteral("maxMinMode"), document.maxMinMode());
     root.insert(QStringLiteral("minutesOffset"), document.minutesOffset());
+    root.insert(QStringLiteral("timeAxis"), document.timeAxisOrientation());
     const QPoint queryCell = document.queryRangeCell();
     if (queryCell.x() >= 0 && queryCell.y() >= 0) {
         root.insert(QStringLiteral("queryRow"), queryCell.y());
@@ -135,9 +136,13 @@ QByteArray encodeReportWorkbook(const ReportDocument &document)
     }
 
     QJsonArray cells;
+    QJsonArray times;
     for (int row = 0; row < document.rowCount(); ++row) {
         for (int col = 0; col < document.colCount(); ++col) {
             const ReportCell &cell = document.cellAt(row, col);
+            if (withTimeCells && cell.cellType == kCellTypeTimeLabel) {
+                times.append(QJsonArray() << row << col << double(cell.offsetTime));
+            }
             const bool hasContent = cell.cellType == kCellTypeFormula
                                     || ((cell.cellType == kCellTypeText || cell.cellType == kCellTypeStaticNumber)
                                         && !cell.text.isEmpty());
@@ -149,6 +154,9 @@ QByteArray encodeReportWorkbook(const ReportDocument &document)
     }
     if (!cells.isEmpty()) {
         root.insert(QStringLiteral("cells"), cells);
+    }
+    if (!times.isEmpty()) {
+        root.insert(QStringLiteral("times"), times);
     }
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
@@ -174,6 +182,9 @@ bool decodeReportWorkbook(const QByteArray &bytes, ReportDocument *document)
     }
     document->setMaxMinMode(root.value(QStringLiteral("maxMinMode")).toInt(kStatModeFullSamples));
     document->setMinutesOffset(root.value(QStringLiteral("minutesOffset")).toInt(0));
+    if (root.contains(QStringLiteral("timeAxis"))) {
+        document->setTimeAxisOrientation(root.value(QStringLiteral("timeAxis")).toInt());
+    }
     if (root.contains(QStringLiteral("queryRow")) && root.contains(QStringLiteral("queryCol"))) {
         document->setQueryRangeCell(root.value(QStringLiteral("queryRow")).toInt(-1),
                                     root.value(QStringLiteral("queryCol")).toInt(-1));
@@ -185,6 +196,17 @@ bool decodeReportWorkbook(const QByteArray &bytes, ReportDocument *document)
     for (int i = 0; i < cells.size(); ++i) {
         if (cells.at(i).isObject()) {
             decodeCell(cells.at(i).toObject(), document);
+        }
+    }
+    const QJsonArray times = root.value(QStringLiteral("times")).toArray();
+    for (int i = 0; i < times.size(); ++i) {
+        const QJsonArray item = times.at(i).toArray();
+        const int row = item.at(0).toInt(-1);
+        const int col = item.at(1).toInt(-1);
+        if (item.size() == 3 && document->contains(row, col)) {
+            ReportCell &cell = document->cellAt(row, col);
+            cell.cellType = kCellTypeTimeLabel;
+            cell.offsetTime = static_cast<qint64>(item.at(2).toDouble());
         }
     }
     QVector<CellSpan> merges;

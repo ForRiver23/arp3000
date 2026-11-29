@@ -36,9 +36,15 @@ public:
     static QString netName(int net);
     // CFGCOMMPORT.PORTID；记录没带端口时为空。
     static QString portText(qint64 portId);
-    // 端口名：有端口信息时写「名称 规约名」，没有时写「端口 编号」；directory 可以为空。
+    // 端口名，同组态树：有端口信息时写「COM1 · IEC 103 · 采集」，没有时写「端口 编号」；
+    // directory 可以为空。
     static QString portLabel(qint64 portId, const PortDirectory *directory);
-    // 报文表的端口列：有端口写端口名，没有端口（服务器、实时库等模块）写模块名。
+    // 端口树上板卡一行，同组态树：「板卡 名称」。
+    static QString boardText(const QString &boardName);
+    // 端口在哪里，一行一级：节点、板卡、端口名（悬停提示用）。
+    static QString portPlaceText(qint64 portId, const PortDirectory *directory);
+    // 报文表的端口列：有端口时写端口名，归板卡的前面加板卡名（各块板卡都有 COM1，要分得开）；
+    // 没有端口（服务器、实时库等模块）写模块名。
     static QString recordPortText(const MonitorRecord &record, const PortDirectory *directory);
     // 解析失败：记录说解析不了（parseOk 为假）。
     static bool parseFailed(const MonitorRecord &record);

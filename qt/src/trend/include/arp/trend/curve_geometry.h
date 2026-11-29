@@ -6,6 +6,8 @@
 
 #include <QList>
 #include <QPointF>
+#include <QPolygonF>
+#include <QRectF>
 #include <QString>
 
 namespace arp {
@@ -13,6 +15,11 @@ namespace trend {
 
 /* 曲线的画法：阶梯（每个点的值保持到下一个点，同存储语义）或折线（相邻点直连）。 */
 enum class LineStyle { Step, Line };
+/*
+ * 数据点的画法（照 PlotJuggler 的「线加点」「只画点」）：不画；在线上标出真实的数据点（点稀时才标，
+ * 每 4 个像素不到一个点时只画线），看清哪里真有采样、哪里是保持；只画点、不连线。
+ */
+enum class PointStyle { None, Marked, Only };
 
 /*
  * 曲线在 [fromMs, toMs) 上能画的连续段，数据坐标（x 毫秒、y 值）。品质不可用（阻塞、非当前值、无效、NaN）
@@ -21,10 +28,25 @@ enum class LineStyle { Step, Line };
  */
 QList<QList<QPointF> > curveRuns(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,
                                  qint64 toMs, LineStyle style);
+/*
+ * 画到屏幕上的连续段（像素坐标，area 是绘图区，纵轴 [low, high]）：段的分法同 curveRuns，但一个像素列
+ * 里最多留 4 个点（列里的第一个、最小、最大、最后一个，按先后），画出来与逐点画一样，一年的分钟数据
+ * 也只画几千个点（改前逐点画，31 天 8 条曲线重画一次要 9 秒）。
+ */
+QList<QPolygonF> pixelRuns(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs,
+                           LineStyle style, const QRectF &area, double low, double high);
+/* 真实数据点的位置（像素坐标）：[fromMs, toMs) 里可用的点，一个像素列最多留 4 个（同 pixelRuns）。 */
+QPolygonF pixelPoints(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs,
+                      const QRectF &area, double low, double high);
 /* 不可用或没有数据的区间（底带）。 */
 QList<hisstore::TimeInterval> curveGaps(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,
                                         qint64 toMs);
+/* [fromMs, toMs) 上可用值的最小、最大（含区间开头承接的值）；没有可用值时返回假。只扫这一段。 */
+bool valueRange(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs,
+                double *low, double *high);
 
+/* 第一个晚于 timeMs 的点的下标（points 按时间升序，二分查找）；都不晚于时返回 points.size()。 */
+int upperIndex(const QList<hisstore::HistoryPoint> &points, qint64 timeMs);
 /* 某时刻的读数：不晚于 timeMs 的最后一个点；found 为假表示之前没有数据。 */
 hisstore::HistoryPoint pointAt(const QList<hisstore::HistoryPoint> &points, qint64 timeMs,
                                bool *found);

@@ -345,11 +345,12 @@ bool ReportRepository::listReports(QList<ReportSummary> *out, QString *error) co
     for (int pass = 0; pass < 2; ++pass) {
         const bool legacy = pass == 1;
         QList<DbRow> rows;
-        const QString sql = QStringLiteral("SELECT %1 FROM %2 ORDER BY %3")
-                                .arg(dbNameList(QStringList() << QStringLiteral("REPORTID")
-                                                              << QStringLiteral("REPORTNAME")
-                                                              << QStringLiteral("REPORTTYPE")),
-                                     dbName(metaTable(legacy)), dbName(QStringLiteral("REPORTID")));
+        const QString sql =
+            QStringLiteral("SELECT %1 FROM %2 ORDER BY %3")
+                .arg(dbNameList(QStringList()
+                                << QStringLiteral("REPORTID") << QStringLiteral("REPORTNAME")
+                                << QStringLiteral("REPORTTYPE") << QStringLiteral("SITEID")),
+                     dbName(metaTable(legacy)), dbName(QStringLiteral("REPORTID")));
         if (!m_db->queryRows(sql, QList<DbParam>(), &rows, error)) {
             return false;
         }
@@ -362,6 +363,7 @@ bool ReportRepository::listReports(QList<ReportSummary> *out, QString *error) co
             seen.insert(summary.REPORTID);
             summary.REPORTNAME = rows.at(i).at(1).text();
             summary.REPORTTYPE = normalizeReportType(static_cast<int>(dbInteger(rows.at(i).at(2))));
+            summary.SITEID = dbInteger(rows.at(i).at(3));
             summary.legacy = legacy;
             out->append(summary);
         }
@@ -372,56 +374,60 @@ bool ReportRepository::listReports(QList<ReportSummary> *out, QString *error) co
     return true;
 }
 
-bool ReportRepository::loadReportModel(int reportType, REPORTMODEL *out, bool *found,
-                                       QString *error) const
+bool ReportRepository::listSites(QList<ReportSite> *out, QString *error) const
 {
-    if (found != nullptr) {
-        *found = false;
-    }
+    out->clear();
     if (!dbReady(m_db, error)) {
         return false;
     }
-    const int target = normalizeReportType(reportType);
-    const QStringList cols = metaColumns();
     QList<DbRow> rows;
-    const QString sql = QStringLiteral("SELECT %1 FROM %2 ORDER BY %3")
-                            .arg(dbNameList(cols), dbName(QStringLiteral("REPORTMODEL")),
-                                 dbName(QStringLiteral("REPORTID")));
+    const QString sql =
+        QStringLiteral("SELECT %1 FROM %2 ORDER BY %3")
+            .arg(
+                dbNameList(QStringList() << QStringLiteral("SITEID") << QStringLiteral("SITENAME")),
+                dbName(QStringLiteral("CFGSITE")), dbName(QStringLiteral("SITEID")));
     if (!m_db->queryRows(sql, QList<DbParam>(), &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
-        const DbRow &row = rows.at(i);
-        if (normalizeReportType(static_cast<int>(dbInteger(row.at(2)))) != target) {
-            continue;
-        }
-        if (out != nullptr) {
-            out->REPORTID = dbInteger(row.at(0));
-            out->REPORTNAME = row.at(1).text();
-            out->REPORTTYPE = target;
-            const qint64 baseMs = dbDateMs(row.at(3));
-            out->BASEDATE = baseMs > 0 ? QDateTime::fromMSecsSinceEpoch(baseMs) : QDateTime();
-            out->OFFSETTIME = dbInteger(row.at(4));
-            out->SITEID = dbInteger(row.at(5));
-            out->ROWDATA = dbInteger(row.at(6));
-            out->COLDATA = dbInteger(row.at(7));
-            out->ROWCAPTION = dbInteger(row.at(8));
-            out->COLCAPTION = dbInteger(row.at(9));
-            out->ROWQUERY = dbInteger(row.at(10));
-            out->COLQUERY = dbInteger(row.at(11));
-            out->ISQUERYSHOW = dbInteger(row.at(12));
-            out->ISAUTOPRINT = dbInteger(row.at(13));
-            const qint64 printMs = dbDateMs(row.at(14));
-            out->PRINTTIME = printMs > 0 ? QDateTime::fromMSecsSinceEpoch(printMs) : QDateTime();
-            out->PRINTCOPIES = qMax<qint64>(1, dbInteger(row.at(15)));
-            out->REFRESHSEQCOL = dbInteger(row.at(16));
-        }
-        if (found != nullptr) {
-            *found = true;
-        }
-        return true;
+        ReportSite site;
+        site.SITEID = dbInteger(rows.at(i).at(0));
+        site.SITENAME = rows.at(i).at(1).text().trimmed();
+        out->append(site);
     }
     return true;
+}
+
+QList<ReportSiteGroup> groupReportsBySite(const QList<ReportSite> &sites,
+                                          const QList<ReportSummary> &reports)
+{
+    QList<ReportSiteGroup> groups;
+    for (int i = 0; i < sites.size(); ++i) {
+        ReportSiteGroup group;
+        group.SITEID = sites.at(i).SITEID;
+        group.SITENAME = sites.at(i).SITENAME.isEmpty()
+                             ? QObject::tr("厂站 %1").arg(sites.at(i).SITEID)
+                             : sites.at(i).SITENAME;
+        groups.append(group);
+    }
+    ReportSiteGroup orphans;
+    orphans.SITENAME = sites.isEmpty() ? QObject::tr("报表") : QObject::tr("未指定厂站");
+    for (int r = 0; r < reports.size(); ++r) {
+        bool placed = false;
+        for (int g = 0; g < groups.size() && !placed; ++g) {
+            if (groups.at(g).SITEID == reports.at(r).SITEID) {
+                groups[g].reports.append(reports.at(r));
+                placed = true;
+            }
+        }
+        if (!placed) {
+            orphans.reports.append(reports.at(r));
+        }
+    }
+    if (sites.isEmpty() || !orphans.reports.isEmpty()) {
+        groups.append(orphans);
+    }
+    return groups;
 }
 
 bool ReportRepository::loadWorkbook(qint64 reportId, bool legacy, ReportDocument *document,
@@ -500,19 +506,30 @@ bool ReportRepository::loadReport(qint64 reportId, ReportDocument *document, QSt
     info.REPORTID = reportId;
     info.REPORTNAME = metaRow.at(1).text();
     info.REPORTTYPE = normalizeReportType(static_cast<int>(dbInteger(metaRow.at(2))));
-    info.ROWQUERY = dbInteger(metaRow.at(10));
-    info.COLQUERY = dbInteger(metaRow.at(11));
-    const int rows = qMax(static_cast<int>(qBound<qint64>(0, dbInteger(metaRow.at(6)),
-                                                          ReportDocument::kMaxRows)),
-                          qMax(maxIndex(cellRows, 3), maxIndex(timeRows, 2)) + 1);
-    const int cols = qMax(static_cast<int>(qBound<qint64>(0, dbInteger(metaRow.at(7)),
-                                                          ReportDocument::kMaxCols)),
-                          qMax(maxIndex(cellRows, 2), maxIndex(timeRows, 3)) + 1);
+    /* ROWDATA、COLDATA 是数据区左上格，ROWQUERY、COLQUERY 是查询时段格（同原报表工具，
+     * ReportDocument::syncLayoutColumns）；网格大小按单元格和查询时段格定，工作簿里记的更大时
+     * 按工作簿。 */
+    info.ROWDATA = qBound<qint64>(0, dbInteger(metaRow.at(6)), ReportDocument::kMaxRows - 1);
+    info.COLDATA = qBound<qint64>(0, dbInteger(metaRow.at(7)), ReportDocument::kMaxCols - 1);
+    info.ROWQUERY = qBound<qint64>(0, dbInteger(metaRow.at(10)), ReportDocument::kMaxRows - 1);
+    info.COLQUERY = qBound<qint64>(0, dbInteger(metaRow.at(11)), ReportDocument::kMaxCols - 1);
+    const int rows =
+        qMax(qMax(maxIndex(cellRows, 3), maxIndex(timeRows, 2)), static_cast<int>(info.ROWQUERY))
+        + 1;
+    const int cols =
+        qMax(qMax(maxIndex(cellRows, 2), maxIndex(timeRows, 3)), static_cast<int>(info.COLQUERY))
+        + 1;
     document->resize(rows, cols);
 
     /* 先还原 REPORTFILEINFOU JSON 工作簿（合并格、样式、列宽行高、>50 字符公式与文本），再叠加单元格绑定。 */
     QString wbError;
     const bool hasWorkbook = loadWorkbook(reportId, legacy, document, &wbError);
+    if (!hasWorkbook && info.ROWQUERY > 0) {
+        // 原报表工具建的报表：查询时段格只在 ROWQUERY、COLQUERY 里，原工具有它就写查询的起止时间。
+        document->setQueryRangeCell(static_cast<int>(info.ROWQUERY),
+                                    static_cast<int>(info.COLQUERY));
+        document->setShowQueryRange(true);
+    }
 
     QSet<QString> placed;
     for (int i = 0; i < cellRows.size(); ++i) {
@@ -599,6 +616,7 @@ QStringList ReportRepository::validate(const ReportDocument &document)
 
 bool ReportRepository::writeMeta(ReportDocument *document, QString *error) const
 {
+    document->syncLayoutColumns();
     const REPORTINFOU &info = document->meta();
     QList<DbRow> counted;
     if (!m_db->queryRows(QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2 = ?")
@@ -618,9 +636,9 @@ bool ReportRepository::writeMeta(ReportDocument *document, QString *error) const
         } else if (column == QLatin1String("REPORTTYPE")) {
             values << DbParam::integerParam(normalizeReportType(static_cast<int>(info.REPORTTYPE)));
         } else if (column == QLatin1String("ROWDATA")) {
-            values << DbParam::integerParam(document->rowCount());
+            values << DbParam::integerParam(info.ROWDATA);
         } else if (column == QLatin1String("COLDATA")) {
-            values << DbParam::integerParam(document->colCount());
+            values << DbParam::integerParam(info.COLDATA);
         } else if (column == QLatin1String("ROWQUERY")) {
             values << DbParam::integerParam(info.ROWQUERY);
         } else if (column == QLatin1String("COLQUERY")) {

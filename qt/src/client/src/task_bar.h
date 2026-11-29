@@ -284,7 +284,6 @@ private:
     QString manualConfirmText(const QString &elementId, int action,
                               const QList<ManualTarget> &targets) const;
     bool currentManualValue(const QString &elementId, double *value) const;
-    bool reportDesignAllowed() const;
     void verifyManual(int pointType, qint64 pointId, int expected, const QString &what);
     QString manualReasonFromLog(int pointType, qint64 pointId) const;
     QString manualNoteOf(const arp::canvas::ElementInfo &info) const;

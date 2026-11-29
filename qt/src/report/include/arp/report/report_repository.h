@@ -24,16 +24,38 @@ struct ReportSummary {
     qint64 REPORTID = 0;
     QString REPORTNAME;
     qint64 REPORTTYPE = 0;
+    qint64 SITEID = 0;
     /* 只在旧表 REPORTINFO 里有、REPORTINFOU 里没有。打开后另存进 U 表。 */
     bool legacy = false;
 };
+
+/* 厂站（CFGSITE 的 SITEID、SITENAME）。 */
+struct ReportSite {
+    qint64 SITEID = 0;
+    QString SITENAME;
+};
+
+/* 一个厂站下的报表。 */
+struct ReportSiteGroup {
+    qint64 SITEID = 0;
+    QString SITENAME;
+    QList<ReportSummary> reports;
+};
+
+/*
+ * 报表清单按厂站分，同原报表工具的树（厂站 → 日报、月报、年报 → 报表）：CFGSITE 的厂站按给的
+ * 次序都列出来（没有报表的也列，好在下面新建）；SITEID 对不上的报表归到「未指定厂站」（编号 0）；
+ * 没有厂站时只有一组「报表」。
+ */
+QList<ReportSiteGroup> groupReportsBySite(const QList<ReportSite> &sites,
+                                          const QList<ReportSummary> &reports);
 
 /*
  * 报表定义的存取，经 arp::db::Database，全部用绑定参数（ABI 版本 2）。
  *
  * 表：REPORTINFOU（定义）、CELLINFOU（单元格）、RPTTIMECELLU（时间单元格）、
- *     REPORTFILEINFOU（JSON 工作簿版面：合并格、样式、列宽行高、>50 字符公式与文本）、
- *     REPORTMODEL（新建报表的周期模板缺省参数）。
+ *     REPORTFILEINFOU（JSON 工作簿版面：合并格、样式、列宽行高、>50 字符公式与文本）。
+ * 新建报表用的模板（REPORTMODEL）见 ReportTemplateStore。
  * 旧表 REPORTINFO、CELLINFO、RPTTIMECELL、REPORTFILEINFO 只读兼容；删除时连同 RULEINFOU/RULEINFO 一并清理。
  *
  * 编号：U 表导出均无主键约束。新报表 REPORTID 取 REPORTINFOU、REPORTINFO 的最大值加一；
@@ -44,9 +66,8 @@ public:
     explicit ReportRepository(arp::db::Database *db);
 
     bool listReports(QList<ReportSummary> *out, QString *error) const;
-
-    /* 按周期（17/18/19）读取 REPORTMODEL 模板缺省参数；表里没有对应行时 found=false 仍返回 true。 */
-    bool loadReportModel(int reportType, REPORTMODEL *out, bool *found, QString *error) const;
+    /* CFGSITE 的厂站，按 SITEID 排。 */
+    bool listSites(QList<ReportSite> *out, QString *error) const;
 
     /* warnings 收集读出时跳过或改动的内容（坐标越界、同一格有两行等），可为空指针。 */
     bool loadReport(qint64 reportId, ReportDocument *document, QString *error,

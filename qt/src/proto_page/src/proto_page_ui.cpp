@@ -4,6 +4,7 @@
 #include "arp/ui/status_tone.h"
 
 #include <QDateTime>
+#include <QStringList>
 
 namespace arp {
 namespace proto_page {
@@ -132,25 +133,53 @@ QString ProtoPageUi::boundNetText(qint64 value) {
 QString ProtoPageUi::netName(int net) { return net == 2 ? tr("B网") : tr("A网"); }
 
 QString ProtoPageUi::portText(qint64 portId) {
-    return portId < 0 ? QString() : QString::number(portId);
+    return hasPort(portId) ? QString::number(portId) : QString();
 }
 
 QString ProtoPageUi::portLabel(qint64 portId, const PortDirectory *directory) {
     PortInfo info;
-    if (directory != nullptr && directory->portInfo(portId, &info) && !info.name.isEmpty()) {
-        if (info.protocolName.isEmpty()) {
-            return info.name;
-        }
-        return info.name + QLatin1Char(' ') + info.protocolName;
+    if (directory == nullptr || !directory->portInfo(portId, &info) || info.name.isEmpty()) {
+        return tr("端口 %1").arg(portId);
     }
-    return tr("端口 %1").arg(portId);
+    QStringList parts;
+    parts << info.name;
+    if (!info.protocolName.isEmpty()) {
+        parts << info.protocolName;
+    }
+    if (!info.usage.isEmpty()) {
+        parts << info.usage;
+    }
+    return parts.join(QStringLiteral(" · "));
+}
+
+QString ProtoPageUi::boardText(const QString &boardName) { return tr("板卡 %1").arg(boardName); }
+
+QString ProtoPageUi::portPlaceText(qint64 portId, const PortDirectory *directory) {
+    PortInfo info;
+    QStringList lines;
+    if (directory != nullptr && directory->portInfo(portId, &info)) {
+        if (info.node >= 0) {
+            lines << info.nodeName;
+        }
+        if (info.board >= 0) {
+            lines << boardText(info.boardName);
+        }
+    }
+    lines << portLabel(portId, directory);
+    return lines.join(QLatin1Char('\n'));
 }
 
 QString ProtoPageUi::recordPortText(const MonitorRecord &record, const PortDirectory *directory) {
-    if (record.endpoint.portId < 0) {
+    if (!hasPort(record.endpoint.portId)) {
         return moduleText(record.module);
     }
-    return portLabel(record.endpoint.portId, directory);
+    PortInfo info;
+    const QString label = portLabel(record.endpoint.portId, directory);
+    if (directory != nullptr && directory->portInfo(record.endpoint.portId, &info) &&
+        info.board >= 0 && !info.boardName.isEmpty()) {
+        return info.boardName + QLatin1Char(' ') + label;
+    }
+    return label;
 }
 
 bool ProtoPageUi::parseFailed(const MonitorRecord &record) { return !record.parseOk; }

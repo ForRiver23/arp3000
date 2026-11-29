@@ -61,7 +61,7 @@
 
 - hisstore 分道：分桶聚合、多登记读取、登记清单（报表、曲线、历史查询共用）、遥脉电量增量（表底回零），见 curve-query.md 第 7 节。
 - 数据配置分道（`qt/src/operate/db`）：分页查询的方言、日期参数写法提到 `arp_db` 公共处，见 history-query.md 第 6 节。
-- report 分道：设计修改可撤销、合并单元格与列宽（`REPORTFILEINFOU` 格式）、存档列表带周期、试算不改文档，见 rpt-window.md 第 6 节。
+- report 分道：设计修改可撤销、合并单元格与列宽（`REPORTFILEINFOU` 格式）、存档列表带周期、试算不改文档，见 rpt-window.md 第 7 节。
 - 前置通讯分道：字段级解析、端口清单与通断状态、收发计数、保存格式、采集开关，见 protocol-monitor.md 第 6 节。
 - L3：`synthetic_fixture.cpp` 离线间隔的 STATUS 由 1 改为 0x80。
 

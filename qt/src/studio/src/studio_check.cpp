@@ -167,6 +167,10 @@ QString sampleKey(const QString &prefix) {
     if (prefix == QLatin1String("comm.node")) {
         return QStringLiteral("comm.node:10");
     }
+    // 报表组态：报表和库里的模板都在配置库里，合成数据下只有内置模板能打开。
+    if (prefix == QLatin1String("report")) {
+        return QStringLiteral("report:builtin:17");
+    }
     if (prefix.startsWith(QLatin1String("seq.tickets")) || prefix == QLatin1String("seq.groups") ||
         prefix == QLatin1String("db.models") || prefix == QLatin1String("db.network") ||
         prefix == QLatin1String("db.sites") || prefix.startsWith(QLatin1String("maint."))) {
@@ -220,7 +224,8 @@ void checkFrame(StudioWindow *window) {
     // 系统维护拆成了单独的程序 arp_maint，组态工具的导航里没有这个分区。
     expect(titles == QStringList()
                          << QStringLiteral("数据库组态") << QStringLiteral("图形组态")
-                         << QStringLiteral("通讯组态") << QStringLiteral("程序化操作组态"),
+                         << QStringLiteral("报表组态") << QStringLiteral("通讯组态")
+                         << QStringLiteral("程序化操作组态"),
            QStringLiteral("分区标题：") + titles.join(QLatin1Char(' ')));
     expect(!window->windowTitle().contains(QStringLiteral("系统维护")),
            QStringLiteral("组态工具不带系统维护"));

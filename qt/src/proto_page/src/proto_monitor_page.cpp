@@ -31,6 +31,7 @@
 #include <QResizeEvent>
 #include <QScreen>
 #include <QScrollBar>
+#include <QSet>
 #include <QSettings>
 #include <QShortcut>
 #include <QSplitter>
@@ -86,19 +87,34 @@ bool rawContains(const QByteArray &raw, const QByteArray &needle) {
     return false;
 }
 
-/* 端口信息 = 宿主给的（名称、规约名）叠上监视通道报来的状态（通断、断开起始、累计收发）。
- * 宿主的端口表是只读的，状态由页面自己记一份。 */
+/* 端口信息 = 宿主给的（名称、所属节点和板卡）叠上监视通道报来的状态（通断、断开起始、累计收发），
+ * 再写上前置报没报（连着前置时这一回连上以后报过状态的算报了）。宿主的端口表是只读的，状态由页面
+ * 自己记一份。 */
 class MergedPortDirectory : public PortDirectory {
 public:
     void setBase(const PortDirectory *base) { m_base = base; }
+    /* 连上、断开前置时调：这一回连上以后报过的重新记。 */
+    void setLive(bool live) {
+        m_live = live;
+        m_reported.clear();
+    }
     void setStatus(const proto_debug::PortStatus &status) {
         m_statuses.insert(status.portId, status);
+        if (m_live) {
+            m_reported.insert(status.portId);
+        }
     }
     bool portInfo(qint64 portId, PortInfo *info) const override {
         const bool named = m_base != nullptr && m_base->portInfo(portId, info);
         QHash<qint64, proto_debug::PortStatus>::const_iterator it = m_statuses.constFind(portId);
+        if (!named && it == m_statuses.constEnd()) {
+            return false;
+        }
+        info->run = m_reported.contains(portId)
+                        ? PortRun::Reported
+                        : (m_live ? PortRun::NotReported : PortRun::Unknown);
         if (it == m_statuses.constEnd()) {
-            return named;
+            return true;
         }
         switch (it.value().link) {
             case proto_debug::kPortLinkUp:
@@ -121,9 +137,15 @@ public:
         return true;
     }
 
+    QList<qint64> portIds() const override {
+        return m_base != nullptr ? m_base->portIds() : QList<qint64>();
+    }
+
 private:
     const PortDirectory *m_base = nullptr;
     QHash<qint64, proto_debug::PortStatus> m_statuses;
+    QSet<qint64> m_reported;
+    bool m_live = false;
 };
 
 void trimFront(MonitorRecordList *records, int *dropped) {
@@ -166,7 +188,8 @@ ProtoMonitorPage::ProtoMonitorPage(QWidget *parent)
       m_paused(false),
       m_fileMode(false),
       m_quiet(false),
-      m_narrow(false) {
+      m_narrow(false),
+      m_columnsSized(false) {
     setObjectName(QStringLiteral("ProtoMonitorPage"));
     const int gap = ui::Metrics::gap();
     QVBoxLayout *layout = new QVBoxLayout(this);
@@ -292,8 +315,8 @@ QWidget *ProtoMonitorPage::buildBody() {
     m_detail->setVisible(false);
     m_tableSplit->addWidget(m_table);
     m_tableSplit->addWidget(m_detail);
-    m_tableSplit->setStretchFactor(0, 3);
-    m_tableSplit->setStretchFactor(1, 2);
+    m_tableSplit->setStretchFactor(0, 11);
+    m_tableSplit->setStretchFactor(1, 9);
     column->addWidget(m_tableSplit, 1);
 
     QHBoxLayout *statusRow = new QHBoxLayout;
@@ -317,8 +340,9 @@ QWidget *ProtoMonitorPage::buildBody() {
     m_split->addWidget(right);
     m_split->setStretchFactor(0, 0);
     m_split->setStretchFactor(1, 1);
+    // 端口树采用紧凑层级缩进，左栏约 40 字宽兼顾端口名与计数，同时让主表六列与下方解析区同屏无裁切。
     const int chars = fontMetrics().averageCharWidth();
-    m_split->setSizes(QList<int>() << chars * 42 << chars * 130);
+    m_split->setSizes(QList<int>() << chars * 40 << chars * 132);
 
     connect(m_filterBar, &MonitorFilterBar::filterChanged, this,
             &ProtoMonitorPage::rebuildFilteredView);
@@ -393,7 +417,12 @@ bool ProtoMonitorPage::liveConnected() const {
     return m_subscriber != nullptr && m_subscriber->isConnected();
 }
 
-void ProtoMonitorPage::onLiveConnected(bool) { refreshSource(); }
+/* 连上、断开前置：端口树重写哪些口前置没报（断开时都不知道）。 */
+void ProtoMonitorPage::onLiveConnected(bool connected) {
+    static_cast<MergedPortDirectory *>(m_merged.get())->setLive(connected);
+    m_tree->refreshLinks();
+    refreshSource();
+}
 
 /* 来源：看文件时写文件名；接了通道写连没连上；没给通道（没有接入实时库）写明没有来源。 */
 void ProtoMonitorPage::refreshSource() {
@@ -496,6 +525,7 @@ void ProtoMonitorPage::clearRecords() {
     m_droppedWhilePaused = 0;
     m_newSinceStop = 0;
     m_findMiss.clear();
+    m_columnsSized = false;
     m_tree->clearCounts();
     rebuildFilteredView();
     refreshPauseButton();
@@ -626,10 +656,14 @@ void ProtoMonitorPage::updateCount() {
     m_countLabel->setText(tr("显示 %1 / %2 条").arg(m_model->rowCount()).arg(m_records.size()));
 }
 
-// 列宽只随内容加宽、不缩回：新报文带来更长的端口名时跟着放宽，筛选时列不来回跳。
-// 解析列保底至少 28 个字宽（避免勾出双网列后被挤扁），视口有多余宽度时自动占满。
+// 首次有数据时按真实内容紧凑定宽（摆脱 Qt 缺省 100px 撑宽方向/类别/长度列的问题），
+// 之后只随更长内容放宽、不缩回，避免筛选或实时滚动时列宽来回跳动。
+// 解析列保底至少 24 个字宽，视口多余宽度自动给解析列，让时间/方向/端口/类别/解析/长度同屏可读。
 void ProtoMonitorPage::fitColumns() {
     QHeaderView *header = m_table->horizontalHeader();
+    const int chars = m_table->fontMetrics().averageCharWidth();
+    const int viewportW = m_table->viewport()->width();
+    const bool initial = !m_columnsSized && m_model->rowCount() > 0;
     int others = 0;
     for (int column = 0; column < m_model->columnCount(); ++column) {
         if (column == MonitorTableModel::kColParse || m_table->isColumnHidden(column)) {
@@ -637,13 +671,18 @@ void ProtoMonitorPage::fitColumns() {
         }
         const int before = header->sectionSize(column);
         m_table->resizeColumnToContents(column);
-        const int width = qMax(before, header->sectionSize(column));
+        int width = header->sectionSize(column);
+        if (!initial) {
+            width = qMax(before, width);
+        }
         header->resizeSection(column, width);
         others += width;
     }
-    const int minParse = qMax(m_table->fontMetrics().averageCharWidth() * 28,
-                              header->sectionSizeHint(MonitorTableModel::kColParse));
-    const int remain = m_table->viewport()->width() - others;
+    if (initial) {
+        m_columnsSized = true;
+    }
+    const int minParse = qMax(chars * 24, header->sectionSizeHint(MonitorTableModel::kColParse));
+    const int remain = viewportW - others;
     header->resizeSection(MonitorTableModel::kColParse, qMax(minParse, remain));
 }
 
@@ -824,7 +863,7 @@ QWidget *ProtoMonitorPage::openRecordWindow(int row) {
     detail->setRecord(record, recordPortLabel(record));
     layout->addWidget(detail);
     const int chars = fontMetrics().averageCharWidth();
-    QSize size(chars * 120, fontMetrics().height() * 24);
+    QSize size(chars * 136, fontMetrics().height() * 28);
     const QScreen *screen = this->screen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);

@@ -1,5 +1,6 @@
 #include "arp/proto_page/monitor_record_file.h"
 
+#include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_page_ui.h"
 #include "arp/ui/csv_text.h"
 
@@ -56,7 +57,7 @@ bool parseHeader(const QStringList &fields, MonitorRecord *record) {
     }
     record->time = QDateTime::fromString(fields.at(0), QLatin1String(kTimeFormat)).toUTC();
     bool portOk = true;
-    record->endpoint.portId = fields.at(3).isEmpty() ? -1 : fields.at(3).toLongLong(&portOk);
+    record->endpoint.portId = fields.at(3).isEmpty() ? kNoPortId : fields.at(3).toLongLong(&portOk);
     const bool known =
         lookupName(fields.at(1), 2, &proto_debug::directionName, &record->direction) &&
         lookupName(fields.at(2), kModuleCount, &proto_debug::moduleName, &record->module) &&
@@ -92,8 +93,8 @@ bool MonitorRecordFile::writeText(const QString &path, const MonitorRecordList &
                << QString::fromUtf8(proto_debug::directionName(record.direction))
                << QString::fromUtf8(proto_debug::moduleName(record.module))
                << ProtoPageUi::portText(record.endpoint.portId)
-               << (record.endpoint.portId >= 0
-                       ? oneLine(ProtoPageUi::portLabel(record.endpoint.portId, directory))
+               << (hasPort(record.endpoint.portId)
+                       ? oneLine(ProtoPageUi::recordPortText(record, directory))
                        : QString())
                << QString::fromUtf8(proto_debug::categoryName(record.category))
                << QString::fromUtf8(record.parseOk ? kParseOk : kParseFailed)

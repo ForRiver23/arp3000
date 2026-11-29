@@ -7,6 +7,7 @@
 #include "arp/trend/trend_curve.h"
 #include "arp/trend/trend_plot.h"
 
+#include <QColor>
 #include <QDateTime>
 #include <QHash>
 #include <QList>
@@ -17,6 +18,8 @@
 class QButtonGroup;
 class QComboBox;
 class QLabel;
+class QSettings;
+class QSplitter;
 class QTableWidget;
 class QTimer;
 class QToolButton;
@@ -46,7 +49,7 @@ enum class Overlay { None, Today, Yesterday, LastWeek };
 
 /*
  * 曲线查询窗口（docs/ui/curve-query.md）。左边选点树（与历史查询共用 history::PointTree，遥测、遥脉同一层级
- * 加类型筛选），中间绘图区（TrendPlot），右边游标读数，下面图例兼统计表。
+ * 加类型筛选），右边绘图区（TrendPlot，游标读数是贴着游标的读数卡），下面图例兼统计表。
  *   - 历史：按时间范围读 hisstore（在 hisstore 的 QueryWorker 里后台读，界面不卡）；缩放、平移后
  *     按新范围重读。
  *   - 实时：时间轴右端是现在，窗口长度 10 分钟、1 小时、4 小时、24 小时，每秒取实时断面追加；
@@ -72,6 +75,8 @@ public:
                     const QHash<qint64, QString> &powerUnits);
     /* 实时断面（与主接线图同一份），不拥有；为空时实时只能看历史部分。 */
     void setLiveSource(realtime::LiveDataSource *source);
+    /* 本机设置，不拥有：换过的曲线颜色记在 trend/color/<登记编号>。不给时只在这次打开期间记住。 */
+    void setSettings(QSettings *settings);
 
     history::PointTree *pointTree() const;
     TrendPlot *plot() const;
@@ -81,6 +86,10 @@ public:
     void setOverlay(Overlay overlay);
     void setAligned(bool aligned);
     void setLineStyle(LineStyle style);
+    /* 画法里的点：不画、阶梯加点、只画点（与 setLineStyle 合成「画法」下拉框的一项）。 */
+    void setPointStyle(PointStyle style);
+    /* 换这个登记的曲线颜色，记在本机设置里；color 无效时回到缺省颜色。 */
+    void setCurveColor(qint64 registrationId, const QColor &color);
     /* 按当前的点、时间、粒度和叠加重读并等它读完；不弹框（自检、脚本、主接线图打开用）。 */
     bool reload(QString *error);
     /* 同上，后台读，读完界面自己更新（工具栏、选点、缩放平移都走这里）。 */
@@ -131,7 +140,9 @@ private:
     bool checkRange(const QList<history::HTDAYSTORE> &points, qint64 spanMs, QString *error) const;
     int overlayDays() const;
     void refreshStats();
-    void refreshReadings();
+    void fitStatsHeight();
+    void refreshPaused();
+    void resetView();
     void refreshModeUi();
     void setStatus(const QString &text, bool problem);
     void onRangeRequested(qint64 fromMs, qint64 toMs);
@@ -140,20 +151,26 @@ private:
     void onSavePng();
     void onPrint();
     QString unitOf(const history::HTDAYSTORE &registration) const;
+    QColor savedColor(qint64 registrationId) const;
 
     db::Database *m_db;
     hisstore::QueryWorker *m_worker;
     quint64 m_pendingTicket;
     std::shared_ptr<Load> m_pending;
     realtime::LiveDataSource *m_live;
+    QSettings *m_settings;
+    /* 这次打开期间换过的颜色（无效色表示恢复了缺省），先于本机设置。 */
+    QHash<qint64, QColor> m_colors;
     hisstore::RegistrationList m_registrations;
     QHash<qint64, QString> m_analogUnits;
     QHash<qint64, QString> m_powerUnits;
     history::PointTree *m_tree;
     TrendPlot *m_plot;
     QWidget *m_chartArea;
-    QLabel *m_readings;
+    QSplitter *m_vertical;
     QTableWidget *m_stats;
+    int m_fittedRows;
+    int m_fittedHeight;
     QLabel *m_status;
     QLabel *m_paused;
     QButtonGroup *m_modeGroup;
@@ -165,6 +182,7 @@ private:
     QComboBox *m_overlay;
     QComboBox *m_align;
     QComboBox *m_style;
+    QList<QToolButton *> m_zoomTools;
     QTimer *m_liveTimer;
     QList<TrendCurve> m_curves;
     QList<history::PointStats> m_pointStats;

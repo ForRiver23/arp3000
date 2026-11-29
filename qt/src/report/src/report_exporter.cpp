@@ -33,7 +33,8 @@ bool writeFile(const QString &filePath, const QByteArray &bytes, QString *error)
     return true;
 }
 
-QString htmlCellOpenTag(const ReportCell &cell, const CellSpan &span, bool defaultNumericRight)
+/* defaultAlign：格里没设水平对齐时用的（取值同 hAlign，0 为不写）。 */
+QString htmlCellOpenTag(const ReportCell &cell, const CellSpan &span, int defaultAlign)
 {
     QString attrs;
     if (span.rowSpan > 1) {
@@ -42,11 +43,12 @@ QString htmlCellOpenTag(const ReportCell &cell, const CellSpan &span, bool defau
     if (span.colSpan > 1) {
         attrs += QStringLiteral(" colspan=\"%1\"").arg(span.colSpan);
     }
-    if (cell.hAlign == 1) {
+    const int hAlign = cell.hAlign != 0 ? cell.hAlign : defaultAlign;
+    if (hAlign == 1) {
         attrs += QStringLiteral(" align=\"left\"");
-    } else if (cell.hAlign == 2) {
+    } else if (hAlign == 2) {
         attrs += QStringLiteral(" align=\"center\"");
-    } else if (cell.hAlign == 3 || (cell.hAlign == 0 && defaultNumericRight)) {
+    } else if (hAlign == 3) {
         attrs += QStringLiteral(" align=\"right\"");
     }
     if (cell.vAlign == 1) {
@@ -113,26 +115,38 @@ QByteArray ReportExporter::toCsv(const ReportDocument &document, bool runValues)
     return out;
 }
 
+/*
+ * 存档、导出 HTML、PDF、打印共用的版式：标题和表格居中，细线（相邻格的边线合成一条），只排用到的
+ * 范围（后面空着的行列不画，改前一张日报后面拖着几列只有边线的窄条）；中间的空格写一个空格占住
+ * 宽高。
+ */
 QString ReportExporter::toHtml(const ReportDocument &document, bool runValues, const QString &title)
 {
     QString html;
     html += QStringLiteral("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>%1</title></head>\n<body>\n")
                 .arg(title.toHtmlEscaped());
-    html += QStringLiteral("<h3>%1</h3>\n").arg(title.toHtmlEscaped());
-    html += QStringLiteral("<table border=\"1\" cellspacing=\"0\" cellpadding=\"3\">\n");
-    for (int row = 0; row < document.rowCount(); ++row) {
+    html += QStringLiteral("<h3 align=\"center\">%1</h3>\n").arg(title.toHtmlEscaped());
+    html += QStringLiteral(
+        "<table align=\"center\" border=\"1\" cellspacing=\"0\" cellpadding=\"4\" "
+        "style=\"border-collapse:collapse\">\n");
+    const QRect used = document.usedRange();
+    for (int row = 0; row < used.height(); ++row) {
         html += QStringLiteral("<tr>");
-        for (int col = 0; col < document.colCount(); ++col) {
+        for (int col = 0; col < used.width(); ++col) {
             if (document.isCoveredByMerge(row, col)) {
                 continue;
             }
             const ReportCell &cell = document.cellAt(row, col);
             const CellSpan span = document.spanAt(row, col);
+            // 没设对齐的格同屏幕上的运行结果（ReportGridModel）：时段和文字结果居中，数值靠右。
+            const bool centered =
+                runValues && (cell.cellType == kCellTypeTimeLabel || cell.hasRunText);
             const bool number = runValues && !cell.hasRunText
                                 && (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeFormula
                                     || cell.cellType == kCellTypeStaticNumber);
-            html += htmlCellOpenTag(cell, span, number);
-            html += cellText(document, row, col, runValues).toHtmlEscaped();
+            const QString text = cellText(document, row, col, runValues);
+            html += htmlCellOpenTag(cell, span, centered ? 2 : number ? 3 : 0);
+            html += text.isEmpty() ? QStringLiteral("&nbsp;") : text.toHtmlEscaped();
             html += QStringLiteral("</td>");
         }
         html += QStringLiteral("</tr>\n");

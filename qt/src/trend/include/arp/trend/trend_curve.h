@@ -1,8 +1,10 @@
 #ifndef ARP_TREND_TREND_CURVE_H
 #define ARP_TREND_TREND_CURVE_H
 
+#include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/history_point.h"
 #include "arp/history/registrations.h"
+#include "arp/trend/curve_geometry.h"
 
 #include <QColor>
 #include <QList>
@@ -40,14 +42,24 @@ struct TrendCurve {
     bool visible = true;
     QList<hisstore::HistoryPoint> points;
     QList<BucketBar> buckets;
+    /*
+     * 读点之后在工作线程里先算好的（一年 8 条曲线在界面线程里算要将近一秒）：[rangeFromMs, rangeToMs)
+     * （这条曲线自己的时间，叠加的没挪）上的不可用区间，包络时 envelope.size() 个像素列的包络。
+     * 绘图区的范围（和宽）对得上时直接用，对不上（平移中、改了窗口大小）时自己算。
+     */
+    qint64 rangeFromMs = 0;
+    qint64 rangeToMs = 0;
+    QList<hisstore::TimeInterval> gaps;
+    QList<EnvelopeColumn> envelope;
 
     bool isEnergy() const;
     /* 画的时候用的点：时间加上 shiftMs。 */
     QList<hisstore::HistoryPoint> shiftedPoints() const;
 };
 
-/* 游标处一条曲线的读数。 */
+/* 游标处一条曲线的读数。curve 是这条曲线在绘图区曲线表里的下标（画游标处的圆点用）。 */
 struct Reading {
+    int curve = -1;
     QString name;
     QColor color;
     QString unit;

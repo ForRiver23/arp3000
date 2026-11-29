@@ -169,12 +169,9 @@ int ReportSignalMapper::fillTimeAxis(ReportDocument *document, const QRect &area
     for (int i = 0; i < count; ++i) {
         ReportCell &cell = vertical ? document->cellAt(target.top() + i, target.left())
                                     : document->cellAt(target.top(), target.left() + i);
-        const int row = cell.row;
-        const int col = cell.col;
+        // 样式留着：模板里时间列是居中的，重新关联时间不该把它打回去。
         const qint64 timeCellId = cell.timeCellId;
-        cell = ReportCell();
-        cell.row = row;
-        cell.col = col;
+        cell.clearKeepingStyle();
         cell.timeCellId = timeCellId;
         cell.cellType = kCellTypeTimeLabel;
         cell.offsetTime = (encode15Min ? kTimeOffset15MinBase : 0) + startOffset + i;

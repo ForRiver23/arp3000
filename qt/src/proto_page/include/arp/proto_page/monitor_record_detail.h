@@ -4,12 +4,15 @@
 #include "arp/proto_page/aligned_record.h"
 #include "arp/proto_page/record_field_parser.h"
 
+#include <QByteArray>
 #include <QList>
 #include <QWidget>
 
+class QLabel;
 class QPlainTextEdit;
 class QResizeEvent;
 class QSplitter;
+class QToolButton;
 class QTreeWidget;
 
 namespace arp {
@@ -44,10 +47,15 @@ protected:
 private:
     void highlightBytes(int offset, int length);
     void fitSplit();
+    void fitFieldColumns(int availableWidth = -1);
+    void updateHexMeta(int offset, int length);
 
     QSplitter *m_split;
     QTreeWidget *m_fields;
     QPlainTextEdit *m_hex;
+    QLabel *m_hexMeta;
+    QToolButton *m_copyHex;
+    QByteArray m_raw;
     const RecordFieldParser *m_parser;
     QList<ParsedField> m_current;
     int m_highlighted;

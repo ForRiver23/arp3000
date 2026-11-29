@@ -15,7 +15,90 @@ const qint64 kMsPerDay = 86400000;
 
 bool good(const hisstore::HistoryPoint &point) { return hisstore::isGoodPoint(point); }
 
+/* 区间开头的值：不晚于 fromMs 的最后一个点的下标；之前没有点时从第一个点起。 */
+int firstIndex(const QList<hisstore::HistoryPoint> &points, qint64 fromMs) {
+    return qMax(0, upperIndex(points, fromMs) - 1);
+}
+
+/*
+ * 把一个连续段的像素点按像素列收窄：同一列里只留第一个、最小、最大、最后一个（按出现的先后）。
+ * 竖向的起伏和列与列之间的连线都不变，所以画出来与逐点画相同。
+ */
+class ColumnReducer {
+public:
+    explicit ColumnReducer(QPolygonF *out) : m_out(out) {}
+
+    void add(const QPointF &point) {
+        const qint64 column = static_cast<qint64>(std::floor(point.x()));
+        if (m_count > 0 && column != m_column) {
+            flush();
+        }
+        if (m_count == 0) {
+            m_column = column;
+            m_first = m_min = m_max = point;
+            m_minAt = m_maxAt = 0;
+        } else {
+            if (point.y() < m_min.y()) {
+                m_min = point;
+                m_minAt = m_count;
+            }
+            if (point.y() > m_max.y()) {
+                m_max = point;
+                m_maxAt = m_count;
+            }
+        }
+        m_last = point;
+        ++m_count;
+    }
+
+    void flush() {
+        if (m_count == 0) {
+            return;
+        }
+        const int lastAt = m_count - 1;
+        *m_out << m_first;
+        const bool minFirst = m_minAt <= m_maxAt;
+        const QPointF middle[] = {minFirst ? m_min : m_max, minFirst ? m_max : m_min};
+        const int middleAt[] = {minFirst ? m_minAt : m_maxAt, minFirst ? m_maxAt : m_minAt};
+        for (int i = 0; i < 2; ++i) {
+            if (middleAt[i] != 0 && middleAt[i] != lastAt &&
+                (i == 0 || middleAt[1] != middleAt[0])) {
+                *m_out << middle[i];
+            }
+        }
+        if (lastAt > 0) {
+            *m_out << m_last;
+        }
+        m_count = 0;
+    }
+
+private:
+    QPolygonF *m_out;
+    qint64 m_column = 0;
+    int m_count = 0;
+    QPointF m_first;
+    QPointF m_min;
+    QPointF m_max;
+    QPointF m_last;
+    int m_minAt = 0;
+    int m_maxAt = 0;
+};
+
 }  // namespace
+
+int upperIndex(const QList<hisstore::HistoryPoint> &points, qint64 timeMs) {
+    int low = 0;
+    int high = points.size();
+    while (low < high) {
+        const int middle = low + (high - low) / 2;
+        if (points.at(middle).timeMs <= timeMs) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
 
 QList<QList<QPointF> > curveRuns(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,
                                  qint64 toMs, LineStyle style) {
@@ -23,12 +106,7 @@ QList<QList<QPointF> > curveRuns(const QList<hisstore::HistoryPoint> &points, qi
     QList<QPointF> run;
     bool inRun = false;
     double lastValue = 0.0;
-    // 区间开头的值：不晚于 fromMs 的最后一个点；之前没有点时从第一个点起。
-    int first = 0;
-    while (first + 1 < points.size() && points.at(first + 1).timeMs <= fromMs) {
-        ++first;
-    }
-    for (int i = first; i < points.size(); ++i) {
+    for (int i = firstIndex(points, fromMs); i < points.size(); ++i) {
         const hisstore::HistoryPoint &point = points.at(i);
         if (point.timeMs >= toMs) {
             break;
@@ -60,6 +138,76 @@ QList<QList<QPointF> > curveRuns(const QList<hisstore::HistoryPoint> &points, qi
     return runs;
 }
 
+QList<QPolygonF> pixelRuns(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs,
+                           LineStyle style, const QRectF &area, double low, double high) {
+    QList<QPolygonF> runs;
+    if (toMs <= fromMs || !(high > low)) {
+        return runs;
+    }
+    const double xScale = area.width() / static_cast<double>(toMs - fromMs);
+    const double yScale = area.height() / (high - low);
+    const auto xOf = [&area, fromMs, xScale](qint64 timeMs) {
+        return area.left() + static_cast<double>(timeMs - fromMs) * xScale;
+    };
+    QPolygonF run;
+    ColumnReducer reducer(&run);
+    bool inRun = false;
+    double lastY = 0.0;
+    for (int i = firstIndex(points, fromMs); i < points.size(); ++i) {
+        const hisstore::HistoryPoint &point = points.at(i);
+        if (point.timeMs >= toMs) {
+            break;
+        }
+        const double x = xOf(qMax(point.timeMs, fromMs));
+        if (!good(point)) {
+            if (inRun) {
+                reducer.add(QPointF(x, lastY));
+                reducer.flush();
+                runs << run;
+                run.clear();
+                inRun = false;
+            }
+            continue;
+        }
+        const double y = area.bottom() - (point.value - low) * yScale;
+        if (inRun && style == LineStyle::Step) {
+            reducer.add(QPointF(x, lastY));
+        }
+        reducer.add(QPointF(x, y));
+        inRun = true;
+        lastY = y;
+    }
+    if (inRun) {
+        reducer.add(QPointF(xOf(toMs), lastY));
+        reducer.flush();
+        runs << run;
+    }
+    return runs;
+}
+
+QPolygonF pixelPoints(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs,
+                      const QRectF &area, double low, double high) {
+    QPolygonF out;
+    if (toMs <= fromMs || !(high > low)) {
+        return out;
+    }
+    const double xScale = area.width() / static_cast<double>(toMs - fromMs);
+    const double yScale = area.height() / (high - low);
+    ColumnReducer reducer(&out);
+    for (int i = upperIndex(points, fromMs - 1); i < points.size(); ++i) {
+        const hisstore::HistoryPoint &point = points.at(i);
+        if (point.timeMs >= toMs) {
+            break;
+        }
+        if (good(point)) {
+            reducer.add(QPointF(area.left() + static_cast<double>(point.timeMs - fromMs) * xScale,
+                                area.bottom() - (point.value - low) * yScale));
+        }
+    }
+    reducer.flush();
+    return out;
+}
+
 QList<hisstore::TimeInterval> curveGaps(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,
                                         qint64 toMs) {
     QList<hisstore::TimeInterval> gaps;
@@ -67,15 +215,26 @@ QList<hisstore::TimeInterval> curveGaps(const QList<hisstore::HistoryPoint> &poi
     return gaps;
 }
 
+bool valueRange(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs,
+                double *low, double *high) {
+    bool any = false;
+    for (int i = firstIndex(points, fromMs); i < points.size() && points.at(i).timeMs < toMs; ++i) {
+        const hisstore::HistoryPoint &point = points.at(i);
+        if (!good(point)) {
+            continue;
+        }
+        *low = any ? qMin(*low, point.value) : point.value;
+        *high = any ? qMax(*high, point.value) : point.value;
+        any = true;
+    }
+    return any;
+}
+
 hisstore::HistoryPoint pointAt(const QList<hisstore::HistoryPoint> &points, qint64 timeMs,
                                bool *found) {
-    *found = false;
-    hisstore::HistoryPoint out;
-    for (int i = 0; i < points.size() && points.at(i).timeMs <= timeMs; ++i) {
-        out = points.at(i);
-        *found = true;
-    }
-    return out;
+    const int index = upperIndex(points, timeMs) - 1;
+    *found = index >= 0;
+    return *found ? points.at(index) : hisstore::HistoryPoint();
 }
 
 QList<EnvelopeColumn> envelope(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,

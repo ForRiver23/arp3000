@@ -1,10 +1,11 @@
 /*
  * arp_proto_page_check：报文监视窗口的自检（docs/ui/protocol-monitor.md 第 7 节）。
- *   --check（缺省）：装入演示记录，核对过滤（方向、类别、只看解析失败、端口树单击和多选）、
- *     报文表的列（双网通道六列缺省隐藏、可勾出）和行、解析失败的标记、端口树的计数与断开时长、
- *     暂停与继续的缓冲、自动滚动的取消与恢复、查找文字和十六进制串、解析与原文、双击小窗、
- *     保存文本与 CSV 再读回、打开文件与回到接收、条件记在本机、窄窗口、版面；再接一个本地监视
- *     通道（名字每次运行唯一）看实时报文进表。
+ *   --check（缺省）：装入演示记录，核对过滤（方向、类别、只看解析失败、端口树单击端口、板卡、
+ *     节点和多选）、报文表的列（双网通道六列缺省隐藏、可勾出）和行、解析失败的标记、端口树按节点
+ *     和板卡分、没启用的口灰显、计数与断开时长、暂停与继续的缓冲、自动滚动的取消与恢复、查找文字
+ *     和十六进制串、解析与原文、双击小窗、保存文本与 CSV 再读回、打开文件与回到接收、条件记在本机、
+ *     窄窗口、版面；再接一个本地监视通道（名字每次运行唯一）看实时报文进表、前置没报的口灰显、
+ *     61850 装置。
  *   --layout-check <宽x高>：版面检查。
  *   --snap <目录>：存几张截图。
  */
@@ -33,6 +34,7 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QSettings>
 #include <QSize>
 #include <QSplitter>
@@ -186,6 +188,21 @@ public:
     }
 };
 
+QTreeWidgetItem *treeItem(ProtoMonitorPage *page, const QString &text) {
+    QTreeWidget *view = page->findChild<QTreeWidget *>(QStringLiteral("MonitorPortTreeView"));
+    const QList<QTreeWidgetItem *> found =
+        view->findItems(text, Qt::MatchExactly | Qt::MatchRecursive, 0);
+    return found.isEmpty() ? nullptr : found.first();
+}
+
+/* 在端口树上只选这一项（同单击）。 */
+void clickTreeItem(ProtoMonitorPage *page, QTreeWidgetItem *item) {
+    page->findChild<QTreeWidget *>(QStringLiteral("MonitorPortTreeView"))->clearSelection();
+    if (item != nullptr) {
+        item->setSelected(true);
+    }
+}
+
 int columnOf(QTableView *table, const QString &header) {
     for (int column = 0; column < table->model()->columnCount(); ++column) {
         if (table->model()->headerData(column, Qt::Horizontal).toString() == header) {
@@ -195,8 +212,8 @@ int columnOf(QTableView *table, const QString &header) {
     return -1;
 }
 
-/* 过滤：方向、类别、只看解析失败、端口树单击和 Ctrl 多选。演示记录 12 条：发 5 条；遥测 3 条；
- * 解析失败 1 条；1 号口 6 条、2 号口 3 条、3 号口 1 条。 */
+/* 过滤：方向、类别、只看解析失败、端口树单击（端口、板卡、节点）和 Ctrl 多选。演示记录 12 条：
+ * 发 5 条；遥测 3 条；解析失败 1 条；1 号口 6 条、2 号口 3 条（这两个在网口板上）、3 号口 1 条。 */
 void checkFilters(ProtoMonitorPage *page, Checks *checks) {
     MonitorTableModel *model = page->tableModel();
     QLabel *count = page->findChild<QLabel *>(QStringLiteral("MonitorCountLabel"));
@@ -236,6 +253,12 @@ void checkFilters(ProtoMonitorPage *page, Checks *checks) {
     checks->expect(model->rowCount() == 3, QStringLiteral("单击 2 号口后不是 3 条"));
     tree->selectPorts(QList<qint64>() << 1 << 3);
     checks->expect(model->rowCount() == 7, QStringLiteral("多选 1、3 号口后不是 7 条"));
+    clickTreeItem(page, treeItem(page, QStringLiteral("板卡 网口板")));
+    checks->expect(model->rowCount() == 9 && tree->selectedPorts() == (QSet<qint64>() << 1 << 2),
+                   QStringLiteral("单击网口板后不是它上面 1、2 号口的 9 条"));
+    clickTreeItem(page, treeItem(page, QStringLiteral("前置机")));
+    checks->expect(model->rowCount() == 10 && tree->selectedPorts().size() == 4,
+                   QStringLiteral("单击节点后不是它下面四个口（有报文的三个口 10 条）"));
     tree->selectPorts(QList<qint64>());
     checks->expect(model->rowCount() == 12, QStringLiteral("端口不选后不是 12 条"));
 }
@@ -275,19 +298,43 @@ void checkTable(ProtoMonitorPage *page, Checks *checks) {
             table->model()->index(0, MonitorTableModel::kColDirection).data().toString() ==
                 QStringLiteral("← 发"),
         QStringLiteral("方向列不是「← 发」或收发没有两种字色"));
-    checks->expect(table->model()->index(1, MonitorTableModel::kColPort).data().toString() ==
-                           QStringLiteral("1 号口 IEC104") &&
+    const QModelIndex port = table->model()->index(1, MonitorTableModel::kColPort);
+    checks->expect(port.data().toString() == QStringLiteral("网口板 ETH1 · IEC 104 · 采集") &&
+                       port.data(Qt::ToolTipRole).toString() ==
+                           QStringLiteral("前置机\n板卡 网口板\nETH1 · IEC 104 · 采集") &&
                        table->model()->index(10, MonitorTableModel::kColPort).data().toString() ==
                            QStringLiteral("实时库"),
-                   QStringLiteral("端口列没有写端口名，或没有端口的记录没写模块名"));
+                   QStringLiteral("端口列没有写板卡和端口名（悬停写节点、板卡），或没有端口的记录"
+                                  "没写模块名：") +
+                       port.data().toString());
 }
 
-/* 端口树：前置规约下三个端口，收发条数；3 号口断开写断了多久；合计收、发、解析失败。 */
+/* 端口树：前置规约下照组态分节点、板卡，组态里的四个口都列出，没启用的 4 号口灰显写「未启用」；
+ * 收发条数；3 号口断开写断了多久；合计收、发、解析失败。 */
 void checkPortTree(ProtoMonitorPage *page, Checks *checks) {
     arp::proto_page::MonitorPortTree *tree = page->portTree();
     const arp::proto_page::MonitorPortTree::Counts totals = tree->totals();
-    checks->expect(tree->ports() == (QList<qint64>() << 1 << 2 << 3),
-                   QStringLiteral("端口树不是 1、2、3 号口"));
+    checks->expect(tree->ports() == (QList<qint64>() << 1 << 2 << 3 << 4),
+                   QStringLiteral("端口树不是组态里的 1 到 4 号口"));
+    const QStringList eth = QStringList() << QStringLiteral("前置规约") << QStringLiteral("前置机")
+                                          << QStringLiteral("板卡 网口板");
+    const QStringList com = QStringList() << QStringLiteral("前置规约") << QStringLiteral("前置机")
+                                          << QStringLiteral("板卡 串口板");
+    checks->expect(tree->portPath(1) == eth && tree->portPath(2) == eth &&
+                       tree->portPath(3) == com && tree->portPath(4) == com,
+                   QStringLiteral("端口没有挂在所属节点、板卡下：") +
+                       tree->portPath(1).join(QLatin1Char('/')));
+    QTreeWidgetItem *first = treeItem(page, QStringLiteral("ETH1 · IEC 104 · 采集"));
+    QTreeWidgetItem *node = treeItem(page, QStringLiteral("前置机"));
+    checks->expect(first != nullptr && node != nullptr &&
+                       node->child(0)->text(0) == QStringLiteral("板卡 网口板") &&
+                       node->child(1)->text(0) == QStringLiteral("板卡 串口板") &&
+                       first->parent()->indexOfChild(first) == 0,
+                   QStringLiteral("端口名不是组态树的写法，或板卡、端口没按次序排"));
+    checks->expect(
+        tree->portIdle(4) && tree->portStatusText(4) == QStringLiteral("未启用") &&
+            !tree->portIdle(1) && !tree->portIdle(3),
+        QStringLiteral("没启用的 4 号口没有灰显写「未启用」：") + tree->portStatusText(4));
     checks->expect(tree->portStatusText(1) == QStringLiteral("收 3  发 3"),
                    QStringLiteral("1 号口的收发条数不对：") + tree->portStatusText(1));
     checks->expect(tree->portStatusText(3).startsWith(QStringLiteral("断开 00:02:")),
@@ -505,6 +552,94 @@ void checkNarrow(ProtoMonitorPage *page, Checks *checks) {
                    QStringLiteral("放宽后端口树没有回来"));
 }
 
+/*
+ * 组态里的端口接实时：前置报了状态的照常；连着前置而没报的灰显写「前置未报」，前置断开后不知道，
+ * 不再灰显；没挂通讯口的 61850 装置（前置编的端口号 -UNITID）挂在节点下，报文表写装置名，能单独看。
+ */
+void checkLiveConfigured(Checks *checks) {
+    const QString name = QStringLiteral("arp_monitor_page_configured_%1_%2")
+                             .arg(QCoreApplication::applicationPid())
+                             .arg(QRandomGenerator::global()->generate());
+    arp::proto_debug::MonitorPublisher publisher;
+    QString error;
+    if (!publisher.listen(name, &error)) {
+        checks->expect(false, QStringLiteral("监视通道开不了：") + error);
+        return;
+    }
+    std::unique_ptr<arp::proto_page::PortTable> ports(new arp::proto_page::PortTable);
+    arp::proto_page::PortInfo eth;
+    eth.name = QStringLiteral("ETH1");
+    eth.protocolName = QStringLiteral("IEC 104");
+    eth.usage = QStringLiteral("采集");
+    eth.node = 2;
+    eth.nodeName = QStringLiteral("远动机");
+    eth.board = 5;
+    eth.boardName = QStringLiteral("网口板");
+    eth.order = 1;
+    ports->setPort(1, eth);
+    eth.name = QStringLiteral("ETH2");
+    eth.order = 2;
+    ports->setPort(5, eth);
+    arp::proto_page::PortInfo unit;
+    unit.name = QStringLiteral("合成装置");
+    unit.protocolName = QStringLiteral("IEC 61850");
+    unit.node = 2;
+    unit.nodeName = QStringLiteral("远动机");
+    unit.order = 7;
+    ports->setPort(-7, unit);
+    ProtoMonitorPage page;
+    page.setAttribute(Qt::WA_DontShowOnScreen, true);
+    page.resize(1440, 810);
+    page.show();
+    page.setPortDirectory(std::unique_ptr<arp::proto_page::PortDirectory>(ports.release()));
+    arp::proto_page::MonitorPortTree *tree = page.portTree();
+    const QStringList unitPath = QStringList()
+                                 << QStringLiteral("前置规约") << QStringLiteral("远动机");
+    checks->expect(tree->ports() == (QList<qint64>() << -7 << 1 << 5) &&
+                       tree->portPath(-7) == unitPath && !tree->portIdle(5),
+                   QStringLiteral("没接前置时组态里的口没有全部列出，或 61850 装置没挂在节点下"));
+    page.attachLive(name);
+    if (!waitFor([&]() { return page.liveConnected() && publisher.clientCount() == 1; })) {
+        checks->expect(false, QStringLiteral("页面没有连上监视通道"));
+        return;
+    }
+    arp::proto_debug::PortStatus up;
+    up.portId = 1;
+    up.link = arp::proto_debug::kPortLinkUp;
+    publisher.publishPortStatus(up);
+    up.portId = -7;
+    publisher.publishPortStatus(up);
+    MonitorRecord fromUnit = liveRecord(0);
+    fromUnit.endpoint.portId = -7;
+    publisher.publish(fromUnit);
+    MonitorTableModel *model = page.tableModel();
+    const bool shown = waitFor([&]() {
+        return model->rowCount() == 1 && tree->portLink(-7) == arp::proto_page::PortLink::Up;
+    });
+    const QModelIndex port = model->index(0, MonitorTableModel::kColPort);
+    checks->expect(
+        shown && tree->portIdle(5) && tree->portStatusText(5) == QStringLiteral("前置未报") &&
+            !tree->portIdle(1) && tree->portLink(1) == arp::proto_page::PortLink::Up,
+        QStringLiteral("连着前置时没报的口没有灰显写「前置未报」：") + tree->portStatusText(5));
+    checks->expect(
+        port.data().toString() == QStringLiteral("合成装置 · IEC 61850") &&
+            port.data(Qt::ToolTipRole).toString() == QStringLiteral("远动机\n合成装置 · IEC 61850"),
+        QStringLiteral("61850 装置的报文端口列没写装置名：") + port.data().toString());
+    tree->selectPorts(QList<qint64>() << -7);
+    publisher.publish(liveRecord(0));
+    waitFor([&]() { return tree->totals().sent == 2; });
+    checks->expect(model->rowCount() == 1, QStringLiteral("只看 61850 装置时别的口的报文也进了表"));
+    clickTreeItem(&page, treeItem(&page, QStringLiteral("远动机")));
+    checks->expect(
+        tree->selectedPorts() == (QSet<qint64>() << -7 << 1 << 5) && model->rowCount() == 2,
+        QStringLiteral("单击节点后不是它下面的全部端口"));
+    publisher.close();
+    checks->expect(
+        waitFor([&]() { return !page.liveConnected(); }) && !tree->portIdle(5) &&
+            tree->portStatusText(5) == QStringLiteral("收 0  发 0"),
+        QStringLiteral("前置断开后没报的口还写「前置未报」：") + tree->portStatusText(5));
+}
+
 /* 实时接入：页面订阅一个本地的监视通道（名字每次运行唯一），发布方推来的报文追加到表尾，
  * 端口树随端口增加，选中端口后新报文只在匹配时进表；发布方关掉后来源显示未连上。 */
 void checkLive(Checks *checks) {
@@ -616,6 +751,7 @@ int runCheck() {
                   QStringLiteral("清空后表里或统计里还有报文"));
     checkSettings(&checks);
     checkLive(&checks);
+    checkLiveConfigured(&checks);
     for (int i = 0; i < checks.problems().size(); ++i) {
         printError(checks.problems().at(i));
     }

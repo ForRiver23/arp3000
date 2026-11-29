@@ -17,6 +17,7 @@
 
 #include <QBuffer>
 #include <QButtonGroup>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QHBoxLayout>
@@ -29,8 +30,9 @@
 #include <QPrintPreviewDialog>
 #include <QPrinter>
 #include <QPushButton>
-#include <QScrollArea>
+#include <QSettings>
 #include <QSplitter>
+#include <QStyle>
 #include <QTableWidget>
 #include <QTextDocument>
 #include <QTimer>
@@ -55,12 +57,45 @@ QIcon swatch(const QColor &color, int side) {
 
 QString numberText(double value) { return QString::number(value, 'f', 2); }
 
-/* 这些曲线（同一区间）一次读（hisstore 的多登记读），分段统计时再按段聚合。工作线程里跑。 */
-bool loadCurves(hisstore::HistoryBackend *backend, QList<TrendCurve> *curves, qint64 fromMs,
-                qint64 toMs, DrawMode mode, history::Granularity granularity, QString *error) {
+/* 「画法」下拉框一项的值：线的画法和点的画法合成一个整数。 */
+int drawStyleKey(LineStyle line, PointStyle points) { return int(line) | (int(points) << 8); }
+
+LineStyle lineOf(int key) { return static_cast<LineStyle>(key & 0xff); }
+
+PointStyle pointsOf(int key) { return static_cast<PointStyle>(key >> 8); }
+
+/* 换过的曲线颜色按登记记在本机设置里，下次勾这个点还是这个颜色。 */
+QString colorKey(qint64 registrationId) {
+    return QStringLiteral("trend/color/%1").arg(registrationId);
+}
+
+/*
+ * 读点之后的整理：[fromMs, toMs) 上的统计和不可用区间，包络时按 columns 个像素列算好包络。历史读的在
+ * 工作线程里算（一年 8 条曲线约 400 万点，在界面线程里算要将近一秒）；实时追加点之后在界面线程里算。
+ */
+history::PointStats summarize(TrendCurve *curve, qint64 fromMs, qint64 toMs, int columns) {
+    curve->rangeFromMs = fromMs;
+    curve->rangeToMs = toMs;
+    curve->gaps = curveGaps(curve->points, fromMs, toMs);
+    curve->envelope =
+        columns > 0 ? envelope(curve->points, fromMs, toMs, columns) : QList<EnvelopeColumn>();
+    history::PointSeries series;
+    series.registration = curve->registration;
+    series.points = curve->points;
+    return history::computeStats(series, fromMs, toMs);
+}
+
+/*
+ * 这些曲线（同一区间）一次读（hisstore 的多登记读），分段统计时再按段聚合，再整理出统计、不可用区间
+ * 和包络（columns 是绘图区的宽）。工作线程里跑；被新的查询取代时提前停下。
+ */
+bool loadCurves(const hisstore::QueryContext &context, QList<TrendCurve> *curves, qint64 fromMs,
+                qint64 toMs, DrawMode mode, history::Granularity granularity, int columns,
+                QList<history::PointStats> *stats, QString *error) {
     if (curves->isEmpty()) {
         return true;
     }
+    hisstore::HistoryBackend *backend = context.backend();
     hisstore::HistoryQuery query(backend);
     QList<hisstore::SeriesKey> keys;
     for (int i = 0; i < curves->size(); ++i) {
@@ -71,10 +106,11 @@ bool loadCurves(hisstore::HistoryBackend *backend, QList<TrendCurve> *curves, qi
     if (!query.rawRanges(keys, fromMs, toMs, &raw, error)) {
         return false;
     }
-    for (int i = 0; i < curves->size(); ++i) {
+    for (int i = 0; i < curves->size() && !context.cancelled(); ++i) {
         TrendCurve *curve = &(*curves)[i];
         curve->points = raw.at(i);
         curve->buckets.clear();
+        *stats << summarize(curve, fromMs, toMs, mode == DrawMode::Envelope ? columns : 0);
         if (mode != DrawMode::Buckets) {
             continue;
         }
@@ -104,6 +140,9 @@ TrendWindow::TrendWindow(QWidget *parent)
       m_worker(new hisstore::QueryWorker(this)),
       m_pendingTicket(0),
       m_live(nullptr),
+      m_settings(nullptr),
+      m_fittedRows(0),
+      m_fittedHeight(0),
       m_liveTimer(new QTimer(this)),
       m_queryFrom(0),
       m_queryTo(0),
@@ -222,9 +261,12 @@ QWidget *TrendWindow::buildToolbar() {
     m_align = addCombo(tr("对齐"), "trend.align");
     m_align->addItem(tr("绝对时间"), false);
     m_align->addItem(tr("按一天内时刻"), true);
+    // 画法（照 PlotJuggler 的曲线样式）：阶梯同存储语义；加点标出真实的采样，看清哪里是保持。
     m_style = addCombo(tr("画法"), "trend.style");
-    m_style->addItem(tr("阶梯"), int(LineStyle::Step));
-    m_style->addItem(tr("折线"), int(LineStyle::Line));
+    m_style->addItem(tr("阶梯"), drawStyleKey(LineStyle::Step, PointStyle::None));
+    m_style->addItem(tr("折线"), drawStyleKey(LineStyle::Line, PointStyle::None));
+    m_style->addItem(tr("阶梯加点"), drawStyleKey(LineStyle::Step, PointStyle::Marked));
+    m_style->addItem(tr("只画点"), drawStyleKey(LineStyle::Step, PointStyle::Only));
     second->addSpacing(gap * 2);
     struct Tool {
         const char *name;
@@ -246,6 +288,9 @@ QWidget *TrendWindow::buildToolbar() {
         button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         second->addWidget(button);
         buttons << button;
+        if (i <= 2) {
+            m_zoomTools << button;
+        }
         if (i == 2) {
             second->addSpacing(gap * 2);
         }
@@ -279,23 +324,24 @@ QWidget *TrendWindow::buildToolbar() {
     connect(m_align, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, reloadNow);
     connect(m_style, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this,
             [this](int) {
-                m_plot->setLineStyle(static_cast<LineStyle>(m_style->currentData().toInt()));
+                m_plot->setLineStyle(lineOf(m_style->currentData().toInt()));
+                m_plot->setPointStyle(pointsOf(m_style->currentData().toInt()));
             });
     connect(buttons.at(0), &QToolButton::clicked, this,
             [this]() { m_plot->zoomAt((m_plot->fromMs() + m_plot->toMs()) / 2, 0.5); });
     connect(buttons.at(1), &QToolButton::clicked, this,
             [this]() { m_plot->zoomAt((m_plot->fromMs() + m_plot->toMs()) / 2, 2.0); });
-    connect(buttons.at(2), &QToolButton::clicked, this, [this]() {
-        m_queryFrom = m_range->from().toMSecsSinceEpoch();
-        m_queryTo = m_range->to().toMSecsSinceEpoch();
-        startReload();
-    });
+    connect(buttons.at(2), &QToolButton::clicked, this, &TrendWindow::resetView);
     connect(buttons.at(3), &QToolButton::clicked, this, &TrendWindow::onExport);
     connect(buttons.at(4), &QToolButton::clicked, this, &TrendWindow::onSavePng);
     connect(buttons.at(5), &QToolButton::clicked, this, &TrendWindow::onPrint);
     return bar;
 }
 
+/*
+ * 主体：左边选点树，右边绘图区占满宽（游标读数是贴着游标的读数卡，不另占一栏），下面统计表。
+ * 统计表兼图例：第一列勾选显示、色块和名称在一格里。
+ */
 QWidget *TrendWindow::buildBody() {
     QSplitter *split = new QSplitter(Qt::Horizontal, this);
     split->setObjectName(QStringLiteral("trend.split"));
@@ -304,53 +350,43 @@ QWidget *TrendWindow::buildBody() {
     m_chartArea = new QWidget(split);
     QVBoxLayout *chart = new QVBoxLayout(m_chartArea);
     chart->setContentsMargins(0, 0, 0, 0);
-    QSplitter *vertical = new QSplitter(Qt::Vertical, m_chartArea);
-    QSplitter *plotRow = new QSplitter(Qt::Horizontal, vertical);
-    m_plot = new TrendPlot(plotRow);
-    m_readings = new QLabel(plotRow);
-    m_readings->setObjectName(QStringLiteral("trend.readings"));
-    m_readings->setTextFormat(Qt::RichText);
-    m_readings->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    m_readings->setWordWrap(true);
-    QScrollArea *readingScroll = new QScrollArea(plotRow);
-    readingScroll->setWidget(m_readings);
-    readingScroll->setWidgetResizable(true);
-    plotRow->addWidget(m_plot);
-    plotRow->addWidget(readingScroll);
-    plotRow->setStretchFactor(0, 1);
-    plotRow->setStretchFactor(1, 0);
+    m_vertical = new QSplitter(Qt::Vertical, m_chartArea);
+    m_vertical->setObjectName(QStringLiteral("trend.vertical"));
+    m_plot = new TrendPlot(m_vertical);
     const int chars = fontMetrics().averageCharWidth();
-    plotRow->setSizes(QList<int>() << chars * 90 << chars * 30);
-    m_stats = new QTableWidget(vertical);
+    m_stats = new QTableWidget(m_vertical);
     m_stats->setObjectName(QStringLiteral("trend.stats"));
-    m_stats->setColumnCount(9);
-    m_stats->setHorizontalHeaderLabels(
-        QStringList() << tr("显示") << tr("名称") << tr("单位") << tr("最大") << tr("最小")
-                      << tr("平均") << tr("时间加权平均") << tr("累计") << tr("有效"));
+    m_stats->setColumnCount(8);
+    m_stats->setHorizontalHeaderLabels(QStringList()
+                                       << tr("曲线") << tr("单位") << tr("最大") << tr("最小")
+                                       << tr("平均") << tr("加权平均") << tr("累计") << tr("有效"));
     m_stats->verticalHeader()->setVisible(false);
     m_stats->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_stats->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_stats->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_stats->horizontalHeaderItem(5)->setToolTip(tr("时间加权平均：只计可用的时间"));
+    // 各列按内容宽，名称写全；窗口窄时右边几列横向滚出（docs/ui/curve-query.md 第 2 节）。
     m_stats->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_stats->horizontalHeader()->setStretchLastSection(true);
     m_stats->setSortingEnabled(false);
     m_stats->setContextMenuPolicy(Qt::CustomContextMenu);
-    vertical->addWidget(plotRow);
-    vertical->addWidget(m_stats);
-    vertical->setStretchFactor(0, 3);
-    vertical->setStretchFactor(1, 1);
-    const int line = fontMetrics().height();
-    vertical->setSizes(QList<int>() << line * 26 << line * 8);
-    chart->addWidget(vertical);
+    m_vertical->addWidget(m_plot);
+    m_vertical->addWidget(m_stats);
+    m_vertical->setStretchFactor(0, 1);
+    m_vertical->setStretchFactor(1, 0);
+    m_vertical->setCollapsible(0, false);
+    m_vertical->setCollapsible(1, false);
+    chart->addWidget(m_vertical);
     split->addWidget(m_tree);
     split->addWidget(m_chartArea);
     split->setStretchFactor(0, 0);
     split->setStretchFactor(1, 1);
-    split->setSizes(QList<int>() << chars * 32 << chars * 120);
+    split->setSizes(QList<int>() << chars * 36 << chars * 120);
 
     connect(m_tree, &history::PointTree::checkedChanged, this, [this]() { startReload(); });
     connect(m_plot, &TrendPlot::rangeRequested, this, &TrendWindow::onRangeRequested);
-    connect(m_plot, &TrendPlot::cursorChanged, this, &TrendWindow::refreshReadings);
+    connect(m_plot, &TrendPlot::resetRequested, this, &TrendWindow::resetView);
+    connect(m_plot, &TrendPlot::cursorChanged, this, &TrendWindow::refreshPaused);
     connect(m_stats, &QTableWidget::customContextMenuRequested, this, &TrendWindow::onStatsMenu);
     connect(m_stats, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
         if (item->column() != 0 || item->row() >= m_curves.size()) {
@@ -417,6 +453,16 @@ void TrendWindow::setSources(const QList<history::HTDAYSTORE> &registrations,
 
 void TrendWindow::setLiveSource(realtime::LiveDataSource *source) { m_live = source; }
 
+void TrendWindow::setSettings(QSettings *settings) { m_settings = settings; }
+
+QColor TrendWindow::savedColor(qint64 registrationId) const {
+    if (m_colors.contains(registrationId)) {
+        return m_colors.value(registrationId);
+    }
+    return m_settings != nullptr ? QColor(m_settings->value(colorKey(registrationId)).toString())
+                                 : QColor();
+}
+
 history::PointTree *TrendWindow::pointTree() const { return m_tree; }
 
 TrendPlot *TrendWindow::plot() const { return m_plot; }
@@ -441,8 +487,43 @@ void TrendWindow::setOverlay(Overlay overlay) {
 void TrendWindow::setAligned(bool aligned) { m_align->setCurrentIndex(aligned ? 1 : 0); }
 
 void TrendWindow::setLineStyle(LineStyle style) {
-    m_style->setCurrentIndex(qMax(0, m_style->findData(int(style))));
+    m_style->setCurrentIndex(qMax(0, m_style->findData(drawStyleKey(style, PointStyle::None))));
     m_plot->setLineStyle(style);
+    m_plot->setPointStyle(PointStyle::None);
+}
+
+void TrendWindow::setPointStyle(PointStyle style) {
+    int index = m_style->findData(drawStyleKey(m_plot->lineStyle(), style));
+    if (index < 0) {
+        index = qMax(0, m_style->findData(drawStyleKey(LineStyle::Step, style)));
+    }
+    m_style->setCurrentIndex(index);
+    m_plot->setLineStyle(lineOf(m_style->currentData().toInt()));
+    m_plot->setPointStyle(pointsOf(m_style->currentData().toInt()));
+}
+
+/* 换颜色：记在本机，这个登记的曲线（连叠加出来的）马上换；给无效颜色时回到色组里的缺省颜色。 */
+void TrendWindow::setCurveColor(qint64 registrationId, const QColor &color) {
+    m_colors.insert(registrationId, color);
+    if (m_settings != nullptr && color.isValid()) {
+        m_settings->setValue(colorKey(registrationId), color.name());
+    } else if (m_settings != nullptr) {
+        m_settings->remove(colorKey(registrationId));
+    }
+    // 缺省颜色按这个点在勾选里的位置取（同 makeCurve），叠加出来的跟它同色。
+    QColor applied = color;
+    for (int i = 0; i < m_curves.size() && !applied.isValid(); ++i) {
+        if (m_curves.at(i).registration.ID == registrationId && m_curves.at(i).overlayDays == 0) {
+            applied = ui::CurveColors::color(i);
+        }
+    }
+    for (int i = 0; i < m_curves.size(); ++i) {
+        if (m_curves.at(i).registration.ID == registrationId) {
+            m_curves[i].color = applied;
+        }
+    }
+    m_plot->setCurves(m_curves);
+    refreshStats();
 }
 
 QString TrendWindow::unitOf(const history::HTDAYSTORE &registration) const {
@@ -455,7 +536,8 @@ TrendCurve TrendWindow::makeCurve(const history::HTDAYSTORE &registration, int i
     curve.registration = registration;
     curve.name = history::registrationLabel(registration);
     curve.unit = unitOf(registration);
-    curve.color = ui::CurveColors::color(index);
+    const QColor saved = savedColor(registration.ID);
+    curve.color = saved.isValid() ? saved : ui::CurveColors::color(index);
     return curve;
 }
 
@@ -524,6 +606,10 @@ struct TrendWindow::Load {
     qint64 shiftMs = 0;
     DrawMode mode = DrawMode::Points;
     history::Granularity bucketGranularity = history::Granularity::Hour;
+    /* 绘图区的宽（包络的列数）。 */
+    int columns = 0;
+    /* 工作线程算好的统计，先 curves 后 overlay。 */
+    QList<history::PointStats> stats;
     QString note;
 };
 
@@ -539,6 +625,7 @@ TrendWindow::LoadStart TrendWindow::startLoad(QString *error) {
     m_pending.reset();
     if (points.isEmpty()) {
         m_curves.clear();
+        m_pointStats.clear();
         m_plot->setRange(m_queryFrom, m_queryTo);
         m_plot->setCurves(m_curves);
         refreshStats();
@@ -593,14 +680,16 @@ TrendWindow::LoadStart TrendWindow::startLoad(QString *error) {
             load->overlay << overlay;
         }
     }
+    load->columns = m_plot->plotRect().width();
     m_pending = load;
-    m_pendingTicket = m_worker->submit([load](const hisstore::QueryContext &context,
-                                              QString *error) {
-        return loadCurves(context.backend(), &load->curves, load->fromMs, load->toMs, load->mode,
-                          load->bucketGranularity, error) &&
-               loadCurves(context.backend(), &load->overlay, load->fromMs - load->shiftMs,
-                          load->toMs - load->shiftMs, load->mode, load->bucketGranularity, error);
-    });
+    m_pendingTicket =
+        m_worker->submit([load](const hisstore::QueryContext &context, QString *error) {
+            return loadCurves(context, &load->curves, load->fromMs, load->toMs, load->mode,
+                              load->bucketGranularity, load->columns, &load->stats, error) &&
+                   loadCurves(context, &load->overlay, load->fromMs - load->shiftMs,
+                              load->toMs - load->shiftMs, load->mode, load->bucketGranularity,
+                              load->columns, &load->stats, error);
+        });
     setStatus(tr("正在读取……"), false);
     return LoadStart::Submitted;
 }
@@ -614,16 +703,27 @@ void TrendWindow::applyLoad(bool ok, const QString &error) {
         return;
     }
     m_curves = load->curves + load->overlay;
+    m_pointStats = load->stats;
     m_plot->setDrawMode(load->mode);
-    m_plot->setLineStyle(static_cast<LineStyle>(m_style->currentData().toInt()));
+    m_plot->setLineStyle(lineOf(m_style->currentData().toInt()));
+    m_plot->setPointStyle(pointsOf(m_style->currentData().toInt()));
     m_plot->setRange(load->fromMs, load->toMs);
     m_plot->setCurves(m_curves);
     refreshStats();
-    setStatus(load->note, !load->note.isEmpty());
+    if (load->note.isEmpty()) {
+        setStatus(m_mode == Mode::Realtime
+                      ? tr("鼠标移到图上看读数；单击固定游标时暂停滚动，再单击继续")
+                      : tr("鼠标移到图上看读数，单击固定游标，方向键逐点移动；滚轮缩放，拖框放大，"
+                           "中键拖动平移，双击复位"),
+                  false);
+    } else {
+        setStatus(load->note, true);
+    }
 }
 
 void TrendWindow::showLoadFailure(const QString &problem) {
     m_curves.clear();
+    m_pointStats.clear();
     m_plot->setCurves(m_curves);
     refreshStats();
     setStatus(problem, true);
@@ -638,6 +738,16 @@ void TrendWindow::onLoadFinished(quint64 ticket, bool ok, const QString &error) 
 void TrendWindow::startReload() {
     QString error;
     startLoad(&error);
+}
+
+/* 复位（工具栏「复位」、在图上双击）：回到工具栏的时间范围和自动纵轴。实时时不动。 */
+void TrendWindow::resetView() {
+    if (m_mode != Mode::History) {
+        return;
+    }
+    m_queryFrom = m_range->from().toMSecsSinceEpoch();
+    m_queryTo = m_range->to().toMSecsSinceEpoch();
+    startReload();
 }
 
 bool TrendWindow::isLoading() const { return m_pendingTicket != 0; }
@@ -659,31 +769,28 @@ bool TrendWindow::reload(QString *error) {
     return ok;
 }
 
-/* 统计表：每条曲线一行，按查询区间（叠加的按它自己的日期）。遥脉的累计回零那段不计。 */
+/* 统计表：每条曲线一行，按查询区间（叠加的按它自己的日期）。遥脉的累计回零那段不计。统计和不可用
+ * 区间是读点之后算好的（summarize），这里只填表。 */
 void TrendWindow::refreshStats() {
-    m_pointStats.clear();
     const QSignalBlocker block(m_stats);
-    m_stats->setRowCount(m_curves.size());
+    m_stats->setRowCount(qMin(m_curves.size(), m_pointStats.size()));
     const QString none = QStringLiteral("—");
     const qint64 span = m_queryTo - m_queryFrom;
     const QString timeFormat =
         span <= kMsPerDay ? QStringLiteral("HH:mm:ss") : QStringLiteral("MM-dd HH:mm");
     const int side = fontMetrics().height();
-    for (int i = 0; i < m_curves.size(); ++i) {
+    for (int i = 0; i < m_stats->rowCount(); ++i) {
         const TrendCurve &curve = m_curves.at(i);
-        const qint64 shift = curve.overlayDays * kMsPerDay;
-        history::PointSeries series;
-        series.registration = curve.registration;
-        series.points = curve.points;
-        const history::PointStats stats =
-            history::computeStats(series, m_queryFrom - shift, m_queryTo - shift);
-        m_pointStats << stats;
-        const auto at = [&timeFormat](double value, qint64 ms) {
+        const history::PointStats &stats = m_pointStats.at(i);
+        // 最大、最小的时刻：整分钟的不写秒（分钟级登记都是整分钟），表窄一些。
+        const auto at = [span, &timeFormat](double value, qint64 ms) {
+            const QString format =
+                span <= kMsPerDay && ms % 60000 == 0 ? QStringLiteral("HH:mm") : timeFormat;
             return history::HistoryText::tr("%1（%2）")
-                .arg(numberText(value), QDateTime::fromMSecsSinceEpoch(ms).toString(timeFormat));
+                .arg(numberText(value), QDateTime::fromMSecsSinceEpoch(ms).toString(format));
         };
         QStringList cells;
-        cells << QString() << curve.name << curve.unit
+        cells << curve.name << curve.unit
               << (stats.hasValue ? at(stats.maximum, stats.maximumMs) : none)
               << (stats.hasValue ? at(stats.minimum, stats.minimumMs) : none)
               << (stats.hasValue ? numberText(stats.mean) : none)
@@ -699,7 +806,7 @@ void TrendWindow::refreshStats() {
         show->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
         show->setCheckState(curve.visible ? Qt::Checked : Qt::Unchecked);
         show->setIcon(swatch(curve.color, side));
-        m_stats->item(i, 7)->setToolTip(
+        m_stats->item(i, 6)->setToolTip(
             curve.isEnergy()
                 ? (stats.resets > 0
                        ? tr("表底增量；回零或换表 %1 次，那几段不计入（图上标「回零」）")
@@ -707,8 +814,7 @@ void TrendWindow::refreshStats() {
                        : tr("表底增量"))
                 : tr("对时间的积分（值 × 小时）"));
         QStringList gaps;
-        const QList<hisstore::TimeInterval> invalid =
-            curveGaps(curve.points, m_queryFrom - shift, m_queryTo - shift);
+        const QList<hisstore::TimeInterval> &invalid = curve.gaps;
         for (int g = 0; g < invalid.size() && g < 20; ++g) {
             gaps << tr("%1 ～ %2 不可用")
                         .arg(QDateTime::fromMSecsSinceEpoch(invalid.at(g).startMs)
@@ -717,43 +823,50 @@ void TrendWindow::refreshStats() {
                                  .toString(timeFormat));
         }
         if (!gaps.isEmpty()) {
-            m_stats->item(i, 8)->setToolTip(gaps.join(QLatin1Char('\n')));
+            m_stats->item(i, 7)->setToolTip(gaps.join(QLatin1Char('\n')));
         }
     }
-    refreshReadings();
+    fitStatsHeight();
+    refreshPaused();
 }
 
-/* 游标读数：时刻，每条显示的曲线一行（色块、名称、值、单位、品质），品质不正常的用通讯中断色。 */
-void TrendWindow::refreshReadings() {
-    const QList<Reading> readings = m_plot->readings();
-    if (!m_plot->hasCursor() || readings.isEmpty()) {
-        m_readings->setText(tr("把鼠标移到图上看读数，单击固定游标"));
-        m_paused->setVisible(livePaused());
-        return;
+/*
+ * 统计表的高：表头加每条曲线一行，放不下各列时再加横向滚动条（多出来的高给绘图区）。行数或要不要
+ * 滚动条变了才调，其余时候不动，用户拖过的分隔条保持原样。改前统计表固定占四分之一，三条曲线只露出
+ * 一行半。
+ */
+void TrendWindow::fitStatsHeight() {
+    const int rows = qBound(1, m_stats->rowCount(), int(kMaxCurves));
+    const int wanted = m_stats->horizontalHeader()->sizeHint().height() +
+                       m_stats->verticalHeader()->defaultSectionSize() * rows +
+                       m_stats->frameWidth() * 2;
+    const auto apply = [this](int height) {
+        const int total = qMax(m_vertical->height(), m_plot->minimumHeight() + height);
+        m_vertical->setSizes(QList<int>() << total - height << height);
+    };
+    // 列宽按看得见的行算（Qt 只量视口里的行），行数变了先让各行都露出来再量。
+    if (rows != m_fittedRows) {
+        m_fittedRows = rows;
+        apply(wanted);
     }
-    const QColor bad = ui::StatusColors::foreground(palette(), ui::StatusTone::CommBreak, true);
-    QString html = QStringLiteral("<p><b>%1</b>%2</p>")
-                       .arg(QDateTime::fromMSecsSinceEpoch(m_plot->cursorMs())
-                                .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
-                                .toHtmlEscaped(),
-                            m_plot->cursorFixed()
-                                ? QStringLiteral("<br/>") + tr("（已固定）").toHtmlEscaped()
-                                : QString());
-    for (int i = 0; i < readings.size(); ++i) {
-        const Reading &reading = readings.at(i);
-        const QString value = reading.found
-                                  ? numberText(reading.value) + QLatin1Char(' ') + reading.unit
-                                  : QStringLiteral("—");
-        html += QStringLiteral(
-                    "<p><span style=\"color:%1\">■</span> %2<br/>&nbsp;&nbsp;%3 "
-                    "<span style=\"color:%4\">%5</span></p>")
-                    .arg(reading.color.name(), reading.name.toHtmlEscaped(), value.toHtmlEscaped(),
-                         reading.good ? palette().color(QPalette::Text).name() : bad.name(),
-                         reading.quality.toHtmlEscaped());
+    const QAbstractItemView *view = m_stats;
+    int columns = 0;
+    for (int c = 0; c < m_stats->columnCount(); ++c) {
+        columns +=
+            qMax(view->sizeHintForColumn(c), m_stats->horizontalHeader()->sectionSizeHint(c));
     }
-    m_readings->setText(html);
-    m_paused->setVisible(livePaused());
+    const int height =
+        wanted + (columns > m_stats->viewport()->width()
+                      ? m_stats->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, m_stats)
+                      : 0);
+    if (height != m_fittedHeight) {
+        m_fittedHeight = height;
+        apply(height);
+    }
 }
+
+/* 实时时游标固定就暂停滚动，工具栏写「已暂停」。 */
+void TrendWindow::refreshPaused() { m_paused->setVisible(livePaused()); }
 
 QList<TrendCurve> TrendWindow::curves() const { return m_curves; }
 
@@ -834,6 +947,10 @@ void TrendWindow::refreshModeUi() {
     m_granularity->setEnabled(!live);
     m_overlay->setEnabled(!live);
     m_align->setEnabled(!live);
+    // 实时时时间轴跟着现在走，放大、缩小、复位不起作用，置灰。
+    for (int i = 0; i < m_zoomTools.size(); ++i) {
+        m_zoomTools.at(i)->setEnabled(!live);
+    }
     m_plot->setInteractive(!live);
     m_modeGroup->button(live ? 1 : 0)->setChecked(true);
     m_paused->setVisible(livePaused());
@@ -920,6 +1037,11 @@ void TrendWindow::tickLive(qint64 nowMs) {
             points.removeFirst();
         }
     }
+    // 实时只看逐点，统计和不可用区间按新的窗口在界面线程里重算（每条最多一天的点）。
+    m_pointStats.clear();
+    for (int i = 0; i < m_curves.size(); ++i) {
+        m_pointStats << summarize(&m_curves[i], m_queryFrom, m_queryTo, 0);
+    }
     m_plot->setRange(m_queryFrom, m_queryTo);
     m_plot->setCurves(m_curves);
     refreshStats();
@@ -934,6 +1056,10 @@ void TrendWindow::onStatsMenu(const QPoint &pos) {
     QMenu menu(this);
     QAction *data = menu.addAction(tr("查看数据"));
     QAction *remove = curve.overlayDays == 0 ? menu.addAction(tr("移除")) : nullptr;
+    menu.addSeparator();
+    QAction *recolor = menu.addAction(tr("换颜色…"));
+    QAction *restore =
+        savedColor(curve.registration.ID).isValid() ? menu.addAction(tr("恢复缺省颜色")) : nullptr;
     QAction *chosen = menu.exec(m_stats->viewport()->mapToGlobal(pos));
     const qint64 shift = curve.overlayDays * kMsPerDay;
     if (chosen == data) {
@@ -950,6 +1076,13 @@ void TrendWindow::onStatsMenu(const QPoint &pos) {
                            QDateTime::fromMSecsSinceEpoch(m_queryTo - shift), int(granularity));
     } else if (chosen != nullptr && chosen == remove) {
         m_tree->setChecked(curve.registration.ID, false);
+    } else if (chosen == recolor) {
+        const QColor color = QColorDialog::getColor(curve.color, this, tr("曲线颜色"));
+        if (color.isValid()) {
+            setCurveColor(curve.registration.ID, color);
+        }
+    } else if (chosen != nullptr && chosen == restore) {
+        setCurveColor(curve.registration.ID, QColor());
     }
 }
 
@@ -990,13 +1123,13 @@ bool TrendWindow::exportCsv(const QString &path, QString *error) const {
         table.rows << line;
     }
     QStringList statsHeader;
-    for (int c = 1; c < m_stats->columnCount(); ++c) {
+    for (int c = 0; c < m_stats->columnCount(); ++c) {
         statsHeader << m_stats->horizontalHeaderItem(c)->text();
     }
     table.footer << statsHeader;
     for (int r = 0; r < m_stats->rowCount(); ++r) {
         QStringList line;
-        for (int c = 1; c < m_stats->columnCount(); ++c) {
+        for (int c = 0; c < m_stats->columnCount(); ++c) {
             line << m_stats->item(r, c)->text();
         }
         table.footer << line;

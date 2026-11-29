@@ -43,6 +43,7 @@ add_library(arp_report STATIC
     src/report_signal_mapper.cpp
     src/report_stat_engine.cpp
     src/report_stat_engine.h
+    src/report_template.cpp
     src/report_workbook_codec.cpp
     src/report_workbook_codec.h
     src/signal_picker_dialog.cpp
@@ -64,7 +65,8 @@ add_library(arp_report STATIC
     include/arp/report/report_repository.h
     include/arp/report/report_run_engine.h
     include/arp/report/report_schema.h
-    include/arp/report/report_signal_mapper.h)
+    include/arp/report/report_signal_mapper.h
+    include/arp/report/report_template.h)
 target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # report_schema.h 用 operate/hmi 的 report_types.h，所以 arp_operate_hmi 是公开依赖。
 # 读历史用 hisstore 的查询层与关系库后端（只读），report_history_reader.h 用到它的聚合结构。
@@ -72,6 +74,24 @@ target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 target_link_libraries(arp_report PUBLIC arp_ui arp_db arp_operate_hmi arp_hisstore_query arp_calc
     Qt5::Core Qt5::Widgets Qt5::PrintSupport)
 arp_report_use_cxx11(arp_report)
+
+# 组态工具的「报表组态」分区：导航树和编辑页（编辑态）。由 arp_studio 链接，运行程序 arp_client 不带它，
+# 运行态和编辑态分在两个程序里（同原报表工具的 run-view、run-edit）。arp_studio_core 在顶层排在 report
+# 之后，这里按目标名链接，生成时才解析。
+add_library(arp_report_studio STATIC
+    studio/include/arp/report/register_studio.h
+    studio/src/new_report_dialog.cpp
+    studio/src/new_report_dialog.h
+    studio/src/report_design_page.cpp
+    studio/src/report_design_page.h
+    studio/src/report_page_key.h
+    studio/src/report_section.cpp)
+target_include_directories(arp_report_studio
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
+target_link_libraries(arp_report_studio PUBLIC arp_report arp_studio_core arp_ui arp_db
+    Qt5::Core Qt5::Widgets)
+arp_report_use_cxx11(arp_report_studio)
 
 # 演示程序只在 ARP_BUILD_DEMOS 下编。
 if(ARP_BUILD_DEMOS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -109,7 +129,8 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME report_run
         COMMAND arp_report_run_check $<TARGET_FILE:arp_db_sqlite> ${ARP_REPORT_SQLITE_SCHEMA})
 
-    # 报表页自检：--check 走一遍新建、铺信号、保存、打开、运行、另存为、删除后自己退出。
+    # 报表页自检：--check 走一遍编辑态的新建、信号关联、保存、另存为，运行态的清单、运行、存档，两态分开
+    # 和模板，然后自己退出。
     find_package(Qt5 REQUIRED COMPONENTS Test)
     add_executable(arp_report_page_check tests/page_check.cpp)
     target_include_directories(arp_report_page_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -120,6 +141,15 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME report_page
         COMMAND arp_report_page_check --check $<TARGET_FILE:arp_db_sqlite> ${ARP_REPORT_SQLITE_SCHEMA})
     set_tests_properties(report_page PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 报表组态分区自检：注册、内置模板存成库里的模板、按模板建报表后导航刷新、编辑页只读、没有接库。
+    add_executable(arp_report_studio_check tests/studio_check.cpp)
+    target_link_libraries(arp_report_studio_check PRIVATE arp_report_studio arp_core arp_db Qt5::Widgets)
+    arp_report_use_cxx11(arp_report_studio_check)
+    add_dependencies(arp_report_studio_check arp_db_sqlite)
+    add_test(NAME report_studio
+        COMMAND arp_report_studio_check $<TARGET_FILE:arp_db_sqlite> ${ARP_REPORT_SQLITE_SCHEMA})
+    set_tests_properties(report_studio PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # 导出与存档自检：PDF 要排字，Windows 上 offscreen 没有字库，用 windows 平台。
     add_executable(arp_report_export_check tests/export_check.cpp)

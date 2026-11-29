@@ -797,10 +797,6 @@ void TaskBar::refreshSessionUi()
     m_menuBanner->setText(loggedIn ? m_session.userName() : tr("用户未登录"));
     m_loginAction->setText(loggedIn ? tr("用户注销") : tr("用户登录"));
     m_sld->setManualAllowed(manualAllowed());
-    arp::report::ReportPage *report = qobject_cast<arp::report::ReportPage *>(m_reportWindow);
-    if (report != nullptr) {
-        report->setDesignAllowed(reportDesignAllowed());
-    }
     m_exitAction->setEnabled(true);
 }
 
@@ -1485,11 +1481,13 @@ QWidget *TaskBar::toolWindow(QWidget **slot, const QString &title, const std::fu
     return *slot;
 }
 
+/* 报表窗口是运行态：选报表、运行、打印、导出、存档，谁登录都改不了报表；改报表在组态工具的
+ * 「报表组态」（编辑态，docs/ui/rpt-window.md 第 2 节）。 */
 void TaskBar::onOpenReport()
 {
     toolWindow(&m_reportWindow, tr("报表"), [this]() -> QWidget * {
-        arp::report::ReportPage *page = new arp::report::ReportPage;
-        page->setDesignAllowed(reportDesignAllowed());
+        arp::report::ReportPage *page =
+            new arp::report::ReportPage(arp::report::ReportPage::Role::Viewer);
         page->setSettings(m_reportSettings);
         // 没有配置库连接（纯监视站）时报表页只提示没有连接，不去查库。
         if (m_reportDb != nullptr) {
@@ -1653,6 +1651,15 @@ arp::history::HistoryWindow *TaskBar::openHistory()
             arp::trend::TrendWindow *trend = new arp::trend::TrendWindow(window);
             trend->setDatabase(m_reportDb);
             trend->setLiveSource(m_source);
+            // 换过的曲线颜色记在本机的 conf/trend.ini（同报文监视页的做法）；自检、截图不写。
+            const bool offline =
+                inCheck() || QApplication::instance()->property("arp.client.snap").toBool();
+            if (!offline) {
+                const QDir bin(QCoreApplication::applicationDirPath());
+                trend->setSettings(new QSettings(
+                    QDir::cleanPath(bin.absoluteFilePath(QStringLiteral("../conf/trend.ini"))),
+                    QSettings::IniFormat, trend));
+            }
             window->setTrendWidget(trend);
             m_trendWindow = trend;
             connect(window, &arp::history::HistoryWindow::locateRequested, this,
@@ -1723,7 +1730,8 @@ void TaskBar::locateFromHistory(int pointKind, qint64 pointId)
 }
 
 /* 报文来自本机前置进程的监视通道，通道名随实时库实例名；没给 --instance 时页面写明没有来源。
- * 端口名从配置库读（读不到时端口列写「端口 编号」）；过滤条件和显示的列记在本机
+ * 组态里的端口从配置库读，端口树照组态树分节点、板卡（读不到时只列有报文的口，端口列写「端口
+ * 编号」）；过滤条件和显示的列记在本机
  * conf/proto_monitor.ini，自检和截图时不记。 */
 void TaskBar::onOpenProtocol()
 {
@@ -2099,12 +2107,6 @@ void TaskBar::onSwitchClicked(const QString &elementId)
 bool TaskBar::manualAllowed() const {
     return m_session.isLoggedIn() &&
            (m_session.role() == ui::Role::Operator || m_session.role() == ui::Role::Maintenance);
-}
-
-/* 报表设计（建表、改格子、删表）只给维护角色；别的角色和未登录只能查看、运行、打印、存档。
- * 这是 docs/ui/rpt-window.md 里待答问题的缺省做法，改动时只改这里。 */
-bool TaskBar::reportDesignAllowed() const {
-    return m_session.isLoggedIn() && m_session.role() == ui::Role::Maintenance;
 }
 
 void TaskBar::setManualReasonLookup(

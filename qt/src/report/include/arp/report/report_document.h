@@ -59,13 +59,11 @@ public:
     ReportDocument();
 
     /*
-     * 新建报表的起始版面：纵向时间轴，第一行是表头，A 列是一个周期的时间单元格
-     * （日报 0～23 时、月报 1～31 日、年报 1～12 月），最后一行留作合计。
+     * 最简的版面：纵向时间轴，第一行是表头，A 列是一个周期的时间单元格（日报 0～23 时、月报
+     * 1～31 日、年报 1～12 月），最后一行留作合计。报表页没打开报表时显示它，自检用它铺信号；
+     * 新建报表按模板（ReportTemplateStore）。
      */
     static ReportDocument startingLayout(int reportType, const QString &name);
-
-    /* 按 REPORTMODEL 模板记录生成起始版面（带默认跨度、行列数、打印份数与查询区设置）。 */
-    static ReportDocument startingLayout(const REPORTMODEL &model, const QString &name);
 
     void clear();
 
@@ -87,6 +85,9 @@ public:
     int rowCount() const { return m_rows; }
     int colCount() const { return m_cols; }
     bool contains(int row, int col) const;
+    /* 用到的范围：从 A1 到最后一个有内容的格（含合并区域），x=col, y=row；整张空表为空矩形。
+     * 查看、导出 HTML、打印只排这一块，后面空着的行列不占地方。 */
+    QRect usedRange() const;
 
     ReportCell &cellAt(int row, int col);
     const ReportCell &cellAt(int row, int col) const;
@@ -96,6 +97,27 @@ public:
     void setMergedRanges(const QVector<CellSpan> &merges);
     bool mergeCells(const QRect &area);
     bool unmergeCells(const QRect &area);
+
+    /*
+     * 插入、删除整行整列，同原报表工具的 F1J 表格：后面的格子跟着挪，合并格、列宽行高、查询时段格
+     * 跟着挪，公式里的引用跟着改（引用的格子删掉了写 #REF!）。index 从 0 起；插入后超过最大行列数、
+     * 删掉全部行列时不做，返回 false。
+     */
+    bool insertRows(int index, int count);
+    bool removeRows(int index, int count);
+    bool insertColumns(int index, int count);
+    bool removeColumns(int index, int count);
+
+    /*
+     * 剪贴板（同 Excel）：copyArea 取出一块（大小同区域，内容、样式、信号和时间关联、里面的合并格，
+     * 公式原样），pasteArea 把从 (fromRow, fromCol) 复制的一块贴到 (row, col) 起：库里的编号去掉
+     * （贴出来的是新行），公式里不带 $ 的引用挪同样的行列数，挪出表外的写 #REF!；超出网格的部分
+     * 不贴。返回贴了几格。
+     */
+    ReportDocument copyArea(const QRect &area) const;
+    int pasteArea(const ReportDocument &block, int fromRow, int fromCol, int row, int col);
+    /* 公式里不带 $ 的行号、列号挪 dRow、dCol。 */
+    static QString offsetFormula(const QString &formula, int dRow, int dCol);
     CellSpan spanAt(int row, int col) const;
     bool isCoveredByMerge(int row, int col, int *anchorRow = nullptr, int *anchorCol = nullptr) const;
 
@@ -128,8 +150,18 @@ public:
     void setQueryRangeCell(int row, int col);
 
     int reportType() const;
+    /* 时间轴方向：时间单元格排成一列或一行时按它们的排法，否则按设的（存在工作簿里，缺省纵向）。 */
     int timeAxisOrientation() const;
     void setTimeAxisOrientation(int orientation);
+
+    /*
+     * 按原报表工具填 REPORTINFOU（REPORTMODEL 同）几列，行列从 0 起：
+     *   ROWQUERY、COLQUERY  查询时段格（运行时写查询的起止时间），不写时都是 0；
+     *   ROWDATA、COLDATA    数据区左上格，取信号格里最上一行、最左一列，没有信号格时沿用原值；
+     *   ROWCAPTION、COLCAPTION 标题区起点，本模块不解释，原样保留。
+     * 网格行列数、时间轴方向不占这几列，存在 REPORTFILEINFOU 的工作簿里。存库前调用。
+     */
+    void syncLayoutColumns();
 
     void clearRunResults();
 
@@ -150,6 +182,9 @@ public:
     QString reportPeriodLabel() const;
 
 private:
+    /* 插入（delta > 0）或删除（delta < 0）从 index 起的行（rows）或列。 */
+    bool shiftLines(bool rows, int index, int delta);
+
     REPORTINFOU m_meta;
     QVariantHash m_keptMeta;
     int m_rows;
@@ -161,6 +196,7 @@ private:
     int m_maxMinMode;
     int m_minutesOffset;
     QPoint m_queryRangeCell;
+    int m_timeAxis;
 };
 
 } // namespace report

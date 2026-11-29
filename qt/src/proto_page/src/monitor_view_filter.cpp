@@ -1,5 +1,6 @@
 #include "arp/proto_page/monitor_view_filter.h"
 
+#include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_page_ui.h"
 
 namespace arp {
@@ -24,7 +25,7 @@ bool matchTree(const MonitorViewFilter &filter, const MonitorRecord &record) {
     if (filter.portIds.isEmpty() && filter.treeModules.isEmpty()) {
         return true;
     }
-    if (record.endpoint.portId >= 0 && filter.portIds.contains(record.endpoint.portId)) {
+    if (hasPort(record.endpoint.portId) && filter.portIds.contains(record.endpoint.portId)) {
         return true;
     }
     return filter.treeModules.contains(static_cast<int>(record.module));
