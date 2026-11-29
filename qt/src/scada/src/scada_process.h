@@ -65,6 +65,8 @@ private:
     void syncLimitImages();
     // 运行库里这些点的值、品质、越限状态和未确认标志取断面上的当前值（启动、升主、重装后新加的点）。
     void adoptImages(const QVector<qint64> &analogIds, const QVector<qint64> &digitalIds);
+    // 队列溢出代次推进后的断面补对账：与运行库旧值逐点比对，补生变位（置未确认）并重判越限，不静默吞掉变位。
+    void reconcileOverflowImages();
     // 库里还没确认的变位（HTCOSLOG 本机行，FLAGACK 为 0 或空）的遥信补上未确认标志：段是新建的时候（后台全部重启过）
     // 断面上没有这个标志，变位还没确认，接线图却不闪了。
     void restoreUnacked();

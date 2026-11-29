@@ -358,6 +358,53 @@ bool checkExtendedCan(arp::front::RtdbSink* sink)
     return true;
 }
 
+// P1-4 回归：CAN 遥测应用统一的工程量换算系数。
+bool checkCanEngineering(arp::front::RtdbSink* sink)
+{
+    arp::front::PortConfig config = canConfig(true);
+    config.port.POLLINGINTV = 60000;
+    static const qint64 kScaledSignal = 5209;
+    arp::front::PointBinding analog;
+    analog.role = arp::protocol::RoleAnalog;
+    analog.pointId = kExtCanId;
+    analog.signalId = kScaledSignal;
+    analog.analogTimesPara = 0.1;
+    analog.analogAddPara = 5.0;
+    analog.analogPtOrCt = 2.0;
+    config.points.append(analog);
+
+    arp::front::MemoryByteTransport sideA;
+    arp::front::MemoryByteTransport sideB;
+    arp::front::MemoryByteTransport::pair(&sideA, &sideB);
+
+    arp::front::CanPortChannel channel(config, sink);
+    channel.setTransports(&sideA, nullptr);
+    sideA.open();
+    sideB.open();
+    QString error;
+    if (!channel.start(&error)) {
+        return fail(error);
+    }
+    const quint16 raw = static_cast<quint16>(static_cast<qint16>(-250));
+    const quint8 payload[2] = {static_cast<quint8>((raw >> 8) & 0xFF), static_cast<quint8>(raw & 0xFF)};
+    sideB.write(encodeCanFrame(static_cast<quint32>(kExtCanId), true, false, 2, payload));
+
+    // (-250 * 0.1 + 5.0) * 2.0 = -40.0
+    arp::rtdb::RtdbMng& db = arp::rtdb::RtdbMng::instance();
+    const bool ok = pumpUntil(
+        [&db]() {
+            arp::rtdb::AnalogValue a = arp::rtdb::AnalogValue();
+            return db.readYc(kScaledSignal, &a) && std::fabs(a.REALVALUE - (-40.0)) < 1e-6 && a.STATUS == 0;
+        },
+        kWaitMs);
+    channel.stop();
+    if (!ok) {
+        return fail(QStringLiteral("CAN 遥测工程量换算结果与预期不符"));
+    }
+    arp::front::writeStdout(QStringLiteral("can engineering: raw -250 -> eng -40.0 ok\n"));
+    return true;
+}
+
 bool runCheck()
 {
     arp::rtdb::Capacity capacity;
@@ -373,7 +420,7 @@ bool runCheck()
         return fail(QStringLiteral("无法在进程内建实时库"));
     }
     arp::front::RtdbSink sink(&arp::rtdb::RtdbMng::instance());
-    return checkStandardCan(&sink) && checkExtendedCan(&sink);
+    return checkStandardCan(&sink) && checkExtendedCan(&sink) && checkCanEngineering(&sink);
 }
 
 }  // namespace

@@ -213,9 +213,12 @@ struct PlaneAddress {
 };
 
 // 真实传输参数。planes 按 NetPlane 下标排列。平面是否打开还要看 setLayout 的单双网配置。
+// authSecret 为可选的节点间报文认证密钥（HMAC-SHA256）；为空时自动读取环境变量 ARP_NETBUS_SECRET。
+// 密钥非空时，所有 TCP/UDP 数据帧与心跳帧均使用版本 2 帧并附加 32 字节认证码，拒绝未认证或被篡改帧。
 struct TransportParams {
     PlaneAddress planes[2];
     int heartbeatMs;
+    QByteArray authSecret;
 
     TransportParams()
         : heartbeatMs(kDefaultHeartbeatMs) {

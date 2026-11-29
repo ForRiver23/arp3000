@@ -86,6 +86,25 @@ struct PointBinding {
     }
 };
 
+// 全规约统一遥测/遥脉工程量换算（Modbus / IEC 104 / IEC 103 / IEC 61850 / CAN 共用，
+// 与 scada::engineerFromRaw 口径一致）：SCALE 与 SCOPE 均非 0 时先按量程比例换算，
+// 再依次应用 TIMESPARA、ADDPARA、PTORCT；系数全 0 时原值返回。
+inline double applyPointEngineering(const PointBinding& pt, double raw)
+{
+    double value = raw;
+    if (pt.analogScale != 0.0 && pt.analogScope != 0.0) {
+        value = raw * pt.analogScale / pt.analogScope;
+    }
+    if (pt.analogTimesPara != 0.0) {
+        value *= pt.analogTimesPara;
+    }
+    value += pt.analogAddPara;
+    if (pt.analogPtOrCt != 0.0) {
+        value *= pt.analogPtOrCt;
+    }
+    return value;
+}
+
 // 横向单向隔离方式（本机键 ISOLATION）。表里没有对应的列，见 README「IEC 104 正向隔离」。
 enum class Isolation { None, Forward };
 

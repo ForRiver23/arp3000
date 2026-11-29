@@ -21,7 +21,8 @@ const int kMaxPort = 65535;
 const int kMaxInboundConnections = 8;
 const qint64 kInboundReadBufferBytes = 1024 * 1024;
 const qint64 kInboundReadChunkBytes = 64 * 1024;
-const int kMaxPartialFrameBytes = kFrameHeaderBytes + kFrameMaxBodyBytes;
+const int kMaxPartialFrameBytes = kFrameHeaderBytes + kFrameMaxBodyBytes + kFrameHmacBytes;
+const int kInboundCompactThreshold = 16 * 1024;
 // TCP 建连超时与出站拥塞超时：半开死连主动断开重建。
 const qint64 kConnectTimeoutMs = 3000;
 const qint64 kStallTimeoutMs = 2000;
@@ -64,6 +65,10 @@ PlaneLink::PlaneLink(BusKind bus, NetPlane plane, PlaneLinkSink* sink)
 
 PlaneLink::~PlaneLink() {
     closeSockets();
+}
+
+void PlaneLink::setAuthSecret(const QByteArray& secret) {
+    m_authSecret = secret;
 }
 
 bool PlaneLink::open(const PlaneAddress& address) {
@@ -275,7 +280,7 @@ void PlaneLink::onNewConnection() {
         socket->setParent(this);
         // 限制单条入站 TCP 套接字内核/Qt 读缓冲上限，突发流量时自然施加 TCP 流控背压而不是强断连接。
         socket->setReadBufferSize(kInboundReadBufferBytes);
-        m_inbound.insert(socket, QByteArray());
+        m_inbound.insert(socket, InboundBuffer());
         connect(socket, &QTcpSocket::readyRead, this,
                 [this, socket]() { onInboundReady(socket); });
         connect(socket, &QTcpSocket::disconnected, this,
@@ -286,31 +291,32 @@ void PlaneLink::onNewConnection() {
 }
 
 void PlaneLink::onInboundReady(QTcpSocket* socket) {
-    QHash<QTcpSocket*, QByteArray>::iterator it = m_inbound.find(socket);
+    QHash<QTcpSocket*, InboundBuffer>::iterator it = m_inbound.find(socket);
     if (it == m_inbound.end()) {
         return;
     }
-    // 逐块读入并立刻逐帧解码：即使内核缓冲里因全量断面同步突发积压了数 MB 合法帧，
-    // 也不会误触上限断连；仅在单帧非法或解完后半帧残留超过单帧上限时才断连。
+    // 逐块读入并按读偏移逐帧解码，避免逐帧 remove(0) 产生 O(n^2) 搬移；
+    // 仅在单帧非法、认证失败或解完后半帧残留超过单帧上限时才断连。
     while (socket->bytesAvailable() > 0) {
         const QByteArray chunk = socket->read(kInboundReadChunkBytes);
         if (chunk.isEmpty()) {
             break;
         }
-        it.value().append(chunk);
+        it.value().data.append(chunk);
         for (;;) {
             Frame frame;
             int consumed = 0;
-            const FrameStatus status = FrameCodec::decodeFrame(it.value(), &frame, &consumed);
+            const FrameStatus status = FrameCodec::decodeFrame(it.value().data, it.value().offset,
+                                                               &frame, &consumed, m_authSecret);
             if (status == kFrameNeedMore) {
                 break;
             }
-            // 格式错误或平面号与套接字不符，说明这条连接不是本协议的对端，直接断开。
+            // 格式错误、HMAC 认证失败或平面号与套接字不符，说明这条连接不可信，直接断开。
             if (status == kFrameBad || frame.plane != m_plane) {
                 forgetInbound(socket);
                 return;
             }
-            it.value().remove(0, consumed);
+            it.value().offset += consumed;
             if (m_sink != 0) {
                 m_sink->onLinkFrame(m_bus, m_plane, frame);
             }
@@ -320,7 +326,16 @@ void PlaneLink::onInboundReady(QTcpSocket* socket) {
                 return;
             }
         }
-        if (it.value().size() > kMaxPartialFrameBytes) {
+        InboundBuffer& buf = it.value();
+        const int remaining = buf.data.size() - buf.offset;
+        if (remaining <= 0) {
+            buf.data.clear();
+            buf.offset = 0;
+        } else if (buf.offset >= kInboundCompactThreshold || buf.offset * 2 >= buf.data.size()) {
+            buf.data.remove(0, buf.offset);
+            buf.offset = 0;
+        }
+        if ((buf.data.size() - buf.offset) > kMaxPartialFrameBytes) {
             forgetInbound(socket);
             return;
         }
@@ -345,7 +360,7 @@ void PlaneLink::onDatagrams() {
         }
         Frame frame;
         int consumed = 0;
-        if (FrameCodec::decodeFrame(datagram, &frame, &consumed) != kFrameOk ||
+        if (FrameCodec::decodeFrame(datagram, 0, &frame, &consumed, m_authSecret) != kFrameOk ||
             consumed != datagram.size() || frame.plane != m_plane) {
             continue;
         }

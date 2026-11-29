@@ -41,6 +41,42 @@ int runChild()
     return 0;
 }
 
+// P2-1 回归：SOE 队列满（容量 4）时，超出的 SOE 暂存有界重试缓冲并在队列腾出后按 FIFO 全部补刷。
+bool checkSoeRetryBuffer()
+{
+    arp::rtdb::RtdbMng& db = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::Capacity capacity;
+    capacity.digitalPoints = 16;
+    capacity.soeQueue = 4;
+    if (db.open(capacity) != arp::rtdb::kOk) {
+        return false;
+    }
+    arp::front::RtdbSink sink(&db);
+    for (int i = 1; i <= 7; ++i) {
+        sink.writeSoe(100 + i, 1.0, 0, 1700000000000LL + i * 10);
+    }
+    const int buffered = sink.pendingSoeCount();
+    int received = 0;
+    bool orderOk = true;
+    arp::rtdb::SoeValue soe = arp::rtdb::SoeValue();
+    while (db.popSoe(&soe)) {
+        ++received;
+        if (soe.YXSIGNALID != 100 + received) {
+            orderOk = false;
+        }
+    }
+    const int flushed = sink.flushPendingSoe();
+    while (db.popSoe(&soe)) {
+        ++received;
+        if (soe.YXSIGNALID != 100 + received) {
+            orderOk = false;
+        }
+    }
+    const int left = sink.pendingSoeCount();
+    db.close();
+    return buffered == 3 && flushed == 3 && received == 7 && orderOk && left == 0;
+}
+
 int countOf(const QString& text, const QString& part)
 {
     return text.count(part);
@@ -86,6 +122,8 @@ int main(int argc, char* argv[])
          "capacity problem logged with the limit and the point"},
         {countOf(err, QStringLiteral("实时库容量不够")) == 1, "the same problem is logged once"},
         {out.contains(QStringLiteral("rejected=2")), "both rejected writes counted"},
+        {checkSoeRetryBuffer(),
+         "overflowed SOE entries buffered and flushed in FIFO order without loss"},
     };
     for (const Expectation& expectation : expectations) {
         if (!expectation.ok) {

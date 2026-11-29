@@ -49,8 +49,9 @@ private:
         QString dataSetName;
         QString shortDataSet;
         protocol::Iec61850LevelPath path;
+        PointBinding engineering;
 
-        ParsedVar() : scadaLinkId(0), appDataType(0), mmsDataType(0) {}
+        ParsedVar() : scadaLinkId(0), appDataType(0), mmsDataType(0), engineering() {}
     };
 
     struct ParsedSoe {

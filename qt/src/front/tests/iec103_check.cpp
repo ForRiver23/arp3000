@@ -278,6 +278,57 @@ bool runDualCheck()
     return true;
 }
 
+// P1-4 回归：IEC 103 遥测应用统一的 RTANALOG 工程量换算系数（SCALE/SCOPE/TIMESPARA/ADDPARA/PTORCT）。
+bool runEngineeringCheck()
+{
+    arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+    arp::front::PortConfig config = iec103PortConfig();
+    static const qint64 kScaledSignal = 5209;
+    config.points[1].signalId = kScaledSignal;
+    config.points[1].analogScale = 10.0;
+    config.points[1].analogScope = 200.0;
+    config.points[1].analogTimesPara = 2.0;
+    config.points[1].analogAddPara = 1.0;
+    config.points[1].analogPtOrCt = 3.0;
+    // (1234 * 10 / 200 * 2 + 1) * 3 = 373.2
+    const double expectedEng = (kExpectedAnalog * 10.0 / 200.0 * 2.0 + 1.0) * 3.0;
+
+    arp::front::MemoryByteTransport sideA;
+    arp::front::MemoryByteTransport sideB;
+    arp::front::MemoryByteTransport::pair(&sideA, &sideB);
+    arp::protocol::test::Iec103SimPeer peer(peerName(), config.port, kLinkAddress,
+                                            QDateTime::currentDateTime());
+    QObject::connect(&sideB, &arp::front::ByteTransport::bytesReceived, [&](const QByteArray &bytes) {
+        QVector<QByteArray> replies;
+        peer.reply(bytes, arp::protocol::NetSideA, &replies);
+        for (int i = 0; i < replies.size(); ++i) {
+            sideB.write(replies.at(i));
+        }
+    });
+
+    arp::front::RtdbSink sink(&db);
+    arp::front::Iec103PortChannel channel(config, &sink);
+    channel.setTransports(&sideA, nullptr);
+    sideA.open();
+    sideB.open();
+    QString error;
+    if (!channel.start(&error)) {
+        arp::front::writeErrorLine(kIec103CheckName, error);
+        return false;
+    }
+    const bool ok = pumpUntil([&db, expectedEng]() {
+        arp::rtdb::AnalogValue analog;
+        return db.readYc(kScaledSignal, &analog)
+            && qAbs(analog.REALVALUE - expectedEng) < 1e-6;
+    }, kWaitMs);
+    channel.stop();
+    if (!ok) {
+        return fail("IEC 103 遥测工程量换算结果与预期不符");
+    }
+    arp::front::writeStdout(QStringLiteral("iec103 engineering: raw 1234 -> eng 373.2 ok\n"));
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -292,6 +343,9 @@ int main(int argc, char *argv[])
         return 1;
     }
     if (!runDualCheck()) {
+        return 1;
+    }
+    if (!runEngineeringCheck()) {
         return 1;
     }
     arp::front::writeStdout(QStringLiteral("PASS: front IEC 103 check (serial, reset, GI, timeout and rebuild)\n"));

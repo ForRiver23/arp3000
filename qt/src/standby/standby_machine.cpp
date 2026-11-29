@@ -104,6 +104,8 @@ StandbyMachine::StandbyMachine(QObject *parent)
     , m_masterSinceMs(-1)
     , m_promotePendingSinceMs(-1)
     , m_dualMasterConflict(false)
+    , m_localTieNonce(0)
+    , m_peerTieNonce(0)
 {
 }
 
@@ -178,6 +180,12 @@ void StandbyMachine::setWitnessState(bool configured, bool reachable)
 {
     m_witnessConfigured = configured;
     m_witnessReachable = reachable;
+}
+
+void StandbyMachine::setTieBreakNonces(quint64 localNonce, quint64 peerNonce)
+{
+    m_localTieNonce = localNonce;
+    m_peerTieNonce = peerNonce;
 }
 
 quint32 StandbyMachine::localEpoch() const
@@ -888,7 +896,11 @@ int StandbyMachine::tieBreakSide() const
         && m_local.info.abFlag.value != m_peer.info.abFlag.value) {
         return m_local.info.abFlag.value < m_peer.info.abFlag.value ? 1 : 2;
     }
-    return 1;
+    if (m_localTieNonce != 0 && m_peerTieNonce != 0 && m_localTieNonce != m_peerTieNonce) {
+        return m_localTieNonce < m_peerTieNonce ? 1 : 2;
+    }
+    // 两端节点名、abFlag 与进程令牌完全无法区分时返回 0（不定/冲突退让），严禁两端同判自己胜出导致永久双主。
+    return 0;
 }
 
 SwitchReason StandbyMachine::recoveryOrConfig(bool localUp, bool peerUp) const

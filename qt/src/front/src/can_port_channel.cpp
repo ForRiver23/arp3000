@@ -286,7 +286,7 @@ void CanPortChannel::onFrame(const protocol::CanFrame& frame)
     if (const PointBinding* analog = findPoint(protocol::RoleAnalog, id)) {
         double value = 0.0;
         if (decodeAnalog(frame, &value)) {
-            sink()->writeAnalog(analog->signalId, value, 0, now);
+            sink()->writeAnalog(analog->signalId, applyPointEngineering(*analog, value), 0, now);
         } else {
             markPointInvalid(*analog);
         }
@@ -294,7 +294,7 @@ void CanPortChannel::onFrame(const protocol::CanFrame& frame)
     if (const PointBinding* power = findPoint(protocol::RolePower, id)) {
         double value = 0.0;
         if (decodePower(frame, &value)) {
-            sink()->writePower(power->signalId, value, 0, now);
+            sink()->writePower(power->signalId, applyPointEngineering(*power, value), 0, now);
         } else {
             markPointInvalid(*power);
         }

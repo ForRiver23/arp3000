@@ -252,6 +252,34 @@ bool runCheck()
         return false;
     }
     dispatcher.stop();
+
+    // 6. P2-2 回归：重新激活前下行队列残留的历史命令必须逐条清空并回写 Rejected，不静默吞掉也不下发。
+    const int beforeRestart = dispatcher.dispatchedCount();
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Selected);
+    dispatcher.start();
+    if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Selected,
+                       arp::scada::control_result::Rejected, kOutcomeWaitMs,
+                       "启动清理残留命令回写拒绝")) {
+        return false;
+    }
+    if (dispatcher.dispatchedCount() != beforeRestart) {
+        writeErrorLine(kControlCheckName, QStringLiteral("启动残留命令被误下发到了装置"));
+        return false;
+    }
+
+    // 7. P2-3 回归：双机冗余模式下段头角色切为备机时，即使尚未停掉分发器，onPoll 也不得再向装置下发遥控。
+    db.publishNodeRole(rtdb::NodeRoleStandby, 1u, rtdb::RtdbMng::monotonicNowMs(), true);
+    const int beforeStandby = dispatcher.dispatchedCount();
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Selected);
+    pumpUntil([]() { return false; }, 200);
+    rtdb::CommandValue pending = rtdb::CommandValue();
+    if (dispatcher.dispatchedCount() != beforeStandby || !db.popControlDown(&pending)
+        || pending.CTRLSIGNALID != kCtrlA) {
+        writeErrorLine(kControlCheckName, QStringLiteral("备机角色下 ControlDispatcher 误取走或下发了遥控"));
+        return false;
+    }
+    writeStdout(QStringLiteral("备机角色实时拦截遥控下发：通过\n"));
+    dispatcher.stop();
     return true;
 }
 

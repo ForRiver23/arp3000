@@ -380,7 +380,10 @@ void Iec103PortChannel::writeMeasurandRelative(const protocol::Iec103Frame& fram
         return;
     }
     const std::int64_t status = frame.measurandValid ? 0 : kQualityInvalid;
-    const double value = frame.measurandValid ? static_cast<double>(frame.shortCircuitLocation) : 0.0;
+    const double value = frame.measurandValid
+                             ? applyPointEngineering(*point,
+                                                     static_cast<double>(frame.shortCircuitLocation))
+                             : 0.0;
     sink()->writeAnalog(point->signalId, value, status, eventTimeOf(frame, nowMs));
 }
 
@@ -414,7 +417,8 @@ void Iec103PortChannel::writeMeasurands(const protocol::Iec103Frame& frame, qint
         const protocol::Iec103MeasurandValue& measurand = frame.measurands.at(i);
         const std::int64_t status = (measurand.error ? kQualityInvalid : 0)
                                     | (measurand.overflow ? kQualityOverflow : 0);
-        sink()->writeAnalog(point->signalId, static_cast<double>(measurand.value), status, nowMs);
+        const double value = applyPointEngineering(*point, static_cast<double>(measurand.value));
+        sink()->writeAnalog(point->signalId, value, status, nowMs);
     }
 }
 

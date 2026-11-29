@@ -7,7 +7,9 @@
 //   5. StateRelay 在 !rolesResolved 时立刻回拒备机遥控、收敛瞬间不吞指令。
 
 #include "event_sync.h"
+#include "image_sync.h"
 #include "node_config.h"
+#include "standby_machine.h"
 #include "standby_pair_node.h"
 #include "state_relay.h"
 
@@ -19,6 +21,7 @@
 
 #include <QCoreApplication>
 #include <QDataStream>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -626,6 +629,292 @@ void testEventSyncCollision(const QString &dir, const QString &driverPath,
     dbB.close();
 }
 
+// P1-2 & P1-3 回归：
+// 1. 备机转发失败时（send 返回 false），确认/遥控/人工命令必须进入有界重发队列并在链路恢复后按序补发；
+// 2. 重发队列内滞留超时的遥控命令必须在备机本机回写超时拒绝结论，不再转发；
+// 3. 主机收到过期转发遥控报文时必须拦截并写超时拒绝结论，不得注入主机命令队列。
+void testRelayRetryAndExpiry(const QString &suffix)
+{
+    arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::Capacity cap;
+    cap.analogPoints = 16;
+    cap.digitalPoints = 16;
+    cap.powerPoints = 16;
+    cap.ackQueue = 16;
+    cap.commandQueue = 16;
+    cap.controlResultQueue = 16;
+    cap.manualQueue = 16;
+    const std::string inst = (QStringLiteral("arpreg_retry_") + suffix).toStdString();
+    expect(db.createShared(inst, cap) == arp::rtdb::kOk,
+           "relay-retry: created isolated shared segment");
+    db.publishNodeRole(arp::rtdb::NodeRoleStandby, 1u, arp::rtdb::RtdbMng::monotonicNowMs(), true);
+
+    arp::netbus::NetBus bus;
+    const QString proc = QStringLiteral("relay_retry");
+    bus.registerProcess(proc, arp::netbus::kBusTcp);
+    // 故障注入使双平面全断，触发 bus.send() 返回 false。
+    bus.failNet(arp::netbus::kNetA);
+    bus.failNet(arp::netbus::kNetB);
+
+    arp::standby::StateRelay standbyRelay;
+    standbyRelay.setCommandMaxAgeMs(500);
+    standbyRelay.tick(100, true, false, &bus, proc);
+
+    arp::rtdb::AckValue ack = arp::rtdb::AckValue();
+    ack.YXSIGNALID = 201;
+    ack.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    arp::rtdb::CommandValue cmd = arp::rtdb::CommandValue::empty();
+    cmd.CTRLSIGNALID = 301;
+    cmd.controlStep = 1;
+    cmd.requestId = 5151;
+    cmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    arp::rtdb::ManualCommand manual = arp::rtdb::ManualCommand();
+    manual.pointType = 1;
+    manual.pointId = 101;
+    manual.action = 1;
+    manual.value = 12.0;
+    manual.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+
+    expect(db.writeAck(ack) == arp::rtdb::kOk && db.writeCommand(cmd) == arp::rtdb::kOk
+               && db.writeManual(manual) == arp::rtdb::kOk,
+           "relay-retry: enqueued ack, command and manual while send fails");
+    standbyRelay.tick(150, true, false, &bus, proc);
+    expect(standbyRelay.pendingForwardCount() == 3
+               && standbyRelay.stats().commandsForwarded == 0,
+           "relay-retry: failed send buffered all 3 items in retry queue instead of dropping");
+
+    // 恢复 A 平面后下一轮必须按序补发全部 3 条。
+    bus.recoverNet(arp::netbus::kNetA);
+    standbyRelay.tick(200, true, false, &bus, proc);
+    expect(standbyRelay.pendingForwardCount() == 0
+               && standbyRelay.stats().retriedForwards == 3
+               && standbyRelay.stats().acksForwarded == 1
+               && standbyRelay.stats().commandsForwarded == 1
+               && standbyRelay.stats().manualForwarded == 1,
+           "relay-retry: link recovery flushed all 3 buffered forwards in order");
+
+    // 清空总线并测试滞留超时：先断网压入一条命令，推进单调时间超过 500ms 后再 tick。
+    arp::netbus::Message msg;
+    while (bus.receive(proc, arp::netbus::kBusTcp, &msg)) {
+    }
+    bus.failNet(arp::netbus::kNetA);
+    arp::rtdb::CommandValue expCmd = arp::rtdb::CommandValue::empty();
+    expCmd.CTRLSIGNALID = 302;
+    expCmd.controlStep = 1;
+    expCmd.requestId = 5152;
+    expCmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    expect(db.writeCommand(expCmd) == arp::rtdb::kOk,
+           "relay-retry: enqueued command for retry-queue expiry check");
+    standbyRelay.tick(300, true, false, &bus, proc);
+    expect(standbyRelay.pendingForwardCount() == 1,
+           "relay-retry: second command queued while link down");
+    bus.recoverNet(arp::netbus::kNetA);
+    standbyRelay.tick(1200, true, false, &bus, proc);
+    arp::rtdb::ControlResult refusal = arp::rtdb::ControlResult();
+    expect(standbyRelay.pendingForwardCount() == 0
+               && standbyRelay.stats().expiredCommands == 1
+               && db.popControlResult(&refusal) && refusal.requestId == 5152
+               && refusal.resultCode == 2,
+           "relay-retry: expired queued command refused locally with timeout instead of forwarding");
+
+    // 主机端防重放/滞后拦截：让宽容备机转发一条 3 秒前时标的命令，严格主机（maxAge=500ms）必须拦截。
+    while (bus.receive(proc, arp::netbus::kBusTcp, &msg)) {
+    }
+    standbyRelay.setCommandMaxAgeMs(60000);
+    arp::rtdb::CommandValue delayedCmd = arp::rtdb::CommandValue::empty();
+    delayedCmd.CTRLSIGNALID = 303;
+    delayedCmd.controlStep = 2;
+    delayedCmd.requestId = 5153;
+    delayedCmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch() - 3000LL;
+    expect(db.writeCommand(delayedCmd) == arp::rtdb::kOk,
+           "relay-expiry: enqueued 3s-old command on standby");
+    standbyRelay.tick(1300, true, false, &bus, proc);
+    QByteArray delayedPayload;
+    while (bus.receive(proc, arp::netbus::kBusTcp, &msg)) {
+        if (msg.payload.size() >= 2 && msg.payload.at(0) == arp::standby::StateRelay::kPrefix
+            && msg.payload.at(1) == 'C') {
+            delayedPayload = msg.payload;
+        }
+    }
+    expect(!delayedPayload.isEmpty(), "relay-expiry: captured delayed command wire payload");
+
+    // 切到干净队列作为主机实时库，验证主机 handleMessage 拒绝过期转发命令且不注入命令队列。
+    arp::rtdb::CommandValue drainCmd;
+    while (db.popCommand(&drainCmd)) {
+    }
+    arp::rtdb::ControlResult drainRes;
+    while (db.popControlResult(&drainRes)) {
+    }
+    arp::standby::StateRelay masterRelay;
+    masterRelay.setCommandMaxAgeMs(500);
+    masterRelay.tick(1400, true, true, &bus, proc);
+    masterRelay.handleMessage(delayedPayload);
+    arp::rtdb::CommandValue injected;
+    arp::rtdb::ControlResult masterRefusal = arp::rtdb::ControlResult();
+    expect(masterRelay.stats().expiredCommands == 1
+               && !db.popCommand(&injected)
+               && db.popControlResult(&masterRefusal) && masterRefusal.requestId == 5153
+               && masterRefusal.resultCode == 2,
+           "relay-expiry: master rejected stale relayed command without injecting into command queue");
+    db.close();
+}
+
+// P2-5、P2-7 & P3 回归：
+// 1. 节点名与 abFlag 完全相同时，StandbyMachine 不得双双宣称胜出；提供不同随机仲裁令牌后收敛为一主一备；
+// 2. StandbyPairNode 配置 nodeName == peerName 时直接报错退出码 2；
+// 3. ImageSync 拒绝落后于 m_peerEpoch 的旧纪元帧与跳帧，并对超剩余字节的畸形 count 安全拒绝不 OOM。
+void testTieBreakAndImageSyncGuards(const QString &suffix)
+{
+    // 1. 同名配置防双主与随机令牌裁决。
+    auto makeIdenticalMachine = []() {
+        arp::standby::StandbyMachine *m = new arp::standby::StandbyMachine();
+        m->setDeterministicTieBreak(true);
+        arp::standby::RtNodeInfo node;
+        node.nodeName = QStringLiteral("dup_srv");
+        node.abFlag = arp::standby::NumberField::of(0);
+        node.hostSlaveProp = 0;
+        node.nodeStatus = arp::standby::NumberField::of(arp::standby::NodeStatusOnline);
+        node.bDoubleNet = arp::standby::NumberField::of(arp::standby::DoubleNetDual);
+        node.card1Status = arp::standby::NumberField::of(arp::standby::CardStatusOnline);
+        node.card2Status = arp::standby::NumberField::of(arp::standby::CardStatusOnline);
+        m->setLocalNode(node);
+        m->setPeerNode(node);
+        arp::standby::SysInfoTable sys;
+        sys.serverMode = arp::standby::ServerModeDual;
+        sys.netMode = arp::standby::NumberField::of(arp::standby::NetModeDual);
+        m->setSysInfo(sys);
+        return m;
+    };
+    arp::standby::StandbyMachine *m1 = makeIdenticalMachine();
+    arp::standby::StandbyMachine *m2 = makeIdenticalMachine();
+    m1->start(1000);
+    m2->start(1000);
+    m1->markHeartbeat(arp::standby::MachineSideLocal, 1100);
+    m1->markHeartbeat(arp::standby::MachineSidePeer, 1100);
+    m2->markHeartbeat(arp::standby::MachineSideLocal, 1100);
+    m2->markHeartbeat(arp::standby::MachineSidePeer, 1100);
+    m1->tick(1100);
+    m2->tick(1100);
+    expect(!(m1->localRole() == arp::standby::RoleMaster
+             && m2->localRole() == arp::standby::RoleMaster),
+           "tie-break: identical config without nonces never elects dual master");
+
+    m1->setTieBreakNonces(1001u, 2002u);
+    m2->setTieBreakNonces(2002u, 1001u);
+    m1->tick(1200);
+    m2->tick(1200);
+    expect(m1->localRole() == arp::standby::RoleMaster
+               && m2->localRole() == arp::standby::RoleStandby,
+           "tie-break: distinct tie-break nonces converge identical config to 1 master + 1 standby");
+    delete m1;
+    delete m2;
+
+    // 2. StandbyPairNode 显式配置相同本机名与对端名时 fail-fast 退出码 2。
+    QProcess dupProc;
+    dupProc.start(QCoreApplication::applicationFilePath(),
+                  QStringList()
+                      << QStringLiteral("--node")
+                      << QStringLiteral("--instance") << (QStringLiteral("arpreg_dup_") + suffix)
+                      << QStringLiteral("--name") << QStringLiteral("same_host")
+                      << QStringLiteral("--peer-name") << QStringLiteral("same_host"));
+    expect(dupProc.waitForFinished(5000) && dupProc.exitStatus() == QProcess::NormalExit
+               && dupProc.exitCode() == 2,
+           "tie-break: StandbyPairNode fails fast with exit code 2 when nodeName == peerName");
+
+    // 3. ImageSync 拒绝旧纪元回退与畸形大 count 防 OOM。
+    arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::Capacity cap;
+    cap.analogPoints = 16;
+    cap.digitalPoints = 16;
+    cap.powerPoints = 16;
+    const std::string syncInst = (QStringLiteral("arpreg_img_") + suffix).toStdString();
+    expect(db.createShared(syncInst, cap) == arp::rtdb::kOk,
+           "image-sync-guard: created isolated shared segment");
+
+    arp::netbus::NetBus bus;
+    const QString proc = QStringLiteral("img_guard");
+    bus.registerProcess(proc, arp::netbus::kBusTcp);
+    std::vector<qint64> ids;
+    ids.push_back(1);
+
+    // 主机纪元 10 生成帧（点 1 = 42.0）。
+    arp::rtdb::AnalogValue v10 = {1, 42.0, 0, 1700000010000LL, 0};
+    db.updateYcImage(v10);
+    arp::standby::ImageSync master10;
+    master10.setIds(arp::standby::ImageAnalog, ids);
+    master10.becomeMaster(10u);
+    master10.masterTick(1000, &bus, proc);
+    QByteArray frameEpoch10;
+    arp::netbus::Message msg;
+    while (bus.receive(proc, arp::netbus::kBusTcp, &msg)) {
+        if (msg.payload.size() >= 2 && msg.payload.at(0) == 'I'
+            && msg.payload.at(1) == arp::standby::ImageSync::kTagData) {
+            frameEpoch10 = msg.payload;
+        }
+    }
+
+    // 旧纪元 5 生成帧（点 1 = 999.0）。
+    arp::rtdb::AnalogValue v5 = {1, 999.0, 0, 1700000005000LL, 0};
+    db.updateYcImage(v5);
+    arp::standby::ImageSync master5;
+    master5.setIds(arp::standby::ImageAnalog, ids);
+    master5.becomeMaster(5u);
+    master5.masterTick(1000, &bus, proc);
+    QByteArray frameEpoch5;
+    while (bus.receive(proc, arp::netbus::kBusTcp, &msg)) {
+        if (msg.payload.size() >= 2 && msg.payload.at(0) == 'I'
+            && msg.payload.at(1) == arp::standby::ImageSync::kTagData) {
+            frameEpoch5 = msg.payload;
+        }
+    }
+    expect(!frameEpoch10.isEmpty() && !frameEpoch5.isEmpty(),
+           "image-sync-guard: generated valid frames for epoch 10 and stale epoch 5");
+
+    // 备机先收纪元 10，再收旧纪元 5：旧纪元帧必须被拒绝，不得覆盖 42.0。
+    arp::rtdb::AnalogValue zero = {1, 0.0, 0, 0, 0};
+    db.updateYcImage(zero);
+    arp::standby::ImageSync standby;
+    standby.setIds(arp::standby::ImageAnalog, ids);
+    standby.becomeStandby();
+    standby.handleMessage(frameEpoch10, false, 1000, &bus, proc);
+    arp::rtdb::AnalogValue after10 = arp::rtdb::AnalogValue();
+    expect(db.readYc(1, &after10) && after10.REALVALUE == 42.0
+               && standby.stats().epochsSeen == 1 && standby.stats().framesApplied == 1,
+           "image-sync-guard: epoch 10 applied cleanly");
+
+    standby.handleMessage(frameEpoch5, false, 1100, &bus, proc);
+    arp::rtdb::AnalogValue after5 = arp::rtdb::AnalogValue();
+    expect(db.readYc(1, &after5) && after5.REALVALUE == 42.0
+               && standby.stats().epochsSeen == 1 && standby.stats().framesApplied == 1,
+           "image-sync-guard: stale epoch 5 frame rejected without overwriting newer image");
+
+    // 构造畸形帧：'I' + kTagData + kKindDelta(1) + epoch=10 + seq=2 + sections=1 + table=0 + count=50000000，无记录载荷。
+    QByteArray malformed;
+    malformed.append('I');
+    malformed.append(arp::standby::ImageSync::kTagData);
+    malformed.append(static_cast<char>(1));  // kKindDelta
+    auto putU64Le = [](QByteArray *out, quint64 v) {
+        for (int i = 0; i < 8; ++i) {
+            out->append(static_cast<char>((v >> (8 * i)) & 0xffu));
+        }
+    };
+    putU64Le(&malformed, 10u);  // epoch
+    putU64Le(&malformed, 2u);   // next seq
+    malformed.append(static_cast<char>(1));  // sections = 1
+    malformed.append(static_cast<char>(0));  // table = ImageAnalog
+    quint64 hugeCount = 50000000u;
+    while (hugeCount >= 0x80u) {
+        malformed.append(static_cast<char>((hugeCount & 0x7fu) | 0x80u));
+        hugeCount >>= 7;
+    }
+    malformed.append(static_cast<char>(hugeCount));
+
+    standby.handleMessage(malformed, false, 1200, &bus, proc);
+    expect(standby.stats().framesApplied == 1,
+           "image-sync-guard: malformed oversized-count frame safely rejected without OOM");
+    db.close();
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -668,6 +957,8 @@ int main(int argc, char *argv[])
     testUnidirectionalFirewall(dir.path(), suffix);
     testWitnessAndLeaseFailSafe(dir.path(), suffix);
     testConfigCacheAndStateRelay(dir.path(), suffix);
+    testRelayRetryAndExpiry(suffix);
+    testTieBreakAndImageSyncGuards(suffix);
     testEventSyncCollision(dir.path(), driverPath, schemaPath);
 
     std::printf("%s: %s (%d checks, %d failed)\n", kProgram,

@@ -547,7 +547,17 @@ void runEndToEnd()
     serverA2.open();
     serverB2.open();
 
-    Iec61850PortChannel channel2(cfg, &sink);
+    // P1-4 回归：给 61850 遥测点 1001 挂工程量换算系数，验证报告解码后写入换算值。
+    PortConfig cfg2 = cfg;
+    for (int i = 0; i < cfg2.points.size(); ++i) {
+        if (cfg2.points.at(i).role == arp::protocol::RoleAnalog
+            && cfg2.points.at(i).signalId == 1001) {
+            cfg2.points[i].analogTimesPara = 2.0;
+            cfg2.points[i].analogAddPara = 1.0;
+            cfg2.points[i].analogPtOrCt = 5.0;
+        }
+    }
+    Iec61850PortChannel channel2(cfg2, &sink);
     channel2.setTransports(&clientA2, &clientB2);
     check(channel2.start(&err), "场景5: 启动重启后的新通道");
     pumpEvents(80);
@@ -555,6 +565,21 @@ void runEndToEnd()
     check(iedA2.writtenItems.size() == 8 && iedA2.writtenItems.contains(aEntryKey)
               && iedA2.writtenRawValues.value(aEntryKey) == eid2,
           "场景5: 重启后自动从落盘文件载入 EntryID 并执行 8 步断点续传写入");
+    {
+        const qint64 tEng = 1730001006000LL;
+        QVector<QByteArray> engVals;
+        engVals.append(buildSampleAnalogStruct(10.0f, "0000", tEng));
+        QVector<quint8> engReasons;
+        engReasons << kReasonGi;
+        iedA2.sendReport(QStringLiteral("BR01_brcbTrip01"),
+                         QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                         QByteArray::fromHex("00000000000000A3"),
+                         QByteArray::fromHex("80"), 7, engVals, engReasons);
+        pumpEvents(40);
+        arp::rtdb::AnalogValue engYc;
+        check(rtdb.readYc(1001, &engYc) && std::fabs(engYc.REALVALUE - 105.0) < 1e-3,
+              "场景5b: IEC 61850 遥测统一应用 RTANALOG 工程量换算 (10*2+1)*5=105");
+    }
     channel2.stop();
 
     // 场景 9：61850 Tcmd 2-bit 步调节编码、归一化/浮点设点编码、以及 >1024 字节 COTP DT 分段重组。

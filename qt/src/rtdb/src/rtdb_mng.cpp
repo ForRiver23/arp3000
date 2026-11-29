@@ -2,6 +2,7 @@
 #include "rtdb_shm_layout.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -98,6 +99,7 @@ static_assert(sizeof(DigitalValue) % 8 == 0, "DigitalValue size");
 static_assert(std::is_trivial<SoeValue>::value, "SoeValue");
 static_assert(sizeof(SoeValue) % 8 == 0, "SoeValue size");
 static_assert(std::is_trivial<CommandValue>::value, "CommandValue");
+static_assert(sizeof(CommandValue) == 304, "CommandValue size is part of layout 17");
 static_assert(sizeof(CommandValue) % 8 == 0, "CommandValue size");
 static_assert(sizeof(PowerValue) % 8 == 0, "PowerValue size");
 static_assert(std::is_trivial<PowerValue>::value, "PowerValue");
@@ -1053,13 +1055,17 @@ bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner,
     }
 }
 
-// 解锁。只有锁字还是自己的进程号才清零，被接管过的锁不动。
-void releaseShared(unsigned char *block, int owner)
+// 解锁。只有锁字还是自己的进程号时才 CAS 释放并清自己的启动时间与推进心跳；
+// 已被接管的锁不碰 lockOwnerStartTime 与 lockBeat，防止误清接管者或后继持锁者的状态。
+void releaseShared(unsigned char *block, int owner, qint64 ownerStartTime)
 {
     ShmHeader *header = shmHeader(block);
-    header->lockOwnerStartTime.storeRelease(0);
-    header->lockBeat.fetchAndAddOrdered(1);
-    header->lockOwner.testAndSetOrdered(owner, 0);
+    if (header->lockOwner.testAndSetOrdered(owner, 0)) {
+        if (ownerStartTime != 0) {
+            header->lockOwnerStartTime.testAndSetOrdered(ownerStartTime, 0);
+        }
+        header->lockBeat.fetchAndAddOrdered(1);
+    }
 }
 
 void loadPower(const PowerSlot *slot, PowerValue *out)
@@ -1601,7 +1607,7 @@ struct RtdbMng::Impl {
         ~Access()
         {
             if (m_held && m_impl->shared) {
-                releaseShared(m_impl->block, m_owner);
+                releaseShared(m_impl->block, m_owner, m_impl->pidStartTime);
             }
             m_impl->mutex.unlock();
         }
@@ -1996,14 +2002,14 @@ struct RtdbMng::Impl {
         const ShmHeader *header = shmHeader(data);
         // 宿主刚建出全零段尚未进入 publish() 时被附着方抢先拿到锁：按段尚未就绪处理，供上层重试。
         if (header->magic == 0 && header->version == 0) {
-            releaseShared(data, self);
+            releaseShared(data, self, selfStart);
             segment.detach();
             return kNoSegment;
         }
         const bool valid = headerUsable(data, mappedBytes);
         const std::uint32_t total = valid ? header->totalBytes : 0;
         const Capacity cap = valid ? capacityOf(header) : Capacity();
-        releaseShared(data, self);
+        releaseShared(data, self, selfStart);
         if (!valid) {
             segment.detach();
             return kBadLayout;
@@ -2174,7 +2180,7 @@ WriteStatus RtdbMng::createShared(const std::string &instanceName, const Capacit
         return kSystemError;
     }
     publish(block, capacity, layout);
-    releaseShared(block, self);
+    releaseShared(block, self, selfStart);
     m_impl->block = block;
     m_impl->bytes = layout.total;
     m_impl->open = true;
@@ -2396,7 +2402,11 @@ WriteStatus RtdbMng::writeCommand(const CommandValue &value)
     if (!usable()) {
         return kNotOpen;
     }
-    return storeQueued(m_impl->block, shmHeader(m_impl->block)->cmdOffset, value);
+    CommandValue stamped = value;
+    if (stamped.CURRENTTIMETAG == 0) {
+        stamped.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    }
+    return storeQueued(m_impl->block, shmHeader(m_impl->block)->cmdOffset, stamped);
 }
 
 int RtdbMng::writeYcBatch(const std::vector<AnalogValue> &values, WriteStatus *lastStatus,

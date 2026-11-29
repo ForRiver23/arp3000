@@ -9,14 +9,22 @@ namespace {
 
 // 品质无效位，与 IEC 104 品质描述和 scada 的 quality.h 一致。
 const std::int64_t kQualityInvalid = 0x80;
+// SOE 队列满时的前置有界重发缓冲上限：保护突发跳闸时暂存，待 scada 消费空位后按原顺序补刷。
+const std::size_t kMaxPendingSoe = 1024;
 
 }  // namespace
 
-RtdbSink::RtdbSink(rtdb::RtdbMng* db) : m_db(db), m_rejected(0), m_capacityWarning(db) {}
+RtdbSink::RtdbSink(rtdb::RtdbMng* db)
+    : m_db(db), m_rejected(0), m_capacityWarning(db), m_pendingSoe()
+{
+}
 
 rtdb::WriteStatus RtdbSink::writeAnalog(std::int64_t ycSignalId, double value, std::int64_t status,
                                         std::int64_t timeMs)
 {
+    if (!m_pendingSoe.empty()) {
+        flushPendingSoe();
+    }
     rtdb::AnalogValue analog = rtdb::AnalogValue::empty();
     analog.YCSIGNALID = ycSignalId;
     analog.REALVALUE = value;
@@ -33,6 +41,9 @@ rtdb::WriteStatus RtdbSink::writeAnalog(std::int64_t ycSignalId, double value, s
 rtdb::WriteStatus RtdbSink::writeDigital(std::int64_t yxSignalId, double value, std::int64_t status,
                                          std::int64_t timeMs)
 {
+    if (!m_pendingSoe.empty()) {
+        flushPendingSoe();
+    }
     rtdb::DigitalValue digital = rtdb::DigitalValue::empty();
     digital.YXSIGNALID = yxSignalId;
     digital.REALVALUE = value;
@@ -48,6 +59,9 @@ rtdb::WriteStatus RtdbSink::writeDigital(std::int64_t yxSignalId, double value, 
 rtdb::WriteStatus RtdbSink::writePower(std::int64_t ymSignalId, double value, std::int64_t status,
                                        std::int64_t timeMs)
 {
+    if (!m_pendingSoe.empty()) {
+        flushPendingSoe();
+    }
     rtdb::PowerValue power = rtdb::PowerValue::empty();
     power.YMSIGNALID = ymSignalId;
     power.REALVALUE = value;
@@ -63,12 +77,46 @@ rtdb::WriteStatus RtdbSink::writePower(std::int64_t ymSignalId, double value, st
 rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std::int64_t status,
                                      std::int64_t timeMs)
 {
+    flushPendingSoe();
     rtdb::SoeValue soe = rtdb::SoeValue::empty();
     soe.YXSIGNALID = yxSignalId;
     soe.REALVALUE = value;
     soe.STATUS = status;
     soe.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeSoe(soe), rtdb::CapacityWarning::Target::Soe, yxSignalId);
+    if (m_pendingSoe.empty()) {
+        const rtdb::WriteStatus writeStatus = m_db->writeSoe(soe);
+        if (writeStatus == rtdb::kOk) {
+            return rtdb::kOk;
+        }
+        if (writeStatus == rtdb::kQueueFull && m_pendingSoe.size() < kMaxPendingSoe) {
+            m_pendingSoe.push_back(soe);
+        }
+        return recordStatus(writeStatus, rtdb::CapacityWarning::Target::Soe, yxSignalId);
+    }
+    if (m_pendingSoe.size() < kMaxPendingSoe) {
+        // 保持先入先出时序，追加到重发缓冲尾部，待队列空出后按序补刷。
+        m_pendingSoe.push_back(soe);
+    }
+    return recordStatus(rtdb::kQueueFull, rtdb::CapacityWarning::Target::Soe, yxSignalId);
+}
+
+int RtdbSink::flushPendingSoe()
+{
+    int flushed = 0;
+    while (!m_pendingSoe.empty()) {
+        const rtdb::WriteStatus status = m_db->writeSoe(m_pendingSoe.front());
+        if (status != rtdb::kOk) {
+            break;
+        }
+        m_pendingSoe.pop_front();
+        ++flushed;
+    }
+    return flushed;
+}
+
+int RtdbSink::pendingSoeCount() const
+{
+    return static_cast<int>(m_pendingSoe.size());
 }
 
 rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,

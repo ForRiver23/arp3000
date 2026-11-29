@@ -48,6 +48,8 @@ public:
     void setPeerLinkBidirectional(bool bidirectional);
     // 喂入外部见证点探测状态：configured 为真且 reachable 为假时，本机孤立禁止升主（运行主主动降备）。
     void setWitnessState(bool configured, bool reachable);
+    // 喂入进程级随机仲裁令牌：节点名与 abFlag 完全相同时作为二次裁决依据，防止双方永久双主。
+    void setTieBreakNonces(quint64 localNonce, quint64 peerNonce);
 
     // 本机当前主备任期号（每次升主或双主冲突胜出时递增）。
     quint32 localEpoch() const;
@@ -189,6 +191,8 @@ private:
     qint64 m_masterSinceMs;
     qint64 m_promotePendingSinceMs;
     bool m_dualMasterConflict;
+    quint64 m_localTieNonce;
+    quint64 m_peerTieNonce;
     QVector<SwitchRecord> m_records;
 };
 

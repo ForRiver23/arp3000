@@ -188,6 +188,17 @@ void Iec61850PortChannel::compileBindings()
 {
     m_vars.clear();
     m_soes.clear();
+    QHash<qint64, PointBinding> analogEng;
+    QHash<qint64, PointBinding> powerEng;
+    const QVector<PointBinding>& allPoints = portConfig().points;
+    for (int i = 0; i < allPoints.size(); ++i) {
+        const PointBinding& pt = allPoints.at(i);
+        if (pt.role == protocol::RoleAnalog) {
+            analogEng.insert(pt.signalId, pt);
+        } else if (pt.role == protocol::RolePower) {
+            powerEng.insert(pt.signalId, pt);
+        }
+    }
     const Iec61850UnitConfig& u = portConfig().iec61850;
     for (int i = 0; i < u.vars.size(); ++i) {
         const Iec61850VarBinding& src = u.vars.at(i);
@@ -200,6 +211,11 @@ void Iec61850PortChannel::compileBindings()
         pv.mmsDataType = src.mmsDataType;
         pv.dataSetName = src.dataSetName;
         pv.shortDataSet = shortDataSetName(src.dataSetName);
+        if (src.appDataType == kAppTypeAnalog && analogEng.contains(src.scadaLinkId)) {
+            pv.engineering = analogEng.value(src.scadaLinkId);
+        } else if (src.appDataType == kAppTypePower && powerEng.contains(src.scadaLinkId)) {
+            pv.engineering = powerEng.value(src.scadaLinkId);
+        }
         m_vars.append(pv);
     }
     for (int i = 0; i < u.soes.size(); ++i) {
@@ -626,7 +642,9 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                 double val = 0.0;
                 if (decodeNumericValue(*valNode, &val)
                     && acceptReportTime(kAppTypeAnalog, var.scadaLinkId, hasExplicitTime, timeMs)) {
-                    sink()->writeAnalog(var.scadaLinkId, val, siblingStatus, timeMs);
+                    sink()->writeAnalog(var.scadaLinkId,
+                                        applyPointEngineering(var.engineering, val), siblingStatus,
+                                        timeMs);
                 }
             } else if (var.appDataType == kAppTypeDigital) {
                 double val = 0.0;
@@ -647,7 +665,9 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                 double val = 0.0;
                 if (decodeNumericValue(*valNode, &val)
                     && acceptReportTime(kAppTypePower, var.scadaLinkId, hasExplicitTime, timeMs)) {
-                    sink()->writePower(var.scadaLinkId, val, siblingStatus, timeMs);
+                    sink()->writePower(var.scadaLinkId,
+                                       applyPointEngineering(var.engineering, val), siblingStatus,
+                                       timeMs);
                 }
             }
         }

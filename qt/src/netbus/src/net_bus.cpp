@@ -262,7 +262,11 @@ public:
             }
         }
         params = config;
+        if (params.authSecret.isEmpty()) {
+            params.authSecret = qgetenv("ARP_NETBUS_SECRET");
+        }
         transport = new NetTransport(this);
+        transport->setAuthSecret(params.authSecret);
         transportThread = QThread::currentThread();
         bool opened = true;
         for (int i = 0; i < 2; ++i) {
@@ -374,7 +378,8 @@ public:
                 continue;
             }
             const NetPlane plane = planeOfSlot(i);
-            const QByteArray frame = FrameCodec::encodeFrame(plane, false, sequence, body);
+            const QByteArray frame =
+                FrameCodec::encodeFrame(plane, false, sequence, body, params.authSecret);
             if (sameThread) {
                 if (transport->send(kind, plane, frame, highPriority)) {
                     counters[busSlot][i].sent += 1;

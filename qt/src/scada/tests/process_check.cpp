@@ -31,6 +31,7 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -1468,6 +1469,102 @@ void scenarioReload(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
     }, kWaitMs), "reload: the change after the reload is recorded (yx state was kept)");
 }
 
+// P1-1 回归：遥信/遥测队列溢出后只写断面兜底并递增 overflowGen，scada 必须逐点比对并补生 COS/未确认/越限。
+void scenarioOverflowReconcile(RtdbMng &front, arp::db::Database *verifier, qint64 yxId,
+                               qint64 ycId, double limit)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    // 先把遥测恢复到正常范围内，确保下面溢出写入越限值必出新越限记录。
+    expectStatus(front.writeYc(AnalogValue{ycId, limit - 10.0, 0, now - 1000LL, 0}), kOk,
+                 "overflow: bring analog below limit");
+    expectTrue(waitUntil([&]() {
+        AnalogValue cur{0, 0.0, 0, 0, 0};
+        return front.readYc(ycId, &cur) && cur.BREAKLIMIT == 0;
+    }, kWaitMs), "overflow: analog returned below limit");
+
+    DigitalValue beforeYx{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYx(yxId, &beforeYx), "overflow: read baseline yx image");
+    // 先确认该遥信，确保下面验证的 unacked == 1 来自溢出补录。
+    AckValue ack = AckValue();
+    ack.YXSIGNALID = yxId;
+    ack.CURRENTTIMETAG = now;
+    arp::rtdb::copyUtf8Field("测试员", ack.ackPerson, sizeof(ack.ackPerson));
+    expectStatus(front.writeAck(ack), kOk, "overflow: ack baseline yx");
+    expectTrue(waitUntil([&]() {
+        DigitalValue cur{0, 0.0, 0, 0, 0};
+        return front.readYx(yxId, &cur) && cur.unacked == 0;
+    }, kWaitMs), "overflow: baseline yx ack cleared unacked flag");
+
+    const double flipped = beforeYx.REALVALUE > 0.5 ? 0.0 : 1.0;
+    const qint64 cosBefore =
+        countOf(verifier, QStringLiteral("HTCOSLOG"), QStringLiteral("YXID = %1").arg(yxId));
+    const qint64 limitBefore =
+        countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"),
+                QStringLiteral("SIGNALID = %1").arg(ycId));
+
+    // 模拟前置队列满（kQueueFull）时的断面兜底写入：不入队，只更新断面并递增 overflowGen。
+    expectStatus(front.updateYxImageFromField(DigitalValue{yxId, flipped, 0, now + 100LL, 0}), kOk,
+                 "overflow: update yx image from field bypassing queue");
+    expectStatus(front.updateYcImageFromField(AnalogValue{ycId, limit + 25.0, 0, now + 100LL, 0}),
+                 kOk, "overflow: update yc image from field bypassing queue");
+
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"),
+                       QStringLiteral("YXID = %1 AND YXNAME LIKE '%队列溢出补录%'").arg(yxId))
+               >= 1;
+    }, kWaitMs), "overflow: scada reconciled yx image and logged overflow COS");
+    expectTrue(countOf(verifier, QStringLiteral("HTCOSLOG"), QStringLiteral("YXID = %1").arg(yxId))
+                   > cosBefore,
+               "overflow: yx COS count grew");
+    expectTrue(waitUntil([&]() {
+        DigitalValue after{0, 0.0, 0, 0, 0};
+        return front.readYx(yxId, &after) && after.REALVALUE == flipped && after.unacked == 1;
+    }, kWaitMs), "overflow: reconciled yx marked unacked on image");
+
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"),
+                       QStringLiteral("SIGNALID = %1").arg(ycId))
+               > limitBefore;
+    }, kWaitMs), "overflow: scada reconciled yc image and logged break-limit");
+    expectTrue(waitUntil([&]() {
+        AnalogValue after{0, 0.0, 0, 0, 0};
+        return front.readYc(ycId, &after) && after.BREAKLIMIT != 0;
+    }, kWaitMs), "overflow: reconciled yc image carries BREAKLIMIT");
+}
+
+// P1-2 回归：超过 OPERTIMEOUT 的滞后/重放遥控命令必须被 scada 拒绝，不下发下行队列并写操作记录。
+void scenarioExpiredCommand(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
+{
+    arp::rtdb::QueueCursor cursor = front.cursorAtEnd(arp::rtdb::kQueueControlResult);
+    const qint64 before = countOf(
+        verifier, QStringLiteral("HTOPERATIONLOG"),
+        QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '遥控命令已过期，拒绝执行'")
+            .arg(ctrlId));
+
+    CommandValue stale = makeCommand(ctrlId, 0, 1, 1.0, 1);
+    stale.wfResult = arp::rtdb::WfResultPassed;
+    stale.requestId = arp::rtdb::newRequestId();
+    // 60 秒前的旧时标，远超默认 OPERTIMEOUT（15 秒）。
+    stale.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch() - 60000LL;
+    arp::rtdb::copyUtf8Field("操作员旧", stale.operatorName, sizeof(stale.operatorName));
+    expectStatus(front.writeCommand(stale), kOk, "expired-cmd: enqueued stale select command");
+
+    ControlResult outcome = ControlResult();
+    expectTrue(nextOutcome(front, &cursor, ctrlId, 1, &outcome)
+                   && outcome.resultCode == 2 && outcome.requestId == stale.requestId
+                   && reasonOf(outcome) == "遥控命令已过期，拒绝执行",
+               "expired-cmd: scada rejected stale command with timeout conclusion");
+    expectEq(static_cast<long long>(front.controlDownCount()), 0,
+             "expired-cmd: stale command was NOT dispatched to controlDownQueue");
+    expectTrue(waitUntil([&]() {
+        return countOf(
+                   verifier, QStringLiteral("HTOPERATIONLOG"),
+                   QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '遥控命令已过期，拒绝执行'")
+                       .arg(ctrlId))
+               > before;
+    }, kWaitMs), "expired-cmd: rejection recorded in HTOPERATIONLOG");
+}
+
 void printUsage()
 {
     std::printf("usage: arp_scada_process_check --host <arp_rtdbmng> --scada <arp_scada> "
@@ -1706,6 +1803,12 @@ int main(int argc, char *argv[])
         const qint64 positionId = digital.last().first().toLongLong();
         scenarioRemoteLocal(front, &verifier, &scada, paths, iniPath, instance, ctrlId,
                             positionId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioOverflowReconcile(front, &verifier, yxId, ycId, limit);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioExpiredCommand(front, &verifier, ctrlId);
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioReload(front, &verifier, &scada, yxId, ycId, limit);

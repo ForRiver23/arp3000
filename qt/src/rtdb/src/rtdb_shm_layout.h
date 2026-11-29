@@ -35,6 +35,9 @@
 //        PID 被系统复用导致永久死锁；
 //      - 第 3 缓存行利用预留字节加角色租约 roleLeaseMs（单调时钟毫秒）、roleMeta（bit31 为双机冗余标志，
 //        低 31 位为角色任期号）及队列溢出代次 overflowGen（队列满但断面已刷新时递增，通知 scada 对账）。
+//   17 遥控命令时效保护（段头仍为 256 字节）：
+//      - CommandValue 末尾增加 CURRENTTIMETAG（Unix 纪元毫秒），每条从 296 字节变为 304 字节，
+//        供 scada 与主备转发链路拦截超期滞后与重放命令。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -52,7 +55,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 16u;
+const std::uint32_t kVersion = 17u;
 // 缓存行长度。x86-64 与常见 ARM64 都是 64 字节。
 const std::uint32_t kCacheLine = 64u;
 // roleMeta 高位：1 表示本实时库运行在双机冗余模式下，段头角色未定或租约过期一律按备机处理（fail-safe）。

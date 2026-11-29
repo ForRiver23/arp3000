@@ -465,6 +465,124 @@ void runSecurityScenario() {
     flooder.flush();
     expect(waitUntil([&]() { return flooder.state() == QAbstractSocket::UnconnectedState; }, 3000),
            utf8("安全检查：入站未成帧缓冲超 256 KB 时连接被主动断开"));
+
+    // P2-6 回归：HMAC-SHA256 认证帧开启时，同密钥 TCP/UDP 正常收发；未认证 v1 帧与篡改 v2 帧均被拒，
+    // 密钥不一致的两端无法建通平面。
+    const QByteArray secret("netbus-hmac-test-secret-key");
+    netbus::NetBus authX;
+    netbus::NetBus authY;
+    registerNames(authX);
+    registerNames(authY);
+    netbus::TransportParams authCfgX = params(port(0), port(2), port(1), port(3));
+    netbus::TransportParams authCfgY = params(port(2), port(0), port(3), port(1));
+    authCfgX.authSecret = secret;
+    authCfgY.authSecret = secret;
+    expect(authX.startTransport(authCfgX) && authY.startTransport(authCfgY),
+           utf8("HMAC 认证：同密钥双节点传输启动"));
+    expect(waitUntil([&]() { return allConnected(authX) && allConnected(authY); }, 6000),
+           utf8("HMAC 认证：同密钥双平面 TCP/UDP 建连并保活通过"));
+    const int authCount = 10;
+    expect(sendBatch(authX, netbus::kBusTcp, rtdbName(), calcName(), "ht", authCount) == authCount
+               && sendBatch(authX, netbus::kBusUdp, rtdbName(), calcName(), "hu", authCount)
+                      == authCount,
+           utf8("HMAC 认证：同密钥 TCP/UDP 发送受理"));
+    expect(receiveExact(authY, netbus::kBusTcp, "ht", authCount)
+               && receiveExact(authY, netbus::kBusUdp, "hu", authCount),
+           utf8("HMAC 认证：同密钥 TCP/UDP 报文 100% 校验通过并交付"));
+
+    // 构造未认证 v1 帧（魔数 ARNP + ver=1）与篡改 HMAC 的 v2 帧（ver=2 + 32 字节错签名），
+    // 直发到 authY 的 A 平面端口，验证 TCP 被立即断开且 UDP 静默丢弃。
+    auto makeRawFrame = [](quint16 version, bool appendBadHmac) {
+        QByteArray body;
+        body.append(static_cast<char>(4)).append("rtdb");
+        body.append(static_cast<char>(4)).append("calc");
+        body.append(static_cast<char>(0));
+        // 4 字节载荷长度 + "evil"
+        body.append('\0').append('\0').append('\0').append(static_cast<char>(4)).append("evil");
+        QByteArray f;
+        f.append("ARNP", 4);
+        f.append(static_cast<char>((version >> 8) & 0xFF)).append(static_cast<char>(version & 0xFF));
+        f.append(static_cast<char>(0));  // plane A
+        f.append(static_cast<char>(0));  // data frame
+        const quint32 bodyLen = static_cast<quint32>(body.size());
+        f.append(static_cast<char>((bodyLen >> 24) & 0xFF));
+        f.append(static_cast<char>((bodyLen >> 16) & 0xFF));
+        f.append(static_cast<char>((bodyLen >> 8) & 0xFF));
+        f.append(static_cast<char>(bodyLen & 0xFF));
+        for (int i = 0; i < 7; ++i) {
+            f.append('\0');
+        }
+        f.append(static_cast<char>(99));
+        f.append(body);
+        if (appendBadHmac) {
+            f.append(QByteArray(32, static_cast<char>(0xAA)));
+        }
+        return f;
+    };
+
+    // 发送未认证 v1 TCP 帧 -> authY 断开连接。
+    QTcpSocket v1Sock;
+    v1Sock.setProxy(QNetworkProxy::NoProxy);
+    v1Sock.bind(QHostAddress(QHostAddress::LocalHost), 0);
+    v1Sock.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port(2)));
+    expect(waitUntil([&]() { return v1Sock.state() == QAbstractSocket::ConnectedState; }, 3000),
+           utf8("HMAC 认证：v1 测试套接字建连"));
+    v1Sock.write(makeRawFrame(1, false));
+    v1Sock.flush();
+    expect(waitUntil([&]() { return v1Sock.state() == QAbstractSocket::UnconnectedState; }, 3000),
+           utf8("HMAC 认证：开启密钥时未认证 v1 TCP 帧被拒并断开连接"));
+
+    // 发送篡改签名 v2 TCP 帧 -> authY 断开连接。
+    QTcpSocket v2Sock;
+    v2Sock.setProxy(QNetworkProxy::NoProxy);
+    v2Sock.bind(QHostAddress(QHostAddress::LocalHost), 0);
+    v2Sock.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port(2)));
+    expect(waitUntil([&]() { return v2Sock.state() == QAbstractSocket::ConnectedState; }, 3000),
+           utf8("HMAC 认证：篡改 v2 测试套接字建连"));
+    v2Sock.write(makeRawFrame(2, true));
+    v2Sock.flush();
+    expect(waitUntil([&]() { return v2Sock.state() == QAbstractSocket::UnconnectedState; }, 3000),
+           utf8("HMAC 认证：篡改 HMAC 的 v2 TCP 帧被拒并断开连接"));
+
+    // 发送未认证 v1 与篡改 v2 UDP 帧 -> 不得交付给上层。
+    QUdpSocket rogueUdp;
+    rogueUdp.bind(QHostAddress(QHostAddress::LocalHost), 0);
+    rogueUdp.writeDatagram(makeRawFrame(1, false), QHostAddress::LocalHost,
+                           static_cast<quint16>(port(2)));
+    rogueUdp.writeDatagram(makeRawFrame(2, true), QHostAddress::LocalHost,
+                           static_cast<quint16>(port(2)));
+    QList<QByteArray> leaked;
+    waitUntil([&]() {
+        drain(authY, netbus::kBusUdp, calcName(), &leaked);
+        drain(authY, netbus::kBusTcp, calcName(), &leaked);
+        return !leaked.isEmpty();
+    }, 250);
+    expect(leaked.isEmpty(), utf8("HMAC 认证：伪造/未认证 TCP 与 UDP 帧均未泄漏到上层业务"));
+
+    // 密钥不匹配的两端：心跳全部验签失败导致保活超时判故障，业务数据零交付。
+    netbus::NetBus wrongA;
+    netbus::NetBus wrongB;
+    registerNames(wrongA);
+    registerNames(wrongB);
+    netbus::TransportParams wrongCfgA = params(port(4), port(6), port(5), port(7));
+    netbus::TransportParams wrongCfgB = params(port(6), port(4), port(7), port(5));
+    wrongCfgA.authSecret = QByteArray("secret-alpha");
+    wrongCfgB.authSecret = QByteArray("secret-beta");
+    expect(wrongA.startTransport(wrongCfgA) && wrongB.startTransport(wrongCfgB),
+           utf8("HMAC 认证：异密钥双节点启动"));
+    sendBatch(wrongA, netbus::kBusTcp, rtdbName(), calcName(), "bad", 5);
+    sendBatch(wrongA, netbus::kBusUdp, rtdbName(), calcName(), "bad", 5);
+    const bool mismatchedDown = waitUntil([&]() {
+        return !wrongA.planeUp(netbus::kBusTcp, netbus::kNetA)
+               && !wrongA.planeUp(netbus::kBusUdp, netbus::kNetA)
+               && !wrongB.planeUp(netbus::kBusTcp, netbus::kNetA)
+               && !wrongB.planeUp(netbus::kBusUdp, netbus::kNetA);
+    }, 4000);
+    QList<QByteArray> mismatchedGot;
+    drain(wrongB, netbus::kBusTcp, calcName(), &mismatchedGot);
+    drain(wrongB, netbus::kBusUdp, calcName(), &mismatchedGot);
+    expect(mismatchedDown && mismatchedGot.isEmpty(),
+           utf8("HMAC 认证：异密钥双节点心跳被拒触发保活故障且业务报文零交付"));
 }
 
 // 第 7 项：大流量突发（> 512 KB 连续合法帧）不断链、故障平面入站不污染去重窗、跨线程并发安全。

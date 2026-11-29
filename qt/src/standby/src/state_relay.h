@@ -35,6 +35,8 @@ struct StateRelayStats {
     quint64 holdChanges = 0;
     quint64 resultsRelayed = 0;
     quint64 resultsInjected = 0;
+    quint64 expiredCommands = 0;
+    quint64 retriedForwards = 0;
     quint64 lost = 0;
 };
 
@@ -49,16 +51,41 @@ public:
 
     static bool isRelayMessage(const QByteArray &payload);
 
+    // 转发遥控命令的最大允许滞后时长（毫秒，缺省 15000ms，与 SYSINFOTABLE.OPERTIMEOUT 一致）。
+    void setCommandMaxAgeMs(qint64 maxAgeMs);
+
     void tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbus::NetBus *bus,
               const QString &process);
     void handleMessage(const QByteArray &payload);
 
     const StateRelayStats &stats() const;
+    int pendingForwardCount() const;
 
 private:
+    struct PendingForward {
+        char tag;
+        QByteArray body;
+        qint64 enqueuedMs;
+        bool isCommand;
+        rtdb::CommandValue command;
+
+        PendingForward()
+            : tag(0)
+            , body()
+            , enqueuedMs(0)
+            , isCommand(false)
+            , command(rtdb::CommandValue::empty())
+        {
+        }
+    };
+
     void ensureCursorsReady();
     void rejectStandbyCommands();
-    void forward(netbus::NetBus *bus, const QString &process);
+    void writeLocalRefusal(const rtdb::CommandValue &command, const char *reason, bool timedOut);
+    void drainRetryQueue(qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void enqueueRetry(const PendingForward &item);
+    void abortPendingCommands(const char *reason, bool timedOut);
+    void forward(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     void relayResults(netbus::NetBus *bus, const QString &process);
     void sendHolds(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     void applyHolds(const QByteArray &payload);
@@ -111,6 +138,8 @@ private:
     QByteArray m_wantedHolds;
     qint64 m_lastHoldsMs;
     qint64 m_lastHoldsScanMs;
+    qint64 m_commandMaxAgeMs;
+    QQueue<PendingForward> m_retryQueue;
     StateRelayStats m_stats;
 };
 

@@ -392,6 +392,18 @@ int runHisstore(const Options &options) {
         const bool nowStandby = isStandbyRole(options, rtdb);
         if (nowStandby) {
             if (!standby) {
+                // 由主降备前先把本机当主期间内存里未落盘的分钟/秒级数据刷入库，
+                // 避免再次升主调用 restoreToday/restoreCurrentHour 时被旧库数据覆盖而永久丢失。
+                QString minErr;
+                QString secErr;
+                const bool minOk = minute.flush(&minErr);
+                const bool secOk = second.flush(&secErr);
+                if (!minOk) {
+                    logWarning(QStringLiteral("降备前分钟级落盘失败: %1").arg(minErr));
+                }
+                if (!secOk) {
+                    logWarning(QStringLiteral("降备前秒级落盘失败: %1").arg(secErr));
+                }
                 printLine(stdout, QStringLiteral("arp_hisstore role=standby"));
                 std::fflush(stdout);
                 standby = true;

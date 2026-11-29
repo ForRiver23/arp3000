@@ -1,5 +1,8 @@
 #include "frame_codec.h"
 
+#include <QCryptographicHash>
+#include <QMessageAuthenticationCode>
+
 namespace arp {
 namespace netbus {
 
@@ -9,6 +12,14 @@ namespace {
 const int kShortFieldLimit = 255;
 const quint8 kKindData = 0;
 const quint8 kKindHeartbeat = 1;
+
+bool constantTimeEqual(const char* a, const char* b, int length) {
+    unsigned char diff = 0;
+    for (int i = 0; i < length; ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+}
 
 void appendU16(QByteArray* out, quint16 value) {
     out->append(static_cast<char>((value >> 8) & 0xFF));
@@ -70,25 +81,39 @@ bool readShortBytes(const QByteArray& body, int* pos, QByteArray* out) {
 QByteArray FrameCodec::encodeFrame(NetPlane plane,
                                    bool heartbeat,
                                    quint64 sequence,
-                                   const QByteArray& body) {
+                                   const QByteArray& body,
+                                   const QByteArray& authSecret) {
+    const bool authenticated = !authSecret.isEmpty();
     QByteArray out;
-    out.reserve(kFrameHeaderBytes + body.size());
+    out.reserve(kFrameHeaderBytes + body.size() + (authenticated ? kFrameHmacBytes : 0));
     appendU32(&out, kFrameMagic);
-    appendU16(&out, kFrameVersion);
+    appendU16(&out, authenticated ? kFrameVersionAuth : kFrameVersion);
     out.append(static_cast<char>(plane == kNetB ? 1 : 0));
     out.append(static_cast<char>(heartbeat ? kKindHeartbeat : kKindData));
     appendU32(&out, static_cast<quint32>(body.size()));
     appendU64(&out, sequence);
     out.append(body);
+    if (authenticated) {
+        const QByteArray mac =
+            QMessageAuthenticationCode::hash(out, authSecret, QCryptographicHash::Sha256);
+        out.append(mac);
+    }
     return out;
 }
 
-FrameStatus FrameCodec::decodeFrame(const QByteArray& bytes, Frame* frame, int* consumed) {
-    if (bytes.size() < kFrameHeaderBytes) {
+FrameStatus FrameCodec::decodeFrame(const QByteArray& bytes,
+                                    int offset,
+                                    Frame* frame,
+                                    int* consumed,
+                                    const QByteArray& authSecret) {
+    const int avail = bytes.size() - offset;
+    if (offset < 0 || avail < kFrameHeaderBytes) {
         return kFrameNeedMore;
     }
-    const char* p = bytes.constData();
-    if (readU32(p) != kFrameMagic || readU16(p + 4) != kFrameVersion) {
+    const char* p = bytes.constData() + offset;
+    const bool requireAuth = !authSecret.isEmpty();
+    const quint16 expectedVersion = requireAuth ? kFrameVersionAuth : kFrameVersion;
+    if (readU32(p) != kFrameMagic || readU16(p + 4) != expectedVersion) {
         return kFrameBad;
     }
     const quint8 plane = static_cast<quint8>(p[6]);
@@ -103,16 +128,33 @@ FrameStatus FrameCodec::decodeFrame(const QByteArray& bytes, Frame* frame, int* 
     if (kind == kKindHeartbeat && length != 0) {
         return kFrameBad;
     }
-    const int total = kFrameHeaderBytes + static_cast<int>(length);
-    if (bytes.size() < total) {
+    const int payloadEnd = kFrameHeaderBytes + static_cast<int>(length);
+    const int total = payloadEnd + (requireAuth ? kFrameHmacBytes : 0);
+    if (avail < total) {
         return kFrameNeedMore;
+    }
+    if (requireAuth) {
+        const QByteArray signedPart = QByteArray::fromRawData(p, payloadEnd);
+        const QByteArray expectedMac =
+            QMessageAuthenticationCode::hash(signedPart, authSecret, QCryptographicHash::Sha256);
+        if (expectedMac.size() != kFrameHmacBytes ||
+            !constantTimeEqual(p + payloadEnd, expectedMac.constData(), kFrameHmacBytes)) {
+            return kFrameBad;
+        }
     }
     frame->plane = (plane == 0) ? kNetA : kNetB;
     frame->heartbeat = kind == kKindHeartbeat;
     frame->sequence = readU64(p + 12);
-    frame->body = bytes.mid(kFrameHeaderBytes, static_cast<int>(length));
+    frame->body = bytes.mid(offset + kFrameHeaderBytes, static_cast<int>(length));
     *consumed = total;
     return kFrameOk;
+}
+
+FrameStatus FrameCodec::decodeFrame(const QByteArray& bytes,
+                                    Frame* frame,
+                                    int* consumed,
+                                    const QByteArray& authSecret) {
+    return decodeFrame(bytes, 0, frame, consumed, authSecret);
 }
 
 bool FrameCodec::encodeBody(const Message& message, QByteArray* body) {

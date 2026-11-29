@@ -6,6 +6,7 @@
 #include "arp/wf/wf_config.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QSysInfo>
 
 #include <cstdint>
@@ -90,6 +91,7 @@ bool RtdbControlWriter::write(const wf::ControlOrder &order, qint64 controlStep,
     command.source = order.ticketId != 0 ? rtdb::CommandSourceTicket : rtdb::CommandSourceLocalHmi;
     rtdb::copyUtf8Field(QSysInfo::machineHostName().toUtf8().toStdString(), command.sourceName,
                         sizeof(command.sourceName));
+    command.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
     const rtdb::WriteStatus status = rtdb::RtdbMng::instance().writeCommand(command);
     if (status == rtdb::kOk) {
         return true;

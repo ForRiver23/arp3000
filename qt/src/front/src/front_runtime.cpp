@@ -156,6 +156,9 @@ void FrontRuntime::onBeat()
 {
     pollNodeRole();
     if (m_active) {
+        if (m_sink != nullptr) {
+            m_sink->flushPendingSoe();
+        }
         rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
     }
     pollConfiguration();

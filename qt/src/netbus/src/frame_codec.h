@@ -26,8 +26,11 @@ namespace netbus {
 const int kFrameHeaderBytes = 20;
 // 正文上限。小于 UDP 单包上限，TCP 上沿用同一上限，便于两路行为一致。
 const int kFrameMaxBodyBytes = 60000;
+// 版本 2（HMAC-SHA256 认证帧）在正文末尾附加 32 字节认证码。
+const int kFrameHmacBytes = 32;
 const quint32 kFrameMagic = 0x41524E50u;
 const quint16 kFrameVersion = 1;
+const quint16 kFrameVersionAuth = 2;
 
 struct Frame {
     NetPlane plane;
@@ -53,10 +56,19 @@ public:
     static QByteArray encodeFrame(NetPlane plane,
                                   bool heartbeat,
                                   quint64 sequence,
-                                  const QByteArray& body);
-    // 从字节流头部解出一帧。数据不够返回 kFrameNeedMore，格式错误返回 kFrameBad。
-    // consumed 返回本帧占的总字节数，调用方据此从缓冲里去掉这一帧。
-    static FrameStatus decodeFrame(const QByteArray& bytes, Frame* frame, int* consumed);
+                                  const QByteArray& body,
+                                  const QByteArray& authSecret = QByteArray());
+    // 从字节流指定偏移解出一帧。数据不够返回 kFrameNeedMore，格式或认证错误返回 kFrameBad。
+    // consumed 返回本帧占的总字节数（含认证码），调用方据此推进读偏移。
+    static FrameStatus decodeFrame(const QByteArray& bytes,
+                                   int offset,
+                                   Frame* frame,
+                                   int* consumed,
+                                   const QByteArray& authSecret = QByteArray());
+    static FrameStatus decodeFrame(const QByteArray& bytes,
+                                   Frame* frame,
+                                   int* consumed,
+                                   const QByteArray& authSecret = QByteArray());
     static bool encodeBody(const Message& message, QByteArray* body);
     static bool decodeBody(const QByteArray& body, Message* message);
 };

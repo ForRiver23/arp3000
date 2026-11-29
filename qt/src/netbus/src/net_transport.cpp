@@ -68,6 +68,7 @@ bool NetTransport::openPlane(NetPlane plane, const PlaneAddress& address) {
     }
     bool ok = true;
     for (int bus = 0; bus < 2; ++bus) {
+        m_links[bus][planeSlot]->setAuthSecret(m_authSecret);
         if (!m_links[bus][planeSlot]->open(address)) {
             ok = false;
         }
@@ -76,6 +77,17 @@ bool NetTransport::openPlane(NetPlane plane, const PlaneAddress& address) {
         closePlane(plane);
     }
     return ok;
+}
+
+void NetTransport::setAuthSecret(const QByteArray& secret) {
+    m_authSecret = secret;
+    for (int bus = 0; bus < 2; ++bus) {
+        for (int plane = 0; plane < 2; ++plane) {
+            if (m_links[bus][plane] != 0) {
+                m_links[bus][plane]->setAuthSecret(secret);
+            }
+        }
+    }
 }
 
 void NetTransport::closePlane(NetPlane plane) {
@@ -146,7 +158,8 @@ void NetTransport::onTick() {
             link->retry();
             if (link->outboundUp()) {
                 const NetPlane current = (plane == 0) ? kNetA : kNetB;
-                link->send(FrameCodec::encodeFrame(current, true, 0, QByteArray()), true);
+                link->send(FrameCodec::encodeFrame(current, true, 0, QByteArray(), m_authSecret),
+                           true);
             }
         }
     }

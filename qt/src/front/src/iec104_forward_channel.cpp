@@ -856,6 +856,7 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
     filled.sourceChannel = m_config.hostId;
     rtdb::copyUtf8Field(m_sourceName.toUtf8().toStdString(), filled.sourceName,
                         sizeof(filled.sourceName));
+    filled.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
     if (m_db->writeCommand(filled) != rtdb::kOk) {
         session->confirmCommand(command, false, now, &frames);
         writeFrames(socket, frames);

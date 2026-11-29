@@ -209,10 +209,15 @@ private:
     bool m_stopRequested;
     // 命令队列的只读游标：节点只认 controlStep 为 kNodeCommandStep 的命令。
     rtdb::QueueCursor m_commandCursor;
+    bool m_commandCursorReady;
     // 已经写进段头的节点角色、任期号与最近一次租约刷新时间。
     int m_publishedRole;
     quint32 m_publishedEpoch;
     qint64 m_lastRoleLeaseMs;
+    // 本机断面同步单调纪元及进程级随机仲裁令牌。
+    quint64 m_lastSyncEpoch;
+    quint64 m_localTieNonce;
+    quint64 m_peerTieNonce;
 };
 
 }  // namespace standby

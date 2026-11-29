@@ -562,16 +562,23 @@ void PortChannel::applyModbusRead(const protocol::ModbusMessage& message)
         writePolledDigital(message.signalId, message.coils.at(0) ? 1.0 : 0.0, now);
     } else if (message.role == protocol::RoleAnalog && !message.registers.isEmpty()) {
         pointReadOk(point);
-        // 遥测每轮都写：按无符号 16 位入库，没有比例系数（现状，未改）。
         if (m_sink != nullptr) {
-            m_sink->writeAnalog(message.signalId, static_cast<double>(message.registers.at(0)), 0,
-                                now);
+            const PointBinding* full =
+                findPoint(static_cast<int>(message.slaveAddress), protocol::RoleAnalog,
+                          message.channel);
+            const double raw = static_cast<double>(message.registers.at(0));
+            const double eng = full != nullptr ? applyPointEngineering(*full, raw) : raw;
+            m_sink->writeAnalog(message.signalId, eng, 0, now);
         }
     } else if (message.role == protocol::RolePower && !message.registers.isEmpty()) {
         pointReadOk(point);
         if (m_sink != nullptr) {
-            m_sink->writePower(message.signalId, static_cast<double>(message.registers.at(0)), 0,
-                               now);
+            const PointBinding* full =
+                findPoint(static_cast<int>(message.slaveAddress), protocol::RolePower,
+                          message.channel);
+            const double raw = static_cast<double>(message.registers.at(0));
+            const double eng = full != nullptr ? applyPointEngineering(*full, raw) : raw;
+            m_sink->writePower(message.signalId, eng, 0, now);
         }
     }
 }
@@ -581,24 +588,6 @@ namespace {
 const int kModbusMaxBlockCoils = 2000;
 const int kModbusMaxBlockRegisters = 120;
 const std::int64_t kModbusQualityInvalid = 0x80;
-
-// 按 RTANALOG / RTPOWER 的 SCALE、SCOPE、TIMESPARA、ADDPARA、PTORCT 将原始码换算为工程量
-// （与 scada::engineerFromRaw 口径一致；全 0 时原值返回，不改变未配系数的点）。
-double applyPointEngineering(const PointBinding& pt, double raw)
-{
-    double value = raw;
-    if (pt.analogScale != 0.0 && pt.analogScope != 0.0) {
-        value = raw * pt.analogScale / pt.analogScope;
-    }
-    if (pt.analogTimesPara != 0.0) {
-        value *= pt.analogTimesPara;
-    }
-    value += pt.analogAddPara;
-    if (pt.analogPtOrCt != 0.0) {
-        value *= pt.analogPtOrCt;
-    }
-    return value;
-}
 
 int effectiveModbusFunction(const PortConfig& config, const PointBinding& pt)
 {

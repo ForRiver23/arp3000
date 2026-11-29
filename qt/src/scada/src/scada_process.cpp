@@ -362,7 +362,7 @@ void ScadaProcess::tick()
     const quint32 overflowGen = rtdb::RtdbMng::instance().overflowGeneration();
     if (overflowGen != m_lastOverflowGen) {
         m_lastOverflowGen = overflowGen;
-        adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
+        reconcileOverflowImages();
         syncLimitImages();
     }
     pumpAcks();
@@ -557,6 +557,120 @@ void ScadaProcess::adoptImages(const QVector<qint64> &analogIds,
         if (digital[i].unacked != 0 && !m_unacked.contains(ids[i])) {
             m_unacked.insert(ids[i], 0);
         }
+    }
+}
+
+void ScadaProcess::reconcileOverflowImages()
+{
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    // 1. 遥信溢出补对账：与运行库旧值逐点比对，差异点按断面时标补生 COS、置未确认标志并上送告警。
+    const QVector<qint64> digitalIds = m_runtime.digitalIds();
+    std::vector<std::int64_t> ids(digitalIds.begin(), digitalIds.end());
+    std::vector<rtdb::DigitalValue> digital;
+    std::vector<bool> found;
+    realtime.readYxBatch(ids, &digital, &found);
+    std::vector<rtdb::DigitalValue> updatedDigitals;
+    for (std::size_t i = 0; i < ids.size() && i < found.size(); ++i) {
+        if (!found[i]) {
+            continue;
+        }
+        const qint64 id = ids[i];
+        if (m_manual.recordField(manual_point::Digital, id,
+                                 manualImage(digital[i].REALVALUE, digital[i].STATUS,
+                                             digital[i].CURRENTTIMETAG))) {
+            m_manualDirty = true;
+            continue;
+        }
+        const RtDigital prev = m_runtime.digital(id);
+        const qint64 nextVal = static_cast<qint64>(digital[i].REALVALUE);
+        if (prev.CURRENTTIMETAG != 0 && prev.REALVALUE == nextVal
+            && prev.STATUS == digital[i].STATUS) {
+            continue;
+        }
+        DigitalSample sample;
+        sample.hasValue = true;
+        sample.REALVALUE = nextVal;
+        sample.hasStatus = true;
+        sample.STATUS = digital[i].STATUS;
+        sample.timeMs = digital[i].CURRENTTIMETAG > 0 ? digital[i].CURRENTTIMETAG : now;
+        sample.soe = false;
+        const DigitalUpdateResult result = m_runtime.applyDigital(id, sample);
+        if (!result.found) {
+            continue;
+        }
+        ScadaEvents events;
+        events.cos = result.cos;
+        events.soe = result.soe;
+        const QString suffix = processText("（队列溢出补录）");
+        for (int c = 0; c < events.cos.size(); ++c) {
+            if (!events.cos[c].YXNAME.endsWith(suffix)) {
+                events.cos[c].YXNAME += suffix;
+            }
+            m_unacked.insert(id, events.cos[c].LOCALID);
+        }
+        rtdb::DigitalValue image = digital[i];
+        image.REALVALUE = static_cast<double>(result.row.REALVALUE);
+        image.STATUS = result.row.STATUS;
+        image.CURRENTTIMETAG = sample.timeMs;
+        image.unacked = m_unacked.contains(id) ? 1 : 0;
+        updatedDigitals.push_back(image);
+        if (!events.cos.isEmpty() || !events.soe.isEmpty()) {
+            recordEvents(events);
+        }
+    }
+    if (!updatedDigitals.empty()) {
+        realtime.updateYxImages(updatedDigitals);
+    }
+
+    // 2. 遥测溢出补对账：对变化点重新判越限与恢复，补写 BREAKLIMIT 与越限记录。
+    const QVector<qint64> analogIds = m_runtime.analogIds();
+    ids.assign(analogIds.begin(), analogIds.end());
+    std::vector<rtdb::AnalogValue> analog;
+    found.clear();
+    realtime.readYcBatch(ids, &analog, &found);
+    std::vector<rtdb::AnalogValue> updatedAnalogs;
+    for (std::size_t i = 0; i < ids.size() && i < found.size(); ++i) {
+        if (!found[i]) {
+            continue;
+        }
+        const qint64 id = ids[i];
+        if (m_manual.recordField(manual_point::Analog, id,
+                                 manualImage(analog[i].REALVALUE, analog[i].STATUS,
+                                             analog[i].CURRENTTIMETAG))) {
+            m_manualDirty = true;
+            continue;
+        }
+        const RtAnalog prev = m_runtime.analog(id);
+        if (prev.CURRENTTIMETAG != 0 && prev.REALVALUE == analog[i].REALVALUE
+            && prev.STATUS == analog[i].STATUS && prev.BREAKLIMIT == analog[i].BREAKLIMIT) {
+            continue;
+        }
+        AnalogSample sample;
+        sample.hasValue = true;
+        sample.REALVALUE = analog[i].REALVALUE;
+        sample.hasStatus = true;
+        sample.STATUS = analog[i].STATUS;
+        sample.timeMs = analog[i].CURRENTTIMETAG > 0 ? analog[i].CURRENTTIMETAG : now;
+        const AnalogUpdateResult result = m_runtime.applyAnalog(id, sample);
+        if (!result.found) {
+            continue;
+        }
+        rtdb::AnalogValue image = analog[i];
+        image.REALVALUE = result.row.REALVALUE;
+        image.STATUS = result.row.STATUS;
+        image.CURRENTTIMETAG = sample.timeMs;
+        image.BREAKLIMIT = result.row.BREAKLIMIT;
+        updatedAnalogs.push_back(image);
+        if (!result.limits.isEmpty()) {
+            ScadaEvents events;
+            events.limits = result.limits;
+            recordEvents(events);
+        }
+    }
+    if (!updatedAnalogs.empty()) {
+        realtime.updateYcImages(updatedAnalogs);
     }
 }
 
@@ -1137,8 +1251,46 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     control.sourceName = QString::fromUtf8(
         rtdb::utf8Field(command.sourceName, sizeof(command.sourceName)).c_str());
 
+    const int rawStep = static_cast<int>(command.controlStep);
+    if (rawStep != control_phase::Idle && rawStep != control_phase::Selected
+        && rawStep != control_phase::Executing && rawStep != control_phase::Cancel) {
+        return;
+    }
+
+    // 命令时效校验（布局 17）：拦截因网络滞后、单平面迁移积压或游标回绕重放的过期遥控命令，防止误动作现场开关。
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 maxAgeMs = m_runtime.operTimeoutMs();
+    if (command.CURRENTTIMETAG > 0 && maxAgeMs > 0 && (now - command.CURRENTTIMETAG) > maxAgeMs) {
+        HtOperationLog expired;
+        expired.ok = false;
+        expired.timedOut = true;
+        expired.LOCALID = m_runtime.nextOperationId();
+        expired.CTRLSIGID = command.CTRLSIGNALID;
+        if (m_runtime.hasControl(command.CTRLSIGNALID)) {
+            const RtControl row = m_runtime.control(command.CTRLSIGNALID);
+            expired.CTRLSIGNAME = row.CTRLSIGNALNAME;
+            expired.CTRLTYPE = row.CONTROLTYPE;
+        } else {
+            expired.CTRLTYPE = command.CONTROLTYPE;
+        }
+        expired.OPERTYPE = command.OPERTYPE;
+        expired.OPERVALUE = command.SETTINGVALUE;
+        expired.STARTTIME = now;
+        expired.OPERATORNAME = control.OPERATORNAME;
+        expired.SUPERVISORNAME = control.SUPERVISORNAME;
+        expired.ORIGSTATION = control.sourceName;
+        expired.OPERATIONRESULT = processText("遥控命令已过期，拒绝执行");
+        expired.controlStep = command.controlStep;
+        expired.ticketId = command.ticketId;
+        expired.ticketItem = command.ticketItem;
+        expired.requestId = command.requestId;
+        recordOperation(expired);
+        publishLog(expired, command.controlStep);
+        return;
+    }
+
     HtOperationLog log;
-    switch (static_cast<int>(command.controlStep)) {
+    switch (rawStep) {
     case control_phase::Idle:
         log = m_runtime.directExecute(control);
         break;

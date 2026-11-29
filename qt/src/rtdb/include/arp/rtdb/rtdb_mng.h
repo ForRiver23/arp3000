@@ -224,6 +224,7 @@ enum CommandSource {
 //   sourcePort      调度来的：调度通道挂接的端口 CFGCOMMPORT.PORTID；本站为 0
 //   sourceChannel   调度来的：调度通道 CFGDIAODU.DIAODUID；本站为 0
 //   sourceName      来源名称，UTF-8，同 operatorName 的截断规则：调度来的是通道名（挂接端口的 PORTNAME），本站可以为空
+//   CURRENTTIMETAG  布局 17 起：命令发起时刻（Unix 纪元毫秒）；为 0 时 writeCommand 自动补当前时刻，scada 与转发链路据此拒绝超期/重放命令
 // 写命令时整条先值初始化（CommandValue command = CommandValue();），没用到的字段才都是 0。
 struct CommandValue {
     // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
@@ -246,6 +247,7 @@ struct CommandValue {
     std::int64_t sourcePort;
     std::int64_t sourceChannel;
     char sourceName[64];
+    std::int64_t CURRENTTIMETAG;
 };
 
 // ControlResult::source 的取值：结果队列里有两种记录。

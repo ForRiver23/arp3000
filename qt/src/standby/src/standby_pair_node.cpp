@@ -623,10 +623,17 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_dropInbound(false)
     , m_stopRequested(false)
     , m_commandCursor()
+    , m_commandCursorReady(false)
     , m_publishedRole(-1)
     , m_publishedEpoch(0)
     , m_lastRoleLeaseMs(-kHeartbeatPeriodMs)
+    , m_lastSyncEpoch(0)
+    , m_localTieNonce(0)
+    , m_peerTieNonce(0)
 {
+    while (m_localTieNonce == 0) {
+        m_localTieNonce = QRandomGenerator::global()->generate64();
+    }
 }
 
 PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &arguments)
@@ -734,7 +741,12 @@ bool StandbyPairNode::setupRealtime()
         realtime.publishNodeRole(rtdb::NodeRoleStandby, 0, rtdb::RtdbMng::monotonicNowMs(), true);
         m_publishedRole = rtdb::NodeRoleStandby;
         m_publishedEpoch = 0;
-        m_commandCursor = realtime.cursorAtEnd(rtdb::kQueueCommand);
+        rtdb::WriteStatus cmdSt = rtdb::kNotOpen;
+        const rtdb::QueueCursor cur = realtime.cursorAtEnd(rtdb::kQueueCommand, &cmdSt);
+        if (cmdSt == rtdb::kOk) {
+            m_commandCursor = cur;
+            m_commandCursorReady = true;
+        }
     }
     return ok;
 }
@@ -752,6 +764,7 @@ void StandbyPairNode::setupMachine()
     m_machine.setHeartbeatTimeoutMs(kHeartbeatTimeoutMs);
     m_machine.setStickyMaster(m_options.stickyMaster);
     m_machine.setDeterministicTieBreak(true);
+    m_machine.setTieBreakNonces(m_localTieNonce, m_peerTieNonce);
     m_machine.setRoleChangeConfirmMs(m_options.roleChangeConfirmMs);
     m_machine.setWitnessState(!m_options.witnessEndpoints.isEmpty(), m_witnessReachable);
     m_machine.setSysInfo(dualSys(m_options.masterNodeName, m_options.planeB));
@@ -804,6 +817,15 @@ void StandbyPairNode::handleCommands(qint64 nowMs)
         return;
     }
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    if (!m_commandCursorReady) {
+        rtdb::WriteStatus cmdSt = rtdb::kNotOpen;
+        const rtdb::QueueCursor cur = realtime.cursorAtEnd(rtdb::kQueueCommand, &cmdSt);
+        if (cmdSt != rtdb::kOk) {
+            return;
+        }
+        m_commandCursor = cur;
+        m_commandCursorReady = true;
+    }
     std::vector<rtdb::CommandValue> commands;
     std::uint64_t lost = 0;
     realtime.readCommandSince(&m_commandCursor, &commands, 64, &lost);
@@ -857,16 +879,17 @@ void StandbyPairNode::handleCommands(qint64 nowMs)
 
 void StandbyPairNode::sendHeartbeat()
 {
-    // 心跳带上角色、两张网卡状态、任期号、本机序号与对端序号回执，同时走 UDP + TCP 优先通道。
+    // 心跳带上角色、两张网卡状态、任期号、本机序号、对端序号回执与进程随机仲裁令牌，同时走 UDP + TCP 优先通道。
     m_localHeartbeatSeq += 1;
-    const QString text = QStringLiteral("%1 %2 %3 %4 %5 %6 %7")
+    const QString text = QStringLiteral("%1 %2 %3 %4 %5 %6 %7 %8")
                              .arg(QLatin1String(kHeartbeatTag))
                              .arg(static_cast<int>(m_machine.localRole()))
                              .arg(m_card1)
                              .arg(m_card2)
                              .arg(m_machine.localEpoch())
                              .arg(m_localHeartbeatSeq)
-                             .arg(m_lastPeerHeartbeatSeq);
+                             .arg(m_lastPeerHeartbeatSeq)
+                             .arg(m_localTieNonce);
     const QByteArray wire = text.toLatin1();
     const QString &name = m_options.busName;
     const netbus::NodeEndpoint endpoint = netbus::NodeEndpoint::fieldNamePlaceholder();
@@ -911,6 +934,13 @@ void StandbyPairNode::processHeartbeatPayload(const QByteArray &payload, qint64 
             if (peerAck > m_lastAckedLocalSeq && peerAck <= m_localHeartbeatSeq) {
                 m_lastAckedLocalSeq = peerAck;
                 m_lastBidirectionalAckMs = nowMs;
+            }
+        }
+        if (parts.size() >= 8) {
+            const quint64 peerNonce = parts.at(7).toULongLong();
+            if (peerNonce != 0 && peerNonce != m_peerTieNonce) {
+                m_peerTieNonce = peerNonce;
+                m_machine.setTieBreakNonces(m_localTieNonce, m_peerTieNonce);
             }
         }
         m_machine.setPeerReportedRole(reportedRole, peerEpoch);
@@ -1147,10 +1177,16 @@ void StandbyPairNode::followRole()
     }
     m_syncRole = syncRole;
     if (syncRole == RoleMaster) {
-        quint64 epoch = 0;
-        while (epoch == 0) {
-            epoch = QRandomGenerator::global()->generate64();
+        // 单调递增同步纪元：高 32 位取主备状态机任期号（跨双机翻转严格单调递增），
+        // 低 32 位取毫秒时间低位并保证严格大于本机上一次纪元，使备机可可靠拒收旧纪元迟到帧。
+        const quint64 term = static_cast<quint64>(qMax<quint32>(1u, m_machine.localEpoch()));
+        const quint64 timeLow
+            = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) & 0xFFFFFFFFull;
+        quint64 epoch = (term << 32) | timeLow;
+        if (epoch <= m_lastSyncEpoch) {
+            epoch = m_lastSyncEpoch + 1u;
         }
+        m_lastSyncEpoch = epoch;
         m_sync.becomeMaster(epoch);
     } else {
         m_sync.becomeStandby();
@@ -1307,6 +1343,16 @@ void StandbyPairNode::stopOnSignals()
 
 int StandbyPairNode::run()
 {
+    const QString localTrim = m_options.nodeName.trimmed();
+    const QString peerTrim = m_options.peerName.trimmed();
+    if (!localTrim.isEmpty() && !peerTrim.isEmpty() && localTrim == peerTrim) {
+        std::fprintf(stderr,
+                     "%s: local nodeName and peerName are identical (%s), refusing to start "
+                     "redundant pair\n",
+                     QCoreApplication::applicationName().toUtf8().constData(),
+                     localTrim.toUtf8().constData());
+        return 2;
+    }
     if (!setupRealtime()) {
         std::fprintf(stderr, "%s: cannot create realtime segment\n",
                      QCoreApplication::applicationName().toUtf8().constData());

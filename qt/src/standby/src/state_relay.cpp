@@ -22,6 +22,8 @@ const char kTagHolds = 'H';
 const char kTagResult = 'R';
 const int kReadBatch = 64;
 const int kInjectedMemory = 256;
+const int kMaxRetryQueue = 256;
+const qint64 kDefaultCommandMaxAgeMs = 15000;
 const qint64 kHoldsScanMs = 250;
 const qint64 kHoldsRefreshMs = 5000;
 const quint32 kRelayMagic = 0x53524C31u;
@@ -78,7 +80,7 @@ bool decodeAck(const QByteArray &payload, rtdb::AckValue *out)
     return true;
 }
 
-QByteArray encodeCommand(const rtdb::CommandValue &value)
+QByteArray encodeCommand(const rtdb::CommandValue &value, qint64 relayedMs)
 {
     QByteArray out;
     QDataStream stream(&out, QIODevice::WriteOnly);
@@ -92,13 +94,23 @@ QByteArray encodeCommand(const rtdb::CommandValue &value)
            << static_cast<qint64>(value.ticketId) << static_cast<qint64>(value.ticketItem)
            << static_cast<qint64>(value.requestId) << static_cast<qint64>(value.source)
            << static_cast<qint64>(value.sourcePort) << static_cast<qint64>(value.sourceChannel)
-           << textBytes(value.sourceName, sizeof(value.sourceName));
+           << textBytes(value.sourceName, sizeof(value.sourceName))
+           << static_cast<qint64>(value.CURRENTTIMETAG) << relayedMs;
     return out;
 }
 
-bool decodeCommand(const QByteArray &payload, rtdb::CommandValue *out)
+QByteArray commandSignature(const rtdb::CommandValue &value)
+{
+    // 指纹不包含转发时刻 relayedMs，保证角色翻转防回环匹配一致。
+    return encodeCommand(value, 0);
+}
+
+bool decodeCommand(const QByteArray &payload, rtdb::CommandValue *out, qint64 *relayedMs)
 {
     *out = rtdb::CommandValue();
+    if (relayedMs != nullptr) {
+        *relayedMs = 0;
+    }
     QDataStream in(payload.mid(2));
     in.setVersion(QDataStream::Qt_5_6);
     quint32 magic = 0;
@@ -123,8 +135,16 @@ bool decodeCommand(const QByteArray &payload, rtdb::CommandValue *out)
     qint64 sourceChannel = 0;
     in >> ticketId >> ticketItem >> requestId >> source >> sourcePort >> sourceChannel;
     if (in.status() != QDataStream::Ok
-        || !readField(in, out->sourceName, sizeof(out->sourceName)) || !in.atEnd()) {
+        || !readField(in, out->sourceName, sizeof(out->sourceName))) {
         return false;
+    }
+    qint64 currentTimeTag = 0;
+    qint64 sentMs = 0;
+    if (!in.atEnd()) {
+        in >> currentTimeTag >> sentMs;
+        if (in.status() != QDataStream::Ok || !in.atEnd()) {
+            return false;
+        }
     }
     out->CTRLSIGNALID = ctrlId;
     out->CONTROLTYPE = ctrlType;
@@ -139,6 +159,10 @@ bool decodeCommand(const QByteArray &payload, rtdb::CommandValue *out)
     out->source = source;
     out->sourcePort = sourcePort;
     out->sourceChannel = sourceChannel;
+    out->CURRENTTIMETAG = currentTimeTag;
+    if (relayedMs != nullptr) {
+        *relayedMs = sentMs;
+    }
     return true;
 }
 
@@ -280,6 +304,8 @@ StateRelay::StateRelay()
     , m_holdGeneration(0)
     , m_lastHoldsMs(-kHoldsRefreshMs)
     , m_lastHoldsScanMs(-kHoldsScanMs)
+    , m_commandMaxAgeMs(kDefaultCommandMaxAgeMs)
+    , m_retryQueue()
 {
 }
 
@@ -288,9 +314,21 @@ bool StateRelay::isRelayMessage(const QByteArray &payload)
     return payload.size() >= 2 && payload.at(0) == kPrefix;
 }
 
+void StateRelay::setCommandMaxAgeMs(qint64 maxAgeMs)
+{
+    if (maxAgeMs > 0) {
+        m_commandMaxAgeMs = maxAgeMs;
+    }
+}
+
 const StateRelayStats &StateRelay::stats() const
 {
     return m_stats;
+}
+
+int StateRelay::pendingForwardCount() const
+{
+    return m_retryQueue.size();
 }
 
 bool StateRelay::send(char tag, const QByteArray &body, netbus::NetBus *bus,
@@ -342,14 +380,113 @@ void StateRelay::ensureCursorsReady()
     if (!realtime.isOpen()) {
         return;
     }
-    m_ackCursor = realtime.cursorAtEnd(rtdb::kQueueAck);
-    m_commandCursor = realtime.cursorAtEnd(rtdb::kQueueCommand);
-    m_manualCursor = realtime.cursorAtEnd(rtdb::kQueueManual);
+    rtdb::WriteStatus ackSt = rtdb::kNotOpen;
+    rtdb::WriteStatus cmdSt = rtdb::kNotOpen;
+    rtdb::WriteStatus manSt = rtdb::kNotOpen;
+    const rtdb::QueueCursor ackCur = realtime.cursorAtEnd(rtdb::kQueueAck, &ackSt);
+    const rtdb::QueueCursor cmdCur = realtime.cursorAtEnd(rtdb::kQueueCommand, &cmdSt);
+    const rtdb::QueueCursor manCur = realtime.cursorAtEnd(rtdb::kQueueManual, &manSt);
+    // 加锁超时等错误时 cursorAtEnd 返回 next=0，决不能置就绪，防止从 0 重放整段历史遥控命令。
+    if (ackSt != rtdb::kOk || cmdSt != rtdb::kOk || manSt != rtdb::kOk) {
+        return;
+    }
+    m_ackCursor = ackCur;
+    m_commandCursor = cmdCur;
+    m_manualCursor = manCur;
     m_cursorsReady = true;
+}
+
+void StateRelay::writeLocalRefusal(const rtdb::CommandValue &command, const char *reason,
+                                   bool timedOut)
+{
+    if (command.controlStep == kNodeCommandStep || command.requestId == 0) {
+        return;
+    }
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    if (!realtime.isOpen()) {
+        return;
+    }
+    rtdb::ControlResult refused = rtdb::ControlResult::empty();
+    refused.CTRLSIGNALID = command.CTRLSIGNALID;
+    refused.controlStep = command.controlStep;
+    refused.resultCode = timedOut ? 2 : 1;  // 2=Timeout, 1=Rejected
+    refused.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    refused.source = rtdb::ControlResultSourceScada;
+    refused.ticketId = command.ticketId;
+    refused.ticketItem = command.ticketItem;
+    refused.requestId = command.requestId;
+    rtdb::copyUtf8Field(reason, refused.reason, sizeof(refused.reason));
+    realtime.writeControlResult(refused);
+}
+
+void StateRelay::abortPendingCommands(const char *reason, bool timedOut)
+{
+    QQueue<PendingForward> kept;
+    while (!m_retryQueue.isEmpty()) {
+        const PendingForward item = m_retryQueue.dequeue();
+        if (item.isCommand) {
+            writeLocalRefusal(item.command, reason, timedOut);
+            m_stats.lost += 1;
+        } else {
+            kept.enqueue(item);
+        }
+    }
+    m_retryQueue = kept;
+}
+
+void StateRelay::enqueueRetry(const PendingForward &item)
+{
+    if (m_retryQueue.size() >= kMaxRetryQueue) {
+        m_stats.lost += 1;
+        if (item.isCommand) {
+            writeLocalRefusal(item.command, "备机转发重发队列满，已拒绝", false);
+        }
+        return;
+    }
+    m_retryQueue.enqueue(item);
+}
+
+void StateRelay::drainRetryQueue(qint64 nowMs, netbus::NetBus *bus, const QString &process)
+{
+    const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
+    while (!m_retryQueue.isEmpty()) {
+        PendingForward &head = m_retryQueue.head();
+        if (head.isCommand) {
+            const bool monoExpired = (nowMs - head.enqueuedMs) > m_commandMaxAgeMs;
+            const bool wallExpired = head.command.CURRENTTIMETAG > 0
+                                     && (nowWall - head.command.CURRENTTIMETAG) > m_commandMaxAgeMs;
+            if (monoExpired || wallExpired) {
+                const PendingForward expired = m_retryQueue.dequeue();
+                m_stats.expiredCommands += 1;
+                writeLocalRefusal(expired.command, "备机转发遥控超时失效", true);
+                continue;
+            }
+        }
+        QByteArray wire = head.body;
+        if (head.isCommand) {
+            wire = encodeCommand(head.command, nowWall);
+        }
+        if (!send(head.tag, wire, bus, process)) {
+            break;
+        }
+        const PendingForward sent = m_retryQueue.dequeue();
+        m_stats.retriedForwards += 1;
+        if (sent.tag == kTagAck) {
+            m_stats.acksForwarded += 1;
+        } else if (sent.tag == kTagCommand) {
+            m_stats.commandsForwarded += 1;
+        } else if (sent.tag == kTagManual) {
+            m_stats.manualForwarded += 1;
+        }
+    }
 }
 
 void StateRelay::rejectStandbyCommands()
 {
+    abortPendingCommands("备机与主机同步通道未就绪", false);
+    if (!m_cursorsReady) {
+        return;
+    }
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     if (!realtime.isOpen()) {
         return;
@@ -358,22 +495,8 @@ void StateRelay::rejectStandbyCommands()
     std::vector<rtdb::CommandValue> commands;
     realtime.readCommandSince(&m_commandCursor, &commands, kReadBatch, &lost);
     m_stats.lost += lost;
-    const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
     for (const rtdb::CommandValue &command : commands) {
-        if (command.controlStep == kNodeCommandStep || command.requestId == 0) {
-            continue;
-        }
-        rtdb::ControlResult refused = rtdb::ControlResult::empty();
-        refused.CTRLSIGNALID = command.CTRLSIGNALID;
-        refused.controlStep = command.controlStep;
-        refused.resultCode = 1; // Rejected
-        refused.CURRENTTIMETAG = nowWall;
-        refused.source = rtdb::ControlResultSourceScada;
-        refused.ticketId = command.ticketId;
-        refused.ticketItem = command.ticketItem;
-        refused.requestId = command.requestId;
-        rtdb::copyUtf8Field("备机与主机同步通道未就绪", refused.reason, sizeof(refused.reason));
-        realtime.writeControlResult(refused);
+        writeLocalRefusal(command, "备机与主机同步通道未就绪", false);
     }
 }
 
@@ -389,24 +512,48 @@ void StateRelay::tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbu
         m_wantedHolds.clear();
         m_holdAssembly.reset();
     }
-    if (localPrimary && !wasPrimary && m_cursorsReady) {
-        // 切为主机时跳过旧队列；由未定/断链切回备机时不盲跳队尾，避免吞掉窗口期内备机人机发出的请求。
-        rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-        m_ackCursor = realtime.cursorAtEnd(rtdb::kQueueAck);
-        m_commandCursor = realtime.cursorAtEnd(rtdb::kQueueCommand);
-        m_manualCursor = realtime.cursorAtEnd(rtdb::kQueueManual);
+    if (localPrimary && !wasPrimary) {
+        // 本机升主：若之前备机有未发出的遥控重发项，立即拒掉并清空重发缓冲，由人机在主机重新发起。
+        abortPendingCommands("节点主备角色已切换，请重新操作", false);
+        m_retryQueue.clear();
+        if (m_cursorsReady) {
+            // 切为主机时跳过旧队列；必须核查返回状态，失败则退回未就绪并在下轮重试。
+            rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+            rtdb::WriteStatus ackSt = rtdb::kNotOpen;
+            rtdb::WriteStatus cmdSt = rtdb::kNotOpen;
+            rtdb::WriteStatus manSt = rtdb::kNotOpen;
+            const rtdb::QueueCursor ackCur = realtime.cursorAtEnd(rtdb::kQueueAck, &ackSt);
+            const rtdb::QueueCursor cmdCur = realtime.cursorAtEnd(rtdb::kQueueCommand, &cmdSt);
+            const rtdb::QueueCursor manCur = realtime.cursorAtEnd(rtdb::kQueueManual, &manSt);
+            if (ackSt == rtdb::kOk && cmdSt == rtdb::kOk && manSt == rtdb::kOk) {
+                m_ackCursor = ackCur;
+                m_commandCursor = cmdCur;
+                m_manualCursor = manCur;
+            } else {
+                m_cursorsReady = false;
+            }
+        }
     }
     m_forwarding = forwarding;
-    const bool relaying = rolesResolved && localPrimary;
-    if (relaying && !m_relaying) {
-        // 刚成为主机：只转之后的结论。
-        m_resultCursor = rtdb::RtdbMng::instance().cursorAtEnd(rtdb::kQueueControlResult);
+    const bool wantRelaying = rolesResolved && localPrimary;
+    if (wantRelaying && !m_relaying) {
+        // 刚成为主机：只转之后的结论；cursorAtEnd 失败时下轮重试，不从 0 重放旧结论。
+        rtdb::WriteStatus resSt = rtdb::kNotOpen;
+        const rtdb::QueueCursor resCur
+            = rtdb::RtdbMng::instance().cursorAtEnd(rtdb::kQueueControlResult, &resSt);
+        if (resSt == rtdb::kOk) {
+            m_resultCursor = resCur;
+            m_relaying = true;
+        }
+    } else if (!wantRelaying) {
+        m_relaying = false;
     }
-    m_relaying = relaying;
     if (forwarding) {
-        forward(bus, process);
+        if (m_cursorsReady) {
+            forward(nowMs, bus, process);
+        }
         reconcileHolds(nowMs);
-    } else if (relaying) {
+    } else if (m_relaying) {
         sendHolds(nowMs, bus, process);
         relayResults(bus, process);
     } else if (!localPrimary && rtdb::RtdbMng::instance().nodeRole() == rtdb::NodeRoleStandby) {
@@ -432,8 +579,9 @@ void StateRelay::relayResults(netbus::NetBus *bus, const QString &process)
     }
 }
 
-void StateRelay::forward(netbus::NetBus *bus, const QString &process)
+void StateRelay::forward(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
+    drainRetryQueue(nowMs, bus, process);
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     std::uint64_t lost = 0;
     std::vector<rtdb::AckValue> acks;
@@ -441,18 +589,50 @@ void StateRelay::forward(netbus::NetBus *bus, const QString &process)
     m_stats.lost += lost;
     for (const rtdb::AckValue &ack : acks) {
         const QByteArray bytes = encodeAck(ack);
-        if (!m_injected.contains(bytes) && send(kTagAck, bytes, bus, process)) {
+        if (m_injected.contains(bytes)) {
+            continue;
+        }
+        if (m_retryQueue.isEmpty() && send(kTagAck, bytes, bus, process)) {
             m_stats.acksForwarded += 1;
+        } else {
+            PendingForward item;
+            item.tag = kTagAck;
+            item.body = bytes;
+            item.enqueuedMs = nowMs;
+            enqueueRetry(item);
         }
     }
     std::vector<rtdb::CommandValue> commands;
     realtime.readCommandSince(&m_commandCursor, &commands, kReadBatch, &lost);
     m_stats.lost += lost;
-    for (const rtdb::CommandValue &command : commands) {
-        const QByteArray bytes = encodeCommand(command);
-        if (command.controlStep != kNodeCommandStep && !m_injected.contains(bytes)
-            && send(kTagCommand, bytes, bus, process)) {
+    const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
+    for (rtdb::CommandValue command : commands) {
+        if (command.controlStep == kNodeCommandStep) {
+            continue;
+        }
+        if (command.CURRENTTIMETAG == 0) {
+            command.CURRENTTIMETAG = nowWall;
+        }
+        const QByteArray sig = commandSignature(command);
+        if (m_injected.contains(sig)) {
+            continue;
+        }
+        if ((nowWall - command.CURRENTTIMETAG) > m_commandMaxAgeMs) {
+            m_stats.expiredCommands += 1;
+            writeLocalRefusal(command, "备机转发遥控已过期，拒绝发送", true);
+            continue;
+        }
+        const QByteArray wire = encodeCommand(command, nowWall);
+        if (m_retryQueue.isEmpty() && send(kTagCommand, wire, bus, process)) {
             m_stats.commandsForwarded += 1;
+        } else {
+            PendingForward item;
+            item.tag = kTagCommand;
+            item.body = wire;
+            item.enqueuedMs = nowMs;
+            item.isCommand = true;
+            item.command = command;
+            enqueueRetry(item);
         }
     }
     std::vector<rtdb::ManualCommand> manuals;
@@ -460,8 +640,17 @@ void StateRelay::forward(netbus::NetBus *bus, const QString &process)
     m_stats.lost += lost;
     for (const rtdb::ManualCommand &manual : manuals) {
         const QByteArray bytes = encodeManual(manual);
-        if (!m_injected.contains(bytes) && send(kTagManual, bytes, bus, process)) {
+        if (m_injected.contains(bytes)) {
+            continue;
+        }
+        if (m_retryQueue.isEmpty() && send(kTagManual, bytes, bus, process)) {
             m_stats.manualForwarded += 1;
+        } else {
+            PendingForward item;
+            item.tag = kTagManual;
+            item.body = bytes;
+            item.enqueuedMs = nowMs;
+            enqueueRetry(item);
         }
     }
 }
@@ -538,11 +727,24 @@ void StateRelay::handleMessage(const QByteArray &payload)
         }
     } else if (tag == kTagCommand) {
         rtdb::CommandValue command;
-        if (decodeCommand(payload, &command) && command.controlStep != kNodeCommandStep
-            && acceptCommandRequestId(command.requestId)
-            && realtime.writeCommand(command) == rtdb::kOk) {
-            injected = true;
-            signature = encodeCommand(command);
+        qint64 relayedMs = 0;
+        if (decodeCommand(payload, &command, &relayedMs)
+            && command.controlStep != kNodeCommandStep) {
+            const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
+            const bool cmdExpired = command.CURRENTTIMETAG > 0
+                                    && (nowWall - command.CURRENTTIMETAG) > m_commandMaxAgeMs;
+            const bool relayExpired = relayedMs > 0 && (nowWall - relayedMs) > m_commandMaxAgeMs;
+            if (cmdExpired || relayExpired) {
+                m_stats.expiredCommands += 1;
+                // 主机侧直接回写超时拒绝结论（由 relayResults 经总线带回备机），不注入命令队列。
+                writeLocalRefusal(command, "转发遥控命令已过期，拒绝执行", true);
+                return;
+            }
+            if (acceptCommandRequestId(command.requestId)
+                && realtime.writeCommand(command) == rtdb::kOk) {
+                injected = true;
+                signature = commandSignature(command);
+            }
         }
     } else if (tag == kTagManual) {
         rtdb::ManualCommand manual;

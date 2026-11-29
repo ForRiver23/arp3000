@@ -35,6 +35,7 @@ public:
 
     // 打开某个平面的 TCP 与 UDP 链路。任一条失败时两条都关闭并返回 false。
     bool openPlane(NetPlane plane, const PlaneAddress& address);
+    void setAuthSecret(const QByteArray& secret);
     void closePlane(NetPlane plane);
     void startTimer(int heartbeatMs);
     // 停定时器、关全部套接字。之后不再回调上层。
@@ -56,6 +57,7 @@ private:
     PlaneLink* m_links[2][2];
     QTimer* m_timer;
     bool m_stopped;
+    QByteArray m_authSecret;
 };
 
 }  // namespace netbus

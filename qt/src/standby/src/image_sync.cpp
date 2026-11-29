@@ -101,6 +101,11 @@ public:
     {
     }
 
+    int remaining() const
+    {
+        return m_pos < m_data.size() ? (m_data.size() - m_pos) : 0;
+    }
+
     quint8 u8()
     {
         if (m_pos + 1 > m_data.size()) {
@@ -690,8 +695,13 @@ void ImageSync::onData(const QByteArray &payload, netbus::NetBus *bus, const QSt
     if (!reader.ok()) {
         return;
     }
-    if (epoch != m_peerEpoch) {
-        // 新的主机（重启或切换）：从看到的第一帧接着收，并请求一次全量把之前漏的补齐。
+    if (epoch == 0 || epoch < m_peerEpoch) {
+        // 拒收旧纪元迟到帧：防止双平面滞后或主备翻转后，旧主机的迟到帧清掉 pending 并覆盖新断面。
+        m_stats.duplicateFrames += 1;
+        return;
+    }
+    if (epoch > m_peerEpoch) {
+        // 新的更高纪元主机（重启或切换）：从看到的第一帧接着收，并请求一次全量把之前漏的补齐。
         m_stats.epochsSeen += 1;
         m_peerEpoch = epoch;
         m_pending.clear();
@@ -735,7 +745,12 @@ void ImageSync::drainPending()
 
 void ImageSync::onJump(quint64 epoch, quint64 toSeq)
 {
-    if (epoch != m_peerEpoch) {
+    if (epoch == 0 || epoch < m_peerEpoch) {
+        m_stats.duplicateFrames += 1;
+        return;
+    }
+    if (epoch > m_peerEpoch) {
+        m_stats.epochsSeen += 1;
         m_peerEpoch = epoch;
         m_pending.clear();
         m_haveExpected = false;
@@ -771,11 +786,14 @@ void ImageSync::applyFrame(const QByteArray &payload)
     reader.u64();
     const quint64 seq = reader.u64();
     const int sections = reader.u8();
+    // 每条记录至少占 12 字节（4 个 varint 各 >=1 字节 + 8 字节 double），按剩余字节限制预分配防畸形帧 OOM。
+    const int kMinRecordBytes = 12;
     std::vector<ImageRecord> records;
     for (int s = 0; s < sections && reader.ok(); ++s) {
         const int table = reader.u8();
         const quint64 count = reader.var();
-        if (!reader.ok() || table < 0 || table >= kImageTableCount || count > 1000000u) {
+        const quint64 maxRecords = static_cast<quint64>(reader.remaining() / kMinRecordBytes);
+        if (!reader.ok() || table < 0 || table >= kImageTableCount || count > maxRecords) {
             return;
         }
         records.clear();

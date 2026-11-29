@@ -688,6 +688,100 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
                         standbyDb.close();
                     }
                 }
+                // P2-4 回归：双机主机采样后在周期刷盘尚未到期前降为备机，必须在静默前立刻刷盘，防止内存样本丢失。
+                if (code == 0) {
+                    const QString demoteDbPath =
+                        QDir(tempDir.path()).filePath(QStringLiteral("hisstore_demote.sqlite"));
+                    const QString demoteIniPath =
+                        QDir(tempDir.path()).filePath(QStringLiteral("hisstore_demote.ini"));
+                    QFile demoteIni(demoteIniPath);
+                    if (!demoteIni.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        code = fail(QStringLiteral("无法写入降备刷盘临时配置"));
+                    } else {
+                        demoteIni.write(
+                            QStringLiteral(
+                                "driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                                .arg(driverPath, demoteDbPath)
+                                .toUtf8());
+                        demoteIni.close();
+                        arp::db::Database demoteDb;
+                        int stmts = 0;
+                        if (!demoteDb.loadFromIni(demoteIniPath, &error) || !demoteDb.open(&error)
+                            || !demoteDb.execScript(schemaPath, &stmts, &error)
+                            || !demoteDb.execScript(operateFixture, &stmts, &error)
+                            || !demoteDb.execScript(hisstoreFixture, &stmts, &error)) {
+                            code = fail(QStringLiteral("降备库初始化失败: %1").arg(error));
+                        } else {
+                            demoteDb.close();
+                            arp::rtdb::RtdbMng::instance().publishNodeRole(
+                                arp::rtdb::NodeRoleMaster, 2u,
+                                arp::rtdb::RtdbMng::monotonicNowMs(), true);
+                            QProcess demoteProc;
+                            demoteProc.setProcessChannelMode(QProcess::MergedChannels);
+                            QString demoteProg;
+                            QStringList demoteLaunchArgs;
+                            const QStringList rawDemoteArgs = QStringList()
+                                << QStringLiteral("--instance") << instance
+                                << QStringLiteral("--db-config") << demoteIniPath
+                                << QStringLiteral("--tick-ms") << QStringLiteral("50")
+                                << QStringLiteral("--flush-ms") << QStringLiteral("60000")
+                                << QStringLiteral("--second-flush-ms") << QStringLiteral("60000")
+                                << QStringLiteral("--clock-start-ms")
+                                << QString::number(localMs(2026, 11, 9, 23, 50, 0))
+                                << QStringLiteral("--clock-scale") << QStringLiteral("100")
+                                << QStringLiteral("--redundant")
+                                << QStringLiteral("--run-for-ms") << QStringLiteral("15000");
+                            arp::core::resolveServiceLaunch(hisstoreExe, rawDemoteArgs, &demoteProg,
+                                                            &demoteLaunchArgs);
+                            demoteProc.start(demoteProg, demoteLaunchArgs);
+                            QByteArray readyOut;
+                            QElapsedTimer readyWait;
+                            readyWait.start();
+                            while (!readyOut.contains("ARP_READY") && readyWait.elapsed() < 10000) {
+                                demoteProc.waitForReadyRead(50);
+                                readyOut += demoteProc.readAllStandardOutput();
+                            }
+                            if (!readyOut.contains("ARP_READY")) {
+                                code = fail(QStringLiteral("降备刷盘测试中 arp_hisstore 未就绪"));
+                            } else {
+                                // 保持主机身份采样约 250ms（远小于 60s 刷盘间隔），然后立即切备。
+                                QThread::msleep(250);
+                                arp::rtdb::RtdbMng::instance().publishNodeRole(
+                                    arp::rtdb::NodeRoleStandby, 3u,
+                                    arp::rtdb::RtdbMng::monotonicNowMs(), true);
+                                // 进程仍在运行且周期刷盘未到：轮询验证降备瞬间已落盘。
+                                QElapsedTimer flushWait;
+                                flushWait.start();
+                                qint64 flushedRows = 0;
+                                while (flushWait.elapsed() < 4000) {
+                                    QList<DbRow> rows;
+                                    if (demoteDb.loadFromIni(demoteIniPath, &error)
+                                        && demoteDb.open(&error)) {
+                                        if (demoteDb.queryRows(
+                                                QStringLiteral(
+                                                    "SELECT COUNT(*) FROM \"HTDAYSTORE_DATA\""),
+                                                QList<DbParam>(), &rows, &error)
+                                            && !rows.isEmpty() && !rows.first().isEmpty()) {
+                                            flushedRows = rows.first().first().toInteger(0);
+                                        }
+                                        demoteDb.close();
+                                    }
+                                    if (flushedRows >= 4) {
+                                        break;
+                                    }
+                                    QThread::msleep(50);
+                                }
+                                if (flushedRows < 4) {
+                                    code = fail(QStringLiteral(
+                                        "主机降备前未立即刷盘，当前 HTDAYSTORE_DATA 行数=%1")
+                                                    .arg(flushedRows));
+                                }
+                            }
+                            demoteProc.kill();
+                            demoteProc.waitForFinished(3000);
+                        }
+                    }
+                }
             }
         }
         db.close();

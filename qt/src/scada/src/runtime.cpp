@@ -1552,6 +1552,11 @@ void ScadaRuntime::setOperTimeoutOverrideMs(qint64 ms)
     d_->operTimeoutOverrideMs = ms;
 }
 
+qint64 ScadaRuntime::operTimeoutMs() const
+{
+    return d_->operTimeoutMs();
+}
+
 void ScadaRuntime::setDigital(const RtDigital& row)
 {
     d_->setDigital(row);

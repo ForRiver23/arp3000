@@ -544,7 +544,8 @@ void Iec104PortChannel::writeCounter(quint16 commonAddress, const protocol::Iec1
     }
     // BCR 第 5 字节：IV 0x80、CA 0x40（计数器调整过）、CY 0x20（溢出）作品质，低 5 位是顺序号。
     const std::int64_t status = object.infoByte & kBcrQualityMask;
-    sink()->writePower(point->signalId, static_cast<double>(object.counterValue), status, timeMs);
+    const double eng = applyPointEngineering(*point, static_cast<double>(object.counterValue));
+    sink()->writePower(point->signalId, eng, status, timeMs);
 }
 
 void Iec104PortChannel::writeBitstring(quint16 commonAddress, const protocol::Iec104Object& object,
@@ -555,7 +556,9 @@ void Iec104PortChannel::writeBitstring(quint16 commonAddress, const protocol::Ie
     if (const PointBinding* analog =
             findPoint(static_cast<int>(commonAddress), protocol::RoleAnalog,
                       static_cast<int>(object.pointId))) {
-        sink()->writeAnalog(analog->signalId, static_cast<double>(bits), status, timeMs);
+        sink()->writeAnalog(analog->signalId,
+                            applyPointEngineering(*analog, static_cast<double>(bits)), status,
+                            timeMs);
     }
     if (const PointBinding* digital =
             findPoint(static_cast<int>(commonAddress), protocol::RoleDigital,
@@ -573,8 +576,12 @@ void Iec104PortChannel::writeAnalog(quint16 commonAddress, int typeId,
     if (point == nullptr) {
         return;
     }
-    const double value = object.hasReal ? static_cast<double>(object.realValue)
-                                        : static_cast<double>(object.integerValue);
+    // 归一化值（M_ME_NA_1/TD_1/ND_1）与标度化值均保留规约原始码，统一由 applyPointEngineering
+    // 按 RTANALOG.SCALE/SCOPE/TIMESPARA/ADDPARA/PTORCT 换算（如满码 32768 或 4096 配在 SCOPE）；
+    // 系数全为 0 时原值入库，与 scada::engineerFromRaw 及 Modbus/103/61850/CAN 口径一致。
+    const double raw = object.hasReal ? static_cast<double>(object.realValue)
+                                      : static_cast<double>(object.integerValue);
+    const double value = applyPointEngineering(*point, raw);
     // M_ME_ND_1 没有品质字节，按有效处理。
     const std::int64_t status =
         typeId == protocol::M_ME_ND_1 ? 0 : (object.infoByte & kQdsQualityMask);

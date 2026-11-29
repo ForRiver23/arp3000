@@ -42,6 +42,7 @@ public:
 
     // 打开：TCP 开始监听并发起出站连接，UDP 绑定本端地址。任一步失败返回 false 且不保留套接字。
     bool open(const PlaneAddress& address);
+    void setAuthSecret(const QByteArray& secret);
     // 关闭全部套接字，不向上层报告。上层自己判定故障。
     void close();
     bool isOpen() const;
@@ -75,8 +76,16 @@ private:
     QElapsedTimer m_connectClock;
     bool m_stalled;
     QElapsedTimer m_stallClock;
-    // 入站连接及其尚未拼完整的字节。
-    QHash<QTcpSocket*, QByteArray> m_inbound;
+    struct InboundBuffer {
+        QByteArray data;
+        int offset;
+
+        InboundBuffer() : offset(0) {}
+    };
+
+    // 入站连接及其尚未拼完整的字节（按读偏移推进，避免逐帧 remove(0) 导致 O(n^2) 搬移）。
+    QHash<QTcpSocket*, InboundBuffer> m_inbound;
+    QByteArray m_authSecret;
 };
 
 }  // namespace netbus

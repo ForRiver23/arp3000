@@ -30,6 +30,7 @@ public:
     SysInfo sysInfo() const;
     // 小于 0 时使用 SYSINFOTABLE.OPERTIMEOUT（秒）换算成毫秒。
     void setOperTimeoutOverrideMs(qint64 ms);
+    qint64 operTimeoutMs() const;
     // 启动时从 HTLOCALID 与各事件表的最大序号装入上次用到的值，新事件从它往后编号，
     // 避免重启后与已有行的主键 (LOCALID, REMOTEID) 冲突。
     void setSequences(qint64 lastCos, qint64 lastSoe, qint64 lastLimit, qint64 lastOper);

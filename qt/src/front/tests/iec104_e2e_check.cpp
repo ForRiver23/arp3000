@@ -643,6 +643,25 @@ bool runCheck()
         p2.deviceAddress = 2;
         p2.signalId = 9102;
         multiCfg.points.append(p2);
+        // P1-4 回归：IEC 104 遥测统一工程量换算（归一化按满码 SCOPE 换算，短浮点按变比/偏移换算）。
+        arp::front::PointBinding a1;
+        a1.role = arp::protocol::RoleAnalog;
+        a1.pointId = 3001;
+        a1.deviceAddress = 1;
+        a1.signalId = 9301;
+        a1.analogScale = 120.0;
+        a1.analogScope = 32768.0;
+        a1.analogPtOrCt = 10.0;
+        multiCfg.points.append(a1);
+        arp::front::PointBinding a2;
+        a2.role = arp::protocol::RoleAnalog;
+        a2.pointId = 3002;
+        a2.deviceAddress = 1;
+        a2.signalId = 9302;
+        a2.analogTimesPara = 2.0;
+        a2.analogAddPara = 1.0;
+        a2.analogPtOrCt = 5.0;
+        multiCfg.points.append(a2);
 
         arp::front::ControlBinding c1;
         c1.ctrlSignalId = 9201;
@@ -701,6 +720,30 @@ bool runCheck()
                                          == arp::protocol::SessionOk) {
                                          gwSide.write(reply);
                                      }
+                                     if (apdu.commonAddress == 1) {
+                                         arp::protocol::Iec104Object normObj;
+                                         normObj.pointId = 3001;
+                                         normObj.hasInteger = true;
+                                         normObj.integerValue = 16384;
+                                         normObj.infoByte = 0;
+                                         QByteArray normReply;
+                                         if (gw.encodeObjectAt(1, arp::protocol::M_ME_NA_1, 20,
+                                                               normObj, now, &normReply)
+                                             == arp::protocol::SessionOk) {
+                                             gwSide.write(normReply);
+                                         }
+                                         arp::protocol::Iec104Object fltObj;
+                                         fltObj.pointId = 3002;
+                                         fltObj.hasReal = true;
+                                         fltObj.realValue = 10.0f;
+                                         fltObj.infoByte = 0;
+                                         QByteArray fltReply;
+                                         if (gw.encodeObjectAt(1, arp::protocol::M_ME_NC_1, 20,
+                                                               fltObj, now, &fltReply)
+                                             == arp::protocol::SessionOk) {
+                                             gwSide.write(fltReply);
+                                         }
+                                     }
                                  } else if (apdu.typeId == arp::protocol::C_SC_NA_1
                                             && apdu.cot == 6) {
                                      seenCtrlCa = apdu.commonAddress;
@@ -742,9 +785,13 @@ bool runCheck()
             [&]() {
                 arp::rtdb::DigitalValue d1 = arp::rtdb::DigitalValue::empty();
                 arp::rtdb::DigitalValue d2 = arp::rtdb::DigitalValue::empty();
+                arp::rtdb::AnalogValue eng1 = arp::rtdb::AnalogValue::empty();
+                arp::rtdb::AnalogValue eng2 = arp::rtdb::AnalogValue::empty();
                 return giCas.contains(1) && giCas.contains(2) && db.readYx(9101, &d1)
                        && db.readYx(9102, &d2) && d1.STATUS == 0 && d2.STATUS == 0
-                       && d1.REALVALUE == 1.0 && d2.REALVALUE == 0.0;
+                       && d1.REALVALUE == 1.0 && d2.REALVALUE == 0.0
+                       && db.readYc(9301, &eng1) && std::fabs(eng1.REALVALUE - 600.0) < 1e-4
+                       && db.readYc(9302, &eng2) && std::fabs(eng2.REALVALUE - 105.0) < 1e-4;
             },
             kWaitMs);
         if (!multiOk) {
