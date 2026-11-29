@@ -395,6 +395,131 @@ void checkCompositeAndNs3000Translator(test::Checks &checks, const WfConfig &con
                   QStringLiteral("未闭合括号表达式被翻译器安全拒绝"));
 }
 
+void checkLoadSwitchAndFuseTopology(test::Checks &checks, const WfConfig &config) {
+    checks.section(QStringLiteral("负荷开关与熔断器拓扑防误（带负荷开断、防带接地合闸、熔断隔离）"));
+
+    // 10kV 箱变典型进线：电源A(1) - 负荷开关LBS(201, yx 6001) - 节点(2) - 熔断器FU(202, yx 6002) - 负荷(3)；
+    // 接地刀闸 QE(203, yx 6003) 接节点(2)-大地(99)；另有独立电源B(4) 经负荷开关 LBS_Tie(204, yx 6004) 接节点(2)。
+    TopologyGraph g;
+    TopoNode srcA;
+    srcA.nodeId = 1;
+    srcA.name = QStringLiteral("10kV进线A");
+    srcA.kind = TopoNodeKind::Source;
+    srcA.alwaysEnergized = true;
+    g.addNode(srcA);
+
+    TopoNode mid;
+    mid.nodeId = 2;
+    mid.name = QStringLiteral("箱变高压节点");
+    mid.kind = TopoNodeKind::Bus;
+    g.addNode(mid);
+
+    TopoNode load;
+    load.nodeId = 3;
+    load.name = QStringLiteral("箱变负荷");
+    load.kind = TopoNodeKind::Load;
+    g.addNode(load);
+
+    TopoNode srcB;
+    srcB.nodeId = 4;
+    srcB.name = QStringLiteral("10kV备用电源B");
+    srcB.kind = TopoNodeKind::Source;
+    srcB.alwaysEnergized = true;
+    g.addNode(srcB);
+
+    TopoNode earth;
+    earth.nodeId = 99;
+    earth.name = QStringLiteral("大地");
+    earth.kind = TopoNodeKind::Ground;
+    g.addNode(earth);
+
+    TopoEdge lbs;
+    lbs.edgeId = 201;
+    lbs.equipId = 9201;
+    lbs.name = QStringLiteral("负荷开关LBS1");
+    lbs.kind = TopoEdgeKind::LoadSwitch;
+    lbs.nodeA = 1;
+    lbs.nodeB = 2;
+    lbs.stateYxId = 6001;
+    g.addEdge(lbs);
+
+    TopoEdge fuse;
+    fuse.edgeId = 202;
+    fuse.equipId = 9202;
+    fuse.name = QStringLiteral("高压熔断器FU1");
+    fuse.kind = TopoEdgeKind::Fuse;
+    fuse.nodeA = 2;
+    fuse.nodeB = 3;
+    fuse.stateYxId = 6002;
+    g.addEdge(fuse);
+
+    TopoEdge qe;
+    qe.edgeId = 203;
+    qe.equipId = 9203;
+    qe.name = QStringLiteral("地刀QE");
+    qe.kind = TopoEdgeKind::GroundSwitch;
+    qe.nodeA = 2;
+    qe.nodeB = 99;
+    qe.stateYxId = 6003;
+    g.addEdge(qe);
+
+    TopoEdge lbsTie;
+    lbsTie.edgeId = 204;
+    lbsTie.equipId = 9204;
+    lbsTie.name = QStringLiteral("联络负荷开关LBS2");
+    lbsTie.kind = TopoEdgeKind::LoadSwitch;
+    lbsTie.nodeA = 4;
+    lbsTie.nodeB = 2;
+    lbsTie.stateYxId = 6004;
+    g.addEdge(lbsTie);
+
+    TopologyChecker checker(&config, &g);
+    SimulatedStateView view;
+    view.setDigital(6001, 1);  // LBS1 合
+    view.setDigital(6002, 1);  // FU1 完好
+    view.setDigital(6003, 0);  // QE 分
+    view.setDigital(6004, 0);  // LBS2 分
+
+    // 1. 负荷开关允许直接带负荷分闸
+    OperationRequest openLbs;
+    openLbs.EQUIPID = 9201;
+    openLbs.OPERTYPE = kOperTypeOpen;
+    CheckResult r = runChecker(&checker, openLbs, view);
+    checks.expect(r.allowed, QStringLiteral("负荷开关允许正常带负荷分闸"));
+
+    // 2. 跌落式熔断器严禁带负荷拉闸
+    OperationRequest openFuse;
+    openFuse.EQUIPID = 9202;
+    openFuse.OPERTYPE = kOperTypeOpen;
+    r = runChecker(&checker, openFuse, view);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("防带负荷拉熔断器")),
+                  QStringLiteral("跌落式熔断器带负荷拉闸被拒：") + r.message);
+
+    // 3. 熔断器熔断（遥信 0）后隔离下游带电
+    view.setDigital(6002, 0);
+    const TopoState blown = g.evaluate(view);
+    checks.expect(blown.nodeEnergized.value(2) && !blown.nodeEnergized.value(3),
+                  QStringLiteral("熔断器熔断后下游负荷节点失电隔离"));
+
+    // 4. 联络负荷开关严禁非同期合环并列两个独立带电电源
+    OperationRequest closeLbsTie;
+    closeLbsTie.EQUIPID = 9204;
+    closeLbsTie.OPERTYPE = kOperTypeClose;
+    r = runChecker(&checker, closeLbsTie, view);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("合环或并列")),
+                  QStringLiteral("禁止用负荷开关直接合环并列两独立电源：") + r.message);
+
+    // 5. 地刀合位时负荷开关严禁带接地合闸
+    view.setDigital(6001, 0);
+    view.setDigital(6003, 1);
+    OperationRequest closeLbs;
+    closeLbs.EQUIPID = 9201;
+    closeLbs.OPERTYPE = kOperTypeClose;
+    r = runChecker(&checker, closeLbs, view);
+    checks.expect(!r.allowed && r.message.contains(QStringLiteral("防带接地线")),
+                  QStringLiteral("地刀合位时拒绝负荷开关合闸：") + r.message);
+}
+
 int run(const QStringList &args) {
     test::Checks checks(kProgram);
     QTemporaryDir dir;
@@ -412,6 +537,7 @@ int run(const QStringList &args) {
     WfConfig config(tables);
     checkTopologyCoreRules(checks, config);
     checkCompositeAndNs3000Translator(checks, config);
+    checkLoadSwitchAndFuseTopology(checks, config);
     return checks.finish();
 }
 

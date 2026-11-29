@@ -122,7 +122,8 @@ TopoState TopologyGraph::evaluate(const StateView &view,
     for (int i = 0; i < m_edges.size(); ++i) {
         const TopoEdge &edge = m_edges.at(i);
         if (edge.normallyClosed || edge.kind == TopoEdgeKind::Transformer ||
-            edge.kind == TopoEdgeKind::Wire) {
+            edge.kind == TopoEdgeKind::Wire ||
+            (edge.kind == TopoEdgeKind::Fuse && edge.stateYxId <= 0)) {
             state.edgeClosed.insert(edge.edgeId, true);
             state.edgeUnknown.insert(edge.edgeId, false);
             continue;
@@ -271,7 +272,8 @@ bool TopologyGraph::reachesLoadOrClosedBreaker(qint64 startNode, qint64 ignoreEd
                 edge.kind == TopoEdgeKind::GroundSwitch) {
                 continue;
             }
-            if (edge.kind == TopoEdgeKind::Breaker || edge.kind == TopoEdgeKind::Transformer) {
+            if (edge.kind == TopoEdgeKind::Breaker || edge.kind == TopoEdgeKind::LoadSwitch ||
+                edge.kind == TopoEdgeKind::Transformer) {
                 return true;
             }
             const qint64 nxt = otherEnd(edge, cur);

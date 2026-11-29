@@ -141,9 +141,10 @@ CheckResult TopologyChecker::checkNow(const OperationRequest &original,
         return result;
     }
 
-    // 3. 断路器与隔离开关合闸：严禁带接地线/接地刀闸合闸（第 4 防）。
-    if (closing && (target->kind == TopoEdgeKind::Breaker ||
-                    target->kind == TopoEdgeKind::Disconnector)) {
+    // 3. 断路器、负荷开关、隔离开关与熔断器合闸：严禁带接地线/接地刀闸合闸（第 4 防）。
+    if (closing &&
+        (target->kind == TopoEdgeKind::Breaker || target->kind == TopoEdgeKind::LoadSwitch ||
+         target->kind == TopoEdgeKind::Disconnector || target->kind == TopoEdgeKind::Fuse)) {
         const bool groundA =
             m_graph->sideIsGrounded(target->nodeA, target->edgeId, state, groundedEquips);
         const bool groundB =
@@ -159,8 +160,28 @@ CheckResult TopologyChecker::checkNow(const OperationRequest &original,
         }
     }
 
-    // 4. 隔离开关（刀闸）：严禁带负荷拉、合（第 2 防），精准放行双母线/旁路等电位旁通。
-    if (target->kind == TopoEdgeKind::Disconnector && (opening || closing)) {
+    // 4. 负荷开关合闸：允许开断正常负荷电流，但无等电位旁通时严禁非同期合环并列两个独立电源。
+    if (target->kind == TopoEdgeKind::LoadSwitch && closing) {
+        const bool equipotential =
+            m_graph->hasAlternateClosedPath(target->nodeA, target->nodeB, target->edgeId, state);
+        if (!equipotential) {
+            const bool srcA = m_graph->reachesLiveSource(target->nodeA, target->edgeId, state, view);
+            const bool srcB = m_graph->reachesLiveSource(target->nodeB, target->edgeId, state, view);
+            if (srcA && srcB) {
+                result.allowed = false;
+                result.wfResult = WfResultRejected;
+                result.message = tr("拓扑防误不通过：禁止用负荷开关 %1 合环或并列两个独立电源")
+                                     .arg(edgeLabel(*target));
+                result.cause = result.message;
+                return result;
+            }
+        }
+    }
+
+    // 5. 隔离开关（刀闸）与跌落式熔断器：严禁带负荷拉、合（第 2 防），精准放行双母线/旁路等电位旁通。
+    if ((target->kind == TopoEdgeKind::Disconnector || target->kind == TopoEdgeKind::Fuse) &&
+        (opening || closing)) {
+        const bool isFuse = (target->kind == TopoEdgeKind::Fuse);
         const bool equipotential =
             m_graph->hasAlternateClosedPath(target->nodeA, target->nodeB, target->edgeId, state);
         if (!equipotential) {
@@ -171,9 +192,13 @@ CheckResult TopologyChecker::checkNow(const OperationRequest &original,
                     result.allowed = false;
                     result.wfResult = WfResultRejected;
                     result.message =
-                        tr("拓扑防误不通过：防带负荷拉隔离开关（%1 监测到负荷电流 %2 A）")
-                            .arg(edgeLabel(*target))
-                            .arg(QString::number(yc.value, 'f', 2));
+                        isFuse
+                            ? tr("拓扑防误不通过：防带负荷拉熔断器（%1 监测到负荷电流 %2 A）")
+                                  .arg(edgeLabel(*target))
+                                  .arg(QString::number(yc.value, 'f', 2))
+                            : tr("拓扑防误不通过：防带负荷拉隔离开关（%1 监测到负荷电流 %2 A）")
+                                  .arg(edgeLabel(*target))
+                                  .arg(QString::number(yc.value, 'f', 2));
                     result.cause = result.message;
                     return result;
                 }
@@ -186,20 +211,32 @@ CheckResult TopologyChecker::checkNow(const OperationRequest &original,
             if (closing && srcA && srcB) {
                 result.allowed = false;
                 result.wfResult = WfResultRejected;
-                result.message = tr("拓扑防误不通过：禁止用隔离开关 %1 合环或并列两个独立电源")
-                                     .arg(edgeLabel(*target));
+                result.message =
+                    isFuse ? tr("拓扑防误不通过：禁止用熔断器 %1 合环或并列两个独立电源")
+                                 .arg(edgeLabel(*target))
+                           : tr("拓扑防误不通过：禁止用隔离开关 %1 合环或并列两个独立电源")
+                                 .arg(edgeLabel(*target));
                 result.cause = result.message;
                 return result;
             }
             if ((srcA && loadB) || (srcB && loadA)) {
                 result.allowed = false;
                 result.wfResult = WfResultRejected;
-                result.message =
-                    opening
-                        ? tr("拓扑防误不通过：防带负荷拉隔离开关（%1 串联断路器或负荷未断开）")
-                              .arg(edgeLabel(*target))
-                        : tr("拓扑防误不通过：防带负荷合隔离开关（%1 负荷侧断路器未断开）")
-                              .arg(edgeLabel(*target));
+                if (isFuse) {
+                    result.message =
+                        opening
+                            ? tr("拓扑防误不通过：防带负荷拉熔断器（%1 负荷侧未断开）")
+                                  .arg(edgeLabel(*target))
+                            : tr("拓扑防误不通过：防带负荷合熔断器（%1 负荷侧未断开）")
+                                  .arg(edgeLabel(*target));
+                } else {
+                    result.message =
+                        opening
+                            ? tr("拓扑防误不通过：防带负荷拉隔离开关（%1 串联断路器或负荷未断开）")
+                                  .arg(edgeLabel(*target))
+                            : tr("拓扑防误不通过：防带负荷合隔离开关（%1 负荷侧断路器未断开）")
+                                  .arg(edgeLabel(*target));
+                }
                 result.cause = result.message;
                 return result;
             }

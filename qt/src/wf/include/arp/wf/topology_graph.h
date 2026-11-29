@@ -25,7 +25,9 @@ enum class TopoNodeKind {
 // 一次电气拓扑支路种类。
 enum class TopoEdgeKind {
     Breaker,       // 断路器（可切断负荷电流）
+    LoadSwitch,    // 负荷开关（可开断正常负荷电流；合闸仍严禁带接地或非同期并列）
     Disconnector,  // 隔离开关/刀闸（严禁带负荷拉合，等电位旁通除外）
+    Fuse,          // 熔断器（无遥信时默认完好导通；有遥信时 0 表示熔断隔离下游；跌落式严禁带负荷拉合）
     GroundSwitch,  // 接地刀闸（严禁带电合闸；合位引入接地岛）
     Transformer,   // 变压器/电抗器/常通支路（双向传导带电与负荷）
     Wire           // 导线/母联桥接常通支路
