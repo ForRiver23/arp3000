@@ -54,6 +54,13 @@ public:
     RtControl control(qint64 CTRLSIGNALID) const;
     QVector<qint64> controlIds() const;
 
+    // 挂牌硬闭锁与间隔五防闭锁所需的配置与在线挂牌快照（来自 CFGBAY / CFGEQUIP / CFGSIGNMODEL / HISSIGNDATA）。
+    // 挂牌硬闭锁对本站人机、操作票与远方调度 IEC 104 遥控均强制生效，不受 WFLOCK/ISWFEXIST/NEEDWFCHECK 旁路。
+    void setBays(const QVector<CfgBay>& bays);
+    void setEquips(const QVector<CfgEquip>& equips);
+    void setSignModels(const QVector<CfgSignModel>& models);
+    void setActiveSigns(const QVector<ActiveSign>& signs);
+
     // 在线改了配置（改库）后重装用：配置列换成新的，运行中的状态（值、品质、越限状态、时标、防抖与告警
     // 延迟、遥控会话）留着，不当成新点重来，免得重装后出假的变位、越限或丢掉进行中的遥控。
     // 点原来没有时同 setAnalog、setDigital、setControl。遥测的限值改了，当前值马上按新限值判一次，

@@ -1,6 +1,7 @@
 #include "arp/wf/wf_convention.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 
 namespace arp {
 namespace wf {
@@ -63,6 +64,33 @@ QString serialDeviceNameOf(qint64 comNo) {
 #else
     return QStringLiteral("ttyS%1").arg(comNo > 0 ? comNo - 1 : 0);
 #endif
+}
+
+bool signBansOperation(qint64 BANTYPE, qint64 OPERTYPE) {
+    if (BANTYPE == kSignBanNone) {
+        return false;
+    }
+    if (BANTYPE == kSignBanClose) {
+        return OPERTYPE == kOperTypeClose;
+    }
+    if (BANTYPE == kSignBanOpen) {
+        return OPERTYPE == kOperTypeOpen;
+    }
+    // kSignBanAll(3) 或任何未识别的非零禁控值：从严一律禁止。
+    return true;
+}
+
+QString signBanText(qint64 BANTYPE) {
+    if (BANTYPE == kSignBanNone) {
+        return QCoreApplication::translate("arp::wf", "提示");
+    }
+    if (BANTYPE == kSignBanClose) {
+        return QCoreApplication::translate("arp::wf", "禁止合闸");
+    }
+    if (BANTYPE == kSignBanOpen) {
+        return QCoreApplication::translate("arp::wf", "禁止分闸");
+    }
+    return QCoreApplication::translate("arp::wf", "禁止操作");
 }
 
 QString fitUtf8(const QString &text, int maxBytes) {

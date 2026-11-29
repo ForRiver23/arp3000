@@ -46,6 +46,11 @@ public:
     {
         return QStringList();
     }
+    // 数据库配置文件路径（供调度遥控在受理前实时刷新在线挂牌）；非库来源返回空串。
+    virtual QString databaseIniPath() const
+    {
+        return QString();
+    }
 };
 
 }  // namespace front

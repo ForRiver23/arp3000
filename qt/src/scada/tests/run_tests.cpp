@@ -1131,6 +1131,190 @@ void testDirectExecute()
     CHECK(runtime.controlPhase(77) == control_phase::Idle);
 }
 
+// 挂牌硬闭锁（含远方调度 IEC 104 遥控、直控、选择后挂牌再执行、多牌叠加、设备/间隔/厂站范围）与间隔五防闭锁。
+void testSafetySignAndBayLock()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setNowMs(1000);
+    // 故意把 ISWFEXIST=0、WFLOCK=0、REMOTELOCALLOCK=0，验证挂牌硬闭锁绝对不可旁路！
+    SysInfo sys = openGate();
+    sys.ISWFEXIST = 0;
+    sys.WFLOCK = 0;
+    sys.REMOTELOCALLOCK = 0;
+    runtime.setSysInfo(sys);
+
+    CfgBay bay1;
+    bay1.BAYID = 1;
+    bay1.SITEID = 1;
+    bay1.BAYNAME = zh("1号主变间隔");
+    bay1.BAYWFLOCKYXID = 301;
+    CfgBay bay2;
+    bay2.BAYID = 2;
+    bay2.SITEID = 1;
+    bay2.BAYNAME = zh("2号线路间隔");
+    bay2.BAYWFLOCKYXID = -1;
+    runtime.setBays(QVector<CfgBay>() << bay1 << bay2);
+
+    CfgEquip eq1;
+    eq1.EQUIPID = 101;
+    eq1.BAYID = 1;
+    eq1.EQUIPNAME = zh("101断路器");
+    CfgEquip eq2;
+    eq2.EQUIPID = 102;
+    eq2.BAYID = 1;
+    eq2.EQUIPNAME = zh("102隔离开关");
+    CfgEquip eq3;
+    eq3.EQUIPID = 201;
+    eq3.BAYID = 2;
+    eq3.EQUIPNAME = zh("201断路器");
+    runtime.setEquips(QVector<CfgEquip>() << eq1 << eq2 << eq3);
+
+    RtControl c1;
+    c1.CTRLSIGNALID = 801;
+    c1.CTRLSIGNALNAME = zh("101遥控");
+    c1.SITEID = 1;
+    c1.BAYID = 1;
+    c1.EQUIPID = 101;
+    c1.NEEDWFCHECK = 0;
+    c1.WFINVALIDYK = 1;
+    runtime.setControl(c1);
+
+    RtControl c2 = c1;
+    c2.CTRLSIGNALID = 802;
+    c2.CTRLSIGNALNAME = zh("102遥控");
+    c2.EQUIPID = 102;
+    c2.NEEDWFCHECK = 1;
+    runtime.setControl(c2);
+
+    RtControl c3 = c1;
+    c3.CTRLSIGNALID = 803;
+    c3.CTRLSIGNALNAME = zh("201遥控");
+    c3.BAYID = 2;
+    c3.EQUIPID = 201;
+    runtime.setControl(c3);
+
+    CfgSignModel mClose;
+    mClose.SIGNID = 1;
+    mClose.SIGNNAME = zh("禁止合闸，有人工作");
+    mClose.BANOBJECT = sign_ban_object::Equip;
+    mClose.BANTYPE = sign_ban_type::Close;
+    CfgSignModel mLine;
+    mLine.SIGNID = 2;
+    mLine.SIGNNAME = zh("禁止合闸，线路有人工作");
+    mLine.BANOBJECT = sign_ban_object::Equip;
+    mLine.BANTYPE = sign_ban_type::Close;
+    CfgSignModel mInfo;
+    mInfo.SIGNID = 3;
+    mInfo.SIGNNAME = zh("在此工作");
+    mInfo.BANOBJECT = sign_ban_object::Equip;
+    mInfo.BANTYPE = sign_ban_type::None;
+    CfgSignModel mBay;
+    mBay.SIGNID = 4;
+    mBay.SIGNNAME = zh("本间隔检修禁止操作");
+    mBay.BANOBJECT = sign_ban_object::Bay;
+    mBay.BANTYPE = sign_ban_type::All;
+    runtime.setSignModels(QVector<CfgSignModel>() << mClose << mLine << mInfo << mBay);
+
+    // 1. 叠加两块禁合牌 + 一块提示牌：远方调度 IEC 104 合闸选择与直控均强制硬闭锁！
+    ActiveSign s1;
+    s1.ID = 1;
+    s1.MODELID = 1;
+    s1.EQUIPID = 101;
+    s1.CREATEPERSON = zh("张三");
+    ActiveSign s2;
+    s2.ID = 2;
+    s2.MODELID = 2;
+    s2.EQUIPID = 101;
+    s2.CREATEPERSON = zh("李四");
+    ActiveSign s3;
+    s3.ID = 3;
+    s3.MODELID = 3;
+    s3.EQUIPID = 101;
+    s3.CREATEPERSON = zh("王五");
+    runtime.setActiveSigns(QVector<ActiveSign>() << s1 << s2 << s3);
+
+    ControlCommand dispatchClose = closeCmd(801);
+    dispatchClose.source = command_source::Dispatch;
+    dispatchClose.sourceChannel = 1;
+    dispatchClose.sourceName = zh("地调通道");
+    const HtOperationLog r1 = runtime.select(dispatchClose);
+    CHECK(!r1.ok);
+    CHECK(r1.OPERATIONRESULT == zh("挂牌硬闭锁"));
+    CHECK(r1.OPERATIONMSG.contains(zh("2 块")));
+    CHECK(r1.ORIGSTATION == zh("调度：地调通道"));
+    CHECK(!runtime.directExecute(dispatchClose).ok);
+
+    // 仅挂禁合牌时，分闸放行。
+    ControlCommand dispatchTrip = dispatchClose;
+    dispatchTrip.OPERTYPE = oper_type::Trip;
+    CHECK(runtime.select(dispatchTrip).ok);
+    CHECK(runtime.cancel(dispatchTrip).ok);
+
+    // 摘掉第一块禁合牌，第二块仍在：远方调度合闸仍必须硬闭锁！
+    runtime.setActiveSigns(QVector<ActiveSign>() << s2 << s3);
+    const HtOperationLog r2 = runtime.select(dispatchClose);
+    CHECK(!r2.ok && r2.OPERATIONRESULT == zh("挂牌硬闭锁")
+          && r2.OPERATIONMSG.contains(zh("线路有人工作")));
+
+    // 摘掉第二块禁合牌，仅剩提示牌：允许选择；选择之后、执行之前再次挂牌（TOCTOU）→ 执行被硬闭锁，但撤销仍允许！
+    runtime.setActiveSigns(QVector<ActiveSign>() << s3);
+    CHECK(runtime.select(dispatchClose).ok);
+    runtime.setActiveSigns(QVector<ActiveSign>() << s1 << s3);
+    const HtOperationLog rToctou = runtime.execute(dispatchClose);
+    CHECK(!rToctou.ok && rToctou.OPERATIONRESULT == zh("挂牌硬闭锁"));
+    CHECK(runtime.controlPhase(801) == control_phase::Selected);
+    CHECK(runtime.cancel(dispatchClose).ok);
+
+    // 2. 间隔级挂牌（BANOBJECT=Bay）：挂在 101 上，闭锁同间隔 102，不影响间隔 2 的 201。
+    ActiveSign sBay;
+    sBay.ID = 4;
+    sBay.MODELID = 4;
+    sBay.EQUIPID = 101;
+    sBay.CREATEPERSON = zh("赵六");
+    runtime.setActiveSigns(QVector<ActiveSign>() << sBay);
+    ControlCommand cmd102 = closeCmd(802);
+    cmd102.source = command_source::Dispatch;
+    CHECK(!runtime.select(cmd102).ok && runtime.select(cmd102).OPERATIONRESULT == zh("挂牌硬闭锁"));
+    ControlCommand cmd201 = closeCmd(803);
+    cmd201.source = command_source::Dispatch;
+    CHECK(runtime.select(cmd201).ok);
+    CHECK(runtime.cancel(cmd201).ok);
+
+    // 3. 未知模板从严闭锁。
+    ActiveSign sUnknown;
+    sUnknown.ID = 5;
+    sUnknown.MODELID = 9999;
+    sUnknown.EQUIPID = 201;
+    runtime.setActiveSigns(QVector<ActiveSign>() << sUnknown);
+    CHECK(!runtime.select(cmd201).ok && runtime.select(cmd201).OPERATIONRESULT == zh("挂牌硬闭锁"));
+
+    // 4. 间隔五防闭锁遥信（CFGBAY.BAYWFLOCKYXID=301）：ISWFEXIST=1, WFLOCK=1 时生效。
+    runtime.setActiveSigns(QVector<ActiveSign>());
+    sys.ISWFEXIST = 1;
+    sys.WFLOCK = 1;
+    runtime.setSysInfo(sys);
+    RtDigital lockYx;
+    lockYx.YXSIGNALID = 301;
+    lockYx.REALVALUE = yx_value::Close;  // 间隔闭锁生效
+    lockYx.CURRENTTIMETAG = 1000;
+    runtime.setDigital(lockYx);
+    const HtOperationLog rBayLock = runtime.select(cmd102);
+    CHECK(!rBayLock.ok && rBayLock.OPERATIONRESULT == zh("间隔五防闭锁"));
+
+    // 品质无效：按状态不明拒绝。
+    lockYx.REALVALUE = yx_value::Open;
+    lockYx.STATUS = quality::Invalid;
+    runtime.setDigital(lockYx);
+    CHECK(!runtime.select(cmd102).ok && runtime.select(cmd102).OPERATIONRESULT == zh("间隔五防闭锁"));
+
+    // 闭锁信号恢复 0 且品质正常：放行。
+    lockYx.STATUS = 0;
+    runtime.setDigital(lockYx);
+    CHECK(runtime.select(cmd102).ok);
+    CHECK(runtime.cancel(cmd102).ok);
+}
+
 int main(int argc, char** argv)
 {
     arp::core::Cli cli("arp_scada_run_check", "用法：arp_scada_run_check [选项]");
@@ -1154,6 +1338,7 @@ int main(int argc, char** argv)
     testSetpointAndStep();
     testManualOverrides();
     testDirectExecute();
+    testSafetySignAndBayLock();
     if (g_fails != 0) {
         std::fprintf(stderr, "failures=%d\n", g_fails);
         return 1;

@@ -7,6 +7,7 @@
 #include "arp/scada/quality.h"
 #include "arp/scada/records.h"
 #include "arp/scada/runtime.h"
+#include "arp/wf/wf_convention.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -72,6 +73,15 @@ static_assert(static_cast<int>(rtdb::CommandSourceUnknown) == static_cast<int>(c
                   && static_cast<int>(rtdb::CommandSourceDispatch)
                          == static_cast<int>(command_source::Dispatch),
               "command sources differ between rtdb and scada");
+
+static_assert(static_cast<qint64>(sign_ban_type::None) == wf::kSignBanNone
+                  && static_cast<qint64>(sign_ban_type::Close) == wf::kSignBanClose
+                  && static_cast<qint64>(sign_ban_type::Open) == wf::kSignBanOpen
+                  && static_cast<qint64>(sign_ban_type::All) == wf::kSignBanAll
+                  && static_cast<qint64>(sign_ban_object::Equip) == wf::kSignBanObjectEquip
+                  && static_cast<qint64>(sign_ban_object::Bay) == wf::kSignBanObjectBay
+                  && static_cast<qint64>(sign_ban_object::Site) == wf::kSignBanObjectSite,
+              "safety sign ban conventions differ between wf and scada");
 
 // 写进库的文字（HTOPERATIONLOG、事件名）。
 QString processText(const char *source)
@@ -1297,6 +1307,18 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
         recordOperation(expired);
         publishLog(expired, command.controlStep);
         return;
+    }
+
+    // 遥控受理前同步向数据库复核一次在线挂牌，消除配置版本轮询窗口，确保挂牌后毫秒级即硬闭锁（含远方调度 IEC 104 遥控）。
+    // 若库瞬断则保留已有挂牌缓存不清空（从严不失防）。
+    if (rawStep != control_phase::Cancel && m_dbOk && m_db.isOpen()) {
+        QString signError;
+        if (!ScadaConfigSource::reloadActiveSigns(&m_db, &m_runtime, &signError)) {
+            std::fprintf(stderr,
+                         "arp_scada: failed to refresh active safety signs before control, "
+                         "keeping cached tags: %s\n",
+                         utf8(signError).c_str());
+        }
     }
 
     HtOperationLog log;

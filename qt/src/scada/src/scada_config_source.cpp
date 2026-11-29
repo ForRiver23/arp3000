@@ -4,6 +4,7 @@
 #include "arp/config/config_row.h"
 #include "arp/scada/records.h"
 #include "arp/scada/runtime.h"
+#include "arp/wf/sign_store.h"
 
 #include "arp/db/database.h"
 
@@ -169,14 +170,102 @@ SysInfo sysInfoOf(const QList<config::ConfigRow<arp::SYSINFOTABLE>> &rows)
     return info;
 }
 
+CfgBay toBay(const config::ConfigRow<arp::CFGBAY> &source)
+{
+    CfgBay out;
+    out.BAYID = source.row.BAYID;
+    out.SITEID = source.row.SITEID;
+    out.BAYNAME = source.row.BAYNAME;
+    out.BAYWFLOCKYXID = source.isNull(QStringLiteral("BAYWFLOCKYXID")) ? -1
+                                                                       : source.row.BAYWFLOCKYXID;
+    return out;
+}
+
+CfgEquip toEquip(const config::ConfigRow<arp::CFGEQUIP> &source)
+{
+    CfgEquip out;
+    out.EQUIPID = source.row.EQUIPID;
+    out.BAYID = source.row.BAYID;
+    out.EQUIPNAME = source.row.EQUIPNAME;
+    return out;
+}
+
+QVector<CfgSignModel> toSignModels(const QList<arp::CFGSIGNMODEL> &rows)
+{
+    QVector<CfgSignModel> out;
+    out.reserve(rows.size());
+    for (int i = 0; i < rows.size(); ++i) {
+        const arp::CFGSIGNMODEL &m = rows.at(i);
+        CfgSignModel row;
+        row.SIGNID = m.SIGNID;
+        row.SIGNNAME = m.SIGNNAME;
+        row.BANOBJECT = m.BANOBJECT;
+        row.BANTYPE = m.BANTYPE;
+        out.append(row);
+    }
+    return out;
+}
+
+QVector<ActiveSign> toActiveSigns(const QList<arp::HISSIGNDATA> &rows)
+{
+    QVector<ActiveSign> out;
+    out.reserve(rows.size());
+    for (int i = 0; i < rows.size(); ++i) {
+        const arp::HISSIGNDATA &s = rows.at(i);
+        ActiveSign row;
+        row.ID = s.ID;
+        row.MODELID = s.MODELID;
+        row.EQUIPID = s.EQUIPID;
+        row.CREATEPERSON = s.CREATEPERSON;
+        row.SIGNONLINE = s.SIGNONLINE;
+        out.append(row);
+    }
+    return out;
+}
+
+bool loadSignData(arp::db::Database *db, QVector<CfgSignModel> *modelsOut,
+                  QVector<ActiveSign> *signsOut, QString *error)
+{
+    QList<arp::CFGSIGNMODEL> models;
+    QList<arp::HISSIGNDATA> signs;
+    if (!wf::SignStore::loadModels(*db, &models, error)
+        || !wf::SignStore::loadActiveSigns(*db, &signs, error)) {
+        return false;
+    }
+    *modelsOut = toSignModels(models);
+    *signsOut = toActiveSigns(signs);
+    return true;
+}
+
 }  // namespace
 
 QStringList ScadaConfigSource::tables()
 {
-    // 五防规则只用来给拒绝记录取提示文字（WfRuleHint）。
+    // 五防规则给拒绝记录取提示文字；CFGBAY/CFGEQUIP/CFGSIGNMODEL/HISSIGNDATA 用于挂牌硬闭锁与间隔五防闭锁。
     return QStringList() << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
                          << QStringLiteral("RTCONTROL") << QStringLiteral("SYSINFOTABLE")
+                         << QStringLiteral("CFGBAY") << QStringLiteral("CFGEQUIP")
+                         << QStringLiteral("CFGSIGNMODEL") << QStringLiteral("HISSIGNDATA")
                          << QStringLiteral("CFGWFRULE") << QStringLiteral("CFGWFRULEWARNINGTYPE");
+}
+
+bool ScadaConfigSource::reloadActiveSigns(arp::db::Database *db, ScadaRuntime *runtime,
+                                          QString *error)
+{
+    if (db == nullptr || runtime == nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("刷新挂牌的参数为空");
+        }
+        return false;
+    }
+    QVector<CfgSignModel> models;
+    QVector<ActiveSign> signs;
+    if (!loadSignData(db, &models, &signs, error)) {
+        return false;
+    }
+    runtime->setSignModels(models);
+    runtime->setActiveSigns(signs);
+    return true;
 }
 
 bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QString *error)
@@ -223,6 +312,33 @@ bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QStri
             return false;
         }
         runtime->setSysInfo(sysInfoOf(rows));
+    }
+    {
+        QList<config::ConfigRow<arp::CFGBAY>> rows;
+        if (!loader.loadBays(*db, &rows, error)) {
+            return false;
+        }
+        QVector<CfgBay> bays;
+        bays.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            bays.append(toBay(rows.at(i)));
+        }
+        runtime->setBays(bays);
+    }
+    {
+        QList<config::ConfigRow<arp::CFGEQUIP>> rows;
+        if (!loader.loadEquips(*db, &rows, error)) {
+            return false;
+        }
+        QVector<CfgEquip> equips;
+        equips.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            equips.append(toEquip(rows.at(i)));
+        }
+        runtime->setEquips(equips);
+    }
+    if (!reloadActiveSigns(db, runtime, error)) {
+        return false;
     }
     return true;
 }
@@ -279,6 +395,33 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
         }
         sysInfo = sysInfoOf(rows);
     }
+    QVector<CfgBay> bayRows;
+    {
+        QList<config::ConfigRow<arp::CFGBAY>> rows;
+        if (!loader.loadBays(*db, &rows, error)) {
+            return false;
+        }
+        bayRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            bayRows.append(toBay(rows.at(i)));
+        }
+    }
+    QVector<CfgEquip> equipRows;
+    {
+        QList<config::ConfigRow<arp::CFGEQUIP>> rows;
+        if (!loader.loadEquips(*db, &rows, error)) {
+            return false;
+        }
+        equipRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            equipRows.append(toEquip(rows.at(i)));
+        }
+    }
+    QVector<CfgSignModel> signModels;
+    QVector<ActiveSign> activeSigns;
+    if (!loadSignData(db, &signModels, &activeSigns, error)) {
+        return false;
+    }
 
     *report = ScadaReloadReport();
     QSet<qint64> analogs;
@@ -327,6 +470,10 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
         }
     }
     runtime->setSysInfo(sysInfo);
+    runtime->setBays(bayRows);
+    runtime->setEquips(equipRows);
+    runtime->setSignModels(signModels);
+    runtime->setActiveSigns(activeSigns);
     return true;
 }
 

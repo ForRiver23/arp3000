@@ -6,6 +6,7 @@
 #include "arp/wf/gate.h"
 #include "arp/wf/integrated_checker.h"
 #include "arp/wf/rule_evaluator.h"
+#include "arp/wf/sign_store.h"
 #include "arp/wf/state_view.h"
 #include "arp/wf/ticket_runner.h"
 #include "arp/wf/ticket_store.h"
@@ -49,12 +50,21 @@ void WfService::ModeChecker::check(const wf::OperationRequest &request, const wf
     done(result);
 }
 
+WfService::LiveGate::LiveGate(WfService *owner) : m_owner(owner) {}
+
+void WfService::LiveGate::check(const wf::OperationRequest &request, const wf::StateView &view,
+                                Callback done) {
+    m_owner->refreshActiveSigns();
+    m_owner->m_gate->check(request, view, done);
+}
+
 WfService::WfService(QObject *parent)
     : QObject(parent),
       m_db(nullptr),
       m_evaluator(new wf::LuaRuleEvaluator()),
       m_device(nullptr),
       m_mode(this),
+      m_liveGate(this),
       m_empty(new wf::SimulatedStateView()),
       m_live(nullptr),
       m_sink(new TicketControlSink(this)),
@@ -95,6 +105,7 @@ void WfService::setDatabase(db::Database *db) {
     }
     m_db = db;
     m_store.reset(db != nullptr ? new wf::TicketStore(db) : nullptr);
+    m_signStore.reset(db != nullptr ? new wf::SignStore(db) : nullptr);
     rebuildRunner();
 }
 
@@ -102,12 +113,29 @@ void WfService::rebuildRunner() {
     delete m_runner;
     m_runner = nullptr;
     if (m_store != nullptr) {
-        m_runner = new wf::TicketRunner(&m_config, m_store.get(), m_gate.get(), this);
+        m_runner = new wf::TicketRunner(&m_config, m_store.get(), &m_liveGate, this);
         m_runner->setLiveView(&liveView());
         m_runner->setControlSink(m_sink);
     }
     m_sink->setRunner(m_runner);
     emit runnerChanged();
+}
+
+bool WfService::refreshActiveSigns(QString *error) {
+    if (m_db == nullptr || !m_db->isOpen()) {
+        return false;
+    }
+    QList<arp::CFGSIGNMODEL> models;
+    QList<arp::HISSIGNDATA> signs;
+    QString localError;
+    QString *err = error != nullptr ? error : &localError;
+    if (!wf::SignStore::loadModels(*m_db, &models, err) ||
+        !wf::SignStore::loadActiveSigns(*m_db, &signs, err)) {
+        return false;
+    }
+    m_config.setSignModels(models);
+    m_config.setActiveSigns(signs);
+    return true;
 }
 
 void WfService::setDeviceChecker(wf::Checker *checker) { m_device = checker; }
@@ -136,11 +164,13 @@ void WfService::setPeople(const ui::Session *session, const ui::UserDirectory *d
 
 const wf::WfConfig &WfService::config() const { return m_config; }
 
-wf::Checker *WfService::gate() const { return m_gate.get(); }
+wf::Checker *WfService::gate() const { return const_cast<LiveGate *>(&m_liveGate); }
 
 const wf::StateView &WfService::liveView() const { return m_live != nullptr ? *m_live : *m_empty; }
 
 wf::TicketStore *WfService::store() const { return m_store.get(); }
+
+wf::SignStore *WfService::signStore() const { return m_signStore.get(); }
 
 wf::TicketRunner *WfService::runner() const { return m_runner; }
 

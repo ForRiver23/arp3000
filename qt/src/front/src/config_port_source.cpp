@@ -509,6 +509,7 @@ QStringList ConfigPortSource::watchedTables() const
         "RTPOWER", "SYSINFOTABLE", "CFGHOST", "CFGDIAODU", "CFGDIAODUSIG", "YCDDSCOPEMODEL",
         "CFGUNITMODEL", "LDTABLE61850", "RCBTABLE61850", "GOCBTABLE61850", "SGCBTABLE61850",
         "VARASSOCTABLE61850", "SOEASSOCTABLE61850",
+        "CFGBAY", "CFGEQUIP", "CFGSIGNMODEL", "HISSIGNDATA",
         "CFGWFRULE", "CFGWFLINKDEFINE", "CFGWFEQUIPOPERTERM", "CFGWFDEFAULTOPERTERM",
         "CFGWFRULEWARNINGTYPE", "CFGWFSYSPARAM", "WFHOSTCFG"};
     QStringList tables;
@@ -516,6 +517,11 @@ QStringList ConfigPortSource::watchedTables() const
         tables << QLatin1String(kTables[i]);
     }
     return tables;
+}
+
+QString ConfigPortSource::databaseIniPath() const
+{
+    return m_dbIniPath;
 }
 
 bool ConfigPortSource::loadWfTables(wf::WfTables *tables, QString *error) const

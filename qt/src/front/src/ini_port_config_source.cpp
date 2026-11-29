@@ -525,6 +525,11 @@ QStringList LocalKeyOverlaySource::watchedTables() const
     return m_inner.watchedTables();
 }
 
+QString LocalKeyOverlaySource::databaseIniPath() const
+{
+    return m_inner.databaseIniPath();
+}
+
 bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<PortConfig>* forwards,
                                          QString* error) const
 {

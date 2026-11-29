@@ -188,6 +188,25 @@ enum Value {
 };
 }
 
+// 挂牌禁止类型（对应 CFGSIGNMODEL.BANTYPE，与 arp_wf 约定一致，scada_process.cpp 编译期核对）。
+namespace sign_ban_type {
+enum Value {
+    None = 0,
+    Close = 1,
+    Open = 2,
+    All = 3
+};
+}
+
+// 挂牌禁止对象（对应 CFGSIGNMODEL.BANOBJECT，与 arp_wf 约定一致）。
+namespace sign_ban_object {
+enum Value {
+    Equip = 0,
+    Bay = 1,
+    Site = 2
+};
+}
+
 // 人工操作写 HTOPERATIONLOG 时的 CTRLTYPE：基数加点表类型（101 遥测、102 遥信、103 遥脉），
 // OPERTYPE 是动作（manual_action）。与遥控的 control_type（0 到 7）不重叠。
 // NS3000 原取值未知，待现场确认。
@@ -405,6 +424,38 @@ struct SysInfo {
     qint64 YTYKOPERPERSONCHECK = 1;
     qint64 YTYKMONPERSONCHECK = 1;
     qint64 FORCEOPENORCLOSECHECK = 1;
+};
+
+// CFGBAY：间隔厂站归属与间隔五防闭锁遥信（BAYWFLOCKYXID，库缺省 -1）。
+struct CfgBay {
+    qint64 BAYID = 0;
+    qint64 SITEID = 0;
+    QString BAYNAME;
+    qint64 BAYWFLOCKYXID = -1;
+};
+
+// CFGEQUIP：一次设备与间隔归属（用于挂牌按设备/间隔/厂站三级闭锁）。
+struct CfgEquip {
+    qint64 EQUIPID = 0;
+    qint64 BAYID = 0;
+    QString EQUIPNAME;
+};
+
+// CFGSIGNMODEL：标志牌模板中参与遥控硬闭锁判定的列。
+struct CfgSignModel {
+    qint64 SIGNID = 0;
+    QString SIGNNAME;
+    qint64 BANOBJECT = 0;
+    qint64 BANTYPE = 0;
+};
+
+// HISSIGNDATA：当前在线未摘牌的挂牌记录（SIGNONLINE 非 0 且 OVERTIME 为空）。
+struct ActiveSign {
+    qint64 ID = 0;
+    qint64 MODELID = 0;
+    qint64 EQUIPID = 0;
+    QString CREATEPERSON;
+    qint64 SIGNONLINE = 1;
 };
 
 struct DigitalSample {

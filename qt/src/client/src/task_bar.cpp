@@ -240,7 +240,8 @@ QStringList configTables()
     return QStringList() << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
                          << QStringLiteral("RTPOWER") << QStringLiteral("RTCONTROL")
                          << QStringLiteral("ARPSET") << QStringLiteral("STDVALUNIT")
-                         << QStringLiteral("SIGNDATA") << QStringLiteral("SYMBOLGRPPOLICYINFO")
+                         << QStringLiteral("SIGNDATA") << QStringLiteral("CFGSIGNMODEL")
+                         << QStringLiteral("HISSIGNDATA") << QStringLiteral("SYMBOLGRPPOLICYINFO")
                          << QStringLiteral("CFGSITE") << QStringLiteral("CFGBAY")
                          << QStringLiteral("CFGEQUIP") << QStringLiteral("HTDAYSTORE")
                          << QStringLiteral("PICFILEINFO") << QStringLiteral("SCENEFILEINFO");
@@ -1122,6 +1123,9 @@ void TaskBar::reloadConfiguration(bool pictures)
     }
     if (m_pointCheckWindow != nullptr && m_db != nullptr && m_db->isOpen()) {
         m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
+    }
+    if (m_wf != nullptr) {
+        m_wf->refreshActiveSigns();
     }
     m_configReloads += 1;
     m_messageLabel->setText(tr("配置已修改，画面和点表已按最新配置更新"));

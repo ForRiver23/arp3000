@@ -5,6 +5,7 @@
 
 #include "arp/model/primary_equipment.h"
 #include "arp/model/signal_calc.h"
+#include "sign_types.h"
 #include "sysinfo_types.h"
 #include "wf_types.h"
 
@@ -23,6 +24,7 @@ struct WfTables {
     QList<arp::CFGWFSYSPARAM> sysParams;  // 只用 ID 最小的一行
     QList<arp::CFGWFRULE> rules;
     QList<arp::CFGWFRULEWARNINGTYPE> warningTypes;
+    QList<arp::CFGBAY> bays;
     QList<arp::CFGEQUIP> equips;
     QList<arp::RTDIGITAL> digitals;
     QList<arp::RTCONTROL> controls;
@@ -31,9 +33,19 @@ struct WfTables {
     QList<arp::CFGWFLINKDEFINE> linkDefines;
     QList<arp::CFGWFTICKETTEMPLATEPARA> ticketTemplates;  // 只用 ID 最小的一行
     QList<arp::WFHOSTCFG> hosts;
+    QList<arp::CFGSIGNMODEL> signModels;
+    QList<arp::HISSIGNDATA> activeSigns;  // 仅在线未摘牌行（SIGNONLINE 非 0 且 OVERTIME 为空）
 };
 
-// 装好索引的五防配置。只读，一次装载多处共用（校验器、开票、执行）。
+// 挂牌硬闭锁的判定结论。同设备多牌叠加时 blockingSigns 收齐全部起闭锁作用的标志牌。
+struct SignBlockInfo {
+    bool blocked = false;
+    QList<arp::HISSIGNDATA> blockingSigns;
+    QString reason;
+};
+
+// 装好索引的五防配置。只读（运行中可经 setSignModels / setActiveSigns 刷新挂牌快照），
+// 一次装载多处共用（校验器、开票、执行、调度转发）。
 class ARP_WF_EXPORT WfConfig {
 public:
     WfConfig();
@@ -41,6 +53,10 @@ public:
 
     void reset(const WfTables &tables);
     const WfTables &tables() const { return m_tables; }
+
+    // 热刷新标志牌模板与当前在线挂牌（不重建规则和点表索引）。
+    void setSignModels(const QList<arp::CFGSIGNMODEL> &models);
+    void setActiveSigns(const QList<arp::HISSIGNDATA> &activeSigns);
 
     // 系统参数；没有行时返回各列为 0 的行。
     const arp::SYSINFOTABLE &sysInfo() const { return m_sysInfo; }
@@ -51,9 +67,11 @@ public:
     bool rehearsalRequired() const;
 
     // 按主键查找，找不到返回空指针。
+    const arp::CFGBAY *findBay(qint64 BAYID) const;
     const arp::CFGEQUIP *findEquip(qint64 EQUIPID) const;
     const arp::RTDIGITAL *findDigital(qint64 YXSIGNALID) const;
     const arp::RTCONTROL *findControl(qint64 CTRLSIGNALID) const;
+    const arp::CFGSIGNMODEL *findSignModel(qint64 SIGNID) const;
     // CFGWFRULEWARNINGTYPE 里 WARNINGCODE 等于 code 的第一行。
     const arp::CFGWFRULEWARNINGTYPE *findWarning(qint64 WARNINGCODE) const;
 
@@ -64,6 +82,15 @@ public:
     // 都没有时为 0。
     qint64 controlOfDigital(qint64 YXSIGNALID) const;
 
+    // 设备或遥控所属间隔的五防闭锁遥信（CFGBAY.BAYWFLOCKYXID）；未配置（<= 0）返回 0。
+    qint64 bayWfLockYxIdFor(qint64 EQUIPID, qint64 CTRLSIGNALID) const;
+
+    // 作用于指定设备/间隔/厂站的全部在线挂牌（含提示牌与闭锁牌，按各牌模板 BANOBJECT 匹配）。
+    QList<arp::HISSIGNDATA> activeSignsFor(qint64 EQUIPID, qint64 CTRLSIGNALID = 0) const;
+
+    // 挂牌硬闭锁校验：汇总全部生效闭锁标志牌（支持同设备多牌叠加与设备/间隔/厂站三级作用范围）。
+    SignBlockInfo checkSignBlock(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE) const;
+
     // 一次操作要校验的有效规则（取法见 wf_convention.h），按 RULEID 升序。
     QList<const arp::CFGWFRULE *> rulesFor(qint64 EQUIPID, qint64 CTRLSIGNALID,
                                            qint64 OPERTYPE) const;
@@ -73,9 +100,11 @@ private:
     arp::SYSINFOTABLE m_sysInfo;
     arp::CFGWFSYSPARAM m_sysParam;
     bool m_hasSysParam;
+    QHash<qint64, int> m_bayIndex;
     QHash<qint64, int> m_equipIndex;
     QHash<qint64, int> m_digitalIndex;
     QHash<qint64, int> m_controlIndex;
+    QHash<qint64, int> m_signModelIndex;
 };
 
 }  // namespace wf

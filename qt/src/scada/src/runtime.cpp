@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QStringList>
 #include <QTimer>
 
 #include <cmath>
@@ -118,6 +119,33 @@ void noteDeadline(qint64 candidate, qint64* best)
 QString ctrlText(const char* source)
 {
     return ScadaRuntime::tr(source);
+}
+
+bool signBansOper(qint64 banType, qint64 operType)
+{
+    if (banType == sign_ban_type::None) {
+        return false;
+    }
+    if (banType == sign_ban_type::Close) {
+        return operType == oper_type::Close;
+    }
+    if (banType == sign_ban_type::Open) {
+        return operType == oper_type::Trip;
+    }
+    // All(3) 或未知非零值：从严一律禁止。
+    return true;
+}
+
+void appendNoteText(QString* target, const QString& extra)
+{
+    if (extra.isEmpty()) {
+        return;
+    }
+    if (target->isEmpty()) {
+        *target = extra;
+    } else {
+        *target += ScadaRuntime::tr("；") + extra;
+    }
 }
 
 // 放行时的说明（五防不可用、按设置允许）记在 OPERATIONMSG 前面，票号接在后面。
@@ -274,6 +302,10 @@ public:
     QHash<qint64, DigitalSlot> digitals;
     QHash<qint64, AnalogSlot> analogs;
     QHash<qint64, RtControl> controlRows;
+    QHash<qint64, CfgBay> bays;
+    QHash<qint64, CfgEquip> equips;
+    QHash<qint64, CfgSignModel> signModels;
+    QVector<ActiveSign> activeSigns;
     QHash<qint64, Session> sessions;
     // 定时索引：(到期毫秒, 点号)。有防抖、告警延迟或长期不变定时的点各占一项，键是它最早的
     // 到期时间。改动一个点后只重算这一个点，所以排定时和 poll 都不用遍历全部点。
@@ -299,6 +331,8 @@ private:
     // 五防不可用而按设置放行时，note 给出写进 OPERATIONMSG 的说明（这时不拒绝）。
     QString rejectReason(const RtControl& row, const ControlCommand& command, QString* detail,
         QString* note) const;
+    QString signVerdict(const RtControl& row, const ControlCommand& command, QString* detail) const;
+    QString bayWfLockVerdict(const RtControl& row, QString* detail, QString* note) const;
     QString wfVerdict(const RtControl& row, const ControlCommand& command, QString* detail,
         QString* note) const;
     int remoteLocalPosition() const;
@@ -1042,14 +1076,170 @@ bool ScadaRuntime::Private::sameSource(const Session& session, const ControlComm
     return source != command_source::Dispatch || command.sourceChannel == session.sourceChannel;
 }
 
+QString ScadaRuntime::Private::signVerdict(const RtControl& row, const ControlCommand& command,
+    QString* detail) const
+{
+    if (activeSigns.isEmpty()) {
+        return QString();
+    }
+    const qint64 targetEquipId = row.EQUIPID;
+    qint64 targetBayId = row.BAYID;
+    qint64 targetSiteId = row.SITEID;
+    if (targetBayId <= 0 && targetEquipId > 0) {
+        const auto eqIt = equips.constFind(targetEquipId);
+        if (eqIt != equips.constEnd() && eqIt.value().BAYID > 0) {
+            targetBayId = eqIt.value().BAYID;
+        }
+    }
+    if (targetSiteId <= 0 && targetBayId > 0) {
+        const auto bayIt = bays.constFind(targetBayId);
+        if (bayIt != bays.constEnd() && bayIt.value().SITEID > 0) {
+            targetSiteId = bayIt.value().SITEID;
+        }
+    }
+    if (targetEquipId <= 0 && targetBayId <= 0 && targetSiteId <= 0) {
+        return QString();
+    }
+
+    QStringList blockers;
+    for (int i = 0; i < activeSigns.size(); ++i) {
+        const ActiveSign& sign = activeSigns.at(i);
+        if (sign.SIGNONLINE == 0 || sign.EQUIPID <= 0) {
+            continue;
+        }
+        const auto modelIt = signModels.constFind(sign.MODELID);
+        const bool hasModel = modelIt != signModels.constEnd();
+        const qint64 scope =
+            hasModel ? modelIt.value().BANOBJECT : static_cast<qint64>(sign_ban_object::Equip);
+        bool matches = false;
+        if (scope == sign_ban_object::Site) {
+            if (targetSiteId > 0) {
+                const auto sEq = equips.constFind(sign.EQUIPID);
+                if (sEq != equips.constEnd()) {
+                    const auto sBay = bays.constFind(sEq.value().BAYID);
+                    matches = (sBay != bays.constEnd() && sBay.value().SITEID == targetSiteId);
+                }
+            }
+            if (!matches && targetEquipId > 0) {
+                matches = (sign.EQUIPID == targetEquipId);
+            }
+        } else if (scope == sign_ban_object::Bay) {
+            if (targetBayId > 0) {
+                const auto sEq = equips.constFind(sign.EQUIPID);
+                matches = (sEq != equips.constEnd() && sEq.value().BAYID == targetBayId);
+            }
+            if (!matches && targetEquipId > 0) {
+                matches = (sign.EQUIPID == targetEquipId);
+            }
+        } else {
+            matches = (targetEquipId > 0 && sign.EQUIPID == targetEquipId);
+        }
+        if (!matches) {
+            continue;
+        }
+
+        bool bans = false;
+        QString label;
+        if (!hasModel) {
+            // 挂牌模板缺失：按从严原则闭锁，防止漏放。
+            bans = true;
+            label = ScadaRuntime::tr("未知标志牌模板 %1").arg(sign.MODELID);
+        } else {
+            const CfgSignModel& model = modelIt.value();
+            bans = signBansOper(model.BANTYPE, command.OPERTYPE);
+            if (bans) {
+                label = model.SIGNNAME.trimmed();
+                if (label.isEmpty()) {
+                    label = model.BANTYPE == sign_ban_type::Close ? ctrlText("禁止合闸")
+                          : model.BANTYPE == sign_ban_type::Open  ? ctrlText("禁止分闸")
+                                                                  : ctrlText("禁止操作");
+                }
+            }
+        }
+        if (!bans) {
+            continue;
+        }
+        const QString person = sign.CREATEPERSON.trimmed();
+        if (!person.isEmpty()) {
+            blockers.append(ScadaRuntime::tr("%1（挂牌人：%2）").arg(label, person));
+        } else {
+            blockers.append(label);
+        }
+    }
+    if (blockers.isEmpty()) {
+        return QString();
+    }
+    const QString actionBan = command.OPERTYPE == oper_type::Close ? ctrlText("禁止合闸")
+                            : command.OPERTYPE == oper_type::Trip  ? ctrlText("禁止分闸")
+                                                                   : ctrlText("禁止操作");
+    if (blockers.size() == 1) {
+        *detail = ScadaRuntime::tr("设备已挂牌%1：%2").arg(actionBan, blockers.first());
+    } else {
+        *detail = ScadaRuntime::tr("设备已挂 %1 块闭锁牌%2：%3")
+                      .arg(blockers.size())
+                      .arg(actionBan, blockers.join(QStringLiteral("、")));
+    }
+    return ctrlText("挂牌硬闭锁");
+}
+
+QString ScadaRuntime::Private::bayWfLockVerdict(const RtControl& row, QString* detail,
+    QString* note) const
+{
+    if (sys.ISWFEXIST == 0 || row.NEEDWFCHECK == 0) {
+        return QString();
+    }
+    qint64 bayId = row.BAYID;
+    if (bayId <= 0 && row.EQUIPID > 0) {
+        const auto eqIt = equips.constFind(row.EQUIPID);
+        if (eqIt != equips.constEnd()) {
+            bayId = eqIt.value().BAYID;
+        }
+    }
+    if (bayId <= 0) {
+        return QString();
+    }
+    const auto bayIt = bays.constFind(bayId);
+    if (bayIt == bays.constEnd() || bayIt.value().BAYWFLOCKYXID <= 0) {
+        return QString();
+    }
+    const qint64 lockYxId = bayIt.value().BAYWFLOCKYXID;
+    const auto yxIt = digitals.constFind(lockYxId);
+    QString lockDetail;
+    if (yxIt == digitals.constEnd() || quality::blocksValue(yxIt.value().row.STATUS)) {
+        lockDetail = ScadaRuntime::tr("间隔五防闭锁信号状态不明（遥信 %1）").arg(lockYxId);
+    } else if (yxIt.value().row.REALVALUE != 0) {
+        lockDetail = ScadaRuntime::tr("本间隔处于五防闭锁状态（遥信 %1）").arg(lockYxId);
+    } else {
+        return QString();
+    }
+    if (sys.WFLOCK == 0) {
+        appendNoteText(note,
+            ScadaRuntime::tr("间隔五防闭锁（%1），五防闭锁已退出，未拦").arg(lockDetail));
+        return QString();
+    }
+    *detail = lockDetail;
+    return ctrlText("间隔五防闭锁");
+}
+
 QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command,
     QString* detail, QString* note) const
 {
+    // 1. 挂牌硬闭锁最高优先级：本站人机、操作票与远方调度 IEC 104 遥控均强制硬闭锁，不可旁路。
+    const QString sign = signVerdict(row, command, detail);
+    if (!sign.isEmpty()) {
+        return sign;
+    }
     const QString remoteLocal = remoteLocalVerdict(command);
     if (!remoteLocal.isEmpty()) {
         return remoteLocal;
     }
-    const QString wf = wfVerdict(row, command, detail, note);
+    const QString bayLock = bayWfLockVerdict(row, detail, note);
+    if (!bayLock.isEmpty()) {
+        return bayLock;
+    }
+    QString wfNote;
+    const QString wf = wfVerdict(row, command, detail, &wfNote);
+    appendNoteText(note, wfNote);
     if (!wf.isEmpty()) {
         return wf;
     }
@@ -1648,6 +1838,41 @@ bool ScadaRuntime::hasControl(qint64 CTRLSIGNALID) const
 RtControl ScadaRuntime::control(qint64 CTRLSIGNALID) const
 {
     return d_->control(CTRLSIGNALID);
+}
+
+void ScadaRuntime::setBays(const QVector<CfgBay>& bays)
+{
+    d_->bays.clear();
+    for (int i = 0; i < bays.size(); ++i) {
+        if (bays.at(i).BAYID > 0) {
+            d_->bays.insert(bays.at(i).BAYID, bays.at(i));
+        }
+    }
+}
+
+void ScadaRuntime::setEquips(const QVector<CfgEquip>& equips)
+{
+    d_->equips.clear();
+    for (int i = 0; i < equips.size(); ++i) {
+        if (equips.at(i).EQUIPID > 0) {
+            d_->equips.insert(equips.at(i).EQUIPID, equips.at(i));
+        }
+    }
+}
+
+void ScadaRuntime::setSignModels(const QVector<CfgSignModel>& models)
+{
+    d_->signModels.clear();
+    for (int i = 0; i < models.size(); ++i) {
+        if (models.at(i).SIGNID > 0) {
+            d_->signModels.insert(models.at(i).SIGNID, models.at(i));
+        }
+    }
+}
+
+void ScadaRuntime::setActiveSigns(const QVector<ActiveSign>& signs)
+{
+    d_->activeSigns = signs;
 }
 
 DigitalUpdateResult ScadaRuntime::applyDigital(qint64 YXSIGNALID, const DigitalSample& sample)

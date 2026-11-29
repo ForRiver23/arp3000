@@ -1,5 +1,6 @@
 #include "arp/wf/gate.h"
 
+#include "arp/wf/state_view.h"
 #include "arp/wf/wf_config.h"
 #include "arp/wf/wf_convention.h"
 
@@ -11,6 +12,23 @@ Gate::Gate(const WfConfig *config, Checker *inner) : m_config(config), m_inner(i
 void Gate::check(const OperationRequest &original, const StateView &view, Callback done) {
     OperationRequest request = original;
     completeRequest(*m_config, &request);
+
+    // 1. 挂牌硬闭锁（最高优先级，绝不受 ISWFEXIST / WFLOCK / NEEDWFCHECK / WFINVALIDYK 旁路；
+    //    本站人机、操作票与远方调度 IEC 104 遥控均强制生效）。
+    const SignBlockInfo signBlock =
+        m_config->checkSignBlock(request.EQUIPID, request.CTRLSIGNALID, request.OPERTYPE);
+    if (signBlock.blocked) {
+        CheckResult refused;
+        refused.allowed = false;
+        refused.wfResult = WfResultRejected;
+        refused.permit = Permit::Refused;
+        refused.source = CheckSource::SafetySign;
+        refused.cause = signBlock.reason;
+        refused.message = tr("挂牌硬闭锁：%1").arg(signBlock.reason);
+        done(refused);
+        return;
+    }
+
     const arp::SYSINFOTABLE &sys = m_config->sysInfo();
     const arp::RTCONTROL *control =
         request.CTRLSIGNALID == 0 ? nullptr : m_config->findControl(request.CTRLSIGNALID);
@@ -28,6 +46,26 @@ void Gate::check(const OperationRequest &original, const StateView &view, Callba
     }
     const qint64 lock = sys.WFLOCK;
     const qint64 invalidYk = control == nullptr ? 0 : control->WFINVALIDYK;
+
+    // 2. 间隔五防闭锁遥信（CFGBAY.BAYWFLOCKYXID）：配了间隔闭锁信号且处于闭锁或状态不明时拒绝。
+    const qint64 bayLockYx = m_config->bayWfLockYxIdFor(request.EQUIPID, request.CTRLSIGNALID);
+    if (bayLockYx > 0) {
+        PointState lockState;
+        const bool found = view.readDigital(bayLockYx, &lockState);
+        if (!found || !lockState.usable || lockState.value > kBayWfLockActiveThreshold) {
+            CheckResult verdict;
+            verdict.allowed = false;
+            verdict.wfResult = WfResultRejected;
+            verdict.source = CheckSource::BayLock;
+            verdict.message = (!found || !lockState.usable)
+                                  ? tr("间隔五防闭锁信号状态不明（遥信 %1）").arg(bayLockYx)
+                                  : tr("本间隔处于五防闭锁状态（遥信 %1）").arg(bayLockYx);
+            verdict.cause = verdict.message;
+            done(decidePermit(lock, invalidYk, verdict));
+            return;
+        }
+    }
+
     const WfMode mode = wfModeOf(sys.ISWFEXIST, sys.WFTYPE);
     if (mode == WfMode::Unknown || m_inner == nullptr) {
         CheckResult verdict;

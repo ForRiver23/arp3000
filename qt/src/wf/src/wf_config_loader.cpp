@@ -2,6 +2,8 @@
 
 #include "sql_support.h"
 
+#include "arp/wf/sign_store.h"
+
 #include "arp/config/config_loader.h"
 #include "arp/db/database.h"
 
@@ -225,14 +227,17 @@ bool loadHosts(db::Database &db, QList<arp::WFHOSTCFG> *out, QString *error) {
 bool WfConfigLoader::load(db::Database &db, WfTables *out, QString *error) const {
     const config::ConfigLoader loader;
     QList<config::ConfigRow<arp::SYSINFOTABLE>> sysInfo;
+    QList<config::ConfigRow<arp::CFGBAY>> bays;
     QList<config::ConfigRow<arp::CFGEQUIP>> equips;
     QList<config::ConfigRow<arp::RTDIGITAL>> digitals;
     QList<config::ConfigRow<arp::RTCONTROL>> controls;
-    if (!loader.loadSysInfo(db, &sysInfo, error) || !loader.loadEquips(db, &equips, error) ||
-        !loader.loadDigitals(db, &digitals, error) || !loader.loadControls(db, &controls, error)) {
+    if (!loader.loadSysInfo(db, &sysInfo, error) || !loader.loadBays(db, &bays, error) ||
+        !loader.loadEquips(db, &equips, error) || !loader.loadDigitals(db, &digitals, error) ||
+        !loader.loadControls(db, &controls, error)) {
         return false;
     }
     out->sysInfo = rowsOf(sysInfo);
+    out->bays = rowsOf(bays);
     out->equips = rowsOf(equips);
     out->digitals = rowsOf(digitals);
     out->controls = rowsOf(controls);
@@ -242,7 +247,9 @@ bool WfConfigLoader::load(db::Database &db, WfTables *out, QString *error) const
            loadEquipTerms(db, &out->equipTerms, error) &&
            loadLinkDefines(db, &out->linkDefines, error) &&
            loadTicketTemplates(db, &out->ticketTemplates, error) &&
-           loadHosts(db, &out->hosts, error);
+           loadHosts(db, &out->hosts, error) &&
+           SignStore::loadModels(db, &out->signModels, error) &&
+           SignStore::loadActiveSigns(db, &out->activeSigns, error);
 }
 
 }  // namespace wf

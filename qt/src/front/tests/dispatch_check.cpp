@@ -35,6 +35,8 @@
 #include "arp/protocol/iec104_session.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/records.h"
+#include "arp/wf/sign_store.h"
+#include "arp/wf/wf_convention.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -75,6 +77,8 @@ const quint8 kQoiStation = 20;
 const quint8 kQoiGroup1 = 21;
 const quint8 kQccGeneral = 5;
 const quint8 kScoSelectOn = 0x81;
+const quint8 kScoSelectOff = 0x80;
+const quint8 kScoExecuteOn = 0x01;
 const quint8 kQualitySubstituted = 0x20;
 const quint8 kQualityBlocked = 0x10;
 const quint8 kQualityOverflow = 0x01;
@@ -321,6 +325,22 @@ public:
     {
         QByteArray frame;
         m_session.encodeSingleCommand(pointId, kScoSelectOn, kCotActivation,
+                                      QDateTime::currentMSecsSinceEpoch(), &frame);
+        m_socket.write(frame);
+    }
+
+    void selectSingleOff(quint32 pointId)
+    {
+        QByteArray frame;
+        m_session.encodeSingleCommand(pointId, kScoSelectOff, kCotActivation,
+                                      QDateTime::currentMSecsSinceEpoch(), &frame);
+        m_socket.write(frame);
+    }
+
+    void directExecuteSingleOn(quint32 pointId)
+    {
+        QByteArray frame;
+        m_session.encodeSingleCommand(pointId, kScoExecuteOn, kCotActivation,
                                       QDateTime::currentMSecsSinceEpoch(), &frame);
         m_socket.write(frame);
     }
@@ -1008,6 +1028,202 @@ bool checkScadaRefusal(Master& one, const QString& instance, const QString& dbIn
     return true;
 }
 
+// 挂牌后对远方调度 IEC 104 遥控强制硬闭锁（用户 2026-11-29 确认）：
+// 1. 通过 SignStore 给设备 1 挂两块「禁止合闸」牌（不重启前置、不等待定时轮询）；
+// 2. 调度主站对 NEEDWFCHECK=1 的 7101（IOA 31）与 NEEDWFCHECK=0 的 7102（IOA 32）发合闸选择及合闸直控，
+//    前置层立即回否定 ACTCON-，绝不写入命令队列；
+// 3. 摘除第一块禁合牌，第二块仍在，调度合闸仍强制回 ACTCON-；
+// 4. 此时发分闸选择（IOA 32，BANTYPE=1 仅禁合），分闸允许入队；
+// 5. 起 arp_scada 核对第二道防线：直接向命令队列注入带 Dispatch 来源的合闸命令，scada 同样立即以「挂牌硬闭锁」
+//    拒收，绝不下发 kQueueControlDown 且写入 HTOPERATIONLOG；
+// 6. 摘除第二块禁合牌后，调度合闸立即恢复允许。
+bool checkSafetySignInterlock(Master& one, const QString& instance, const QString& dbIni,
+                              const QString& dir)
+{
+    arp::db::Database db;
+    QString error;
+    if (!db.loadFromIni(dbIni, &error) || !db.open(&error)) {
+        return fail(QStringLiteral("挂牌自检打开临时库失败：%1").arg(error));
+    }
+    arp::wf::SignStore signStore(&db);
+    arp::CFGSIGNMODEL m1;
+    m1.SIGNID = 101;
+    m1.SIGNNAME = QStringLiteral("禁止合闸，有人工作");
+    m1.BANOBJECT = arp::wf::kSignBanObjectEquip;
+    m1.BANTYPE = arp::wf::kSignBanClose;
+    m1.ORGSIZEX = 64;
+    m1.ORGSIZEY = 32;
+    m1.SHOWTYPE = 1;
+    arp::CFGSIGNMODEL m2 = m1;
+    m2.SIGNID = 102;
+    m2.SIGNNAME = QStringLiteral("禁止合闸，线路有人工作");
+    if (!signStore.saveModel(m1, &error) || !signStore.saveModel(m2, &error)) {
+        return fail(QStringLiteral("写入标志牌模板失败：%1").arg(error));
+    }
+    // 恢复 2102=0 使 7101 常规五防规则满足，从而纯测挂牌硬闭锁。
+    if (!writeDigital(2102, 0.0, 0)) {
+        return fail(QStringLiteral("重置遥信 2102 失败"));
+    }
+    arp::wf::PlaceSignRequest req1;
+    req1.MODELID = 101;
+    req1.EQUIPID = 1;
+    req1.CREATEPERSON = QStringLiteral("现场检修员甲");
+    arp::wf::PlaceSignResult res1;
+    arp::wf::PlaceSignRequest req2 = req1;
+    req2.MODELID = 102;
+    req2.CREATEPERSON = QStringLiteral("现场检修员乙");
+    arp::wf::PlaceSignResult res2;
+    if (!signStore.placeSign(req1, &res1, &error) || !signStore.placeSign(req2, &res2, &error)) {
+        return fail(QStringLiteral("叠加挂牌失败：%1").arg(error));
+    }
+
+    // 清空残余命令队列。
+    arp::rtdb::CommandValue drained = arp::rtdb::CommandValue();
+    while (arp::rtdb::RtdbMng::instance().popCommand(&drained)) {
+    }
+
+    auto expectDispatchRefusedAtFront = [&one](quint32 ioa, bool directExec, const char* label) {
+        const int beforeNeg = one.count(arp::protocol::C_SC_NA_1, kCotActCon, true);
+        QElapsedTimer timer;
+        timer.start();
+        if (directExec) {
+            one.directExecuteSingleOn(ioa);
+        } else {
+            one.selectSingle(ioa);
+        }
+        if (!pumpUntil(
+                [&one, beforeNeg]() {
+                    return one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) > beforeNeg;
+                },
+                kWaitMs)
+            || timer.elapsed() >= 1500) {
+            return fail(QStringLiteral("%1：调度遥控未立即收到否定 ACTCON-（耗时 %2 ms）")
+                            .arg(QString::fromUtf8(label))
+                            .arg(timer.elapsed()));
+        }
+        pumpUntil([]() { return false; }, 150);
+        arp::rtdb::CommandValue queued = arp::rtdb::CommandValue();
+        if (arp::rtdb::RtdbMng::instance().popCommand(&queued)) {
+            return fail(QStringLiteral("%1：被挂牌硬闭锁的调度遥控不应写入命令队列")
+                            .arg(QString::fromUtf8(label)));
+        }
+        return true;
+    };
+
+    // 7101（NEEDWFCHECK=1）和 7102（NEEDWFCHECK=0）的选择与直控都必须被前置层立即硬闭锁！
+    if (!expectDispatchRefusedAtFront(31, false, "挂两块禁合牌后调度选择7101(NEEDWFCHECK=1)")
+        || !expectDispatchRefusedAtFront(32, false, "挂两块禁合牌后调度选择7102(NEEDWFCHECK=0)")
+        || !expectDispatchRefusedAtFront(32, true, "挂两块禁合牌后调度直控7102(NEEDWFCHECK=0)")) {
+        return false;
+    }
+
+    // 摘除第一块禁合牌，第二块仍在：调度合闸仍必须硬闭锁！
+    int remaining = 0;
+    if (!signStore.removeSign(res1.historyRow.ID, QStringLiteral("现场检修员甲"), &remaining, &error)
+        || remaining != 1) {
+        return fail(QStringLiteral("摘除第一块禁合牌失败或剩余牌数不对：%1").arg(error));
+    }
+    if (!expectDispatchRefusedAtFront(32, false, "摘除第一块后仍有第二块牌，调度选择7102仍应硬闭锁")) {
+        return false;
+    }
+
+    // 此时发分闸选择（IOA 32）：BANTYPE=1 仅禁合，分闸允许进入命令队列！
+    one.selectSingleOff(32);
+    arp::rtdb::CommandValue tripCmd = arp::rtdb::CommandValue();
+    if (!pumpUntil([&tripCmd]() { return arp::rtdb::RtdbMng::instance().popCommand(&tripCmd); },
+                   kWaitMs)
+        || tripCmd.CTRLSIGNALID != 7102 || tripCmd.OPERTYPE != arp::scada::oper_type::Trip) {
+        return fail(QStringLiteral("仅挂禁合牌时，调度分闸选择应允许进入命令队列"));
+    }
+    // 给刚才的分闸写一个拒绝结论以快速结束 pending，不影响下一步。
+    {
+        arp::rtdb::ControlResult done = arp::rtdb::ControlResult();
+        done.CTRLSIGNALID = tripCmd.CTRLSIGNALID;
+        done.controlStep = tripCmd.controlStep;
+        done.resultCode = arp::scada::control_result::Rejected;
+        done.source = arp::rtdb::ControlResultSourceScada;
+        done.requestId = tripCmd.requestId;
+        arp::rtdb::RtdbMng::instance().writeControlResult(done);
+        pumpUntil([]() { return false; }, 200);
+    }
+
+    // 第二道防线（arp_scada）：直接向命令队列注入绕过前置的调度合闸命令，scada 必须以「挂牌硬闭锁」拒收且不下发。
+    {
+        // 先清空前面场景（checkScadaRefusal）遗留在遥控下行队列里的旧命令，避免干扰本次断言。
+        arp::rtdb::CommandValue staleDown = arp::rtdb::CommandValue();
+        while (arp::rtdb::RtdbMng::instance().popControlDown(&staleDown)) {
+        }
+        ScadaHost scada;
+        if (!scada.start(instance, dbIni, dir)) {
+            return fail(QStringLiteral("挂牌第二道防线校验：arp_scada 未能启动"));
+        }
+        arp::rtdb::QueueCursor cursor =
+            arp::rtdb::RtdbMng::instance().cursorAtEnd(arp::rtdb::kQueueControlResult);
+        arp::rtdb::CommandValue injected = arp::rtdb::CommandValue();
+        injected.CTRLSIGNALID = 7102;
+        injected.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+        injected.OPERTYPE = arp::scada::oper_type::Close;
+        injected.controlStep = arp::scada::control_phase::Selected;
+        injected.source = arp::rtdb::CommandSourceDispatch;
+        injected.sourceChannel = 1;
+        injected.requestId = arp::rtdb::newRequestId();
+        injected.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+        arp::rtdb::copyUtf8Field("调度：合成调度口1", injected.operatorName,
+                                 sizeof(injected.operatorName));
+        arp::rtdb::copyUtf8Field("合成调度口1", injected.sourceName, sizeof(injected.sourceName));
+        if (arp::rtdb::RtdbMng::instance().writeCommand(injected) != arp::rtdb::kOk) {
+            return fail(QStringLiteral("挂牌第二道防线校验：注入调度命令失败"));
+        }
+        arp::rtdb::ControlResult conclusion = arp::rtdb::ControlResult();
+        const bool gotRefusal = pumpUntil(
+            [&cursor, &injected, &conclusion]() {
+                std::vector<arp::rtdb::ControlResult> rows;
+                std::uint64_t lost = 0;
+                arp::rtdb::RtdbMng::instance().readControlResultSince(&cursor, &rows, 16, &lost);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    if (rows.at(i).source == arp::rtdb::ControlResultSourceScada
+                        && rows.at(i).requestId == injected.requestId) {
+                        conclusion = rows.at(i);
+                        return true;
+                    }
+                }
+                return false;
+            },
+            kWaitMs * 2);
+        const QString reasonText = QString::fromUtf8(
+            arp::rtdb::utf8Field(conclusion.reason, sizeof(conclusion.reason)).c_str());
+        if (!gotRefusal || conclusion.resultCode != arp::scada::control_result::Rejected
+            || reasonText != QStringLiteral("挂牌硬闭锁")) {
+            return fail(QStringLiteral("arp_scada 未以挂牌硬闭锁拒绝调度遥控（got=%1 code=%2 reason=「%3」）")
+                            .arg(gotRefusal ? 1 : 0)
+                            .arg(static_cast<qlonglong>(conclusion.resultCode))
+                            .arg(reasonText));
+        }
+        arp::rtdb::CommandValue down = arp::rtdb::CommandValue();
+        if (arp::rtdb::RtdbMng::instance().popControlDown(&down)) {
+            return fail(QStringLiteral("被挂牌硬闭锁的调度遥控绝不能进入遥控下行队列"));
+        }
+    }
+
+    // 摘除第二块禁合牌后，设备全部闭锁牌清空：调度合闸选择恢复允许入队！
+    if (!signStore.removeSign(res2.historyRow.ID, QStringLiteral("现场检修员乙"), &remaining, &error)
+        || remaining != 0) {
+        return fail(QStringLiteral("摘除第二块禁合牌失败：%1").arg(error));
+    }
+    one.selectSingle(32);
+    arp::rtdb::CommandValue allowedCmd = arp::rtdb::CommandValue();
+    if (!pumpUntil([&allowedCmd]() { return arp::rtdb::RtdbMng::instance().popCommand(&allowedCmd); },
+                   kWaitMs)
+        || allowedCmd.CTRLSIGNALID != 7102 || allowedCmd.OPERTYPE != arp::scada::oper_type::Close) {
+        return fail(QStringLiteral("全部闭锁牌摘除后，调度合闸选择应恢复允许进入命令队列"));
+    }
+    arp::front::writeStdout(QStringLiteral(
+        "dispatch: safety-sign hard interlock blocks IEC 104 remote control (both NEEDWFCHECK=1 "
+        "and NEEDWFCHECK=0, stacked tags, front + scada defense-in-depth) and releases only after "
+        "all blocking tags are removed\n"));
+    return true;
+}
+
 bool runEndToEnd(const QString& dbIni, const QString& frontIni)
 {
     RtdbHost host;
@@ -1036,7 +1252,8 @@ bool runEndToEnd(const QString& dbIni, const QString& frontIni)
         ok = checkStation(one) && checkGroupAndChanges(one) && checkWhitelistRejection(runtime, port4)
              && checkControl(one) && checkSecond(two)
              && checkManual(one, two, host.instance(), dbIni, dir)
-             && checkScadaRefusal(one, host.instance(), dbIni, dir);
+             && checkScadaRefusal(one, host.instance(), dbIni, dir)
+             && checkSafetySignInterlock(one, host.instance(), dbIni, dir);
     }
     runtime.stop();
     arp::rtdb::RtdbMng::instance().close();

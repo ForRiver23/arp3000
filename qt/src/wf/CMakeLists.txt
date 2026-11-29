@@ -30,6 +30,7 @@ add_library(arp_wf SHARED
     include/arp/wf/rtdb_state_view.h
     include/arp/wf/rule_evaluator.h
     include/arp/wf/rule_translator.h
+    include/arp/wf/sign_store.h
     include/arp/wf/simulated_device_driver.h
     include/arp/wf/simulated_host.h
     include/arp/wf/state_view.h
@@ -49,6 +50,7 @@ add_library(arp_wf SHARED
     src/integrated_checker.cpp
     src/rtdb_state_view.cpp
     src/rule_evaluator.cpp
+    src/sign_store.cpp
     src/simulated_device_driver.cpp
     src/simulated_frame.cpp
     src/simulated_frame.h
@@ -79,7 +81,8 @@ target_link_libraries(arp_wf
         arp_front_transport
         Qt5::Core
     PRIVATE
-        arp_calc)
+        arp_calc
+        arp_operate_modify)
 arp_wf_use_cxx11(arp_wf)
 arp_shared_export(arp_wf ARP_WF)
 
@@ -117,4 +120,13 @@ if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND T
     add_dependencies(arp_wf_ticket_check arp_db_sqlite)
     add_test(NAME wf_ticket
         COMMAND arp_wf_ticket_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
+
+    # 挂牌硬闭锁与间隔五防闭锁：挂/摘牌原子提交与改库版本广播、同设备多牌叠加、BANTYPE/BANOBJECT 矩阵、
+    # 不可旁路硬闭锁（含 ISWFEXIST=0/WFLOCK=0/NEEDWFCHECK=0/WFINVALIDYK=1）、操作票预演拦截与 BAYWFLOCKYXID。
+    add_executable(arp_wf_sign_check tests/sign_check.cpp)
+    target_link_libraries(arp_wf_sign_check PRIVATE arp_wf_test_support arp_wf arp_rtdb arp_operate_modify)
+    arp_wf_use_cxx11(arp_wf_sign_check)
+    add_dependencies(arp_wf_sign_check arp_db_sqlite)
+    add_test(NAME wf_sign
+        COMMAND arp_wf_sign_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
 endif()

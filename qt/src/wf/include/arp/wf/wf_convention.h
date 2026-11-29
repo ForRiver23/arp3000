@@ -205,6 +205,45 @@ const bool kRehearsalRequiredWithoutParam = true;
 const int kControlResultTimeoutMs = 30000;
 const int kPositionTimeoutMs = 15000;
 
+// ---- 挂牌硬闭锁与间隔五防闭锁 ----
+//
+// 安全红线（用户 2026-11-29 确认：挂牌后对本站人机、操作票、远方调度 IEC 104 遥控同样强制硬闭锁）：
+//  - 挂牌硬闭锁优先级高于普通五防校验，不受 SYSINFOTABLE.ISWFEXIST / WFLOCK、RTCONTROL.NEEDWFCHECK /
+//    WFINVALIDYK 旁路；只有撤销（Cancel）允许放行以释放悬空的选择。
+//  - 同设备多牌叠加：全部在线未摘牌（HISSIGNDATA.SIGNONLINE 非 0 且 OVERTIME 为空）的闭锁标志牌同时生效，
+//    必须全部摘牌后才解除闭锁。
+//  - 下列列取值暂定，待现场确认只改此处。
+
+// CFGSIGNMODEL.BANTYPE（禁止类型，枚举与位掩码口径一致）：
+//   0 仅提示/警示牌（不闭锁遥控）；
+//   1 禁止合闸（拦合闸及设点）；
+//   2 禁止分闸（拦分闸）；
+//   3 禁止分合闸/禁止操作（拦一切遥控/遥调/设点/急停）。
+// 其余未识别非零值按从严原则一律禁止操作。
+const qint64 kSignBanNone = 0;
+const qint64 kSignBanClose = 1;
+const qint64 kSignBanOpen = 2;
+const qint64 kSignBanAll = 3;
+
+// CFGSIGNMODEL.BANOBJECT（禁止作用范围）：
+//   0 本设备（HISSIGNDATA.EQUIPID）；
+//   1 所属间隔内全部设备（CFGEQUIP.BAYID）；
+//   2 所属厂站内全部设备（CFGBAY.SITEID）。
+const qint64 kSignBanObjectEquip = 0;
+const qint64 kSignBanObjectBay = 1;
+const qint64 kSignBanObjectSite = 2;
+
+// HISSIGNDATA.CREATEPERSON / OVERPERSON、SIGNDATA.TEXTNAME / PICNAME 的列宽（VARCHAR2(80)）。
+const int kSignTextBytes = 80;
+
+// CFGBAY.BAYWFLOCKYXID：大于 0 时指向本间隔的五防闭锁遥信，值非 0（合位=1）或品质不可用时闭锁本间隔操作。
+const double kBayWfLockActiveThreshold = 0.5;
+
+// 某挂牌的 BANTYPE 是否禁止本次 OPERTYPE（kOperTypeOpen / kOperTypeClose / 其他）。
+ARP_WF_EXPORT bool signBansOperation(qint64 BANTYPE, qint64 OPERTYPE);
+// BANTYPE 对应的中文闭锁提示（用于界面、日志、操作记录）。
+ARP_WF_EXPORT QString signBanText(qint64 BANTYPE);
+
 // 按 UTF-8 字节截断文字，不截断半个字。
 ARP_WF_EXPORT QString fitUtf8(const QString &text, int maxBytes);
 

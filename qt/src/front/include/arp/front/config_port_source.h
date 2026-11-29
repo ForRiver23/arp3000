@@ -21,8 +21,9 @@ public:
                       QString* error) const override;
     // 五防配置经 arp_wf 的 WfConfigLoader 从同一个库读。
     bool loadWfTables(wf::WfTables* tables, QString* error) const override;
-    // 端口、装置、四遥点、调度转发、遥控超时（SYSINFOTABLE）和五防的表。
+    // 端口、装置、四遥点、调度转发、遥控超时（SYSINFOTABLE）、挂牌与五防的表。
     QStringList watchedTables() const override;
+    QString databaseIniPath() const override;
 
 private:
     QString m_dbIniPath;

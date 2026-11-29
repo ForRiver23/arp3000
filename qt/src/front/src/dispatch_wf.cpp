@@ -1,8 +1,11 @@
 #include "dispatch_wf.h"
 
+#include "arp/db/database.h"
+#include "arp/front/front_log.h"
 #include "arp/wf/gate.h"
 #include "arp/wf/integrated_checker.h"
 #include "arp/wf/rule_evaluator.h"
+#include "arp/wf/sign_store.h"
 #include "arp/wf/wf_config.h"
 #include "arp/wf/wf_convention.h"
 
@@ -25,13 +28,78 @@ void DispatchWf::Unavailable::check(const wf::OperationRequest& request,
     done(result);
 }
 
-DispatchWf::DispatchWf(const rtdb::RtdbMng* realtime) : m_view(realtime) {}
+DispatchWf::LiveGate::LiveGate(DispatchWf* owner) : m_owner(owner) {}
+
+void DispatchWf::LiveGate::check(const wf::OperationRequest& request, const wf::StateView& view,
+                                 Callback done)
+{
+    m_owner->refreshActiveSigns();
+    m_owner->m_gate->check(request, view, done);
+}
+
+DispatchWf::DispatchWf(const rtdb::RtdbMng* realtime)
+    : m_view(realtime),
+      m_dbIniPath(),
+      m_signDb(),
+      m_signDbFailed(false)
+{
+}
 
 DispatchWf::~DispatchWf() {}
+
+void DispatchWf::setDatabaseIni(const QString& dbIniPath)
+{
+    if (m_dbIniPath != dbIniPath) {
+        m_dbIniPath = dbIniPath;
+        m_signDb.reset();
+        m_signDbFailed = false;
+    }
+}
+
+void DispatchWf::refreshActiveSigns()
+{
+    if (!m_config || m_dbIniPath.isEmpty()) {
+        return;
+    }
+    QString error;
+    if (!m_signDb) {
+        m_signDb.reset(new db::Database());
+        if (!m_signDb->loadFromIni(m_dbIniPath, &error) || !m_signDb->open(&error)) {
+            m_signDb.reset();
+            if (!m_signDbFailed) {
+                m_signDbFailed = true;
+                logError(QStringLiteral("调度遥控刷新在线挂牌连库失败，沿用已缓存挂牌：%1").arg(error));
+            }
+            return;
+        }
+    } else if (!m_signDb->isOpen() && !m_signDb->open(&error)) {
+        m_signDb.reset();
+        if (!m_signDbFailed) {
+            m_signDbFailed = true;
+            logError(QStringLiteral("调度遥控刷新在线挂牌重连失败，沿用已缓存挂牌：%1").arg(error));
+        }
+        return;
+    }
+    QList<arp::CFGSIGNMODEL> models;
+    QList<arp::HISSIGNDATA> signs;
+    if (!wf::SignStore::loadModels(*m_signDb, &models, &error)
+        || !wf::SignStore::loadActiveSigns(*m_signDb, &signs, &error)) {
+        m_signDb->close();
+        if (!m_signDbFailed) {
+            m_signDbFailed = true;
+            logError(QStringLiteral("调度遥控刷新在线挂牌查询失败，沿用已缓存挂牌：%1").arg(error));
+        }
+        return;
+    }
+    m_signDbFailed = false;
+    m_config->setSignModels(models);
+    m_config->setActiveSigns(signs);
+}
 
 void DispatchWf::load(const wf::WfTables& tables)
 {
     m_unavailable.reset();
+    m_liveGate.reset();
     m_gate.reset();
     m_integrated.reset();
     m_config.reset(new wf::WfConfig(tables));
@@ -44,24 +112,26 @@ void DispatchWf::load(const wf::WfTables& tables)
         inner = m_integrated.get();
     }
     m_gate.reset(new wf::Gate(m_config.get(), inner));
+    m_liveGate.reset(new LiveGate(this));
     switch (mode) {
         case wf::WfMode::None:
-            m_summary = tr("本站不经五防，调度遥控不做五防校验");
+            m_summary = tr("本站不经五防，调度遥控仍执行挂牌硬闭锁校验");
             break;
         case wf::WfMode::Integrated:
-            m_summary = tr("调度遥控经一体化五防校验，规则 %1 条").arg(tables.rules.size());
+            m_summary = tr("调度遥控经一体化五防与挂牌硬闭锁校验，规则 %1 条").arg(tables.rules.size());
             break;
         case wf::WfMode::Device:
-            m_summary = tr("五防为独立装置方式，前置没有接入五防装置：调度遥控按五防不可用处理");
+            m_summary = tr("五防为独立装置方式，前置没有接入五防装置：调度遥控按五防不可用处理，挂牌硬闭锁照常生效");
             break;
         case wf::WfMode::Unknown:
-            m_summary = tr("五防方式设置有误：调度遥控按五防不可用处理");
+            m_summary = tr("五防方式设置有误：调度遥控按五防不可用处理，挂牌硬闭锁照常生效");
             break;
     }
 }
 
 void DispatchWf::fail(const QString& reason)
 {
+    m_liveGate.reset();
     m_gate.reset();
     m_integrated.reset();
     m_config.reset();
@@ -71,8 +141,8 @@ void DispatchWf::fail(const QString& reason)
 
 wf::Checker* DispatchWf::checker() const
 {
-    if (m_gate) {
-        return m_gate.get();
+    if (m_liveGate) {
+        return m_liveGate.get();
     }
     return m_unavailable.get();
 }

@@ -1613,6 +1613,111 @@ void printUsage()
                 "--driver <arp_db_sqlite> --schema <01_schema.sql> --fixture <fixture.sql>\n");
 }
 
+// 挂牌硬闭锁（零轮询窗口）：在远方允许调度遥控的前提下，不改配置版本直接往库里挂「禁止合闸」牌，
+// scada 受理远方调度合闸命令前同步复核库表，立即以「挂牌硬闭锁」拒收、绝不写下行队列、记入 HTOPERATIONLOG；
+// 摘牌后立即恢复放行。
+void scenarioSafetySign(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId,
+                        qint64 positionId)
+{
+    // 上一场景（scenarioRemoteLocal）把远方/就地开关留在了就地（0）；切回远方（1），确保调度遥控本身可通行。
+    expectStatus(front.writeYx(
+                     DigitalValue{positionId, 1.0, 0, QDateTime::currentMSecsSinceEpoch(), 0}),
+                 kOk, "safety sign: switch position to remote for dispatch");
+    expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+               "safety sign: scada drained remote position update");
+    QThread::msleep(200);
+
+    QList<QStringList> eqRows;
+    if (!runQuery(verifier,
+                  QStringLiteral("SELECT EQUIPID FROM RTCONTROL WHERE CTRLSIGNALID = %1")
+                      .arg(ctrlId),
+                  &eqRows)
+        || eqRows.isEmpty()) {
+        expectTrue(false, "safety sign: query EQUIPID of control");
+        return;
+    }
+    const qint64 equipId = eqRows.first().first().toLongLong();
+    if (equipId <= 0) {
+        expectTrue(false, "safety sign: fixture control has valid EQUIPID");
+        return;
+    }
+    QString error;
+    expectTrue(
+        verifier->exec(QStringLiteral(
+                           "INSERT INTO \"CFGSIGNMODEL\" (\"SIGNID\", \"SIGNNAME\", \"BANOBJECT\", "
+                           "\"BANTYPE\", \"ORGSIZEX\", \"ORGSIZEY\", \"SHOWTYPE\") "
+                           "VALUES (701, '禁止合闸，有人工作', 0, 1, 64, 32, 1)"),
+                       &error)
+            && verifier->exec(
+                QStringLiteral(
+                    "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", \"POINTX\", "
+                    "\"POINTY\", \"SIZEX\", \"SIZEY\", \"CREATEPERSON\", \"CREATETIME\", "
+                    "\"SIGNONLINE\") VALUES (701, 701, %1, 0, 0, 64, 32, '检修甲', "
+                    "'2026-11-29 12:00:00', 1)")
+                    .arg(equipId),
+                &error),
+        "safety sign: insert active ban-close sign without bumping config version");
+
+    // 刻意不发布配置版本：验证 scada 在 handleCommand 时同步复核数据库，0ms 窗口即拦远方调度遥控。
+    arp::rtdb::QueueCursor cursor = front.cursorAtEnd(arp::rtdb::kQueueControlResult);
+    CommandValue dispatchCmd = makeCommand(ctrlId, 0, 1, 0.0, 1);  // Close Select
+    dispatchCmd.source = arp::rtdb::CommandSourceDispatch;
+    dispatchCmd.sourceChannel = 1;
+    dispatchCmd.wfResult = arp::rtdb::WfResultPassed;
+    dispatchCmd.requestId = arp::rtdb::newRequestId();
+    arp::rtdb::copyUtf8Field("调度：省调通道", dispatchCmd.operatorName,
+                             sizeof(dispatchCmd.operatorName));
+    arp::rtdb::copyUtf8Field("省调通道", dispatchCmd.sourceName, sizeof(dispatchCmd.sourceName));
+    expectStatus(front.writeCommand(dispatchCmd), kOk,
+                 "safety sign: dispatch close select queued");
+
+    ControlResult outcome = ControlResult();
+    expectTrue(nextOutcome(front, &cursor, ctrlId, 1, &outcome) && outcome.resultCode == 1
+                   && outcome.requestId == dispatchCmd.requestId
+                   && reasonOf(outcome) == "挂牌硬闭锁",
+               "safety sign: scada hard-blocks dispatch close immediately");
+    CommandValue down = CommandValue();
+    expectTrue(!front.popControlDown(&down),
+               "safety sign: hard-blocked dispatch control never enters downlink queue");
+    expectTrue(
+        waitUntil(
+            [&]() {
+                return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                               QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '挂牌硬闭锁' "
+                                              "AND ORIGSTATION = '调度：省调通道'")
+                                   .arg(ctrlId))
+                       >= 1;
+            },
+            kWaitMs),
+        "safety sign: refusal audited in HTOPERATIONLOG");
+
+    // 摘牌后恢复允许：远方调度合闸选择成功进入下行队列，随后撤销清理会话。
+    expectTrue(verifier->exec(
+                   QStringLiteral("UPDATE \"HISSIGNDATA\" SET \"SIGNONLINE\" = 0, "
+                                  "\"OVERPERSON\" = '检修甲', \"OVERTIME\" = '2026-11-29 12:10:00' "
+                                  "WHERE \"ID\" = 701"),
+                   &error),
+               "safety sign: remove active sign in DB");
+    CommandValue retryCmd = dispatchCmd;
+    retryCmd.requestId = arp::rtdb::newRequestId();
+    retryCmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    expectStatus(front.writeCommand(retryCmd), kOk,
+                 "safety sign: dispatch close select after untagging queued");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                   && front.popControlDown(&down) && down.CTRLSIGNALID == ctrlId
+                   && down.controlStep == 1,
+               "safety sign: dispatch close allowed after sign removed");
+    CommandValue cancelCmd = retryCmd;
+    cancelCmd.controlStep = 3;
+    cancelCmd.requestId = arp::rtdb::newRequestId();
+    cancelCmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    expectStatus(front.writeCommand(cancelCmd), kOk, "safety sign: cancel cleanup queued");
+    expectTrue(nextOutcome(front, &cursor, ctrlId, 3, &outcome) && outcome.resultCode == 0,
+               "safety sign: cancel cleanup succeeded");
+    if (front.popControlDown(&down)) {
+    }
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -1851,6 +1956,10 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioExpiredCommand(front, &verifier, ctrlId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        const qint64 positionId = digital.last().first().toLongLong();
+        scenarioSafetySign(front, &verifier, ctrlId, positionId);
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioReload(front, &verifier, &scada, yxId, ycId, limit);

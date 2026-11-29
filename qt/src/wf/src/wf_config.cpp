@@ -2,7 +2,9 @@
 
 #include "arp/wf/wf_convention.h"
 
+#include <QCoreApplication>
 #include <QSet>
+#include <QStringList>
 
 #include <algorithm>
 
@@ -34,6 +36,10 @@ int firstById(const QList<Row> &rows) {
     return best;
 }
 
+bool signRowActive(const arp::HISSIGNDATA &row) {
+    return row.SIGNONLINE != 0 && !row.OVERTIME.isValid();
+}
+
 }  // namespace
 
 WfConfig::WfConfig() : m_hasSysParam(false) {}
@@ -47,6 +53,8 @@ void WfConfig::reset(const WfTables &tables) {
     m_hasSysParam = param >= 0;
     m_sysParam = m_hasSysParam ? m_tables.sysParams.at(param) : arp::CFGWFSYSPARAM();
     buildIndex(
+        m_tables.bays, [](const arp::CFGBAY &row) { return row.BAYID; }, &m_bayIndex);
+    buildIndex(
         m_tables.equips, [](const arp::CFGEQUIP &row) { return row.EQUIPID; }, &m_equipIndex);
     buildIndex(
         m_tables.digitals, [](const arp::RTDIGITAL &row) { return row.YXSIGNALID; },
@@ -54,6 +62,20 @@ void WfConfig::reset(const WfTables &tables) {
     buildIndex(
         m_tables.controls, [](const arp::RTCONTROL &row) { return row.CTRLSIGNALID; },
         &m_controlIndex);
+    buildIndex(
+        m_tables.signModels, [](const arp::CFGSIGNMODEL &row) { return row.SIGNID; },
+        &m_signModelIndex);
+}
+
+void WfConfig::setSignModels(const QList<arp::CFGSIGNMODEL> &models) {
+    m_tables.signModels = models;
+    buildIndex(
+        m_tables.signModels, [](const arp::CFGSIGNMODEL &row) { return row.SIGNID; },
+        &m_signModelIndex);
+}
+
+void WfConfig::setActiveSigns(const QList<arp::HISSIGNDATA> &activeSigns) {
+    m_tables.activeSigns = activeSigns;
 }
 
 bool WfConfig::rehearsalRequired() const {
@@ -61,6 +83,11 @@ bool WfConfig::rehearsalRequired() const {
         return kRehearsalRequiredWithoutParam;
     }
     return m_sysParam.ISNEEDREHEARSEBEFOREEXE != 0;
+}
+
+const arp::CFGBAY *WfConfig::findBay(qint64 BAYID) const {
+    const auto it = m_bayIndex.constFind(BAYID);
+    return it == m_bayIndex.constEnd() ? nullptr : &m_tables.bays.at(it.value());
 }
 
 const arp::CFGEQUIP *WfConfig::findEquip(qint64 EQUIPID) const {
@@ -76,6 +103,11 @@ const arp::RTDIGITAL *WfConfig::findDigital(qint64 YXSIGNALID) const {
 const arp::RTCONTROL *WfConfig::findControl(qint64 CTRLSIGNALID) const {
     const auto it = m_controlIndex.constFind(CTRLSIGNALID);
     return it == m_controlIndex.constEnd() ? nullptr : &m_tables.controls.at(it.value());
+}
+
+const arp::CFGSIGNMODEL *WfConfig::findSignModel(qint64 SIGNID) const {
+    const auto it = m_signModelIndex.constFind(SIGNID);
+    return it == m_signModelIndex.constEnd() ? nullptr : &m_tables.signModels.at(it.value());
 }
 
 const arp::CFGWFRULEWARNINGTYPE *WfConfig::findWarning(qint64 WARNINGCODE) const {
@@ -109,6 +141,163 @@ qint64 WfConfig::controlOfDigital(qint64 YXSIGNALID) const {
         }
     }
     return 0;
+}
+
+qint64 WfConfig::bayWfLockYxIdFor(qint64 EQUIPID, qint64 CTRLSIGNALID) const {
+    qint64 bayId = 0;
+    if (CTRLSIGNALID > 0) {
+        const arp::RTCONTROL *control = findControl(CTRLSIGNALID);
+        if (control != nullptr) {
+            if (control->BAYID > 0) {
+                bayId = control->BAYID;
+            }
+            if (EQUIPID <= 0 && control->EQUIPID > 0) {
+                EQUIPID = control->EQUIPID;
+            }
+        }
+    }
+    if (bayId <= 0 && EQUIPID > 0) {
+        const arp::CFGEQUIP *equip = findEquip(EQUIPID);
+        if (equip != nullptr && equip->BAYID > 0) {
+            bayId = equip->BAYID;
+        }
+    }
+    if (bayId <= 0) {
+        return 0;
+    }
+    const arp::CFGBAY *bay = findBay(bayId);
+    return (bay != nullptr && bay->BAYWFLOCKYXID > 0) ? bay->BAYWFLOCKYXID : 0;
+}
+
+QList<arp::HISSIGNDATA> WfConfig::activeSignsFor(qint64 EQUIPID, qint64 CTRLSIGNALID) const {
+    QList<arp::HISSIGNDATA> out;
+    if (m_tables.activeSigns.isEmpty()) {
+        return out;
+    }
+    qint64 targetEquipId = EQUIPID;
+    qint64 targetBayId = 0;
+    qint64 targetSiteId = 0;
+    if (CTRLSIGNALID > 0) {
+        const arp::RTCONTROL *control = findControl(CTRLSIGNALID);
+        if (control != nullptr) {
+            if (targetEquipId <= 0 && control->EQUIPID > 0) {
+                targetEquipId = control->EQUIPID;
+            }
+            if (control->BAYID > 0) {
+                targetBayId = control->BAYID;
+            }
+            if (control->SITEID > 0) {
+                targetSiteId = control->SITEID;
+            }
+        }
+    }
+    if (targetEquipId > 0 && targetBayId <= 0) {
+        const arp::CFGEQUIP *equip = findEquip(targetEquipId);
+        if (equip != nullptr && equip->BAYID > 0) {
+            targetBayId = equip->BAYID;
+        }
+    }
+    if (targetBayId > 0 && targetSiteId <= 0) {
+        const arp::CFGBAY *bay = findBay(targetBayId);
+        if (bay != nullptr && bay->SITEID > 0) {
+            targetSiteId = bay->SITEID;
+        }
+    }
+    if (targetEquipId <= 0 && targetBayId <= 0 && targetSiteId <= 0) {
+        return out;
+    }
+
+    for (const arp::HISSIGNDATA &sign : m_tables.activeSigns) {
+        if (!signRowActive(sign) || sign.EQUIPID <= 0) {
+            continue;
+        }
+        const arp::CFGSIGNMODEL *model = findSignModel(sign.MODELID);
+        const qint64 scope = model == nullptr ? kSignBanObjectEquip : model->BANOBJECT;
+        bool matches = false;
+        if (scope == kSignBanObjectSite) {
+            if (targetSiteId > 0) {
+                const arp::CFGEQUIP *signEquip = findEquip(sign.EQUIPID);
+                const arp::CFGBAY *signBay =
+                    signEquip != nullptr ? findBay(signEquip->BAYID) : nullptr;
+                matches = (signBay != nullptr && signBay->SITEID == targetSiteId);
+            }
+            if (!matches && targetEquipId > 0) {
+                matches = (sign.EQUIPID == targetEquipId);
+            }
+        } else if (scope == kSignBanObjectBay) {
+            if (targetBayId > 0) {
+                const arp::CFGEQUIP *signEquip = findEquip(sign.EQUIPID);
+                matches = (signEquip != nullptr && signEquip->BAYID == targetBayId);
+            }
+            if (!matches && targetEquipId > 0) {
+                matches = (sign.EQUIPID == targetEquipId);
+            }
+        } else {
+            matches = (targetEquipId > 0 && sign.EQUIPID == targetEquipId);
+        }
+        if (matches) {
+            out.append(sign);
+        }
+    }
+    return out;
+}
+
+SignBlockInfo WfConfig::checkSignBlock(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE) const {
+    SignBlockInfo info;
+    const QList<arp::HISSIGNDATA> signs = activeSignsFor(EQUIPID, CTRLSIGNALID);
+    if (signs.isEmpty()) {
+        return info;
+    }
+    QStringList descriptions;
+    for (const arp::HISSIGNDATA &sign : signs) {
+        const arp::CFGSIGNMODEL *model = findSignModel(sign.MODELID);
+        bool bans = false;
+        QString label;
+        if (model == nullptr) {
+            // 模板缺失时按从严原则闭锁，绝不静默放行在线标志牌。
+            bans = true;
+            label = QCoreApplication::translate("arp::wf::WfConfig", "未知标志牌模板 %1")
+                        .arg(sign.MODELID);
+        } else {
+            bans = signBansOperation(model->BANTYPE, OPERTYPE);
+            if (bans) {
+                const QString name = model->SIGNNAME.trimmed().isEmpty()
+                                         ? signBanText(model->BANTYPE)
+                                         : model->SIGNNAME.trimmed();
+                label = name;
+            }
+        }
+        if (!bans) {
+            continue;
+        }
+        info.blockingSigns.append(sign);
+        const QString person = sign.CREATEPERSON.trimmed();
+        if (!person.isEmpty()) {
+            descriptions.append(
+                QCoreApplication::translate("arp::wf::WfConfig", "%1（挂牌人：%2）")
+                    .arg(label, person));
+        } else {
+            descriptions.append(label);
+        }
+    }
+    if (info.blockingSigns.isEmpty()) {
+        return info;
+    }
+    info.blocked = true;
+    const QString actionBan = OPERTYPE == kOperTypeClose
+                                  ? QCoreApplication::translate("arp::wf::WfConfig", "禁止合闸")
+                              : OPERTYPE == kOperTypeOpen
+                                  ? QCoreApplication::translate("arp::wf::WfConfig", "禁止分闸")
+                                  : QCoreApplication::translate("arp::wf::WfConfig", "禁止操作");
+    if (info.blockingSigns.size() == 1) {
+        info.reason = QCoreApplication::translate("arp::wf::WfConfig", "设备已挂牌%1：%2")
+                          .arg(actionBan, descriptions.first());
+    } else {
+        info.reason = QCoreApplication::translate("arp::wf::WfConfig", "设备已挂 %1 块闭锁牌%2：%3")
+                          .arg(info.blockingSigns.size())
+                          .arg(actionBan, descriptions.join(QStringLiteral("、")));
+    }
+    return info;
 }
 
 QList<const arp::CFGWFRULE *> WfConfig::rulesFor(qint64 EQUIPID, qint64 CTRLSIGNALID,

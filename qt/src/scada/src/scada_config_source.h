@@ -34,6 +34,9 @@ public:
     // 新的加进来，库里没有了的删掉，系统参数换新。读库失败时运行库不动。
     static bool reload(arp::db::Database *db, ScadaRuntime *runtime, ScadaReloadReport *report,
                        QString *error);
+    // 轻量热刷新标志牌模板与当前在线挂牌（CFGSIGNMODEL + HISSIGNDATA）：遥控受理前同步核对，消除配置轮询窗口。
+    // 读库失败时保持运行库已有挂牌缓存不变。
+    static bool reloadActiveSigns(arp::db::Database *db, ScadaRuntime *runtime, QString *error);
 };
 
 } // namespace scada

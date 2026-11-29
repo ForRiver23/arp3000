@@ -31,6 +31,8 @@ enum class CheckSource {
     Timeout,       // 独立五防装置没有应答
     Disconnected,  // 与独立五防装置的连接断开或没连上
     Config,        // 五防配置有误：方式不认识、规则写错、没有校验器
+    SafetySign,    // 挂牌硬闭锁（CFGSIGNMODEL + HISSIGNDATA），不可旁路
+    BayLock,       // 间隔五防闭锁遥信（CFGBAY.BAYWFLOCKYXID）
 };
 
 // 一次校验的结果。各校验器（一体化、独立装置）给的是校验结论：allowed 即 wfResult 为通过，message

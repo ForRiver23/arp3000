@@ -22,6 +22,7 @@ namespace wf {
 class Gate;
 class IntegratedChecker;
 class LuaRuleEvaluator;
+class SignStore;
 class SimulatedStateView;
 class StateView;
 class TicketRunner;
@@ -67,7 +68,10 @@ public:
     const wf::StateView &liveView() const;
     /* 没有操作票的库时为空。 */
     wf::TicketStore *store() const;
+    wf::SignStore *signStore() const;
     wf::TicketRunner *runner() const;
+    /* 从已打开的库热刷新标志牌模板与在线挂牌快照；无库或失败时保留现有缓存。 */
+    bool refreshActiveSigns(QString *error = nullptr);
     TicketControlSink *sink() const;
     ControlCommandWriter *writer() const;
     ControlResultSource *results() const;
@@ -100,6 +104,17 @@ private:
         WfService *m_owner;
     };
 
+    /* 入口包装：调用 Gate::check 前若连着库先同步刷新在线挂牌，消除配置轮询窗口。 */
+    class LiveGate : public wf::Checker {
+    public:
+        explicit LiveGate(WfService *owner);
+        void check(const wf::OperationRequest &request, const wf::StateView &view,
+                   Callback done) override;
+
+    private:
+        WfService *m_owner;
+    };
+
     void rebuildRunner();
 
     db::Database *m_db;
@@ -109,9 +124,11 @@ private:
     wf::Checker *m_device;
     ModeChecker m_mode;
     std::unique_ptr<wf::Gate> m_gate;
+    LiveGate m_liveGate;
     std::unique_ptr<wf::SimulatedStateView> m_empty;
     const wf::StateView *m_live;
     std::unique_ptr<wf::TicketStore> m_store;
+    std::unique_ptr<wf::SignStore> m_signStore;
     TicketControlSink *m_sink;
     wf::TicketRunner *m_runner;
     ControlCommandWriter *m_writer;

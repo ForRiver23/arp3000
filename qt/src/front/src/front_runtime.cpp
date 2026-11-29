@@ -288,6 +288,7 @@ void FrontRuntime::loadWf(const QVector<PortConfig>& forwards)
         return;
     }
     std::unique_ptr<DispatchWf> wf(new DispatchWf(&rtdb::RtdbMng::instance()));
+    wf->setDatabaseIni(m_source->databaseIniPath());
     wf::WfTables tables;
     QString wfError;
     if (m_source->loadWfTables(&tables, &wfError)) {
