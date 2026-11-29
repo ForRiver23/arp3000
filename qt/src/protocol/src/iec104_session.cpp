@@ -15,8 +15,10 @@ const quint8 kStartByte = 0x68;
 const int kMinLength = 4;
 const int kMaxLength = 253;
 const int kApciSize = 6;
-// 排队等发的 ASDU 上限。约 2 MB；再多说明对端长期不确认，交给上层处理。
+// 低优先级排队等发的 ASDU 上限（约 2 MB）；再多说明对端长期不确认，交给上层处理。
 const int kMaxQueuedAsdu = 8192;
+// 高优先级待发 ASDU 独立上限（遥控回执/镜像否定/读应答/激活确认），不受低优先级风暴挤占。
+const int kMaxHighPriorityAsdu = 1024;
 
 bool knownU(quint8 control)
 {
@@ -163,7 +165,8 @@ Iec104Session::Iec104Session(const ProtocolName& name)
     , m_uSentAtMs(0)
     , m_uAttempts(0)
     , m_pendingI()
-    , m_heldAsdu()
+    , m_highHeldAsdu()
+    , m_lowHeldAsdu()
     , m_apdus()
     , m_apduHead(0)
     , m_outgoing()
@@ -267,7 +270,17 @@ int Iec104Session::receiveSequence() const
 
 int Iec104Session::queuedAsduCount() const
 {
-    return m_heldAsdu.size();
+    return static_cast<int>(m_highHeldAsdu.size() + m_lowHeldAsdu.size());
+}
+
+int Iec104Session::highPriorityQueuedCount() const
+{
+    return static_cast<int>(m_highHeldAsdu.size());
+}
+
+int Iec104Session::lowPriorityQueuedCount() const
+{
+    return static_cast<int>(m_lowHeldAsdu.size());
 }
 
 int Iec104Session::unackedCount() const
@@ -694,7 +707,7 @@ SessionError Iec104Session::encodeReadCommand(quint32 pointId, qint64 nowMs, QBy
     return encodeObject(C_RD_NA_1, Iec104CotRequest, object, nowMs, out);
 }
 
-SessionError Iec104Session::queueAsdu(const QByteArray& asdu, qint64 nowMs)
+SessionError Iec104Session::enqueueAsdu(const QByteArray& asdu, bool highPriority, qint64 nowMs)
 {
     if (!transportReady() || !m_commonSet) {
         setLastError(SessionNotConfigured);
@@ -704,13 +717,31 @@ SessionError Iec104Session::queueAsdu(const QByteArray& asdu, qint64 nowMs)
         setLastError(SessionBadLength);
         return SessionBadLength;
     }
-    if (m_heldAsdu.size() >= kMaxQueuedAsdu) {
+    std::deque<QByteArray>& queue = highPriority ? m_highHeldAsdu : m_lowHeldAsdu;
+    const std::size_t limit = static_cast<std::size_t>(
+        highPriority ? kMaxHighPriorityAsdu : kMaxQueuedAsdu);
+    if (queue.size() >= limit) {
         setLastError(SessionBusy);
         return SessionBusy;
     }
-    m_heldAsdu.append(asdu);
+    queue.push_back(asdu);
     flushHeld(nowMs);
     return SessionOk;
+}
+
+SessionError Iec104Session::queueAsdu(const QByteArray& asdu, qint64 nowMs)
+{
+    return enqueueAsdu(asdu, false, nowMs);
+}
+
+SessionError Iec104Session::queueHighPriorityAsdu(const QByteArray& asdu, qint64 nowMs)
+{
+    return enqueueAsdu(asdu, true, nowMs);
+}
+
+void Iec104Session::flushQueued(qint64 nowMs)
+{
+    flushHeld(nowMs);
 }
 
 void Iec104Session::dropLink(SessionError reason)
@@ -719,7 +750,8 @@ void Iec104Session::dropLink(SessionError reason)
     m_uWait = false;
     m_uFrame.clear();
     m_pendingI.clear();
-    m_heldAsdu.clear();
+    m_highHeldAsdu.clear();
+    m_lowHeldAsdu.clear();
     m_t2Armed = false;
     m_recvSinceAck = 0;
     setLinkState(LinkStateTimeout);
@@ -1153,19 +1185,29 @@ void Iec104Session::drainOutgoing(QVector<QByteArray>* frames, QVector<int>* sid
 
 void Iec104Session::flushHeld(qint64 nowMs)
 {
-    if (m_heldAsdu.isEmpty() || linkState() != LinkStateUp || m_stopDtPending) {
+    if ((m_highHeldAsdu.empty() && m_lowHeldAsdu.empty()) || linkState() != LinkStateUp
+        || m_stopDtPending) {
         return;
     }
-    int sent = 0;
-    while (sent < m_heldAsdu.size() && m_pendingI.size() < m_k) {
+    // 严格先排空高优先级队列（遥控回执、镜像否定、读命令应答、召唤激活确认），再排低优先级数据队列。
+    while (!m_highHeldAsdu.empty()
+           && (m_direction == Iec104SendOnly || m_pendingI.size() < m_k)) {
         QByteArray frame;
-        if (encodeInformation(m_heldAsdu.at(sent), nowMs, &frame) != SessionOk) {
-            break;
+        if (encodeInformation(m_highHeldAsdu.front(), nowMs, &frame) != SessionOk) {
+            return;
         }
         queueFrame(frame);
-        ++sent;
+        m_highHeldAsdu.pop_front();
     }
-    m_heldAsdu.remove(0, sent);
+    while (!m_lowHeldAsdu.empty()
+           && (m_direction == Iec104SendOnly || m_pendingI.size() < m_k)) {
+        QByteArray frame;
+        if (encodeInformation(m_lowHeldAsdu.front(), nowMs, &frame) != SessionOk) {
+            return;
+        }
+        queueFrame(frame);
+        m_lowHeldAsdu.pop_front();
+    }
 }
 
 bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
@@ -1177,15 +1219,25 @@ bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
     const int standby = DualNetPath::other(failed);
     const bool standbyUp = dualNet().sideUp(standby);
     // 切网后按新连接重发：监视方向的数据和召唤照发；命令不重发，对端可能已经执行过，由上层按超时处理。
-    QVector<QByteArray> held;
+    std::deque<QByteArray> highHeld;
+    std::deque<QByteArray> lowHeld;
     if (standbyUp) {
         for (int i = 0; i < m_pendingI.size(); ++i) {
             const QByteArray& asdu = m_pendingI.at(i).asdu;
             if (!asdu.isEmpty() && !iec104IsCommand(static_cast<quint8>(asdu.at(0)))) {
-                held.append(asdu);
+                lowHeld.push_back(asdu);
             }
         }
-        held += m_heldAsdu;
+        for (std::size_t i = 0; i < m_highHeldAsdu.size(); ++i) {
+            const QByteArray& asdu = m_highHeldAsdu[i];
+            if (!asdu.isEmpty()
+                && (m_controlled || !iec104IsCommand(static_cast<quint8>(asdu.at(0))))) {
+                highHeld.push_back(asdu);
+            }
+        }
+        for (std::size_t i = 0; i < m_lowHeldAsdu.size(); ++i) {
+            lowHeld.push_back(m_lowHeldAsdu[i]);
+        }
     }
     dualNetPath().markDown(failed);
     if (writes != 0) {
@@ -1200,10 +1252,12 @@ bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
     m_uWait = false;
     m_uFrame.clear();
     if (!standbyUp) {
-        m_heldAsdu.clear();
+        m_highHeldAsdu.clear();
+        m_lowHeldAsdu.clear();
         return false;
     }
-    m_heldAsdu = held;
+    m_highHeldAsdu.swap(highHeld);
+    m_lowHeldAsdu.swap(lowHeld);
     m_vs = 0;
     m_vr = 0;
     m_recvSinceAck = 0;

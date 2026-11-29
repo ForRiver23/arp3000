@@ -60,8 +60,30 @@ bool decodeObjectName(const BerNode& objNameNode, QString* domainId, QString* it
     return false;
 }
 
+bool parseLastApplErrorNode(const BerNode& st, MmsLastApplError* applError)
+{
+    if (applError == nullptr || st.children.size() < 5) {
+        return false;
+    }
+    *applError = MmsLastApplError();
+    applError->cntrlObj = st.children.at(0).asVisibleString();
+    qint64 errVal = 0;
+    if (!st.children.at(1).asInt64(&errVal)) {
+        return false;
+    }
+    applError->error = static_cast<int>(errVal);
+    qint64 ctlNum = 0;
+    st.children.at(3).asInt64(&ctlNum);
+    applError->ctlNum = static_cast<int>(ctlNum);
+    qint64 causeVal = 0;
+    st.children.at(4).asInt64(&causeVal);
+    applError->addCause = static_cast<int>(causeVal);
+    return true;
+}
+
 bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool* isReport,
-                                 MmsLastApplError* applError, bool* isApplError)
+                                 MmsLastApplError* applError, bool* isApplError,
+                                 MmsCommandTermination* cmdTerm, bool* isCmdTerm)
 {
     if (isReport != nullptr) {
         *isReport = false;
@@ -69,7 +91,11 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
     if (isApplError != nullptr) {
         *isApplError = false;
     }
+    if (isCmdTerm != nullptr) {
+        *isCmdTerm = false;
+    }
     // InformationReport SEQUENCE { variableAccessSpecification [0], listOfAccessResult [1] }
+    QString listDomain;
     QString listName;
     const BerNode* varAccess = infoRpt.findContext(0);
     if (varAccess != nullptr && !varAccess->children.isEmpty()) {
@@ -78,6 +104,7 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
             QString dom;
             QString item;
             if (decodeObjectName(first.children.at(0), &dom, &item)) {
+                listDomain = dom;
                 listName = item;
             }
         } else if (first.isContext(0) && !first.children.isEmpty()) {
@@ -87,6 +114,7 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
                 QString dom;
                 QString item;
                 if (decodeObjectName(seq.children.at(0).children.at(0), &dom, &item)) {
+                    listDomain = dom;
                     listName = item;
                 }
             }
@@ -107,25 +135,46 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
     }
 
     if (listName == QStringLiteral("LastApplError") && !items.isEmpty()) {
-        if (applError != nullptr && isApplError != nullptr) {
-            *applError = MmsLastApplError();
-            const BerNode& st = items.at(0);
-            if (st.children.size() >= 5) {
-                applError->cntrlObj = st.children.at(0).asVisibleString();
-                qint64 errVal = 0;
-                st.children.at(1).asInt64(&errVal);
-                applError->error = static_cast<int>(errVal);
-                qint64 ctlNum = 0;
-                st.children.at(3).asInt64(&ctlNum);
-                applError->ctlNum = static_cast<int>(ctlNum);
-                qint64 causeVal = 0;
-                st.children.at(4).asInt64(&causeVal);
-                applError->addCause = static_cast<int>(causeVal);
-                *isApplError = true;
-                return true;
+        MmsLastApplError parsed;
+        if (parseLastApplErrorNode(items.at(0), &parsed)) {
+            if (applError != nullptr) {
+                *applError = parsed;
             }
+            if (isApplError != nullptr) {
+                *isApplError = true;
+            }
+            return true;
         }
         return false;
+    }
+
+    // IEC 61850-8-1 增强安全控制 CommandTermination（$CO$...$Oper）：
+    // 正终止仅含 Oper 结构体，负终止附带 LastApplError；不可误判为坏帧或普通报告。
+    if (listName.contains(QLatin1String("$CO$")) && listName.endsWith(QLatin1String("$Oper"))
+        && !items.isEmpty()) {
+        MmsCommandTermination parsed;
+        parsed.cntrlObj = listDomain.isEmpty() ? listName
+                                               : (listDomain + QLatin1Char('/') + listName);
+        const BerNode& operNode = items.at(0);
+        if (operNode.children.size() >= 3) {
+            quint64 ctlNumU = 0;
+            qint64 ctlNumI = 0;
+            if (operNode.children.at(2).asUint64(&ctlNumU)) {
+                parsed.ctlNum = static_cast<int>(ctlNumU);
+            } else if (operNode.children.at(2).asInt64(&ctlNumI)) {
+                parsed.ctlNum = static_cast<int>(ctlNumI);
+            }
+        }
+        if (items.size() >= 2 && parseLastApplErrorNode(items.at(1), &parsed.applError)) {
+            parsed.hasApplError = true;
+        }
+        if (cmdTerm != nullptr) {
+            *cmdTerm = parsed;
+        }
+        if (isCmdTerm != nullptr) {
+            *isCmdTerm = true;
+        }
+        return true;
     }
 
     if (listName != QStringLiteral("RPT") && items.size() < 3) {
@@ -624,9 +673,43 @@ QByteArray encodeMmsInformationReport(const QString& listName,
                                                BerWriter::encodeContextConstructed(0, infoBody));
 }
 
+QByteArray encodeMmsCommandTermination(const QString& domainId, const QString& itemId,
+                                       const QByteArray& operStruct,
+                                       const QByteArray& optionalLastApplError)
+{
+    QByteArray varEntries;
+    const QByteArray operName = encodeDomainSpecificObjectName(domainId, itemId);
+    varEntries.append(BerWriter::encodeSequence(BerWriter::encodeContextConstructed(0, operName)));
+    QByteArray resItems;
+    resItems.append(operStruct);
+    if (!optionalLastApplError.isEmpty()) {
+        const QByteArray laeName =
+            BerWriter::encodeContextPrimitive(0, QByteArrayLiteral("LastApplError"));
+        varEntries.append(
+            BerWriter::encodeSequence(BerWriter::encodeContextConstructed(0, laeName)));
+        resItems.append(optionalLastApplError);
+    }
+    const QByteArray listOfVar = BerWriter::encodeContextConstructed(0, varEntries);
+    const QByteArray varAccess = BerWriter::encodeContextConstructed(0, listOfVar);
+    QByteArray infoBody;
+    infoBody.append(varAccess);
+    infoBody.append(BerWriter::encodeContextConstructed(1, resItems));
+    return BerWriter::encodeContextConstructed(3,
+                                               BerWriter::encodeContextConstructed(0, infoBody));
+}
+
 bool decodeMmsPdu(const QByteArray& mmsPdu, MmsPduKind* kind, MmsConfirmedRespInfo* resp,
                   MmsConfirmedErrorInfo* err, MmsReport* report, bool* isReport,
                   MmsLastApplError* applError, bool* isApplError)
+{
+    return decodeMmsPdu(mmsPdu, kind, resp, err, report, isReport, applError, isApplError, nullptr,
+                        nullptr);
+}
+
+bool decodeMmsPdu(const QByteArray& mmsPdu, MmsPduKind* kind, MmsConfirmedRespInfo* resp,
+                  MmsConfirmedErrorInfo* err, MmsReport* report, bool* isReport,
+                  MmsLastApplError* applError, bool* isApplError, MmsCommandTermination* cmdTerm,
+                  bool* isCmdTerm)
 {
     if (kind != nullptr) {
         *kind = MmsUnknown;
@@ -636,6 +719,9 @@ bool decodeMmsPdu(const QByteArray& mmsPdu, MmsPduKind* kind, MmsConfirmedRespIn
     }
     if (isApplError != nullptr) {
         *isApplError = false;
+    }
+    if (isCmdTerm != nullptr) {
+        *isCmdTerm = false;
     }
     BerNode root;
     if (!BerReader::decode(mmsPdu, &root) || root.tagClass != BerContext) {
@@ -741,7 +827,8 @@ bool decodeMmsPdu(const QByteArray& mmsPdu, MmsPduKind* kind, MmsConfirmedRespIn
         }
         const BerNode* infoRpt = root.findContext(0);
         if (infoRpt != nullptr) {
-            return decodeInformationReportNode(*infoRpt, report, isReport, applError, isApplError);
+            return decodeInformationReportNode(*infoRpt, report, isReport, applError, isApplError,
+                                               cmdTerm, isCmdTerm);
         }
         return true;
     }

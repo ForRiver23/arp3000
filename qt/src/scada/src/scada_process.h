@@ -99,7 +99,7 @@ private:
     void removeSpool();
     void recordEvents(const ScadaEvents &events);
     void recordOperation(const HtOperationLog &log);
-    void flushEvents();
+    void flushEvents(bool forceSpool = false);
     void handleCommand(const arp::rtdb::CommandValue &command);
     void handleResult(const arp::rtdb::ControlResult &result);
     // 遥控结论写进实时库结果队列（source 为 scada，带请求编号），给人机、操作票和调度转发用只读游标读。
@@ -126,8 +126,9 @@ private:
     qint64 m_dbMaxOper;
     qint64 m_lastRetryMs;
     bool m_dbOk;
-    // 待写缓冲自上次落盘以来有改动时才重写落地文件，避免断库期间每 20 毫秒反复写盘。
+    // 待写缓冲自上次落盘以来有改动时才重写落地文件，断库持续风暴期间按节流间隔写盘，避免 O(N^2) 磁盘重写。
     bool m_spoolDirty;
+    qint64 m_lastSpoolWriteMs;
     // 未确认的变位：遥信点 YXSIGNALID 到它最近一条 HTCOSLOG 行的 LOCALID。
     QHash<qint64, qint64> m_unacked;
     // 人工置数与封锁的点。人工期间收到的现场值只记在这里。

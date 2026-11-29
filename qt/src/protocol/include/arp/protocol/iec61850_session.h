@@ -12,6 +12,8 @@
 #include <QtCore/QString>
 #include <QtCore/QVector>
 
+#include <deque>
+
 namespace arp {
 namespace protocol {
 
@@ -158,6 +160,8 @@ private:
         bool enabled;
         qint64 lastReportMs;
         int giRetries;
+        bool pendingOvflGi;   // 收到 BRCB BufOvfl=true 标记，待补发 $GI=1 全量对账
+        qint64 lastOvflGiMs;
 
         RcbRuntime()
             : buffered(true)
@@ -165,6 +169,8 @@ private:
             , enabled(false)
             , lastReportMs(0)
             , giRetries(0)
+            , pendingOvflGi(false)
+            , lastOvflGiMs(0)
         {
         }
     };
@@ -182,6 +188,7 @@ private:
         int ctlValMode;
         double numericVal;
         quint8 checkBits;
+        quint8 ctlNum;
 
         PendingReq()
             : kind(ReqNone)
@@ -195,6 +202,7 @@ private:
             , ctlValMode(0)
             , numericVal(0.0)
             , checkBits(0)
+            , ctlNum(0)
         {
         }
     };
@@ -211,7 +219,8 @@ private:
         int missedKeepalives;
         int currentRcbIndex;
         int currentRcbStep;
-        PendingReq pending;
+        // 按 invokeId 索引的在途 MMS 请求表（受协商并发窗口约束），避免遥控覆盖在途保活或静默 GI。
+        QHash<quint32, PendingReq> pendingReqs;
         QVector<RcbRuntime> rcbs;
         QHash<QString, int> rptIdToRcb;
 
@@ -247,19 +256,23 @@ private:
         }
     };
 
-    // 增强安全控制下，WriteResponse(ok) 之后仍可能收到延迟到达的 LastApplError，留短窗口承接并回报失败。
+    // 增强安全控制下，WriteResponse(ok) 之后仍可能收到延迟到达的 LastApplError 或 CommandTermination，
+    // 留短窗口并核对对象前缀后承接。
     struct RecentControl {
         bool active;
         qint64 ctrlSignalId;
         int controlStep;
         int netSide;
+        quint8 ctlNum;
         qint64 writtenAtMs;
+        QString controlFullRef;
 
         RecentControl()
             : active(false)
             , ctrlSignalId(0)
             , controlStep(0)
             , netSide(NetSideA)
+            , ctlNum(0)
             , writtenAtMs(0)
         {
         }
@@ -276,11 +289,18 @@ private:
     void handleMmsPdu(SideState* side, const QByteArray& mmsPdu, qint64 nowMs);
     void handleConfirmedResp(SideState* side, const MmsConfirmedRespInfo& resp, qint64 nowMs);
     void handleConfirmedError(SideState* side, const MmsConfirmedErrorInfo& err, qint64 nowMs);
-    void handleControlPendingFailure(SideState* side, int addCause, const QString& detail);
+    void handleApplError(SideState* side, const MmsLastApplError& applErr, qint64 nowMs);
+    void emitControlFailure(const PendingReq& req, int addCause, const QString& detail);
+    void failSideControlRequests(SideState* side, int addCause, const QString& detail);
     void failSide(SideState* side, qint64 nowMs);
     void updateOverallLinkState();
     int pickControlSide() const;
     quint32 allocInvokeId(SideState* side);
+    bool hasPendingKind(const SideState& side, PendingReqKind kind) const;
+    bool hasPendingControl(const SideState& side) const;
+    bool hasPendingSilentGi(const SideState& side, int rcbIndex) const;
+    bool findPendingControlWrite(const SideState& side, quint32* invokeIdOut) const;
+    void tryTriggerOverflowGi(SideState* side, int rcbIndex, qint64 nowMs);
     void sendControlWrite(SideState* side, qint64 ctrlSignalId, int controlStep,
                           const QString& targetVarRef, bool ctlBoolVal, int ctlValMode,
                           double numericVal, quint8 ctlNum, quint8 checkBits, bool isCancel,
@@ -294,9 +314,9 @@ private:
     quint8 m_ctlNumSeq;
     QVector<QByteArray> m_outFrames;
     QVector<int> m_outSides;
-    QVector<Iec61850ReportEvent> m_reports;
-    QVector<Iec61850ControlEvent> m_controlEvents;
-    QVector<Iec61850EntryIdUpdate> m_entryIdUpdates;
+    std::deque<Iec61850ReportEvent> m_reports;
+    std::deque<Iec61850ControlEvent> m_controlEvents;
+    std::deque<Iec61850EntryIdUpdate> m_entryIdUpdates;
     QVector<YxFieldWrite> m_immediateYxWrites;
     QVector<int> m_immediateCloseSides;
 };

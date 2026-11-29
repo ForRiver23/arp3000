@@ -820,6 +820,129 @@ void testProtocolFixes()
     CHECK(unasked.linkState() == LinkStateUp);
 }
 
+// 高/低优先级双发送队列：遥控回执、异常镜像、读命令应答、召唤激活确认在 k 窗口受限时插队优先发出，
+// 低优先级遥测/遥信风暴打满队列时绝不挤占控制回执，且总召 COT 10 严格排在全部总召数据之后。
+void testPriorityQueuePreemption()
+{
+    Iec104SlaveSession slave(name104(), netPort(), 1);
+    slave.setTimeoutConfig(timing(100000, 100000, 100000));
+    CHECK(slave.setWindow(2, 8) == SessionOk);
+    QVector<Iec104SlaveEvent> events;
+    slaveFeed(&slave, "68 04 07 00 00 00", 0, &events);
+    CHECK(slave.started());
+
+    // 1. 填满 k=2 窗口，并在低优先级队列里积压 20 帧自发遥测。
+    QVector<QByteArray> out;
+    int emitted = 0;
+    for (int i = 0; i < 22; ++i) {
+        Iec104SlavePoint pt;
+        pt.pointId = static_cast<quint32>(100 + i);
+        pt.kind = Iec104PointShortFloat;
+        pt.shortFloat = static_cast<float>(i);
+        CHECK(slave.sendChange(pt, 10 + i, &out) == SessionOk);
+        emitted += out.size();
+    }
+    CHECK(emitted == 2);
+    CHECK(slave.lowPriorityQueuedCount() == 20 && slave.highPriorityQueuedCount() == 0);
+    CHECK(slave.queuedCount() == 20);
+
+    // 2. 在 20 帧低优先级遥测积压下，排入一条遥控确认（ACTCON）和一条遥控终止（ACTTERM）。
+    Iec104SlaveCommand cmd;
+    cmd.typeId = C_SC_NA_1;
+    cmd.pointId = 500;
+    cmd.infoByte = 0x01;
+    CHECK(slave.confirmCommand(cmd, true, 50, &out) == SessionOk && out.isEmpty());
+    CHECK(slave.terminateCommand(cmd, true, 51, &out) == SessionOk && out.isEmpty());
+    CHECK(slave.highPriorityQueuedCount() == 2 && slave.lowPriorityQueuedCount() == 20);
+
+    // 主站发 S 帧确认前 2 帧（N(R)=2）：释放的 2 个窗口槽位必须全部先发遥控 ACTCON 与 ACTTERM！
+    out = slaveFeed(&slave, "68 04 01 00 04 00", 60, &events);
+    CHECK(out.size() == 2);
+    CHECK(slave.highPriorityQueuedCount() == 0 && slave.lowPriorityQueuedCount() == 20);
+    if (out.size() == 2) {
+        // 第 1 帧为 C_SC_NA_1 (0x2D) COT 7，第 2 帧为 C_SC_NA_1 (0x2D) COT 10。
+        CHECK(static_cast<quint8>(out.at(0).at(6)) == C_SC_NA_1
+              && static_cast<quint8>(out.at(0).at(8)) == Iec104CotActivationCon);
+        CHECK(static_cast<quint8>(out.at(1).at(6)) == C_SC_NA_1
+              && static_cast<quint8>(out.at(1).at(8)) == Iec104CotActivationTerm);
+    }
+
+    // 3. I 帧捎带确认 N(R)=4（释放 2 槽位）且该 I 帧本身公共地址错误（触发高优先级 COT 46 镜像）：
+    //    高优先级镜像必须抢占第 1 个空位，第 2 个空位才续发低优先级队列里的遥测。
+    out = slaveFeed(&slave, "68 0E 00 00 08 00 64 01 06 00 02 00 00 00 00 14", 70, &events);
+    CHECK(out.size() == 2);
+    if (out.size() == 2) {
+        CHECK(static_cast<quint8>(out.at(0).at(6)) == C_IC_NA_1
+              && static_cast<quint8>(out.at(0).at(8))
+                     == static_cast<quint8>(Iec104CotUnknownCommonAddress | kIec104CotNegative));
+        CHECK(static_cast<quint8>(out.at(1).at(6)) == M_ME_NC_1
+              && static_cast<quint8>(out.at(1).at(8)) == Iec104CotSpontaneous);
+    }
+    CHECK(slave.lowPriorityQueuedCount() == 19);
+
+    // 4. 在仍有 19 帧自发积压时发起总召唤：COT 7 激活确认走高优先级插队最先发出，
+    //    而 COT 10 激活终止仍留在低优先级 FIFO 末尾，严格位于全部 COT 20 数据帧之后。
+    QVector<Iec104SlavePoint> giPoints;
+    Iec104SlavePoint gp;
+    gp.pointId = 1;
+    gp.kind = Iec104PointSingle;
+    gp.on = true;
+    giPoints.append(gp);
+    CHECK(slave.answerGeneralInterrogation(20, giPoints, 80, &out) == SessionOk && out.isEmpty());
+    CHECK(slave.highPriorityQueuedCount() == 1 && slave.lowPriorityQueuedCount() == 21);
+
+    // 逐批确认，记录发出的全部类型与 COT 顺序。
+    QVector<int> seenTypes;
+    QVector<quint8> seenCots;
+    int nr = 6;
+    for (int step = 0; step < 15 && slave.queuedCount() > 0; ++step) {
+        QByteArray sFrame = hex("68 04 01 00");
+        sFrame.append(static_cast<char>((nr << 1) & 0xFF));
+        sFrame.append(static_cast<char>((nr >> 7) & 0xFF));
+        QVector<QByteArray> batch;
+        slave.feed(sFrame, 90 + step, NetSideNone, &batch);
+        for (int i = 0; i < batch.size(); ++i) {
+            seenTypes.append(static_cast<quint8>(batch.at(i).at(6)));
+            seenCots.append(static_cast<quint8>(batch.at(i).at(8)));
+        }
+        nr += batch.size();
+    }
+    CHECK(slave.queuedCount() == 0);
+    CHECK(seenTypes.size() == 22);
+    if (seenTypes.size() == 22) {
+        // 第 0 帧必须是插队发出的 GI COT 7 激活确认；倒数第 2 帧为 GI COT 20 数据；最后一帧为 GI COT 10 激活终止。
+        CHECK(seenTypes.at(0) == C_IC_NA_1 && seenCots.at(0) == Iec104CotActivationCon);
+        CHECK(seenTypes.at(20) == M_SP_NA_1 && seenCots.at(20) == 20);
+        CHECK(seenTypes.at(21) == C_IC_NA_1 && seenCots.at(21) == Iec104CotActivationTerm);
+    }
+
+    // 5. 低优先级队列打满（8192 帧返回 SessionBusy）时，高优先级遥控确认与单点读应答仍不受影响。
+    Iec104SlaveSession storm(name104(), netPort(), 1);
+    storm.setTimeoutConfig(timing(100000, 100000, 100000));
+    CHECK(storm.setWindow(1, 8) == SessionOk);
+    slaveFeed(&storm, "68 04 07 00 00 00", 0, &events);
+    Iec104SlavePoint sp;
+    sp.pointId = 1;
+    sp.kind = Iec104PointSingle;
+    sp.on = true;
+    // 第 1 帧占满 k=1 窗口，再入 8192 帧打满低优先级队列。
+    for (int i = 0; i < 8193; ++i) {
+        CHECK(storm.sendChange(sp, 10, &out) == SessionOk);
+    }
+    CHECK(storm.sendChange(sp, 10, &out) == SessionBusy);
+    CHECK(storm.lowPriorityQueuedCount() == 8192);
+    // 高优先级独立配额：遥控确认与单点读应答仍成功入队，并在下一次确认时最先发出。
+    CHECK(storm.confirmCommand(cmd, true, 11, &out) == SessionOk);
+    CHECK(storm.answerRead(sp, 12, &out) == SessionOk);
+    CHECK(storm.highPriorityQueuedCount() == 2);
+    out = slaveFeed(&storm, "68 04 01 00 02 00", 13, &events);
+    CHECK(out.size() == 1 && static_cast<quint8>(out.at(0).at(6)) == C_SC_NA_1
+          && static_cast<quint8>(out.at(0).at(8)) == Iec104CotActivationCon);
+    out = slaveFeed(&storm, "68 04 01 00 04 00", 14, &events);
+    CHECK(out.size() == 1 && static_cast<quint8>(out.at(0).at(6)) == M_SP_NA_1
+          && static_cast<quint8>(out.at(0).at(8)) == Iec104CotRequest);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -842,6 +965,7 @@ int main(int argc, char* argv[])
     testOneWay();
     testStandbySupervision();
     testProtocolFixes();
+    testPriorityQueuePreemption();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;

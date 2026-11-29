@@ -5,12 +5,17 @@
 #include "arp/protocol/iec104_slave_session.h"
 #include "arp/rtdb/rtdb_mng.h"
 
+#include <QtCore/QHash>
 #include <QtCore/QObject>
+#include <QtCore/QPointer>
 #include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtCore/QVector>
 #include <QtNetwork/QTcpServer>
+
+#include <cstdint>
+#include <vector>
 
 class QHostAddress;
 class QTcpSocket;
@@ -114,6 +119,17 @@ private:
     };
 
     int indexOfSocket(QObject* socket) const;
+    QVector<QPointer<QTcpSocket> > snapshotSockets() const;
+    void buildIndexes();
+    void refreshSnapshot(bool includeMonitor, bool includePower);
+    bool decodePointFromSnapshot(int pointIndex, protocol::Iec104SlavePoint* point,
+                                 double* engValue = nullptr) const;
+    void formatDigitalPoint(const PointBinding& binding, const rtdb::DigitalValue& digital,
+                            protocol::Iec104SlavePoint* point, double* engValue) const;
+    void formatAnalogPoint(const PointBinding& binding, const rtdb::AnalogValue& analog,
+                           protocol::Iec104SlavePoint* point, double* engValue) const;
+    void formatPowerPoint(const PointBinding& binding, const rtdb::PowerValue& power,
+                          protocol::Iec104SlavePoint* point, double* engValue) const;
     bool forwardSender() const;
     void addLink(QTcpSocket* socket);
     void scheduleReconnect();
@@ -127,7 +143,7 @@ private:
                       protocol::Iec104SlavePoint* point) const;
     static PointState stateOf(const protocol::Iec104SlavePoint& point, double engValue = 0.0);
     const ControlBinding* findControl(int pointId) const;
-    void writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames);
+    bool writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames);
     void answerStationInterrogation(int index, quint8 originator = 0);
     void answerRead(int index, const protocol::Iec104SlaveCommand& command);
     void handleEvent(int index, const protocol::Iec104SlaveEvent& event, qint64 now);
@@ -140,7 +156,7 @@ private:
     void applyScadaConclusions(qint64 now);
     static bool commandValueOf(const protocol::Iec104SlaveCommand& command,
                                rtdb::CommandValue* value);
-    QVector<protocol::Iec104SlavePoint> counterPoints() const;
+    QVector<protocol::Iec104SlavePoint> counterPoints();
     void tickLinks(qint64 now);
     void forwardSoe(qint64 now);
     void resendSoePoints(qint64 now);
@@ -155,6 +171,20 @@ private:
     QTimer m_scanTimer;
     QVector<Link> m_links;
     QVector<PointState> m_states;
+    // O(1) 查找索引与批量断面快照缓冲：避免 100ms 扫描和大点数总召逐点读 RTDB 与线性查找。
+    QHash<qint64, int> m_soeIndex;
+    QHash<int, int> m_controlIndex;
+    QHash<int, int> m_pointIdIndex;
+    QVector<int> m_batchSlots;
+    std::vector<std::int64_t> m_ycIds;
+    std::vector<std::int64_t> m_yxIds;
+    std::vector<std::int64_t> m_ymIds;
+    std::vector<rtdb::AnalogValue> m_ycSnap;
+    std::vector<bool> m_ycFound;
+    std::vector<rtdb::DigitalValue> m_yxSnap;
+    std::vector<bool> m_yxFound;
+    std::vector<rtdb::PowerValue> m_ymSnap;
+    std::vector<bool> m_ymFound;
     // 子站会话用的端口：与配置相同，但 PARANETPORT 是实际监听的端口（配置为 0 时由系统选）。
     protocol::CommPortLink m_sessionPort;
     // SOE 的只读游标：start 时定在末尾，之后只读新记录，不消费 scada 的 SOE 队列。

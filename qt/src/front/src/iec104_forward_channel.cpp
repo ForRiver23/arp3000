@@ -67,6 +67,19 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
       m_scanTimer(),
       m_links(),
       m_states(),
+      m_soeIndex(),
+      m_controlIndex(),
+      m_pointIdIndex(),
+      m_batchSlots(),
+      m_ycIds(),
+      m_yxIds(),
+      m_ymIds(),
+      m_ycSnap(),
+      m_ycFound(),
+      m_yxSnap(),
+      m_yxFound(),
+      m_ymSnap(),
+      m_ymFound(),
       m_sessionPort(),
       m_soeCursor(),
       m_pending(),
@@ -131,6 +144,7 @@ bool Iec104ForwardChannel::start(QString* error)
         state.quality = 0;
         m_states.append(state);
     }
+    buildIndexes();
     warnDuplicateAddresses();
     m_soeCursor = m_db->cursorAtEnd(rtdb::kQueueSoe);
     m_resultCursor = m_db->cursorAtEnd(rtdb::kQueueControlResult);
@@ -261,6 +275,159 @@ int Iec104ForwardChannel::indexOfSocket(QObject* socket) const
     return -1;
 }
 
+QVector<QPointer<QTcpSocket> > Iec104ForwardChannel::snapshotSockets() const
+{
+    QVector<QPointer<QTcpSocket> > sockets;
+    sockets.reserve(m_links.size());
+    for (int i = 0; i < m_links.size(); ++i) {
+        sockets.append(QPointer<QTcpSocket>(m_links.at(i).socket));
+    }
+    return sockets;
+}
+
+void Iec104ForwardChannel::buildIndexes()
+{
+    m_soeIndex.clear();
+    m_controlIndex.clear();
+    m_pointIdIndex.clear();
+    m_batchSlots.clear();
+    m_ycIds.clear();
+    m_yxIds.clear();
+    m_ymIds.clear();
+    m_batchSlots.resize(m_config.points.size());
+    for (int i = 0; i < m_config.points.size(); ++i) {
+        const PointBinding& binding = m_config.points.at(i);
+        if (!m_pointIdIndex.contains(binding.pointId)) {
+            m_pointIdIndex.insert(binding.pointId, i);
+        }
+        if (binding.soeTransfer && binding.role == protocol::RoleDigital
+            && !m_soeIndex.contains(binding.signalId)) {
+            m_soeIndex.insert(binding.signalId, i);
+        }
+        if (binding.role == protocol::RoleAnalog) {
+            m_batchSlots[i] = static_cast<int>(m_ycIds.size());
+            m_ycIds.push_back(binding.signalId);
+        } else if (binding.role == protocol::RoleDigital) {
+            m_batchSlots[i] = static_cast<int>(m_yxIds.size());
+            m_yxIds.push_back(binding.signalId);
+        } else if (binding.role == protocol::RolePower) {
+            m_batchSlots[i] = static_cast<int>(m_ymIds.size());
+            m_ymIds.push_back(binding.signalId);
+        } else {
+            m_batchSlots[i] = -1;
+        }
+    }
+    for (int i = 0; i < m_config.controls.size(); ++i) {
+        const int ptId = m_config.controls.at(i).pointId;
+        if (!m_controlIndex.contains(ptId)) {
+            m_controlIndex.insert(ptId, i);
+        }
+    }
+}
+
+void Iec104ForwardChannel::refreshSnapshot(bool includeMonitor, bool includePower)
+{
+    if (m_db == nullptr) {
+        return;
+    }
+    if (includeMonitor) {
+        if (!m_ycIds.empty()) {
+            m_db->readYcBatch(m_ycIds, &m_ycSnap, &m_ycFound);
+        }
+        if (!m_yxIds.empty()) {
+            m_db->readYxBatch(m_yxIds, &m_yxSnap, &m_yxFound);
+        }
+    }
+    if (includePower && !m_ymIds.empty()) {
+        m_db->readPowerBatch(m_ymIds, &m_ymSnap, &m_ymFound);
+    }
+}
+
+void Iec104ForwardChannel::formatDigitalPoint(const PointBinding& binding,
+                                              const rtdb::DigitalValue& digital,
+                                              protocol::Iec104SlavePoint* point,
+                                              double* engValue) const
+{
+    point->pointId = static_cast<quint32>(binding.pointId);
+    const quint8 quality = dispatchQualityOf(digital.STATUS, m_config.forwardSubstituted);
+    fillForwardDigitalPoint(digital.REALVALUE, quality, point);
+    if (engValue != nullptr) {
+        *engValue = digital.REALVALUE;
+    }
+}
+
+void Iec104ForwardChannel::formatAnalogPoint(const PointBinding& binding,
+                                             const rtdb::AnalogValue& analog,
+                                             protocol::Iec104SlavePoint* point,
+                                             double* engValue) const
+{
+    point->pointId = static_cast<quint32>(binding.pointId);
+    const quint8 quality = dispatchQualityOf(analog.STATUS, m_config.forwardSubstituted);
+    point->invalid = (quality & kForwardQualityInvalid) != 0;
+    point->quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
+    if (engValue != nullptr) {
+        *engValue = analog.REALVALUE;
+    }
+    encodeAnalog(binding, analog.REALVALUE, point);
+}
+
+void Iec104ForwardChannel::formatPowerPoint(const PointBinding& binding,
+                                            const rtdb::PowerValue& power,
+                                            protocol::Iec104SlavePoint* point,
+                                            double* engValue) const
+{
+    point->pointId = static_cast<quint32>(binding.pointId);
+    // BCR 没有 SB、BL 位，STATUS 的 0x20 在遥脉上是置数而不是进位（CY），只转出 IV。
+    point->kind = protocol::Iec104PointIntegrated;
+    point->counter = static_cast<qint32>(power.REALVALUE);
+    point->invalid = (power.STATUS & kForwardQualityInvalid) != 0;
+    point->quality = 0;
+    if (engValue != nullptr) {
+        *engValue = power.REALVALUE;
+    }
+}
+
+bool Iec104ForwardChannel::decodePointFromSnapshot(int pointIndex,
+                                                   protocol::Iec104SlavePoint* point,
+                                                   double* engValue) const
+{
+    if (engValue != nullptr) {
+        *engValue = 0.0;
+    }
+    if (pointIndex < 0 || pointIndex >= m_config.points.size()
+        || pointIndex >= m_batchSlots.size()) {
+        return false;
+    }
+    const PointBinding& binding = m_config.points.at(pointIndex);
+    const int slot = m_batchSlots.at(pointIndex);
+    if (slot < 0) {
+        return false;
+    }
+    const std::size_t idx = static_cast<std::size_t>(slot);
+    if (binding.role == protocol::RoleDigital) {
+        if (idx >= m_yxFound.size() || !m_yxFound[idx]) {
+            return false;
+        }
+        formatDigitalPoint(binding, m_yxSnap[idx], point, engValue);
+        return true;
+    }
+    if (binding.role == protocol::RoleAnalog) {
+        if (idx >= m_ycFound.size() || !m_ycFound[idx]) {
+            return false;
+        }
+        formatAnalogPoint(binding, m_ycSnap[idx], point, engValue);
+        return true;
+    }
+    if (binding.role == protocol::RolePower) {
+        if (idx >= m_ymFound.size() || !m_ymFound[idx]) {
+            return false;
+        }
+        formatPowerPoint(binding, m_ymSnap[idx], point, engValue);
+        return true;
+    }
+    return false;
+}
+
 bool Iec104ForwardChannel::forwardSender() const
 {
     return m_config.iec104.isolation == Isolation::Forward;
@@ -341,8 +508,12 @@ void Iec104ForwardChannel::scheduleReconnect()
 // 正向隔离：主动送一轮全数据，等同于应答一次站召唤。
 void Iec104ForwardChannel::pushRound(qint64 now)
 {
-    for (int l = 0; l < m_links.size(); ++l) {
-        answerStationInterrogation(l);
+    const QVector<QPointer<QTcpSocket> > sockets = snapshotSockets();
+    for (int s = 0; s < sockets.size(); ++s) {
+        const int l = indexOfSocket(sockets.at(s).data());
+        if (l >= 0) {
+            answerStationInterrogation(l);
+        }
     }
     const qint64 periodMs = static_cast<qint64>(iec104GiPeriodSec(m_config.iec104, true)) * 1000;
     m_nextPushMs = periodMs > 0 ? now + periodMs : 0;
@@ -473,17 +644,12 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
     if (engValue != nullptr) {
         *engValue = 0.0;
     }
-    point->pointId = static_cast<quint32>(binding.pointId);
     if (binding.role == protocol::RoleDigital) {
         rtdb::DigitalValue digital = rtdb::DigitalValue();
         if (!m_db->readYx(binding.signalId, &digital)) {
             return false;
         }
-        const quint8 quality = dispatchQualityOf(digital.STATUS, m_config.forwardSubstituted);
-        fillForwardDigitalPoint(digital.REALVALUE, quality, point);
-        if (engValue != nullptr) {
-            *engValue = digital.REALVALUE;
-        }
+        formatDigitalPoint(binding, digital, point, engValue);
         return true;
     }
     if (binding.role == protocol::RolePower) {
@@ -491,14 +657,7 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
         if (!m_db->readPower(binding.signalId, &power)) {
             return false;
         }
-        // BCR 没有 SB、BL 位，STATUS 的 0x20 在遥脉上是置数而不是进位（CY），只转出 IV。
-        point->kind = protocol::Iec104PointIntegrated;
-        point->counter = static_cast<qint32>(power.REALVALUE);
-        point->invalid = (power.STATUS & kForwardQualityInvalid) != 0;
-        point->quality = 0;
-        if (engValue != nullptr) {
-            *engValue = power.REALVALUE;
-        }
+        formatPowerPoint(binding, power, point, engValue);
         return true;
     }
     if (binding.role == protocol::RoleAnalog) {
@@ -506,13 +665,7 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
         if (!m_db->readYc(binding.signalId, &analog)) {
             return false;
         }
-        const quint8 quality = dispatchQualityOf(analog.STATUS, m_config.forwardSubstituted);
-        point->invalid = (quality & kForwardQualityInvalid) != 0;
-        point->quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
-        if (engValue != nullptr) {
-            *engValue = analog.REALVALUE;
-        }
-        encodeAnalog(binding, analog.REALVALUE, point);
+        formatAnalogPoint(binding, analog, point, engValue);
         return true;
     }
     return false;
@@ -583,42 +736,44 @@ Iec104ForwardChannel::PointState Iec104ForwardChannel::stateOf(
 
 const ControlBinding* Iec104ForwardChannel::findControl(int pointId) const
 {
-    for (int i = 0; i < m_config.controls.size(); ++i) {
-        if (m_config.controls.at(i).pointId == pointId) {
-            return &m_config.controls.at(i);
-        }
+    const QHash<int, int>::const_iterator it = m_controlIndex.constFind(pointId);
+    if (it != m_controlIndex.constEnd()) {
+        return &m_config.controls.at(it.value());
     }
     return 0;
 }
 
-void Iec104ForwardChannel::writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames)
+bool Iec104ForwardChannel::writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames)
 {
     if (frames.isEmpty()) {
-        return;
+        return true;
     }
     for (int i = 0; i < frames.size(); ++i) {
         if (socket->bytesToWrite() > kMaxPendingWriteBytes) {
             logError(QStringLiteral("调度转发连接 %1 发送缓冲积压超过上限，断开连接")
                          .arg(socket->peerAddress().toString()));
             socket->abort();
-            return;
+            return false;
         }
         socket->write(frames.at(i));
     }
+    return true;
 }
 
 // 站召唤：回断面全部点。总召唤不改变化检测的记录：别的主站连接还要靠它收到变化上送。
 void Iec104ForwardChannel::answerStationInterrogation(int index, quint8 originator)
 {
     const qint64 now = forwardNowMonoMs();
+    refreshSnapshot(true, false);
     QVector<protocol::Iec104SlavePoint> points;
+    points.reserve(m_config.points.size());
     for (int i = 0; i < m_config.points.size(); ++i) {
         // 累计量不在总召唤里，由电能召唤取。
         if (m_config.points.at(i).role == protocol::RolePower) {
             continue;
         }
         protocol::Iec104SlavePoint point;
-        if (readPoint(m_config.points.at(i), &point)) {
+        if (decodePointFromSnapshot(i, &point)) {
             points.append(point);
         }
     }
@@ -628,15 +783,16 @@ void Iec104ForwardChannel::answerStationInterrogation(int index, quint8 originat
     writeFrames(m_links.at(index).socket, frames);
 }
 
-QVector<protocol::Iec104SlavePoint> Iec104ForwardChannel::counterPoints() const
+QVector<protocol::Iec104SlavePoint> Iec104ForwardChannel::counterPoints()
 {
+    refreshSnapshot(false, true);
     QVector<protocol::Iec104SlavePoint> counters;
     for (int i = 0; i < m_config.points.size(); ++i) {
         if (m_config.points.at(i).role != protocol::RolePower) {
             continue;
         }
         protocol::Iec104SlavePoint point;
-        if (readPoint(m_config.points.at(i), &point)) {
+        if (decodePointFromSnapshot(i, &point)) {
             counters.append(point);
         }
     }
@@ -649,6 +805,15 @@ void Iec104ForwardChannel::answerRead(int index, const protocol::Iec104SlaveComm
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
     bool answered = false;
+    const QHash<int, int>::const_iterator found =
+        m_pointIdIndex.constFind(static_cast<int>(command.pointId));
+    if (found != m_pointIdIndex.constEnd()) {
+        protocol::Iec104SlavePoint point;
+        if (readPoint(m_config.points.at(found.value()), &point)) {
+            session->answerRead(point, now, &frames, command.originator);
+            answered = true;
+        }
+    }
     for (int i = 0; i < m_config.points.size() && !answered; ++i) {
         if (m_config.points.at(i).pointId != static_cast<int>(command.pointId)) {
             continue;
@@ -877,20 +1042,29 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
 
 void Iec104ForwardChannel::tickLinks(qint64 now)
 {
-    QVector<QTcpSocket*> lost;
-    for (int l = 0; l < m_links.size(); ++l) {
+    // 快照套接字句柄再遍历：writeFrames 触发背压 abort() 会同步修改 m_links，避免越界或跳链。
+    const QVector<QPointer<QTcpSocket> > sockets = snapshotSockets();
+    QVector<QPointer<QTcpSocket> > lost;
+    for (int s = 0; s < sockets.size(); ++s) {
+        QTcpSocket* socket = sockets.at(s).data();
+        const int l = indexOfSocket(socket);
+        if (l < 0) {
+            continue;
+        }
         QVector<QByteArray> frames;
         const protocol::SessionError error = m_links.at(l).session->onTick(now, &frames);
-        writeFrames(m_links.at(l).socket, frames);
-        if (error != protocol::SessionOk) {
+        const bool alive = writeFrames(socket, frames);
+        if (error != protocol::SessionOk && alive && !sockets.at(s).isNull()) {
             logError(QStringLiteral("调度转发主站连接超时或序号错（错误 %1），断开")
                          .arg(static_cast<int>(error)));
-            lost.append(m_links.at(l).socket);
+            lost.append(sockets.at(s));
         }
     }
     // 断开会触发 onSocketDisconnected 改动连接表，放在遍历之后做。
     for (int i = 0; i < lost.size(); ++i) {
-        lost.at(i)->abort();
+        if (!lost.at(i).isNull()) {
+            lost.at(i)->abort();
+        }
     }
 }
 
@@ -900,6 +1074,8 @@ void Iec104ForwardChannel::onScanTimer()
     forwardSoe(now);
     applyScadaConclusions(now);
     expireControls(now);
+    // 整批快照读实时库断面，避免大点数下每 100ms 逐点调用 readYc/readYx。
+    refreshSnapshot(true, false);
     PointList changes;
     for (int i = 0; i < m_config.points.size(); ++i) {
         const PointBinding& binding = m_config.points.at(i);
@@ -912,7 +1088,7 @@ void Iec104ForwardChannel::onScanTimer()
         if (binding.soeTransfer && binding.role == protocol::RoleDigital) {
             protocol::Iec104SlavePoint point;
             double engValue = 0.0;
-            if (!readPoint(binding, &point, &engValue)) {
+            if (!decodePointFromSnapshot(i, &point, &engValue)) {
                 continue;
             }
             const PointState current = stateOf(point, engValue);
@@ -933,7 +1109,7 @@ void Iec104ForwardChannel::onScanTimer()
         }
         protocol::Iec104SlavePoint point;
         double engValue = 0.0;
-        if (!readPoint(binding, &point, &engValue)) {
+        if (!decodePointFromSnapshot(i, &point, &engValue)) {
             continue;
         }
         const PointState current = stateOf(point, engValue);
@@ -996,6 +1172,7 @@ void Iec104ForwardChannel::forwardSoe(qint64 now)
 
 void Iec104ForwardChannel::resendSoePoints(qint64 now)
 {
+    refreshSnapshot(true, false);
     PointList batch;
     for (int i = 0; i < m_config.points.size(); ++i) {
         const PointBinding& binding = m_config.points.at(i);
@@ -1003,10 +1180,11 @@ void Iec104ForwardChannel::resendSoePoints(qint64 now)
             continue;
         }
         protocol::Iec104SlavePoint point;
-        if (!readPoint(binding, &point)) {
+        double engValue = 0.0;
+        if (!decodePointFromSnapshot(i, &point, &engValue)) {
             continue;
         }
-        m_states[i] = stateOf(point);
+        m_states[i] = stateOf(point, engValue);
         batch.append(point);
     }
     sendChangesToStarted(batch, now);
@@ -1017,8 +1195,11 @@ void Iec104ForwardChannel::sendChangesToStarted(const PointList& points, qint64 
     if (points.isEmpty()) {
         return;
     }
-    for (int l = 0; l < m_links.size(); ++l) {
-        if (!m_links.at(l).session->started()) {
+    const QVector<QPointer<QTcpSocket> > sockets = snapshotSockets();
+    for (int s = 0; s < sockets.size(); ++s) {
+        QTcpSocket* socket = sockets.at(s).data();
+        const int l = indexOfSocket(socket);
+        if (l < 0 || !m_links.at(l).session->started()) {
             continue;
         }
         QVector<QByteArray> frames;
@@ -1026,17 +1207,15 @@ void Iec104ForwardChannel::sendChangesToStarted(const PointList& points, qint64 
             logError(QStringLiteral("调度转发发送队列已满，主站长期不确认，丢弃 %1 个变化")
                          .arg(points.size()));
         }
-        writeFrames(m_links.at(l).socket, frames);
+        writeFrames(socket, frames);
     }
 }
 
 const PointBinding* Iec104ForwardChannel::findSoePoint(qint64 signalId) const
 {
-    for (int i = 0; i < m_config.points.size(); ++i) {
-        const PointBinding& binding = m_config.points.at(i);
-        if (binding.soeTransfer && binding.role == protocol::RoleDigital && binding.signalId == signalId) {
-            return &binding;
-        }
+    const QHash<qint64, int>::const_iterator it = m_soeIndex.constFind(signalId);
+    if (it != m_soeIndex.constEnd()) {
+        return &m_config.points.at(it.value());
     }
     return 0;
 }

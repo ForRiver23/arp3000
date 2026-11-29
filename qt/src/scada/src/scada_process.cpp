@@ -36,6 +36,8 @@ const int kPumpBatch = 256;
 
 // 只有现场值变了时，人工点的本机记录最多隔这么久重写一次。
 const qint64 kManualSaveMs = 5000;
+// 断库风暴期间落地文件的节流重写间隔（毫秒）：首次断库立即落盘，持续断库期间每 500ms 增量同步一次，退出时强制落盘。
+const qint64 kOutageSpoolIntervalMs = 500;
 
 // 实时库与运行库的人工取值各有一份定义（运行库不依赖实时库），这里核对一致。
 static_assert(static_cast<int>(rtdb::ManualPointAnalog) == static_cast<int>(manual_point::Analog)
@@ -177,6 +179,7 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_lastRetryMs(0)
     , m_dbOk(true)
     , m_spoolDirty(false)
+    , m_lastSpoolWriteMs(0)
     , m_manualDirty(false)
     , m_manualSavedMs(0)
     , m_nodeRole(-1)
@@ -252,7 +255,7 @@ int ScadaProcess::run()
         QThread::msleep(20);
     }
 
-    flushEvents();
+    flushEvents(true);
     rtdb::RtdbMng::instance().close();
     m_db.close();
     std::printf("arp_scada released pending=%d\n", m_store.pending());
@@ -485,8 +488,9 @@ void ScadaProcess::drainAsStandby()
     while (realtime.popYmBatch(&power, kPumpBatch) > 0) {
         power.clear();
     }
-    rtdb::SoeValue soe;
-    while (realtime.popSoe(&soe)) {
+    std::vector<rtdb::SoeValue> soes;
+    while (realtime.popSoeBatch(&soes, kPumpBatch) > 0) {
+        soes.clear();
     }
     rtdb::CommandValue command;
     while (realtime.popCommand(&command)) {
@@ -795,23 +799,29 @@ void ScadaProcess::pumpDigital()
         realtime.updateYxImages(images);
     }
 
-    rtdb::SoeValue soe;
-    while (realtime.popSoe(&soe)) {
-        if (m_manual.contains(manual_point::Digital, soe.YXSIGNALID)) {
-            continue;
+    std::vector<rtdb::SoeValue> soes;
+    for (;;) {
+        soes.clear();
+        if (realtime.popSoeBatch(&soes, kPumpBatch) == 0) {
+            break;
         }
-        DigitalSample sample;
-        sample.hasValue = true;
-        sample.REALVALUE = static_cast<qint64>(soe.REALVALUE);
-        sample.hasStatus = true;
-        sample.STATUS = soe.STATUS;
-        sample.timeMs = soe.CURRENTTIMETAG;
-        sample.soe = true;
-        const DigitalUpdateResult result = m_runtime.applyDigital(soe.YXSIGNALID, sample);
-        ScadaEvents events;
-        events.cos = result.cos;
-        events.soe = result.soe;
-        recordEvents(events);
+        for (const rtdb::SoeValue &soe : soes) {
+            if (m_manual.contains(manual_point::Digital, soe.YXSIGNALID)) {
+                continue;
+            }
+            DigitalSample sample;
+            sample.hasValue = true;
+            sample.REALVALUE = static_cast<qint64>(soe.REALVALUE);
+            sample.hasStatus = true;
+            sample.STATUS = soe.STATUS;
+            sample.timeMs = soe.CURRENTTIMETAG;
+            sample.soe = true;
+            const DigitalUpdateResult result = m_runtime.applyDigital(soe.YXSIGNALID, sample);
+            ScadaEvents events;
+            events.cos = result.cos;
+            events.soe = result.soe;
+            recordEvents(events);
+        }
     }
 }
 
@@ -1514,7 +1524,7 @@ void ScadaProcess::removeSpool()
     }
 }
 
-void ScadaProcess::flushEvents()
+void ScadaProcess::flushEvents(bool forceSpool)
 {
     if (m_seqCos != m_seqSavedCos || m_seqSoe != m_seqSavedSoe
         || m_seqLimit != m_seqSavedLimit || m_seqOper != m_seqSavedOper) {
@@ -1528,15 +1538,20 @@ void ScadaProcess::flushEvents()
     if (m_store.pending() == 0) {
         removeSpool();
         m_spoolDirty = false;
+        m_lastSpoolWriteMs = 0;
         return;
     }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     // 先落地再写库：写库途中进程被强制结束，事件仍在文件里，下次启动补写。
-    // 只在缓冲有变动时重写落地文件，避免断库期间每轮都反复重写整个文件。
-    if (m_spoolDirty) {
+    // 断库持续告警风暴期间按 kOutageSpoolIntervalMs 节流重写落地文件，避免每 20ms O(N^2) 重写大文件拖垮主循环；
+    // 正常写库前、首次断库或进程收尾退出时立即落盘。
+    if (m_spoolDirty
+        && (m_dbOk || forceSpool || m_lastSpoolWriteMs == 0
+            || (now - m_lastSpoolWriteMs) >= kOutageSpoolIntervalMs)) {
         writeSpool();
+        m_lastSpoolWriteMs = now;
         m_spoolDirty = false;
     }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (!m_dbOk) {
         if (now - m_lastRetryMs < kReconnectIntervalMs) {
             return;
@@ -1546,6 +1561,12 @@ void ScadaProcess::flushEvents()
         if (!connectDb(&reconnectError)) {
             return;
         }
+        // 重连恢复写库前确保缓冲里的最新增量已落盘。
+        if (m_spoolDirty) {
+            writeSpool();
+            m_lastSpoolWriteMs = now;
+            m_spoolDirty = false;
+        }
     }
     const int beforePending = m_store.pending();
     QString error;
@@ -1553,8 +1574,10 @@ void ScadaProcess::flushEvents()
         m_dbOk = true;
         if (m_store.pending() == 0) {
             removeSpool();
+            m_lastSpoolWriteMs = 0;
         } else {
             writeSpool();
+            m_lastSpoolWriteMs = now;
         }
         m_spoolDirty = false;
         return;
@@ -1562,6 +1585,7 @@ void ScadaProcess::flushEvents()
     // 部分批次成功时已写入库的语句要从落地文件里去掉，减少重启补写量。
     if (m_store.pending() < beforePending) {
         writeSpool();
+        m_lastSpoolWriteMs = now;
         m_spoolDirty = false;
     }
     if (m_dbOk) {

@@ -142,15 +142,17 @@ public:
     // 连接已判断开（t1 超时、序号错），上层应关闭连接。
     bool connectionLost() const;
     int queuedCount() const;
+    int highPriorityQueuedCount() const;
+    int lowPriorityQueuedCount() const;
     const Iec104Session& session() const;
 
 private:
     void handleInformation(const Iec104Apdu& apdu, qint64 nowMs);
-    void mirror(const QByteArray& asdu, quint8 cause, bool negative, qint64 nowMs);
+    SessionError mirror(const QByteArray& asdu, quint8 cause, bool negative, qint64 nowMs);
     SessionError queuePoints(const QVector<Iec104SlavePoint>& points, quint8 cot, qint64 nowMs,
-                             quint8 originator = 0);
+                             quint8 originator = 0, bool highPriority = false);
     SessionError queueActivation(int typeId, quint8 qualifier, quint8 cot, qint64 nowMs,
-                                 quint8 originator = 0);
+                                 quint8 originator = 0, bool highPriority = false);
     SessionError commandReply(const Iec104SlaveCommand& command, quint8 cot, qint64 nowMs,
                               QVector<QByteArray>* out);
     void appendOutgoing(QVector<QByteArray>* out);

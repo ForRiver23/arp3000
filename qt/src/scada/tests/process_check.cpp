@@ -837,6 +837,48 @@ void scenarioSpoolDedupAndStorm(RtdbMng &front, arp::db::Database *verifier, QPr
         expectEq(checkRows.first()[3].toLongLong(), count, "storm: no duplicate LOCALID");
         expectEq(last - first + 1, count, "storm: LOCALID contiguous");
     }
+
+    // SOE 突发风暴：连续写入 200 条 SOE，通过 popSoeBatch 成批消费并成批事务入库，LOCALID 与 HTLOCALID 一致。
+    const qint64 soeBefore = countOf(verifier, QStringLiteral("HTSOELOG"), QString());
+    const int kSoeStorm = 200;
+    int soeSent = 0;
+    QElapsedTimer soeClock;
+    soeClock.start();
+    while (soeSent < kSoeStorm && soeClock.elapsed() < kWaitMs) {
+        const WriteStatus st = front.writeSoe(
+            SoeValue{yxId, (soeSent % 2) ? 1.0 : 0.0, 0, 1700000180000LL + soeSent * 5LL});
+        if (st == kOk) {
+            soeSent += 1;
+        } else if (st == arp::rtdb::kQueueFull) {
+            QThread::msleep(2);
+        } else {
+            break;
+        }
+    }
+    expectEq(soeSent, kSoeStorm, "storm: all 200 soe entries enqueued");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTSOELOG"), QString()) >= soeBefore + kSoeStorm;
+    }, kWaitMs), "storm: all 200 soe entries flushed to database");
+    QList<QStringList> soeSeq;
+    QList<QStringList> localSeq;
+    expectTrue(runQuery(verifier,
+                        QStringLiteral("SELECT COUNT(*), MIN(LOCALID), MAX(LOCALID), "
+                                       "COUNT(DISTINCT LOCALID) FROM HTSOELOG"),
+                        &soeSeq)
+                   && !soeSeq.isEmpty(),
+               "storm: query SOE sequence integrity");
+    expectTrue(runQuery(verifier, QStringLiteral("SELECT COSID, SOEID FROM HTLOCALID"), &localSeq)
+                   && !localSeq.isEmpty(),
+               "storm: query HTLOCALID after COS+SOE storm");
+    if (!soeSeq.isEmpty() && !localSeq.isEmpty()) {
+        const qint64 sc = soeSeq.first()[0].toLongLong();
+        const qint64 sfirst = soeSeq.first()[1].toLongLong();
+        const qint64 slast = soeSeq.first()[2].toLongLong();
+        expectEq(soeSeq.first()[3].toLongLong(), sc, "storm: no duplicate SOE LOCALID");
+        expectEq(slast - sfirst + 1, sc, "storm: SOE LOCALID contiguous");
+        expectEq(localSeq.first()[1].toLongLong(), slast,
+                 "storm: HTLOCALID.SOEID matches MAX(HTSOELOG.LOCALID)");
+    }
 }
 
 QString utf8Text(const char *text)

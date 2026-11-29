@@ -572,7 +572,52 @@ bool runCheck()
     }
     arp::front::writeStdout(QStringLiteral("forward: unknown point negatively confirmed, no command queued\n"));
 
+    // 7. 多主站并发连接与批量断面扫描：两路主站并发收到变化上送，其中一路断开后另一路持续正常收报。
+    Master master2(masterName(), arp::front::checkPortFor(port, 104));
+    master2.socket().connectToHost(QHostAddress::LocalHost, port);
+    if (!master2.socket().waitForConnected(kWaitMs)) {
+        return fail("第二路主站连不上调度转发端口");
+    }
+    frame.clear();
+    master2.session().encodeStartDt(QDateTime::currentMSecsSinceEpoch(), &frame);
+    master2.send(frame);
+    if (!pumpUntil([&master2, &channel]() {
+            return countStartDtCon(master2.apdus()) >= 1 && channel.connectionCount() == 2;
+        }, kWaitMs)) {
+        return fail("第二路主站 STARTDT 未确认或连接数不为 2");
+    }
+    analog.REALVALUE = 19.5;
+    analog.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    db.writeYc(analog);
+    const auto hasAnalogValue = [](const Master& m, double expected) {
+        const QVector<arp::protocol::Iec104Apdu>& list = m.apdus();
+        for (int i = 0; i < list.size(); ++i) {
+            const arp::protocol::Iec104Apdu& apdu = list.at(i);
+            if (apdu.format == arp::protocol::Iec104FormatI && apdu.cot == kCotSpontaneous
+                && apdu.pointId == kAnalogIoa && apdu.hasReal
+                && std::fabs(apdu.realValue - expected) < 1e-3) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!pumpUntil([&]() { return hasAnalogValue(master, 19.5) && hasAnalogValue(master2, 19.5); },
+                   kWaitMs)) {
+        return fail("多主站并发场景下未同时收到 19.5 变化上送");
+    }
     master.socket().disconnectFromHost();
+    if (!pumpUntil([&channel]() { return channel.connectionCount() == 1; }, kWaitMs)) {
+        return fail("第一路主站断开后连接数未降为 1");
+    }
+    analog.REALVALUE = 21.25;
+    analog.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    db.writeYc(analog);
+    if (!pumpUntil([&]() { return hasAnalogValue(master2, 21.25); }, kWaitMs)) {
+        return fail("第一路主站断开后第二路主站未收到 21.25 变化上送");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: dual concurrent masters received batch-snapshot updates and survived peer disconnect\n"));
+
+    master2.socket().disconnectFromHost();
     channel.stop();
     return true;
 }

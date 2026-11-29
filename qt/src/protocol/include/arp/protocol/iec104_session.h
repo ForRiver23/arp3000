@@ -7,6 +7,8 @@
 #include "arp/protocol/iec104_asdu.h"
 #include "arp/protocol/session.h"
 
+#include <deque>
+
 namespace arp {
 namespace protocol {
 
@@ -167,11 +169,19 @@ public:
     SessionError encodeTimeSyncAt(quint16 commonAddress, const QDateTime& time, quint8 cot,
                                   qint64 nowMs, QByteArray* out);
 
-    // 排队发送一个已经组好的 ASDU：链路启动且 k 窗口有空位时按序发出，否则留在队列里，
+    // 排队发送一个已经组好的 ASDU（低优先级：总召/电度数据、激活终止、自发变化）：
+    // 链路启动且 k 窗口有空位时按序发出，否则留在低优先级队列里，
     // 收到确认或 STARTDT 后由 feed / onTick 接着发（帧进入 pullOutgoing / onTick）。
     // 队列满返回 SessionBusy。
     SessionError queueAsdu(const QByteArray& asdu, qint64 nowMs);
+    // 排队发送高优先级 ASDU（遥控确认/终止/否定、异常镜像、单点读应答、召唤激活确认）：
+    // k 窗口空出时严格优先于低优先级队列发出，且拥有独立配额，不被遥测/遥信风暴挤占。
+    SessionError queueHighPriorityAsdu(const QByteArray& asdu, qint64 nowMs);
+    // 尝试将排队中的 ASDU 按高优先于低顺序填入当前可用的 k 窗口空位。
+    void flushQueued(qint64 nowMs);
     int queuedAsduCount() const;
+    int highPriorityQueuedCount() const;
+    int lowPriorityQueuedCount() const;
     // 已发出、还没被对端确认的 I 帧数。
     int unackedCount() const;
 
@@ -195,6 +205,7 @@ private:
 
     SessionError encodeU(quint8 control, bool activation, qint64 nowMs, QByteArray* out);
     SessionError encodeInformation(const QByteArray& asdu, qint64 nowMs, QByteArray* out);
+    SessionError enqueueAsdu(const QByteArray& asdu, bool highPriority, qint64 nowMs);
     void touch(qint64 nowMs);
     void queueS(qint64 nowMs);
     bool ackValid(int recvSeq) const;
@@ -242,7 +253,8 @@ private:
     qint64 m_uSentAtMs;
     int m_uAttempts;
     QVector<PendingI> m_pendingI;
-    QVector<QByteArray> m_heldAsdu;  // 等窗口或等 STARTDT 的 ASDU
+    std::deque<QByteArray> m_highHeldAsdu;  // 高优先级待发 ASDU（控制回执/镜像/读应答/激活确认）
+    std::deque<QByteArray> m_lowHeldAsdu;   // 低优先级待发 ASDU（总召数据/激活终止/自发变化）
     QVector<Iec104Apdu> m_apdus;
     int m_apduHead;  // takeApdu 已取到的位置，避免逐个从队首删除
     QVector<QByteArray> m_outgoing;

@@ -271,6 +271,16 @@ int Iec104SlaveSession::queuedCount() const
     return m_session.queuedAsduCount();
 }
 
+int Iec104SlaveSession::highPriorityQueuedCount() const
+{
+    return m_session.highPriorityQueuedCount();
+}
+
+int Iec104SlaveSession::lowPriorityQueuedCount() const
+{
+    return m_session.lowPriorityQueuedCount();
+}
+
 const Iec104Session& Iec104SlaveSession::session() const
 {
     return m_session;
@@ -290,6 +300,8 @@ SessionError Iec104SlaveSession::feed(const QByteArray& bytes, qint64 nowMs, int
             handleInformation(apdu, nowMs);
         }
     }
+    // 处理完本批收到的 I 帧（可能已产生高优先级镜像应答）后，再利用 I 帧捎带的 N(R) 空位立即续发排队帧。
+    m_session.flushQueued(nowMs);
     appendOutgoing(out);
     return fed;
 }
@@ -415,16 +427,17 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
     mirror(apdu.asdu, Iec104CotUnknownCause, true, nowMs);
 }
 
-void Iec104SlaveSession::mirror(const QByteArray& asdu, quint8 cause, bool negative, qint64 nowMs)
+SessionError Iec104SlaveSession::mirror(const QByteArray& asdu, quint8 cause, bool negative,
+                                        qint64 nowMs)
 {
     if (asdu.size() < 3) {
-        return;
+        return SessionBadLength;
     }
-    // 回送原 ASDU，只换传送原因（保留测试位），否定时置 P/N 位。
+    // 回送原 ASDU，只换传送原因（保留测试位），否定时置 P/N 位；控制应答与异常否定走高优先级队列。
     QByteArray reply = asdu;
     const quint8 test = static_cast<quint8>(reply.at(2)) & kIec104CotTest;
     reply[2] = static_cast<char>((cause & 0x3F) | (negative ? kIec104CotNegative : 0) | test);
-    m_session.queueAsdu(reply, nowMs);
+    return m_session.queueHighPriorityAsdu(reply, nowMs);
 }
 
 bool Iec104SlaveSession::takeEvent(Iec104SlaveEvent* out)
@@ -451,7 +464,8 @@ SessionError Iec104SlaveSession::onTick(qint64 nowMs, QVector<QByteArray>* out)
 }
 
 SessionError Iec104SlaveSession::queueActivation(int typeId, quint8 qualifier, quint8 cot,
-                                                 qint64 nowMs, quint8 originator)
+                                                 qint64 nowMs, quint8 originator,
+                                                 bool highPriority)
 {
     Iec104Object object;
     object.infoByte = qualifier;
@@ -460,16 +474,19 @@ SessionError Iec104SlaveSession::queueActivation(int typeId, quint8 qualifier, q
     if (!builder.append(object)) {
         return SessionRejected;
     }
-    return m_session.queueAsdu(builder.asdu(), nowMs);
+    return highPriority ? m_session.queueHighPriorityAsdu(builder.asdu(), nowMs)
+                        : m_session.queueAsdu(builder.asdu(), nowMs);
 }
 
 SessionError Iec104SlaveSession::queuePoints(const QVector<Iec104SlavePoint>& points, quint8 cot,
-                                             qint64 nowMs, quint8 originator)
+                                             qint64 nowMs, quint8 originator, bool highPriority)
 {
     QVector<QByteArray> asdus;
     packPoints(points, cot, originator, m_commonAddress, m_session.timeSpec(), nowMs, &asdus);
     for (int i = 0; i < asdus.size(); ++i) {
-        const SessionError error = m_session.queueAsdu(asdus.at(i), nowMs);
+        const SessionError error = highPriority
+                                       ? m_session.queueHighPriorityAsdu(asdus.at(i), nowMs)
+                                       : m_session.queueAsdu(asdus.at(i), nowMs);
         if (error != SessionOk) {
             return error;
         }
@@ -489,17 +506,19 @@ SessionError Iec104SlaveSession::answerGeneralInterrogation(quint8 qoi,
     if (qoi < kQoiStation || qoi > kQoiLastGroup) {
         SessionError error = queueActivation(
             C_IC_NA_1, qoi, static_cast<quint8>(Iec104CotActivationCon | kIec104CotNegative),
-            nowMs, originator);
+            nowMs, originator, true);
         appendOutgoing(out);
         return error;
     }
-    SessionError error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationCon, nowMs, originator);
+    // 激活确认走高优先级（确保主站立即收到 ACTCON）；数据帧与激活终止同走低优先级 FIFO，保证 COT 10 严格在全部数据之后。
+    SessionError error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationCon, nowMs, originator,
+                                         true);
     if (error == SessionOk) {
         // 应答的传送原因与 QOI 相同：站召唤 20，第 n 组 20 + n。
-        error = queuePoints(points, qoi, nowMs, originator);
+        error = queuePoints(points, qoi, nowMs, originator, false);
     }
     if (error == SessionOk) {
-        error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationTerm, nowMs, originator);
+        error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationTerm, nowMs, originator, false);
     }
     appendOutgoing(out);
     return error;
@@ -517,19 +536,20 @@ SessionError Iec104SlaveSession::answerCounterInterrogation(
     if (request < 1 || request > kQccGeneral) {
         const SessionError error = queueActivation(
             C_CI_NA_1, qcc, static_cast<quint8>(Iec104CotActivationCon | kIec104CotNegative),
-            nowMs, originator);
+            nowMs, originator, true);
         appendOutgoing(out);
         return error;
     }
-    SessionError error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationCon, nowMs, originator);
+    SessionError error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationCon, nowMs, originator,
+                                         true);
     if (error == SessionOk) {
         const quint8 cot
             = static_cast<quint8>(request == kQccGeneral ? Iec104CotCounterRequested
                                                          : Iec104CotCounterRequested + request);
-        error = queuePoints(counters, cot, nowMs, originator);
+        error = queuePoints(counters, cot, nowMs, originator, false);
     }
     if (error == SessionOk) {
-        error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationTerm, nowMs, originator);
+        error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationTerm, nowMs, originator, false);
     }
     appendOutgoing(out);
     return error;
@@ -544,7 +564,8 @@ SessionError Iec104SlaveSession::answerRead(const Iec104SlavePoint& point, qint6
     out->clear();
     QVector<Iec104SlavePoint> one;
     one.append(point);
-    const SessionError error = queuePoints(one, Iec104CotRequest, nowMs, originator);
+    // 单点读应答属于主站显式点名请求，走高优先级避免被自发风暴阻塞。
+    const SessionError error = queuePoints(one, Iec104CotRequest, nowMs, originator, true);
     appendOutgoing(out);
     return error;
 }
@@ -613,12 +634,12 @@ SessionError Iec104SlaveSession::commandReply(const Iec104SlaveCommand& command,
     }
     out->clear();
     if (!command.asdu.isEmpty()) {
-        mirror(command.asdu, static_cast<quint8>(cot & 0x3F), (cot & kIec104CotNegative) != 0,
-               nowMs);
+        const SessionError error = mirror(command.asdu, static_cast<quint8>(cot & 0x3F),
+                                          (cot & kIec104CotNegative) != 0, nowMs);
         appendOutgoing(out);
-        return SessionOk;
+        return error;
     }
-    // 没有原始 ASDU（上层自己构造的命令）时按字段重新编。
+    // 没有原始 ASDU（上层自己构造的命令）时按字段重新编，并走高优先级队列。
     Iec104Object object;
     object.pointId = command.pointId;
     object.infoByte = command.infoByte;
@@ -630,7 +651,7 @@ SessionError Iec104SlaveSession::commandReply(const Iec104SlaveCommand& command,
     if (!builder.append(object)) {
         return SessionRejected;
     }
-    const SessionError error = m_session.queueAsdu(builder.asdu(), nowMs);
+    const SessionError error = m_session.queueHighPriorityAsdu(builder.asdu(), nowMs);
     appendOutgoing(out);
     return error;
 }

@@ -311,6 +311,142 @@ void testDualNetRcbAndControlStateMachine()
     session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(laePdu), true)), 2030, outSides.at(0));
     check(session.takeControlEvent(&ctrlEv) && !ctrlEv.success && ctrlEv.addCause == 10,
           "LastApplError 拒绝执行并带回 addCause=10");
+
+    // 3. 并发请求隔离：保活 GetNameList 在途时发起遥控，互不覆盖且乱序回包均准确匹配 invokeId。
+    const SessionTick kaTick = session.onTick(7100);
+    quint32 kaInvokeA = 0;
+    for (int i = 0; i < kaTick.sendFrames.size(); ++i) {
+        if (kaTick.netSides.at(i) == NetSideA) {
+            CotpPdu c;
+            QByteArray m;
+            MmsConfirmedReqInfo r;
+            if (decodeCotp(kaTick.sendFrames.at(i).mid(4), &c) && decodeOsiData(c.payload, &m)
+                && decodeMmsConfirmedRequest(m, &r) && r.serviceTag == MmsServiceGetNameList) {
+                kaInvokeA = r.invokeId;
+            }
+        }
+    }
+    check(kaInvokeA != 0, "并发隔离: 触发 A 网周期保活 GetNameList");
+    // 保活尚未回包时直接发起直控 $Oper，必须成功且不覆盖保活请求。
+    check(session.requestControl(102, QStringLiteral("IED1CTRL/CSWI1$CO$Pos$Oper"), 0, true, 0,
+                                 0.0, 0x03, 7120),
+          "并发隔离: 保活在途时仍可并发下发遥控");
+    session.takeOutgoing(&out, &outSides);
+    check(out.size() == 1 && outSides.at(0) == NetSideA, "并发隔离: 发出直控 MMS Write");
+    MmsConfirmedReqInfo ctrlReq;
+    check(decodeCotp(out.at(0).mid(4), &cotp) && decodeOsiData(cotp.payload, &mms)
+              && decodeMmsConfirmedRequest(mms, &ctrlReq) && ctrlReq.invokeId != kaInvokeA,
+          "并发隔离: 遥控分配独立 invokeId");
+    // 先回遥控 WriteResponse，再回较早发出的保活 GetNameListResponse。
+    session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(encodeMmsWriteResponse(ctrlReq.invokeId, true)),
+                                         true)),
+                 7140, NetSideA);
+    check(session.takeControlEvent(&ctrlEv) && ctrlEv.success && ctrlEv.ctrlSignalId == 102,
+          "并发隔离: 遥控先回包立即确认");
+    QStringList vmdNames;
+    vmdNames << QStringLiteral("IED1PROT");
+    session.feed(
+        encodeTpkt(encodeCotpDt(encodeOsiData(encodeMmsGetNameListResponse(kaInvokeA, vmdNames)),
+                                true)),
+        7160, NetSideA);
+    // 推进到保活超时窗口之外，A 网绝不误判保活超时断链。
+    session.onTick(8300);
+    check(session.sideReady(NetSideA), "并发隔离: 保活响应正确匹配未触发误超时");
+
+    // 4. 增强安全控制 CommandTermination+ / CommandTermination- 与对象前缀防串扰。
+    const QByteArray operStruct =
+        encodeMmsControlStruct(true, 0, 0.0, 2, QByteArray("arp3000"), 3, 1730000002000LL, false,
+                               0x03, false);
+    const QByteArray ctPosPdu = encodeMmsCommandTermination(
+        QStringLiteral("IED1CTRL"), QStringLiteral("CSWI1$CO$Pos$Oper"), operStruct);
+    MmsPduKind ctKind = MmsUnknown;
+    MmsCommandTermination ctInfo;
+    bool isCt = false;
+    check(decodeMmsPdu(ctPosPdu, &ctKind, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                       &ctInfo, &isCt)
+              && ctKind == MmsUnconfirmed && isCt && !ctInfo.hasApplError
+              && ctInfo.cntrlObj == QStringLiteral("IED1CTRL/CSWI1$CO$Pos$Oper")
+              && ctInfo.ctlNum == 3,
+          "CommandTermination+ 编解码完整");
+    check(session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(ctPosPdu), true)), 8310, NetSideA)
+              == SessionOk
+              && session.lastError() == SessionOk,
+          "CommandTermination+ 不再误报 SessionBadFrame");
+
+    // 再发一次直控 -> WriteResponse(ok) -> 先喂无关对象的 LastApplError（应忽略）-> 再喂本对象 CommandTermination-。
+    check(session.requestControl(103, QStringLiteral("IED1CTRL/CSWI1$CO$Pos$Oper"), 0, false, 0,
+                                 0.0, 0x03, 8400),
+          "CommandTermination-: 发起第二次直控");
+    session.takeOutgoing(&out, &outSides);
+    check(decodeCotp(out.at(0).mid(4), &cotp) && decodeOsiData(cotp.payload, &mms)
+              && decodeMmsConfirmedRequest(mms, &ctrlReq),
+          "CommandTermination-: 解码直控 Write");
+    session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(encodeMmsWriteResponse(ctrlReq.invokeId, true)),
+                                         true)),
+                 8410, NetSideA);
+    check(session.takeControlEvent(&ctrlEv) && ctrlEv.success && ctrlEv.ctrlSignalId == 103,
+          "CommandTermination-: WriteResponse 确认");
+    QVector<QByteArray> wrongObjLae;
+    wrongObjLae.append(encodeMmsVisibleString(QStringLiteral("IED1CTRL/CSWI9$CO$Pos")));
+    wrongObjLae.append(encodeMmsInt(3));
+    wrongObjLae.append(encodeMmsStructure(orig));
+    wrongObjLae.append(encodeMmsUnsigned(1));
+    wrongObjLae.append(encodeMmsInt(12));
+    QVector<QByteArray> wrongList;
+    wrongList.append(encodeMmsStructure(wrongObjLae));
+    session.feed(encodeTpkt(encodeCotpDt(
+                     encodeOsiData(encodeMmsInformationReport(QStringLiteral("LastApplError"), wrongList)),
+                     true)),
+                 8420, NetSideA);
+    check(!session.takeControlEvent(&ctrlEv), "无关对象的 LastApplError 不误伤当前控制");
+
+    QVector<QByteArray> negLae;
+    negLae.append(encodeMmsVisibleString(QStringLiteral("IED1CTRL/CSWI1$CO$Pos")));
+    negLae.append(encodeMmsInt(3));
+    negLae.append(encodeMmsStructure(orig));
+    negLae.append(encodeMmsUnsigned(4));
+    negLae.append(encodeMmsInt(11));
+    const QByteArray ctNegPdu = encodeMmsCommandTermination(
+        QStringLiteral("IED1CTRL"), QStringLiteral("CSWI1$CO$Pos$Oper"), operStruct,
+        encodeMmsStructure(negLae));
+    session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(ctNegPdu), true)), 8430, NetSideA);
+    check(session.takeControlEvent(&ctrlEv) && !ctrlEv.success && ctrlEv.ctrlSignalId == 103
+              && ctrlEv.addCause == 11,
+          "CommandTermination- 准确补报增强安全控制否定 addCause=11");
+
+    // 5. BRCB BufOvfl=true 缓存溢出自动补发 $GI=1，并在冷却窗口内防重复 GI 风暴。
+    QVector<QByteArray> ovflItems;
+    ovflItems.append(encodeMmsVisibleString(QStringLiteral("BR01_brcbTrip01")));
+    // OptFlds 0x5B80 = SeqNum|ReasonCode|DataSet|BufOvfl(0x0200)|EntryID|ConfRev
+    ovflItems.append(encodeMmsBitString(QByteArray::fromHex("5B80"), 6));
+    ovflItems.append(encodeMmsUnsigned(10));
+    ovflItems.append(encodeMmsVisibleString(QStringLiteral("IED1PROT/LLN0$dsTrip")));
+    ovflItems.append(encodeMmsBool(true));  // BufOvfl = true
+    ovflItems.append(encodeMmsOctetString(QByteArray::fromHex("0102030405060709")));
+    ovflItems.append(encodeMmsUnsigned(1));
+    ovflItems.append(encodeMmsBitString(QByteArray::fromHex("80"), 7));
+    ovflItems.append(encodeMmsBool(true));
+    ovflItems.append(encodeMmsBitString(QByteArray::fromHex("40"), 2));
+    const QByteArray ovflRpt = encodeMmsInformationReport(QStringLiteral("RPT"), ovflItems);
+    session.takeOutgoing(&out, &outSides);
+    session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(ovflRpt), true)), 8500, NetSideA);
+    session.takeOutgoing(&out, &outSides);
+    bool sentOvflGi = false;
+    for (int i = 0; i < out.size(); ++i) {
+        CotpPdu c;
+        QByteArray m;
+        MmsConfirmedReqInfo r;
+        if (decodeCotp(out.at(i).mid(4), &c) && decodeOsiData(c.payload, &m)
+            && decodeMmsConfirmedRequest(m, &r) && r.serviceTag == MmsServiceWrite
+            && r.itemId == QStringLiteral("LLN0$BR$brcbTrip01$GI")) {
+            sentOvflGi = true;
+        }
+    }
+    check(sentOvflGi, "BRCB BufOvfl=true 自动触发 $GI=1 补召对账");
+    // 100ms 后再收一条 BufOvfl=true 报告，冷却期内不得重复发 GI 风暴。
+    session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(ovflRpt), true)), 8600, NetSideA);
+    session.takeOutgoing(&out, &outSides);
+    check(out.isEmpty(), "BRCB BufOvfl 连续到达在冷却期内防重复 GI 风暴");
 }
 
 }  // namespace

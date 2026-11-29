@@ -331,6 +331,13 @@ void ScadaEventStore::addAck(qint64 yxSignalId, const QString &person)
 
 void ScadaEventStore::addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 oper)
 {
+    // 断库期间每轮都可能推进序号：HTLOCALID 是整行覆盖更新，合并掉待写队列里陈旧的序号更新语句，
+    // 仅保留尾部最新一条，避免长断库风暴在内存和落地文件里堆积大量冗余 UPDATE HTLOCALID。
+    for (int i = m_statements.size() - 1; i >= 0; --i) {
+        if (m_statements.at(i).kind == StatementKind::Sequences) {
+            m_statements.removeAt(i);
+        }
+    }
     m_statements << makeStatement(
         StatementKind::Sequences,
         QList<DbParam>() << DbParam::integerParam(cos) << DbParam::integerParam(soe)

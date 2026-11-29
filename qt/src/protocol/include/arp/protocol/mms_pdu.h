@@ -127,6 +127,11 @@ ARP_PROTOCOL_EXPORT QByteArray encodeMmsGetVarAccessAttrResponse(quint32 invokeI
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsConfirmedError(quint32 invokeId, int errorClass, int errorCode);
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsInformationReport(const QString& listName,
                                       const QVector<QByteArray>& encodedValues);
+// 编码 IEC 61850-8-1 增强安全控制 CommandTermination InformationReport（Domain/Item 为 $CO$...$Oper）。
+// optionalLastApplError 非空时作为第二项附带，构成否定终止（CommandTermination-）。
+ARP_PROTOCOL_EXPORT QByteArray encodeMmsCommandTermination(
+    const QString& domainId, const QString& itemId, const QByteArray& operStruct,
+    const QByteArray& optionalLastApplError = QByteArray());
 
 struct MmsReport {
     QString rptId;
@@ -167,6 +172,20 @@ struct MmsLastApplError {
         : error(0)
         , ctlNum(0)
         , addCause(0)
+    {
+    }
+};
+
+// IEC 61850-8-1 增强安全控制 CommandTermination（正终止仅带 Oper 结构，负终止附带 LastApplError）。
+struct MmsCommandTermination {
+    QString cntrlObj;
+    int ctlNum;
+    bool hasApplError;
+    MmsLastApplError applError;
+
+    MmsCommandTermination()
+        : ctlNum(0)
+        , hasApplError(false)
     {
     }
 };
@@ -221,6 +240,11 @@ struct MmsConfirmedReqInfo {
 ARP_PROTOCOL_EXPORT bool decodeMmsPdu(const QByteArray& mmsPdu, MmsPduKind* kind, MmsConfirmedRespInfo* resp,
                   MmsConfirmedErrorInfo* err, MmsReport* report, bool* isReport,
                   MmsLastApplError* applError, bool* isApplError);
+
+ARP_PROTOCOL_EXPORT bool decodeMmsPdu(const QByteArray& mmsPdu, MmsPduKind* kind, MmsConfirmedRespInfo* resp,
+                  MmsConfirmedErrorInfo* err, MmsReport* report, bool* isReport,
+                  MmsLastApplError* applError, bool* isApplError,
+                  MmsCommandTermination* cmdTerm, bool* isCmdTerm);
 
 ARP_PROTOCOL_EXPORT bool decodeMmsConfirmedRequest(const QByteArray& mmsPdu, MmsConfirmedReqInfo* out);
 
