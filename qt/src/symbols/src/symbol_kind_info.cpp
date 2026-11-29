@@ -131,6 +131,7 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeInfo(SymbolKindSvg, 17, kGrpNewEnergy, "SVG", "静止无功发生器", "SVG", 48, 48, 1, bothEnds));
     t.append(makeInfo(SymbolKindBoxTransformer, 18, kGrpNewEnergy, "箱变", "箱式变压器", "BOX", 48, 48, 1, bothEnds));
     t.append(makeInfo(SymbolKindCombinerBox, 26, kGrpNewEnergy, "汇流箱", "光伏汇流", "CBOX", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindPcs, 19, kGrpNewEnergy, "储能变流器", "交直流双向变换", "PCS", 48, 48, 1, bothEnds));
     // 新能源动态元件：按关联的遥测画，没有端子，GRATYPE 为 0。
     t.append(makeInfo(SymbolKindStorageSoc, 0, kGrpNewEnergy, "储能SOC", "荷电状态;绑:RTANALOG.YCSIGNALID", "", 110, 150, 1, none));
     t.append(makeInfo(SymbolKindPvOutput, 0, kGrpNewEnergy, "光伏出力", "有功出力;绑:RTANALOG.YCSIGNALID", "", 170, 110, 1, none));
@@ -148,12 +149,35 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeInfo(SymbolKindStationTransformer, 52, kGrpPrimary, "站用变", "绕组数为 2", "SVT", 48, 48, 1, bothEnds));
     t.append(makeInfo(SymbolKindGroundingTransformer, 53, kGrpPrimary, "接地变", "绕组数为 2", "GTF", 48, 48, 1, topOnly()));
     t.append(makeInfo(SymbolKindOltcTransformer, 54, kGrpPrimary, "有载调压", "绕组数为 2", "OLTC", 48, 48, 1, bothEnds));
+    // 厂站高频补充（2026-11-29）。负荷开关同隔离开关有分、合、不定三态；双分裂变压器上高压、
+    // 下左低压 1、下右低压 2，端子同三绕组变压器。
+    t.append(makeInfo(SymbolKindFuse, 32, kGrpPrimary, "熔断器", "一次设备", "FU", 48, 48, 1, bothEnds));
+    const SymbolKindInfo loadSwitch = makeInfo(SymbolKindLoadSwitch, 33, kGrpPrimary, "负荷开关", "一次设备", "LBS", 48, 48, 3, bothEnds);
+    t.append(loadSwitch);
+    {
+        QVector<SymbolTerminal> v;
+        v.append(terminal(0.5, 0.0, kUp));
+        v.append(terminal(0.34, 1.0, kDown));
+        v.append(terminal(0.66, 1.0, kDown));
+        t.append(makeInfo(SymbolKindSplitTransformer, 34, kGrpPrimary, "双分裂变压器", "绕组数为 3;低压双分裂", "STF", 48, 48, 1, v));
+    }
+    t.append(makeInfo(SymbolKindAutoTransformer, 35, kGrpPrimary, "自耦变压器", "绕组数为 2", "ATF", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindArcSuppressionCoil, 36, kGrpPrimary, "消弧线圈", "中性点接地", "ASC", 48, 48, 1, topOnly()));
+    t.append(makeInfo(SymbolKindGroundingResistor, 37, kGrpPrimary, "接地电阻", "中性点接地", "GR", 48, 48, 1, topOnly()));
+    t.append(makeInfo(SymbolKindMotor, 38, kGrpPrimary, "电动机", "一次设备", "M", 48, 48, 1, topOnly()));
+    t.append(makeInfo(SymbolKindLoad, 39, kGrpPrimary, "负荷", "一般负荷", "LD", 48, 48, 1, topOnly()));
+    t.append(makeInfo(SymbolKindWaveTrap, 40, kGrpPrimary, "阻波器", "高频阻波", "LWT", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindSvc, 41, kGrpPrimary, "SVC", "静止无功补偿器", "SVC", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindCharger, 42, kGrpPrimary, "充电机", "交流变直流", "CHG", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindBatteryBank, 43, kGrpPrimary, "蓄电池组", "直流电源", "BAT", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindDieselGenerator, 44, kGrpPrimary, "柴油发电机", "备用电源", "DG", 48, 48, 1, topOnly()));
 
     // 横向的开关，紧跟在一次设备后面，图元库里和竖向的同组。
     t.append(makeHorizontal(t.at(0), SymbolKindBreakerHorizontal));
     t.append(makeHorizontal(t.at(1), SymbolKindDisconnectorHorizontal));
     t.append(makeHorizontal(t.at(2), SymbolKindEarthingSwitchHorizontal));
     t.append(makeHorizontal(handcart, SymbolKindHandcartHorizontal));
+    t.append(makeHorizontal(loadSwitch, SymbolKindLoadSwitchHorizontal));
 
     // 曲线统计。GRATYPE 为 301 到 303。
     // 放到画面上是一张完整的图表，缺省 480×280（用户 2026-11-17）。
@@ -186,6 +210,11 @@ QList<SymbolKindInfo> buildTable()
     // 宽高比不到 2:1，免得属性窗、拖拽改尺寸时按母线那样改长度。
     t.append(makeInfo(SymbolKindTelemetryTable, 0, kGrpFourRemote, "遥测表格", "信号点描述、实时值、单位", "", 360, 216, 1, none));
     t.append(makeInfo(SymbolKindDigitalTable, 0, kGrpFourRemote, "遥信表格", "信号点描述、信号灯", "", 360, 216, 1, none));
+    // 动态监视元件（2026-11-29）：按关联的遥测画，没有端子。
+    t.append(makeInfo(SymbolKindPowerFlow, 0, kGrpFourRemote, "潮流方向", "有功潮流;绑:RTANALOG.YCSIGNALID", "", 120, 48, 1, none));
+    t.append(makeInfo(SymbolKindDialGauge, 0, kGrpFourRemote, "圆形表盘", "指针仪表;绑:RTANALOG.YCSIGNALID", "", 140, 140, 1, none));
+    t.append(makeInfo(SymbolKindBarGauge, 0, kGrpFourRemote, "模拟量棒图", "棒图;绑:RTANALOG.YCSIGNALID", "", 80, 170, 1, none));
+    t.append(makeInfo(SymbolKindTapChanger, 0, kGrpFourRemote, "主变档位", "分接头档位;绑:RTANALOG.YCSIGNALID", "", 120, 90, 1, none));
     return t;
 }
 
@@ -225,8 +254,10 @@ int SymbolKindTable::windingCount(SymbolKind kind)
     case SymbolKindStationTransformer:
     case SymbolKindGroundingTransformer:
     case SymbolKindOltcTransformer:
+    case SymbolKindAutoTransformer:
         return 2;
     case SymbolKindTransformer3:
+    case SymbolKindSplitTransformer:
         return 3;
     default:
         break;

@@ -108,6 +108,28 @@ void applyKindDefaults(CanvasElement *element) {
             element->windingHigh = symbols::WindingYn;
             element->windingLow = symbols::WindingY;
             break;
+        // 双分裂变压器 YN/Δ/Δ（两路分裂低压同为 Δ），自耦变压器 YN/YN（2026-11-29）。
+        case symbols::SymbolKindSplitTransformer:
+            element->windingHigh = symbols::WindingYn;
+            element->windingMiddle = symbols::WindingDelta;
+            element->windingLow = symbols::WindingDelta;
+            break;
+        case symbols::SymbolKindAutoTransformer:
+            element->windingHigh = symbols::WindingYn;
+            element->windingLow = symbols::WindingYn;
+            break;
+        // 动态监视元件（2026-11-29）：潮流两位小数；表盘、棒图量程缺省 100；档位写整数。
+        case symbols::SymbolKindPowerFlow:
+            element->style.valueFormat = QStringLiteral("##.##");
+            break;
+        case symbols::SymbolKindDialGauge:
+        case symbols::SymbolKindBarGauge:
+            element->style.valueFormat = QStringLiteral("##.#");
+            element->fullScale = 100.0;
+            break;
+        case symbols::SymbolKindTapChanger:
+            element->style.valueFormat = QStringLiteral("##");
+            break;
         // 新能源动态元件的显示格式和量程缺省（用户 2026-11-17）：SOC 一位小数，风向整数度，
         // 辐照度整数、量程 1200 W/m²。
         case symbols::SymbolKindStorageSoc:
@@ -164,7 +186,8 @@ void applyPictureScale(CanvasElement *element, const symbols::SymbolKindInfo &in
 bool carriesDefaultName(qint64 graId) {
     const symbols::SymbolKind base = symbols::SymbolKindTable::baseKind(graId);
     if (base == symbols::SymbolKindBusbar || base == symbols::SymbolKindBreaker ||
-        base == symbols::SymbolKindDisconnector || base == symbols::SymbolKindHandcart) {
+        base == symbols::SymbolKindDisconnector || base == symbols::SymbolKindHandcart ||
+        base == symbols::SymbolKindLoadSwitch) {
         return true;
     }
     return symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId)).grpId == symbols::kGrpNewEnergy;

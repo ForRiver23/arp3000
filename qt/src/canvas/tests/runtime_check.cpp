@@ -1347,6 +1347,81 @@ void checkGauges() {
            QStringLiteral("风机没出力时叶片不转"));
 }
 
+/* 厂站高频补充的元件（2026-11-29）：负荷开关（含横向）按开关绑（合、分、不定、闪烁、遥控）；
+ * 四遥显示的表盘、棒图、潮流方向、档位按动态元件绑，越限（限值同遥测显示）给 overLimit。 */
+void checkStationKinds() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const qint64 kinds[] = {
+        arp::symbols::SymbolKindLoadSwitch, arp::symbols::SymbolKindLoadSwitchHorizontal,
+        arp::symbols::SymbolKindDialGauge,  arp::symbols::SymbolKindBarGauge,
+        arp::symbols::SymbolKindPowerFlow,  arp::symbols::SymbolKindTapChanger};
+    const qint64 points[] = {701, 702, 711, 712, 713, 714};
+    for (int i = 0; i < 6; ++i) {
+        CanvasElement element;
+        element.id = QStringLiteral("k%1").arg(kinds[i]);
+        element.layerId = data.layers().first().id;
+        element.graId = kinds[i];
+        element.x = 100.0 * i;
+        data.elements().append(element);
+        PointBinding binding;
+        binding.elementId = element.id;
+        binding.tableKind = i < 2 ? PointTableKind::RtDigital : PointTableKind::RtAnalog;
+        binding.signalId = points[i];
+        data.setBinding(binding);
+    }
+    RuntimeCatalog catalog;
+    AnalogLimits limits;
+    limits.hasTop = true;
+    limits.top = 80.0;
+    catalog.analog.insert(711, limits);
+    catalog.analog.insert(712, limits);
+    const QList<ElementBinding> compiled = compileBindings(data, catalog);
+    int switches = 0;
+    int gauges = 0;
+    for (int i = 0; i < compiled.size(); ++i) {
+        switches += compiled.at(i).kind == RuntimeKind::Switch ? 1 : 0;
+        gauges += compiled.at(i).kind == RuntimeKind::Gauge ? 1 : 0;
+    }
+    expect(compiled.size() == 6 && switches == 2 && gauges == 4,
+           QStringLiteral("负荷开关（含横向）按开关绑，四个监视元件按动态元件绑：%1 / %2")
+               .arg(switches)
+               .arg(gauges));
+    StubSource source;
+    SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(compiled);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    source.setDigital(701, 1.0, 0, now);
+    source.setDigital(702, 0.0, 0, now);
+    source.setAnalog(711, 92.0, 0, now);
+    source.setAnalog(712, 40.0, 0, now);
+    source.setAnalog(713, -12.5, 0, now);
+    source.setAnalog(714, 9.0, 0, now);
+    refresher.refreshAt(now);
+    const QString dial = QStringLiteral("k%1").arg(arp::symbols::SymbolKindDialGauge);
+    const QString bar = QStringLiteral("k%1").arg(arp::symbols::SymbolKindBarGauge);
+    const QString flow = QStringLiteral("k%1").arg(arp::symbols::SymbolKindPowerFlow);
+    expect(
+        refresher.stateOf(QStringLiteral("k%1").arg(arp::symbols::SymbolKindLoadSwitch)).position ==
+                SwitchPosition::Closed &&
+            refresher
+                    .stateOf(
+                        QStringLiteral("k%1").arg(arp::symbols::SymbolKindLoadSwitchHorizontal))
+                    .position == SwitchPosition::Open,
+        QStringLiteral("负荷开关按遥信画合、分"));
+    expect(refresher.stateOf(dial).overLimit && refresher.stateOf(dial).hasValue &&
+               !refresher.stateOf(bar).overLimit && refresher.stateOf(bar).hasValue,
+           QStringLiteral("表盘超上限给越限，棒图在限内不越限"));
+    expect(refresher.stateOf(flow).hasValue && refresher.stateOf(flow).value == -12.5 &&
+               !refresher.stateOf(flow).overLimit,
+           QStringLiteral("潮流方向带负值（反向），没配限值不越限"));
+    source.setAnalog(711, 60.0, 0, now);
+    refresher.refreshAt(now);
+    expect(!refresher.stateOf(dial).overLimit, QStringLiteral("表盘回到限内越限消失"));
+}
+
 /* 色调与 color 相近（差 12 度以内）、饱和、够亮的像素数。 */
 int pixelsOfHue(const QImage &image, const QColor &color) {
     int count = 0;
@@ -2194,6 +2269,7 @@ int main(int argc, char **argv)
     checkRuntimeShapes();
     checkDualNetRuntime();
     checkGauges();
+    checkStationKinds();
     checkSignalTables();
     checkTableFallback();
     checkAnnunciatorText();

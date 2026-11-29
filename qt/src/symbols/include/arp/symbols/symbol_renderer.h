@@ -102,7 +102,8 @@ struct SymbolLook
     bool gaugeHasAux;
     // 风机叶片的转角（度），运行画面按出力转动。
     qreal animAngle;
-    // 遥测越限标记：遥测显示（6001）、遥调（6003）的数码管窗换告警红底白字；闪烁由画面整个隐现。
+    // 遥测越限标记：遥测显示（6001）、遥调（6003）的数码管窗换告警红底白字；表盘、棒图、潮流方向
+    // （6006～6008）的值弧、柱、箭头和读数换告警红。闪烁由画面整个隐现。
     bool overLimit;
 };
 
@@ -113,7 +114,8 @@ class ARP_SYMBOLS_EXPORT SymbolRenderer
 public:
     // 双网元件（装置、交换机、计算机）：面板里自己写名称、型号，不另挂名称标注。
     static bool isDualNet(SymbolKind kind);
-    // 新能源动态元件（储能 SOC、光伏出力、风机出力、风向、日照）：按 SymbolLook 的 gauge* 画。
+    // 动态元件：新能源（储能 SOC、光伏出力、风机出力、风向、日照）和四遥显示的监视元件（潮流方向、
+    // 圆形表盘、模拟量棒图、主变档位）。按 SymbolLook 的 gauge* 画，表盘、棒图、潮流越限时看 overLimit。
     static bool isGauge(SymbolKind kind);
     // 图元库和编辑画面上画新能源动态元件用的示意值（SOC 65%、出力过半、西南风……），在 base 上改。
     static SymbolLook gaugeSample(SymbolKind kind, const SymbolLook &base);

@@ -249,6 +249,70 @@ void checkInference() {
            QStringLiteral("没识别出来的保持图元库里选的电压"));
 }
 
+/* 双分裂、自耦变压器（2026-11-29）按变压器分侧：上端高压，下端（双分裂的两路）低压，电压不穿过
+ * 变压器；熔断器、负荷这些新的一次设备照常沿接线传电压。
+ *   BUS110（库里 110kV）→ ST（双分裂）上端；ST 下左 → BUS10A（库里 10kV），下右 → BUS10B（同）；
+ *   BUS10A 下侧分接 → FU（熔断器）→ LD（负荷）；BUS220（库里 220kV）→ AT（自耦）上端，
+ *   AT 下端 → B（断路器）→ BUS110。 */
+void checkStationTransformers() {
+    CanvasSceneData d;
+    d.ensureDefaultLayers();
+    CanvasElement bus220 = symbol(QStringLiteral("BUS220"), QStringLiteral("220kV母线"),
+                                  sym::SymbolKindBusbar, 3000.0, 0.0);
+    bus220.equipId = 6;
+    bus220.length = 480.0;
+    CanvasElement at = symbol(QStringLiteral("AT"), QStringLiteral("联变"),
+                              sym::SymbolKindAutoTransformer, 3100.0, 100.0);
+    CanvasElement b =
+        symbol(QStringLiteral("B"), QStringLiteral("1101"), sym::SymbolKindBreaker, 3100.0, 200.0);
+    CanvasElement bus110 = symbol(QStringLiteral("BUS110"), QStringLiteral("110kV母线"),
+                                  sym::SymbolKindBusbar, 3000.0, 300.0);
+    bus110.equipId = 1;
+    bus110.length = 480.0;
+    CanvasElement st = symbol(QStringLiteral("ST"), QStringLiteral("分裂变"),
+                              sym::SymbolKindSplitTransformer, 3100.0, 400.0);
+    CanvasElement bus10a = symbol(QStringLiteral("BUS10A"), QStringLiteral("10kV I 段"),
+                                  sym::SymbolKindBusbar, 2600.0, 600.0);
+    bus10a.equipId = 4;
+    bus10a.length = 480.0;
+    CanvasElement bus10b = symbol(QStringLiteral("BUS10B"), QStringLiteral("10kV II 段"),
+                                  sym::SymbolKindBusbar, 3400.0, 600.0);
+    bus10b.equipId = 5;
+    bus10b.length = 480.0;
+    CanvasElement fu =
+        symbol(QStringLiteral("FU"), QStringLiteral("熔断器"), sym::SymbolKindFuse, 2700.0, 700.0);
+    CanvasElement ld =
+        symbol(QStringLiteral("LD"), QStringLiteral("负荷"), sym::SymbolKindLoad, 2700.0, 800.0);
+    d.elements() << bus220 << at << b << bus110 << st << bus10a << bus10b << fu << ld;
+    d.wires() << wire(QStringLiteral("BUS220"), 9, QStringLiteral("AT"), 0)
+              << wire(QStringLiteral("AT"), 1, QStringLiteral("B"), 0)
+              << wire(QStringLiteral("B"), 1, QStringLiteral("BUS110"), 4)
+              << wire(QStringLiteral("BUS110"), 9, QStringLiteral("ST"), 0)
+              << wire(QStringLiteral("ST"), 1, QStringLiteral("BUS10A"), 4)
+              << wire(QStringLiteral("ST"), 2, QStringLiteral("BUS10B"), 4)
+              << wire(QStringLiteral("BUS10A"), 9, QStringLiteral("FU"), 0)
+              << wire(QStringLiteral("FU"), 1, QStringLiteral("LD"), 0);
+    EquipVoltageMap kv;
+    kv.insert(1, 110.0);
+    kv.insert(4, 10.0);
+    kv.insert(5, 10.0);
+    kv.insert(6, 220.0);
+    const VoltageReport report = inferVoltages(d, kv);
+    const QHash<QString, VoltageResult> &r = report.results;
+    expect(side(r.value("AT").high, 220.0, VoltageSource::Wiring) &&
+               side(r.value("AT").low, 110.0, VoltageSource::Wiring),
+           QStringLiteral("自耦变压器上端 220kV、下端 110kV"));
+    expect(side(r.value("B").high, 110.0, VoltageSource::Wiring),
+           QStringLiteral("自耦变压器低压侧的开关取 110kV，不穿过变压器"));
+    expect(side(r.value("ST").high, 110.0, VoltageSource::Wiring) &&
+               side(r.value("ST").low, 10.0, VoltageSource::Wiring),
+           QStringLiteral("双分裂变压器上端 110kV、两路分裂低压 10kV"));
+    expect(side(r.value("FU").high, 10.0, VoltageSource::Wiring) &&
+               side(r.value("LD").high, 10.0, VoltageSource::Wiring),
+           QStringLiteral("熔断器、负荷沿接线取 10kV"));
+    expect(report.issues.isEmpty(), QStringLiteral("新设备接线一致时没有冲突"));
+}
+
 void checkManual() {
     CanvasSceneData d = station();
     CanvasElement *b1 = find(d, "B1");
@@ -612,6 +676,7 @@ int main(int argc, char **argv) {
     }
     checkParse();
     checkInference();
+    checkStationTransformers();
     checkManual();
     checkConflict();
     checkEditor();

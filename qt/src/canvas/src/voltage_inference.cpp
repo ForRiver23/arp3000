@@ -486,7 +486,9 @@ bool isTransformerKind(qint64 graId) {
     return graId == symbols::SymbolKindTransformer2 || graId == symbols::SymbolKindTransformer3 ||
            graId == symbols::SymbolKindBoxTransformer ||
            graId == symbols::SymbolKindStationTransformer ||
-           graId == symbols::SymbolKindOltcTransformer;
+           graId == symbols::SymbolKindOltcTransformer ||
+           graId == symbols::SymbolKindSplitTransformer ||
+           graId == symbols::SymbolKindAutoTransformer;
 }
 
 VoltageReport inferVoltages(const CanvasSceneData &data, const EquipVoltageMap &equipKv) {

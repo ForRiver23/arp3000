@@ -3,7 +3,6 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/symbol_colors.h"
 
-#include <QColor>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QPainter>
@@ -18,12 +17,6 @@ namespace {
 const qreal kGap = 2.0;
 const qreal kPadding = 4.0;
 const int kFontPixels = 12;
-// 闭锁类的底色取 GB 2893 安全色的红：比合位的纯红 #FF0000 暗一档，
-// 加白描边，一眼看出是牌不是设备。
-const QColor kBanFill(204, 0, 0);
-const QColor kBanText(255, 255, 255);
-const QColor kNoticeText(0, 0, 0);
-const QColor kOutline(255, 255, 255);
 
 QFont badgeFont() {
     QFont font(arp::ui::Metrics::fontFamily());
@@ -107,10 +100,14 @@ void SignBadgeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     for (int i = 0; i < m_chips.size() && i < m_badges.size(); ++i) {
         const SignBadge &badge = m_badges.at(i);
         const QRectF chip = m_chips.at(i);
-        painter->setPen(QPen(kOutline, 1.0));
-        painter->setBrush(badge.blocking ? kBanFill : arp::ui::SymbolColors::maintenanceTag());
+        // 颜色见 SymbolColors（sld-style 第 13 节）：闭锁类安全红底白字，
+        // 提示类检修黄底黑字，白描边。
+        painter->setPen(QPen(arp::ui::SymbolColors::signOutline(), 1.0));
+        painter->setBrush(badge.blocking ? arp::ui::SymbolColors::signBan()
+                                         : arp::ui::SymbolColors::maintenanceTag());
         painter->drawRoundedRect(chip, 2.0, 2.0);
-        painter->setPen(badge.blocking ? kBanText : kNoticeText);
+        painter->setPen(badge.blocking ? arp::ui::SymbolColors::signBanText()
+                                       : arp::ui::SymbolColors::signNoticeText());
         painter->drawText(chip, Qt::AlignCenter, signBadgeLabel(badge));
     }
     painter->restore();

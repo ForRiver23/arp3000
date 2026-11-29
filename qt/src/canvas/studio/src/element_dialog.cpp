@@ -581,8 +581,11 @@ QGroupBox *ElementDialog::buildDeviceGroup(QWidget *parent) {
 void ElementDialog::addWindingRows(QFormLayout *form, QWidget *group) {
     const int values[] = {m_element.windingHigh, m_element.windingMiddle, m_element.windingLow};
     const char *names[] = {"device.windingHigh", "device.windingMiddle", "device.windingLow"};
-    const QString titles[] = {trDialog("高压侧接线："), trDialog("中压侧接线："),
-                              trDialog("低压侧接线：")};
+    // 双分裂变压器的 1、2 是两路分裂的低压绕组（symbols::SymbolKindTable::windingCount）。
+    const bool split = m_element.graId == symbols::SymbolKindSplitTransformer;
+    const QString titles[] = {trDialog("高压侧接线："),
+                              split ? trDialog("低压分裂 1 接线：") : trDialog("中压侧接线："),
+                              split ? trDialog("低压分裂 2 接线：") : trDialog("低压侧接线：")};
     for (int side = 0; side < 3; ++side) {
         if (side == 1 && m_profile.windings < 3) {
             continue;

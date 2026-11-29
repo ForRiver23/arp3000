@@ -35,6 +35,8 @@ enum SymbolKind {
     SymbolKindInverter = 16,
     SymbolKindSvg = 17,
     SymbolKindBoxTransformer = 18,
+    // 储能变流器（交直流双向，2026-11-29）。
+    SymbolKindPcs = 19,
     SymbolKindCombinerBox = 26,
 
     // 新能源动态元件（GRPID 2，GRATYPE 0；用户 2026-11-17「考虑储能充电 SOC 与光伏风机发电图元，考虑
@@ -51,6 +53,21 @@ enum SymbolKind {
     SymbolKindBayDoor = 29,
     SymbolKindGroundWire = 30,
     SymbolKindHandcart = 31,
+    // 厂站高频补充的一次设备（GRPID 1，2026-11-29）：熔断器、负荷开关、双分裂变压器、自耦变压器、
+    // 消弧线圈、接地电阻、电动机、一般负荷、阻波器、SVC、充电机、蓄电池组、柴油发电机。
+    SymbolKindFuse = 32,
+    SymbolKindLoadSwitch = 33,
+    SymbolKindSplitTransformer = 34,
+    SymbolKindAutoTransformer = 35,
+    SymbolKindArcSuppressionCoil = 36,
+    SymbolKindGroundingResistor = 37,
+    SymbolKindMotor = 38,
+    SymbolKindLoad = 39,
+    SymbolKindWaveTrap = 40,
+    SymbolKindSvc = 41,
+    SymbolKindCharger = 42,
+    SymbolKindBatteryBank = 43,
+    SymbolKindDieselGenerator = 44,
     SymbolKindStationTransformer = 52,
     SymbolKindGroundingTransformer = 53,
     SymbolKindOltcTransformer = 54,
@@ -61,6 +78,7 @@ enum SymbolKind {
     SymbolKindDisconnectorHorizontal = 102,
     SymbolKindEarthingSwitchHorizontal = 103,
     SymbolKindHandcartHorizontal = 104,
+    SymbolKindLoadSwitchHorizontal = 105,
 
     // 曲线统计（GRPID 3）。GRAID 3001 到 3003，GRATYPE 301 到 303。
     SymbolKindRealtimeCurve = 3001,
@@ -92,7 +110,13 @@ enum SymbolKind {
     // 信号表格（用户 2026-11-23「设置一个表格元件用于遥测 遥信显示」）：遥测表格 6004、
     // 遥信表格 6005，表格类型按 GRAID 定。列、行数和各行关联的信号存在画面内容里（canvas 的 table_style.h）。
     SymbolKindTelemetryTable = 6004,
-    SymbolKindDigitalTable = 6005
+    SymbolKindDigitalTable = 6005,
+    // 四遥显示的动态监视元件（2026-11-29）：按关联的遥测画（同新能源动态元件，SymbolRenderer::isGauge），
+    // 潮流方向、圆形表盘、模拟量棒图、主变档位。没有端子。
+    SymbolKindPowerFlow = 6006,
+    SymbolKindDialGauge = 6007,
+    SymbolKindBarGauge = 6008,
+    SymbolKindTapChanger = 6009
 };
 
 // 符号组标识，即 SYMBOLGRPINFO.GRPID。

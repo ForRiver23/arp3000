@@ -20,6 +20,8 @@ add_library(arp_symbols SHARED
     src/symbol_renderer.cpp
     src/symbol_shape_context.cpp
     src/symbol_shapes_primary.cpp
+    src/symbol_shapes_station.cpp
+    src/symbol_shapes_monitor.cpp
     src/symbol_shapes_other.cpp
     src/symbol_shapes_marks.cpp
     src/symbol_shapes_network.cpp

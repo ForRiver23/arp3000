@@ -13,10 +13,11 @@
 ## 编号约定
 
 - 种类 `SymbolKind` 的取值就是 `SYMBOLFILEINFO.GRAID`。形状图元的 GRATYPE 与之同值：断路器 1、隔离开关 2、……、有载调压 54。
-- 新能源沿用 draw 的 13 到 18，汇流箱沿用目录已有的 26。
+- 新能源沿用 draw 的 13 到 18，汇流箱沿用目录已有的 26；储能变流器 PCS 19（2026-11-29）。
+- 厂站高频补充的一次设备（2026-11-29，GRPID 1）：熔断器 32、负荷开关 33（三态，同开关绑）、双分裂变压器 34（三端子，`windingCount` 3）、自耦变压器 35（`windingCount` 2）、消弧线圈 36、接地电阻 37、电动机 38、负荷 39、阻波器 40、SVC 41、充电机 42、蓄电池组 43、柴油发电机 44；负荷开关（横向）105。画法见 docs/ui/sld-style.md 12.1，在 `symbol_shapes_station.cpp`。
 - 横向的断路器、隔离开关、接地刀闸 GRAID 101、102、103（2026-11-17）：GRATYPE 与设备类型取竖向那个（1、2、3），`SymbolKindInfo::baseKind` / `SymbolKindTable::baseKind` 给出；画法是竖向图形逆时针转 90°，端子在左右两端；不另列设备类型（`builtinStdEquipTypes` 不含）。按种类认开关、手车的地方都用 `baseKind`。
 - 新能源动态元件 GRAID 2001 到 2005（储能SOC、光伏出力、风机出力、风向、日照，GRPID 2，GRATYPE 0，不是设备，没有端子；`SymbolRenderer::isGauge`，按 `SymbolLook` 的 `gauge*`、`text`、`subText`、`animAngle` 画，`gaugeSample` 给图元库和编辑画面的示意值），2026-11-19 新加。
-- 曲线统计 GRAID 3001 到 3003，GRATYPE 301 到 303。二次 4001 到 4004，运行状态 5001 到 5008，四遥显示 6001 到 6005，GRATYPE 为 0（6004 遥测表格、6005 遥信表格是 2026-11-23 新加的，图元库里只画带表头的小表，放到画面上的完整表格由 canvas 的 `table_painter.h` 画）。5003 五防、5004 投入退出、5005 时间是 2026-11-17 新加的；5006 双网装置、5007 双网交换机、5008 双网计算机（`SymbolRenderer::isDualNet`，面板里写 `SymbolLook::text` 名称、`subText` 型号，两个网口按 `netStates`）也是。
+- 曲线统计 GRAID 3001 到 3003，GRATYPE 301 到 303。二次 4001 到 4004，运行状态 5001 到 5008，四遥显示 6001 到 6009，GRATYPE 为 0（6006 潮流方向、6007 圆形表盘、6008 模拟量棒图、6009 主变档位是 2026-11-29 新加的动态监视元件，同新能源动态元件走 `isGauge` 和 `gaugeSample`，在 `symbol_shapes_monitor.cpp`）（6004 遥测表格、6005 遥信表格是 2026-11-23 新加的，图元库里只画带表头的小表，放到画面上的完整表格由 canvas 的 `table_painter.h` 画）。5003 五防、5004 投入退出、5005 时间是 2026-11-17 新加的；5006 双网装置、5007 双网交换机、5008 双网计算机（`SymbolRenderer::isDualNet`，面板里写 `SymbolLook::text` 名称、`subText` 型号，两个网口按 `netStates`）也是。
 
 ## 目标清单
 
@@ -40,5 +41,5 @@
 ## 源码
 
 - `include/arp/symbols/`：对外头文件。
-- `src/`：实现。`symbol_kind_info.cpp` 是种类表的唯一定义；`symbol_shapes_other.cpp` 是曲线、二次、压板、五防、投入退出和时间等图形；`symbol_shapes_marks.cpp` 是远方就地、网络状态和四遥显示等标注图（`SymbolRenderer::isCatalogMark`）；`seven_segment.cpp` 是数码管。
+- `src/`：实现。`symbol_kind_info.cpp` 是种类表的唯一定义；`symbol_shapes_other.cpp` 是曲线、二次、压板、五防、投入退出和时间等图形；`symbol_shapes_marks.cpp` 是远方就地、网络状态和四遥显示等标注图（`SymbolRenderer::isCatalogMark`）；`seven_segment.cpp` 是数码管；`symbol_shapes_station.cpp` 是厂站高频补充的一次设备和 PCS，`symbol_shapes_monitor.cpp` 是四遥显示的动态监视元件。
 - `tests/`：自检。

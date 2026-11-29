@@ -392,6 +392,7 @@ void paintGauge(QPainter *painter, SymbolKind kind, const QRectF &rect, const Sy
         paintIrradiance(painter, rect, look);
         break;
     default:
+        paintMonitorGauge(painter, kind, rect, look);
         break;
     }
 }

@@ -102,6 +102,33 @@ QRectF bodyBox(SymbolKind base, bool handcart)
         return QRectF(QPointF(31, 19), QPointF(69, 98));
     case SymbolKindOltcTransformer:
         return QRectF(QPointF(31, 18), QPointF(88, 81));
+    // 厂站高频补充的设备（symbol_shapes_station.cpp）。
+    case SymbolKindFuse:
+        return QRectF(QPointF(40, 30), QPointF(60, 70));
+    case SymbolKindLoadSwitch:
+        return QRectF(QPointF(34, 29), QPointF(70, 75));
+    case SymbolKindSplitTransformer:
+        return QRectF(QPointF(20, 15), QPointF(80, 77));
+    case SymbolKindAutoTransformer:
+        return QRectF(QPointF(28, 21), QPointF(72, 80));
+    case SymbolKindArcSuppressionCoil:
+        return QRectF(QPointF(32, 15), QPointF(70, 90));
+    case SymbolKindGroundingResistor:
+        return QRectF(QPointF(36, 24), QPointF(64, 90));
+    case SymbolKindMotor:
+        return QRectF(QPointF(26, 26), QPointF(74, 74));
+    case SymbolKindLoad:
+        return QRectF(QPointF(30, 40), QPointF(70, 80));
+    case SymbolKindWaveTrap:
+        return QRectF(QPointF(18, 22), QPointF(57, 78));
+    case SymbolKindSvc:
+    case SymbolKindCharger:
+    case SymbolKindPcs:
+        return QRectF(QPointF(22, 22), QPointF(78, 78));
+    case SymbolKindBatteryBank:
+        return QRectF(QPointF(30, 22), QPointF(82, 68));
+    case SymbolKindDieselGenerator:
+        return QRectF(QPointF(28, 24), QPointF(72, 90));
     default:
         return QRectF(0, 0, 100, 100);
     }
@@ -191,7 +218,9 @@ bool SymbolRenderer::isGauge(SymbolKind kind)
 {
     return kind == SymbolKindStorageSoc || kind == SymbolKindPvOutput ||
            kind == SymbolKindWindOutput || kind == SymbolKindWindDirection ||
-           kind == SymbolKindIrradiance;
+           kind == SymbolKindIrradiance || kind == SymbolKindPowerFlow ||
+           kind == SymbolKindDialGauge || kind == SymbolKindBarGauge ||
+           kind == SymbolKindTapChanger;
 }
 
 SymbolLook SymbolRenderer::gaugeSample(SymbolKind kind, const SymbolLook &base)
@@ -221,6 +250,24 @@ SymbolLook SymbolRenderer::gaugeSample(SymbolKind kind, const SymbolLook &base)
     case SymbolKindIrradiance:
         look.gaugeValue = 820.0;
         look.gaugeMax = 1200.0;
+        break;
+    case SymbolKindPowerFlow:
+        look.gaugeValue = 12.6;
+        look.gaugeMax = 50.0;
+        break;
+    case SymbolKindDialGauge:
+        look.gaugeValue = 62.0;
+        look.gaugeMax = 100.0;
+        break;
+    case SymbolKindBarGauge:
+        look.gaugeValue = 68.0;
+        look.gaugeMax = 100.0;
+        break;
+    case SymbolKindTapChanger:
+        look.gaugeValue = 9.0;
+        look.gaugeMax = 17.0;
+        look.gaugeHasAux = true;
+        look.gaugeAux = 1.0;
         break;
     default:
         look.gaugeHasValue = false;

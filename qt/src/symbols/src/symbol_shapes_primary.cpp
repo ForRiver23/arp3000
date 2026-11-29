@@ -92,6 +92,8 @@ void paintEarthingSwitch(ShapeContext &ctx)
     ctx.line(44, 92, 56, 92, earth);
 }
 
+}  // namespace
+
 // 双绕组变压器：两个相交的圆，上为高压、下为低压，各取本侧电压色。
 // 绕组接线方式画在绕组圆里、避开两圆相交处（用户 2026-11-17）：Y 是三根 120° 的线；YN 在 Y 的
 // 中性点往下引一段，末端一长一短两道横线（中性点接地）；Δ 是正三角形。size 是符号外接圆半径。
@@ -130,6 +132,8 @@ void paintWinding(ShapeContext &ctx, qreal cx, qreal cy, qreal size, int connect
                        color, thin, true);
     }
 }
+
+namespace {
 
 void paintTransformer2(ShapeContext &ctx, const SymbolLook &look)
 {
@@ -185,6 +189,8 @@ void paintVoltageTransformer(ShapeContext &ctx)
     ctx.circle(38, 60, 12, ink);
 }
 
+}  // namespace
+
 // 接地符号，三道短线，y 为第一道的纵坐标。接地用白色墨，不跟电压色（ShapeContext::earthInk）。
 void earthSymbol(ShapeContext &ctx, qreal y)
 {
@@ -193,6 +199,8 @@ void earthSymbol(ShapeContext &ctx, qreal y)
     ctx.line(42, y + 6, 58, y + 6, earth);
     ctx.line(48, y + 12, 52, y + 12, earth);
 }
+
+namespace {
 
 void paintArrester(ShapeContext &ctx)
 {
@@ -235,6 +243,8 @@ void paintGenerator(ShapeContext &ctx)
     ctx.line(50, 74, 50, 100, ink);
 }
 
+}  // namespace
+
 // 实心多边形，顶点用设计坐标。
 void fillPolygon(ShapeContext &ctx, const QVector<QPointF> &points, const QColor &color)
 {
@@ -249,6 +259,8 @@ void fillPolygon(ShapeContext &ctx, const QVector<QPointF> &points, const QColor
     painter->drawPolygon(polygon);
     painter->restore();
 }
+
+namespace {
 
 // 光伏方阵：一块斜放的组件面板，3×2 的电池片网格，左上角一个太阳和三道光线。
 void paintPhotovoltaic(ShapeContext &ctx)
@@ -322,6 +334,8 @@ void paintStorage(ShapeContext &ctx)
     ctx.line(50, 84, 50, 100, ink);
 }
 
+}  // namespace
+
 // 正弦曲线，用折线逼近。x0 到 x0+width，中心线 y，振幅 amp。
 void sineWave(ShapeContext &ctx, qreal x0, qreal y, qreal width, qreal amp, const QColor &color)
 {
@@ -333,6 +347,8 @@ void sineWave(ShapeContext &ctx, qreal x0, qreal y, qreal width, qreal amp, cons
     }
     ctx.polyline(points, color);
 }
+
+namespace {
 
 // 逆变器（直流变交流，GB/T 4728 变流器的画法）：方框，一条对角线分开，左上直流（一道实线、
 // 一道虚线），右下交流（一道正弦）。
@@ -567,6 +583,7 @@ void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &loo
         paintOltcTransformer(ctx, look);
         break;
     default:
+        paintStationShape(ctx, kind, look);
         break;
     }
 }

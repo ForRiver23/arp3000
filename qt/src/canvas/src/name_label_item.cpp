@@ -172,14 +172,10 @@ bool isPanelGraId(qint64 graId) {
            graId == arp::symbols::SymbolKindClock;
 }
 
-/* 新能源动态元件（2001..2005）与自带数码管窗的遥测显示（6001）、遥调（6003）在图元本体内部已画出实时值，
- * 标注不再在名称下方重复画值。 */
+/* 动态元件（新能源 2001..2005，四遥显示的潮流方向、表盘、棒图、档位 6006..6009）与自带数码管窗的
+ * 遥测显示（6001）、遥调（6003）在图元本体内部已画出实时值，标注不再在名称下方重复画值。 */
 bool isSelfDisplayGauge(qint64 graId) {
-    return graId == arp::symbols::SymbolKindStorageSoc ||
-           graId == arp::symbols::SymbolKindPvOutput ||
-           graId == arp::symbols::SymbolKindWindOutput ||
-           graId == arp::symbols::SymbolKindWindDirection ||
-           graId == arp::symbols::SymbolKindIrradiance ||
+    return arp::symbols::SymbolRenderer::isGauge(static_cast<arp::symbols::SymbolKind>(graId)) ||
            graId == arp::symbols::SymbolKindAnalogDisplay ||
            graId == arp::symbols::SymbolKindSetpoint;
 }

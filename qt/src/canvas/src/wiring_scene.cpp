@@ -503,6 +503,7 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
         look.onDark = true;
         look.gaugeHasValue = hasDisplay_ && display_.hasValue;
         look.gaugeValue = hasDisplay_ ? display_.value : 0.0;
+        look.overLimit = hasDisplay_ && display_.overLimit;
         look.gaugeHasAux = hasDisplay_ && display_.hasAux;
         look.gaugeAux = hasDisplay_ ? display_.auxValue : 0.0;
         look.text = hasDisplay_ ? display_.text : QString();

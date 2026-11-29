@@ -16,10 +16,11 @@ const int kEarthingGraId = 3;
 
 bool isSwitchGraId(qint64 graId)
 {
-    // 横向图元按竖向的那种认；手车开关与遥控按钮按关联开关状态显示合/分。
+    // 横向图元按竖向的那种认；手车开关、负荷开关与遥控按钮按关联开关状态显示合/分。
     const qint64 base = symbols::SymbolKindTable::baseKind(graId);
     return base == kBreakerGraId || base == kIsolatorGraId || base == kEarthingGraId ||
-           base == symbols::SymbolKindHandcart || graId == symbols::SymbolKindRemoteControl;
+           base == symbols::SymbolKindHandcart || base == symbols::SymbolKindLoadSwitch ||
+           graId == symbols::SymbolKindRemoteControl;
 }
 
 qint64 linkedDigitalForControl(const RuntimeCatalog &catalog, qint64 ctrlId)
@@ -160,6 +161,10 @@ QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const Runtim
             binding.auxPointId = element.auxYcId;
             binding.unit = catalog.analogUnits.value(analogId);
             binding.auxUnit = catalog.analogUnits.value(element.auxYcId);
+            // 表盘、棒图、潮流方向越限时换告警红：限值同遥测显示，取主测点的（运行目录装入）。
+            if (catalog.analog.contains(analogId)) {
+                binding.limits = catalog.analog.value(analogId);
+            }
         } else if (arp::symbols::SymbolRenderer::isDualNet(
                        static_cast<arp::symbols::SymbolKind>(element.graId))) {
             binding.kind = RuntimeKind::DualNet;

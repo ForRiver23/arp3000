@@ -215,6 +215,7 @@ bool checkTable(int *failures)
                                 info.baseKind == arp::symbols::SymbolKindBreaker ||
                                 info.baseKind == arp::symbols::SymbolKindEarthingSwitch ||
                                 info.baseKind == arp::symbols::SymbolKindHandcart ||
+                                info.baseKind == arp::symbols::SymbolKindLoadSwitch ||
                                 info.kind == arp::symbols::SymbolKindSoftStrap ||
                                 info.kind == arp::symbols::SymbolKindHardStrap ||
                                 info.kind == arp::symbols::SymbolKindInterlock ||
@@ -456,7 +457,8 @@ bool checkWindings(int *failures)
     const SymbolKind kinds[] = {sym::SymbolKindTransformer2, sym::SymbolKindTransformer3,
                                 sym::SymbolKindStationTransformer,
                                 sym::SymbolKindGroundingTransformer,
-                                sym::SymbolKindOltcTransformer};
+                                sym::SymbolKindOltcTransformer, sym::SymbolKindSplitTransformer,
+                                sym::SymbolKindAutoTransformer};
     for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
         QList<QImage> shots;
         const int connections[] = {sym::WindingNone, sym::WindingY, sym::WindingYn,
@@ -483,7 +485,9 @@ bool checkWindings(int *failures)
     }
     if (SymbolKindTable::windingCount(sym::SymbolKindTransformer2) != 2 ||
         SymbolKindTable::windingCount(sym::SymbolKindTransformer3) != 3 ||
-        SymbolKindTable::windingCount(sym::SymbolKindBreaker) != 0) {
+        SymbolKindTable::windingCount(sym::SymbolKindBreaker) != 0 ||
+        SymbolKindTable::windingCount(sym::SymbolKindSplitTransformer) != 3 ||
+        SymbolKindTable::windingCount(sym::SymbolKindAutoTransformer) != 2) {
         fail(failures, QString::fromUtf8("变压器绕组数不对"));
     }
     return *failures == before;
@@ -568,6 +572,111 @@ bool checkGauges(int *failures)
     }
     if (SymbolRenderer::isGauge(sym::SymbolKindStorage)) {
         fail(failures, QString::fromUtf8("储能一次设备不该算动态元件"));
+    }
+    return *failures == before;
+}
+
+/* 四遥显示的动态监视元件（2026-11-29）：潮流方向、圆形表盘、模拟量棒图、主变档位都认作动态元件、
+ * 在四遥显示组；示意值、没值、换了值画得不一样；潮流正负方向不同，表盘、棒图越限换色，档位升降
+ * 指示不同。 */
+bool checkMonitorGauges(int *failures)
+{
+    const int before = *failures;
+    namespace sym = arp::symbols;
+    const SymbolKind kinds[] = {sym::SymbolKindPowerFlow, sym::SymbolKindDialGauge,
+                                sym::SymbolKindBarGauge, sym::SymbolKindTapChanger};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        const SymbolKindInfo info = SymbolKindTable::info(kinds[k]);
+        if (!SymbolRenderer::isGauge(kinds[k]) || info.kind == sym::SymbolKindNone ||
+            info.grpId != sym::kGrpFourRemote || info.graType != 0 || !info.terminals.isEmpty()) {
+            fail(failures, QString::fromUtf8("图元 %1 不是四遥显示的动态元件").arg(kinds[k]));
+        }
+        SymbolLook look;
+        look.onDark = true;
+        const QImage empty = renderGauge(kinds[k], look);
+        SymbolLook sample = SymbolRenderer::gaugeSample(kinds[k], look);
+        const QImage shown = renderGauge(kinds[k], sample);
+        sample.gaugeValue = sample.gaugeValue * 0.3 + 1.0;
+        const QImage changed = renderGauge(kinds[k], sample);
+        if (empty == shown || shown == changed) {
+            fail(failures, QString::fromUtf8("动态监视元件 %1 没有按值画").arg(kinds[k]));
+        }
+    }
+    SymbolLook flow = SymbolRenderer::gaugeSample(sym::SymbolKindPowerFlow, SymbolLook());
+    flow.onDark = true;
+    const QImage forward = renderGauge(sym::SymbolKindPowerFlow, flow);
+    flow.gaugeValue = -flow.gaugeValue;
+    const QImage backward = renderGauge(sym::SymbolKindPowerFlow, flow);
+    flow.gaugeValue = 0.0;
+    const QImage idle = renderGauge(sym::SymbolKindPowerFlow, flow);
+    if (forward == backward || forward == idle || backward == idle ||
+        forward.mirrored(true, false) == forward) {
+        fail(failures, QString::fromUtf8("潮流方向正、负、待机没有画得各不相同"));
+    }
+    const SymbolKind limited[] = {sym::SymbolKindDialGauge, sym::SymbolKindBarGauge};
+    for (size_t k = 0; k < 2; ++k) {
+        SymbolLook look = SymbolRenderer::gaugeSample(limited[k], SymbolLook());
+        look.onDark = true;
+        const QImage normal = renderGauge(limited[k], look);
+        look.overLimit = true;
+        if (renderGauge(limited[k], look) == normal) {
+            fail(failures, QString::fromUtf8("图元 %1 越限没有换色").arg(limited[k]));
+        }
+    }
+    SymbolLook tap = SymbolRenderer::gaugeSample(sym::SymbolKindTapChanger, SymbolLook());
+    const QImage raising = renderGauge(sym::SymbolKindTapChanger, tap);
+    tap.gaugeAux = -1.0;
+    if (renderGauge(sym::SymbolKindTapChanger, tap) == raising) {
+        fail(failures, QString::fromUtf8("主变档位的升档、降档指示没有区别"));
+    }
+    return *failures == before;
+}
+
+bool nearColor(const QColor &a, const QColor &b);
+
+/* 厂站高频补充的一次设备与 PCS（2026-11-29）：通讯中断的白底块只铺在图形本体上（左上角仍是黑底），
+ * 顶上的引线留在块外、照黑底画成电压色。 */
+bool checkStationBackdrop(int *failures)
+{
+    const int before = *failures;
+    namespace sym = arp::symbols;
+    const QColor voltage = arp::ui::SymbolColors::voltage(10.0);
+    const SymbolKind kinds[] = {
+        sym::SymbolKindFuse, sym::SymbolKindLoadSwitch, sym::SymbolKindSplitTransformer,
+        sym::SymbolKindAutoTransformer, sym::SymbolKindArcSuppressionCoil,
+        sym::SymbolKindGroundingResistor, sym::SymbolKindMotor, sym::SymbolKindLoad,
+        sym::SymbolKindWaveTrap, sym::SymbolKindSvc, sym::SymbolKindCharger,
+        sym::SymbolKindBatteryBank, sym::SymbolKindDieselGenerator, sym::SymbolKindPcs};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        QImage image(96, 96, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QPainter painter(&image);
+        painter.scale(2.0, 2.0);
+        SymbolLook look;
+        look.onDark = true;
+        look.voltageKv = 10.0;
+        look.interrupted = true;
+        SymbolRenderer::paint(&painter, kinds[k], SymbolState::Normal, QRectF(0, 0, 48, 48), look);
+        painter.end();
+        const QColor corner = image.pixelColor(4, 4);
+        const QColor lead = image.pixelColor(48, 2);
+        int white = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                white += nearColor(image.pixelColor(x, y), arp::ui::SymbolColors::interruptedBlock())
+                             ? 1
+                             : 0;
+            }
+        }
+        const int area = image.width() * image.height();
+        if (corner != QColor(Qt::black) || !nearColor(lead, voltage) || white < area / 20 ||
+            white > area * 3 / 4) {
+            fail(failures, QString::fromUtf8("图元 %1 通讯中断底块不贴身：角 %2 引线 %3 白块 %4/%5")
+                               .arg(kinds[k])
+                               .arg(corner.name(), lead.name())
+                               .arg(white)
+                               .arg(area));
+        }
     }
     return *failures == before;
 }
@@ -781,7 +890,23 @@ bool writeGallery(const QString &path, bool onDark)
                                       info.name + QString::fromLatin1("  (%1)").arg(static_cast<int>(info.kind)), look);
             for (int s = 0; s < kStateCount; ++s) {
                 const QRectF cell(kMargin + labelWidth + s * cellWidth, top, cellWidth, rowHeight);
-                SymbolRenderer::paint(&painter, info.kind, kAllStates[s], fitInCell(info.size, cell.adjusted(8, 8, -8, -8)), look);
+                // 动态元件不看位置态：各列画示意值，「分」列画反向（潮流朝左）、「合」列画越限、
+                // 「通讯中断」列画数据不可信（***），看得出它们在运行中的几种样子。
+                SymbolLook cellLook = look;
+                if (SymbolRenderer::isGauge(info.kind)) {
+                    cellLook = SymbolRenderer::gaugeSample(info.kind, look);
+                    if (kAllStates[s] == SymbolState::Open) {
+                        cellLook.gaugeValue = -cellLook.gaugeValue;
+                        cellLook.gaugeAux = -cellLook.gaugeAux;
+                    } else if (kAllStates[s] == SymbolState::Closed) {
+                        cellLook.overLimit = true;
+                    } else if (kAllStates[s] == SymbolState::CommBreak) {
+                        cellLook.gaugeHasValue = false;
+                        cellLook.gaugeHasAux = false;
+                        cellLook.text = QStringLiteral("***");
+                    }
+                }
+                SymbolRenderer::paint(&painter, info.kind, kAllStates[s], fitInCell(info.size, cell.adjusted(8, 8, -8, -8)), cellLook);
             }
         } else {
             // 母线按额定电压着色：110 kV 与 10 kV 各一行，只画常态。
@@ -878,9 +1003,11 @@ int main(int argc, char **argv)
     checkWindings(&failures);
     checkDualNet(&failures);
     checkGauges(&failures);
+    checkMonitorGauges(&failures);
     checkAnnunciator(&failures);
     checkHandcart(&failures);
     checkStatusBackdrop(&failures);
+    checkStationBackdrop(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();

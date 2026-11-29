@@ -29,6 +29,15 @@ public:
     // 人工操作的标记（sld-style 第 11 节）：置数蓝底、封锁橙底，上面白字「置」「封」。
     static QColor manualSet();
     static QColor manualBlocked();
+    // 安全标示牌角标（sld-style 第 13 节）：闭锁类（禁合、禁分、禁操）取 GB 2893 安全红，比合位的
+    // 纯红暗一档，白字；提示类用检修黄底（maintenanceTag）黑字；外圈白描边与合位红、检修黄块分开。
+    static QColor signBan();
+    static QColor signBanText();
+    static QColor signNoticeText();
+    static QColor signOutline();
+    // 模拟预演态提示条（sld-style 第 13 节）：紫底白字，与合红分绿、检修黄、通讯中断白、断链红都分得开。
+    static QColor simulationBar();
+    static QColor simulationText();
 
     // 仪表类图元（旋钮、网卡、压板底板、光字牌、遥控按钮）的面板底色和边框色。
     static QColor panel(bool onDark);

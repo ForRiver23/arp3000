@@ -20,14 +20,17 @@ bool isSwitch(qint64 graId) {
     // 横向图元按竖向的那种认；手车开关同样是开关类一次设备。
     const symbols::SymbolKind base = symbols::SymbolKindTable::baseKind(graId);
     return base == symbols::SymbolKindBreaker || base == symbols::SymbolKindDisconnector ||
-           base == symbols::SymbolKindEarthingSwitch || base == symbols::SymbolKindHandcart;
+           base == symbols::SymbolKindEarthingSwitch || base == symbols::SymbolKindHandcart ||
+           base == symbols::SymbolKindLoadSwitch;
 }
 
 bool isTransformer(qint64 graId) {
     return graId == symbols::SymbolKindTransformer2 || graId == symbols::SymbolKindTransformer3 ||
            graId == symbols::SymbolKindBoxTransformer ||
            graId == symbols::SymbolKindStationTransformer ||
-           graId == symbols::SymbolKindOltcTransformer;
+           graId == symbols::SymbolKindOltcTransformer ||
+           graId == symbols::SymbolKindSplitTransformer ||
+           graId == symbols::SymbolKindAutoTransformer;
 }
 
 bool isEquipment(qint64 graId) {
@@ -212,8 +215,13 @@ ElementProfile elementProfile(const CanvasElement &element) {
         case symbols::SymbolKindPvOutput:
         case symbols::SymbolKindWindOutput:
         case symbols::SymbolKindWindDirection:
-        case symbols::SymbolKindIrradiance: {
-            // 新能源动态元件（用户 2026-11-17）：显示格式、主测点关联（遥测）、辅助测点和量程。
+        case symbols::SymbolKindIrradiance:
+        case symbols::SymbolKindPowerFlow:
+        case symbols::SymbolKindDialGauge:
+        case symbols::SymbolKindBarGauge:
+        case symbols::SymbolKindTapChanger: {
+            // 动态元件（新能源，用户 2026-11-17；四遥显示的监视元件，2026-11-29）：显示格式、
+            // 主测点关联（遥测）、辅助测点和量程。
             ElementProfile profile;
             profile.key = QStringLiteral("gauge");
             profile.title =

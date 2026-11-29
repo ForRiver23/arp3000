@@ -158,8 +158,8 @@ SldView::SldView(QWidget *parent)
     m_simulationBar->setWordWrap(true);
     m_simulationBar->setAutoFillBackground(true);
     QPalette simulationPalette = m_simulationBar->palette();
-    simulationPalette.setColor(QPalette::Window, QColor(106, 27, 154));
-    simulationPalette.setColor(QPalette::WindowText, QColor(255, 255, 255));
+    simulationPalette.setColor(QPalette::Window, arp::ui::SymbolColors::simulationBar());
+    simulationPalette.setColor(QPalette::WindowText, arp::ui::SymbolColors::simulationText());
     m_simulationBar->setPalette(simulationPalette);
     QFont simulationFont = m_simulationBar->font();
     simulationFont.setPointSize(16);

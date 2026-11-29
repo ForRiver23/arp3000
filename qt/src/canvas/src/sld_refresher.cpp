@@ -535,6 +535,20 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
         }
         state.auxText = gaugeText(binding.auxPointId, binding.auxUnit, binding, connected,
                                   &state.hasAux, &state.auxValue, &trusted);
+        // 越限同遥测显示（sld-runtime 第 5 节）：断面的 BREAKLIMIT 优先，没有时用告警限值比较。
+        if (state.hasValue) {
+            const arp::realtime::LivePoint point = m_analog.value(binding.analogPointId);
+            TelemetryReading reading;
+            reading.hasValue = true;
+            reading.value = point.value;
+            reading.credibility = Credibility::Normal;
+            reading.breakLimitKnown = point.hasBreakLimit;
+            reading.breakLimit = point.breakLimit;
+            reading.overTop = binding.limits.hasTop && point.value > binding.limits.top;
+            reading.overBottom = binding.limits.hasBottom && point.value < binding.limits.bottom;
+            reading.textFormat = binding.textFormat;
+            state.overLimit = decideTelemetry(reading).overLimit;
+        }
         return state;
     }
     if (binding.kind == RuntimeKind::DualNet) {

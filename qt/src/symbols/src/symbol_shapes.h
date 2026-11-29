@@ -5,7 +5,10 @@
 #include "arp/symbols/symbol_renderer.h"
 #include "symbol_shape_context.h"
 
+#include <QColor>
+#include <QPointF>
 #include <QRectF>
+#include <QVector>
 
 class QPainter;
 
@@ -16,6 +19,17 @@ namespace detail {
 // 一次设备、新能源、一次补充。voltageKv 只对母线生效。
 void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
 
+// 厂站高频补充的一次设备与新能源（熔断器、负荷开关、双分裂与自耦变压器、消弧线圈、接地电阻、
+// 电动机、负荷、阻波器、SVC、充电机、蓄电池组、柴油发电机、PCS），由 paintPrimaryShape 转来。
+void paintStationShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
+// 一次设备画法共用的笔画（symbol_shapes_primary.cpp）：绕组接线方式（WindingConnection）画在
+// (cx, cy) 处、外接圆半径 size；接地符号三道横线（第一道纵坐标 y，墨色不跟电压色）；实心多边形；
+// 一个周期的正弦（x0 到 x0+width，中心线 y，振幅 amp）。坐标都是设计坐标。
+void paintWinding(ShapeContext &ctx, qreal cx, qreal cy, qreal size, int connection,
+                  const QColor &color);
+void earthSymbol(ShapeContext &ctx, qreal y);
+void fillPolygon(ShapeContext &ctx, const QVector<QPointF> &points, const QColor &color);
+void sineWave(ShapeContext &ctx, qreal x0, qreal y, qreal width, qreal amp, const QColor &color);
 // 曲线统计与二次目录项。光字牌通讯中断时边框画白（look.interrupted）。
 void paintCurveShape(ShapeContext &ctx, SymbolKind kind);
 void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
@@ -31,6 +45,9 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
 
 // 新能源动态元件（储能 SOC、光伏出力、风机出力、风向、日照）：按 look 的 gauge* 和 text、subText 画。
 void paintGauge(QPainter *painter, SymbolKind kind, const QRectF &rect, const SymbolLook &look);
+// 四遥显示的动态监视元件（潮流方向、圆形表盘、模拟量棒图、主变档位），由 paintGauge 转来。
+void paintMonitorGauge(QPainter *painter, SymbolKind kind, const QRectF &rect,
+                       const SymbolLook &look);
 
 // 目录型标注图元（远方就地、网络状态、遥测显示、遥控、遥调）。直接按矩形画；
 // state 决定旋钮指向、网口指示灯与遥控实际合分状态；look.text、look.overLimit 驱动实时数值与越限。

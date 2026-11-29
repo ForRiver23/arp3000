@@ -143,6 +143,23 @@ void checkSymbolColors()
     expect(SymbolColors::voltage(35.0) == QColor(255, 255, 0), "35 kV 为鲜黄");
     expect(SymbolColors::voltage(750.0) == QColor(250, 128, 10), "750 kV 为橙");
     expect(SymbolColors::voltage(110.0) != SymbolColors::voltage(10.0), "110 kV 与 10 kV 配色不同");
+    // 安全标示牌与模拟预演（sld-style 第 13 节）：闭锁牌红与合位纯红分开，提示牌就是检修黄，
+    // 模拟预演紫条与红、绿、黄、白、品红都不同。
+    expect(SymbolColors::signBan() == QColor(204, 0, 0), "闭锁牌为安全红 #CC0000");
+    expect(SymbolColors::signBan() != SymbolColors::closed(), "闭锁牌红与合位红不同");
+    expect(SymbolColors::signBanText() == QColor(255, 255, 255) &&
+               SymbolColors::signNoticeText() == QColor(0, 0, 0),
+           "闭锁牌白字、提示牌黑字");
+    expect(SymbolColors::signOutline() == QColor(255, 255, 255), "标示牌白描边");
+    expect(SymbolColors::simulationBar() == QColor(106, 27, 154) &&
+               SymbolColors::simulationText() == QColor(255, 255, 255),
+           "模拟预演提示条紫底白字");
+    const QColor taken[] = {SymbolColors::closed(), SymbolColors::open(),
+                            SymbolColors::indeterminate(), SymbolColors::maintenanceTag(),
+                            SymbolColors::interruptedBlock(), SymbolColors::signBan()};
+    for (const QColor &color : taken) {
+        expect(SymbolColors::simulationBar() != color, "模拟预演紫条不与状态色重复");
+    }
 }
 
 void checkGatedCreate()

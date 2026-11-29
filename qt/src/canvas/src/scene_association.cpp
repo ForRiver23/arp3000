@@ -16,11 +16,12 @@ namespace {
 
 bool isSwitchKind(qint64 graId)
 {
-    // 横向图元按竖向的那种认；手车开关同样属于开关类。
+    // 横向图元按竖向的那种认；手车开关、负荷开关同样属于开关类。
     const arp::symbols::SymbolKind base = arp::symbols::SymbolKindTable::baseKind(graId);
-    return base == arp::symbols::SymbolKindBreaker || base == arp::symbols::SymbolKindDisconnector
-           || base == arp::symbols::SymbolKindEarthingSwitch
-           || base == arp::symbols::SymbolKindHandcart;
+    return base == arp::symbols::SymbolKindBreaker ||
+           base == arp::symbols::SymbolKindDisconnector ||
+           base == arp::symbols::SymbolKindEarthingSwitch ||
+           base == arp::symbols::SymbolKindHandcart || base == arp::symbols::SymbolKindLoadSwitch;
 }
 
 /* 运行状态类点（节点、装置、系统参数）不带装置号。 */
@@ -93,6 +94,12 @@ bool isPassiveEquipment(qint64 graId) {
         case arp::symbols::SymbolKindStationTransformer:
         case arp::symbols::SymbolKindGroundingTransformer:
         case arp::symbols::SymbolKindOltcTransformer:
+        case arp::symbols::SymbolKindSplitTransformer:
+        case arp::symbols::SymbolKindAutoTransformer:
+        case arp::symbols::SymbolKindFuse:
+        case arp::symbols::SymbolKindWaveTrap:
+        case arp::symbols::SymbolKindGroundingResistor:
+        case arp::symbols::SymbolKindLoad:
         case arp::symbols::SymbolKindBusbar:
         case arp::symbols::SymbolKindCurrentTransformer:
         case arp::symbols::SymbolKindVoltageTransformer:
@@ -119,6 +126,13 @@ QString gaugeMainTitle(qint64 graId) {
             return canvasTr("风向");
         case arp::symbols::SymbolKindIrradiance:
             return canvasTr("辐照度");
+        case arp::symbols::SymbolKindPowerFlow:
+            return canvasTr("潮流");
+        case arp::symbols::SymbolKindDialGauge:
+        case arp::symbols::SymbolKindBarGauge:
+            return canvasTr("测量值");
+        case arp::symbols::SymbolKindTapChanger:
+            return canvasTr("档位");
         default:
             break;
     }
@@ -132,6 +146,10 @@ QString gaugeAuxTitle(qint64 graId) {
     if (graId == arp::symbols::SymbolKindWindDirection) {
         return canvasTr("风速");
     }
+    // 档位升降指示：辅助遥测为正时正在升档、为负时正在降档（调压动作方向，待现场确认）。
+    if (graId == arp::symbols::SymbolKindTapChanger) {
+        return canvasTr("升降指示");
+    }
     return QString();
 }
 
@@ -139,8 +157,15 @@ QString gaugeScaleTitle(qint64 graId) {
     if (graId == arp::symbols::SymbolKindPvOutput || graId == arp::symbols::SymbolKindWindOutput) {
         return canvasTr("额定容量");
     }
-    if (graId == arp::symbols::SymbolKindIrradiance) {
+    if (graId == arp::symbols::SymbolKindIrradiance || graId == arp::symbols::SymbolKindDialGauge ||
+        graId == arp::symbols::SymbolKindBarGauge) {
         return canvasTr("量程");
+    }
+    if (graId == arp::symbols::SymbolKindPowerFlow) {
+        return canvasTr("额定功率");
+    }
+    if (graId == arp::symbols::SymbolKindTapChanger) {
+        return canvasTr("最高档位");
     }
     return QString();
 }
