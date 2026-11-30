@@ -24,6 +24,8 @@ QHash<qint64, QList<arp::canvas::ElementSignInfo> > signInfoByEquip(const wf::Wf
         info.banText = signBanDetail(ban);
         info.shortText = signShortText(ban);
         info.blocking = signBlocking(ban);
+        info.BANTYPE = ban;
+        info.BANOBJECT = model != nullptr ? model->BANOBJECT : wf::kSignBanObjectEquip;
         info.CREATEPERSON = sign.CREATEPERSON;
         info.CREATETIME = sign.CREATETIME;
         out[sign.EQUIPID].append(info);

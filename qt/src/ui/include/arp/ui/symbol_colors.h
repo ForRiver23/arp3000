@@ -10,6 +10,65 @@
 namespace arp {
 namespace ui {
 
+/* 仪表类标注图元（远方就地、网络状态、遥测显示、遥控、遥调、压板、光字牌）面板上的细分色，取值表在
+ * symbol_colors.cpp。绘制代码按名字取，不写色值（sld-style 第 12、13 节）。 */
+enum class MarkTone {
+    IdleBadgeDark,
+    IdleBadgePaper,
+    IdleTextDark,
+    IdleTextPaper,
+    IdleEdgeDark,
+    IdleEdgePaper,
+    DialFaceDark,
+    DialFacePaper,
+    AlarmFill,
+    AlarmBright,
+    AlarmEdge,
+    RunFill,
+    StrapRunFill,
+    RunBright,
+    NetOk,
+    LocalText,
+    RunText,
+    KeyGreenText,
+    CommBreakAccent,
+    PlateCommBreak,
+    PlateMaintenance,
+    PlateDark,
+    PlatePaper,
+    JackCommBreak,
+    JackBroken,
+    JackOk,
+    NetPlateDark,
+    NetPlatePaper,
+    ShellDark,
+    LightText,
+    LedBezel,
+    LedShadow,
+    LedGlint,
+    LedAlarmOff,
+    LedInterruptedOff,
+    LedNoDataOn,
+    LedNoDataOff,
+    LedDotNoData,
+    IndeterminateEdge,
+    CommBreakEdge,
+    PaperText,
+    MaintenanceEdge,
+    StrapMaintenanceEdge,
+    MaintenanceText,
+    KeyBaseDark,
+    KeyBasePaper,
+    ArrowDark,
+    ArrowPaper,
+    BevelShadow,
+    StrapCommBreak,
+    StrapIdleDark,
+    StrapIdlePaper,
+    KnobShadow,
+    KnobFace
+};
+
 /* 图元与连线的颜色，只在这里定义，绘制代码不写色值。
  * 合、分、不定三色是遥信位置色：合闸红、分闸绿、不定品红，与 StatusTone 的告警类无关。
  * 电压等级配色不是数据库列。STDVOLTAGETYPE 只有 VOLTAGEID、VOLTAGENAME、TAGINFO，没有颜色列，
@@ -38,6 +97,14 @@ public:
     // 模拟预演态提示条（sld-style 第 13 节）：紫底白字，与合红分绿、检修黄、通讯中断白、断链红都分得开。
     static QColor simulationBar();
     static QColor simulationText();
+    // 运行画面的底（sld-style 第 1 节：纯黑，四周留黑边），画面区空着时的提示字（浅灰）。
+    static QColor runtimeBackground();
+    static QColor runtimeNoticeText();
+    // 「实时数据中断」整库断链提示条（sld-runtime 第 2 节）：红底白字。
+    static QColor linkLost();
+    static QColor linkLostText();
+    // 人工置数、封锁小方牌上的「置」「封」字（白）。
+    static QColor manualText();
 
     // 仪表类图元（旋钮、网卡、压板底板、光字牌、遥控按钮）的面板底色和边框色。
     static QColor panel(bool onDark);
@@ -64,6 +131,8 @@ public:
     static QColor gridDot(bool onDark);
     // 检修挂牌：黄色（用户 2026-11-17「检修应该使用黄色」），牌边用深色墨。
     static QColor maintenanceTag();
+    // 仪表类标注图元的细分色（MarkTone）。
+    static QColor mark(MarkTone tone);
 
     // 额定电压（千伏）对应的颜色，表和出处见 docs/ui/sld-style.md 第 3 节。表外的电压返回无效色。
     static bool hasVoltage(double kv);

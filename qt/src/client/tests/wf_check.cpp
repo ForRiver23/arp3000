@@ -47,6 +47,7 @@
 #include "arp/db/database.h"
 #include "arp/front/memory_byte_transport.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/ui/login_dialog.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/session.h"
 #include "arp/ui/user_directory.h"
@@ -62,6 +63,7 @@
 #include "arp/wf/wf_convention.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -69,6 +71,7 @@
 #include <QHash>
 #include <QPair>
 #include <QProcess>
+#include <QPushButton>
 #include <QRandomGenerator>
 #include <QSet>
 #include <QTemporaryDir>
@@ -549,10 +552,15 @@ void checkTickets(Rig *rig) {
     expect(id > 0 && window.addOperation(203, wf::kOperTypeClose, &error) &&
                window.ticket().items.size() == 1,
            QStringLiteral("点图开票：合上接地刀闸：") + error);
+    qint64 failedYx = 0;
+    QObject::connect(&window, &TicketWindow::rehearsalFailedAt, &window,
+                     [&failedYx](qint64 YXID) { failedYx = YXID; });
     expect(window.rehearse(&error) && waitUntil([&window]() {
                return window.summary().startsWith(QStringLiteral("预演不通过"));
            }),
            QStringLiteral("预演结束：") + window.summary());
+    expect(failedYx > 0 && failedYx == window.ticket().items.at(0).YXID,
+           QStringLiteral("预演不通过时报出出错那一项的遥信，主接线图框出它：%1").arg(failedYx));
     expect(window.itemResult(0).contains(QStringLiteral("隔离刀闸没有拉开，不能合接地刀闸")) &&
                window.summary().contains(QStringLiteral("第 1 项")),
            QStringLiteral("预演不通过标出项和规则：") + window.itemResult(0));
@@ -974,7 +982,7 @@ void checkSigns(Rig *rig) {
     const qint64 models[] = {1, 1, 3};
     for (int i = 0; i < 3; ++i) {
         PlaceSignDialog dialog(&rig->service, 201, QStringLiteral("wf-check.pic"), at);
-        expect(dialog.modelCount() == 3 && dialog.selectModel(models[i]) && dialog.place(&error) &&
+        expect(dialog.modelCount() == 5 && dialog.selectModel(models[i]) && dialog.place(&error) &&
                    dialog.placed().ID > 0,
                QStringLiteral("挂牌第 %1 块：").arg(i + 1) + error + dialog.message());
         if (i == 2) {
@@ -1000,6 +1008,29 @@ void checkSigns(Rig *rig) {
     arp::canvas::NodeGraphicsItem *node = view.nodeOf(sld.breaker);
     expect(node != nullptr && node->signTagged() && view.signBadgesOf(sld.disconnector).isEmpty(),
            QStringLiteral("挂了牌的断路器按挂牌画黄底块，别的设备没有角标"));
+    {
+        // 角标只画一行：最要紧的一块加「+N」；左下角贴着图形本体右上角；屏幕上的字保底 13、
+        // 封顶 20 像素。
+        arp::canvas::WiringScene *scene =
+            qobject_cast<arp::canvas::WiringScene *>(node != nullptr ? node->scene() : nullptr);
+        arp::canvas::SignBadgeItem *item =
+            scene != nullptr ? scene->signBadgeItem(sld.breaker) : nullptr;
+        const QRectF frame = node != nullptr ? node->sceneSymbolRect() : QRectF();
+        bool clamped = item != nullptr;
+        const qreal scales[] = {0.4, 0.83, 1.0, 6.0};
+        for (int s = 0; item != nullptr && s < 4; ++s) {
+            item->setViewScale(scales[s]);
+            const qreal screen =
+                arp::canvas::SignBadgeItem::kFontPixels * item->scale() * scales[s];
+            clamped = clamped && screen >= arp::canvas::SignBadgeItem::kMinScreenPixels - 0.01 &&
+                      screen <= arp::canvas::SignBadgeItem::kMaxScreenPixels + 0.01;
+        }
+        expect(item != nullptr && item->label() == QStringLiteral("禁合×2 +1") && clamped &&
+                   frame.contains(item->pos()) && item->boundingRect().bottom() <= 1.0 &&
+                   item->boundingRect().left() >= -1.0,
+               QStringLiteral("角标一行「禁合×2 +1」，贴着本体右上角，屏幕字号 13～20：%1")
+                   .arg(item != nullptr ? item->label() : QString()));
+    }
     const arp::canvas::ElementInfo info = view.describe(sld.breaker);
     expect(info.signs.size() == 3 && info.signs.at(0).blocking &&
                info.signs.at(0).CREATEPERSON == QStringLiteral("值班甲") &&
@@ -1016,8 +1047,24 @@ void checkSigns(Rig *rig) {
     rig->session.begin(QStringLiteral("值班乙"), arp::ui::Role::Operator);
     {
         RemoveSignDialog dialog(&rig->service, 201);
-        expect(dialog.signCount() == 3 && dialog.needsSupervisor(),
+        expect(dialog.signCount() == 3 && dialog.selectedSign() == 0 &&
+                   !dialog.removeButton()->isEnabled() && !dialog.needsSupervisor() &&
+                   dialog.confirmText().isEmpty(),
+               QStringLiteral("摘牌对话框打开时不自动选行，「摘牌」不能点"));
+        expect(dialog.closeButton()->isDefault() && !dialog.removeButton()->isDefault() &&
+                   !dialog.removeButton()->autoDefault(),
+               QStringLiteral("摘牌对话框的缺省按钮是「关闭」，回车不摘牌"));
+        expect(!dialog.removeSelected(&error) && activeSignCount(rig, 201) == 3 &&
+                   error.contains(QStringLiteral("先选")),
+               QStringLiteral("没选中时不摘：") + error);
+        expect(dialog.selectSign(dialog.signIdAt(0)) && dialog.needsSupervisor() &&
+                   dialog.needsPassword() && dialog.removeButton()->isEnabled(),
                QStringLiteral("非本人挂的牌要代摘确认"));
+        expect(dialog.confirmText().contains(QStringLiteral("禁止合闸 有人工作")) &&
+                   dialog.confirmText().contains(QStringLiteral("值班甲 挂于")) &&
+                   dialog.confirmText().contains(QStringLiteral("解除禁合闭锁")),
+               QStringLiteral("摘牌前的确认写牌名、挂牌人、时间和解除的闭锁：") +
+                   dialog.confirmText());
         expect(!dialog.removeSelected(&error) && activeSignCount(rig, 201) == 3 &&
                    dialog.message().contains(QStringLiteral("代摘确认没有通过")),
                QStringLiteral("非本人无监护拒摘：") + dialog.message());
@@ -1033,6 +1080,8 @@ void checkSigns(Rig *rig) {
                    activeSignCount(rig, 201) == 2 &&
                    dialog.message().contains(QStringLiteral("还剩 2 块")),
                QStringLiteral("带监护代摘：") + error + dialog.message());
+        expect(dialog.selectedSign() == 0 && !dialog.removeButton()->isEnabled(),
+               QStringLiteral("摘完一块不自动选下一块"));
     }
     const QList<arp::canvas::SignBadge> after = view.signBadgesOf(sld.breaker);
     expect(after.size() == 2 && arp::canvas::signBadgeLabel(after.at(0)) == QStringLiteral("禁合"),
@@ -1042,14 +1091,59 @@ void checkSigns(Rig *rig) {
     rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
     {
         RemoveSignDialog dialog(&rig->service, 201);
-        expect(!dialog.needsSupervisor() && dialog.removeSelected(&error) &&
-                   dialog.remaining() == 1 && dialog.removeSelected(&error) &&
-                   dialog.remaining() == 0 && dialog.signCount() == 0 &&
+        // 第 0 行是闭锁类的「禁止合闸」：本人摘也要再输一遍口令。
+        expect(dialog.selectSign(dialog.signIdAt(0)) && !dialog.needsSupervisor() &&
+                   dialog.needsPassword() && !dialog.removeSelected(&error) &&
+                   activeSignCount(rig, 201) == 2 &&
+                   dialog.message().contains(QStringLiteral("摘牌确认没有通过")),
+               QStringLiteral("本人摘闭锁类牌不输口令被拒：") + dialog.message());
+        dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")), QString(),
+                              QString());
+        expect(dialog.removeSelected(&error) && dialog.remaining() == 1,
+               QStringLiteral("本人摘闭锁类牌输对口令：") + error + dialog.message());
+        // 剩下的「当心触电」是提示类：本人摘不用口令。
+        expect(dialog.selectSign(dialog.signIdAt(0)) && !dialog.needsPassword() &&
+                   dialog.removeSelected(&error) && dialog.remaining() == 0 &&
+                   dialog.signCount() == 0 &&
                    dialog.message().contains(QStringLiteral("已没有在挂牌")),
                QStringLiteral("本人逐块摘牌：") + error + dialog.message());
     }
     expect(view.signBadgesOf(sld.breaker).isEmpty() && node != nullptr && !node->signTagged(),
            QStringLiteral("摘完牌角标和黄底块都去掉"));
+
+    // 作用到间隔、全站的牌：挂之前要确认，角标写「·间」「·站」，全站牌在画面顶部提示。
+    {
+        PlaceSignDialog dialog(&rig->service, 201, QStringLiteral("wf-check.pic"), at);
+        expect(
+            dialog.selectModel(1) && dialog.scopeConfirmText().isEmpty() && dialog.selectModel(4) &&
+                dialog.scopeConfirmText().contains(QStringLiteral("所属间隔")) &&
+                dialog.selectModel(5) && dialog.scopeConfirmText().contains(QStringLiteral("全站")),
+            QStringLiteral("间隔、全站牌挂之前确认：") + dialog.scopeConfirmText());
+    }
+    const qint64 scoped[] = {4, 5};
+    for (int i = 0; i < 2; ++i) {
+        wf::PlaceSignRequest request;
+        request.MODELID = scoped[i];
+        request.EQUIPID = 201;
+        request.CREATEPERSON = QStringLiteral("值班甲");
+        wf::PlaceSignResult result;
+        rig->service.signStore()->placeSign(request, &result, &error);
+    }
+    rig->service.reloadSigns();
+    const QList<arp::canvas::SignBadge> scopedBadges = view.signBadgesOf(sld.breaker);
+    expect(scopedBadges.size() == 2 &&
+               arp::canvas::signBadgeLabel(scopedBadges.at(0)) == QStringLiteral("禁操·间") &&
+               arp::canvas::signBadgeLabel(scopedBadges.at(1)) == QStringLiteral("禁操·站") &&
+               view.siteSignNoticeText().contains(QStringLiteral("禁止操作 全站检修")),
+           QStringLiteral("角标写作用范围、全站牌顶部提示：") + badgeText(scopedBadges) +
+               QStringLiteral(" / ") + view.siteSignNoticeText());
+    int scopedRemoved = 0;
+    int scopedLeft = 0;
+    rig->service.signStore()->removeSignsForEquip(201, 0, QStringLiteral("值班甲"), QString(),
+                                                  &scopedRemoved, &scopedLeft, &error);
+    rig->service.reloadSigns();
+    expect(view.siteSignNoticeText().isEmpty() && view.signBadgesOf(sld.breaker).isEmpty(),
+           QStringLiteral("摘了全站牌顶部提示收起"));
 
     // 监视用户不能挂牌。
     rig->session.begin(QStringLiteral("监视丁"), arp::ui::Role::Monitor);
@@ -1107,6 +1201,37 @@ void checkSignTickets(Rig *rig) {
            QStringLiteral("加挂牌项：") + error + itemTerms(window.ticket()));
     expect(!window.addSignItem(wf::kExecuteTypePrompt, 202, 3, &error),
            QStringLiteral("别的类型不能走加挂摘牌项：") + error);
+    {
+        // 加摘牌项只列设备上实际在挂的牌，「全部在挂牌」放最后、不作缺省。
+        const qint64 models[] = {1, 3};
+        for (int i = 0; i < 2; ++i) {
+            wf::PlaceSignRequest request;
+            request.MODELID = models[i];
+            request.EQUIPID = 201;
+            request.CREATEPERSON = QStringLiteral("值班甲");
+            wf::PlaceSignResult result;
+            rig->service.signStore()->placeSign(request, &result, &error);
+        }
+        rig->service.reloadSigns();
+        QComboBox models201;
+        TicketWindow::fillRemovableSigns(&rig->service, 201, &models201);
+        QComboBox models202;
+        TicketWindow::fillRemovableSigns(&rig->service, 202, &models202);
+        const int last = models201.count() - 1;
+        expect(models201.currentIndex() == 0 && models201.currentData().toLongLong() == 1 &&
+                   models201.itemText(0).contains(QStringLiteral("值班甲")) &&
+                   models201.itemData(last).toLongLong() == 0 &&
+                   models201.itemText(last).contains(QStringLiteral("全部在挂牌")) &&
+                   models202.count() == 0 && models202.currentIndex() < 0,
+               QStringLiteral("摘牌项只列在挂的牌，缺省不是「全部在挂牌」：%1 项，缺省 %2")
+                   .arg(models201.count())
+                   .arg(models201.currentText()));
+        int removed = 0;
+        int left = 0;
+        rig->service.signStore()->removeSignsForEquip(201, 0, QStringLiteral("值班甲"), QString(),
+                                                      &removed, &left, &error);
+        rig->service.reloadSigns();
+    }
     expect(runTicket(rig, &window, &error) && activeSignCount(rig, 202) == 1,
            QStringLiteral("执行挂牌项后设备挂上牌：") + error + window.summary());
     expect(waitUntil([&view, &sld]() { return view.signBadgesOf(sld.disconnector).size() == 1; }),
@@ -1224,6 +1349,15 @@ void checkPrint(Rig *rig) {
            QStringLiteral("导出 HTML、文本（UTF-8 原样）：") + error);
     expect(dialog.printToPdf(pdfPath, &error) && QFileInfo(pdfPath).size() > 1000,
            QStringLiteral("打印到 PDF：") + error);
+    expect(html.contains(QStringLiteral("发令人：")) && html.contains(QStringLiteral("受令人：")) &&
+               html.contains(QStringLiteral("发令时间：")) &&
+               html.contains(QStringLiteral("备注：")) &&
+               !html.contains(QStringLiteral("last-child")),
+           QStringLiteral("票面带发令人、受令人、发令时间、备注手填栏"));
+    const int previewPages = dialog.previewPageCount();
+    expect(previewPages == 1,
+           QStringLiteral("真分页预览：一页的票预览也是一页，末页后没有空白页：%1 页")
+               .arg(previewPages));
     const qint64 draft = window.newTicket(QStringLiteral("未执行的票"), &error);
     expect(draft > 0 && window.addOperation(201, wf::kOperTypeOpen, &error) &&
                window.ticketText().contains(QStringLiteral("开始执行时编号")),
@@ -1304,6 +1438,43 @@ void checkSimulation(Rig *rig) {
     expect(!view.simulating() && !window.simulating() &&
                view.shownStateOf(sld.breaker).position == arp::canvas::SwitchPosition::Closed,
            QStringLiteral("关窗后主接线图恢复实时断面"));
+
+    // 预演完留着：提示条写结论、倒数；点「恢复实时断面」马上恢复（票窗也结束预演）。
+    QObject::connect(&view, &SldView::simulationExitRequested, &window,
+                     &TicketWindow::endSimulation);
+    QObject::connect(&window, &TicketWindow::rehearsalSimulationHolding, &view,
+                     [&view](qint64, int holdMs, const QString &result) {
+                         view.setSimulationHold(holdMs, result);
+                     });
+    expect(window.simulationHoldMs() == 60000, QStringLiteral("保留时长可设"));
+    {
+        TicketWindow defaults(&rig->service);
+        expect(
+            defaults.simulationHoldMs() >= 30000,
+            QStringLiteral("预演终态缺省至少保留 30 秒：%1 毫秒").arg(defaults.simulationHoldMs()));
+    }
+    window.show();
+    expect(window.rehearse(&error) && waitUntil([&window]() {
+               return window.summary().startsWith(QStringLiteral("预演通过"));
+           }) &&
+               view.simulating() &&
+               view.simulationCountdownText().contains(QStringLiteral("预演通过")) &&
+               view.simulationCountdownText().contains(QStringLiteral("秒后恢复实时")),
+           QStringLiteral("提示条写预演结论和倒计时：") + view.simulationCountdownText());
+    view.simulationExitButton()->click();
+    expect(!view.simulating() && !window.simulating() &&
+               view.shownStateOf(sld.breaker).position == arp::canvas::SwitchPosition::Closed,
+           QStringLiteral("点「恢复实时断面」马上恢复"));
+    window.setSimulationHoldMs(-1);
+    expect(window.rehearse(&error) && waitUntil([&window]() {
+               return window.summary().startsWith(QStringLiteral("预演通过"));
+           }) &&
+               view.simulating() &&
+               view.simulationCountdownText().contains(QStringLiteral("保持到手动恢复")),
+           QStringLiteral("保留时长设负数时一直留到手动恢复：") + view.simulationCountdownText());
+    window.endSimulation();
+    expect(!view.simulating() && !window.simulating(), QStringLiteral("票窗结束预演"));
+    window.hide();
     window.deleteTicket(&error);
 }
 
@@ -1397,6 +1568,13 @@ bool snap(Rig *rig, const QString &dir) {
     window.show();
     QApplication::processEvents();
     ok = window.grab().save(QDir(dir).filePath(QStringLiteral("ticket-window.png"))) && ok;
+    // 登录窗口（任务栏「未登录」点开的那个）：两组的行对齐、时长两行四列。
+    arp::ui::LoginDialog login;
+    login.setAttribute(Qt::WA_DontShowOnScreen, true);
+    login.setUsers(rig->directory.users());
+    login.show();
+    QApplication::processEvents();
+    ok = login.grab().save(QDir(dir).filePath(QStringLiteral("login.png"))) && ok;
     return ok;
 }
 

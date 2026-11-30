@@ -373,6 +373,7 @@ TaskBar::TaskBar(QWidget *parent)
     });
 
     connect(m_sld, &SldView::manualRequested, this, &TaskBar::onManualRequested);
+    connect(m_sld, &SldView::simulationExitRequested, this, &TaskBar::onSimulationExit);
     m_sld->setExtraMenu([this](QMenu *menu, const QString &elementId) {
         addWfActions(menu, elementId);
         addCurveAction(menu, elementId);
@@ -1588,6 +1589,19 @@ void TaskBar::addWfActions(QMenu *menu, const QString &elementId)
     if (control <= 0 && !ticketable) {
         return;
     }
+    // 模拟预演态：图上是模拟位置，遥控、挂牌、摘牌都不能点，菜单顶上写明原因（人工置数那一段
+    // 已经写过的不再重复）。
+    const bool simulating = m_sld->simulating();
+    if (simulating && menu->findChild<QAction *>(QStringLiteral("sld.simulationHint")) == nullptr) {
+        QAction *hint = new QAction(SldView::simulationBlockedText(), menu);
+        hint->setObjectName(QStringLiteral("sld.simulationHint"));
+        hint->setEnabled(false);
+        QAction *first = menu->actions().isEmpty() ? nullptr : menu->actions().first();
+        menu->insertAction(first, hint);
+        if (first != nullptr) {
+            menu->insertSeparator(first);
+        }
+    }
     // 挂牌、摘牌放在遥控之前：先看清设备上有没有牌再遥控。
     addSignActions(menu, elementId, equip);
     if (!menu->actions().isEmpty()) {
@@ -1598,8 +1612,10 @@ void TaskBar::addWfActions(QMenu *menu, const QString &elementId)
         item->setObjectName(QStringLiteral("wf.control"));
         // 画面属性里没勾「遥控允许」的画面不能从这里遥控。
         const bool pictureAllows = m_sld->document().sceneData().props().allowControl;
-        item->setEnabled(manualAllowed() && pictureAllows);
-        if (!pictureAllows) {
+        item->setEnabled(manualAllowed() && pictureAllows && !simulating);
+        if (simulating) {
+            item->setToolTip(SldView::simulationBlockedText());
+        } else if (!pictureAllows) {
             item->setToolTip(tr("本画面不允许遥控"));
         }
         connect(item, &QAction::triggered, this, [this, elementId]() { openControl(elementId); });
@@ -1630,7 +1646,8 @@ void TaskBar::addSignActions(QMenu *menu, const QString &elementId, qint64 equip
     if (!menu->actions().isEmpty()) {
         menu->addSeparator();
     }
-    const bool usable = manualAllowed() && m_wf->signStore() != nullptr;
+    // 模拟预演态下不挂摘牌：牌是真实的闭锁，不能按模拟断面挂摘。
+    const bool usable = manualAllowed() && m_wf->signStore() != nullptr && !m_sld->simulating();
     const int count = equipSigns(m_wf->config(), equip).size();
     QAction *place = menu->addAction(tr("挂牌…"));
     place->setObjectName(QStringLiteral("wf.placeSign"));
@@ -1653,9 +1670,17 @@ QString TaskBar::currentPictureFileName() const {
     return QString();
 }
 
+bool TaskBar::blockedBySimulation() {
+    if (!m_sld->simulating()) {
+        return false;
+    }
+    m_messageLabel->setText(SldView::simulationBlockedText());
+    return true;
+}
+
 PlaceSignDialog *TaskBar::openPlaceSign(const QString &elementId) {
     const qint64 equip = equipOfElement(elementId);
-    if (equip <= 0 || !manualAllowed() || m_wf->signStore() == nullptr) {
+    if (blockedBySimulation() || equip <= 0 || !manualAllowed() || m_wf->signStore() == nullptr) {
         return nullptr;
     }
     PlaceSignDialog *dialog = new PlaceSignDialog(m_wf, equip, currentPictureFileName(),
@@ -1670,7 +1695,7 @@ PlaceSignDialog *TaskBar::openPlaceSign(const QString &elementId) {
 
 RemoveSignDialog *TaskBar::openRemoveSign(const QString &elementId) {
     const qint64 equip = equipOfElement(elementId);
-    if (equip <= 0 || !manualAllowed() || m_wf->signStore() == nullptr) {
+    if (blockedBySimulation() || equip <= 0 || !manualAllowed() || m_wf->signStore() == nullptr) {
         return nullptr;
     }
     RemoveSignDialog *dialog = new RemoveSignDialog(m_wf, equip, m_sld);
@@ -1689,7 +1714,8 @@ bool TaskBar::openControl(const QString &elementId)
     qint64 yx = 0;
     ControlTarget target;
     target.CTRLSIGNALID = controlOfElement(elementId, &yx);
-    if (target.CTRLSIGNALID <= 0 || !m_sld->document().sceneData().props().allowControl) {
+    if (blockedBySimulation() || target.CTRLSIGNALID <= 0 ||
+        !m_sld->document().sceneData().props().allowControl) {
         return false;
     }
     target.YXID = yx;
@@ -1711,16 +1737,69 @@ TicketWindow *TaskBar::openTickets()
     return static_cast<TicketWindow *>(
         toolWindow(&m_ticketWindow, tr("操作票"), [this]() -> QWidget * {
             TicketWindow *window = new TicketWindow(m_wf);
-            // 模拟预演联动主接线图（sld-runtime 第 8.4 节）：
-            // 预演时叠加模拟位置和提示条，结束后恢复。
+            window->setSimulationHoldMs(simulationHoldMs());
+            // 模拟预演联动主接线图（sld-runtime 第 8.4 节）：预演时叠加模拟位置和提示条，票窗让出
+            // 主接线图；终态按设的时长保留（提示条倒数），值班员点「恢复实时断面」或到时恢复。
             connect(window, &TicketWindow::rehearsalSimulationStarted, m_sld,
-                    [this](qint64, const QString &name) { m_sld->beginSimulation(name); });
+                    [this](qint64, const QString &name) {
+                        m_sld->beginSimulation(name);
+                        yieldTicketWindow();
+                    });
             connect(window, &TicketWindow::rehearsalPositionSimulated, m_sld,
                     &SldView::setSimulatedPosition);
+            connect(window, &TicketWindow::rehearsalSimulationHolding, m_sld,
+                    [this](qint64, int holdMs, const QString &result) {
+                        m_sld->setSimulationHold(holdMs, result);
+                    });
+            connect(window, &TicketWindow::rehearsalFailedAt, m_sld,
+                    [this](qint64 YXID) { m_sld->locatePoint(true, YXID); });
             connect(window, &TicketWindow::rehearsalSimulationFinished, m_sld,
                     [this](qint64) { m_sld->endSimulation(); });
+            connect(window, &TicketWindow::diagramViewRequested, this,
+                    [this]() { yieldTicketWindow(); });
             return window;
         }));
+}
+
+/* 预演时票窗让出主接线图：收到任务栏上（不关窗，模拟预演照样留着），主接线图到前面。自检、截图
+ * 不动窗口。 */
+void TaskBar::yieldTicketWindow() {
+    if (m_ticketWindow == nullptr || inCheck() ||
+        QApplication::instance()->property("arp.client.snap").toBool() ||
+        !m_ticketWindow->isVisible()) {
+        return;
+    }
+    m_ticketWindow->showMinimized();
+    showInFront(m_sld);
+}
+
+/* 提示条上点了「恢复实时断面」：结束预演，把收起的票窗拿回来看结论。 */
+void TaskBar::onSimulationExit() {
+    TicketWindow *window = static_cast<TicketWindow *>(m_ticketWindow);
+    if (window == nullptr) {
+        return;
+    }
+    window->endSimulation();
+    if (window->isMinimized()) {
+        showInFront(window);
+    }
+}
+
+/* 模拟预演终态保留多久：conf/sld_view.ini 的 simulation/holdSeconds，缺省 30 秒，0 马上恢复，
+ * 负数一直留到手动恢复。自检、截图不读本机设置。 */
+int TaskBar::simulationHoldMs() const {
+    const int fallback = 30000;
+    if (m_pictureNav->settingsPath.isEmpty() || !QFileInfo::exists(m_pictureNav->settingsPath)) {
+        return fallback;
+    }
+    QSettings ini(m_pictureNav->settingsPath, QSettings::IniFormat);
+    ini.setIniCodec("UTF-8");
+    bool ok = false;
+    const int seconds = ini.value(QStringLiteral("simulation/holdSeconds")).toInt(&ok);
+    if (!ok) {
+        return fallback;
+    }
+    return seconds < 0 ? -1 : qMin(seconds, 3600) * 1000;
 }
 
 /* 历史查询与曲线查询合并为同一窗口（「采样值」「事件」「曲线查询」三页签）：
@@ -2219,6 +2298,11 @@ void TaskBar::onManualRequested(const QString &elementId, int action, double val
 }
 
 bool TaskBar::requestManual(const QString &elementId, int action, double value, QString *error) {
+    if (m_sld->simulating()) {
+        *error = SldView::simulationBlockedText();
+        m_messageLabel->setText(*error);
+        return false;
+    }
     if (!manualAllowed()) {
         *error = tr("人工置数、封锁要先用值班员或维护用户登录");
         m_messageLabel->setText(*error);

@@ -253,7 +253,7 @@ void paintAnnunciatorPanel(ShapeContext &ctx, bool interrupted)
            << QPointF(face.right() - inset, face.top() + inset)
            << QPointF(face.left() + inset, face.top() + inset)
            << QPointF(face.left() + inset, face.bottom() - inset);
-    p->setBrush(QColor(0, 0, 0, 90));
+    p->setBrush(ui::SymbolColors::mark(ui::MarkTone::BevelShadow));
     p->drawPolygon(shadow);
 }
 
@@ -385,32 +385,32 @@ void paintInOut(ShapeContext &ctx)
     const bool isMaint = ctx.state() == SymbolState::Maintenance;
     const bool isNormal = ctx.state() == SymbolState::Normal;
 
-    QColor bg(0xD6, 0x1F, 0x1F);
-    QColor edge(0xFF, 0x5A, 0x5A);
-    QColor fg(255, 255, 255);
+    QColor bg = ui::SymbolColors::mark(ui::MarkTone::AlarmFill);
+    QColor edge = ui::SymbolColors::mark(ui::MarkTone::AlarmEdge);
+    QColor fg = ui::SymbolColors::mark(ui::MarkTone::LightText);
     QString text = QString::fromUtf8("投入");
     if (isOpen) {
-        bg = QColor(0x00, 0xC8, 0x53);
-        edge = QColor(0x00, 0xFF, 0x66);
-        fg = QColor(0x06, 0x20, 0x0C);
+        bg = ui::SymbolColors::mark(ui::MarkTone::StrapRunFill);
+        edge = ui::SymbolColors::mark(ui::MarkTone::RunBright);
+        fg = ui::SymbolColors::mark(ui::MarkTone::RunText);
         text = QString::fromUtf8("退出");
     } else if (isIndet) {
         bg = ui::SymbolColors::indeterminate();
-        edge = QColor(0xFF, 0x66, 0xFF);
-        fg = QColor(255, 255, 255);
+        edge = ui::SymbolColors::mark(ui::MarkTone::IndeterminateEdge);
+        fg = ui::SymbolColors::mark(ui::MarkTone::LightText);
         text = QString::fromUtf8("不定");
     } else if (isCommBreak) {
-        bg = QColor(0xE6, 0xEC, 0xF2);
-        edge = QColor(0xFF, 0xFF, 0xFF);
-        fg = QColor(0x18, 0x1E, 0x26);
+        bg = ui::SymbolColors::mark(ui::MarkTone::StrapCommBreak);
+        edge = ui::SymbolColors::mark(ui::MarkTone::LightText);
+        fg = ui::SymbolColors::mark(ui::MarkTone::PaperText);
         text = QString::fromUtf8("中断");
     } else if (isMaint) {
         bg = ui::SymbolColors::maintenanceTag();
-        edge = QColor(0xFF, 0xE8, 0x60);
-        fg = QColor(0x1C, 0x18, 0x00);
+        edge = ui::SymbolColors::mark(ui::MarkTone::StrapMaintenanceEdge);
+        fg = ui::SymbolColors::mark(ui::MarkTone::MaintenanceText);
         text = QString::fromUtf8("检修");
     } else if (isNormal) {
-        bg = ctx.onDark() ? QColor(0x28, 0x34, 0x44) : QColor(0xD8, 0xE0, 0xE8);
+        bg = ctx.onDark() ? ui::SymbolColors::mark(ui::MarkTone::StrapIdleDark) : ui::SymbolColors::mark(ui::MarkTone::StrapIdlePaper);
         edge = ui::SymbolColors::bezel(ctx.onDark());
         fg = ui::SymbolColors::ink(ctx.onDark());
         text = QString::fromUtf8("投退");
@@ -442,8 +442,8 @@ void paintInOut(ShapeContext &ctx)
     }
 
     if (!centerText) {
-        p->setPen(QPen(QColor(0, 0, 0, 70), qMax<qreal>(0.8, w * 0.5)));
-        p->setBrush(QColor(250, 252, 255));
+        p->setPen(QPen(ui::SymbolColors::mark(ui::MarkTone::KnobShadow), qMax<qreal>(0.8, w * 0.5)));
+        p->setBrush(ui::SymbolColors::mark(ui::MarkTone::KnobFace));
         p->drawEllipse(knobRect);
     }
 

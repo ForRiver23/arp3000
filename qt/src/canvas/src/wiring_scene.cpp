@@ -504,6 +504,9 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
         look.gaugeHasValue = hasDisplay_ && display_.hasValue;
         look.gaugeValue = hasDisplay_ ? display_.value : 0.0;
         look.overLimit = hasDisplay_ && display_.overLimit;
+        look.gaugeMin = hasDisplay_ && display_.bidirectional ? -look.gaugeMax : 0.0;
+        // 检修（挂牌、检修遥信）：动态元件画检修黄边框。
+        look.tagged = look_.tagged || signTagged_ || (hasDisplay_ && display_.tagged);
         look.gaugeHasAux = hasDisplay_ && display_.hasAux;
         look.gaugeAux = hasDisplay_ ? display_.auxValue : 0.0;
         look.text = hasDisplay_ ? display_.text : QString();
@@ -609,7 +612,7 @@ void NodeGraphicsItem::paintManualBadge(QPainter *painter)
         font.setPixelSize(qRound(kManualBadge - 4.0));
         font.setBold(true);
         painter->setFont(font);
-        painter->setPen(QColor(255, 255, 255));
+        painter->setPen(arp::ui::SymbolColors::manualText());
         painter->drawText(badge, Qt::AlignCenter,
                           blocked ? WiringScene::tr("封") : WiringScene::tr("置"));
         painter->restore();
@@ -729,6 +732,10 @@ QVariant NodeGraphicsItem::itemChange(GraphicsItemChange change, const QVariant 
             case ItemZValueHasChanged:
                 nameLabel_->setZValue(zValue() + kLabelZOffset);
                 break;
+            case ItemSelectedHasChanged:
+                // 隐藏的名称在图元选中时才画（name_label_item.cpp）。
+                nameLabel_->update();
+                break;
             case ItemFlagsHaveChanged: {
                 // 光字牌的字和牌子一体，不单独拖动、选中。
                 const bool own = !runtime_ && !nameLabel_->mergedWithSymbol();
@@ -749,7 +756,9 @@ WiringScene::WiringScene(QObject *parent)
       wireStartNode_(0),
       wireStartPort_(-1),
       wireRubberBand_(0),
+      signBadgeViewScale_(1.0),
       symbolNamesVisible_(true),
+      hiddenNamesShown_(false),
       idCounter_(1),
       runtimeLook_(false),
       flashOn_(true),
@@ -774,7 +783,7 @@ void WiringScene::setDarkCanvas(bool dark)
     darkCanvas_ = dark;
     if (!runtimeLook_) {
         // 黑底与运行画面同一个纯黑（sld-style 第 1 节）。
-        setBackgroundBrush(dark ? QBrush(QColor(0, 0, 0)) : QBrush());
+        setBackgroundBrush(dark ? QBrush(arp::ui::SymbolColors::runtimeBackground()) : QBrush());
     }
     rebuildFromDocument();
 }
@@ -1413,6 +1422,15 @@ void WiringScene::setSymbolNamesVisible(bool visible)
     }
 }
 
+void WiringScene::setHiddenNamesShown(bool shown)
+{
+    if (hiddenNamesShown_ == shown) {
+        return;
+    }
+    hiddenNamesShown_ = shown;
+    update();
+}
+
 void WiringScene::applyDecisionPreview(const QString &elementId, const DecisionPreviewStyle &style)
 {
     NodeGraphicsItem *node = findNode(elementId);
@@ -1454,7 +1472,8 @@ void WiringScene::setRuntimeLook(bool runtime)
 {
     runtimeLook_ = runtime;
     // 运行画面背景固定纯黑，不跟随调色板（sld-style 第 1、10 节）。
-    setBackgroundBrush(runtime || darkCanvas_ ? QBrush(QColor(0, 0, 0)) : QBrush());
+    setBackgroundBrush(runtime || darkCanvas_ ? QBrush(arp::ui::SymbolColors::runtimeBackground())
+                                              : QBrush());
     for (NodeIndex::const_iterator it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
         it.value()->setRuntime(runtime);
     }
@@ -1505,8 +1524,21 @@ void WiringScene::setElementSigns(const QString &elementId, const QList<SignBadg
         addItem(item);
         signBadges_.insert(elementId, item);
     }
-    item->setBadges(badges, node->sceneSymbolRect());
+    // 贴着图形本体（同检修黄底块的范围），不是整个图元框：放大看时牌也紧挨着设备。
+    const QRectF body = node->mapRectToScene(
+        symbols::SymbolRenderer::bodyRect(static_cast<symbols::SymbolKind>(node->graId()),
+                                          node->symbolRect(), node->look().handcart));
+    item->setBadges(badges, body);
+    item->setViewScale(signBadgeViewScale_);
     node->setSignTagged(true);
+}
+
+void WiringScene::setSignBadgeViewScale(qreal viewScale) {
+    signBadgeViewScale_ = viewScale;
+    for (QHash<QString, SignBadgeItem *>::const_iterator it = signBadges_.constBegin();
+         it != signBadges_.constEnd(); ++it) {
+        it.value()->setViewScale(viewScale);
+    }
 }
 
 QList<SignBadge> WiringScene::elementSigns(const QString &elementId) const {

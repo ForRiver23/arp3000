@@ -55,8 +55,11 @@ public:
     QRectF nameRect() const;
     /* 名称画不画：全局名称开关关掉、没有字时不画；运行画面上不画 nameLabelHidden 的。 */
     bool nameShown() const;
-    /* 运行画面上不画的名称，编辑画面上淡淡地画，还能双击改回来。 */
+    /* 运行画面上不画的名称，编辑画面上淡淡地画，还能双击改回来。只在选中（标注或图元）、鼠标停在
+     * 上面，或画面的「显示隐藏文字」开着时画，免得叠在别的名称上糊成一片。 */
     bool nameFaded() const;
+    /* 隐藏的名称现在画不画（nameFaded 的才有意义）。 */
+    bool fadedVisible() const;
     /* 字和图元是一体的（光字牌）：不能单独拖动、选中，鼠标点到的是图元。 */
     bool mergedWithSymbol() const;
 
@@ -74,6 +77,8 @@ public:
 
 protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
+    void hoverEnterEvent(QGraphicsSceneHoverEvent *event) override;
+    void hoverLeaveEvent(QGraphicsSceneHoverEvent *event) override;
 
 private:
     friend class NodeGraphicsItem;
@@ -96,6 +101,8 @@ private:
     bool m_runtime;
     bool m_namesOn;
     bool m_following;
+    // 鼠标停在标注上（编辑画面）：隐藏的名称这时才淡淡画出来。
+    bool m_hovered;
     QSizeF m_nameSize;
     QRectF m_valueRect;
 };

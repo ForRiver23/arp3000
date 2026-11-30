@@ -11,6 +11,7 @@
 #include "arp/ui/widgets.h"
 #include "arp/wf/sign_store.h"
 #include "arp/wf/wf_config.h"
+#include "arp/wf/wf_convention.h"
 
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -131,6 +132,11 @@ void PlaceSignDialog::build() {
     buttons->addWidget(close);
     root->addLayout(buttons);
     connect(m_place, &QPushButton::clicked, this, [this]() {
+        // 作用到整个间隔、全站的牌闭锁面大，挂之前再确认一次（缺省取消）。
+        const QString scope = scopeConfirmText();
+        if (!scope.isEmpty() && !ui::Notice::confirmAction(this, tr("挂牌"), scope, tr("挂牌"))) {
+            return;
+        }
         QString error;
         if (place(&error)) {
             accept();
@@ -204,7 +210,7 @@ void PlaceSignDialog::refreshActions() {
     if (model == nullptr) {
         m_description->clear();
     } else {
-        QString text = tr("闭锁：%1；作用范围：%2")
+        QString text = tr("%1；作用范围：%2")
                            .arg(signBanDetail(model->BANTYPE), signScopeText(model->BANOBJECT));
         if (!model->SIGNDES.trimmed().isEmpty()) {
             text = tr("%1。%2").arg(text, model->SIGNDES.trimmed());
@@ -214,6 +220,22 @@ void PlaceSignDialog::refreshActions() {
     if (!why.isEmpty() && m_status->text().isEmpty()) {
         setMessage(why, true);
     }
+}
+
+QString PlaceSignDialog::scopeConfirmText() const {
+    const arp::CFGSIGNMODEL *model = m_service->config().findSignModel(selectedModel());
+    if (model == nullptr ||
+        (model->BANOBJECT != wf::kSignBanObjectBay && model->BANOBJECT != wf::kSignBanObjectSite)) {
+        return QString();
+    }
+    const QString what = signBlocking(model->BANTYPE) ? tr("闭锁") : tr("提示");
+    return model->BANOBJECT == wf::kSignBanObjectSite
+               ? tr("「%1」作用于全站：挂上后对全站所有设备%2（%3）。确定在「%4」上挂这块牌？")
+                     .arg(model->SIGNNAME.trimmed(), what, signBanDetail(model->BANTYPE),
+                          m_service->equipName(m_equip))
+               : tr("「%1」作用于所属间隔：挂上后对「%4」所在间隔的全部设备%2（%3）。确定挂牌？")
+                     .arg(model->SIGNNAME.trimmed(), what, signBanDetail(model->BANTYPE),
+                          m_service->equipName(m_equip));
 }
 
 bool PlaceSignDialog::place(QString *error) {

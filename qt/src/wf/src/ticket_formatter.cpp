@@ -177,8 +177,7 @@ QString TicketFormatter::formatHtml(const Ticket &ticket, const TicketPrintMeta 
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
         "<style>"
         "body{font-family:sans-serif;font-size:12px;}"
-        ".page{page-break-after:always;margin-bottom:16px;}"
-        ".page:last-child{page-break-after:auto;}"
+        ".page{margin-bottom:16px;}"
         "h2{text-align:center;margin:4px 0 8px 0;}"
         "table{width:100%;border-collapse:collapse;}"
         "th,td{border:1px solid #333;padding:4px 6px;vertical-align:top;}"
@@ -189,8 +188,11 @@ QString TicketFormatter::formatHtml(const Ticket &ticket, const TicketPrintMeta 
 
     for (int p = 0; p < pages.size(); ++p) {
         const TicketPrintPage &page = pages.at(p);
-        html += QStringLiteral("<div class=\"page\"><h2>") + title.toHtmlEscaped() +
-                QStringLiteral("</h2>");
+        // 分页写在除末页外的每一页上：QTextDocument 不认 :last-child，末页后不能多出一张白纸。
+        html += (p + 1 < pages.size()
+                     ? QStringLiteral("<div class=\"page\" style=\"page-break-after:always\"><h2>")
+                     : QStringLiteral("<div class=\"page\"><h2>")) +
+                title.toHtmlEscaped() + QStringLiteral("</h2>");
         html += QStringLiteral("<table class=\"meta\"><tr><td>") + tr("站名：") +
                 meta.stationName.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("间隔：") +
                 meta.bayName.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("编号：") +
@@ -201,7 +203,11 @@ QString TicketFormatter::formatHtml(const Ticket &ticket, const TicketPrintMeta 
                 ticket.head.NAME.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("开始时间：") +
                 formatTime(meta.startTime).toHtmlEscaped() + QStringLiteral("</td><td>") +
                 tr("终了时间：") + formatTime(meta.endTime).toHtmlEscaped() +
-                QStringLiteral("</td></tr></table>");
+                QStringLiteral("</td></tr>");
+        // 标准倒闸票的发令、受令一栏：表里没有这几列，印成空格由值班员手填。
+        html += QStringLiteral("<tr><td>") + tr("发令人：") + QStringLiteral("________</td><td>") +
+                tr("受令人：") + QStringLiteral("________</td><td colspan=\"2\">") +
+                tr("发令时间：") + QStringLiteral("____年__月__日__时__分</td></tr></table>");
 
         html += QStringLiteral("<table><thead><tr><th class=\"center\" style=\"width:8%\">") +
                 tr("顺序") + QStringLiteral("</th><th class=\"center\" style=\"width:10%\">") +
@@ -234,7 +240,9 @@ QString TicketFormatter::formatHtml(const Ticket &ticket, const TicketPrintMeta 
                 meta.operatorName.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("监护人：") +
                 meta.supervisorName.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("值长：") +
                 meta.watchName.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("结果：") +
-                meta.executeResultText.toHtmlEscaped() + QStringLiteral("</td></tr></table></div>");
+                meta.executeResultText.toHtmlEscaped() + QStringLiteral("</td></tr>");
+        html += QStringLiteral("<tr><td colspan=\"4\">") + tr("备注：") +
+                QStringLiteral("____________________________________</td></tr></table></div>");
     }
     html += QStringLiteral("</body></html>");
     return html;

@@ -100,11 +100,15 @@ bool checkStartup(TaskBar *bar, QString *error)
     if (sld->itemCount() <= 0) {
         return failWith(error, QObject::tr("主接线图没有图元"));
     }
+    // 主接线图上只许有提示条里的按钮：通讯中断的「定位」、模拟预演的「恢复实时断面」。
     const QList<QAbstractButton *> buttons = sld->findChildren<QAbstractButton *>();
-    const bool onlyLocate =
-        buttons.isEmpty() ||
-        (buttons.size() == 1 && buttons.first()->objectName() == QLatin1String("sld.locate"));
-    if (!onlyLocate || !sld->findChildren<QMenuBar *>().isEmpty()) {
+    bool onlyNoticeButtons = true;
+    for (int i = 0; i < buttons.size(); ++i) {
+        const QString name = buttons.at(i)->objectName();
+        onlyNoticeButtons = onlyNoticeButtons && (name == QLatin1String("sld.locate") ||
+                                                  name == QLatin1String("sld.simulationExit"));
+    }
+    if (!onlyNoticeButtons || !sld->findChildren<QMenuBar *>().isEmpty()) {
         return failWith(error, QObject::tr("主接线图窗口里有按钮或菜单"));
     }
     const QList<QDialog *> dialogs = bar->findChildren<QDialog *>();

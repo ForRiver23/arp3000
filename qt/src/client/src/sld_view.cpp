@@ -11,6 +11,8 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
+#include "arp/ui/widgets.h"
+#include "arp/wf/wf_convention.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -94,7 +96,13 @@ SldView::SldView(QWidget *parent)
       m_panning(false),
       m_panMoved(false),
       m_zoomed(false),
-      m_simulationBar(new QLabel(this)),
+      m_simulationBar(nullptr),
+      m_simulationTitle(nullptr),
+      m_simulationCountdown(nullptr),
+      m_simulationExit(nullptr),
+      m_simulationTimer(new QTimer(this)),
+      m_simDeadline(0),
+      m_siteSignBar(new QLabel(this)),
       m_simulating(false) {
     setObjectName(QStringLiteral("sld.view"));
     connect(m_scene, &arp::canvas::WiringScene::elementSelectionChanged, this,
@@ -108,7 +116,7 @@ SldView::SldView(QWidget *parent)
     m_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     // 画面四周留出的空白也是黑色（sld-style 第 1 节：居中留黑边）。
-    m_view->setBackgroundBrush(QBrush(QColor(0, 0, 0)));
+    m_view->setBackgroundBrush(QBrush(arp::ui::SymbolColors::runtimeBackground()));
     m_view->setFrameShape(QFrame::NoFrame);
     m_scene->setRuntimeLook(true);
 
@@ -117,8 +125,8 @@ SldView::SldView(QWidget *parent)
     m_offline->setAlignment(Qt::AlignCenter);
     m_offline->setAutoFillBackground(true);
     QPalette offlinePalette = m_offline->palette();
-    offlinePalette.setColor(QPalette::Window, QColor(200, 0, 0));
-    offlinePalette.setColor(QPalette::WindowText, QColor(255, 255, 255));
+    offlinePalette.setColor(QPalette::Window, arp::ui::SymbolColors::linkLost());
+    offlinePalette.setColor(QPalette::WindowText, arp::ui::SymbolColors::linkLostText());
     m_offline->setPalette(offlinePalette);
     QFont offlineFont = m_offline->font();
     offlineFont.setPointSize(16);
@@ -151,29 +159,30 @@ SldView::SldView(QWidget *parent)
     m_frameTimer->setInterval(250);
     connect(m_frameTimer, &QTimer::timeout, this, [this]() { onFrameTick(); });
 
-    // 模拟预演态：画面顶部醒目的紫底白字粗体一条（sld-runtime 第 8.4 节），与合红分绿、检修黄、
-    // 通讯中断白、断链红都分得开；只在预演期间显示。
-    m_simulationBar->setObjectName(QStringLiteral("sld.simulation"));
-    m_simulationBar->setAlignment(Qt::AlignCenter);
-    m_simulationBar->setWordWrap(true);
-    m_simulationBar->setAutoFillBackground(true);
-    QPalette simulationPalette = m_simulationBar->palette();
-    simulationPalette.setColor(QPalette::Window, arp::ui::SymbolColors::simulationBar());
-    simulationPalette.setColor(QPalette::WindowText, arp::ui::SymbolColors::simulationText());
-    m_simulationBar->setPalette(simulationPalette);
-    QFont simulationFont = m_simulationBar->font();
-    simulationFont.setPointSize(16);
-    simulationFont.setBold(true);
-    m_simulationBar->setFont(simulationFont);
-    m_simulationBar->setContentsMargins(0, 4, 0, 4);
-    m_simulationBar->hide();
+    buildSimulationBar();
+
+    // 全站作用的标示牌（CFGSIGNMODEL.BANOBJECT 全站）：只挂在一台设备上，却闭锁全站，画面顶部
+    // 一条安全红底白字提示（sld-runtime 第 8.3 节）。
+    m_siteSignBar->setObjectName(QStringLiteral("sld.siteSigns"));
+    m_siteSignBar->setAlignment(Qt::AlignCenter);
+    m_siteSignBar->setWordWrap(true);
+    m_siteSignBar->setAutoFillBackground(true);
+    QPalette sitePalette = m_siteSignBar->palette();
+    sitePalette.setColor(QPalette::Window, arp::ui::SymbolColors::signBan());
+    sitePalette.setColor(QPalette::WindowText, arp::ui::SymbolColors::signBanText());
+    m_siteSignBar->setPalette(sitePalette);
+    QFont siteFont = m_siteSignBar->font();
+    siteFont.setBold(true);
+    m_siteSignBar->setFont(siteFont);
+    m_siteSignBar->setContentsMargins(gap * 2, gap, gap * 2, gap);
+    m_siteSignBar->hide();
 
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-    layout->addWidget(m_simulationBar);
     layout->addWidget(m_offline);
     layout->addWidget(m_interruptBar);
+    layout->addWidget(m_siteSignBar);
     layout->addWidget(m_view, 1);
     layout->addWidget(m_emptyNotice, 1);
 
@@ -183,8 +192,8 @@ SldView::SldView(QWidget *parent)
     m_emptyNotice->setWordWrap(true);
     m_emptyNotice->setAutoFillBackground(true);
     QPalette emptyPalette = m_emptyNotice->palette();
-    emptyPalette.setColor(QPalette::Window, QColor(0, 0, 0));
-    emptyPalette.setColor(QPalette::WindowText, QColor(220, 220, 220));
+    emptyPalette.setColor(QPalette::Window, arp::ui::SymbolColors::runtimeBackground());
+    emptyPalette.setColor(QPalette::WindowText, arp::ui::SymbolColors::runtimeNoticeText());
     m_emptyNotice->setPalette(emptyPalette);
     QFont emptyFont = m_emptyNotice->font();
     emptyFont.setPointSize(16);
@@ -205,6 +214,86 @@ SldView::SldView(QWidget *parent)
     m_cardTimer->setInterval(kCardRefreshMs);
     connect(m_cardTimer, &QTimer::timeout, this, [this]() { refreshCard(); });
     loadSampleStation();
+}
+
+/* 模拟预演态提示条（sld-runtime 第 8.4 节）：浮在画面区顶部（不占布局，进出预演整图不跳），紫底
+ * 白字粗体，与合红分绿、检修黄、通讯中断白、断链红都分得开；左边标题，中间倒计时，右边
+ * 「恢复实时断面」。只在预演期间显示。 */
+void SldView::buildSimulationBar() {
+    const int gap = arp::ui::Metrics::gap();
+    m_simulationBar = new QWidget(m_view);
+    m_simulationBar->setObjectName(QStringLiteral("sld.simulation"));
+    m_simulationBar->setAutoFillBackground(true);
+    QPalette palette = m_simulationBar->palette();
+    palette.setColor(QPalette::Window, arp::ui::SymbolColors::simulationBar());
+    palette.setColor(QPalette::WindowText, arp::ui::SymbolColors::simulationText());
+    m_simulationBar->setPalette(palette);
+    m_simulationTitle = new QLabel(m_simulationBar);
+    m_simulationTitle->setObjectName(QStringLiteral("sld.simulationTitle"));
+    m_simulationTitle->setWordWrap(true);
+    QFont titleFont = m_simulationTitle->font();
+    titleFont.setPointSize(16);
+    titleFont.setBold(true);
+    m_simulationTitle->setFont(titleFont);
+    m_simulationCountdown = new QLabel(m_simulationBar);
+    m_simulationCountdown->setObjectName(QStringLiteral("sld.simulationCountdown"));
+    QFont countFont = m_simulationCountdown->font();
+    countFont.setBold(true);
+    m_simulationCountdown->setFont(countFont);
+    m_simulationExit = new arp::ui::CommandButton(tr("恢复实时断面"), arp::ui::CommandRole::Primary,
+                                                  m_simulationBar);
+    m_simulationExit->setObjectName(QStringLiteral("sld.simulationExit"));
+    m_simulationExit->setAutoDefault(false);
+    m_simulationExit->setToolTip(tr("结束模拟预演，主接线图马上按实时断面显示"));
+    QHBoxLayout *row = new QHBoxLayout(m_simulationBar);
+    row->setContentsMargins(gap * 3, gap, gap * 3, gap);
+    row->setSpacing(gap * 3);
+    row->addWidget(m_simulationTitle, 1);
+    row->addWidget(m_simulationCountdown);
+    row->addWidget(m_simulationExit);
+    m_simulationBar->hide();
+    m_simulationTimer->setInterval(1000);
+    connect(m_simulationTimer, &QTimer::timeout, this, [this]() { updateSimulationCountdown(); });
+    connect(m_simulationExit, &QPushButton::clicked, this, [this]() {
+        emit simulationExitRequested();
+        // 没有操作票窗口接（自检、单独用视图）时自己恢复。
+        if (m_simulating) {
+            endSimulation();
+        }
+    });
+}
+
+void SldView::placeSimulationBar() {
+    if (m_simulationBar == nullptr) {
+        return;
+    }
+    const int height = m_simulationBar->heightForWidth(m_view->width());
+    m_simulationBar->setGeometry(0, 0, m_view->width(),
+                                 qMax(height, m_simulationBar->sizeHint().height()));
+    m_simulationBar->raise();
+}
+
+void SldView::updateSimulationCountdown() {
+    if (!m_simulating) {
+        m_simulationTimer->stop();
+        m_simulationCountdown->clear();
+        return;
+    }
+    QString text;
+    if (m_simDeadline < 0) {
+        text = tr("保持到手动恢复");
+        m_simulationTimer->stop();
+    } else if (m_simDeadline == 0) {
+        text = m_simResult.isEmpty() ? tr("预演进行中…") : QString();
+    } else {
+        const qint64 left = m_simDeadline - QDateTime::currentMSecsSinceEpoch();
+        const qint64 seconds = qMax<qint64>(0, (left + 999) / 1000);
+        text = tr("%1 秒后恢复实时").arg(seconds);
+    }
+    m_simulationCountdown->setText(m_simResult.isEmpty() || text.isEmpty()
+                                       ? m_simResult + text
+                                       : tr("%1 · %2").arg(m_simResult, text));
+    placeSimulationBar();
 }
 
 void SldView::loadSampleStation()
@@ -351,9 +440,30 @@ QString SldView::locateNextInterrupted() {
 }
 
 QString SldView::locatePoint(bool digital, qint64 pointId) {
-    const QStringList elements =
+    QStringList elements =
         m_refresher != nullptr ? m_refresher->elementsOfPoint(digital, pointId) : QStringList();
+    // 没接刷新器（自检、刚换画面）时按画面的绑定找。
+    const arp::canvas::PointTableKind kind =
+        digital ? arp::canvas::PointTableKind::RtDigital : arp::canvas::PointTableKind::RtAnalog;
+    const QList<arp::canvas::CanvasElement> &all = m_document.sceneData().elements();
+    for (int i = 0; elements.isEmpty() && i < all.size(); ++i) {
+        const arp::canvas::PointBinding *binding =
+            m_document.sceneData().bindingForElement(all.at(i).id);
+        if (binding != nullptr && binding->tableKind == kind && binding->signalId == pointId) {
+            elements << all.at(i).id;
+        }
+    }
     return elements.isEmpty() ? QString() : frameElement(elements.first());
+}
+
+QString SldView::locateEquip(qint64 EQUIPID) {
+    const QList<arp::canvas::CanvasElement> &all = m_document.sceneData().elements();
+    for (int i = 0; EQUIPID > 0 && i < all.size(); ++i) {
+        if (equipOfElement(all.at(i).id) == EQUIPID) {
+            return frameElement(all.at(i).id);
+        }
+    }
+    return QString();
 }
 
 QString SldView::frameElement(const QString &id) {
@@ -504,16 +614,24 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
     const int state = manualStateOf(elementId);
     QMenu *menu = new QMenu(parent);
     menu->setObjectName(QStringLiteral("sld.manualMenu"));
-    if (!m_manualAllowed) {
+    // 模拟预演态：图上画的是模拟位置，不许按它人工置数、封锁（菜单项全部置灰，写明原因）。
+    const bool usable = m_manualAllowed && !m_simulating;
+    if (m_simulating) {
+        QAction *hint = menu->addAction(simulationBlockedText());
+        hint->setObjectName(QStringLiteral("sld.simulationHint"));
+        hint->setEnabled(false);
+        menu->addSeparator();
+    } else if (!m_manualAllowed) {
         QAction *hint = menu->addAction(tr("人工置数、封锁要先用值班员或维护用户登录"));
         hint->setEnabled(false);
         menu->addSeparator();
     }
-    const auto add = [this, menu, elementId](const QString &text, const char *name, int action,
-                                             double value, bool enabled) -> QAction * {
+    const auto add = [this, menu, elementId, usable](const QString &text, const char *name,
+                                                     int action, double value,
+                                                     bool enabled) -> QAction * {
         QAction *item = menu->addAction(text);
         item->setObjectName(QLatin1String(name));
-        item->setEnabled(enabled && m_manualAllowed);
+        item->setEnabled(enabled && usable);
         connect(item, &QAction::triggered, this, [this, elementId, action, value]() {
             emit manualRequested(elementId, action, value);
         });
@@ -525,7 +643,7 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
     }
     QAction *set = menu->addAction(tr("人工置数…"));
     set->setObjectName(QStringLiteral("manual.set"));
-    set->setEnabled(state != 2 && m_manualAllowed);
+    set->setEnabled(state != 2 && usable);
     connect(set, &QAction::triggered, this, [this, elementId, analog]() {
         bool ok = false;
         double value = 0.0;
@@ -800,6 +918,7 @@ bool SldView::offlineNoticeVisible() const
 void SldView::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
+    placeSimulationBar();
     // 放大看局部时改窗口大小不复位；否则整图跟着铺满。
     if (!m_zoomed) {
         fitDiagram();
@@ -828,6 +947,7 @@ void SldView::fitDiagram()
     if (props.customScale) {
         m_view->setTransform(QTransform::fromScale(props.scaleX / 100.0, props.scaleY / 100.0));
         m_view->centerOn(bounds.center());
+        m_scene->setSignBadgeViewScale(m_view->transform().m11());
         return;
     }
     const QRect port = m_view->viewport()->rect();
@@ -842,6 +962,8 @@ void SldView::fitDiagram()
     } else {
         m_view->fitInView(bounds, Qt::KeepAspectRatio);
     }
+    // 挂牌角标按视图缩放比保底字号（sld-runtime 第 8.3 节）。
+    m_scene->setSignBadgeViewScale(m_view->transform().m11());
 }
 
 const double SldView::kMaxZoom = 8.0;
@@ -888,6 +1010,7 @@ void SldView::zoomAt(const QPoint &viewPos, double steps)
     const QPointF center = m_view->mapToScene(m_view->viewport()->rect().center());
     m_view->centerOn(center + (anchor - moved));
     m_zoomed = true;
+    m_scene->setSignBadgeViewScale(m_view->transform().m11());
 }
 
 void SldView::showWholeDiagram()
@@ -918,6 +1041,7 @@ void SldView::applyDisplayState(const arp::canvas::DisplayState &state)
 void SldView::setEquipSigns(const QHash<qint64, QList<arp::canvas::ElementSignInfo> > &signs) {
     m_signs = signs;
     applySignBadges();
+    updateSiteSignBar();
     if (m_card->isVisible()) {
         refreshCard();
     }
@@ -931,6 +1055,33 @@ void SldView::applySignBadges() {
                                  equip > 0 ? arp::canvas::signBadgesOf(m_signs.value(equip))
                                            : QList<arp::canvas::SignBadge>());
     }
+}
+
+void SldView::updateSiteSignBar() {
+    QStringList parts;
+    for (QHash<qint64, QList<arp::canvas::ElementSignInfo> >::const_iterator it =
+             m_signs.constBegin();
+         it != m_signs.constEnd(); ++it) {
+        for (int i = 0; i < it.value().size(); ++i) {
+            const arp::canvas::ElementSignInfo &sign = it.value().at(i);
+            if (sign.BANOBJECT == wf::kSignBanObjectSite) {
+                parts << tr("「%1」（%2，%3）")
+                             .arg(sign.SIGNNAME, sign.shortText,
+                                  sign.CREATEPERSON.trimmed().isEmpty() ? tr("未记名")
+                                                                        : sign.CREATEPERSON);
+            }
+        }
+    }
+    parts.sort();
+    m_siteSignBar->setText(parts.isEmpty() ? QString()
+                                           : tr("全站挂牌 %1 块：%2，全站设备按牌闭锁")
+                                                 .arg(parts.size())
+                                                 .arg(parts.join(QStringLiteral("、"))));
+    m_siteSignBar->setVisible(!parts.isEmpty());
+}
+
+QString SldView::siteSignNoticeText() const {
+    return m_siteSignBar->isHidden() ? QString() : m_siteSignBar->text();
 }
 
 QList<arp::canvas::SignBadge> SldView::signBadgesOf(const QString &elementId) const {
@@ -959,9 +1110,33 @@ void SldView::beginSimulation(const QString &title) {
         endSimulation();
     }
     m_simulating = true;
-    m_simulationBar->setText(title.isEmpty() ? tr("模拟预演态（未下发真实遥控）")
-                                             : tr("模拟预演态（未下发真实遥控）：%1").arg(title));
+    m_simResult.clear();
+    m_simulationTitle->setText(title.isEmpty() ? tr("模拟预演态（未下发真实遥控）")
+                                               : tr("模拟预演态（未下发真实遥控）：%1").arg(title));
+    m_simDeadline = 0;
+    updateSimulationCountdown();
     m_simulationBar->show();
+    placeSimulationBar();
+    hideCard();
+}
+
+void SldView::setSimulationHold(int holdMs, const QString &result) {
+    if (!m_simulating) {
+        return;
+    }
+    m_simResult = result;
+    m_simDeadline =
+        holdMs > 0 ? QDateTime::currentMSecsSinceEpoch() + holdMs : (holdMs < 0 ? -1 : 0);
+    updateSimulationCountdown();
+    if (m_simDeadline > 0) {
+        m_simulationTimer->start();
+    }
+}
+
+QString SldView::simulationBlockedText() { return tr("模拟预演态，先恢复实时断面"); }
+
+QString SldView::simulationCountdownText() const {
+    return m_simulating ? m_simulationCountdown->text() : QString();
 }
 
 void SldView::setSimulatedPosition(qint64 YXSIGNALID, bool closed) {
@@ -1012,8 +1187,12 @@ void SldView::endSimulation() {
         return;
     }
     m_simulating = false;
+    m_simulationTimer->stop();
+    m_simDeadline = 0;
+    m_simResult.clear();
     m_simulationBar->hide();
-    m_simulationBar->clear();
+    m_simulationTitle->clear();
+    m_simulationCountdown->clear();
     for (QHash<QString, arp::canvas::DisplayState>::const_iterator it = m_simSaved.constBegin();
          it != m_simSaved.constEnd(); ++it) {
         m_scene->applyDisplayState(it.value());
@@ -1031,7 +1210,7 @@ void SldView::endSimulation() {
 }
 
 QString SldView::simulationNoticeText() const {
-    return m_simulating && !m_simulationBar->isHidden() ? m_simulationBar->text() : QString();
+    return m_simulating && !m_simulationBar->isHidden() ? m_simulationTitle->text() : QString();
 }
 
 arp::canvas::DisplayState SldView::shownStateOf(const QString &elementId) const {

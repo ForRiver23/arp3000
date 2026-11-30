@@ -42,9 +42,39 @@ AnalogTextFormat analogTextFormatOf(const ShapeStyle &style) {
     return format;
 }
 
+bool analogFormatIsBcd(const QString &format) {
+    return format.trimmed().compare(QLatin1String("BCD"), Qt::CaseInsensitive) == 0;
+}
+
+bool decodeBcd8421(double raw, qint64 *value) {
+    // 15 位十进制已到 double 能精确表示的整数的边上，再长的不认。
+    if (!(raw >= 0.0) || raw > 1.0e15 || std::fabs(raw - std::floor(raw + 0.5)) > 1e-6) {
+        return false;
+    }
+    quint64 code = static_cast<quint64>(std::floor(raw + 0.5));
+    qint64 decoded = 0;
+    qint64 place = 1;
+    for (int digit = 0; digit < 15 && code != 0; ++digit) {
+        const quint64 nibble = code & 0xFu;
+        if (nibble > 9u) {
+            return false;
+        }
+        decoded += static_cast<qint64>(nibble) * place;
+        place *= 10;
+        code >>= 4;
+    }
+    if (code != 0) {
+        return false;
+    }
+    *value = decoded;
+    return true;
+}
+
+QString bcdErrorText() { return QStringLiteral("Err"); }
+
 bool analogFormatValid(const QString &format) {
     const QString text = format.trimmed();
-    if (text.isEmpty()) {
+    if (text.isEmpty() || analogFormatIsBcd(text)) {
         return true;
     }
     if (text.count(QLatin1Char('.')) > 1) {
@@ -61,6 +91,9 @@ bool analogFormatValid(const QString &format) {
 
 int analogFormatDecimals(const QString &format) {
     const QString text = format.trimmed();
+    if (analogFormatIsBcd(text)) {
+        return 0;
+    }
     if (text.isEmpty() || !analogFormatValid(text)) {
         return kDefaultDecimals;
     }
@@ -78,6 +111,12 @@ int analogFormatDecimals(const QString &format) {
 QString formatAnalogText(double value, const AnalogTextFormat &format) {
     if (!format.showValue) {
         return format.prefix + format.suffix;
+    }
+    if (analogFormatIsBcd(format.format)) {
+        qint64 decoded = 0;
+        return format.prefix +
+               (decodeBcd8421(value, &decoded) ? QString::number(decoded) : bcdErrorText()) +
+               format.suffix;
     }
     const int decimals = analogFormatDecimals(format.format);
     QString digits = QString::number(std::fabs(value), 'f', decimals);

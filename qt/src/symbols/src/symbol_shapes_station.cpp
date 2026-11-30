@@ -50,22 +50,18 @@ void paintFuse(ShapeContext &ctx)
     ctx.rect(40, 30, 20, 40, ink, 1.1);
 }
 
-// 负荷开关：同隔离开关的上下引线与绕支点转动的刀片，固定触头处是一个小圆（灭弧触头，GB/T 4728
-// 负荷开关的限定符号），与隔离开关的横杠一眼分开。合位刀片竖直顶到小圆，分位斜开约 30°。
-// 刀片取位置色（合红、分绿、不定品红）。
+// 负荷开关：同隔离开关的上下引线与绕支点转动的刀片，固定触头处是一个圆（灭弧触头，GB/T 4728
+// 负荷开关的限定符号），半径 8：运行尺寸（约 0.5 倍）下也和隔离开关的横杠一眼分开。合位刀片竖直
+// 顶到圆的下沿，分位斜开约 30°，刀片不穿进圆和支点圆。刀片取位置色（合红、分绿、不定品红），
+// 线宽同隔离开关的刀片。
 void paintLoadSwitch(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    const QColor pos = ctx.position();
-    ctx.line(50, 0, 50, 29, ink);
-    ctx.circle(50, 34, 5, ink);
+    ctx.line(50, 0, 50, 26, ink);
+    ctx.circle(50, 34, 8, ink);
     ctx.line(50, 75, 50, 100, ink);
     ctx.circle(50, 72, 3, ink);
-    if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 72, 68, 44, pos, 1.2);
-    } else {
-        ctx.line(50, 72, 50, 39, pos, 1.2);
-    }
+    paintBlade(ctx, 72, 3, 42, 67, 44);
 }
 
 // 双分裂变压器：上面一个高压绕组圈，下面左右两个分开的低压分裂绕组圈（两圈互不相交，表示
@@ -164,37 +160,32 @@ void paintWaveTrap(ShapeContext &ctx)
     ctx.line(18, 54, 38, 54, ink, 1.3);
 }
 
-// SVC 静止无功补偿器（TCR + FC 的单线画法）：同 SVG 的变流器方框风格（无对角线），框里上下两根
-// 汇流线之间并两支：左支是双向晶闸管（两个相反的实心三角）串电抗线圈（晶闸管控制电抗器），右支是
-// 固定电容器（两道极板）。
+// SVC 静止无功补偿器：同 SVG 的变流器方框风格（无对角线），框里只画两个大符号（运行尺寸约 0.5 倍
+// 下也认得出）：左支可调电抗（三个右凸的线圈，一支斜箭头穿过表示晶闸管调节），右支固定电容器
+// （两道粗极板）；上下两根汇流线把两支并在一起接到引线。
 void paintSvc(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
     ctx.line(50, 0, 50, 22, ink);
     ctx.rect(22, 22, 56, 56, ink, 1.1);
     ctx.line(50, 78, 50, 100, ink);
-    ctx.line(50, 22, 50, 29, ink);
-    ctx.line(38, 29, 62, 29, ink);
-    ctx.line(50, 71, 50, 78, ink);
-    ctx.line(38, 71, 62, 71, ink);
-    // 左支：双向晶闸管，上下两道横杠夹两个相反的三角。
-    ctx.line(38, 29, 38, 33, ink);
-    ctx.line(31, 33, 45, 33, ink);
-    fillPolygon(ctx, QVector<QPointF>() << QPointF(31, 34) << QPointF(38, 34) << QPointF(34.5, 44),
-                ink);
-    fillPolygon(ctx, QVector<QPointF>() << QPointF(38, 44) << QPointF(45, 44) << QPointF(41.5, 34),
-                ink);
-    ctx.line(31, 45, 45, 45, ink);
-    ctx.line(38, 45, 38, 49, ink);
+    ctx.line(50, 22, 50, 30, ink);
+    ctx.line(36, 30, 64, 30, ink);
+    ctx.line(50, 70, 50, 78, ink);
+    ctx.line(36, 70, 64, 70, ink);
+    // 左支：可调电抗。
+    ctx.line(36, 30, 36, 35, ink);
     for (int i = 0; i < 3; ++i) {
-        ctx.arc(38, 52.5 + 6.0 * i, 3, 90, -180, ink);
+        ctx.arc(36, 40 + 10.0 * i, 5, 90, -180, ink);
     }
-    ctx.line(38, 67.5, 38, 71, ink);
+    ctx.line(36, 65, 36, 70, ink);
+    ctx.line(27, 63, 45, 39, ink, 0.9);
+    arrowHead(ctx, 47.4, 35.8, 0.6, -0.8, ink);
     // 右支：电容器。
-    ctx.line(62, 29, 62, 46, ink);
-    ctx.line(54, 46, 70, 46, ink, 1.3);
-    ctx.line(54, 54, 70, 54, ink, 1.3);
-    ctx.line(62, 54, 62, 71, ink);
+    ctx.line(64, 30, 64, 45, ink);
+    ctx.line(55, 45, 73, 45, ink, 1.5);
+    ctx.line(55, 55, 73, 55, ink, 1.5);
+    ctx.line(64, 55, 64, 70, ink);
 }
 
 // 充电机（整流，交流变直流）：变流器方框，左上交流（正弦）、右下直流，中间一支单向箭头指向直流。
@@ -208,17 +199,18 @@ void paintCharger(ShapeContext &ctx)
     arrowHead(ctx, 60, 60, 0.707, 0.707, ink);
 }
 
-// 储能变流器 PCS（交直流双向变换）：同充电机的方框和交直流标记，中间换成双向箭头，与只能
-// 直流变交流的光伏逆变器（左上直流、右下交流）一眼分开。
+// 储能变流器 PCS（交直流双向变换）：同充电机的方框和交直流标记，中间换成两支反向平行的箭头（一支
+// 交流到直流、一支直流到交流），运行尺寸下和只有一支箭头的充电机、光伏逆变器（16）一眼分开。
 void paintPcs(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
     converterBox(ctx, ink);
     sineWave(ctx, 26, 31, 15, 4, ink);
     dcMark(ctx, 58, 66, 15, ink);
-    ctx.line(44, 44, 56, 56, ink);
-    arrowHead(ctx, 60, 60, 0.707, 0.707, ink);
-    arrowHead(ctx, 40, 40, -0.707, -0.707, ink);
+    ctx.line(41, 33, 58, 50, ink, 1.2);
+    arrowHead(ctx, 63, 55, 0.707, 0.707, ink);
+    ctx.line(59, 67, 42, 50, ink, 1.2);
+    arrowHead(ctx, 37, 45, -0.707, -0.707, ink);
 }
 
 // 蓄电池组：两节电池（长极板为正、短而粗的为负），节间虚线表示多节串联，旁边标正负号。

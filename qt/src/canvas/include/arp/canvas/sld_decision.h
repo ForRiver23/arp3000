@@ -69,6 +69,9 @@ struct ARP_CANVAS_EXPORT DisplayState {
     bool hasAux;
     double auxValue;
     QString auxText;
+    /* 表盘、棒图按正负两向画（量程 -满量程～+满量程）：主测点配了小于 0 的下限（RTANALOG 的告警
+     * 下限，运行目录装入）时为真，如光伏站夜间倒送的有功。 */
+    bool bidirectional;
     /* 信号表格（用户 2026-11-23）：每个关联行一项，次序同表格的行。遥测是按显示格式写好的值
      * （没数据 --、不可信 ***），遥信是状态字；rowLamps 是遥信灯（table_painter.h 的
      * TableLamp）。 */

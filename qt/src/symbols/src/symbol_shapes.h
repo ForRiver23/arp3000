@@ -30,6 +30,10 @@ void paintWinding(ShapeContext &ctx, qreal cx, qreal cy, qreal size, int connect
 void earthSymbol(ShapeContext &ctx, qreal y);
 void fillPolygon(ShapeContext &ctx, const QVector<QPointF> &points, const QColor &color);
 void sineWave(ShapeContext &ctx, qreal x0, qreal y, qreal width, qreal amp, const QColor &color);
+// 刀闸类的动触刀（隔离开关、接地刀闸、负荷开关共用）：支点圆心 (50, pivotY)、半径 pivotR，刀片从
+// 圆的边上起；合位竖直到 tipY，分位到 (openX, openY)。取位置色，线宽是引线的 1.6 倍。
+void paintBlade(ShapeContext &ctx, qreal pivotY, qreal pivotR, qreal tipY, qreal openX,
+                qreal openY);
 // 曲线统计与二次目录项。光字牌通讯中断时边框画白（look.interrupted）。
 void paintCurveShape(ShapeContext &ctx, SymbolKind kind);
 void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);

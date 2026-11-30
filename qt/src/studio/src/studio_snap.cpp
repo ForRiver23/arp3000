@@ -197,11 +197,23 @@ int runStudioLayoutCheck(const QSize &size) {
         return 1;
     }
     QStringList problems = auditWindowPages(window, size);
-    // 属性窗也查：文字放得下、不超出屏幕。
+    // 属性窗也查：文字放得下、不超出屏幕。LayoutAudit 跳过看不见的控件，所以每个页签切过去
+    // 排好版再查一遍（颜色决策、背景决策页不在当前页签时从来没被查过）。
     visitSampleDialogs(window, [&](const QString &name, QDialog *dialog) {
-        const QStringList found = ui::LayoutAudit::findProblems(dialog, logicalSize(size));
-        for (int k = 0; k < found.size(); ++k) {
-            problems.append(QStringLiteral("［%1 属性窗］%2").arg(name, found.at(k)));
+        QTabWidget *pages = dialog->findChild<QTabWidget *>(QStringLiteral("element.tabs"));
+        const int count = pages != nullptr ? pages->count() : 1;
+        for (int i = 0; i < count; ++i) {
+            if (pages != nullptr) {
+                pages->setCurrentIndex(i);
+                settle();
+            }
+            const QString where =
+                pages != nullptr ? QStringLiteral("%1 属性窗「%2」页").arg(name, pages->tabText(i))
+                                 : QStringLiteral("%1 属性窗").arg(name);
+            const QStringList found = ui::LayoutAudit::findProblems(dialog, logicalSize(size));
+            for (int k = 0; k < found.size(); ++k) {
+                problems.append(QStringLiteral("［%1］%2").arg(where, found.at(k)));
+            }
         }
     });
     closeWindow(window);

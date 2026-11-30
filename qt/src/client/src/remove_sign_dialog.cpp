@@ -15,7 +15,6 @@
 #include "arp/wf/wf_convention.h"
 
 #include <QFormLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -40,11 +39,11 @@ RemoveSignDialog::RemoveSignDialog(WfService *service, qint64 EQUIPID, QWidget *
       m_remaining(0),
       m_count(nullptr),
       m_table(nullptr),
-      m_proxyBox(nullptr),
       m_proxyHint(nullptr),
       m_people(nullptr),
       m_status(nullptr),
-      m_remove(nullptr) {
+      m_remove(nullptr),
+      m_close(nullptr) {
     setObjectName(QStringLiteral("sign.remove"));
     setWindowTitle(tr("摘牌"));
     setWindowModality(Qt::WindowModal);
@@ -69,16 +68,17 @@ void RemoveSignDialog::build() {
     head->addRow(tr("在挂："), m_count);
     root->addLayout(head);
 
-    m_table = new QTableWidget(0, 4, this);
+    // 编号是 HISSIGNDATA.ID：同一分钟挂的同名牌靠它分开（表里没有备注列）。
+    m_table = new QTableWidget(0, 5, this);
     m_table->setObjectName(QStringLiteral("sign.remove.signs"));
     m_table->setHorizontalHeaderLabels(QStringList() << tr("标示牌") << tr("闭锁") << tr("挂牌人")
-                                                     << tr("挂牌时间"));
+                                                     << tr("挂牌时间") << tr("编号"));
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->verticalHeader()->hide();
     m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int c = 1; c < 4; ++c) {
+    for (int c = 1; c < 5; ++c) {
         m_table->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     }
     connect(m_table, &QTableWidget::itemSelectionChanged, this, [this]() { refreshActions(); });
@@ -86,17 +86,16 @@ void RemoveSignDialog::build() {
     m_table->setMinimumHeight(metrics.height() * 7);
     root->addWidget(m_table, 1);
 
-    // 代摘确认：选中的牌不是本人挂的才展开。
-    m_proxyBox = new QGroupBox(tr("代摘确认"), this);
-    m_proxyBox->setObjectName(QStringLiteral("sign.remove.proxy"));
-    QVBoxLayout *proxy = new QVBoxLayout(m_proxyBox);
-    m_proxyHint = new ui::WrapLabel(QString(), m_proxyBox);
+    // 摘牌确认：一层分组框，始终在（用不到的行置灰），选不同的牌时对话框高度不跳。说明留足三行。
+    m_proxyHint = new ui::WrapLabel(QString(), this);
     m_proxyHint->setObjectName(QStringLiteral("sign.remove.proxyHint"));
-    proxy->addWidget(m_proxyHint);
-    m_people = new DutyPeopleBox(m_service->session(), m_service->directory(), false, m_proxyBox);
-    m_people->setTitle(tr("摘牌人与监护人（值长）"));
-    proxy->addWidget(m_people);
-    root->addWidget(m_proxyBox);
+    m_proxyHint->setMinimumHeight(metrics.lineSpacing() * 3);
+    root->addWidget(m_proxyHint);
+    m_people = new DutyPeopleBox(m_service->session(), m_service->directory(), false, this);
+    m_people->setObjectName(QStringLiteral("sign.remove.proxy"));
+    m_people->setTitle(tr("摘牌确认"));
+    m_people->setOperatorTitle(tr("摘牌人"));
+    root->addWidget(m_people);
 
     m_status = new ui::StatusLabel(QString(), this);
     m_status->setObjectName(QStringLiteral("sign.remove.status"));
@@ -106,17 +105,26 @@ void RemoveSignDialog::build() {
     buttons->addStretch(1);
     m_remove = new ui::CommandButton(tr("摘牌"), ui::CommandRole::Primary, this);
     m_remove->setObjectName(QStringLiteral("sign.remove.ok"));
-    QPushButton *close = new ui::CommandButton(tr("关闭"), ui::CommandRole::Cancel, this);
-    close->setObjectName(QStringLiteral("sign.remove.close"));
+    m_close = new ui::CommandButton(tr("关闭"), ui::CommandRole::Cancel, this);
+    m_close->setObjectName(QStringLiteral("sign.remove.close"));
+    // 缺省按钮是「关闭」：焦点在表格上按回车不会把选中的牌摘掉。
+    m_remove->setAutoDefault(false);
+    m_remove->setDefault(false);
+    m_close->setAutoDefault(true);
+    m_close->setDefault(true);
     buttons->addWidget(m_remove);
-    buttons->addWidget(close);
+    buttons->addWidget(m_close);
     root->addLayout(buttons);
     connect(m_remove, &QPushButton::clicked, this, [this]() {
+        const QString text = confirmText();
+        if (text.isEmpty() || !ui::Notice::confirmAction(this, tr("摘牌"), text, tr("摘牌"))) {
+            return;
+        }
         QString error;
         removeSelected(&error);
     });
-    connect(close, &QPushButton::clicked, this, &QDialog::reject);
-    resize(qMax(sizeHint().width(), metrics.averageCharWidth() * 72), sizeHint().height());
+    connect(m_close, &QPushButton::clicked, this, &QDialog::reject);
+    resize(qMax(sizeHint().width(), metrics.averageCharWidth() * 80), sizeHint().height());
 }
 
 /* 从库里重读这个设备的在挂牌（别的操作员站可能刚摘过），保持原来选中的那一块。 */
@@ -144,10 +152,13 @@ void RemoveSignDialog::reload() {
         m_table->setItem(i, 1, banItem);
         m_table->setItem(i, 2, new QTableWidgetItem(sign.CREATEPERSON));
         m_table->setItem(i, 3, new QTableWidgetItem(signTimeText(sign.CREATETIME)));
+        m_table->setItem(i, 4, new QTableWidgetItem(QString::number(sign.ID)));
     }
     m_count->setText(m_signs.isEmpty() ? tr("无在挂牌") : tr("%1 块").arg(m_signs.size()));
-    if (!m_signs.isEmpty() && !selectSign(keep)) {
-        m_table->selectRow(0);
+    // 不替值班员选行：打开时、摘完一块后都要自己点中下一块（防连按回车逐块摘光）。
+    if (!selectSign(keep)) {
+        m_table->clearSelection();
+        m_table->setCurrentCell(-1, -1);
     }
     refreshActions();
 }
@@ -188,6 +199,37 @@ bool RemoveSignDialog::needsSupervisor() const {
     return !creator.isEmpty() && creator != session->userName();
 }
 
+bool RemoveSignDialog::needsPassword() const {
+    const arp::HISSIGNDATA *row = selectedRow();
+    if (row == nullptr) {
+        return false;
+    }
+    const arp::CFGSIGNMODEL *model = m_service->config().findSignModel(row->MODELID);
+    return needsSupervisor() || signBlocking(model != nullptr ? model->BANTYPE : wf::kSignBanAll);
+}
+
+qint64 RemoveSignDialog::signIdAt(int row) const {
+    return row >= 0 && row < m_signs.size() ? m_signs.at(row).ID : 0;
+}
+
+QString RemoveSignDialog::confirmText() const {
+    const arp::HISSIGNDATA *row = selectedRow();
+    if (row == nullptr) {
+        return QString();
+    }
+    const arp::CFGSIGNMODEL *model = m_service->config().findSignModel(row->MODELID);
+    const qint64 ban = model != nullptr ? model->BANTYPE : wf::kSignBanAll;
+    const QString name = signModelName(m_service->config(), row->MODELID);
+    const QString creator =
+        row->CREATEPERSON.trimmed().isEmpty() ? tr("未记名") : row->CREATEPERSON.trimmed();
+    if (!signBlocking(ban)) {
+        return tr("摘除「%1」（%2，%3 挂于 %4）？")
+            .arg(name, signShortText(ban), creator, signTimeText(row->CREATETIME));
+    }
+    return tr("摘除「%1」（%2，%3 挂于 %4）？摘除后解除%5闭锁。")
+        .arg(name, signShortText(ban), creator, signTimeText(row->CREATETIME), signShortText(ban));
+}
+
 bool RemoveSignDialog::allowed(QString *error) const {
     const ui::Session *session = m_service->session();
     if (session == nullptr || !session->allows(ui::Role::Operator)) {
@@ -207,20 +249,27 @@ void RemoveSignDialog::refreshActions() {
     const arp::HISSIGNDATA *row = selectedRow();
     m_remove->setEnabled(ok && row != nullptr);
     const bool proxy = needsSupervisor();
-    m_proxyBox->setVisible(proxy);
-    if (proxy) {
+    const bool password = needsPassword();
+    m_people->setEnabled(ok && password);
+    m_people->setSupervisorEnabled(proxy);
+    if (row == nullptr) {
+        m_proxyHint->setText(m_signs.isEmpty() ? tr("这个设备没有在挂牌。")
+                                               : tr("先在表里点中要摘的那一块。"));
+    } else if (proxy) {
         m_proxyHint->setText(
             tr("这块牌是「%1」挂的。非本人摘牌，摘牌人要再输一遍口令，并由另一位值班员或值长监护"
                "确认（监护人不能是本人）。")
                 .arg(row->CREATEPERSON.trimmed()));
         m_people->refreshUsers();
+    } else if (password) {
+        m_proxyHint->setText(
+            tr("这是本人挂的闭锁类牌，摘除后解除闭锁：摘牌人要再输一遍口令确认。"));
+    } else {
+        m_proxyHint->setText(tr("这是本人挂的提示类牌，确认后直接摘除。"));
     }
     if (!ok) {
         setMessage(why, true);
     }
-    // 代摘确认展开、收起时只跟着改高度，宽度不缩（牌名列不被截断）。
-    const QSize hint = sizeHint();
-    resize(qMax(width(), hint.width()), hint.height());
 }
 
 bool RemoveSignDialog::removeSelected(QString *error) {
@@ -246,6 +295,10 @@ bool RemoveSignDialog::removeSelected(QString *error) {
             return false;
         }
         request.supervisorName = m_people->supervisorName();
+    } else if (needsPassword() && !m_people->verifyOperator(error)) {
+        // 本人挂的闭锁类牌：摘了就解除硬闭锁，摘牌人再输一遍口令。
+        setMessage(tr("摘牌确认没有通过：%1").arg(*error), true);
+        return false;
     }
     int remaining = 0;
     if (!m_service->signStore()->removeSign(request, &remaining, error)) {

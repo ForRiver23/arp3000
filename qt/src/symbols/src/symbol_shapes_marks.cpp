@@ -71,9 +71,9 @@ void paintRemoteLocalBadge(QPainter *painter, const QRectF &box, const QString &
                            const QColor &activeEdge, bool onDark)
 {
     const qreal radius = qMin(box.width(), box.height()) * 0.20;
-    const QColor idleBg = onDark ? QColor(0x20, 0x28, 0x34) : QColor(0xD8, 0xDE, 0xE6);
-    const QColor idleFg = onDark ? QColor(0x76, 0x82, 0x92) : QColor(0x72, 0x7C, 0x88);
-    const QColor idleEdge = onDark ? QColor(0x38, 0x44, 0x56) : QColor(0xB4, 0xBE, 0xCA);
+    const QColor idleBg = onDark ? ui::SymbolColors::mark(ui::MarkTone::IdleBadgeDark) : ui::SymbolColors::mark(ui::MarkTone::IdleBadgePaper);
+    const QColor idleFg = onDark ? ui::SymbolColors::mark(ui::MarkTone::IdleTextDark) : ui::SymbolColors::mark(ui::MarkTone::IdleTextPaper);
+    const QColor idleEdge = onDark ? ui::SymbolColors::mark(ui::MarkTone::IdleEdgeDark) : ui::SymbolColors::mark(ui::MarkTone::IdleEdgePaper);
 
     if (active) {
         painter->setPen(QPen(activeEdge, 1.1));
@@ -110,7 +110,7 @@ void paintRemoteLocalKnob(QPainter *painter, const QPointF &center, qreal diamet
                           const QColor &accent, bool onDark)
 {
     const QRectF dial = square(center, diameter);
-    const QColor dialBg = onDark ? QColor(0x0D, 0x11, 0x18) : QColor(0xF6, 0xF8, 0xFB);
+    const QColor dialBg = onDark ? ui::SymbolColors::mark(ui::MarkTone::DialFaceDark) : ui::SymbolColors::mark(ui::MarkTone::DialFacePaper);
     painter->setPen(QPen(accent, qMax<qreal>(1.6, diameter * 0.09)));
     painter->setBrush(dialBg);
     painter->drawEllipse(dial);
@@ -144,12 +144,12 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
     const bool isMaint = state == SymbolState::Maintenance;
     const bool isRemote = !isLocal && !isIndet && !isCommBreak && !isMaint;
 
-    const QColor remoteFill(0xD6, 0x1F, 0x1F);
-    const QColor remoteBright(0xFF, 0x4D, 0x4F);
-    const QColor localFill(0x00, 0xCC, 0x55);
-    const QColor localBright(0x00, 0xFF, 0x66);
+    const QColor remoteFill = ui::SymbolColors::mark(ui::MarkTone::AlarmFill);
+    const QColor remoteBright = ui::SymbolColors::mark(ui::MarkTone::AlarmBright);
+    const QColor localFill = ui::SymbolColors::mark(ui::MarkTone::RunFill);
+    const QColor localBright = ui::SymbolColors::mark(ui::MarkTone::RunBright);
     const QColor indetColor = ui::SymbolColors::indeterminate();
-    const QColor stateAccent = isCommBreak ? QColor(0xE8, 0xEE, 0xF5)
+    const QColor stateAccent = isCommBreak ? ui::SymbolColors::mark(ui::MarkTone::CommBreakAccent)
                                            : (isMaint ? ui::SymbolColors::maintenanceTag()
                                                       : (isLocal ? localBright
                                                                  : (isIndet ? indetColor : remoteBright)));
@@ -157,10 +157,10 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
     const qreal border = qBound<qreal>(1.5, qMin(rect.width(), rect.height()) * 0.05, 2.5);
     const QRectF plate = rect.adjusted(border * 0.5, border * 0.5, -border * 0.5, -border * 0.5);
     const qreal radius = qMin(plate.width(), plate.height()) * 0.16;
-    const QColor plateBg = isCommBreak ? QColor(0x28, 0x30, 0x3C)
-                                       : (isMaint ? QColor(0x3B, 0x32, 0x08)
-                                                  : (c.onDark ? QColor(0x14, 0x1B, 0x26)
-                                                              : QColor(0xEC, 0xF0, 0xF5)));
+    const QColor plateBg = isCommBreak ? ui::SymbolColors::mark(ui::MarkTone::PlateCommBreak)
+                                       : (isMaint ? ui::SymbolColors::mark(ui::MarkTone::PlateMaintenance)
+                                                  : (c.onDark ? ui::SymbolColors::mark(ui::MarkTone::PlateDark)
+                                                              : ui::SymbolColors::mark(ui::MarkTone::PlatePaper)));
     painter->setPen(QPen(stateAccent, border));
     painter->setBrush(plateBg);
     painter->drawRoundedRect(plate, radius, radius);
@@ -181,9 +181,9 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
         const QRectF leftBox(inner.left(), inner.top(), badgeW, inner.height());
         const QRectF rightBox(inner.right() - badgeW, inner.top(), badgeW, inner.height());
         paintRemoteLocalBadge(painter, leftBox, leftText, isRemote, remoteFill,
-                              QColor(255, 255, 255), remoteBright, c.onDark);
+                              ui::SymbolColors::mark(ui::MarkTone::LightText), remoteBright, c.onDark);
         paintRemoteLocalBadge(painter, rightBox, rightText, isLocal, localFill,
-                              QColor(0x06, 0x1A, 0x0B), localBright, c.onDark);
+                              ui::SymbolColors::mark(ui::MarkTone::LocalText), localBright, c.onDark);
         const qreal angle = isRemote ? -90.0 : (isLocal ? 90.0 : 0.0);
         paintRemoteLocalKnob(painter, inner.center(), dialD, angle, stateAccent, c.onDark);
     } else {
@@ -193,9 +193,9 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
         const QRectF leftBox(inner.left(), inner.top(), badgeW, topH);
         const QRectF rightBox(inner.left() + badgeW + gap, inner.top(), badgeW, topH);
         paintRemoteLocalBadge(painter, leftBox, QString::fromUtf8("远"), isRemote, remoteFill,
-                              QColor(255, 255, 255), remoteBright, c.onDark);
+                              ui::SymbolColors::mark(ui::MarkTone::LightText), remoteBright, c.onDark);
         paintRemoteLocalBadge(painter, rightBox, QString::fromUtf8("就"), isLocal, localFill,
-                              QColor(0x06, 0x1A, 0x0B), localBright, c.onDark);
+                              ui::SymbolColors::mark(ui::MarkTone::LocalText), localBright, c.onDark);
         const qreal dialAreaTop = inner.top() + topH + gap;
         const qreal dialD = qMax<qreal>(8.0, qMin(inner.width() * 0.68, inner.bottom() - dialAreaTop));
         const QPointF dialCenter(inner.center().x(), dialAreaTop + (inner.bottom() - dialAreaTop) * 0.5);
@@ -213,16 +213,16 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     const bool indet = state == SymbolState::Indeterminate;
     const bool commBreak = state == SymbolState::CommBreak;
     const bool maint = state == SymbolState::Maintenance;
-    const QColor stateColor = commBreak ? QColor(0xE8, 0xEE, 0xF5)
+    const QColor stateColor = commBreak ? ui::SymbolColors::mark(ui::MarkTone::CommBreakAccent)
                                         : (maint ? ui::SymbolColors::maintenanceTag()
-                                                 : (broken ? QColor(0xFF, 0x4D, 0x4F)
+                                                 : (broken ? ui::SymbolColors::mark(ui::MarkTone::AlarmBright)
                                                            : (indet ? ui::SymbolColors::indeterminate()
-                                                                    : QColor(0x00, 0xE6, 0x5A))));
-    const QColor baseJack = commBreak ? QColor(0xC8, 0xD2, 0xDC)
+                                                                    : ui::SymbolColors::mark(ui::MarkTone::NetOk))));
+    const QColor baseJack = commBreak ? ui::SymbolColors::mark(ui::MarkTone::JackCommBreak)
                                       : (maint ? ui::SymbolColors::maintenanceTag()
-                                               : (broken ? QColor(0xB8, 0x1A, 0x1A)
+                                               : (broken ? ui::SymbolColors::mark(ui::MarkTone::JackBroken)
                                                          : (indet ? ui::SymbolColors::indeterminate()
-                                                                  : QColor(0x00, 0xB8, 0x4A))));
+                                                                  : ui::SymbolColors::mark(ui::MarkTone::JackOk))));
     const QString statusText = commBreak ? QString::fromUtf8("中断")
                                          : (maint ? QString::fromUtf8("检修")
                                                   : (broken ? QString::fromUtf8("中断")
@@ -232,7 +232,7 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     const qreal border = qBound<qreal>(1.4, qMin(rect.width(), rect.height()) * 0.055, 2.2);
     const QRectF plate = rect.adjusted(border * 0.5, border * 0.5, -border * 0.5, -border * 0.5);
     const qreal radius = qMin(plate.width(), plate.height()) * 0.22;
-    const QColor plateBg = c.onDark ? QColor(0x13, 0x1B, 0x26) : QColor(0xEC, 0xF1, 0xF6);
+    const QColor plateBg = c.onDark ? ui::SymbolColors::mark(ui::MarkTone::NetPlateDark) : ui::SymbolColors::mark(ui::MarkTone::NetPlatePaper);
     painter->setPen(QPen(stateColor, border));
     painter->setBrush(plateBg);
     painter->drawRoundedRect(plate, radius, radius);
@@ -250,7 +250,7 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
         return QPointF(shell.left() + shell.width() * fx, shell.top() + shell.height() * fy);
     };
     painter->setPen(QPen(stateColor, qMax<qreal>(1.1, iconSide * 0.05)));
-    painter->setBrush(c.onDark ? QColor(0x0B, 0x10, 0x17) : QColor(0xFF, 0xFF, 0xFF));
+    painter->setBrush(c.onDark ? ui::SymbolColors::mark(ui::MarkTone::ShellDark) : ui::SymbolColors::mark(ui::MarkTone::LightText));
     painter->drawRoundedRect(shell, iconSide * 0.14, iconSide * 0.14);
 
     QPolygonF jack;
@@ -269,7 +269,7 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     }
     if (broken) {
         // 断线时插孔中央画醒目白色斜叉
-        painter->setPen(QPen(QColor(255, 255, 255), qMax<qreal>(1.4, iconSide * 0.09), Qt::SolidLine,
+        painter->setPen(QPen(ui::SymbolColors::mark(ui::MarkTone::LightText), qMax<qreal>(1.4, iconSide * 0.09), Qt::SolidLine,
                              Qt::RoundCap));
         painter->drawLine(at(0.34, 0.50), at(0.66, 0.78));
         painter->drawLine(at(0.66, 0.50), at(0.34, 0.78));
@@ -334,14 +334,14 @@ void paintLedWindow(QPainter *painter, const QRectF &window)
 {
     const qreal radius = qMin(window.width(), window.height()) * 0.14;
     // 窗框一道灰边：黑底画面上面板也是深色，没有这道边数码管窗就和面板糊成一片。
-    painter->setPen(QPen(QColor(0x6a, 0x72, 0x7e), qMax<qreal>(0.6, window.height() * 0.04)));
+    painter->setPen(QPen(ui::SymbolColors::mark(ui::MarkTone::LedBezel), qMax<qreal>(0.6, window.height() * 0.04)));
     painter->setBrush(ui::SymbolColors::ledFace());
     painter->drawRoundedRect(window, radius, radius);
     const qreal line = qMax<qreal>(0.6, window.height() * 0.05);
-    painter->setPen(QPen(QColor(0, 0, 0, 160), line));
+    painter->setPen(QPen(ui::SymbolColors::mark(ui::MarkTone::LedShadow), line));
     painter->drawLine(QPointF(window.left() + radius, window.top() + line / 2.0),
                       QPointF(window.right() - radius, window.top() + line / 2.0));
-    painter->setPen(QPen(QColor(255, 255, 255, 70), line));
+    painter->setPen(QPen(ui::SymbolColors::mark(ui::MarkTone::LedGlint), line));
     painter->drawLine(QPointF(window.left() + radius, window.bottom() - line / 2.0),
                       QPointF(window.right() - radius, window.bottom() - line / 2.0));
 }
@@ -370,8 +370,8 @@ void paintLedReading(QPainter *painter, const QRectF &window, const QRectF &digi
     const bool interrupted = state == SymbolState::CommBreak || shown == QLatin1String("***");
     const bool noData = shown == QLatin1String("--");
     const bool alarm = look.overLimit && !interrupted;
-    const QColor alarmFill(0xD6, 0x1F, 0x1F);
-    const QColor alarmEdge(0xFF, 0x5A, 0x5A);
+    const QColor alarmFill = ui::SymbolColors::mark(ui::MarkTone::AlarmFill);
+    const QColor alarmEdge = ui::SymbolColors::mark(ui::MarkTone::AlarmEdge);
 
     if (alarm) {
         const qreal radius = qMin(window.width(), window.height()) * 0.14;
@@ -385,14 +385,14 @@ void paintLedReading(QPainter *painter, const QRectF &window, const QRectF &digi
     QColor onColor = ui::SymbolColors::ledOn();
     QColor offColor = ui::SymbolColors::ledOff();
     if (alarm) {
-        onColor = QColor(255, 255, 255);
-        offColor = QColor(0xA4, 0x18, 0x18);
+        onColor = ui::SymbolColors::mark(ui::MarkTone::LightText);
+        offColor = ui::SymbolColors::mark(ui::MarkTone::LedAlarmOff);
     } else if (interrupted) {
-        onColor = QColor(255, 255, 255);
-        offColor = QColor(0x38, 0x38, 0x38);
+        onColor = ui::SymbolColors::mark(ui::MarkTone::LightText);
+        offColor = ui::SymbolColors::mark(ui::MarkTone::LedInterruptedOff);
     } else if (noData) {
-        onColor = QColor(0x90, 0x9C, 0xAA);
-        offColor = QColor(0x22, 0x28, 0x30);
+        onColor = ui::SymbolColors::mark(ui::MarkTone::LedNoDataOn);
+        offColor = ui::SymbolColors::mark(ui::MarkTone::LedNoDataOff);
     }
 
     if (canDrawSevenSegment(shown)) {
@@ -440,9 +440,9 @@ void paintAnalogDisplay(QPainter *painter, const QRectF &rect, const MarkColors 
     if (interrupted) {
         led = ui::SymbolColors::interruptedBlock();
     } else if (alarm) {
-        led = QColor(0xFF, 0x4D, 0x4F);
+        led = ui::SymbolColors::mark(ui::MarkTone::AlarmBright);
     } else if (noData) {
-        led = QColor(0x78, 0x84, 0x92);
+        led = ui::SymbolColors::mark(ui::MarkTone::LedDotNoData);
     }
     const QRectF dotRect(window.right() - pad * 0.6 - dot, window.top() + pad * 0.6, dot, dot);
     painter->setPen(Qt::NoPen);
@@ -471,34 +471,34 @@ void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors 
             painter->drawRoundedRect(key, radius, radius);
             const qreal m = qMin(key.width(), key.height()) * 0.14;
             drawCenterLabel(painter, key.adjusted(m, m, -m, -m), QString::fromUtf8(labels[i]),
-                            i == 0 ? QColor(Qt::white) : QColor(0x10, 0x30, 0x10));
+                            i == 0 ? ui::SymbolColors::mark(ui::MarkTone::LightText) : ui::SymbolColors::mark(ui::MarkTone::KeyGreenText));
         }
         return;
     }
 
     QColor fill = ui::SymbolColors::closed();
-    QColor edge(0xFF, 0x4D, 0x4F);
-    QColor textColor(255, 255, 255);
+    QColor edge = ui::SymbolColors::mark(ui::MarkTone::AlarmBright);
+    QColor textColor = ui::SymbolColors::mark(ui::MarkTone::LightText);
     QString text = QString::fromUtf8("合");
     if (state == SymbolState::Open) {
-        fill = QColor(0x00, 0xCC, 0x55);
-        edge = QColor(0x00, 0xFF, 0x66);
-        textColor = QColor(0x06, 0x20, 0x0C);
+        fill = ui::SymbolColors::mark(ui::MarkTone::RunFill);
+        edge = ui::SymbolColors::mark(ui::MarkTone::RunBright);
+        textColor = ui::SymbolColors::mark(ui::MarkTone::RunText);
         text = QString::fromUtf8("分");
     } else if (state == SymbolState::Indeterminate) {
         fill = ui::SymbolColors::indeterminate();
-        edge = QColor(0xFF, 0x66, 0xFF);
-        textColor = QColor(255, 255, 255);
+        edge = ui::SymbolColors::mark(ui::MarkTone::IndeterminateEdge);
+        textColor = ui::SymbolColors::mark(ui::MarkTone::LightText);
         text = QString::fromUtf8("不定");
     } else if (state == SymbolState::CommBreak) {
         fill = ui::SymbolColors::interruptedBlock();
-        edge = QColor(0xD0, 0xD6, 0xDE);
-        textColor = QColor(0x18, 0x1E, 0x26);
+        edge = ui::SymbolColors::mark(ui::MarkTone::CommBreakEdge);
+        textColor = ui::SymbolColors::mark(ui::MarkTone::PaperText);
         text = QString::fromUtf8("中断");
     } else if (state == SymbolState::Maintenance) {
         fill = ui::SymbolColors::maintenanceTag();
-        edge = QColor(0xFF, 0xE5, 0x48);
-        textColor = QColor(0x1C, 0x18, 0x00);
+        edge = ui::SymbolColors::mark(ui::MarkTone::MaintenanceEdge);
+        textColor = ui::SymbolColors::mark(ui::MarkTone::MaintenanceText);
         text = QString::fromUtf8("检修");
     }
 
@@ -539,8 +539,8 @@ void paintSetpoint(QPainter *painter, const QRectF &rect, const MarkColors &c,
     const qreal pad = window.height() * 0.14;
     paintLedReading(painter, window, window.adjusted(pad, pad, -pad, -pad), shown, state, look);
     const qreal keyH = (plate.height() - gap * 2.0 - gap * 0.6) / 2.0;
-    const QColor keyBase = c.onDark ? QColor(0x5a, 0x62, 0x6e) : QColor(0xd8, 0xdc, 0xe2);
-    const QColor arrow = c.onDark ? QColor(0xf0, 0xf0, 0xf0) : QColor(0x20, 0x20, 0x20);
+    const QColor keyBase = c.onDark ? ui::SymbolColors::mark(ui::MarkTone::KeyBaseDark) : ui::SymbolColors::mark(ui::MarkTone::KeyBasePaper);
+    const QColor arrow = c.onDark ? ui::SymbolColors::mark(ui::MarkTone::ArrowDark) : ui::SymbolColors::mark(ui::MarkTone::ArrowPaper);
     for (int i = 0; i < 2; ++i) {
         const QRectF key(window.right() + gap, plate.top() + gap + i * (keyH + gap * 0.6), keyW, keyH);
         const qreal radius = qMin(key.width(), key.height()) * 0.22;

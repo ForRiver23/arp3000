@@ -17,6 +17,8 @@ DutyPeopleBox::DutyPeopleBox(const ui::Session *session, const ui::UserDirectory
     : QGroupBox(tr("人员"), parent),
       m_session(session),
       m_directory(directory),
+      m_operatorLabel(new QLabel(tr("操作人："), this)),
+      m_operatorPasswordLabel(new QLabel(tr("操作人口令："), this)),
       m_operator(new QLabel(this)),
       m_operatorPassword(new QLineEdit(this)),
       m_supervisor(new QComboBox(this)),
@@ -31,8 +33,8 @@ DutyPeopleBox::DutyPeopleBox(const ui::Session *session, const ui::UserDirectory
     m_supervisorPassword->setObjectName(QStringLiteral("people.supervisorPassword"));
     m_supervisorPassword->setEchoMode(QLineEdit::Password);
     QFormLayout *form = new QFormLayout(this);
-    form->addRow(tr("操作人："), m_operator);
-    form->addRow(tr("操作人口令："), m_operatorPassword);
+    form->addRow(m_operatorLabel, m_operator);
+    form->addRow(m_operatorPasswordLabel, m_operatorPassword);
     form->addRow(tr("监护人："), m_supervisor);
     form->addRow(tr("监护人口令："), m_supervisorPassword);
     if (withWatch) {
@@ -87,6 +89,40 @@ void DutyPeopleBox::fill(const QString &operatorPassword, const QString &supervi
     if (m_watch != nullptr) {
         m_watch->setCurrentText(watch);
     }
+}
+
+void DutyPeopleBox::setOperatorTitle(const QString &title) {
+    m_operatorLabel->setText(tr("%1：").arg(title));
+    m_operatorPasswordLabel->setText(tr("%1口令：").arg(title));
+}
+
+void DutyPeopleBox::setSupervisorEnabled(bool enabled) {
+    m_supervisor->setEnabled(enabled);
+    m_supervisorPassword->setEnabled(enabled);
+    if (!enabled) {
+        m_supervisorPassword->clear();
+    }
+}
+
+bool DutyPeopleBox::verifyOperator(QString *error) {
+    QString reason;
+    ui::Role role = ui::Role::Anonymous;
+    const QString operatorName = this->operatorName();
+    if (operatorName.isEmpty() || m_directory == nullptr) {
+        reason = tr("请先登录");
+    } else if (!m_session->allows(ui::Role::Operator)) {
+        reason = tr("%1 没有操作权限").arg(operatorName);
+    } else if (!m_directory->authenticate(operatorName, m_operatorPassword->text(), &role,
+                                          &reason)) {
+        reason = tr("%1口令不对：%2")
+                     .arg(m_operatorLabel->text().remove(QStringLiteral("：")))
+                     .arg(reason);
+    }
+    m_operatorPassword->clear();
+    if (!reason.isEmpty() && error != nullptr) {
+        *error = reason;
+    }
+    return reason.isEmpty();
 }
 
 bool DutyPeopleBox::verify(QString *error) {

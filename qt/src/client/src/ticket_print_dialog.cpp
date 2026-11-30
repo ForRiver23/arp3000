@@ -9,10 +9,10 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QPrintDialog>
+#include <QPrintPreviewWidget>
 #include <QPrinter>
 #include <QPushButton>
 #include <QSaveFile>
-#include <QTextBrowser>
 #include <QTextDocument>
 #include <QVBoxLayout>
 
@@ -39,7 +39,8 @@ TicketPrintDialog::TicketPrintDialog(const QString &title, const QString &html, 
       m_title(title),
       m_html(html),
       m_text(text),
-      m_preview(new QTextBrowser(this)),
+      m_previewPrinter(new QPrinter(QPrinter::ScreenResolution)),
+      m_preview(nullptr),
       m_status(new ui::StatusLabel(QString(), this)) {
     setObjectName(QStringLiteral("ticket.print"));
     setWindowTitle(tr("打印 / 导出票面"));
@@ -47,9 +48,14 @@ TicketPrintDialog::TicketPrintDialog(const QString &title, const QString &html, 
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     root->setSpacing(gap * 2);
-    // 预览照打印的样子：白纸黑字，不跟随界面调色板。
+    // 预览照打印的样子一页一页排（真分页，看得出翻页处和页数），整页宽铺满。
+    m_previewPrinter->setDocName(m_title);
+    m_preview = new QPrintPreviewWidget(m_previewPrinter.get(), this);
     m_preview->setObjectName(QStringLiteral("ticket.print.preview"));
-    m_preview->setHtml(printableHtml(m_html));
+    m_preview->setViewMode(QPrintPreviewWidget::SinglePageView);
+    m_preview->setZoomMode(QPrintPreviewWidget::FitToWidth);
+    connect(m_preview, &QPrintPreviewWidget::paintRequested, this,
+            [this](QPrinter *printer) { printTo(printer); });
     root->addWidget(m_preview, 1);
     m_status->setObjectName(QStringLiteral("ticket.print.status"));
     m_status->setWordWrap(true);
@@ -76,6 +82,12 @@ TicketPrintDialog::TicketPrintDialog(const QString &title, const QString &html, 
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
     const QFontMetrics metrics(font());
     resize(metrics.averageCharWidth() * 110, metrics.height() * 36);
+}
+
+// 预览控件先于打印机析构（子控件在 QDialog 析构里删，打印机在成员析构里删）。
+TicketPrintDialog::~TicketPrintDialog() {
+    delete m_preview;
+    m_preview = nullptr;
 }
 
 bool TicketPrintDialog::exportTo(const QString &path, Format format, QString *error) {
@@ -119,6 +131,11 @@ bool TicketPrintDialog::printToPdf(const QString &path, QString *error) const {
 }
 
 QString TicketPrintDialog::message() const { return m_status->text(); }
+
+int TicketPrintDialog::previewPageCount() {
+    m_preview->updatePreview();
+    return m_preview->pageCount();
+}
 
 void TicketPrintDialog::exportWithDialog(Format format) {
     const bool html = format == Format::Html;

@@ -460,6 +460,11 @@ QString SldRefresher::gaugeText(qint64 pointId, const QString &unit, const Eleme
     *hasValue = true;
     *value = point.value;
     *trusted = true;
+    // 显示格式 BCD：值按 8421 码解出来再比限值、画档位；解不出（码错）给 -1，档位按异常画红。
+    if (analogFormatIsBcd(binding.textFormat.format)) {
+        qint64 decoded = 0;
+        *value = decodeBcd8421(point.value, &decoded) ? double(decoded) : -1.0;
+    }
     const QString text = formatAnalogText(point.value, binding.textFormat);
     return unit.isEmpty() ? text : text + QLatin1Char(' ') + unit;
 }
@@ -535,17 +540,25 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
         }
         state.auxText = gaugeText(binding.auxPointId, binding.auxUnit, binding, connected,
                                   &state.hasAux, &state.auxValue, &trusted);
+        // 检修（挂牌标志、检修遥信）同开关：动态元件画检修黄边框（sld-style 第 4 节）。
+        arp::realtime::LivePoint tag;
+        bool tagPresent = false;
+        state.tagged = binding.staticTagged ||
+                       (binding.tagPointId > 0 &&
+                        digitalPoint(binding.tagPointId, &tag, &tagPresent) && tag.value > 0.5);
+        state.bidirectional = binding.limits.hasBottom && binding.limits.bottom < 0.0;
         // 越限同遥测显示（sld-runtime 第 5 节）：断面的 BREAKLIMIT 优先，没有时用告警限值比较。
         if (state.hasValue) {
             const arp::realtime::LivePoint point = m_analog.value(binding.analogPointId);
             TelemetryReading reading;
             reading.hasValue = true;
-            reading.value = point.value;
+            reading.value = state.value;
             reading.credibility = Credibility::Normal;
             reading.breakLimitKnown = point.hasBreakLimit;
             reading.breakLimit = point.breakLimit;
-            reading.overTop = binding.limits.hasTop && point.value > binding.limits.top;
-            reading.overBottom = binding.limits.hasBottom && point.value < binding.limits.bottom;
+            // 比限值用画出来的值（BCD 档位是解码后的档位）。
+            reading.overTop = binding.limits.hasTop && state.value > binding.limits.top;
+            reading.overBottom = binding.limits.hasBottom && state.value < binding.limits.bottom;
             reading.textFormat = binding.textFormat;
             state.overLimit = decideTelemetry(reading).overLimit;
         }

@@ -3,6 +3,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/symbol_colors.h"
 
+#include <QCoreApplication>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QPainter>
@@ -13,47 +14,95 @@ namespace canvas {
 
 namespace {
 
-// 角标与图形本体、各块之间的空隙，块内左右留白，字的像素大小（场景单位，同人工置数的小方牌）。
-const qreal kGap = 2.0;
+// 牌内左右留白（画面单位，未放缩时）。
 const qreal kPadding = 4.0;
-const int kFontPixels = 12;
+// 作用范围（CFGSIGNMODEL.BANOBJECT）：1 所属间隔、2 全站。同 wf_convention.h，画布不依赖五防库。
+const qint64 kScopeBay = 1;
+const qint64 kScopeSite = 2;
 
 QFont badgeFont() {
     QFont font(arp::ui::Metrics::fontFamily());
-    font.setPixelSize(kFontPixels);
+    font.setPixelSize(SignBadgeItem::kFontPixels);
     font.setBold(true);
     return font;
+}
+
+/* 要紧程度：禁操（合分都拦）最要紧，其次禁合（多是「有人工作」）、禁分，提示类最后。 */
+int rankOf(const ElementSignInfo &sign) {
+    if (!sign.blocking) {
+        return 3;
+    }
+    if (sign.BANTYPE == 1) {
+        return 1;
+    }
+    if (sign.BANTYPE == 2) {
+        return 2;
+    }
+    return 0;
+}
+
+QString scopedText(const ElementSignInfo &sign) {
+    if (sign.BANOBJECT == kScopeSite) {
+        return QCoreApplication::translate("arp::canvas::SignBadgeItem", "%1·站")
+            .arg(sign.shortText);
+    }
+    if (sign.BANOBJECT == kScopeBay) {
+        return QCoreApplication::translate("arp::canvas::SignBadgeItem", "%1·间")
+            .arg(sign.shortText);
+    }
+    return sign.shortText;
 }
 
 }  // namespace
 
 const qreal SignBadgeItem::kHeight = 18.0;
+const int SignBadgeItem::kFontPixels = 12;
+const qreal SignBadgeItem::kMinScreenPixels = 13.0;
+const qreal SignBadgeItem::kMaxScreenPixels = 20.0;
 
 QList<SignBadge> signBadgesOf(const QList<ElementSignInfo> &signs) {
-    QList<SignBadge> blocking;
-    QList<SignBadge> notice;
+    QList<SignBadge> out;
     for (int i = 0; i < signs.size(); ++i) {
         const ElementSignInfo &sign = signs.at(i);
-        QList<SignBadge> &group = sign.blocking ? blocking : notice;
+        const QString text = scopedText(sign);
         bool merged = false;
-        for (int j = 0; j < group.size() && !merged; ++j) {
-            if (group.at(j).text == sign.shortText) {
-                group[j].count += 1;
+        for (int j = 0; j < out.size() && !merged; ++j) {
+            if (out.at(j).text == text && out.at(j).blocking == sign.blocking) {
+                out[j].count += 1;
                 merged = true;
             }
         }
-        if (!merged) {
-            SignBadge badge;
-            badge.text = sign.shortText;
-            badge.blocking = sign.blocking;
-            group.append(badge);
+        if (merged) {
+            continue;
         }
+        SignBadge badge;
+        badge.text = text;
+        badge.blocking = sign.blocking;
+        badge.rank = rankOf(sign);
+        // 按要紧程度插到同档的最后：同档内保持第一次出现的顺序。
+        int at = out.size();
+        while (at > 0 && out.at(at - 1).rank > badge.rank) {
+            --at;
+        }
+        out.insert(at, badge);
     }
-    return blocking + notice;
+    return out;
 }
 
 QString signBadgeLabel(const SignBadge &badge) {
     return badge.count > 1 ? QStringLiteral("%1×%2").arg(badge.text).arg(badge.count) : badge.text;
+}
+
+QString signBadgeSummary(const QList<SignBadge> &badges) {
+    if (badges.isEmpty()) {
+        return QString();
+    }
+    int rest = 0;
+    for (int i = 1; i < badges.size(); ++i) {
+        rest += badges.at(i).count;
+    }
+    const QString first = signBadgeLabel(badges.first());
+    return rest > 0 ? QStringLiteral("%1 +%2").arg(first).arg(rest) : first;
 }
 
 SignBadgeItem::SignBadgeItem(const QString &elementId, QGraphicsItem *parent)
@@ -64,26 +113,27 @@ SignBadgeItem::SignBadgeItem(const QString &elementId, QGraphicsItem *parent)
     setFlag(QGraphicsItem::ItemIsFocusable, false);
 }
 
+void SignBadgeItem::setViewScale(qreal viewScale) {
+    if (viewScale <= 0.0) {
+        return;
+    }
+    // 屏幕上的字 = kFontPixels × 本项放缩 × 视图缩放：夹在下限、上限之间。放缩原点是本项原点
+    // （本体右上角），牌的左下角一直贴着它。
+    const qreal screen = kFontPixels * viewScale;
+    const qreal wanted = qBound(kMinScreenPixels, screen, kMaxScreenPixels);
+    setScale(wanted / screen);
+}
+
 void SignBadgeItem::setBadges(const QList<SignBadge> &badges, const QRectF &body) {
     prepareGeometryChange();
     m_badges = badges;
-    m_chips.clear();
+    m_label = signBadgeSummary(badges);
     const QFontMetricsF metrics(badgeFont());
-    // 一块一行往上摞：最要紧的（闭锁类）贴着本体右上角，横向只占最宽一块的宽度，不伸到右边相邻
-    // 设备的图形上（间隔排得密时一排摆开会压住旁边的接地刀闸）。
-    const qreal left = body.right() + kGap;
-    qreal top = body.top() - kGap - kHeight;
-    for (int i = 0; i < m_badges.size(); ++i) {
-        const qreal width =
-            qMax(kHeight, metrics.horizontalAdvance(signBadgeLabel(m_badges.at(i))) + kPadding * 2);
-        m_chips.append(QRectF(left, top, width, kHeight));
-        top -= kHeight + kGap;
-    }
-    m_bounds = QRectF();
-    for (int i = 0; i < m_chips.size(); ++i) {
-        m_bounds = m_bounds.united(m_chips.at(i));
-    }
-    m_bounds = m_bounds.adjusted(-1.0, -1.0, 1.0, 1.0);
+    // 锚点是本体右上角（场景坐标）；牌在锚点右上方，左下角贴住锚点。
+    setPos(body.topRight());
+    const qreal width = qMax(kHeight, metrics.horizontalAdvance(m_label) + kPadding * 2);
+    m_chip = m_label.isEmpty() ? QRectF() : QRectF(0.0, -kHeight, width, kHeight);
+    m_bounds = m_chip.isNull() ? QRectF() : m_chip.adjusted(-1.0, -1.0, 1.0, 1.0);
     update();
 }
 
@@ -93,23 +143,23 @@ void SignBadgeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
                           QWidget *widget) {
     Q_UNUSED(option);
     Q_UNUSED(widget);
+    if (m_badges.isEmpty() || m_chip.isNull()) {
+        return;
+    }
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
     painter->setRenderHint(QPainter::TextAntialiasing, true);
     painter->setFont(badgeFont());
-    for (int i = 0; i < m_chips.size() && i < m_badges.size(); ++i) {
-        const SignBadge &badge = m_badges.at(i);
-        const QRectF chip = m_chips.at(i);
-        // 颜色见 SymbolColors（sld-style 第 13 节）：闭锁类安全红底白字，
-        // 提示类检修黄底黑字，白描边。
-        painter->setPen(QPen(arp::ui::SymbolColors::signOutline(), 1.0));
-        painter->setBrush(badge.blocking ? arp::ui::SymbolColors::signBan()
-                                         : arp::ui::SymbolColors::maintenanceTag());
-        painter->drawRoundedRect(chip, 2.0, 2.0);
-        painter->setPen(badge.blocking ? arp::ui::SymbolColors::signBanText()
-                                       : arp::ui::SymbolColors::signNoticeText());
-        painter->drawText(chip, Qt::AlignCenter, signBadgeLabel(badge));
-    }
+    // 颜色见 SymbolColors（sld-style 第 13 节）：按最要紧的一块定底色，闭锁类安全红底白字，
+    // 提示类检修黄底黑字，白描边。
+    const bool blocking = m_badges.first().blocking;
+    painter->setPen(QPen(arp::ui::SymbolColors::signOutline(), 1.0));
+    painter->setBrush(blocking ? arp::ui::SymbolColors::signBan()
+                               : arp::ui::SymbolColors::maintenanceTag());
+    painter->drawRoundedRect(m_chip.adjusted(0.5, 0.5, -0.5, -0.5), 2.0, 2.0);
+    painter->setPen(blocking ? arp::ui::SymbolColors::signBanText()
+                             : arp::ui::SymbolColors::signNoticeText());
+    painter->drawText(m_chip, Qt::AlignCenter, m_label);
     painter->restore();
 }
 

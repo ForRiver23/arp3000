@@ -10,7 +10,9 @@
 namespace arp {
 namespace ui {
 
-QString Metrics::fontFamily()
+namespace {
+
+QString resolveFontFamily()
 {
     // Linux 中文 locale（如 LANG=zh_CN.UTF-8）下，Fontconfig/Qt 返回本地化家族名「文泉驿微米黑」，
     // 同时列出英文名与本地化名，避免跳过已装的文泉驿微米黑而落回 Noto Sans CJK SC。
@@ -28,6 +30,24 @@ QString Metrics::fontFamily()
         }
     }
     return QStringLiteral("Sans Serif");
+}
+
+} // namespace
+
+/* 字体名在绘制路径上频繁取（图元名称、角标、遥测字），每次新建 QFontDatabase 在字体多的 Linux 上
+ * 很慢：程序里第一次查到就记住（装字体要重启程序才生效，与 Qt 自己的字体库一致）。还没有
+ * QGuiApplication 时查不到字体库，不记，下次再查。只在界面线程调用。 */
+QString Metrics::fontFamily()
+{
+    static QString cached;
+    if (cached.isEmpty()) {
+        const QString family = resolveFontFamily();
+        if (QGuiApplication::instance() == nullptr) {
+            return family;
+        }
+        cached = family;
+    }
+    return cached;
 }
 
 int Metrics::bodyPointSize()

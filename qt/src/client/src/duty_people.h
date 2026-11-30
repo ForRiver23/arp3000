@@ -36,12 +36,20 @@ public:
               const QString &supervisorPassword, const QString &watch = QString());
     /* 核对两人；不通过时 error 是给运行人员看的原因，口令框清空。 */
     bool verify(QString *error);
+    /* 只核对操作人本人的口令（本人摘自己挂的闭锁类牌时再确认一次）；口令框清空。 */
+    bool verifyOperator(QString *error);
+    /* 操作人一行的叫法（摘牌对话框里写「摘牌人」）。 */
+    void setOperatorTitle(const QString &title);
+    /* 监护人两行能不能填：只要本人口令时置灰（不隐藏，对话框高度不跳）。 */
+    void setSupervisorEnabled(bool enabled);
     /* 用户换了（登录、注销）时重填。 */
     void refreshUsers();
 
 private:
     const ui::Session *m_session;
     const ui::UserDirectory *m_directory;
+    QLabel *m_operatorLabel;
+    QLabel *m_operatorPasswordLabel;
     QLabel *m_operator;
     QLineEdit *m_operatorPassword;
     QComboBox *m_supervisor;

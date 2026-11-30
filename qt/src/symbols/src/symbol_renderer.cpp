@@ -45,7 +45,7 @@ QColor voltageColor(double kv)
 
 
 // 图形本体（不含伸到端子的引线）在竖向设计坐标（0～100）里占的范围，取各画法里的坐标
-// （symbol_shapes_primary.cpp）。手车的触头分位时伸到 1、99，整个高度都算本体。没列的图元
+// （symbol_shapes_primary.cpp）。手车的触头分位时伸到 1、99，整个高度都算本体；尖角半宽 11。没列的图元
 // （母线、压板、五防等）本体就是整个图元框。
 QRectF bodyBox(SymbolKind base, bool handcart)
 {
@@ -106,7 +106,7 @@ QRectF bodyBox(SymbolKind base, bool handcart)
     case SymbolKindFuse:
         return QRectF(QPointF(40, 30), QPointF(60, 70));
     case SymbolKindLoadSwitch:
-        return QRectF(QPointF(34, 29), QPointF(70, 75));
+        return QRectF(QPointF(34, 26), QPointF(70, 75));
     case SymbolKindSplitTransformer:
         return QRectF(QPointF(20, 15), QPointF(80, 77));
     case SymbolKindAutoTransformer:
@@ -276,6 +276,11 @@ SymbolLook SymbolRenderer::gaugeSample(SymbolKind kind, const SymbolLook &base)
     return look;
 }
 
+QRectF SymbolRenderer::bodyRect(SymbolKind kind, const QRectF &rect, bool handcart)
+{
+    return statusBackdropRect(kind, rect, handcart);
+}
+
 bool SymbolRenderer::isCatalogMark(SymbolKind kind)
 {
     return kind == SymbolKindRemoteLocal || kind == SymbolKindNetStatus ||
@@ -320,9 +325,18 @@ void SymbolRenderer::paint(QPainter *painter,
         painter->restore();
         return;
     }
-    // 新能源动态元件：数据无效时写 ***，不铺底块。
+    // 动态元件：数据无效时写 ***，不铺底块；检修（含挂牌）在外圈画检修黄边框，不盖读数
+    // （sld-style 第 4 节「红绿黄白」）。
     if (isGauge(kind)) {
         detail::paintGauge(painter, kind, rect, look);
+        if (state == SymbolState::Maintenance || look.tagged) {
+            const qreal side = qMin(rect.width(), rect.height());
+            const qreal pen = qBound<qreal>(2.0, side * 0.035, 4.0);
+            painter->setPen(QPen(ui::SymbolColors::maintenanceTag(), pen));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawRoundedRect(rect.adjusted(pen / 2, pen / 2, -pen / 2, -pen / 2),
+                                     side * 0.06, side * 0.06);
+        }
         painter->restore();
         return;
     }

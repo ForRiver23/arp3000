@@ -551,6 +551,12 @@ QGroupBox *ElementDialog::buildDeviceGroup(QWidget *parent) {
     form->addRow(trDialog("间隔："), m_bay);
     form->addRow(trDialog("电压等级："), m_voltage);
     form->addRow(QString(), m_voltageHint);
+    if (!m_profile.passiveNote.isEmpty()) {
+        arp::ui::WrapLabel *passive = new arp::ui::WrapLabel(m_profile.passiveNote, group);
+        passive->setObjectName(QStringLiteral("device.passiveNote"));
+        arp::ui::TextRoles::apply(passive, arp::ui::TextRole::Hint);
+        form->addRow(QString(), passive);
+    }
     connect(m_voltage, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
             [this]() { refreshVoltage(); });
     if (m_profile.transformer) {
@@ -611,7 +617,8 @@ QGroupBox *ElementDialog::buildValueGroup(QWidget *parent) {
         style.valueFormat.isEmpty() ? QStringLiteral("##.###") : style.valueFormat, group);
     m_format->setObjectName(QStringLiteral("value.format"));
     m_format->setToolTip(
-        trDialog("小数点后几个 # 就保留几位小数，整数部分不限位数，例如 ##.### 显示三位小数"));
+        trDialog("小数点后几个 # 就保留几位小数，整数部分不限位数，例如 ##.### 显示三位小数；"
+                 "写 BCD 时原值按 8421 BCD 码解（主变档位的 BCD 采集）"));
     m_align = alignCombo(
         style.textAlign != 0 ? style.textAlign : int(Qt::AlignRight | Qt::AlignVCenter), group);
     m_align->setObjectName(QStringLiteral("value.align"));
@@ -1283,6 +1290,9 @@ void ElementDialog::refreshStates() {
                                                                          : effect.visible);
             }
         }
+        // 色块按钮的字（「不改颜色」「#808099」）是上面 paintSwatch 才填的：填完按按钮的实际
+        // 大小重定列宽，不截成「不...色」。
+        fitStateColumns(table);
     }
     m_loading = loading;
 }
@@ -1690,7 +1700,13 @@ void ElementDialog::refreshSample() {
         return;
     }
     if (!analogFormatValid(m_format->text())) {
-        m_sample->setText(trDialog("显示格式只认 #、d、+ 和一个小数点，例如 ##.###"));
+        m_sample->setText(trDialog("显示格式只认 #、d、+ 和一个小数点，例如 ##.###；或者写 BCD"));
+        return;
+    }
+    if (analogFormatIsBcd(m_format->text())) {
+        m_sample->setText(trDialog("示例：8421 BCD 原值 0x17（23）显示为「%1」，0x1A 不是 BCD 码，"
+                                   "显示为「%2」")
+                              .arg(valueSample(23.0), valueSample(26.0)));
         return;
     }
     m_sample->setText(trDialog("示例：12.345 显示为「%1」，-12.345 显示为「%2」")

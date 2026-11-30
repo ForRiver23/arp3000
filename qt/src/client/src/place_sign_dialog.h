@@ -43,6 +43,8 @@ public:
     qint64 selectedModel() const;
     /* 挂上选中的模板。成功后 placed() 是写进库的 HISSIGNDATA 行。 */
     bool place(QString *error);
+    /* 选中的牌作用范围不是本设备（所属间隔、全站）时挂牌前的确认文字；本设备的牌为空。 */
+    QString scopeConfirmText() const;
     const arp::HISSIGNDATA &placed() const { return m_placed; }
     /* 结论一行（自检用）。 */
     QString message() const;

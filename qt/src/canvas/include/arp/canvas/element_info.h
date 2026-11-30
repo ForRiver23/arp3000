@@ -49,6 +49,8 @@ struct ElementSignInfo {
     QString banText;        // 闭锁语义的说法（禁止合闸、仅提示……）
     QString shortText;      // 角标上的短字（禁合、禁分、禁操、警示）
     bool blocking = false;  // 闭锁类（禁合、禁分、全禁）为真，提示类为假
+    qint64 BANTYPE = 0;     // CFGSIGNMODEL.BANTYPE：0 仅提示、1 禁合、2 禁分、3 及其余禁操
+    qint64 BANOBJECT = 0;   // CFGSIGNMODEL.BANOBJECT：0 本设备、1 所属间隔、2 全站
     QString CREATEPERSON;   // HISSIGNDATA.CREATEPERSON
     QDateTime CREATETIME;   // HISSIGNDATA.CREATETIME
 };

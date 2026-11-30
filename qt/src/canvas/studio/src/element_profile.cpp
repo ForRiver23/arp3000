@@ -172,6 +172,9 @@ ElementProfile elementProfile(const CanvasElement &element) {
                              << PropertyGroup::Device << PropertyGroup::Graphic
                              << PropertyGroup::HideLink;
             profile.linkKinds.clear();
+            profile.passiveNote = trProfile(
+                "无源一次设备（如熔断器、阻波器、负荷）不关联数据点，所以没有关联组和决策页；"
+                "颜色按接线识别的电压等级。");
         }
         return profile;
     }

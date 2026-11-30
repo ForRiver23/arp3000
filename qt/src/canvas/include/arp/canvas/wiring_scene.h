@@ -67,6 +67,10 @@ public:
     // name_label_item.h）。
     void setSymbolNamesVisible(bool visible);
     bool symbolNamesVisible() const { return symbolNamesVisible_; }
+    /* 编辑画面「视图 → 显示隐藏文字」：设成运行时不显示的名称也淡淡画出来；缺省关，只在选中、
+     * 鼠标停在上面时画。 */
+    void setHiddenNamesShown(bool shown);
+    bool hiddenNamesShown() const { return hiddenNamesShown_; }
     // 图元的名称标注；没有这个图元或它是基本图形时为空。
     NameLabelItem *nameLabelOf(const QString &elementId) const;
 
@@ -92,6 +96,8 @@ public:
     QList<SignBadge> elementSigns(const QString &elementId) const;
     // 图元的角标项；没有挂牌时为空。自检、悬停认图元用。
     SignBadgeItem *signBadgeItem(const QString &elementId) const;
+    /* 运行画面视图的缩放比变了（铺满、滚轮缩放）：角标按它保底字号。 */
+    void setSignBadgeViewScale(qreal viewScale);
     // 运行画面上的基本图形（控件的系统量、自检用）；没有返回空。
     ShapeItem *runtimeShape(const QString &elementId) const;
     // 曲线元件的运行数据（刷新器的 chartSampled 接到这里）。
@@ -175,11 +181,13 @@ private:
     QHash<QString, ShapeItem *> shapes_;
     // 安全标示牌角标（运行画面），按图元号。
     QHash<QString, SignBadgeItem *> signBadges_;
+    qreal signBadgeViewScale_;
     // 运行画面上转叶片的风机出力元件，animTimer_ 每 100 ms 推一次。
     QList<NodeGraphicsItem *> animated_;
     QHash<int, QHash<qint64, QString> > pointNames_;
     QHash<qint64, QString> analogUnits_;
     bool symbolNamesVisible_;
+    bool hiddenNamesShown_;
     int idCounter_;
     bool runtimeLook_;
     bool flashOn_;

@@ -171,10 +171,11 @@ void ElementCard::fillSignals(const arp::canvas::ElementInfo &info) {
         const arp::canvas::ElementSignalInfo &line = info.lines.at(i);
         const bool reading = line.hasReading;
         const QString quality = reading ? arp::canvas::qualityText(line) : QString();
-        const QString cells[] = {
-            line.role, line.name, reading ? line.value : tr("—"), reading ? quality : tr("—"),
-            reading && line.time.isValid() ? line.time.toString(QLatin1String(kTimeFormat))
-                                           : tr("—")};
+        const QString cells[] = {line.role, line.name, reading ? line.value : QStringLiteral("--"),
+                                 reading ? quality : QStringLiteral("--"),
+                                 reading && line.time.isValid()
+                                     ? line.time.toString(QLatin1String(kTimeFormat))
+                                     : QStringLiteral("--")};
         for (int c = 0; c < 5; ++c) {
             QLabel *cell = addLabel(cells[c], m_signalBox);
             if (c == 2 && reading) {

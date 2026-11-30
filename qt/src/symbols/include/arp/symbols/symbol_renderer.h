@@ -48,6 +48,7 @@ struct SymbolLook
         gaugeValue = 0.0;
         gaugeAux = 0.0;
         gaugeMax = 0.0;
+        gaugeMin = 0.0;
         gaugeHasValue = false;
         gaugeHasAux = false;
         animAngle = 0.0;
@@ -98,12 +99,16 @@ struct SymbolLook
     double gaugeValue;
     double gaugeAux;
     double gaugeMax;
+    // 表盘、棒图的量程下限：0 时从 0 画到 gaugeMax；小于 0 时按正负两向画（零点在中间，值弧、
+    // 柱从零点往两边走）。值超出 [gaugeMin, gaugeMax] 时在超出的那一端画告警红三角、读数换告警红。
+    double gaugeMin;
     bool gaugeHasValue;
     bool gaugeHasAux;
     // 风机叶片的转角（度），运行画面按出力转动。
     qreal animAngle;
     // 遥测越限标记：遥测显示（6001）、遥调（6003）的数码管窗换告警红底白字；表盘、棒图、潮流方向
-    // （6006～6008）的值弧、柱、箭头和读数换告警红。闪烁由画面整个隐现。
+    // （6006～6008）的值弧、柱、箭头和读数换告警红；主变档位（6009）越限或档位不在 1～最高档时
+    // 数码管字换告警红、窗框描红。闪烁由画面整个隐现。
     bool overLimit;
 };
 
@@ -138,6 +143,9 @@ public:
 
     // 是否为目录型标注图元（远方就地、遥测显示等）。
     static bool isCatalogMark(SymbolKind kind);
+    // 图形本体在 rect 里贴身的范围（同通讯中断白底块、检修黄底块，不含伸到端子的引线）；没列本体
+    // 范围的图元是整个 rect。运行画面的挂牌角标贴着它的右上角。
+    static QRectF bodyRect(SymbolKind kind, const QRectF &rect, bool handcart);
 
     // 光字牌的牌面：rect 去掉四周凸边框剩下的矩形。名称标注把信号描述写在这里面。
     static QRectF annunciatorFace(const QRectF &rect);

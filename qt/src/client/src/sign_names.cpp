@@ -49,7 +49,7 @@ QString signScopeText(qint64 BANOBJECT) {
 bool signBlocking(qint64 BANTYPE) { return BANTYPE != wf::kSignBanNone; }
 
 QString signTimeText(const QDateTime &time) {
-    return time.isValid() ? time.toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+    return time.isValid() ? time.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
                           : QCoreApplication::translate("arp::client::SignNames", "时间未记");
 }
 

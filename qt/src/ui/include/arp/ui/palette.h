@@ -38,6 +38,8 @@ public:
      * 在 applyPaper 之后调。 */
     static void applyClassicSelection(QApplication *app);
     static QColor paperMuted();
+    /* 纸面上「完成、通过」一类的结论字（深绿，白底上够亮也不刺眼）：操作票的已完成、预演通过。 */
+    static QColor paperSuccess();
 
     /* 浅底（纸面）还是深底。状态色、按钮角色、文字角色和图标按它取对应的一组颜色。 */
     static bool isPaper(const QPalette &palette);

@@ -132,6 +132,11 @@ void Palette::applyClassicSelection(QApplication *app)
     app->setPalette(palette);
 }
 
+QColor Palette::paperSuccess()
+{
+    return QColor(21, 128, 61);
+}
+
 QColor Palette::paperMuted()
 {
     // 冷静石板灰：兼顾可读性与单色线条控件的灰阶约束（|R-G|、|G-B| 均不超过 10，灰度低于 128）。

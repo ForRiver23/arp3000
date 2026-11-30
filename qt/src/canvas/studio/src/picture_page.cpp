@@ -612,6 +612,13 @@ void PicturePage::buildActions() {
     m_snapAction = m_viewMenu->addAction(trPage("吸附"));
     m_rulerAction = m_viewMenu->addAction(trPage("标尺"));
     m_previewAction = m_viewMenu->addAction(trPage("运行预览"));
+    // 设成运行时隐藏的名称：缺省不画（只在选中、鼠标停留时画），要一次看全时打开。
+    QAction *hiddenNames = m_viewMenu->addAction(trPage("显示隐藏文字"));
+    hiddenNames->setObjectName(QStringLiteral("picture.hiddenNames"));
+    hiddenNames->setCheckable(true);
+    hiddenNames->setChecked(m_scene->hiddenNamesShown());
+    connect(hiddenNames, &QAction::toggled, this,
+            [this](bool on) { m_scene->setHiddenNamesShown(on); });
     QAction *layers = m_viewMenu->addAction(trPage("图层…"));
     layers->setObjectName(QStringLiteral("picture.layers"));
     QAction *props = m_viewMenu->addAction(trPage("画面属性…"));

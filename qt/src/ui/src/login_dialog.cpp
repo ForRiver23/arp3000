@@ -38,7 +38,8 @@ QString durationText(int minutes)
 }
 
 const int kDefaultDurationMinutes = 24 * 60;
-const int kDurationColumns = 3;
+// 八个时长排两行四列：不留空格，两行正好与左边「用户名称」「用户密码」两行对齐。
+const int kDurationColumns = 4;
 
 } // namespace
 
@@ -93,34 +94,41 @@ LoginDialog::LoginDialog(QWidget *parent)
     divider->setPalette(divPalette);
 
     QGroupBox *userBox = new QGroupBox(trLogin("账号信息"), this);
+    // 两组的边距、行距一样，两行上下居中：左右两组的行对齐，下面不留一大块空白。
     QGridLayout *userGrid = new QGridLayout(userBox);
     userGrid->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     userGrid->setHorizontalSpacing(gap * 2);
-    userGrid->setVerticalSpacing(gap * 2);
-    QLabel *userLabel = new QLabel(trLogin("用户名称"), userBox);
-    QLabel *passwordLabel = new QLabel(trLogin("用户密码"), userBox);
+    userGrid->setVerticalSpacing(gap * 3);
+    QLabel *userLabel = new QLabel(trLogin("用户名称："), userBox);
+    QLabel *passwordLabel = new QLabel(trLogin("用户密码："), userBox);
     userLabel->setBuddy(m_user);
     passwordLabel->setBuddy(m_password);
-    userGrid->addWidget(userLabel, 0, 0);
-    userGrid->addWidget(m_user, 0, 1);
-    userGrid->addWidget(passwordLabel, 1, 0);
-    userGrid->addWidget(m_password, 1, 1);
-    userGrid->setRowStretch(2, 1);
+    userGrid->setRowStretch(0, 1);
+    userGrid->addWidget(userLabel, 1, 0, Qt::AlignRight | Qt::AlignVCenter);
+    userGrid->addWidget(m_user, 1, 1);
+    userGrid->addWidget(passwordLabel, 2, 0, Qt::AlignRight | Qt::AlignVCenter);
+    userGrid->addWidget(m_password, 2, 1);
+    userGrid->setRowStretch(3, 1);
     userGrid->setColumnStretch(1, 1);
+    // 口令框与用户名下拉同高同宽。
+    m_password->setMinimumHeight(m_user->sizeHint().height());
 
     m_durationBox->setObjectName(QStringLiteral("login.durations"));
     m_durationBox->setTitle(trLogin("自动注销时长"));
     QGridLayout *durationGrid = new QGridLayout(m_durationBox);
     durationGrid->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
-    durationGrid->setHorizontalSpacing(gap * 6);
-    durationGrid->setVerticalSpacing(gap * 2);
+    durationGrid->setHorizontalSpacing(gap * 4);
+    durationGrid->setVerticalSpacing(gap * 3);
     const QList<int> choices = durationChoices();
+    durationGrid->setRowStretch(0, 1);
     for (int i = 0; i < choices.size(); ++i) {
         QRadioButton *radio = new QRadioButton(durationText(choices.at(i)), m_durationBox);
         radio->setObjectName(QStringLiteral("login.duration.%1").arg(choices.at(i)));
+        radio->setMinimumHeight(m_user->sizeHint().height());
         m_durations->addButton(radio, choices.at(i));
-        durationGrid->addWidget(radio, i / kDurationColumns, i % kDurationColumns);
+        durationGrid->addWidget(radio, 1 + i / kDurationColumns, i % kDurationColumns);
     }
+    durationGrid->setRowStretch(1 + (choices.size() + kDurationColumns - 1) / kDurationColumns, 1);
     setDurationMinutes(kDefaultDurationMinutes);
 
     m_error->setObjectName(QStringLiteral("login.error"));
@@ -133,15 +141,16 @@ LoginDialog::LoginDialog(QWidget *parent)
     QPushButton *submit = new CommandButton(trLogin("确认"), CommandRole::Primary, this);
     submit->setObjectName(QStringLiteral("login.submit"));
     submit->setDefault(true);
-    QPushButton *cancel = new QPushButton(trLogin("取消"), this);
+    QPushButton *cancel = new CommandButton(trLogin("取消"), CommandRole::Cancel, this);
     cancel->setObjectName(QStringLiteral("login.cancel"));
     connect(submit, &QPushButton::clicked, this, &LoginDialog::onSubmit);
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
 
     QHBoxLayout *groups = new QHBoxLayout;
     groups->setSpacing(gap * 3);
-    groups->addWidget(userBox, 1);
-    groups->addWidget(m_durationBox, 1);
+    // 四列时长要的宽多一些：两组按 2:3 分宽。
+    groups->addWidget(userBox, 2);
+    groups->addWidget(m_durationBox, 3);
 
     QHBoxLayout *buttons = new QHBoxLayout;
     buttons->setSpacing(gap * 2);

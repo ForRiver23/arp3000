@@ -255,11 +255,18 @@ private slots:
     void onAlarmSettings();
     void onManualRequested(const QString &elementId, int action, double value);
     void onOpenTickets();
+    void onSimulationExit();
     void onMuteToggled(bool muted);
     void onAlarmFlash();
     void onConfigPoll();
 
 private:
+    /* 模拟预演态下拦住遥控、挂牌、摘牌入口：返回真时已在消息栏写明原因。 */
+    bool blockedBySimulation();
+    /* 预演时操作票窗口让出主接线图。 */
+    void yieldTicketWindow();
+    /* 模拟预演终态保留多久（毫秒），见 conf/sld_view.ini 的 simulation/holdSeconds。 */
+    int simulationHoldMs() const;
     enum class Tool { None, Studio, Maint };
 
     TaskBar(const TaskBar &) = delete;

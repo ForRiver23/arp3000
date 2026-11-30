@@ -143,16 +143,30 @@ public:
     /* 图元在画面上的坐标（CanvasElement 的 x、y），挂牌写 SIGNDATA 用。 */
     QPointF elementPos(const QString &elementId) const;
 
-    /* 模拟预演（sld-runtime 第 8.4 节）：画面顶部「模拟预演态（未下发真实遥控）」提示条，
-     * 关联了 YXSIGNALID 的开关按 setSimulatedPosition 给的位置画（不闪、不画通讯中断），
-     * 实时刷新照收不画；endSimulation 后按收到的最新实时状态恢复。
-     * 换画面时模拟位置照样套到新画面。 */
+    /* 模拟预演（sld-runtime 第 8.4 节）：画面顶部浮着一条「模拟预演态（未下发真实遥控）」提示条
+     * （叠在画面上，进出预演时整图不跳），条上有倒计时和「恢复实时断面」按钮；关联了 YXSIGNALID 的
+     * 开关按 setSimulatedPosition 给的位置画（不闪、不画通讯中断），实时刷新照收不画；
+     * endSimulation 后按收到的最新实时状态恢复。换画面时模拟位置照样套到新画面。
+     * 模拟预演态下右键菜单的遥控、人工置数、挂牌、摘牌都不能点。 */
     void beginSimulation(const QString &title);
     void setSimulatedPosition(qint64 YXSIGNALID, bool closed);
+    /* 预演跑完了：holdMs 大于 0 时提示条倒数「N 秒后恢复实时断面」，小于 0 时一直留到值班员点
+     * 「恢复实时断面」，0 时不倒数。result 是预演结论（「预演通过」），写在倒计时前面。 */
+    void setSimulationHold(int holdMs, const QString &result = QString());
     void endSimulation();
     bool simulating() const { return m_simulating; }
-    /* 提示条上的字；不在模拟预演态时为空。 */
+    /* 提示条的标题；不在模拟预演态时为空。 */
     QString simulationNoticeText() const;
+    /* 提示条上的倒计时一行（自检用）。 */
+    QString simulationCountdownText() const;
+    /* 模拟预演态下右键菜单里不能点的项写的原因。 */
+    static QString simulationBlockedText();
+    /* 「恢复实时断面」按钮（自检用）。 */
+    QPushButton *simulationExitButton() const { return m_simulationExit; }
+    /* 全站作用的标示牌（BANOBJECT 全站）在画面顶部的提示；没有时为空。 */
+    QString siteSignNoticeText() const;
+    /* 框出关联了这个设备的第一个图元（同「定位」，闪两下）；没有时返回空。 */
+    QString locateEquip(qint64 EQUIPID);
     /* 图元现在画的显示状态（自检用）；没有时 elementId 为空。 */
     arp::canvas::DisplayState shownStateOf(const QString &elementId) const;
 
@@ -173,6 +187,8 @@ signals:
     /* 右键菜单选了人工操作：action 1 置数（value 是值）、2 取消置数、3 封锁、4 解除封锁。
      * 「置合」「置分」是置数 1、0。 */
     void manualRequested(const QString &elementId, int action, double value);
+    /* 值班员点了提示条上的「恢复实时断面」：操作票窗口结束模拟预演。没人接时视图自己恢复。 */
+    void simulationExitRequested();
 
 private:
     void fitDiagram();
@@ -192,6 +208,11 @@ private:
     void applySignBadges();
     /* 把模拟位置套到绑了这个遥信的图元上（先记下它的实时状态）。 */
     void applySimulatedPosition(qint64 YXSIGNALID, bool closed);
+    void buildSimulationBar();
+    /* 浮动提示条摆在画面区顶部、铺满宽度。 */
+    void placeSimulationBar();
+    void updateSimulationCountdown();
+    void updateSiteSignBar();
 
     arp::canvas::CanvasDocument m_document;
     arp::canvas::WiringScene *m_scene;
@@ -232,8 +253,18 @@ private:
     bool m_zoomed;
     // 安全标示牌：设备号 → 在挂牌。
     QHash<qint64, QList<arp::canvas::ElementSignInfo> > m_signs;
-    // 模拟预演：提示条、各遥信的模拟位置；被模拟盖住的图元记下的最新实时状态（没有实时状态的另记）。
-    QLabel *m_simulationBar;
+    // 模拟预演：浮动提示条（标题、倒计时、「恢复实时断面」）、各遥信的模拟位置；被模拟盖住的图元
+    // 记下的最新实时状态（没有实时状态的另记）。m_simDeadline 是倒数到的时刻（毫秒），0 不倒数、
+    // -1 留到手动恢复。
+    QWidget *m_simulationBar;
+    QLabel *m_simulationTitle;
+    QLabel *m_simulationCountdown;
+    QPushButton *m_simulationExit;
+    QTimer *m_simulationTimer;
+    qint64 m_simDeadline;
+    QString m_simResult;
+    // 全站作用的标示牌：画面顶部一条安全红提示。
+    QLabel *m_siteSignBar;
     bool m_simulating;
     QHash<qint64, bool> m_simPositions;
     QHash<QString, arp::canvas::DisplayState> m_simSaved;

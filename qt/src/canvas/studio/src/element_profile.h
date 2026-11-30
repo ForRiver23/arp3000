@@ -63,6 +63,8 @@ struct ElementProfile {
     bool handcart = false;
     // 变压器的绕组数（2 或 3）：「设备」组里每侧一个接线方式下拉；其余为 0。
     int windings = 0;
+    // 无源一次设备：「设备」组里一行灰字说明为什么没有关联组和决策页；其余为空。
+    QString passiveNote;
 };
 
 ElementProfile elementProfile(const CanvasElement &element);

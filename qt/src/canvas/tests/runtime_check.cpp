@@ -1364,6 +1364,10 @@ void checkStationKinds() {
         element.layerId = data.layers().first().id;
         element.graId = kinds[i];
         element.x = 100.0 * i;
+        // 主变档位按 8421 BCD 采集（用户 2026-11-30「挡位需要支撑 8421bcd 码解析」）。
+        if (kinds[i] == arp::symbols::SymbolKindTapChanger) {
+            element.style.valueFormat = QStringLiteral("BCD");
+        }
         data.elements().append(element);
         PointBinding binding;
         binding.elementId = element.id;
@@ -1420,6 +1424,27 @@ void checkStationKinds() {
     source.setAnalog(711, 60.0, 0, now);
     refresher.refreshAt(now);
     expect(!refresher.stateOf(dial).overLimit, QStringLiteral("表盘回到限内越限消失"));
+
+    // 8421 BCD：0x17（原值 23）是 17 档；0x1A（原值 26）不是 BCD 码，写 Err、值给 -1 画异常。
+    qint64 decoded = 0;
+    expect(decodeBcd8421(23.0, &decoded) && decoded == 17 && decodeBcd8421(0.0, &decoded) &&
+               decoded == 0 && decodeBcd8421(double(0x1234), &decoded) && decoded == 1234 &&
+               !decodeBcd8421(26.0, &decoded) && !decodeBcd8421(-1.0, &decoded) &&
+               !decodeBcd8421(17.5, &decoded),
+           QStringLiteral("8421 BCD 解码：0x17→17、0x1234→1234，0x1A、负数、小数不认"));
+    expect(analogFormatValid(QStringLiteral("bcd")) && analogFormatIsBcd(QStringLiteral(" BCD ")) &&
+               analogFormatDecimals(QStringLiteral("BCD")) == 0,
+           QStringLiteral("显示格式认 BCD"));
+    const QString tap = QStringLiteral("k%1").arg(arp::symbols::SymbolKindTapChanger);
+    source.setAnalog(714, 23.0, 0, now);
+    refresher.refreshAt(now);
+    expect(refresher.stateOf(tap).hasValue && refresher.stateOf(tap).value == 17.0 &&
+               refresher.stateOf(tap).text == QStringLiteral("17"),
+           QStringLiteral("主变档位 BCD 原值 0x17 画 17 档：%1").arg(refresher.stateOf(tap).text));
+    source.setAnalog(714, 26.0, 0, now);
+    refresher.refreshAt(now);
+    expect(refresher.stateOf(tap).value < 0.0 && refresher.stateOf(tap).text == bcdErrorText(),
+           QStringLiteral("主变档位 BCD 码错写 Err：%1").arg(refresher.stateOf(tap).text));
 }
 
 /* 色调与 color 相近（差 12 度以内）、饱和、够亮的像素数。 */

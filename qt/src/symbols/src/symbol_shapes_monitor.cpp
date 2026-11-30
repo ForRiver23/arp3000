@@ -21,6 +21,7 @@ namespace {
 const qreal kPi = 3.14159265358979323846;
 // 表盘、棒图没给量程时按 0～100 画。
 const double kDefaultScale = 100.0;
+
 // 潮流方向：绝对值小于量程的这一比例（没给量程时小于 kFlowIdleAbs）算待机，不画方向。
 const double kFlowIdleRatio = 0.005;
 const double kFlowIdleAbs = 1e-3;
@@ -40,14 +41,49 @@ QColor dimInk(const SymbolLook &look)
     return color;
 }
 
-/* 主值的字：刷新器给了就用（已按显示格式和单位排好，数据不可信时是 ***）；有值没字按两位小数；
- * 没值写 --。 */
-QString valueText(const SymbolLook &look)
+/* 主值的字：刷新器给了就用（已按显示格式和单位排好，数据不可信时是 ***）；有值没字按 decimals
+ * 位小数（同组态缺省的显示格式）；没值写 --。 */
+QString valueText(const SymbolLook &look, int decimals = 2)
 {
     if (!look.text.isEmpty()) {
         return look.text;
     }
-    return look.gaugeHasValue ? QString::number(look.gaugeValue, 'f', 2) : QStringLiteral("--");
+    return look.gaugeHasValue ? QString::number(look.gaugeValue, 'f', decimals)
+                              : QStringLiteral("--");
+}
+
+/* 表盘、棒图的量程：下限 gaugeMin（0 或负的满量程），上限 gaugeMax（没给按 0～100）。 */
+void scaleOf(const SymbolLook &look, double *low, double *high)
+{
+    *high = look.gaugeMax > 0.0 ? look.gaugeMax : kDefaultScale;
+    *low = look.gaugeMin < 0.0 ? qMax(look.gaugeMin, -*high * 10.0) : 0.0;
+}
+
+/* 值超出量程：1 超上限、-1 超下限、0 在量程里（没值也是 0）。 */
+int overRange(const SymbolLook &look, double low, double high)
+{
+    if (!look.gaugeHasValue) {
+        return 0;
+    }
+    return look.gaugeValue > high ? 1 : (look.gaugeValue < low ? -1 : 0);
+}
+
+/* 读数和值的高亮色：越限或超量程时告警红。 */
+bool alarming(const SymbolLook &look, int range)
+{
+    return look.overLimit || range != 0;
+}
+
+/* 超量程的端点三角：尖在 tip，朝 dir（单位向量）指出去，告警红实心。 */
+void rangeArrow(QPainter *painter, const QPointF &tip, const QPointF &dir, qreal size)
+{
+    const QPointF normal(-dir.y(), dir.x());
+    const QPointF base = tip - dir * size;
+    QPolygonF head;
+    head << tip << base + normal * size * 0.6 << base - normal * size * 0.6;
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(ui::SymbolColors::closed());
+    painter->drawPolygon(head);
 }
 
 void drawText(QPainter *painter, const QRectF &box, const QString &text, int pixel, bool bold,
@@ -136,13 +172,15 @@ void paintPowerFlow(QPainter *painter, const QRectF &rect, const SymbolLook &loo
     } else if (standby) {
         text = trMonitor("%1 待机").arg(look.text);
     }
+    // 读数（含没数据的 --、不可信的 ***）一律墨色粗体，同表盘、棒图、档位的亮度；只有箭头压暗。
     drawText(painter, QRectF(rect.left(), rect.top() + h * 0.66, w, h * 0.34), text,
-             qRound(h * 0.26), true, known ? ink : dimInk(look));
+             qRound(h * 0.26), true, look.overLimit && known ? ui::SymbolColors::closed() : ink);
 }
 
-/* 圆形表盘：270° 刻度弧（暗色底弧，从 0 到当前值的一段亮绿，越限换告警红），10 格大刻度、
- * 两端写 0 和量程，指针指到当前值，中心轴帽；读数写在下面 90° 的缺口里。没数据时指针停在 0、
- * 读数写 -- 或 ***。 */
+/* 圆形表盘：270° 刻度弧（暗色底弧，从零点到当前值的一段亮绿，越限、超量程换告警红），10 格大
+ * 刻度、两端写量程下限和上限，指针指到当前值，中心轴帽；读数写在下面 90° 的缺口里。量程下限为负
+ * 时（正负两向）零点在弧顶，值弧从零点往左、右走，零点处多一道长刻度。值超出量程时指针停在端点，
+ * 端点外画告警红三角。没数据时指针停在零点、读数写 -- 或 ***。 */
 void paintDialGauge(QPainter *painter, const QRectF &rect, const SymbolLook &look)
 {
     const qreal side = qMin(rect.width(), rect.height());
@@ -150,16 +188,25 @@ void paintDialGauge(QPainter *painter, const QRectF &rect, const SymbolLook &loo
     const qreal r = side * 0.42;
     const qreal pen = qMax<qreal>(1.5, side * 0.05);
     const QColor ink = ui::SymbolColors::ink(look.onDark);
-    const double max = look.gaugeMax > 0.0 ? look.gaugeMax : kDefaultScale;
-    const qreal ratio = look.gaugeHasValue ? qBound(0.0, look.gaugeValue / max, 1.0) : 0.0;
+    double low = 0.0;
+    double high = 0.0;
+    scaleOf(look, &low, &high);
+    const int range = overRange(look, low, high);
+    const bool alarm = alarming(look, range);
+    const double span = high - low;
+    const qreal zeroRatio = qBound(0.0, (0.0 - low) / span, 1.0);
+    const qreal ratio =
+        look.gaugeHasValue ? qBound(0.0, (look.gaugeValue - low) / span, 1.0) : zeroRatio;
     const QRectF arcBox(c.x() - r, c.y() - r, r * 2.0, r * 2.0);
     // Qt 的弧角以 1/16 度计，逆时针为正；刻度从 225° 顺时针走。
     painter->setBrush(Qt::NoBrush);
     painter->setPen(QPen(dimInk(look), pen, Qt::SolidLine, Qt::FlatCap));
     painter->drawArc(arcBox, qRound(kDialStart * 16), qRound(-kDialSpan * 16));
-    if (look.gaugeHasValue && ratio > 0.0) {
-        painter->setPen(QPen(valueColor(look), pen, Qt::SolidLine, Qt::FlatCap));
-        painter->drawArc(arcBox, qRound(kDialStart * 16), qRound(-kDialSpan * ratio * 16));
+    if (look.gaugeHasValue && !qFuzzyCompare(1.0 + ratio, 1.0 + zeroRatio)) {
+        painter->setPen(QPen(alarm ? ui::SymbolColors::closed() : ui::SymbolColors::open(), pen,
+                             Qt::SolidLine, Qt::FlatCap));
+        painter->drawArc(arcBox, qRound((kDialStart - kDialSpan * zeroRatio) * 16),
+                         qRound(-kDialSpan * (ratio - zeroRatio) * 16));
     }
     painter->setPen(QPen(ink, qMax<qreal>(1.0, side * 0.012)));
     for (int i = 0; i <= 10; ++i) {
@@ -170,10 +217,19 @@ void paintDialGauge(QPainter *painter, const QRectF &rect, const SymbolLook &loo
     }
     const int labelPixel = qRound(side * 0.09);
     const qreal labelY = c.y() + r * 0.62;
-    drawText(painter, QRectF(c.x() - r * 0.95, labelY, r * 0.6, side * 0.12),
-             QStringLiteral("0"), labelPixel, false, ink);
-    drawText(painter, QRectF(c.x() + r * 0.35, labelY, r * 0.6, side * 0.12),
-             QString::number(max, 'g', 4), labelPixel, false, ink);
+    drawText(painter, QRectF(c.x() - r * 1.05, labelY, r * 0.7, side * 0.12),
+             QString::number(low, 'g', 4), labelPixel, false, ink);
+    drawText(painter, QRectF(c.x() + r * 0.35, labelY, r * 0.7, side * 0.12),
+             QString::number(high, 'g', 4), labelPixel, false, ink);
+    // 超量程：端点外一个告警红三角，顺着刻度弧往外指。
+    if (range != 0) {
+        const qreal end = range > 0 ? kDialStart - kDialSpan : kDialStart;
+        const qreal a = end * kPi / 180.0;
+        const QPointF at(c.x() + qCos(a) * r, c.y() - qSin(a) * r);
+        // 弧的切线方向：超上限顺时针、超下限逆时针。
+        const QPointF tangent = range > 0 ? QPointF(qSin(a), qCos(a)) : QPointF(-qSin(a), -qCos(a));
+        rangeArrow(painter, at + tangent * side * 0.1, tangent, side * 0.1);
+    }
     // 指针：细长的三角，根部过轴心一点。
     const qreal a = (kDialStart - kDialSpan * ratio) * kPi / 180.0;
     const QPointF dir(qCos(a), -qSin(a));
@@ -186,36 +242,46 @@ void paintDialGauge(QPainter *painter, const QRectF &rect, const SymbolLook &loo
            << QPointF(c.x() - normal.x() * needleW - dir.x() * r * 0.12,
                       c.y() - normal.y() * needleW - dir.y() * r * 0.12);
     painter->setPen(Qt::NoPen);
-    painter->setBrush(look.gaugeHasValue ? (look.overLimit ? ui::SymbolColors::closed() : ink)
+    painter->setBrush(look.gaugeHasValue ? (alarm ? ui::SymbolColors::closed() : ink)
                                          : dimInk(look));
     painter->drawPolygon(needle);
     painter->setBrush(ink);
     painter->drawEllipse(c, side * 0.05, side * 0.05);
     drawText(painter, QRectF(rect.left(), c.y() + r * 0.72, rect.width(), side * 0.2),
-             valueText(look), qRound(side * 0.13), true,
-             look.overLimit ? ui::SymbolColors::closed() : ink);
+             valueText(look, 1), qRound(side * 0.13), true,
+             alarm && look.gaugeHasValue ? ui::SymbolColors::closed() : ink);
 }
 
-/* 模拟量棒图：竖向刻度柱，从下往上按量程填运行绿，越限换告警红；右侧 10 格刻度，顶端写量程、
- * 底端写 0；读数写在柱下。没数据时柱空着。 */
+/* 模拟量棒图：竖向刻度柱，从零点按量程填运行绿，越限、超量程换告警红；右侧 10 格刻度，顶端写
+ * 量程上限、底端写下限，正负两向时零点处多写一个 0、多一道长刻度，柱从零点往上或往下走。值超出量程
+ * 时柱填满到端点，端点外画告警红三角。读数写在柱下。没数据时柱空着。 */
 void paintBarGauge(QPainter *painter, const QRectF &rect, const SymbolLook &look)
 {
     const qreal w = rect.width();
     const qreal h = rect.height();
     const QColor ink = ui::SymbolColors::ink(look.onDark);
-    const double max = look.gaugeMax > 0.0 ? look.gaugeMax : kDefaultScale;
-    const qreal ratio = look.gaugeHasValue ? qBound(0.0, look.gaugeValue / max, 1.0) : 0.0;
+    double low = 0.0;
+    double high = 0.0;
+    scaleOf(look, &low, &high);
+    const int range = overRange(look, low, high);
+    const bool alarm = alarming(look, range);
+    const double span = high - low;
+    const qreal zeroRatio = qBound(0.0, (0.0 - low) / span, 1.0);
+    const qreal ratio =
+        look.gaugeHasValue ? qBound(0.0, (look.gaugeValue - low) / span, 1.0) : zeroRatio;
     const qreal pen = qMax<qreal>(1.0, w * 0.025);
     const QRectF track(rect.left() + w * 0.18, rect.top() + h * 0.08, w * 0.3, h * 0.7);
     painter->setPen(QPen(ink, pen));
     painter->setBrush(ui::SymbolColors::panel(look.onDark));
     painter->drawRect(track);
-    if (look.gaugeHasValue && ratio > 0.0) {
-        const QRectF inner = track.adjusted(pen * 1.5, pen * 1.5, -pen * 1.5, -pen * 1.5);
+    const QRectF inner = track.adjusted(pen * 1.5, pen * 1.5, -pen * 1.5, -pen * 1.5);
+    if (look.gaugeHasValue && !qFuzzyCompare(1.0 + ratio, 1.0 + zeroRatio)) {
+        const qreal zeroY = inner.bottom() - inner.height() * zeroRatio;
+        const qreal valueY = inner.bottom() - inner.height() * ratio;
         painter->setPen(Qt::NoPen);
-        painter->setBrush(valueColor(look));
-        painter->drawRect(QRectF(inner.left(), inner.bottom() - inner.height() * ratio,
-                                 inner.width(), inner.height() * ratio));
+        painter->setBrush(alarm ? ui::SymbolColors::closed() : ui::SymbolColors::open());
+        painter->drawRect(QRectF(QPointF(inner.left(), qMin(zeroY, valueY)),
+                                 QPointF(inner.right(), qMax(zeroY, valueY))));
     }
     painter->setPen(QPen(ink, qMax<qreal>(1.0, w * 0.015)));
     for (int i = 0; i <= 10; ++i) {
@@ -227,17 +293,35 @@ void paintBarGauge(QPainter *painter, const QRectF &rect, const SymbolLook &look
     const int labelPixel = qRound(qMin(w * 0.16, h * 0.07));
     const qreal labelX = track.right() + w * 0.2;
     drawText(painter, QRectF(labelX, track.top() - h * 0.04, rect.right() - labelX, h * 0.08),
-             QString::number(max, 'g', 4), labelPixel, false, ink, Qt::AlignLeft | Qt::AlignVCenter);
+             QString::number(high, 'g', 4), labelPixel, false, ink, Qt::AlignLeft | Qt::AlignVCenter);
     drawText(painter, QRectF(labelX, track.bottom() - h * 0.04, rect.right() - labelX, h * 0.08),
-             QStringLiteral("0"), labelPixel, false, ink, Qt::AlignLeft | Qt::AlignVCenter);
-    drawText(painter, QRectF(rect.left(), rect.top() + h * 0.82, w, h * 0.16), valueText(look),
+             QString::number(low, 'g', 4), labelPixel, false, ink, Qt::AlignLeft | Qt::AlignVCenter);
+    if (low < 0.0) {
+        // 正负两向：零点一道横贯柱子的线，旁边写 0。
+        const qreal zeroY = track.bottom() - track.height() * zeroRatio;
+        painter->setPen(QPen(ink, qMax<qreal>(1.0, w * 0.02)));
+        painter->drawLine(QPointF(track.left() - w * 0.04, zeroY),
+                          QPointF(track.right() + w * 0.18, zeroY));
+        drawText(painter, QRectF(labelX, zeroY - h * 0.04, rect.right() - labelX, h * 0.08),
+                 QStringLiteral("0"), labelPixel, false, ink, Qt::AlignLeft | Qt::AlignVCenter);
+    }
+    if (range != 0) {
+        const qreal cx = track.center().x();
+        const qreal size = qMin(w * 0.16, h * 0.05);
+        rangeArrow(painter,
+                   range > 0 ? QPointF(cx, track.top() - size * 1.2)
+                             : QPointF(cx, track.bottom() + size * 1.2),
+                   range > 0 ? QPointF(0.0, -1.0) : QPointF(0.0, 1.0), size);
+    }
+    drawText(painter, QRectF(rect.left(), rect.top() + h * 0.84, w, h * 0.15), valueText(look, 1),
              qRound(qMin(w * 0.2, h * 0.1)), true,
-             look.overLimit ? ui::SymbolColors::closed() : ink);
+             alarm && look.gaugeHasValue ? ui::SymbolColors::closed() : ink);
 }
 
 /* 主变档位：圆角面板（同遥测显示的面板与数码管窗），左边数码管窗里写整数档位，左上一行小字
  * 「档位 1-最高档」；右边上、下两个三角：辅助遥测为正（正在升档）上三角亮、为负（正在降档）下三角
- * 亮，其余暗。没数据时窗里写 -- 或 ***。 */
+ * 亮，其余暗；亮的用强调色，不与合红分绿混用。越限（overLimit），或给了最高档而档位不在 1～最高档
+ * 里（多是 BCD 采集坏了）时，数码管字换告警红、窗框描红。没数据时窗里写 -- 或 ***。 */
 void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &look)
 {
     const qreal w = rect.width();
@@ -245,6 +329,10 @@ void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &lo
     const QColor ink = ui::SymbolColors::ink(look.onDark);
     const qreal pen = qMax<qreal>(1.0, h * 0.025);
     const QRectF panel = rect.adjusted(pen, pen, -pen, -pen);
+    const long tap = look.gaugeHasValue ? qRound64(look.gaugeValue) : 0;
+    const bool abnormal = look.gaugeHasValue &&
+                          (look.overLimit ||
+                           (look.gaugeMax > 0.0 && (tap < 1 || tap > qRound64(look.gaugeMax))));
     painter->setPen(QPen(ui::SymbolColors::bezel(look.onDark), pen));
     painter->setBrush(ui::SymbolColors::panel(look.onDark));
     painter->drawRoundedRect(panel, h * 0.12, h * 0.12);
@@ -253,15 +341,18 @@ void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &lo
                                  : trMonitor("档位"),
              qRound(h * 0.14), false, ink, Qt::AlignLeft | Qt::AlignVCenter);
     const QRectF window(panel.left() + w * 0.06, panel.top() + h * 0.28, w * 0.58, h * 0.6);
-    painter->setPen(QPen(ui::SymbolColors::bezel(look.onDark), pen));
+    painter->setPen(QPen(abnormal ? ui::SymbolColors::closed() : ui::SymbolColors::bezel(look.onDark),
+                         abnormal ? pen * 2.0 : pen));
     painter->setBrush(ui::SymbolColors::ledFace());
     painter->drawRoundedRect(window, h * 0.05, h * 0.05);
     QString text = look.text;
     if (text.isEmpty()) {
-        text = look.gaugeHasValue ? QString::number(qRound(look.gaugeValue)) : QStringLiteral("--");
+        text = look.gaugeHasValue ? QString::number(tap) : QStringLiteral("--");
     }
     drawText(painter, window, text, qRound(h * 0.42), true,
-             look.gaugeHasValue ? ui::SymbolColors::ledOn() : ui::SymbolColors::ledOff().lighter(250));
+             !look.gaugeHasValue ? ui::SymbolColors::ledOff().lighter(250)
+                                 : (abnormal ? ui::SymbolColors::closed()
+                                             : ui::SymbolColors::ledOn()));
     const bool rising = look.gaugeHasAux && look.gaugeAux > 0.0;
     const bool lowering = look.gaugeHasAux && look.gaugeAux < 0.0;
     const qreal ax = panel.left() + w * 0.81;
@@ -273,9 +364,9 @@ void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &lo
     down << QPointF(ax, panel.bottom() - h * 0.08) << QPointF(ax + half, panel.bottom() - h * 0.3)
          << QPointF(ax - half, panel.bottom() - h * 0.3);
     painter->setPen(Qt::NoPen);
-    painter->setBrush(rising ? ui::SymbolColors::closed() : dimInk(look));
+    painter->setBrush(rising ? ui::SymbolColors::gaugeAccent() : dimInk(look));
     painter->drawPolygon(up);
-    painter->setBrush(lowering ? ui::SymbolColors::open() : dimInk(look));
+    painter->setBrush(lowering ? ui::SymbolColors::gaugeAccent() : dimInk(look));
     painter->drawPolygon(down);
 }
 

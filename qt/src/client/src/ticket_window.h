@@ -13,6 +13,10 @@
 
 class QAction;
 class QButtonGroup;
+class QCloseEvent;
+class QComboBox;
+class QDialog;
+class QFormLayout;
 class QHBoxLayout;
 class QHideEvent;
 class QLabel;
@@ -24,6 +28,7 @@ class QVBoxLayout;
 
 namespace arp {
 namespace ui {
+class StatusLabel;
 class WrapLabel;
 }
 
@@ -42,7 +47,10 @@ class WfService;
  *  - 审核：系统参数要求审核（CFGWFSYSPARAM.ISNEEDCHECKAFTERTICKET）时「提交审核」→ 另一位值班员
  *    或值长核对口令后「审核批准」，有问题「退回修改」；没批准的票不能执行。
  *  - 预演：逐项给出通过或不通过与违反的规则；不通过的票不能执行。预演时发出模拟遥信覆盖信号，主接线图
- *    叠加模拟位置和「模拟预演态」提示条，预演结束一会儿、开始执行或关窗时恢复实时断面。
+ *    叠加模拟位置和「模拟预演态」提示条（任务栏把本窗口收起，让出主接线图；「在主接线图上查看」
+ *    也能再让一次）。预演完终态留 setSimulationHoldMs 给的时长（缺省 30 秒）、值班员点「恢复实时
+ *    断面」、开始执行或关窗时恢复实时断面；最小化不算关窗。不通过时发 rehearsalFailedAt 让主接线图
+ *    框出出错那一项的设备。
  *  - 打印 / 导出票面：按打印模板分页（TicketFormatter），预览、导出 HTML 或文本、打印。
  *  - 执行：核对操作人、监护人后开始；逐项方式每项点「下一项」，人工项、提示项点「确认完成」；「停止」
  *    中止并归档。完成、中止的票进历史票。
@@ -86,9 +94,19 @@ public:
     /* 当前票的票面（按打印模板分页，TicketFormatter）。 */
     QString ticketHtml() const;
     QString ticketText() const;
-    /* 模拟预演结束后主接线图上的模拟位置再留多久（毫秒）才恢复实时断面，缺省 3 秒；自检设 0。 */
+    /* 模拟预演结束后主接线图上的模拟位置再留多久（毫秒）才恢复实时断面，缺省 30 秒；0 马上恢复
+     * （自检用），小于 0 一直留到值班员点「恢复实时断面」。 */
     void setSimulationHoldMs(int ms);
+    int simulationHoldMs() const { return m_holdMs; }
     bool simulating() const { return m_simulating; }
+    /* 马上结束模拟预演，主接线图恢复实时断面（提示条上的「恢复实时断面」）。 */
+    void endSimulation();
+    /* 加挂牌项、加摘牌项对话框里设备的缺省选择：当前选中的票项对应的设备，没有时取票所属间隔的
+     * 第一台设备；都没有时为 0。 */
+    qint64 defaultEquip() const;
+    /* 加摘牌项时可选的牌：设备上实际在挂的每一块（牌名、挂牌人、时间，值是 MODELID），最后一项是
+     * 「全部在挂牌」（值 0），它绝不作缺省。 */
+    static void fillRemovableSigns(const WfService *service, qint64 EQUIPID, QComboBox *models);
     bool canExecute() const;
     /* 核对执行区里的人员后开始执行；executeMode 是逐项或连续（wf_convention.h）。 */
     bool execute(qint64 executeMode, QString *error);
@@ -110,9 +128,16 @@ signals:
     void rehearsalPositionSimulated(qint64 YXID, bool closed);
     /* 模拟预演结束（预演完再留一会儿、开始执行、关窗）：主接线图恢复实时断面。 */
     void rehearsalSimulationFinished(qint64 ticketId);
+    /* 预演跑完、终态在主接线图上保留：holdMs 同 setSimulationHoldMs，result 是预演结论。 */
+    void rehearsalSimulationHolding(qint64 ticketId, int holdMs, const QString &result);
+    /* 预演不通过：出错那一项的状态遥信（主接线图框出它的设备闪两下）。 */
+    void rehearsalFailedAt(qint64 YXID);
+    /* 值班员要在主接线图上看预演（本窗口让出主接线图）。 */
+    void diagramViewRequested();
 
 protected:
     void hideEvent(QHideEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     void build();
@@ -143,6 +168,15 @@ private:
     void finishSimulation();
     void askItem(qint64 EXECUTETYPE);
     void onListActivated(QTableWidget *table);
+    /* 设备下拉：可输字检索（包含即匹配），缺省选 equip。 */
+    QComboBox *equipPicker(QDialog *dialog, bool withStateOnly, qint64 equip) const;
+    /* 对话框底部的「确定」「取消」（同其余对话框的命令按钮）；返回「确定」。 */
+    static QPushButton *addDialogButtons(QDialog *dialog, QFormLayout *form);
+    /* 左边清单跟着右边的票：已归档的票切到「历史票」并选中它；清单里找不到时清空右边。 */
+    void syncListToTicket();
+    /* 打开一张票，不动左边清单（清单选中行触发时用）。 */
+    bool openTicketOnly(qint64 ticketId);
+    void refreshStateTone();
 
     WfService *m_service;
     wf::Ticket m_ticket;
@@ -160,7 +194,7 @@ private:
     QTableWidget *m_presavedList;
     QTableWidget *m_historyList;
     QLabel *m_title;
-    QLabel *m_state;
+    ui::StatusLabel *m_state;
     QTableWidget *m_items;
     QList<QPushButton *> m_editButtons;
     QAction *m_copyAction;
@@ -178,6 +212,8 @@ private:
     qint64 m_simTicket;
     QList<arp::WFTICKETITEM> m_simItems;
     QTimer *m_simHold;
+    int m_holdMs;
+    QPushButton *m_viewOnDiagram;
     DutyPeopleBox *m_people;
     QButtonGroup *m_mode;
     QPushButton *m_start;

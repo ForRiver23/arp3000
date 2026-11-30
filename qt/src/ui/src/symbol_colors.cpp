@@ -37,6 +37,66 @@ const VoltageEntry kVoltageTable[] = {
 
 const int kVoltageCount = int(sizeof(kVoltageTable) / sizeof(kVoltageTable[0]));
 
+// 次序同 MarkTone。
+const QColor kMarkTones[] = {
+    QColor(32, 40, 52, 255),  // IdleBadgeDark：远方就地未选中的块：黑底
+    QColor(216, 222, 230, 255),  // IdleBadgePaper：远方就地未选中的块：白底
+    QColor(118, 130, 146, 255),  // IdleTextDark：未选中块的字：黑底
+    QColor(114, 124, 136, 255),  // IdleTextPaper：未选中块的字：白底
+    QColor(56, 68, 86, 255),  // IdleEdgeDark：未选中块的边：黑底
+    QColor(180, 190, 202, 255),  // IdleEdgePaper：未选中块的边：白底
+    QColor(13, 17, 24, 255),  // DialFaceDark：旋钮盘面：黑底
+    QColor(246, 248, 251, 255),  // DialFacePaper：旋钮盘面：白底
+    QColor(214, 31, 31, 255),  // AlarmFill：远方、投入的红块
+    QColor(255, 77, 79, 255),  // AlarmBright：亮红：远方边、网络中断、告警灯、合位键边
+    QColor(255, 90, 90, 255),  // AlarmEdge：压板投入的边
+    QColor(0, 204, 85, 255),  // RunFill：就地、分位键的绿块
+    QColor(0, 200, 83, 255),  // StrapRunFill：压板退出的绿底
+    QColor(0, 255, 102, 255),  // RunBright：亮绿：就地边、分位键边
+    QColor(0, 230, 90, 255),  // NetOk：网络正常
+    QColor(6, 26, 11, 255),  // LocalText：就地块上的字
+    QColor(6, 32, 12, 255),  // RunText：绿底上的字
+    QColor(16, 48, 16, 255),  // KeyGreenText：遥控键「分」的字
+    QColor(232, 238, 245, 255),  // CommBreakAccent：通讯中断的边、状态色
+    QColor(40, 48, 60, 255),  // PlateCommBreak：通讯中断的面板底
+    QColor(59, 50, 8, 255),  // PlateMaintenance：检修的面板底
+    QColor(20, 27, 38, 255),  // PlateDark：远方就地面板：黑底
+    QColor(236, 240, 245, 255),  // PlatePaper：远方就地面板：白底
+    QColor(200, 210, 220, 255),  // JackCommBreak：网口：通讯中断
+    QColor(184, 26, 26, 255),  // JackBroken：网口：中断
+    QColor(0, 184, 74, 255),  // JackOk：网口：正常
+    QColor(19, 27, 38, 255),  // NetPlateDark：网络状态牌：黑底
+    QColor(236, 241, 246, 255),  // NetPlatePaper：网络状态牌：白底
+    QColor(11, 16, 23, 255),  // ShellDark：网口壳：黑底
+    QColor(255, 255, 255, 255),  // LightText：白：深色块上的字、白底的壳、断线叉
+    QColor(106, 114, 126, 255),  // LedBezel：数码管窗的灰边
+    QColor(0, 0, 0, 160),  // LedShadow：数码管窗上沿的暗线
+    QColor(255, 255, 255, 70),  // LedGlint：数码管窗下沿的亮线
+    QColor(164, 24, 24, 255),  // LedAlarmOff：越限时数码管的暗段
+    QColor(56, 56, 56, 255),  // LedInterruptedOff：通讯中断时数码管的暗段
+    QColor(144, 156, 170, 255),  // LedNoDataOn：没数据时数码管的亮段
+    QColor(34, 40, 48, 255),  // LedNoDataOff：没数据时数码管的暗段
+    QColor(120, 132, 146, 255),  // LedDotNoData：没数据时的状态点
+    QColor(255, 102, 255, 255),  // IndeterminateEdge：不定的边
+    QColor(208, 214, 222, 255),  // CommBreakEdge：通讯中断键的边
+    QColor(24, 30, 38, 255),  // PaperText：浅底上的深字
+    QColor(255, 229, 72, 255),  // MaintenanceEdge：检修键的边
+    QColor(255, 232, 96, 255),  // StrapMaintenanceEdge：压板检修的边
+    QColor(28, 24, 0, 255),  // MaintenanceText：检修黄底上的字
+    QColor(90, 98, 110, 255),  // KeyBaseDark：遥调键：黑底
+    QColor(216, 220, 226, 255),  // KeyBasePaper：遥调键：白底
+    QColor(240, 240, 240, 255),  // ArrowDark：遥调键箭头：黑底
+    QColor(32, 32, 32, 255),  // ArrowPaper：遥调键箭头：白底
+    QColor(0, 0, 0, 90),  // BevelShadow：光字牌凸边的暗面
+    QColor(230, 236, 242, 255),  // StrapCommBreak：压板通讯中断的底
+    QColor(40, 52, 68, 255),  // StrapIdleDark：压板常态：黑底
+    QColor(216, 224, 232, 255),  // StrapIdlePaper：压板常态：白底
+    QColor(0, 0, 0, 70),  // KnobShadow：压板滑块的边
+    QColor(250, 252, 255, 255),  // KnobFace：压板滑块
+};
+
+const int kMarkToneCount = int(sizeof(kMarkTones) / sizeof(kMarkTones[0]));
+
 const VoltageEntry *findVoltage(double kv)
 {
     for (int i = 0; i < kVoltageCount; ++i) {
@@ -96,6 +156,22 @@ QColor SymbolColors::signOutline() { return QColor(255, 255, 255); }
 QColor SymbolColors::simulationBar() { return QColor(106, 27, 154); }
 
 QColor SymbolColors::simulationText() { return QColor(255, 255, 255); }
+
+QColor SymbolColors::mark(MarkTone tone)
+{
+    const int index = static_cast<int>(tone);
+    return index >= 0 && index < kMarkToneCount ? kMarkTones[index] : QColor();
+}
+
+QColor SymbolColors::runtimeBackground() { return QColor(0, 0, 0); }
+
+QColor SymbolColors::runtimeNoticeText() { return QColor(220, 220, 220); }
+
+QColor SymbolColors::linkLost() { return QColor(200, 0, 0); }
+
+QColor SymbolColors::linkLostText() { return QColor(255, 255, 255); }
+
+QColor SymbolColors::manualText() { return QColor(255, 255, 255); }
 
 // 黑底上的面板是纯黑、边框是墨色，不用灰色（用户 2026-11-17「不要使用灰色，背景默认为纯黑」）。
 QColor SymbolColors::panel(bool onDark) { return onDark ? QColor(0, 0, 0) : QColor(232, 236, 241); }

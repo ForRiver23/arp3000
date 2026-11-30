@@ -579,6 +579,33 @@ bool checkGauges(int *failures)
 /* 四遥显示的动态监视元件（2026-11-29）：潮流方向、圆形表盘、模拟量棒图、主变档位都认作动态元件、
  * 在四遥显示组；示意值、没值、换了值画得不一样；潮流正负方向不同，表盘、棒图越限换色，档位升降
  * 指示不同。 */
+bool nearColor(const QColor &a, const QColor &b);
+
+/* 饱和的告警红、运行绿像素数。 */
+int redPixels(const QImage &image)
+{
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor c = image.pixelColor(x, y);
+            count += c.red() > 200 && c.green() < 70 && c.blue() < 70 ? 1 : 0;
+        }
+    }
+    return count;
+}
+
+int greenPixels(const QImage &image)
+{
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor c = image.pixelColor(x, y);
+            count += c.green() > 180 && c.red() < 80 && c.blue() < 120 ? 1 : 0;
+        }
+    }
+    return count;
+}
+
 bool checkMonitorGauges(int *failures)
 {
     const int before = *failures;
@@ -628,6 +655,67 @@ bool checkMonitorGauges(int *failures)
     tap.gaugeAux = -1.0;
     if (renderGauge(sym::SymbolKindTapChanger, tap) == raising) {
         fail(failures, QString::fromUtf8("主变档位的升档、降档指示没有区别"));
+    }
+    // 档位越限、档位不在 1～最高档（BCD 采集坏了）：数码管字换告警红。
+    const double taps[] = {9.0, 0.0, 18.0};
+    for (size_t k = 0; k < 3; ++k) {
+        SymbolLook look = SymbolRenderer::gaugeSample(sym::SymbolKindTapChanger, SymbolLook());
+        look.onDark = true;
+        look.gaugeValue = taps[k];
+        look.overLimit = k == 0;
+        if (redPixels(renderGauge(sym::SymbolKindTapChanger, look)) < 20) {
+            fail(failures, QString::fromUtf8("主变档位 %1 越限或不在 1～17 没有换告警红")
+                               .arg(taps[k]));
+        }
+    }
+    SymbolLook normalTap = SymbolRenderer::gaugeSample(sym::SymbolKindTapChanger, SymbolLook());
+    normalTap.onDark = true;
+    if (redPixels(renderGauge(sym::SymbolKindTapChanger, normalTap)) > 0) {
+        fail(failures, QString::fromUtf8("主变档位正常时不该有告警红（升降指示用强调色）"));
+    }
+    // 表盘、棒图：超量程画告警红三角；量程下限为负（正负两向）时负值照样画出值弧、柱（运行绿）。
+    for (size_t k = 0; k < 2; ++k) {
+        SymbolLook look = SymbolRenderer::gaugeSample(limited[k], SymbolLook());
+        look.onDark = true;
+        look.gaugeValue = 130.0;
+        if (redPixels(renderGauge(limited[k], look)) < 20) {
+            fail(failures, QString::fromUtf8("图元 %1 超量程没有告警红").arg(limited[k]));
+        }
+        look.gaugeValue = -40.0;
+        look.gaugeMin = -100.0;
+        const QImage twoWay = renderGauge(limited[k], look);
+        if (redPixels(twoWay) > 0 || greenPixels(twoWay) < 20) {
+            fail(failures, QString::fromUtf8("图元 %1 正负两向时负值没有画成运行绿").arg(limited[k]));
+        }
+    }
+    // 潮流方向没数据、不可信时读数与另外三种一样亮（墨色粗体）。
+    SymbolLook broken = SymbolRenderer::gaugeSample(sym::SymbolKindPowerFlow, SymbolLook());
+    broken.onDark = true;
+    broken.gaugeHasValue = false;
+    broken.text = QStringLiteral("***");
+    const QImage brokenImage = renderGauge(sym::SymbolKindPowerFlow, broken);
+    int brightest = 0;
+    for (int y = brokenImage.height() * 2 / 3; y < brokenImage.height(); ++y) {
+        for (int x = 0; x < brokenImage.width(); ++x) {
+            brightest = qMax(brightest, qGray(brokenImage.pixel(x, y)));
+        }
+    }
+    if (brightest < 180) {
+        fail(failures, QString::fromUtf8("潮流方向不可信的 *** 太暗：%1").arg(brightest));
+    }
+    // 检修：动态元件外圈画检修黄边框。
+    const SymbolKind all[] = {sym::SymbolKindPowerFlow, sym::SymbolKindDialGauge,
+                              sym::SymbolKindBarGauge, sym::SymbolKindTapChanger,
+                              sym::SymbolKindStorageSoc};
+    for (size_t k = 0; k < 5; ++k) {
+        SymbolLook look = SymbolRenderer::gaugeSample(all[k], SymbolLook());
+        look.onDark = true;
+        look.tagged = true;
+        const QImage image = renderGauge(all[k], look);
+        if (!nearColor(image.pixelColor(image.width() / 2, 1),
+                       arp::ui::SymbolColors::maintenanceTag())) {
+            fail(failures, QString::fromUtf8("动态元件 %1 检修时没有黄边框").arg(all[k]));
+        }
     }
     return *failures == before;
 }
@@ -788,6 +876,48 @@ bool checkHandcart(int *failures)
                            .arg(closed)
                            .arg(open));
     }
+    // 引线不穿进尖角、分位断口没有线（用户 2026-11-30「需要优化刀闸需示意接线重叠」）：沿中线看，
+    // 合位从尖往下到本体只有位置色的箭头杆、没有电压色引线；分位两道尖角之间是黑底。
+    struct Gap {
+        SymbolState state;
+        int from;
+        int to;
+        const char *what;
+    };
+    const Gap gaps[] = {{SymbolState::Closed, 8, 26, "合位尖角里面"},
+                        {SymbolState::Open, 6, 10, "分位断口"}};
+    for (size_t g = 0; g < 2; ++g) {
+        QImage image(144, 144, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QPainter painter(&image);
+        SymbolLook look;
+        look.onDark = true;
+        look.voltageKv = 35.0;
+        SymbolRenderer::paint(&painter, arp::symbols::SymbolKindHandcart, gaps[g].state,
+                              QRectF(0.0, 0.0, 144.0, 144.0), look);
+        painter.end();
+        const bool closedTip = gaps[g].state == SymbolState::Closed;
+        for (int y = 144 * gaps[g].from / 100; y <= 144 * gaps[g].to / 100; ++y) {
+            // 合位：这一段只许是合位红的箭头杆（35kV 引线是黄，绿分量高）；分位：黑底。
+            const QColor top = image.pixelColor(72, y);
+            const QColor bottom = image.pixelColor(72, 143 - y);
+            const bool bad = closedTip ? (top.green() > 120 || bottom.green() > 120)
+                                       : (qGray(top.rgb()) > 40 || qGray(bottom.rgb()) > 40);
+            if (bad) {
+                fail(failures, QString::fromUtf8("手车%1有线穿过（y=%2）").arg(QString::fromUtf8(gaps[g].what)).arg(y));
+                break;
+            }
+        }
+        // 尖角与本体隔开（用户 2026-11-30「手车箭头是否过于靠近断路器图元」）：连杆旁边（离中线
+        // 6%）从尖角的脚到本体顶边之间是黑底。
+        const int from = gaps[g].state == SymbolState::Closed ? 21 : 25;
+        for (int y = 144 * from / 100; y <= 144 * 27 / 100; ++y) {
+            if (qGray(image.pixel(144 * 44 / 100, y)) > 40 || qGray(image.pixel(144 * 44 / 100, 143 - y)) > 40) {
+                fail(failures, QString::fromUtf8("手车尖角贴着本体，没有隔开（y=%1）").arg(y));
+                break;
+            }
+        }
+    }
     return *failures == before;
 }
 
@@ -895,10 +1025,18 @@ bool writeGallery(const QString &path, bool onDark)
                 SymbolLook cellLook = look;
                 if (SymbolRenderer::isGauge(info.kind)) {
                     cellLook = SymbolRenderer::gaugeSample(info.kind, look);
+                    const bool tap = info.kind == arp::symbols::SymbolKindTapChanger;
                     if (kAllStates[s] == SymbolState::Open) {
-                        cellLook.gaugeValue = -cellLook.gaugeValue;
+                        // 档位没有负的：「分」列画正在降档；其余画反向（表盘、棒图是超下限）。
+                        if (!tap) {
+                            cellLook.gaugeValue = -cellLook.gaugeValue;
+                        }
                         cellLook.gaugeAux = -cellLook.gaugeAux;
                     } else if (kAllStates[s] == SymbolState::Closed) {
+                        // 档位越限画超出最高档（18/17），其余照示意值画越限。
+                        if (tap) {
+                            cellLook.gaugeValue = cellLook.gaugeMax + 1.0;
+                        }
                         cellLook.overLimit = true;
                     } else if (kAllStates[s] == SymbolState::CommBreak) {
                         cellLook.gaugeHasValue = false;

@@ -40,7 +40,8 @@ DisplayState::DisplayState()
       hasValue(false),
       value(0.0),
       hasAux(false),
-      auxValue(0.0) {}
+      auxValue(0.0),
+      bidirectional(false) {}
 
 bool DisplayState::operator==(const DisplayState &other) const
 {
@@ -52,8 +53,8 @@ bool DisplayState::operator==(const DisplayState &other) const
            strokeColor == other.strokeColor && text == other.text && manual == other.manual &&
            netA == other.netA && netB == other.netB && hasValue == other.hasValue &&
            value == other.value && hasAux == other.hasAux && auxValue == other.auxValue &&
-           auxText == other.auxText && rowTexts == other.rowTexts &&
-           rowLamps == other.rowLamps;
+           auxText == other.auxText && bidirectional == other.bidirectional &&
+           rowTexts == other.rowTexts && rowLamps == other.rowLamps;
 }
 
 bool DisplayState::operator!=(const DisplayState &other) const

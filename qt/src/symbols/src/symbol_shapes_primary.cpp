@@ -17,74 +17,109 @@ namespace {
 
 const qreal kPi = 3.141592653589793;
 
+// 手车触头：尖朝外的一道尖角，尖在 (50, tip)，两脚落在 y = foot、x = 50±half。flip 为真时画下端
+// （尖朝下，纵坐标按 100 翻过来）。
+void handcartTip(ShapeContext &ctx, qreal tip, qreal foot, qreal half, bool flip,
+                 const QColor &color, qreal weight)
+{
+    const qreal t = flip ? 100.0 - tip : tip;
+    const qreal f = flip ? 100.0 - foot : foot;
+    ctx.cornerPath(QVector<QPointF>() << QPointF(50 - half, f) << QPointF(50, t)
+                                      << QPointF(50 + half, f),
+                   color, weight);
+}
+
 // 断路器：窄高矩形，宽:高约 1:3（docs/ui/sld-style.md 第 4 节）。合、分、不定都是实心，
 // 颜色取位置色（合红、分绿、不定品红）；无位置（常态、检修、通讯中断）画空心框。
-// 手车开关在上下引线上加开口向外的尖角触头：合位各一道，分位各两道（用户 2026-11-27「手车是否
-// 考虑合位单箭头分位双箭头」，两道表示触头拉开），不定和没有位置的画一道。触头颜色同本体的
-// 位置色（用户 2026-11-27「颜色需与断路器一致」）。
+// 手车开关（GB/T 4728 抽出式断路器，照 NS3000-S V2.01 的手车图元，用户 2026-11-30「NS3000-S 断路器
+// 与手车刀闸图元学习」）：本体仍是 1:3 的窄高矩形，上下各一支尖朝外的箭头触头，箭头与本体隔开一段
+// （「手车箭头是否过于靠近断路器图元」），颜色同本体的位置色（用户 2026-11-27「颜色需与断路器
+// 一致」）。电压色引线只画到最外一道尖角的尖上为止（「需要优化刀闸需示意接线重叠」）：
+//  - 合位（及不定、无位置）：一支完整的箭头，同色细杆从本体一直通到尖上，尖上接引线；
+//  - 分位两道（「合位单箭头分位双箭头」「双箭头应该有间距」）：内侧动触头一道尖角，同色细杆从本体
+//    通到它的尖；外侧柜内静触头一道尖角，尖上接引线；两道平行、中间留出断口，没有线穿过。
 void paintBreaker(ShapeContext &ctx, bool handcart)
 {
     const QColor ink = ctx.ink();
     const QColor pos = ctx.position();
-    const qreal top = handcart ? 24 : 16;
-    const qreal bottom = handcart ? 76 : 84;
+    // 手车本体短一点（30～70），上下让出箭头杆和尖角的地方；宽:高同断路器 1:3。
+    const qreal top = handcart ? 30 : 16;
+    const qreal bottom = handcart ? 70 : 84;
     const qreal half = (bottom - top) / 6.0;
-    ctx.line(50, 0, 50, top, ink);
-    ctx.line(50, bottom, 50, 100, ink);
     const bool solid = ctx.state() == SymbolState::Closed || ctx.state() == SymbolState::Open ||
                        ctx.state() == SymbolState::Indeterminate;
     if (solid) {
         ctx.fillRect(50 - half, top, half * 2, bottom - top, pos);
     }
     ctx.rect(50 - half, top, half * 2, bottom - top, pos);
-    if (handcart) {
-        // 一道时尖角高 12；两道时各高 8、相隔 11，线细一点，两道之间留出明显的空（用户
-        // 2026-11-27「双箭头应该有间距」）。
-        const bool drawnOut = ctx.state() == SymbolState::Open;
-        const qreal rise = drawnOut ? 8.0 : 12.0;
-        const qreal weight = drawnOut ? 1.0 : 1.3;
-        for (int i = 0; i < (drawnOut ? 2 : 1); ++i) {
-            const qreal tip = drawnOut ? 1.0 + i * 11.0 : 4.0;
-            QVector<QPointF> upper;
-            upper << QPointF(38, tip + rise) << QPointF(50, tip) << QPointF(62, tip + rise);
-            ctx.polyline(upper, pos, weight);
-            QVector<QPointF> lower;
-            lower << QPointF(38, 100 - tip - rise) << QPointF(50, 100 - tip)
-                  << QPointF(62, 100 - tip - rise);
-            ctx.polyline(lower, pos, weight);
+    if (!handcart) {
+        ctx.line(50, 0, 50, top, ink);
+        ctx.line(50, bottom, 50, 100, ink);
+        return;
+    }
+    // 尖角半宽 9：比本体宽约三分之一，读作箭头（NS3000 的比例）。
+    const qreal tipHalf = 9.0;
+    if (ctx.state() == SymbolState::Open) {
+        for (int side = 0; side < 2; ++side) {
+            const bool flip = side == 1;
+            handcartTip(ctx, 1.0, 10.0, tipHalf, flip, pos, 1.0);
+            handcartTip(ctx, 15.0, 24.0, tipHalf, flip, pos, 1.0);
         }
+        ctx.line(50, 15, 50, top, pos, 0.8);
+        ctx.line(50, bottom, 50, 85, pos, 0.8);
+        ctx.line(50, 0, 50, 1, ink);
+        ctx.line(50, 99, 50, 100, ink);
+        return;
+    }
+    handcartTip(ctx, 4.0, 15.0, tipHalf, false, pos, 1.0);
+    handcartTip(ctx, 4.0, 15.0, tipHalf, true, pos, 1.0);
+    ctx.line(50, 4, 50, top, pos, 0.8);
+    ctx.line(50, bottom, 50, 96, pos, 0.8);
+    ctx.line(50, 0, 50, 4, ink);
+    ctx.line(50, 96, 50, 100, ink);
+}
+
+}  // namespace
+
+// 刀闸的动触刀：从支点圆的边上起（不穿进空心的支点圆），合位竖直顶到 tipY，分位绕支点斜开约
+// 30° 到 (openX, openY)。刀片比引线粗一半（线宽 1.6 倍）：同色时（110kV 朱红引线配合位红刀片）
+// 也一眼看得出哪一段是刀片（用户 2026-11-30）。
+void paintBlade(ShapeContext &ctx, qreal pivotY, qreal pivotR, qreal tipY, qreal openX,
+                qreal openY)
+{
+    const QColor pos = ctx.position();
+    if (ctx.state() == SymbolState::Open) {
+        const qreal dx = openX - 50.0;
+        const qreal dy = openY - pivotY;
+        const qreal len = std::sqrt(dx * dx + dy * dy);
+        ctx.line(50 + dx / len * pivotR, pivotY + dy / len * pivotR, openX, openY, pos, 1.6);
+    } else {
+        ctx.line(50, pivotY - pivotR, 50, tipY, pos, 1.6);
     }
 }
 
-// 隔离开关：上端固定触头，下端动触刀。合位刀片竖直，分位刀片斜开约 30°。刀片取位置色。
+namespace {
+
+// 隔离开关：上端固定触头（横杠），下端支点圆和动触刀。合位刀片竖直顶到横杠，分位刀片斜开约 30°。
+// 刀片取位置色；引线只到横杠、支点圆的边，不与刀片重叠。
 void paintDisconnector(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    const QColor pos = ctx.position();
     ctx.line(50, 0, 50, 36, ink);
     ctx.line(38, 36, 62, 36, ink);
     ctx.line(50, 71, 50, 100, ink);
     ctx.circle(50, 68, 3, ink);
-    if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 68, 66, 40, pos, 1.2);
-    } else {
-        ctx.line(50, 68, 50, 36, pos, 1.2);
-    }
+    paintBlade(ctx, 68, 3, 36, 66, 40);
 }
 
 // 接地刀闸：刀闸的下端接到接地符号。合位刀片接触上端，即接地。
 void paintEarthingSwitch(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    const QColor pos = ctx.position();
     ctx.line(50, 0, 50, 36, ink);
     ctx.line(38, 36, 62, 36, ink);
     ctx.circle(50, 68, 3, ink);
-    if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 68, 66, 40, pos, 1.2);
-    } else {
-        ctx.line(50, 68, 50, 36, pos, 1.2);
-    }
+    paintBlade(ctx, 68, 3, 36, 66, 40);
     const QColor earth = ctx.earthInk();
     ctx.line(50, 71, 50, 80, earth);
     ctx.line(28, 80, 72, 80, earth);

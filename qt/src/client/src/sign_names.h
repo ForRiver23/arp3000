@@ -27,7 +27,7 @@ QString signBanDetail(qint64 BANTYPE);
 QString signScopeText(qint64 BANOBJECT);
 /* 闭锁类（禁合、禁分、全禁）为真，仅提示为假。 */
 bool signBlocking(qint64 BANTYPE);
-/* 挂牌时间的写法。 */
+/* 挂牌时间的写法（到秒：同一分钟挂的同名牌要分得开）。 */
 QString signTimeText(const QDateTime &time);
 /* 挂在这个设备上（HISSIGNDATA.EQUIPID）的全部在挂牌，按 ID 升序，取自五防配置的挂牌快照。 */
 QList<arp::HISSIGNDATA> equipSigns(const wf::WfConfig &config, qint64 EQUIPID);

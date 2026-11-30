@@ -9,6 +9,7 @@
 #include "arp/ui/symbol_colors.h"
 
 #include <QFontMetricsF>
+#include <QGraphicsSceneHoverEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -138,8 +139,10 @@ NameLabelItem::NameLabelItem(NodeGraphicsItem *node, const QString &text, const 
       m_label(label),
       m_runtime(false),
       m_namesOn(true),
-      m_following(false) {
+      m_following(false),
+      m_hovered(false) {
     setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
+    setAcceptHoverEvents(true);
     if (m_node != nullptr) {
         m_node->attachNameLabel(this);
     }
@@ -203,6 +206,28 @@ bool NameLabelItem::nameShown() const {
 
 bool NameLabelItem::nameFaded() const {
     return !m_runtime && m_node != nullptr && nameLabelHidden(m_label, m_node->graId());
+}
+
+bool NameLabelItem::fadedVisible() const {
+    const WiringScene *ws = qobject_cast<const WiringScene *>(scene());
+    return (ws != nullptr && ws->hiddenNamesShown()) || m_hovered || isSelected() ||
+           (m_node != nullptr && m_node->isSelected());
+}
+
+void NameLabelItem::hoverEnterEvent(QGraphicsSceneHoverEvent *event) {
+    m_hovered = true;
+    if (nameFaded()) {
+        update();
+    }
+    QGraphicsItem::hoverEnterEvent(event);
+}
+
+void NameLabelItem::hoverLeaveEvent(QGraphicsSceneHoverEvent *event) {
+    m_hovered = false;
+    if (nameFaded()) {
+        update();
+    }
+    QGraphicsItem::hoverLeaveEvent(event);
 }
 
 QRectF NameLabelItem::valueRect() const { return m_valueRect; }
@@ -341,6 +366,11 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     Q_UNUSED(option);
     Q_UNUSED(widget);
     if (m_node == nullptr) {
+        return;
+    }
+    // 编辑画面上隐藏的名称（用户 2026-11-30 审查 P2-9）：平时不画，免得 35% 的字叠在别的名称上；
+    // 选中、鼠标停在上面或开了「显示隐藏文字」才淡淡画出来。
+    if (nameFaded() && !fadedVisible()) {
         return;
     }
     painter->save();

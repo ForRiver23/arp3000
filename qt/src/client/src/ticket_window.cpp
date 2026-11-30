@@ -7,6 +7,7 @@
 
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
 #include "arp/ui/role.h"
 #include "arp/ui/session.h"
 #include "arp/ui/text_role.h"
@@ -20,9 +21,10 @@
 
 #include <QAction>
 #include <QButtonGroup>
+#include <QCloseEvent>
 #include <QComboBox>
+#include <QCompleter>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -50,7 +52,9 @@ namespace {
 
 const int kIdRole = Qt::UserRole + 1;
 // 模拟预演结束后主接线图上的模拟位置留多久再恢复实时断面：让值班员看清预演走到的终态。
-const int kSimulationHoldMs = 3000;
+const int kSimulationHoldMs = 30000;
+// 结果列约 18 个汉字宽，其余宽度留给内容列。
+const int kResultColumnChars = 18;
 
 /* 票号的写法同 TicketStore::nextTicketNo：前缀（{YYYY}、{MM}、{YYYYMM} 按日期换）加补零的号。 */
 QString ticketNoText(const arp::CFGWFTICKETTEMPLATEPARA *para, qint64 TICKETNO,
@@ -195,6 +199,8 @@ TicketWindow::TicketWindow(WfService *service, QWidget *parent)
       m_simulating(false),
       m_simTicket(0),
       m_simHold(new QTimer(this)),
+      m_holdMs(kSimulationHoldMs),
+      m_viewOnDiagram(nullptr),
       m_people(nullptr),
       m_mode(nullptr),
       m_start(nullptr),
@@ -224,10 +230,19 @@ TicketWindow::~TicketWindow() {
 }
 
 void TicketWindow::hideEvent(QHideEvent *event) {
-    // 窗口收起（关窗、最小化到任务栏）后没人看着预演了，主接线图马上回到实时断面。
+    // 关窗后没人看着预演了，主接线图马上回到实时断面。最小化（让出主接线图看预演）不算：
+    // 那是窗口系统发来的隐藏，窗口还在任务栏上。
+    if (!event->spontaneous() && !isMinimized()) {
+        m_simHold->stop();
+        finishSimulation();
+    }
+    QWidget::hideEvent(event);
+}
+
+void TicketWindow::closeEvent(QCloseEvent *event) {
     m_simHold->stop();
     finishSimulation();
-    QWidget::hideEvent(event);
+    QWidget::closeEvent(event);
 }
 
 void TicketWindow::build() {
@@ -237,6 +252,8 @@ void TicketWindow::build() {
     root->setSpacing(0);
 
     ui::ToolBar *bar = new ui::ToolBar(tr("操作票"), QStringLiteral("ticket.toolbar"), this);
+    // 图标旁带字：「预演」的三角图标单看容易读成「执行」。
+    bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     QAction *create = bar->addCommand(tr("新建"), ui::IconKind::New);
     connect(create, &QAction::triggered, this, [this]() {
         bool ok = false;
@@ -310,7 +327,7 @@ void TicketWindow::build() {
     m_title = new QLabel(right);
     m_title->setObjectName(QStringLiteral("ticket.title"));
     ui::TextRoles::apply(m_title, ui::TextRole::Title);
-    m_state = new QLabel(right);
+    m_state = new ui::StatusLabel(QString(), right);
     m_state->setObjectName(QStringLiteral("ticket.state"));
     head->addWidget(m_title, 1);
     head->addWidget(m_state);
@@ -326,14 +343,29 @@ void TicketWindow::build() {
     m_items->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_items->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_items->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-    m_items->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+    // 结果列可拖宽，缺省约 18 个汉字：多数结论一行放得下，主要宽度留给内容列。
+    m_items->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Interactive);
+    m_items->horizontalHeader()->setStretchLastSection(false);
+    m_items->setColumnWidth(
+        3, QFontMetrics(font()).horizontalAdvance(QStringLiteral("中")) * kResultColumnChars);
     connect(m_items, &QTableWidget::itemSelectionChanged, this, [this]() { refreshActions(); });
     detail->addWidget(m_items, 1);
     buildEditRow(right, detail);
     detail->addWidget(buildExecution(right));
     m_summary = new ui::WrapLabel(QString(), right);
     m_summary->setObjectName(QStringLiteral("ticket.summary"));
-    detail->addWidget(m_summary);
+    // 预演期间醒目的「在主接线图上查看」：本窗口让开，值班员在主接线图上核对模拟位置。
+    m_viewOnDiagram =
+        new ui::CommandButton(tr("在主接线图上查看"), ui::CommandRole::Primary, right);
+    m_viewOnDiagram->setObjectName(QStringLiteral("ticket.viewOnDiagram"));
+    m_viewOnDiagram->setAutoDefault(false);
+    m_viewOnDiagram->hide();
+    connect(m_viewOnDiagram, &QPushButton::clicked, this,
+            [this]() { emit diagramViewRequested(); });
+    QHBoxLayout *summaryRow = new QHBoxLayout();
+    summaryRow->addWidget(m_summary, 1);
+    summaryRow->addWidget(m_viewOnDiagram, 0, Qt::AlignTop);
+    detail->addLayout(summaryRow);
     split->addWidget(m_lists);
     split->addWidget(right);
     split->setStretchFactor(1, 1);
@@ -524,13 +556,29 @@ void TicketWindow::connectRunner() {
             [this](qint64 ticketId, bool passed, qint64 failedItem, const QString &message) {
                 // 每张票的结果列各自记着（m_results 与 m_otherResults），重读票时照样带回来。
                 openTicket(ticketId);
-                if (m_simulating && ticketId == m_simTicket) {
-                    m_simHold->start();
+                const QString result =
+                    passed ? tr("预演通过，可以执行")
+                           : tr("预演不通过：第 %1 项，%2。这张票不能执行，改好后重新预演")
+                                 .arg(failedItem)
+                                 .arg(message);
+                setSummary(result);
+                if (!passed) {
+                    // 主接线图框出出错那一项的设备。
+                    for (int i = 0; i < m_ticket.items.size(); ++i) {
+                        if (m_ticket.items.at(i).ITEMINDEX == failedItem &&
+                            m_ticket.items.at(i).YXID > 0) {
+                            emit rehearsalFailedAt(m_ticket.items.at(i).YXID);
+                        }
+                    }
                 }
-                setSummary(passed ? tr("预演通过，可以执行")
-                                  : tr("预演不通过：第 %1 项，%2。这张票不能执行，改好后重新预演")
-                                        .arg(failedItem)
-                                        .arg(message));
+                if (m_simulating && ticketId == m_simTicket) {
+                    emit rehearsalSimulationHolding(
+                        ticketId, m_holdMs,
+                        passed ? tr("预演通过") : tr("预演不通过：第 %1 项").arg(failedItem));
+                    if (m_holdMs >= 0) {
+                        m_simHold->start();
+                    }
+                }
             });
     // 执行器的进度按票号对上：只有正显示的那张票改表格和「第 n 项」的提示，别的票只记下结果，
     // 不会拿别的票的项文字去提示人工操作。
@@ -580,7 +628,48 @@ void TicketWindow::connectRunner() {
                 completed
                     ? tr("执行完成，已归档到历史票")
                     : tr("执行中止：第 %1 项，%2。已归档到历史票").arg(stoppedItem).arg(message));
+            syncListToTicket();
         });
+}
+
+/* 右边显示的票与左边的清单对得上：已结束的票归在「历史票」，切过去并选中它（不触发重读）；
+ * 哪张清单里都没有这张票（删了、归档后历史被清理）时清空右边，不留一张对不上的票。 */
+void TicketWindow::syncListToTicket() {
+    if (!m_loaded || executing()) {
+        return;
+    }
+    QTableWidget *table = nullptr;
+    if (wf::ticketFinished(m_ticket.state())) {
+        table = m_historyList;
+    } else if (m_ticket.head.TICKETTYPE == wf::kTicketTypeOperation) {
+        table = m_operationList;
+    } else if (m_ticket.head.TICKETTYPE == wf::kTicketTypeTypical) {
+        table = m_typicalList;
+    } else if (m_ticket.head.TICKETTYPE == wf::kTicketTypePresaved) {
+        table = m_presavedList;
+    }
+    if (table == nullptr) {
+        return;
+    }
+    int found = -1;
+    for (int i = 0; i < table->rowCount() && found < 0; ++i) {
+        const QTableWidgetItem *item = table->item(i, 0);
+        if (item != nullptr && item->data(kIdRole).toLongLong() == m_ticket.head.ID) {
+            found = i;
+        }
+    }
+    if (found < 0) {
+        if (wf::ticketFinished(m_ticket.state())) {
+            m_loaded = false;
+            m_ticket = wf::Ticket();
+            m_results.clear();
+            showTicket();
+        }
+        return;
+    }
+    const QSignalBlocker block(table);
+    m_lists->setCurrentWidget(table);
+    table->selectRow(found);
 }
 
 void TicketWindow::refreshLists() {
@@ -662,6 +751,14 @@ void TicketWindow::onListActivated(QTableWidget *table) {
 }
 
 bool TicketWindow::openTicket(qint64 ticketId) {
+    if (!openTicketOnly(ticketId)) {
+        return false;
+    }
+    syncListToTicket();
+    return true;
+}
+
+bool TicketWindow::openTicketOnly(qint64 ticketId) {
     // 正在执行的票显示着时不切到别的票：人工项的提示、「下一项」「确认完成」都对着这张票。
     if (executing() && ticketId != m_ticket.head.ID) {
         setSummary(tr("「%1」正在执行，执行完或停止后再看别的票").arg(m_ticket.head.NAME));
@@ -703,6 +800,7 @@ const wf::Ticket &TicketWindow::ticket() const { return m_ticket; }
 void TicketWindow::showTicket() {
     m_title->setText(m_loaded ? m_ticket.head.NAME : tr("没有选中操作票"));
     m_state->setText(m_loaded ? stateText(m_ticket.state()) : QString());
+    refreshStateTone();
     m_items->setRowCount(m_loaded ? m_ticket.items.size() : 0);
     for (int i = 0; m_loaded && i < m_ticket.items.size(); ++i) {
         const arp::WFTICKETITEM &item = m_ticket.items.at(i);
@@ -714,6 +812,39 @@ void TicketWindow::showTicket() {
         m_items->setItem(i, 3, new QTableWidgetItem(result));
     }
     refreshActions();
+}
+
+/* 票的状态字着语义色：完成、预演通过、已审核为深绿粗体，中止为告警色块，待审核、未预演为提醒
+ * 色块。 */
+void TicketWindow::refreshStateTone() {
+    QFont font = m_state->font();
+    font.setBold(m_loaded);
+    m_state->setFont(font);
+    m_state->setContentsMargins(ui::Metrics::gap(), 1, ui::Metrics::gap(), 1);
+    if (!m_loaded) {
+        m_state->setTone(ui::StatusTone::Normal);
+        return;
+    }
+    switch (m_ticket.state()) {
+        case wf::TicketState::Completed:
+        case wf::TicketState::Rehearsed:
+        case wf::TicketState::Approved:
+        case wf::TicketState::ReadyToExecute:
+        case wf::TicketState::Executing: {
+            m_state->setTone(ui::StatusTone::Normal);
+            QPalette palette = m_state->palette();
+            palette.setColor(QPalette::WindowText, ui::Palette::paperSuccess());
+            m_state->setPalette(palette);
+            break;
+        }
+        case wf::TicketState::Aborted:
+            m_state->setTone(ui::StatusTone::Alarm);
+            break;
+        case wf::TicketState::Draft:
+        case wf::TicketState::PendingReview:
+            m_state->setTone(ui::StatusTone::LowAlarm);
+            break;
+    }
 }
 
 void TicketWindow::setItemResult(qint64 itemIndex, const QString &text) {
@@ -1037,13 +1168,7 @@ void TicketWindow::pickOperation(qint64 EXECUTETYPE) {
     dialog.setObjectName(QStringLiteral("ticket.pick"));
     dialog.setWindowTitle(check ? tr("加检查项") : tr("加操作项"));
     QFormLayout *form = new QFormLayout(&dialog);
-    QComboBox *equips = new QComboBox(&dialog);
-    const QList<arp::CFGEQUIP> &rows = m_service->config().tables().equips;
-    for (int i = 0; i < rows.size(); ++i) {
-        if (rows.at(i).STATEYXID > 0) {
-            equips->addItem(rows.at(i).EQUIPNAME, rows.at(i).EQUIPID);
-        }
-    }
+    QComboBox *equips = equipPicker(&dialog, true, defaultEquip());
     QComboBox *oper = new QComboBox(&dialog);
     oper->addItem(check ? tr("在分位") : tr("拉开（分）"), wf::kOperTypeOpen);
     oper->addItem(check ? tr("在合位") : tr("合上（合）"), wf::kOperTypeClose);
@@ -1055,14 +1180,8 @@ void TicketWindow::pickOperation(qint64 EXECUTETYPE) {
         ui::TextRoles::apply(emptyHint, ui::TextRole::Hint);
         form->addRow(emptyHint);
     }
-    QDialogButtonBox *buttons =
-        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(equips->count() > 0);
-    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    form->addRow(buttons);
+    QPushButton *okButton = addDialogButtons(&dialog, form);
+    okButton->setEnabled(equips->count() > 0);
     if (dialog.exec() != QDialog::Accepted || equips->currentIndex() < 0) {
         return;
     }
@@ -1084,7 +1203,8 @@ void TicketWindow::pickOperation(qint64 EXECUTETYPE) {
     }
 }
 
-/* 选设备和标示牌模板：加挂牌项，或加摘牌项（可选「全部在挂牌」）。 */
+/* 选设备和标示牌：加挂牌项（列标示牌模板），或加摘牌项（只列设备上实际在挂的牌，「全部在挂牌」
+ * 放最后、不作缺省）。设备下拉可输字检索，缺省选当前票项或票所属间隔的设备。 */
 void TicketWindow::pickSign(qint64 EXECUTETYPE) {
     const bool place = EXECUTETYPE == wf::kExecuteTypePlaceSign;
     const wf::WfConfig &config = m_service->config();
@@ -1092,51 +1212,60 @@ void TicketWindow::pickSign(qint64 EXECUTETYPE) {
     dialog.setObjectName(QStringLiteral("ticket.pickSign"));
     dialog.setWindowTitle(place ? tr("加挂牌项") : tr("加摘牌项"));
     QFormLayout *form = new QFormLayout(&dialog);
-    QComboBox *equips = new QComboBox(&dialog);
-    const QList<arp::CFGEQUIP> &rows = config.tables().equips;
-    for (int i = 0; i < rows.size(); ++i) {
-        equips->addItem(rows.at(i).EQUIPNAME, rows.at(i).EQUIPID);
-    }
+    QComboBox *equips = equipPicker(&dialog, false, defaultEquip());
     QComboBox *models = new QComboBox(&dialog);
-    if (!place) {
-        models->addItem(tr("全部在挂牌"), qint64(0));
-    }
+    models->setObjectName(QStringLiteral("ticket.pickSign.models"));
     const QList<arp::CFGSIGNMODEL> &signModels = config.tables().signModels;
-    for (int i = 0; i < signModels.size(); ++i) {
-        models->addItem(
-            tr("%1（%2）").arg(signModels.at(i).SIGNNAME, signShortText(signModels.at(i).BANTYPE)),
-            signModels.at(i).SIGNID);
-    }
     ui::WrapLabel *hint = new ui::WrapLabel(QString(), &dialog);
+    hint->setObjectName(QStringLiteral("ticket.pickSign.hint"));
     ui::TextRoles::apply(hint, ui::TextRole::Hint);
-    const auto refreshHint = [this, equips, hint]() {
-        const int count =
-            equipSigns(m_service->config(), equips->currentData().toLongLong()).size();
-        hint->setText(count > 0 ? tr("该设备现在在挂 %1 块标示牌").arg(count)
-                                : tr("该设备现在没有在挂牌"));
+    QPushButton *ok = nullptr;
+    const auto refresh = [this, place, equips, models, hint, &signModels, &ok]() {
+        const qint64 equip = equips->currentIndex() >= 0 ? equips->currentData().toLongLong() : 0;
+        const int count = equip > 0 ? equipSigns(m_service->config(), equip).size() : 0;
+        hint->setText(equip <= 0  ? tr("输入设备名检索，从列表里选一台设备")
+                      : count > 0 ? tr("该设备现在在挂 %1 块标示牌").arg(count)
+                                  : tr("该设备现在没有在挂牌"));
+        if (ok != nullptr) {
+            ok->setEnabled(equip > 0 && models->currentIndex() >= 0 &&
+                           models->currentData().isValid() && (!place || !signModels.isEmpty()));
+        }
     };
-    connect(equips, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), &dialog,
-            [refreshHint](int) { refreshHint(); });
-    refreshHint();
+    if (place) {
+        for (int i = 0; i < signModels.size(); ++i) {
+            models->addItem(
+                tr("%1（%2）")
+                    .arg(signModels.at(i).SIGNNAME, signShortText(signModels.at(i).BANTYPE)),
+                signModels.at(i).SIGNID);
+        }
+    }
     form->addRow(tr("设备："), equips);
     form->addRow(tr("标示牌："), models);
     form->addRow(hint);
-    if (signModels.isEmpty()) {
+    if (place && signModels.isEmpty()) {
         QLabel *empty = new QLabel(tr("配置库里还没有标示牌模板"), &dialog);
         empty->setWordWrap(true);
         ui::TextRoles::apply(empty, ui::TextRole::Hint);
         form->addRow(empty);
     }
-    QDialogButtonBox *buttons =
-        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
-    buttons->button(QDialogButtonBox::Ok)
-        ->setEnabled(equips->count() > 0 && models->count() > 0 &&
-                     (!place || !signModels.isEmpty()));
-    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    form->addRow(buttons);
+    ok = addDialogButtons(&dialog, form);
+    // 换了设备才重列它在挂的牌；只换牌时不重列（不把选好的牌冲掉）。
+    const auto refill = [this, place, equips, models]() {
+        if (!place) {
+            fillRemovableSigns(m_service,
+                               equips->currentIndex() >= 0 ? equips->currentData().toLongLong() : 0,
+                               models);
+        }
+    };
+    connect(equips, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), &dialog,
+            [refill, refresh](int) {
+                refill();
+                refresh();
+            });
+    connect(models, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), &dialog,
+            [refresh](int) { refresh(); });
+    refill();
+    refresh();
     if (dialog.exec() != QDialog::Accepted || equips->currentIndex() < 0 ||
         models->currentIndex() < 0) {
         return;
@@ -1146,6 +1275,87 @@ void TicketWindow::pickSign(qint64 EXECUTETYPE) {
                      models->currentData().toLongLong(), &error)) {
         setSummary(error);
     }
+}
+
+void TicketWindow::fillRemovableSigns(const WfService *service, qint64 EQUIPID, QComboBox *models) {
+    const QSignalBlocker block(models);
+    models->clear();
+    const QList<arp::HISSIGNDATA> signs =
+        EQUIPID > 0 ? equipSigns(service->config(), EQUIPID) : QList<arp::HISSIGNDATA>();
+    for (int i = 0; i < signs.size(); ++i) {
+        const arp::HISSIGNDATA &sign = signs.at(i);
+        const arp::CFGSIGNMODEL *model = service->config().findSignModel(sign.MODELID);
+        const qint64 ban = model != nullptr ? model->BANTYPE : wf::kSignBanAll;
+        models->addItem(
+            tr("%1（%2）  %3  %4")
+                .arg(signModelName(service->config(), sign.MODELID), signShortText(ban),
+                     sign.CREATEPERSON.trimmed().isEmpty() ? tr("未记名") : sign.CREATEPERSON,
+                     signTimeText(sign.CREATETIME)),
+            sign.MODELID);
+    }
+    if (signs.size() > 1) {
+        models->insertSeparator(models->count());
+        models->addItem(tr("全部在挂牌（%1 块）").arg(signs.size()), qint64(0));
+    }
+    // 缺省选第一块实际在挂的牌，绝不缺省成「全部在挂牌」；设备上没有牌时不选。
+    models->setCurrentIndex(signs.isEmpty() ? -1 : 0);
+}
+
+qint64 TicketWindow::defaultEquip() const {
+    const wf::WfConfig &config = m_service->config();
+    if (!m_loaded) {
+        return 0;
+    }
+    const int row = m_items->currentRow();
+    if (row >= 0 && row < m_ticket.items.size() && !m_items->selectedItems().isEmpty()) {
+        const qint64 equip = config.equipOfDigital(m_ticket.items.at(row).YXID);
+        if (equip > 0) {
+            return equip;
+        }
+    }
+    const qint64 bay = bayOfItems(config, m_ticket.items);
+    const QList<arp::CFGEQUIP> &rows = config.tables().equips;
+    for (int i = 0; bay != 0 && i < rows.size(); ++i) {
+        if (rows.at(i).BAYID == bay) {
+            return rows.at(i).EQUIPID;
+        }
+    }
+    return 0;
+}
+
+QComboBox *TicketWindow::equipPicker(QDialog *dialog, bool withStateOnly, qint64 equip) const {
+    QComboBox *equips = new QComboBox(dialog);
+    equips->setObjectName(QStringLiteral("ticket.pick.equips"));
+    const QList<arp::CFGEQUIP> &rows = m_service->config().tables().equips;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (!withStateOnly || rows.at(i).STATEYXID > 0) {
+            equips->addItem(rows.at(i).EQUIPNAME, rows.at(i).EQUIPID);
+        }
+    }
+    // 几百台设备、「5130」「5133」这类相近的名字：可输字检索，包含即匹配，不认列表外的字。
+    equips->setEditable(true);
+    equips->setInsertPolicy(QComboBox::NoInsert);
+    equips->completer()->setCompletionMode(QCompleter::PopupCompletion);
+    equips->completer()->setFilterMode(Qt::MatchContains);
+    equips->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    const int at = equip > 0 ? equips->findData(equip) : -1;
+    equips->setCurrentIndex(at >= 0 ? at : (equips->count() > 0 ? 0 : -1));
+    return equips;
+}
+
+QPushButton *TicketWindow::addDialogButtons(QDialog *dialog, QFormLayout *form) {
+    QHBoxLayout *row = new QHBoxLayout();
+    row->addStretch(1);
+    QPushButton *ok = new ui::CommandButton(tr("确定"), ui::CommandRole::Primary, dialog);
+    ok->setObjectName(QStringLiteral("ticket.pick.ok"));
+    QPushButton *cancel = new ui::CommandButton(tr("取消"), ui::CommandRole::Cancel, dialog);
+    cancel->setObjectName(QStringLiteral("ticket.pick.cancel"));
+    row->addWidget(ok);
+    row->addWidget(cancel);
+    form->addRow(row);
+    connect(ok, &QPushButton::clicked, dialog, &QDialog::accept);
+    connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+    return ok;
 }
 
 bool TicketWindow::addSignItem(qint64 EXECUTETYPE, qint64 EQUIPID, qint64 MODELID, QString *error) {
@@ -1291,14 +1501,9 @@ void TicketWindow::askApprove() {
     password->setEchoMode(QLineEdit::Password);
     form->addRow(tr("审核人："), reviewer);
     form->addRow(tr("审核人口令："), password);
-    QDialogButtonBox *buttons =
-        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("批准"));
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(reviewer->count() > 0);
-    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    form->addRow(buttons);
+    QPushButton *ok = addDialogButtons(&dialog, form);
+    ok->setText(tr("批准"));
+    ok->setEnabled(reviewer->count() > 0);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
@@ -1431,7 +1636,15 @@ void TicketWindow::openPrint() {
     dialog.exec();
 }
 
-void TicketWindow::setSimulationHoldMs(int ms) { m_simHold->setInterval(qMax(0, ms)); }
+void TicketWindow::setSimulationHoldMs(int ms) {
+    m_holdMs = ms;
+    m_simHold->setInterval(qMax(0, ms));
+}
+
+void TicketWindow::endSimulation() {
+    m_simHold->stop();
+    finishSimulation();
+}
 
 void TicketWindow::startSimulation() {
     m_simHold->stop();
@@ -1439,6 +1652,7 @@ void TicketWindow::startSimulation() {
     m_simulating = true;
     m_simTicket = m_ticket.head.ID;
     m_simItems = m_ticket.items;
+    m_viewOnDiagram->show();
     emit rehearsalSimulationStarted(m_simTicket, m_ticket.head.NAME);
 }
 
@@ -1450,6 +1664,7 @@ void TicketWindow::finishSimulation() {
     m_simulating = false;
     m_simTicket = 0;
     m_simItems.clear();
+    m_viewOnDiagram->hide();
     emit rehearsalSimulationFinished(id);
 }
 
