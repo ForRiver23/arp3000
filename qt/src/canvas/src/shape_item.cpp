@@ -189,8 +189,9 @@ void ShapeItem::paintAnalogValue(QPainter *painter, const QRectF &r, const QColo
     const bool alarm = m_runtime && m_hasDisplay && m_display.overLimit && !m_display.interrupted;
     painter->save();
     if (alarm) {
-        painter->setBrush(QColor(0xD6, 0x1F, 0x1F));
-        painter->setPen(QPen(QColor(0xFF, 0x5A, 0x5A), qMax<qreal>(style.lineWidth, 1.4)));
+        painter->setBrush(arp::ui::SymbolColors::mark(arp::ui::MarkTone::AlarmFill));
+        painter->setPen(QPen(arp::ui::SymbolColors::mark(arp::ui::MarkTone::AlarmEdge),
+                             qMax<qreal>(style.lineWidth, 1.4)));
         painter->drawRoundedRect(r, 2.0, 2.0);
     } else if (style.lineWidth > 0.0 || (style.filled && style.fillColor.isValid())) {
         if (style.lineWidth <= 0.0) {
@@ -203,10 +204,14 @@ void ShapeItem::paintAnalogValue(QPainter *painter, const QRectF &r, const QColo
     const QString text = textLayout(&textRect, &align);
     if (!text.isEmpty()) {
         QFont font = textFont();
-        QColor textColor = style.textColor.isValid() ? style.textColor : ink;
+        // 优先级：越限红底白字 > 通讯中断色 > 图元上设的字色（相别色等）> 设过的线色 > 量测白
+        // （sld-style 第 7 节）。
+        QColor textColor = style.textColor.isValid()   ? style.textColor
+                           : style.lineColor.isValid() ? ink
+                                                       : arp::ui::SymbolColors::measureText();
         if (alarm) {
             font.setBold(true);
-            textColor = QColor(255, 255, 255);
+            textColor = arp::ui::SymbolColors::mark(arp::ui::MarkTone::LightText);
         } else if (m_runtime && m_hasDisplay && m_display.interrupted) {
             textColor = arp::ui::StatusColors::foreground(arp::ui::StatusTone::CommBreak, true);
         }
@@ -273,7 +278,7 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
             font.setPixelSize(14);
             font.setBold(true);
             painter->setFont(font);
-            painter->setPen(QColor(255, 255, 255));
+            painter->setPen(arp::ui::SymbolColors::manualText());
             painter->drawText(badge, Qt::AlignCenter,
                               blocked ? WiringScene::tr("封") : WiringScene::tr("置"));
             painter->restore();

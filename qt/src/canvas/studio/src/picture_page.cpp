@@ -4,6 +4,7 @@
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/template_repository.h"
 #include "arp/canvas/line_attach.h"
+#include "arp/canvas/measure_color.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
@@ -86,38 +87,18 @@ bool isDualNetElement(const CanvasSceneData &data, const QString &id) {
     return false;
 }
 
-/* 新放图元的缺省。变压器按常见接线给（用户 2026-11-17）：主变（双绕组、有载调压）YN/Δ，
- * 三绕组 YN/YN/Δ，站用变 Δ/YN，接地变 YN/Y；属性窗里可改。 */
+/* 新放图元的缺省。变压器各侧的接线方式按 SymbolRenderer::defaultWindings（样例画面同一份），
+ * 属性窗里可改。 */
 void applyKindDefaults(CanvasElement *element) {
+    int windings[3];
+    symbols::SymbolRenderer::defaultWindings(static_cast<symbols::SymbolKind>(element->graId),
+                                             windings);
+    if (windings[0] != symbols::WindingNone) {
+        element->windingHigh = windings[0];
+        element->windingMiddle = windings[1];
+        element->windingLow = windings[2];
+    }
     switch (element->graId) {
-        case symbols::SymbolKindTransformer2:
-        case symbols::SymbolKindOltcTransformer:
-            element->windingHigh = symbols::WindingYn;
-            element->windingLow = symbols::WindingDelta;
-            break;
-        case symbols::SymbolKindTransformer3:
-            element->windingHigh = symbols::WindingYn;
-            element->windingMiddle = symbols::WindingYn;
-            element->windingLow = symbols::WindingDelta;
-            break;
-        case symbols::SymbolKindStationTransformer:
-            element->windingHigh = symbols::WindingDelta;
-            element->windingLow = symbols::WindingYn;
-            break;
-        case symbols::SymbolKindGroundingTransformer:
-            element->windingHigh = symbols::WindingYn;
-            element->windingLow = symbols::WindingY;
-            break;
-        // 双分裂变压器 YN/Δ/Δ（两路分裂低压同为 Δ），自耦变压器 YN/YN（2026-11-29）。
-        case symbols::SymbolKindSplitTransformer:
-            element->windingHigh = symbols::WindingYn;
-            element->windingMiddle = symbols::WindingDelta;
-            element->windingLow = symbols::WindingDelta;
-            break;
-        case symbols::SymbolKindAutoTransformer:
-            element->windingHigh = symbols::WindingYn;
-            element->windingLow = symbols::WindingYn;
-            break;
         // 动态监视元件（2026-11-29）：潮流两位小数；表盘、棒图量程缺省 100；档位写整数。
         case symbols::SymbolKindPowerFlow:
             element->style.valueFormat = QStringLiteral("##.##");
@@ -1170,11 +1151,15 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     QString reason;
     // 拖到光字牌、信号灯、压板、投入退出上：关联的同时把描述写成信号名，合成一条撤销记录。
     const bool describe = !targetId.isEmpty() && elementTakesDescription(m_document.sceneData(), targetId);
-    if (describe) {
+    // 遥测拖到遥测文本框上：按测点名给相别色（sld-style 第 7 节），同关联合成一条撤销记录。
+    const CanvasElement *bound = m_document.sceneData().findElement(element);
+    const bool tint = kind == PointTableKind::RtAnalog && bound != nullptr &&
+                      shapeKindOf(*bound) == QLatin1String("analog");
+    if (describe || tint) {
         m_editor->undoStack()->beginMacro(trPage("关联信号"));
     }
     if (!m_editor->bindPoint(element, binding, &reason)) {
-        if (describe) {
+        if (describe || tint) {
             m_editor->undoStack()->endMacro();
         }
         m_context->report(arp::studio::MessageLevel::Warning, moduleName(),
@@ -1206,6 +1191,21 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
             }
             return 0;
         });
+    }
+    if (tint) {
+        // 只改自动给的颜色（没设过、相别色、量测白），属性窗、格式栏里另设过的保留。
+        const QColor color = measureTextColor(binding.signalName);
+        m_editor->edit(trPage("相别色"), [element, color](CanvasSceneData &d) -> int {
+            CanvasElement *target = d.findElement(element);
+            if (target == nullptr || !isAutoMeasureColor(target->style.textColor) ||
+                target->style.textColor == color) {
+                return 0;
+            }
+            target->style.textColor = color;
+            return 1;
+        });
+    }
+    if (describe || tint) {
         m_editor->undoStack()->endMacro();
     }
     if (kind == PointTableKind::RtAnalog) {

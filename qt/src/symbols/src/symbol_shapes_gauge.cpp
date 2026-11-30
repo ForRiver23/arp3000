@@ -63,9 +63,16 @@ void drawLine(QPainter *painter, const QRectF &box, const QString &text, int pix
         return;
     }
     // 从画笔的字体出发（图元样式的字体、粗体、斜体），画完换回来，下一行仍从它出发。
+    // 放不下先缩字号（最多缩到六成、不小于 7 像素），再放不下才省略：Linux 上的字体比 Windows 宽，
+    // 「43.88 MW」这样的值不能被截成「43.88 …」（2026-11-30 Debian 实机截图）。
     QFont font = painter->font();
-    font.setPixelSize(qMax(5, pixel));
+    int size = qMax(5, pixel);
+    const int smallest = qMin(size, qMax(7, qRound(size * 0.6)));
     font.setBold(bold || font.bold());
+    font.setPixelSize(size);
+    while (size > smallest && QFontMetricsF(font).horizontalAdvance(text) > box.width()) {
+        font.setPixelSize(--size);
+    }
     painter->save();
     painter->setFont(font);
     painter->setPen(color);

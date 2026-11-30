@@ -6,6 +6,7 @@
 #include "sample_layout.h"
 
 #include "arp/canvas/chart_style.h"
+#include "arp/canvas/measure_color.h"
 #include "arp/canvas/table_style.h"
 
 #include <QDateTime>
@@ -753,6 +754,8 @@ void placeMeasures(SampleBuilder *b, const char *hostKey, qreal x, qreal y, int 
         e->style.textAlign = int(Qt::AlignLeft | Qt::AlignVCenter);
         // 一列量测不画框：几十个小框挤在一起反而难认，越限时照样换告警红底。
         e->style.lineWidth = 0.0;
+        // 相别色（Ua、Ia 黄，Ub 绿，Uc 红，线电压按头一个相），其他量测白（sld-style 第 7 节）。
+        e->style.textColor = measureTextColor(pointName);
         b->bind(key, PointTableKind::RtAnalog, first + i, pointName, host->equipId);
     }
 }

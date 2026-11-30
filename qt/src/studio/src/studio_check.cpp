@@ -7,6 +7,7 @@
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/element_geometry.h"
 #include "arp/canvas/line_attach.h"
+#include "arp/canvas/measure_color.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/control_action.h"
 #include "arp/canvas/name_label_item.h"
@@ -3669,6 +3670,76 @@ bool dropSignal(arp::canvas::PicturePage *page, const char *table, const char *k
                           target);
 }
 
+/* 遥测拖到遥测文本框上按测点名给相别色（sld-style 第 7 节，2026-11-30 实机「相序的颜色丢失」）：
+ * A 相黄、B 相绿、C 相红，其他量测白；换关联的测点时跟着换；属性窗、格式栏里另设过的颜色保留。 */
+void checkAnalogPhaseColor(StudioApp *app, arp::canvas::PicturePage *page) {
+    StudioStore *store = app->store();
+    QString phased;
+    QString plain;
+    QString phasedName;
+    QString plainName;
+    for (int row = 0; row < store->rowCount(QStringLiteral("RTANALOG")); ++row) {
+        const QString table = QStringLiteral("RTANALOG");
+        const QString name = store->cell(table, row, QStringLiteral("YCSIGNALNAME"));
+        const QString id = store->cell(table, row, QStringLiteral("YCSIGNALID"));
+        const arp::canvas::MeasurePhase phase = arp::canvas::measurePhaseOf(name);
+        if (phased.isEmpty() && phase != arp::canvas::MeasurePhase::None) {
+            phased = id;
+            phasedName = name;
+        } else if (plain.isEmpty() && phase == arp::canvas::MeasurePhase::None) {
+            plain = id;
+            plainName = name;
+        }
+    }
+    expect(!phased.isEmpty() && !plain.isEmpty(),
+           QStringLiteral("示例点表里有带相别的遥测和不带相别的遥测"));
+    if (phased.isEmpty() || plain.isEmpty()) {
+        return;
+    }
+    const QString id = page->insertShape(QStringLiteral("analog"), QPointF(300.0, 160.0));
+    settle();
+    const QByteArray phasedKey = phased.toLatin1();
+    const QByteArray plainKey = plain.toLatin1();
+    expect(dropSignal(page, "RTANALOG", phasedKey.constData(), id),
+           QStringLiteral("遥测拖到遥测文本框上关联"));
+    settle();
+    const arp::canvas::CanvasElement *element = elementById(page, id);
+    const QColor phaseColor = arp::canvas::measureTextColor(phasedName);
+    expect(element != nullptr && element->style.textColor == phaseColor,
+           QStringLiteral("%1 关联后字色是相别色 %2").arg(phasedName, phaseColor.name()));
+    dropSignal(page, "RTANALOG", plainKey.constData(), id);
+    settle();
+    element = elementById(page, id);
+    expect(element != nullptr &&
+               element->style.textColor == arp::ui::SymbolColors::measureText(),
+           QStringLiteral("换成 %1 后字色换成量测白").arg(plainName));
+    const QColor custom(0, 160, 255);
+    const std::function<int(arp::canvas::CanvasSceneData &)> recolor =
+        [id, custom](arp::canvas::CanvasSceneData &d) -> int {
+        arp::canvas::CanvasElement *target = d.findElement(id);
+        if (target == nullptr) {
+            return 0;
+        }
+        target->style.textColor = custom;
+        return 1;
+    };
+    page->editor()->edit(QStringLiteral("字色"), recolor);
+    dropSignal(page, "RTANALOG", phasedKey.constData(), id);
+    settle();
+    element = elementById(page, id);
+    expect(element != nullptr && element->style.textColor == custom,
+           QStringLiteral("用户另设的字色换关联时保留"));
+    page->editor()->undoStack()->undo();
+    settle();
+    element = elementById(page, id);
+    expect(element != nullptr && element->style.textColor == custom,
+           QStringLiteral("撤销一步回到换关联之前"));
+    for (int i = 0; i < 4; ++i) {
+        page->editor()->undoStack()->undo();
+    }
+    settle();
+}
+
 /* 点表里遥测的描述和单位（RTANALOG.YCSIGNALNAME，SIGUNITNAMEID → STDVALUNIT.VALUNITNAME）。 */
 QString analogNameOf(StudioStore *store, qint64 id) {
     const int row = store->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
@@ -4091,6 +4162,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     expect(noRightDock(window), QStringLiteral("右侧栏不显示图元属性，画布占满"));
     checkDeviceDialog(app, window, page);
     checkAnalogDialog(app, window, page);
+    checkAnalogPhaseColor(app, page);
     checkDialogKinds(page);
     checkChartConfig(page);
     checkControlLink(page);

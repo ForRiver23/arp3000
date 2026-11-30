@@ -121,6 +121,12 @@ public:
     static QColor netEdge();
     static QColor netText();
     static QColor netSubText();
+    // 量测文字（sld-style 第 7 节）：相别色 A 相黄 #FFFF00、B 相绿 #00FF00、C 相红 #FF0000，
+    // 其他量测（P、Q、COS、频率、温度……）白 #FFFFFF。相别按测点名认，见 arp/canvas/measure_color.h。
+    static QColor phaseA();
+    static QColor phaseB();
+    static QColor phaseC();
+    static QColor measureText();
     // 新能源动态元件的强调色：风向箭头。
     static QColor gaugeAccent();
     static QColor ledOn();

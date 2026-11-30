@@ -194,6 +194,14 @@ QColor SymbolColors::netSubText() { return QColor(146, 168, 198); }
 
 QColor SymbolColors::netPanelTop() { return QColor(26, 46, 76); }
 
+QColor SymbolColors::phaseA() { return QColor(255, 255, 0); }
+
+QColor SymbolColors::phaseB() { return QColor(0, 255, 0); }
+
+QColor SymbolColors::phaseC() { return QColor(255, 0, 0); }
+
+QColor SymbolColors::measureText() { return QColor(255, 255, 255); }
+
 QColor SymbolColors::gaugeAccent() { return QColor(90, 196, 255); }
 
 QColor SymbolColors::ledOn() { return QColor(40, 255, 90); }

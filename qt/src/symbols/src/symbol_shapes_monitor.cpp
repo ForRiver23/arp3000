@@ -93,9 +93,15 @@ void drawText(QPainter *painter, const QRectF &box, const QString &text, int pix
     if (text.isEmpty() || box.width() <= 0.0) {
         return;
     }
+    // 放不下先缩字号（最多缩到六成、不小于 7 像素），再放不下才省略（同 symbol_shapes_gauge.cpp）。
     QFont font = painter->font();
-    font.setPixelSize(qMax(5, pixel));
+    int size = qMax(5, pixel);
+    const int smallest = qMin(size, qMax(7, qRound(size * 0.6)));
     font.setBold(bold || font.bold());
+    font.setPixelSize(size);
+    while (size > smallest && QFontMetricsF(font).horizontalAdvance(text) > box.width()) {
+        font.setPixelSize(--size);
+    }
     painter->save();
     painter->setFont(font);
     painter->setPen(color);

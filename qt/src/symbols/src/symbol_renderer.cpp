@@ -404,5 +404,45 @@ QRectF SymbolRenderer::nameBounds(const QRectF &rect, const QString &name, const
     return detail::fittedTextBounds(base, rect, name);
 }
 
+/* 常见接线（用户 2026-11-17；双分裂、自耦 2026-11-29）：主变（双绕组、有载调压）YN/Δ，三绕组
+ * YN/YN/Δ，站用变 Δ/YN，接地变 YN/Y，双分裂 YN/Δ/Δ（两路分裂低压同为 Δ），自耦 YN/YN。 */
+void SymbolRenderer::defaultWindings(SymbolKind kind, int windings[3])
+{
+    windings[0] = WindingNone;
+    windings[1] = WindingNone;
+    windings[2] = WindingNone;
+    switch (kind) {
+    case SymbolKindTransformer2:
+    case SymbolKindOltcTransformer:
+        windings[0] = WindingYn;
+        windings[2] = WindingDelta;
+        break;
+    case SymbolKindTransformer3:
+        windings[0] = WindingYn;
+        windings[1] = WindingYn;
+        windings[2] = WindingDelta;
+        break;
+    case SymbolKindStationTransformer:
+        windings[0] = WindingDelta;
+        windings[2] = WindingYn;
+        break;
+    case SymbolKindGroundingTransformer:
+        windings[0] = WindingYn;
+        windings[2] = WindingY;
+        break;
+    case SymbolKindSplitTransformer:
+        windings[0] = WindingYn;
+        windings[1] = WindingDelta;
+        windings[2] = WindingDelta;
+        break;
+    case SymbolKindAutoTransformer:
+        windings[0] = WindingYn;
+        windings[2] = WindingYn;
+        break;
+    default:
+        break;
+    }
+}
+
 } // namespace symbols
 } // namespace arp

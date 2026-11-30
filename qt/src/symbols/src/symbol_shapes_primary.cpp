@@ -130,33 +130,32 @@ void paintEarthingSwitch(ShapeContext &ctx)
 }  // namespace
 
 // 双绕组变压器：两个相交的圆，上为高压、下为低压，各取本侧电压色。
-// 绕组接线方式画在绕组圆里、避开两圆相交处（用户 2026-11-17）：Y 是三根 120° 的线；YN 在 Y 的
-// 中性点往下引一段，末端一长一短两道横线（中性点接地）；Δ 是正三角形。size 是符号外接圆半径。
+// 绕组接线方式画在绕组圆里、避开两圆相交处（用户 2026-11-17）：Y 是字母 Y 的样子，三根 120° 的线；
+// YN 是 Y 往下那根接着引到一长一短两道横线（中性点接地）；Δ 是正三角形。size 是符号外接圆半径。
 void paintWinding(ShapeContext &ctx, qreal cx, qreal cy, qreal size, int connection,
                   const QColor &color)
 {
-    // 绕组符号比圈细一些：符号小，线一粗笔画就挤在一起（放大后看得最明显）。
-    const qreal thin = 0.55;
+    // 绕组符号比圈细一些：符号小，线一粗笔画就挤在一起（放大后看得最明显）；也不能太细，缺省
+    // 72 的主变上要约 1.4 像素才看得清（2026-11-30 实机「主变的接线方式丢失」）。
+    const qreal thin = 0.7;
     if (connection == WindingY || connection == WindingYn) {
-        // YN 的 Y 小一点、往上提一点，给下面的中性点引线和接地横线腾出地方，不挤在腿下、
-        // 也不碰到另一侧的绕组圈。
+        // 照字母 Y 画：两臂斜向上、一根竖着往下，三根互成 120°。YN 往下那根接着引到接地横线
+        // （一长一短），读作「Y 的中性点接地」；以前臂朝下、中性点另往下引，缺省 72 的主变上挤成一团
+        // 看不出 Y（2026-11-30 实机）。YN 的 Y 小一点、整体上提，接地横线不碰另一侧的圈。
         const bool earthed = connection == WindingYn;
-        const qreal arm = earthed ? size * 0.85 : size;
-        const qreal y = earthed ? cy - size * 0.3 : cy;
+        const qreal arm = earthed ? size * 0.8 : size;
+        const qreal y = earthed ? cy - size * 0.55 : cy - size * 0.25;
         const qreal dx = arm * 0.866;
         const qreal dy = arm * 0.5;
-        // 两条下斜的腿一笔画（中性点处尖角相接），竖的一笔从中性点起，盖住尖角：三根线在中性点
-        // 连成一体，不留缺口。
-        ctx.cornerPath(QVector<QPointF>() << QPointF(cx - dx, y + dy) << QPointF(cx, y)
-                                          << QPointF(cx + dx, y + dy),
+        // 两条上斜的臂一笔画（中性点处尖角相接），竖的一笔从中性点起，三根线连成一体，不留缺口。
+        ctx.cornerPath(QVector<QPointF>() << QPointF(cx - dx, y - dy) << QPointF(cx, y)
+                                          << QPointF(cx + dx, y - dy),
                        color, thin);
-        ctx.line(cx, y, cx, y - arm, color, thin);
+        const qreal stem = earthed ? y + size : y + arm;
+        ctx.line(cx, y, cx, stem, color, thin);
         if (earthed) {
-            // 中性点往下引出，末端两道一长一短的横线（接地）。
-            const qreal end = y + size * 0.9;
-            ctx.line(cx, y, cx, end, color, thin);
-            ctx.line(cx - size * 0.5, end, cx + size * 0.5, end, color, thin);
-            ctx.line(cx - size * 0.22, end + size * 0.45, cx + size * 0.22, end + size * 0.45,
+            ctx.line(cx - size * 0.5, stem, cx + size * 0.5, stem, color, thin);
+            ctx.line(cx - size * 0.22, stem + size * 0.4, cx + size * 0.22, stem + size * 0.4,
                      color, thin);
         }
     } else if (connection == WindingDelta) {
@@ -178,8 +177,10 @@ void paintTransformer2(ShapeContext &ctx, const SymbolLook &look)
     ctx.circle(50, 38, 19, high);
     ctx.circle(50, 62, 19, low);
     ctx.line(50, 81, 50, 100, low);
-    paintWinding(ctx, 50, 32, 7, look.windings[0], high);
-    paintWinding(ctx, 50, 69, 7, look.windings[2], low);
+    // 符号外接半径 9（圈半径 19 的近一半）：两圈各自不相交的一段只有 24 高，YN 的 Y 顶离圈 2、
+    // 接地短横离另一圈 1.5，缺省 72 时符号约 13 像素高，看得出 Y、YN、Δ。
+    paintWinding(ctx, 50, 32, 9, look.windings[0], high);
+    paintWinding(ctx, 50, 69, 9, look.windings[2], low);
 }
 
 void paintTransformer3(ShapeContext &ctx, const SymbolLook &look)
@@ -515,8 +516,8 @@ void paintGroundingTransformer(ShapeContext &ctx, const SymbolLook &look)
     ctx.circle(50, 62, 19, low);
     ctx.line(50, 81, 50, 86, low);
     earthSymbol(ctx, 86);
-    paintWinding(ctx, 50, 32, 7, look.windings[0], high);
-    paintWinding(ctx, 50, 68, 6, look.windings[2], low);
+    paintWinding(ctx, 50, 32, 9, look.windings[0], high);
+    paintWinding(ctx, 50, 68, 8, look.windings[2], low);
 }
 
 // 有载调压：双绕组变压器加一个斜箭头，表示分接头可调。

@@ -149,6 +149,10 @@ public:
 
     // 光字牌的牌面：rect 去掉四周凸边框剩下的矩形。名称标注把信号描述写在这里面。
     static QRectF annunciatorFace(const QRectF &rect);
+
+    // 变压器各侧的缺省接线方式（WindingConnection），按高、中、低压侧写进 windings[0..2]，
+    // 不是变压器的三侧都写 WindingNone。组态新放的变压器和样例画面都按它取（sld-style 第 3 节）。
+    static void defaultWindings(SymbolKind kind, int windings[3]);
 };
 
 } // namespace symbols

@@ -20,6 +20,7 @@
 #include <QColor>
 #include <QDir>
 #include <QImage>
+#include <QLineF>
 #include <QPainter>
 #include <QPixmap>
 #include <QRectF>
@@ -516,6 +517,74 @@ bool checkWindings(int *failures)
             fail(failures,
                  QString::fromUtf8("图元 %1 的接线方式无、Y、YN、Δ 没有画得各不相同").arg(kinds[k]));
         }
+    }
+    // 双绕组类（缺省 72、64 大小）的接线符号画在本侧圈里、避开两圈相交处，也不压到本侧圈的线
+    // （sld-style 第 3 节；2026-11-30 实机「主变的接线方式丢失」）：只画一侧时，比「无」多出来的
+    // 像素离本侧圆心不到半径减 1，离另一侧圆心超过半径。两圈圆心 (50,38)、(50,62)，半径 19。
+    const SymbolKind twoWinding[] = {sym::SymbolKindTransformer2,
+                                     sym::SymbolKindStationTransformer,
+                                     sym::SymbolKindGroundingTransformer,
+                                     sym::SymbolKindOltcTransformer};
+    const qreal cell = 72.0;
+    const qreal unit = cell / 100.0;
+    for (size_t k = 0; k < sizeof(twoWinding) / sizeof(twoWinding[0]); ++k) {
+        for (int side = 0; side < 2; ++side) {
+            for (int connection = sym::WindingY; connection <= sym::WindingDelta; ++connection) {
+                QImage shots[2];
+                for (int pass = 0; pass < 2; ++pass) {
+                    shots[pass] = QImage(int(cell), int(cell), QImage::Format_ARGB32);
+                    shots[pass].fill(Qt::black);
+                    QPainter painter(&shots[pass]);
+                    painter.setRenderHint(QPainter::Antialiasing, true);
+                    SymbolLook look;
+                    look.onDark = true;
+                    look.windings[side == 0 ? 0 : 2] = pass == 0 ? sym::WindingNone : connection;
+                    SymbolRenderer::paint(&painter, twoWinding[k], SymbolState::Normal,
+                                          QRectF(0, 0, cell, cell), look);
+                }
+                const QPointF own(50.0 * unit, (side == 0 ? 38.0 : 62.0) * unit);
+                const QPointF other(50.0 * unit, (side == 0 ? 62.0 : 38.0) * unit);
+                const qreal radius = 19.0 * unit;
+                int added = 0;
+                int astray = 0;
+                for (int y = 0; y < shots[0].height(); ++y) {
+                    for (int x = 0; x < shots[0].width(); ++x) {
+                        if (shots[0].pixel(x, y) == shots[1].pixel(x, y)) {
+                            continue;
+                        }
+                        ++added;
+                        const QPointF at(x + 0.5, y + 0.5);
+                        if (QLineF(at, own).length() > radius - 1.0 ||
+                            QLineF(at, other).length() <= radius) {
+                            ++astray;
+                        }
+                    }
+                }
+                if (added < 12 || astray > 0) {
+                    fail(failures, QString::fromUtf8("图元 %1 %2侧接线方式 %3 的符号不在本侧圈里："
+                                                     "画了 %4 像素，%5 像素出圈或进了相交处")
+                                       .arg(twoWinding[k])
+                                       .arg(side == 0 ? QString::fromUtf8("高压")
+                                                      : QString::fromUtf8("低压"))
+                                       .arg(connection)
+                                       .arg(added)
+                                       .arg(astray));
+                }
+            }
+        }
+    }
+    // 新放变压器的缺省接线方式（组态与样例画面同一份）。
+    int windings[3];
+    SymbolRenderer::defaultWindings(sym::SymbolKindOltcTransformer, windings);
+    const bool oltcOk = windings[0] == sym::WindingYn && windings[1] == sym::WindingNone &&
+                        windings[2] == sym::WindingDelta;
+    SymbolRenderer::defaultWindings(sym::SymbolKindStationTransformer, windings);
+    const bool stationOk = windings[0] == sym::WindingDelta && windings[2] == sym::WindingYn;
+    SymbolRenderer::defaultWindings(sym::SymbolKindBreaker, windings);
+    const bool breakerOk = windings[0] == sym::WindingNone && windings[2] == sym::WindingNone;
+    if (!oltcOk || !stationOk || !breakerOk) {
+        fail(failures, QString::fromUtf8("变压器缺省接线方式不对：有载调压 YN/Δ、站用变 Δ/YN、"
+                                         "断路器没有"));
     }
     if (SymbolKindTable::windingCount(sym::SymbolKindTransformer2) != 2 ||
         SymbolKindTable::windingCount(sym::SymbolKindTransformer3) != 3 ||

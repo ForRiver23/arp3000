@@ -2,6 +2,7 @@
 
 #include "arp/canvas/wiring_scene.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
 
 #include <QMap>
 
@@ -203,6 +204,19 @@ void applySampleLayout(CanvasSceneData *data, const std::function<QString(const 
             e.lowVoltageKv = 35.0;
         } else if (key == QLatin1String("TR1")) {
             e.lowVoltageKv = 0.4;
+        }
+        // 变压器各侧的接线方式同组态新放的缺省（#1 主变 YN/Δ）。#1 接地站用变要给 35 kV 系统引出
+        // 中性点，高压侧不能是 Δ：现场多是 ZN 曲折接线，图元没有 Z，按 YN 画；低压 400 V 是 yn。
+        int windings[3];
+        symbols::SymbolRenderer::defaultWindings(static_cast<symbols::SymbolKind>(e.graId),
+                                                 windings);
+        if (key == QLatin1String("TR1")) {
+            windings[0] = symbols::WindingYn;
+        }
+        if (windings[0] != symbols::WindingNone) {
+            e.windingHigh = windings[0];
+            e.windingMiddle = windings[1];
+            e.windingLow = windings[2];
         }
         if (key == QLatin1String("LINE110")) {
             // 线路名写在线路箭头右边的文字上（mock_canvas_data.cpp），图元本身不标名。

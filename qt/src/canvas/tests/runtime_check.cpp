@@ -5,6 +5,8 @@
 #include "arp/canvas/decision_appearance.h"
 #include "arp/canvas/decision_policy_codec.h"
 #include "arp/canvas/element_info.h"
+#include "arp/canvas/measure_color.h"
+#include "arp/canvas/mock_canvas_data.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/shape_item.h"
 #include "arp/canvas/sld_binding.h"
@@ -20,6 +22,7 @@
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/symbol_colors.h"
 
 #include <QApplication>
@@ -1746,6 +1749,138 @@ void checkChartHistory()
 }
 
 /* 场景里某个图元在 rect 上画出来的样子（黑底）。 */
+/* 运行画面上一个基本图形画出来的样子：黑底，按它在场景里的范围截。 */
+QImage renderShape(WiringScene &scene, const QString &elementId) {
+    ShapeItem *shape = scene.runtimeShape(elementId);
+    if (shape == nullptr) {
+        return QImage();
+    }
+    const QRectF area = shape->sceneBoundingRect();
+    QImage image(area.size().toSize() * 2, QImage::Format_ARGB32);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    scene.render(&painter, QRectF(QPointF(0.0, 0.0), image.size()), area);
+    painter.end();
+    return image;
+}
+
+/* 亮的白色像素（量测白的字）。 */
+int whitePixels(const QImage &image) {
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor c = QColor::fromRgb(image.pixel(x, y));
+            if (c.saturation() < 30 && c.value() > 200) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+/* 2026-11-30 实机「相序的颜色丢失 主变的接线方式丢失」（sld-style 第 3、7 节）：测点名认得出相别；
+ * 样例主接线图的量测按相别着色（Ua、Ia 黄，Ub 绿，Uc 红，线电压按头一个相），其他量测白，运行
+ * 画面上画出来也是这个颜色；#1 主变 YN/Δ，#1 接地站用变 YN/YN。 */
+void checkPhaseColorsAndWindings() {
+    struct PhaseCase {
+        const char *name;
+        MeasurePhase phase;
+    };
+    const PhaseCase cases[] = {
+        {"线路 PT Ua", MeasurePhase::A},   {"35kV I 母 Uab", MeasurePhase::A},
+        {"Ubc", MeasurePhase::B},          {"Uca", MeasurePhase::C},
+        {"844 Ia", MeasurePhase::A},       {"Ic", MeasurePhase::C},
+        {"Uab(kV)", MeasurePhase::A},      {"A相电流", MeasurePhase::A},
+        {"BC线电压", MeasurePhase::B},     {"844 P", MeasurePhase::None},
+        {"#1 主变 油温1", MeasurePhase::None}, {"35kV 母线 PT Fr", MeasurePhase::None},
+        {"844 COS", MeasurePhase::None},   {"#1 光伏集电线", MeasurePhase::None}};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const QString name = QString::fromUtf8(cases[i].name);
+        expect(measurePhaseOf(name) == cases[i].phase, QStringLiteral("认相别：") + name);
+    }
+
+    CanvasDocument document;
+    MockCanvasData::fillSampleDocument(&document);
+    const CanvasSceneData &data = document.sceneData();
+    int phases[4] = {0, 0, 0, 0};
+    QString wrong;
+    QString ub;
+    QString power;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        const CanvasElement &e = data.elements().at(i);
+        if (shapeKindOf(e) != QLatin1String("analog")) {
+            continue;
+        }
+        const MeasurePhase phase = measurePhaseOf(e.label);
+        ++phases[static_cast<int>(phase)];
+        if (e.style.textColor != measureTextColor(e.label)) {
+            wrong += e.label + QLatin1Char(' ');
+        }
+        if (ub.isEmpty() && e.label.endsWith(QStringLiteral(" Ub"))) {
+            ub = e.id;
+        }
+        if (power.isEmpty() && e.label.endsWith(QStringLiteral(" P"))) {
+            power = e.id;
+        }
+    }
+    expect(wrong.isEmpty() && phases[1] > 0 && phases[2] > 0 && phases[3] > 0 && phases[0] > 0,
+           QStringLiteral("样例量测按相别着色：A %1、B %2、C %3、其他 %4；颜色不对的：%5")
+               .arg(phases[1])
+               .arg(phases[2])
+               .arg(phases[3])
+               .arg(phases[0])
+               .arg(wrong));
+    for (int i = 0; i < data.elements().size(); ++i) {
+        const CanvasElement &e = data.elements().at(i);
+        if (e.label == QStringLiteral("#1 主变")) {
+            expect(e.windingHigh == arp::symbols::WindingYn &&
+                       e.windingLow == arp::symbols::WindingDelta,
+                   QStringLiteral("样例 #1 主变接线 YN/Δ"));
+        } else if (e.label == QStringLiteral("#1 接地站用变")) {
+            expect(e.windingHigh == arp::symbols::WindingYn &&
+                       e.windingLow == arp::symbols::WindingYn,
+                   QStringLiteral("样例 #1 接地站用变接线 YN/YN"));
+        }
+    }
+
+    // 运行画面上画出来：Ub 绿字，P 白字（没有彩色）；越限照样红底白字。
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    DisplayState state;
+    state.elementId = ub;
+    state.hasValue = true;
+    state.value = 20.4;
+    state.text = QStringLiteral("Ub 20.40 kV");
+    scene.applyDisplayState(state);
+    const QImage green = renderShape(scene, ub);
+    expect(!green.isNull() && pixelsOfHue(green, arp::ui::SymbolColors::phaseB()) > 20 &&
+               pixelsOfHue(green, arp::ui::SymbolColors::phaseA()) == 0,
+           QStringLiteral("运行画面 Ub 写成绿字：绿 %1")
+               .arg(green.isNull() ? -1 : pixelsOfHue(green, arp::ui::SymbolColors::phaseB())));
+    state.elementId = power;
+    state.value = 34.8;
+    state.text = QStringLiteral("P 34.80 MW");
+    scene.applyDisplayState(state);
+    const QImage white = renderShape(scene, power);
+    expect(!white.isNull() && whitePixels(white) > 20 &&
+               pixelsOfHue(white, arp::ui::SymbolColors::phaseA()) == 0 &&
+               pixelsOfHue(white, arp::ui::SymbolColors::phaseB()) == 0,
+           QStringLiteral("运行画面 P 写成白字：白 %1").arg(white.isNull() ? -1 : whitePixels(white)));
+    state.elementId = ub;
+    state.text = QStringLiteral("Ub 40.00 kV");
+    state.overLimit = true;
+    scene.applyDisplayState(state);
+    const QImage alarm = renderShape(scene, ub);
+    const QColor alarmFill = arp::ui::SymbolColors::mark(arp::ui::MarkTone::AlarmFill);
+    expect(!alarm.isNull() && pixelsOfHue(alarm, alarmFill) > 100 &&
+               whitePixels(alarm) > 20 &&
+               pixelsOfHue(alarm, arp::ui::SymbolColors::phaseB()) == 0,
+           QStringLiteral("越限仍是红底白字，不用相别色"));
+}
+
 QImage renderNode(WiringScene &scene, const QString &elementId) {
     NodeGraphicsItem *node = nullptr;
     const QList<QGraphicsItem *> items = scene.items();
@@ -2300,6 +2435,7 @@ int main(int argc, char **argv)
     checkSignalTables();
     checkTableFallback();
     checkAnnunciatorText();
+    checkPhaseColorsAndWindings();
     checkInterruptedFaces();
     checkInterruptedBlock();
     checkBlinkAndWidgets();
