@@ -4,6 +4,7 @@
 #include "arp/commcfg/studio_export.h"
 
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
@@ -43,6 +44,10 @@ public:
     QStringList boardsOfNode(const QString &nodeAlias) const;
     QStringList portsOfBoard(const QString &sectId) const;
     QStringList portsWithoutBoard() const;
+    // 全部采集口（对下可挂装置的端口，按节点、板卡、板内序号及游离端口排）。
+    QStringList acquisitionPorts() const;
+    // 为 portId 建议下一个未占用的装置通讯地址（从 1 起递增，跳过已挂载同口装置的地址）。
+    QString suggestCommAddr(const QString &portId, const QString &excludeUnitId = QString()) const;
     QStringList unitsOfPort(const QString &portId) const;
     QStringList unitsWithoutPort() const;
     QString portOfUnit(int unitRow) const;
@@ -81,6 +86,8 @@ private:
     QString portOfHost(int row) const;
     void addPortDefaults(const QString &sectId, PortKind kind, const QString &portId,
                          const QString &logicId, const QString &inSect, QHash<QString, QString> *values) const;
+    void appendMountUnitCommands(const QString &unitId, const QString &portId,
+                                 QSet<qlonglong> *usedAddrs, QUndoCommand *parent);
     void unmountChildren(const QString &portId, QUndoCommand *parent);
     bool push(QUndoCommand *command, QString *error);
 

@@ -12,6 +12,7 @@
 #include <QUndoStack>
 
 #include <algorithm>
+#include <cstddef>
 
 namespace arp {
 namespace commcfg {
@@ -240,6 +241,46 @@ QStringList CommTreeEditor::portsWithoutBoard() const {
         }
     }
     return ports;
+}
+
+QStringList CommTreeEditor::acquisitionPorts() const {
+    QStringList result;
+    const QStringList aliases = nodeAliases();
+    for (int n = 0; n < aliases.size(); ++n) {
+        const QStringList ports = portsOfNode(aliases.at(n));
+        for (int p = 0; p < ports.size(); ++p) {
+            if (portUse(ports.at(p)) == PortUse::Acquisition) {
+                result.append(ports.at(p));
+            }
+        }
+    }
+    const QStringList loose = portsWithoutBoard();
+    for (int i = 0; i < loose.size(); ++i) {
+        if (portUse(loose.at(i)) == PortUse::Acquisition && !result.contains(loose.at(i))) {
+            result.append(loose.at(i));
+        }
+    }
+    return result;
+}
+
+QString CommTreeEditor::suggestCommAddr(const QString &portId, const QString &excludeUnitId) const {
+    QSet<qlonglong> used;
+    const QStringList mounted = unitsOfPort(portId);
+    for (int i = 0; i < mounted.size(); ++i) {
+        if (!excludeUnitId.isEmpty() && arp::studio::sameKey(mounted.at(i), excludeUnitId)) {
+            continue;
+        }
+        bool ok = false;
+        const qlonglong addr = number(cellOf(kUnits, mounted.at(i), QStringLiteral("COMMADDR")), &ok);
+        if (ok && addr > 0) {
+            used.insert(addr);
+        }
+    }
+    qlonglong next = 1;
+    while (used.contains(next)) {
+        ++next;
+    }
+    return QString::number(next);
 }
 
 // 装置挂的端口：规则与前置共用（arp_config 的 portIndexOfUnit）。
@@ -573,6 +614,71 @@ bool CommTreeEditor::removeBoard(const QString &sectId, QString *error) {
     return push(command, error);
 }
 
+void CommTreeEditor::appendMountUnitCommands(const QString &unitId, const QString &portId,
+                                             QSet<qlonglong> *usedAddrs, QUndoCommand *parent) {
+    const QString portLogic = cellOf(kPorts, portId, QStringLiteral("PORTLOGICID"));
+    const QString portNode = cellOf(kPorts, portId, QStringLiteral("NODEALIAID"));
+    const QString portSect = cellOf(kPorts, portId, QStringLiteral("SECTID"));
+    const QString portInSect = cellOf(kPorts, portId, QStringLiteral("PORTINSECTID"));
+    const QString portProto = cellOf(kPorts, portId, QStringLiteral("PORTPROTOCOLID")).trimmed();
+
+    const QString oldNode = cellOf(kUnits, unitId, QStringLiteral("NODEALIAID"));
+    const QString oldSect = cellOf(kUnits, unitId, QStringLiteral("SECTID"));
+    const QString oldProto = cellOf(kUnits, unitId, QStringLiteral("PROTOCOL")).trimmed();
+    const QString oldAddrText = cellOf(kUnits, unitId, QStringLiteral("COMMADDR")).trimmed();
+    const QString oldSlave = cellOf(kUnits, unitId, QStringLiteral("SLAVEPORTINSECTID")).trimmed();
+
+    QHash<QString, QString> values;
+    values.insert(QStringLiteral("PORTLOGICID"), portLogic);
+    values.insert(QStringLiteral("NODEALIAID"), portNode);
+    values.insert(QStringLiteral("SECTID"), portSect);
+    values.insert(QStringLiteral("MAINPORTINSECTID"), portInSect);
+    // 装置未配置规约时自动继承目标采集口的规约。
+    if ((oldProto.isEmpty() || oldProto == QLatin1String("0")) &&
+        !portProto.isEmpty() && portProto != QLatin1String("0")) {
+        values.insert(QStringLiteral("PROTOCOL"), portProto);
+    }
+    // 装置未配通讯地址时，在目标采集口内按未占用地址自动分配，避免多台装置挂同一采集口撞地址。
+    bool addrOk = false;
+    const qlonglong oldAddr = number(oldAddrText, &addrOk);
+    if (!addrOk || oldAddr <= 0) {
+        qlonglong next = 1;
+        while (usedAddrs->contains(next)) {
+            ++next;
+        }
+        usedAddrs->insert(next);
+        values.insert(QStringLiteral("COMMADDR"), QString::number(next));
+    } else {
+        usedAddrs->insert(oldAddr);
+    }
+    // 跨节点或跨板卡改挂时清理已失效的备用口板内序号。
+    if (!oldSlave.isEmpty() &&
+        (!arp::studio::sameKey(oldNode, portNode) || !arp::studio::sameKey(oldSect, portSect))) {
+        values.insert(QStringLiteral("SLAVEPORTINSECTID"), QString());
+    }
+    new RowCommand(m_store, RowCommand::Update, kUnits, unitId, values, &m_pushError, parent);
+
+    // 同步装置名下全部四遥点（RTANALOG/RTDIGITAL/RTCONTROL/RTPOWER/ARPSET）的逻辑节点号，
+    // 防止新挂或跨前置节点改挂后前置机按 NODEALIAID 读不到该装置的点表。
+    static const char *const kPointTables[] = {"RTANALOG", "RTDIGITAL", "RTCONTROL", "RTPOWER",
+                                               "ARPSET"};
+    QHash<QString, QString> pointNode;
+    pointNode.insert(QStringLiteral("NODEALIAID"), portNode);
+    for (std::size_t t = 0; t < sizeof(kPointTables) / sizeof(kPointTables[0]); ++t) {
+        const QString table = QLatin1String(kPointTables[t]);
+        for (int r = 0; r < m_store->rowCount(table); ++r) {
+            if (!arp::studio::sameKey(m_store->cell(table, r, QStringLiteral("UNITID")), unitId)) {
+                continue;
+            }
+            if (!arp::studio::sameKey(m_store->cell(table, r, QStringLiteral("NODEALIAID")),
+                                      portNode)) {
+                new RowCommand(m_store, RowCommand::Update, table, m_store->primaryKeyOf(table, r),
+                               pointNode, &m_pushError, parent);
+            }
+        }
+    }
+}
+
 bool CommTreeEditor::mountUnit(const QString &unitId, const QString &portId, QString *error) {
     if (rowOf(kUnits, unitId) < 0 || rowOf(kPorts, portId) < 0) {
         *error = trEditor("装置或端口不存在");
@@ -582,13 +688,20 @@ bool CommTreeEditor::mountUnit(const QString &unitId, const QString &portId, QSt
         *error = trEditor("监控口只挂调度通道和主机转发，装置要挂在采集口上");
         return false;
     }
-    QHash<QString, QString> values;
-    values.insert(QStringLiteral("PORTLOGICID"), cellOf(kPorts, portId, QStringLiteral("PORTLOGICID")));
-    values.insert(QStringLiteral("NODEALIAID"), cellOf(kPorts, portId, QStringLiteral("NODEALIAID")));
-    values.insert(QStringLiteral("SECTID"), cellOf(kPorts, portId, QStringLiteral("SECTID")));
-    values.insert(QStringLiteral("MAINPORTINSECTID"), cellOf(kPorts, portId, QStringLiteral("PORTINSECTID")));
+    QSet<qlonglong> usedAddrs;
+    const QStringList mounted = unitsOfPort(portId);
+    for (int i = 0; i < mounted.size(); ++i) {
+        if (arp::studio::sameKey(mounted.at(i), unitId)) {
+            continue;
+        }
+        bool ok = false;
+        const qlonglong addr = number(cellOf(kUnits, mounted.at(i), QStringLiteral("COMMADDR")), &ok);
+        if (ok && addr > 0) {
+            usedAddrs.insert(addr);
+        }
+    }
     QUndoCommand *command = new QUndoCommand(trEditor("挂装置"));
-    new RowCommand(m_store, RowCommand::Update, kUnits, unitId, values, &m_pushError, command);
+    appendMountUnitCommands(unitId, portId, &usedAddrs, command);
     return push(command, error);
 }
 
@@ -601,27 +714,31 @@ int CommTreeEditor::mountUnits(const QStringList &unitIds, const QString &portId
         *error = trEditor("监控口只挂调度通道和主机转发，装置要挂在采集口上");
         return -1;
     }
-    QHash<QString, QString> values;
-    values.insert(QStringLiteral("PORTLOGICID"),
-                  cellOf(kPorts, portId, QStringLiteral("PORTLOGICID")));
-    values.insert(QStringLiteral("NODEALIAID"),
-                  cellOf(kPorts, portId, QStringLiteral("NODEALIAID")));
-    values.insert(QStringLiteral("SECTID"), cellOf(kPorts, portId, QStringLiteral("SECTID")));
-    values.insert(QStringLiteral("MAINPORTINSECTID"),
-                  cellOf(kPorts, portId, QStringLiteral("PORTINSECTID")));
-    QUndoCommand *command = new QUndoCommand(trEditor("挂 %1 台装置").arg(unitIds.size()));
-    for (int i = 0; i < unitIds.size(); ++i) {
-        if (rowOf(kUnits, unitIds.at(i)) >= 0) {
-            new RowCommand(m_store, RowCommand::Update, kUnits, unitIds.at(i), values, &m_pushError,
-                           command);
+    QSet<qlonglong> usedAddrs;
+    const QStringList mounted = unitsOfPort(portId);
+    for (int i = 0; i < mounted.size(); ++i) {
+        if (unitIds.contains(mounted.at(i))) {
+            continue;
+        }
+        bool ok = false;
+        const qlonglong addr = number(cellOf(kUnits, mounted.at(i), QStringLiteral("COMMADDR")), &ok);
+        if (ok && addr > 0) {
+            usedAddrs.insert(addr);
         }
     }
-    const int count = command->childCount();
-    if (count == 0) {
+    QUndoCommand *command = new QUndoCommand(trEditor("挂 %1 台装置").arg(unitIds.size()));
+    int mountedCount = 0;
+    for (int i = 0; i < unitIds.size(); ++i) {
+        if (rowOf(kUnits, unitIds.at(i)) >= 0) {
+            appendMountUnitCommands(unitIds.at(i), portId, &usedAddrs, command);
+            ++mountedCount;
+        }
+    }
+    if (mountedCount == 0) {
         delete command;
         return 0;
     }
-    return push(command, error) ? count : -1;
+    return push(command, error) ? mountedCount : -1;
 }
 
 bool CommTreeEditor::unmountUnit(const QString &unitId, QString *error) {
@@ -633,6 +750,9 @@ bool CommTreeEditor::unmountUnit(const QString &unitId, QString *error) {
     values.insert(QStringLiteral("PORTLOGICID"), QString());
     values.insert(QStringLiteral("SECTID"), QString());
     values.insert(QStringLiteral("MAINPORTINSECTID"), QString());
+    if (!cellOf(kUnits, unitId, QStringLiteral("SLAVEPORTINSECTID")).trimmed().isEmpty()) {
+        values.insert(QStringLiteral("SLAVEPORTINSECTID"), QString());
+    }
     QUndoCommand *command = new QUndoCommand(trEditor("卸下装置"));
     new RowCommand(m_store, RowCommand::Update, kUnits, unitId, values, &m_pushError, command);
     return push(command, error);

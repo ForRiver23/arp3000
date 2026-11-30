@@ -140,6 +140,14 @@ void UnitPage::addUnitForm() {
         } else if (spec.column == QLatin1String("BAYID")) {
             spec.filterColumn = QStringLiteral("SITEID");
             spec.filterValue = siteId;
+        } else if (spec.column == QLatin1String("PORTLOGICID")) {
+            spec.label = StudioUi::tr("挂载采集端口");
+            spec.kind = ParamKind::Choice;
+            spec.choices = portChoices();
+            spec.note = StudioUi::tr("切换端口后保存会自动同步节点、板卡、板内口号与名下测点归属");
+        } else if (spec.column == QLatin1String("SECTID") ||
+                   spec.column == QLatin1String("MAINPORTINSECTID")) {
+            spec.note = StudioUi::tr("随上方挂载采集端口自动同步");
         }
     }
     m_form = addForm(form);
@@ -381,10 +389,139 @@ void UnitPage::renameMmsPrefix() {
     }
 }
 
+/* 挂载采集端口下拉：列全部采集口（PORTUSAGE != 0），便于在装置参数页直接挂接、改挂或卸下。 */
+QVector<ParamChoice> UnitPage::portChoices() const {
+    QVector<ParamChoice> choices;
+    choices.append(ParamChoice{QString(), StudioUi::tr("（未挂端口）")});
+    const StudioStore *store = context()->store();
+    const QString portsTable = QStringLiteral("CFGCOMMPORT");
+    const QString boardsTable = QStringLiteral("CFGSECTION");
+    const QString protoTable = QStringLiteral("PROTOCOLS");
+    for (int r = 0; r < store->rowCount(portsTable); ++r) {
+        const QString usage = store->cell(portsTable, r, QStringLiteral("PORTUSAGE")).trimmed();
+        if (!usage.isEmpty() && sameKey(usage, QStringLiteral("0"))) {
+            continue;  // 0 为监控口，只挂转发通道，不挂采集装置。
+        }
+        const QString logicId = store->cell(portsTable, r, QStringLiteral("PORTLOGICID")).trimmed();
+        if (logicId.isEmpty()) {
+            continue;
+        }
+        const QString portName = store->cell(portsTable, r, QStringLiteral("PORTNAME")).trimmed();
+        const QString sectId = store->cell(portsTable, r, QStringLiteral("SECTID")).trimmed();
+        const QString boardName = cellOf(store, boardsTable, sectId, "SECTNAME").trimmed();
+        const QString protoId = store->cell(portsTable, r, QStringLiteral("PORTPROTOCOLID")).trimmed();
+        const int protoRow = store->findRow(protoTable, QStringLiteral("PROTOCOLID"), protoId);
+        const QString protoName =
+            protoRow < 0 ? QString()
+                         : store->cell(protoTable, protoRow, QStringLiteral("PROTOCOLNAME")).trimmed();
+        QString label = portName.isEmpty() ? StudioUi::tr("逻辑口 %1").arg(logicId) : portName;
+        if (!boardName.isEmpty()) {
+            label = StudioUi::tr("%1 / %2").arg(boardName, label);
+        }
+        if (!protoName.isEmpty()) {
+            label += StudioUi::tr(" · %1").arg(protoName);
+        }
+        choices.append(ParamChoice{logicId, label});
+    }
+    return choices;
+}
+
+/* 装置页改了挂载端口：在同一次保存里自动补齐 NODEALIAID、SECTID、MAINPORTINSECTID、缺省规约/地址，
+ * 并同步名下五张点表的 NODEALIAID，保证前置机与通讯组态树完全一致。 */
+void UnitPage::syncMountedPort() {
+    if (m_form == nullptr || m_form->buffer() == nullptr || m_form->buffer()->count() == 0) {
+        return;
+    }
+    const StudioStore *store = context()->store();
+    const QString oldLogic =
+        cellOf(store, QStringLiteral("RTUNITINFO"), m_unitId, "PORTLOGICID").trimmed();
+    const QString newLogic = formValue(QStringLiteral("PORTLOGICID")).trimmed();
+    if (sameKey(oldLogic, newLogic)) {
+        return;
+    }
+    RecordBuffer *unitBuf = m_form->buffer();
+    const TableDef *unitDef = unitBuf->definition();
+    if (unitDef == nullptr) {
+        return;
+    }
+    const auto setUnit = [unitBuf, unitDef](const char *col, const QString &val) {
+        const int idx = unitDef->indexOf(QLatin1String(col));
+        if (idx >= 0) {
+            unitBuf->setValue(0, idx, val);
+        }
+    };
+    if (newLogic.isEmpty()) {
+        setUnit("SECTID", QString());
+        setUnit("MAINPORTINSECTID", QString());
+        setUnit("SLAVEPORTINSECTID", QString());
+        return;
+    }
+    const QString portsTable = QStringLiteral("CFGCOMMPORT");
+    const int portRow = store->findRow(portsTable, QStringLiteral("PORTLOGICID"), newLogic);
+    if (portRow < 0) {
+        return;
+    }
+    const QString portNode = store->cell(portsTable, portRow, QStringLiteral("NODEALIAID")).trimmed();
+    const QString portSect = store->cell(portsTable, portRow, QStringLiteral("SECTID")).trimmed();
+    const QString portInSect =
+        store->cell(portsTable, portRow, QStringLiteral("PORTINSECTID")).trimmed();
+    const QString portProto =
+        store->cell(portsTable, portRow, QStringLiteral("PORTPROTOCOLID")).trimmed();
+    const QString oldNode = formValue(QStringLiteral("NODEALIAID")).trimmed();
+    const QString oldSect = formValue(QStringLiteral("SECTID")).trimmed();
+    setUnit("NODEALIAID", portNode);
+    setUnit("SECTID", portSect);
+    setUnit("MAINPORTINSECTID", portInSect);
+    if (!sameKey(oldNode, portNode) || !sameKey(oldSect, portSect)) {
+        setUnit("SLAVEPORTINSECTID", QString());
+    }
+    const QString curProto = formValue(QStringLiteral("PROTOCOL")).trimmed();
+    if ((curProto.isEmpty() || curProto == QLatin1String("0")) && !portProto.isEmpty() &&
+        portProto != QLatin1String("0")) {
+        setUnit("PROTOCOL", portProto);
+    }
+    const QString curAddr = formValue(QStringLiteral("COMMADDR")).trimmed();
+    if (curAddr.isEmpty() || curAddr == QLatin1String("0")) {
+        QSet<qlonglong> used;
+        const QString unitsTable = QStringLiteral("RTUNITINFO");
+        for (int r = 0; r < store->rowCount(unitsTable); ++r) {
+            if (sameKey(store->primaryKeyOf(unitsTable, r), m_unitId)) {
+                continue;
+            }
+            if (!sameKey(store->cell(unitsTable, r, QStringLiteral("PORTLOGICID")), newLogic)) {
+                continue;
+            }
+            bool ok = false;
+            const qlonglong a =
+                store->cell(unitsTable, r, QStringLiteral("COMMADDR")).trimmed().toLongLong(&ok);
+            if (ok && a > 0) {
+                used.insert(a);
+            }
+        }
+        qlonglong next = 1;
+        while (used.contains(next)) {
+            ++next;
+        }
+        setUnit("COMMADDR", QString::number(next));
+    }
+    // 同步五张点表的 NODEALIAID。
+    const QList<RecordGrid *> all = m_pointGrids.values();
+    for (int g = 0; g < all.size(); ++g) {
+        RecordBuffer *buffer = all.at(g)->buffer();
+        const int nodeCol = buffer->definition()->indexOf(QStringLiteral("NODEALIAID"));
+        for (int i = 0; nodeCol >= 0 && i < buffer->count(); ++i) {
+            if (!sameKey(buffer->value(i, nodeCol), portNode)) {
+                buffer->setValue(i, nodeCol, portNode);
+            }
+        }
+    }
+}
+
 bool UnitPage::beforeSave(QString *error) {
     if (m_move) {
         moveToBay();
     }
+    syncMountedPort();
     renameMmsPrefix();
     return syncStore(QStringLiteral("RTANALOG"), QStringLiteral("1"), error) &&
            syncStore(QStringLiteral("RTPOWER"), QStringLiteral("3"), error);

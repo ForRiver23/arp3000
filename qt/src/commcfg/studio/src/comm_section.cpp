@@ -23,6 +23,7 @@
 #include "comm_conventions.h"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
@@ -41,6 +42,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QSet>
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableView>
@@ -320,44 +322,103 @@ private:
     QLineEdit *m_filter;
 };
 
-/* 采集口批量挂装置：列还没挂端口的装置，可按间隔筛选、多选，确定后一次撤销挂上。 */
+/* 采集口的完整展示名：逻辑通讯节点 / 板卡 / 端口 · 规约，用于挂载与改挂选择框。 */
+QString acquisitionPortLabel(StudioStore *store, const QString &portId) {
+    CommTreeEditor editor(store, nullptr);
+    const QString table = QStringLiteral("CFGCOMMPORT");
+    const QString alias = cellOf(store, table, portId, "NODEALIAID").trimmed();
+    const QString sectId = cellOf(store, table, portId, "SECTID").trimmed();
+    const QString board = cellOf(store, QStringLiteral("CFGSECTION"), sectId, "SECTNAME").trimmed();
+    const QString protocol =
+        protocolName(store, cellOf(store, table, portId, "PORTPROTOCOLID"));
+    const QString portText =
+        trComm("%1 · %2").arg(portTitle(store, editor.portKind(portId), portId), protocol);
+    QStringList parts;
+    if (!alias.isEmpty()) {
+        parts << commNodeCaption(store, alias);
+    }
+    if (!board.isEmpty()) {
+        parts << board;
+    }
+    parts << portText;
+    return parts.join(QStringLiteral(" / "));
+}
+
+/* 采集口批量挂装置（支持未挂装置新挂，也支持从别的采集口一键改挂）：可按关键字、间隔、是否仅看未挂筛选。 */
 class MountUnitsDialog : public QDialog {
 public:
-    MountUnitsDialog(const StudioStore *store, const QStringList &units, QWidget *parent)
+    MountUnitsDialog(StudioStore *store, const QString &targetPortId, QWidget *parent)
         : QDialog(parent),
-          m_store(store),
-          m_units(units),
+          m_filter(new QLineEdit(this)),
           m_bay(new QComboBox(this)),
+          m_onlyUnmounted(new QCheckBox(trComm("仅显示未挂端口的装置"), this)),
           m_list(new QListWidget(this)) {
         setObjectName(QStringLiteral("comm.mountUnits"));
         setWindowTitle(trComm("挂装置"));
+        m_filter->setPlaceholderText(trComm("搜索装置名称"));
+        m_filter->setClearButtonEnabled(true);
         m_bay->addItem(trComm("全部间隔"), QStringLiteral("*"));
+        CommTreeEditor editor(store, nullptr);
         QStringList bays;
-        for (int i = 0; i < units.size(); ++i) {
-            const QString bay =
-                cellOf(store, QStringLiteral("RTUNITINFO"), units.at(i), "BAYID").trimmed();
-            if (!bays.contains(bay)) {
-                bays.append(bay);
+        int unmountedCount = 0;
+        for (int r = 0; r < store->rowCount(QStringLiteral("RTUNITINFO")); ++r) {
+            const QString unitId = store->primaryKeyOf(QStringLiteral("RTUNITINFO"), r);
+            const QString curPort = editor.portOfUnit(r);
+            if (curPort == targetPortId) {
+                continue;
+            }
+            Candidate item;
+            item.unitId = unitId;
+            item.name = caption(store->cell(QStringLiteral("RTUNITINFO"), r, QStringLiteral("UNITNAME")),
+                                unitId);
+            item.bayId = store->cell(QStringLiteral("RTUNITINFO"), r, QStringLiteral("BAYID")).trimmed();
+            item.unmounted = curPort.isEmpty();
+            if (item.unmounted) {
+                ++unmountedCount;
+                item.portHint = trComm("未挂端口");
+            } else {
+                item.portHint = trComm("当前：%1").arg(acquisitionPortLabel(store, curPort));
+            }
+            m_candidates.append(item);
+            if (!bays.contains(item.bayId)) {
+                bays.append(item.bayId);
                 m_bay->addItem(
-                    bay.isEmpty() || bay == QLatin1String("0")
+                    item.bayId.isEmpty() || item.bayId == QLatin1String("0")
                         ? trComm("未归属间隔")
-                        : caption(cellOf(store, QStringLiteral("CFGBAY"), bay, "BAYNAME"), bay),
-                    bay);
+                        : caption(cellOf(store, QStringLiteral("CFGBAY"), item.bayId, "BAYNAME"),
+                                  item.bayId),
+                    item.bayId);
             }
         }
+        // 有未挂装置时默认优先看未挂装置；全部都已挂载时默认展开全站装置，方便一键改挂到新端口。
+        m_onlyUnmounted->setChecked(unmountedCount > 0);
+        connect(m_filter, &QLineEdit::textChanged, this, [this](const QString &) { refill(); });
         connect(m_bay, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
                 [this](int) { refill(); });
+        connect(m_onlyUnmounted, &QCheckBox::toggled, this, [this](bool) { refill(); });
+        QPushButton *all = new QPushButton(trComm("全选"), this);
+        QPushButton *none = new QPushButton(trComm("取消全部"), this);
+        connect(all, &QPushButton::clicked, this, [this]() { setAll(Qt::Checked); });
+        connect(none, &QPushButton::clicked, this, [this]() { setAll(Qt::Unchecked); });
         QDialogButtonBox *buttons = new QDialogButtonBox(this);
         buttons->addButton(trComm("确定"), QDialogButtonBox::AcceptRole);
         buttons->addButton(trComm("取消"), QDialogButtonBox::RejectRole);
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        QHBoxLayout *searchRow = new QHBoxLayout;
+        searchRow->addWidget(m_filter, 1);
+        searchRow->addWidget(all);
+        searchRow->addWidget(none);
         QFormLayout *form = new QFormLayout;
         form->addRow(trComm("间隔"), m_bay);
         QVBoxLayout *root = new QVBoxLayout(this);
+        root->addLayout(searchRow);
         root->addLayout(form);
+        root->addWidget(m_onlyUnmounted);
         root->addWidget(m_list, 1);
         root->addWidget(buttons);
+        const QFontMetrics metrics(font());
+        resize(metrics.averageCharWidth() * 58, metrics.height() * 22);
         refill();
     }
 
@@ -372,28 +433,101 @@ public:
     }
 
 private:
-    void refill() {
-        const QString bay = m_bay->currentData().toString();
-        m_list->clear();
-        for (int i = 0; i < m_units.size(); ++i) {
-            const QString unitBay =
-                cellOf(m_store, QStringLiteral("RTUNITINFO"), m_units.at(i), "BAYID").trimmed();
-            if (bay != QLatin1String("*") && unitBay != bay) {
-                continue;
-            }
-            QListWidgetItem *item = new QListWidgetItem(
-                caption(cellOf(m_store, QStringLiteral("RTUNITINFO"), m_units.at(i), "UNITNAME"),
-                        m_units.at(i)),
-                m_list);
-            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-            item->setCheckState(Qt::Unchecked);
-            item->setData(Qt::UserRole, m_units.at(i));
+    struct Candidate {
+        QString unitId;
+        QString name;
+        QString bayId;
+        QString portHint;
+        bool unmounted = true;
+    };
+
+    void setAll(Qt::CheckState state) {
+        for (int i = 0; i < m_list->count(); ++i) {
+            m_list->item(i)->setCheckState(state);
         }
     }
 
-    const StudioStore *m_store;
-    QStringList m_units;
+    void refill() {
+        const QString bay = m_bay->currentData().toString();
+        const QString needle = m_filter->text().trimmed();
+        const bool onlyUnmounted = m_onlyUnmounted->isChecked();
+        const QStringList checkedList = picked();
+        QSet<QString> prevChecked;
+        for (int i = 0; i < checkedList.size(); ++i) {
+            prevChecked.insert(checkedList.at(i));
+        }
+        m_list->clear();
+        for (int i = 0; i < m_candidates.size(); ++i) {
+            const Candidate &c = m_candidates.at(i);
+            if (onlyUnmounted && !c.unmounted) {
+                continue;
+            }
+            if (bay != QLatin1String("*") && c.bayId != bay) {
+                continue;
+            }
+            if (!needle.isEmpty() && !c.name.contains(needle, Qt::CaseInsensitive) &&
+                !c.portHint.contains(needle, Qt::CaseInsensitive)) {
+                continue;
+            }
+            QListWidgetItem *item = new QListWidgetItem(
+                trComm("%1（%2）").arg(c.name, c.portHint), m_list);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            item->setCheckState(prevChecked.contains(c.unitId) ? Qt::Checked : Qt::Unchecked);
+            item->setData(Qt::UserRole, c.unitId);
+        }
+    }
+
+    QVector<Candidate> m_candidates;
+    QLineEdit *m_filter;
     QComboBox *m_bay;
+    QCheckBox *m_onlyUnmounted;
+    QListWidget *m_list;
+};
+
+/* 为单台装置选择要挂载（或改挂）的目标采集口。 */
+class PickPortDialog : public QDialog {
+public:
+    PickPortDialog(StudioStore *store, const QString &currentPortId, const QString &title,
+                   QWidget *parent)
+        : QDialog(parent), m_list(new QListWidget(this)) {
+        setObjectName(QStringLiteral("comm.pickPort"));
+        setWindowTitle(title);
+        CommTreeEditor editor(store, nullptr);
+        const QStringList ports = editor.acquisitionPorts();
+        for (int i = 0; i < ports.size(); ++i) {
+            const QString &portId = ports.at(i);
+            if (portId == currentPortId) {
+                continue;
+            }
+            const int count = editor.unitsOfPort(portId).size();
+            QListWidgetItem *item = new QListWidgetItem(
+                trComm("%1（已挂 %2 台装置）").arg(acquisitionPortLabel(store, portId)).arg(count),
+                m_list);
+            item->setData(Qt::UserRole, portId);
+        }
+        if (m_list->count() > 0) {
+            m_list->setCurrentRow(0);
+        }
+        connect(m_list, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *) { accept(); });
+        QDialogButtonBox *buttons = new QDialogButtonBox(this);
+        QPushButton *okButton = buttons->addButton(trComm("确定"), QDialogButtonBox::AcceptRole);
+        okButton->setEnabled(m_list->count() > 0);
+        buttons->addButton(trComm("取消"), QDialogButtonBox::RejectRole);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        QVBoxLayout *root = new QVBoxLayout(this);
+        root->addWidget(m_list, 1);
+        root->addWidget(buttons);
+        const QFontMetrics metrics(font());
+        resize(metrics.averageCharWidth() * 54, metrics.height() * 16);
+    }
+
+    QString pickedPortId() const {
+        const QListWidgetItem *item = m_list->currentItem();
+        return item == nullptr ? QString() : item->data(Qt::UserRole).toString();
+    }
+
+private:
     QListWidget *m_list;
 };
 
@@ -464,17 +598,28 @@ protected:
         }
         if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove) {
             QDropEvent *drop = static_cast<QDropEvent *>(event);
-            const bool ok = drop->mimeData()->hasFormat(QLatin1String(kCommItemMime))
-                            && !portOfItem(tree()->itemAt(drop->pos())).isEmpty();
-            ok ? drop->acceptProposedAction() : drop->ignore();
+            const bool hasMime = drop->mimeData()->hasFormat(QLatin1String(kCommItemMime));
+            const QTreeWidgetItem *target = tree()->itemAt(drop->pos());
+            const QString data = hasMime
+                                     ? QString::fromUtf8(drop->mimeData()->data(QLatin1String(kCommItemMime)))
+                                     : QString();
+            const bool toPort = hasMime && !portOfItem(target).isEmpty();
+            const bool toUnmount =
+                hasMime && data.startsWith(QLatin1String("unit:")) && isLooseUnitsItem(target);
+            (toPort || toUnmount) ? drop->acceptProposedAction() : drop->ignore();
             return true;
         }
         if (event->type() == QEvent::Drop) {
             QDropEvent *drop = static_cast<QDropEvent *>(event);
-            const QString portId = portOfItem(tree()->itemAt(drop->pos()));
+            const QTreeWidgetItem *target = tree()->itemAt(drop->pos());
+            const QString portId = portOfItem(target);
             const QString data = QString::fromUtf8(drop->mimeData()->data(QLatin1String(kCommItemMime)));
             if (!portId.isEmpty()) {
                 mountOnPort(data, portId);
+                drop->acceptProposedAction();
+            } else if (data.startsWith(QLatin1String("unit:")) && isLooseUnitsItem(target)) {
+                QString error;
+                run(m_editor.unmountUnit(data.section(QLatin1Char(':'), 1), &error), error);
                 drop->acceptProposedAction();
             }
             return true;
@@ -486,6 +631,10 @@ private:
     static QString portOfItem(const QTreeWidgetItem *item) {
         const QString key = nodeKeyOf(item);
         return key.startsWith(QLatin1String("comm.portnode:")) ? key.section(QLatin1Char(':'), 1) : QString();
+    }
+
+    static bool isLooseUnitsItem(const QTreeWidgetItem *item) {
+        return nodeKeyOf(item) == QLatin1String("comm.root.units");
     }
 
     void report(const QString &text) {
@@ -667,16 +816,17 @@ private:
 
     void addPortMenu(QMenu *menu, const QString &portId) {
         if (m_editor.portUse(portId) == PortUse::Acquisition) {
-            // 几十台装置时平铺的子菜单放不下：改成按间隔筛选、可多选的对话框。
-            const QStringList units = m_editor.unitsWithoutPort();
-            QAction *mount = menu->addAction(trComm("挂装置…"), [this, units, portId]() {
-                MountUnitsDialog dialog(m_context->store(), units, this);
+            // 只要站里还有没挂在本口上的装置（含未挂端口和挂在别的采集口上的），都可以挂入或改挂到本口。
+            const int totalUnits = m_context->store()->rowCount(QStringLiteral("RTUNITINFO"));
+            const int onThisPort = m_editor.unitsOfPort(portId).size();
+            QAction *mount = menu->addAction(trComm("挂装置…"), [this, portId]() {
+                MountUnitsDialog dialog(m_context->store(), portId, this);
                 if (dialog.exec() == QDialog::Accepted && !dialog.picked().isEmpty()) {
                     QString error;
                     run(m_editor.mountUnits(dialog.picked(), portId, &error) >= 0, error);
                 }
             });
-            mount->setEnabled(!units.isEmpty());
+            mount->setEnabled(totalUnits > onThisPort);
             menu->addAction(trComm("用作监控口（对上）"), [this, portId]() {
                 QString error;
                 run(m_editor.setPortUse(portId, PortUse::Monitoring, &error), error);
@@ -712,12 +862,28 @@ private:
             addPortActions(&menu, id);
         } else if (key.startsWith(QLatin1String("comm.portnode:"))) {
             addPortMenu(&menu, id);
-        } else if (key.startsWith(QLatin1String("comm.unit:")) && !id.isEmpty()) {
+        } else if (key.startsWith(QLatin1String("comm.unit:"))) {
+            const QString currentPort = id;
             const QString unitId = key.section(QLatin1Char(':'), 2);
-            menu.addAction(trComm("从端口卸下"), [this, unitId]() {
-                QString error;
-                run(m_editor.unmountUnit(unitId, &error), error);
+            const QStringList acqPorts = m_editor.acquisitionPorts();
+            const bool hasOtherPort =
+                currentPort.isEmpty() ? !acqPorts.isEmpty() : acqPorts.size() > 1;
+            const QString mountLabel =
+                currentPort.isEmpty() ? trComm("挂载到端口…") : trComm("改挂到其他端口…");
+            QAction *pickPort = menu.addAction(mountLabel, [this, unitId, currentPort, mountLabel]() {
+                PickPortDialog dialog(m_context->store(), currentPort, mountLabel, this);
+                if (dialog.exec() == QDialog::Accepted && !dialog.pickedPortId().isEmpty()) {
+                    QString error;
+                    run(m_editor.mountUnit(unitId, dialog.pickedPortId(), &error), error);
+                }
             });
+            pickPort->setEnabled(hasOtherPort);
+            if (!currentPort.isEmpty()) {
+                menu.addAction(trComm("从端口卸下"), [this, unitId]() {
+                    QString error;
+                    run(m_editor.unmountUnit(unitId, &error), error);
+                });
+            }
         }
         QUndoStack *undo = commUndoStack(m_context);
         if (!menu.actions().isEmpty()) {
@@ -759,6 +925,14 @@ private:
                 }
                 maintain->addAction(trComm("网络配置…"), [this]() {
                     m_context->requestOpen(QStringLiteral("db.network"));
+                });
+            }
+        } else if (key.startsWith(QLatin1String("comm.unit:"))) {
+            const QString unitId = key.section(QLatin1Char(':'), 2);
+            if (!unitId.isEmpty()) {
+                menu.addSeparator();
+                menu.addAction(trComm("打开装置配置页…"), [this, unitId]() {
+                    m_context->requestOpen(QStringLiteral("db.unit:") + unitId);
                 });
             }
         }
@@ -1302,7 +1476,69 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
         units.defaults.insert(QStringLiteral("SECTID"), cellOf(store, portsTable, id, "SECTID"));
         units.defaults.insert(QStringLiteral("MAINPORTINSECTID"), cellOf(store, portsTable, id, "PORTINSECTID"));
         units.defaults.insert(QStringLiteral("SITEID"), cellOf(store, portsTable, id, "SITEID"));
-        page->addGrid(units);
+        arp::studio::RecordGrid *unitGrid = page->addGrid(units);
+        // 端口页的「端口上的装置」表直接提供挂入装置与卸下所选装置，不再只依赖左侧树右键或拖放。
+        QAction *mountAction = page->recordToolBar()->addAction(
+            arp::ui::Icons::icon(arp::ui::IconKind::Import), trComm("挂入装置…"));
+        mountAction->setObjectName(QStringLiteral("comm.port.mountUnits"));
+        QAction *unmountAction = page->recordToolBar()->addAction(
+            arp::ui::Icons::icon(arp::ui::IconKind::Delete), trComm("从本口卸下"));
+        unmountAction->setObjectName(QStringLiteral("comm.port.unmountUnits"));
+        const auto syncMountButtons = [page, unitGrid, mountAction, unmountAction]() {
+            const bool editable = page->isEditable();
+            mountAction->setEnabled(editable);
+            unmountAction->setEnabled(editable && !unitGrid->selectedLines().isEmpty());
+        };
+        QObject::connect(unitGrid, &arp::studio::RecordGrid::selectionChanged, page, syncMountButtons);
+        QObject::connect(context, &StudioContext::sessionChanged, page, syncMountButtons);
+        syncMountButtons();
+        QObject::connect(mountAction, &QAction::triggered, page, [page, context, store, id]() {
+            if (!page->isEditable()) {
+                return;
+            }
+            MountUnitsDialog dialog(store, id, page);
+            if (dialog.exec() == QDialog::Accepted && !dialog.picked().isEmpty()) {
+                CommTreeEditor treeEditor(store, commUndoStack(context));
+                QString error;
+                if (treeEditor.mountUnits(dialog.picked(), id, &error) < 0) {
+                    context->report(arp::studio::MessageLevel::Warning, moduleName(), error,
+                                    page->pageKey());
+                }
+            }
+        });
+        QObject::connect(unmountAction, &QAction::triggered, page,
+                         [page, context, store, unitGrid]() {
+                             if (!page->isEditable()) {
+                                 return;
+                             }
+                             const QList<int> lines = unitGrid->selectedLines();
+                             QStringList ids;
+                             for (int i = 0; i < lines.size(); ++i) {
+                                 const QString uid = unitGrid->buffer()->keyOf(lines.at(i));
+                                 if (!uid.isEmpty()) {
+                                     ids.append(uid);
+                                 }
+                             }
+                             if (ids.isEmpty()) {
+                                 return;
+                             }
+                             QUndoStack *undo = commUndoStack(context);
+                             CommTreeEditor treeEditor(store, undo);
+                             if (ids.size() > 1) {
+                                 undo->beginMacro(trComm("卸下 %1 台装置").arg(ids.size()));
+                             }
+                             for (int i = 0; i < ids.size(); ++i) {
+                                 QString error;
+                                 if (!treeEditor.unmountUnit(ids.at(i), &error)) {
+                                     context->report(arp::studio::MessageLevel::Warning,
+                                                     moduleName(), error, page->pageKey());
+                                     break;
+                                 }
+                             }
+                             if (ids.size() > 1) {
+                                 undo->endMacro();
+                             }
+                         });
     }
     page->addTab(protocolParamTab(context, id), trComm("规约参数"));
     return page;

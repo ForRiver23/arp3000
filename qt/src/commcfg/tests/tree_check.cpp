@@ -177,6 +177,10 @@ void checkMounts(StudioStore *s, CommTreeEditor *editor, const QString &sectId, 
     CHECK(unit(s, QStringLiteral("1"), "SECTID") == sectId);
     CHECK(unit(s, QStringLiteral("1"), "MAINPORTINSECTID") == QLatin1String("1"));
     CHECK(unit(s, QStringLiteral("1"), "NODEALIAID") == QLatin1String("1"));
+    CHECK(unit(s, QStringLiteral("1"), "PROTOCOL") == port(s, serial, "PORTPROTOCOLID"));
+    CHECK(unit(s, QStringLiteral("1"), "COMMADDR") == QLatin1String("1"));
+    CHECK(editor->acquisitionPorts().contains(serial));
+    CHECK(editor->suggestCommAddr(serial) == QLatin1String("2"));
     CHECK(editor->unitsOfPort(serial) == QStringList() << QStringLiteral("1"));
     CHECK(editor->unitsWithoutPort() == QStringList() << QStringLiteral("2"));
 
@@ -208,10 +212,47 @@ void checkMountUnits(StudioStore *s, CommTreeEditor *editor, QUndoStack *undo,
     CHECK(editor->unitsOfPort(serial) == both && editor->unitsWithoutPort().isEmpty());
     CHECK(unit(s, QStringLiteral("2"), "PORTLOGICID") == port(s, serial, "PORTLOGICID"));
     CHECK(unit(s, QStringLiteral("2"), "MAINPORTINSECTID") == QLatin1String("1"));
+    // 批量挂入时两台装置均自动分配不冲突的 COMMADDR 且继承端口规约。
+    CHECK(unit(s, QStringLiteral("1"), "COMMADDR") == QLatin1String("1"));
+    CHECK(unit(s, QStringLiteral("2"), "COMMADDR") == QLatin1String("2"));
+    CHECK(unit(s, QStringLiteral("2"), "PROTOCOL") == port(s, serial, "PORTPROTOCOLID"));
     undo->undo();
     CHECK(editor->unitsWithoutPort() == both);
     undo->redo();
     CHECK(editor->unitsOfPort(serial) == both);
+
+    // 装置改挂到另一采集口（含跨节点场景的点表 NODEALIAID 同步与撤销恢复）。
+    const QString oldPort = QStringLiteral("50");  // 夹具里挂在节点 1 的采集口
+    QHash<QString, QString> ycVals;
+    ycVals.insert(QStringLiteral("YCSIGNALID"), QStringLiteral("901"));
+    ycVals.insert(QStringLiteral("YCSIGNALNAME"), QStringLiteral("跨节点测试遥测"));
+    ycVals.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    ycVals.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+    ycVals.insert(QStringLiteral("NODEALIAID"), QStringLiteral("99"));
+    ycVals.insert(QStringLiteral("UNITID"), QStringLiteral("2"));
+    ycVals.insert(QStringLiteral("UNITMODELID"), QStringLiteral("1"));
+    ycVals.insert(QStringLiteral("POINTID"), QStringLiteral("1"));
+    arp::studio::RecordRow ycRow = s->blankRow(QStringLiteral("RTANALOG"));
+    for (QHash<QString, QString>::const_iterator it = ycVals.constBegin(); it != ycVals.constEnd();
+         ++it) {
+        const int c = s->columnIndex(QStringLiteral("RTANALOG"), it.key());
+        if (c >= 0) {
+            ycRow[c] = it.value();
+        }
+    }
+    CHECK(s->insertRow(QStringLiteral("RTANALOG"), ycRow, &error));
+    CHECK(editor->mountUnit(QStringLiteral("2"), oldPort, &error));
+    CHECK(unit(s, QStringLiteral("2"), "PORTLOGICID") == port(s, oldPort, "PORTLOGICID"));
+    CHECK(unit(s, QStringLiteral("2"), "NODEALIAID") == port(s, oldPort, "NODEALIAID"));
+    CHECK(dbCell(s, QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"), QStringLiteral("901"),
+                 "NODEALIAID") == port(s, oldPort, "NODEALIAID"));
+    undo->undo();
+    CHECK(unit(s, QStringLiteral("2"), "PORTLOGICID") == port(s, serial, "PORTLOGICID"));
+    CHECK(dbCell(s, QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"), QStringLiteral("901"),
+                 "NODEALIAID") == QLatin1String("99"));
+    const int ycRowIdx =
+        s->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"), QStringLiteral("901"));
+    CHECK(ycRowIdx >= 0 && s->removeRow(QStringLiteral("RTANALOG"), ycRowIdx, &error));
 }
 
 void checkResInfo(StudioStore *s, CommTreeEditor *editor) {

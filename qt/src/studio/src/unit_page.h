@@ -99,7 +99,9 @@ private:
     QString bayLabel(const QString &bayId) const;
     Answer askMove(const QString &from, const QString &to, int rows);
     void moveToBay();
+    void syncMountedPort();
     void renameMmsPrefix();
+    QVector<ParamChoice> portChoices() const;
     QVector<ParamChoice> equipChoices() const;
     QVector<ParamChoice> controlChoices() const;
     QVector<ParamChoice> digitalChoices() const;
