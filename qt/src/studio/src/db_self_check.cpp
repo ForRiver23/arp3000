@@ -7,8 +7,12 @@
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
 #include "arp/canvas/template_repository.h"
+#include "arp/commcfg/comm_validator.h"
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
+#include "arp/report/report_document.h"
+#include "arp/report/report_repository.h"
+#include "arp/report/report_run_engine.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
@@ -21,6 +25,7 @@
 #include "synthetic_fixture.h"
 #include "unit_model.h"
 
+#include <QDate>
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
@@ -802,6 +807,52 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             *failure = QStringLiteral("示例配置库未写入合成配置数据");
             return false;
         }
+        // 核对示例站健全度：历史存储登记、历史曲线、五防标示牌/规则/操作票、报表模板与日报、事件、计算量、值班角色。
+        arp::db::Database *sampleDb = first.store()->database();
+        if (first.store()->rowCount(QStringLiteral("HTDAYSTORE")) != 50 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"HTDAYSTORE_DATA\"")) < 80 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"CFGSIGNMODEL\"")) < 7 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"HISSIGNDATA\"")) < 2 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"CFGWFRULE\"")) < 13 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"WFTICKET\"")) < 3 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"REPORTMODEL\"")) < 1 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"REPORTINFOU\"")) < 2 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"HTCOSLOG\"")) < 3 ||
+            countIn(sampleDb, QStringLiteral("SELECT COUNT(*) FROM \"RTCALCULATION\"")) < 1 ||
+            first.store()->rowCount(QStringLiteral("CFGSYSUSER")) < 5) {
+            *failure = QStringLiteral("示例配置库缺少健全度预置数据（历史/五防/报表/事件/用户）");
+            return false;
+        }
+        // 核对通讯配置自检无报错，且预置示例日报在昨天整天可完整算出全部 7×24 个信号格与汇总公式。
+        const QVector<ValidationIssue> commIssues = arp::commcfg::validateCommConfig(first.store());
+        for (int i = 0; i < commIssues.size(); ++i) {
+            if (commIssues.at(i).level == MessageLevel::Error) {
+                *failure = QStringLiteral("示例配置库存在通讯校验错误: ") + commIssues.at(i).text;
+                return false;
+            }
+        }
+        arp::report::ReportRepository rptRepo(sampleDb);
+        arp::report::ReportDocument rptDoc;
+        if (!rptRepo.loadReport(1, &rptDoc, &error)) {
+            *failure = QStringLiteral("加载示例日报失败: ") + error;
+            return false;
+        }
+        arp::report::ReportRunEngine rptEngine(&rptDoc, sampleDb);
+        if (!rptEngine.run(QDate::currentDate().addDays(-1), &error)) {
+            *failure = QStringLiteral("运行示例日报失败: ") + error;
+            return false;
+        }
+        if (rptEngine.diagnostics().linkedSignalCells != 7 * 24 ||
+            rptEngine.diagnostics().valueCells != 7 * 24 ||
+            rptEngine.diagnostics().missingCells != 0 ||
+            !rptDoc.cellAt(29, 2).hasRunValue || rptDoc.cellAt(29, 2).runValue <= 10.0) {
+            *failure = QStringLiteral("示例日报取数或汇总公式异常（linked=%1 value=%2 missing=%3 maxP=%4）")
+                           .arg(rptEngine.diagnostics().linkedSignalCells)
+                           .arg(rptEngine.diagnostics().valueCells)
+                           .arg(rptEngine.diagnostics().missingCells)
+                           .arg(rptDoc.cellAt(29, 2).runValue);
+            return false;
+        }
         if (first.login(QStringLiteral("维护"), QStringLiteral("错口令"), &error) ||
             !first.login(QStringLiteral("维护"), QString(), &error)) {
             *failure = QStringLiteral("示例配置库维护用户登录检查失败: ") + error;
@@ -854,9 +905,16 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             *failure = QStringLiteral("示例配置库未记录在线修改版本");
             return false;
         }
-        // 模拟旧版示例库（缺少 STDVALUNIT 且 RTANALOG.SIGUNITNAMEID 为 0），验证重开时自动补齐。
+        // 模拟旧版示例库（缺少 STDVALUNIT、HTDAYSTORE、五防编号/挂载列、值班用户），验证重开时自动补齐且不覆盖用户改动。
         if (!second.store()->database()->exec(QStringLiteral("DELETE FROM \"STDVALUNIT\""), &error) ||
             !second.store()->database()->exec(QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = 0"),
+                                              &error) ||
+            !second.store()->database()->exec(QStringLiteral("DELETE FROM \"HTDAYSTORE\""), &error) ||
+            !second.store()->database()->exec(QStringLiteral("UPDATE \"CFGEQUIP\" SET \"WFEQUIPSN\" = ''"),
+                                              &error) ||
+            !second.store()->database()->exec(QStringLiteral("UPDATE \"RTUNITINFO\" SET \"PORTLOGICID\" = 0"),
+                                              &error) ||
+            !second.store()->database()->exec(QStringLiteral("DELETE FROM \"CFGSYSUSER\" WHERE \"PERSONID\" >= 3"),
                                               &error)) {
             *failure = QStringLiteral("构造旧版示例库失败: ") + error;
             return false;
@@ -872,12 +930,23 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
         const int sysRow = third.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
         const int uaRow = third.store()->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
                                                  QStringLiteral("5"));
+        const int eq5Row = third.store()->findRow(QStringLiteral("CFGEQUIP"), QStringLiteral("EQUIPID"),
+                                                  QStringLiteral("5"));
+        const int u1Row = third.store()->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
+                                                 QStringLiteral("1"));
         if (third.store()->rowCount(QStringLiteral("STDVALUNIT")) != 6 || uaRow < 0 ||
             third.store()->cell(QStringLiteral("RTANALOG"), uaRow, QStringLiteral("SIGUNITNAMEID")).toInt() != 1 ||
+            third.store()->rowCount(QStringLiteral("HTDAYSTORE")) != 50 ||
+            eq5Row < 0 ||
+            third.store()->cell(QStringLiteral("CFGEQUIP"), eq5Row, QStringLiteral("WFEQUIPSN")) !=
+                QStringLiteral("QF844") ||
+            u1Row < 0 ||
+            third.store()->cell(QStringLiteral("RTUNITINFO"), u1Row, QStringLiteral("PORTLOGICID")).toInt() != 1 ||
+            third.store()->rowCount(QStringLiteral("CFGSYSUSER")) < 5 ||
             sysRow < 0 ||
             third.store()->cell(sysTable, sysRow, QStringLiteral("PROJECTNAME")) !=
                 QStringLiteral("示例库持久化站")) {
-            *failure = QStringLiteral("旧版示例配置库未补齐 STDVALUNIT / SIGUNITNAMEID 或破坏了已有修改");
+            *failure = QStringLiteral("旧版示例配置库未补齐升级数据或破坏了已有修改");
             return false;
         }
     }

@@ -21,6 +21,10 @@ QString n(int value) {
     return QString::number(value);
 }
 
+QString num(double value) {
+    return QString::number(value, 'g', 10);
+}
+
 /* 按列名填一行并放进缓存。列名不在结构里时报错，免得夹具和 oracle_structure.sql 走样。 */
 bool put(StudioStore *store, const char *table, std::initializer_list<Cell> cells, QString *error) {
     const QString name = QLatin1String(table);
@@ -221,6 +225,136 @@ QString statusOf(const SampleDevice &device) {
     return n(device.bayId == kOfflineBay ? kQualityInvalid : 0);
 }
 
+int voltageIdOfDevice(const SampleDevice &device) {
+    return (device.bayId == 1 || device.bayId == 2) ? 1 : 2;
+}
+
+QString wfEquipSnOf(const SampleDevice &device) {
+    if (device.code[0] == '\0') {
+        return QString();
+    }
+    const QString code = QLatin1String(device.code);
+    if (device.kind == KindBreaker) {
+        return QStringLiteral("QF") + code;
+    }
+    if (device.kind == KindDisconnector) {
+        return QStringLiteral("QS") + code;
+    }
+    if (device.kind == KindEarthing) {
+        return QStringLiteral("QE") + code;
+    }
+    return code;
+}
+
+/* 与 fillDigitals() 严格一致：计算设备下标 index 对应的位置遥信 YXSIGNALID；无位置时返回 -1。 */
+int positionYxIdOf(int deviceIndex) {
+    int yxId = 1;  // 1 为全站事故总
+    for (int i = 0; i < kDeviceCount; ++i) {
+        int posId = -1;
+        if (kDevices[i].position != kPosNone) {
+            posId = ++yxId;
+        }
+        if (kDevices[i].maintenance) {
+            ++yxId;
+        }
+        if (i == deviceIndex) {
+            return posId;
+        }
+    }
+    return -1;
+}
+
+/* 与 fillControls() 严格一致：计算设备下标 index 对应的遥控 CTRLSIGNALID；无遥控时返回 0。 */
+int controlIdOf(int deviceIndex) {
+    int ykId = 0;
+    for (int i = 0; i < kDeviceCount; ++i) {
+        if (kDevices[i].control) {
+            ++ykId;
+            if (i == deviceIndex) {
+                return ykId;
+            }
+        }
+    }
+    return 0;
+}
+
+/* 遥测初始值与越限参数（严格满足 上上限 > 上限 > 下限 > 下下限 且死区不重叠）。 */
+struct AnalogSpec {
+    double value;
+    int alarmMask;
+    double hiTop;
+    double top;
+    double bottom;
+    double lowBottom;
+    double deadband;
+    double maxScale;
+};
+
+AnalogSpec analogSpecFor(const SampleDevice &device, const char *item) {
+    const QString name = QString::fromUtf8(item);
+    const bool is110 = device.bayId == 1 || device.bayId == 2;
+    const bool offline = device.bayId == kOfflineBay;
+    AnalogSpec s = {0.0, 0x0F, 120.0, 100.0, -10.0, -20.0, 0.5, 120.0};
+    if (name == QLatin1String("Ua") || name == QLatin1String("Ub") || name == QLatin1String("Uc")) {
+        if (is110) {
+            s = AnalogSpec{64.1, 0x0F, 70.0, 67.5, 59.5, 57.0, 0.5, 80.0};
+        } else {
+            s = AnalogSpec{20.4, 0x0F, 22.5, 21.6, 18.8, 17.8, 0.2, 25.0};
+        }
+    } else if (name == QLatin1String("Uab")) {
+        if (is110) {
+            s = AnalogSpec{111.0, 0x0F, 121.0, 117.0, 103.0, 99.0, 1.0, 130.0};
+        } else {
+            s = AnalogSpec{35.3, 0x0F, 38.5, 37.2, 32.8, 31.5, 0.3, 45.0};
+        }
+    } else if (name == QLatin1String("Fr")) {
+        s = AnalogSpec{50.01, 0x0F, 50.5, 50.2, 49.8, 49.5, 0.02, 55.0};
+    } else if (name.contains(QStringLiteral("油面温度"))) {
+        s = AnalogSpec{name.endsWith(QLatin1Char('2')) ? 55.8 : 54.2, 0x0F, 85.0, 75.0, 5.0, -5.0,
+                       1.0, 120.0};
+    } else if (name.contains(QStringLiteral("绕组温度"))) {
+        s = AnalogSpec{62.5, 0x0F, 95.0, 85.0, 5.0, -5.0, 1.0, 130.0};
+    } else if (name.contains(QStringLiteral("档位"))) {
+        s = AnalogSpec{9.0, 0x03, 19.0, 17.0, 1.0, 0.0, 0.0, 17.0};
+    } else if (name == QLatin1String("Ia")) {
+        if (device.bayId == 1 || device.bayId == 3) {
+            s = AnalogSpec{182.5, 0x05, 420.0, 360.0, 0.0, -5.0, 2.0, 500.0};
+        } else if (device.bayId == 9) {
+            s = AnalogSpec{74.2, 0x05, 220.0, 180.0, 0.0, -5.0, 1.0, 250.0};
+        } else if (device.bayId == 11) {
+            s = AnalogSpec{18.2, 0x05, 60.0, 48.0, 0.0, -2.0, 0.5, 80.0};
+        } else {
+            const double feederIa = 118.0 + (device.bayId - 4) * 6.5;
+            s = AnalogSpec{feederIa, 0x05, 240.0, 200.0, 0.0, -5.0, 1.0, 300.0};
+        }
+    } else if (name == QLatin1String("P")) {
+        if (device.bayId == 1 || device.bayId == 3) {
+            s = AnalogSpec{34.8, 0x0F, 55.0, 48.0, -2.0, -5.0, 0.5, 60.0};
+        } else if (device.bayId == 9) {
+            s = AnalogSpec{0.12, 0x0F, 5.0, 3.0, -3.0, -5.0, 0.1, 10.0};
+        } else if (device.bayId == 11) {
+            s = AnalogSpec{0.32, 0x0F, 1.2, 0.9, -0.2, -0.5, 0.05, 1.5};
+        } else {
+            const double feederP = 7.4 + (device.bayId - 4) * 0.45;
+            s = AnalogSpec{feederP, 0x0F, 14.0, 12.0, -1.0, -2.0, 0.2, 15.0};
+        }
+    } else if (name == QLatin1String("Q")) {
+        if (device.bayId == 9) {
+            s = AnalogSpec{4.5, 0x0F, 12.0, 10.0, -10.0, -12.0, 0.2, 15.0};
+        } else if (device.bayId == 1 || device.bayId == 3) {
+            s = AnalogSpec{2.1, 0x0F, 20.0, 15.0, -15.0, -20.0, 0.2, 25.0};
+        } else {
+            s = AnalogSpec{0.35, 0x0F, 5.0, 3.5, -3.5, -5.0, 0.1, 6.0};
+        }
+    } else if (name == QLatin1String("COS")) {
+        s = AnalogSpec{0.992, 0x02, 1.0, 0.999, 0.9, 0.85, 0.01, 1.0};
+    }
+    if (offline) {
+        s.value = 0.0;
+    }
+    return s;
+}
+
 /* 点表一行的公共列：厂站、间隔、设备、装置、模板、点号。 */
 bool putPoint(StudioStore *store, const char *table, const char *idColumn, const char *nameColumn, int id,
               const QString &name, const SampleDevice *device, std::initializer_list<Cell> extra,
@@ -262,9 +396,16 @@ bool fillStation(StudioStore *store, QString *error) {
         return false;
     }
     for (int i = 0; i < kBayCount; ++i) {
+        const int bayId = i + 1;
+        const int pt = (bayId == 1 || bayId == 2) ? 1100 : 350;
+        const int ct = (bayId == 1 || bayId == 2) ? 300 : (bayId == 11 ? 50 : 200);
         if (!put(store, "CFGBAY",
-                 {{"BAYID", n(i + 1)}, {"BAYNAME", StudioUi::tr(kBayNames[i])}, {"SITEID", n(1)},
-                  {"ABNORMALFLASHFLAG", n(0)}},
+                 {{"BAYID", n(bayId)},
+                  {"BAYNAME", StudioUi::tr(kBayNames[i])},
+                  {"SITEID", n(1)},
+                  {"ABNORMALFLASHFLAG", n(0)},
+                  {"PT", n(pt)},
+                  {"CT", n(ct)}},
                  error)) {
             return false;
         }
@@ -287,13 +428,23 @@ bool fillStation(StudioStore *store, QString *error) {
             return false;
         }
     }
+    QHash<int, int> seqInBay;
     for (int i = 0; i < kDeviceCount; ++i) {
         const SampleDevice &device = kDevices[i];
+        const int seq = seqInBay.value(device.bayId, 0) + 1;
+        seqInBay.insert(device.bayId, seq);
+        const QString label = deviceLabel(device);
         if (!put(store, "CFGEQUIP",
                  {{"EQUIPID", n(i + 1)},
                   {"EQUIPNAME", equipName(device)},
                   {"BAYID", n(device.bayId)},
+                  {"SEQINBAY", n(seq)},
                   {"EQUIPTYPE", n(device.kind)},
+                  {"EQUIPMONLABEL", label},
+                  {"EQUIPDISPLABEL", label},
+                  {"VOLTID", n(voltageIdOfDevice(device))},
+                  {"WFEQUIPSN", wfEquipSnOf(device)},
+                  {"STATEYXID", n(positionYxIdOf(i))},
                   {"LINKUNITID", n(device.bayId)},
                   {"ABNORMALFLASHFLAG", n(0)}},
                  error)) {
@@ -303,9 +454,13 @@ bool fillStation(StudioStore *store, QString *error) {
     return true;
 }
 
-/* 一个间隔一台测控装置。第 1 台走示例串口，其余走示例网口。 */
+/* 一个间隔一台测控装置。第 1 台走示例串口 COM1（IEC 103），其余走示例网口 ETH2（IEC 104）。 */
 bool fillUnits(StudioStore *store, QString *error) {
-    if (!put(store, "CFGUNITMODEL", {{"UNITMODELID", n(1)}, {"UNITMODELNAME", syntheticModelName()}}, error)) {
+    if (!put(store, "CFGUNITMODEL", {{"UNITMODELID", n(1)}, {"UNITMODELNAME", syntheticModelName()}}, error) ||
+        !put(store, "CFGUNITMODEL",
+             {{"UNITMODELID", n(2)}, {"UNITMODELNAME", StudioUi::tr("示例逆变器通讯管理机")}}, error) ||
+        !put(store, "CFGUNITMODEL",
+             {{"UNITMODELID", n(3)}, {"UNITMODELNAME", StudioUi::tr("示例关口电度表")}}, error)) {
         return false;
     }
     const TableDef &points = unitModelPointTable();
@@ -317,6 +472,7 @@ bool fillUnits(StudioStore *store, QString *error) {
     store->setFixtureModelPoints(syntheticModelName(), rows);
     for (int i = 0; i < kBayCount; ++i) {
         const int bayId = i + 1;
+        const bool isSerial = (bayId == 1);
         if (!put(store, "RTUNITINFO",
                  {{"UNITID", n(bayId)},
                   {"UNITNAME", StudioUi::tr("%1 测控").arg(StudioUi::tr(kBayNames[i]))},
@@ -324,7 +480,14 @@ bool fillUnits(StudioStore *store, QString *error) {
                   {"BAYID", n(bayId)},
                   {"UNITMODELID", n(1)},
                   {"NODEALIAID", n(kFrontAlias)},
-                  {"MAINPORTINSECTID", n(bayId == 1 ? 1 : 2)},
+                  {"SECTID", n(1)},
+                  {"PORTLOGICID", n(isSerial ? 1 : 2)},
+                  {"MAINPORTINSECTID", n(isSerial ? 1 : 2)},
+                  {"PROTOCOL", n(isSerial ? 103 : 104)},
+                  {"COMMADDR", n(bayId)},
+                  {"UNITLOGICID", n(bayId)},
+                  {"DOUBLENET", n(isSerial ? 0 : 1)},
+                  {"PORTA", isSerial ? QString() : n(2404)},
                   {"ONLINESTATUS", n(bayId == kOfflineBay ? 0 : 1)}},
                  error)) {
             return false;
@@ -336,23 +499,58 @@ bool fillUnits(StudioStore *store, QString *error) {
 /* 遥信：1 号是全站事故总（站级，不挂间隔），其余按设备顺序先位置、再检修挂牌。 */
 bool fillDigitals(StudioStore *store, QString *error) {
     if (!putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", 1, StudioUi::tr("全站事故总"), nullptr,
-                  {{"REALVALUE", n(0)}, {"STATUS", n(0)}}, error)) {
+                  {{"REALVALUE", n(0)},
+                   {"STATUS", n(0)},
+                   {"PROPERTY", n(0x01)},
+                   {"ALARMSIGNALTYPE", n(0)},
+                   {"ALARMFLAGOPEN", n(0x04)},
+                   {"ALARMFLAGCLOSE", n(0x0E)},
+                   {"ALARMOPENMSG", StudioUi::tr("复归")},
+                   {"ALARMCLOSEMSG", StudioUi::tr("动作")},
+                   {"SEQINNODE", n(1)}},
+                  error)) {
         return false;
     }
     int yxId = 1;
     for (int i = 0; i < kDeviceCount; ++i) {
         const SampleDevice &device = kDevices[i];
         const QString label = deviceLabel(device);
-        if (device.position != kPosNone &&
-            !putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", ++yxId, StudioUi::tr("%1 位置").arg(label),
-                      &device, {{"REALVALUE", n(device.position)}, {"STATUS", statusOf(device)}}, error)) {
-            return false;
+        if (device.position != kPosNone) {
+            ++yxId;
+            const int ctrlId = controlIdOf(i);
+            const int alarmType = (device.kind == KindBreaker) ? 0 : 1;
+            if (!putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", yxId,
+                          StudioUi::tr("%1 位置").arg(label), &device,
+                          {{"REALVALUE", n(device.position)},
+                           {"STATUS", statusOf(device)},
+                           {"PROPERTY", n(0x03)},
+                           {"LINKCTRLID", n(ctrlId)},
+                           {"ALARMSIGNALTYPE", n(alarmType)},
+                           {"ALARMFLAGOPEN", n(0x06)},
+                           {"ALARMFLAGCLOSE", n(0x06)},
+                           {"ALARMOPENMSG", StudioUi::tr("分闸")},
+                           {"ALARMCLOSEMSG", StudioUi::tr("合闸")},
+                           {"SEQINNODE", n(yxId)}},
+                          error)) {
+                return false;
+            }
         }
-        if (device.maintenance &&
-            !putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", ++yxId,
-                      StudioUi::tr("%1 检修挂牌").arg(label), &device, {{"REALVALUE", n(1)}, {"STATUS", n(0)}},
-                      error)) {
-            return false;
+        if (device.maintenance) {
+            ++yxId;
+            if (!putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", yxId,
+                          StudioUi::tr("%1 检修挂牌").arg(label), &device,
+                          {{"REALVALUE", n(1)},
+                           {"STATUS", n(0)},
+                           {"PROPERTY", n(0x01)},
+                           {"ALARMSIGNALTYPE", n(1)},
+                           {"ALARMFLAGOPEN", n(0x04)},
+                           {"ALARMFLAGCLOSE", n(0x06)},
+                           {"ALARMOPENMSG", StudioUi::tr("复归")},
+                           {"ALARMCLOSEMSG", StudioUi::tr("投入")},
+                           {"SEQINNODE", n(yxId)}},
+                          error)) {
+                return false;
+            }
         }
     }
     return true;
@@ -370,9 +568,32 @@ bool fillAnalogs(StudioStore *store, QString *error) {
         const SampleMeasureGroup &group = kMeasureGroups[g];
         const SampleDevice &device = kDevices[group.equipId - 1];
         for (int i = 0; i < group.count; ++i) {
-            if (!putPoint(store, "RTANALOG", "YCSIGNALID", "YCSIGNALNAME", ++ycId,
+            ++ycId;
+            const AnalogSpec spec = analogSpecFor(device, group.items[i]);
+            if (!putPoint(store, "RTANALOG", "YCSIGNALID", "YCSIGNALNAME", ycId,
                           StudioUi::tr("%1 %2").arg(deviceLabel(device), StudioUi::tr(group.items[i])), &device,
-                          {{"STATUS", statusOf(device)}, {"SIGUNITNAMEID", n(unitIdOf(group.items[i]))}},
+                          {{"REALVALUE", num(spec.value)},
+                           {"STATUS", statusOf(device)},
+                           {"SIGUNITNAMEID", n(unitIdOf(group.items[i]))},
+                           {"PROPERTY", n(0x11)},
+                           {"ALARMAVAILBLE", n(spec.alarmMask)},
+                           {"ALARMHITOP", num(spec.hiTop)},
+                           {"ALARMHITOPDEATH", num(spec.deadband)},
+                           {"ALARMTOP", num(spec.top)},
+                           {"ALARMTOPDEATH", num(spec.deadband)},
+                           {"ALARMBOTTOM", num(spec.bottom)},
+                           {"ALARMBOTTOMDEATH", num(spec.deadband)},
+                           {"ALARMLOWBOTTOM", num(spec.lowBottom)},
+                           {"ALARMLOWBOTTOMDEATH", num(spec.deadband)},
+                           {"YCMAXVALUE", num(spec.maxScale)},
+                           {"SCOPE", num(spec.maxScale)},
+                           {"PTORCT", n(1)},
+                           {"TIMESPARA", n(1)},
+                           {"ADDPARA", n(0)},
+                           {"SCALE", n(1)},
+                           {"STOREMODE", n(1)},
+                           {"STOREPERIOD", n(5)},
+                           {"SEQINNODE", n(ycId)}},
                           error)) {
                 return false;
             }
@@ -393,6 +614,14 @@ bool fillControls(StudioStore *store, QString *error) {
         if (!putPoint(store, "RTCONTROL", "CTRLSIGNALID", "CTRLSIGNALNAME", ykId,
                       StudioUi::tr("%1 遥控").arg(deviceLabel(device)), &device,
                       {{"CLOSEPOINTID", n(ykId)},
+                       {"TRIPPOINTID", n(ykId)},
+                       {"CONTROLTYPE", n(1)},
+                       {"NEEDCHECKSTATE", n(1)},
+                       {"NEEDWFCHECK", n(1)},
+                       {"CLOSESEQINNODE", n(ykId)},
+                       {"TRIPSEQINNODE", n(ykId)},
+                       {"CLOSERULEID", n(-1)},
+                       {"TRIPRULEID", n(-1)},
                        {"CLOSEDESCRIPTION", StudioUi::tr("合闸")},
                        {"TRIPDESCRIPTION", StudioUi::tr("分闸")}},
                       error)) {
@@ -400,32 +629,96 @@ bool fillControls(StudioStore *store, QString *error) {
         }
     }
     return putPoint(store, "RTPOWER", "YMSIGNALID", "YMSIGNALNAME", 1, StudioUi::tr("844 上网电量"),
-                    &kDevices[kBreaker844 - 1], {}, error) &&
+                    &kDevices[kBreaker844 - 1],
+                    {{"REALVALUE", num(12480.5)},
+                     {"CUMULATEVALUE", num(12480.5)},
+                     {"PROPERTY", n(0x11)},
+                     {"PTORCT", n(1)},
+                     {"TIMESPARA", n(1)},
+                     {"ADDPARA", n(0)},
+                     {"STOREMODE", n(1)},
+                     {"STOREPERIOD", n(5)},
+                     {"SEQINNODE", n(1)}},
+                    error) &&
            putPoint(store, "ARPSET", "YSSIGNALID", "YSSIGNALNAME", 1, StudioUi::tr("#1 主变 档位设定"),
-                    &kDevices[kMainTransformer - 1], {}, error);
+                    &kDevices[kMainTransformer - 1], {{"SEQINNODE", n(1)}}, error);
+}
+
+/* 历史存储登记（HTDAYSTORE）：把示例站全部遥测（1..49）与遥脉（1）登记为 5 分钟级存储，
+ * 使报表组态、曲线查询、历史采样开箱即可选点与试算。 */
+bool fillHistoryRegistrations(StudioStore *store, QString *error) {
+    const QString siteName = StudioUi::tr("示例光伏电站");
+    int regId = 0;
+    int ycId = 0;
+    for (int g = 0; g < kMeasureGroupCount; ++g) {
+        const SampleMeasureGroup &group = kMeasureGroups[g];
+        const SampleDevice &device = kDevices[group.equipId - 1];
+        const QString bayName = StudioUi::tr(kBayNames[device.bayId - 1]);
+        const QString eqName = equipName(device);
+        for (int i = 0; i < group.count; ++i) {
+            ++ycId;
+            ++regId;
+            if (!put(store, "HTDAYSTORE",
+                     {{"ID", n(regId)},
+                      {"SIGTYPE", n(1)},
+                      {"SIGID", n(ycId)},
+                      {"SIGNAME",
+                       StudioUi::tr("%1 %2").arg(deviceLabel(device), StudioUi::tr(group.items[i]))},
+                      {"STOREMODE", n(1)},
+                      {"STOREPERIOD", n(5)},
+                      {"SITENAME", siteName},
+                      {"BAYNAME", bayName},
+                      {"EQUIPNAME", eqName}},
+                     error)) {
+                return false;
+            }
+        }
+    }
+    const SampleDevice &breaker844 = kDevices[kBreaker844 - 1];
+    return put(store, "HTDAYSTORE",
+               {{"ID", n(++regId)},
+                {"SIGTYPE", n(3)},
+                {"SIGID", n(1)},
+                {"SIGNAME", StudioUi::tr("844 上网电量")},
+                {"STOREMODE", n(1)},
+                {"STOREPERIOD", n(5)},
+                {"SITENAME", siteName},
+                {"BAYNAME", StudioUi::tr(kBayNames[breaker844.bayId - 1])},
+                {"EQUIPNAME", equipName(breaker844)}},
+               error);
 }
 
 bool fillPoints(StudioStore *store, QString *error) {
-    return fillDigitals(store, error) && fillAnalogs(store, error) && fillControls(store, error);
+    return fillDigitals(store, error) && fillAnalogs(store, error) && fillControls(store, error) &&
+           fillHistoryRegistrations(store, error);
 }
 
 bool fillComm(StudioStore *store, QString *error) {
-    const char *protocolIds[] = {"103", "104", "3", "4"};
-    const char *protocolNames[] = {"IEC 103", "IEC 104", "Modbus RTU", "Modbus TCP"};
-    for (int i = 0; i < 4; ++i) {
+    const char *protocolIds[] = {"103", "104", "3", "4", "101", "61850"};
+    const char *protocolNames[] = {"IEC 103", "IEC 104", "Modbus RTU",
+                                   "Modbus TCP", "IEC 101", "IEC 61850"};
+    for (int i = 0; i < 6; ++i) {
         if (!put(store, "PROTOCOLS",
-                 {{"ID", n(i + 1)}, {"PROTOCOLID", QLatin1String(protocolIds[i])},
-                  {"PROTOCOLNAME", QLatin1String(protocolNames[i])}, {"REALPROTOCOLID", QLatin1String(protocolIds[i])}},
+                 {{"ID", n(i + 1)},
+                  {"PROTOCOLID", QLatin1String(protocolIds[i])},
+                  {"PROTOCOLNAME", QLatin1String(protocolNames[i])},
+                  {"REALPROTOCOLID", QLatin1String(protocolIds[i])}},
                  error)) {
             return false;
         }
     }
-    /* 通讯组态树：一种板卡型号（两个缺省端口 COM1、ETH2），前置逻辑节点 10
-     * 上一块板卡，两个示例端口挂在它上面。 */
+    /* 通讯组态树：提供通用通讯板（COM1/ETH2）、串口扩展板、网口扩展板；前置逻辑节点 10 上一块板卡，
+     * 含 COM1（IEC 103 采集）、ETH2（IEC 104 采集）、ETH3（IEC 104 监控，挂调度与主机转发）。 */
     if (!put(store, "SECTMODEL",
              {{"ID", n(1)},
               {"SECTTYPE", n(1)},
               {"SECTTYPENAME", StudioUi::tr("示例通讯板")},
+              {"SECTPARA", n(0)}},
+             error) ||
+        !put(store, "SECTMODEL",
+             {{"ID", n(2)},
+              {"SECTTYPE", n(2)},
+              {"SECTTYPENAME", StudioUi::tr("示例网口板")},
               {"SECTPARA", n(0)}},
              error) ||
         !put(store, "PORTMODEL",
@@ -449,6 +742,15 @@ bool fillComm(StudioStore *store, QString *error) {
               {"PORTPROTOCOLID", n(104)},
               {"PARANETPORT", n(2404)}},
              error) ||
+        !put(store, "PORTMODEL",
+             {{"ID", n(3)},
+              {"SECTTYPE", n(2)},
+              {"PORTINSECTID", n(1)},
+              {"PORTNAME", QStringLiteral("ETH1")},
+              {"PORTTYPE", n(6)},
+              {"PORTPROTOCOLID", n(104)},
+              {"PARANETPORT", n(2404)}},
+             error) ||
         !put(store, "CFGSECTION",
              {{"SECTID", n(1)},
               {"SECTALIAID", n(1)},
@@ -461,10 +763,19 @@ bool fillComm(StudioStore *store, QString *error) {
              error)) {
         return false;
     }
-    const QString portNames[] = {QStringLiteral("COM1"), QStringLiteral("ETH2")};
-    const char *portTypes[] = {"2", "6"};
-    const char *portProtocols[] = {"103", "104"};
-    for (int i = 0; i < 2; ++i) {
+    const struct {
+        const char *name;
+        const char *type;
+        const char *usage;
+        const char *proto;
+        bool isSerial;
+        int netPort;
+    } ports[] = {
+        {"COM1", "2", "1", "103", true, 0},
+        {"ETH2", "6", "1", "104", false, 2404},
+        {"ETH3", "6", "0", "104", false, 2405},
+    };
+    for (int i = 0; i < 3; ++i) {
         if (!put(store, "CFGCOMMPORT",
                  {{"PORTID", n(i + 1)},
                   {"NODEALIAID", n(kFrontAlias)},
@@ -472,14 +783,15 @@ bool fillComm(StudioStore *store, QString *error) {
                   {"PORTINSECTID", n(i + 1)},
                   {"SECTID", n(1)},
                   {"PORTLOGICID", n(i + 1)},
-                  {"PORTNAME", portNames[i]},
-                  {"PORTTYPE", QLatin1String(portTypes[i])},
-                  {"PORTUSAGE", n(1)},
-                  {"PORTPROTOCOLID", QLatin1String(portProtocols[i])},
+                  {"PORTNAME", QLatin1String(ports[i].name)},
+                  {"PORTTYPE", QLatin1String(ports[i].type)},
+                  {"PORTUSAGE", QLatin1String(ports[i].usage)},
+                  {"PORTPROTOCOLID", QLatin1String(ports[i].proto)},
                   {"IFOPENED", n(1)},
-                  {"PARAASYNBAUD", i == 0 ? n(9600) : QString()},
-                  {"PARAASYNDATABIT", i == 0 ? n(8) : QString()},
-                  {"PARAASYNSTOPBIT", i == 0 ? n(0) : QString()}},
+                  {"PARAASYNBAUD", ports[i].isSerial ? n(9600) : QString()},
+                  {"PARAASYNDATABIT", ports[i].isSerial ? n(8) : QString()},
+                  {"PARAASYNSTOPBIT", ports[i].isSerial ? n(0) : QString()},
+                  {"PARANETPORT", ports[i].isSerial ? QString() : n(ports[i].netPort)}},
                  error)) {
             return false;
         }
@@ -537,38 +849,68 @@ bool fillComm(StudioStore *store, QString *error) {
             return false;
         }
     }
-    return put(store, "CFGHOST",
-               {{"ID", n(1)},
-                {"SITEID", n(1)},
-                {"NODEALIAID", n(kFrontAlias)},
-                {"HOSTNO", n(1)},
-                {"DDNO", n(1)},
-                {"FULLSCALE", n(32767)},
-                {"ISUSED", n(1)},
-                {"PROTOCOLID", n(104)},
-                {"HOSTPORTDESCRIPTION", StudioUi::tr("示例调度主站")}},
-               error) &&
-           put(store, "CFGDIAODU",
-               {{"DIAODUID", n(1)},
-                {"SITEID", n(1)},
-                {"NODEALIAID", n(kFrontAlias)},
-                {"DDNO", n(1)},
-                {"ISUSED", n(1)},
-                {"PROTOCOLID", n(104)},
-                {"RES", StudioUi::tr("示例调度转发")}},
-               error) &&
-           put(store, "CFGDIAODUSIG",
-               {{"ID", n(1)},
-                {"SITEID", n(1)},
-                {"NODEALIAID", n(kFrontAlias)},
-                {"DDSEQID", n(1)},
-                {"HTSEQID", n(1)},
-                {"SIGTYPE", n(1)},
-                {"DDNO", n(1)},
-                {"UNITID", n(1)},
-                {"CHANNELNAME", StudioUi::tr("844 Ia")},
-                {"VALIDFLAG", n(1)}},
-               error);
+    if (!put(store, "CFGHOST",
+             {{"ID", n(1)},
+              {"SITEID", n(1)},
+              {"NODEALIAID", n(kFrontAlias)},
+              {"SECTID", n(1)},
+              {"MASTERPORTINSECTID", n(3)},
+              {"HOSTNO", n(1)},
+              {"DDNO", n(1)},
+              {"FULLSCALE", n(32767)},
+              {"ISUSED", n(1)},
+              {"PROTOCOLID", n(104)},
+              {"HOSTPORTDESCRIPTION", StudioUi::tr("示例调度主站")}},
+             error) ||
+        !put(store, "CFGDIAODU",
+             {{"DIAODUID", n(1)},
+              {"SITEID", n(1)},
+              {"NODEALIAID", n(kFrontAlias)},
+              {"SECTALIAID", n(1)},
+              {"SLAVEPORTINSECTID", n(3)},
+              {"DDNO", n(1)},
+              {"ISUSED", n(1)},
+              {"PROTOCOLID", n(104)},
+              {"RES", StudioUi::tr("示例调度转发")}},
+             error)) {
+        return false;
+    }
+    /* 转发表：与点表的 (UNITID, SEQINNODE) 对齐，含遥测、遥信、遥脉、遥控四类典型转发点。 */
+    const struct {
+        int sigType;
+        int unitId;
+        int channelId;
+        const char *name;
+    } forwards[] = {
+        {1, 1, 9, "844 Ia"},
+        {1, 1, 10, "844 P"},
+        {1, 1, 11, "844 Q"},
+        {1, 10, 16, "35kV 母线 PT Uab"},
+        {1, 10, 17, "35kV 母线 PT Fr"},
+        {1, 4, 19, "503 P"},
+        {1, 5, 23, "505 P"},
+        {2, 0, 1, "全站事故总"},
+        {2, 1, 4, "844 位置"},
+        {3, 1, 1, "844 上网电量"},
+    };
+    for (int i = 0; i < int(sizeof(forwards) / sizeof(forwards[0])); ++i) {
+        if (!put(store, "CFGDIAODUSIG",
+                 {{"ID", n(i + 1)},
+                  {"SITEID", n(1)},
+                  {"NODEALIAID", n(kFrontAlias)},
+                  {"DDSEQID", n(i + 1)},
+                  {"HTSEQID", n(i + 1)},
+                  {"SIGTYPE", n(forwards[i].sigType)},
+                  {"DDNO", n(1)},
+                  {"UNITID", n(forwards[i].unitId)},
+                  {"CHANNELID", n(forwards[i].channelId)},
+                  {"CHANNELNAME", QString::fromUtf8(forwards[i].name)},
+                  {"VALIDFLAG", n(1)}},
+                 error)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool fillSystem(StudioStore *store, QString *error) {
@@ -578,6 +920,10 @@ bool fillSystem(StudioStore *store, QString *error) {
                 {"NORMALDAYS", n(100)},
                 {"NETMODE", n(1)},
                 {"SERVERMODE", n(1)},
+                {"CONTROLSTATE", n(1)},
+                {"ISWFEXIST", n(1)},
+                {"WFTYPE", n(1)},
+                {"WFLOCK", n(1)},
                 {"OPERTIMEOUT", n(60)},
                 {"ALALMAGAINDELAYTIME", n(30)},
                 {"CHECKCHANGELESS", n(300)},
@@ -585,7 +931,13 @@ bool fillSystem(StudioStore *store, QString *error) {
                 {"HISTORYDATASTOREYEAR", n(3)}},
                error) &&
            put(store, "WFHOSTCFG", {{"ID", n(1)}, {"ISWFHOSTEXIST", n(0)}}, error) &&
-           put(store, "CFGWFSYSPARAM", {{"ID", n(1)}, {"ISWFFORCEDINTO", n(0)}}, error);
+           put(store, "CFGWFSYSPARAM",
+               {{"ID", n(1)},
+                {"WFINITIALSTATE", n(0)},
+                {"ISWFFORCEDINTO", n(0)},
+                {"ISNEEDREHEARSEBEFOREEXE", n(1)},
+                {"ISNEEDCHECKAFTERTICKET", n(1)}},
+               error);
 }
 
 bool fillSequence(StudioStore *store, QString *error) {
@@ -634,7 +986,7 @@ bool fillSequence(StudioStore *store, QString *error) {
                error);
 }
 
-/* 维护组是超级用户组，监视组只有监视位。合成数据里不写口令，用空口令登录。 */
+/* 角色齐全（维护、监视、值长、运行），合成数据不写口令（空口令登录），便于测试挂摘牌代摘与操作票审核。 */
 bool fillUsers(StudioStore *store, QString *error) {
     return put(store, "CFGSYSUSERGROUP",
                {{"ID", n(1)}, {"USERGROUPNAME", StudioUi::tr("维护")}, {"USERGROUPAUTHORITY", n(0)},
@@ -644,6 +996,16 @@ bool fillUsers(StudioStore *store, QString *error) {
                {{"ID", n(2)}, {"USERGROUPNAME", StudioUi::tr("监视")}, {"USERGROUPAUTHORITY", n(0)},
                 {"SAMEAUTHORITY", n(0)}, {"SUPERUSERGROUP", n(0)}, {"ALLOWOPER", n(0)}, {"ALLOWMON", n(1)}},
                error) &&
+           put(store, "CFGSYSUSERGROUP",
+               {{"ID", n(3)}, {"USERGROUPNAME", StudioUi::tr("值长")}, {"USERGROUPAUTHORITY", n(0)},
+                {"SAMEAUTHORITY", n(0)}, {"SUPERUSERGROUP", n(0)}, {"WFAUTHORITY", n(1)},
+                {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+               error) &&
+           put(store, "CFGSYSUSERGROUP",
+               {{"ID", n(4)}, {"USERGROUPNAME", StudioUi::tr("运行")}, {"USERGROUPAUTHORITY", n(0)},
+                {"SAMEAUTHORITY", n(0)}, {"SUPERUSERGROUP", n(0)}, {"WFAUTHORITY", n(1)},
+                {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+               error) &&
            put(store, "CFGSYSUSER",
                {{"PERSONID", n(1)}, {"PERSONNAME", StudioUi::tr("维护")}, {"USERGROUPID", n(1)},
                 {"USERAUTHORITY", n(0)}, {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
@@ -652,8 +1014,21 @@ bool fillUsers(StudioStore *store, QString *error) {
                {{"PERSONID", n(2)}, {"PERSONNAME", StudioUi::tr("监视")}, {"USERGROUPID", n(2)},
                 {"USERAUTHORITY", n(0)}, {"ALLOWOPER", n(0)}, {"ALLOWMON", n(1)}},
                error) &&
+           put(store, "CFGSYSUSER",
+               {{"PERSONID", n(3)}, {"PERSONNAME", StudioUi::tr("值长")}, {"USERGROUPID", n(3)},
+                {"USERAUTHORITY", n(0)}, {"WFAUTHORITY", n(1)}, {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+               error) &&
+           put(store, "CFGSYSUSER",
+               {{"PERSONID", n(4)}, {"PERSONNAME", StudioUi::tr("值班甲")}, {"USERGROUPID", n(4)},
+                {"USERAUTHORITY", n(0)}, {"WFAUTHORITY", n(1)}, {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+               error) &&
+           put(store, "CFGSYSUSER",
+               {{"PERSONID", n(5)}, {"PERSONNAME", StudioUi::tr("值班乙")}, {"USERGROUPID", n(4)},
+                {"USERAUTHORITY", n(0)}, {"WFAUTHORITY", n(1)}, {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+               error) &&
            put(store, "STDUSERGROUPAUTHORITY",
-               {{"USERGROUPID", n(2)}, {"USERGROUPNAME", StudioUi::tr("监视")}, {"GROUPAUTHORITY", n(1)}}, error);
+               {{"USERGROUPID", n(2)}, {"USERGROUPNAME", StudioUi::tr("监视")}, {"GROUPAUTHORITY", n(1)}},
+               error);
 }
 
 }  // namespace
@@ -664,64 +1039,190 @@ bool fillSyntheticFixture(StudioStore *store, QString *error) {
     QString local;
     QString *out = error != nullptr ? error : &local;
     store->beginBatch();
-    const bool ok = fillStation(store, out) && fillUnits(store, out) && fillPoints(store, out) && fillComm(store, out) &&
-                    fillSystem(store, out) && fillSequence(store, out) && fillUsers(store, out);
+    const bool ok = fillStation(store, out) && fillUnits(store, out) && fillPoints(store, out) &&
+                    fillComm(store, out) && fillSystem(store, out) && fillSequence(store, out) &&
+                    fillUsers(store, out);
     return store->endBatch(out) && ok;
 }
 
 bool ensureSyntheticUnits(StudioStore *store, QString *error) {
     QString local;
     QString *out = error != nullptr ? error : &local;
-    if (store == nullptr || store->rowCount(QStringLiteral("STDVALUNIT")) > 0) {
+    if (store == nullptr) {
         return true;
     }
-    store->beginBatch();
-    bool ok = true;
-    for (int u = 0; u < kUnitCount && ok; ++u) {
-        ok = put(store, "STDVALUNIT",
-                 {{"VALUNITID", n(u + 1)}, {"VALUNITNAME", QString::fromUtf8(kUnitNames[u])}}, out);
-    }
-    if (!store->endBatch(out) || !ok) {
-        return false;
-    }
-    if (!store->dbBacked() || store->database() == nullptr) {
-        return true;
-    }
-    QHash<qint64, int> expectedUnits;
-    int ycId = 0;
-    for (int g = 0; g < kMeasureGroupCount; ++g) {
-        const SampleMeasureGroup &group = kMeasureGroups[g];
-        for (int i = 0; i < group.count; ++i) {
-            ++ycId;
-            const int unitId = unitIdOf(group.items[i]);
-            if (unitId > 0) {
-                expectedUnits.insert(ycId, unitId);
+    bool needReload = false;
+    // 1. 补齐量纲 STDVALUNIT 及 RTANALOG.SIGUNITNAMEID。
+    if (store->rowCount(QStringLiteral("STDVALUNIT")) == 0) {
+        store->beginBatch();
+        bool ok = true;
+        for (int u = 0; u < kUnitCount && ok; ++u) {
+            ok = put(store, "STDVALUNIT",
+                     {{"VALUNITID", n(u + 1)}, {"VALUNITNAME", QString::fromUtf8(kUnitNames[u])}},
+                     out);
+        }
+        if (!store->endBatch(out) || !ok) {
+            return false;
+        }
+        if (store->dbBacked() && store->database() != nullptr) {
+            QHash<qint64, int> expectedUnits;
+            int ycId = 0;
+            for (int g = 0; g < kMeasureGroupCount; ++g) {
+                const SampleMeasureGroup &group = kMeasureGroups[g];
+                for (int i = 0; i < group.count; ++i) {
+                    ++ycId;
+                    const int unitId = unitIdOf(group.items[i]);
+                    if (unitId > 0) {
+                        expectedUnits.insert(ycId, unitId);
+                    }
+                }
+            }
+            const QString analogTable = QStringLiteral("RTANALOG");
+            for (int r = 0; r < store->rowCount(analogTable); ++r) {
+                const QString current =
+                    store->cell(analogTable, r, QStringLiteral("SIGUNITNAMEID")).trimmed();
+                if (!current.isEmpty() && current.toLongLong() != 0) {
+                    continue;
+                }
+                const qint64 id =
+                    store->cell(analogTable, r, QStringLiteral("YCSIGNALID")).toLongLong();
+                const int unitId = expectedUnits.value(id, 0);
+                if (unitId <= 0) {
+                    continue;
+                }
+                QList<arp::DbParam> params;
+                params << arp::DbParam::integerParam(unitId) << arp::DbParam::integerParam(id);
+                if (!store->database()->execParams(
+                        QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = ? "
+                                       "WHERE \"YCSIGNALID\" = ? AND (\"SIGUNITNAMEID\" IS NULL OR "
+                                       "\"SIGUNITNAMEID\" = 0)"),
+                        params, out)) {
+                    return false;
+                }
+                needReload = true;
             }
         }
     }
-    bool updatedAny = false;
-    const QString analogTable = QStringLiteral("RTANALOG");
-    for (int r = 0; r < store->rowCount(analogTable); ++r) {
-        const QString current = store->cell(analogTable, r, QStringLiteral("SIGUNITNAMEID")).trimmed();
-        if (!current.isEmpty() && current.toLongLong() != 0) {
-            continue;
-        }
-        const qint64 id = store->cell(analogTable, r, QStringLiteral("YCSIGNALID")).toLongLong();
-        const int unitId = expectedUnits.value(id, 0);
-        if (unitId <= 0) {
-            continue;
-        }
-        QList<arp::DbParam> params;
-        params << arp::DbParam::integerParam(unitId) << arp::DbParam::integerParam(id);
-        if (!store->database()->execParams(
-                QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = ? "
-                               "WHERE \"YCSIGNALID\" = ? AND (\"SIGUNITNAMEID\" IS NULL OR \"SIGUNITNAMEID\" = 0)"),
-                params, out)) {
+    // 2. 老版示例库升级：若 HTDAYSTORE 为空，自动补齐全部 50 条历史存储登记，并回填遥测/遥脉存储周期。
+    if (store->rowCount(QStringLiteral("HTDAYSTORE")) == 0 &&
+        store->rowCount(QStringLiteral("RTANALOG")) >= 49) {
+        store->beginBatch();
+        const bool ok = fillHistoryRegistrations(store, out);
+        if (!store->endBatch(out) || !ok) {
             return false;
         }
-        updatedAny = true;
+        if (store->dbBacked() && store->database() != nullptr) {
+            if (!store->database()->exec(
+                    QStringLiteral("UPDATE \"RTANALOG\" SET \"STOREMODE\" = 1, \"STOREPERIOD\" = 5 "
+                                   "WHERE \"STOREMODE\" IS NULL OR \"STOREMODE\" = 0"),
+                    out) ||
+                !store->database()->exec(
+                    QStringLiteral("UPDATE \"RTPOWER\" SET \"STOREMODE\" = 1, \"STOREPERIOD\" = 5 "
+                                   "WHERE \"STOREMODE\" IS NULL OR \"STOREMODE\" = 0"),
+                    out)) {
+                return false;
+            }
+            needReload = true;
+        }
     }
-    return !updatedAny || store->reload(out);
+    // 3. 老版示例库升级：若 CFGEQUIP 缺少五防编号或状态遥信绑定，回填示例设备元数据与系统五防开关。
+    if (store->dbBacked() && store->database() != nullptr &&
+        store->rowCount(QStringLiteral("CFGEQUIP")) >= kDeviceCount) {
+        const int eq5 =
+            store->findRow(QStringLiteral("CFGEQUIP"), QStringLiteral("EQUIPID"), QStringLiteral("5"));
+        if (eq5 >= 0 &&
+            store->cell(QStringLiteral("CFGEQUIP"), eq5, QStringLiteral("WFEQUIPSN")).trimmed().isEmpty()) {
+            for (int i = 0; i < kDeviceCount; ++i) {
+                const SampleDevice &device = kDevices[i];
+                QList<arp::DbParam> params;
+                params << arp::DbParam::integerParam(voltageIdOfDevice(device))
+                       << arp::DbParam::text(wfEquipSnOf(device))
+                       << arp::DbParam::integerParam(positionYxIdOf(i))
+                       << arp::DbParam::integerParam(i + 1);
+                if (!store->database()->execParams(
+                        QStringLiteral("UPDATE \"CFGEQUIP\" SET \"VOLTID\" = ?, \"WFEQUIPSN\" = ?, "
+                                       "\"STATEYXID\" = ? WHERE \"EQUIPID\" = ?"),
+                        params, out)) {
+                    return false;
+                }
+            }
+            // 同时为装置补齐 PORTLOGICID/SECTID/PROTOCOL/COMMADDR，避免老库装置页挂载下拉显示空。
+            for (int bayId = 1; bayId <= kBayCount; ++bayId) {
+                const bool isSerial = (bayId == 1);
+                QList<arp::DbParam> up;
+                up << arp::DbParam::integerParam(isSerial ? 1 : 2)
+                   << arp::DbParam::integerParam(1)
+                   << arp::DbParam::integerParam(isSerial ? 103 : 104)
+                   << arp::DbParam::integerParam(bayId)
+                   << arp::DbParam::integerParam(bayId);
+                if (!store->database()->execParams(
+                        QStringLiteral("UPDATE \"RTUNITINFO\" SET \"PORTLOGICID\" = ?, \"SECTID\" = ?, "
+                                       "\"PROTOCOL\" = ?, \"COMMADDR\" = ? "
+                                       "WHERE \"UNITID\" = ? AND (\"PORTLOGICID\" IS NULL OR \"PORTLOGICID\" = 0)"),
+                        up, out)) {
+                    return false;
+                }
+            }
+            // 为老库补齐五防开关与值班运行角色（保留用户可能修改过的 PROJECTNAME 等字段）。
+            if (!store->database()->exec(
+                    QStringLiteral("UPDATE \"SYSINFOTABLE\" SET \"ISWFEXIST\" = 1, \"WFTYPE\" = 1, "
+                                   "\"WFLOCK\" = 1, \"CONTROLSTATE\" = 1 "
+                                   "WHERE \"ID\" = 1 AND (\"ISWFEXIST\" IS NULL OR \"ISWFEXIST\" = 0)"),
+                    out) ||
+                !store->database()->exec(
+                    QStringLiteral("UPDATE \"CFGWFSYSPARAM\" SET \"ISNEEDREHEARSEBEFOREEXE\" = 1, "
+                                   "\"ISNEEDCHECKAFTERTICKET\" = 1 WHERE \"ID\" = 1"),
+                    out)) {
+                return false;
+            }
+            needReload = true;
+        }
+        // 老库只有 2 个默认用户时补齐值长、值班甲、值班乙。
+        if (store->findRow(QStringLiteral("CFGSYSUSER"), QStringLiteral("PERSONID"),
+                           QStringLiteral("3")) < 0) {
+            store->beginBatch();
+            bool ok = true;
+            if (store->findRow(QStringLiteral("CFGSYSUSERGROUP"), QStringLiteral("ID"),
+                               QStringLiteral("3")) < 0) {
+                ok = ok && put(store, "CFGSYSUSERGROUP",
+                               {{"ID", n(3)}, {"USERGROUPNAME", StudioUi::tr("值长")},
+                                {"USERGROUPAUTHORITY", n(0)}, {"SAMEAUTHORITY", n(0)},
+                                {"SUPERUSERGROUP", n(0)}, {"WFAUTHORITY", n(1)},
+                                {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+                               out);
+            }
+            if (store->findRow(QStringLiteral("CFGSYSUSERGROUP"), QStringLiteral("ID"),
+                               QStringLiteral("4")) < 0) {
+                ok = ok && put(store, "CFGSYSUSERGROUP",
+                               {{"ID", n(4)}, {"USERGROUPNAME", StudioUi::tr("运行")},
+                                {"USERGROUPAUTHORITY", n(0)}, {"SAMEAUTHORITY", n(0)},
+                                {"SUPERUSERGROUP", n(0)}, {"WFAUTHORITY", n(1)},
+                                {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+                               out);
+            }
+            ok = ok &&
+                 put(store, "CFGSYSUSER",
+                     {{"PERSONID", n(3)}, {"PERSONNAME", StudioUi::tr("值长")},
+                      {"USERGROUPID", n(3)}, {"USERAUTHORITY", n(0)}, {"WFAUTHORITY", n(1)},
+                      {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+                     out) &&
+                 put(store, "CFGSYSUSER",
+                     {{"PERSONID", n(4)}, {"PERSONNAME", StudioUi::tr("值班甲")},
+                      {"USERGROUPID", n(4)}, {"USERAUTHORITY", n(0)}, {"WFAUTHORITY", n(1)},
+                      {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+                     out) &&
+                 put(store, "CFGSYSUSER",
+                     {{"PERSONID", n(5)}, {"PERSONNAME", StudioUi::tr("值班乙")},
+                      {"USERGROUPID", n(4)}, {"USERAUTHORITY", n(0)}, {"WFAUTHORITY", n(1)},
+                      {"ALLOWOPER", n(1)}, {"ALLOWMON", n(1)}},
+                     out);
+            if (!store->endBatch(out) || !ok) {
+                return false;
+            }
+            needReload = true;
+        }
+    }
+    return !needReload || store->reload(out);
 }
 
 }  // namespace studio

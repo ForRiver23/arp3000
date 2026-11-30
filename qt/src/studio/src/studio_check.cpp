@@ -1531,7 +1531,7 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
                        unitsView->model()->index(0, 9).data(Qt::DisplayRole).toString() ==
                            QStringLiteral("否") &&
                        unitsView->model()->index(0, 16).data(Qt::DisplayRole).toString() ==
-                           QStringLiteral("未配置") &&
+                           QStringLiteral("IEC 103") &&
                        unitsView->model()->index(0, 18).data(Qt::DisplayRole).toString() ==
                            QStringLiteral("未配置"),
                    QStringLiteral("二次设备总览表翻译逻辑节点、模板、间隔、双网、规约与通道遥信"));
@@ -1617,9 +1617,10 @@ void checkNetworkAndCommNodes(StudioApp *app, StudioWindow *window) {
             }
         }
     }
-    expect(portTexts.size() == 2 && portTexts.at(0) == QStringLiteral("COM1 · IEC 103 · 采集") &&
-               portTexts.at(1) == QStringLiteral("ETH2 · IEC 104 · 采集"),
-           QStringLiteral("通讯树上的端口写 COM1、ETH2，不重复名字：") +
+    expect(portTexts.size() == 3 && portTexts.at(0) == QStringLiteral("COM1 · IEC 103 · 采集") &&
+               portTexts.at(1) == QStringLiteral("ETH2 · IEC 104 · 采集") &&
+               portTexts.at(2) == QStringLiteral("ETH3 · IEC 104 · 监控"),
+           QStringLiteral("通讯树上的端口写 COM1、ETH2、ETH3，不重复名字：") +
                portTexts.join(QStringLiteral(" | ")));
 
     ConfigPage *nodePage = window->openPage(QStringLiteral("comm.node:10"));
@@ -1678,10 +1679,47 @@ void checkNetworkAndCommNodes(StudioApp *app, StudioWindow *window) {
     backup[nodeDef->indexOf(QStringLiteral("HOSTSLAVEPROP"))] = QStringLiteral("0");
     expect(store->insertRow(QStringLiteral("RTNODEINFO"), backup, &error),
            QStringLiteral("放回备用前置：") + error);
+
+    // 采集口页面带「挂入装置…」「从本口卸下」按钮；监控口不带装置挂载按钮。
+    ConfigPage *acqPortPage = window->openPage(QStringLiteral("comm.port:1"));
+    ConfigPage *monPortPage = window->openPage(QStringLiteral("comm.port:3"));
+    expect(acqPortPage != nullptr &&
+               acqPortPage->findChild<QAction *>(QStringLiteral("comm.port.mountUnits")) != nullptr &&
+               acqPortPage->findChild<QAction *>(QStringLiteral("comm.port.unmountUnits")) != nullptr,
+           QStringLiteral("采集口页提供挂入与卸下装置操作"));
+    expect(monPortPage != nullptr &&
+               monPortPage->findChild<QAction *>(QStringLiteral("comm.port.mountUnits")) == nullptr,
+           QStringLiteral("监控口页不提供装置挂载操作"));
+
+    // 装置参数页改选挂载采集端口保存时，自动联动板内端口序号并写库。
+    ConfigPage *unit1Page = window->openPage(QStringLiteral("db.unit:1"));
+    ParamForm *unitForm =
+        unit1Page != nullptr ? unit1Page->findChild<ParamForm *>() : nullptr;
+    expect(unitForm != nullptr && unitForm->focusColumn(QStringLiteral("PORTLOGICID")),
+           QStringLiteral("装置参数页提供挂载采集端口字段"));
+    if (unitForm != nullptr && unitForm->focusColumn(QStringLiteral("PORTLOGICID"))) {
+        const QModelIndex valIdx = unitForm->view()->model()->index(
+            unitForm->view()->currentIndex().row(), 1);
+        unitForm->view()->model()->setData(valIdx, QStringLiteral("2"), Qt::EditRole);
+        QString saveErr;
+        expect(unit1Page->save(&saveErr), QStringLiteral("装置改挂采集口保存成功：") + saveErr);
+        const int uRow = firstRowWhere(store, QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
+                                       QStringLiteral("1"));
+        expect(uRow >= 0 &&
+                   store->cell(QStringLiteral("RTUNITINFO"), uRow, QStringLiteral("PORTLOGICID")) ==
+                       QLatin1String("2") &&
+                   store->cell(QStringLiteral("RTUNITINFO"), uRow, QStringLiteral("MAINPORTINSECTID")) ==
+                       QLatin1String("2"),
+               QStringLiteral("装置参数页改选采集端口后同步更新 PORTLOGICID 与 MAINPORTINSECTID"));
+        unitForm->view()->model()->setData(valIdx, QStringLiteral("1"), Qt::EditRole);
+        expect(unit1Page->save(&saveErr), QStringLiteral("恢复装置 1 挂载到 COM1：") + saveErr);
+    }
+
     window->setCloseAnswer(CloseAnswer::Discard);
     window->closePages(QStringList()
                            << QStringLiteral("db.network") << QStringLiteral("comm.node:10")
-                           << QStringLiteral("comm.host:1"),
+                           << QStringLiteral("comm.host:1") << QStringLiteral("comm.port:1")
+                           << QStringLiteral("comm.port:3") << QStringLiteral("db.unit:1"),
                        QString());
     settle();
 }
