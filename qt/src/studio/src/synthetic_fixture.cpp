@@ -168,9 +168,10 @@ const char *const kBusVoltages[] = {"Ua", "Ub", "Uc", "Uab", "Fr"};
 const char *const kBayPower[] = {"Ia", "P", "Q", "COS"};
 
 /* 量纲（STDVALUNIT），VALUNITID 是下标加一。遥测的 SIGUNITNAMEID 按量测名称取（unitIdOf），
- * 画面上拖遥测进信号表格时带出单位（用户 2026-11-23）。 */
-const char *const kUnitNames[] = {"kV", "A", "MW", "Mvar", "Hz", "℃"};
+ * 遥脉取 7（MWh），画面与报表组态拖入信号时自动带出单位。 */
+const char *const kUnitNames[] = {"kV", "A", "MW", "Mvar", "Hz", "℃", "MWh"};
 const int kUnitCount = int(sizeof(kUnitNames) / sizeof(kUnitNames[0]));
+const int kUnitIdEnergyMwh = 7;
 
 /* 量测名称对应的量纲号；档位、功率因数没有单位，返回 0（SIGUNITNAMEID 非空，0 不对应量纲）。 */
 int unitIdOf(const char *item) {
@@ -470,6 +471,21 @@ bool fillUnits(StudioStore *store, QString *error) {
          << modelPoint(points, {{"ID", n(3)}, {"YXTYPE", n(1)}})
          << modelPoint(points, {{"ID", n(4)}, {"YKTYPE", n(1)}});
     store->setFixtureModelPoints(syntheticModelName(), rows);
+
+    QVector<RecordRow> invRows;
+    invRows << modelPoint(points, {{"ID", n(1)}, {"YCTYPE", n(1)}, {"YCPROPERTYNAME", QStringLiteral("Ia")}})
+            << modelPoint(points, {{"ID", n(2)}, {"YCTYPE", n(1)}, {"YCPROPERTYNAME", QStringLiteral("P")}})
+            << modelPoint(points, {{"ID", n(3)}, {"YCTYPE", n(1)}, {"YCPROPERTYNAME", QStringLiteral("Q")}})
+            << modelPoint(points, {{"ID", n(4)}, {"YCTYPE", n(1)}, {"YCPROPERTYNAME", QStringLiteral("COS")}})
+            << modelPoint(points, {{"ID", n(5)}, {"YXTYPE", n(1)}})
+            << modelPoint(points, {{"ID", n(6)}, {"YKTYPE", n(1)}});
+    store->setFixtureModelPoints(StudioUi::tr("示例逆变器通讯管理机"), invRows);
+
+    QVector<RecordRow> meterRows;
+    meterRows << modelPoint(points, {{"ID", n(1)}, {"YMTYPE", n(1)}, {"YCPROPERTYNAME", StudioUi::tr("正向有功电度")}})
+              << modelPoint(points, {{"ID", n(2)}, {"YMTYPE", n(1)}, {"YCPROPERTYNAME", StudioUi::tr("反向有功电度")}})
+              << modelPoint(points, {{"ID", n(3)}, {"YCTYPE", n(1)}, {"YCPROPERTYNAME", QStringLiteral("P")}});
+    store->setFixtureModelPoints(StudioUi::tr("示例关口电度表"), meterRows);
     for (int i = 0; i < kBayCount; ++i) {
         const int bayId = i + 1;
         const bool isSerial = (bayId == 1);
@@ -519,10 +535,13 @@ bool fillDigitals(StudioStore *store, QString *error) {
             ++yxId;
             const int ctrlId = controlIdOf(i);
             const int alarmType = (device.kind == KindBreaker) ? 0 : 1;
+            // 单点遥信（POINTTYPE=0）：0 分、1 合，与实时库、sld_refresher、五防规则（yx(id)==0 为分）一致。
+            const int realPos = (device.position == kPosClosed) ? 1 : 0;
             if (!putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", yxId,
                           StudioUi::tr("%1 位置").arg(label), &device,
-                          {{"REALVALUE", n(device.position)},
+                          {{"REALVALUE", n(realPos)},
                            {"STATUS", statusOf(device)},
+                           {"POINTTYPE", n(0)},
                            {"PROPERTY", n(0x03)},
                            {"LINKCTRLID", n(ctrlId)},
                            {"ALARMSIGNALTYPE", n(alarmType)},
@@ -632,6 +651,7 @@ bool fillControls(StudioStore *store, QString *error) {
                     &kDevices[kBreaker844 - 1],
                     {{"REALVALUE", num(12480.5)},
                      {"CUMULATEVALUE", num(12480.5)},
+                     {"SIGUNITNAMEID", n(kUnitIdEnergyMwh)},
                      {"PROPERTY", n(0x11)},
                      {"PTORCT", n(1)},
                      {"TIMESPARA", n(1)},
@@ -871,11 +891,14 @@ bool fillComm(StudioStore *store, QString *error) {
               {"DDNO", n(1)},
               {"ISUSED", n(1)},
               {"PROTOCOLID", n(104)},
+              {"NUMYC_A", n(7)},
+              {"NUMYX_SP", n(2)},
+              {"NUMYX_DP", n(0)},
               {"RES", StudioUi::tr("示例调度转发")}},
              error)) {
         return false;
     }
-    /* 转发表：与点表的 (UNITID, SEQINNODE) 对齐，含遥测、遥信、遥脉、遥控四类典型转发点。 */
+    /* 转发表：与点表的 (UNITID, SEQINNODE) 对齐，含遥测、遥信、遥脉三类典型转发点。 */
     const struct {
         int sigType;
         int unitId;
@@ -894,6 +917,10 @@ bool fillComm(StudioStore *store, QString *error) {
         {3, 1, 1, "844 上网电量"},
     };
     for (int i = 0; i < int(sizeof(forwards) / sizeof(forwards[0])); ++i) {
+        const QString unitName =
+            (forwards[i].unitId >= 1 && forwards[i].unitId <= kBayCount)
+                ? StudioUi::tr("%1 测控").arg(StudioUi::tr(kBayNames[forwards[i].unitId - 1]))
+                : QString();
         if (!put(store, "CFGDIAODUSIG",
                  {{"ID", n(i + 1)},
                   {"SITEID", n(1)},
@@ -903,6 +930,7 @@ bool fillComm(StudioStore *store, QString *error) {
                   {"SIGTYPE", n(forwards[i].sigType)},
                   {"DDNO", n(1)},
                   {"UNITID", n(forwards[i].unitId)},
+                  {"UNITNAME", unitName},
                   {"CHANNELID", n(forwards[i].channelId)},
                   {"CHANNELNAME", QString::fromUtf8(forwards[i].name)},
                   {"VALIDFLAG", n(1)}},
@@ -1052,55 +1080,100 @@ bool ensureSyntheticUnits(StudioStore *store, QString *error) {
         return true;
     }
     bool needReload = false;
-    // 1. 补齐量纲 STDVALUNIT 及 RTANALOG.SIGUNITNAMEID。
-    if (store->rowCount(QStringLiteral("STDVALUNIT")) == 0) {
+    // 1. 补齐量纲 STDVALUNIT（含 7=MWh）及 RTANALOG / RTPOWER 的 SIGUNITNAMEID。
+    bool missingUnit = false;
+    for (int u = 0; u < kUnitCount; ++u) {
+        if (store->findRow(QStringLiteral("STDVALUNIT"), QStringLiteral("VALUNITID"), n(u + 1)) < 0) {
+            missingUnit = true;
+            break;
+        }
+    }
+    if (missingUnit) {
         store->beginBatch();
         bool ok = true;
         for (int u = 0; u < kUnitCount && ok; ++u) {
-            ok = put(store, "STDVALUNIT",
-                     {{"VALUNITID", n(u + 1)}, {"VALUNITNAME", QString::fromUtf8(kUnitNames[u])}},
-                     out);
+            if (store->findRow(QStringLiteral("STDVALUNIT"), QStringLiteral("VALUNITID"), n(u + 1)) < 0) {
+                ok = put(store, "STDVALUNIT",
+                         {{"VALUNITID", n(u + 1)}, {"VALUNITNAME", QString::fromUtf8(kUnitNames[u])}},
+                         out);
+            }
         }
         if (!store->endBatch(out) || !ok) {
             return false;
         }
-        if (store->dbBacked() && store->database() != nullptr) {
-            QHash<qint64, int> expectedUnits;
-            int ycId = 0;
-            for (int g = 0; g < kMeasureGroupCount; ++g) {
-                const SampleMeasureGroup &group = kMeasureGroups[g];
-                for (int i = 0; i < group.count; ++i) {
-                    ++ycId;
-                    const int unitId = unitIdOf(group.items[i]);
-                    if (unitId > 0) {
-                        expectedUnits.insert(ycId, unitId);
-                    }
+        needReload = true;
+    }
+    if (store->dbBacked() && store->database() != nullptr) {
+        QHash<qint64, int> expectedUnits;
+        int ycId = 0;
+        for (int g = 0; g < kMeasureGroupCount; ++g) {
+            const SampleMeasureGroup &group = kMeasureGroups[g];
+            for (int i = 0; i < group.count; ++i) {
+                ++ycId;
+                const int unitId = unitIdOf(group.items[i]);
+                if (unitId > 0) {
+                    expectedUnits.insert(ycId, unitId);
                 }
             }
-            const QString analogTable = QStringLiteral("RTANALOG");
-            for (int r = 0; r < store->rowCount(analogTable); ++r) {
-                const QString current =
-                    store->cell(analogTable, r, QStringLiteral("SIGUNITNAMEID")).trimmed();
-                if (!current.isEmpty() && current.toLongLong() != 0) {
-                    continue;
-                }
-                const qint64 id =
-                    store->cell(analogTable, r, QStringLiteral("YCSIGNALID")).toLongLong();
-                const int unitId = expectedUnits.value(id, 0);
-                if (unitId <= 0) {
-                    continue;
-                }
-                QList<arp::DbParam> params;
-                params << arp::DbParam::integerParam(unitId) << arp::DbParam::integerParam(id);
-                if (!store->database()->execParams(
-                        QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = ? "
-                                       "WHERE \"YCSIGNALID\" = ? AND (\"SIGUNITNAMEID\" IS NULL OR "
-                                       "\"SIGUNITNAMEID\" = 0)"),
-                        params, out)) {
-                    return false;
-                }
-                needReload = true;
+        }
+        const QString analogTable = QStringLiteral("RTANALOG");
+        for (int r = 0; r < store->rowCount(analogTable); ++r) {
+            const QString current =
+                store->cell(analogTable, r, QStringLiteral("SIGUNITNAMEID")).trimmed();
+            if (!current.isEmpty() && current.toLongLong() != 0) {
+                continue;
             }
+            const qint64 id =
+                store->cell(analogTable, r, QStringLiteral("YCSIGNALID")).toLongLong();
+            const int unitId = expectedUnits.value(id, 0);
+            if (unitId <= 0) {
+                continue;
+            }
+            QList<arp::DbParam> params;
+            params << arp::DbParam::integerParam(unitId) << arp::DbParam::integerParam(id);
+            if (!store->database()->execParams(
+                    QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = ? "
+                                   "WHERE \"YCSIGNALID\" = ? AND (\"SIGUNITNAMEID\" IS NULL OR "
+                                   "\"SIGUNITNAMEID\" = 0)"),
+                    params, out)) {
+                return false;
+            }
+            needReload = true;
+        }
+        const int ymRow =
+            store->findRow(QStringLiteral("RTPOWER"), QStringLiteral("YMSIGNALID"), QStringLiteral("1"));
+        if (ymRow >= 0 &&
+            store->cell(QStringLiteral("RTPOWER"), ymRow, QStringLiteral("SIGUNITNAMEID")).toLongLong() == 0) {
+            QList<arp::DbParam> params;
+            params << arp::DbParam::integerParam(kUnitIdEnergyMwh);
+            if (!store->database()->execParams(
+                    QStringLiteral("UPDATE \"RTPOWER\" SET \"SIGUNITNAMEID\" = ? "
+                                   "WHERE \"YMSIGNALID\" = 1 AND (\"SIGUNITNAMEID\" IS NULL OR "
+                                   "\"SIGUNITNAMEID\" = 0)"),
+                    params, out)) {
+                return false;
+            }
+            needReload = true;
+        }
+        // 老版示例库曾将单点位置遥信写成 1=分、2=合、3=不定，检测存在 REALVALUE=2 时迁移为单点 0=分、1=合。
+        bool hasLegacyPosEncoding = false;
+        const QString digitalTable = QStringLiteral("RTDIGITAL");
+        for (int r = 0; r < store->rowCount(digitalTable); ++r) {
+            if (store->cell(digitalTable, r, QStringLiteral("REALVALUE")).toLongLong() == 2) {
+                hasLegacyPosEncoding = true;
+                break;
+            }
+        }
+        if (hasLegacyPosEncoding) {
+            if (!store->database()->exec(
+                    QStringLiteral("UPDATE \"RTDIGITAL\" SET \"REALVALUE\" = CASE "
+                                   "WHEN \"YXSIGNALID\" = 28 THEN 1 "
+                                   "WHEN \"REALVALUE\" = 2 THEN 1 "
+                                   "ELSE 0 END WHERE \"YXSIGNALID\" BETWEEN 2 AND 28"),
+                    out)) {
+                return false;
+            }
+            needReload = true;
         }
     }
     // 2. 老版示例库升级：若 HTDAYSTORE 为空，自动补齐全部 50 条历史存储登记，并回填遥测/遥脉存储周期。

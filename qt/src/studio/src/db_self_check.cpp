@@ -823,13 +823,30 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             *failure = QStringLiteral("示例配置库缺少健全度预置数据（历史/五防/报表/事件/用户）");
             return false;
         }
-        // 核对通讯配置自检无报错，且预置示例日报在昨天整天可完整算出全部 7×24 个信号格与汇总公式。
+        // 核对通讯配置自检零报错零警告、单点遥信极性与遥脉量纲一致，且预置示例日报在昨天整天可完整算出全部 7×24 个信号格与汇总公式。
         const QVector<ValidationIssue> commIssues = arp::commcfg::validateCommConfig(first.store());
         for (int i = 0; i < commIssues.size(); ++i) {
-            if (commIssues.at(i).level == MessageLevel::Error) {
-                *failure = QStringLiteral("示例配置库存在通讯校验错误: ") + commIssues.at(i).text;
+            if (commIssues.at(i).level == MessageLevel::Error ||
+                commIssues.at(i).level == MessageLevel::Warning) {
+                *failure = QStringLiteral("示例配置库存在通讯校验问题: ") + commIssues.at(i).text;
                 return false;
             }
+        }
+        const int yx844 = first.store()->findRow(QStringLiteral("RTDIGITAL"),
+                                                 QStringLiteral("YXSIGNALID"), QStringLiteral("4"));
+        const int yx5030 = first.store()->findRow(QStringLiteral("RTDIGITAL"),
+                                                  QStringLiteral("YXSIGNALID"), QStringLiteral("11"));
+        const int yx515 = first.store()->findRow(QStringLiteral("RTDIGITAL"),
+                                                 QStringLiteral("YXSIGNALID"), QStringLiteral("26"));
+        const int ym1 = first.store()->findRow(QStringLiteral("RTPOWER"),
+                                               QStringLiteral("YMSIGNALID"), QStringLiteral("1"));
+        if (yx844 < 0 || yx5030 < 0 || yx515 < 0 || ym1 < 0 ||
+            first.store()->cell(QStringLiteral("RTDIGITAL"), yx844, QStringLiteral("REALVALUE")).toInt() != 1 ||
+            first.store()->cell(QStringLiteral("RTDIGITAL"), yx5030, QStringLiteral("REALVALUE")).toInt() != 0 ||
+            first.store()->cell(QStringLiteral("RTDIGITAL"), yx515, QStringLiteral("REALVALUE")).toInt() != 0 ||
+            first.store()->cell(QStringLiteral("RTPOWER"), ym1, QStringLiteral("SIGUNITNAMEID")).toInt() != 7) {
+            *failure = QStringLiteral("示例配置库遥信极性（0分/1合）或遥脉量纲（MWh）不符合预期");
+            return false;
         }
         arp::report::ReportRepository rptRepo(sampleDb);
         arp::report::ReportDocument rptDoc;
@@ -905,9 +922,15 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             *failure = QStringLiteral("示例配置库未记录在线修改版本");
             return false;
         }
-        // 模拟旧版示例库（缺少 STDVALUNIT、HTDAYSTORE、五防编号/挂载列、值班用户），验证重开时自动补齐且不覆盖用户改动。
+        // 模拟旧版示例库（缺少 STDVALUNIT、HTDAYSTORE、五防编号/挂载列、值班用户、旧 1/2 遥信极性），验证重开时自动补齐且不覆盖用户改动。
         if (!second.store()->database()->exec(QStringLiteral("DELETE FROM \"STDVALUNIT\""), &error) ||
             !second.store()->database()->exec(QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = 0"),
+                                              &error) ||
+            !second.store()->database()->exec(QStringLiteral("UPDATE \"RTPOWER\" SET \"SIGUNITNAMEID\" = 0"),
+                                              &error) ||
+            !second.store()->database()->exec(QStringLiteral("UPDATE \"RTDIGITAL\" SET \"REALVALUE\" = 2 WHERE \"YXSIGNALID\" = 4"),
+                                              &error) ||
+            !second.store()->database()->exec(QStringLiteral("UPDATE \"RTDIGITAL\" SET \"REALVALUE\" = 1 WHERE \"YXSIGNALID\" = 11"),
                                               &error) ||
             !second.store()->database()->exec(QStringLiteral("DELETE FROM \"HTDAYSTORE\""), &error) ||
             !second.store()->database()->exec(QStringLiteral("UPDATE \"CFGEQUIP\" SET \"WFEQUIPSN\" = ''"),
@@ -930,12 +953,24 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
         const int sysRow = third.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
         const int uaRow = third.store()->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
                                                  QStringLiteral("5"));
+        const int ymRow = third.store()->findRow(QStringLiteral("RTPOWER"), QStringLiteral("YMSIGNALID"),
+                                                 QStringLiteral("1"));
+        const int yx4Row = third.store()->findRow(QStringLiteral("RTDIGITAL"), QStringLiteral("YXSIGNALID"),
+                                                  QStringLiteral("4"));
+        const int yx11Row = third.store()->findRow(QStringLiteral("RTDIGITAL"), QStringLiteral("YXSIGNALID"),
+                                                   QStringLiteral("11"));
         const int eq5Row = third.store()->findRow(QStringLiteral("CFGEQUIP"), QStringLiteral("EQUIPID"),
                                                   QStringLiteral("5"));
         const int u1Row = third.store()->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
                                                  QStringLiteral("1"));
-        if (third.store()->rowCount(QStringLiteral("STDVALUNIT")) != 6 || uaRow < 0 ||
+        if (third.store()->rowCount(QStringLiteral("STDVALUNIT")) != 7 || uaRow < 0 ||
             third.store()->cell(QStringLiteral("RTANALOG"), uaRow, QStringLiteral("SIGUNITNAMEID")).toInt() != 1 ||
+            ymRow < 0 ||
+            third.store()->cell(QStringLiteral("RTPOWER"), ymRow, QStringLiteral("SIGUNITNAMEID")).toInt() != 7 ||
+            yx4Row < 0 ||
+            third.store()->cell(QStringLiteral("RTDIGITAL"), yx4Row, QStringLiteral("REALVALUE")).toInt() != 1 ||
+            yx11Row < 0 ||
+            third.store()->cell(QStringLiteral("RTDIGITAL"), yx11Row, QStringLiteral("REALVALUE")).toInt() != 0 ||
             third.store()->rowCount(QStringLiteral("HTDAYSTORE")) != 50 ||
             eq5Row < 0 ||
             third.store()->cell(QStringLiteral("CFGEQUIP"), eq5Row, QStringLiteral("WFEQUIPSN")) !=
