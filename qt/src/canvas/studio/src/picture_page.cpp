@@ -151,12 +151,13 @@ void applyKindDefaults(CanvasElement *element) {
     }
 }
 
-/* 图元库的缺省尺寸按 1920×1080 的画面定。画面属性里配了长、宽时，新放的图元按画面相对这个基准的
+/* 图元库的缺省尺寸按 1920×1000 的画面定（1080p 屏幕去掉任务栏，运行主接线图实际占的区域；
+ * 1920×1080 的画面同样是 1 倍）。画面属性里配了长、宽时，新放的图元按画面相对这个基准的
  * 比例放大或缩小（取长、宽两个比例里小的那个，图元不变形）；只配了一边按那一边；都没配为 1。
  * 按 0.05 取整，限在 0.5～4 倍（用户 2026-11-23「元件要按背景配置尺寸自动优化显示尺寸」）。 */
 qreal pictureSymbolScale(const CanvasPictureProps &props) {
     const qreal kBaseWidth = 1920.0;
-    const qreal kBaseHeight = 1080.0;
+    const qreal kBaseHeight = 1000.0;
     qreal factor = 1.0;
     if (props.width > 0.0 && props.height > 0.0) {
         factor = qMin(props.width / kBaseWidth, props.height / kBaseHeight);

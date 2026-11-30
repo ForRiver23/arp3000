@@ -988,7 +988,7 @@ void checkManualMarks() {
 
 /* 实时曲线（用户 2026-11-17）：刷新器按配置的各条遥测取样，第一条没配遥测时用图元的曲线关联；
  * 横坐标是横轴刻度值，右端是最新的样；品质无效的样是缺数；超出横轴范围的旧样丢掉；
- * 运行画面上曲线元件按 480×280 画整张图，收到样点。 */
+ * 运行画面上曲线元件按缺省 440×240 画整张图，收到样点。 */
 void checkChartSamples() {
     CanvasDocument document;
     CanvasSceneData &data = document.sceneData();
@@ -1063,8 +1063,8 @@ void checkChartSamples() {
             node = candidate;
         }
     }
-    expect(node != nullptr && node->isChart() && node->symbolRect().size() == QSizeF(480.0, 280.0),
-           QStringLiteral("运行画面的实时曲线按 480×280 画整张图"));
+    expect(node != nullptr && node->isChart() && node->symbolRect().size() == QSizeF(440.0, 240.0),
+           QStringLiteral("运行画面的实时曲线按 440×240 画整张图"));
 }
 
 /* 运行画面画基本图形（用户 2026-11-17，控件要在运行画面上能点）：文字、控件按编辑时的画法画，
@@ -1839,7 +1839,7 @@ void checkSignalTables() {
     const QColor red = arp::ui::SymbolColors::closed();
     const QColor green = arp::ui::SymbolColors::open();
     QImage image = renderNode(scene, QStringLiteral("yx"));
-    expect(!image.isNull() && image.size() == QSize(360, 216) && pixelsOfHue(image, red) > 40 &&
+    expect(!image.isNull() && image.size() == QSize(320, 216) && pixelsOfHue(image, red) > 40 &&
                pixelsOfHue(image, green) > 40,
            QStringLiteral("运行画面上遥信表格按缺省尺寸画，一盏红灯一盏绿灯：红 %1，绿 %2")
                .arg(pixelsOfHue(image, red))
@@ -1962,7 +1962,9 @@ void checkAnnunciatorText() {
     CanvasDocument document;
     CanvasSceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    const char *labels[] = {"全站事故总", "1号主变本体重瓦斯动作告警信号", "全站事故总"};
+    // 第二块是缺省 84×36 的牌子，描述长到最小字号也放不下。
+    const char *labels[] = {"全站事故总", "1号主变本体重瓦斯动作及冷却器全停延时跳闸告警信号",
+                            "全站事故总"};
     const double widths[] = {0.0, 0.0, 160.0};
     for (int i = 0; i < 3; ++i) {
         CanvasElement tile;

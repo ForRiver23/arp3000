@@ -187,13 +187,14 @@ void paintTransformer3(ShapeContext &ctx, const SymbolLook &look)
     const QColor ink = ctx.ink();
     ctx.line(50, 0, 50, 18, ink);
     ctx.circle(50, 34, 16, ink);
-    ctx.circle(34, 62, 16, ink);
-    ctx.circle(66, 62, 16, ink);
-    ctx.line(34, 78, 34, 100, ink);
-    ctx.line(66, 78, 66, 100, ink);
+    // 下面两圈的圆心与引线在 35、65：缺省 80 宽时端子落在整数格（28、52）上。
+    ctx.circle(35, 62, 16, ink);
+    ctx.circle(65, 62, 16, ink);
+    ctx.line(35, 78, 35, 100, ink);
+    ctx.line(65, 78, 65, 100, ink);
     paintWinding(ctx, 50, 29, 6, look.windings[0], ink);
-    paintWinding(ctx, 30, 65, 6, look.windings[1], ink);
-    paintWinding(ctx, 70, 65, 6, look.windings[2], ink);
+    paintWinding(ctx, 31, 65, 6, look.windings[1], ink);
+    paintWinding(ctx, 69, 65, 6, look.windings[2], ink);
 }
 
 // 母线：整块实心。额定电压有配色时用电压色，检修与通讯中断时换成状态色。

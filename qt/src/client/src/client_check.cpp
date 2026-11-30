@@ -622,6 +622,9 @@ bool checkInterruption(TaskBar *bar, QString *error) {
         } else if (b.kind == arp::canvas::RuntimeKind::Telemetry) {
             analog.insert(b.analogPointId);
             valueId = valueId.isEmpty() ? b.elementId : valueId;
+        } else if (b.kind == arp::canvas::RuntimeKind::Gauge && b.analogPointId > 0) {
+            // 动态元件（样例上的主变档位）的遥测也算本画面的点。
+            analog.insert(b.analogPointId);
         }
     }
     const int expected = digital.size() + analog.size() - (digital.contains(4) ? 1 : 0);
@@ -644,8 +647,7 @@ bool checkInterruption(TaskBar *bar, QString *error) {
     if (breaker == nullptr || !breaker->displayState().interrupted || whitePixels(breaker) < 30) {
         return failWith(error, QObject::tr("通讯中断的开关没有画在白底块上"));
     }
-    arp::canvas::NodeGraphicsItem *value = sld->nodeOf(valueId);
-    if (value == nullptr || value->displayState().text != QStringLiteral("***")) {
+    if (valueId.isEmpty() || sld->shownStateOf(valueId).text != QStringLiteral("***")) {
         return failWith(error, QObject::tr("通讯中断的数值量没有显示 ***"));
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();

@@ -98,6 +98,9 @@ public:
     SignBadgeItem *signBadgeItem(const QString &elementId) const;
     /* 运行画面视图的缩放比变了（铺满、滚轮缩放）：角标按它保底字号。 */
     void setSignBadgeViewScale(qreal viewScale);
+    /* 画面本身的范围：全部图元、名称、连线，不含挂牌角标这类按视图缩放比放缩的浮层（它们在
+     * 视口还没展开时会被放得很大，算进来整幅图就被挤到一角）。 */
+    QRectF diagramBoundingRect() const;
     // 运行画面上的基本图形（控件的系统量、自检用）；没有返回空。
     ShapeItem *runtimeShape(const QString &elementId) const;
     // 曲线元件的运行数据（刷新器的 chartSampled 接到这里）。

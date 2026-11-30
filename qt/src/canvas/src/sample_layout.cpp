@@ -1,6 +1,7 @@
 #include "sample_layout.h"
 
 #include "arp/canvas/wiring_scene.h"
+#include "arp/symbols/symbol_kind_info.h"
 
 #include <QMap>
 
@@ -9,36 +10,35 @@ namespace canvas {
 
 namespace {
 
-// 版面按 docs/ui/sld-style.md 第 9 节：110 kV 出线、主变、501 进线从上到下排在母线中段上方；
-// 35 kV 母线横贯画面；各间隔挂在母线下方等距排列。坐标是图元左上角，图元默认 48 × 48。
-const qreal kSymbol = 48.0;
-const qreal kHalf = kSymbol / 2.0;
+// 版面按 docs/ui/sld-style.md 第 9 节，画面 1920 × 1000（2026-11-30 按新的缺省尺寸重排）：
+// 110 kV 出线、主变、501 进线从上到下排在母线 3 号上侧分接的正上方；35 kV 母线横贯画面；
+// 8 个间隔在母线下方每 220 一个，等距排列。坐标是图元的中心 x 与上沿 y；图元宽按种类的缺省尺寸
+// （断路器、刀闸 56，手车 64，接地刀闸、PT、避雷器 48，主变 72），连线的竖直段都在整数格上。
 
-// 母线：左端 x、上沿 y、长度。长度 1800 时上下各 9 个分接，间距 200，分接中心 x = 60 + 100 + 200k。
-const qreal kBusX = 60.0;
-const qreal kBusY = 600.0;
-const qreal kBusLength = 1800.0;
+// 母线：左端 x、上沿 y、长度。长 1760 时上下各 8 个分接，间距 220，分接中心 x = 80 + 110 + 220k。
+const qreal kBusX = 80.0;
+const qreal kBusY = 530.0;
+const qreal kBusLength = 1760.0;
 
-// 母线下方的间隔：一排断路器的 y，以及其下各级设备的 y。
-const qreal kBayBreakerY = 680.0;
-const qreal kBayRow2Y = 770.0;
-const qreal kBayRow3Y = 860.0;
-const qreal kBayRow4Y = 950.0;
-const qreal kBayRow5Y = 1040.0;
-// 分支设备（接地刀闸、避雷器）相对间隔中心线的横向偏移。
-const qreal kBranchNear = 46.0;
-// 不标名称的分支（避雷器）或需要让出右侧名称位置的分支放到左侧。
-const qreal kBranchLeft = 60.0;
+// 母线下方的间隔：断路器（手车）的上沿，下面一排分支（接地刀闸、避雷器、PT），馈线箭头。
+const qreal kBayBreakerY = 560.0;
+const qreal kBayBranchY = 650.0;
+const qreal kBayFeederY = 730.0;
+// 分支设备（接地刀闸放右、避雷器放左）中心离间隔中线的横向距离：接地刀闸的编号写在它右边，
+// 到下一个间隔左边的避雷器还空 10。
+const qreal kBranchRight = 56.0;
+const qreal kBranchLeft = 56.0;
 
-// 母线上方：110 kV 链的中心 x 与各级 y。
-const qreal kUpperX = 960.0;
-const qreal kLineY = 100.0;
-const qreal kDs8442Y = 180.0;
-const qreal kCb844Y = 260.0;
-const qreal kDs8441Y = 340.0;
-const qreal kMainY = 420.0;
-const qreal kIncomingY = 520.0;
-const qreal kUpperSide = 96.0;
+// 母线上方：110 kV 链的中心 x 与各级上沿 y。左边一列是接地刀闸，右边一列是避雷器、PT 和 84420。
+const qreal kUpperX = 850.0;
+const qreal kLineY = 56.0;
+const qreal kDs8442Y = 136.0;
+const qreal kCb844Y = 212.0;
+const qreal kDs8441Y = 288.0;
+const qreal kMainY = 364.0;
+const qreal kIncomingY = 452.0;
+const qreal kUpperLeft = 150.0;
+const qreal kUpperRight = 110.0;
 
 struct Spot {
     const char *key;
@@ -63,7 +63,7 @@ int topTapPort(int tap)
     return 2 + tap;
 }
 
-// 母线下方的间隔，按参考画面的次序从左到右占用下侧分接。
+// 母线下方的间隔，从左到右占用下侧分接 0～7。
 struct BayTap {
     const char *firstKey;  // 接母线的设备
     int tap;
@@ -71,11 +71,11 @@ struct BayTap {
 
 const BayTap kBottomBays[] = {
     {"503", 0}, {"505", 1}, {"507", 2}, {"509", 3}, {"511", 4},
-    {"513", 5}, {"5003", 6}, {"515", 8},
+    {"513", 5}, {"5003", 6}, {"515", 7},
 };
 
-// 中段上方接 501 进线（主变低压侧）。
-const int kIncomingTap = 4;
+// 上侧 3 号分接接 501 进线（主变低压侧），正对 110 kV 链。
+const int kIncomingTap = 3;
 
 double voltageOf(const QString &key)
 {
@@ -106,64 +106,75 @@ bool isHandcart(const QString &key)
 QList<Spot> spots()
 {
     QList<Spot> s;
-    // 母线上方：110 kV 出线到主变，再经 501 进线接母线。
+    // 母线上方：110 kV 出线到主变，再经 501 进线接母线。左列接地刀闸，右列避雷器、PT、84420。
     s << Spot{"LINE110", kUpperX, kLineY};
-    s << Spot{"8440", kUpperX - kUpperSide, kLineY + 40.0};
-    s << Spot{"LA110", kUpperX + kUpperSide, kLineY + 40.0};
-    s << Spot{"PT110", kUpperX + kUpperSide + 64.0, kLineY + 40.0};
+    s << Spot{"8440", kUpperX - kUpperLeft, 120.0};
+    s << Spot{"LA110", kUpperX + kUpperRight, 120.0};
+    s << Spot{"PT110", kUpperX + kUpperRight + 80.0, 120.0};
     s << Spot{"8442", kUpperX, kDs8442Y};
-    s << Spot{"84420", kUpperX + kUpperSide, kDs8442Y + 40.0};
-    s << Spot{"84400", kUpperX - kUpperSide, kCb844Y - 40.0};
+    s << Spot{"84420", kUpperX + kUpperRight, 200.0};
+    s << Spot{"84400", kUpperX - kUpperLeft, 220.0};
     s << Spot{"844", kUpperX, kCb844Y};
-    s << Spot{"84410", kUpperX - kUpperSide, kDs8441Y - 40.0};
+    s << Spot{"84410", kUpperX - kUpperLeft, 296.0};
     s << Spot{"8441", kUpperX, kDs8441Y};
     s << Spot{"MAIN1", kUpperX, kMainY};
     s << Spot{"501", tapCenterX(kIncomingTap), kIncomingY};
 
-    // 光伏集电线：断路器、馈线箭头在中心线上，接地刀闸与避雷器在右侧分支。
+    // 光伏集电线：断路器、馈线箭头在中线上，接地刀闸在右、避雷器在左。#5 的避雷器、馈线是画面
+    // 上补的示意（没有设备号）。
     static const char *const breakers[] = {"503", "505", "507", "509", "511"};
     static const char *const earths[] = {"5030", "5050", "5070", "5090", "5110"};
-    static const char *const arresters[] = {"LA_C1", "LA_C2", "LA_C3", "LA_C4", ""};
-    static const char *const feeders[] = {"FDR_C1", "FDR_C2", "FDR_C3", "FDR_C4", ""};
+    static const char *const arresters[] = {"LA_C1", "LA_C2", "LA_C3", "LA_C4", "LA_C5"};
+    static const char *const feeders[] = {"FDR_C1", "FDR_C2", "FDR_C3", "FDR_C4", "FDR_C5"};
     for (int i = 0; i < 5; ++i) {
         const qreal cx = tapCenterX(i);
         s << Spot{breakers[i], cx, kBayBreakerY};
-        s << Spot{earths[i], cx + kBranchNear, kBayRow2Y};
-        if (arresters[i][0] != '\0') {
-            s << Spot{arresters[i], cx - kBranchLeft, kBayRow2Y};
-        }
-        if (feeders[i][0] != '\0') {
-            s << Spot{feeders[i], cx, kBayRow3Y};
-        }
+        s << Spot{earths[i], cx + kBranchRight, kBayBranchY};
+        s << Spot{arresters[i], cx - kBranchLeft, kBayBranchY};
+        s << Spot{feeders[i], cx, kBayFeederY};
     }
 
-    // #1 SVG：513 → 5130 → 5133 → 5135 → SVG 本体，51330 在 5133 段右侧。
+    // #1 SVG：513 → 5130 → 5133 → 5135 → SVG 本体，51330 在 5133 下方右侧。
     const qreal svgX = tapCenterX(5);
     s << Spot{"513", svgX, kBayBreakerY};
-    s << Spot{"5130", svgX, kBayRow2Y};
-    s << Spot{"5133", svgX, kBayRow3Y};
-    s << Spot{"51330", svgX + kBranchNear, kBayRow3Y + 40.0};
-    s << Spot{"5135", svgX, kBayRow4Y};
-    s << Spot{"SVG1", svgX, kBayRow5Y};
+    s << Spot{"5130", svgX, 640.0};
+    s << Spot{"5133", svgX, 704.0};
+    // 51330 再往右让出 5135 的编号。
+    s << Spot{"51330", svgX + 100.0, 768.0};
+    s << Spot{"5135", svgX, 768.0};
+    s << Spot{"SVG1", svgX, 840.0};
 
-    // 35 kV 母线 PT：5003 → PT，避雷器在右侧分支。
+    // 35 kV 母线 PT：5003 → PT，避雷器在左侧分支。
     const qreal ptX = tapCenterX(6);
     s << Spot{"5003", ptX, kBayBreakerY};
-    s << Spot{"PT35", ptX, kBayRow2Y};
-    s << Spot{"LA35", ptX - kBranchLeft, kBayRow2Y};
+    s << Spot{"PT35", ptX, 640.0};
+    s << Spot{"LA35", ptX - kBranchLeft, 640.0};
 
-    // #1 接地站用变：515 → 站用变 → 400V 出口，5150 在 515 下方右侧。
-    // 站用变间隔隔一个分接，给母线 PT 的名称留出位置。
-    const qreal stX = tapCenterX(8);
+    // #1 接地站用变：515 → 站用变 → 400V 出口，5150 在 515 下方右侧（编号写在它右边）。
+    const qreal stX = tapCenterX(7);
     s << Spot{"515", stX, kBayBreakerY};
-    // 5150 的编号标在右侧，放远一些，避免压到站用变图形。
-    s << Spot{"5150", stX - 2.0 * kBranchLeft - 10.0, kBayRow2Y};
-    s << Spot{"TR1", stX, kBayRow2Y};
-    s << Spot{"FDR_400V", stX, kBayRow3Y};
+    s << Spot{"5150", stX + kBranchRight, 640.0};
+    s << Spot{"TR1", stX, 680.0};
+    s << Spot{"FDR_400V", stX, 768.0};
     return s;
 }
 
+/* 图元在画面上的宽：设成手车的断路器按手车开关的缺省尺寸（同 NodeGraphicsItem::symbolRect）。 */
+qreal widthOf(const CanvasElement &e)
+{
+    symbols::SymbolKind kind = static_cast<symbols::SymbolKind>(e.graId);
+    if (e.handcart && symbols::SymbolKindTable::baseKind(e.graId) == symbols::SymbolKindBreaker) {
+        kind = symbols::SymbolKindHandcart;
+    }
+    return symbols::SymbolKindTable::info(kind).size.width();
+}
+
 } // namespace
+
+qreal sampleBayCenterX(int tap)
+{
+    return tapCenterX(tap);
+}
 
 void applySampleLayout(CanvasSceneData *data, const std::function<QString(const QString &)> &idOf)
 {
@@ -194,7 +205,7 @@ void applySampleLayout(CanvasSceneData *data, const std::function<QString(const 
             e.lowVoltageKv = 0.4;
         }
         if (key == QLatin1String("LINE110")) {
-            // 线路名按参考画面画在上方的「110kV出线」跳转按钮上，图元本身不标名。
+            // 线路名写在线路箭头右边的文字上（mock_canvas_data.cpp），图元本身不标名。
             e.label.clear();
         }
         if (key == QLatin1String("BUS35")) {
@@ -205,7 +216,7 @@ void applySampleLayout(CanvasSceneData *data, const std::function<QString(const 
         }
         for (int s = 0; s < placed.size(); ++s) {
             if (key == QLatin1String(placed.at(s).key)) {
-                e.x = placed.at(s).centerX - kHalf;
+                e.x = placed.at(s).centerX - widthOf(e) / 2.0;
                 e.y = placed.at(s).top;
                 break;
             }
@@ -227,6 +238,8 @@ void applySampleLayout(CanvasSceneData *data, const std::function<QString(const 
             w.toPort = tapOfFirst.value(w.fromElementId);
         }
     }
+    data->props().width = 1920.0;
+    data->props().height = 1000.0;
 }
 
 } // namespace canvas

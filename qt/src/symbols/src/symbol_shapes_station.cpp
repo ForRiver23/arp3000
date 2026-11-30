@@ -73,13 +73,13 @@ void paintSplitTransformer(ShapeContext &ctx, const SymbolLook &look)
     const QColor low = ctx.lowSideInk();
     ctx.line(50, 0, 50, 15, high);
     ctx.circle(50, 34, 19, high);
-    ctx.circle(34, 63, 14, low);
-    ctx.circle(66, 63, 14, low);
-    ctx.line(34, 77, 34, 100, low);
-    ctx.line(66, 77, 66, 100, low);
+    ctx.circle(35, 63, 14, low);
+    ctx.circle(65, 63, 14, low);
+    ctx.line(35, 77, 35, 100, low);
+    ctx.line(65, 77, 65, 100, low);
     paintWinding(ctx, 50, 28, 6, look.windings[0], high);
-    paintWinding(ctx, 32, 67, 5, look.windings[1], low);
-    paintWinding(ctx, 68, 67, 5, look.windings[2], low);
+    paintWinding(ctx, 33, 67, 5, look.windings[1], low);
+    paintWinding(ctx, 67, 67, 5, look.windings[2], low);
 }
 
 // 自耦变压器（GB/T 4728 单线图）：一个大绕组圈（公共绕组，低压侧色），顶上骑一段小圆弧（串联

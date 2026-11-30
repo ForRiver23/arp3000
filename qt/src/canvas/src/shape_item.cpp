@@ -352,8 +352,9 @@ QString ShapeItem::textLayout(QRectF *rect, int *align) const {
         *rect = r.adjusted(6.0, 0.0, -6.0, 0.0);
         *align = style.textAlign != 0 ? style.textAlign : int(Qt::AlignRight | Qt::AlignVCenter);
         if (m_runtime) {
+            // 还没收到值时也写前缀（「Ia --」），一列量测看得出各是什么。
             return m_hasDisplay && !m_display.text.isEmpty() ? m_display.text
-                                                             : QStringLiteral("--");
+                                                             : style.prefix + QStringLiteral("--");
         }
         // 编辑时显示格式本身，带上前后缀，对齐按属性窗里选的。
         const QString format =

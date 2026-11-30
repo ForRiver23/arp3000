@@ -213,6 +213,13 @@ QRectF NodeGraphicsItem::symbolRect() const
         return QRectF(QPointF(0.0, 0.0), chartFrame_);
     }
     QSizeF size = info_.kind == symbols::SymbolKindNone ? QSizeF(48.0, 48.0) : info_.size;
+    // 设成手车的断路器按手车开关的缺省尺寸画（sld-style 第 4.1 节：手车 64、断路器 56）。
+    if (look_.handcart && info_.baseKind == symbols::SymbolKindBreaker) {
+        size = symbols::SymbolKindTable::info(info_.kind == symbols::SymbolKindBreakerHorizontal
+                                                  ? symbols::SymbolKindHandcartHorizontal
+                                                  : symbols::SymbolKindHandcart)
+                   .size;
+    }
     if (length_ > 0.0 && size.width() >= 2.0 * size.height()) {
         size.setWidth(length_);
     }
@@ -1531,6 +1538,20 @@ void WiringScene::setElementSigns(const QString &elementId, const QList<SignBadg
     item->setBadges(badges, body);
     item->setViewScale(signBadgeViewScale_);
     node->setSignTagged(true);
+}
+
+QRectF WiringScene::diagramBoundingRect() const {
+    QRectF bounds;
+    const QList<QGraphicsItem *> all = items();
+    for (int i = 0; i < all.size(); ++i) {
+        const QGraphicsItem *item = all.at(i);
+        if (item->parentItem() != nullptr || !item->isVisible() ||
+            dynamic_cast<const SignBadgeItem *>(item) != nullptr) {
+            continue;
+        }
+        bounds = bounds.united(item->sceneBoundingRect());
+    }
+    return bounds;
 }
 
 void WiringScene::setSignBadgeViewScale(qreal viewScale) {

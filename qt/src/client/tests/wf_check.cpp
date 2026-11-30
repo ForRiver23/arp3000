@@ -1478,6 +1478,52 @@ void checkSimulation(Rig *rig) {
     window.deleteTicket(&error);
 }
 
+/* 连库后带在挂牌的主接线图（用户 2026-11-30 在 Debian 实机上复现：整图缩到左下角 45%）：窗口先以很小
+ * 的视口铺一次（挂牌角标那时会被放大），再展开到 1920x1080，构图要同没有挂牌时一样。 */
+void checkSignedFit(Rig *rig) {
+    SldRig sld;
+    buildSld(&sld);
+    wf::PlaceSignRequest request;
+    request.MODELID = 1;
+    request.EQUIPID = 201;
+    request.CREATEPERSON = QStringLiteral("值班甲");
+    wf::PlaceSignResult result;
+    QString error;
+    rig->service.signStore()->placeSign(request, &result, &error);
+    rig->service.reloadSigns();
+    SldView plain;
+    SldView signedView;
+    SldView *views[] = {&plain, &signedView};
+    signedView.setEquipSigns(signInfoByEquip(rig->service.config()));
+    for (int i = 0; i < 2; ++i) {
+        views[i]->setAttribute(Qt::WA_DontShowOnScreen, true);
+        views[i]->showDocument(sld.document);
+        if (i == 1) {
+            views[i]->setEquipSigns(signInfoByEquip(rig->service.config()));
+        }
+        views[i]->resize(120, 80);
+        views[i]->show();
+        QApplication::processEvents();
+        views[i]->resize(1920, 1080);
+        QApplication::processEvents();
+    }
+    const QPoint a = plain.viewPosOf(sld.breaker);
+    const QPoint b = signedView.viewPosOf(sld.breaker);
+    expect(!signedView.signBadgesOf(sld.breaker).isEmpty() && (a - b).manhattanLength() <= 2 &&
+               qAbs(plain.zoomFactor() - signedView.zoomFactor()) < 0.01 && a.x() > 100 &&
+               a.y() > 100,
+           QStringLiteral("带挂牌的主接线图先小后大构图同没挂牌的一样，不缩到一角：(%1,%2) / (%3,%4)")
+               .arg(a.x())
+               .arg(a.y())
+               .arg(b.x())
+               .arg(b.y()));
+    int removed = 0;
+    int remaining = 0;
+    rig->service.signStore()->removeSignsForEquip(201, 0, QStringLiteral("值班甲"), QString(),
+                                                  &removed, &remaining, &error);
+    rig->service.reloadSigns();
+}
+
 /* 截图：主接线图上叠加的挂牌角标与模拟预演提示条，挂牌、代摘牌对话框。用完摘掉挂的牌。 */
 bool snapSigns(Rig *rig, const QString &dir) {
     SldRig sld;
@@ -1648,6 +1694,7 @@ int main(int argc, char **argv) {
     checkReview(&rig);
     checkPrint(&rig);
     checkSimulation(&rig);
+    checkSignedFit(&rig);
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);
         expect(snap(&rig, snapDir) && snapSigns(&rig, snapDir),

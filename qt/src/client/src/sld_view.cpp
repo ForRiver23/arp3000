@@ -46,6 +46,9 @@ namespace client {
 
 namespace {
 
+/* 视口短边不到这么多像素时（窗口还没展开）不按它给挂牌角标定缩放。 */
+const int kMinFitViewport = 160;
+
 /* 悬停多久弹信息卡；卡开着时多久按最新读数刷新一次（与刷新器的缺省周期一致）。 */
 const int kHoverDelayMs = 500;
 const int kCardRefreshMs = 1000;
@@ -937,9 +940,10 @@ void SldView::fitDiagram()
     // 只按长铺满或只按宽铺满；自定义时按设的百分比。画面设了长宽就按长宽，没设按图元范围。
     m_zoomed = false;
     const arp::canvas::CanvasPictureProps &props = m_document.sceneData().props();
+    // 画面边界不算挂牌角标：角标按视图缩放比放缩，视口没展开时会很大（连库时整幅图被挤到左下角）。
     const QRectF bounds = props.width > 0.0 && props.height > 0.0
                               ? QRectF(0.0, 0.0, props.width, props.height)
-                              : m_scene->itemsBoundingRect().adjusted(-24.0, -24.0, 24.0, 24.0);
+                              : m_scene->diagramBoundingRect().adjusted(-24.0, -24.0, 24.0, 24.0);
     if (!bounds.isValid()) {
         return;
     }
@@ -947,7 +951,7 @@ void SldView::fitDiagram()
     if (props.customScale) {
         m_view->setTransform(QTransform::fromScale(props.scaleX / 100.0, props.scaleY / 100.0));
         m_view->centerOn(bounds.center());
-        m_scene->setSignBadgeViewScale(m_view->transform().m11());
+        updateSignBadgeScale();
         return;
     }
     const QRect port = m_view->viewport()->rect();
@@ -962,7 +966,17 @@ void SldView::fitDiagram()
     } else {
         m_view->fitInView(bounds, Qt::KeepAspectRatio);
     }
-    // 挂牌角标按视图缩放比保底字号（sld-runtime 第 8.3 节）。
+    updateSignBadgeScale();
+}
+
+/* 挂牌角标按视图缩放比保底字号（sld-runtime 第 8.3 节）。视口还没展开（窗口刚建、还没摆到屏幕上）
+ * 时缩放比没有意义，不传，等真正铺满时再给。 */
+void SldView::updateSignBadgeScale()
+{
+    const QSize port = m_view->viewport()->size();
+    if (port.width() < kMinFitViewport || port.height() < kMinFitViewport) {
+        return;
+    }
     m_scene->setSignBadgeViewScale(m_view->transform().m11());
 }
 
@@ -1010,7 +1024,7 @@ void SldView::zoomAt(const QPoint &viewPos, double steps)
     const QPointF center = m_view->mapToScene(m_view->viewport()->rect().center());
     m_view->centerOn(center + (anchor - moved));
     m_zoomed = true;
-    m_scene->setSignBadgeViewScale(m_view->transform().m11());
+    updateSignBadgeScale();
 }
 
 void SldView::showWholeDiagram()
@@ -1215,8 +1229,13 @@ QString SldView::simulationNoticeText() const {
 
 arp::canvas::DisplayState SldView::shownStateOf(const QString &elementId) const {
     const arp::canvas::NodeGraphicsItem *node = nodeOf(elementId);
-    return node != nullptr && node->hasDisplayState() ? node->displayState()
-                                                      : arp::canvas::DisplayState();
+    if (node != nullptr) {
+        return node->hasDisplayState() ? node->displayState() : arp::canvas::DisplayState();
+    }
+    // 数值量这类基本图形在运行画面上不是图元，状态在它自己身上。
+    const arp::canvas::ShapeItem *shape = m_scene->runtimeShape(elementId);
+    return shape != nullptr && shape->hasDisplayState() ? shape->displayState()
+                                                        : arp::canvas::DisplayState();
 }
 
 } // namespace client

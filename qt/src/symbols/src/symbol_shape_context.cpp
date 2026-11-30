@@ -37,10 +37,9 @@ ShapeContext::ShapeContext(QPainter *painter,
       m_lineScale(1.0),
       m_penStyle(Qt::SolidLine)
 {
-    m_weight = qMin(rect.width(), rect.height()) / 24.0;
-    if (m_weight < 1.0) {
-        m_weight = 1.0;
-    }
+    // 基准线宽：48 及以上的图元一律 2（同连线的缺省线宽，引线桩与连线粗细一致、没有台阶；放大的主变
+    // 不变粗），小缩略图按比例变细，最细 1（sld-style 第 4.1 节）。
+    m_weight = qBound<qreal>(1.0, qMin(rect.width(), rect.height()) / 24.0, 2.0);
 }
 
 QColor ShapeContext::ink() const

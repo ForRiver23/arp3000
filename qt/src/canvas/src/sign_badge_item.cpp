@@ -121,7 +121,8 @@ void SignBadgeItem::setViewScale(qreal viewScale) {
     // （本体右上角），牌的左下角一直贴着它。
     const qreal screen = kFontPixels * viewScale;
     const qreal wanted = qBound(kMinScreenPixels, screen, kMaxScreenPixels);
-    setScale(wanted / screen);
+    // 放大最多 4 倍：视图缩放比异常小（视口还没展开）时牌不会在画面坐标里膨胀成一大块。
+    setScale(qMin(wanted / screen, 4.0));
 }
 
 void SignBadgeItem::setBadges(const QList<SignBadge> &badges, const QRectF &body) {

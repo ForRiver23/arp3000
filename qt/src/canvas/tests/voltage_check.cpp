@@ -135,9 +135,10 @@ CanvasSceneData station() {
     bus35.equipId = 2;
     bus35.length = 480.0;
     CanvasElement b3 =
-        symbol(QStringLiteral("B3"), QStringLiteral("311"), sym::SymbolKindBreaker, 120.0, 412.0);
+        symbol(QStringLiteral("B3"), QStringLiteral("311"), sym::SymbolKindBreaker, 120.0, 406.0);
+    // 母线厚 6、断路器高 56：B3 的上端子落在母线下沿上，D1 的上端子与 B3 的下端子重合。
     CanvasElement d1 = symbol(QStringLiteral("D1"), QStringLiteral("3111"),
-                              sym::SymbolKindDisconnector, 120.0, 460.0);
+                              sym::SymbolKindDisconnector, 120.0, 462.0);
     CanvasElement la1 = symbol(QStringLiteral("LA1"), QStringLiteral("避雷器"),
                                sym::SymbolKindArrester, 300.0, 150.0);
     CanvasElement pt1 = symbol(QStringLiteral("PT1"), QStringLiteral("PT"),

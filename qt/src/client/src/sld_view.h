@@ -192,6 +192,7 @@ signals:
 
 private:
     void fitDiagram();
+    void updateSignBadgeScale();
     /* 整图铺满视口时的比例。 */
     double fitScale() const;
     void updateInterruptBar();

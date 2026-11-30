@@ -4,7 +4,7 @@
 // 并检查样例主接线图（测试光伏电站）的图元数、连线数、点表行数、跳转按钮和端口号。
 // 样例坐标按规范填 0，版面由视觉规范定，所以这里不检查图元重叠。通过返回 0，自己退出，不进入事件循环。
 // --snap <目录>：另外输出 symbols_gallery.png（全部图元 × 全部状态，白底）、symbols_gallery_dark.png（黑底）
-// 和 main_wiring.png（样例主接线图）。
+// main_wiring.png（样例主接线图）和 overview.png（第 2 张示例画面「全站运行监视总览」），都按运行画面画。
 // 自检用 QT_QPA_PLATFORM=offscreen；截图用 QT_QPA_PLATFORM=windows，离屏平台没有字库。
 
 #include "arp/symbols/symbol_kind.h"
@@ -307,8 +307,12 @@ int indexOfElement(const QList<arp::canvas::CanvasElement> &elements, const QStr
 }
 
 // 样例主接线图的期望数量。改样例数据时同步更新这里。
-const int kSampleElementCount = 44;
-const int kSampleWireCount = 43;
+// 样例主接线图（2026-11-30 重排）：设备与框架图元 48 个（设备表 37 台、线路、母线、5 条集电线馈线、
+// 400V 出口、#5 避雷器、全站事故总灯、主变档位），基本图形 51 个（标题、跳转按钮、线路名、48 个量测
+// 显示），连线 45 条。
+const int kSampleElementCount = 48;
+const int kSampleShapeCount = 51;
+const int kSampleWireCount = 45;
 const int kSampleAnalogCount = 49;
 const int kSampleDigitalCount = 28;
 const int kSampleControlCount = 10;
@@ -398,9 +402,36 @@ bool checkSample(int *failures)
     arp::canvas::CanvasDocument document;
     arp::canvas::MockCanvasData::fillSampleDocument(&document);
     const arp::canvas::CanvasSceneData &data = document.sceneData();
-    if (data.elements().size() != kSampleElementCount) {
-        fail(failures, QString::fromUtf8("样例图元数量应为 ") + QString::number(kSampleElementCount) +
-                           QString::fromUtf8("，实际 ") + QString::number(data.elements().size()));
+    int symbolCount = 0;
+    int shapeCount = 0;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (arp::canvas::shapeKindOf(data.elements().at(i)).isEmpty()) {
+            ++symbolCount;
+        } else {
+            ++shapeCount;
+        }
+    }
+    if (symbolCount != kSampleElementCount || shapeCount != kSampleShapeCount) {
+        fail(failures, QString::fromUtf8("样例图元、基本图形数量应为 %1、%2，实际 %3、%4")
+                           .arg(kSampleElementCount)
+                           .arg(kSampleShapeCount)
+                           .arg(symbolCount)
+                           .arg(shapeCount));
+    }
+    // 画面 1920 × 1000，画面号 1；全部图元都在画面里。
+    const QRectF page(0.0, 0.0, 1920.0, 1000.0);
+    if (data.props().width != 1920.0 || data.props().height != 1000.0 ||
+        document.picFile().picId != arp::canvas::MockCanvasData::kMainPictureId) {
+        fail(failures, QString::fromUtf8("样例主接线图应是画面 1、1920 × 1000"));
+    }
+    for (int i = 0; i < data.elements().size(); ++i) {
+        const arp::canvas::CanvasElement &e = data.elements().at(i);
+        if (!page.contains(QPointF(e.x, e.y))) {
+            fail(failures, QString::fromUtf8("样例图元 %1 在画面外：(%2, %3)")
+                               .arg(e.label)
+                               .arg(e.x)
+                               .arg(e.y));
+        }
     }
     if (data.wires().size() != kSampleWireCount) {
         fail(failures, QString::fromUtf8("样例连线数量应为 ") + QString::number(kSampleWireCount) +
@@ -409,6 +440,9 @@ bool checkSample(int *failures)
 
     const QList<arp::canvas::CanvasElement> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
+        if (!arp::canvas::shapeKindOf(elements.at(i)).isEmpty()) {
+            continue;
+        }
         const SymbolKindInfo info = SymbolKindTable::info(static_cast<SymbolKind>(elements.at(i).graId));
         if (info.kind == arp::symbols::SymbolKindNone) {
             fail(failures, QString::fromUtf8("样例图元编号不在种类表内：") + elements.at(i).label);
@@ -1063,11 +1097,66 @@ bool writeGallery(const QString &path, bool onDark)
     return image.save(path, "PNG");
 }
 
-bool writeMainWiring(const QString &path)
+/* 第 2 张示例画面「全站运行监视总览」：画面 2、1920 × 1000，返回主接线图的按钮跳画面 1，表格、
+ * 曲线、监视元件都关联了点表里有的点。 */
+bool checkOverview(int *failures)
+{
+    const int before = *failures;
+    arp::canvas::CanvasDocument document;
+    arp::canvas::MockCanvasData::fillSampleOverviewDocument(&document);
+    const arp::canvas::CanvasSceneData &data = document.sceneData();
+    QList<arp::canvas::RtAnalogRow> analog;
+    QList<arp::canvas::RtDigitalRow> digital;
+    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, nullptr, nullptr,
+                                                       nullptr);
+    bool back = false;
+    int tables = 0;
+    int curves = 0;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        const arp::canvas::CanvasElement &e = data.elements().at(i);
+        back = back || (e.style.linkType == 1 &&
+                        e.style.targetPicId == arp::canvas::MockCanvasData::kMainPictureId);
+        for (int r = 0; r < e.table.rows.size(); ++r) {
+            const qint64 id = e.table.rows.at(r).signalId;
+            const bool known = e.graId == arp::symbols::SymbolKindDigitalTable
+                                   ? id >= 1 && id <= digital.size()
+                                   : id >= 1 && id <= analog.size();
+            if (!known) {
+                fail(failures, QString::fromUtf8("总览表格的行关联了点表里没有的点 %1").arg(id));
+            }
+        }
+        tables += e.table.rows.isEmpty() ? 0 : 1;
+        curves += e.chart.style.curves.size() == 3 ? 1 : 0;
+    }
+    const QList<arp::canvas::PointBinding> &bindings = data.bindings();
+    for (int i = 0; i < bindings.size(); ++i) {
+        if (bindings.at(i).signalId < 1 || bindings.at(i).signalId > analog.size()) {
+            fail(failures, QString::fromUtf8("总览的图元关联了点表里没有的遥测 %1").arg(bindings.at(i).signalId));
+        }
+    }
+    if (document.picFile().picId != arp::canvas::MockCanvasData::kOverviewPictureId ||
+        data.props().width != 1920.0 || data.props().height != 1000.0 || !back || tables != 2 ||
+        curves != 1 || bindings.size() != 4) {
+        fail(failures, QString::fromUtf8("总览画面应是画面 2、1920 × 1000，带返回按钮、两张表格、一张三条线的历史曲线、"
+                                         "四个监视元件：返回 %1，表格 %2，曲线 %3，关联 %4")
+                           .arg(back)
+                           .arg(tables)
+                           .arg(curves)
+                           .arg(bindings.size()));
+    }
+    return *failures == before;
+}
+
+bool writePicture(const QString &path, bool overview)
 {
     arp::canvas::CanvasDocument document;
-    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    if (overview) {
+        arp::canvas::MockCanvasData::fillSampleOverviewDocument(&document);
+    } else {
+        arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    }
     arp::canvas::WiringScene scene;
+    scene.setRuntimeLook(true);
     scene.setDocument(&document);
 
     // 截图按样例的初始位置态着色：合红分绿，不定、检修挂牌、通讯中断各有对应的颜色。
@@ -1078,9 +1167,9 @@ bool writeMainWiring(const QString &path)
 
     arp::canvas::WiringCanvasView view;
     view.setWiringScene(&scene);
-    view.resize(1280, 960);
+    view.resize(1920, 1000);
     view.show();
-    view.fitInView(scene.itemsBoundingRect().adjusted(-40.0, -40.0, 40.0, 40.0), Qt::KeepAspectRatio);
+    view.fitInView(QRectF(0.0, 0.0, 1920.0, 1000.0), Qt::KeepAspectRatio);
     for (int i = 0; i < 3; ++i) {
         QCoreApplication::processEvents();
     }
@@ -1146,6 +1235,7 @@ int main(int argc, char **argv)
     checkHandcart(&failures);
     checkStatusBackdrop(&failures);
     checkStationBackdrop(&failures);
+    checkOverview(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();
@@ -1154,7 +1244,7 @@ int main(int argc, char **argv)
     arp::canvas::CanvasDocument sample;
     arp::canvas::MockCanvasData::fillSampleDocument(&sample);
     out() << QString::fromUtf8("图元种类 %1 个，每个种类 %2 个状态均已画出，合红分绿与端子检查通过；"
-                               "样例图元 %3 个，连线 %4 条。\n")
+                               "样例图元 %3 个（含基本图形），连线 %4 条；总览画面检查通过。\n")
                  .arg(SymbolKindTable::all().size())
                  .arg(kStateCount)
                  .arg(sample.sceneData().elements().size())
@@ -1176,12 +1266,13 @@ int main(int argc, char **argv)
             err().flush();
             return 1;
         }
-        if (!writeMainWiring(wiring)) {
+        const QString overview = dir.filePath(QStringLiteral("overview.png"));
+        if (!writePicture(wiring, false) || !writePicture(overview, true)) {
             err() << kProgram << QString::fromUtf8(": 写入失败 ") << wiring << "\n";
             err().flush();
             return 1;
         }
-        out() << gallery << "\n" << wiring << "\n";
+        out() << gallery << "\n" << wiring << "\n" << overview << "\n";
         out().flush();
     }
     return 0;

@@ -3259,15 +3259,15 @@ void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
 }
 
 /* 曲线元件（用户 2026-11-17「曲线统计图要能配置曲线数量与 xy 轴分辨率与各线路颜色」「曲线与柱形图
- * 拖动显示效果还是半成品」）：放到画面上是 480×280 的整张图；属性窗第一页「曲线配置」改曲线数量、
+ * 拖动显示效果还是半成品」）：放到画面上是 440×240 的整张图（2026-11-30 按 8 的网格收小）；属性窗第一页「曲线配置」改曲线数量、
  * 各条线的颜色和关联的遥测、坐标轴，确定后写进画面，画面上按新颜色画出曲线。 */
 void checkChartConfig(arp::canvas::PicturePage *page) {
     const QString id =
         page->insertSymbol(arp::symbols::SymbolKindRealtimeCurve, QString(), QPointF(900.0, 600.0));
     settle();
     const QRectF placed = page->elementRect(id);
-    expect(qAbs(placed.width() - 480.0) < 0.5 && qAbs(placed.height() - 280.0) < 0.5,
-           QStringLiteral("实时曲线放到画面上是 480×280 的整张图：%1×%2")
+    expect(qAbs(placed.width() - 440.0) < 0.5 && qAbs(placed.height() - 240.0) < 0.5,
+           QStringLiteral("实时曲线放到画面上是 440×240 的整张图：%1×%2")
                .arg(placed.width())
                .arg(placed.height()));
     QDialog *dialog = openElementDialog(page, id);

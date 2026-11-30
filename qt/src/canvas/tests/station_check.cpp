@@ -216,8 +216,10 @@ int main(int argc, char **argv)
                "844 合位显示为合");
         expect(refresher.stateOf(dual->elementId).position == SwitchPosition::Closed,
                "5133 合位点为 1、分位点为 0 时显示为合");
-        expect(refresher.stateOf(transformer->elementId).text == QStringLiteral("25.500"),
-               "遥测显示 25.500（缺省三位小数）");
+        // 样例主接线图上 #1 主变油温 1 的量测显示：前缀「油温1」、一位小数、单位 ℃。
+        expect(refresher.stateOf(transformer->elementId).text == QStringLiteral("油温1 25.5 ℃"),
+               QStringLiteral("遥测显示「油温1 25.5 ℃」：") +
+                   refresher.stateOf(transformer->elementId).text);
 
         writeYx(29, 0.0, now + 1);
         refresher.refreshAt(now + 1);
