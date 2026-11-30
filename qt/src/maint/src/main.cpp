@@ -8,6 +8,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/qt_translation.h"
+#include "arp/ui/single_instance_guard.h"
 #include "arp/ui/style.h"
 
 #include <QApplication>
@@ -149,6 +150,12 @@ int main(int argc, char **argv) {
         return arp::maint::runMaintSnap(snapFile, snapSize);
     }
 
+    // 交互运行模式只允许一个实例：重复打开时把已有系统维护窗口弹出到前台后直接退出。
+    arp::ui::SingleInstanceGuard singleInstance(QStringLiteral("arp_maint"));
+    if (!singleInstance.tryAcquireOrActivate()) {
+        return 0;
+    }
+
     arp::studio::StudioApp maint(arp::maint::maintProduct());
     QString error;
     if (!dbConfig.isEmpty()) {
@@ -176,6 +183,8 @@ int main(int argc, char **argv) {
         window->adaptToScreen(QGuiApplication::primaryScreen()->availableGeometry().size());
     }
     maint.startSessionChannel(channel);
+    QObject::connect(&singleInstance, &arp::ui::SingleInstanceGuard::activateRequested, window,
+                     [window]() { arp::ui::SingleInstanceGuard::bringWindowToFront(window); });
     window->show();
     // 任务栏已用维护用户登录时，登录状态在这段时间里送到，不再弹框；否则请维护用户登录。
     maint.askLoginWithoutSession(800);

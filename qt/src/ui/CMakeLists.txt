@@ -39,9 +39,11 @@ add_library(arp_ui SHARED
     src/widgets.cpp
     src/csv_text.cpp
     src/login_dialog.cpp
+    src/single_instance_guard.cpp
     include/arp/ui/session_publisher.h
     include/arp/ui/session_subscriber.h
     include/arp/ui/login_dialog.h
+    include/arp/ui/single_instance_guard.h
     include/arp/ui/tool_bar.h
     include/arp/ui/layout_audit.h
 )
@@ -118,6 +120,13 @@ if(ARP_BUILD_TESTS)
     target_link_libraries(arp_ui_qt_translation_check PRIVATE arp_ui)
     add_test(NAME ui_qt_translation COMMAND arp_ui_qt_translation_check)
     set_tests_properties(ui_qt_translation PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 图形产品程序单实例守卫：重复启动时唤起主实例并退出，释放后可重新接管。
+    add_executable(arp_ui_single_instance_check tests/single_instance_check.cpp)
+    target_link_libraries(arp_ui_single_instance_check PRIVATE arp_ui)
+    arp_target_defaults(arp_ui_single_instance_check EXTRA_WARNINGS -Wpedantic)
+    add_test(NAME ui_single_instance COMMAND arp_ui_single_instance_check)
+    set_tests_properties(ui_single_instance PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # 版面检查的 ctest：<prefix>_layout_<屏幕><缩放>，1920x1080（1k）和 2560x1440（2k）各在 100%、125%、150%

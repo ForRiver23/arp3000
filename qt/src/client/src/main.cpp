@@ -10,6 +10,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/qt_translation.h"
+#include "arp/ui/single_instance_guard.h"
 
 #include "arp/core/build_info.h"
 
@@ -239,6 +240,16 @@ int main(int argc, char **argv)
     // 截图模式要在建窗口之前标出来：所有窗口建好就设成不上屏。
     if (!snapFile.isEmpty()) {
         app.setProperty("arp.client.snap", true);
+    }
+
+    // 交互运行模式只允许一个实例：重复打开时唤起已有窗口到前台后直接退出。
+    arp::ui::SingleInstanceGuard singleInstance(QStringLiteral("arp_client"));
+    if (snapFile.isEmpty() && !singleInstance.tryAcquireOrActivate()) {
+        return 0;
+    }
+    if (snapFile.isEmpty()) {
+        QObject::connect(&singleInstance, &arp::ui::SingleInstanceGuard::activateRequested, &app,
+                         []() { arp::ui::SingleInstanceGuard::bringApplicationToFront(); });
     }
 
     // 配置库在整个运行期间保持打开：告警流按周期读事件表。先于任务栏建、后于任务栏析构。

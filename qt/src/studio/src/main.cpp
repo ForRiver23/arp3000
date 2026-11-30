@@ -2,6 +2,7 @@
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
+#include "arp/ui/single_instance_guard.h"
 #include "arp/ui/style.h"
 #include "db_self_check.h"
 #include "arp/studio/studio_app.h"
@@ -170,6 +171,12 @@ int main(int argc, char **argv) {
         return arp::studio::runStudioSnap(snapFile, snapSize);
     }
 
+    // 交互运行模式只允许一个实例：重复打开时把已有组态窗口弹出到前台后直接退出。
+    arp::ui::SingleInstanceGuard singleInstance(QStringLiteral("arp_studio"));
+    if (!singleInstance.tryAcquireOrActivate()) {
+        return 0;
+    }
+
     arp::studio::StudioApp studio(arp::studio::studioProduct());
     QString error;
     if (!dbConfig.isEmpty()) {
@@ -195,6 +202,8 @@ int main(int argc, char **argv) {
         window->adaptToScreen(QGuiApplication::primaryScreen()->availableGeometry().size());
     }
     studio.startSessionChannel(channel);
+    QObject::connect(&singleInstance, &arp::ui::SingleInstanceGuard::activateRequested, window,
+                     [window]() { arp::ui::SingleInstanceGuard::bringWindowToFront(window); });
     window->show();
     // 任务栏已登录时，登录状态在这段时间里经共享通道送到，不再弹框；单独启动时直接请人登录，
     // 免得整个界面都是只读的灰色。
