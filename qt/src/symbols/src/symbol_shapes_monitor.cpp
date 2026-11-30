@@ -110,12 +110,6 @@ void drawText(QPainter *painter, const QRectF &box, const QString &text, int pix
     painter->restore();
 }
 
-/* 值的高亮色：越限告警红，其余运行绿。 */
-QColor valueColor(const SymbolLook &look)
-{
-    return look.overLimit ? ui::SymbolColors::closed() : ui::SymbolColors::open();
-}
-
 /* 潮流方向：一支粗箭头。正值（受进、送出按现场约定，发电为正）箭头朝右，负值自动朝左，都用强调色；
  * 绝对值很小时画一支两头的空心箭头写「待机」；没数据、数据不可信只画暗色空心箭头。值写在箭头
  * 下面。横放在线路上用；竖着的母线、线路在画面上把图元转 90°。 */
@@ -190,9 +184,14 @@ void paintPowerFlow(QPainter *painter, const QRectF &rect, const SymbolLook &loo
  * 端点外画告警红三角。没数据时指针停在零点、读数写 -- 或 ***。 */
 void paintDialGauge(QPainter *painter, const QRectF &rect, const SymbolLook &look)
 {
+    // 版面（按短边 side 的比例）：圆心在上 0.44 处、刻度弧半径 0.40；弧两端在圆心下 r·sin45°
+    // （约 0.72），量程上下限写在两端正下方（0.74～0.84），读数写在它们下面一行（0.84～1.0），
+    // 三者上下错开、不论读数多宽都不压到刻度数字（2026-11-30 实机：220 的表盘上「35.32 kV」左右
+    // 压到了 0 和 40）。
     const qreal side = qMin(rect.width(), rect.height());
-    const QPointF c(rect.center().x(), rect.top() + rect.height() * 0.5);
-    const qreal r = side * 0.42;
+    const QRectF face(rect.center().x() - side / 2.0, rect.center().y() - side / 2.0, side, side);
+    const QPointF c(face.center().x(), face.top() + side * 0.44);
+    const qreal r = side * 0.40;
     const qreal pen = qMax<qreal>(1.5, side * 0.05);
     const QColor ink = ui::SymbolColors::ink(look.onDark);
     double low = 0.0;
@@ -222,11 +221,13 @@ void paintDialGauge(QPainter *painter, const QRectF &rect, const SymbolLook &loo
         painter->drawLine(QPointF(c.x() + qCos(a) * inner, c.y() - qSin(a) * inner),
                           QPointF(c.x() + qCos(a) * r * 0.88, c.y() - qSin(a) * r * 0.88));
     }
-    const int labelPixel = qRound(side * 0.09);
-    const qreal labelY = c.y() + r * 0.62;
-    drawText(painter, QRectF(c.x() - r * 1.05, labelY, r * 0.7, side * 0.12),
+    const qreal endX = r * 0.7071;
+    const qreal labelTop = c.y() + endX + side * 0.02;
+    const qreal labelHeight = side * 0.1;
+    const int labelPixel = qRound(side * 0.085);
+    drawText(painter, QRectF(c.x() - endX - side * 0.15, labelTop, side * 0.3, labelHeight),
              QString::number(low, 'g', 4), labelPixel, false, ink);
-    drawText(painter, QRectF(c.x() + r * 0.35, labelY, r * 0.7, side * 0.12),
+    drawText(painter, QRectF(c.x() + endX - side * 0.15, labelTop, side * 0.3, labelHeight),
              QString::number(high, 'g', 4), labelPixel, false, ink);
     // 超量程：端点外一个告警红三角，顺着刻度弧往外指。
     if (range != 0) {
@@ -254,7 +255,8 @@ void paintDialGauge(QPainter *painter, const QRectF &rect, const SymbolLook &loo
     painter->drawPolygon(needle);
     painter->setBrush(ink);
     painter->drawEllipse(c, side * 0.05, side * 0.05);
-    drawText(painter, QRectF(rect.left(), c.y() + r * 0.72, rect.width(), side * 0.2),
+    const qreal valueTop = labelTop + labelHeight;
+    drawText(painter, QRectF(face.left(), valueTop, side, face.bottom() - valueTop),
              valueText(look, 1), qRound(side * 0.13), true,
              alarm && look.gaugeHasValue ? ui::SymbolColors::closed() : ink);
 }

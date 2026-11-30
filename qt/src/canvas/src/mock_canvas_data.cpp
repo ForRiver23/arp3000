@@ -8,6 +8,7 @@
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/measure_color.h"
 #include "arp/canvas/table_style.h"
+#include "arp/ui/symbol_colors.h"
 
 #include <QDateTime>
 #include <QHash>
@@ -122,9 +123,9 @@ struct SampleMeasure {
 };
 
 const SampleMeasure kMainXfmrMeasures[] = {
-    {"油面温度 1", "℃"},
-    {"油面温度 2", "℃"},
-    {"绕组温度", "℃"},
+    {"油面温度 1", "°C"},
+    {"油面温度 2", "°C"},
+    {"绕组温度", "°C"},
     {"档位", ""},
 };
 const SampleMeasure kLineVoltageMeasures[] = {
@@ -760,24 +761,595 @@ void placeMeasures(SampleBuilder *b, const char *hostKey, qreal x, qreal y, int 
     }
 }
 
+/* 总览画面的一张信号表格：rows 是 (信号号, 名称, 单位)。 */
+void fillTable(CanvasElement *e, qint64 graId, const QList<TableRow> &rows)
+{
+    e->table = defaultTableStyle(graId);
+    e->table.rowCount = rows.size();
+    e->table.rows = rows;
+    e->table.fontPixelSize = 14;
+}
+
+TableRow tableRow(qint64 signalId, const QString &name, const QString &unit = QString())
+{
+    TableRow row;
+    row.signalId = signalId;
+    row.name = name;
+    row.unit = unit;
+    return row;
+}
+
+/* 总览、监视画面的一个单元：图元摆在 (x, y) 起、w × h 的框里，名称写在 labelY 那一行、与框左对齐
+ * （labelY 为负时写在框上方 30 处；一排高矮不一的元件给同一个 labelY，名称排成一行）。返回图元。
+ * 图元按缺省尺寸的中心缩放（element_geometry.cpp），存的 x、y 是缺省尺寸框的左上角，所以要从画面上
+ * 的框倒推；表格、曲线和统计图按画面宽高画，不缩放，两者相同。缩放要等比（宽高同倍），字不变形。 */
+CanvasElement *placeAt(SampleBuilder *b, const QString &key, sym::SymbolKind kind,
+                       const QString &label, qreal x, qreal y, qreal w, qreal h,
+                       qreal labelY = -1.0)
+{
+    b->place(key, kind, label, 0);
+    CanvasElement *e = b->element(key);
+    const bool framed = kind == sym::SymbolKindTelemetryTable ||
+                        kind == sym::SymbolKindDigitalTable ||
+                        kind == sym::SymbolKindHistCurve ||
+                        kind == sym::SymbolKindRealtimeCurve || kind == sym::SymbolKindStatChart;
+    const QSizeF base = framed ? QSizeF(w, h) : sym::SymbolKindTable::info(kind).size;
+    const qreal shiftX = (w - base.width()) / 2.0;
+    const qreal shiftY = (h - base.height()) / 2.0;
+    e->x = x + shiftX;
+    e->y = y + shiftY;
+    e->width = w;
+    e->height = h;
+    e->nameLabel.placed = true;
+    e->nameLabel.dx = -shiftX;
+    e->nameLabel.dy = (labelY >= 0.0 ? labelY - y : -30.0) - shiftY;
+    return e;
+}
+
+/* 缺省尺寸按 scale 等比放大后的框。 */
+QSizeF scaledSize(sym::SymbolKind kind, qreal scale)
+{
+    const QSizeF base = sym::SymbolKindTable::info(kind).size;
+    return QSizeF(base.width() * scale, base.height() * scale);
+}
+
+CanvasElement *placeScaled(SampleBuilder *b, const QString &key, sym::SymbolKind kind,
+                           const QString &label, qreal x, qreal y, qreal scale,
+                           qreal labelY = -1.0)
+{
+    const QSizeF size = scaledSize(kind, scale);
+    return placeAt(b, key, kind, label, x, y, size.width(), size.height(), labelY);
+}
+
+/* 画面标题：顶部居中，20 磅粗体。 */
+void placeTitle(SampleBuilder *b, const QString &text)
+{
+    CanvasElement *title =
+        b->shape(QStringLiteral("TITLE"), "text", text, 660.0, 6.0, 600.0, 40.0);
+    title->style.fontPointSize = 20;
+    title->style.bold = true;
+    title->style.textAlign = int(Qt::AlignCenter);
+}
+
+/* 三张示例画面顶部右侧同一排跳转按钮（主接线图、运行总览、新能源与站控），点哪个就切到哪张；
+ * 当前画面那个按钮铺 SymbolColors::navCurrent 的底，一眼看出在哪张（2026-11-30 实机「元件未完整
+ * 展示」时把各画面零散的跳转按钮统一成这一排）。 */
+void placeNavigation(SampleBuilder *b, qint64 currentPicId)
+{
+    struct NavButton {
+        qint64 picId;
+        const char *key;
+        const char *text;
+    };
+    const NavButton buttons[] = {
+        {MockCanvasData::kMainPictureId, "NAV_MAIN", "主接线图"},
+        {MockCanvasData::kOverviewPictureId, "NAV_OVERVIEW", "运行总览"},
+        {MockCanvasData::kMonitorPictureId, "NAV_MONITOR", "新能源与站控"},
+    };
+    const int count = int(sizeof(buttons) / sizeof(buttons[0]));
+    const qreal width = 136.0;
+    const qreal gap = 8.0;
+    qreal x = 1888.0 - count * width - (count - 1) * gap;
+    for (int i = 0; i < count; ++i) {
+        CanvasElement *button = b->shape(QString::fromLatin1(buttons[i].key), "button",
+                                         canvasTr(buttons[i].text), x, 10.0, width, 32.0);
+        button->style.linkType = 1;
+        button->style.targetPicId = buttons[i].picId;
+        button->style.fontPointSize = 12;
+        if (buttons[i].picId == currentPicId) {
+            button->style.filled = true;
+            button->style.fillColor = arp::ui::SymbolColors::navCurrent();
+        }
+        x += width + gap;
+    }
+}
+
+/* 一个遥测监视元件关联到样例点表里 host 那组的第 item 项。 */
+void bindMeasure(SampleBuilder *b, const QString &key, const char *hostKey, int item,
+                 const QString &name)
+{
+    const SampleDevice *host = findDevice(QString::fromLatin1(hostKey));
+    b->bind(key, PointTableKind::RtAnalog, firstYcOf(hostKey) + item, name,
+            host != 0 ? host->equipId : 0);
+}
+
+/* 一张曲线或统计图的配置：标题、纵轴、各条曲线关联的遥测（信号号）。 */
+void fillChart(CanvasElement *e, sym::SymbolKind kind, const QString &title, double yMax,
+               const QList<qint64> &ids, const QStringList &names)
+{
+    ChartStyle style = defaultChartStyle(kind);
+    style.title = title;
+    style.yMin = 0.0;
+    style.yMax = yMax;
+    style.yTick = yMax / 5.0;
+    resizeCurves(&style, ids.size());
+    for (int i = 0; i < ids.size(); ++i) {
+        style.curves[i].signalId = ids.at(i);
+        style.curves[i].signalName = names.at(i);
+        style.curves[i].name = names.at(i);
+    }
+    // 曲线自己有标题，名称不再另写。
+    e->nameLabel.hidden = true;
+    if (kind == sym::SymbolKindRealtimeCurve) {
+        e->chart.kind = ChartElementKind::RealtimeCurve;
+    } else if (kind == sym::SymbolKindStatChart) {
+        e->chart.kind = ChartElementKind::StatisticChart;
+    } else {
+        e->chart.kind = ChartElementKind::HistoryCurve;
+    }
+    e->chart.analogSignalId = ids.isEmpty() ? 0 : ids.first();
+    e->chart.style = style;
+}
+
+/* 总览左列、中列：主要运行遥测表、关键开关位置表。信号号见 sampleAnalogRows、sampleDigitalRows
+ * 的次序。温度单位写 °C（U+00B0 加 C）：℃（U+2103）有的 Linux 字体里没有字形，画成空白
+ * （2026-11-30 Debian 13 实机）。 */
+void placeOverviewTables(SampleBuilder *b)
+{
+    const QString celsius = QString::fromUtf8("°C");
+    QList<TableRow> analog;
+    analog << tableRow(firstYcOf("PT110") + 3, canvasTr("110kV 线路 Uab"), QStringLiteral("kV"))
+           << tableRow(firstYcOf("844") + 0, canvasTr("844 Ia"), QStringLiteral("A"))
+           << tableRow(firstYcOf("844") + 1, canvasTr("844 P"), QStringLiteral("MW"))
+           << tableRow(firstYcOf("844") + 2, canvasTr("844 Q"), QStringLiteral("Mvar"))
+           << tableRow(firstYcOf("844") + 3, canvasTr("844 COS"))
+           << tableRow(firstYcOf("MAIN1") + 0, canvasTr("#1 主变 油温1"), celsius)
+           << tableRow(firstYcOf("MAIN1") + 2, canvasTr("#1 主变 绕温"), celsius)
+           << tableRow(firstYcOf("MAIN1") + 3, canvasTr("#1 主变 档位"))
+           << tableRow(firstYcOf("PT35") + 3, canvasTr("35kV I 母 Uab"), QStringLiteral("kV"))
+           << tableRow(firstYcOf("PT35") + 4, canvasTr("35kV I 母 Fr"), QStringLiteral("Hz"))
+           << tableRow(firstYcOf("501") + 1, canvasTr("501 P"), QStringLiteral("MW"));
+    for (int i = 0; i < kCollectorBayCount; ++i) {
+        analog << tableRow(firstYcOf(kCollectorBays[i].breakerKey) + 1,
+                           canvasTr("#%1 光伏集电线 P").arg(i + 1), QStringLiteral("MW"));
+    }
+    analog << tableRow(firstYcOf("SVG1") + 2, canvasTr("#1 SVG Q"), QStringLiteral("Mvar"))
+           << tableRow(firstYcOf("TR1") + 1, canvasTr("#1 接地站用变 P"), QStringLiteral("MW"));
+    CanvasElement *analogTable =
+        placeAt(b, QStringLiteral("TABLE_YC"), sym::SymbolKindTelemetryTable,
+                canvasTr("主要运行遥测"), 40.0, 72.0, 440.0, 24.0 * (analog.size() + 1));
+    fillTable(analogTable, sym::SymbolKindTelemetryTable, analog);
+
+    QList<TableRow> digital;
+    digital << tableRow(1, canvasTr("全站事故总")) << tableRow(3, canvasTr("8442 位置"))
+            << tableRow(4, canvasTr("844 位置")) << tableRow(6, canvasTr("8441 位置"))
+            << tableRow(9, canvasTr("501 位置")) << tableRow(10, canvasTr("503 位置"))
+            << tableRow(12, canvasTr("505 位置")) << tableRow(14, canvasTr("507 位置"))
+            << tableRow(16, canvasTr("509 位置")) << tableRow(18, canvasTr("511 位置"))
+            << tableRow(20, canvasTr("513 位置")) << tableRow(26, canvasTr("515 位置"))
+            << tableRow(28, canvasTr("5150 检修挂牌"));
+    CanvasElement *digitalTable =
+        placeAt(b, QStringLiteral("TABLE_YX"), sym::SymbolKindDigitalTable,
+                canvasTr("关键开关位置"), 520.0, 72.0, 360.0, 24.0 * (digital.size() + 1));
+    fillTable(digitalTable, sym::SymbolKindDigitalTable, digital);
+}
+
+/* 总览中列下：844、501 的遥控按钮（按关联遥信显示实际合分）和 #1 主变档位设定的遥调。
+ * 遥控号见 sampleControlRows 的次序（844 为 1、501 为 2），遥设只有 1 号。 */
+void placeOverviewControls(SampleBuilder *b)
+{
+    const qreal scale = 1.5;
+    const qreal y = 476.0;
+    const qreal labelY = 446.0;
+    placeScaled(b, QStringLiteral("YK_844"), sym::SymbolKindRemoteControl, canvasTr("844 遥控"),
+                520.0, y, scale, labelY);
+    const SampleDevice *breaker = findDevice(QStringLiteral("844"));
+    b->bind(QStringLiteral("YK_844"), PointTableKind::RtControl, 1, canvasTr("844 遥控"),
+            breaker != 0 ? breaker->equipId : 0);
+    placeScaled(b, QStringLiteral("YK_501"), sym::SymbolKindRemoteControl, canvasTr("501 遥控"),
+                646.0, y, scale, labelY);
+    const SampleDevice *incoming = findDevice(QStringLiteral("501"));
+    b->bind(QStringLiteral("YK_501"), PointTableKind::RtControl, 2, canvasTr("501 遥控"),
+            incoming != 0 ? incoming->equipId : 0);
+    CanvasElement *setpoint = placeScaled(b, QStringLiteral("YS_TAP"), sym::SymbolKindSetpoint,
+                                          canvasTr("档位设定"), 772.0, y, scale, labelY);
+    setpoint->style.valueFormat = QStringLiteral("##");
+    const SampleDevice *xfmr = findDevice(QStringLiteral("MAIN1"));
+    b->bind(QStringLiteral("YS_TAP"), PointTableKind::ArpSet, 1, canvasTr("#1 主变 档位设定"),
+            xfmr != 0 ? xfmr->equipId : 0);
+}
+
+/* 总览右列：光伏出力（844 P，量程 50 MW）、主变档位、35 kV 母线电压表盘；下面一行潮流方向和三块
+ * 遥测数码管（频率、油温、功率因数）。 */
+void placeOverviewGauges(SampleBuilder *b)
+{
+    CanvasElement *pv = placeAt(b, QStringLiteral("PV_OUT"), sym::SymbolKindPvOutput,
+                                canvasTr("全站光伏出力"), 940.0, 100.0, 320.0, 200.0);
+    pv->fullScale = 50.0;
+    pv->style.valueFormat = QStringLiteral("##.##");
+    bindMeasure(b, QStringLiteral("PV_OUT"), "844", 1, canvasTr("844 P"));
+    CanvasElement *tap = placeAt(b, QStringLiteral("TAP"), sym::SymbolKindTapChanger,
+                                 canvasTr("#1 主变档位"), 1320.0, 100.0, 224.0, 168.0);
+    tap->fullScale = 17.0;
+    tap->style.valueFormat = QStringLiteral("##");
+    bindMeasure(b, QStringLiteral("TAP"), "MAIN1", 3, canvasTr("#1 主变 档位"));
+    CanvasElement *dial = placeAt(b, QStringLiteral("DIAL"), sym::SymbolKindDialGauge,
+                                  canvasTr("35kV I 母 Uab"), 1620.0, 100.0, 220.0, 220.0);
+    dial->fullScale = 40.0;
+    dial->style.valueFormat = QStringLiteral("##.##");
+    bindMeasure(b, QStringLiteral("DIAL"), "PT35", 3, canvasTr("35kV 母线 PT Uab"));
+
+    const qreal labelY = 360.0;
+    CanvasElement *flow = placeAt(b, QStringLiteral("FLOW"), sym::SymbolKindPowerFlow,
+                                  canvasTr("844 送出潮流"), 940.0, 392.0, 224.0, 84.0, labelY);
+    flow->fullScale = 50.0;
+    flow->style.valueFormat = QStringLiteral("##.##");
+    bindMeasure(b, QStringLiteral("FLOW"), "844", 1, canvasTr("844 P"));
+    struct Led {
+        const char *key;
+        const char *host;
+        int item;
+        const char *name;
+        const char *format;
+    };
+    const Led leds[] = {
+        {"LED_FR", "PT35", 4, "35kV I 母 频率", "##.##"},
+        {"LED_OIL", "MAIN1", 0, "#1 主变 油温1", "##.#"},
+        {"LED_COS", "844", 3, "844 功率因数", "#.###"},
+    };
+    for (int i = 0; i < 3; ++i) {
+        const QString key = QString::fromLatin1(leds[i].key);
+        CanvasElement *led =
+            placeScaled(b, key, sym::SymbolKindAnalogDisplay, canvasTr(leds[i].name),
+                        1240.0 + i * 220.0, 396.0, 1.875, labelY);
+        led->style.valueFormat = QString::fromLatin1(leds[i].format);
+        bindMeasure(b, key, leds[i].host, leds[i].item, canvasTr(leds[i].name));
+    }
+}
+
+/* 总览下排：光伏集电线和 SVG 的模拟量棒图（量程 10 MW / 10 Mvar），实时曲线、今日历史曲线。 */
+void placeOverviewTrends(SampleBuilder *b)
+{
+    const qreal scale = 1.6;
+    const qreal pitch = 140.0;
+    const QSizeF bar = scaledSize(sym::SymbolKindBarGauge, scale);
+    for (int i = 0; i < kCollectorBayCount + 1; ++i) {
+        const bool svg = i == kCollectorBayCount;
+        const QString key = QString::fromLatin1("BAR_%1").arg(i + 1);
+        const QString name = svg ? canvasTr("#1 SVG Q") : canvasTr("#%1 集电线 P").arg(i + 1);
+        const qreal x = 40.0 + pitch / 2.0 + i * pitch - bar.width() / 2.0;
+        CanvasElement *gauge =
+            placeScaled(b, key, sym::SymbolKindBarGauge, name, x, 640.0, scale, 600.0);
+        gauge->fullScale = 10.0;
+        gauge->style.valueFormat = QStringLiteral("##.##");
+        if (svg) {
+            bindMeasure(b, key, "SVG1", 2, name);
+        } else {
+            bindMeasure(b, key, kCollectorBays[i].breakerKey, 1, name);
+        }
+    }
+
+    CanvasElement *live = placeAt(b, QStringLiteral("CURVE_RT"), sym::SymbolKindRealtimeCurve,
+                                  canvasTr("实时功率"), 940.0, 600.0, 460.0, 360.0);
+    fillChart(live, sym::SymbolKindRealtimeCurve, canvasTr("实时功率（近 60 分钟）"), 50.0,
+              QList<qint64>() << firstYcOf("844") + 1 << firstYcOf("501") + 1
+                              << firstYcOf("844") + 2,
+              QStringList() << canvasTr("844 P") << canvasTr("501 P") << canvasTr("844 Q"));
+    CanvasElement *day = placeAt(b, QStringLiteral("CURVE"), sym::SymbolKindHistCurve,
+                                 canvasTr("今日出力与母线电压"), 1420.0, 600.0, 460.0, 360.0);
+    fillChart(day, sym::SymbolKindHistCurve, canvasTr("今日出力与母线电压"), 60.0,
+              QList<qint64>() << firstYcOf("844") + 1 << firstYcOf("503") + 1
+                              << firstYcOf("PT35") + 3,
+              QStringList() << canvasTr("844 P") << canvasTr("503 P") << canvasTr("35kV Uab"));
+}
+
+/* 第 2 张画面「全站运行监视总览」的版面（sld-style 第 9 节）：三列两排对齐。
+ *  - 上排左列主要运行遥测表，中列关键开关位置表和遥控、遥调，右列光伏出力、主变档位、母线电压
+ *    表盘，下面一行潮流方向和三块遥测数码管；
+ *  - 下排左边六根模拟量棒图（#1～#5 集电线 P、#1 SVG Q），右边实时曲线和今日历史曲线。
+ * 全部关联样例点表（fillSamplePointTables）里已有的点。 */
+void fillOverview(SampleBuilder *b)
+{
+    placeTitle(b, canvasTr("全站运行监视总览"));
+    placeNavigation(b, MockCanvasData::kOverviewPictureId);
+    placeOverviewTables(b);
+    placeOverviewControls(b);
+    placeOverviewGauges(b);
+    placeOverviewTrends(b);
+}
+
+/* 第 3 张画面另加的测试点（MockCanvasData::fillMonitorPointTables）：站级，不挂间隔、设备和装置
+ * （同全站事故总）。遥测接在样例点表的遥测之后编号，遥信接在样例遥信之后编号；名称、单位、初值只在
+ * 这两张表里写，第 3 张画面按名称找信号号。 */
+struct MonitorAnalog {
+    const char *name;
+    const char *unit;
+    double value;
+};
+
+const MonitorAnalog kMonitorAnalogs[] = {
+    {"#1 储能 SOC", "%", 65.0},
+    {"#1 储能 充放电功率", "MW", -0.8},
+    {"#1 风机 有功", "MW", 1.8},
+    {"测风塔 风向", "°", 225.0},
+    {"测风塔 风速", "m/s", 5.6},
+    {"光伏区 辐照度", "W/m²", 820.0},
+};
+const int kMonitorAnalogCount = int(sizeof(kMonitorAnalogs) / sizeof(kMonitorAnalogs[0]));
+
+struct MonitorDigital {
+    const char *name;
+    int value;
+};
+
+const MonitorDigital kMonitorDigitals[] = {
+    {"远方/就地", 1},
+    {"五防闭锁", 1},
+    {"AVC 投入", 1},
+    {"#1 主变 差动保护软压板", 1},
+    {"844 重合闸软压板", 0},
+    {"#1 主变 跳闸出口硬压板", 1},
+    {"844 跳闸出口硬压板", 1},
+    {"#1 监控主机 A网", 1},
+    {"#1 监控主机 B网", 1},
+    {"站控层交换机 A网", 1},
+    {"站控层交换机 B网", 0},
+    {"844 测控装置 A网", 1},
+    {"844 测控装置 B网", 1},
+    {"#1 主变 轻瓦斯告警", 0},
+    {"#1 主变 油温高告警", 0},
+    {"35kV I 母 接地告警", 1},
+    {"844 保护动作", 0},
+};
+const int kMonitorDigitalCount = int(sizeof(kMonitorDigitals) / sizeof(kMonitorDigitals[0]));
+
+/* 测试点的头一个信号号：样例点表的遥测、遥信各自之后。 */
+qint64 monitorFirstYc()
+{
+    qint64 count = 0;
+    for (int g = 0; g < kMeasureGroupCount; ++g) {
+        count += kMeasureGroups[g].count;
+    }
+    return count + 1;
+}
+
+qint64 monitorFirstYx()
+{
+    return sampleDigitalRows().size() + 1;
+}
+
+/* 测试点的信号号：按名称在上面两张表里找。 */
+qint64 monitorYc(const char *name)
+{
+    for (int i = 0; i < kMonitorAnalogCount; ++i) {
+        if (qstrcmp(kMonitorAnalogs[i].name, name) == 0) {
+            return monitorFirstYc() + i;
+        }
+    }
+    return 0;
+}
+
+qint64 monitorYx(const char *name)
+{
+    for (int i = 0; i < kMonitorDigitalCount; ++i) {
+        if (qstrcmp(kMonitorDigitals[i].name, name) == 0) {
+            return monitorFirstYx() + i;
+        }
+    }
+    return 0;
+}
+
+QList<RtAnalogRow> monitorAnalogRows()
+{
+    QList<RtAnalogRow> rows;
+    const qint64 first = monitorFirstYc();
+    for (int i = 0; i < kMonitorAnalogCount; ++i) {
+        RtAnalogRow row;
+        row.YCSIGNALID = first + i;
+        row.YCSIGNALNAME = canvasTr(kMonitorAnalogs[i].name);
+        row.SITEID = kSiteId;
+        row.POINTID = row.YCSIGNALID;
+        row.valueUnitName = QString::fromUtf8(kMonitorAnalogs[i].unit);
+        row.REALVALUE = kMonitorAnalogs[i].value;
+        rows.append(row);
+    }
+    return rows;
+}
+
+QList<RtDigitalRow> monitorDigitalRows()
+{
+    QList<RtDigitalRow> rows;
+    const qint64 first = monitorFirstYx();
+    for (int i = 0; i < kMonitorDigitalCount; ++i) {
+        RtDigitalRow row;
+        row.YXSIGNALID = first + i;
+        row.YXSIGNALNAME = canvasTr(kMonitorDigitals[i].name);
+        row.SITEID = kSiteId;
+        row.POINTID = row.YXSIGNALID;
+        row.REALVALUE = kMonitorDigitals[i].value;
+        rows.append(row);
+    }
+    return rows;
+}
+
+void bindMonitorYc(SampleBuilder *b, const QString &key, const char *name)
+{
+    b->bind(key, PointTableKind::RtAnalog, monitorYc(name), canvasTr(name), 0);
+}
+
+void bindMonitorYx(SampleBuilder *b, const QString &key, const char *name)
+{
+    b->bind(key, PointTableKind::RtDigital, monitorYx(name), canvasTr(name), 0);
+}
+
+/* 监视画面上排：储能 SOC（带充放电功率）、风机出力（量程 3 MW）、风向（带风速）、日照（量程
+ * 1200 W/m²），右边今日逐时出力统计图（844 P、503 P 的小时平均值）。 */
+void placeMonitorNewEnergy(SampleBuilder *b)
+{
+    const qreal scale = 1.6;
+    const qreal y = 112.0;
+    const qreal labelY = 76.0;
+    CanvasElement *soc = placeScaled(b, QStringLiteral("NE_SOC"), sym::SymbolKindStorageSoc,
+                                     canvasTr("#1 储能"), 40.0, y, scale, labelY);
+    soc->style.valueFormat = QStringLiteral("##.#");
+    soc->auxYcId = monitorYc("#1 储能 充放电功率");
+    bindMonitorYc(b, QStringLiteral("NE_SOC"), "#1 储能 SOC");
+    CanvasElement *wind = placeScaled(b, QStringLiteral("NE_WIND"), sym::SymbolKindWindOutput,
+                                      canvasTr("#1 风机出力"), 253.0, y, scale, labelY);
+    wind->fullScale = 3.0;
+    wind->style.valueFormat = QStringLiteral("##.##");
+    bindMonitorYc(b, QStringLiteral("NE_WIND"), "#1 风机 有功");
+    CanvasElement *direction =
+        placeScaled(b, QStringLiteral("NE_DIR"), sym::SymbolKindWindDirection,
+                    canvasTr("测风塔"), 498.0, y, scale, labelY);
+    // 风向、风速同一个显示格式：一位小数（风速 5.6 m/s 不能写成 6）。
+    direction->style.valueFormat = QStringLiteral("###.#");
+    direction->auxYcId = monitorYc("测风塔 风速");
+    bindMonitorYc(b, QStringLiteral("NE_DIR"), "测风塔 风向");
+    CanvasElement *sun = placeScaled(b, QStringLiteral("NE_SUN"), sym::SymbolKindIrradiance,
+                                     canvasTr("光伏区日照"), 759.0, y, scale, labelY);
+    sun->fullScale = 1200.0;
+    sun->style.valueFormat = QStringLiteral("####");
+    bindMonitorYc(b, QStringLiteral("NE_SUN"), "光伏区 辐照度");
+
+    CanvasElement *stat = placeAt(b, QStringLiteral("STAT"), sym::SymbolKindStatChart,
+                                  canvasTr("今日逐时出力"), 1040.0, 76.0, 840.0, 364.0);
+    fillChart(stat, sym::SymbolKindStatChart, canvasTr("今日逐时出力统计"), 50.0,
+              QList<qint64>() << firstYcOf("844") + 1 << firstYcOf("503") + 1,
+              QStringList() << canvasTr("844 P") << canvasTr("503 P"));
+    for (int i = 0; i < stat->chart.style.curves.size(); ++i) {
+        stat->chart.style.curves[i].valueType = 1;
+    }
+    stat->chart.style.xTick = 2.0;
+}
+
+/* 监视画面中排：站控双网（监控主机、站控层交换机、844 测控装置，各接 A、B 网两个遥信），右边
+ * 六块光字牌（全站事故总、5150 检修挂牌、#1 主变轻瓦斯、油温高、35 kV 母线接地、844 保护动作）。 */
+void placeMonitorNetwork(SampleBuilder *b)
+{
+    struct Net {
+        const char *key;
+        sym::SymbolKind kind;
+        const char *name;
+        const char *netA;
+        const char *netB;
+    };
+    const Net nets[] = {
+        {"NET_HOST", sym::SymbolKindDualNetComputer, "#1 监控主机", "#1 监控主机 A网",
+         "#1 监控主机 B网"},
+        {"NET_SWITCH", sym::SymbolKindDualNetSwitch, "站控层交换机", "站控层交换机 A网",
+         "站控层交换机 B网"},
+        {"NET_UNIT", sym::SymbolKindDualNetDevice, "844 测控装置", "844 测控装置 A网",
+         "844 测控装置 B网"},
+    };
+    for (int i = 0; i < 3; ++i) {
+        CanvasElement *e =
+            placeScaled(b, QString::fromLatin1(nets[i].key), nets[i].kind,
+                        canvasTr(nets[i].name), 40.0 + i * 350.0, 530.0, 1.3, 496.0);
+        e->netAYxId = monitorYx(nets[i].netA);
+        e->netBYxId = monitorYx(nets[i].netB);
+    }
+
+    CanvasElement *heading = b->shape(QStringLiteral("ANN_TITLE"), "text",
+                                      canvasTr("全站光字牌"), 1040.0, 492.0, 200.0, 24.0);
+    heading->style.fontPointSize = 12;
+    struct Tile {
+        qint64 signalId;
+        const char *name;
+    };
+    const Tile tiles[] = {
+        {1, "全站事故总"},
+        {28, "5150 检修挂牌"},
+        {monitorYx("#1 主变 轻瓦斯告警"), "#1 主变 轻瓦斯告警"},
+        {monitorYx("#1 主变 油温高告警"), "#1 主变 油温高告警"},
+        {monitorYx("35kV I 母 接地告警"), "35kV I 母 接地告警"},
+        {monitorYx("844 保护动作"), "844 保护动作"},
+    };
+    const qreal scale = 2.6;
+    const QSizeF tile = scaledSize(sym::SymbolKindAnnunciatorPanel, scale);
+    const qreal gap = (840.0 - tile.width() * 3.0) / 2.0;
+    for (int i = 0; i < 6; ++i) {
+        const QString key = QString::fromLatin1("ANN_%1").arg(i + 1);
+        const qreal x = 1040.0 + (i % 3) * (tile.width() + gap);
+        const qreal y = 528.0 + (i / 3) * (tile.height() + 18.0);
+        CanvasElement *e = placeScaled(b, key, sym::SymbolKindAnnunciatorPanel,
+                                       canvasTr(tiles[i].name), x, y, scale);
+        // 光字牌的字写在牌面里、居中（name_label_item.cpp），不存标注偏移。
+        e->nameLabel = NameLabel();
+        b->bind(key, PointTableKind::RtDigital, tiles[i].signalId, canvasTr(tiles[i].name), 0);
+    }
+}
+
+/* 监视画面下排：系统时间、网络状态、远方就地、AVC 投入退出、五防闭锁、两块软压板、两块硬压板，
+ * 名称排在同一行，元件按同一条横中线对齐。 */
+void placeMonitorStatus(SampleBuilder *b)
+{
+    struct Status {
+        const char *key;
+        sym::SymbolKind kind;
+        const char *name;
+        const char *point;  // 空串表示不关联遥信（时间取系统时钟，网络状态绑节点状态）。
+        qreal x;
+    };
+    const Status items[] = {
+        {"ST_CLOCK", sym::SymbolKindClock, "系统时间", "", 40.0},
+        {"ST_NET", sym::SymbolKindNetStatus, "站控网络", "", 370.0},
+        {"ST_REMOTE", sym::SymbolKindRemoteLocal, "远方/就地", "远方/就地", 560.0},
+        {"ST_AVC", sym::SymbolKindInOut, "AVC 投入", "AVC 投入", 780.0},
+        {"ST_LOCK", sym::SymbolKindInterlock, "五防闭锁", "五防闭锁", 960.0},
+        {"ST_SOFT1", sym::SymbolKindSoftStrap, "#1 主变差动软压板", "#1 主变 差动保护软压板",
+         1100.0},
+        {"ST_SOFT2", sym::SymbolKindSoftStrap, "844 重合闸软压板", "844 重合闸软压板", 1290.0},
+        {"ST_HARD1", sym::SymbolKindHardStrap, "#1 主变跳闸硬压板", "#1 主变 跳闸出口硬压板",
+         1480.0},
+        {"ST_HARD2", sym::SymbolKindHardStrap, "844 跳闸硬压板", "844 跳闸出口硬压板", 1690.0},
+    };
+    const qreal scale = 1.5;
+    const qreal middle = 846.0;
+    const int count = int(sizeof(items) / sizeof(items[0]));
+    for (int i = 0; i < count; ++i) {
+        const QString key = QString::fromLatin1(items[i].key);
+        const QSizeF size = scaledSize(items[i].kind, scale);
+        placeScaled(b, key, items[i].kind, canvasTr(items[i].name), items[i].x,
+                    middle - size.height() / 2.0, scale, 770.0);
+        if (items[i].point[0] != '\0') {
+            bindMonitorYx(b, key, items[i].point);
+        }
+    }
+}
+
+/* 第 3 张画面「新能源与站控监视」的版面（sld-style 第 9 节）：上排新能源动态元件和统计图，中排站控
+ * 双网和光字牌，下排运行状态与压板。新能源、双网、运行状态、压板和四块光字牌关联
+ * fillMonitorPointTables 的测试点，统计图和另两块光字牌关联样例点表里已有的点。 */
+void fillMonitor(SampleBuilder *b)
+{
+    placeTitle(b, canvasTr("新能源与站控监视"));
+    placeNavigation(b, MockCanvasData::kMonitorPictureId);
+    placeMonitorNewEnergy(b);
+    placeMonitorNetwork(b);
+    placeMonitorStatus(b);
+}
+
 /* 主接线图上的站控元素（sld-style 第 2、7、8、9 节）：
- *  - 顶部居中标题条「示例光伏电站」，右侧「全站监视总览」跳转按钮（画面 2）；左上角全站事故总信号灯；
+ *  - 顶部居中标题条「测试站」，右侧三张画面的跳转按钮（placeNavigation）；左上角全站事故总信号灯；
  *  - 110 kV 线路名，线路 PT 的 Ua/Ub/Uc/Uab，844 的 Ia/P/Q/COS，#1 主变的油温、绕温和主变档位图元，
  *    501 的 Ia/P/Q/COS，都排在 110 kV 链右侧一列；
  *  - 35 kV 母线下方各间隔（503～511、#1 SVG、#1 接地站用变）的 Ia/P/Q/COS 对齐间隔中线，
  *    35 kV 母线 PT 的 Ua/Ub/Uc/Uab/Fr 在它下面。 */
 void placeStationDisplays(SampleBuilder *b)
 {
-    CanvasElement *title = b->shape(QStringLiteral("TITLE"), "text", canvasTr("测试站"), 760.0,
-                                    6.0, 400.0, 40.0);
-    title->style.fontPointSize = 20;
-    title->style.bold = true;
-    title->style.textAlign = int(Qt::AlignCenter);
-    CanvasElement *jump = b->shape(QStringLiteral("JUMP_OVERVIEW"), "button", canvasTr("全站监视总览"),
-                                   1720.0, 10.0, 168.0, 32.0);
-    jump->style.linkType = 1;
-    jump->style.targetPicId = MockCanvasData::kOverviewPictureId;
-    jump->style.fontPointSize = 12;
+    placeTitle(b, canvasTr("测试站"));
+    placeNavigation(b, MockCanvasData::kMainPictureId);
     b->place(QStringLiteral("ACCIDENT"), sym::SymbolKindSignalLamp, canvasTr("全站事故总"), 0);
     CanvasElement *lamp = b->element(QStringLiteral("ACCIDENT"));
     lamp->x = 32.0;
@@ -812,152 +1384,6 @@ void placeStationDisplays(SampleBuilder *b)
     // 母线 PT 的五项从 PT 中线起往右写，和左边 51330 的编号隔开。
     placeMeasures(b, "PT35", sampleBayCenterX(6), 716.0);
     placeMeasures(b, "TR1", sampleBayCenterX(7) - kMeasureWidth / 2.0, 856.0);
-}
-
-/* 总览画面的一张信号表格：rows 是 (信号号, 名称, 单位)。 */
-void fillTable(CanvasElement *e, qint64 graId, const QList<TableRow> &rows)
-{
-    e->table = defaultTableStyle(graId);
-    e->table.rowCount = rows.size();
-    e->table.rows = rows;
-    e->table.fontPixelSize = 14;
-}
-
-TableRow tableRow(qint64 signalId, const QString &name, const QString &unit = QString())
-{
-    TableRow row;
-    row.signalId = signalId;
-    row.name = name;
-    row.unit = unit;
-    return row;
-}
-
-/* 总览画面的一张单元：图元摆在 (x, y) 起、w × h 的框里，名称写在框的左上方（不写在右边，免得
- * 压到右边相邻的元件），返回它。图元按缺省尺寸的中心缩放（element_geometry.cpp），存的 x、y 是
- * 缺省尺寸框的左上角，所以要从画面上的框倒推；表格和曲线按画面宽高画，不缩放，两者相同。 */
-CanvasElement *placeAt(SampleBuilder *b, const QString &key, sym::SymbolKind kind,
-                       const QString &label, qreal x, qreal y, qreal w, qreal h)
-{
-    b->place(key, kind, label, 0);
-    CanvasElement *e = b->element(key);
-    const bool framed = kind == sym::SymbolKindTelemetryTable ||
-                        kind == sym::SymbolKindDigitalTable || kind == sym::SymbolKindHistCurve;
-    const QSizeF base = framed ? QSizeF(w, h) : sym::SymbolKindTable::info(kind).size;
-    const qreal shiftX = (w - base.width()) / 2.0;
-    const qreal shiftY = (h - base.height()) / 2.0;
-    e->x = x + shiftX;
-    e->y = y + shiftY;
-    e->width = w;
-    e->height = h;
-    e->nameLabel.placed = true;
-    e->nameLabel.dx = -shiftX;
-    e->nameLabel.dy = -shiftY - 30.0;
-    return e;
-}
-
-void fillOverview(SampleBuilder *b)
-{
-    CanvasElement *title = b->shape(QStringLiteral("TITLE"), "text", canvasTr("全站运行监视总览"),
-                                    660.0, 6.0, 600.0, 40.0);
-    title->style.fontPointSize = 20;
-    title->style.bold = true;
-    title->style.textAlign = int(Qt::AlignCenter);
-    CanvasElement *back = b->shape(QStringLiteral("JUMP_MAIN"), "button", canvasTr("返回主接线图"),
-                                   1720.0, 10.0, 168.0, 32.0);
-    back->style.linkType = 1;
-    back->style.targetPicId = MockCanvasData::kMainPictureId;
-    back->style.fontPointSize = 12;
-
-    // 左：主要运行遥测（24 高一行）。信号号见 sampleAnalogRows 的次序。
-    QList<TableRow> analog;
-    analog << tableRow(firstYcOf("PT110") + 3, canvasTr("110kV 线路 Uab"), QStringLiteral("kV"))
-           << tableRow(firstYcOf("844") + 0, canvasTr("844 Ia"), QStringLiteral("A"))
-           << tableRow(firstYcOf("844") + 1, canvasTr("844 P"), QStringLiteral("MW"))
-           << tableRow(firstYcOf("844") + 2, canvasTr("844 Q"), QStringLiteral("Mvar"))
-           << tableRow(firstYcOf("844") + 3, canvasTr("844 COS"))
-           << tableRow(firstYcOf("MAIN1") + 0, canvasTr("#1 主变 油温1"), canvasTr("℃"))
-           << tableRow(firstYcOf("MAIN1") + 2, canvasTr("#1 主变 绕温"), canvasTr("℃"))
-           << tableRow(firstYcOf("MAIN1") + 3, canvasTr("#1 主变 档位"))
-           << tableRow(firstYcOf("PT35") + 3, canvasTr("35kV I 母 Uab"), QStringLiteral("kV"))
-           << tableRow(firstYcOf("PT35") + 4, canvasTr("35kV I 母 Fr"), QStringLiteral("Hz"))
-           << tableRow(firstYcOf("501") + 1, canvasTr("501 P"), QStringLiteral("MW"));
-    static const char *const collectors[] = {"503", "505", "507", "509", "511"};
-    for (int i = 0; i < 5; ++i) {
-        analog << tableRow(firstYcOf(collectors[i]) + 1,
-                           canvasTr("#%1 光伏集电线 P").arg(i + 1), QStringLiteral("MW"));
-    }
-    analog << tableRow(firstYcOf("SVG1") + 2, canvasTr("#1 SVG Q"), QStringLiteral("Mvar"))
-           << tableRow(firstYcOf("TR1") + 1, canvasTr("#1 接地站用变 P"), QStringLiteral("MW"));
-    CanvasElement *analogTable =
-        placeAt(b, QStringLiteral("TABLE_YC"), sym::SymbolKindTelemetryTable,
-                canvasTr("主要运行遥测"), 40.0, 72.0, 440.0, 24.0 * (analog.size() + 1));
-    fillTable(analogTable, sym::SymbolKindTelemetryTable, analog);
-
-    // 中：关键开关位置与全站事故总。遥信号见 sampleDigitalRows 的次序。
-    QList<TableRow> digital;
-    digital << tableRow(1, canvasTr("全站事故总")) << tableRow(3, canvasTr("8442 位置"))
-            << tableRow(4, canvasTr("844 位置")) << tableRow(6, canvasTr("8441 位置"))
-            << tableRow(9, canvasTr("501 位置")) << tableRow(10, canvasTr("503 位置"))
-            << tableRow(12, canvasTr("505 位置")) << tableRow(14, canvasTr("507 位置"))
-            << tableRow(16, canvasTr("509 位置")) << tableRow(18, canvasTr("511 位置"))
-            << tableRow(20, canvasTr("513 位置")) << tableRow(26, canvasTr("515 位置"))
-            << tableRow(28, canvasTr("5150 检修挂牌"));
-    CanvasElement *digitalTable =
-        placeAt(b, QStringLiteral("TABLE_YX"), sym::SymbolKindDigitalTable,
-                canvasTr("关键开关位置"), 520.0, 72.0, 360.0, 24.0 * (digital.size() + 1));
-    fillTable(digitalTable, sym::SymbolKindDigitalTable, digital);
-
-    // 右：光伏出力（844 P，量程 50 MW）、潮流方向、主变档位、35 kV 母线电压表盘。
-    const SampleDevice *breaker = findDevice(QStringLiteral("844"));
-    const qint64 breakerEquip = breaker != 0 ? breaker->equipId : 0;
-    CanvasElement *pv = placeAt(b, QStringLiteral("PV_OUT"), sym::SymbolKindPvOutput,
-                                canvasTr("全站光伏出力"), 940.0, 100.0, 320.0, 200.0);
-    pv->fullScale = 50.0;
-    pv->style.valueFormat = QStringLiteral("##.##");
-    b->bind(QStringLiteral("PV_OUT"), PointTableKind::RtAnalog, firstYcOf("844") + 1,
-            canvasTr("844 P"), breakerEquip);
-    CanvasElement *flow = placeAt(b, QStringLiteral("FLOW"), sym::SymbolKindPowerFlow,
-                                  canvasTr("844 送出潮流"), 940.0, 360.0, 224.0, 84.0);
-    flow->fullScale = 50.0;
-    flow->style.valueFormat = QStringLiteral("##.##");
-    b->bind(QStringLiteral("FLOW"), PointTableKind::RtAnalog, firstYcOf("844") + 1,
-            canvasTr("844 P"), breakerEquip);
-    const SampleDevice *xfmr = findDevice(QStringLiteral("MAIN1"));
-    CanvasElement *tap = placeAt(b, QStringLiteral("TAP"), sym::SymbolKindTapChanger,
-                                 canvasTr("#1 主变档位"), 1320.0, 100.0, 224.0, 168.0);
-    tap->fullScale = 17.0;
-    tap->style.valueFormat = QStringLiteral("##");
-    b->bind(QStringLiteral("TAP"), PointTableKind::RtAnalog, firstYcOf("MAIN1") + 3,
-            canvasTr("#1 主变 档位"), xfmr != 0 ? xfmr->equipId : 0);
-    const SampleDevice *pt = findDevice(QStringLiteral("PT35"));
-    CanvasElement *dial = placeAt(b, QStringLiteral("DIAL"), sym::SymbolKindDialGauge,
-                                  canvasTr("35kV I 母 Uab"), 1620.0, 100.0, 220.0, 220.0);
-    dial->fullScale = 40.0;
-    dial->style.valueFormat = QStringLiteral("##.##");
-    b->bind(QStringLiteral("DIAL"), PointTableKind::RtAnalog, firstYcOf("PT35") + 3,
-            canvasTr("35kV 母线 PT Uab"), pt != 0 ? pt->equipId : 0);
-
-    // 下：历史曲线（844 P、503 P、35 kV Uab），日曲线 0～24 时。
-    CanvasElement *curve = placeAt(b, QStringLiteral("CURVE"), sym::SymbolKindHistCurve,
-                                   canvasTr("今日出力与母线电压"), 940.0, 470.0, 940.0, 480.0);
-    ChartStyle style = defaultChartStyle(sym::SymbolKindHistCurve);
-    style.title = canvasTr("今日出力与母线电压");
-    style.yMin = 0.0;
-    style.yMax = 60.0;
-    style.yTick = 10.0;
-    resizeCurves(&style, 3);
-    const qint64 ids[] = {firstYcOf("844") + 1, firstYcOf("503") + 1, firstYcOf("PT35") + 3};
-    const QString names[] = {canvasTr("844 P"), canvasTr("503 P"), canvasTr("35kV Uab")};
-    for (int i = 0; i < 3; ++i) {
-        style.curves[i].signalId = ids[i];
-        style.curves[i].signalName = names[i];
-        style.curves[i].name = names[i];
-    }
-    // 曲线自己有标题，名称不再另写。
-    curve->nameLabel.hidden = true;
-    curve->chart.kind = ChartElementKind::HistoryCurve;
-    curve->chart.analogSignalId = ids[0];
-    curve->chart.style = style;
 }
 
 // 取某设备的位置遥信行。站级的全站事故总不挂设备，不会被匹配到。
@@ -1084,14 +1510,24 @@ QString MockCanvasData::overviewPictureFileName()
     return QString::fromLatin1("pv_station_overview.wir");
 }
 
-void MockCanvasData::fillSampleOverviewDocument(CanvasDocument *document)
+QString MockCanvasData::monitorPictureFileName()
+{
+    return QString::fromLatin1("pv_station_monitor.wir");
+}
+
+namespace {
+
+/* 总览、监视这类只有监视元件、没有接线的示例画面：1920 × 1000，sceneName 是画面名（SCENEFILEINFO
+ * 的 PICNAME），fill 往里放元件。 */
+void fillMonitorStyleDocument(CanvasDocument *document, qint64 picId, const QString &fileName,
+                              const QString &sceneName, void (*fill)(SampleBuilder *))
 {
     if (document == 0) {
         return;
     }
     PicFileInfo pic;
-    pic.picId = kOverviewPictureId;
-    pic.picFileName = overviewPictureFileName();
+    pic.picId = picId;
+    pic.picFileName = fileName;
     pic.picVersionInfo = QString::fromLatin1("v1");
     pic.lastSaveTime = QDateTime::currentDateTimeUtc();
     pic.siteId = kSiteId;
@@ -1099,9 +1535,9 @@ void MockCanvasData::fillSampleOverviewDocument(CanvasDocument *document)
 
     SceneFileInfo scene;
     scene.picId = pic.picId;
-    scene.picName = canvasTr("全站运行监视总览（示例数据，不对应任何现场站）");
-    scene.remark = canvasTr("示例数据，不对应任何现场站");
-    scene.fileId = 2;
+    scene.picName = sceneName;
+    scene.remark = canvasTr("测试数据，不对应任何现场站");
+    scene.fileId = picId;
     scene.picType = pic.picType;
     scene.siteId = pic.siteId;
 
@@ -1118,12 +1554,39 @@ void MockCanvasData::fillSampleOverviewDocument(CanvasDocument *document)
     data.bindings().clear();
     data.ensureDefaultLayers();
     SampleBuilder b(&data);
-    fillOverview(&b);
+    fill(&b);
     data.props().width = 1920.0;
     data.props().height = 1000.0;
     pic.qtContent = data.toQtContent();
     QString error;
     document->loadFromRecords(pic, scene, engineer, &error);
+}
+
+} // namespace
+
+void MockCanvasData::fillSampleOverviewDocument(CanvasDocument *document)
+{
+    fillMonitorStyleDocument(document, kOverviewPictureId, overviewPictureFileName(),
+                             canvasTr("全站运行监视总览（测试数据，不对应任何现场站）"),
+                             fillOverview);
+}
+
+void MockCanvasData::fillSampleMonitorDocument(CanvasDocument *document)
+{
+    fillMonitorStyleDocument(document, kMonitorPictureId, monitorPictureFileName(),
+                             canvasTr("新能源与站控监视（测试数据，不对应任何现场站）"),
+                             fillMonitor);
+}
+
+void MockCanvasData::fillMonitorPointTables(QList<RtAnalogRow> *analog,
+                                            QList<RtDigitalRow> *digital)
+{
+    if (analog != 0) {
+        *analog = monitorAnalogRows();
+    }
+    if (digital != 0) {
+        *digital = monitorDigitalRows();
+    }
 }
 
 QMap<QString, sym::SymbolState> MockCanvasData::sampleElementStates(const CanvasSceneData &data)

@@ -1,4 +1,5 @@
 #include "arp/canvas/runtime_catalog_loader.h"
+#include "arp/canvas/unit_text.h"
 
 #include "arp/config/config_loader.h"
 #include "arp/config/config_snapshot.h"
@@ -134,7 +135,7 @@ void loadExtraNames(arp::db::Database &db, const arp::config::ConfigSnapshot &sn
         const arp::RTANALOG &analog = snapshot.analogs.at(i).row;
         const QString unit = units.value(analog.SIGUNITNAMEID);
         if (!unit.isEmpty()) {
-            catalog->analogUnits.insert(analog.YCSIGNALID, unit);
+            catalog->analogUnits.insert(analog.YCSIGNALID, displayUnitText(unit));
         }
     }
 }

@@ -65,6 +65,7 @@
 - `table_painter`：信号表格按图元宽高画（`paintSignalTable`），编辑时画示意值（`sampleTableValues`）；`table_config_panel`（组态工具一侧）是属性窗的「表格配置」页（docs/ui/sld-style.md 第 12 节）。
 - `template_repository`（组态工具一侧）：模板图元的存取。画面上选中的图元去掉现场关联、挪到原点后存成一段画面内容，写进 SYMBOLFILEINFO（GRPID 7，GRAID 90001 起）和 FILECONF（FILETYPE 7，FILECONTENT），新建、改名、删除经在线修改记版本；没接库时放内存。`template_palette` 是导航「模板」页签，`PicturePage::insertTemplate` 用 `pasteClip` 换新号后编成一组放下（docs/ui/studio-frame.md 4.2「模板」）。
 - `element_geometry`：图元的摆放几何（`elementOrientation`、`elementTransform`、`symbolBodyRect`、`elementTerminals`）。编辑画面、运行画面摆图元和按数据算端子位置（电压识别、线条吸附）共用这一份，原先三处各写一份。
+- `unit_text`：画在运行画面、表格、悬停卡上的单位，℃、℉ 换成 °C、°F（有的 Linux 字体没有 ℃ 的字形，画成空白）。运行目录装单位、表格画单位列、遥测文本框画前后缀都走这里。
 - `measure_color`：量测的相别（`measurePhaseOf`）和字色（`measureTextColor`：A 黄、B 绿、C 红，其他白，色值在 `SymbolColors`）。样例主接线图和组态拖遥测到遥测文本框上共用这一份（docs/ui/sld-style.md 第 7 节）。
 - `line_attach`：直线、折线的端点吸附在图元端子上（`CanvasElement` 的 `startElementId`、`startPort`、`endElementId`、`endPort`，画面内容第 21 版）。`followLineAttachments` 在每次修改后把吸附的端点挪回端子上（组态工具接在 `SceneEditor::setAfterEdit`），拖动图元时编辑场景就地跟上；复制粘贴、按间隔复制时吸附换成新图元的号，没一起复制的去掉吸附。运行画面照存下的顶点画。
 - `shape_item`：基本图形的画法 `ShapeItem`（原在组态工具的编辑场景里），编辑画面和运行画面共用；运行画面（`WiringScene` 运行外观）用它画文字、控件等，数值框仍是图元（docs/ui/sld-runtime.md 8.2）。

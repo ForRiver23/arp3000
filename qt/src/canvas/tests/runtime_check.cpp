@@ -6,6 +6,7 @@
 #include "arp/canvas/decision_policy_codec.h"
 #include "arp/canvas/element_info.h"
 #include "arp/canvas/measure_color.h"
+#include "arp/canvas/unit_text.h"
 #include "arp/canvas/mock_canvas_data.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/shape_item.h"
@@ -1783,6 +1784,41 @@ int whitePixels(const QImage &image) {
 /* 2026-11-30 实机「相序的颜色丢失 主变的接线方式丢失」（sld-style 第 3、7 节）：测点名认得出相别；
  * 样例主接线图的量测按相别着色（Ua、Ia 黄，Ub 绿，Uc 红，线电压按头一个相），其他量测白，运行
  * 画面上画出来也是这个颜色；#1 主变 YN/Δ，#1 接地站用变 YN/YN。 */
+/* 单位文字（2026-11-30 Debian 13 实机：表格里油温、绕温的 ℃ 画成空白）：℃、℉ 换成 °C、°F，
+ * 别的照原样；样例三张画面和两份点表里不再写 ℃。 */
+void checkUnitText() {
+    const QString degree(QChar(0x00B0));
+    expect(displayUnitText(QString(QChar(0x2103))) == degree + QLatin1Char('C') &&
+               displayUnitText(QStringLiteral("54.2 ") + QChar(0x2109)) ==
+                   QStringLiteral("54.2 ") + degree + QLatin1Char('F') &&
+               displayUnitText(QStringLiteral("MW")) == QStringLiteral("MW"),
+           QStringLiteral("单位文字把 ℃、℉ 换成 °C、°F，其他不动"));
+    QStringList units;
+    QList<RtAnalogRow> analog;
+    MockCanvasData::fillSamplePointTables(&analog, nullptr, nullptr, nullptr, nullptr);
+    QList<RtAnalogRow> extra;
+    MockCanvasData::fillMonitorPointTables(&extra, nullptr);
+    analog << extra;
+    for (int i = 0; i < analog.size(); ++i) {
+        units << analog.at(i).valueUnitName;
+    }
+    CanvasDocument documents[3];
+    MockCanvasData::fillSampleDocument(&documents[0]);
+    MockCanvasData::fillSampleOverviewDocument(&documents[1]);
+    MockCanvasData::fillSampleMonitorDocument(&documents[2]);
+    for (int d = 0; d < 3; ++d) {
+        const QList<CanvasElement> &elements = documents[d].sceneData().elements();
+        for (int i = 0; i < elements.size(); ++i) {
+            units << elements.at(i).style.suffix;
+            for (int r = 0; r < elements.at(i).table.rows.size(); ++r) {
+                units << elements.at(i).table.rows.at(r).unit;
+            }
+        }
+    }
+    expect(!units.join(QString()).contains(QChar(0x2103)),
+           QStringLiteral("样例画面和点表的单位写 °C，不写 ℃"));
+}
+
 void checkPhaseColorsAndWindings() {
     struct PhaseCase {
         const char *name;
@@ -2436,6 +2472,7 @@ int main(int argc, char **argv)
     checkTableFallback();
     checkAnnunciatorText();
     checkPhaseColorsAndWindings();
+    checkUnitText();
     checkInterruptedFaces();
     checkInterruptedBlock();
     checkBlinkAndWidgets();

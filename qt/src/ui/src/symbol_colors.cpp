@@ -202,6 +202,8 @@ QColor SymbolColors::phaseC() { return QColor(255, 0, 0); }
 
 QColor SymbolColors::measureText() { return QColor(255, 255, 255); }
 
+QColor SymbolColors::navCurrent() { return QColor(22, 78, 140); }
+
 QColor SymbolColors::gaugeAccent() { return QColor(90, 196, 255); }
 
 QColor SymbolColors::ledOn() { return QColor(40, 255, 90); }

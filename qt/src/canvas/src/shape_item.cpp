@@ -1,6 +1,7 @@
 #include "arp/canvas/shape_item.h"
 
 #include "arp/canvas/control_action.h"
+#include "arp/canvas/unit_text.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
@@ -358,13 +359,16 @@ QString ShapeItem::textLayout(QRectF *rect, int *align) const {
         *align = style.textAlign != 0 ? style.textAlign : int(Qt::AlignRight | Qt::AlignVCenter);
         if (m_runtime) {
             // 还没收到值时也写前缀（「Ia --」），一列量测看得出各是什么。
-            return m_hasDisplay && !m_display.text.isEmpty() ? m_display.text
-                                                             : style.prefix + QStringLiteral("--");
+            // 前后缀里的 ℃ 换成 °C（unit_text.h）。
+            return displayUnitText(m_hasDisplay && !m_display.text.isEmpty()
+                                       ? m_display.text
+                                       : style.prefix + QStringLiteral("--"));
         }
         // 编辑时显示格式本身，带上前后缀，对齐按属性窗里选的。
         const QString format =
             style.valueFormat.isEmpty() ? QStringLiteral("##.###") : style.valueFormat;
-        return style.prefix + (style.showValue ? format : QString()) + style.suffix;
+        return displayUnitText(style.prefix + (style.showValue ? format : QString()) +
+                               style.suffix);
     }
     return QString();
 }

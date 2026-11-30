@@ -4,7 +4,8 @@
 // 并检查样例主接线图（测试光伏电站）的图元数、连线数、点表行数、跳转按钮和端口号。
 // 样例坐标按规范填 0，版面由视觉规范定，所以这里不检查图元重叠。通过返回 0，自己退出，不进入事件循环。
 // --snap <目录>：另外输出 symbols_gallery.png（全部图元 × 全部状态，白底）、symbols_gallery_dark.png（黑底）
-// main_wiring.png（样例主接线图）和 overview.png（第 2 张示例画面「全站运行监视总览」），都按运行画面画。
+// main_wiring.png（样例主接线图）、overview.png（第 2 张示例画面「全站运行监视总览」）和 monitor.png
+// （第 3 张示例画面「新能源与站控监视」），都按运行画面画，后两张按样例初值走一遍刷新器。
 // 自检用 QT_QPA_PLATFORM=offscreen；截图用 QT_QPA_PLATFORM=windows，离屏平台没有字库。
 
 #include "arp/symbols/symbol_kind.h"
@@ -12,15 +13,20 @@
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_refresher.h"
 #include "arp/canvas/wiring_canvas_view.h"
 #include "arp/canvas/wiring_scene.h"
+#include "arp/realtime/live_data_source.h"
 #include "arp/ui/symbol_colors.h"
 
 #include <QApplication>
 #include <QColor>
+#include <QDateTime>
 #include <QDir>
 #include <QImage>
 #include <QLineF>
+#include <QMap>
 #include <QPainter>
 #include <QPixmap>
 #include <QRectF>
@@ -29,6 +35,7 @@
 #include <QStringList>
 #include <QTextStream>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -309,10 +316,10 @@ int indexOfElement(const QList<arp::canvas::CanvasElement> &elements, const QStr
 
 // 样例主接线图的期望数量。改样例数据时同步更新这里。
 // 样例主接线图（2026-11-30 重排）：设备与框架图元 48 个（设备表 37 台、线路、母线、5 条集电线馈线、
-// 400V 出口、#5 避雷器、全站事故总灯、主变档位），基本图形 51 个（标题、跳转按钮、线路名、48 个量测
-// 显示），连线 45 条。
+// 400V 出口、#5 避雷器、全站事故总灯、主变档位），基本图形 53 个（标题、三张画面的跳转按钮、线路名、
+// 48 个量测显示），连线 45 条。
 const int kSampleElementCount = 48;
-const int kSampleShapeCount = 51;
+const int kSampleShapeCount = 53;
 const int kSampleWireCount = 45;
 const int kSampleAnalogCount = 49;
 const int kSampleDigitalCount = 28;
@@ -1166,61 +1173,247 @@ bool writeGallery(const QString &path, bool onDark)
     return image.save(path, "PNG");
 }
 
-/* 第 2 张示例画面「全站运行监视总览」：画面 2、1920 × 1000，返回主接线图的按钮跳画面 1，表格、
- * 曲线、监视元件都关联了点表里有的点。 */
-bool checkOverview(int *failures)
+/* 示例画面上一个元件实际占的框：基本图形和表格、曲线按存的宽高画；图元按缺省尺寸的中心缩放到存的
+ * 宽高（element_geometry.cpp），存的 x、y 是缺省尺寸框的左上角。 */
+QRectF shownBox(const arp::canvas::CanvasElement &e)
+{
+    const SymbolKind kind = static_cast<SymbolKind>(e.graId);
+    const bool framed = !arp::canvas::shapeKindOf(e).isEmpty() ||
+                        kind == arp::symbols::SymbolKindTelemetryTable ||
+                        kind == arp::symbols::SymbolKindDigitalTable ||
+                        kind == arp::symbols::SymbolKindRealtimeCurve ||
+                        kind == arp::symbols::SymbolKindHistCurve ||
+                        kind == arp::symbols::SymbolKindStatChart;
+    const QSizeF base = framed ? QSizeF(e.width, e.height) : SymbolKindTable::info(kind).size;
+    const QSizeF size(e.width > 0.0 ? e.width : base.width(),
+                      e.height > 0.0 ? e.height : base.height());
+    const QPointF center(e.x + base.width() / 2.0, e.y + base.height() / 2.0);
+    return QRectF(center.x() - size.width() / 2.0, center.y() - size.height() / 2.0,
+                  size.width(), size.height());
+}
+
+/* 一个关联在点表里查得到：遥测、遥信按样例点表加第 3 张画面的测试点，遥控、遥设按样例点表。 */
+bool bindingKnown(const arp::canvas::PointBinding &binding, int analog, int digital, int control,
+                  int set)
+{
+    const qint64 id = binding.signalId;
+    switch (binding.tableKind) {
+    case arp::canvas::PointTableKind::RtAnalog:
+        return id >= 1 && id <= analog;
+    case arp::canvas::PointTableKind::RtDigital:
+        return id >= 1 && id <= digital;
+    case arp::canvas::PointTableKind::RtControl:
+        return id >= 1 && id <= control;
+    case arp::canvas::PointTableKind::ArpSet:
+        return id >= 1 && id <= set;
+    default:
+        return false;
+    }
+}
+
+/* 示例画面（总览、监视）的公共检查：画面号、1920 × 1000、三个跳转按钮跳画面 1、2、3（当前那个
+ * 铺底色），元件都在画面里、互不重叠，关联、表格行、曲线、双网和辅助遥测的点都查得到。 */
+void checkMonitorPicture(const arp::canvas::CanvasDocument &document, qint64 picId,
+                         const QString &what, int *failures)
+{
+    QList<arp::canvas::RtAnalogRow> analog;
+    QList<arp::canvas::RtDigitalRow> digital;
+    QList<arp::canvas::RtControlRow> control;
+    QList<arp::canvas::ArpSetRow> set;
+    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, &control, nullptr,
+                                                       &set);
+    QList<arp::canvas::RtAnalogRow> extraAnalog;
+    QList<arp::canvas::RtDigitalRow> extraDigital;
+    arp::canvas::MockCanvasData::fillMonitorPointTables(&extraAnalog, &extraDigital);
+    const int analogCount = analog.size() + extraAnalog.size();
+    const int digitalCount = digital.size() + extraDigital.size();
+    if (extraAnalog.isEmpty() || extraAnalog.first().YCSIGNALID != analog.size() + 1 ||
+        extraDigital.isEmpty() || extraDigital.first().YXSIGNALID != digital.size() + 1) {
+        fail(failures, QString::fromUtf8("第 3 张画面的测试点应接在样例点表之后编号"));
+    }
+
+    const arp::canvas::CanvasSceneData &data = document.sceneData();
+    if (document.picFile().picId != picId || data.props().width != 1920.0 ||
+        data.props().height != 1000.0) {
+        fail(failures, what + QString::fromUtf8(" 应是画面 %1、1920 × 1000").arg(picId));
+    }
+    QList<qint64> targets;
+    int current = 0;
+    const QRectF page(0.0, 0.0, 1920.0, 1000.0);
+    const QList<arp::canvas::CanvasElement> &elements = data.elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const arp::canvas::CanvasElement &e = elements.at(i);
+        if (e.style.linkType == 1) {
+            targets << e.style.targetPicId;
+            current += (e.style.targetPicId == picId && e.style.filled) ? 1 : 0;
+        }
+        const QRectF box = shownBox(e);
+        if (!page.contains(box)) {
+            fail(failures, what + QString::fromUtf8(" 的元件 %1 超出画面").arg(e.label));
+        }
+        for (int j = 0; j < i; ++j) {
+            if (box.intersects(shownBox(elements.at(j)))) {
+                fail(failures, what + QString::fromUtf8(" 的元件 %1 与 %2 重叠")
+                                          .arg(e.label, elements.at(j).label));
+            }
+        }
+        for (int r = 0; r < e.table.rows.size(); ++r) {
+            const qint64 id = e.table.rows.at(r).signalId;
+            const int limit = e.graId == arp::symbols::SymbolKindDigitalTable ? digital.size()
+                                                                              : analog.size();
+            if (id < 1 || id > limit) {
+                fail(failures, what + QString::fromUtf8(" 的表格行关联了点表里没有的点 %1").arg(id));
+            }
+        }
+        for (int c = 0; c < e.chart.style.curves.size(); ++c) {
+            const qint64 id = e.chart.style.curves.at(c).signalId;
+            if (id < 1 || id > analog.size()) {
+                fail(failures, what + QString::fromUtf8(" 的曲线关联了点表里没有的遥测 %1").arg(id));
+            }
+        }
+        const qint64 extras[] = {e.netAYxId, e.netBYxId};
+        for (int n = 0; n < 2; ++n) {
+            if (SymbolRenderer::isDualNet(static_cast<SymbolKind>(e.graId)) &&
+                (extras[n] < 1 || extras[n] > digitalCount)) {
+                fail(failures, what + QString::fromUtf8(" 的双网元件 %1 没关联 A/B 网遥信").arg(e.label));
+            }
+        }
+        if (e.auxYcId != 0 && (e.auxYcId < 1 || e.auxYcId > analogCount)) {
+            fail(failures, what + QString::fromUtf8(" 的辅助遥测 %1 查不到").arg(e.auxYcId));
+        }
+    }
+    std::sort(targets.begin(), targets.end());
+    const QList<qint64> pictures = QList<qint64>()
+                                   << arp::canvas::MockCanvasData::kMainPictureId
+                                   << arp::canvas::MockCanvasData::kOverviewPictureId
+                                   << arp::canvas::MockCanvasData::kMonitorPictureId;
+    if (targets != pictures || current != 1) {
+        fail(failures, what + QString::fromUtf8(" 顶部应有跳到画面 1、2、3 的三个按钮，当前画面那个"
+                                                "铺底色：按钮 %1 个，当前 %2 个")
+                                  .arg(targets.size())
+                                  .arg(current));
+    }
+    const QList<arp::canvas::PointBinding> &bindings = data.bindings();
+    for (int i = 0; i < bindings.size(); ++i) {
+        if (!bindingKnown(bindings.at(i), analogCount, digitalCount, control.size(),
+                          set.size())) {
+            fail(failures, what + QString::fromUtf8(" 的元件关联了点表里没有的点 %1")
+                                      .arg(bindings.at(i).signalId));
+        }
+    }
+}
+
+/* 第 2、3 张示例画面（2026-11-30 实机「元件未完整展示」）：版面、跳转、关联照上面的公共检查；
+ * 总览只关联样例点表里已有的点（写库预置、Debian 104 测试库不加点也能刷新）；三张画面合起来，
+ * 新能源动态元件、曲线统计、二次、运行状态、四遥显示各组的元件一个不缺。 */
+bool checkSamplePictures(int *failures)
 {
     const int before = *failures;
-    arp::canvas::CanvasDocument document;
-    arp::canvas::MockCanvasData::fillSampleOverviewDocument(&document);
-    const arp::canvas::CanvasSceneData &data = document.sceneData();
+    arp::canvas::CanvasDocument overview;
+    arp::canvas::MockCanvasData::fillSampleOverviewDocument(&overview);
+    checkMonitorPicture(overview, arp::canvas::MockCanvasData::kOverviewPictureId,
+                        QString::fromUtf8("总览画面"), failures);
+    arp::canvas::CanvasDocument monitor;
+    arp::canvas::MockCanvasData::fillSampleMonitorDocument(&monitor);
+    checkMonitorPicture(monitor, arp::canvas::MockCanvasData::kMonitorPictureId,
+                        QString::fromUtf8("监视画面"), failures);
+
     QList<arp::canvas::RtAnalogRow> analog;
     QList<arp::canvas::RtDigitalRow> digital;
     arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, nullptr, nullptr,
                                                        nullptr);
-    bool back = false;
-    int tables = 0;
-    int curves = 0;
-    for (int i = 0; i < data.elements().size(); ++i) {
-        const arp::canvas::CanvasElement &e = data.elements().at(i);
-        back = back || (e.style.linkType == 1 &&
-                        e.style.targetPicId == arp::canvas::MockCanvasData::kMainPictureId);
-        for (int r = 0; r < e.table.rows.size(); ++r) {
-            const qint64 id = e.table.rows.at(r).signalId;
-            const bool known = e.graId == arp::symbols::SymbolKindDigitalTable
-                                   ? id >= 1 && id <= digital.size()
-                                   : id >= 1 && id <= analog.size();
-            if (!known) {
-                fail(failures, QString::fromUtf8("总览表格的行关联了点表里没有的点 %1").arg(id));
-            }
-        }
-        tables += e.table.rows.isEmpty() ? 0 : 1;
-        curves += e.chart.style.curves.size() == 3 ? 1 : 0;
-    }
-    const QList<arp::canvas::PointBinding> &bindings = data.bindings();
+    const QList<arp::canvas::PointBinding> &bindings = overview.sceneData().bindings();
     for (int i = 0; i < bindings.size(); ++i) {
-        if (bindings.at(i).signalId < 1 || bindings.at(i).signalId > analog.size()) {
-            fail(failures, QString::fromUtf8("总览的图元关联了点表里没有的遥测 %1").arg(bindings.at(i).signalId));
+        const arp::canvas::PointBinding &b = bindings.at(i);
+        const bool extra =
+            (b.tableKind == arp::canvas::PointTableKind::RtAnalog && b.signalId > analog.size()) ||
+            (b.tableKind == arp::canvas::PointTableKind::RtDigital && b.signalId > digital.size());
+        if (extra) {
+            fail(failures, QString::fromUtf8("总览画面只该关联样例点表里已有的点：%1").arg(b.signalId));
         }
     }
-    if (document.picFile().picId != arp::canvas::MockCanvasData::kOverviewPictureId ||
-        data.props().width != 1920.0 || data.props().height != 1000.0 || !back || tables != 2 ||
-        curves != 1 || bindings.size() != 4) {
-        fail(failures, QString::fromUtf8("总览画面应是画面 2、1920 × 1000，带返回按钮、两张表格、一张三条线的历史曲线、"
-                                         "四个监视元件：返回 %1，表格 %2，曲线 %3，关联 %4")
-                           .arg(back)
-                           .arg(tables)
-                           .arg(curves)
-                           .arg(bindings.size()));
+
+    arp::canvas::CanvasDocument main;
+    arp::canvas::MockCanvasData::fillSampleDocument(&main);
+    QList<qint64> shown;
+    const arp::canvas::CanvasDocument *documents[] = {&main, &overview, &monitor};
+    for (int d = 0; d < 3; ++d) {
+        const QList<arp::canvas::CanvasElement> &elements = documents[d]->sceneData().elements();
+        for (int i = 0; i < elements.size(); ++i) {
+            shown << elements.at(i).graId;
+        }
+    }
+    const QList<SymbolKindInfo> kinds = SymbolKindTable::all();
+    for (int i = 0; i < kinds.size(); ++i) {
+        const SymbolKindInfo &info = kinds.at(i);
+        const bool monitored = info.grpId == arp::symbols::kGrpCurveStat ||
+                               info.grpId == arp::symbols::kGrpSecondary ||
+                               info.grpId == arp::symbols::kGrpRunStatus ||
+                               info.grpId == arp::symbols::kGrpFourRemote ||
+                               (info.grpId == arp::symbols::kGrpNewEnergy &&
+                                SymbolRenderer::isGauge(info.kind));
+        if (monitored && !shown.contains(static_cast<qint64>(info.kind))) {
+            fail(failures, QString::fromUtf8("三张示例画面都没放 %1（%2）")
+                               .arg(info.name)
+                               .arg(static_cast<int>(info.kind)));
+        }
     }
     return *failures == before;
 }
 
-bool writePicture(const QString &path, bool overview)
+/* 截图用的实时断面：样例点表和第 3 张画面测试点的初值，品质照点表（#5 集电线通讯中断）。开关位置
+ * 的双位值（01 分、10 合、11 不定）按实时库的单点值给：合 1、分 0、不定 2。 */
+void fillSampleLive(arp::realtime::MemoryLiveDataSource *source,
+                    arp::canvas::RuntimeCatalog *catalog)
+{
+    QList<arp::canvas::RtAnalogRow> analog;
+    QList<arp::canvas::RtDigitalRow> digital;
+    QList<arp::canvas::RtControlRow> control;
+    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, &control, nullptr,
+                                                       nullptr);
+    QList<arp::canvas::RtAnalogRow> extraAnalog;
+    QList<arp::canvas::RtDigitalRow> extraDigital;
+    arp::canvas::MockCanvasData::fillMonitorPointTables(&extraAnalog, &extraDigital);
+    analog << extraAnalog;
+    digital << extraDigital;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (int i = 0; i < analog.size(); ++i) {
+        arp::realtime::LivePoint point;
+        point.value = analog.at(i).REALVALUE;
+        point.status = analog.at(i).STATUS;
+        point.timeTag = now;
+        source->setAnalog(analog.at(i).YCSIGNALID, point);
+        catalog->analogUnits.insert(analog.at(i).YCSIGNALID, analog.at(i).valueUnitName);
+    }
+    for (int i = 0; i < digital.size(); ++i) {
+        const arp::canvas::RtDigitalRow &row = digital.at(i);
+        arp::realtime::LivePoint point;
+        point.value = row.REALVALUE;
+        if (row.YXSIGNALNAME.endsWith(QString::fromUtf8("位置"))) {
+            point.value = row.REALVALUE == 2 ? 1.0 : (row.REALVALUE == 1 ? 0.0 : 2.0);
+        }
+        point.status = row.STATUS;
+        point.timeTag = now;
+        source->setDigital(row.YXSIGNALID, point);
+        // 遥控按钮按设备的位置遥信显示实际合分（RTDIGITAL.LINKCTRLID）。
+        for (int c = 0; c < control.size(); ++c) {
+            if (row.EQUIPID != 0 && control.at(c).EQUIPID == row.EQUIPID &&
+                row.YXSIGNALNAME.endsWith(QString::fromUtf8("位置"))) {
+                catalog->linkedDigitalByCtrl.insert(control.at(c).CTRLSIGNALID, row.YXSIGNALID);
+            }
+        }
+    }
+}
+
+/* 示例画面按运行画面画：picture 为 1、2、3。主接线图按样例的初始位置态着色；总览、监视按样例
+ * 初值走一遍刷新器（fillSampleLive），表格、表盘、棒图、数码管、光字牌、压板、双网都带值。 */
+bool writePicture(const QString &path, qint64 picture)
 {
     arp::canvas::CanvasDocument document;
-    if (overview) {
+    if (picture == arp::canvas::MockCanvasData::kOverviewPictureId) {
         arp::canvas::MockCanvasData::fillSampleOverviewDocument(&document);
+    } else if (picture == arp::canvas::MockCanvasData::kMonitorPictureId) {
+        arp::canvas::MockCanvasData::fillSampleMonitorDocument(&document);
     } else {
         arp::canvas::MockCanvasData::fillSampleDocument(&document);
     }
@@ -1228,10 +1421,28 @@ bool writePicture(const QString &path, bool overview)
     scene.setRuntimeLook(true);
     scene.setDocument(&document);
 
-    // 截图按样例的初始位置态着色：合红分绿，不定、检修挂牌、通讯中断各有对应的颜色。
-    const QMap<QString, SymbolState> states = arp::canvas::MockCanvasData::sampleElementStates(document.sceneData());
-    for (QMap<QString, SymbolState>::const_iterator it = states.constBegin(); it != states.constEnd(); ++it) {
+    const QMap<QString, SymbolState> states =
+        arp::canvas::MockCanvasData::sampleElementStates(document.sceneData());
+    for (QMap<QString, SymbolState>::const_iterator it = states.constBegin();
+         it != states.constEnd(); ++it) {
         scene.setElementState(it.key(), it.value());
+    }
+    arp::realtime::MemoryLiveDataSource source;
+    arp::canvas::SldRefresher refresher;
+    if (picture != arp::canvas::MockCanvasData::kMainPictureId) {
+        arp::canvas::RuntimeCatalog catalog;
+        fillSampleLive(&source, &catalog);
+        scene.setAnalogUnits(catalog.analogUnits);
+        const QList<arp::canvas::ElementBinding> bindings =
+            arp::canvas::compileBindings(document.sceneData(), catalog);
+        refresher.setSource(&source);
+        refresher.setBindings(bindings);
+        refresher.refreshAt(QDateTime::currentMSecsSinceEpoch());
+        for (int i = 0; i < bindings.size(); ++i) {
+            if (bindings.at(i).kind != arp::canvas::RuntimeKind::Unbound) {
+                scene.applyDisplayState(refresher.stateOf(bindings.at(i).elementId));
+            }
+        }
     }
 
     arp::canvas::WiringCanvasView view;
@@ -1251,7 +1462,7 @@ void printUsage()
 {
     out() << QString::fromUtf8("用法：%1 [--snap <目录>] [--help] [--version]\n").arg(kProgram);
     out() << QString::fromUtf8("  无参数：运行自检，通过返回 0。\n");
-    out() << QString::fromUtf8("  --snap <目录>：另外在目录里输出 symbols_gallery.png、symbols_gallery_dark.png 与 main_wiring.png。\n");
+    out() << QString::fromUtf8("  --snap <目录>：另外在目录里输出 symbols_gallery.png、symbols_gallery_dark.png、main_wiring.png、overview.png 与 monitor.png。\n");
     out().flush();
 }
 
@@ -1304,7 +1515,7 @@ int main(int argc, char **argv)
     checkHandcart(&failures);
     checkStatusBackdrop(&failures);
     checkStationBackdrop(&failures);
-    checkOverview(&failures);
+    checkSamplePictures(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();
@@ -1313,7 +1524,7 @@ int main(int argc, char **argv)
     arp::canvas::CanvasDocument sample;
     arp::canvas::MockCanvasData::fillSampleDocument(&sample);
     out() << QString::fromUtf8("图元种类 %1 个，每个种类 %2 个状态均已画出，合红分绿与端子检查通过；"
-                               "样例图元 %3 个（含基本图形），连线 %4 条；总览画面检查通过。\n")
+                               "样例图元 %3 个（含基本图形），连线 %4 条；总览、监视画面检查通过。\n")
                  .arg(SymbolKindTable::all().size())
                  .arg(kStateCount)
                  .arg(sample.sceneData().elements().size())
@@ -1336,12 +1547,15 @@ int main(int argc, char **argv)
             return 1;
         }
         const QString overview = dir.filePath(QStringLiteral("overview.png"));
-        if (!writePicture(wiring, false) || !writePicture(overview, true)) {
+        const QString monitor = dir.filePath(QStringLiteral("monitor.png"));
+        if (!writePicture(wiring, arp::canvas::MockCanvasData::kMainPictureId) ||
+            !writePicture(overview, arp::canvas::MockCanvasData::kOverviewPictureId) ||
+            !writePicture(monitor, arp::canvas::MockCanvasData::kMonitorPictureId)) {
             err() << kProgram << QString::fromUtf8(": 写入失败 ") << wiring << "\n";
             err().flush();
             return 1;
         }
-        out() << gallery << "\n" << wiring << "\n" << overview << "\n";
+        out() << gallery << "\n" << wiring << "\n" << overview << "\n" << monitor << "\n";
         out().flush();
     }
     return 0;

@@ -1,6 +1,7 @@
 #include "arp/canvas/table_painter.h"
 
 #include "arp/canvas/analog_text.h"
+#include "arp/canvas/unit_text.h"
 #include "arp/ui/symbol_colors.h"
 
 #include <QCoreApplication>
@@ -128,12 +129,12 @@ QString cellText(const TableStyle &style, int row, TableColumnRole role,
             // 没放单位列时单位跟在值后面；没数据、不可信时不写单位。
             const bool numeric = text != QLatin1String("--") && text != QLatin1String("***");
             if (numeric && !bound.unit.isEmpty() && !tableHasColumn(style, TableColumnRole::Unit)) {
-                return text + QLatin1Char(' ') + bound.unit;
+                return text + QLatin1Char(' ') + displayUnitText(bound.unit);
             }
             return text;
         }
         case TableColumnRole::Unit:
-            return bound.unit;
+            return displayUnitText(bound.unit);
         case TableColumnRole::State:
             return value.text.isEmpty() ? QStringLiteral("--") : value.text;
         default:

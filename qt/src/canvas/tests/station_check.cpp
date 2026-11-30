@@ -148,7 +148,7 @@ int main(int argc, char **argv)
     expect(catalog.siteNames.value(1) == QStringLiteral("测试光伏电站") &&
                catalog.digitalPlaces.value(4).siteId == 1 &&
                catalog.digitalPlaces.value(4).bayId == 1 &&
-               catalog.analogUnits.value(1) == QStringLiteral("℃") &&
+               catalog.analogUnits.value(1) == QStringLiteral("°C") &&
                catalog.setNames.value(1) == QStringLiteral("测试遥设 SVG 无功目标"),
            QStringLiteral("信息卡用的厂站、间隔、单位、遥设描述从配置库装入"));
     db.close();
@@ -216,9 +216,10 @@ int main(int argc, char **argv)
                "844 合位显示为合");
         expect(refresher.stateOf(dual->elementId).position == SwitchPosition::Closed,
                "5133 合位点为 1、分位点为 0 时显示为合");
-        // 样例主接线图上 #1 主变油温 1 的量测显示：前缀「油温1」、一位小数、单位 ℃。
-        expect(refresher.stateOf(transformer->elementId).text == QStringLiteral("油温1 25.5 ℃"),
-               QStringLiteral("遥测显示「油温1 25.5 ℃」：") +
+        // 样例主接线图上 #1 主变油温 1 的量测显示：前缀「油温1」、一位小数、单位 °C（量纲表写的
+        // ℃ 在运行目录里换成 °C，unit_text.h）。
+        expect(refresher.stateOf(transformer->elementId).text == QStringLiteral("油温1 25.5 °C"),
+               QStringLiteral("遥测显示「油温1 25.5 °C」：") +
                    refresher.stateOf(transformer->elementId).text);
 
         writeYx(29, 0.0, now + 1);

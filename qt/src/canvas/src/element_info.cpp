@@ -6,6 +6,7 @@
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
+#include "arp/canvas/unit_text.h"
 #include "arp/realtime/live_data_source.h"
 
 namespace arp {
@@ -279,7 +280,7 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
             } else {
                 const QString rowUnit = table.rows.at(r).unit.trimmed();
                 const QString unit =
-                    rowUnit.isEmpty() ? catalog.analogUnits.value(id) : rowUnit;
+                    rowUnit.isEmpty() ? catalog.analogUnits.value(id) : displayUnitText(rowUnit);
                 const QString name =
                     signalName(catalog, PointTableKind::RtAnalog, id, fallback);
                 info.lines << analogLine(role, id, name, unit, decimals, refresher);

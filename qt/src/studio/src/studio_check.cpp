@@ -8,6 +8,7 @@
 #include "arp/canvas/element_geometry.h"
 #include "arp/canvas/line_attach.h"
 #include "arp/canvas/measure_color.h"
+#include "arp/canvas/unit_text.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/control_action.h"
 #include "arp/canvas/name_label_item.h"
@@ -3827,7 +3828,8 @@ void checkTableAutoFill(StudioApp *app, arp::canvas::PicturePage *page, const QS
     }
     expect(element != nullptr && element->table.rows.at(0).name.isEmpty() && node != nullptr &&
                node->tableStyle().rows.at(0).name == analogNameOf(store, blankId) &&
-               node->tableStyle().rows.at(0).unit == analogUnitOf(store, blankId),
+               node->tableStyle().rows.at(0).unit ==
+                   arp::canvas::displayUnitText(analogUnitOf(store, blankId)),
            QStringLiteral("描述、单位留空的行画面上按点表显示"));
     QDialog *dialog = openElementDialog(page, id);
     QTableWidget *bound =

@@ -285,7 +285,10 @@ void NameLabelItem::follow() {
         return;
     }
     m_following = true;
-    setPos(m_label.placed ? m_node->pos() + QPointF(m_label.dx, m_label.dy) : autoPosition());
+    // 光字牌的字总在牌面里：存过偏移的（以前挪开过、示例画面按框摆过）也不按偏移放，否则字贴在
+    // 牌子上沿（2026-11-30 第 3 张示例画面）。
+    const bool offset = m_label.placed && !onTile();
+    setPos(offset ? m_node->pos() + QPointF(m_label.dx, m_label.dy) : autoPosition());
     m_following = false;
 }
 

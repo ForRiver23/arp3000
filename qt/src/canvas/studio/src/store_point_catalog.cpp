@@ -1,4 +1,5 @@
 #include "store_point_catalog.h"
+#include "arp/canvas/unit_text.h"
 
 #include "arp/canvas/sld_decision.h"
 #include "arp/db/database.h"
@@ -385,7 +386,7 @@ void StorePointCatalog::fillNamesAndUnits(RuntimeCatalog *catalog) const {
         const QString unitId = text(m_store, analog, r, "SIGUNITNAMEID");
         const QString unit = unitId.isEmpty() ? QString() : unitNames.value(unitId.toLongLong());
         if (!unit.isEmpty()) {
-            catalog->analogUnits.insert(id, unit);
+            catalog->analogUnits.insert(id, displayUnitText(unit));
         }
     }
 }

@@ -45,7 +45,7 @@ arp_shared_export(arp_symbols ARP_SYMBOLS)
 # 自检：遍历全部种类与状态，断言图形非空、端子在包围盒内、合红分绿；带 --snap <目录> 时输出对照图。
 if(ARP_BUILD_TESTS)
     add_executable(arp_symbols_gallery_check tests/symbols_gallery_check.cpp)
-    target_link_libraries(arp_symbols_gallery_check PRIVATE arp_symbols arp_canvas)
+    target_link_libraries(arp_symbols_gallery_check PRIVATE arp_symbols arp_canvas arp_realtime)
     set_target_properties(arp_symbols_gallery_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
