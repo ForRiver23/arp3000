@@ -1564,6 +1564,11 @@ void fillMonitorStyleDocument(CanvasDocument *document, qint64 picId, const QStr
 
 } // namespace
 
+// C++11 要求被 ODR 使用的 static const 类内整型常量在类外有定义（Linux g++ 严格检查）。
+const qint64 MockCanvasData::kMainPictureId;
+const qint64 MockCanvasData::kOverviewPictureId;
+const qint64 MockCanvasData::kMonitorPictureId;
+
 void MockCanvasData::fillSampleOverviewDocument(CanvasDocument *document)
 {
     fillMonitorStyleDocument(document, kOverviewPictureId, overviewPictureFileName(),
