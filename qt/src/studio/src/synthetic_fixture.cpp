@@ -6,6 +6,7 @@
 #include "studio_ui.h"
 
 #include <QHash>
+#include <QSet>
 
 #include <initializer_list>
 #include <utility>
@@ -391,6 +392,22 @@ bool putPoint(StudioStore *store, const char *table, const char *idColumn, const
     return store->appendFixture(QLatin1String(table), row, error);
 }
 
+struct StandardVoltage {
+    int id;
+    const char *name;
+};
+
+// 覆盖 GB/T 156、DL/T 1230 全部交直流标准电压等级及新能源逆变器/站用电常用电压；
+// 1..4 保持既有编号不变，兼容已有示例库里的 CFGSITE.SITETYPE 与 CFGEQUIP.VOLTID。
+const StandardVoltage kStandardVoltages[] = {
+    {1, "110kV"},    {2, "35kV"},     {3, "10kV"},    {4, "0.4kV"},
+    {5, "1000kV"},   {6, "±1100kV"},  {7, "±800kV"},  {8, "800kV"},
+    {9, "750kV"},    {10, "±500kV"},  {11, "500kV"},  {12, "330kV"},
+    {13, "220kV"},   {14, "66kV"},    {15, "60kV"},   {16, "20kV"},
+    {17, "6kV"},     {18, "3kV"},     {19, "0.8kV"},  {20, "0.69kV"},
+    {21, "0.22kV"},
+};
+
 bool fillStation(StudioStore *store, QString *error) {
     if (!put(store, "CFGSITE",
              {{"SITEID", n(1)}, {"SITENAME", StudioUi::tr("测试站")}, {"SITETYPE", n(1)}}, error)) {
@@ -411,14 +428,10 @@ bool fillStation(StudioStore *store, QString *error) {
             return false;
         }
     }
-    const struct {
-        int id;
-        const char *name;
-    } voltages[] = {{1, "110kV"}, {2, "35kV"}, {3, "10kV"}, {4, "0.4kV"}};
-    for (size_t v = 0; v < sizeof(voltages) / sizeof(voltages[0]); ++v) {
+    for (size_t v = 0; v < sizeof(kStandardVoltages) / sizeof(kStandardVoltages[0]); ++v) {
         if (!put(store, "STDVOLTAGETYPE",
-                 {{"VOLTAGEID", n(voltages[v].id)},
-                  {"VOLTAGENAME", QLatin1String(voltages[v].name)}},
+                 {{"VOLTAGEID", n(kStandardVoltages[v].id)},
+                  {"VOLTAGENAME", QString::fromUtf8(kStandardVoltages[v].name)}},
                  error)) {
             return false;
         }
@@ -1293,6 +1306,36 @@ bool ensureSyntheticUnits(StudioStore *store, QString *error) {
             if (!store->endBatch(out) || !ok) {
                 return false;
             }
+            needReload = true;
+        }
+    }
+    // 4. 老版示例库升级：补齐标准电压等级表（STDVOLTAGETYPE），避免厂站类型和设备电压下拉缺项。
+    if (store->rowCount(QStringLiteral("STDVOLTAGETYPE")) <
+        static_cast<int>(sizeof(kStandardVoltages) / sizeof(kStandardVoltages[0]))) {
+        QSet<QString> existingNames;
+        const QString vt = QStringLiteral("STDVOLTAGETYPE");
+        for (int r = 0; r < store->rowCount(vt); ++r) {
+            existingNames.insert(store->cell(vt, r, QStringLiteral("VOLTAGENAME")).trimmed().toLower());
+        }
+        bool addedAny = false;
+        store->beginBatch();
+        bool ok = true;
+        for (size_t v = 0; v < sizeof(kStandardVoltages) / sizeof(kStandardVoltages[0]); ++v) {
+            const QString idText = n(kStandardVoltages[v].id);
+            const QString name = QString::fromUtf8(kStandardVoltages[v].name);
+            if (store->findRow(vt, QStringLiteral("VOLTAGEID"), idText) >= 0 ||
+                existingNames.contains(name.toLower())) {
+                continue;
+            }
+            ok = ok && put(store, "STDVOLTAGETYPE",
+                           {{"VOLTAGEID", idText}, {"VOLTAGENAME", name}}, out);
+            existingNames.insert(name.toLower());
+            addedAny = true;
+        }
+        if (!store->endBatch(out) || !ok) {
+            return false;
+        }
+        if (addedAny) {
             needReload = true;
         }
     }

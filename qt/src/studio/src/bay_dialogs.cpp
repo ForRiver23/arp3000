@@ -377,10 +377,9 @@ EquipDialog::EquipDialog(const StudioStore *store, const QVector<ParamChoice> &u
             store->cell(QStringLiteral("STDEQUIPTYPE"), r, QStringLiteral("EQUIPTYPEID")));
     }
     m_voltage->addItem(StudioUi::tr("未选"), QString());
-    for (int r = 0; r < store->rowCount(QStringLiteral("STDVOLTAGETYPE")); ++r) {
-        m_voltage->addItem(
-            store->cell(QStringLiteral("STDVOLTAGETYPE"), r, QStringLiteral("VOLTAGENAME")),
-            store->cell(QStringLiteral("STDVOLTAGETYPE"), r, QStringLiteral("VOLTAGEID")));
+    const QVector<ParamChoice> voltages = voltageTypeChoices(store);
+    for (int i = 0; i < voltages.size(); ++i) {
+        m_voltage->addItem(voltages.at(i).text, voltages.at(i).value);
     }
     const QHash<QString, QString> &v = initial.values;
     selectData(m_type, v.value(QStringLiteral("EQUIPTYPE")));

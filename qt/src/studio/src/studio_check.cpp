@@ -1903,10 +1903,31 @@ void checkSitesOverview(StudioApp *app, StudioWindow *window) {
     }
     const int type = overviewSection(view, QStringLiteral("SITETYPE"));
     const int gdj = overviewSection(view, QStringLiteral("GDJNAME"));
+    const QVector<ParamChoice> siteChoices = page->model()->choicesAt(0, type);
+    QStringList siteVoltNames;
+    for (int i = 0; i < siteChoices.size(); ++i) {
+        siteVoltNames.append(siteChoices.at(i).text);
+    }
     expect(view->model()->index(0, type).data().toString() == QStringLiteral("110kV") &&
-               page->model()->choicesAt(0, type).size() ==
-                   app->store()->rowCount(QStringLiteral("STDVOLTAGETYPE")),
-           QStringLiteral("厂站类型显示电压等级，下拉列电压等级表"));
+               siteChoices.size() == app->store()->rowCount(QStringLiteral("STDVOLTAGETYPE")) &&
+               siteChoices.size() >= 21 && siteVoltNames.contains(QStringLiteral("1000kV")) &&
+               siteVoltNames.contains(QStringLiteral("±800kV")) &&
+               siteVoltNames.contains(QStringLiteral("750kV")) &&
+               siteVoltNames.contains(QStringLiteral("500kV")) &&
+               siteVoltNames.contains(QStringLiteral("330kV")) &&
+               siteVoltNames.contains(QStringLiteral("220kV")) &&
+               siteVoltNames.contains(QStringLiteral("66kV")) &&
+               siteVoltNames.contains(QStringLiteral("20kV")) &&
+               siteVoltNames.contains(QStringLiteral("6kV")) &&
+               siteVoltNames.contains(QStringLiteral("0.69kV")) &&
+               siteVoltNames.contains(QStringLiteral("0.22kV")) &&
+               siteVoltNames.indexOf(QStringLiteral("1000kV")) <
+                   siteVoltNames.indexOf(QStringLiteral("220kV")) &&
+               siteVoltNames.indexOf(QStringLiteral("220kV")) <
+                   siteVoltNames.indexOf(QStringLiteral("110kV")) &&
+               siteVoltNames.indexOf(QStringLiteral("110kV")) <
+                   siteVoltNames.indexOf(QStringLiteral("0.4kV")),
+           QStringLiteral("厂站类型显示电压等级，下拉完整覆盖并按千伏降序排列"));
     const QString before =
         cellByKey(app->store(), QStringLiteral("CFGSITE"), QStringLiteral("1"), "GDJNAME");
     selectCells(view, gdj, QList<int>() << 0);

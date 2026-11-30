@@ -992,7 +992,9 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             !second.store()->database()->exec(QStringLiteral("UPDATE \"RTUNITINFO\" SET \"PORTLOGICID\" = 0"),
                                               &error) ||
             !second.store()->database()->exec(QStringLiteral("DELETE FROM \"CFGSYSUSER\" WHERE \"PERSONID\" >= 3"),
-                                              &error)) {
+                                              &error) ||
+            !second.store()->database()->exec(
+                QStringLiteral("DELETE FROM \"STDVOLTAGETYPE\" WHERE \"VOLTAGEID\" > 4"), &error)) {
             *failure = QStringLiteral("构造旧版示例库失败: ") + error;
             return false;
         }
@@ -1032,6 +1034,7 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             u1Row < 0 ||
             third.store()->cell(QStringLiteral("RTUNITINFO"), u1Row, QStringLiteral("PORTLOGICID")).toInt() != 1 ||
             third.store()->rowCount(QStringLiteral("CFGSYSUSER")) < 5 ||
+            third.store()->rowCount(QStringLiteral("STDVOLTAGETYPE")) < 21 ||
             sysRow < 0 ||
             third.store()->cell(sysTable, sysRow, QStringLiteral("PROJECTNAME")) !=
                 QStringLiteral("示例库持久化站")) {

@@ -54,6 +54,8 @@
 #include <QUndoStack>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
 #include <functional>
 #include <limits>
 
@@ -2201,15 +2203,7 @@ ConfigPage *createSiteBaysPage(const QString &key, StudioContext *context, QWidg
 QVector<OverviewColumn> siteColumns(const StudioStore *store) {
     const QString table = QStringLiteral("CFGSITE");
     OverviewColumn type = tableColumn(table, "SITETYPE", StudioUi::tr("厂站类型"), true);
-    type.choices = [store](const QString &) {
-        QVector<ParamChoice> choices;
-        const QString voltages = QStringLiteral("STDVOLTAGETYPE");
-        for (int r = 0; r < store->rowCount(voltages); ++r) {
-            choices.append(ParamChoice{store->primaryKeyOf(voltages, r),
-                                       store->cell(voltages, r, QStringLiteral("VOLTAGENAME"))});
-        }
-        return choices;
-    };
+    type.choices = [store](const QString &) { return voltageTypeChoices(store); };
     QVector<OverviewColumn> columns;
     columns << tableColumn(table, "SITENAME", StudioUi::tr("厂站名称"), true)
             << tableColumn(table, "SITEID", StudioUi::tr("厂站ID"), false) << type
@@ -2551,6 +2545,58 @@ int countRows(const StudioStore *store, const QString &table, const QString &col
 
 }  // namespace
 
+QVector<ParamChoice> voltageTypeChoices(const StudioStore *store) {
+    struct Entry {
+        ParamChoice choice;
+        bool hasKv = false;
+        double kv = 0.0;
+        bool isDc = false;
+        qlonglong id = 0;
+    };
+    QVector<Entry> entries;
+    if (store == nullptr) {
+        return QVector<ParamChoice>();
+    }
+    static const QRegularExpression pattern(QStringLiteral("(\\d+(?:\\.\\d+)?)\\s*(kv|千伏|v|伏)?"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    const QString voltages = QStringLiteral("STDVOLTAGETYPE");
+    for (int r = 0; r < store->rowCount(voltages); ++r) {
+        Entry e;
+        e.choice.value = store->primaryKeyOf(voltages, r);
+        e.choice.text = store->cell(voltages, r, QStringLiteral("VOLTAGENAME")).trimmed();
+        e.id = e.choice.value.toLongLong();
+        e.isDc = e.choice.text.contains(QStringLiteral("±")) ||
+                 e.choice.text.contains(QStringLiteral("直流")) ||
+                 e.choice.text.contains(QStringLiteral("DC"), Qt::CaseInsensitive);
+        const QRegularExpressionMatch match = pattern.match(e.choice.text);
+        if (match.hasMatch()) {
+            const double num = match.captured(1).toDouble();
+            const QString unit = match.captured(2).toLower();
+            e.kv = (unit == QLatin1String("v") || unit == QStringLiteral("伏")) ? num / 1000.0 : num;
+            e.hasKv = true;
+        }
+        entries.append(e);
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        if (a.hasKv != b.hasKv) {
+            return a.hasKv;
+        }
+        if (a.hasKv && std::fabs(a.kv - b.kv) > 1e-6) {
+            return a.kv > b.kv;
+        }
+        if (a.isDc != b.isDc) {
+            return !a.isDc;
+        }
+        return a.id < b.id;
+    });
+    QVector<ParamChoice> choices;
+    choices.reserve(entries.size());
+    for (int i = 0; i < entries.size(); ++i) {
+        choices.append(entries.at(i).choice);
+    }
+    return choices;
+}
+
 bool createSite(StudioContext *context, QWidget *parent, QString *newSiteId) {
     if (context == nullptr || context->store() == nullptr || !context->canEdit()) {
         return false;
@@ -2570,6 +2616,14 @@ bool createSite(StudioContext *context, QWidget *parent, QString *newSiteId) {
     }
     QHash<QString, QString> values;
     values.insert(QStringLiteral("SITENAME"), dialog.name());
+    // 默认填标准电压等级表里 110kV（编号 1）或首项，避免新建厂站后厂站类型落为无效的 0。
+    if (store->findRow(QStringLiteral("STDVOLTAGETYPE"), QStringLiteral("VOLTAGEID"),
+                       QStringLiteral("1")) >= 0) {
+        values.insert(QStringLiteral("SITETYPE"), QStringLiteral("1"));
+    } else if (store->rowCount(QStringLiteral("STDVOLTAGETYPE")) > 0) {
+        values.insert(QStringLiteral("SITETYPE"),
+                      store->primaryKeyOf(QStringLiteral("STDVOLTAGETYPE"), 0));
+    }
     QString id;
     if (!insertRecord(context, QStringLiteral("CFGSITE"), values, &id)) {
         return false;

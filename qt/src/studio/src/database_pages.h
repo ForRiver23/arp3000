@@ -2,9 +2,11 @@
 #define ARP_STUDIO_DATABASE_PAGES_H
 
 #include "arp/studio/export.h"
+#include "arp/studio/param_spec.h"
 
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 class QWidget;
 
@@ -78,6 +80,8 @@ ARP_STUDIO_CORE_EXPORT bool removeBay(StudioContext *context, const QString &bay
 /* 节点、装置、间隔等在树上和页签上的名字：只写名称，名称为空才用编号。编号在导航树的悬停提示里。 */
 ARP_STUDIO_CORE_EXPORT QString recordCaption(const StudioStore *store, const QString &table, const QString &key,
                       const QString &nameColumn);
+/* 标准电压等级表（STDVOLTAGETYPE）下拉项，按解析出的千伏数值从高到低排序。 */
+ARP_STUDIO_CORE_EXPORT QVector<ParamChoice> voltageTypeChoices(const StudioStore *store);
 
 /* 新建装置时按模板生成点表；导入、导出及替换模板点表（支持 .txt 与 .icd/.cid）。页面和导航树的右键菜单共用。 */
 ARP_STUDIO_CORE_EXPORT bool exportUnitModel(StudioContext *context, const QString &modelId, const QString &path,
