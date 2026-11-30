@@ -169,8 +169,9 @@ const char *const kBusVoltages[] = {"Ua", "Ub", "Uc", "Uab", "Fr"};
 const char *const kBayPower[] = {"Ia", "P", "Q", "COS"};
 
 /* 量纲（STDVALUNIT），VALUNITID 是下标加一。遥测的 SIGUNITNAMEID 按量测名称取（unitIdOf），
- * 遥脉取 7（MWh），画面与报表组态拖入信号时自动带出单位。 */
-const char *const kUnitNames[] = {"kV", "A", "MW", "Mvar", "Hz", "℃", "MWh"};
+ * 遥脉取 7（MWh），8～11 供第 3 张画面新能源与气象点使用；画面与报表组态拖入信号时自动带出单位。 */
+const char *const kUnitNames[] = {"kV", "A", "MW", "Mvar", "Hz", "℃", "MWh", "W/m²", "m/s", "%",
+                                  "°"};
 const int kUnitCount = int(sizeof(kUnitNames) / sizeof(kUnitNames[0]));
 const int kUnitIdEnergyMwh = 7;
 
@@ -291,6 +292,55 @@ struct AnalogSpec {
     double deadband;
     double maxScale;
 };
+
+/* 第 3 张画面「新能源与站控监视」使用的站级遥测点（50..55，与 MockCanvasData::fillMonitorPointTables 一致）。 */
+struct MonitorAnalogDef {
+    const char *name;
+    int unitId;
+    AnalogSpec spec;
+};
+
+const MonitorAnalogDef kMonitorAnalogs[] = {
+    {"#1 储能 SOC", 10, {65.0, 0x0F, 95.0, 90.0, 20.0, 10.0, 1.0, 100.0}},
+    {"#1 储能 充放电功率", 3, {-0.8, 0x0F, 9.0, 8.0, -8.0, -9.0, 0.2, 10.0}},
+    {"#1 风机 有功", 3, {1.8, 0x0F, 3.2, 3.0, -0.1, -0.5, 0.1, 3.0}},
+    {"测风塔 风向", 11, {225.0, 0x00, 365.0, 361.0, -1.0, -5.0, 1.0, 360.0}},
+    {"测风塔 风速", 9, {5.6, 0x05, 25.0, 20.0, -0.5, -1.5, 0.2, 30.0}},
+    {"光伏区 辐照度", 8, {820.0, 0x05, 1350.0, 1250.0, -5.0, -15.0, 5.0, 1200.0}},
+};
+const int kMonitorAnalogCount = int(sizeof(kMonitorAnalogs) / sizeof(kMonitorAnalogs[0]));
+const int kBaseAnalogCount = 49;
+
+/* 第 3 张画面「新能源与站控监视」使用的站级遥信点（29..45，与 MockCanvasData::fillMonitorPointTables 一致）。 */
+struct MonitorDigitalDef {
+    const char *name;
+    int value;
+    int alarmType;
+    const char *openMsg;
+    const char *closeMsg;
+};
+
+const MonitorDigitalDef kMonitorDigitals[] = {
+    {"远方/就地", 1, 1, "就地", "远方"},
+    {"五防闭锁", 1, 1, "解锁", "闭锁"},
+    {"AVC 投入", 1, 1, "退出", "投入"},
+    {"#1 主变 差动保护软压板", 1, 1, "退出", "投入"},
+    {"844 重合闸软压板", 0, 1, "退出", "投入"},
+    {"#1 主变 跳闸出口硬压板", 1, 1, "退出", "投入"},
+    {"844 跳闸出口硬压板", 1, 1, "退出", "投入"},
+    {"#1 监控主机 A网", 1, 1, "中断", "正常"},
+    {"#1 监控主机 B网", 1, 1, "中断", "正常"},
+    {"站控层交换机 A网", 1, 1, "中断", "正常"},
+    {"站控层交换机 B网", 0, 1, "中断", "正常"},
+    {"844 测控装置 A网", 1, 1, "中断", "正常"},
+    {"844 测控装置 B网", 1, 1, "中断", "正常"},
+    {"#1 主变 轻瓦斯告警", 0, 1, "复归", "动作"},
+    {"#1 主变 油温高告警", 0, 1, "复归", "动作"},
+    {"35kV I 母 接地告警", 1, 1, "复归", "动作"},
+    {"844 保护动作", 0, 0, "复归", "动作"},
+};
+const int kMonitorDigitalCount = int(sizeof(kMonitorDigitals) / sizeof(kMonitorDigitals[0]));
+const int kBaseDigitalCount = 28;
 
 AnalogSpec analogSpecFor(const SampleDevice &device, const char *item) {
     const QString name = QString::fromUtf8(item);
@@ -525,7 +575,52 @@ bool fillUnits(StudioStore *store, QString *error) {
     return true;
 }
 
-/* 遥信：1 号是全站事故总（站级，不挂间隔），其余按设备顺序先位置、再检修挂牌。 */
+bool putMonitorDigital(StudioStore *store, int yxId, const MonitorDigitalDef &def, QString *error) {
+    return putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", yxId,
+                    StudioUi::tr(def.name), nullptr,
+                    {{"REALVALUE", n(def.value)},
+                     {"STATUS", n(0)},
+                     {"POINTTYPE", n(0)},
+                     {"PROPERTY", n(0x01)},
+                     {"ALARMSIGNALTYPE", n(def.alarmType)},
+                     {"ALARMFLAGOPEN", n(0x04)},
+                     {"ALARMFLAGCLOSE", n(0x06)},
+                     {"ALARMOPENMSG", StudioUi::tr(def.openMsg)},
+                     {"ALARMCLOSEMSG", StudioUi::tr(def.closeMsg)},
+                     {"SEQINNODE", n(yxId)}},
+                    error);
+}
+
+bool putMonitorAnalog(StudioStore *store, int ycId, const MonitorAnalogDef &def, QString *error) {
+    const AnalogSpec &spec = def.spec;
+    return putPoint(store, "RTANALOG", "YCSIGNALID", "YCSIGNALNAME", ycId,
+                    StudioUi::tr(def.name), nullptr,
+                    {{"REALVALUE", num(spec.value)},
+                     {"STATUS", n(0)},
+                     {"SIGUNITNAMEID", n(def.unitId)},
+                     {"PROPERTY", n(0x11)},
+                     {"ALARMAVAILBLE", n(spec.alarmMask)},
+                     {"ALARMHITOP", num(spec.hiTop)},
+                     {"ALARMHITOPDEATH", num(spec.deadband)},
+                     {"ALARMTOP", num(spec.top)},
+                     {"ALARMTOPDEATH", num(spec.deadband)},
+                     {"ALARMBOTTOM", num(spec.bottom)},
+                     {"ALARMBOTTOMDEATH", num(spec.deadband)},
+                     {"ALARMLOWBOTTOM", num(spec.lowBottom)},
+                     {"ALARMLOWBOTTOMDEATH", num(spec.deadband)},
+                     {"YCMAXVALUE", num(spec.maxScale)},
+                     {"SCOPE", num(spec.maxScale)},
+                     {"PTORCT", n(1)},
+                     {"TIMESPARA", n(1)},
+                     {"ADDPARA", n(0)},
+                     {"SCALE", n(0)},
+                     {"STOREMODE", n(0)},
+                     {"STOREPERIOD", n(0)},
+                     {"SEQINNODE", n(ycId)}},
+                    error);
+}
+
+/* 遥信：1 号是全站事故总（站级，不挂间隔），2..28 按设备顺序先位置、再检修挂牌，29..45 为画面 #3 站级点。 */
 bool fillDigitals(StudioStore *store, QString *error) {
     if (!putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", 1, StudioUi::tr("全站事故总"), nullptr,
                   {{"REALVALUE", n(0)},
@@ -585,6 +680,12 @@ bool fillDigitals(StudioStore *store, QString *error) {
             }
         }
     }
+    for (int i = 0; i < kMonitorDigitalCount; ++i) {
+        ++yxId;
+        if (!putMonitorDigital(store, yxId, kMonitorDigitals[i], error)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -630,6 +731,12 @@ bool fillAnalogs(StudioStore *store, QString *error) {
                           error)) {
                 return false;
             }
+        }
+    }
+    for (int i = 0; i < kMonitorAnalogCount; ++i) {
+        ++ycId;
+        if (!putMonitorAnalog(store, ycId, kMonitorAnalogs[i], error)) {
+            return false;
         }
     }
     return true;
@@ -1130,6 +1237,12 @@ bool ensureSyntheticUnits(StudioStore *store, QString *error) {
                 }
             }
         }
+        for (int i = 0; i < kMonitorAnalogCount; ++i) {
+            ++ycId;
+            if (kMonitorAnalogs[i].unitId > 0) {
+                expectedUnits.insert(ycId, kMonitorAnalogs[i].unitId);
+            }
+        }
         const QString analogTable = QStringLiteral("RTANALOG");
         for (int r = 0; r < store->rowCount(analogTable); ++r) {
             const QString current =
@@ -1338,6 +1451,33 @@ bool ensureSyntheticUnits(StudioStore *store, QString *error) {
         if (addedAny) {
             needReload = true;
         }
+    }
+    // 5. 老版示例库升级：补齐第 3 张画面「新能源与站控监视」使用的站级遥测（50..55）与遥信（29..45）。
+    const bool needMonitorYc =
+        store->rowCount(QStringLiteral("RTANALOG")) == kBaseAnalogCount &&
+        store->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
+                       n(kBaseAnalogCount + 1)) < 0;
+    const bool needMonitorYx =
+        store->rowCount(QStringLiteral("RTDIGITAL")) == kBaseDigitalCount &&
+        store->findRow(QStringLiteral("RTDIGITAL"), QStringLiteral("YXSIGNALID"),
+                       n(kBaseDigitalCount + 1)) < 0;
+    if (needMonitorYc || needMonitorYx) {
+        store->beginBatch();
+        bool ok = true;
+        if (needMonitorYc) {
+            for (int i = 0; i < kMonitorAnalogCount && ok; ++i) {
+                ok = putMonitorAnalog(store, kBaseAnalogCount + 1 + i, kMonitorAnalogs[i], out);
+            }
+        }
+        if (needMonitorYx) {
+            for (int i = 0; i < kMonitorDigitalCount && ok; ++i) {
+                ok = putMonitorDigital(store, kBaseDigitalCount + 1 + i, kMonitorDigitals[i], out);
+            }
+        }
+        if (!store->endBatch(out) || !ok) {
+            return false;
+        }
+        needReload = true;
     }
     return !needReload || store->reload(out);
 }

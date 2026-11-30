@@ -81,12 +81,18 @@ bool seedPictureIfEmpty(arp::db::Database *db, QString *error) {
     arp::canvas::CanvasDocument overviewDoc;
     arp::canvas::MockCanvasData::fillSampleOverviewDocument(&overviewDoc);
     overviewDoc.syncQtContentFromScene();
+    arp::canvas::CanvasDocument monitorDoc;
+    arp::canvas::MockCanvasData::fillSampleMonitorDocument(&monitorDoc);
+    monitorDoc.syncQtContentFromScene();
     return insertSeedPicture(db, arp::canvas::MockCanvasData::kMainPictureId,
                              arp::canvas::MockCanvasData::pictureFileName(),
                              StudioUi::tr("合成主接线图"), mainDoc, now, error) &&
            insertSeedPicture(db, arp::canvas::MockCanvasData::kOverviewPictureId,
                              arp::canvas::MockCanvasData::overviewPictureFileName(),
-                             StudioUi::tr("全站运行监视总览"), overviewDoc, now, error);
+                             StudioUi::tr("全站运行监视总览"), overviewDoc, now, error) &&
+           insertSeedPicture(db, arp::canvas::MockCanvasData::kMonitorPictureId,
+                             arp::canvas::MockCanvasData::monitorPictureFileName(),
+                             StudioUi::tr("新能源与站控监视"), monitorDoc, now, error);
 }
 
 /* 五防标示牌模板、初始在挂牌、防误规则、操作术语、票号规则、典型票与可预演草稿票。 */

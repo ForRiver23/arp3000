@@ -191,6 +191,10 @@ class AnalogPoint:
     def _classify(name):
         if "档位" in name or "累计次数" in name:
             return "step"
+        if "SOC" in name:
+            return "soc"
+        if "充放电功率" in name:
+            return "bess_p"
         if "COS" in name or "功率因数" in name:
             return "cos"
         if "Fr" in name or "频率" in name:
@@ -199,9 +203,11 @@ class AnalogPoint:
             return "volt"
         if any(k in name for k in ("温度", "油温", "绕温")):
             return "temp"
-        if any(k in name for k in ("辐射",)):
+        if any(k in name for k in ("辐射", "辐照")):
             return "irrad"
-        if any(k in name for k in ("风速", "风向")):
+        if "风向" in name:
+            return "wind_dir"
+        if "风速" in name:
             return "wind"
         if any(k in name for k in ("有功", " P", "Ia", "Ib", "Ic", "电流", "视在功率", "负载率")):
             return "power"
@@ -218,7 +224,7 @@ class DigitalPoint:
         self.value = 1 if int(round(value)) != 0 else 0
         self.link_ctrl_id = int(link_ctrl_id or 0)
         self.is_aux_test = (
-            signal_id > 28
+            signal_id > 45
             and self.link_ctrl_id == 0
             and ("测试变位" in name or "限功率运行状态" in name or "空调运行状态" in name)
         )
@@ -802,6 +808,10 @@ class Iec104Simulator:
                     jitter = self.rng.uniform(-1.0, 1.0)
                     if pt.kind_tag == "freq":
                         cand = 50.0 + 0.025 * math.sin(elapsed_sec * 0.15 + pt.phase) + jitter * 0.008
+                    elif pt.kind_tag == "soc":
+                        cand = pt.base_value + 2.5 * math.sin(elapsed_sec * 0.03 + pt.phase) + jitter * 0.15
+                    elif pt.kind_tag == "bess_p":
+                        cand = pt.base_value + 0.18 * math.sin(elapsed_sec * 0.05 + pt.phase) + jitter * 0.03
                     elif pt.kind_tag == "cos":
                         cand = pt.base_value + 0.003 * math.sin(elapsed_sec * 0.1 + pt.phase) + jitter * 0.001
                         cand = max(0.95, min(0.999, cand))
@@ -811,6 +821,8 @@ class Iec104Simulator:
                         cand = pt.base_value + 1.2 * math.sin(elapsed_sec * 0.02 + pt.phase) + jitter * 0.15
                     elif pt.kind_tag == "irrad":
                         cand = pt.base_value * solar_wave + jitter * 4.0
+                    elif pt.kind_tag == "wind_dir":
+                        cand = (pt.base_value + 12.0 * math.sin(elapsed_sec * 0.06 + pt.phase) + jitter * 1.5) % 360.0
                     elif pt.kind_tag == "wind":
                         cand = max(0.2, pt.base_value + 0.8 * math.sin(elapsed_sec * 0.12 + pt.phase) + jitter * 0.25)
                     elif pt.kind_tag == "power":

@@ -40,6 +40,11 @@ QList<SamplePoint> samplePoints(QStringList *tables, QList<int> *counts) {
     QList<arp::canvas::RtPowerRow> power;
     QList<arp::canvas::ArpSetRow> set;
     arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, &control, &power, &set);
+    QList<arp::canvas::RtAnalogRow> monitorAnalog;
+    QList<arp::canvas::RtDigitalRow> monitorDigital;
+    arp::canvas::MockCanvasData::fillMonitorPointTables(&monitorAnalog, &monitorDigital);
+    analog.append(monitorAnalog);
+    digital.append(monitorDigital);
     QList<SamplePoint> points;
     for (const arp::canvas::RtAnalogRow &r : analog) {
         points.append(samplePoint("RTANALOG", "YCSIGNALID", "POINTID", r.YCSIGNALID, r.SITEID, r.BAYID,
@@ -146,13 +151,12 @@ const char *idColumnOf(arp::canvas::PointTableKind kind) {
     }
 }
 
-/* 主接线图上的每个关联都能在缓存里查到点和它的位置。 */
-bool bindingsResolve(const StudioStore &store, QString *failure) {
-    arp::canvas::CanvasDocument document;
-    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+/* 三张示例画面上的每个关联（含辅助遥测、双网遥信）都能在缓存里查到点和它的位置。 */
+bool checkDocumentBindings(const StudioStore &store, const arp::canvas::CanvasDocument &document,
+                           const QString &docTitle, QString *failure) {
     const QList<arp::canvas::PointBinding> &bindings = document.sceneData().bindings();
     if (bindings.isEmpty()) {
-        *failure = QStringLiteral("主接线图样例没有关联");
+        *failure = docTitle + QStringLiteral("样例没有关联");
         return false;
     }
     for (const arp::canvas::PointBinding &binding : bindings) {
@@ -163,8 +167,8 @@ bool bindingsResolve(const StudioStore &store, QString *failure) {
         const char *table = arp::canvas::pointTableName(binding.tableKind);
         const int row = rowOf(store, table, idColumn, binding.signalId);
         if (row < 0) {
-            *failure = QStringLiteral("图元 %1 关联的 %2 %3 在示例数据里查不到")
-                           .arg(binding.elementId, QLatin1String(table))
+            *failure = QStringLiteral("%1图元 %2 关联的 %3 %4 在示例数据里查不到")
+                           .arg(docTitle, binding.elementId, QLatin1String(table))
                            .arg(binding.signalId);
             return false;
         }
@@ -172,7 +176,46 @@ bool bindingsResolve(const StudioStore &store, QString *failure) {
             return false;
         }
     }
+    for (const arp::canvas::CanvasElement &el : document.sceneData().elements()) {
+        if (el.auxYcId > 0) {
+            const int row = rowOf(store, "RTANALOG", "YCSIGNALID", el.auxYcId);
+            if (row < 0 || !placeResolves(store, QStringLiteral("RTANALOG"), row, failure)) {
+                if (row < 0) {
+                    *failure = QStringLiteral("%1图元 %2 的辅助遥测 RTANALOG %3 查不到")
+                                   .arg(docTitle, el.id)
+                                   .arg(el.auxYcId);
+                }
+                return false;
+            }
+        }
+        const qint64 netIds[2] = {el.netAYxId, el.netBYxId};
+        for (int i = 0; i < 2; ++i) {
+            if (netIds[i] > 0) {
+                const int row = rowOf(store, "RTDIGITAL", "YXSIGNALID", netIds[i]);
+                if (row < 0 || !placeResolves(store, QStringLiteral("RTDIGITAL"), row, failure)) {
+                    if (row < 0) {
+                        *failure = QStringLiteral("%1图元 %2 的双网遥信 RTDIGITAL %3 查不到")
+                                       .arg(docTitle, el.id)
+                                       .arg(netIds[i]);
+                    }
+                    return false;
+                }
+            }
+        }
+    }
     return true;
+}
+
+bool bindingsResolve(const StudioStore &store, QString *failure) {
+    arp::canvas::CanvasDocument mainDoc;
+    arp::canvas::MockCanvasData::fillSampleDocument(&mainDoc);
+    arp::canvas::CanvasDocument overviewDoc;
+    arp::canvas::MockCanvasData::fillSampleOverviewDocument(&overviewDoc);
+    arp::canvas::CanvasDocument monitorDoc;
+    arp::canvas::MockCanvasData::fillSampleMonitorDocument(&monitorDoc);
+    return checkDocumentBindings(store, mainDoc, QStringLiteral("主接线图"), failure) &&
+           checkDocumentBindings(store, overviewDoc, QStringLiteral("运行总览"), failure) &&
+           checkDocumentBindings(store, monitorDoc, QStringLiteral("新能源与站控监视"), failure);
 }
 
 }  // namespace

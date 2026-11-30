@@ -930,11 +930,14 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             arp::canvas::PictureRepository::of(first.context());
         arp::canvas::CanvasDocument sampleDoc;
         arp::canvas::CanvasDocument overviewDoc;
-        if (pictures->pictures().size() != 2 || !pictures->load(1, &sampleDoc, &error) ||
+        arp::canvas::CanvasDocument monitorDoc;
+        if (pictures->pictures().size() != 3 || !pictures->load(1, &sampleDoc, &error) ||
             sampleDoc.sceneData().elements().isEmpty() ||
             !pictures->load(2, &overviewDoc, &error) ||
-            overviewDoc.sceneData().elements().isEmpty()) {
-            *failure = QStringLiteral("示例配置库未写入或无法加载两张示例画面: ") + error;
+            overviewDoc.sceneData().elements().isEmpty() ||
+            !pictures->load(3, &monitorDoc, &error) ||
+            monitorDoc.sceneData().elements().isEmpty()) {
+            *failure = QStringLiteral("示例配置库未写入或无法加载三张示例画面: ") + error;
             return false;
         }
         const QString sysTable = QStringLiteral("SYSINFOTABLE");
@@ -946,7 +949,7 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             return false;
         }
         if (!pictures->create(QStringLiteral("示例新建画面"), 1, &createdPicId, &error) ||
-            createdPicId <= 2) {
+            createdPicId <= 3) {
             *failure = QStringLiteral("示例配置库新建画面失败: ") + error;
             return false;
         }
@@ -967,7 +970,7 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
         }
         arp::canvas::PictureRepository *pictures =
             arp::canvas::PictureRepository::of(second.context());
-        if (pictures->pictures().size() != 3 ||
+        if (pictures->pictures().size() != 4 ||
             pictures->entry(createdPicId).name != QStringLiteral("示例新建画面")) {
             *failure = QStringLiteral("重开示例配置库后新建的画面未持久化");
             return false;
@@ -976,11 +979,15 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             *failure = QStringLiteral("示例配置库未记录在线修改版本");
             return false;
         }
-        // 模拟旧版示例库（缺少 STDVALUNIT、HTDAYSTORE、五防编号/挂载列、值班用户、旧 1/2 遥信极性），验证重开时自动补齐且不覆盖用户改动。
+        // 模拟旧版示例库（缺少 STDVALUNIT、HTDAYSTORE、五防编号/挂载列、值班用户、旧 1/2 遥信极性、第 3 张画面站级点），验证重开时自动补齐且不覆盖用户改动。
         if (!second.store()->database()->exec(QStringLiteral("DELETE FROM \"STDVALUNIT\""), &error) ||
             !second.store()->database()->exec(QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = 0"),
                                               &error) ||
             !second.store()->database()->exec(QStringLiteral("UPDATE \"RTPOWER\" SET \"SIGUNITNAMEID\" = 0"),
+                                              &error) ||
+            !second.store()->database()->exec(QStringLiteral("DELETE FROM \"RTANALOG\" WHERE \"YCSIGNALID\" >= 50"),
+                                              &error) ||
+            !second.store()->database()->exec(QStringLiteral("DELETE FROM \"RTDIGITAL\" WHERE \"YXSIGNALID\" >= 29"),
                                               &error) ||
             !second.store()->database()->exec(QStringLiteral("UPDATE \"RTDIGITAL\" SET \"REALVALUE\" = 2 WHERE \"YXSIGNALID\" = 4"),
                                               &error) ||
@@ -1009,6 +1016,8 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
         const int sysRow = third.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
         const int uaRow = third.store()->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
                                                  QStringLiteral("5"));
+        const int socRow = third.store()->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
+                                                  QStringLiteral("50"));
         const int ymRow = third.store()->findRow(QStringLiteral("RTPOWER"), QStringLiteral("YMSIGNALID"),
                                                  QStringLiteral("1"));
         const int yx4Row = third.store()->findRow(QStringLiteral("RTDIGITAL"), QStringLiteral("YXSIGNALID"),
@@ -1019,8 +1028,12 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
                                                   QStringLiteral("5"));
         const int u1Row = third.store()->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
                                                  QStringLiteral("1"));
-        if (third.store()->rowCount(QStringLiteral("STDVALUNIT")) != 7 || uaRow < 0 ||
+        if (third.store()->rowCount(QStringLiteral("STDVALUNIT")) != 11 || uaRow < 0 ||
             third.store()->cell(QStringLiteral("RTANALOG"), uaRow, QStringLiteral("SIGUNITNAMEID")).toInt() != 1 ||
+            socRow < 0 ||
+            third.store()->cell(QStringLiteral("RTANALOG"), socRow, QStringLiteral("SIGUNITNAMEID")).toInt() != 10 ||
+            third.store()->rowCount(QStringLiteral("RTANALOG")) != 55 ||
+            third.store()->rowCount(QStringLiteral("RTDIGITAL")) != 45 ||
             ymRow < 0 ||
             third.store()->cell(QStringLiteral("RTPOWER"), ymRow, QStringLiteral("SIGUNITNAMEID")).toInt() != 7 ||
             yx4Row < 0 ||
