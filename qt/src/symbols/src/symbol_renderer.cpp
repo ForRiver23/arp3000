@@ -46,8 +46,10 @@ QColor voltageColor(double kv)
 
 // 图形本体（不含伸到端子的引线）在竖向设计坐标（0～100）里占的范围，取各画法里的坐标
 // （symbol_shapes_primary.cpp）。手车的触头分位时伸到 1、99，整个高度都算本体；尖角半宽 11。没列的图元
-// （母线、压板、五防等）本体就是整个图元框。
-QRectF bodyBox(SymbolKind base, bool handcart)
+// （母线、压板、五防等）本体就是整个图元框。刀闸类（隔离开关、接地刀闸、负荷开关）只在分位
+// （bladeOpen）时把斜开的刀片算进去；合位、不定、常态的刀片竖直，块左右对称地包住横杠和刀片，
+// 不再为分位刀片往右空出一大块（用户 2026-11-30 截图：拉长后检修黄块偏在刀闸右边）。
+QRectF bodyBox(SymbolKind base, bool handcart, bool bladeOpen)
 {
     switch (base) {
     case SymbolKindBreaker:
@@ -56,9 +58,9 @@ QRectF bodyBox(SymbolKind base, bool handcart)
     case SymbolKindHandcart:
         return QRectF(QPointF(38, 0), QPointF(62, 100));
     case SymbolKindDisconnector:
-        return QRectF(QPointF(34, 16), QPointF(82, 84));
+        return QRectF(QPointF(34, 16), QPointF(bladeOpen ? 82 : 66, 84));
     case SymbolKindEarthingSwitch:
-        return QRectF(QPointF(28, 16), QPointF(76, 92));
+        return QRectF(QPointF(28, 16), QPointF(bladeOpen ? 76 : 72, 92));
     case SymbolKindTransformer2:
         return QRectF(QPointF(31, 19), QPointF(69, 81));
     case SymbolKindTransformer3:
@@ -106,7 +108,7 @@ QRectF bodyBox(SymbolKind base, bool handcart)
     case SymbolKindFuse:
         return QRectF(QPointF(40, 30), QPointF(60, 70));
     case SymbolKindLoadSwitch:
-        return QRectF(QPointF(34, 16), QPointF(76, 84));
+        return QRectF(QPointF(34, 16), QPointF(bladeOpen ? 76 : 66, 84));
     case SymbolKindSplitTransformer:
         return QRectF(QPointF(20, 15), QPointF(80, 77));
     case SymbolKindAutoTransformer:
@@ -137,10 +139,10 @@ QRectF bodyBox(SymbolKind base, bool handcart)
 // 通讯中断白底块、检修黄底块（用户 2026-11-27「优化反白区域」）：只铺在图形本体上，四周留
 // 短边的 7%（2～5 像素），不铺满图元框，引线留在块外。横向图元按竖向的范围转 90°（竖向的
 // 上端到左边）。
-QRectF statusBackdropRect(SymbolKind kind, const QRectF &rect, bool handcart)
+QRectF statusBackdropRect(SymbolKind kind, const QRectF &rect, bool handcart, bool bladeOpen)
 {
     const SymbolKind base = SymbolKindTable::baseKind(kind);
-    QRectF box = bodyBox(base != SymbolKindNone ? base : kind, handcart);
+    QRectF box = bodyBox(base != SymbolKindNone ? base : kind, handcart, bladeOpen);
     if (base != SymbolKindNone && base != kind) {
         box = QRectF(QPointF(box.top(), 100.0 - box.right()),
                      QPointF(box.bottom(), 100.0 - box.left()));
@@ -278,7 +280,8 @@ SymbolLook SymbolRenderer::gaugeSample(SymbolKind kind, const SymbolLook &base)
 
 QRectF SymbolRenderer::bodyRect(SymbolKind kind, const QRectF &rect, bool handcart)
 {
-    return statusBackdropRect(kind, rect, handcart);
+    // 挂牌、签牌按分位刀片的外包放，分合变位时不跳。
+    return statusBackdropRect(kind, rect, handcart, true);
 }
 
 bool SymbolRenderer::isCatalogMark(SymbolKind kind)
@@ -370,7 +373,8 @@ void SymbolRenderer::paint(QPainter *painter,
         if (statusState) {
             state = SymbolState::Normal;
         }
-        const QRectF block = statusBackdropRect(kind, rect, look.handcart);
+        const QRectF block =
+            statusBackdropRect(kind, rect, look.handcart, state == SymbolState::Open);
         // 黑底上先整个照黑底画一遍（块外的引线），铺块后只在块里按浅底再画。
         if (look.onDark) {
             paintBody(painter, kind, state, rect, shown);

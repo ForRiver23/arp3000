@@ -144,7 +144,8 @@ public:
     // 是否为目录型标注图元（远方就地、遥测显示等）。
     static bool isCatalogMark(SymbolKind kind);
     // 图形本体在 rect 里贴身的范围（同通讯中断白底块、检修黄底块，不含伸到端子的引线）；没列本体
-    // 范围的图元是整个 rect。运行画面的挂牌角标贴着它的右上角。
+    // 范围的图元是整个 rect。刀闸类取分位斜开刀片的外包（底块只在分位时铺这么宽），挂牌角标
+    // 分合变位时不跳。运行画面的挂牌角标贴着它的右上角。
     static QRectF bodyRect(SymbolKind kind, const QRectF &rect, bool handcart);
 
     // 光字牌的牌面：rect 去掉四周凸边框剩下的矩形。名称标注把信号描述写在这里面。
