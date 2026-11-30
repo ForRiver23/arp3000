@@ -258,7 +258,7 @@ int AlarmWindow::unrestoredCount() const
 void AlarmWindow::loadSampleAlarms()
 {
     // 合成样例，站名、主机名都是虚构的，不对应任何现场站。中文源串写成 tr() 字面量，lupdate 才能抽取。
-    const QString site = tr("示例光伏电站");
+    const QString site = tr("测试站");
     const QDateTime base = QDateTime::currentDateTime();
     struct Row {
         qint64 offsetMs;

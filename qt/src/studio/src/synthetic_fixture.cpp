@@ -393,7 +393,7 @@ bool putPoint(StudioStore *store, const char *table, const char *idColumn, const
 
 bool fillStation(StudioStore *store, QString *error) {
     if (!put(store, "CFGSITE",
-             {{"SITEID", n(1)}, {"SITENAME", StudioUi::tr("示例光伏电站")}, {"SITETYPE", n(1)}}, error)) {
+             {{"SITEID", n(1)}, {"SITENAME", StudioUi::tr("测试站")}, {"SITETYPE", n(1)}}, error)) {
         return false;
     }
     for (int i = 0; i < kBayCount; ++i) {
@@ -668,7 +668,7 @@ bool fillControls(StudioStore *store, QString *error) {
 /* 历史存储登记（HTDAYSTORE）：把示例站全部遥测（1..49）与遥脉（1）登记为 5 分钟级存储，
  * 使报表组态、曲线查询、历史采样开箱即可选点与试算。 */
 bool fillHistoryRegistrations(StudioStore *store, QString *error) {
-    const QString siteName = StudioUi::tr("示例光伏电站");
+    const QString siteName = StudioUi::tr("测试站");
     int regId = 0;
     int ycId = 0;
     for (int g = 0; g < kMeasureGroupCount; ++g) {

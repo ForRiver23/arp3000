@@ -487,7 +487,8 @@ bool seedSampleHistoryData(arp::db::Database *db, QString *error) {
     if (regs.isEmpty()) {
         return true;
     }
-    const QDate today = QDate::currentDate();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const QDate today = QDateTime::fromMSecsSinceEpoch(nowMs).date();
     QList<arp::hisstore::Segment> segments;
     for (int d = -1; d <= 0; ++d) {
         const QDate date = today.addDays(d);
@@ -516,6 +517,10 @@ bool seedSampleHistoryData(arp::db::Database *db, QString *error) {
             seg.points.reserve(slotCount);
             for (int s = 0; s < slotCount; ++s) {
                 const qint64 t = record.slotStartMs(s);
+                // 当天只预置到当前时刻以前，不生成未来时段数据，也不占用后续实时采样槽位。
+                if (d == 0 && t > nowMs) {
+                    break;
+                }
                 const double val = sampleCurveValue(sigType, sigId, sigName, s, d);
                 record.addSample(t, val, true);
                 seg.points.append(arp::hisstore::HistoryPoint(t, val, 0));
@@ -638,7 +643,7 @@ bool seedSampleReports(arp::db::Database *db, QString *error) {
             }
             return repo.saveReport(&doc, error);
         };
-        if (!buildDaily(StudioUi::tr("示例光伏电站运行日报"),
+        if (!buildDaily(StudioUi::tr("测试站运行日报"),
                         QList<qint64>() << 16 << 10 << 19 << 23 << 27 << 31 << 50,
                         QStringList() << QStringLiteral("35kV Uab") << QStringLiteral("844 P")
                                       << QStringLiteral("503 P") << QStringLiteral("505 P")
@@ -670,7 +675,7 @@ bool seedSampleEvents(arp::db::Database *db, QString *error) {
     const auto ts = [&now](int minsAgo) {
         return now.addSecs(-minsAgo * 60).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     };
-    const QString site = StudioUi::tr("示例光伏电站");
+    const QString site = StudioUi::tr("测试站");
     qint64 cnt = 0;
 
     if (!tableRowCount(db, "HTCOSLOG", &cnt, error)) {
@@ -843,7 +848,7 @@ bool seedSampleEvents(arp::db::Database *db, QString *error) {
         QList<arp::DbParam> p;
         p << arp::DbParam::integerParam(1) << arp::DbParam::integerParam(0)
           << arp::DbParam::text(site) << arp::DbParam::text(StudioUi::tr("#5 光伏集电线 测控"))
-          << arp::DbParam::text(StudioUi::tr("装置通讯中断（示例离线间隔）"))
+          << arp::DbParam::text(StudioUi::tr("装置通讯中断（测试离线间隔）"))
           << arp::DbParam::text(ts(30)) << arp::DbParam::integerParam(0);
         if (!db->execParams(
                 QStringLiteral("INSERT INTO \"SYSERRORINFO\" (\"LOCALID\", \"REMOTEID\", "

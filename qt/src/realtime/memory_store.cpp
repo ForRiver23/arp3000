@@ -276,7 +276,7 @@ void MemoryStore::put(QVector<QVariant> &row, TableKind kind, const char *name, 
 void MemoryStore::loadSamples()
 {
     // 示例名称：实时库只带标识，名称由配置装入。这里只放样例用到的几个，界面上照常显示。
-    names_.sites.insert(1, QStringLiteral("示例站"));
+    names_.sites.insert(1, QStringLiteral("测试站"));
     names_.bays.insert(11, QStringLiteral("示例 1 号间隔"));
     names_.bays.insert(12, QStringLiteral("示例 2 号间隔"));
     names_.units.insert(1, QStringLiteral("千伏"));

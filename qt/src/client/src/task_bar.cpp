@@ -1382,14 +1382,14 @@ bool TaskBar::loginWith(const QString &personName, const QString &password, QStr
     return true;
 }
 
-void TaskBar::useDatabaseUsers(arp::db::Database *db)
+void TaskBar::useDatabaseUsers(arp::db::Database *db, bool allowEmptyPassword)
 {
     if (db == nullptr || !db->isOpen()) {
         return;
     }
     // 换用户来源时先注销，免得沿用另一个来源核对过的身份。
     logout();
-    m_directory.reset(new arp::operate::DbUserDirectory(db));
+    m_directory.reset(new arp::operate::DbUserDirectory(db, allowEmptyPassword));
     m_wf->setPeople(&m_session, m_directory.get());
     /* 安全运行天数取 SYSINFOTABLE.NORMALDAYS（NS3000 任务栏右边的「安全 N 天」）。 */
     QList<DbRow> rows;

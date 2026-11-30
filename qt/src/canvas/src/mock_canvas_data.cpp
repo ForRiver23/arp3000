@@ -768,7 +768,7 @@ void placeMeasures(SampleBuilder *b, const char *hostKey, qreal x, qreal y, int 
  *    35 kV 母线 PT 的 Ua/Ub/Uc/Uab/Fr 在它下面。 */
 void placeStationDisplays(SampleBuilder *b)
 {
-    CanvasElement *title = b->shape(QStringLiteral("TITLE"), "text", canvasTr("示例光伏电站"), 760.0,
+    CanvasElement *title = b->shape(QStringLiteral("TITLE"), "text", canvasTr("测试站"), 760.0,
                                     6.0, 400.0, 40.0);
     title->style.fontPointSize = 20;
     title->style.bold = true;
@@ -1017,8 +1017,8 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
 
     SceneFileInfo scene;
     scene.picId = pic.picId;
-    scene.picName = canvasTr("示例光伏电站主接线图（示例数据，不对应任何现场站）");
-    scene.remark = canvasTr("示例数据，不对应任何现场站");
+    scene.picName = canvasTr("测试站主接线图");
+    scene.remark = canvasTr("测试数据，不对应任何现场站");
     scene.fileId = 1;
     scene.picType = pic.picType;
     scene.siteId = pic.siteId;

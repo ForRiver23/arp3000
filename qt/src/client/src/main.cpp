@@ -282,7 +282,13 @@ int main(int argc, char **argv)
         bar.attachLive(instance, catalog);
     }
     if (db.isOpen()) {
-        bar.useDatabaseUsers(&db);
+        // 仅本地可写示例 SQLite 库（sample.sqlite，预置用户无口令）允许空口令登录；生产库一律拒绝空口令。
+        const bool isSampleSqlite =
+            db.driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0 &&
+            QFileInfo(db.databaseName())
+                    .fileName()
+                    .compare(QLatin1String("sample.sqlite"), Qt::CaseInsensitive) == 0;
+        bar.useDatabaseUsers(&db, isSampleSqlite);
         bar.attachAlarmFeed(&db, catalog, alarmPollMs);
         bar.attachReportDatabase(&db);
         bar.attachOperationLog(&db);

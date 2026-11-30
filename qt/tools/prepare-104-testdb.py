@@ -26,7 +26,7 @@ import sys
 __version__ = "1.0.0"
 
 SITE_ID = 1
-SITE_NAME = "示例光伏电站"
+SITE_NAME = "测试站"
 FRONT_NODE_ALIAS = 10
 
 BAY_NAMES = {

@@ -174,8 +174,9 @@ public:
     int clearPictureFlash();
     bool isSwitchUnconfirmed(const QString &elementId) const;
     /* 登录改用库里的用户（CFGSYSUSER）。库由调用方持有，必须已打开并比任务栏活得久。
-     * 同时读 SYSINFOTABLE.NORMALDAYS 显示安全运行天数。 */
-    void useDatabaseUsers(arp::db::Database *db);
+     * 同时读 SYSINFOTABLE.NORMALDAYS 显示安全运行天数。
+     * allowEmptyPassword 仅在连接本地示例 SQLite 库（sample.sqlite）时开启；生产库一律为 false。 */
+    void useDatabaseUsers(arp::db::Database *db, bool allowEmptyPassword = false);
     /* 登录共享通道名；空串用缺省通道名。启动组态工具时把它带过去。 */
     void setSessionChannel(const QString &channel);
     QString sessionChannel() const;

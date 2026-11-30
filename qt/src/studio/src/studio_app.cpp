@@ -134,7 +134,12 @@ bool StudioApp::openDatabase(const QString &iniPath, QString *error) {
     }
     m_database = std::move(database);
     m_dbConfigPath = QFileInfo(iniPath).absoluteFilePath();
-    m_sampleDatabase = false;
+    // 通过 --db-config 显式连接本地示例 SQLite 库（sample.sqlite）时，同样允许预置空口令用户登录。
+    m_sampleDatabase =
+        m_database->driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0 &&
+        QFileInfo(m_database->databaseName())
+                .fileName()
+                .compare(QLatin1String("sample.sqlite"), Qt::CaseInsensitive) == 0;
     m_directory.reset();
     m_log.append(
         MessageLevel::Info, m_product.title,

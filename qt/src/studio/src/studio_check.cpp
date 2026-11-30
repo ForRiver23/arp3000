@@ -1458,7 +1458,7 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
     expect(view->verticalHeader()->isVisible() && !view->horizontalHeader()->stretchLastSection(),
            QStringLiteral("网络配置表显示行号且列宽按内容展开"));
     expect(view->model()->rowCount() >= 2 &&
-               view->model()->index(0, 4).data(Qt::DisplayRole).toString() == QStringLiteral("示例光伏电站") &&
+               view->model()->index(0, 4).data(Qt::DisplayRole).toString() == QStringLiteral("测试站") &&
                view->model()->index(0, 5).data(Qt::DisplayRole).toString() == QStringLiteral("服务器") &&
                view->model()->index(0, 9).data(Qt::DisplayRole).toString() == QStringLiteral("未配置"),
            QStringLiteral("网络配置表翻译厂站名、类型与未配置状态"));

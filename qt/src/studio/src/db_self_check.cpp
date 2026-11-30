@@ -9,6 +9,7 @@
 #include "arp/canvas/template_repository.h"
 #include "arp/commcfg/comm_validator.h"
 #include "arp/db/database.h"
+#include "arp/hisstore/curve_codec.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/report/report_document.h"
 #include "arp/report/report_repository.h"
@@ -19,6 +20,7 @@
 #include "arp/studio/studio_app.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
+#include "arp/ui/user_directory.h"
 #include "database_pages.h"
 #include "sample_alignment_check.h"
 #include "studio_modules.h"
@@ -803,8 +805,10 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             return false;
         }
         if (first.store()->rowCount(QStringLiteral("CFGSITE")) != 1 ||
+            first.store()->cell(QStringLiteral("CFGSITE"), 0, QStringLiteral("SITENAME")) !=
+                QStringLiteral("测试站") ||
             first.store()->rowCount(QStringLiteral("RTANALOG")) <= 0) {
-            *failure = QStringLiteral("示例配置库未写入合成配置数据");
+            *failure = QStringLiteral("示例配置库未写入合成配置数据或厂站名称不符");
             return false;
         }
         // 核对示例站健全度：历史存储登记、历史曲线、五防标示牌/规则/操作票、报表模板与日报、事件、计算量、值班角色。
@@ -822,6 +826,41 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             first.store()->rowCount(QStringLiteral("CFGSYSUSER")) < 5) {
             *failure = QStringLiteral("示例配置库缺少健全度预置数据（历史/五防/报表/事件/用户）");
             return false;
+        }
+        // 当天预置的历史曲线不应包含当前时刻之后的未来时段数据。
+        {
+            const qint64 checkNowMs = QDateTime::currentMSecsSinceEpoch();
+            const QDate today = QDateTime::fromMSecsSinceEpoch(checkNowMs).date();
+            const qint64 todayStartMs = QDateTime(today, QTime(0, 0, 0)).toMSecsSinceEpoch();
+            const QString todayYmd =
+                QDateTime(today, QTime(0, 0, 0)).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+            QList<arp::DbRow> todayRows;
+            QList<arp::DbParam> todayParams;
+            todayParams << arp::DbParam::text(todayYmd);
+            if (!sampleDb->queryRows(
+                    QStringLiteral("SELECT \"CURVEVALUE\" FROM \"HTDAYSTORE_DATA\" WHERE \"YMD\" = ?"),
+                    todayParams, &todayRows, &error) ||
+                todayRows.isEmpty()) {
+                *failure = QStringLiteral("未能读回当天的示例历史曲线段: ") + error;
+                return false;
+            }
+            for (int r = 0; r < todayRows.size(); ++r) {
+                QList<double> slotValues;
+                if (!arp::hisstore::CurveCodec::decode(todayRows.at(r).at(0).bytes(), &slotValues) ||
+                    slotValues.isEmpty()) {
+                    *failure = QStringLiteral("当天示例历史曲线解码失败");
+                    return false;
+                }
+                const qint64 periodMs = 86400000LL / slotValues.size();
+                for (int s = 0; s < slotValues.size(); ++s) {
+                    const qint64 slotMs = todayStartMs + static_cast<qint64>(s) * periodMs;
+                    if (slotMs > checkNowMs &&
+                        !arp::hisstore::CurveCodec::isMissing(slotValues.at(s))) {
+                        *failure = QStringLiteral("当天示例历史曲线写入了未来时刻数据（slot=%1）").arg(s);
+                        return false;
+                    }
+                }
+            }
         }
         // 核对通讯配置自检零报错零警告、单点遥信极性与遥脉量纲一致，且预置示例日报在昨天整天可完整算出全部 7×24 个信号格与汇总公式。
         const QVector<ValidationIssue> commIssues = arp::commcfg::validateCommConfig(first.store());
@@ -874,6 +913,18 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             !first.login(QStringLiteral("维护"), QString(), &error)) {
             *failure = QStringLiteral("示例配置库维护用户登录检查失败: ") + error;
             return false;
+        }
+        // 通过 --db-config 显式连接同一份 sample.ini 时，也应列出示例用户并允许空口令登录。
+        {
+            StudioApp viaIni(studioProduct());
+            viaIni.registerModules();
+            if (!viaIni.openDatabase(first.databaseConfigPath(), &error) ||
+                viaIni.userDirectory()->users().size() < 5 ||
+                viaIni.login(QStringLiteral("维护"), QStringLiteral("错口令"), &error) ||
+                !viaIni.login(QStringLiteral("维护"), QString(), &error)) {
+                *failure = QStringLiteral("经 sample.ini 连接示例库时用户列表或登录检查失败: ") + error;
+                return false;
+            }
         }
         arp::canvas::PictureRepository *pictures =
             arp::canvas::PictureRepository::of(first.context());
