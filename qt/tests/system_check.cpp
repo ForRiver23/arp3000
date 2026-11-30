@@ -30,6 +30,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QRandomGenerator>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -288,7 +289,15 @@ int runFlow(const Paths &paths, Tally *tally) {
         writeText(launcherIniPath, ini.join(QStringLiteral("\n")) + QStringLiteral("\n"));
     expect(tally, launcherIniWritten, QStringLiteral("写出 launcher.ini"));
 
-    const QStringList searchDirs(QCoreApplication::applicationDirPath());
+    // 自检可执行文件在 bin/tests/，服务宿主 arp_service 在上一级 bin/；Linux 上 bin/ 不在 PATH。
+    const QString appDir = QCoreApplication::applicationDirPath();
+    QStringList searchDirs;
+    searchDirs << appDir << QDir::cleanPath(QDir(appDir).filePath(QStringLiteral("..")));
+    const QString modParent =
+        QDir::cleanPath(QFileInfo(paths.rtdbExe).dir().filePath(QStringLiteral("..")));
+    if (!modParent.isEmpty() && !searchDirs.contains(modParent)) {
+        searchDirs << modParent;
+    }
     arp::launcher::LauncherConfig config;
     QStringList problems;
     arp::launcher::loadConfig(launcherIniPath, &config, &problems);

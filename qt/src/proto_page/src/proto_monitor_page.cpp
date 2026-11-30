@@ -896,7 +896,11 @@ void ProtoMonitorPage::onPortStatus(const QVector<proto_debug::PortStatus> &stat
 
 void ProtoMonitorPage::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
-    applyNarrow(event->size().width() < fontMetrics().averageCharWidth() * kNarrowChars);
+    const QFontMetrics fm = fontMetrics();
+    // CJK OpenType 字体（如 Noto Sans CJK）的 averageCharWidth() 偏大（接近全角宽），
+    // 用半角数字宽做上限，避免 1920 屏 3/4 宽窗口在纯 Noto 字体下被误判为窄窗。
+    const int charWidth = qMin(fm.averageCharWidth(), fm.horizontalAdvance(QLatin1Char('0')));
+    applyNarrow(event->size().width() < charWidth * kNarrowChars);
     fitColumns();
 }
 

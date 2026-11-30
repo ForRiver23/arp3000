@@ -122,7 +122,10 @@ void checkButton(const QAbstractButton *button, QStringList *problems)
         }
     }
     const QFontMetrics metrics(button->font());
-    int width = textWidth(metrics, text) + metrics.averageCharWidth();
+    // CJK OpenType 字体（如 Noto Sans CJK）的 averageCharWidth() 按全角汉字均值算，可达 16px+，
+    // 超过 Fusion 按钮自身左右留白；用半角数字宽做上限，避免在纯 Noto 字体环境下误报正常按钮。
+    const int margin = qMin(metrics.averageCharWidth(), metrics.horizontalAdvance(QLatin1Char('0')));
+    int width = textWidth(metrics, text) + margin;
     int height = metrics.height();
     if (hasIcon && (tool == nullptr || tool->toolButtonStyle() != Qt::ToolButtonTextOnly)) {
         if (tool != nullptr && tool->toolButtonStyle() == Qt::ToolButtonTextUnderIcon) {

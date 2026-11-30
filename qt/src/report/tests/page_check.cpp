@@ -311,27 +311,36 @@ void runSheetChecks()
     page.newReport(doc);
     page.setEditable(true);
     const ReportDocument *d = page.document();
+    // C++11 函数实参求值顺序未定义：先执行增删行/粘贴，再在 expect 的说明串里读格内容，
+    // 否则 GCC 按右到左先算 d->cellAt(6, 1) 会在扩行前越界段错误。
+    const bool insertedRows = page.insertLines(true, 1, 2);
     expect(
-        page.insertLines(true, 1, 2) && d->rowCount() == 8
+        insertedRows && d->rowCount() == 8
             && d->cellAt(6, 1).formula == QStringLiteral("=SUM(B1:B5)+C4*$A$1+LOG10(B4)")
             && d->queryRangeCell() == QPoint(0, 3) && d->spanAt(0, 0).colSpan == 4,
-        QStringLiteral("插入两行：引用和查询时段格跟着挪，区间撑大：") + d->cellAt(6, 1).formula);
-    expect(page.removeLines(true, 3, 1)
+        QStringLiteral("插入两行：引用和查询时段格跟着挪，区间撑大：")
+            + (d->rowCount() > 6 ? d->cellAt(6, 1).formula : QString()));
+    const bool removedRow = page.removeLines(true, 3, 1);
+    expect(removedRow
                && d->cellAt(5, 1).formula == QStringLiteral("=SUM(B1:B4)+#REF!*$A$1+LOG10(#REF!)"),
-           QStringLiteral("删掉一行：引用它的写 #REF!，区间缩小：") + d->cellAt(5, 1).formula);
-    expect(page.insertLines(false, 0, 1) && d->colCount() == 5
+           QStringLiteral("删掉一行：引用它的写 #REF!，区间缩小：")
+               + (d->rowCount() > 5 ? d->cellAt(5, 1).formula : QString()));
+    const bool insertedCol = page.insertLines(false, 0, 1);
+    expect(insertedCol && d->colCount() == 5
                && d->cellAt(0, 1).text == QStringLiteral("标题")
                && d->cellAt(5, 2).formula.startsWith(QStringLiteral("=SUM(C1:C4)+#REF!*$B$1")),
-           QStringLiteral("插入一列：格子右移，引用跟着改：") + d->cellAt(5, 2).formula);
+           QStringLiteral("插入一列：格子右移，引用跟着改：")
+               + (d->rowCount() > 5 && d->colCount() > 2 ? d->cellAt(5, 2).formula : QString()));
     page.undoStack()->undo();
     page.undoStack()->undo();
     expect(d->colCount() == 4 && d->rowCount() == 8, QStringLiteral("插入、删除行列能撤销"));
 
-    expect(page.copyCells(QRect(1, 6, 1, 1)) && page.pasteCells(6, 2)
+    const bool copiedAndPasted = page.copyCells(QRect(1, 6, 1, 1)) && page.pasteCells(6, 2);
+    expect(copiedAndPasted
                && d->cellAt(6, 2).formula == QStringLiteral("=SUM(C1:C5)+D4*$A$1+LOG10(C4)")
                && d->cellAt(6, 2).cellId == 0,
            QStringLiteral("复制公式贴到右边一列：相对引用跟着挪、$ 的不动：")
-               + d->cellAt(6, 2).formula);
+               + (d->rowCount() > 6 && d->colCount() > 2 ? d->cellAt(6, 2).formula : QString()));
     QApplication::clipboard()->setText(QStringLiteral("甲\t12.5\n=A1\t乙"));
     expect(page.pasteCells(2, 1) && d->cellAt(2, 1).text == QStringLiteral("甲")
                && d->cellAt(2, 2).cellType == kCellTypeStaticNumber

@@ -147,7 +147,11 @@ QString StudioApp::findDriverLibrary(const QString &name) {
     const QDir dir(appDir);
     const QString dirName = dir.dirName();
     QStringList searchDirs;
-    searchDirs << appDir << QDir::cleanPath(dir.filePath(QStringLiteral("../operate")))
+    // Linux 构建树与 FHS 安装布局下，可执行文件在 bin/，驱动共享库在 ../lib（或 ../lib64）。
+    searchDirs << appDir << QDir::cleanPath(dir.filePath(QStringLiteral("../lib")))
+               << QDir::cleanPath(dir.filePath(QStringLiteral("../lib64")))
+               << QDir::cleanPath(dir.filePath(QStringLiteral("../bin")))
+               << QDir::cleanPath(dir.filePath(QStringLiteral("../operate")))
                << QDir::cleanPath(dir.filePath(QStringLiteral("../../operate")));
     if (!dirName.isEmpty()) {
         searchDirs << QDir::cleanPath(dir.filePath(QStringLiteral("../../operate/") + dirName));

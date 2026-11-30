@@ -541,7 +541,9 @@ void checkSettings(Checks *checks) {
 /* 窄窗口：端口树收起，解析与原文上下排。 */
 void checkNarrow(ProtoMonitorPage *page, Checks *checks) {
     const QSize wide = page->size();
-    page->resize(page->fontMetrics().averageCharWidth() * 100, wide.height());
+    const QFontMetrics fm = page->fontMetrics();
+    const int charWidth = qMin(fm.averageCharWidth(), fm.horizontalAdvance(QLatin1Char('0')));
+    page->resize(charWidth * 100, wide.height());
     settle();
     QSplitter *split = page->findChild<QSplitter *>(QStringLiteral("MonitorDetailSplit"));
     checks->expect(!page->portTree()->isVisible() && split->orientation() == Qt::Vertical,

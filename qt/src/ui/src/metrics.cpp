@@ -12,10 +12,14 @@ namespace ui {
 
 QString Metrics::fontFamily()
 {
+    // Linux 中文 locale（如 LANG=zh_CN.UTF-8）下，Fontconfig/Qt 返回本地化家族名「文泉驿微米黑」，
+    // 同时列出英文名与本地化名，避免跳过已装的文泉驿微米黑而落回 Noto Sans CJK SC。
     const QStringList preferred = QStringList()
         << QStringLiteral("Microsoft YaHei UI")
         << QStringLiteral("Microsoft YaHei")
+        << QStringLiteral("微软雅黑")
         << QStringLiteral("WenQuanYi Micro Hei")
+        << QStringLiteral("文泉驿微米黑")
         << QStringLiteral("Noto Sans CJK SC");
     const QStringList installed = QFontDatabase().families();
     for (int i = 0; i < preferred.size(); ++i) {
