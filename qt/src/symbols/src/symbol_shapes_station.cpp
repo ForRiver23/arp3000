@@ -53,15 +53,15 @@ void paintFuse(ShapeContext &ctx)
 // 负荷开关：同隔离开关的上下引线与绕支点转动的刀片，固定触头处是一个圆（灭弧触头，GB/T 4728
 // 负荷开关的限定符号），半径 8：运行尺寸（约 0.5 倍）下也和隔离开关的横杠一眼分开。合位刀片竖直
 // 顶到圆的下沿，分位斜开约 30°，刀片不穿进圆和支点圆。刀片取位置色（合红、分绿、不定品红），
-// 线宽同隔离开关的刀片。
+// 线宽同隔离开关的刀片。圆的上沿到支点圆的下沿同隔离开关占 16～84（与断路器本体同高）。
 void paintLoadSwitch(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    ctx.line(50, 0, 50, 26, ink);
-    ctx.circle(50, 34, 8, ink);
-    ctx.line(50, 75, 50, 100, ink);
-    ctx.circle(50, 72, 3, ink);
-    paintBlade(ctx, 72, 3, 42, 67, 44);
+    ctx.line(50, 0, 50, 16, ink);
+    ctx.circle(50, 24, 8, ink);
+    ctx.line(50, 84, 50, 100, ink);
+    ctx.circle(50, 81, 3, ink);
+    paintBlade(ctx, 81, 3, 32, 74, 39);
 }
 
 // 双分裂变压器：上面一个高压绕组圈，下面左右两个分开的低压分裂绕组圈（两圈互不相交，表示

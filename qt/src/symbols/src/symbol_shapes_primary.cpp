@@ -101,27 +101,30 @@ void paintBlade(ShapeContext &ctx, qreal pivotY, qreal pivotR, qreal tipY, qreal
 namespace {
 
 // 隔离开关：上端固定触头（横杠），下端支点圆和动触刀。合位刀片竖直顶到横杠，分位刀片斜开约 30°。
-// 刀片取位置色；引线只到横杠、支点圆的边，不与刀片重叠。
+// 刀片取位置色；引线只到横杠、支点圆的边，不与刀片重叠。横杠到支点圆下沿占 16～84，与断路器本体
+// 同高、横杠与本体同宽：以前刀片只占 36～65，缺省 56 时只有 16 像素，挨着 38 像素高的断路器像连线上
+// 的一个小点（用户 2026-11-30「刀闸是否考虑拉长更符合审美」）。
 void paintDisconnector(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    ctx.line(50, 0, 50, 36, ink);
-    ctx.line(38, 36, 62, 36, ink);
-    ctx.line(50, 71, 50, 100, ink);
-    ctx.circle(50, 68, 3, ink);
-    paintBlade(ctx, 68, 3, 36, 66, 40);
+    ctx.line(50, 0, 50, 16, ink);
+    ctx.line(38, 16, 62, 16, ink);
+    ctx.line(50, 84, 50, 100, ink);
+    ctx.circle(50, 81, 3, ink);
+    paintBlade(ctx, 81, 3, 16, 82, 25);
 }
 
-// 接地刀闸：刀闸的下端接到接地符号。合位刀片接触上端，即接地。
+// 接地刀闸：刀闸的下端接到接地符号。合位刀片接触上端，即接地。刀片同隔离开关拉长（横杠 16），
+// 下面留出接地符号的地方。
 void paintEarthingSwitch(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    ctx.line(50, 0, 50, 36, ink);
-    ctx.line(38, 36, 62, 36, ink);
-    ctx.circle(50, 68, 3, ink);
-    paintBlade(ctx, 68, 3, 36, 66, 40);
+    ctx.line(50, 0, 50, 16, ink);
+    ctx.line(38, 16, 62, 16, ink);
+    ctx.circle(50, 69, 3, ink);
+    paintBlade(ctx, 69, 3, 16, 76, 23);
     const QColor earth = ctx.earthInk();
-    ctx.line(50, 71, 50, 80, earth);
+    ctx.line(50, 72, 50, 80, earth);
     ctx.line(28, 80, 72, 80, earth);
     ctx.line(36, 86, 64, 86, earth);
     ctx.line(44, 92, 56, 92, earth);

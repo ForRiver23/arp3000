@@ -56,9 +56,9 @@ QRectF bodyBox(SymbolKind base, bool handcart)
     case SymbolKindHandcart:
         return QRectF(QPointF(38, 0), QPointF(62, 100));
     case SymbolKindDisconnector:
-        return QRectF(QPointF(34, 36), QPointF(66, 71));
+        return QRectF(QPointF(34, 16), QPointF(82, 84));
     case SymbolKindEarthingSwitch:
-        return QRectF(QPointF(28, 36), QPointF(72, 92));
+        return QRectF(QPointF(28, 16), QPointF(76, 92));
     case SymbolKindTransformer2:
         return QRectF(QPointF(31, 19), QPointF(69, 81));
     case SymbolKindTransformer3:
@@ -106,7 +106,7 @@ QRectF bodyBox(SymbolKind base, bool handcart)
     case SymbolKindFuse:
         return QRectF(QPointF(40, 30), QPointF(60, 70));
     case SymbolKindLoadSwitch:
-        return QRectF(QPointF(34, 26), QPointF(70, 75));
+        return QRectF(QPointF(34, 16), QPointF(76, 84));
     case SymbolKindSplitTransformer:
         return QRectF(QPointF(20, 15), QPointF(80, 77));
     case SymbolKindAutoTransformer:
