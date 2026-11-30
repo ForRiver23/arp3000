@@ -45,6 +45,25 @@ bool tableRowCount(arp::db::Database *db, const char *table, qint64 *count, QStr
     return true;
 }
 
+bool insertSeedPicture(arp::db::Database *db, qint64 picId, const QString &fileName,
+                       const QString &sceneName, const arp::canvas::CanvasDocument &doc,
+                       const QString &now, QString *error) {
+    QList<arp::DbParam> pic;
+    pic << arp::DbParam::integerParam(picId) << arp::DbParam::text(fileName)
+        << arp::DbParam::text(now) << arp::DbParam::integerParam(1) << arp::DbParam::integerParam(0)
+        << arp::DbParam::bytes(doc.picFile().qtContent);
+    QList<arp::DbParam> scene;
+    scene << arp::DbParam::integerParam(picId) << arp::DbParam::text(sceneName)
+          << arp::DbParam::integerParam(0) << arp::DbParam::integerParam(1);
+    return db->execParams(QStringLiteral("INSERT INTO \"PICFILEINFO\" (\"PICID\", \"PICFILENAME\", "
+                                         "\"LASTSAVETIME\", \"SITEID\", \"PICTYPE\", \"QTCONTENT\") "
+                                         "VALUES (?, ?, ?, ?, ?, ?)"),
+                          pic, error) &&
+           db->execParams(QStringLiteral("INSERT INTO \"SCENEFILEINFO\" (\"PICID\", \"PICNAME\", "
+                                         "\"PICTYPE\", \"SITEID\") VALUES (?, ?, ?, ?)"),
+                          scene, error);
+}
+
 bool seedPictureIfEmpty(arp::db::Database *db, QString *error) {
     qint64 existingPics = 0;
     qint64 existingMods = 0;
@@ -55,25 +74,19 @@ bool seedPictureIfEmpty(arp::db::Database *db, QString *error) {
     if (existingPics > 0 || existingMods > 0) {
         return true;
     }
-    arp::canvas::CanvasDocument sample;
-    arp::canvas::MockCanvasData::fillSampleDocument(&sample);
-    sample.syncQtContentFromScene();
     const QString now = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    QList<arp::DbParam> pic;
-    pic << arp::DbParam::integerParam(1)
-        << arp::DbParam::text(arp::canvas::MockCanvasData::pictureFileName())
-        << arp::DbParam::text(now) << arp::DbParam::integerParam(1) << arp::DbParam::integerParam(0)
-        << arp::DbParam::bytes(sample.picFile().qtContent);
-    QList<arp::DbParam> scene;
-    scene << arp::DbParam::integerParam(1) << arp::DbParam::text(StudioUi::tr("合成主接线图"))
-          << arp::DbParam::integerParam(0) << arp::DbParam::integerParam(1);
-    return db->execParams(QStringLiteral("INSERT INTO \"PICFILEINFO\" (\"PICID\", \"PICFILENAME\", "
-                                         "\"LASTSAVETIME\", \"SITEID\", \"PICTYPE\", \"QTCONTENT\") "
-                                         "VALUES (?, ?, ?, ?, ?, ?)"),
-                          pic, error) &&
-           db->execParams(QStringLiteral("INSERT INTO \"SCENEFILEINFO\" (\"PICID\", \"PICNAME\", "
-                                         "\"PICTYPE\", \"SITEID\") VALUES (?, ?, ?, ?)"),
-                          scene, error);
+    arp::canvas::CanvasDocument mainDoc;
+    arp::canvas::MockCanvasData::fillSampleDocument(&mainDoc);
+    mainDoc.syncQtContentFromScene();
+    arp::canvas::CanvasDocument overviewDoc;
+    arp::canvas::MockCanvasData::fillSampleOverviewDocument(&overviewDoc);
+    overviewDoc.syncQtContentFromScene();
+    return insertSeedPicture(db, arp::canvas::MockCanvasData::kMainPictureId,
+                             arp::canvas::MockCanvasData::pictureFileName(),
+                             StudioUi::tr("合成主接线图"), mainDoc, now, error) &&
+           insertSeedPicture(db, arp::canvas::MockCanvasData::kOverviewPictureId,
+                             arp::canvas::MockCanvasData::overviewPictureFileName(),
+                             StudioUi::tr("全站运行监视总览"), overviewDoc, now, error);
 }
 
 /* 五防标示牌模板、初始在挂牌、防误规则、操作术语、票号规则、典型票与可预演草稿票。 */

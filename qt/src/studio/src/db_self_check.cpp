@@ -878,9 +878,12 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
         arp::canvas::PictureRepository *pictures =
             arp::canvas::PictureRepository::of(first.context());
         arp::canvas::CanvasDocument sampleDoc;
-        if (pictures->pictures().size() != 1 || !pictures->load(1, &sampleDoc, &error) ||
-            sampleDoc.sceneData().elements().isEmpty()) {
-            *failure = QStringLiteral("示例配置库未写入或无法加载合成主接线图: ") + error;
+        arp::canvas::CanvasDocument overviewDoc;
+        if (pictures->pictures().size() != 2 || !pictures->load(1, &sampleDoc, &error) ||
+            sampleDoc.sceneData().elements().isEmpty() ||
+            !pictures->load(2, &overviewDoc, &error) ||
+            overviewDoc.sceneData().elements().isEmpty()) {
+            *failure = QStringLiteral("示例配置库未写入或无法加载两张示例画面: ") + error;
             return false;
         }
         const QString sysTable = QStringLiteral("SYSINFOTABLE");
@@ -892,7 +895,7 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             return false;
         }
         if (!pictures->create(QStringLiteral("示例新建画面"), 1, &createdPicId, &error) ||
-            createdPicId <= 1) {
+            createdPicId <= 2) {
             *failure = QStringLiteral("示例配置库新建画面失败: ") + error;
             return false;
         }
@@ -913,7 +916,7 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
         }
         arp::canvas::PictureRepository *pictures =
             arp::canvas::PictureRepository::of(second.context());
-        if (pictures->pictures().size() != 2 ||
+        if (pictures->pictures().size() != 3 ||
             pictures->entry(createdPicId).name != QStringLiteral("示例新建画面")) {
             *failure = QStringLiteral("重开示例配置库后新建的画面未持久化");
             return false;
