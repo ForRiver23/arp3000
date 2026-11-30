@@ -1,6 +1,7 @@
 #include "symbol_shapes.h"
 
 #include "arp/ui/symbol_colors.h"
+#include "seven_segment.h"
 
 #include <QCoreApplication>
 #include <QFont>
@@ -318,10 +319,38 @@ void paintBarGauge(QPainter *painter, const QRectF &rect, const SymbolLook &look
              alarm && look.gaugeHasValue ? ui::SymbolColors::closed() : ink);
 }
 
-/* 主变档位：圆角面板（同遥测显示的面板与数码管窗），左边数码管窗里写整数档位，左上一行小字
- * 「档位 1-最高档」；右边上、下两个三角：辅助遥测为正（正在升档）上三角亮、为负（正在降档）下三角
- * 亮，其余暗；亮的用强调色，不与合红分绿混用。越限（overLimit），或给了最高档而档位不在 1～最高档
- * 里（多是 BCD 采集坏了）时，数码管字换告警红、窗框描红。没数据时窗里写 -- 或 ***。 */
+/* 档位窗里的读数：纯数字和 -- 用七段数码管（同遥测显示，字形不靠字库）；*** 这类别的字用粗体，
+ * 字号按窗宽收，放得下为止。 */
+void drawTapReading(QPainter *painter, const QRectF &digits, const QString &text, const QColor &on,
+                    const QColor &off)
+{
+    bool segments = !text.isEmpty();
+    for (int i = 0; i < text.size() && segments; ++i) {
+        segments = text.at(i).isDigit() || text.at(i) == QLatin1Char('-');
+    }
+    if (segments) {
+        drawSevenSegment(painter, digits, text, on, off);
+        return;
+    }
+    QFont font = painter->font();
+    font.setBold(true);
+    int pixel = qMax(7, qRound(digits.height() * 0.8));
+    font.setPixelSize(pixel);
+    while (pixel > 7 && QFontMetricsF(font).horizontalAdvance(text) > digits.width()) {
+        font.setPixelSize(--pixel);
+    }
+    painter->save();
+    painter->setFont(font);
+    painter->setPen(on);
+    painter->drawText(digits, Qt::AlignCenter, text);
+    painter->restore();
+}
+
+/* 主变档位：圆角面板（同遥测显示的面板与数码管窗），左边数码管窗里用七段数码管写整数档位，左上
+ * 一行「档位 1-最高档」（不小于 12 像素，缺省 112×84 时约 14 像素，同画面上的量测字）；右边上、下
+ * 两个三角：辅助遥测为正（正在升档）上三角亮、为负（正在降档）下三角亮，其余暗；亮的用强调色，不与
+ * 合红分绿混用。越限（overLimit），或给了最高档而档位不在 1～最高档里（多是 BCD 采集坏了）时，
+ * 数码管字换告警红、窗框描红。没数据时窗里写暗色的 --，数据不可信写白色 ***。 */
 void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &look)
 {
     const qreal w = rect.width();
@@ -336,11 +365,17 @@ void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &lo
     painter->setPen(QPen(ui::SymbolColors::bezel(look.onDark), pen));
     painter->setBrush(ui::SymbolColors::panel(look.onDark));
     painter->drawRoundedRect(panel, h * 0.12, h * 0.12);
-    drawText(painter, QRectF(panel.left() + w * 0.06, panel.top() + h * 0.04, w * 0.6, h * 0.2),
+    const int titlePixel = qMax(12, qRound(h * 0.17));
+    const qreal titleHeight = qMax<qreal>(h * 0.24, titlePixel * 1.3);
+    // 标题行上下各留一点，字不贴面板的边框，也不贴数码管窗。
+    const qreal titleTop = panel.top() + h * 0.04;
+    drawText(painter, QRectF(panel.left() + w * 0.06, titleTop, w * 0.88, titleHeight),
              look.gaugeMax > 0.0 ? trMonitor("档位 1-%1").arg(qRound(look.gaugeMax))
                                  : trMonitor("档位"),
-             qRound(h * 0.14), false, ink, Qt::AlignLeft | Qt::AlignVCenter);
-    const QRectF window(panel.left() + w * 0.06, panel.top() + h * 0.28, w * 0.58, h * 0.6);
+             titlePixel, false, ink, Qt::AlignLeft | Qt::AlignVCenter);
+    const qreal windowTop = titleTop + titleHeight + h * 0.02;
+    const QRectF window(panel.left() + w * 0.06, windowTop, w * 0.58,
+                        qMax<qreal>(4.0, panel.bottom() - h * 0.08 - windowTop));
     painter->setPen(QPen(abnormal ? ui::SymbolColors::closed() : ui::SymbolColors::bezel(look.onDark),
                          abnormal ? pen * 2.0 : pen));
     painter->setBrush(ui::SymbolColors::ledFace());
@@ -349,20 +384,34 @@ void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &lo
     if (text.isEmpty()) {
         text = look.gaugeHasValue ? QString::number(tap) : QStringLiteral("--");
     }
-    drawText(painter, window, text, qRound(h * 0.42), true,
-             !look.gaugeHasValue ? ui::SymbolColors::ledOff().lighter(250)
-                                 : (abnormal ? ui::SymbolColors::closed()
-                                             : ui::SymbolColors::ledOn()));
+    const bool trusted = text != QLatin1String("***");
+    QColor on = ui::SymbolColors::ledOn();
+    QColor off = ui::SymbolColors::ledOff();
+    if (!look.gaugeHasValue && trusted) {
+        on = ui::SymbolColors::mark(ui::MarkTone::LedNoDataOn);
+        off = ui::SymbolColors::mark(ui::MarkTone::LedNoDataOff);
+    } else if (!trusted) {
+        on = ui::SymbolColors::mark(ui::MarkTone::LightText);
+        off = ui::SymbolColors::mark(ui::MarkTone::LedInterruptedOff);
+    } else if (abnormal) {
+        on = ui::SymbolColors::closed();
+    }
+    const qreal padY = window.height() * 0.16;
+    drawTapReading(painter, window.adjusted(window.width() * 0.1, padY, -window.width() * 0.1, -padY),
+                   text, on, off);
     const bool rising = look.gaugeHasAux && look.gaugeAux > 0.0;
     const bool lowering = look.gaugeHasAux && look.gaugeAux < 0.0;
-    const qreal ax = panel.left() + w * 0.81;
-    const qreal half = w * 0.09;
+    // 两个三角在窗的右边，上下各占窗高的一半，中间隔开一点。
+    const qreal ax = (window.right() + panel.right()) / 2.0;
+    const qreal half = qMin(w * 0.09, (panel.right() - window.right()) * 0.36);
+    const qreal mid = window.center().y();
+    const qreal gap = window.height() * 0.08;
     QPolygonF up;
-    up << QPointF(ax, panel.top() + h * 0.3) << QPointF(ax + half, panel.top() + h * 0.52)
-       << QPointF(ax - half, panel.top() + h * 0.52);
+    up << QPointF(ax, window.top()) << QPointF(ax + half, mid - gap)
+       << QPointF(ax - half, mid - gap);
     QPolygonF down;
-    down << QPointF(ax, panel.bottom() - h * 0.08) << QPointF(ax + half, panel.bottom() - h * 0.3)
-         << QPointF(ax - half, panel.bottom() - h * 0.3);
+    down << QPointF(ax, window.bottom()) << QPointF(ax + half, mid + gap)
+         << QPointF(ax - half, mid + gap);
     painter->setPen(Qt::NoPen);
     painter->setBrush(rising ? ui::SymbolColors::gaugeAccent() : dimInk(look));
     painter->drawPolygon(up);
