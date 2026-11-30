@@ -28,11 +28,9 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QSettings>
 #include <QStyle>
 #include <QShowEvent>
-#include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
@@ -84,11 +82,7 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
       m_tabs(new QTabWidget(this)),
       m_toolbox(nullptr),
       m_navDock(nullptr),
-      m_propDock(nullptr),
       m_logDock(nullptr),
-      m_propStack(nullptr),
-      m_propBlank(nullptr),
-      m_propWanted(true),
       m_logView(nullptr),
       m_undoGroup(new QUndoGroup(this)),
       m_commonBar(nullptr),
@@ -421,29 +415,8 @@ void StudioWindow::buildDocks() {
     m_toolbox->setMinimumWidth(metrics.averageCharWidth() * 38);
     addDockWidget(Qt::LeftDockWidgetArea, m_navDock);
 
-    m_propStack = new QStackedWidget;
-    m_propStack->setObjectName(QStringLiteral("studio.properties"));
-    QLabel *blank = new QLabel(StudioUi::tr("当前页没有属性。"), m_propStack);
-    blank->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-    blank->setMargin(gap);
-    arp::ui::TextRoles::apply(blank, arp::ui::TextRole::Hint);
-    m_propBlank = blank;
-    m_propStack->addWidget(m_propBlank);
-    /* 属性栏的内容放进滚动区：内容再宽也不撑大窗口，窄屏时出滚动条。 */
-    QScrollArea *propScroll = new QScrollArea;
-    propScroll->setObjectName(QStringLiteral("studio.propertiesScroll"));
-    propScroll->setWidget(m_propStack);
-    propScroll->setWidgetResizable(true);
-    propScroll->setFrameShape(QFrame::NoFrame);
-    propScroll->setMinimumWidth(metrics.averageCharWidth() * 32);
-    m_propDock = new QDockWidget(StudioUi::tr("属性"), this);
-    m_propDock->setObjectName(QStringLiteral("dock.properties"));
-    m_propDock->setWidget(propScroll);
-    m_propDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
-    addDockWidget(Qt::RightDockWidgetArea, m_propDock);
-    m_propDock->installEventFilter(this);
-    connect(m_propDock->toggleViewAction(), &QAction::triggered, this,
-            [this](bool checked) { m_propWanted = checked; });
+    // 右边不设属性停靠窗（用户 2026-11-30「组态内的属性窗口貌似冗余无必要」）：表格页的字段就在表格
+    // 里改，报表页的单元格格式、统计设置收在报表页的工具条和右键菜单里，文档区占满导航右边。
 
     m_logView = new QTableView;
     m_logView->setObjectName(QStringLiteral("studio.messages"));
@@ -480,7 +453,6 @@ void StudioWindow::buildDocks() {
     setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
 
     m_viewMenu->addAction(m_navDock->toggleViewAction());
-    m_viewMenu->addAction(m_propDock->toggleViewAction());
     m_viewMenu->addAction(m_logDock->toggleViewAction());
     m_viewMenu->addAction(m_commonBar->toggleViewAction());
 }
@@ -806,19 +778,6 @@ void StudioWindow::showEvent(QShowEvent *event) {
 
 void StudioWindow::adaptToScreen(const QSize &available) {
     layout()->activate();
-    // 属性栏随页出现（当前页没有属性时收起）：现在收着的也按它出来时要占的宽度算，免得切到有属性的
-    // 页时外框撑出屏幕。
-    int propertyWidth = 0;
-    if (!m_propDock->isVisible() && !m_propDock->isFloating()) {
-        propertyWidth = m_propDock->minimumSizeHint().width() +
-                        style()->pixelMetric(QStyle::PM_DockWidgetSeparatorExtent, nullptr, this);
-    }
-    if (minimumSizeHint().width() + propertyWidth > available.width()) {
-        tabifyDockWidget(m_navDock, m_propDock);
-        m_navDock->raise();
-        layout()->invalidate();
-        layout()->activate();
-    }
     if (minimumSizeHint().height() > available.height()) {
         removeDockWidget(m_logDock);
         addDockWidget(Qt::LeftDockWidgetArea, m_logDock);
@@ -840,10 +799,6 @@ QTabWidget *StudioWindow::documentTabs() const {
 
 QTableView *StudioWindow::messageView() const {
     return m_logView;
-}
-
-QDockWidget *StudioWindow::propertyDock() const {
-    return m_propDock;
 }
 
 QMenu *StudioWindow::pageMenuSlot(PageMenu which) const {
@@ -964,15 +919,6 @@ void StudioWindow::detachPageChrome() {
     m_arrangeMenu->clear();
     m_insertMenu->menuAction()->setVisible(false);
     m_arrangeMenu->menuAction()->setVisible(false);
-    if (m_propStack != nullptr) {
-        QWidget *shown = m_propStack->currentWidget();
-        if (shown != nullptr && shown != m_propBlank) {
-            m_propStack->removeWidget(shown);
-            shown->setParent(m_chromePage);
-            shown->hide();
-        }
-        m_propStack->setCurrentWidget(m_propBlank);
-    }
     m_chromePage = nullptr;
 }
 
@@ -998,23 +944,9 @@ void StudioWindow::resizeEvent(QResizeEvent *event) {
     placePageToolBars();
 }
 
-void StudioWindow::syncPropertyDock() {
-    const bool has = m_chromePage != nullptr && m_chromePage->propertyWidget() != nullptr;
-    m_propDock->setVisible(has && m_propWanted);
-}
-
-bool StudioWindow::eventFilter(QObject *watched, QEvent *event) {
-    // 点停靠窗标题上的关闭钮走 close()，不经过视图菜单的开关，在这里记下用户不要属性栏。
-    if (watched == m_propDock && event->type() == QEvent::Close) {
-        m_propWanted = false;
-    }
-    return QMainWindow::eventFilter(watched, event);
-}
-
 void StudioWindow::attachPageChrome(ConfigPage *page) {
     m_chromePage = page;
     if (page == nullptr) {
-        syncPropertyDock();
         return;
     }
     m_pageBars = page->pageToolBars();
@@ -1039,13 +971,6 @@ void StudioWindow::attachPageChrome(ConfigPage *page) {
         m_viewMenu->addActions(actions);
         m_pageViewActions.append(actions);
     }
-    QWidget *properties = page->propertyWidget();
-    if (properties != nullptr) {
-        m_propStack->addWidget(properties);
-        m_propStack->setCurrentWidget(properties);
-        properties->show();
-    }
-    syncPropertyDock();
 }
 
 QUndoStack *StudioWindow::currentSectionUndoStack() const {

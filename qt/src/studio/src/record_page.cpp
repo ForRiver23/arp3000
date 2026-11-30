@@ -16,11 +16,9 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QFileDialog>
-#include <QHeaderView>
 #include <QLabel>
 #include <QTabWidget>
 #include <QTableView>
-#include <QTableWidget>
 #include <QToolBar>
 #include <QUndoStack>
 #include <QVBoxLayout>
@@ -40,7 +38,6 @@ RecordPage::RecordPage(const QString &pageKey, const QString &title, const QStri
       m_undo(new QUndoStack(this)),
       m_tabs(new QTabWidget(this)),
       m_toolbar(nullptr),
-      m_inspector(new QTableWidget(nullptr)),
       m_addAction(nullptr),
       m_copyRowAction(nullptr),
       m_removeAction(nullptr),
@@ -58,24 +55,10 @@ RecordPage::RecordPage(const QString &pageKey, const QString &title, const QStri
     root->setSpacing(0);
     root->addWidget(m_tabs, 1);
 
-    m_inspector->setObjectName(QStringLiteral("inspector.") + pageKey);
-    m_inspector->setColumnCount(2);
-    m_inspector->setHorizontalHeaderLabels(QStringList() << StudioUi::tr("字段") << StudioUi::tr("值"));
-    m_inspector->verticalHeader()->setVisible(false);
-    m_inspector->setAlternatingRowColors(true);
-    m_inspector->setWordWrap(true);
-    m_inspector->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    m_inspector->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    m_inspector->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_inspector->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    m_inspector->verticalHeader()->setMinimumSectionSize(
-        arp::ui::Metrics::rowHeight(m_inspector->fontMetrics()));
-
     buildToolBar();
     connect(m_undo, &QUndoStack::indexChanged, this, &RecordPage::refreshModified);
     connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
         updateActions();
-        refreshInspector();
         emit statusHintChanged();
     });
     if (context != nullptr && context->store() != nullptr) {
@@ -87,7 +70,6 @@ RecordPage::~RecordPage() {
     // 撤销栈是本页的子对象，要到 QWidget 一层的析构才删；它析构时清空命令还会发 indexChanged，
     // 那时本页已经拆了一半（连接要到 QObject 一层才自动断开）。先断开，不让槽落在半个对象上。
     disconnect(m_undo, nullptr, this, nullptr);
-    delete m_inspector;
 }
 
 void RecordPage::buildToolBar() {
@@ -131,14 +113,8 @@ ParamForm *RecordPage::addForm(const RecordFormSpec &spec) {
         m_formRecords.append(qMakePair(spec.table, spec.key));
     }
     m_tabs->addTab(form, spec.title.isEmpty() ? tableLabel(spec.table) : spec.title);
-    connect(form->view()->selectionModel(), &QItemSelectionModel::currentChanged, this, [this]() {
-        refreshInspector();
-        emit statusHintChanged();
-    });
-    connect(buffer, &RecordBuffer::cellUpdated, this, [this](int, int) { refreshInspector(); });
-    if (m_tabs->currentWidget() == form) {
-        refreshInspector();
-    }
+    connect(form->view()->selectionModel(), &QItemSelectionModel::currentChanged, this,
+            [this]() { emit statusHintChanged(); });
     return form;
 }
 
@@ -174,7 +150,6 @@ RecordGrid *RecordPage::addGrid(const RecordGridSpec &spec) {
     m_tabs->addTab(grid, spec.title.isEmpty() ? tableLabel(spec.table) : spec.title);
     connect(grid, &RecordGrid::selectionChanged, this, [this]() {
         updateActions();
-        refreshInspector();
         emit editStateChanged();
         emit statusHintChanged();
     });
@@ -361,10 +336,6 @@ QList<QToolBar *> RecordPage::pageToolBars() {
     return bars;
 }
 
-QWidget *RecordPage::propertyWidget() {
-    return m_grids.isEmpty() ? nullptr : m_inspector;
-}
-
 bool RecordPage::supportsEdit(EditAction action) const {
     RecordGrid *grid = currentGrid();
     switch (action) {
@@ -524,7 +495,6 @@ void RecordPage::markDeleted() {
     m_context->report(
         MessageLevel::Warning, m_module,
         StudioUi::tr("「%1」对应的记录已被删除，这一页不能再保存，请关闭。").arg(base), m_key);
-    refreshInspector();
     refreshModified();
 }
 
@@ -543,7 +513,6 @@ void RecordPage::onStoreChanged() {
     for (int i = 0; i < m_buffers.size(); ++i) {
         m_buffers.at(i)->reload();
     }
-    refreshInspector();
 }
 
 void RecordPage::refreshModified() {
@@ -555,56 +524,6 @@ void RecordPage::refreshModified() {
     updateActions();
     emit editStateChanged();
     emit statusHintChanged();
-}
-
-void RecordPage::refreshInspector() {
-    m_inspector->setRowCount(0);
-    if (ParamForm *form = qobject_cast<ParamForm *>(m_tabs->currentWidget())) {
-        const QList<QPair<QString, QString> > details = form->currentFieldDetails();
-        for (int i = 0; i < details.size(); ++i) {
-            const int row = m_inspector->rowCount();
-            m_inspector->insertRow(row);
-            m_inspector->setItem(row, 0, new QTableWidgetItem(details.at(i).first));
-            QTableWidgetItem *val = new QTableWidgetItem(details.at(i).second);
-            val->setToolTip(details.at(i).second);
-            m_inspector->setItem(row, 1, val);
-        }
-        return;
-    }
-    RecordGrid *grid = currentGrid();
-    if (grid == nullptr) {
-        return;
-    }
-    RecordBuffer *buffer = grid->buffer();
-    if (grid->selectedLines().isEmpty()) {
-        m_inspector->insertRow(0);
-        m_inspector->setItem(0, 0, new QTableWidgetItem(StudioUi::tr("数据表")));
-        m_inspector->setItem(0, 1, new QTableWidgetItem(tableLabel(buffer->table())));
-        m_inspector->insertRow(1);
-        m_inspector->setItem(1, 0, new QTableWidgetItem(StudioUi::tr("记录数")));
-        m_inspector->setItem(1, 1, new QTableWidgetItem(QString::number(buffer->count())));
-        return;
-    }
-    const TableDef *def = buffer->definition();
-    const int line = grid->selectedLines().first();
-    if (def == nullptr || line < 0 || line >= buffer->count()) {
-        return;
-    }
-    for (int c = 0; c < def->columns.size(); ++c) {
-        const ColumnDef &column = def->columns.at(c);
-        if (column.kind == ColumnKind::Blob) {
-            continue;
-        }
-        const int row = m_inspector->rowCount();
-        m_inspector->insertRow(row);
-        QTableWidgetItem *name = new QTableWidgetItem(columnLabel(column.name));
-        name->setToolTip(column.name);
-        m_inspector->setItem(row, 0, name);
-        const QString text = presentationText(column, buffer->table(), buffer->value(line, c));
-        QTableWidgetItem *val = new QTableWidgetItem(text);
-        val->setToolTip(text);
-        m_inspector->setItem(row, 1, val);
-    }
 }
 
 void RecordPage::exportCurrent() {

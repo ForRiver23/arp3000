@@ -40,8 +40,6 @@ public:
     bool focusColumn(const QString &column);
     /* 逐项按列类型、取值范围、地址格式校验。每条是「列名: 原因」。 */
     QStringList problems() const;
-    /* 当前选中项（未选时取首项）的字段说明（参数名、列名、当前值、单位、范围、说明），供属性栏展示。 */
-    QList<QPair<QString, QString> > currentFieldDetails() const;
 
 private slots:
     void refreshNotice();

@@ -106,11 +106,6 @@ QUndoStack *ReportDesignPage::undoStack()
     return m_page->undoStack();
 }
 
-QWidget *ReportDesignPage::propertyWidget()
-{
-    return m_page->propertyPanel();
-}
-
 void ReportDesignPage::setEditable(bool editable)
 {
     ConfigPage::setEditable(editable);

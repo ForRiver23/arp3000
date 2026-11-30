@@ -467,40 +467,6 @@ QStringList ParamForm::problems() const {
     return result;
 }
 
-QList<QPair<QString, QString> > ParamForm::currentFieldDetails() const {
-    QList<QPair<QString, QString> > rows;
-    if (m_model->rowCount() == 0) {
-        return rows;
-    }
-    int row = m_view->currentIndex().isValid() ? m_view->currentIndex().row() : 0;
-    if (row < 0 || row >= m_model->rowCount()) {
-        row = 0;
-    }
-    const ParamSpec &item = m_model->spec(row);
-    const TableDef *def = m_buffer->definition();
-    const ColumnDef *column =
-        def == nullptr ? nullptr : &def->columns.at(m_model->tableColumn(row));
-    rows.append(qMakePair(StudioUi::tr("参数名称"), item.label));
-    rows.append(qMakePair(StudioUi::tr("数据库列"), item.column));
-    const QString shown = displayText(item, m_buffer->store(), m_model->rawValue(row));
-    rows.append(qMakePair(StudioUi::tr("当前取值"),
-                          shown.isEmpty() ? StudioUi::tr("（空）") : shown));
-    if (!item.unit.isEmpty()) {
-        rows.append(qMakePair(StudioUi::tr("单位"), item.unit));
-    }
-    const QString range = rangeText(item, column);
-    if (!range.isEmpty()) {
-        rows.append(qMakePair(StudioUi::tr("取值范围"), range));
-    }
-    if (!item.note.isEmpty()) {
-        rows.append(qMakePair(StudioUi::tr("说明"), item.note));
-    }
-    const bool ro = item.kind == ParamKind::ReadOnly || item.readOnly;
-    rows.append(qMakePair(StudioUi::tr("编辑属性"),
-                          ro ? StudioUi::tr("只读") : StudioUi::tr("可编辑")));
-    return rows;
-}
-
 void ParamForm::refreshNotice() {
     m_notice->setVisible(m_buffer->count() == 0);
     m_notice->setText(StudioUi::tr("库里还没有这一行参数。用「新建」建一行后再填写。"));

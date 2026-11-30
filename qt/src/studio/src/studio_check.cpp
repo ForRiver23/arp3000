@@ -2439,6 +2439,17 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
     expect(again != nullptr && elementCount(again) == saved, QStringLiteral("关掉再打开，保存的图元都在"));
 }
 
+/* 外框右边没有属性停靠窗（用户 2026-11-30「组态内的属性窗口貌似冗余无必要」）：停靠窗只有配置导航
+ * 和信息输出，都不在右边。 */
+bool noRightDock(StudioWindow *window) {
+    const QList<QDockWidget *> docks = window->findChildren<QDockWidget *>();
+    bool ok = window->findChild<QDockWidget *>(QStringLiteral("dock.properties")) == nullptr;
+    for (int i = 0; i < docks.size(); ++i) {
+        ok = ok && window->dockWidgetArea(docks.at(i)) != Qt::RightDockWidgetArea;
+    }
+    return ok;
+}
+
 /* 画面页不占右侧属性栏，属性都在弹出窗里：双击空白处是画面属性，「图层…」是图层，
  * 运行预览打开时弹出预览点表，关掉它就退出预览。 */
 void checkPicturePopups(StudioWindow *window) {
@@ -2449,8 +2460,7 @@ void checkPicturePopups(StudioWindow *window) {
         return;
     }
     settle();
-    expect(page->propertyWidget() == nullptr && !window->propertyDock()->isVisible(),
-           QStringLiteral("画面页不显示右侧属性栏"));
+    expect(noRightDock(window), QStringLiteral("画面页不显示右侧属性栏"));
     QDialog *props = page->findChild<QDialog *>(QStringLiteral("picture.propsDialog"));
     QDialog *layers = page->findChild<QDialog *>(QStringLiteral("picture.layerDialog"));
     QDialog *preview = page->findChild<QDialog *>(QStringLiteral("picture.previewDialog"));
@@ -2592,10 +2602,12 @@ void checkPicturePopups(StudioWindow *window) {
 
     window->openPage(QStringLiteral("db.unit:1"));
     settle();
-    expect(window->propertyDock()->isVisible(), QStringLiteral("装置页有记录详情，属性栏显示"));
+    expect(noRightDock(window) &&
+               window->findChild<QTableWidget *>(QStringLiteral("inspector.db.unit:1")) == nullptr,
+           QStringLiteral("装置页不再有右侧字段详情栏，字段就在表格里看、改"));
     window->openPage(QStringLiteral("picture:1"));
     settle();
-    expect(!window->propertyDock()->isVisible(), QStringLiteral("切回画面页，属性栏收起"));
+    expect(noRightDock(window), QStringLiteral("切回画面页，右边也没有停靠窗"));
 }
 
 QDialog *openElementDialog(arp::canvas::PicturePage *page, const QString &id) {
@@ -4076,8 +4088,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
         return;
     }
     settle();
-    expect(page->propertyWidget() == nullptr && !window->propertyDock()->isVisible(),
-           QStringLiteral("右侧栏不显示图元属性，画布占满"));
+    expect(noRightDock(window), QStringLiteral("右侧栏不显示图元属性，画布占满"));
     checkDeviceDialog(app, window, page);
     checkAnalogDialog(app, window, page);
     checkDialogKinds(page);

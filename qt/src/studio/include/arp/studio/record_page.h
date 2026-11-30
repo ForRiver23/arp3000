@@ -92,7 +92,6 @@ public:
     bool save(QString *error) override;
     QUndoStack *undoStack() override;
     QList<QToolBar *> pageToolBars() override;
-    QWidget *propertyWidget() override;
     bool supportsEdit(EditAction action) const override;
     void triggerEdit(EditAction action) override;
     void focusObject(const QString &objectKey) override;
@@ -118,7 +117,6 @@ protected:
 private slots:
     void onStoreChanged();
     void refreshModified();
-    void refreshInspector();
     void exportCurrent();
 
 private:
@@ -134,7 +132,6 @@ private:
     QUndoStack *m_undo;
     QTabWidget *m_tabs;
     QToolBar *m_toolbar;
-    QTableWidget *m_inspector;
     QList<RecordBuffer *> m_buffers;
     QList<ParamForm *> m_forms;
     QList<RecordGrid *> m_grids;

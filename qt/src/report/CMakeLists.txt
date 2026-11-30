@@ -41,6 +41,7 @@ add_library(arp_report STATIC
     src/report_repository.cpp
     src/report_run_engine.cpp
     src/report_signal_mapper.cpp
+    src/report_source_panel.cpp
     src/report_stat_engine.cpp
     src/report_stat_engine.h
     src/report_template.cpp
@@ -66,6 +67,7 @@ add_library(arp_report STATIC
     include/arp/report/report_run_engine.h
     include/arp/report/report_schema.h
     include/arp/report/report_signal_mapper.h
+    include/arp/report/report_source_panel.h
     include/arp/report/report_template.h)
 target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # report_schema.h 用 operate/hmi 的 report_types.h，所以 arp_operate_hmi 是公开依赖。

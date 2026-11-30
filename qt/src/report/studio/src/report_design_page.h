@@ -35,7 +35,6 @@ public:
     bool isModified() const override;
     bool save(QString *error) override;
     QUndoStack *undoStack() override;
-    QWidget *propertyWidget() override;
     void setEditable(bool editable) override;
 
 private:

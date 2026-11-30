@@ -29,10 +29,6 @@ QMenu *ConfigPage::pageMenu(PageMenu which) {
     return nullptr;
 }
 
-QWidget *ConfigPage::propertyWidget() {
-    return nullptr;
-}
-
 bool ConfigPage::supportsEdit(EditAction action) const {
     Q_UNUSED(action);
     return false;

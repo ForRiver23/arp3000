@@ -16,6 +16,7 @@
 #include "arp/ui/text_role.h"
 #include "arp/ui/widgets.h"
 
+#include "db_values.h"
 #include "signal_picker_dialog.h"
 
 #include <QAction>
@@ -27,9 +28,14 @@
 #include <QDateEdit>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
+#include <QHelpEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -42,6 +48,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPageSetupDialog>
+#include <QPainter>
 #include <QPrintDialog>
 #include <QPrintPreviewDialog>
 #include <QPrinter>
@@ -62,6 +69,7 @@
 #include <QTextTable>
 #include <QTimeEdit>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QUndoCommand>
 #include <QUndoStack>
@@ -290,6 +298,52 @@ QWidget *legendItem(const QColor &color, const QString &text, QWidget *parent)
     return item;
 }
 
+/* 拖动时的整列高亮：半透明的选中色底加选中色框，鼠标穿过它落到网格上。 */
+class DropHighlight : public QWidget {
+public:
+    explicit DropHighlight(QWidget *parent) : QWidget(parent)
+    {
+        setObjectName(QStringLiteral("report.dropHighlight"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        QColor fill = palette().color(QPalette::Highlight);
+        const QColor edge = fill;
+        fill.setAlpha(80);
+        painter.fillRect(rect(), fill);
+        painter.setPen(QPen(edge, 2));
+        painter.drawRect(rect().adjusted(1, 1, -1, -1));
+    }
+};
+
+/* 一个周期的时段数：日报 24、月报 31、年报 12。 */
+int periodSlots(int reportType)
+{
+    return reportType == kReportTypeMonthly ? 31 : reportType == kReportTypeYearly ? 12 : 24;
+}
+
+/* 拖入信号时的统计类别：valueChoice 为 -1 时自动（日报遥测整点值、遥脉整点时段电度量，15 分钟时间轴
+ * 取 15 分钟值、表底；月报、年报遥测取平均、遥脉取累计），否则按旧版取值类型换成本周期的统计码。 */
+int dropStatType(int reportType, int sigType, int valueChoice, bool quarter)
+{
+    const bool power = sigType == kSigTypePower;
+    if (valueChoice < 0) {
+        if (reportType == kReportTypeDaily) {
+            if (quarter) {
+                return power ? kStatDayPower15MinMeter : kStatDayAnalog15Min;
+            }
+            return power ? kStatDayPowerHourEnergy : kStatDayAnalogHour;
+        }
+        return statTypeFromLegacy(reportType, sigType, power ? kValueTypeSum : kValueTypeAvg, true);
+    }
+    return statTypeFromLegacy(reportType, sigType, valueChoice, true);
+}
+
 /* 列宽按内容量，限在 8 到 36 个字符宽之间；报表存了显式列宽的列沿用。 */
 void fitColumnWidths(QTableView *view, const QHash<int, int> &savedWidths)
 {
@@ -416,7 +470,6 @@ ReportPage::ReportPage(Role role, QWidget *parent)
     , m_archiveList(nullptr)
     , m_listHint(nullptr)
     , m_formulaBar(nullptr)
-    , m_detailColumn(nullptr)
     , m_nameEdit(nullptr)
     , m_periodCombo(nullptr)
     , m_axisCombo(nullptr)
@@ -424,6 +477,9 @@ ReportPage::ReportPage(Role role, QWidget *parent)
     , m_saveAsTemplateButton(nullptr)
     , m_pickButton(nullptr)
     , m_sheetHint(nullptr)
+    , m_cellBar(nullptr)
+    , m_dropHighlight(nullptr)
+    , m_designStatusAlarm(false)
     , m_contentEdit(nullptr)
 {
     setObjectName(QStringLiteral("ReportPage"));
@@ -445,9 +501,6 @@ ReportPage::ReportPage(Role role, QWidget *parent)
     topDivider->setPalette(divPalette);
     layout->addWidget(topDivider);
     buildSide();
-    if (m_design) {
-        buildDetail();
-    }
     syncHeader();
     refreshUi();
     fitRows();
@@ -658,7 +711,7 @@ void ReportPage::buildDesignerBars(QWidget *top)
     m_runDate->setToolTip(tr("试算的日期"));
     QPushButton *trialButton = new QPushButton(tr("运行试算"), second);
     trialButton->setObjectName(QStringLiteral("report.trial"));
-    trialButton->setToolTip(tr("按左边的日期算一遍，结果显示在右边的属性里"));
+    trialButton->setToolTip(tr("按左边的日期算一遍，结论写在底部状态条，各格的试算值在悬停提示里"));
     edits->addWidget(undoButton);
     edits->addWidget(redoButton);
     edits->addSpacing(ui::Metrics::gap() * 2);
@@ -790,6 +843,8 @@ void ReportPage::buildSide()
         m_sheetHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         centerLayout->addWidget(m_sheetHint);
         connect(m_contentEdit, SIGNAL(returnPressed()), this, SLOT(onContentEdited()));
+        buildCellBar(center);
+        centerLayout->addWidget(m_cellBar);
     }
     m_center = new QStackedWidget(center);
     m_table = new QTableView(m_center);
@@ -799,6 +854,18 @@ void ReportPage::buildSide()
         // 同原报表工具的 F1J 表格：右键剪切、复制、粘贴，插入、删除行列。
         m_table->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(m_table, &QWidget::customContextMenuRequested, this, &ReportPage::onTableMenu);
+        // 列头右键：整列统计类型、小数位、清除整列关联、插入删除列。
+        m_table->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(m_table->horizontalHeader(), &QWidget::customContextMenuRequested, this,
+                &ReportPage::showColumnMenu);
+        // 从「报表组态 → 数据」拖时间项、信号点、设备到列头或格上（eventFilter）。
+        m_table->setAcceptDrops(true);
+        m_table->viewport()->setAcceptDrops(true);
+        m_table->horizontalHeader()->setAcceptDrops(true);
+        m_table->horizontalHeader()->viewport()->setAcceptDrops(true);
+        m_table->viewport()->installEventFilter(this);
+        m_table->horizontalHeader()->viewport()->installEventFilter(this);
+        m_dropHighlight = new DropHighlight(m_table->viewport());
         const QKeySequence::StandardKey keys[] = {QKeySequence::Cut, QKeySequence::Copy,
                                                   QKeySequence::Paste};
         for (int i = 0; i < 3; ++i) {
@@ -836,12 +903,25 @@ void ReportPage::buildSide()
     m_center->addWidget(m_archiveTable);
     m_center->addWidget(m_archiveView);
     centerLayout->addWidget(m_center, 1);
-    m_runSummary = new QLabel(center);
+    // 底部状态条：运行态是缺数与运行时间；编辑态是试算结论、拖放的结果，右边是网格底色的图例。
+    QWidget *status = new QWidget(center);
+    status->setObjectName(QStringLiteral("ReportStatusRow"));
+    QHBoxLayout *statusLayout = row(status);
+    statusLayout->setSpacing(gap * 3);
+    m_runSummary = new QLabel(status);
     m_runSummary->setObjectName(QStringLiteral("report.summary"));
     m_runSummary->setWordWrap(true);
-    m_runSummary->setVisible(!m_design);
     ui::TextRoles::apply(m_runSummary, ui::TextRole::Hint);
-    centerLayout->addWidget(m_runSummary);
+    statusLayout->addWidget(m_runSummary, 1);
+    if (m_design) {
+        const int legendTypes[] = {kCellTypeTimeLabel, kCellTypeSignal, kCellTypeFormula};
+        const QString legendNames[] = {tr("时间"), tr("信号"), tr("公式")};
+        for (int i = 0; i < 3; ++i) {
+            statusLayout->addWidget(
+                legendItem(ReportGridModel::kindColor(legendTypes[i]), legendNames[i], status));
+        }
+    }
+    centerLayout->addWidget(status);
     split->addWidget(center);
     split->setStretchFactor(split->indexOf(center), 1);
     if (!m_design) {
@@ -865,29 +945,23 @@ void ReportPage::buildSide()
         });
 }
 
-void ReportPage::buildDetail()
+/* 网格上方的「格式与统计」条（原右侧属性栏的内容，用户 2026-11-30「组态内的属性窗口貌似冗余无必要」）：
+ * 当前格与它的信号，类型、统计或取值、小数位、偏移、合格率限值、加粗与对齐，一行排开；对当前格不适用
+ * 的项收起，没有选格时整条不能点。 */
+void ReportPage::buildCellBar(QWidget *parent)
 {
     const int gap = ui::Metrics::gap();
-    QWidget *detailBody = new QWidget(this);
-    detailBody->setObjectName(QStringLiteral("ReportDetailBody"));
-    QVBoxLayout *detailLayout = new QVBoxLayout(detailBody);
-    detailLayout->setContentsMargins(gap, 0, 0, 0);
-    detailLayout->setSpacing(gap);
-    QLabel *title = new QLabel(tr("单元格"), detailBody);
-    ui::TextRoles::apply(title, ui::TextRole::Title);
-    detailLayout->addWidget(title);
-    m_emptyHint = new QLabel(tr("选中一个单元格看它的属性。"), detailBody);
-    m_emptyHint->setWordWrap(true);
-    ui::TextRoles::apply(m_emptyHint, ui::TextRole::Hint);
-    detailLayout->addWidget(m_emptyHint);
-
-    m_propertyPanel = new QWidget(detailBody);
-    QVBoxLayout *propertyLayout = new QVBoxLayout(m_propertyPanel);
-    propertyLayout->setContentsMargins(0, 0, 0, 0);
-    propertyLayout->setSpacing(gap);
-    m_detailCell = new QLabel(m_propertyPanel);
-    propertyLayout->addWidget(m_detailCell);
-    m_typeCombo = new QComboBox(m_propertyPanel);
+    m_cellBar = new QWidget(parent);
+    m_cellBar->setObjectName(QStringLiteral("ReportCellBar"));
+    QHBoxLayout *bar = row(m_cellBar);
+    bar->setSpacing(gap * 3);
+    m_detailCell = new QLabel(m_cellBar);
+    m_detailCell->setObjectName(QStringLiteral("report.cellKey"));
+    QFont keyFont = m_detailCell->font();
+    keyFont.setBold(true);
+    m_detailCell->setFont(keyFont);
+    bar->addWidget(m_detailCell);
+    m_typeCombo = new QComboBox(m_cellBar);
     m_typeCombo->setObjectName(QStringLiteral("report.cellType"));
     const int types[] = {kCellTypeText, kCellTypeFormula, kCellTypeSignal, kCellTypeTimeLabel,
                          kCellTypeStaticNumber};
@@ -896,91 +970,66 @@ void ReportPage::buildDetail()
         m_typeCombo->addItem(typeNames[i], types[i]);
     }
     m_typeRow = labeledRow(tr("类型"), m_typeCombo);
-    propertyLayout->addWidget(m_typeRow);
-    m_signalLabel = new QLabel(m_propertyPanel);
-    m_signalLabel->setWordWrap(true);
-    propertyLayout->addWidget(m_signalLabel);
-    m_valueTypeCombo = new QComboBox(m_propertyPanel);
+    bar->addWidget(m_typeRow);
+    m_signalLabel = new QLabel(m_cellBar);
+    m_signalLabel->setObjectName(QStringLiteral("report.signalName"));
+    bar->addWidget(m_signalLabel);
+    m_valueTypeCombo = new QComboBox(m_cellBar);
     m_valueTypeCombo->setObjectName(QStringLiteral("report.valueType"));
-    const int valueTypes[] = {kValueTypeRealtime, kValueTypeMax, kValueTypeMin, kValueTypeAvg, kValueTypeSum,
-                              kValueTypeCurvePoint};
-    for (int i = 0; i < 6; ++i) {
-        m_valueTypeCombo->addItem(valueTypeTitle(valueTypes[i]), valueTypes[i]);
-    }
-    m_valueTypeRow = labeledRow(tr("取值"), m_valueTypeCombo);
-    propertyLayout->addWidget(m_valueTypeRow);
-    m_decimalsSpin = new QSpinBox(m_propertyPanel);
+    m_valueTypeCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_valueTypeRow = labeledRow(tr("统计"), m_valueTypeCombo);
+    bar->addWidget(m_valueTypeRow);
+    m_decimalsSpin = new QSpinBox(m_cellBar);
     m_decimalsSpin->setObjectName(QStringLiteral("report.decimals"));
     m_decimalsSpin->setRange(0, 10);
     m_decimalsRow = labeledRow(tr("小数位"), m_decimalsSpin);
-    propertyLayout->addWidget(m_decimalsRow);
-    m_offsetSpin = new QSpinBox(m_propertyPanel);
+    bar->addWidget(m_decimalsRow);
+    m_offsetSpin = new QSpinBox(m_cellBar);
+    m_offsetSpin->setObjectName(QStringLiteral("report.offset"));
     m_offsetSpin->setRange(-100000, 100000);
     m_offsetRow = labeledRow(tr("偏移"), m_offsetSpin, &m_offsetLabel);
-    propertyLayout->addWidget(m_offsetRow);
-    m_limitRow = new QWidget(m_propertyPanel);
+    bar->addWidget(m_offsetRow);
+    m_limitRow = new QWidget(m_cellBar);
     QHBoxLayout *limitLayout = row(m_limitRow);
     m_lowLimitSpin = new QDoubleSpinBox(m_limitRow);
+    m_lowLimitSpin->setObjectName(QStringLiteral("report.lowLimit"));
     m_lowLimitSpin->setRange(-1e9, 1e9);
     m_lowLimitSpin->setDecimals(2);
     m_upLimitSpin = new QDoubleSpinBox(m_limitRow);
+    m_upLimitSpin->setObjectName(QStringLiteral("report.upLimit"));
     m_upLimitSpin->setRange(-1e9, 1e9);
     m_upLimitSpin->setDecimals(2);
-    limitLayout->addWidget(new QLabel(tr("限值"), m_limitRow));
-    limitLayout->addWidget(m_lowLimitSpin, 1);
+    limitLayout->addWidget(new QLabel(tr("合格限值"), m_limitRow));
+    limitLayout->addWidget(m_lowLimitSpin);
     limitLayout->addWidget(new QLabel(QStringLiteral("~"), m_limitRow));
-    limitLayout->addWidget(m_upLimitSpin, 1);
-    propertyLayout->addWidget(m_limitRow);
+    limitLayout->addWidget(m_upLimitSpin);
+    bar->addWidget(m_limitRow);
 
-    m_styleRow = new QWidget(m_propertyPanel);
+    m_styleRow = new QWidget(m_cellBar);
     QHBoxLayout *styleLayout = row(m_styleRow);
     m_boldButton = new QToolButton(m_styleRow);
+    m_boldButton->setObjectName(QStringLiteral("report.bold"));
     m_boldButton->setText(tr("粗"));
     m_boldButton->setCheckable(true);
     m_boldButton->setToolTip(tr("加粗"));
     m_alignLeftButton = new QToolButton(m_styleRow);
     m_alignLeftButton->setText(tr("左"));
     m_alignLeftButton->setCheckable(true);
+    m_alignLeftButton->setToolTip(tr("左对齐"));
     m_alignCenterButton = new QToolButton(m_styleRow);
     m_alignCenterButton->setText(tr("中"));
     m_alignCenterButton->setCheckable(true);
+    m_alignCenterButton->setToolTip(tr("居中"));
     m_alignRightButton = new QToolButton(m_styleRow);
     m_alignRightButton->setText(tr("右"));
     m_alignRightButton->setCheckable(true);
-    styleLayout->addWidget(new QLabel(tr("格式"), m_styleRow));
+    m_alignRightButton->setToolTip(tr("右对齐"));
     styleLayout->addWidget(m_boldButton);
     styleLayout->addWidget(m_alignLeftButton);
     styleLayout->addWidget(m_alignCenterButton);
     styleLayout->addWidget(m_alignRightButton);
-    styleLayout->addStretch(1);
-    propertyLayout->addWidget(m_styleRow);
-
-    m_runValueLabel = new QLabel(m_propertyPanel);
-    m_runValueLabel->setObjectName(QStringLiteral("report.trialValue"));
-    m_runValueLabel->setWordWrap(true);
-    m_runValueRow = labeledRow(tr("试算"), m_runValueLabel);
-    propertyLayout->addWidget(m_runValueRow);
-    detailLayout->addWidget(m_propertyPanel);
-    detailLayout->addStretch(1);
-
-    // 图例：设计时各类单元格的底色（颜色取自报表网格，见 ReportGridModel）。
-    QLabel *legendTitle = new QLabel(tr("底色"), detailBody);
-    ui::TextRoles::apply(legendTitle, ui::TextRole::Hint);
-    detailLayout->addWidget(legendTitle);
-    const int legendTypes[] = {kCellTypeTimeLabel, kCellTypeSignal, kCellTypeFormula};
-    const QString legendNames[] = {tr("时间"), tr("信号"), tr("公式")};
-    for (int i = 0; i < 3; ++i) {
-        detailLayout->addWidget(
-            legendItem(ReportGridModel::kindColor(legendTypes[i]), legendNames[i], detailBody));
-    }
-
-    QSplitter *split = findChild<QSplitter *>(QStringLiteral("ReportSplit"));
-    QScrollArea *column = makeColumn(detailBody, QStringLiteral("ReportDetail"));
-    m_detailColumn = column;
-    split->addWidget(column);
-    split->setStretchFactor(1, 0);
-    const int charWidth = QFontMetrics(font()).averageCharWidth();
-    split->setSizes(QList<int>() << charWidth * 100 << charWidth * 32);
+    bar->addWidget(m_styleRow);
+    bar->addStretch(1);
 
     connect(m_typeCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onTypeChanged(int)));
     connect(m_valueTypeCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onValueTypeChanged(int)));
@@ -1065,9 +1114,9 @@ void ReportPage::setFrameCommands(bool frame)
     }
 }
 
-QWidget *ReportPage::propertyPanel() const
+QWidget *ReportPage::cellBar() const
 {
-    return m_detailColumn;
+    return m_cellBar;
 }
 
 QString ReportPage::pageTitle() const
@@ -1386,6 +1435,33 @@ bool ReportPage::trialRun(QString *error)
     const bool ok = engine.run(m_runDate->date(), error);
     m_trial = trial;
     m_hasTrial = true;
+    // 结论写在底部状态条：缺数几格、举一格，悬停状态条看全部；各格的试算值在单元格的悬停提示里。
+    QStringList reasons;
+    int values = 0;
+    for (int r = 0; r < m_trial.rowCount(); ++r) {
+        for (int c = 0; c < m_trial.colCount(); ++c) {
+            const ReportCell &cell = m_trial.cellAt(r, c);
+            if (cell.missing || cell.hasError) {
+                reasons << tr("%1 %2").arg(cell.cellKey(), cell.runMessage);
+            } else if (cell.cellType == kCellTypeSignal) {
+                ++values;
+            }
+        }
+    }
+    const QString when = tr("试算 %1").arg(m_runDate->date().toString(QStringLiteral("yyyy-MM-dd")));
+    if (!ok) {
+        setDesignStatus(tr("%1没有算完：%2").arg(when, error != nullptr ? *error : QString()), true);
+    } else if (reasons.isEmpty()) {
+        setDesignStatus(tr("%1：%2 个信号格都取到数").arg(when).arg(values), false);
+    } else {
+        setDesignStatus(tr("%1：缺数 %2 格（*），如 %3").arg(when).arg(reasons.size()).arg(reasons.first()),
+                        true);
+        QStringList shown = reasons.mid(0, kSummaryReasons);
+        if (reasons.size() > kSummaryReasons) {
+            shown << tr("……另有 %1 格").arg(reasons.size() - kSummaryReasons);
+        }
+        m_runSummary->setToolTip(shown.join(QLatin1Char('\n')));
+    }
     refreshDetail();
     return ok;
 }
@@ -1566,12 +1642,19 @@ QString ReportPage::runSummary() const
 
 void ReportPage::refreshHeading()
 {
-    m_runSummary->setToolTip(QString());
     if (m_design) {
         m_heading->setText(m_isTemplate ? tr("%1（模板）").arg(m_document.meta().REPORTNAME)
                                         : m_document.meta().REPORTNAME);
+        m_runSummary->setText(m_designStatus);
+        if (m_designStatusAlarm) {
+            ui::StatusColors::apply(m_runSummary, ui::StatusTone::Alarm, true);
+        } else {
+            ui::StatusColors::apply(m_runSummary, ui::StatusTone::Normal, true);
+            ui::TextRoles::apply(m_runSummary, ui::TextRole::Hint);
+        }
         return;
     }
+    m_runSummary->setToolTip(QString());
     // 看存档时下面一行写存档时间和缺数。
     if (m_showingArchive) {
         m_heading->setText(m_archiveTitle);
@@ -1966,17 +2049,22 @@ void ReportPage::refreshDetail()
     const ReportCell *cell = currentCell();
     const int selected = m_table->selectionModel()->selectedIndexes().size();
     const bool batch = selected > 1;
-    m_emptyHint->setVisible(cell == nullptr);
-    m_propertyPanel->setVisible(cell != nullptr);
     m_detailLock = true;
     refreshFormulaBar(cell, batch);
+    m_cellBar->setEnabled(cell != nullptr);
     if (cell == nullptr) {
+        // 没选格时只留「未选单元格」，不摆一排不能点的空框。
+        m_detailCell->setText(tr("未选单元格"));
+        QWidget *const rows[] = {m_typeRow,   m_signalLabel, m_valueTypeRow, m_decimalsRow,
+                                 m_offsetRow, m_limitRow,    m_styleRow};
+        for (QWidget *rowWidget : rows) {
+            rowWidget->setVisible(false);
+        }
         m_detailLock = false;
         return;
     }
     const int type = cell->cellType;
-    m_detailCell->setText(batch ? tr("选中 %1 格，取值和小数位可以一起改").arg(selected)
-                                : tr("单元格 %1").arg(cell->cellKey()));
+    m_detailCell->setText(batch ? tr("选中 %1 格").arg(selected) : cell->cellKey());
     m_typeRow->setVisible(!batch);
     m_typeCombo->setCurrentIndex(qMax(0, m_typeCombo->findData(type)));
     m_signalLabel->setVisible(!batch && type == kCellTypeSignal);
@@ -2029,8 +2117,6 @@ void ReportPage::refreshDetail()
     for (QWidget *field : fields) {
         field->setEnabled(m_editable);
     }
-    m_runValueRow->setVisible(!batch);
-    refreshTrialValue();
     m_detailLock = false;
 }
 
@@ -2048,24 +2134,12 @@ void ReportPage::refreshFormulaBar(const ReportCell *cell, bool batch)
     if (batch) {
         m_contentEdit->setPlaceholderText(tr("选中了多个格，内容逐格改"));
     } else if (cell != nullptr && type == kCellTypeSignal) {
-        m_contentEdit->setPlaceholderText(tr("信号格，换信号用「信号关联…」"));
+        m_contentEdit->setPlaceholderText(tr("信号格，换信号拖「数据」页签的信号到列上或用「信号关联…」"));
     } else if (cell != nullptr && type == kCellTypeTimeLabel) {
-        m_contentEdit->setPlaceholderText(tr("时间格，换时段用「时间关联…」"));
+        m_contentEdit->setPlaceholderText(tr("时间格，换时段拖「数据」页签的时间项或用「时间关联…」"));
     } else {
         m_contentEdit->setPlaceholderText(contentHint());
     }
-}
-
-void ReportPage::refreshTrialValue()
-{
-    const QModelIndex current = m_table->currentIndex();
-    const QString trial = trialText(current.row(), current.column());
-    m_runValueLabel->setText(trial.isEmpty() ? tr("点上方「运行试算」后显示") : trial);
-    const ReportCell *tried = m_hasTrial && m_trial.contains(current.row(), current.column())
-                                  ? &m_trial.cellAt(current.row(), current.column())
-                                  : nullptr;
-    ui::StatusColors::apply(m_runValueLabel, ui::StatusTone::Alarm,
-                            tried != nullptr && (tried->missing || tried->hasError));
 }
 
 void ReportPage::syncTableSpans()
@@ -2725,6 +2799,512 @@ void ReportPage::onPageSetup()
     if (dialog.exec() == QDialog::Accepted) {
         ReportPrinter::savePageLayout(m_document.meta().REPORTID, printer.pageLayout(), m_settings);
     }
+}
+
+void ReportPage::setDesignStatus(const QString &text, bool alarm)
+{
+    m_designStatus = text;
+    m_designStatusAlarm = alarm;
+    m_runSummary->setToolTip(QString());
+    refreshHeading();
+}
+
+QString ReportPage::cellToolTip(int row, int col) const
+{
+    if (!m_document.contains(row, col)) {
+        return QString();
+    }
+    QStringList lines;
+    const QString design = m_model.data(m_model.index(row, col), Qt::ToolTipRole).toString();
+    if (!design.isEmpty()) {
+        lines << design;
+    }
+    if (m_hasTrial && m_trial.contains(row, col)) {
+        const ReportCell &tried = m_trial.cellAt(row, col);
+        if (tried.cellType == kCellTypeSignal || tried.cellType == kCellTypeFormula
+            || tried.missing || tried.hasError) {
+            lines << tr("试算：%1").arg(trialText(row, col));
+        }
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+bool ReportPage::eventFilter(QObject *watched, QEvent *event)
+{
+    const bool grid = m_design && watched == m_table->viewport();
+    const bool header = m_design && watched == m_table->horizontalHeader()->viewport();
+    if (!grid && !header) {
+        return QWidget::eventFilter(watched, event);
+    }
+    switch (event->type()) {
+    case QEvent::ToolTip: {
+        if (!grid) {
+            break;
+        }
+        const QHelpEvent *help = static_cast<QHelpEvent *>(event);
+        const QModelIndex index = m_table->indexAt(help->pos());
+        const QString tip = index.isValid() ? cellToolTip(index.row(), index.column()) : QString();
+        if (tip.isEmpty()) {
+            QToolTip::hideText();
+        } else {
+            QToolTip::showText(help->globalPos(), tip, m_table->viewport());
+        }
+        return true;
+    }
+    case QEvent::DragEnter:
+    case QEvent::DragMove: {
+        QDragMoveEvent *drag = static_cast<QDragMoveEvent *>(event);
+        ReportDropPayload payload;
+        int col = -1;
+        int row = -1;
+        if (!decodeDropPayload(drag->mimeData(), &payload)) {
+            return false;
+        }
+        // 进来时先接住，之后经过不能放的地方再拒（光标变禁止，状态条写原因），离开时恢复。
+        if (event->type() == QEvent::DragEnter) {
+            drag->acceptProposedAction();
+        }
+        QString why;
+        if (!dropTarget(watched, drag->pos(), &col, &row) || !canDropPayload(payload, &why)) {
+            hideDropHighlight();
+            m_runSummary->setText(why.isEmpty() ? tr("拖到网格的列头或格上") : why);
+            ui::StatusColors::apply(m_runSummary, ui::StatusTone::Alarm, true);
+            drag->ignore();
+            return true;
+        }
+        const int span = payload.isTime ? 1 : dropColumnSpan(payload);
+        showDropHighlight(col, span);
+        m_runSummary->setText(
+            payload.isTime
+                ? tr("松开：%1 → %2 列").arg(sourceTimeTitle(payload.timeKind),
+                                            ReportCell::colLetter(col))
+                : span == 1
+                      ? tr("松开：%1 → %2 列")
+                            .arg(payload.signalList.first().SIGNAME, ReportCell::colLetter(col))
+                      : tr("松开：%1 个信号 → %2～%3 列")
+                            .arg(payload.signalList.size())
+                            .arg(ReportCell::colLetter(col), ReportCell::colLetter(col + span - 1)));
+        ui::StatusColors::apply(m_runSummary, ui::StatusTone::Normal, true);
+        drag->setDropAction(Qt::CopyAction);
+        drag->accept();
+        return true;
+    }
+    case QEvent::DragLeave:
+        hideDropHighlight();
+        refreshHeading();
+        return true;
+    case QEvent::Drop: {
+        QDropEvent *drop = static_cast<QDropEvent *>(event);
+        hideDropHighlight();
+        ReportDropPayload payload;
+        int col = -1;
+        int row = -1;
+        QString message;
+        if (decodeDropPayload(drop->mimeData(), &payload)
+            && dropTarget(watched, drop->pos(), &col, &row)
+            && dropPayload(payload, col, row, &message)) {
+            drop->setDropAction(Qt::CopyAction);
+            drop->accept();
+        } else {
+            setDesignStatus(message, true);
+            drop->ignore();
+        }
+        return true;
+    }
+    default:
+        break;
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+bool ReportPage::dropTarget(QObject *watched, const QPoint &viewPos, int *col, int *row) const
+{
+    QHeaderView *header = m_table->horizontalHeader();
+    if (watched == header->viewport()) {
+        *col = header->logicalIndexAt(viewPos.x());
+        *row = -1;
+    } else {
+        *col = m_table->columnAt(viewPos.x());
+        *row = m_table->rowAt(viewPos.y());
+    }
+    // 放在最后一列右边的空白处：从新的一列起。
+    if (*col < 0 && viewPos.x() > 0) {
+        *col = m_document.colCount();
+    }
+    return *col >= 0;
+}
+
+void ReportPage::showDropHighlight(int col, int span)
+{
+    if (m_dropHighlight == nullptr) {
+        return;
+    }
+    QHeaderView *header = m_table->horizontalHeader();
+    const int count = header->count();
+    const int defaultWidth = header->defaultSectionSize();
+    const int left = col < count ? header->sectionViewportPosition(col)
+                                 : (count > 0 ? header->sectionViewportPosition(count - 1)
+                                                    + header->sectionSize(count - 1)
+                                              : 0);
+    int width = 0;
+    for (int c = col; c < col + qMax(1, span); ++c) {
+        width += c < count ? header->sectionSize(c) : defaultWidth;
+    }
+    m_dropHighlight->setGeometry(left, 0, width, m_table->viewport()->height());
+    m_dropHighlight->show();
+    m_dropHighlight->raise();
+}
+
+void ReportPage::hideDropHighlight()
+{
+    if (m_dropHighlight != nullptr) {
+        m_dropHighlight->hide();
+    }
+}
+
+bool ReportPage::canDropPayload(const ReportDropPayload &payload, QString *why) const
+{
+    if (!m_design || !m_editable) {
+        *why = tr("只读：登录维护角色后才能改报表");
+        return false;
+    }
+    if (m_document.timeAxisOrientation() != kTimeAxisVertical) {
+        *why = tr("时间轴横向的报表不按列拖放，用「时间关联…」「信号关联…」");
+        return false;
+    }
+    if (payload.isTime) {
+        const int type = sourceTimeReportType(payload.timeKind);
+        if (type != 0 && type != m_document.reportType()) {
+            const int matching = m_document.reportType() == kReportTypeMonthly ? SourceTimeDay
+                                 : m_document.reportType() == kReportTypeYearly ? SourceTimeMonth
+                                                                                : SourceTimeHour;
+            *why = tr("这是%1，拖「%2」").arg(reportTypeTitle(m_document.reportType()),
+                                             sourceTimeTitle(matching));
+            return false;
+        }
+        return true;
+    }
+    if (m_isTemplate) {
+        *why = tr("模板不带信号关联：时间项可以拖，信号要拖到用模板建的报表里");
+        return false;
+    }
+    if (payload.signalList.isEmpty()) {
+        *why = tr("没有选中信号");
+        return false;
+    }
+    return true;
+}
+
+int ReportPage::dropColumnSpan(const ReportDropPayload &payload) const
+{
+    return payload.isTime ? 1 : qMax(1, payload.signalList.size());
+}
+
+bool ReportPage::timeAxis(int *column, int *first, int *count, int *startOffset, bool *quarter) const
+{
+    int bestCol = -1;
+    int bestFirst = 0;
+    int bestCount = 0;
+    for (int col = 0; col < m_document.colCount(); ++col) {
+        int run = 0;
+        for (int row = 0; row <= m_document.rowCount(); ++row) {
+            const bool time = row < m_document.rowCount()
+                              && m_document.cellAt(row, col).cellType == kCellTypeTimeLabel;
+            if (time) {
+                ++run;
+                continue;
+            }
+            if (run > bestCount) {
+                bestCol = col;
+                bestFirst = row - run;
+                bestCount = run;
+            }
+            run = 0;
+        }
+    }
+    if (bestCol < 0) {
+        return false;
+    }
+    qint64 offset = m_document.cellAt(bestFirst, bestCol).offsetTime;
+    const bool fifteen = offset >= kTimeOffset15MinBase;
+    if (fifteen) {
+        offset -= kTimeOffset15MinBase;
+    }
+    *column = bestCol;
+    *first = bestFirst;
+    *count = bestCount;
+    *startOffset = static_cast<int>(offset);
+    *quarter = fifteen;
+    return true;
+}
+
+QHash<qint64, QString> ReportPage::signalUnits(const QList<HTDAYSTORE> &list) const
+{
+    QHash<qint64, QString> units;
+    if (m_db == nullptr) {
+        return units;
+    }
+    // 遥测在 RTANALOG（YCSIGNALID），遥脉在 RTPOWER（YMSIGNALID），单位 SIGUNITNAMEID →
+    // STDVALUNIT.VALUNITNAME。查不到（点删了、没有量纲表）时空着，不算错。
+    for (int i = 0; i < list.size(); ++i) {
+        const HTDAYSTORE &item = list.at(i);
+        const bool power = item.SIGTYPE == kSigTypePower;
+        const QString sql =
+            QStringLiteral("SELECT U.%1 FROM %2 P, %3 U WHERE P.%4 = U.%5 AND P.%6 = ?")
+                .arg(dbName(QStringLiteral("VALUNITNAME")),
+                     dbName(power ? QStringLiteral("RTPOWER") : QStringLiteral("RTANALOG")),
+                     dbName(QStringLiteral("STDVALUNIT")), dbName(QStringLiteral("SIGUNITNAMEID")),
+                     dbName(QStringLiteral("VALUNITID")),
+                     dbName(power ? QStringLiteral("YMSIGNALID") : QStringLiteral("YCSIGNALID")));
+        QList<DbRow> rows;
+        QString error;
+        if (m_db->queryRows(sql, QList<DbParam>() << DbParam::integerParam(item.SIGID), &rows, &error)
+            && !rows.isEmpty()) {
+            units.insert(item.ID, rows.first().at(0).text().trimmed());
+        }
+    }
+    return units;
+}
+
+bool ReportPage::dropPayload(const ReportDropPayload &payload, int col, int row, QString *message)
+{
+    if (!canDropPayload(payload, message)) {
+        return false;
+    }
+    if (col < 0 || col > m_document.colCount()) {
+        *message = tr("落点不在网格里");
+        return false;
+    }
+    const int rows = m_document.rowCount();
+    const int cols = m_document.colCount();
+    const int dataStart = qBound(0, m_document.meta().ROWDATA > 0
+                                        ? static_cast<int>(m_document.meta().ROWDATA)
+                                        : 1,
+                                 rows);
+    int axisCol = -1;
+    int first = dataStart;
+    int count = periodSlots(m_document.reportType());
+    int startOffset = 0;
+    bool quarter = false;
+    const bool hasAxis = timeAxis(&axisCol, &first, &count, &startOffset, &quarter);
+    // 表头：空的、不被合并盖住、不是时间或信号格的才写。
+    const auto setHeader = [this](int r, int c, const QString &text) {
+        if (r < 0 || !m_document.contains(r, c) || m_document.isCoveredByMerge(r, c)) {
+            return;
+        }
+        ReportCell &cell = m_document.cellAt(r, c);
+        if (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeTimeLabel) {
+            return;
+        }
+        cell.cellType = kCellTypeText;
+        cell.formula.clear();
+        cell.text = text;
+        if (cell.hAlign == 0) {
+            cell.hAlign = 2; // 居中，同模板的表头
+        }
+    };
+
+    if (payload.isTime && payload.timeKind == SourceTimeQueryRange) {
+        const int target = row >= 0 ? row : 0;
+        if (col >= cols) {
+            m_document.resize(rows, col + 1);
+        }
+        m_document.setQueryRangeCell(target, col);
+        m_document.setShowQueryRange(true);
+        m_model.reload();
+        syncTableSpans();
+        fitRows();
+        recordEdit(tr("拖入查询时段"));
+        refreshUi();
+        *message = tr("%1 设为查询时段格").arg(ReportCell::colLetter(col) + QString::number(target + 1));
+        setDesignStatus(*message, false);
+        return true;
+    }
+
+    if (payload.isTime) {
+        const int periodCount = sourceTimeSlots(payload.timeKind);
+        const int start = hasAxis ? first : dataStart;
+        m_document.resize(qMax(rows, start + periodCount), qMax(cols, col + 1));
+        ReportSignalMapper::fillTimeAxis(&m_document, QRect(col, start, 1, periodCount), 0,
+                                         payload.timeKind == SourceTimeQuarter);
+        if (start >= 1 && m_document.cellAt(start - 1, col).isBlank()) {
+            setHeader(start - 1, col, tr("时间"));
+        }
+        m_model.reload();
+        syncTableSpans();
+        fitRows();
+        recordEdit(tr("拖入时间"));
+        refreshUi();
+        fitColumns();
+        *message = tr("%1 列第 %2～%3 行设为%4")
+                       .arg(ReportCell::colLetter(col))
+                       .arg(start + 1)
+                       .arg(start + periodCount)
+                       .arg(sourceTimeTitle(payload.timeKind));
+        setDesignStatus(*message, false);
+        return true;
+    }
+
+    // 信号：落在时间列上时从它右边一列起，免得把时间轴盖掉。
+    int startCol = col;
+    if (hasAxis && startCol == axisCol) {
+        startCol += 1;
+    }
+    const int n = payload.signalList.size();
+    m_document.resize(qMax(rows, first + count), qMax(cols, startCol + n));
+    const QHash<qint64, QString> units = signalUnits(payload.signalList);
+    const int nameRow = first >= 2 ? first - 2 : first - 1;
+    const int unitRow = first >= 2 ? first - 1 : -1;
+    for (int i = 0; i < n; ++i) {
+        const HTDAYSTORE &signal = payload.signalList.at(i);
+        const int c = startCol + i;
+        const int statType = dropStatType(m_document.reportType(), static_cast<int>(signal.SIGTYPE),
+                                          payload.valueChoice, quarter);
+        ReportSignalMapper::applyStatBindings(&m_document, QRect(c, first, 1, count),
+                                              QList<HTDAYSTORE>() << signal, statType, startOffset,
+                                              payload.decimals);
+        const QString name = signal.SIGNAME.isEmpty() ? tr("登记 %1").arg(signal.ID) : signal.SIGNAME;
+        const QString unit = units.value(signal.ID);
+        if (unitRow < 0) {
+            setHeader(nameRow, c, unit.isEmpty() ? name : tr("%1（%2）").arg(name, unit));
+        } else {
+            setHeader(nameRow, c, name);
+            if (!unit.isEmpty()) {
+                setHeader(unitRow, c, unit);
+            }
+        }
+    }
+    m_model.reload();
+    syncTableSpans();
+    fitRows();
+    recordEdit(n > 1 ? tr("拖入 %1 个信号").arg(n) : tr("拖入信号"));
+    refreshUi();
+    fitColumns();
+    *message = tr("%1 个信号关联到 %2～%3 列第 %4～%5 行，%6")
+                   .arg(n)
+                   .arg(ReportCell::colLetter(startCol), ReportCell::colLetter(startCol + n - 1))
+                   .arg(first + 1)
+                   .arg(first + count)
+                   .arg(statTypeTitle(dropStatType(m_document.reportType(),
+                                                   static_cast<int>(payload.signalList.first().SIGTYPE),
+                                                   payload.valueChoice, quarter)));
+    setDesignStatus(*message, false);
+    return true;
+}
+
+int ReportPage::setColumnStatType(int col, int statType)
+{
+    if (!m_design || !m_editable || col < 0 || col >= m_document.colCount()
+        || !isStatCellType(statType)) {
+        return 0;
+    }
+    int changed = 0;
+    for (int r = 0; r < m_document.rowCount(); ++r) {
+        ReportCell &cell = m_document.cellAt(r, col);
+        if (cell.cellType != kCellTypeSignal
+            || !statTypesFor(m_document.reportType(), cell.sigType).contains(statType)) {
+            continue;
+        }
+        cell.statType = statType;
+        cell.valueType = legacyValueTypeFromStat(statType);
+        ++changed;
+    }
+    if (changed > 0) {
+        m_model.refresh();
+        recordEdit(tr("改整列统计类型"));
+        refreshUi();
+    }
+    return changed;
+}
+
+int ReportPage::setColumnDecimals(int col, int decimals)
+{
+    if (!m_design || !m_editable || col < 0 || col >= m_document.colCount()) {
+        return 0;
+    }
+    int changed = 0;
+    for (int r = 0; r < m_document.rowCount(); ++r) {
+        ReportCell &cell = m_document.cellAt(r, col);
+        if (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeFormula
+            || cell.cellType == kCellTypeStaticNumber) {
+            cell.decimalPlaces = qBound(0, decimals, 10);
+            ++changed;
+        }
+    }
+    if (changed > 0) {
+        m_model.refresh();
+        recordEdit(tr("改整列小数位"));
+        refreshUi();
+    }
+    return changed;
+}
+
+int ReportPage::clearColumnBindings(int col)
+{
+    if (!m_design || !m_editable || col < 0 || col >= m_document.colCount()) {
+        return 0;
+    }
+    int changed = 0;
+    for (int r = 0; r < m_document.rowCount(); ++r) {
+        ReportCell &cell = m_document.cellAt(r, col);
+        if (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeTimeLabel) {
+            cell.clearKeepingStyle();
+            ++changed;
+        }
+    }
+    if (changed > 0) {
+        m_model.refresh();
+        recordEdit(tr("清除整列关联"));
+        refreshUi();
+    }
+    return changed;
+}
+
+/* 列头右键：整列统计类型（按这一列第一个信号格的类别列本周期的统计码）、小数位、清除整列关联、
+ * 插入、删除列。 */
+void ReportPage::showColumnMenu(const QPoint &pos)
+{
+    const int col = m_table->horizontalHeader()->logicalIndexAt(pos);
+    if (col < 0 || col >= m_document.colCount()) {
+        return;
+    }
+    const QString letter = ReportCell::colLetter(col);
+    int sigType = 0;
+    for (int r = 0; r < m_document.rowCount() && sigType == 0; ++r) {
+        const ReportCell &cell = m_document.cellAt(r, col);
+        if (cell.cellType == kCellTypeSignal) {
+            sigType = cell.sigType > 0 ? cell.sigType : kSigTypeAnalog;
+        }
+    }
+    QMenu menu(this);
+    menu.setObjectName(QStringLiteral("report.columnMenu"));
+    QMenu *stats = menu.addMenu(tr("%1 列统计类型").arg(letter));
+    const QList<int> codes = statTypesFor(m_document.reportType(), sigType);
+    for (int i = 0; i < codes.size(); ++i) {
+        const int code = codes.at(i);
+        stats->addAction(statTypeTitle(code), [this, col, code]() { setColumnStatType(col, code); });
+    }
+    stats->setEnabled(m_editable && sigType != 0);
+    QAction *decimals = menu.addAction(tr("%1 列小数位…").arg(letter), [this, col, letter]() {
+        bool ok = false;
+        const int value = QInputDialog::getInt(this, tr("整列小数位"), tr("%1 列小数位").arg(letter),
+                                               2, 0, 10, 1, &ok);
+        if (ok) {
+            setColumnDecimals(col, value);
+        }
+    });
+    QAction *clear =
+        menu.addAction(tr("清除 %1 列关联").arg(letter), [this, col]() { clearColumnBindings(col); });
+    menu.addSeparator();
+    QAction *insert = menu.addAction(tr("在 %1 列前插入一列").arg(letter),
+                                     [this, col]() { insertLines(false, col, 1); });
+    QAction *remove =
+        menu.addAction(tr("删除 %1 列").arg(letter), [this, col]() { removeLines(false, col, 1); });
+    const QList<QAction *> edits = QList<QAction *>() << decimals << clear << insert << remove;
+    for (int i = 0; i < edits.size(); ++i) {
+        edits.at(i)->setEnabled(m_editable);
+    }
+    menu.exec(m_table->horizontalHeader()->viewport()->mapToGlobal(pos));
 }
 
 ReportPage *createReportPage(ReportPage::Role role, QWidget *parent, arp::db::Database *db)

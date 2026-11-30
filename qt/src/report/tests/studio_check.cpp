@@ -3,8 +3,8 @@
  *   arp_report_studio_check <arp_db_sqlite> <01_schema.sql>
  * 在临时 SQLite 库上：注册分区和页（键 report:<编号>、report:model:<编号>、
  * report:builtin:<周期>）；导航列出内置模板；打开内置日报模板改一处后保存，存成库里的模板、
- * 页的键跟着变、导航里出现它；按模板建一张报表，导航刷新后列在日报下，打开它的编辑页（属性进
- * 外框的属性栏、保存撤销按钮交给外框）；身份不是维护时页只读；打不开的键不建页、写信息输出；
+ * 页的键跟着变、导航里出现它；导航是「报表 | 数据」两个页签；按模板建一张报表，导航刷新后列在
+ * 日报下，打开它的编辑页（格式与统计在页里，没有右侧属性栏，保存撤销按钮交给外框）；身份不是维护时页只读；打不开的键不建页、写信息输出；
  * 没有接库时导航只有内置模板和「没有连接配置库」，内置模板能打开、报表打不开。全程不弹对话框，
  * 跑完自己退出。
  */
@@ -15,6 +15,7 @@
 #include "arp/report/report_constants.h"
 #include "arp/report/report_page.h"
 #include "arp/report/report_repository.h"
+#include "arp/report/report_source_panel.h"
 #include "arp/report/report_template.h"
 #include "arp/studio/config_page.h"
 #include "arp/studio/message_log.h"
@@ -31,6 +32,7 @@
 #include <QSplitter>
 #include <QString>
 #include <QStringList>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QToolButton>
@@ -114,7 +116,7 @@ ConfigPage *openPage(const StudioRegistry &registry, const QString &key, StudioC
     return registry.createPage(key, context, nullptr, &error);
 }
 
-/* 截一张导航、编辑页和属性并排的样子（在组态工具里属性栏是外框的停靠窗）。 */
+/* 截一张导航和编辑页并排的样子（没有右侧属性栏，格式与统计在编辑页里）。 */
 void snapStudio(const StudioRegistry &registry, arp::studio::NavigatorSection *section,
                 StudioContext *context, const QString &file)
 {
@@ -128,9 +130,8 @@ void snapStudio(const StudioRegistry &registry, arp::studio::NavigatorSection *s
     }
     page->setEditable(context->canEdit());
     window.addWidget(page);
-    window.addWidget(page->propertyWidget());
     window.resize(1600, 900);
-    window.setSizes(QList<int>() << 260 << 1040 << 300);
+    window.setSizes(QList<int>() << 300 << 1300);
     expect(window.grab().save(file), QStringLiteral("存截图：") + file);
 }
 
@@ -158,7 +159,13 @@ void runChecks(arp::db::Database *db, const QString &snapFile)
     context.setSession(maintainer, arp::studio::SessionOrigin::Local);
 
     std::unique_ptr<QWidget> navigator(section->createWidget(&context, nullptr));
-    NavigatorTree *tree = qobject_cast<NavigatorTree *>(navigator.get());
+    NavigatorTree *tree = navigator->findChild<NavigatorTree *>();
+    QTabWidget *tabs = qobject_cast<QTabWidget *>(navigator.get());
+    arp::report::ReportSourcePanel *source =
+        navigator->findChild<arp::report::ReportSourcePanel *>();
+    expect(tabs != nullptr && tabs->count() == 2 && tabs->tabText(0) == QStringLiteral("报表")
+               && tabs->tabText(1) == QStringLiteral("数据") && source != nullptr,
+           QStringLiteral("报表组态导航是「报表 | 数据」两个页签"));
     expect(tree != nullptr && hasNode(tree, QStringLiteral("report:builtin:17"))
                && hasNode(tree, QStringLiteral("report:builtin:18"))
                && hasNode(tree, QStringLiteral("report:builtin:19")),
@@ -170,8 +177,8 @@ void runChecks(arp::db::Database *db, const QString &snapFile)
     ReportPage *builtinPage = builtin ? builtin->findChild<ReportPage *>() : nullptr;
     expect(builtin && builtinPage != nullptr
                && builtin->pageTitle() == QStringLiteral("日报（模板）")
-               && builtin->propertyWidget() != nullptr && builtin->undoStack() != nullptr,
-           QStringLiteral("打开内置日报模板页：属性栏、撤销栈都交给外框"));
+               && builtinPage->cellBar() != nullptr && builtin->undoStack() != nullptr,
+           QStringLiteral("打开内置日报模板页：格式条在页里，撤销栈交给外框"));
     if (builtinPage == nullptr) {
         return;
     }
@@ -231,7 +238,7 @@ void runChecks(arp::db::Database *db, const QString &snapFile)
     arp::studio::StudioStore offlineStore;
     StudioContext offline(&offlineStore, &log);
     std::unique_ptr<QWidget> offlineNavigator(section->createWidget(&offline, nullptr));
-    NavigatorTree *offlineTree = qobject_cast<NavigatorTree *>(offlineNavigator.get());
+    NavigatorTree *offlineTree = offlineNavigator->findChild<NavigatorTree *>();
     std::unique_ptr<ConfigPage> offlineBuiltin(
         openPage(registry, QStringLiteral("report:builtin:18"), &offline));
     expect(offlineTree != nullptr && offlineTree->tree()->topLevelItemCount() == 2

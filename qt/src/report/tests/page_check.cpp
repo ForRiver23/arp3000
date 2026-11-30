@@ -23,6 +23,7 @@
 #include "arp/report/report_constants.h"
 #include "arp/report/report_document.h"
 #include "arp/report/report_grid_model.h"
+#include "arp/report/report_source_panel.h"
 #include "arp/report/report_page.h"
 #include "arp/report/report_repository.h"
 #include "arp/report/report_template.h"
@@ -41,12 +42,16 @@
 #include <QItemSelection>
 #include <QKeySequence>
 #include <QLineEdit>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QListWidget>
 #include <QMainWindow>
+#include <QMimeData>
 #include <QPoint>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QString>
 #include <QStringList>
 #include <QTableView>
@@ -62,6 +67,7 @@
 #include <QUndoStack>
 
 #include <cstdio>
+#include <memory>
 
 namespace {
 
@@ -374,15 +380,15 @@ void runIsolationChecks(arp::db::Database *db)
         QStringLiteral("运行态改不了格"));
     const char *designOnly[] = {"report.save",     "report.saveAs",      "report.saveAsTemplate",
                                 "report.formula",  "report.pickSignals", "report.timeAxis",
-                                "report.settings", "report.design",      "ReportDetail"};
+                                "report.settings", "report.design",      "ReportCellBar"};
     QStringList leaked;
     for (const char *name : designOnly) {
         if (viewer.findChild<QWidget *>(QLatin1String(name)) != nullptr) {
             leaked << QLatin1String(name);
         }
     }
-    expect(leaked.isEmpty() && viewer.propertyPanel() == nullptr,
-           QStringLiteral("运行态没有设计的按钮和属性栏：") + leaked.join(QLatin1Char(' ')));
+    expect(leaked.isEmpty() && viewer.cellBar() == nullptr,
+           QStringLiteral("运行态没有设计的按钮和格式条：") + leaked.join(QLatin1Char(' ')));
 
     ReportPage designer(ReportPage::Role::Designer);
     designer.setDatabase(db);
@@ -394,10 +400,11 @@ void runIsolationChecks(arp::db::Database *db)
             extra << QLatin1String(name);
         }
     }
-    expect(
-        extra.isEmpty() && designer.propertyPanel() != nullptr && designer.reportList().isEmpty(),
-        QStringLiteral("编辑态没有运行、打印、存档和清单，有属性栏：")
-            + extra.join(QLatin1Char(' ')));
+    expect(extra.isEmpty() && designer.cellBar() != nullptr && designer.reportList().isEmpty()
+               && designer.findChild<QWidget *>(QStringLiteral("ReportDetail")) == nullptr
+               && designer.findChild<QWidget *>(QStringLiteral("ReportStatusRow")) != nullptr,
+           QStringLiteral("编辑态没有运行、打印、存档和清单，没有右侧属性栏，有格式条和状态条：")
+               + extra.join(QLatin1Char(' ')));
 
     // 编辑态改了表头并保存；运行态不用重开，点运行前重读定义。
     expect(designer.openReport(1, &error)
@@ -647,7 +654,11 @@ void runWindowChecks(arp::db::Database *db, const QString &snapDir)
     expect(design.trialRun(&error) && design.trialText(1, 1) == QStringLiteral("100.00")
                && design.undoStack()->count() == steps
                && design.gridModel()->index(1, 1).data().toString() == designBefore,
-           QStringLiteral("试算的结果只在属性栏，设计内容和撤销栈不变：") + design.trialText(1, 1));
+           QStringLiteral("试算的结果不改设计内容和撤销栈：") + design.trialText(1, 1));
+    expect(design.runSummary().contains(QStringLiteral("试算 2026-01-10"))
+               && design.cellToolTip(1, 1).contains(QStringLiteral("试算：100.00")),
+           QStringLiteral("试算结论在底部状态条，各格试算值在悬停提示里：") + design.runSummary()
+               + QStringLiteral(" / ") + design.cellToolTip(1, 1));
     if (!snapDir.isEmpty()) {
         table->selectionModel()->select(design.gridModel()->index(1, 1),
                                         QItemSelectionModel::Select);
@@ -724,6 +735,215 @@ void runWindowChecks(arp::db::Database *db, const QString &snapDir)
     }
 }
 
+/* 单位夹具：遥测 11 的 RTANALOG.SIGUNITNAMEID 指向 STDVALUNIT 的 kW（其余非空列都填 0）。 */
+bool insertAnalogUnit(arp::db::Database *db, QString *error)
+{
+    const QStringList columns = QStringList()
+        << "SITEID" << "BAYID" << "PROPERTY" << "SIGNALGRADE" << "TYPE" << "NODEALIAID" << "UNITID"
+        << "UNITMODELID" << "POINTID" << "ALARMAVAILBLE" << "ALARMTOP" << "ALARMTOPDEATH"
+        << "ALARMBOTTOM" << "ALARMBOTTOMDEATH" << "ALARMGRADE" << "ALARMHITOP" << "ALARMHITOPDEATH"
+        << "ALARMLOWBOTTOM" << "ALARMLOWBOTTOMDEATH" << "ALARMCHANGEVALUE" << "PTORCT" << "TIMESPARA"
+        << "ADDPARA" << "SENSITY" << "CALCID" << "STOREMODE" << "LINKCTRLID" << "SCALE" << "SCOPE"
+        << "YCMAXVALUE" << "UNITLOGICID" << "FUN" << "INF" << "CPUADR" << "LINKYSID";
+    QStringList zeros;
+    for (int i = 0; i < columns.size(); ++i) {
+        zeros << QStringLiteral("0");
+    }
+    return db->exec(QStringLiteral("INSERT INTO STDVALUNIT (VALUNITID, VALUNITNAME) VALUES (7, 'kW')"),
+                    error)
+           && db->exec(QStringLiteral("INSERT INTO RTANALOG (YCSIGNALID, YCSIGNALNAME, SIGUNITNAMEID, %1) "
+                                      "VALUES (11, '测试遥测', 7, %2)")
+                           .arg(columns.join(QStringLiteral(", ")), zeros.join(QStringLiteral(", "))),
+                       error);
+}
+
+/*
+ * 列拖放（用户 2026-11-30「报表组态改为列拖动关联时间与信号点」）：数据面板的筛选与选择、拖放内容的
+ * 编解码；单个信号拖到列头铺满时间轴的行并写表头和单位、一条撤销；设备拖入一次铺两列、超出时加列；
+ * 时间项按周期填整列、周期不对拒；模板拒信号、只读全拒；没有时间轴时按周期从数据首行起；列头右键
+ * 的整列统计类型、小数位、清除关联；网格上真的发拖放事件时高亮落点整列。
+ */
+void runDropChecks(arp::db::Database *db, const QString &snapDir)
+{
+    using namespace arp::report;
+    QString error;
+    expect(insertAnalogUnit(db, &error), QStringLiteral("单位夹具：") + error);
+
+    ReportSourcePanel panel;
+    expect(panel.loadRegistrations(db, &error) && panel.visiblePoints() == 2,
+           QStringLiteral("数据面板读出 2 个登记：") + error);
+    panel.setKindFilter(kSigTypePower);
+    const int powerOnly = panel.visiblePoints();
+    panel.setKindFilter(0);
+    panel.setFilterText(QStringLiteral("遥测"));
+    const int searched = panel.visiblePoints();
+    panel.setFilterText(QString());
+    expect(powerOnly == 1 && searched == 1 && panel.visiblePoints() == 2,
+           QStringLiteral("数据面板按遥脉筛、按名称搜"));
+
+    ReportPage design(ReportPage::Role::Designer);
+    design.setDatabase(db);
+    design.setAttribute(Qt::WA_DontShowOnScreen, true);
+    design.resize(1400, 820);
+    design.newReport(ReportTemplateStore::builtInLayout(kReportTypeDaily, QStringLiteral("拖放日报")));
+    design.show();
+    QApplication::processEvents();
+    int axisCol = -1;
+    int first = 0;
+    int count = 0;
+    int offset = 0;
+    bool quarter = false;
+    expect(design.timeAxis(&axisCol, &first, &count, &offset, &quarter) && axisCol == 0
+               && first == 5 && count == 24 && offset == 0 && !quarter,
+           QStringLiteral("认出模板的时间轴：A6～A29"));
+
+    expect(panel.selectSignals(QList<qint64>() << 1), QStringLiteral("选中测试遥测"));
+    std::unique_ptr<QMimeData> mime(encodeDropPayload(panel.selectionPayload()));
+    ReportDropPayload one;
+    expect(decodeDropPayload(mime.get(), &one) && !one.isTime && one.signalList.size() == 1
+               && one.signalList.first().ID == 1 && one.valueChoice == -1 && one.decimals == 2,
+           QStringLiteral("拖放内容编码再解码不变"));
+    const ReportDocument *doc = design.document();
+    const int before = design.undoStack()->count();
+    QString message;
+    bool bound = design.dropPayload(one, 1, -1, &message);
+    for (int r = 5; r < 29 && bound; ++r) {
+        const arp::report::ReportCell &cell = doc->cellAt(r, 1);
+        bound = cell.cellType == kCellTypeSignal && cell.linkId == 1
+                && cell.statType == kStatDayAnalogHour && cell.offsetTime == r - 5
+                && cell.decimalPlaces == 2;
+    }
+    expect(bound && doc->cellAt(3, 1).text == QStringLiteral("测试遥测")
+               && doc->cellAt(4, 1).text == QStringLiteral("kW")
+               && design.undoStack()->count() == before + 1,
+           QStringLiteral("单个信号拖到 B 列头：B6～B29 整点值，第 4 行名称、第 5 行单位，一条撤销：")
+               + message);
+    design.undoStack()->undo();
+    expect(doc->cellAt(5, 1).cellType != kCellTypeSignal && doc->cellAt(3, 1).text == QStringLiteral("Ia"),
+           QStringLiteral("撤销一次就把整列关联、表头、单位一起撤掉"));
+    design.undoStack()->redo();
+
+    expect(panel.selectEquipment(QStringLiteral("测试设备")), QStringLiteral("选中设备"));
+    const ReportDropPayload equip = panel.selectionPayload();
+    expect(equip.signalList.size() == 2 && design.dropPayload(equip, 4, 10, &message)
+               && doc->cellAt(5, 4).linkId == 1 && doc->cellAt(5, 5).linkId == 2
+               && doc->cellAt(5, 5).statType == kStatDayPowerHourEnergy
+               && doc->cellAt(28, 5).offsetTime == 23
+               && doc->cellAt(3, 5).text == QStringLiteral("测试遥脉"),
+           QStringLiteral("拖设备到 E 列的格上：两个信号铺 E、F 两列，遥脉取整点时段电度量：")
+               + message);
+    const int cols = doc->colCount();
+    expect(design.dropPayload(equip, cols - 1, -1, &message) && doc->colCount() == cols + 1
+               && doc->cellAt(5, cols).linkId == 2,
+           QStringLiteral("拖到最后一列时不够的列自动加上"));
+    expect(design.dropPayload(one, 0, -1, &message) && doc->cellAt(5, 0).cellType == kCellTypeTimeLabel
+               && doc->cellAt(5, 1).linkId == 1,
+           QStringLiteral("信号落在时间列上时从右边一列起，不盖时间轴"));
+
+    ReportDropPayload month;
+    month.isTime = true;
+    month.timeKind = SourceTimeDay;
+    expect(!design.dropPayload(month, 2, -1, &message) && message.contains(QStringLiteral("日报")),
+           QStringLiteral("日报里拖月报的时间项被拒：") + message);
+    ReportDropPayload quarterTime;
+    quarterTime.isTime = true;
+    quarterTime.timeKind = SourceTimeQuarter;
+    expect(design.dropPayload(quarterTime, 2, -1, &message) && doc->rowCount() >= 5 + 96
+               && doc->cellAt(5, 2).offsetTime == kTimeOffset15MinBase
+               && doc->cellAt(100, 2).offsetTime == kTimeOffset15MinBase + 95,
+           QStringLiteral("拖 15 分钟时间项填 96 格：") + message);
+    ReportDropPayload query;
+    query.isTime = true;
+    query.timeKind = SourceTimeQueryRange;
+    expect(design.dropPayload(query, 6, 1, &message) && doc->showQueryRange(),
+           QStringLiteral("拖查询时段设查询时段格：") + message);
+
+    // 列头右键的整列操作。
+    const int stats = design.setColumnStatType(1, kStatDayAnalogMax);
+    const int places = design.setColumnDecimals(1, 3);
+    expect(stats == 24 && doc->cellAt(10, 1).statType == kStatDayAnalogMax && places == 24
+               && doc->cellAt(10, 1).decimalPlaces == 3
+               && design.setColumnStatType(5, kStatDayAnalogMax) == 0,
+           QStringLiteral("整列改统计类型、小数位；遥脉列不接遥测的统计码"));
+    const int steps = design.undoStack()->count();
+    expect(design.clearColumnBindings(1) == 24 && doc->cellAt(10, 1).cellType == kCellTypeText
+               && doc->cellAt(3, 1).text == QStringLiteral("测试遥测")
+               && design.undoStack()->count() == steps + 1,
+           QStringLiteral("清除整列关联，文字表头留着，一条撤销"));
+    design.undoStack()->undo();
+
+    // 只读全拒，模板拒信号、接时间项。
+    design.setEditable(false);
+    expect(!design.dropPayload(one, 7, -1, &message) && message.contains(QStringLiteral("只读")),
+           QStringLiteral("只读时不接拖放：") + message);
+    design.setEditable(true);
+    ReportPage tpl(ReportPage::Role::Designer);
+    tpl.setDatabase(db);
+    expect(tpl.openTemplate(0, kReportTypeDaily, &error), QStringLiteral("打开内置日报模板：") + error);
+    ReportDropPayload hour;
+    hour.isTime = true;
+    hour.timeKind = SourceTimeHour;
+    expect(!tpl.dropPayload(one, 2, -1, &message) && message.contains(QStringLiteral("模板"))
+               && tpl.dropPayload(hour, 3, -1, &message)
+               && tpl.document()->cellAt(5, 3).cellType == kCellTypeTimeLabel,
+           QStringLiteral("模板拒信号、接时间项：") + message);
+
+    // 没有时间轴的月报：信号按周期 31 行从数据首行起，只有一行表头时写「名（单位）」。
+    ReportDocument blank =
+        ReportDocument::startingLayout(kReportTypeMonthly, QStringLiteral("空月报"));
+    for (int r = 0; r < blank.rowCount(); ++r) {
+        blank.cellAt(r, 0).clearKeepingStyle();
+    }
+    ReportPage monthly(ReportPage::Role::Designer);
+    monthly.setDatabase(db);
+    monthly.newReport(blank);
+    expect(monthly.dropPayload(one, 2, 3, &message)
+               && monthly.document()->cellAt(1, 2).statType == kStatMonthAnalogDayAvg
+               && monthly.document()->cellAt(31, 2).cellType == kCellTypeSignal
+               && monthly.document()->cellAt(0, 2).text == QStringLiteral("测试遥测（kW）"),
+           QStringLiteral("没有时间轴的月报：第 2～32 行日平均，表头写名称和单位：") + message);
+    expect(monthly.dropPayload(month, 0, -1, &message)
+               && monthly.document()->cellAt(1, 0).cellType == kCellTypeTimeLabel
+               && monthly.document()->cellAt(0, 0).text == QStringLiteral("时间"),
+           QStringLiteral("月报拖入 1～31 日，空表头写「时间」：") + message);
+
+    // 网格上真的发拖放事件：经过列头高亮整列，放下关联。
+    QTableView *table = design.findChild<QTableView *>(QStringLiteral("ReportTable"));
+    QWidget *headerPort = table->horizontalHeader()->viewport();
+    const int x = table->horizontalHeader()->sectionViewportPosition(7) + 4;
+    QMimeData *dragged = encodeDropPayload(one);
+    QDragEnterEvent enter(QPoint(x, 4), Qt::CopyAction, dragged, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(headerPort, &enter);
+    QWidget *highlight = design.findChild<QWidget *>(QStringLiteral("report.dropHighlight"));
+    const bool lit = highlight != nullptr && highlight->isVisible()
+                     && highlight->geometry().left()
+                            == table->horizontalHeader()->sectionViewportPosition(7);
+    if (!snapDir.isEmpty()) {
+        QSplitter window;
+        window.setAttribute(Qt::WA_DontShowOnScreen, true);
+        ReportSourcePanel *side = new ReportSourcePanel(&window);
+        side->loadRegistrations(db, &error);
+        side->selectEquipment(QStringLiteral("测试设备"));
+        window.addWidget(side);
+        design.setParent(&window);
+        window.addWidget(&design);
+        window.resize(1600, 900);
+        window.setSizes(QList<int>() << 300 << 1300);
+        window.show();
+        QApplication::processEvents();
+        QApplication::sendEvent(headerPort, &enter);
+        QApplication::processEvents();
+        expect(window.grab().save(QDir(snapDir).filePath(QStringLiteral("report-drop.png"))),
+               QStringLiteral("存截图：拖放"));
+        design.setParent(nullptr);
+    }
+    QDropEvent drop(QPoint(x, 4), Qt::CopyAction, dragged, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(headerPort, &drop);
+    expect(lit && drop.isAccepted() && doc->cellAt(5, 7).linkId == 1 && !highlight->isVisible(),
+           QStringLiteral("拖过列头高亮 H 列，放下关联 H 列：") + design.runSummary());
+    delete dragged;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -779,6 +999,7 @@ int main(int argc, char **argv)
     }
     runTemplateChecks(&db, snapDir);
     runWindowChecks(&db, snapDir);
+    runDropChecks(&db, snapDir);
     db.close();
     if (g_failures > 0) {
         errorStream() << kProgram << ": " << g_failures << QStringLiteral(" 项失败，共 ") << g_checks << QStringLiteral(" 项\n");

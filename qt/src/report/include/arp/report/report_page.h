@@ -7,9 +7,11 @@
 #include "arp/report/report_repository.h"
 #include "arp/report/report_run_engine.h"
 #include "arp/report/report_schema.h"
+#include "arp/report/report_source_panel.h"
 
 #include <QDate>
 #include <QDateTime>
+#include <QHash>
 #include <QList>
 #include <QRect>
 #include <QTime>
@@ -54,9 +56,13 @@ namespace report {
  *  - Viewer（运行态，arp_client 的报表窗口）：左边是按周期分组的报表清单和所选报表的存档，中间是
  *    只读的报表。选报表、选日期（前后翻一个周期），点「运行」看结果，打印、导出、存档，打开以前的
  *    存档。每次运行前从库里重读报表定义，组态工具里存的修改下一次运行就生效；改不了报表。
- *  - Designer（编辑态，组态工具的「报表组态」）：一页一张报表或一个模板，中间是设计网格，右边是
- *    单元格属性。保存、另存为、另存为模板，公式栏，信号关联、时间关联、清除关联，合并、拆分，
- *    报表设置，撤销重做，运行试算（结果只在属性栏，不改设计内容）。新建、删除在组态工具的导航里。
+ *  - Designer（编辑态，组态工具的「报表组态」）：一页一张报表或一个模板，网格占满整页，上面是公式栏
+ *    和一条紧凑的「格式与统计」条（类型、统计或取值、小数位、偏移、合格率限值、加粗与对齐），没有
+ *    右侧属性栏（用户 2026-11-30「组态内的属性窗口貌似冗余无必要」）。保存、另存为、另存为模板，
+ *    信号关联、时间关联、清除关联，合并、拆分，报表设置，撤销重做；列头右键改整列统计类型与小数位、
+ *    清除整列关联、插入删除列。运行试算的结果与缺数原因写在底部状态条和单元格悬停提示里，不改设计
+ *    内容。从组态工具「报表组态 → 数据」页签把时间项、信号点、设备拖到列头或该列的格上就关联整列
+ *    （dropPayload，用户 2026-11-30「报表组态改为列拖动关联时间与信号点」）。新建、删除在导航里。
  *
  * 宿主只需 new 出来并 setDatabase。下面不弹对话框的方法供宿主和自检调用，界面上的按钮在确认后
  * 调用同样的方法。isModified、modifiedChanged、pageTitle、titleChanged、undoStack 与
@@ -151,8 +157,31 @@ public:
     /* 编辑态挂进组态工具时，保存、撤销、重做由外框的菜单和工具条做，页里这几个按钮和快捷键不要
      * （同一个快捷键两处都有时 Qt 哪个都不触发）。 */
     void setFrameCommands(bool frame);
-    /* 编辑态右边的单元格属性栏。组态工具把它放进外框的属性停靠窗；运行态为空。 */
-    QWidget *propertyPanel() const;
+    /* 编辑态网格上方的「格式与统计」条；运行态为空。 */
+    QWidget *cellBar() const;
+
+    /*
+     * 列拖放（用户 2026-11-30「报表组态改为列拖动关联时间与信号点」），时间轴纵向的报表：
+     *  - 时间项：把 col 列从数据首行起填满整周期的时间格（已有时间轴时从它的首行起，表头空时写
+     *    「时间」）；「查询时段」把 (row, col) 设成查询时段格（row 为 -1 即拖到列头时用第 1 行）。
+     *  - 信号点：从 col 列起每个信号一列向右铺开（不够时加列），行范围取现有时间轴（没有时按周期从
+     *    数据首行起），统计类别缺省按周期和遥测、遥脉自动；数据首行上两行写信号名、上一行写单位
+     *    （RTANALOG、RTPOWER 的 SIGUNITNAMEID → STDVALUNIT，没有单位时空着；只有一行时写「名（单位）」）。
+     *    模板、只读态不接信号。
+     * 整次拖放（含表头、单位、整列关联）记一条撤销。不接时返回假，message 写原因；接了写做了什么。
+     */
+    bool dropPayload(const ReportDropPayload &payload, int col, int row, QString *message);
+    bool canDropPayload(const ReportDropPayload &payload, QString *why) const;
+    /* 拖信号到 col 列时会占的列数（不够时要加的列也算），给拖动时的整列高亮用。 */
+    int dropColumnSpan(const ReportDropPayload &payload) const;
+    /* 现有的时间轴：最长的一段连续时间格所在的列、首行、行数、第一格的时段和是不是 15 分钟。
+     * 没有时间格时返回假。 */
+    bool timeAxis(int *column, int *first, int *count, int *startOffset, bool *quarter) const;
+    /* 列头右键（每次一条撤销）：整列信号格改统计类型（只改适用这类信号的格）、改小数位，清除整列的
+     * 信号与时间关联（文字表头留着）。返回改了几格。 */
+    int setColumnStatType(int col, int statType);
+    int setColumnDecimals(int col, int decimals);
+    int clearColumnBindings(int col);
     /* 运行日期；改日期不自动运行，点「运行」才运行。stepPeriod 前后翻 delta 个周期。 */
     QDate runDate() const;
     void setRunDate(const QDate &date);
@@ -161,7 +190,7 @@ public:
     QList<WEBREPORT> archives() const;
     bool openArchive(qint64 archiveId, QString *error);
     bool showingArchive() const;
-    /* 编辑态试算：按运行日期算一遍，结果只在属性栏显示，设计内容不变。 */
+    /* 编辑态试算：按运行日期算一遍，结果写在底部状态条和单元格的悬停提示里，设计内容不变。 */
     bool trialRun(QString *error);
     QString trialText(int row, int col) const;
     /* 设计修改的撤销栈：每次修改一条，打开、新建、保存后清空。 */
@@ -175,8 +204,13 @@ public:
     bool isRunning() const;
     /* 报表上方的标题：报表名，运行后加周期，看存档时加「（存档）」。 */
     QString headingText() const;
-    /* 运行结果下面的一行：缺数个数与运行时间。 */
+    /* 运行结果下面的一行：缺数个数与运行时间；编辑态是试算结论、拖放的结果。 */
     QString runSummary() const;
+    /* 编辑态单元格的悬停提示（设计说明，试算过时加上试算结果与缺数原因），自检用。 */
+    QString cellToolTip(int row, int col) const;
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
     void modifiedChanged(bool modified);
@@ -229,7 +263,15 @@ private:
     void buildViewerBar(QWidget *top);
     void buildDesignerBars(QWidget *top);
     void buildSide();
-    void buildDetail();
+    void buildCellBar(QWidget *parent);
+    void showColumnMenu(const QPoint &pos);
+    /* 拖动经过 viewPos（网格或列头的视口坐标）：落在哪一列、哪一行（列头上为 -1）。 */
+    bool dropTarget(QObject *watched, const QPoint &viewPos, int *col, int *row) const;
+    void showDropHighlight(int col, int span);
+    void hideDropHighlight();
+    /* 信号的单位（STDVALUNIT.VALUNITNAME），按 HTDAYSTORE.ID。没接库或查不到时空着。 */
+    QHash<qint64, QString> signalUnits(const QList<HTDAYSTORE> &list) const;
+    void setDesignStatus(const QString &text, bool alarm);
     void recordEdit(const QString &text);
     void restoreDocument(const ReportDocument &document);
     void refreshArchives();
@@ -245,7 +287,6 @@ private:
     void refreshUi();
     void refreshDetail();
     void refreshFormulaBar(const ReportCell *cell, bool batch);
-    void refreshTrialValue();
     void syncTableSpans();
     void fitColumns();
     void fitRows();
@@ -301,7 +342,6 @@ private:
     QStandardItemModel *m_archiveModel;
     QWidget *m_formulaBar;
     QLabel *m_runSummary;
-    QWidget *m_detailColumn;
     QLineEdit *m_nameEdit;
     QComboBox *m_periodCombo;
     QComboBox *m_axisCombo;
@@ -311,8 +351,11 @@ private:
     QPushButton *m_pickButton;
     QLabel *m_sheetHint;
     QTableView *m_table;
-    QLabel *m_emptyHint;
-    QWidget *m_propertyPanel;
+    QWidget *m_cellBar;
+    QWidget *m_dropHighlight;
+    // 编辑态底部状态条的字（试算结论、拖放结果）；拖动时临时换成落点说明，离开后换回来。
+    QString m_designStatus;
+    bool m_designStatusAlarm;
     QLabel *m_detailCell;
     QWidget *m_typeRow;
     QComboBox *m_typeCombo;
@@ -333,8 +376,6 @@ private:
     QToolButton *m_alignLeftButton;
     QToolButton *m_alignCenterButton;
     QToolButton *m_alignRightButton;
-    QWidget *m_runValueRow;
-    QLabel *m_runValueLabel;
 };
 
 ReportPage *createReportPage(ReportPage::Role role, QWidget *parent, arp::db::Database *db);

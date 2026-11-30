@@ -46,9 +46,6 @@ public:
     virtual QList<QToolBar *> pageToolBars();
     /* 「插入」「排列」菜单的内容；没有就返回 nullptr，外框隐藏该菜单。 */
     virtual QMenu *pageMenu(PageMenu which);
-    /* 右侧属性栏的内容；没有属性的页返回 nullptr，属性栏显示空白。 */
-    virtual QWidget *propertyWidget();
-
     virtual bool supportsEdit(EditAction action) const;
     virtual void triggerEdit(EditAction action);
 

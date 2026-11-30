@@ -4,6 +4,7 @@
 #include "arp/report/report_constants.h"
 #include "arp/report/report_document.h"
 #include "arp/report/report_repository.h"
+#include "arp/report/report_source_panel.h"
 #include "arp/report/report_template.h"
 #include "arp/studio/navigator_section.h"
 #include "arp/studio/navigator_tree.h"
@@ -27,6 +28,7 @@
 #include <QMenu>
 #include <QPoint>
 #include <QPushButton>
+#include <QTabWidget>
 #include <QTreeWidget>
 
 #include <memory>
@@ -382,18 +384,43 @@ private:
     QHash<QString, qint64> m_sites; // 厂站节点键 → CFGSITE.SITEID
 };
 
+/* 「数据」页签：时间项和历史存储信号，拖到报表编辑页网格的列上关联（用户 2026-11-30「报表组态改为
+ * 列拖动关联时间与信号点」）。登记跟着配置库刷新。 */
+ReportSourcePanel *sourcePanel(arp::studio::StudioContext *context, QWidget *parent)
+{
+    ReportSourcePanel *panel = new ReportSourcePanel(parent);
+    const auto reload = [context, panel]() {
+        QString error;
+        if (!panel->loadRegistrations(context->database(), &error) && !error.isEmpty()) {
+            context->report(arp::studio::MessageLevel::Warning, moduleName(),
+                            trNav("读历史存储登记没有成功：%1").arg(error));
+        }
+    };
+    QObject::connect(context->store(), &arp::studio::StudioStore::changed, panel, reload);
+    reload();
+    return panel;
+}
+
+/* 报表组态分区：「报表」页签是报表与模板的导航树，「数据」页签是拖放用的时间项与信号（仿图形组态的
+ * 「图形 | 信号 | 设备 | 模板」），网格占满编辑页，不另开侧栏。 */
 class ReportSection : public arp::studio::NavigatorSection {
 public:
     QString title() const override { return moduleName(); }
 
     QWidget *createWidget(arp::studio::StudioContext *context, QWidget *parent) override
     {
-        return new ReportTree(context, parent);
+        QTabWidget *tabs = new QTabWidget(parent);
+        tabs->setObjectName(QStringLiteral("nav.reportTabs"));
+        tabs->setDocumentMode(true);
+        tabs->addTab(new ReportTree(context, tabs), trNav("报表"));
+        tabs->addTab(sourcePanel(context, tabs), trNav("数据"));
+        return tabs;
     }
 
     QString selectedPageKey(QWidget *widget) const override
     {
-        arp::studio::NavigatorTree *tree = qobject_cast<arp::studio::NavigatorTree *>(widget);
+        arp::studio::NavigatorTree *tree =
+            widget == nullptr ? nullptr : widget->findChild<arp::studio::NavigatorTree *>();
         return tree == nullptr ? QString() : tree->selectedPageKey();
     }
 };
