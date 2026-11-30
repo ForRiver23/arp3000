@@ -609,7 +609,8 @@ bool fillAnalogs(StudioStore *store, QString *error) {
                            {"PTORCT", n(1)},
                            {"TIMESPARA", n(1)},
                            {"ADDPARA", n(0)},
-                           {"SCALE", n(1)},
+                           // 104 短浮点等规约直接送工程值：SCALE 置 0 跳过 raw*SCALE/SCOPE 码值缩放，保留 SCOPE 作量程参考。
+                           {"SCALE", n(0)},
                            {"STOREMODE", n(1)},
                            {"STOREPERIOD", n(5)},
                            {"SEQINNODE", n(ycId)}},
