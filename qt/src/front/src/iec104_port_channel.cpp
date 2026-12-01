@@ -57,8 +57,33 @@ Iec104PortChannel::Iec104PortChannel(const PortConfig& config, RtdbSink* sink, Q
       m_periodTimer(),
       m_nextGiMs(0),
       m_nextCiMs(0),
-      m_nextCsMs(0)
+      m_nextCsMs(0),
+      m_commonAddresses(),
+      m_targetCommonAddresses()
 {
+    const auto addAddress = [this](int addr) {
+        if (addr < 0 || addr > 0xFFFF) {
+            return;
+        }
+        const quint16 ca = static_cast<quint16>(addr);
+        if (ca == protocol::kIec104BroadcastAddress || m_commonAddresses.contains(ca)) {
+            return;
+        }
+        m_commonAddresses.insert(ca);
+        m_targetCommonAddresses.append(ca);
+    };
+    addAddress(portConfig().commonAddress);
+    for (int i = 0; i < portConfig().points.size(); ++i) {
+        addAddress(portConfig().points.at(i).deviceAddress);
+    }
+    for (int i = 0; i < portConfig().controls.size(); ++i) {
+        addAddress(portConfig().controls.at(i).deviceAddress);
+    }
+    if (m_targetCommonAddresses.isEmpty()) {
+        const quint16 fallback = static_cast<quint16>(portConfig().commonAddress);
+        m_commonAddresses.insert(fallback);
+        m_targetCommonAddresses.append(fallback);
+    }
     m_controlTimer.setInterval(kControlTickMs);
     connect(&m_controlTimer, SIGNAL(timeout()), this, SLOT(onControlTimer()));
     m_periodTimer.setInterval(kPeriodTickMs);
@@ -146,30 +171,9 @@ void Iec104PortChannel::onPeriodTimer()
     sendPeriodic(static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()), false);
 }
 
-QVector<quint16> Iec104PortChannel::targetCommonAddresses() const
+const QVector<quint16>& Iec104PortChannel::targetCommonAddresses() const
 {
-    QVector<quint16> result;
-    const auto addUnique = [&result](int addr) {
-        if (addr < 0 || addr > 0xFFFF) {
-            return;
-        }
-        const quint16 ca = static_cast<quint16>(addr);
-        if (ca == protocol::kIec104BroadcastAddress || result.contains(ca)) {
-            return;
-        }
-        result.append(ca);
-    };
-    addUnique(portConfig().commonAddress);
-    for (int i = 0; i < portConfig().points.size(); ++i) {
-        addUnique(portConfig().points.at(i).deviceAddress);
-    }
-    for (int i = 0; i < portConfig().controls.size(); ++i) {
-        addUnique(portConfig().controls.at(i).deviceAddress);
-    }
-    if (result.isEmpty()) {
-        result.append(static_cast<quint16>(portConfig().commonAddress));
-    }
-    return result;
+    return m_targetCommonAddresses;
 }
 
 // 链路建立（或子站初始化结束）时先总召；电能召唤、对时周期不为 0 时也先发一次。之后各按周期发。
@@ -181,7 +185,7 @@ void Iec104PortChannel::sendPeriodic(qint64 nowMs, bool firstAfterLinkUp)
     const qint64 giMs = static_cast<qint64>(iec104GiPeriodSec(options, false)) * 1000;
     const qint64 ciMs = static_cast<qint64>(iec104CiPeriodSec(options)) * 1000;
     const qint64 csMs = static_cast<qint64>(iec104CsPeriodSec(options)) * 1000;
-    const QVector<quint16> addrs = targetCommonAddresses();
+    const QVector<quint16>& addrs = targetCommonAddresses();
     if (firstAfterLinkUp || (m_nextGiMs > 0 && nowMs >= m_nextGiMs)) {
         bool allOk = true;
         for (int i = 0; i < addrs.size(); ++i) {
@@ -363,23 +367,7 @@ bool Iec104PortChannel::sendControl(quint16 targetCommonAddress, int targetPoint
 
 bool Iec104PortChannel::commonAddressMatches(quint16 address) const
 {
-    if (address == static_cast<quint16>(portConfig().commonAddress)
-        || address == protocol::kIec104BroadcastAddress) {
-        return true;
-    }
-    for (int i = 0; i < portConfig().points.size(); ++i) {
-        const int addr = portConfig().points.at(i).deviceAddress;
-        if (addr >= 0 && static_cast<quint16>(addr) == address) {
-            return true;
-        }
-    }
-    for (int i = 0; i < portConfig().controls.size(); ++i) {
-        const int addr = portConfig().controls.at(i).deviceAddress;
-        if (addr >= 0 && static_cast<quint16>(addr) == address) {
-            return true;
-        }
-    }
-    return false;
+    return address == protocol::kIec104BroadcastAddress || m_commonAddresses.contains(address);
 }
 
 void Iec104PortChannel::onControlTimer()
@@ -464,13 +452,27 @@ void Iec104PortChannel::onApdu(const protocol::Iec104Apdu& apdu)
         return;
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    ApduWriteBatch batch;
     for (int i = 0; i < apdu.objects.size(); ++i) {
-        writeObject(apdu.commonAddress, apdu.typeId, apdu.cot, apdu.objects.at(i), now);
+        collectObject(apdu.commonAddress, apdu.typeId, apdu.cot, apdu.objects.at(i), now, &batch);
+    }
+    if (!batch.digitals.empty()) {
+        sink()->writeDigitalBatch(batch.digitals);
+    }
+    if (!batch.soes.empty()) {
+        sink()->writeSoeBatch(batch.soes);
+    }
+    if (!batch.analogs.empty()) {
+        sink()->writeAnalogBatch(batch.analogs);
+    }
+    if (!batch.powers.empty()) {
+        sink()->writePowerBatch(batch.powers);
     }
 }
 
-void Iec104PortChannel::writeObject(quint16 commonAddress, int typeId, quint8 cot,
-                                    const protocol::Iec104Object& object, qint64 nowMs)
+void Iec104PortChannel::collectObject(quint16 commonAddress, int typeId, quint8 cot,
+                                      const protocol::Iec104Object& object, qint64 nowMs,
+                                      ApduWriteBatch* batch)
 {
     // 时标不合法（IV 置位或字段越界）时按收到时间记，值照常写。
     const qint64 timeMs =
@@ -480,11 +482,11 @@ void Iec104PortChannel::writeObject(quint16 commonAddress, int typeId, quint8 co
         case protocol::M_SP_TB_1:
         case protocol::M_DP_NA_1:
         case protocol::M_DP_TB_1:
-            writeDigital(commonAddress, typeId, cot, object, timeMs);
+            collectDigital(commonAddress, typeId, cot, object, timeMs, batch);
             break;
         case protocol::M_BO_NA_1:
         case protocol::M_BO_TB_1:
-            writeBitstring(commonAddress, object, timeMs);
+            collectBitstring(commonAddress, object, timeMs, batch);
             break;
         case protocol::M_ME_NA_1:
         case protocol::M_ME_NB_1:
@@ -495,19 +497,20 @@ void Iec104PortChannel::writeObject(quint16 commonAddress, int typeId, quint8 co
         case protocol::M_ME_TF_1:
         case protocol::M_ST_NA_1:
         case protocol::M_ST_TB_1:
-            writeAnalog(commonAddress, typeId, object, timeMs);
+            collectAnalog(commonAddress, typeId, object, timeMs, batch);
             break;
         case protocol::M_IT_NA_1:
         case protocol::M_IT_TB_1:
-            writeCounter(commonAddress, object, timeMs);
+            collectCounter(commonAddress, object, timeMs, batch);
             break;
         default:
             break;
     }
 }
 
-void Iec104PortChannel::writeDigital(quint16 commonAddress, int typeId, quint8 cot,
-                                     const protocol::Iec104Object& object, qint64 timeMs)
+void Iec104PortChannel::collectDigital(quint16 commonAddress, int typeId, quint8 cot,
+                                       const protocol::Iec104Object& object, qint64 timeMs,
+                                       ApduWriteBatch* batch)
 {
     const PointBinding* point =
         findPoint(static_cast<int>(commonAddress), protocol::RoleDigital,
@@ -525,16 +528,26 @@ void Iec104PortChannel::writeDigital(quint16 commonAddress, int typeId, quint8 c
             status |= kQualityInvalid;
         }
     }
-    sink()->writeDigital(point->signalId, value, status, timeMs);
+    rtdb::DigitalValue digital = rtdb::DigitalValue::empty();
+    digital.YXSIGNALID = point->signalId;
+    digital.REALVALUE = value;
+    digital.STATUS = status;
+    digital.CURRENTTIMETAG = timeMs;
+    batch->digitals.push_back(digital);
     // 带时标的遥信变位同时进 SOE 队列；总召/组召唤（COT 20..36）返回的带时标点只刷新断面，不生成伪 SOE。
     const bool isInterrogation = (cot >= 20 && cot <= 36);
     if (!isInterrogation && (typeId == protocol::M_SP_TB_1 || typeId == protocol::M_DP_TB_1)) {
-        sink()->writeSoe(point->signalId, value, status, timeMs);
+        rtdb::SoeValue soe = rtdb::SoeValue::empty();
+        soe.YXSIGNALID = point->signalId;
+        soe.REALVALUE = value;
+        soe.STATUS = status;
+        soe.CURRENTTIMETAG = timeMs;
+        batch->soes.push_back(soe);
     }
 }
 
-void Iec104PortChannel::writeCounter(quint16 commonAddress, const protocol::Iec104Object& object,
-                                     qint64 timeMs)
+void Iec104PortChannel::collectCounter(quint16 commonAddress, const protocol::Iec104Object& object,
+                                       qint64 timeMs, ApduWriteBatch* batch)
 {
     const PointBinding* point =
         findPoint(static_cast<int>(commonAddress), protocol::RolePower,
@@ -545,30 +558,45 @@ void Iec104PortChannel::writeCounter(quint16 commonAddress, const protocol::Iec1
     // BCR 第 5 字节：IV 0x80、CA 0x40（计数器调整过）、CY 0x20（溢出）作品质，低 5 位是顺序号。
     const std::int64_t status = object.infoByte & kBcrQualityMask;
     const double eng = applyPointEngineering(*point, static_cast<double>(object.counterValue));
-    sink()->writePower(point->signalId, eng, status, timeMs);
+    rtdb::PowerValue power = rtdb::PowerValue::empty();
+    power.YMSIGNALID = point->signalId;
+    power.REALVALUE = eng;
+    power.STATUS = status;
+    power.CURRENTTIMETAG = timeMs;
+    batch->powers.push_back(power);
 }
 
-void Iec104PortChannel::writeBitstring(quint16 commonAddress, const protocol::Iec104Object& object,
-                                       qint64 timeMs)
+void Iec104PortChannel::collectBitstring(quint16 commonAddress,
+                                         const protocol::Iec104Object& object, qint64 timeMs,
+                                         ApduWriteBatch* batch)
 {
     const std::int64_t status = object.infoByte & kQdsQualityMask;
     const quint32 bits = static_cast<quint32>(object.counterValue);
     if (const PointBinding* analog =
             findPoint(static_cast<int>(commonAddress), protocol::RoleAnalog,
                       static_cast<int>(object.pointId))) {
-        sink()->writeAnalog(analog->signalId,
-                            applyPointEngineering(*analog, static_cast<double>(bits)), status,
-                            timeMs);
+        rtdb::AnalogValue v = rtdb::AnalogValue::empty();
+        v.YCSIGNALID = analog->signalId;
+        v.REALVALUE = applyPointEngineering(*analog, static_cast<double>(bits));
+        v.STATUS = status;
+        v.CURRENTTIMETAG = timeMs;
+        batch->analogs.push_back(v);
     }
     if (const PointBinding* digital =
             findPoint(static_cast<int>(commonAddress), protocol::RoleDigital,
                       static_cast<int>(object.pointId))) {
-        sink()->writeDigital(digital->signalId, bits != 0 ? 1.0 : 0.0, status, timeMs);
+        rtdb::DigitalValue v = rtdb::DigitalValue::empty();
+        v.YXSIGNALID = digital->signalId;
+        v.REALVALUE = bits != 0 ? 1.0 : 0.0;
+        v.STATUS = status;
+        v.CURRENTTIMETAG = timeMs;
+        batch->digitals.push_back(v);
     }
 }
 
-void Iec104PortChannel::writeAnalog(quint16 commonAddress, int typeId,
-                                    const protocol::Iec104Object& object, qint64 timeMs)
+void Iec104PortChannel::collectAnalog(quint16 commonAddress, int typeId,
+                                      const protocol::Iec104Object& object, qint64 timeMs,
+                                      ApduWriteBatch* batch)
 {
     const PointBinding* point =
         findPoint(static_cast<int>(commonAddress), protocol::RoleAnalog,
@@ -585,7 +613,12 @@ void Iec104PortChannel::writeAnalog(quint16 commonAddress, int typeId,
     // M_ME_ND_1 没有品质字节，按有效处理。
     const std::int64_t status =
         typeId == protocol::M_ME_ND_1 ? 0 : (object.infoByte & kQdsQualityMask);
-    sink()->writeAnalog(point->signalId, value, status, timeMs);
+    rtdb::AnalogValue analog = rtdb::AnalogValue::empty();
+    analog.YCSIGNALID = point->signalId;
+    analog.REALVALUE = value;
+    analog.STATUS = status;
+    analog.CURRENTTIMETAG = timeMs;
+    batch->analogs.push_back(analog);
 }
 
 }  // namespace front

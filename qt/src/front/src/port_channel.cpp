@@ -450,15 +450,21 @@ void PortChannel::invalidatePoints(const QString& why)
     m_pointsInvalid = true;
     m_polledDigital.clear();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    int marked = 0;
+    std::vector<std::int64_t> analogIds;
+    std::vector<std::int64_t> digitalIds;
+    std::vector<std::int64_t> powerIds;
     for (int i = 0; i < m_config.points.size(); ++i) {
         const PointBinding& point = m_config.points.at(i);
-        if (point.role == protocol::RoleAnalog || point.role == protocol::RoleDigital
-            || point.role == protocol::RolePower) {
-            m_sink->markInvalid(point.role, point.signalId, now);
-            marked += 1;
+        if (point.role == protocol::RoleAnalog) {
+            analogIds.push_back(point.signalId);
+        } else if (point.role == protocol::RoleDigital) {
+            digitalIds.push_back(point.signalId);
+        } else if (point.role == protocol::RolePower) {
+            powerIds.push_back(point.signalId);
         }
     }
+    m_sink->markInvalidBatch(analogIds, digitalIds, powerIds, now);
+    const int marked = static_cast<int>(analogIds.size() + digitalIds.size() + powerIds.size());
     logError(name() + QStringLiteral(" %1，%2 个点置为无效").arg(why).arg(marked));
 }
 

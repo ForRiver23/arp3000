@@ -405,6 +405,13 @@ public:
     WriteStatus updateYcImageFromField(const AnalogValue &value);
     WriteStatus updateYxImageFromField(const DigitalValue &value);
     WriteStatus updatePowerImageFromField(const PowerValue &value);
+    // 成批断面兜底写入：每批按 kBatchChunk 分块加锁，仅在整批至少写入一条后递增一次 overflowGeneration()。
+    int updateYcImagesFromField(const std::vector<AnalogValue> &values,
+                                WriteStatus *status = nullptr);
+    int updateYxImagesFromField(const std::vector<DigitalValue> &values,
+                                WriteStatus *status = nullptr);
+    int updatePowerImagesFromField(const std::vector<PowerValue> &values,
+                                   WriteStatus *status = nullptr);
     // 记录一次队列溢出事件（递增 overflowGeneration）。
     void recordQueueOverflow();
     // 成批按顺序回写多条断面，每条的语义同 updateYcImage / updateYxImage。

@@ -10,6 +10,8 @@
 #include "arp/front/ini_port_config_source.h"
 #include "arp/wf/wf_config_loader.h"
 
+#include <QHash>
+
 #include <cstdint>
 
 namespace arp {
@@ -97,20 +99,6 @@ QVector<int> unitPortsOf(const config::ConfigSnapshot &snapshot)
     return result;
 }
 
-// 挂在第 portIndex 个端口上的全部装置（RS485 总线、网关等一端口下可挂多台装置）。
-QVector<const config::ConfigRow<RTUNITINFO> *> unitsOfPort(const config::ConfigSnapshot &snapshot,
-                                                           const QVector<int> &unitPorts,
-                                                           int portIndex)
-{
-    QVector<const config::ConfigRow<RTUNITINFO> *> result;
-    for (int i = 0; i < unitPorts.size(); ++i) {
-        if (unitPorts.at(i) == portIndex) {
-            result.append(&snapshot.units.at(i));
-        }
-    }
-    return result;
-}
-
 ControlBinding controlBindingOf(const config::ConfigRow<RTCONTROL> &item, PortKind kind,
                                 int deviceAddress)
 {
@@ -175,13 +163,76 @@ QString replaceIedPrefix(const QString &raw, const QString &serverName, const QS
     return raw;
 }
 
-void appendUnitPointsAndControls(const config::ConfigSnapshot &snapshot, const RTUNITINFO &unit,
-                                 PortKind kind, PortConfig *config)
+// 单次线性预索引：避免每台装置挂接点表、61850 关联与模型时全表扫描形成 O(装置数 × 点数) 退化。
+struct SnapshotIndex {
+    QHash<qint64, QVector<const config::ConfigRow<RTANALOG> *> > analogsByUnit;
+    QHash<qint64, QVector<const config::ConfigRow<RTDIGITAL> *> > digitalsByUnit;
+    QHash<qint64, QVector<const config::ConfigRow<RTPOWER> *> > powersByUnit;
+    QHash<qint64, QVector<const config::ConfigRow<RTCONTROL> *> > controlsByUnit;
+    QHash<qint64, const config::ConfigRow<CFGUNITMODEL> *> modelsById;
+    QHash<qint64, QVector<const acquire::RCBTABLE61850 *> > rcbsByModel;
+    QHash<qint64, QVector<const acquire::VARASSOCTABLE61850 *> > varsByDevice;
+    QHash<qint64, QVector<const acquire::SOEASSOCTABLE61850 *> > soesByDevice;
+    QVector<QVector<const config::ConfigRow<RTUNITINFO> *> > unitsByPort;
+};
+
+SnapshotIndex buildSnapshotIndex(const config::ConfigSnapshot &snapshot,
+                                 const QVector<int> &unitPorts)
+{
+    SnapshotIndex idx;
+    idx.analogsByUnit.reserve(snapshot.units.size());
+    for (int i = 0; i < snapshot.analogs.size(); ++i) {
+        const config::ConfigRow<RTANALOG> &item = snapshot.analogs.at(i);
+        idx.analogsByUnit[item.row.UNITID].append(&item);
+    }
+    idx.digitalsByUnit.reserve(snapshot.units.size());
+    for (int i = 0; i < snapshot.digitals.size(); ++i) {
+        const config::ConfigRow<RTDIGITAL> &item = snapshot.digitals.at(i);
+        idx.digitalsByUnit[item.row.UNITID].append(&item);
+    }
+    idx.powersByUnit.reserve(snapshot.units.size());
+    for (int i = 0; i < snapshot.powers.size(); ++i) {
+        const config::ConfigRow<RTPOWER> &item = snapshot.powers.at(i);
+        idx.powersByUnit[item.row.UNITID].append(&item);
+    }
+    idx.controlsByUnit.reserve(snapshot.units.size());
+    for (int i = 0; i < snapshot.controls.size(); ++i) {
+        const config::ConfigRow<RTCONTROL> &item = snapshot.controls.at(i);
+        idx.controlsByUnit[item.row.UNITID].append(&item);
+    }
+    idx.modelsById.reserve(snapshot.unitModels.size());
+    for (int i = 0; i < snapshot.unitModels.size(); ++i) {
+        const config::ConfigRow<CFGUNITMODEL> &item = snapshot.unitModels.at(i);
+        idx.modelsById.insert(item.row.UNITMODELID, &item);
+    }
+    for (int i = 0; i < snapshot.iec61850Rcbs.size(); ++i) {
+        const acquire::RCBTABLE61850 &row = snapshot.iec61850Rcbs.at(i).row;
+        idx.rcbsByModel[row.MODELID].append(&row);
+    }
+    for (int i = 0; i < snapshot.iec61850VarAssocs.size(); ++i) {
+        const acquire::VARASSOCTABLE61850 &row = snapshot.iec61850VarAssocs.at(i).row;
+        idx.varsByDevice[row.DEVICEID].append(&row);
+    }
+    for (int i = 0; i < snapshot.iec61850SoeAssocs.size(); ++i) {
+        const acquire::SOEASSOCTABLE61850 &row = snapshot.iec61850SoeAssocs.at(i).row;
+        idx.soesByDevice[row.DEVICEID].append(&row);
+    }
+    idx.unitsByPort.resize(snapshot.ports.size());
+    for (int i = 0; i < unitPorts.size() && i < snapshot.units.size(); ++i) {
+        const int portIdx = unitPorts.at(i);
+        if (portIdx >= 0 && portIdx < idx.unitsByPort.size()) {
+            idx.unitsByPort[portIdx].append(&snapshot.units.at(i));
+        }
+    }
+    return idx;
+}
+
+void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &unit, PortKind kind,
+                                 PortConfig *config)
 {
     const qint64 unitId = unit.UNITID;
     const int unitAddress = static_cast<int>(unit.COMMADDR);
-    const QList<const config::ConfigRow<RTANALOG> *> analogs =
-        config::analogsOfUnit(snapshot, unitId);
+    const QVector<const config::ConfigRow<RTANALOG> *> analogs = index.analogsByUnit.value(unitId);
     for (int i = 0; i < analogs.size(); ++i) {
         const RTANALOG &point = analogs.at(i)->row;
         PointBinding pb = pointBindingOf(protocol::RoleAnalog, kind, point.POINTID, point.SEQINNODE,
@@ -194,8 +245,8 @@ void appendUnitPointsAndControls(const config::ConfigSnapshot &snapshot, const R
         pb.analogPtOrCt = point.PTORCT;
         config->points.append(pb);
     }
-    const QList<const config::ConfigRow<RTDIGITAL> *> digitals =
-        config::digitalsOfUnit(snapshot, unitId);
+    const QVector<const config::ConfigRow<RTDIGITAL> *> digitals =
+        index.digitalsByUnit.value(unitId);
     for (int i = 0; i < digitals.size(); ++i) {
         const RTDIGITAL &point = digitals.at(i)->row;
         PointBinding pb = pointBindingOf(protocol::RoleDigital, kind, point.POINTID,
@@ -203,7 +254,7 @@ void appendUnitPointsAndControls(const config::ConfigSnapshot &snapshot, const R
         pb.deviceAddress = unitAddress;
         config->points.append(pb);
     }
-    const QList<const config::ConfigRow<RTPOWER> *> powers = config::powersOfUnit(snapshot, unitId);
+    const QVector<const config::ConfigRow<RTPOWER> *> powers = index.powersByUnit.value(unitId);
     for (int i = 0; i < powers.size(); ++i) {
         const config::ConfigRow<RTPOWER> &item = *powers.at(i);
         const RTPOWER &point = item.row;
@@ -217,18 +268,18 @@ void appendUnitPointsAndControls(const config::ConfigSnapshot &snapshot, const R
         pb.analogPtOrCt = point.PTORCT;
         config->points.append(pb);
     }
-    const QList<const config::ConfigRow<RTCONTROL> *> controls =
-        config::controlsOfUnit(snapshot, unitId);
+    const QVector<const config::ConfigRow<RTCONTROL> *> controls =
+        index.controlsByUnit.value(unitId);
     for (int i = 0; i < controls.size(); ++i) {
         config->controls.append(controlBindingOf(*controls.at(i), kind, unitAddress));
     }
 }
 
-void populateIec61850Unit(const config::ConfigSnapshot &snapshot, const RTUNITINFO &unit,
+void populateIec61850Unit(const SnapshotIndex &index, const RTUNITINFO &unit,
                           const QHash<QString, QString> &portResInfo, PortConfig *config)
 {
-    const config::ConfigRow<CFGUNITMODEL> *modelRow =
-        config::findUnitModel(snapshot, unit.UNITMODELID);
+    const config::ConfigRow<CFGUNITMODEL> *modelRow = index.modelsById.value(unit.UNITMODELID,
+                                                                             nullptr);
     const QString serverName =
         modelRow != nullptr ? modelRow->row.SERVERNAME61850.trimmed() : QString();
     const QString iedName =
@@ -252,11 +303,9 @@ void populateIec61850Unit(const config::ConfigSnapshot &snapshot, const RTUNITIN
     }
 
     // RCBTABLE61850：按 MODELID 装载并应用 SERVERNAME61850 -> IEDNAME 替换。
-    for (int i = 0; i < snapshot.iec61850Rcbs.size(); ++i) {
-        const acquire::RCBTABLE61850 &rcbRow = snapshot.iec61850Rcbs.at(i).row;
-        if (rcbRow.MODELID != unit.UNITMODELID) {
-            continue;
-        }
+    const QVector<const acquire::RCBTABLE61850 *> rcbs = index.rcbsByModel.value(unit.UNITMODELID);
+    for (int i = 0; i < rcbs.size(); ++i) {
+        const acquire::RCBTABLE61850 &rcbRow = *rcbs.at(i);
         protocol::Iec61850RcbConfig rcb;
         rcb.ldName = replaceIedPrefix(rcbRow.LDNAME.trimmed(), serverName, iedName);
         rcb.rcbName = rcbRow.RCBNAME.trimmed();
@@ -267,11 +316,9 @@ void populateIec61850Unit(const config::ConfigSnapshot &snapshot, const RTUNITIN
     }
 
     // VARASSOCTABLE61850：按真实装置 DEVICEID 装载。
-    for (int i = 0; i < snapshot.iec61850VarAssocs.size(); ++i) {
-        const acquire::VARASSOCTABLE61850 &row = snapshot.iec61850VarAssocs.at(i).row;
-        if (row.DEVICEID != unit.UNITID) {
-            continue;
-        }
+    const QVector<const acquire::VARASSOCTABLE61850 *> vars = index.varsByDevice.value(unit.UNITID);
+    for (int i = 0; i < vars.size(); ++i) {
+        const acquire::VARASSOCTABLE61850 &row = *vars.at(i);
         Iec61850VarBinding vb;
         vb.scadaLinkId = row.SCADALINKID;
         vb.appDataType = static_cast<int>(row.APPDATATYPE);
@@ -283,11 +330,9 @@ void populateIec61850Unit(const config::ConfigSnapshot &snapshot, const RTUNITIN
     }
 
     // SOEASSOCTABLE61850：按真实装置 DEVICEID 装载。
-    for (int i = 0; i < snapshot.iec61850SoeAssocs.size(); ++i) {
-        const acquire::SOEASSOCTABLE61850 &row = snapshot.iec61850SoeAssocs.at(i).row;
-        if (row.DEVICEID != unit.UNITID) {
-            continue;
-        }
+    const QVector<const acquire::SOEASSOCTABLE61850 *> soes = index.soesByDevice.value(unit.UNITID);
+    for (int i = 0; i < soes.size(); ++i) {
+        const acquire::SOEASSOCTABLE61850 &row = *soes.at(i);
         Iec61850SoeBinding sb;
         sb.scadaLinkId = row.SCADALINKID;
         sb.dataSetName = replaceIedPrefix(row.DATASETNAME.trimmed(), serverName, iedName);
@@ -299,8 +344,8 @@ void populateIec61850Unit(const config::ConfigSnapshot &snapshot, const RTUNITIN
     }
 
     // RTCONTROL：带 MMSVARNAME 的控制点。
-    const QList<const config::ConfigRow<RTCONTROL> *> controls =
-        config::controlsOfUnit(snapshot, unit.UNITID);
+    const QVector<const config::ConfigRow<RTCONTROL> *> controls =
+        index.controlsByUnit.value(unit.UNITID);
     for (int i = 0; i < controls.size(); ++i) {
         const RTCONTROL &ctrl = controls.at(i)->row;
         if (ctrl.MMSVARNAME.trimmed().isEmpty()) {
@@ -315,7 +360,7 @@ void populateIec61850Unit(const config::ConfigSnapshot &snapshot, const RTUNITIN
     }
 }
 
-PortConfig syntheticIec61850PortOf(const config::ConfigSnapshot &snapshot,
+PortConfig syntheticIec61850PortOf(const SnapshotIndex &index,
                                    const config::ConfigRow<RTUNITINFO> &unitItem, int timeoutMs)
 {
     const RTUNITINFO &unit = unitItem.row;
@@ -340,13 +385,13 @@ PortConfig syntheticIec61850PortOf(const config::ConfigSnapshot &snapshot,
     config.binding.portB = portB;
     config.commonAddress = static_cast<int>(unit.COMMADDR);
     config.slaveAddress = static_cast<int>(unit.COMMADDR);
-    appendUnitPointsAndControls(snapshot, unit, PortKind::Iec61850, &config);
-    populateIec61850Unit(snapshot, unit, QHash<QString, QString>(), &config);
+    appendUnitPointsAndControls(index, unit, PortKind::Iec61850, &config);
+    populateIec61850Unit(index, unit, QHash<QString, QString>(), &config);
     return config;
 }
 
 QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
-                                  const QVector<int> &unitPorts, int portIndex, int timeoutMs)
+                                  const SnapshotIndex &index, int portIndex, int timeoutMs)
 {
     const acquire::CFGCOMMPORT &row = snapshot.ports.at(portIndex).row;
     PortConfig base;
@@ -362,8 +407,7 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
     // （用户 2026-11-23「修modebus」）。
     base.timeout = modbusTimeoutConfig(base.kind, base.port.serial.PARAASYNBAUD);
     applyModbusTimeoutKeys(resInfo, &base);
-    const QVector<const config::ConfigRow<RTUNITINFO> *> units =
-        unitsOfPort(snapshot, unitPorts, portIndex);
+    const QVector<const config::ConfigRow<RTUNITINFO> *> &units = index.unitsByPort.at(portIndex);
     QVector<PortConfig> out;
     if (units.isEmpty()) {
         out.append(base);
@@ -404,8 +448,8 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
             if (cfg.binding.portB <= 0) {
                 cfg.binding.portB = cfg.binding.portA;
             }
-            appendUnitPointsAndControls(snapshot, unit, PortKind::Iec61850, &cfg);
-            populateIec61850Unit(snapshot, unit, resInfo, &cfg);
+            appendUnitPointsAndControls(index, unit, PortKind::Iec61850, &cfg);
+            populateIec61850Unit(index, unit, resInfo, &cfg);
             out.append(cfg);
         }
         return out;
@@ -416,7 +460,7 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
     base.commonAddress = static_cast<int>(primary.COMMADDR);
     base.slaveAddress = static_cast<int>(primary.COMMADDR);
     for (int u = 0; u < units.size(); ++u) {
-        appendUnitPointsAndControls(snapshot, units.at(u)->row, base.kind, &base);
+        appendUnitPointsAndControls(index, units.at(u)->row, base.kind, &base);
     }
     out.append(base);
     return out;
@@ -458,6 +502,7 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
     QSet<qint64> dispatchPortIds;
     *forwards = dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds);
     const QVector<int> unitPorts = unitPortsOf(snapshot);
+    const SnapshotIndex index = buildSnapshotIndex(snapshot, unitPorts);
     QVector<PortConfig> result;
     QSet<qint64> mountedIec61850Units;
     for (int i = 0; i < snapshot.ports.size(); ++i) {
@@ -472,7 +517,7 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
             && item.row.PORTUSAGE == protocol::CommPortUsageMonitoring) {
             continue;
         }
-        const QVector<PortConfig> built = portConfigsOf(snapshot, unitPorts, i, timeoutMs);
+        const QVector<PortConfig> built = portConfigsOf(snapshot, index, i, timeoutMs);
         for (int b = 0; b < built.size(); ++b) {
             result.append(built.at(b));
             if (built.at(b).kind == PortKind::Iec61850 && built.at(b).iec61850.unitId > 0) {
@@ -489,13 +534,13 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
             continue;
         }
         const config::ConfigRow<CFGUNITMODEL> *model =
-            config::findUnitModel(snapshot, unit.UNITMODELID);
+            index.modelsById.value(unit.UNITMODELID, nullptr);
         const bool is61850 = (model != nullptr && model->row.UNITTYPE == 6)
                              || unit.PROTOCOL == kProtocolIdIec61850;
         if (!is61850) {
             continue;
         }
-        result.append(syntheticIec61850PortOf(snapshot, unitItem, timeoutMs));
+        result.append(syntheticIec61850PortOf(index, unitItem, timeoutMs));
     }
     *ports = result;
     return true;

@@ -557,6 +557,10 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
     const qint64 monoNowMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     const qint64 defaultTimeMs = rpt.hasTimeOfEntry ? rpt.timeOfEntryMs : nowMs;
     const int count = qMin(rpt.includedIndices0.size(), rpt.values.size());
+    std::vector<rtdb::AnalogValue> analogBatch;
+    std::vector<rtdb::DigitalValue> digitalBatch;
+    std::vector<rtdb::PowerValue> powerBatch;
+    std::vector<rtdb::SoeValue> soeBatch;
 
     for (int i = 0; i < count; ++i) {
         const int fcdaIdx0 = rpt.includedIndices0.at(i);
@@ -610,10 +614,20 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
             if (!acceptReportTime(kAppTypeDigital, soe.scadaLinkId, hasExplicitTime, timeMs)) {
                 continue;
             }
-            sink()->writeDigital(soe.scadaLinkId, val, status, timeMs);
+            rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
+            dig.YXSIGNALID = soe.scadaLinkId;
+            dig.REALVALUE = val;
+            dig.STATUS = status;
+            dig.CURRENTTIMETAG = timeMs;
+            digitalBatch.push_back(dig);
             if (emitSoe
                 && !isDuplicateSoe(soe.scadaLinkId, static_cast<int>(val), timeMs, monoNowMs)) {
-                sink()->writeSoe(soe.scadaLinkId, val, status, timeMs);
+                rtdb::SoeValue soeVal = rtdb::SoeValue::empty();
+                soeVal.YXSIGNALID = soe.scadaLinkId;
+                soeVal.REALVALUE = val;
+                soeVal.STATUS = status;
+                soeVal.CURRENTTIMETAG = timeMs;
+                soeBatch.push_back(soeVal);
             }
         }
 
@@ -642,9 +656,12 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                 double val = 0.0;
                 if (decodeNumericValue(*valNode, &val)
                     && acceptReportTime(kAppTypeAnalog, var.scadaLinkId, hasExplicitTime, timeMs)) {
-                    sink()->writeAnalog(var.scadaLinkId,
-                                        applyPointEngineering(var.engineering, val), siblingStatus,
-                                        timeMs);
+                    rtdb::AnalogValue analog = rtdb::AnalogValue::empty();
+                    analog.YCSIGNALID = var.scadaLinkId;
+                    analog.REALVALUE = applyPointEngineering(var.engineering, val);
+                    analog.STATUS = siblingStatus;
+                    analog.CURRENTTIMETAG = timeMs;
+                    analogBatch.push_back(analog);
                 }
             } else if (var.appDataType == kAppTypeDigital) {
                 double val = 0.0;
@@ -654,23 +671,48 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                                         timeMs)) {
                     const int digStatus =
                         invalidPos ? (siblingStatus | kQualityInvalid) : siblingStatus;
-                    sink()->writeDigital(var.scadaLinkId, val, digStatus, timeMs);
+                    rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
+                    dig.YXSIGNALID = var.scadaLinkId;
+                    dig.REALVALUE = val;
+                    dig.STATUS = digStatus;
+                    dig.CURRENTTIMETAG = timeMs;
+                    digitalBatch.push_back(dig);
                     if (emitSoe
                         && !isDuplicateSoe(var.scadaLinkId, static_cast<int>(val), timeMs,
                                            monoNowMs)) {
-                        sink()->writeSoe(var.scadaLinkId, val, digStatus, timeMs);
+                        rtdb::SoeValue soeVal = rtdb::SoeValue::empty();
+                        soeVal.YXSIGNALID = var.scadaLinkId;
+                        soeVal.REALVALUE = val;
+                        soeVal.STATUS = digStatus;
+                        soeVal.CURRENTTIMETAG = timeMs;
+                        soeBatch.push_back(soeVal);
                     }
                 }
             } else if (var.appDataType == kAppTypePower) {
                 double val = 0.0;
                 if (decodeNumericValue(*valNode, &val)
                     && acceptReportTime(kAppTypePower, var.scadaLinkId, hasExplicitTime, timeMs)) {
-                    sink()->writePower(var.scadaLinkId,
-                                       applyPointEngineering(var.engineering, val), siblingStatus,
-                                       timeMs);
+                    rtdb::PowerValue power = rtdb::PowerValue::empty();
+                    power.YMSIGNALID = var.scadaLinkId;
+                    power.REALVALUE = applyPointEngineering(var.engineering, val);
+                    power.STATUS = siblingStatus;
+                    power.CURRENTTIMETAG = timeMs;
+                    powerBatch.push_back(power);
                 }
             }
         }
+    }
+    if (!digitalBatch.empty()) {
+        sink()->writeDigitalBatch(digitalBatch);
+    }
+    if (!soeBatch.empty()) {
+        sink()->writeSoeBatch(soeBatch);
+    }
+    if (!analogBatch.empty()) {
+        sink()->writeAnalogBatch(analogBatch);
+    }
+    if (!powerBatch.empty()) {
+        sink()->writePowerBatch(powerBatch);
     }
 }
 

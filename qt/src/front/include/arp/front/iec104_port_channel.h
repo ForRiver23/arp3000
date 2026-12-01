@@ -3,7 +3,11 @@
 
 #include "arp/front/port_channel.h"
 
+#include <QtCore/QSet>
 #include <QtCore/QTimer>
+#include <QtCore/QVector>
+
+#include <vector>
 
 namespace arp {
 namespace protocol {
@@ -81,7 +85,14 @@ private:
         }
     };
 
-    QVector<quint16> targetCommonAddresses() const;
+    struct ApduWriteBatch {
+        std::vector<rtdb::AnalogValue> analogs;
+        std::vector<rtdb::DigitalValue> digitals;
+        std::vector<rtdb::PowerValue> powers;
+        std::vector<rtdb::SoeValue> soes;
+    };
+
+    const QVector<quint16>& targetCommonAddresses() const;
     bool sendControl(quint16 targetCommonAddress, int targetPointId,
                      const rtdb::CommandValue& command, int controlStep, quint8 cot, bool select);
     bool buildCommand(const rtdb::CommandValue& command, bool select, int* typeId,
@@ -89,14 +100,16 @@ private:
     bool commonAddressMatches(quint16 address) const;
     void onControlConfirm(const protocol::Iec104Apdu& apdu);
     void finishControl(int result);
-    void writeObject(quint16 commonAddress, int typeId, quint8 cot,
-                     const protocol::Iec104Object& object, qint64 nowMs);
-    void writeDigital(quint16 commonAddress, int typeId, quint8 cot,
-                      const protocol::Iec104Object& object, qint64 timeMs);
-    void writeAnalog(quint16 commonAddress, int typeId, const protocol::Iec104Object& object,
-                     qint64 timeMs);
-    void writeCounter(quint16 commonAddress, const protocol::Iec104Object& object, qint64 timeMs);
-    void writeBitstring(quint16 commonAddress, const protocol::Iec104Object& object, qint64 timeMs);
+    void collectObject(quint16 commonAddress, int typeId, quint8 cot,
+                       const protocol::Iec104Object& object, qint64 nowMs, ApduWriteBatch* batch);
+    void collectDigital(quint16 commonAddress, int typeId, quint8 cot,
+                        const protocol::Iec104Object& object, qint64 timeMs, ApduWriteBatch* batch);
+    void collectAnalog(quint16 commonAddress, int typeId, const protocol::Iec104Object& object,
+                       qint64 timeMs, ApduWriteBatch* batch);
+    void collectCounter(quint16 commonAddress, const protocol::Iec104Object& object, qint64 timeMs,
+                        ApduWriteBatch* batch);
+    void collectBitstring(quint16 commonAddress, const protocol::Iec104Object& object,
+                          qint64 timeMs, ApduWriteBatch* batch);
 
     protocol::Iec104Session* m_iec104;
     Iec104FrontDriver* m_iecDriver;
@@ -110,6 +123,9 @@ private:
     qint64 m_nextGiMs;
     qint64 m_nextCiMs;
     qint64 m_nextCsMs;
+    // 构造期预编译端口下全部公共地址，避免每帧 APDU 与 200ms 周期定时器线性扫描点表。
+    QSet<quint16> m_commonAddresses;
+    QVector<quint16> m_targetCommonAddresses;
 };
 
 }  // namespace front

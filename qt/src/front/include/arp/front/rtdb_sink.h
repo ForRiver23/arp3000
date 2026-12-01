@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <vector>
 
 #include "arp/protocol/types.h"
 #include "arp/rtdb/capacity_warning.h"
@@ -28,6 +29,11 @@ public:
                                  std::int64_t timeMs);
     rtdb::WriteStatus writeSoe(std::int64_t yxSignalId, double value, std::int64_t status,
                                std::int64_t timeMs);
+    // 成批写现场数据（按帧聚合，减少跨进程段锁次数）；队列满时剩余条目成批降级刷断面且整批只递增一次 overflowGen。
+    void writeAnalogBatch(const std::vector<rtdb::AnalogValue>& values);
+    void writeDigitalBatch(const std::vector<rtdb::DigitalValue>& values);
+    void writePowerBatch(const std::vector<rtdb::PowerValue>& values);
+    void writeSoeBatch(const std::vector<rtdb::SoeValue>& values);
     // 将因队列满暂存的 SOE 按先入先出补刷到实时库，返回本次成功补刷的条数。
     int flushPendingSoe();
     int pendingSoeCount() const;
@@ -40,6 +46,10 @@ public:
     // role 为 RoleAnalog、RoleDigital、RolePower，其他角色不写。和普通写入一样进队列。
     rtdb::WriteStatus markInvalid(protocol::PointRole role, std::int64_t signalId,
                                   std::int64_t timeMs);
+    // 整端口通讯中断成批置无效：按类别批量读断面并批量写入，避免逐点加解锁。
+    void markInvalidBatch(const std::vector<std::int64_t>& analogIds,
+                          const std::vector<std::int64_t>& digitalIds,
+                          const std::vector<std::int64_t>& powerIds, std::int64_t timeMs);
 
     // 被拒绝（队列满、库未附着等）的写入次数。
     int rejectedCount() const;

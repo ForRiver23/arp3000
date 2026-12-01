@@ -1359,8 +1359,9 @@ WriteStatus storeYx(unsigned char *block, const DigitalValue &value)
     return kOk;
 }
 
-// 队列溢出时前置的断面兜底写入：尊重人工置数/封锁，保留已有 BREAKLIMIT / unacked，并推进 overflowGen。
-WriteStatus storeYcImageFromField(ShmHeader *header, const AnalogValue &value)
+// 队列溢出时前置的断面兜底写入：尊重人工置数/封锁，保留已有 BREAKLIMIT / unacked，按需推进 overflowGen。
+WriteStatus storeYcImageFromField(ShmHeader *header, const AnalogValue &value,
+                                  bool bumpOverflow = true)
 {
     bool found = false;
     AnalogSlot *slot = probe(analogSlots(header),
@@ -1385,11 +1386,14 @@ WriteStatus storeYcImageFromField(ShmHeader *header, const AnalogValue &value)
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
     }
-    header->overflowGen.fetchAndAddRelease(1u);
+    if (bumpOverflow) {
+        header->overflowGen.fetchAndAddRelease(1u);
+    }
     return kOk;
 }
 
-WriteStatus storeYxImageFromField(ShmHeader *header, const DigitalValue &value)
+WriteStatus storeYxImageFromField(ShmHeader *header, const DigitalValue &value,
+                                  bool bumpOverflow = true)
 {
     bool found = false;
     DigitalSlot *slot = probe(digitalSlots(header),
@@ -1414,11 +1418,14 @@ WriteStatus storeYxImageFromField(ShmHeader *header, const DigitalValue &value)
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
     }
-    header->overflowGen.fetchAndAddRelease(1u);
+    if (bumpOverflow) {
+        header->overflowGen.fetchAndAddRelease(1u);
+    }
     return kOk;
 }
 
-WriteStatus storePowerImageFromField(ShmHeader *header, const PowerValue &value)
+WriteStatus storePowerImageFromField(ShmHeader *header, const PowerValue &value,
+                                     bool bumpOverflow = true)
 {
     bool found = false;
     PowerSlot *slot = probe(powerSlots(header),
@@ -1442,7 +1449,9 @@ WriteStatus storePowerImageFromField(ShmHeader *header, const PowerValue &value)
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
     }
-    header->overflowGen.fetchAndAddRelease(1u);
+    if (bumpOverflow) {
+        header->overflowGen.fetchAndAddRelease(1u);
+    }
     return kOk;
 }
 
@@ -2679,6 +2688,48 @@ WriteStatus RtdbMng::updatePowerImageFromField(const PowerValue &value)
         return kNotOpen;
     }
     return storePowerImageFromField(shmHeader(m_impl->block), value);
+}
+
+int RtdbMng::updateYcImagesFromField(const std::vector<AnalogValue> &values, WriteStatus *status)
+{
+    const int written = m_impl->writeChunked(
+        values, false,
+        [](unsigned char *block, const AnalogValue &value) {
+            return storeYcImageFromField(shmHeader(block), value, false);
+        },
+        status);
+    if (written > 0) {
+        recordQueueOverflow();
+    }
+    return written;
+}
+
+int RtdbMng::updateYxImagesFromField(const std::vector<DigitalValue> &values, WriteStatus *status)
+{
+    const int written = m_impl->writeChunked(
+        values, false,
+        [](unsigned char *block, const DigitalValue &value) {
+            return storeYxImageFromField(shmHeader(block), value, false);
+        },
+        status);
+    if (written > 0) {
+        recordQueueOverflow();
+    }
+    return written;
+}
+
+int RtdbMng::updatePowerImagesFromField(const std::vector<PowerValue> &values, WriteStatus *status)
+{
+    const int written = m_impl->writeChunked(
+        values, false,
+        [](unsigned char *block, const PowerValue &value) {
+            return storePowerImageFromField(shmHeader(block), value, false);
+        },
+        status);
+    if (written > 0) {
+        recordQueueOverflow();
+    }
+    return written;
 }
 
 void RtdbMng::recordQueueOverflow()

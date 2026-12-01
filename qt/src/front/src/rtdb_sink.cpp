@@ -102,16 +102,133 @@ rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std:
 
 int RtdbSink::flushPendingSoe()
 {
-    int flushed = 0;
-    while (!m_pendingSoe.empty()) {
-        const rtdb::WriteStatus status = m_db->writeSoe(m_pendingSoe.front());
-        if (status != rtdb::kOk) {
-            break;
-        }
-        m_pendingSoe.pop_front();
-        ++flushed;
+    if (m_pendingSoe.empty()) {
+        return 0;
     }
-    return flushed;
+    std::vector<rtdb::SoeValue> batch(m_pendingSoe.begin(), m_pendingSoe.end());
+    rtdb::WriteStatus status = rtdb::kOk;
+    std::size_t processed = 0;
+    const int written = m_db->writeSoeBatch(batch, &status, &processed);
+    for (std::size_t i = 0; i < processed && !m_pendingSoe.empty(); ++i) {
+        m_pendingSoe.pop_front();
+    }
+    return written;
+}
+
+void RtdbSink::writeAnalogBatch(const std::vector<rtdb::AnalogValue>& values)
+{
+    if (values.empty()) {
+        return;
+    }
+    if (!m_pendingSoe.empty()) {
+        flushPendingSoe();
+    }
+    rtdb::WriteStatus status = rtdb::kOk;
+    std::size_t processed = 0;
+    const int written = m_db->writeYcBatch(values, &status, &processed);
+    const std::size_t rejected = values.size() - static_cast<std::size_t>(written);
+    if (status == rtdb::kQueueFull && processed < values.size()) {
+        // 队列满时将剩余条目成批降级刷新断面，整批只推进一次 overflowGen。
+        std::vector<rtdb::AnalogValue> overflow(values.begin() + static_cast<std::ptrdiff_t>(processed),
+                                                values.end());
+        m_db->updateYcImagesFromField(overflow);
+    }
+    if (rejected > 0) {
+        m_rejected += static_cast<int>(rejected);
+        const std::size_t sampleIdx = processed < values.size() ? processed : 0;
+        QString text;
+        if (m_capacityWarning.note(rtdb::CapacityWarning::Target::Analog, status,
+                                   values[sampleIdx].YCSIGNALID, &text)) {
+            logError(text);
+        }
+    }
+}
+
+void RtdbSink::writeDigitalBatch(const std::vector<rtdb::DigitalValue>& values)
+{
+    if (values.empty()) {
+        return;
+    }
+    if (!m_pendingSoe.empty()) {
+        flushPendingSoe();
+    }
+    rtdb::WriteStatus status = rtdb::kOk;
+    std::size_t processed = 0;
+    const int written = m_db->writeYxBatch(values, &status, &processed);
+    const std::size_t rejected = values.size() - static_cast<std::size_t>(written);
+    if (status == rtdb::kQueueFull && processed < values.size()) {
+        std::vector<rtdb::DigitalValue> overflow(values.begin() + static_cast<std::ptrdiff_t>(processed),
+                                                 values.end());
+        m_db->updateYxImagesFromField(overflow);
+    }
+    if (rejected > 0) {
+        m_rejected += static_cast<int>(rejected);
+        const std::size_t sampleIdx = processed < values.size() ? processed : 0;
+        QString text;
+        if (m_capacityWarning.note(rtdb::CapacityWarning::Target::Digital, status,
+                                   values[sampleIdx].YXSIGNALID, &text)) {
+            logError(text);
+        }
+    }
+}
+
+void RtdbSink::writePowerBatch(const std::vector<rtdb::PowerValue>& values)
+{
+    if (values.empty()) {
+        return;
+    }
+    if (!m_pendingSoe.empty()) {
+        flushPendingSoe();
+    }
+    rtdb::WriteStatus status = rtdb::kOk;
+    std::size_t processed = 0;
+    const int written = m_db->writeYmBatch(values, &status, &processed);
+    const std::size_t rejected = values.size() - static_cast<std::size_t>(written);
+    if (status == rtdb::kQueueFull && processed < values.size()) {
+        std::vector<rtdb::PowerValue> overflow(values.begin() + static_cast<std::ptrdiff_t>(processed),
+                                               values.end());
+        m_db->updatePowerImagesFromField(overflow);
+    }
+    if (rejected > 0) {
+        m_rejected += static_cast<int>(rejected);
+        const std::size_t sampleIdx = processed < values.size() ? processed : 0;
+        QString text;
+        if (m_capacityWarning.note(rtdb::CapacityWarning::Target::Power, status,
+                                   values[sampleIdx].YMSIGNALID, &text)) {
+            logError(text);
+        }
+    }
+}
+
+void RtdbSink::writeSoeBatch(const std::vector<rtdb::SoeValue>& values)
+{
+    if (values.empty()) {
+        return;
+    }
+    flushPendingSoe();
+    std::size_t processed = 0;
+    rtdb::WriteStatus status = rtdb::kQueueFull;
+    if (m_pendingSoe.empty()) {
+        m_db->writeSoeBatch(values, &status, &processed);
+        if (processed >= values.size() && status == rtdb::kOk) {
+            return;
+        }
+    }
+    const std::size_t remaining = values.size() - processed;
+    if (status == rtdb::kQueueFull) {
+        for (std::size_t i = processed; i < values.size() && m_pendingSoe.size() < kMaxPendingSoe;
+             ++i) {
+            m_pendingSoe.push_back(values[i]);
+        }
+    }
+    if (remaining > 0) {
+        m_rejected += static_cast<int>(remaining);
+        QString text;
+        if (m_capacityWarning.note(rtdb::CapacityWarning::Target::Soe, status,
+                                   values[processed].YXSIGNALID, &text)) {
+            logError(text);
+        }
+    }
 }
 
 int RtdbSink::pendingSoeCount() const
@@ -150,6 +267,72 @@ rtdb::WriteStatus RtdbSink::markInvalid(protocol::PointRole role, std::int64_t s
         return writePower(signalId, power.REALVALUE, power.STATUS | kQualityInvalid, timeMs);
     }
     return rtdb::kBadArgument;
+}
+
+void RtdbSink::markInvalidBatch(const std::vector<std::int64_t>& analogIds,
+                                const std::vector<std::int64_t>& digitalIds,
+                                const std::vector<std::int64_t>& powerIds, std::int64_t timeMs)
+{
+    if (!analogIds.empty()) {
+        std::vector<rtdb::AnalogValue> images;
+        std::vector<bool> found;
+        m_db->readYcBatch(analogIds, &images, &found);
+        std::vector<rtdb::AnalogValue> batch;
+        batch.reserve(analogIds.size());
+        for (std::size_t i = 0; i < analogIds.size(); ++i) {
+            rtdb::AnalogValue v = rtdb::AnalogValue::empty();
+            v.YCSIGNALID = analogIds[i];
+            if (i < found.size() && found[i]) {
+                v.REALVALUE = images[i].REALVALUE;
+                v.STATUS = images[i].STATUS | kQualityInvalid;
+            } else {
+                v.STATUS = kQualityInvalid;
+            }
+            v.CURRENTTIMETAG = timeMs;
+            batch.push_back(v);
+        }
+        writeAnalogBatch(batch);
+    }
+    if (!digitalIds.empty()) {
+        std::vector<rtdb::DigitalValue> images;
+        std::vector<bool> found;
+        m_db->readYxBatch(digitalIds, &images, &found);
+        std::vector<rtdb::DigitalValue> batch;
+        batch.reserve(digitalIds.size());
+        for (std::size_t i = 0; i < digitalIds.size(); ++i) {
+            rtdb::DigitalValue v = rtdb::DigitalValue::empty();
+            v.YXSIGNALID = digitalIds[i];
+            if (i < found.size() && found[i]) {
+                v.REALVALUE = images[i].REALVALUE;
+                v.STATUS = images[i].STATUS | kQualityInvalid;
+            } else {
+                v.STATUS = kQualityInvalid;
+            }
+            v.CURRENTTIMETAG = timeMs;
+            batch.push_back(v);
+        }
+        writeDigitalBatch(batch);
+    }
+    if (!powerIds.empty()) {
+        std::vector<rtdb::PowerValue> images;
+        std::vector<bool> found;
+        m_db->readPowerBatch(powerIds, &images, &found);
+        std::vector<rtdb::PowerValue> batch;
+        batch.reserve(powerIds.size());
+        for (std::size_t i = 0; i < powerIds.size(); ++i) {
+            rtdb::PowerValue v = rtdb::PowerValue::empty();
+            v.YMSIGNALID = powerIds[i];
+            if (i < found.size() && found[i]) {
+                v.REALVALUE = images[i].REALVALUE;
+                v.STATUS = images[i].STATUS | kQualityInvalid;
+            } else {
+                v.STATUS = kQualityInvalid;
+            }
+            v.CURRENTTIMETAG = timeMs;
+            batch.push_back(v);
+        }
+        writePowerBatch(batch);
+    }
 }
 
 int RtdbSink::rejectedCount() const
