@@ -1,26 +1,26 @@
 # arp_studio（组态工具）
 
-一个程序完成全部组态，外框和页面接口见 [docs/ui/studio-frame.md](../../../docs/ui/studio-frame.md)。窗口标题「组态工具」：左边配置导航（`QToolBox`，四个分区：数据库组态、图形组态、通讯组态、程序化操作组态；系统维护是单独的程序 `arp_maint`，见 `qt/src/maint/README.md`），中间文档页签，右边属性，下面信息输出，最下面状态栏。白底黑字（`arp::ui::Palette::paperPalette`），画面编辑器的画布是黑底。零 QSS。
+一个程序完成全部组态，外框和页面接口见 [docs/ui/studio-frame.md](../../../docs/ui/studio-frame.md)。窗口标题「组态工具」：左边配置导航（`QToolBox`，五个分区：数据库组态、图形组态、报表组态、通讯组态、程序化操作组态；系统维护是单独的程序 `arp_maint`，见 `qt/src/maint/README.md`），中间文档页签（占满导航右侧，不设右侧属性停靠窗），下面信息输出，最下面状态栏。白底黑字（`arp::ui::Palette::paperPalette`），画面编辑器的画布是黑底。零 QSS。
 
 ## 目标清单
 
 | 目标 | 说明 |
 | --- | --- |
-| `arp_studio_core` | 静态库：页面接口（`ConfigPage`、`NavigatorSection`、`StudioRegistry`、`StudioContext`、`MessageLog`）、外框 `StudioWindow` 与程序装配 `StudioApp`（按 `StudioProduct` 区分组态工具、系统维护）、截图和版面检查的共用部分（`studio_snapshot.h`）、配置库缓存 `StudioStore` 与通用数据页（`RecordPage`、`RecordGrid`、`ParamForm`、`NavigatorTree`），以及本库的分区：`registerStudio`（数据库组态、程序化操作组态）、`registerMaintenance`（系统维护，给 `arp_maint`） |
+| `arp_studio_core` | 共享库：页面接口（`ConfigPage`、`NavigatorSection`、`StudioRegistry`、`StudioContext`、`MessageLog`）、外框 `StudioWindow` 与程序装配 `StudioApp`（按 `StudioProduct` 区分组态工具、系统维护）、截图和版面检查的共用部分（`studio_snapshot.h`）、配置库缓存 `StudioStore` 与通用数据页（`RecordPage`、`RecordGrid`、`ParamForm`、`NavigatorTree`），以及本库的分区：`registerStudio`（数据库组态、程序化操作组态）、`registerMaintenance`（系统维护，给 `arp_maint`） |
 | `arp_studio` | 产品程序。`src/studio_modules.cpp` 的 `studioProduct()` 显式调用各模块的 `registerStudio` |
 | ctest `studio_frame` | `arp_studio --check`：外框、工具条只显示图标且悬停有文字、每类页面、只读与登录、撤销、关闭询问、保存、信息输出定位、画面编辑、模板文件、二次设备模板列表（只列四列、双击打开）与模板页（按种类分页签，每页只列本模板该类的点）、任务栏登录共享 |
 | ctest `studio_layout_1k100 … studio_layout_2k150` | `arp_studio --layout-check <宽x高>`：1920x1080、2560x1440 在 100%、125%、150% 缩放下打开各类页，逐页做版面检查（`arp_ui::LayoutAudit`：文字放得下、工具条不溢出、表格格子不截短） |
-| ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表；示例数据与合成主接线图逐点核对（见下） |
+| ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表；示例数据与三张合成示例画面逐点核对（见下） |
 
-各模块的注册函数（库名）：组态工具用 `arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）；系统维护 `arp_maint` 用 `arp::studio::registerMaintenance`（`arp_studio_core`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
+各模块的注册函数（库名）：组态工具用 `arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::report::registerStudio`（`arp_report_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）；系统维护 `arp_maint` 用 `arp::studio::registerMaintenance`（`arp_studio_core`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
 
 ## 命令行
 
 `arp_studio [--db-config <ini>] [--session-channel <名字>] [--check] [--check-db <驱动库> <建表脚本>] [--snap <文件> --snap-size <宽x高>] [--layout-check <宽x高>] [--help] [--version]`
 
-- 不给 `--db-config` 时自动接入本地可写示例 SQLite 配置库（位于用户数据目录 `arp3000/sample.sqlite`，首次自动建表并写入合成数据和合成主接线图，修改会持久化写库；若缺少驱动或建表脚本则退回内存合成数据并在信息输出提示）。
-  - 合成数据（`src/synthetic_fixture.cpp`）是「示例光伏电站」，与图形组态的合成主接线图（`arp::canvas::MockCanvasData`）同一套编号：厂站 1、间隔 1～11、设备 1～37、一个间隔一台测控装置（`UNITID` 与 `BAYID` 同号）、遥测 49 点、遥信 28 点、遥控 10 点、遥脉和遥设各 1 点，`POINTID` 与信号号同值。所以属性窗按关联点查得到厂站、间隔、设备和装置。
-  - 主接线图样例的设备、量测或编号改了，这里要一起改；`studio_sqlite` 的 `src/sample_alignment_check.cpp` 逐点核对两边的编号、行数和画面上每个关联，不一致就失败并写出第一处不同。
+- 不给 `--db-config` 时自动接入本地可写示例 SQLite 配置库（位于用户数据目录 `arp3000/sample.sqlite`，首次自动建表并写入合成数据与三张示例画面：合成主接线图、全站运行监视总览、新能源与站控监视，修改会持久化写库；若缺少驱动或建表脚本则退回内存合成数据并在信息输出提示）。
+  - 合成数据（`src/synthetic_fixture.cpp`）厂站名为「测试站」（示例光伏电站结构），与图形组态的三张示例画面（`arp::canvas::MockCanvasData`）同一套编号：厂站 1、间隔 1～11、设备 1～37、一个间隔一台测控装置（`UNITID` 与 `BAYID` 同号）、遥测 55 点（间隔设备 49 点 + 站级新能源/气象 6 点）、遥信 45 点（间隔与事故总 28 点 + 站级双网/站控 17 点）、遥控 10 点、遥脉和遥设各 1 点，量纲 11 项（`STDVALUNIT` 1～11）、标准电压等级 21 档（`STDVOLTAGETYPE` 1～21），`POINTID` 与信号号同值。所以属性窗按关联点查得到厂站、间隔、设备和装置。
+  - 示例画面的设备、量测或编号改了，这里要一起改；`studio_sqlite` 的 `src/sample_alignment_check.cpp` 逐点核对两边的编号、行数和三张画面上每个关联，不一致就失败并写出第一处不同。
   - 名称都是合成的，不对应任何现场站。
 - 身份：启动即订阅任务栏的登录共享通道（`arp::ui::SessionSubscriber`）；启动后 0.8 秒还没收到任务栏的登录就弹出登录框（取消则只读）；也可以「文件 → 登录」自己登录（接库时用 `DbUserDirectory`，合成数据时用 `StoreUserDirectory`，规则相同）。维护角色才能编辑，其余只读。
 - `--snap`：窗口不上屏，整窗存为 `<文件>`，每个打开的页另存 `<文件>-page-<序号>.png`；画面页上断路器（设备）、遥测文本框（数值量）、信号灯的属性窗、断路器名称的文字属性窗和画面属性窗另存 `<文件>-dialog-<device|analog|lamp|label|picture>.png`，属性窗的其余页签另存 `<文件>-dialog-<名字>-<页签序号>.png`。
@@ -49,7 +49,7 @@
 
 | 前缀 | 页 |
 | --- | --- |
-| `db.models` | 二次设备模板列表（导航「二次设备模板配置」）：一个模板一行，只列装置型号 `UNITMODELNAME`、装置型号id `UNITMODELID`、单元类型 `UNITTYPE`、装置厂家 `COMPANYNAME`（用户 2026-11-17），其余列在记录详情和右侧属性里；双击不能编辑的格子打开模板页 |
+| `db.models` | 二次设备模板列表（导航「二次设备模板配置」）：一个模板一行，只列装置型号 `UNITMODELNAME`、装置型号id `UNITMODELID`、单元类型 `UNITTYPE`、装置厂家 `COMPANYNAME`（用户 2026-11-17），其余列在记录详情里；双击不能编辑的格子打开模板页 |
 | `db.model:<UNITMODELID>` | 二次设备模板：模板参数、按种类分页签的只读模板点表（见下）、导出模板、从文件替换点表 |
 | `db.sys:<which>` | 系统参数表单：`system` `server` `client` `relay` `wf` `wfcomm`、`wfrun`（五防运行参数） |
 | `db.network` | 网络配置总览（`RTNODEINFO` 12 列，名称、别名、厂站、类型、IP 在表里改；右键「修改…」弹节点配置框） |
@@ -58,6 +58,7 @@
 | `seq.tickets` `seq.ticket:<id>` `seq.groups` `seq.group:<id>` | 操作票、票项、设备状态组、状态 |
 | `maint.users` `maint.connection` | 用户与权限、连接配置（库类型、主机、端口、库名、账号，测试、切换、读入和另存连接配置文件，口令只从 `ARP_DB_PASSWORD` 读）；`maint.dbmaint` 由 dbmaint 注册，导航里它下面的六项带定位键打开同一页 |
 | `picture:<PICID>` | 画面编辑（`arp_canvas_studio`） |
+| `report:<REPORTID>` `report:model:<REPORTID>` `report:builtin:<REPORTTYPE>` | 报表组态（`arp_report_studio`）：报表设计、库中模板与内置模板 |
 | `comm.node:<NODEALIAID>` `comm.port` `comm.board` `comm.host` `comm.dd` | 通讯组态（`arp_commcfg_studio`）：通讯节点页按逻辑通讯节点开（主备前置合一，只认通讯类节点），`comm.host` 是主机转发 |
 
 信息输出的对象键：`表名:主键` 定位点表的行，`表名#列名` 定位参数表单的一项，画面页用图元 id。
@@ -140,7 +141,7 @@ UTF-8 文本，导出和导入共用：
 - 后台校时设置 `SYSINFOTABLE.CHECKTIMEALIAFRONTER` 的 0 当作「不接受校时」（前置逻辑号从 1 编起），取值待现场确认。
 - **ICD、CID 导入**（核对真实文件时记下的，不编列）：
   - 装置信息、录波通道两组列里没有短地址列，这两类点的 `sAddr` 不落表（实测约 3600 个）。
-  - 不在任何数据集里的点，`VARASSOCTABLE61850.DATASETNAME`（非空）写占位的 `ds1`；GOOSE 专用数据集里的信号也是。
+  - 不在任何 MMS 数据集里的点（含仅在 GOOSE 专用数据集里的信号），模板点表里对应 `*DATASETNAME61850` 留空、不伪造占位数据集名，实例同步时也不写入 `VARASSOCTABLE61850`。
   - 只在类型模板（LNodeType）里、实例下没有 DOI 也不在数据集里的数据对象不生成点（实测每个装置几十到两千多个，
     多是 Mod/Beh 和保护定值、动作信号）：没有实例描述和短地址，NS3000 的点表也只取实例和数据集里的。
   - 定值区号（`dsSetGrpNum` 里的 `ActSGST`、`SetNo`，INS/MV）按定值归类，没有改成遥测或遥信。
