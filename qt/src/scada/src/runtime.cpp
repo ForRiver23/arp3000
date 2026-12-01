@@ -1918,6 +1918,30 @@ void ScadaRuntime::setEquips(const QVector<CfgEquip>& equips)
     }
 }
 
+void ScadaRuntime::reconfigureBay(const CfgBay& bay)
+{
+    if (bay.BAYID > 0) {
+        d_->bays.insert(bay.BAYID, bay);
+    }
+}
+
+void ScadaRuntime::removeBay(qint64 BAYID)
+{
+    d_->bays.remove(BAYID);
+}
+
+void ScadaRuntime::reconfigureEquip(const CfgEquip& equip)
+{
+    if (equip.EQUIPID > 0) {
+        d_->equips.insert(equip.EQUIPID, equip);
+    }
+}
+
+void ScadaRuntime::removeEquip(qint64 EQUIPID)
+{
+    d_->equips.remove(EQUIPID);
+}
+
 void ScadaRuntime::setSignModels(const QVector<CfgSignModel>& models)
 {
     d_->signModels.clear();

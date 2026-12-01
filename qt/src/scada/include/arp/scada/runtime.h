@@ -64,6 +64,10 @@ public:
     // 挂牌硬闭锁对本站人机、操作票与远方调度 IEC 104 遥控均强制生效，不受 WFLOCK/ISWFEXIST/NEEDWFCHECK 旁路。
     void setBays(const QVector<CfgBay>& bays);
     void setEquips(const QVector<CfgEquip>& equips);
+    void reconfigureBay(const CfgBay& bay);
+    void removeBay(qint64 BAYID);
+    void reconfigureEquip(const CfgEquip& equip);
+    void removeEquip(qint64 EQUIPID);
     void setSignModels(const QVector<CfgSignModel>& models);
     void setActiveSigns(const QVector<ActiveSign>& signs);
 

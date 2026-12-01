@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QVector>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 
@@ -323,6 +324,69 @@ bool loadTable(arp::db::Database &db, const TableSpec<Row> &spec, QList<ConfigRo
     return true;
 }
 
+/* 按主键集合分片精确装载：去重升序后按 SqlDialect::inListLimit 分批查询，供记录级增量重装使用。 */
+template <typename Row>
+bool loadTableByIds(arp::db::Database &db, const TableSpec<Row> &spec,
+                    const QVector<qint64> &rawIds, QList<ConfigRow<Row>> *out, QString *error) {
+    out->clear();
+    QVector<qint64> ids;
+    ids.reserve(rawIds.size());
+    for (int i = 0; i < rawIds.size(); ++i) {
+        if (rawIds.at(i) > 0) {
+            ids.append(rawIds.at(i));
+        }
+    }
+    if (ids.isEmpty()) {
+        return true;
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+
+    const QStringList rawColumns = spec.selectColumns();
+    QStringList quotedColumns;
+    quotedColumns.reserve(rawColumns.size());
+    for (int i = 0; i < rawColumns.size(); ++i) {
+        quotedColumns.append(arp::db::SqlDialect::quote(rawColumns.at(i)));
+    }
+    const QString table = QString::fromLatin1(spec.tableName);
+    const QString quotedTable = arp::db::SqlDialect::quote(table);
+    const QString quotedKey = arp::db::SqlDialect::quote(QString::fromLatin1(spec.keyName));
+    const QString colList = quotedColumns.join(QLatin1String(", "));
+    const ColumnNameCache names = makeColumnNames(spec);
+    const int chunkSize = qMax(1, db.dialect().inListLimit());
+
+    for (int start = 0; start < ids.size(); start += chunkSize) {
+        const int end = qMin(ids.size(), start + chunkSize);
+        QStringList marks;
+        marks.reserve(end - start);
+        QList<DbParam> params;
+        params.reserve(end - start);
+        for (int i = start; i < end; ++i) {
+            marks.append(QStringLiteral("?"));
+            params.append(DbParam::integerParam(ids.at(i)));
+        }
+        const QString sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3 IN (%4) ORDER BY %3")
+                                .arg(colList, quotedTable, quotedKey,
+                                     marks.join(QLatin1String(", ")));
+        TableDecodeSink<Row> sink(spec, names, out);
+        if (!db.queryEach(sql, params, &sink, error)) {
+            if (error != nullptr) {
+                *error = QString::fromUtf8("按主键装载 %1 失败: %2").arg(table, *error);
+            }
+            out->clear();
+            return false;
+        }
+        if (!sink.ok()) {
+            if (error != nullptr) {
+                *error = sink.error();
+            }
+            out->clear();
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool ConfigLoader::load(arp::db::Database &db, ConfigSnapshot *out, QString *error) const {
@@ -523,6 +587,51 @@ bool ConfigLoader::loadPorts(arp::db::Database &db, QList<ConfigRow<arp::acquire
 bool ConfigLoader::loadSections(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGSECTION>> *out,
                                 QString *error) const {
     return loadTable(db, cfgSectionSpec(), out, error);
+}
+
+bool ConfigLoader::loadSitesByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                  QList<ConfigRow<arp::CFGSITE>> *out, QString *error) const {
+    return loadTableByIds(db, cfgSiteSpec(), ids, out, error);
+}
+
+bool ConfigLoader::loadBaysByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                 QList<ConfigRow<arp::CFGBAY>> *out, QString *error) const {
+    return loadTableByIds(db, cfgBaySpec(), ids, out, error);
+}
+
+bool ConfigLoader::loadEquipsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                   QList<ConfigRow<arp::CFGEQUIP>> *out, QString *error) const {
+    return loadTableByIds(db, cfgEquipSpec(), ids, out, error);
+}
+
+bool ConfigLoader::loadUnitsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                  QList<ConfigRow<arp::RTUNITINFO>> *out, QString *error) const {
+    return loadTableByIds(db, rtUnitInfoSpec(), ids, out, error);
+}
+
+bool ConfigLoader::loadAnalogsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                    QList<ConfigRow<arp::RTANALOG>> *out, QString *error) const {
+    return loadTableByIds(db, rtAnalogSpec(), ids, out, error);
+}
+
+bool ConfigLoader::loadDigitalsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                     QList<ConfigRow<arp::RTDIGITAL>> *out, QString *error) const {
+    return loadTableByIds(db, rtDigitalSpec(), ids, out, error);
+}
+
+bool ConfigLoader::loadControlsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                     QList<ConfigRow<arp::RTCONTROL>> *out, QString *error) const {
+    return loadTableByIds(db, rtControlSpec(), ids, out, error);
+}
+
+bool ConfigLoader::loadPowersByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                   QList<ConfigRow<arp::RTPOWER>> *out, QString *error) const {
+    return loadTableByIds(db, rtPowerSpec(), ids, out, error);
+}
+
+bool ConfigLoader::loadSetpointsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                                      QList<ConfigRow<arp::ARPSET>> *out, QString *error) const {
+    return loadTableByIds(db, arpSetSpec(), ids, out, error);
 }
 
 } // namespace config

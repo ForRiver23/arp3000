@@ -343,91 +343,92 @@ bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QStri
     return true;
 }
 
-bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
-                               ScadaReloadReport *report, QString *error)
+bool ScadaConfigSource::loadSnapshot(arp::db::Database *db, ScadaConfigSnapshot *snapshot,
+                                     QString *error)
 {
-    if (db == nullptr || runtime == nullptr || report == nullptr) {
+    if (db == nullptr || snapshot == nullptr) {
         if (error != nullptr) {
-            *error = QStringLiteral("重装配置的参数为空");
+            *error = QStringLiteral("装载配置快照的参数为空");
         }
         return false;
     }
-    // 先把四张表逐张转换成紧凑行结构再一次性提交给运行库：任何一张表读失败时运行库保持原样。
+    ScadaConfigSnapshot out;
     const config::ConfigLoader loader;
-    QVector<RtAnalog> analogRows;
     {
         QList<config::ConfigRow<arp::RTANALOG>> rows;
         if (!loader.loadAnalogs(*db, &rows, error)) {
             return false;
         }
-        analogRows.reserve(rows.size());
+        out.analogs.reserve(rows.size());
         for (int i = 0; i < rows.size(); ++i) {
-            analogRows.append(toAnalog(rows.at(i)));
+            out.analogs.append(toAnalog(rows.at(i)));
         }
     }
-    QVector<RtDigital> digitalRows;
     {
         QList<config::ConfigRow<arp::RTDIGITAL>> rows;
         if (!loader.loadDigitals(*db, &rows, error)) {
             return false;
         }
-        digitalRows.reserve(rows.size());
+        out.digitals.reserve(rows.size());
         for (int i = 0; i < rows.size(); ++i) {
-            digitalRows.append(toDigital(rows.at(i)));
+            out.digitals.append(toDigital(rows.at(i)));
         }
     }
-    QVector<RtControl> controlRows;
     {
         QList<config::ConfigRow<arp::RTCONTROL>> rows;
         if (!loader.loadControls(*db, &rows, error)) {
             return false;
         }
-        controlRows.reserve(rows.size());
+        out.controls.reserve(rows.size());
         for (int i = 0; i < rows.size(); ++i) {
-            controlRows.append(toControl(rows.at(i)));
+            out.controls.append(toControl(rows.at(i)));
         }
     }
-    SysInfo sysInfo;
     {
         QList<config::ConfigRow<arp::SYSINFOTABLE>> rows;
         if (!loader.loadSysInfo(*db, &rows, error)) {
             return false;
         }
-        sysInfo = sysInfoOf(rows);
+        out.sysInfo = sysInfoOf(rows);
     }
-    QVector<CfgBay> bayRows;
     {
         QList<config::ConfigRow<arp::CFGBAY>> rows;
         if (!loader.loadBays(*db, &rows, error)) {
             return false;
         }
-        bayRows.reserve(rows.size());
+        out.bays.reserve(rows.size());
         for (int i = 0; i < rows.size(); ++i) {
-            bayRows.append(toBay(rows.at(i)));
+            out.bays.append(toBay(rows.at(i)));
         }
     }
-    QVector<CfgEquip> equipRows;
     {
         QList<config::ConfigRow<arp::CFGEQUIP>> rows;
         if (!loader.loadEquips(*db, &rows, error)) {
             return false;
         }
-        equipRows.reserve(rows.size());
+        out.equips.reserve(rows.size());
         for (int i = 0; i < rows.size(); ++i) {
-            equipRows.append(toEquip(rows.at(i)));
+            out.equips.append(toEquip(rows.at(i)));
         }
     }
-    QVector<CfgSignModel> signModels;
-    QVector<ActiveSign> activeSigns;
-    if (!loadSignData(db, &signModels, &activeSigns, error)) {
+    if (!loadSignData(db, &out.signModels, &out.activeSigns, error)) {
         return false;
     }
+    *snapshot = out;
+    return true;
+}
 
+void ScadaConfigSource::applySnapshot(const ScadaConfigSnapshot &snapshot, ScadaRuntime *runtime,
+                                      ScadaReloadReport *report)
+{
+    if (runtime == nullptr || report == nullptr) {
+        return;
+    }
     *report = ScadaReloadReport();
     QSet<qint64> analogs;
-    analogs.reserve(analogRows.size());
-    for (int i = 0; i < analogRows.size(); ++i) {
-        const RtAnalog &row = analogRows.at(i);
+    analogs.reserve(snapshot.analogs.size());
+    for (int i = 0; i < snapshot.analogs.size(); ++i) {
+        const RtAnalog &row = snapshot.analogs.at(i);
         if (!runtime->hasAnalog(row.YCSIGNALID)) {
             report->addedAnalogs.append(row.YCSIGNALID);
         }
@@ -435,9 +436,9 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
         analogs.insert(row.YCSIGNALID);
     }
     QSet<qint64> digitals;
-    digitals.reserve(digitalRows.size());
-    for (int i = 0; i < digitalRows.size(); ++i) {
-        const RtDigital &row = digitalRows.at(i);
+    digitals.reserve(snapshot.digitals.size());
+    for (int i = 0; i < snapshot.digitals.size(); ++i) {
+        const RtDigital &row = snapshot.digitals.at(i);
         if (!runtime->hasDigital(row.YXSIGNALID)) {
             report->addedDigitals.append(row.YXSIGNALID);
         }
@@ -445,9 +446,9 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
         digitals.insert(row.YXSIGNALID);
     }
     QSet<qint64> controls;
-    controls.reserve(controlRows.size());
-    for (int i = 0; i < controlRows.size(); ++i) {
-        const RtControl &row = controlRows.at(i);
+    controls.reserve(snapshot.controls.size());
+    for (int i = 0; i < snapshot.controls.size(); ++i) {
+        const RtControl &row = snapshot.controls.at(i);
         runtime->reconfigureControl(row);
         controls.insert(row.CTRLSIGNALID);
     }
@@ -469,11 +470,257 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
             report->removedControls += 1;
         }
     }
-    runtime->setSysInfo(sysInfo);
-    runtime->setBays(bayRows);
-    runtime->setEquips(equipRows);
-    runtime->setSignModels(signModels);
-    runtime->setActiveSigns(activeSigns);
+    runtime->setSysInfo(snapshot.sysInfo);
+    runtime->setBays(snapshot.bays);
+    runtime->setEquips(snapshot.equips);
+    runtime->setSignModels(snapshot.signModels);
+    runtime->setActiveSigns(snapshot.activeSigns);
+}
+
+bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
+                               ScadaReloadReport *report, QString *error)
+{
+    if (db == nullptr || runtime == nullptr || report == nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("重装配置的参数为空");
+        }
+        return false;
+    }
+    ScadaConfigSnapshot snapshot;
+    if (!loadSnapshot(db, &snapshot, error)) {
+        return false;
+    }
+    applySnapshot(snapshot, runtime, report);
+    return true;
+}
+
+bool ScadaConfigSource::canApplyIncremental(const QVector<operate::ConfigChangeRecord> &records)
+{
+    if (records.isEmpty()) {
+        return false;
+    }
+    const QStringList known = tables();
+    for (int i = 0; i < records.size(); ++i) {
+        const operate::ConfigChangeRecord &rec = records.at(i);
+        if (rec.recordId <= 0 || !known.contains(rec.tableName)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ScadaConfigSource::applyIncremental(arp::db::Database *db,
+                                         const QVector<operate::ConfigChangeRecord> &records,
+                                         ScadaRuntime *runtime, ScadaReloadReport *report,
+                                         bool *wfHintsChanged, QString *error)
+{
+    if (db == nullptr || runtime == nullptr || report == nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("增量重装配置的参数为空");
+        }
+        return false;
+    }
+    if (wfHintsChanged != nullptr) {
+        *wfHintsChanged = false;
+    }
+
+    QVector<qint64> analogIds;
+    QVector<qint64> digitalIds;
+    QVector<qint64> controlIds;
+    QVector<qint64> bayIds;
+    QVector<qint64> equipIds;
+    bool reloadSysInfo = false;
+    bool reloadSigns = false;
+    bool reloadWfHints = false;
+
+    for (int i = 0; i < records.size(); ++i) {
+        const operate::ConfigChangeRecord &rec = records.at(i);
+        if (rec.tableName == QLatin1String("RTANALOG")) {
+            analogIds.append(rec.recordId);
+        } else if (rec.tableName == QLatin1String("RTDIGITAL")) {
+            digitalIds.append(rec.recordId);
+        } else if (rec.tableName == QLatin1String("RTCONTROL")) {
+            controlIds.append(rec.recordId);
+        } else if (rec.tableName == QLatin1String("CFGBAY")) {
+            bayIds.append(rec.recordId);
+        } else if (rec.tableName == QLatin1String("CFGEQUIP")) {
+            equipIds.append(rec.recordId);
+        } else if (rec.tableName == QLatin1String("SYSINFOTABLE")) {
+            reloadSysInfo = true;
+        } else if (rec.tableName == QLatin1String("CFGSIGNMODEL")
+                   || rec.tableName == QLatin1String("HISSIGNDATA")) {
+            reloadSigns = true;
+        } else if (rec.tableName == QLatin1String("CFGWFRULE")
+                   || rec.tableName == QLatin1String("CFGWFRULEWARNINGTYPE")) {
+            reloadWfHints = true;
+        }
+    }
+
+    // 先把受影响主键全部读完再一次性应用，任一步读库失败时运行库保持原样。
+    const config::ConfigLoader loader;
+    QVector<RtAnalog> analogRows;
+    if (!analogIds.isEmpty()) {
+        QList<config::ConfigRow<arp::RTANALOG>> rows;
+        if (!loader.loadAnalogsByIds(*db, analogIds, &rows, error)) {
+            return false;
+        }
+        analogRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            analogRows.append(toAnalog(rows.at(i)));
+        }
+    }
+    QVector<RtDigital> digitalRows;
+    if (!digitalIds.isEmpty()) {
+        QList<config::ConfigRow<arp::RTDIGITAL>> rows;
+        if (!loader.loadDigitalsByIds(*db, digitalIds, &rows, error)) {
+            return false;
+        }
+        digitalRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            digitalRows.append(toDigital(rows.at(i)));
+        }
+    }
+    QVector<RtControl> controlRows;
+    if (!controlIds.isEmpty()) {
+        QList<config::ConfigRow<arp::RTCONTROL>> rows;
+        if (!loader.loadControlsByIds(*db, controlIds, &rows, error)) {
+            return false;
+        }
+        controlRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            controlRows.append(toControl(rows.at(i)));
+        }
+    }
+    QVector<CfgBay> bayRows;
+    if (!bayIds.isEmpty()) {
+        QList<config::ConfigRow<arp::CFGBAY>> rows;
+        if (!loader.loadBaysByIds(*db, bayIds, &rows, error)) {
+            return false;
+        }
+        bayRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            bayRows.append(toBay(rows.at(i)));
+        }
+    }
+    QVector<CfgEquip> equipRows;
+    if (!equipIds.isEmpty()) {
+        QList<config::ConfigRow<arp::CFGEQUIP>> rows;
+        if (!loader.loadEquipsByIds(*db, equipIds, &rows, error)) {
+            return false;
+        }
+        equipRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            equipRows.append(toEquip(rows.at(i)));
+        }
+    }
+    SysInfo sysInfo;
+    if (reloadSysInfo) {
+        QList<config::ConfigRow<arp::SYSINFOTABLE>> rows;
+        if (!loader.loadSysInfo(*db, &rows, error)) {
+            return false;
+        }
+        sysInfo = sysInfoOf(rows);
+    }
+    QVector<CfgSignModel> signModels;
+    QVector<ActiveSign> activeSigns;
+    if (reloadSigns && !loadSignData(db, &signModels, &activeSigns, error)) {
+        return false;
+    }
+
+    // 所有查询均已成功，原地提交变更到运行库。
+    *report = ScadaReloadReport();
+    if (!analogIds.isEmpty()) {
+        QSet<qint64> found;
+        for (int i = 0; i < analogRows.size(); ++i) {
+            const RtAnalog &row = analogRows.at(i);
+            if (!runtime->hasAnalog(row.YCSIGNALID)) {
+                report->addedAnalogs.append(row.YCSIGNALID);
+            }
+            runtime->reconfigureAnalog(row);
+            report->modifiedAnalogs.append(row.YCSIGNALID);
+            found.insert(row.YCSIGNALID);
+        }
+        QSet<qint64> visited;
+        for (int i = 0; i < analogIds.size(); ++i) {
+            const qint64 id = analogIds.at(i);
+            if (!found.contains(id) && !visited.contains(id) && runtime->hasAnalog(id)) {
+                runtime->removeAnalog(id);
+                report->removedAnalogs += 1;
+            }
+            visited.insert(id);
+        }
+    }
+    if (!digitalIds.isEmpty()) {
+        QSet<qint64> found;
+        for (int i = 0; i < digitalRows.size(); ++i) {
+            const RtDigital &row = digitalRows.at(i);
+            if (!runtime->hasDigital(row.YXSIGNALID)) {
+                report->addedDigitals.append(row.YXSIGNALID);
+            }
+            runtime->reconfigureDigital(row);
+            found.insert(row.YXSIGNALID);
+        }
+        QSet<qint64> visited;
+        for (int i = 0; i < digitalIds.size(); ++i) {
+            const qint64 id = digitalIds.at(i);
+            if (!found.contains(id) && !visited.contains(id) && runtime->hasDigital(id)) {
+                runtime->removeDigital(id);
+                report->removedDigitals += 1;
+            }
+            visited.insert(id);
+        }
+    }
+    if (!controlIds.isEmpty()) {
+        QSet<qint64> found;
+        for (int i = 0; i < controlRows.size(); ++i) {
+            const RtControl &row = controlRows.at(i);
+            runtime->reconfigureControl(row);
+            found.insert(row.CTRLSIGNALID);
+        }
+        QSet<qint64> visited;
+        for (int i = 0; i < controlIds.size(); ++i) {
+            const qint64 id = controlIds.at(i);
+            if (!found.contains(id) && !visited.contains(id) && runtime->hasControl(id)) {
+                runtime->removeControl(id);
+                report->removedControls += 1;
+            }
+            visited.insert(id);
+        }
+    }
+    if (!bayIds.isEmpty()) {
+        QSet<qint64> found;
+        for (int i = 0; i < bayRows.size(); ++i) {
+            runtime->reconfigureBay(bayRows.at(i));
+            found.insert(bayRows.at(i).BAYID);
+        }
+        for (int i = 0; i < bayIds.size(); ++i) {
+            if (!found.contains(bayIds.at(i))) {
+                runtime->removeBay(bayIds.at(i));
+            }
+        }
+    }
+    if (!equipIds.isEmpty()) {
+        QSet<qint64> found;
+        for (int i = 0; i < equipRows.size(); ++i) {
+            runtime->reconfigureEquip(equipRows.at(i));
+            found.insert(equipRows.at(i).EQUIPID);
+        }
+        for (int i = 0; i < equipIds.size(); ++i) {
+            if (!found.contains(equipIds.at(i))) {
+                runtime->removeEquip(equipIds.at(i));
+            }
+        }
+    }
+    if (reloadSysInfo) {
+        runtime->setSysInfo(sysInfo);
+    }
+    if (reloadSigns) {
+        runtime->setSignModels(signModels);
+        runtime->setActiveSigns(activeSigns);
+    }
+    if (wfHintsChanged != nullptr) {
+        *wfHintsChanged = reloadWfHints;
+    }
     return true;
 }
 

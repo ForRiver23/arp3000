@@ -32,6 +32,7 @@ public:
 
     // 启动时装五防配置（arp_wf 的 WfConfigLoader）。装不上返回假，之后 hintFor 一律返回空串。
     bool load(arp::db::Database *db, QString *error);
+    void swap(WfRuleHint *other);
     QString hintFor(qint64 ruleId, const rtdb::RtdbMng *realtime);
 
 private:

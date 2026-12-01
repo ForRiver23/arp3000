@@ -1483,8 +1483,9 @@ void scenarioReload(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
     expectTrue(written, "reload: configuration change committed with a version");
 
     QByteArray output;
-    expectTrue(waitForToken(scada, QByteArrayLiteral("configuration reloaded"), &output, kWaitMs),
-               "reload: scada reloaded the configuration");
+    expectTrue(waitForToken(scada, QByteArrayLiteral("configuration reloaded incrementally"),
+                            &output, kWaitMs),
+               "reload: scada incrementally reloaded the configuration");
     expectTrue(output.contains("analog +1 -0"), "reload: the new analog point was added");
     expectTrue(waitUntil([&]() {
         AnalogValue now{0, 0.0, 0, 0, 0};
@@ -1509,6 +1510,30 @@ void scenarioReload(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
         return countOf(verifier, QStringLiteral("HTCOSLOG"),
                        QStringLiteral("YXID = %1").arg(yxId)) > cosBefore;
     }, kWaitMs), "reload: the change after the reload is recorded (yx state was kept)");
+
+    // 第二段：删掉新加点且 RTMODIFYONLINE 记 RECORDID=0，验证后台全量重装线程 + 主线程原子切换。
+    const qint64 fullVersion = version + 1;
+    const QStringList fullSql = QStringList()
+        << QStringLiteral("DELETE FROM RTANALOG WHERE YCSIGNALID = %1").arg(newPoint)
+        << QStringLiteral("INSERT INTO CFGMODIFYINDEXLOG (ID, INDEXID, MODIFYTIME, SAVEHISTORY, "
+                          "MODIFYUSER, SAVEUSER, INDEXTYPE) VALUES (%1, %1, "
+                          "'2026-11-17 09:05:00', 1, 'check', 'check', 1)")
+               .arg(fullVersion)
+        << QStringLiteral("INSERT INTO RTMODIFYONLINE (ID, TABLETYPE, TABLENAME, RECORDID, "
+                          "MODIFYTIME, UPDATEDBVERSION, MODIFYTYPE, DBTYPE) VALUES (%1, 0, "
+                          "'RTANALOG', 0, '2026-11-17 09:05:00', %2, 3, 0)")
+               .arg(fullVersion * 10)
+               .arg(fullVersion);
+    bool fullWritten = true;
+    for (const QString &statement : fullSql) {
+        fullWritten = fullWritten && verifier->exec(statement, &error);
+    }
+    expectTrue(fullWritten, "reload: full background reload version committed");
+    QByteArray bgOutput;
+    expectTrue(waitForToken(scada, QByteArrayLiteral("configuration reloaded ("), &bgOutput, kWaitMs),
+               "reload: scada completed background full reload");
+    expectTrue(bgOutput.contains("analog +0 -1"),
+               "reload: background full reload removed the deleted analog point");
 }
 
 // P1-1 回归：遥信/遥测队列溢出后只写断面兜底并递增 overflowGen，scada 必须逐点比对并补生 COS/未确认/越限。

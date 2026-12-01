@@ -241,8 +241,42 @@ void checkConfigWatch(arp::db::Database &db)
     arp::operate::ConfigWatch site(QStringList() << QStringLiteral("CFGSITE"));
     site.markLoaded(1, 0);
     expect(site.needsReload(2, 3, &db, &why, &error)
-               && site.lastChangedTables() == QStringList() << QStringLiteral("CFGSITE"),
-           QStringLiteral("从版本 0 起改了用到的表要重装，并给出改了哪些表"));
+               && site.lastChangedTables() == QStringList() << QStringLiteral("CFGSITE")
+               && site.canIncrementalReload() && site.lastChangedRecords().size() == 2
+               && site.lastChangedRecords().at(0).recordId == 1
+               && site.lastChangedRecords().at(0).modifyType == arp::operate::OnlineModifyInsert
+               && site.lastChangedRecords().at(1).modifyType == arp::operate::OnlineModifyUpdate,
+           QStringLiteral("从版本 0 起改了用到的表应给出记录级增量明细"));
+
+    // 溢出截断：maxRecords 设为 1 时 readChangedRecords 应置 overflowed=true 且只返回 1 条。
+    QVector<arp::operate::ConfigChangeRecord> partial;
+    bool overflowed = false;
+    expect(arp::operate::readChangedRecords(&db, 0, 3, 1, &partial, &overflowed, &error)
+               && overflowed && partial.size() == 1,
+           QStringLiteral("readChangedRecords 超过上限应标记 overflowed 并截断"));
+
+    // 含 RECORDID=0 的整表级记录：canIncrementalReload 必须回退为 false，lastChangedTables 仍准确。
+    expect(db.exec(QStringLiteral("INSERT INTO \"CFGMODIFYINDEXLOG\" (\"ID\", \"INDEXID\", "
+                                  "\"MODIFYTIME\", \"SAVEHISTORY\", \"MODIFYUSER\", \"SAVEUSER\", "
+                                  "\"INDEXTYPE\") VALUES (99, 99, '2026-12-01 10:00:00', 1, "
+                                  "'测试维护', '测试维护', 2)"),
+                   &error)
+               && db.exec(QStringLiteral("INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", "
+                                         "\"TABLENAME\", \"RECORDID\", \"MODIFYTIME\", "
+                                         "\"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") VALUES "
+                                         "(99, 1, 'CFGSITE', 0, '2026-12-01 10:00:00', 99, 2, 0)"),
+                          &error),
+           QStringLiteral("写入无主键记录失败：") + error);
+    arp::operate::ConfigWatch wholeTable(QStringList() << QStringLiteral("CFGSITE"));
+    wholeTable.markLoaded(1, 3);
+    expect(wholeTable.needsReload(2, 99, &db, &why, &error)
+               && wholeTable.lastChangedTables() == QStringList() << QStringLiteral("CFGSITE")
+               && !wholeTable.canIncrementalReload() && wholeTable.lastChangedRecords().isEmpty(),
+           QStringLiteral("RECORDID=0 时应回退全量重装"));
+    expect(db.exec(QStringLiteral("DELETE FROM \"RTMODIFYONLINE\" WHERE \"ID\" = 99"), &error)
+               && db.exec(QStringLiteral("DELETE FROM \"CFGMODIFYINDEXLOG\" WHERE \"ID\" = 99"),
+                          &error),
+           QStringLiteral("清理测试记录失败：") + error);
 }
 
 // 五张表各列的填法。

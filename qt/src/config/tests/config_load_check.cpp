@@ -891,6 +891,33 @@ bool checkIec61850Tables(const ConfigSnapshot &s, QString *error) {
                       "SOEASSOC STVALLEVEL", error);
 }
 
+/* 记录级按主键精确装载：去重、忽略非正与不存在主键、空集合直接返回空。 */
+bool checkLoadByIds(arp::db::Database &db, QString *error) {
+    ConfigLoader loader;
+    QList<ConfigRow<arp::RTANALOG>> analogs;
+    const QVector<qint64> queryIds = QVector<qint64>() << 3 << 1 << 3 << 0 << -5 << 999999;
+    if (!loader.loadAnalogsByIds(db, queryIds, &analogs, error)) {
+        return false;
+    }
+    if (!expectTrue(analogs.size() == 2 && analogs.at(0).row.YCSIGNALID == 1
+                        && analogs.at(1).row.YCSIGNALID == 3,
+                    "loadAnalogsByIds 去重按主键升序返回命中的行", error)) {
+        return false;
+    }
+    QList<ConfigRow<arp::RTDIGITAL>> emptyDigitals;
+    if (!loader.loadDigitalsByIds(db, QVector<qint64>(), &emptyDigitals, error)
+        || !expectTrue(emptyDigitals.isEmpty(), "空主键集合返回空列表", error)) {
+        return false;
+    }
+    QList<ConfigRow<arp::CFGSITE>> sites;
+    if (!loader.loadSitesByIds(db, QVector<qint64>() << 1, &sites, error)
+        || !expectTrue(sites.size() == 1 && sites.at(0).row.SITEID == 1,
+                       "loadSitesByIds 命中厂站 1", error)) {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
@@ -943,6 +970,7 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
         || !checkSetpointTypeError(db, &error)
         || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)
         || !checkDecisionColumns(db, &error) || !checkCalculationsAndUnits(db, snapshot, &error)
+        || !checkLoadByIds(db, &error)
         || !checkSemicolonScript(db, QDir(tempDir.path()).filePath(QStringLiteral("semicolon.sql")), &error)) {
         return fail(error);
     }

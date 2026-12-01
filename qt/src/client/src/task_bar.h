@@ -155,6 +155,10 @@ public:
      * 只改了点名等时不重载画面、只换名称和绑定；开着的实时数据窗口重读点表。重装了返回 true。
      * attachPictures 之后由定时器调用，自检也直接调。 */
     bool pollConfiguration();
+    /* 定时器触发的异步重装入口：小批记录走毫秒级增量修补，大批量/画面全量交后台线程读库后回 GUI 原子切换。 */
+    bool pollConfigurationAsync();
+    /* 后台配置重装线程是否正在运行（自检用）。 */
+    bool isConfigReloading() const;
     /* 运行中重装过几次（自检用）。 */
     int configReloads() const;
     /* 重装时实时数据窗口、调试对点窗口藏着，点表目录还没重读、等打开时再读（自检用）。 */
@@ -265,6 +269,7 @@ private slots:
     void onMuteToggled(bool muted);
     void onAlarmFlash();
     void onConfigPoll();
+    void onAsyncConfigReloadFinished();
 
 private:
     /* 模拟预演态下拦住遥控、挂牌、摘牌入口：返回真时已在消息栏写明原因。 */
@@ -283,6 +288,10 @@ private:
     void markConfigLoaded();
     /* 重读运行目录、画面清单；pictures 为真时连当前画面一起重载。 */
     void reloadConfiguration(bool pictures);
+    void applyReloadedConfiguration(const QList<arp::canvas::PictureEntry> &entries,
+                                    const arp::canvas::RuntimeCatalog &catalog, bool pictures);
+    bool tryIncrementalReload(const QStringList &changedTables);
+    void stopAsyncConfigReload();
     /* 图元关联的遥控、设备（主接线图右键的遥控、开票用）。 */
     qint64 controlOfElement(const QString &elementId, qint64 *yxId) const;
     qint64 equipOfElement(const QString &elementId) const;
@@ -408,6 +417,8 @@ private:
      * 内存表，大库要读好一阵），记下来，下次打开窗口时再读。 */
     bool m_realtimeStale;
     bool m_pointCheckStale;
+    struct AsyncConfigReload;
+    std::unique_ptr<AsyncConfigReload> m_asyncConfigReload;
 };
 
 } // namespace client

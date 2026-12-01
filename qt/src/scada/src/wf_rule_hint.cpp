@@ -33,6 +33,15 @@ bool WfRuleHint::load(arp::db::Database *db, QString *error)
     return true;
 }
 
+void WfRuleHint::swap(WfRuleHint *other)
+{
+    if (other == nullptr) {
+        return;
+    }
+    m_config.swap(other->m_config);
+    m_evaluator.swap(other->m_evaluator);
+}
+
 QString WfRuleHint::hintFor(qint64 ruleId, const rtdb::RtdbMng *realtime)
 {
     if (!m_config || !m_evaluator || ruleId == 0) {

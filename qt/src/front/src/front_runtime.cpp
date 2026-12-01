@@ -23,6 +23,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
 #include <QtCore/QStringList>
+#include <QtCore/QThread>
 #include <QtCore/QTimer>
 
 namespace arp {
@@ -40,7 +41,92 @@ bool roleShouldActivate(int role)
     return role != rtdb::NodeRoleStandby;
 }
 
+bool isWfOnlyChange(const QStringList& changedTables, const QStringList& wfTables)
+{
+    if (changedTables.isEmpty() || wfTables.isEmpty()) {
+        return false;
+    }
+    for (int i = 0; i < changedTables.size(); ++i) {
+        if (!wfTables.contains(changedTables.at(i), Qt::CaseInsensitive)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 后台线程预装端口、调度通道及五防配置，完成后回主线程原子切换，避免读库阻塞网络/串口事件循环。
+class FrontReloadThread : public QThread {
+public:
+    FrontReloadThread(const PortConfigSource* source, bool wfOnly, bool hasExistingWf,
+                      quint32 generation, qint64 version, const QString& why)
+        : m_source(source),
+          m_wfOnly(wfOnly),
+          m_hasExistingWf(hasExistingWf),
+          m_generation(generation),
+          m_version(version),
+          m_why(why),
+          m_ok(false),
+          m_wfLoaded(false),
+          m_wfOk(false)
+    {
+    }
+
+    bool wfOnly() const { return m_wfOnly; }
+    quint32 generation() const { return m_generation; }
+    qint64 version() const { return m_version; }
+    const QString& why() const { return m_why; }
+    bool ok() const { return m_ok; }
+    const QString& error() const { return m_error; }
+    const QVector<PortConfig>& ports() const { return m_ports; }
+    const QVector<PortConfig>& forwards() const { return m_forwards; }
+    bool wfLoaded() const { return m_wfLoaded; }
+    bool wfOk() const { return m_wfOk; }
+    const wf::WfTables& wfTables() const { return m_wfTables; }
+    const QString& wfError() const { return m_wfError; }
+
+protected:
+    void run() override
+    {
+        if (m_source == nullptr) {
+            m_error = QStringLiteral("端口配置来源为空");
+            m_ok = false;
+            return;
+        }
+        if (m_wfOnly) {
+            m_wfLoaded = true;
+            m_wfOk = m_source->loadWfTables(&m_wfTables, &m_wfError);
+            m_ok = true;
+            return;
+        }
+        m_ok = m_source->loadChannels(&m_ports, &m_forwards, &m_error);
+        if (m_ok && (!m_forwards.isEmpty() || m_hasExistingWf)) {
+            m_wfLoaded = true;
+            m_wfOk = m_source->loadWfTables(&m_wfTables, &m_wfError);
+        }
+    }
+
+private:
+    const PortConfigSource* m_source;
+    bool m_wfOnly;
+    bool m_hasExistingWf;
+    quint32 m_generation;
+    qint64 m_version;
+    QString m_why;
+    bool m_ok;
+    QString m_error;
+    QVector<PortConfig> m_ports;
+    QVector<PortConfig> m_forwards;
+    bool m_wfLoaded;
+    bool m_wfOk;
+    wf::WfTables m_wfTables;
+    QString m_wfError;
+};
+
 }  // namespace
+
+struct FrontRuntime::AsyncReloadState {
+    std::unique_ptr<FrontReloadThread> worker;
+};
 
 FrontRuntime::FrontRuntime(QObject* parent)
     : QObject(parent),
@@ -56,7 +142,8 @@ FrontRuntime::FrontRuntime(QObject* parent)
       m_active(false),
       m_started(false),
       m_source(nullptr),
-      m_reloads(0)
+      m_reloads(0),
+      m_asyncReload(new AsyncReloadState())
 {
     m_beat->setInterval(kBeatMs);
     connect(m_beat, SIGNAL(timeout()), this, SLOT(onBeat()));
@@ -66,6 +153,7 @@ FrontRuntime::FrontRuntime(QObject* parent)
 
 FrontRuntime::~FrontRuntime()
 {
+    stopAsyncReload();
     delete m_sink;
     m_sink = nullptr;
 }
@@ -161,7 +249,7 @@ void FrontRuntime::onBeat()
         }
         rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
     }
-    pollConfiguration();
+    pollConfigurationAsync();
 }
 
 void FrontRuntime::onRoleTick()
@@ -287,11 +375,23 @@ void FrontRuntime::loadWf(const QVector<PortConfig>& forwards)
     if (forwards.isEmpty() && m_wf == nullptr) {
         return;
     }
-    std::unique_ptr<DispatchWf> wf(new DispatchWf(&rtdb::RtdbMng::instance()));
-    wf->setDatabaseIni(m_source->databaseIniPath());
     wf::WfTables tables;
     QString wfError;
-    if (m_source->loadWfTables(&tables, &wfError)) {
+    const bool ok = m_source->loadWfTables(&tables, &wfError);
+    applyWfTables(forwards, tables, ok, wfError);
+}
+
+void FrontRuntime::applyWfTables(const QVector<PortConfig>& forwards, const wf::WfTables& tables,
+                                 bool ok, const QString& wfError)
+{
+    if (forwards.isEmpty() && m_wf == nullptr) {
+        return;
+    }
+    std::unique_ptr<DispatchWf> wf(new DispatchWf(&rtdb::RtdbMng::instance()));
+    if (m_source != nullptr) {
+        wf->setDatabaseIni(m_source->databaseIniPath());
+    }
+    if (ok) {
         wf->load(tables);
         logInfo(wf->summary());
     } else {
@@ -393,13 +493,7 @@ bool FrontRuntime::pollConfiguration()
     // 若本次仅改动了五防/挂牌表（如 HISSIGNDATA），只做轻量五防重载，绝不重读全量 29 张点表卡死前置主循环。
     const QStringList changedTables = m_watch->lastChangedTables();
     const QStringList wfTables = m_source != nullptr ? m_source->wfOnlyTables() : QStringList();
-    bool wfOnly = !changedTables.isEmpty() && !wfTables.isEmpty();
-    for (int i = 0; wfOnly && i < changedTables.size(); ++i) {
-        if (!wfTables.contains(changedTables.at(i), Qt::CaseInsensitive)) {
-            wfOnly = false;
-        }
-    }
-    if (wfOnly) {
+    if (isWfOnlyChange(changedTables, wfTables)) {
         if (m_active) {
             loadWf(m_forwardConfigs);
         }
@@ -417,6 +511,121 @@ bool FrontRuntime::pollConfiguration()
     m_watch->reloaded(stamp.generation, stamp.version);
     logInfo(QStringLiteral("按新配置重装（%1）：%2").arg(why).arg(summary));
     return true;
+}
+
+bool FrontRuntime::isConfigReloading() const
+{
+    return m_asyncReload && m_asyncReload->worker != nullptr;
+}
+
+void FrontRuntime::stopAsyncReload()
+{
+    if (m_asyncReload && m_asyncReload->worker != nullptr) {
+        disconnect(m_asyncReload->worker.get(), SIGNAL(finished()), this,
+                   SLOT(onAsyncReloadFinished()));
+        m_asyncReload->worker->wait();
+        m_asyncReload->worker.reset();
+    }
+}
+
+bool FrontRuntime::pollConfigurationAsync()
+{
+    if (m_watch == nullptr || !m_started || m_source == nullptr) {
+        return false;
+    }
+    if (isConfigReloading()) {
+        return false;
+    }
+    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+    if (!m_watch->changed(stamp.generation)) {
+        return false;
+    }
+    QString why;
+    QString error;
+    if (!m_watch->needsReload(stamp.generation, stamp.version, m_watchDb.get(), &why, &error)) {
+        if (!error.isEmpty()) {
+            logError(QStringLiteral("配置版本变了，查不到改了哪些表：%1").arg(error));
+        }
+        return false;
+    }
+    const bool wfOnly =
+        isWfOnlyChange(m_watch->lastChangedTables(), m_source->wfOnlyTables());
+    if (m_source->databaseIniPath().isEmpty()) {
+        // 非数据库配置源（测试内存源）：直接同步应用。
+        return pollConfiguration();
+    }
+    if (wfOnly && !m_active) {
+        // 备机待命且仅改五防表：不启后台读库，直接推进版本。
+        ++m_reloads;
+        m_watch->reloaded(stamp.generation, stamp.version);
+        logInfo(QStringLiteral("备机待命跳过仅五防重载（%1），升主后按最新配置激活").arg(why));
+        return true;
+    }
+    std::unique_ptr<FrontReloadThread> worker(new FrontReloadThread(
+        m_source, wfOnly, m_wf != nullptr, stamp.generation, stamp.version, why));
+    connect(worker.get(), SIGNAL(finished()), this, SLOT(onAsyncReloadFinished()),
+            Qt::QueuedConnection);
+    m_asyncReload->worker = std::move(worker);
+    m_asyncReload->worker->start();
+    return true;
+}
+
+void FrontRuntime::onAsyncReloadFinished()
+{
+    if (!m_asyncReload || m_asyncReload->worker == nullptr) {
+        return;
+    }
+    std::unique_ptr<FrontReloadThread> worker = std::move(m_asyncReload->worker);
+    worker->wait();
+    if (!m_started || m_watch == nullptr) {
+        return;
+    }
+    if (!worker->ok()) {
+        logError(QStringLiteral("后台按新配置重装失败（%1），端口照旧运行：%2")
+                     .arg(worker->why())
+                     .arg(worker->error()));
+        m_watch->reloaded(worker->generation(), worker->version());
+    } else if (worker->wfOnly()) {
+        if (m_active && worker->wfLoaded()) {
+            applyWfTables(m_forwardConfigs, worker->wfTables(), worker->wfOk(), worker->wfError());
+        }
+        ++m_reloads;
+        m_watch->reloaded(worker->generation(), worker->version());
+        logInfo(QStringLiteral("后台按新配置仅重载五防（%1），采集与转发通道照常运行")
+                    .arg(worker->why()));
+    } else {
+        if (!m_active) {
+            m_ports = worker->ports();
+            m_forwardConfigs = worker->forwards();
+            ++m_reloads;
+            m_watch->reloaded(worker->generation(), worker->version());
+            logInfo(QStringLiteral("备机待命后台缓存最新配置（%1，采集端口 %2，调度通道 %3）")
+                        .arg(worker->why())
+                        .arg(m_ports.size())
+                        .arg(m_forwardConfigs.size()));
+        } else {
+            const QString portText = reloadPorts(worker->ports());
+            if (worker->wfLoaded()) {
+                applyWfTables(worker->forwards(), worker->wfTables(), worker->wfOk(),
+                              worker->wfError());
+            } else {
+                loadWf(worker->forwards());
+            }
+            const QString forwardText = reloadForwards(worker->forwards());
+            const QString summary =
+                forwardText.isEmpty() ? portText : portText + QStringLiteral("；") + forwardText;
+            ++m_reloads;
+            m_watch->reloaded(worker->generation(), worker->version());
+            logInfo(QStringLiteral("后台按新配置重装完成（%1）：%2")
+                        .arg(worker->why())
+                        .arg(summary));
+        }
+    }
+    // 后台装载期间若有更新的配置版本到达，立即合并启动下一轮后台重装。
+    const rtdb::ConfigStamp latest = rtdb::RtdbMng::instance().configStamp();
+    if (m_watch->changed(latest.generation)) {
+        pollConfigurationAsync();
+    }
 }
 
 bool FrontRuntime::reload(QString* summary, QString* error)
@@ -520,9 +729,10 @@ QString FrontRuntime::reloadForwards(const QVector<PortConfig>& forwards)
 
 void FrontRuntime::stop()
 {
-    // 先停心跳和角色轮询：各端口停下时把点置无效，人机随后也看到心跳停了。
+    // 先停心跳、角色轮询和后台重装线程：各端口停下时把点置无效，人机随后也看到心跳停了。
     m_roleTimer->stop();
     m_beat->stop();
+    stopAsyncReload();
     m_started = false;
     m_active = false;
     if (m_dispatcher != nullptr) {

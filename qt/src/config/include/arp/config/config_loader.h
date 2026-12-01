@@ -6,6 +6,7 @@
 
 #include <QList>
 #include <QString>
+#include <QVector>
 
 namespace arp {
 
@@ -92,6 +93,26 @@ public:
     /* 量纲（STDVALUNIT），按 VALUNITID 升序。不在 load() 里。 */
     bool loadValueUnits(arp::db::Database &db, QList<ConfigRow<arp::STDVALUNIT>> *out,
                         QString *error) const;
+
+    /* 按主键集合精确装载（记录级增量重装用，自动按 SqlDialect::inListLimit 分片，按主键升序）。 */
+    bool loadSitesByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                        QList<ConfigRow<arp::CFGSITE>> *out, QString *error) const;
+    bool loadBaysByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                       QList<ConfigRow<arp::CFGBAY>> *out, QString *error) const;
+    bool loadEquipsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                         QList<ConfigRow<arp::CFGEQUIP>> *out, QString *error) const;
+    bool loadUnitsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                        QList<ConfigRow<arp::RTUNITINFO>> *out, QString *error) const;
+    bool loadAnalogsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                          QList<ConfigRow<arp::RTANALOG>> *out, QString *error) const;
+    bool loadDigitalsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                           QList<ConfigRow<arp::RTDIGITAL>> *out, QString *error) const;
+    bool loadControlsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                           QList<ConfigRow<arp::RTCONTROL>> *out, QString *error) const;
+    bool loadPowersByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                         QList<ConfigRow<arp::RTPOWER>> *out, QString *error) const;
+    bool loadSetpointsByIds(arp::db::Database &db, const QVector<qint64> &ids,
+                            QList<ConfigRow<arp::ARPSET>> *out, QString *error) const;
 };
 
 } // namespace config

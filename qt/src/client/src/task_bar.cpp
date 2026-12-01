@@ -63,6 +63,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QThread>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -296,7 +297,73 @@ bool sceneUsesPoint(const arp::canvas::CanvasSceneData &scene,
     return !probe.elementsOfPoint(digital, id).isEmpty();
 }
 
+arp::db::DatabaseConfig databaseConfigOf(const arp::db::Database &db)
+{
+    arp::db::DatabaseConfig config;
+    config.driver = db.driver();
+    config.library = db.libraryPath();
+    config.host = db.host();
+    config.port = db.port();
+    config.database = db.databaseName();
+    config.user = db.user();
+    config.passwordEnv = db.passwordEnv();
+    return config;
+}
+
+bool needsPictureReload(const QStringList &changed)
+{
+    return changed.isEmpty() || changed.contains(QStringLiteral("PICFILEINFO"))
+           || changed.contains(QStringLiteral("SCENEFILEINFO"))
+           || changed.contains(QStringLiteral("SIGNDATA"))
+           || changed.contains(QStringLiteral("SYMBOLGRPPOLICYINFO"));
+}
+
+// 后台线程预装画面清单与运行目录，避免大库全量重装卡顿 GUI 主线程。
+class ClientConfigReloadThread : public QThread {
+public:
+    ClientConfigReloadThread(const arp::db::DatabaseConfig &config, const QString &pictureName,
+                             bool pictures)
+        : m_config(config)
+        , m_pictureName(pictureName)
+        , m_pictures(pictures)
+        , m_ok(false)
+    {
+    }
+
+    bool ok() const { return m_ok; }
+    bool pictures() const { return m_pictures; }
+    const QString &error() const { return m_error; }
+    const QList<arp::canvas::PictureEntry> &entries() const { return m_entries; }
+    const arp::canvas::RuntimeCatalog &catalog() const { return m_catalog; }
+
+protected:
+    void run() override
+    {
+        arp::db::Database workerDb;
+        if (!workerDb.loadFromConfig(m_config, QString(), &m_error) || !workerDb.open(&m_error)) {
+            m_ok = false;
+            return;
+        }
+        m_ok = arp::canvas::listPictures(workerDb, &m_entries, &m_error)
+               && arp::canvas::loadRuntimeCatalog(workerDb, m_pictureName, &m_catalog, &m_error);
+        workerDb.close();
+    }
+
+private:
+    arp::db::DatabaseConfig m_config;
+    QString m_pictureName;
+    bool m_pictures;
+    bool m_ok;
+    QString m_error;
+    QList<arp::canvas::PictureEntry> m_entries;
+    arp::canvas::RuntimeCatalog m_catalog;
+};
+
 } // namespace
+
+struct TaskBar::AsyncConfigReload {
+    std::unique_ptr<ClientConfigReloadThread> worker;
+};
 
 TaskBar::TaskBar(QWidget *parent)
     : QWidget(parent),
@@ -348,7 +415,8 @@ TaskBar::TaskBar(QWidget *parent)
       m_chartHistoryTimer(nullptr),
       m_configReloads(0),
       m_realtimeStale(false),
-      m_pointCheckStale(false)
+      m_pointCheckStale(false),
+      m_asyncConfigReload(new AsyncConfigReload)
 {
     setObjectName(QStringLiteral("taskbar"));
     m_manualPort.reset(new RtdbManualPort(&m_session, &m_live));
@@ -463,6 +531,7 @@ TaskBar::TaskBar(QWidget *parent)
 /* 声音控制器在子对象里，比成员 m_defaultSink 晚析构：先拆掉它，免得析构途中再往已拆的去处发命令。
  */
 TaskBar::~TaskBar() {
+    stopAsyncConfigReload();
     delete m_sound;
     m_sound = nullptr;
 }
@@ -1078,7 +1147,160 @@ void TaskBar::markConfigLoaded()
 
 void TaskBar::onConfigPoll()
 {
-    pollConfiguration();
+    pollConfigurationAsync();
+}
+
+bool TaskBar::isConfigReloading() const
+{
+    return m_asyncConfigReload && m_asyncConfigReload->worker != nullptr;
+}
+
+void TaskBar::stopAsyncConfigReload()
+{
+    if (m_asyncConfigReload && m_asyncConfigReload->worker != nullptr) {
+        disconnect(m_asyncConfigReload->worker.get(), &QThread::finished, this,
+                   &TaskBar::onAsyncConfigReloadFinished);
+        m_asyncConfigReload->worker->wait();
+        m_asyncConfigReload->worker.reset();
+    }
+}
+
+bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
+{
+    PictureNavigator &nav = *m_pictureNav;
+    if (!m_configWatch || !m_configWatch->canIncrementalReload() || nav.db == nullptr
+        || !nav.db->isOpen()) {
+        return false;
+    }
+    const QVector<arp::operate::ConfigChangeRecord> records = m_configWatch->lastChangedRecords();
+    if (records.isEmpty()) {
+        return false;
+    }
+
+    arp::canvas::RuntimeCatalogPatch patch;
+    bool hasCatalogPatch = false;
+    bool historyRegChanged = false;
+    bool wfSignsChanged = false;
+    bool digitalChanged = false;
+    bool placeChanged = false;
+    bool bindingsChanged = false;
+    bool realtimeChanged = false;
+
+    for (int i = 0; i < records.size(); ++i) {
+        const arp::operate::ConfigChangeRecord &rec = records.at(i);
+        if (rec.tableName == QLatin1String("RTDIGITAL")) {
+            patch.digitalIds.append(rec.recordId);
+            hasCatalogPatch = true;
+            digitalChanged = true;
+            bindingsChanged = true;
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("RTANALOG")) {
+            patch.analogIds.append(rec.recordId);
+            hasCatalogPatch = true;
+            bindingsChanged = true;
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("RTCONTROL")) {
+            patch.controlIds.append(rec.recordId);
+            hasCatalogPatch = true;
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("RTPOWER")) {
+            patch.powerIds.append(rec.recordId);
+            hasCatalogPatch = true;
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("ARPSET")) {
+            patch.setpointIds.append(rec.recordId);
+            hasCatalogPatch = true;
+        } else if (rec.tableName == QLatin1String("CFGSITE")) {
+            patch.siteIds.append(rec.recordId);
+            hasCatalogPatch = true;
+            placeChanged = true;
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("CFGBAY")) {
+            patch.bayIds.append(rec.recordId);
+            hasCatalogPatch = true;
+            placeChanged = true;
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("CFGEQUIP")) {
+            patch.equipIds.append(rec.recordId);
+            hasCatalogPatch = true;
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("SIGNDATA")) {
+            patch.reloadTagMarks = true;
+            hasCatalogPatch = true;
+            bindingsChanged = true;
+        } else if (rec.tableName == QLatin1String("SYMBOLGRPPOLICYINFO")) {
+            patch.reloadPolicies = true;
+            hasCatalogPatch = true;
+            bindingsChanged = true;
+        } else if (rec.tableName == QLatin1String("CFGSIGNMODEL")
+                   || rec.tableName == QLatin1String("HISSIGNDATA")) {
+            wfSignsChanged = true;
+        } else if (rec.tableName == QLatin1String("HTDAYSTORE")) {
+            historyRegChanged = true;
+        } else {
+            // PICFILEINFO / SCENEFILEINFO / STDVALUNIT 等走全量/后台重装路径。
+            return false;
+        }
+    }
+    (void)changedTables;
+
+    markConfigLoaded();
+    QString currentName;
+    for (int i = 0; i < nav.entries.size(); ++i) {
+        if (nav.entries.at(i).picId == nav.current) {
+            currentName = nav.entries.at(i).fileName;
+            break;
+        }
+    }
+    if (hasCatalogPatch) {
+        QString error;
+        if (!arp::canvas::patchRuntimeCatalog(*nav.db, currentName, patch, &nav.catalog, &error)) {
+            qWarning("arp_client: incremental configuration reload failed: %s",
+                     error.toUtf8().constData());
+            m_messageLabel->setText(tr("配置已修改，但增量读取没有成功，画面仍按修改前的显示"));
+            return true;
+        }
+    }
+    if (historyRegChanged) {
+        nav.historyRegistrationsLoaded = false;
+    }
+    if (m_alarmFeed && (digitalChanged || placeChanged)) {
+        if (digitalChanged) {
+            m_alarmFeed->setSignalTypes(nav.catalog.alarmSignalTypeByYx);
+        }
+        m_alarmFeed->reloadCatalog();
+    }
+    if (hasCatalogPatch) {
+        m_sld->setPointNames(nav.catalog);
+        if (bindingsChanged && m_refresher != nullptr) {
+            m_refresher->setBindings(
+                arp::canvas::compileBindings(m_sld->document().sceneData(), nav.catalog));
+        }
+    }
+    if (historyRegChanged) {
+        refreshHistoryCharts();
+    }
+    if (realtimeChanged) {
+        const bool dbOpen = m_db != nullptr && m_db->isOpen();
+        if (m_realtime != nullptr) {
+            m_realtimeStale = !m_realtime->isVisible();
+            if (!m_realtimeStale && dbOpen) {
+                m_realtime->page()->loadCatalog(m_db, nullptr);
+            }
+        }
+        if (m_pointCheckWindow != nullptr) {
+            m_pointCheckStale = !m_pointCheckWindow->isVisible();
+            if (!m_pointCheckStale && dbOpen) {
+                m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
+            }
+        }
+    }
+    if (wfSignsChanged && m_wf != nullptr) {
+        m_wf->reloadSigns();
+    }
+    m_configReloads += 1;
+    m_messageLabel->setText(tr("配置已修改，画面和点表已按最新配置更新"));
+    return true;
 }
 
 bool TaskBar::pollConfiguration()
@@ -1100,16 +1322,85 @@ bool TaskBar::pollConfiguration()
         }
         return false;
     }
+    const QStringList changed = m_configWatch->lastChangedTables();
+    if (tryIncrementalReload(changed)) {
+        qInfo("arp_client: configuration incrementally reloaded (%s)", why.toUtf8().constData());
+        return true;
+    }
     // 画面类的表改了（或全部重装）才重载当前画面；只改了点名、单位等时换名称和绑定就够，
     // 不收起正开着的信息卡。
-    const QStringList changed = m_configWatch->lastChangedTables();
-    const bool pictures = changed.isEmpty() || changed.contains(QStringLiteral("PICFILEINFO"))
-                          || changed.contains(QStringLiteral("SCENEFILEINFO"))
-                          || changed.contains(QStringLiteral("SIGNDATA"))
-                          || changed.contains(QStringLiteral("SYMBOLGRPPOLICYINFO"));
+    const bool pictures = needsPictureReload(changed);
     qInfo("arp_client: configuration changed (%s), reloading", why.toUtf8().constData());
     reloadConfiguration(pictures);
     return true;
+}
+
+bool TaskBar::pollConfigurationAsync()
+{
+    PictureNavigator &nav = *m_pictureNav;
+    if (!m_configWatch || nav.db == nullptr || !nav.db->isOpen()) {
+        return false;
+    }
+    if (isConfigReloading()) {
+        return false;
+    }
+    const arp::rtdb::ConfigStamp stamp = arp::rtdb::RtdbMng::instance().configStamp();
+    if (!m_configWatch->changed(stamp.generation)) {
+        return false;
+    }
+    QString why;
+    QString error;
+    if (!m_configWatch->needsReload(stamp.generation, stamp.version, nav.db, &why, &error)) {
+        if (!error.isEmpty()) {
+            qWarning("arp_client: cannot tell what the configuration change touched: %s",
+                     error.toUtf8().constData());
+        }
+        return false;
+    }
+    const QStringList changed = m_configWatch->lastChangedTables();
+    if (tryIncrementalReload(changed)) {
+        qInfo("arp_client: configuration incrementally reloaded (%s)", why.toUtf8().constData());
+        return true;
+    }
+    const bool pictures = needsPictureReload(changed);
+    markConfigLoaded();
+    QString currentName;
+    for (int i = 0; i < nav.entries.size(); ++i) {
+        if (nav.entries.at(i).picId == nav.current) {
+            currentName = nav.entries.at(i).fileName;
+            break;
+        }
+    }
+    qInfo("arp_client: configuration changed (%s), loading in background",
+          why.toUtf8().constData());
+    std::unique_ptr<ClientConfigReloadThread> worker(
+        new ClientConfigReloadThread(databaseConfigOf(*nav.db), currentName, pictures));
+    connect(worker.get(), &QThread::finished, this, &TaskBar::onAsyncConfigReloadFinished,
+            Qt::QueuedConnection);
+    m_asyncConfigReload->worker = std::move(worker);
+    m_asyncConfigReload->worker->start();
+    return true;
+}
+
+void TaskBar::onAsyncConfigReloadFinished()
+{
+    if (!m_asyncConfigReload || m_asyncConfigReload->worker == nullptr) {
+        return;
+    }
+    std::unique_ptr<ClientConfigReloadThread> worker = std::move(m_asyncConfigReload->worker);
+    worker->wait();
+    if (!worker->ok()) {
+        qWarning("arp_client: background configuration reload failed: %s",
+                 worker->error().toUtf8().constData());
+        m_messageLabel->setText(tr("配置已修改，但重新读取没有成功，画面仍按修改前的显示"));
+    } else {
+        applyReloadedConfiguration(worker->entries(), worker->catalog(), worker->pictures());
+    }
+    // 后台装载期间若又发布了新版本，立即合并启动下一轮重装。
+    const arp::rtdb::ConfigStamp latest = arp::rtdb::RtdbMng::instance().configStamp();
+    if (m_configWatch && m_configWatch->changed(latest.generation)) {
+        pollConfigurationAsync();
+    }
 }
 
 void TaskBar::reloadConfiguration(bool pictures)
@@ -1132,6 +1423,14 @@ void TaskBar::reloadConfiguration(bool pictures)
         m_messageLabel->setText(tr("配置已修改，但重新读取没有成功，画面仍按修改前的显示"));
         return;
     }
+    applyReloadedConfiguration(entries, catalog, pictures);
+}
+
+void TaskBar::applyReloadedConfiguration(const QList<arp::canvas::PictureEntry> &entries,
+                                         const arp::canvas::RuntimeCatalog &catalog, bool pictures)
+{
+    PictureNavigator &nav = *m_pictureNav;
+    QString error;
     nav.entries = entries;
     nav.catalog = catalog;
     nav.historyRegistrationsLoaded = false;

@@ -17,6 +17,8 @@
 #include <QString>
 #include <QVector>
 
+#include <memory>
+
 namespace arp {
 namespace scada {
 
@@ -41,6 +43,7 @@ struct ScadaOptions {
 class ScadaProcess {
 public:
     explicit ScadaProcess(const ScadaOptions &options);
+    ~ScadaProcess();
 
     // 返回进程退出码。启动失败时退出码非 0，并在标准错误说明原因。
     int run();
@@ -59,10 +62,13 @@ private:
     void drainAsStandby();
     // 记下装配置时的版本（先记再装：装的过程中库又改了，段头之后还会变）。
     void markConfigLoaded();
-    // 段头里的配置版本变了、改的表本进程用到时重装（ScadaConfigSource::reload）。
+    // 段头里的配置版本变了、改的表本进程用到时重装（小批记录级增量重装；大批量/全量后台装载后原子切换）。
     void followConfig();
+    void consumeAsyncReload();
+    void stopAsyncReload();
     // 运行库里的越限状态与断面不同的遥测，把断面的越限状态改成运行库的（重装改了限值后）。
     void syncLimitImages();
+    void syncLimitImages(const QVector<qint64> &analogIds);
     // 运行库里这些点的值、品质、越限状态和未确认标志取断面上的当前值（启动、升主、重装后新加的点）。
     void adoptImages(const QVector<qint64> &analogIds, const QVector<qint64> &digitalIds);
     // 队列溢出代次推进后的断面补对账：与运行库旧值逐点比对，补生变位（置未确认）并重判越限，不静默吞掉变位。
@@ -147,6 +153,9 @@ private:
     arp::rtdb::CapacityWarning m_capacityWarning;
     // 在线改了配置（改库）：段头的版本变了，改的表本进程用到时重装。
     arp::operate::ConfigWatch m_configWatch;
+    // 全量重装后台任务（不阻塞 20ms 主循环）。
+    struct AsyncReloadState;
+    std::unique_ptr<AsyncReloadState> m_asyncReload;
 };
 
 }  // namespace scada

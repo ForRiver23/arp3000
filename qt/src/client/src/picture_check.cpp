@@ -19,6 +19,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QMenu>
 #include <QMouseEvent>
@@ -26,6 +27,7 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTextStream>
+#include <QThread>
 
 #include <cmath>
 
@@ -361,6 +363,50 @@ void checkReload(arp::db::Database *db)
     expect(bar.messageText().contains(QStringLiteral("已按最新配置更新")),
            QStringLiteral("重装后信息区没有说明：") + bar.messageText());
     expect(!bar.pollConfiguration(), QStringLiteral("重装后同一版本又重装了一次"));
+
+    // 记录级增量重装：只改 1 号厂站名并记 RECORDID=1，原地修补运行目录，不重载画面。
+    const bool incWritten =
+        db->exec(QStringLiteral("INSERT OR REPLACE INTO CFGSITE (SITEID, SITENAME, SITETYPE) "
+                                "VALUES (1, '增量改名站', 1)"),
+                 &error)
+        && db->exec(QStringLiteral("INSERT INTO CFGMODIFYINDEXLOG (ID, INDEXID, MODIFYTIME, "
+                                   "SAVEHISTORY, MODIFYUSER, SAVEUSER, INDEXTYPE) VALUES "
+                                   "(3, 3, '2026-11-17 10:01:00', 1, 'check', 'check', 2)"),
+                    &error)
+        && db->exec(QStringLiteral("INSERT INTO RTMODIFYONLINE (ID, TABLETYPE, TABLENAME, "
+                                   "RECORDID, MODIFYTIME, UPDATEDBVERSION, MODIFYTYPE, DBTYPE) "
+                                   "VALUES (301, 0, 'CFGSITE', 1, '2026-11-17 10:01:00', 3, 2, 0)"),
+                    &error);
+    expect(incWritten, QStringLiteral("写记录级增量改动失败：") + error);
+    rtdb.publishConfigVersion(3);
+    expect(bar.pollConfiguration() && bar.configReloads() == 2,
+           QStringLiteral("记录级增量重装没有触发"));
+    expect(bar.runtimeCatalog().siteNames.value(1) == QStringLiteral("增量改名站"),
+           QStringLiteral("记录级增量重装未更新厂站名：")
+               + bar.runtimeCatalog().siteNames.value(1));
+    expect(realtime != nullptr && bar.realtimeReloadPending(),
+           QStringLiteral("记录级增量改厂站后藏着的实时数据窗口应标记待重读"));
+
+    // 后台线程全量异步重装（pollConfigurationAsync）：新增 6 号画面，GUI 线程不阻塞并原子切换。
+    const bool asyncWritten =
+        insertPicture(db, 6, QStringLiteral("async.pic"), QStringLiteral("后台画面"), &changed,
+                      &error)
+        && recordVersion(db, 4, QStringList() << QStringLiteral("PICFILEINFO"), &error);
+    expect(asyncWritten, QStringLiteral("写后台异步重装改动失败：") + error);
+    rtdb.publishConfigVersion(4);
+    expect(bar.pollConfigurationAsync(), QStringLiteral("后台异步重装未能启动"));
+    QElapsedTimer waitClock;
+    waitClock.start();
+    while (bar.isConfigReloading() && waitClock.elapsed() < 10000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    QApplication::processEvents(QEventLoop::AllEvents, 20);
+    expect(!bar.isConfigReloading() && bar.configReloads() == 3 && bar.pictures().size() == 5
+               && menuAction(&bar, QStringLiteral("menu.picture.6")) != nullptr,
+           QStringLiteral("后台异步重装未原子更新画面清单（reloads=%1, pics=%2）")
+               .arg(bar.configReloads())
+               .arg(bar.pictures().size()));
     rtdb.close();
 }
 

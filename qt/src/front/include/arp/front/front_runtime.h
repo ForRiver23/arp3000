@@ -19,6 +19,9 @@ class Database;
 namespace operate {
 class ConfigWatch;
 }
+namespace wf {
+struct WfTables;
+}
 namespace front {
 
 class ControlDispatcher;
@@ -57,8 +60,12 @@ public:
     // 跟库的配置版本（给了 --db 时调）：dbIniPath 是 arp_db 的配置文件，查两个版本之间改了哪些表用。
     // 来源不跟库（watchedTables 为空）或连不上库时返回 false，这时不自动重装。
     bool watchConfiguration(const QString& dbIniPath, QString* error);
-    // 段头的配置版本变了、改到前置用的表时按端口重装；重装了返回 true。随心跳每秒调一次。
+    // 段头的配置版本变了、改到前置用的表时按端口重装；重装了返回 true。
     bool pollConfiguration();
+    // 后台线程装载版本变更（onBeat 周期调用，避免读库阻塞通讯事件循环）：启动了后台装载或完成轻量切换时返回 true。
+    bool pollConfigurationAsync();
+    // 后台配置装载线程是否正在运行。
+    bool isConfigReloading() const;
     // 按端口重装（见类说明）。配置读不出时不动正在运行的端口，返回 false。summary 写做了什么。
     bool reload(QString* summary, QString* error);
 
@@ -77,6 +84,7 @@ public:
 private slots:
     void onBeat();
     void onRoleTick();
+    void onAsyncReloadFinished();
 
 private:
     int currentEffectiveRole() const;
@@ -89,6 +97,9 @@ private:
     void stopForward(Iec104ForwardChannel* forward);
     // 有调度转发通道时按库里的五防配置装五防入口；重装时换一个新的给全部转发通道。
     void loadWf(const QVector<PortConfig>& forwards);
+    void applyWfTables(const QVector<PortConfig>& forwards, const wf::WfTables& tables, bool ok,
+                       const QString& wfError);
+    void stopAsyncReload();
     QString reloadPorts(const QVector<PortConfig>& ports);
     QString reloadForwards(const QVector<PortConfig>& forwards);
 
@@ -113,6 +124,8 @@ private:
     std::unique_ptr<db::Database> m_watchDb;
     std::unique_ptr<operate::ConfigWatch> m_watch;
     int m_reloads;
+    struct AsyncReloadState;
+    std::unique_ptr<AsyncReloadState> m_asyncReload;
 };
 
 }  // namespace front

@@ -306,6 +306,28 @@ bool runReload(arp::front::FrontRuntime& runtime, arp::db::Database* db)
         return fail(QStringLiteral("升主后应按备机期间缓存的最新配置启动全部采集通道"));
     }
     arp::rtdb::RtdbMng::instance().setNodeRole(arp::rtdb::NodeRoleUnknown);
+
+    // 7. 后台线程异步重装（pollConfigurationAsync）：主线程事件循环不被阻塞，完成后原子重建变更端口。
+    const int reloadsBeforeAsync = runtime.configReloads();
+    PortChannel* const ch3Before = runtime.channel(3);
+    if (!exec(db, QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"POLLINGINTV\" = 4500 "
+                                 "WHERE \"PORTID\" = 2"))
+        || !publishVersion(db, 7, QStringList() << QStringLiteral("CFGCOMMPORT"))) {
+        return false;
+    }
+    if (!runtime.pollConfigurationAsync()) {
+        return fail(QStringLiteral("后台异步重装未能启动"));
+    }
+    const bool asyncDone = pumpUntil(
+        [&runtime, reloadsBeforeAsync]() {
+            return !runtime.isConfigReloading() && runtime.configReloads() == reloadsBeforeAsync + 1;
+        },
+        kWaitMs);
+    if (!asyncDone || runtime.channel(2) == nullptr
+        || runtime.channel(2)->config().port.POLLINGINTV != 4500
+        || runtime.channel(3) != ch3Before) {
+        return fail(QStringLiteral("后台异步重装完成后 2 号端口应按新配置 4500 重建，3 号端口照常"));
+    }
     return true;
 }
 

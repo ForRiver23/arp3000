@@ -16,6 +16,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSaveFile>
 #include <QThread>
 
@@ -164,7 +166,105 @@ bool maxSequence(arp::db::Database *db, const char *table, qint64 *out, QString 
     return db->query(sql, onMaxLocalId, out, error);
 }
 
+arp::db::DatabaseConfig databaseConfigOf(const arp::db::Database &db)
+{
+    arp::db::DatabaseConfig config;
+    config.driver = db.driver();
+    config.library = db.libraryPath();
+    config.host = db.host();
+    config.port = db.port();
+    config.database = db.databaseName();
+    config.user = db.user();
+    config.passwordEnv = db.passwordEnv();
+    return config;
+}
+
+// 后台全量重装工作线程：在独立数据库连接上读取全量配置快照与五防规则提示，主线程不阻塞。
+class ScadaReloadThread : public QThread {
+public:
+    ScadaReloadThread(const arp::db::DatabaseConfig &config, const QString &why)
+        : m_config(config)
+        , m_why(why)
+        , m_finished(false)
+        , m_ok(false)
+        , m_wfHintOk(false)
+    {
+    }
+
+    bool isDone() const
+    {
+        QMutexLocker locker(&m_mutex);
+        return m_finished;
+    }
+
+    bool takeResult(ScadaConfigSnapshot *snapshot, std::unique_ptr<WfRuleHint> *wfHint,
+                    bool *wfHintOk, QString *wfHintError, QString *why, QString *error)
+    {
+        QMutexLocker locker(&m_mutex);
+        if (!m_finished) {
+            return false;
+        }
+        *why = m_why;
+        *wfHintOk = m_wfHintOk;
+        *wfHintError = m_wfHintError;
+        *error = m_error;
+        if (m_ok) {
+            *snapshot = m_snapshot;
+            *wfHint = std::move(m_wfHint);
+        }
+        return m_ok;
+    }
+
+protected:
+    void run() override
+    {
+        arp::db::Database workerDb;
+        QString err;
+        ScadaConfigSnapshot snap;
+        std::unique_ptr<WfRuleHint> hint;
+        bool hintOk = false;
+        QString hintErr;
+        bool ok = workerDb.loadFromConfig(m_config, QString(), &err) && workerDb.open(&err)
+                  && ScadaConfigSource::loadSnapshot(&workerDb, &snap, &err);
+        if (ok) {
+            hint.reset(new WfRuleHint());
+            hintOk = hint->load(&workerDb, &hintErr);
+            if (!hintOk) {
+                hint.reset();
+            }
+        }
+        workerDb.close();
+
+        QMutexLocker locker(&m_mutex);
+        m_ok = ok;
+        m_error = err;
+        m_wfHintOk = hintOk;
+        m_wfHintError = hintErr;
+        if (ok) {
+            m_snapshot = snap;
+            m_wfHint = std::move(hint);
+        }
+        m_finished = true;
+    }
+
+private:
+    arp::db::DatabaseConfig m_config;
+    QString m_why;
+    mutable QMutex m_mutex;
+    bool m_finished;
+    bool m_ok;
+    QString m_error;
+    ScadaConfigSnapshot m_snapshot;
+    std::unique_ptr<WfRuleHint> m_wfHint;
+    bool m_wfHintOk;
+    QString m_wfHintError;
+};
+
 }  // namespace
+
+struct ScadaProcess::AsyncReloadState {
+    std::unique_ptr<ScadaReloadThread> worker;
+};
 
 void ScadaProcess::requestStop()
 {
@@ -199,7 +299,13 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_lastOverflowGen(0)
     , m_capacityWarning(&rtdb::RtdbMng::instance())
     , m_configWatch(ScadaConfigSource::tables())
+    , m_asyncReload(new AsyncReloadState())
 {
+}
+
+ScadaProcess::~ScadaProcess()
+{
+    stopAsyncReload();
 }
 
 int ScadaProcess::run()
@@ -268,6 +374,7 @@ int ScadaProcess::run()
         QThread::msleep(20);
     }
 
+    stopAsyncReload();
     flushEvents(true);
     rtdb::RtdbMng::instance().close();
     m_db.close();
@@ -399,8 +506,61 @@ void ScadaProcess::markConfigLoaded()
     m_configWatch.markLoaded(stamp.generation, version);
 }
 
+void ScadaProcess::stopAsyncReload()
+{
+    if (m_asyncReload && m_asyncReload->worker) {
+        m_asyncReload->worker->wait();
+        m_asyncReload->worker.reset();
+    }
+}
+
+void ScadaProcess::consumeAsyncReload()
+{
+    if (!m_asyncReload || !m_asyncReload->worker || !m_asyncReload->worker->isDone()) {
+        return;
+    }
+    m_asyncReload->worker->wait();
+    ScadaConfigSnapshot snapshot;
+    std::unique_ptr<WfRuleHint> wfHint;
+    bool wfHintOk = false;
+    QString wfHintError;
+    QString why;
+    QString error;
+    const bool ok = m_asyncReload->worker->takeResult(&snapshot, &wfHint, &wfHintOk, &wfHintError,
+                                                      &why, &error);
+    m_asyncReload->worker.reset();
+    if (!ok) {
+        std::fprintf(stderr, "arp_scada: configuration reload failed, keeping the old one: %s\n",
+                     utf8(error).c_str());
+        return;
+    }
+    ScadaReloadReport report;
+    ScadaConfigSource::applySnapshot(snapshot, &m_runtime, &report);
+    adoptImages(report.addedAnalogs, report.addedDigitals);
+    syncLimitImages();
+    if (wfHintOk && wfHint) {
+        m_wfHint.swap(wfHint.get());
+    } else if (!wfHintError.isEmpty()) {
+        std::fprintf(stderr, "arp_scada: five-prevention rules not reloaded: %s\n",
+                     utf8(wfHintError).c_str());
+    }
+    std::printf("arp_scada configuration reloaded (%s): analog +%d -%d, digital +%d -%d, "
+                "control -%d\n",
+                utf8(why).c_str(), static_cast<int>(report.addedAnalogs.size()),
+                report.removedAnalogs, static_cast<int>(report.addedDigitals.size()),
+                report.removedDigitals, report.removedControls);
+    std::fflush(stdout);
+}
+
 void ScadaProcess::followConfig()
 {
+    // 1. 先接收已完成的后台全量重装结果并在主线程原子切换。
+    consumeAsyncReload();
+    if (m_asyncReload && m_asyncReload->worker) {
+        // 后台全量装载尚未完成：主循环继续正常处理实时数据，待完成后下一拍自动合并最新变更。
+        return;
+    }
+
     const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
     if (!m_configWatch.changed(stamp.generation)) {
         return;
@@ -415,35 +575,59 @@ void ScadaProcess::followConfig()
         }
         return;
     }
-    markConfigLoaded();
-    ScadaReloadReport report;
-    if (!ScadaConfigSource::reload(&m_db, &m_runtime, &report, &error)) {
-        // 运行库没动；下一次段头再变时再试（ConfigWatch 已记下这次的版本，不每轮重试）。
-        std::fprintf(stderr, "arp_scada: configuration reload failed, keeping the old one: %s\n",
-                     utf8(error).c_str());
+
+    // 2. 快路径：变更明细全部具备明确主键且未超阈值时，按主键做记录级增量重装（毫秒内完成）。
+    const QVector<arp::operate::ConfigChangeRecord> records = m_configWatch.lastChangedRecords();
+    if (m_configWatch.canIncrementalReload() && ScadaConfigSource::canApplyIncremental(records)) {
+        markConfigLoaded();
+        ScadaReloadReport report;
+        bool wfHintsChanged = false;
+        if (!ScadaConfigSource::applyIncremental(&m_db, records, &m_runtime, &report,
+                                                 &wfHintsChanged, &error)) {
+            std::fprintf(stderr,
+                         "arp_scada: incremental configuration reload failed, keeping the old one: "
+                         "%s\n",
+                         utf8(error).c_str());
+            return;
+        }
+        adoptImages(report.addedAnalogs, report.addedDigitals);
+        if (!report.modifiedAnalogs.isEmpty()) {
+            syncLimitImages(report.modifiedAnalogs);
+        }
+        if (wfHintsChanged) {
+            QString hintError;
+            if (!m_wfHint.load(&m_db, &hintError)) {
+                std::fprintf(stderr, "arp_scada: five-prevention rules not reloaded: %s\n",
+                             utf8(hintError).c_str());
+            }
+        }
+        std::printf("arp_scada configuration reloaded incrementally (%s, records=%d): "
+                    "analog +%d -%d, digital +%d -%d, control -%d\n",
+                    utf8(why).c_str(), static_cast<int>(records.size()),
+                    static_cast<int>(report.addedAnalogs.size()), report.removedAnalogs,
+                    static_cast<int>(report.addedDigitals.size()), report.removedDigitals,
+                    report.removedControls);
+        std::fflush(stdout);
         return;
     }
-    // 新加的点：值、品质、越限状态从断面接（前置可能早已写进来）。
-    adoptImages(report.addedAnalogs, report.addedDigitals);
-    // 限值改了的点运行库已按新限值判过（记录在下一次 poll 出来），断面的越限状态跟着改，不等下一个现场值。
-    syncLimitImages();
-    QString hintError;
-    if (!m_wfHint.load(&m_db, &hintError)) {
-        std::fprintf(stderr, "arp_scada: five-prevention rules not reloaded: %s\n",
-                     utf8(hintError).c_str());
-    }
-    std::printf("arp_scada configuration reloaded (%s): analog +%d -%d, digital +%d -%d, "
-                "control -%d\n",
-                utf8(why).c_str(), static_cast<int>(report.addedAnalogs.size()),
-                report.removedAnalogs, static_cast<int>(report.addedDigitals.size()),
-                report.removedDigitals, report.removedControls);
-    std::fflush(stdout);
+
+    // 3. 慢路径：整表/批量/回退重装交由后台线程在独立连接上预装快照，避免卡顿 20ms 主循环。
+    markConfigLoaded();
+    m_asyncReload->worker.reset(new ScadaReloadThread(databaseConfigOf(m_db), why));
+    m_asyncReload->worker->start();
 }
 
 void ScadaProcess::syncLimitImages()
 {
+    syncLimitImages(m_runtime.analogIds());
+}
+
+void ScadaProcess::syncLimitImages(const QVector<qint64> &analogIds)
+{
+    if (analogIds.isEmpty()) {
+        return;
+    }
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-    const QVector<qint64> analogIds = m_runtime.analogIds();
     std::vector<std::int64_t> ids(analogIds.begin(), analogIds.end());
     std::vector<rtdb::AnalogValue> images;
     std::vector<bool> found;
