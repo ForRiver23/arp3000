@@ -2,6 +2,8 @@
 
 #include "arp/protocol/ber_codec.h"
 
+#include <utility>
+
 namespace arp {
 namespace protocol {
 
@@ -215,38 +217,46 @@ bool OsiTpktFramer::feed(const QByteArray& bytes)
         return false;
     }
     m_buffer.append(bytes);
-    while (m_buffer.size() >= kTpktHeaderSize) {
-        if (static_cast<quint8>(m_buffer.at(0)) != kTpktVersion) {
+    const int total = m_buffer.size();
+    int offset = 0;
+    while (total - offset >= kTpktHeaderSize) {
+        if (static_cast<quint8>(m_buffer.at(offset)) != kTpktVersion) {
             m_buffer.clear();
             return false;
         }
-        const int frameLen = (static_cast<quint8>(m_buffer.at(2)) << 8)
-                             | static_cast<quint8>(m_buffer.at(3));
+        const int frameLen = (static_cast<quint8>(m_buffer.at(offset + 2)) << 8)
+                             | static_cast<quint8>(m_buffer.at(offset + 3));
         if (frameLen < kTpktHeaderSize + 2 || frameLen > kMaxBufferBytes) {
             m_buffer.clear();
             return false;
         }
-        if (m_buffer.size() < frameLen) {
+        if (total - offset < frameLen) {
             break;
         }
-        m_frames.append(m_buffer.left(frameLen));
-        m_buffer.remove(0, frameLen);
+        m_frames.push_back(m_buffer.mid(offset, frameLen));
+        offset += frameLen;
+    }
+    if (offset >= total) {
+        m_buffer.clear();
+    } else if (offset > 0) {
+        m_buffer.remove(0, offset);
     }
     return true;
 }
 
 bool OsiTpktFramer::takeFrame(QByteArray* outFrame)
 {
-    if (m_frames.isEmpty() || outFrame == nullptr) {
+    if (m_frames.empty() || outFrame == nullptr) {
         return false;
     }
-    *outFrame = m_frames.takeFirst();
+    *outFrame = std::move(m_frames.front());
+    m_frames.pop_front();
     return true;
 }
 
 bool OsiTpktFramer::hasFrames() const
 {
-    return !m_frames.isEmpty();
+    return !m_frames.empty();
 }
 
 QByteArray encodeCotpCr(const OsiAddressParams& params, quint16 srcRef)

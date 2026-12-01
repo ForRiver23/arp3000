@@ -18,7 +18,7 @@
 | `iec103_session.h` | IEC 60870-5-103 主站会话（FT1.2 固定帧、可变帧，非平衡方式）。 |
 | `modbus_rtu_session.h`、`modbus_tcp_session.h`、`modbus_types.h` | Modbus RTU、Modbus TCP 主站会话；`modbusRtuSilenceMs` 给出帧间静默。 |
 | `can_session.h` | CAN 帧会话（端口上的帧映像：起始字节、标志、标识、DLC、数据）。 |
-| `iec61850_table_refs.h` | 只列 61850 相关表的列名，供其他模块对照；本模块不实现 61850。 |
+| `ber_codec.h`、`osi_tpkt.h`、`mms_pdu.h`、`iec61850_session.h`、`iec61850_table_refs.h` | IEC 61850 MMS 客户端会话（RFC 1006 TPKT / ISO 8073 COTP / Lean-T OSI / BER / MMS，双网独立关联与 8 步 RCB 使能、EntryID 续传、Direct/SBOw 控制）。 |
 | `protocol.h` | 汇总头文件。 |
 
 ## 各规约实现的范围
@@ -28,8 +28,7 @@
 选择、执行、撤销。正向隔离：发送方只发（N(R) 恒 0，不等确认），接收方只收（不检查 N(S)，`ONEWAYTIMEOUT` 内收不到帧判中断）。
 双网切换方式：备用侧按 t3 发 TESTFR 监视；并行方式按切换方式运行。
 
-**IEC 104 子站**（`Iec104SlaveSession`）：被控站角色的链路层；站召唤（组召唤由上层决定，调度转发如实否定）、电能召唤、
-读命令、遥控遥设作为事件交上层，确认、否定、激活终止按原 ASDU 镜像；公共地址、类型、传送原因不对时按规约否定。
+**IEC 104 子站**（`Iec104SlaveSession`）：被控站角色的链路层；站召唤与电能召唤支持超大规模点数分批流式灌入（避免触及 `kMaxQueuedAsdu=8192` 截断或丢 `COT=10`）、多主站共享预打包变化扇出（`packChanges`/`sendPrepackedAsdus`），以及正向隔离单向节流；组召唤由上层决定，调度转发如实否定；读命令、遥控遥设作为事件交上层，确认、否定、激活终止按原 ASDU 镜像；公共地址、类型、传送原因不对时按规约否定。
 
 **IEC 103 主站**（`Iec103Session`）：复位链路（之后第一个 FCV=1 的帧 FCB 为 1）、请求链路状态、一级和二级数据召唤、
 总召唤、对时、一般命令；子站帧解出类型 1、2（带 CP32 的遥信、保护事件）、3、9（被测值，一帧多个全部取出，MEA 按标准：
@@ -45,9 +44,11 @@ RTU 写命令回显地址不对、TCP 事务号对不上的仍不算本请求的
 应答超时与重发次数由调用方经 `setTimeoutConfig` 给；前置 Modbus 端口的缺省与配置键见 qt/src/front/README.md「Modbus 应答超时与重发」。
 
 **CAN**：标准帧和扩展帧（宽度由 PARACANMODE 定）、远程帧；远程帧不当应答；标志字节有未定义位时不当帧头，DLC 大于 8 的丢弃，
-都从下一个起始字节重新同步。前置还没有 CAN 端口通道。
+都从下一个起始字节重新同步。前置已提供 `CanPortChannel`（`PORTTYPE=1` / 规约号 `5`）。
 
-**不做的**：IEC 61850、IEC 101、CDT 等其他规约；会话不做套接字、串口、定时器（由前置驱动定时调 `onTick`）。
+**IEC 61850 MMS 客户端**（`Iec61850ClientSession`）：支持 A/B 双网并行独立建链、`ARCBNO/BRCBNO` 尾号改写、8 步 RCB 使能（含完整 `OptFlds=0x7BC0`、`EntryID` 断点续传与 `BufOvfl` 补总召）、`Direct($Oper)` 与 `SBOw($SBOw->$Oper/$Cancel)` 控制（断链自动作废 SBO 选择，禁止跨网盲发 `$Oper`）及 `LastApplError` 拒绝确认。
+
+**不做的**：IEC 101、CDT 等其他规约；会话不做套接字、串口、定时器（由前置驱动定时调 `onTick`）。
 
 ## 对应的表和列
 
@@ -76,6 +77,7 @@ RTU 写命令回显地址不对、TCP 事务号对不上的仍不算本请求的
 | `arp_protocol_iec104_vectors_check` | 自检 | `protocol_iec104_vectors` | IEC 104 手算字节：各类型 ASDU、序号、窗口、t1/t2/t3、正向隔离、子站应答。 |
 | `arp_protocol_framing_check` | 自检 | `protocol_framing` | 103、Modbus RTU/TCP、CAN 收帧：缓冲上限、突发、垃圾字节后重新同步、半帧逐字节到达、MBAP 协议标识；Modbus TCP 事务号对上的坏应答（字节数 0）和异常应答结束本请求、事务号不对的旧应答不结束。 |
 | `arp_protocol_link_check` | 自检 | `protocol_link` | 链路行为与取值的手算字节：103 的 MEA 位定义和多个被测值、复位后 FCB；Modbus RTU 重发后的迟到应答、重发后只等到最后一次发出后满一个超时、格式不对的应答（字节数 0、字节数不符）与异常应答结束本请求且带信号号、写回显；CAN 远程帧不当应答、假帧头。 |
+| `arp_protocol_iec61850_vectors_check` | 自检 | `protocol_iec61850_vectors` | IEC 61850 BER / TPKT / COTP / OSI / MMS 报文编解码、双网关联、RCB 使能、报告解码与控制向量核对。 |
 
 自检都不占端口、不建共享内存，可以并行跑：
 

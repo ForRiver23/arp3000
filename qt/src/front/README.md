@@ -77,20 +77,20 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | A网通道、B网通道（card1Status、card2Status） | 本端口 A、B 两侧传输的通断：1 连上，0 断开，没有这一侧为未上报 |
 | A/B网（bDoubleNet） | 端口装置的双网配置（DualNetBinding.bDoubleNet） |
 | 端口打开（ifOpened） | CFGCOMMPORT.IFOPENED |
-| 主备标志（abFlag） | 前置不知道，未上报 |
+| 主备标志（abFlag） | 取通讯节点 `RTNODEINFO.ABFLAG`（未配置节点时为 `-1` 未上报） |
 
-监视通道打不开只写日志，前置照常运行。订阅方读得慢、积压超过 4 MB 时这一路暂时丢记录，不拖慢规约收发。
+监视通道打不开只写日志，前置照常运行。订阅方读得慢、积压超过 4 MB 时这一路暂时丢记录，且全部订阅方均积压超限时前置跳过切帧解析，不拖慢规约收发。
 
 端口状态（`proto_debug::PortStatus`，线格式见 `qt/src/proto_debug/README.md`「端口状态」）：前置为每个
-接进监视的端口（`FrontRuntime` 建了通道的采集端口）记一份，订阅方连上时先收到全部端口的，之后某个端口
+接进监视的端口（`FrontRuntime` 建了通道的采集端口与调度转发监控口）记一份，订阅方连上时先收到全部端口的，之后某个端口
 通断一变就推这个端口的，收发计数变了的端口每秒推一次。
 
 | 项 | 怎么定 |
 | --- | --- |
-| 通断 | 端口通道的链路状态（`PortChannel::linkStateChanged`，即会话的 `LinkState`）为 `LinkStateUp` 算通：IEC 104 收到 STARTDT 确认，Modbus 收到对上请求的应答（含异常应答和格式不对的应答：装置在应答，坏的只是那个点，见「Modbus 应答超时与重发」），IEC 103 链路复位得到确认。其余都算断：连接中（TCP 没连上、STARTDT 没确认）、STOPDT 确认后的停止、超时、所有侧断开、会话重建中。双网时看的是端口会话的链路状态，不看单侧（两侧各自的通断在每条报文的 A网通道、B网通道里）。通道起不来被删掉的端口一直算断。 |
+| 通断 | 端口通道的链路状态（`PortChannel::linkStateChanged`，即会话的 `LinkState`）或调度转发通道链路状态（`Iec104ForwardChannel::linkStateChanged`，任一主站 STARTDT 后）为 `LinkStateUp` 算通：IEC 104 收到 STARTDT 确认，Modbus 收到对上请求的应答（含异常应答和格式不对的应答：装置在应答，坏的只是那个点，见「Modbus 应答超时与重发」），IEC 103 链路复位得到确认，IEC 61850 至少一侧完成关联与 RCB 使能。其余都算断：连接中（TCP 没连上、STARTDT 没确认）、STOPDT 确认后的停止、超时、所有侧断开、会话重建中。双网时看的是端口会话的链路状态，不看单侧（两侧各自的通断在每条报文的 A网通道、B网通道里）。通道起不来被删掉的端口一直算断。 |
 | 断开起始 | 端口刚接进来还没通时，从接进来的时刻（前置启动时）算；通了以后再断，从断的时刻算，之后再报连接中、超时等不后移。通的时候没有断开起始。时刻是前置所在机器的 UTC。 |
 | 累计收、累计发 | 前置启动以来这个端口收到、发出的帧数，按报文监视的切帧（`frame_note.h`）数，一帧对一条报文记录（切不开的尾部也算一条），两侧合计。没有订阅方时也数（`countFrames` 只数不拷贝），所以订阅方中途连上拿到的是启动以来的数。前置重启从 0 算。 |
-调度转发（`iec104_forward_channel.h`）不走 `SessionDriver`，它的收发还没有接进报文监视。
+调度转发（`iec104_forward_channel.h`）已通过 `FrontMonitor::watch(Iec104ForwardChannel*)` 接入报文监视，可实时上报监控口通断与主站收发报文。
 
 ## 目标清单
 

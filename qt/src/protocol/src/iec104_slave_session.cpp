@@ -19,6 +19,10 @@ const quint8 kQoiLastGroup = 36;
 // QCC 的低 6 位：5 为总请求计数量，1..4 为第 1..4 组，应答的传送原因为 37 + 组号。
 const quint8 kQccRequestMask = 0x3F;
 const quint8 kQccGeneral = 5;
+// 流式总召/电度召唤灌入底层低优先级队列的水位，以及单向正向隔离每轮节流帧上限，
+// 防止 30 万~100 万点大总召撞穿 8192 队列上限丢 COT 10，或正向隔离瞬时灌爆 1 MiB 套接字发送缓冲。
+const int kStreamLowQueueWatermark = 256;
+const int kSendOnlyMaxDrainFrames = 128;
 
 int typeOf(const Iec104SlavePoint& point)
 {
@@ -226,6 +230,7 @@ Iec104SlaveSession::Iec104SlaveSession(const ProtocolName& name, const CommPortL
     : m_commonAddress(commonAddress)
     , m_session(name)
     , m_events()
+    , m_streams()
 {
     m_session.setCommPort(port);
     m_session.setCommonAddress(commonAddress);
@@ -268,7 +273,7 @@ bool Iec104SlaveSession::connectionLost() const
 
 int Iec104SlaveSession::queuedCount() const
 {
-    return m_session.queuedAsduCount();
+    return m_session.queuedAsduCount() + pendingStreamCount();
 }
 
 int Iec104SlaveSession::highPriorityQueuedCount() const
@@ -278,12 +283,85 @@ int Iec104SlaveSession::highPriorityQueuedCount() const
 
 int Iec104SlaveSession::lowPriorityQueuedCount() const
 {
-    return m_session.lowPriorityQueuedCount();
+    return m_session.lowPriorityQueuedCount() + pendingStreamCount();
 }
 
 const Iec104Session& Iec104SlaveSession::session() const
 {
     return m_session;
+}
+
+int Iec104SlaveSession::pendingStreamCount() const
+{
+    int total = 0;
+    for (std::size_t i = 0; i < m_streams.size(); ++i) {
+        const PendingStream& stream = m_streams[i];
+        if (stream.nextIndex < stream.asdus.size()) {
+            total += stream.asdus.size() - stream.nextIndex;
+        }
+    }
+    return total;
+}
+
+void Iec104SlaveSession::cancelStreamsOfType(int typeId)
+{
+    for (std::deque<PendingStream>::iterator it = m_streams.begin(); it != m_streams.end();) {
+        if (it->typeId == typeId) {
+            it = m_streams.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void Iec104SlaveSession::enqueueStream(int typeId, const QVector<QByteArray>& asdus, qint64 nowMs)
+{
+    cancelStreamsOfType(typeId);
+    if (asdus.isEmpty()) {
+        return;
+    }
+    PendingStream stream;
+    stream.typeId = typeId;
+    stream.asdus = asdus;
+    stream.nextIndex = 0;
+    m_streams.push_back(stream);
+    drainStreams(nowMs);
+}
+
+void Iec104SlaveSession::drainStreams(qint64 nowMs)
+{
+    if (connectionLost()) {
+        m_streams.clear();
+        return;
+    }
+    if (m_streams.empty()) {
+        return;
+    }
+    const bool sendOnly = m_session.direction() == Iec104SendOnly;
+    int pumped = 0;
+    while (!m_streams.empty()) {
+        PendingStream& front = m_streams.front();
+        while (front.nextIndex < front.asdus.size()) {
+            if (sendOnly) {
+                if (pumped >= kSendOnlyMaxDrainFrames) {
+                    m_session.flushQueued(nowMs);
+                    return;
+                }
+            } else if (m_session.lowPriorityQueuedCount() >= kStreamLowQueueWatermark) {
+                m_session.flushQueued(nowMs);
+                return;
+            }
+            const SessionError err = m_session.queueAsdu(front.asdus.at(front.nextIndex), nowMs);
+            if (err != SessionOk) {
+                m_session.flushQueued(nowMs);
+                return;
+            }
+            ++front.nextIndex;
+            ++pumped;
+        }
+        m_streams.pop_front();
+    }
+    m_session.flushQueued(nowMs);
 }
 
 SessionError Iec104SlaveSession::feed(const QByteArray& bytes, qint64 nowMs, int netSide, QVector<QByteArray>* out)
@@ -300,7 +378,8 @@ SessionError Iec104SlaveSession::feed(const QByteArray& bytes, qint64 nowMs, int
             handleInformation(apdu, nowMs);
         }
     }
-    // 处理完本批收到的 I 帧（可能已产生高优先级镜像应答）后，再利用 I 帧捎带的 N(R) 空位立即续发排队帧。
+    // 处理完本批收到的 I 帧后，先按水位续灌流式总召/电度帧，再利用 N(R) 空位立即续发排队帧。
+    drainStreams(nowMs);
     m_session.flushQueued(nowMs);
     appendOutgoing(out);
     return fed;
@@ -346,7 +425,8 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
                 return;
             }
             if (deactivation) {
-                // 总召唤是一次性应答，撤销时直接确认撤销。
+                // 撤销总召唤：取消尚未灌入的流式总召余段并回撤销确认。
+                cancelStreamsOfType(C_IC_NA_1);
                 mirror(apdu.asdu, Iec104CotDeactivationCon, false, nowMs);
                 return;
             }
@@ -458,8 +538,11 @@ SessionError Iec104SlaveSession::onTick(qint64 nowMs, QVector<QByteArray>* out)
     const SessionTick tick = m_session.onTick(nowMs);
     *out = tick.sendFrames;
     if (m_session.linkState() == LinkStateTimeout) {
+        m_streams.clear();
         return m_session.lastError() == SessionOk ? SessionRetryExceeded : m_session.lastError();
     }
+    drainStreams(nowMs);
+    appendOutgoing(out);
     return SessionOk;
 }
 
@@ -510,15 +593,22 @@ SessionError Iec104SlaveSession::answerGeneralInterrogation(quint8 qoi,
         appendOutgoing(out);
         return error;
     }
-    // 激活确认走高优先级（确保主站立即收到 ACTCON）；数据帧与激活终止同走低优先级 FIFO，保证 COT 10 严格在全部数据之后。
+    // 激活确认走高优先级（确保主站立即收到 ACTCON）；数据帧与激活终止封装为流式批次，
+    // 按低优先级队列水位逐步灌入，避免超大规模总召撞穿 8192 队列上限而丢弃 COT 10。
     SessionError error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationCon, nowMs, originator,
                                          true);
     if (error == SessionOk) {
+        QVector<QByteArray> asdus;
         // 应答的传送原因与 QOI 相同：站召唤 20，第 n 组 20 + n。
-        error = queuePoints(points, qoi, nowMs, originator, false);
-    }
-    if (error == SessionOk) {
-        error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationTerm, nowMs, originator, false);
+        packPoints(points, qoi, originator, m_commonAddress, m_session.timeSpec(), nowMs, &asdus);
+        Iec104Object termObj;
+        termObj.infoByte = qoi;
+        Iec104AsduBuilder termBuilder(C_IC_NA_1, Iec104CotActivationTerm, m_commonAddress, false,
+                                      m_session.timeSpec(), originator);
+        if (termBuilder.append(termObj)) {
+            asdus.append(termBuilder.asdu());
+        }
+        enqueueStream(C_IC_NA_1, asdus, nowMs);
     }
     appendOutgoing(out);
     return error;
@@ -546,10 +636,16 @@ SessionError Iec104SlaveSession::answerCounterInterrogation(
         const quint8 cot
             = static_cast<quint8>(request == kQccGeneral ? Iec104CotCounterRequested
                                                          : Iec104CotCounterRequested + request);
-        error = queuePoints(counters, cot, nowMs, originator, false);
-    }
-    if (error == SessionOk) {
-        error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationTerm, nowMs, originator, false);
+        QVector<QByteArray> asdus;
+        packPoints(counters, cot, originator, m_commonAddress, m_session.timeSpec(), nowMs, &asdus);
+        Iec104Object termObj;
+        termObj.infoByte = qcc;
+        Iec104AsduBuilder termBuilder(C_CI_NA_1, Iec104CotActivationTerm, m_commonAddress, false,
+                                      m_session.timeSpec(), originator);
+        if (termBuilder.append(termObj)) {
+            asdus.append(termBuilder.asdu());
+        }
+        enqueueStream(C_CI_NA_1, asdus, nowMs);
     }
     appendOutgoing(out);
     return error;
@@ -588,6 +684,38 @@ SessionError Iec104SlaveSession::sendChanges(const QVector<Iec104SlavePoint>& po
     const SessionError error = queuePoints(points, Iec104CotSpontaneous, nowMs);
     appendOutgoing(out);
     return error;
+}
+
+void Iec104SlaveSession::packChanges(const QVector<Iec104SlavePoint>& points, quint16 commonAddress,
+                                     Qt::TimeSpec timeSpec, qint64 nowMs,
+                                     QVector<QByteArray>* asdus)
+{
+    if (asdus == 0) {
+        return;
+    }
+    asdus->clear();
+    if (points.isEmpty()) {
+        return;
+    }
+    packPoints(points, Iec104CotSpontaneous, 0, commonAddress, timeSpec, nowMs, asdus);
+}
+
+SessionError Iec104SlaveSession::sendPrepackedAsdus(const QVector<QByteArray>& asdus, qint64 nowMs,
+                                                    QVector<QByteArray>* out)
+{
+    if (out == 0) {
+        return SessionRejected;
+    }
+    out->clear();
+    for (int i = 0; i < asdus.size(); ++i) {
+        const SessionError error = m_session.queueAsdu(asdus.at(i), nowMs);
+        if (error != SessionOk) {
+            appendOutgoing(out);
+            return error;
+        }
+    }
+    appendOutgoing(out);
+    return SessionOk;
 }
 
 SessionError Iec104SlaveSession::sendSinglePointTime(quint32 pointId, bool on,

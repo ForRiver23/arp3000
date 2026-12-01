@@ -8,6 +8,8 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QVector>
 
+#include <deque>
+
 namespace arp {
 namespace protocol {
 
@@ -125,6 +127,11 @@ public:
     // 一批变化合并上送（同类型合成多信息体 ASDU），COT 3。
     SessionError sendChanges(const QVector<Iec104SlavePoint>& points, qint64 nowMs,
                              QVector<QByteArray>* out);
+    // 多主站扇出优化：先按一次公共地址与时基把变化打包为 COT 3 ASDU，再直接喂给各路已启动会话，避免 N 路重复排序编码。
+    static void packChanges(const QVector<Iec104SlavePoint>& points, quint16 commonAddress,
+                            Qt::TimeSpec timeSpec, qint64 nowMs, QVector<QByteArray>* asdus);
+    SessionError sendPrepackedAsdus(const QVector<QByteArray>& asdus, qint64 nowMs,
+                                    QVector<QByteArray>* out);
     // 带时标的单点变位（SOE），COT 3。
     SessionError sendSinglePointTime(quint32 pointId, bool on, const QDateTime& time, qint64 nowMs,
                                      QVector<QByteArray>* out);
@@ -147,6 +154,15 @@ public:
     const Iec104Session& session() const;
 
 private:
+    // 大点数总召/电度召唤的分批流式推送状态：按低优先级队列水位逐步灌入并确保末帧 COT 10 激活终止不丢。
+    struct PendingStream {
+        int typeId;
+        QVector<QByteArray> asdus;
+        int nextIndex;
+
+        PendingStream() : typeId(0), asdus(), nextIndex(0) {}
+    };
+
     void handleInformation(const Iec104Apdu& apdu, qint64 nowMs);
     SessionError mirror(const QByteArray& asdu, quint8 cause, bool negative, qint64 nowMs);
     SessionError queuePoints(const QVector<Iec104SlavePoint>& points, quint8 cot, qint64 nowMs,
@@ -155,11 +171,16 @@ private:
                                  quint8 originator = 0, bool highPriority = false);
     SessionError commandReply(const Iec104SlaveCommand& command, quint8 cot, qint64 nowMs,
                               QVector<QByteArray>* out);
+    void enqueueStream(int typeId, const QVector<QByteArray>& asdus, qint64 nowMs);
+    void cancelStreamsOfType(int typeId);
+    void drainStreams(qint64 nowMs);
+    int pendingStreamCount() const;
     void appendOutgoing(QVector<QByteArray>* out);
 
     quint16 m_commonAddress;
     Iec104Session m_session;
     QVector<Iec104SlaveEvent> m_events;
+    std::deque<PendingStream> m_streams;
 };
 
 }  // namespace protocol

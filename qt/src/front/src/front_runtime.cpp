@@ -323,6 +323,7 @@ bool FrontRuntime::startForward(const PortConfig& config)
     Iec104ForwardChannel* forward =
         new Iec104ForwardChannel(config, &rtdb::RtdbMng::instance(), this);
     forward->setWf(m_wf->checker(), m_wf->view());
+    m_monitor->watch(forward);
     QString error;
     if (!forward->start(&error)) {
         logError(QStringLiteral("调度通道 %1：%2").arg(id).arg(error));

@@ -162,7 +162,7 @@ private:
     int m_scanTable;
     std::size_t m_scanOffset;
     bool m_scanActive;
-    qint64 m_lastAckSeenMs;
+    quint64 m_windowBaseSeq;
     // 同一个缺号短时间内只重发一次：A、B 两平面各送来一份请求，备机也会重复请求。
     quint64 m_lastResendFrom;
     qint64 m_lastResendMs;

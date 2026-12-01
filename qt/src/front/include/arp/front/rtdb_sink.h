@@ -55,6 +55,7 @@ public:
     int rejectedCount() const;
 
 private:
+    void tryFlushPendingSoe();
     rtdb::WriteStatus recordStatus(rtdb::WriteStatus status, rtdb::CapacityWarning::Target target,
                                    std::int64_t pointId);
 
@@ -62,6 +63,8 @@ private:
     int m_rejected;
     rtdb::CapacityWarning m_capacityWarning;
     std::deque<rtdb::SoeValue> m_pendingSoe;
+    std::vector<rtdb::SoeValue> m_soeFlushBuf;
+    std::int64_t m_lastFailedSoeFlushMs;
 };
 
 }  // namespace front

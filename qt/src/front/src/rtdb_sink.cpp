@@ -11,20 +11,39 @@ namespace {
 const std::int64_t kQualityInvalid = 0x80;
 // SOE 队列满时的前置有界重发缓冲上限：保护突发跳闸时暂存，待 scada 消费空位后按原顺序补刷。
 const std::size_t kMaxPendingSoe = 1024;
+// SOE 队列仍然满时，被动触发补刷的最小退避间隔（毫秒），避免每次 YC/YX 写入重复拷贝与争锁。
+const std::int64_t kPendingSoeRetryBackoffMs = 50;
 
 }  // namespace
 
 RtdbSink::RtdbSink(rtdb::RtdbMng* db)
-    : m_db(db), m_rejected(0), m_capacityWarning(db), m_pendingSoe()
+    : m_db(db),
+      m_rejected(0),
+      m_capacityWarning(db),
+      m_pendingSoe(),
+      m_soeFlushBuf(),
+      m_lastFailedSoeFlushMs(0)
 {
+}
+
+void RtdbSink::tryFlushPendingSoe()
+{
+    if (m_pendingSoe.empty()) {
+        return;
+    }
+    if (m_lastFailedSoeFlushMs != 0) {
+        const std::int64_t nowMs = static_cast<std::int64_t>(rtdb::RtdbMng::monotonicNowMs());
+        if (nowMs - m_lastFailedSoeFlushMs < kPendingSoeRetryBackoffMs) {
+            return;
+        }
+    }
+    flushPendingSoe();
 }
 
 rtdb::WriteStatus RtdbSink::writeAnalog(std::int64_t ycSignalId, double value, std::int64_t status,
                                         std::int64_t timeMs)
 {
-    if (!m_pendingSoe.empty()) {
-        flushPendingSoe();
-    }
+    tryFlushPendingSoe();
     rtdb::AnalogValue analog = rtdb::AnalogValue::empty();
     analog.YCSIGNALID = ycSignalId;
     analog.REALVALUE = value;
@@ -41,9 +60,7 @@ rtdb::WriteStatus RtdbSink::writeAnalog(std::int64_t ycSignalId, double value, s
 rtdb::WriteStatus RtdbSink::writeDigital(std::int64_t yxSignalId, double value, std::int64_t status,
                                          std::int64_t timeMs)
 {
-    if (!m_pendingSoe.empty()) {
-        flushPendingSoe();
-    }
+    tryFlushPendingSoe();
     rtdb::DigitalValue digital = rtdb::DigitalValue::empty();
     digital.YXSIGNALID = yxSignalId;
     digital.REALVALUE = value;
@@ -59,9 +76,7 @@ rtdb::WriteStatus RtdbSink::writeDigital(std::int64_t yxSignalId, double value, 
 rtdb::WriteStatus RtdbSink::writePower(std::int64_t ymSignalId, double value, std::int64_t status,
                                        std::int64_t timeMs)
 {
-    if (!m_pendingSoe.empty()) {
-        flushPendingSoe();
-    }
+    tryFlushPendingSoe();
     rtdb::PowerValue power = rtdb::PowerValue::empty();
     power.YMSIGNALID = ymSignalId;
     power.REALVALUE = value;
@@ -103,14 +118,20 @@ rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std:
 int RtdbSink::flushPendingSoe()
 {
     if (m_pendingSoe.empty()) {
+        m_lastFailedSoeFlushMs = 0;
         return 0;
     }
-    std::vector<rtdb::SoeValue> batch(m_pendingSoe.begin(), m_pendingSoe.end());
+    m_soeFlushBuf.assign(m_pendingSoe.begin(), m_pendingSoe.end());
     rtdb::WriteStatus status = rtdb::kOk;
     std::size_t processed = 0;
-    const int written = m_db->writeSoeBatch(batch, &status, &processed);
+    const int written = m_db->writeSoeBatch(m_soeFlushBuf, &status, &processed);
     for (std::size_t i = 0; i < processed && !m_pendingSoe.empty(); ++i) {
         m_pendingSoe.pop_front();
+    }
+    if (m_pendingSoe.empty() || processed > 0) {
+        m_lastFailedSoeFlushMs = 0;
+    } else {
+        m_lastFailedSoeFlushMs = static_cast<std::int64_t>(rtdb::RtdbMng::monotonicNowMs());
     }
     return written;
 }
@@ -120,9 +141,7 @@ void RtdbSink::writeAnalogBatch(const std::vector<rtdb::AnalogValue>& values)
     if (values.empty()) {
         return;
     }
-    if (!m_pendingSoe.empty()) {
-        flushPendingSoe();
-    }
+    tryFlushPendingSoe();
     rtdb::WriteStatus status = rtdb::kOk;
     std::size_t processed = 0;
     const int written = m_db->writeYcBatch(values, &status, &processed);
@@ -149,9 +168,7 @@ void RtdbSink::writeDigitalBatch(const std::vector<rtdb::DigitalValue>& values)
     if (values.empty()) {
         return;
     }
-    if (!m_pendingSoe.empty()) {
-        flushPendingSoe();
-    }
+    tryFlushPendingSoe();
     rtdb::WriteStatus status = rtdb::kOk;
     std::size_t processed = 0;
     const int written = m_db->writeYxBatch(values, &status, &processed);
@@ -177,9 +194,7 @@ void RtdbSink::writePowerBatch(const std::vector<rtdb::PowerValue>& values)
     if (values.empty()) {
         return;
     }
-    if (!m_pendingSoe.empty()) {
-        flushPendingSoe();
-    }
+    tryFlushPendingSoe();
     rtdb::WriteStatus status = rtdb::kOk;
     std::size_t processed = 0;
     const int written = m_db->writeYmBatch(values, &status, &processed);

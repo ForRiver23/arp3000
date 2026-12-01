@@ -15,7 +15,9 @@ class MonitorPublisher;
 
 namespace front {
 
+class Iec104ForwardChannel;
 class PortChannel;
+struct PortConfig;
 
 // 报文监视的前置一侧：把各端口通道收发的字节按规约切帧、归类，封成 proto_debug::DebugRecord，
 // 经监视通道（proto_debug::MonitorPublisher）推给报文监视页。
@@ -34,11 +36,15 @@ public:
     int clientCount() const;
     // 接上一个端口通道的收发和链路状态。channel 由调用方持有；通道删掉后这个端口按断开记。
     void watch(PortChannel* channel);
+    // 接上一个调度转发通道的收发和链路状态，使监控口在报文监视页可见真实通断与收发帧。
+    void watch(Iec104ForwardChannel* channel);
     // 一个端口当前的状态；没接过时返回假。
     bool portStatus(qint64 portId, proto_debug::PortStatus* status) const;
 
 private:
     void publish(const PortChannel* channel, bool sent, int netSide, const QByteArray& bytes);
+    void publishBytes(const PortConfig& config, int card1State, int card2State, bool sent,
+                      int netSide, const QByteArray& bytes);
     void noteLinkState(qint64 portId, int linkState);
     void publishPortChanges();
 

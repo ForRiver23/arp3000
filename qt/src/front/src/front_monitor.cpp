@@ -4,6 +4,7 @@
 #include <QtCore/QVector>
 
 #include "arp/front/frame_note.h"
+#include "arp/front/iec104_forward_channel.h"
 #include "arp/front/port_channel.h"
 #include "arp/proto_debug/monitor_publisher.h"
 
@@ -58,6 +59,30 @@ void FrontMonitor::watch(PortChannel* channel)
             [this, portId]() { noteLinkState(portId, protocol::LinkStateDown); });
 }
 
+void FrontMonitor::watch(Iec104ForwardChannel* channel)
+{
+    if (channel == nullptr) {
+        return;
+    }
+    const qint64 portId = channel->config().port.PORTID;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    m_ports.addPort(portId, now);
+    m_ports.noteLinkState(portId, channel->linkState(), now);
+    publishPortChanges();
+    if (!m_countTimer.isActive()) {
+        m_countTimer.start();
+    }
+    connect(channel, &Iec104ForwardChannel::trafficObserved, this,
+            [this, channel](bool sent, int netSide, const QByteArray& bytes) {
+                const int linkUp = channel->linkState() == protocol::LinkStateUp ? 1 : 0;
+                publishBytes(channel->config(), linkUp, -1, sent, netSide, bytes);
+            });
+    connect(channel, &Iec104ForwardChannel::linkStateChanged, this,
+            [this, portId](int state) { noteLinkState(portId, state); });
+    connect(channel, &QObject::destroyed, this,
+            [this, portId]() { noteLinkState(portId, protocol::LinkStateDown); });
+}
+
 bool FrontMonitor::portStatus(qint64 portId, proto_debug::PortStatus* status) const
 {
     return m_ports.status(portId, status);
@@ -83,8 +108,15 @@ void FrontMonitor::publishPortChanges()
 void FrontMonitor::publish(const PortChannel* channel, bool sent, int netSide,
                            const QByteArray& bytes)
 {
-    const PortConfig& config = channel->config();
-    if (m_publisher->clientCount() == 0) {
+    publishBytes(channel->config(), channel->netSideState(protocol::NetSideA),
+                 channel->netSideState(protocol::NetSideB), sent, netSide, bytes);
+}
+
+void FrontMonitor::publishBytes(const PortConfig& config, int card1State, int card2State,
+                                bool sent, int netSide, const QByteArray& bytes)
+{
+    // 无订阅方或全部订阅方均已积压超限时，跳过切帧解析与记录拼装，只维护收发帧计数。
+    if (!m_publisher->hasWritableSubscriber()) {
         m_ports.addFrames(config.port.PORTID, sent, countFrames(config.kind, bytes));
         return;
     }
@@ -101,8 +133,8 @@ void FrontMonitor::publish(const PortChannel* channel, bool sent, int netSide,
     draft.endpoint.protocolId = config.port.PORTPROTOCOLID;
     draft.dualNet.bDoubleNet = config.binding.bDoubleNet;
     draft.dualNet.abFlag = config.nodeAbFlag;
-    draft.dualNet.card1Status = channel->netSideState(protocol::NetSideA);
-    draft.dualNet.card2Status = channel->netSideState(protocol::NetSideB);
+    draft.dualNet.card1Status = card1State;
+    draft.dualNet.card2Status = card2State;
     draft.dualNet.boundNet = sideB ? 2 : 1;
     draft.dualNet.ifOpened = config.port.IFOPENED;
 

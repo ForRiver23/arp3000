@@ -61,6 +61,15 @@ int MonitorPublisher::clientCount() const {
     return m_clients.size();
 }
 
+bool MonitorPublisher::hasWritableSubscriber() const {
+    for (int i = 0; i < m_clients.size(); ++i) {
+        if (m_clients.at(i)->bytesToWrite() <= kMaxBacklogBytes) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void MonitorPublisher::publish(const DebugRecord& record) {
     if (m_clients.isEmpty()) {
         return;

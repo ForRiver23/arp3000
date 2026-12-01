@@ -39,11 +39,10 @@ const qint64 kAckPeriodMs = 100;
 const qint64 kGapWaitMs = 300;
 const qint64 kRequestRetryMs = 500;
 const qint64 kResendQuietMs = 200;
-// 发送窗口与单轮发帧限流：单轮最多发 8 帧（约 440 KB），在途未确认帧超过 48 帧且对端最近在回 ACK 时暂缓，
-// 防止十万点全量同步一次突发数 MB 把对端 TCP 缓冲撑满并拖垮心跳。
+// 发送窗口与单轮发帧限流：单轮最多发 8 帧（约 440 KB），在途未确认帧达到 48 帧即暂停增量扫描，
+// 防止备机拥塞或失联时反相放开限流导致突发灌满双网缓冲并拖垮心跳。
 const int kMaxFramesPerScanTick = 8;
 const quint64 kMaxInFlightWindow = 48;
-const qint64 kWindowAckFreshMs = 1500;
 
 void putU8(QByteArray *out, quint8 value)
 {
@@ -352,7 +351,7 @@ ImageSync::ImageSync()
     , m_scanTable(0)
     , m_scanOffset(0)
     , m_scanActive(false)
-    , m_lastAckSeenMs(-kWindowAckFreshMs)
+    , m_windowBaseSeq(0)
     , m_lastResendFrom(0)
     , m_lastResendMs(-kResendQuietMs)
     , m_peerEpoch(0)
@@ -406,7 +405,7 @@ void ImageSync::becomeMaster(quint64 epoch)
     m_scanTable = 0;
     m_scanOffset = 0;
     m_scanActive = false;
-    m_lastAckSeenMs = -kWindowAckFreshMs;
+    m_windowBaseSeq = 0;
     m_lastKeepaliveMs = -kKeepalivePeriodMs;
 }
 
@@ -463,7 +462,11 @@ void ImageSync::masterTick(qint64 nowMs, netbus::NetBus *bus, const QString &pro
         }
         scan(nowMs, bus, process);
     }
-    if (nowMs - m_lastCheckMs >= kCheckPeriodMs) {
+    const quint64 sentSeq = m_nextSeq > 1 ? m_nextSeq - 1 : 0;
+    const bool windowFull =
+        sentSeq > m_windowBaseSeq && (sentSeq - m_windowBaseSeq) >= kMaxInFlightWindow;
+    const qint64 checkPeriod = windowFull ? kKeepalivePeriodMs : kCheckPeriodMs;
+    if (nowMs - m_lastCheckMs >= checkPeriod) {
         m_lastCheckMs = nowMs;
         sendCheckShard(bus, process);
     }
@@ -485,11 +488,10 @@ void ImageSync::sendKeepalive(netbus::NetBus *bus, const QString &process)
 
 void ImageSync::scan(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
-    // 若对端近期正在回 ACK 且在途未确认帧已达窗口上限，让出本轮等 ACK 推进窗口。
+    Q_UNUSED(nowMs);
+    // 在途未确认帧达到窗口上限时无条件让出本轮等 ACK 或全量重同步，防止对端拥塞停 ACK 后放开洪泛。
     const quint64 sentSeq = m_nextSeq > 1 ? m_nextSeq - 1 : 0;
-    const bool peerActive = m_stats.ackedSeq > 0 && (nowMs - m_lastAckSeenMs) <= kWindowAckFreshMs;
-    if (peerActive && sentSeq > m_stats.ackedSeq
-        && (sentSeq - m_stats.ackedSeq) >= kMaxInFlightWindow) {
+    if (sentSeq > m_windowBaseSeq && (sentSeq - m_windowBaseSeq) >= kMaxInFlightWindow) {
         return;
     }
     QElapsedTimer clock;
@@ -589,12 +591,15 @@ void ImageSync::sendCheckShard(netbus::NetBus *bus, const QString &process)
 
 void ImageSync::onAck(quint64 epoch, quint64 seq, qint64 nowMs)
 {
+    Q_UNUSED(nowMs);
     if (epoch != m_epoch) {
         return;
     }
-    m_lastAckSeenMs = nowMs;
     if (seq > m_stats.ackedSeq) {
         m_stats.ackedSeq = seq;
+    }
+    if (seq > m_windowBaseSeq) {
+        m_windowBaseSeq = seq;
     }
     while (!m_history.isEmpty() && m_history.firstKey() <= seq) {
         m_history.erase(m_history.begin());
@@ -612,9 +617,12 @@ void ImageSync::onRequest(quint64 epoch, quint64 fromSeq, quint64 toSeq, qint64 
         }
         m_lastResendFrom = fromSeq;
         m_lastResendMs = nowMs;
-        // 只补缺的那一段 [fromSeq, toSeq)；toSeq 为 0 时补到最后。
+        // 只补缺的那一段 [fromSeq, toSeq) 并限流单次重发帧数，防止一次重发倾倒数十 MB 阻塞双网。
+        int resent = 0;
         for (QMap<quint64, QByteArray>::const_iterator it = m_history.lowerBound(fromSeq);
-             it != m_history.constEnd() && (toSeq == 0 || it.key() < toSeq); ++it) {
+             it != m_history.constEnd() && (toSeq == 0 || it.key() < toSeq)
+             && resent < kMaxFramesPerScanTick;
+             ++it, ++resent) {
             m_stats.resentFrames += 1;
             sendRaw(it.value(), bus, process);
         }
@@ -644,6 +652,7 @@ void ImageSync::requestFullPass(netbus::NetBus *bus, const QString &process)
     m_scanTable = 0;
     m_scanOffset = 0;
     m_scanActive = true;
+    m_windowBaseSeq = m_nextSeq > 1 ? m_nextSeq - 1 : 0;
     sendRaw(controlMessage(kTagJump, m_epoch, m_nextSeq), bus, process);
 }
 

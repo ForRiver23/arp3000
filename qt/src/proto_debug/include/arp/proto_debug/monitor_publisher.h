@@ -34,6 +34,8 @@ public:
 
     // 没有订阅方时 publish 什么也不做；调用方可以先看它，省掉拼记录。
     int clientCount() const;
+    // 至少存在一个未达积压上限的订阅方时返回真；无订阅方或全部订阅方均积压超限时省掉拼记录与解析。
+    bool hasWritableSubscriber() const;
     void publish(const DebugRecord& record);
     // 记下一个端口的最新状态并推给已连上的订阅方（没有订阅方也记，连上时补发）。
     void publishPortStatus(const PortStatus& status);

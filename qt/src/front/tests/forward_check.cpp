@@ -5,8 +5,10 @@
 #include "arp/front/testing/check_config.h"
 
 #include "arp/core/text.h"
+#include "arp/front/front_monitor.h"
 #include "arp/front/iec104_forward_channel.h"
 #include "arp/front/port_config.h"
+#include "arp/proto_debug/monitor_types.h"
 #include "arp/protocol/iec104_session.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/records.h"
@@ -246,12 +248,19 @@ bool runCheck()
 
     const arp::front::PortConfig config = forwardConfig();
     arp::front::Iec104ForwardChannel channel(config, &db);
+    arp::front::FrontMonitor monitor;
+    monitor.watch(&channel);
     QString error;
     if (!channel.start(&error)) {
         arp::front::writeErrorLine(kForwardCheckName, error);
         return false;
     }
     const quint16 port = channel.listenPort();
+    arp::proto_debug::PortStatus monStatus;
+    if (!monitor.portStatus(config.port.PORTID, &monStatus)
+        || monStatus.link != arp::proto_debug::kPortLinkDown) {
+        return fail("调度转发通道无主站时报文监视状态应为断开");
+    }
 
     Master master(masterName(), arp::front::checkPortFor(port, 104));
     master.socket().connectToHost(QHostAddress::LocalHost, port);
@@ -617,7 +626,20 @@ bool runCheck()
     }
     arp::front::writeStdout(QStringLiteral("forward: dual concurrent masters received batch-snapshot updates and survived peer disconnect\n"));
 
+    if (!monitor.portStatus(config.port.PORTID, &monStatus)
+        || monStatus.link != arp::proto_debug::kPortLinkUp
+        || monStatus.receivedTotal <= 0 || monStatus.sentTotal <= 0) {
+        return fail("调度转发通道在主站在线期间报文监视未上报通状态与收发帧计数");
+    }
     master2.socket().disconnectFromHost();
+    if (!pumpUntil([&channel]() { return channel.connectionCount() == 0; }, kWaitMs)) {
+        return fail("全部主站断开后连接数未归零");
+    }
+    if (!monitor.portStatus(config.port.PORTID, &monStatus)
+        || monStatus.link != arp::proto_debug::kPortLinkDown) {
+        return fail("全部主站断开后报文监视状态未回到断开");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: FrontMonitor tracked forward port link state and rx/tx counts\n"));
     channel.stop();
     return true;
 }

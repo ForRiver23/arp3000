@@ -8,6 +8,13 @@
 namespace arp {
 namespace front {
 
+namespace {
+
+// 与 TcpClientTransport 一致的单连接待写缓冲上限（1 MiB），防止对端停读导致服务端发送队列无限膨胀。
+const qint64 kMaxPendingWriteBytes = 1024 * 1024;
+
+}  // namespace
+
 TcpServerTransport::TcpServerTransport(QObject* parent)
     : ByteTransport(parent),
       m_server(new QTcpServer(this)),
@@ -94,6 +101,12 @@ qint64 TcpServerTransport::write(const QByteArray& bytes)
 {
     if (m_socket == nullptr) {
         setErrorText(tr("没有连接，无法发送"));
+        return -1;
+    }
+    if (m_socket->bytesToWrite() > kMaxPendingWriteBytes) {
+        setErrorText(tr("发送缓冲积压过多，断开连接"));
+        dropSocket();
+        emit disconnected();
         return -1;
     }
     return m_socket->write(bytes);

@@ -340,6 +340,7 @@ void ScadaEventStore::addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 
     for (int i = m_statements.size() - 1; i >= 0; --i) {
         if (m_statements.at(i).kind == StatementKind::Sequences) {
             m_statements.removeAt(i);
+            break;
         }
     }
     m_statements << makeStatement(

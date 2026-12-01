@@ -96,18 +96,20 @@ void MonitorSubscriber::onReadyRead() {
     QVector<DebugRecord> records;
     QVector<PortStatus> ports;
     bool broken = false;
-    while (m_pending.size() >= 4) {
-        const quint32 length =
-            qFromBigEndian<quint32>(reinterpret_cast<const uchar*>(m_pending.constData()));
+    const int size = m_pending.size();
+    int offset = 0;
+    while (size - offset >= 4) {
+        const quint32 length = qFromBigEndian<quint32>(
+            reinterpret_cast<const uchar*>(m_pending.constData() + offset));
         if (length > static_cast<quint32>(kMaxWireRecordBytes)) {
             broken = true;
             break;
         }
         const int total = 4 + static_cast<int>(length);
-        if (m_pending.size() < total) {
+        if (size - offset < total) {
             break;
         }
-        const QByteArray payload = m_pending.mid(4, static_cast<int>(length));
+        const QByteArray payload = m_pending.mid(offset + 4, static_cast<int>(length));
         DebugRecord record;
         PortStatus port;
         if (decodeRecord(payload, &record)) {
@@ -116,7 +118,12 @@ void MonitorSubscriber::onReadyRead() {
             m_ports.insert(port.portId, port);
             ports.append(port);
         }
-        m_pending.remove(0, total);
+        offset += total;
+    }
+    if (offset >= size) {
+        m_pending.clear();
+    } else if (offset > 0) {
+        m_pending.remove(0, offset);
     }
     if (!ports.isEmpty()) {
         emit portStatusReceived(ports);

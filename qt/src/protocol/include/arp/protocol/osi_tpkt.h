@@ -9,6 +9,8 @@
 #include <QtCore/QVector>
 #include <QtGlobal>
 
+#include <deque>
+
 namespace arp {
 namespace protocol {
 
@@ -75,7 +77,7 @@ public:
 
 private:
     QByteArray m_buffer;
-    QVector<QByteArray> m_frames;
+    std::deque<QByteArray> m_frames;
 };
 
 ARP_PROTOCOL_EXPORT QByteArray encodeCotpCr(const OsiAddressParams& params, quint16 srcRef = 0x0001);

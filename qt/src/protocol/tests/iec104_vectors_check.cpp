@@ -943,6 +943,86 @@ void testPriorityQueuePreemption()
           && static_cast<quint8>(out.at(0).at(8)) == Iec104CotRequest);
 }
 
+void testLargeStreamingGi()
+{
+    // 1. 超过 kMaxQueuedAsdu(8192) 帧的超大规模总召唤：250000 个分散短浮点约产生 8929 帧 SQ=0 ASDU，
+    //    流式总召不得被 8192 上限截断，末帧必须完整发出 COT=10 激活终止。
+    Iec104SlaveSession slave(name104(), netPort(), 1);
+    slave.setTimeoutConfig(timing(100000, 100000, 100000));
+    CHECK(slave.setWindow(12, 8) == SessionOk);
+    QVector<Iec104SlaveEvent> events;
+    slaveFeed(&slave, "68 04 07 00 00 00", 0, &events);
+    CHECK(slave.started());
+
+    const int kPointCount = 250000;
+    QVector<Iec104SlavePoint> bigPoints;
+    bigPoints.reserve(kPointCount);
+    for (int i = 0; i < kPointCount; ++i) {
+        Iec104SlavePoint pt;
+        pt.pointId = static_cast<quint32>(1 + i * 2);
+        pt.kind = Iec104PointShortFloat;
+        pt.shortFloat = static_cast<float>(i);
+        bigPoints.append(pt);
+    }
+    QVector<QByteArray> out;
+    CHECK(slave.answerGeneralInterrogation(20, bigPoints, 10, &out) == SessionOk);
+    CHECK(slave.lowPriorityQueuedCount() > 8192);
+    int totalFrames = out.size();
+    bool sawActCon = !out.isEmpty() && static_cast<quint8>(out.at(0).at(6)) == C_IC_NA_1
+                     && static_cast<quint8>(out.at(0).at(8)) == Iec104CotActivationCon;
+    bool sawActTerm = false;
+    int nr = totalFrames;
+    for (int step = 0; step < 2000 && slave.queuedCount() > 0; ++step) {
+        QByteArray sFrame = hex("68 04 01 00");
+        const int nrMod = nr & 0x7FFF;
+        sFrame.append(static_cast<char>((nrMod << 1) & 0xFF));
+        sFrame.append(static_cast<char>((nrMod >> 7) & 0xFF));
+        QVector<QByteArray> batch;
+        slave.feed(sFrame, 20 + step, NetSideNone, &batch);
+        for (int i = 0; i < batch.size(); ++i) {
+            if (static_cast<quint8>(batch.at(i).at(6)) == C_IC_NA_1
+                && static_cast<quint8>(batch.at(i).at(8)) == Iec104CotActivationTerm) {
+                sawActTerm = true;
+            }
+        }
+        totalFrames += batch.size();
+        nr += batch.size();
+    }
+    CHECK(sawActCon);
+    CHECK(sawActTerm);
+    CHECK(slave.queuedCount() == 0);
+    CHECK(totalFrames > 8194);
+
+    // 2. 正向隔离单向发送（Iec104SendOnly）：大总召按轮次节流吐帧（每轮 <= 128 数据帧），
+    //    经后续 onTick 平滑送完并最终发出 COT=10 激活终止。
+    Iec104SlaveSession sender(name104(), netPort(), 1);
+    sender.setDirection(Iec104SendOnly);
+    QVector<Iec104SlavePoint> midPoints;
+    midPoints.reserve(10000);
+    for (int i = 0; i < 10000; ++i) {
+        Iec104SlavePoint pt;
+        pt.pointId = static_cast<quint32>(1 + i * 2);
+        pt.kind = Iec104PointShortFloat;
+        pt.shortFloat = static_cast<float>(i);
+        midPoints.append(pt);
+    }
+    QVector<QByteArray> firstBurst;
+    CHECK(sender.answerGeneralInterrogation(20, midPoints, 100, &firstBurst) == SessionOk);
+    CHECK(firstBurst.size() <= 130 && sender.queuedCount() > 0);
+    bool sendOnlyTerm = false;
+    for (int tick = 0; tick < 20 && sender.queuedCount() > 0; ++tick) {
+        QVector<QByteArray> chunk;
+        CHECK(sender.onTick(200 + tick * 100, &chunk) == SessionOk);
+        for (int i = 0; i < chunk.size(); ++i) {
+            if (static_cast<quint8>(chunk.at(i).at(6)) == C_IC_NA_1
+                && static_cast<quint8>(chunk.at(i).at(8)) == Iec104CotActivationTerm) {
+                sendOnlyTerm = true;
+            }
+        }
+    }
+    CHECK(sendOnlyTerm && sender.queuedCount() == 0);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -966,6 +1046,7 @@ int main(int argc, char* argv[])
     testStandbySupervision();
     testProtocolFixes();
     testPriorityQueuePreemption();
+    testLargeStreamingGi();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;

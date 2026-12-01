@@ -90,7 +90,8 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
       m_resultCursor(),
       m_connecting(0),
       m_reconnectTimer(),
-      m_nextPushMs(0)
+      m_nextPushMs(0),
+      m_lastLinkState(protocol::LinkStateDown)
 {
     m_server.setProxy(QNetworkProxy::NoProxy);
     m_scanTimer.setInterval(kScanMs);
@@ -145,6 +146,7 @@ bool Iec104ForwardChannel::start(QString* error)
         m_states.append(state);
     }
     buildIndexes();
+    seedInitialStates();
     warnDuplicateAddresses();
     m_soeCursor = m_db->cursorAtEnd(rtdb::kQueueSoe);
     m_resultCursor = m_db->cursorAtEnd(rtdb::kQueueControlResult);
@@ -152,6 +154,7 @@ bool Iec104ForwardChannel::start(QString* error)
     if (forwardSender()) {
         onReconnectTimer();
     }
+    updateLinkState();
     return true;
 }
 
@@ -168,6 +171,7 @@ void Iec104ForwardChannel::stop()
     m_links.clear();
     m_pending.clear();
     m_server.close();
+    updateLinkState();
 }
 
 void Iec104ForwardChannel::setWf(wf::Checker* checker, const wf::StateView* view)
@@ -194,6 +198,11 @@ quint16 Iec104ForwardChannel::listenPort() const
 int Iec104ForwardChannel::connectionCount() const
 {
     return m_links.size();
+}
+
+int Iec104ForwardChannel::linkState() const
+{
+    return m_lastLinkState;
 }
 
 const PortConfig& Iec104ForwardChannel::config() const
@@ -283,6 +292,46 @@ QVector<QPointer<QTcpSocket> > Iec104ForwardChannel::snapshotSockets() const
         sockets.append(QPointer<QTcpSocket>(m_links.at(i).socket));
     }
     return sockets;
+}
+
+bool Iec104ForwardChannel::hasStartedLink() const
+{
+    for (int i = 0; i < m_links.size(); ++i) {
+        if (m_links.at(i).session != nullptr && m_links.at(i).session->started()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Iec104ForwardChannel::updateLinkState()
+{
+    int next = protocol::LinkStateDown;
+    if (hasStartedLink()) {
+        next = protocol::LinkStateUp;
+    } else if (!m_links.isEmpty() || m_connecting != nullptr) {
+        next = protocol::LinkStateOpening;
+    }
+    if (next == m_lastLinkState) {
+        return;
+    }
+    m_lastLinkState = next;
+    emit linkStateChanged(next);
+}
+
+void Iec104ForwardChannel::seedInitialStates()
+{
+    refreshSnapshot(true, false);
+    for (int i = 0; i < m_config.points.size(); ++i) {
+        if (m_config.points.at(i).role == protocol::RolePower) {
+            continue;
+        }
+        protocol::Iec104SlavePoint point;
+        double engValue = 0.0;
+        if (decodePointFromSnapshot(i, &point, &engValue)) {
+            m_states[i] = stateOf(point, engValue);
+        }
+    }
 }
 
 void Iec104ForwardChannel::buildIndexes()
@@ -548,6 +597,7 @@ void Iec104ForwardChannel::addLink(QTcpSocket* socket)
     m_links.append(link);
     connect(socket, SIGNAL(readyRead()), this, SLOT(onSocketReadyRead()));
     connect(socket, SIGNAL(disconnected()), this, SLOT(onSocketDisconnected()));
+    updateLinkState();
 }
 
 void Iec104ForwardChannel::onSocketReadyRead()
@@ -560,9 +610,14 @@ void Iec104ForwardChannel::onSocketReadyRead()
     QPointer<QTcpSocket> guard(socket);
     const qint64 now = forwardNowMonoMs();
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
+    const QByteArray incoming = socket->readAll();
+    if (!incoming.isEmpty()) {
+        emit trafficObserved(false, protocol::NetSideA, incoming);
+    }
     QVector<QByteArray> frames;
     const protocol::SessionError fed =
-        session->feed(socket->readAll(), now, protocol::NetSideA, &frames);
+        session->feed(incoming, now, protocol::NetSideA, &frames);
+    updateLinkState();
     writeFrames(socket, frames);
     // writeFrames 积压超限时可能同步触发 abort() -> onSocketDisconnected() 释放 session。
     if (guard.isNull() || indexOfSocket(socket) < 0) {
@@ -635,6 +690,7 @@ void Iec104ForwardChannel::onSocketDisconnected()
     m_links.remove(index);
     socket->deleteLater();
     scheduleReconnect();
+    updateLinkState();
 }
 
 // 读断面，按点的类型编码。品质取 STATUS 的 IV、NT、SB、BL、OV（见 dispatch_convention.h）。
@@ -755,7 +811,11 @@ bool Iec104ForwardChannel::writeFrames(QTcpSocket* socket, const QVector<QByteAr
             socket->abort();
             return false;
         }
-        socket->write(frames.at(i));
+        const QByteArray& frame = frames.at(i);
+        socket->write(frame);
+        if (!frame.isEmpty()) {
+            emit trafficObserved(true, protocol::NetSideA, frame);
+        }
     }
     return true;
 }
@@ -1051,6 +1111,10 @@ void Iec104ForwardChannel::tickLinks(qint64 now)
         if (l < 0) {
             continue;
         }
+        // 正向隔离单向发帧遇发送缓冲半满时让出本轮流式吐帧，避免把套接字压爆后反复断开重连。
+        if (forwardSender() && socket->bytesToWrite() >= kMaxPendingWriteBytes / 2) {
+            continue;
+        }
         QVector<QByteArray> frames;
         const protocol::SessionError error = m_links.at(l).session->onTick(now, &frames);
         const bool alive = writeFrames(socket, frames);
@@ -1071,21 +1135,43 @@ void Iec104ForwardChannel::tickLinks(qint64 now)
 void Iec104ForwardChannel::onScanTimer()
 {
     const qint64 now = forwardNowMonoMs();
-    forwardSoe(now);
     applyScadaConclusions(now);
     expireControls(now);
-    // 整批快照读实时库断面，避免大点数下每 100ms 逐点调用 readYc/readYx。
-    refreshSnapshot(true, false);
-    PointList changes;
-    for (int i = 0; i < m_config.points.size(); ++i) {
-        const PointBinding& binding = m_config.points.at(i);
-        // 累计量按电能召唤上送，不按变化上送。
-        if (binding.role == protocol::RolePower) {
-            continue;
-        }
-        // 转发 SOE 的遥信：正常变位走带时标 SOE 队列，但品质变化（如 IV/BL/NT/SB）与人工置数值变位
-        // 不写进 SOE 队列，必须仍在此以 COT 3 上送调度。
-        if (binding.soeTransfer && binding.role == protocol::RoleDigital) {
+    if (hasStartedLink()) {
+        forwardSoe(now);
+        // 整批快照读实时库断面，避免大点数下每 100ms 逐点调用 readYc/readYx。
+        refreshSnapshot(true, false);
+        PointList changes;
+        for (int i = 0; i < m_config.points.size(); ++i) {
+            const PointBinding& binding = m_config.points.at(i);
+            // 累计量按电能召唤上送，不按变化上送。
+            if (binding.role == protocol::RolePower) {
+                continue;
+            }
+            // 转发 SOE 的遥信：正常变位走带时标 SOE 队列，但品质变化（如 IV/BL/NT/SB）与人工置数值变位
+            // 不写进 SOE 队列，必须仍在此以 COT 3 上送调度。
+            if (binding.soeTransfer && binding.role == protocol::RoleDigital) {
+                protocol::Iec104SlavePoint point;
+                double engValue = 0.0;
+                if (!decodePointFromSnapshot(i, &point, &engValue)) {
+                    continue;
+                }
+                const PointState current = stateOf(point, engValue);
+                PointState& state = m_states[i];
+                if (!state.known) {
+                    state = current;
+                    continue;
+                }
+                const bool qualityChanged = (state.quality != current.quality);
+                const bool manualChanged =
+                    ((current.quality & kForwardQualitySubstituted) != 0)
+                    && (state.value != current.value);
+                state = current;
+                if (qualityChanged || manualChanged) {
+                    changes.append(point);
+                }
+                continue;
+            }
             protocol::Iec104SlavePoint point;
             double engValue = 0.0;
             if (!decodePointFromSnapshot(i, &point, &engValue)) {
@@ -1093,45 +1179,29 @@ void Iec104ForwardChannel::onScanTimer()
             }
             const PointState current = stateOf(point, engValue);
             PointState& state = m_states[i];
-            if (!state.known) {
-                state = current;
-                continue;
-            }
-            const bool qualityChanged = (state.quality != current.quality);
-            const bool manualChanged =
-                ((current.quality & kForwardQualitySubstituted) != 0)
-                && (state.value != current.value);
-            state = current;
-            if (qualityChanged || manualChanged) {
-                changes.append(point);
-            }
-            continue;
-        }
-        protocol::Iec104SlavePoint point;
-        double engValue = 0.0;
-        if (!decodePointFromSnapshot(i, &point, &engValue)) {
-            continue;
-        }
-        const PointState current = stateOf(point, engValue);
-        PointState& state = m_states[i];
-        if (state.known && state.quality == current.quality) {
-            if (binding.role == protocol::RoleAnalog && binding.ycDeadband > 0.0
-                && std::isfinite(current.engValue) && std::isfinite(state.engValue)) {
-                if (std::fabs(current.engValue - state.engValue) < binding.ycDeadband) {
+            if (state.known && state.quality == current.quality) {
+                if (binding.role == protocol::RoleAnalog && binding.ycDeadband > 0.0
+                    && std::isfinite(current.engValue) && std::isfinite(state.engValue)) {
+                    if (std::fabs(current.engValue - state.engValue) < binding.ycDeadband) {
+                        continue;
+                    }
+                } else if (state.value == current.value) {
                     continue;
                 }
-            } else if (state.value == current.value) {
-                continue;
             }
+            state = current;
+            changes.append(point);
         }
-        state = current;
-        changes.append(point);
+        sendChangesToStarted(changes, now);
+    } else if (m_links.isEmpty()) {
+        // 无任何主站连接时跳过断面全量快照，并跟进 SOE 游标到末尾，避免空转耗 CPU 或溢出补发。
+        m_soeCursor = m_db->cursorAtEnd(rtdb::kQueueSoe);
     }
-    sendChangesToStarted(changes, now);
     if (forwardSender() && m_nextPushMs > 0 && now >= m_nextPushMs) {
         pushRound(now);
     }
     tickLinks(now);
+    updateLinkState();
 }
 
 void Iec104ForwardChannel::forwardSoe(qint64 now)
@@ -1195,6 +1265,8 @@ void Iec104ForwardChannel::sendChangesToStarted(const PointList& points, qint64 
     if (points.isEmpty()) {
         return;
     }
+    QVector<QByteArray> asdus;
+    const Qt::TimeSpec timeSpec = m_config.iec104.cp56Local ? Qt::LocalTime : Qt::UTC;
     const QVector<QPointer<QTcpSocket> > sockets = snapshotSockets();
     for (int s = 0; s < sockets.size(); ++s) {
         QTcpSocket* socket = sockets.at(s).data();
@@ -1202,8 +1274,16 @@ void Iec104ForwardChannel::sendChangesToStarted(const PointList& points, qint64 
         if (l < 0 || !m_links.at(l).session->started()) {
             continue;
         }
+        if (asdus.isEmpty()) {
+            // 多路调度主站共享同一批 COT 3 打包结果，避免每路重复排序与编帧。
+            protocol::Iec104SlaveSession::packChanges(
+                points, static_cast<quint16>(m_config.commonAddress), timeSpec, now, &asdus);
+            if (asdus.isEmpty()) {
+                return;
+            }
+        }
         QVector<QByteArray> frames;
-        if (m_links.at(l).session->sendChanges(points, now, &frames) != protocol::SessionOk) {
+        if (m_links.at(l).session->sendPrepackedAsdus(asdus, now, &frames) != protocol::SessionOk) {
             logError(QStringLiteral("调度转发发送队列已满，主站长期不确认，丢弃 %1 个变化")
                          .arg(points.size()));
         }

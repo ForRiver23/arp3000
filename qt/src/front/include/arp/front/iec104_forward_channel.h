@@ -70,6 +70,8 @@ public:
     quint16 listenPort() const;
     // 当前连着的主站数。
     int connectionCount() const;
+    // 当前转发通道链路状态（供报文监视上报通断：任一主站 STARTDT 后为 LinkStateUp）。
+    int linkState() const;
     const PortConfig& config() const;
 
     // 调度遥控的五防入口：checker 一般是 arp_wf 的 Gate，view 是实时库断面，都不归本类所有。
@@ -79,6 +81,10 @@ public:
     QString operatorName() const;
     // 命令里的来源名称：调度通道名（同上，不带「调度：」）。
     QString sourceName() const;
+
+signals:
+    void trafficObserved(bool sent, int netSide, const QByteArray& bytes);
+    void linkStateChanged(int state);
 
 private slots:
     void onNewConnection();
@@ -120,6 +126,9 @@ private:
 
     int indexOfSocket(QObject* socket) const;
     QVector<QPointer<QTcpSocket> > snapshotSockets() const;
+    bool hasStartedLink() const;
+    void updateLinkState();
+    void seedInitialStates();
     void buildIndexes();
     void refreshSnapshot(bool includeMonitor, bool includePower);
     bool decodePointFromSnapshot(int pointIndex, protocol::Iec104SlavePoint* point,
@@ -200,6 +209,7 @@ private:
     QTcpSocket* m_connecting;
     QTimer m_reconnectTimer;
     qint64 m_nextPushMs;
+    int m_lastLinkState;
 };
 
 }  // namespace front
