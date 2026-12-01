@@ -219,6 +219,11 @@ QColor Palette::clockFace()
     return QColor(18, 25, 36);
 }
 
+QColor Palette::iconInk()
+{
+    return QColor(0x30, 0x30, 0x30);
+}
+
 QColor Palette::clockInk()
 {
     return QColor(52, 211, 153);

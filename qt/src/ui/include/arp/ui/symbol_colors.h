@@ -127,7 +127,9 @@ public:
     static QColor phaseB();
     static QColor phaseC();
     static QColor measureText();
-    // 示例画面顶部跳转按钮里「当前画面」那一个的底色（深蓝），其余按钮是缺省的深灰底。
+    // 画面上控件（按钮）的缺省底色：深灰 #303030（sld-style 第 2 节），属性里没设填充色时用它。
+    static QColor navButton();
+    // 一排跳转按钮里指向本画面（「当前画面」）那一个的底色：深蓝 #164E8C。
     static QColor navCurrent();
     // 新能源动态元件的强调色：风向箭头。
     static QColor gaugeAccent();

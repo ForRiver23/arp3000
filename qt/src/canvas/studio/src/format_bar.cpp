@@ -2,6 +2,7 @@
 
 #include "arp/canvas/scene_editor.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
 #include "arp/ui/symbol_colors.h"
 #include "editor_scene.h"
 
@@ -63,7 +64,7 @@ QIcon colorIcon(int target, const QColor &color, int side) {
     pixmap.fill(Qt::transparent);
     QPainter p(&pixmap);
     p.setRenderHint(QPainter::Antialiasing, true);
-    const QColor ink(48, 48, 48);
+    const QColor ink = arp::ui::Palette::iconInk();
     const qreal s = side;
     const QRectF glyph(s * 0.18, s * 0.06, s * 0.64, s * 0.6);
     QPen pen(ink, qMax<qreal>(1.2, s / 14.0));
@@ -102,7 +103,7 @@ QIcon lineIcon(Qt::PenStyle style, qreal width, const QSize &size) {
     pixmap.fill(Qt::transparent);
     QPainter p(&pixmap);
     p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(QPen(QColor(48, 48, 48), width, style, Qt::FlatCap));
+    p.setPen(QPen(arp::ui::Palette::iconInk(), width, style, Qt::FlatCap));
     p.drawLine(QPointF(2.0, size.height() / 2.0), QPointF(size.width() - 2.0, size.height() / 2.0));
     return QIcon(pixmap);
 }

@@ -258,8 +258,9 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
             painter->drawLine(r.topRight(), r.bottomLeft());
         }
     } else if (m_shape == QLatin1String("button")) {
-        painter->setBrush(style.filled && style.fillColor.isValid() ? QBrush(style.fillColor)
-                                                                    : QBrush(QColor(48, 48, 48)));
+        painter->setBrush(style.filled && style.fillColor.isValid()
+                              ? QBrush(style.fillColor)
+                              : QBrush(arp::ui::SymbolColors::navButton()));
         painter->drawRoundedRect(r, 4.0, 4.0);
     } else if (m_shape == QLatin1String("analog")) {
         // 闪烁同 NS3000 的数值（CNumbericRefresh 没配第二个背景时隐现）：灭相框和字都不画，

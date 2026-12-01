@@ -3907,13 +3907,19 @@ void checkSignalTable(StudioApp *app, arp::canvas::PicturePage *page) {
 }
 
 /* 新能源动态元件（用户 2026-11-17）：储能 SOC 新放时显示格式一位小数，属性窗有 SOC 关联（遥测）和
- * 充放电功率，选好后写进画面；日照新放时量程 1200，属性窗只有量程；遥信拖上去拒绝。 */
+ * 充放电功率，选好后写进画面；风向新放时一位小数（风速同格式，5.6 m/s 不写成 6）；日照新放时量程
+ * 1200，属性窗只有量程；遥信拖上去拒绝。 */
 void checkGauges(arp::canvas::PicturePage *page) {
     const QString soc =
         page->insertSymbol(arp::symbols::SymbolKindStorageSoc, QString(), QPointF(800.0, 1100.0));
     const QString sun =
         page->insertSymbol(arp::symbols::SymbolKindIrradiance, QString(), QPointF(1000.0, 1100.0));
+    const QString wind = page->insertSymbol(arp::symbols::SymbolKindWindDirection, QString(),
+                                            QPointF(1200.0, 1100.0));
     settle();
+    const arp::canvas::CanvasElement *direction = elementById(page, wind);
+    expect(direction != nullptr && direction->style.valueFormat == QStringLiteral("###.#"),
+           QStringLiteral("新放的风向一位小数（风速同格式）"));
     const arp::canvas::CanvasElement *element = elementById(page, soc);
     const arp::canvas::CanvasElement *irradiance = elementById(page, sun);
     expect(element != nullptr && element->style.valueFormat == QStringLiteral("##.#") &&
@@ -3951,7 +3957,7 @@ void checkGauges(arp::canvas::PicturePage *page) {
                            signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("1")),
                            QPointF(), sun),
            QStringLiteral("遥信拖到日照元件上被拒绝"));
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         page->editor()->undoStack()->undo();
     }
     settle();

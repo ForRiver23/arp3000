@@ -117,7 +117,8 @@ void applyKindDefaults(CanvasElement *element) {
             element->style.valueFormat = QStringLiteral("##.#");
             break;
         case symbols::SymbolKindWindDirection:
-            element->style.valueFormat = QStringLiteral("###");
+            // 风向和风速共用这一个显示格式：带一位小数，风速 5.6 m/s 不写成 6。
+            element->style.valueFormat = QStringLiteral("###.#");
             break;
         case symbols::SymbolKindIrradiance:
             element->style.valueFormat = QStringLiteral("####");

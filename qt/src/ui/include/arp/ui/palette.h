@@ -44,6 +44,10 @@ public:
     /* 浅底（纸面）还是深底。状态色、按钮角色、文字角色和图标按它取对应的一组颜色。 */
     static bool isPaper(const QPalette &palette);
 
+    /* 界面图标、线条记号的墨色 #303030（单色细线图标，README「图标」）。组态工具里自己画的小图标
+     * （格式工具栏的颜色、线型样例）也用它。 */
+    static QColor iconInk();
+
     /* 运行任务栏的时钟：NS3000 任务栏的黑底亮绿字。 */
     static QColor clockFace();
     static QColor clockInk();
