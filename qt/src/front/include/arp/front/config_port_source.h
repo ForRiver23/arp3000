@@ -23,6 +23,7 @@ public:
     bool loadWfTables(wf::WfTables* tables, QString* error) const override;
     // 端口、装置、四遥点、调度转发、遥控超时（SYSINFOTABLE）、挂牌与五防的表。
     QStringList watchedTables() const override;
+    QStringList wfOnlyTables() const override;
     QString databaseIniPath() const override;
 
 private:

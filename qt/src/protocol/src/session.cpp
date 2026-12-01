@@ -17,6 +17,7 @@ Session::Session(const ProtocolName& name)
     , m_sentAtMs(0)
     , m_attempts(0)
     , m_waiting(false)
+    , m_multiSlaveBus(false)
     , m_dualBound(false)
     , m_dualBinding()
     , m_dual()
@@ -266,9 +267,28 @@ void Session::appendTransmit(SessionTick* tick, const QByteArray& frame) const
     }
 }
 
+void Session::setMultiSlaveBus(bool multi)
+{
+    m_multiSlaveBus = multi;
+}
+
+bool Session::multiSlaveBus() const
+{
+    return m_multiSlaveBus;
+}
+
+void Session::clearSlaveTimeout()
+{
+    cancelOutstanding();
+    if (m_state == LinkStateTimeout) {
+        setLinkState(LinkStateUp);
+    }
+    setLastError(SessionOk);
+}
+
 bool Session::recoverFromTimeout(const QByteArray& frame, qint64 nowMs, SessionTick* tick)
 {
-    if (tick == 0 || !m_dualBound || !m_dual.enabled()) {
+    if (tick == 0 || !m_dualBound || !m_dual.enabled() || m_multiSlaveBus) {
         return false;
     }
     if (m_dual.mode() == DualRunParallel) {

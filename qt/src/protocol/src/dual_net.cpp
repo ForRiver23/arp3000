@@ -252,7 +252,7 @@ const char* DualNetPath::bYxStatusColumn() const
 
 void DualNetPath::appendWrite(QVector<YxFieldWrite>* out, qint64 yxSignalId, int value, int* previous, const char* column)
 {
-    if (out == 0 || previous == 0 || yxSignalId == 0) {
+    if (out == 0 || previous == 0 || yxSignalId <= 0) {
         return;
     }
     YxFieldWrite row;

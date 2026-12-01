@@ -23,10 +23,11 @@ bool ModbusRtuFrontDriver::sendRequest(const protocol::ModbusRequest& request)
     return writeEncoded(error, frame);
 }
 
-protocol::SessionError ModbusRtuFrontDriver::feedSession(const QByteArray& bytes, qint64, int)
+protocol::SessionError ModbusRtuFrontDriver::feedSession(const QByteArray& bytes, qint64,
+                                                         int netSide)
 {
-    // 串口只有一条链路，网侧不参与报文判断。
-    return modbusRtu()->feed(bytes);
+    // 按网侧送入会话，双串口主备切换时过滤非工作侧的干扰字节。
+    return modbusRtu()->feed(bytes, netSide);
 }
 
 void ModbusRtuFrontDriver::afterFeed()

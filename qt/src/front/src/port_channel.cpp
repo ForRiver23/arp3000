@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace arp {
 namespace front {
@@ -26,6 +27,8 @@ namespace {
 const int kReconnectMs = 1000;
 // 热备升主后的建链宽限期：在此期间保留同步来的热备有效断面，超时仍未建链才置 IV。
 const int kHotStandbyGraceMs = 5000;
+// 宽限期满时若通道已连上正处于协议握手/RCB 使能（LinkStateOpening），顺延一次避免闪 IV。
+const int kHotStandbyExtendMs = 10000;
 
 qint64 pointKey(protocol::PointRole role, int pointId)
 {
@@ -99,6 +102,10 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
       m_config(config),
       m_pointIndex(),
       m_addrPointIndex(),
+      m_controlIndex(),
+      m_statusYxIds(),
+      m_lastStatusYx(),
+      m_invalidDevices(),
       m_sink(sink),
       m_transports{nullptr, nullptr},
       m_running(false),
@@ -106,6 +113,7 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
       m_rebuilds(0),
       m_linkWasUp(false),
       m_pointsInvalid(false),
+      m_hotGraceExtended(false),
       m_hotGraceTimer(new QTimer(this))
 {
     m_hotGraceTimer->setSingleShot(true);
@@ -123,6 +131,51 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
             m_addrPointIndex.insert(
                 PointAddrKey(-1, static_cast<int>(point.role), point.pointId), i);
         }
+    }
+    for (int i = m_config.controls.size() - 1; i >= 0; --i) {
+        m_controlIndex.insert(m_config.controls.at(i).ctrlSignalId, i);
+    }
+    collectStatusYxIds(m_config.binding);
+    for (int i = 0; i < m_config.extraBindings.size(); ++i) {
+        collectStatusYxIds(m_config.extraBindings.at(i));
+    }
+}
+
+void PortChannel::collectStatusYxIds(const protocol::DualNetBinding& binding)
+{
+    const qint64 ids[6] = {binding.aYxId, binding.bYxId, binding.aChannelUsingYxId,
+                           binding.bChannelUsingYxId, binding.card1YxId, binding.card2YxId};
+    for (int i = 0; i < 6; ++i) {
+        if (ids[i] > 0) {
+            m_statusYxIds.insert(ids[i]);
+        }
+    }
+}
+
+void PortChannel::writeStatusYxIfChanged(qint64 signalId, int value, int status, qint64 timeMs)
+{
+    if (m_sink == nullptr || signalId <= 0) {
+        return;
+    }
+    const QHash<qint64, int>::const_iterator prev = m_lastStatusYx.constFind(signalId);
+    if (prev != m_lastStatusYx.constEnd() && prev.value() == value && status == 0) {
+        return;
+    }
+    m_sink->writeDigital(signalId, value, status, timeMs);
+    if (status == 0) {
+        m_lastStatusYx.insert(signalId, value);
+    }
+}
+
+void PortChannel::writeInitialDualNetDown()
+{
+    if (m_sink == nullptr || m_statusYxIds.isEmpty()) {
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (QSet<qint64>::const_iterator it = m_statusYxIds.constBegin();
+         it != m_statusYxIds.constEnd(); ++it) {
+        writeStatusYxIfChanged(*it, 0, 0, now);
     }
 }
 
@@ -143,6 +196,9 @@ bool PortChannel::start(QString* error, bool preserveHotImage)
     m_running = true;
     m_linkWasUp = false;
     m_pointsInvalid = false;
+    m_hotGraceExtended = false;
+    m_invalidDevices.clear();
+    m_lastStatusYx.clear();
     if (!buildSession()) {
         *error = name() + QStringLiteral(" 无法建立会话");
         m_running = false;
@@ -151,6 +207,7 @@ bool PortChannel::start(QString* error, bool preserveHotImage)
     connectDriver();
     if (preserveHotImage) {
         // 热备升主：保留主机同步过来的有效断面，避免切换瞬间全站刷 IV 风暴；超时仍未建链再置无效。
+        m_hotGraceTimer->setInterval(kHotStandbyGraceMs);
         m_hotGraceTimer->start();
     } else {
         // 通讯建立（链路通、总召或第一轮轮询）之前，断面上这些点的值是前置上次运行时留下的，或者根本没有：
@@ -158,14 +215,22 @@ bool PortChannel::start(QString* error, bool preserveHotImage)
         invalidatePoints(QStringLiteral("通讯建立前"));
     }
     m_driver->start();
+    if (dualRequested() && !preserveHotImage && !m_driver->sideOpen(protocol::NetSideA)
+        && !m_driver->sideOpen(protocol::NetSideB)) {
+        // 双网启动瞬间尚未连通任何一侧时，先写入可信的 0 值，确保全断时主接线图直接显示红框「中断」。
+        writeInitialDualNetDown();
+    }
     return true;
 }
 
 void PortChannel::stop(bool invalidateOnStop)
 {
     m_running = false;
+    m_rebuildPending = false;
     m_hotGraceTimer->stop();
     if (m_driver != nullptr) {
+        // 主动停机（含主机降备待命）前先断开驱动信号，避免底层关套接字同步触发 transportDisconnected 把断面错刷成 IV。
+        disconnect(m_driver, nullptr, this, nullptr);
         m_driver->stop();
     }
     onStopping();
@@ -200,6 +265,11 @@ int PortChannel::netSideState(int netSide) const
 
 void PortChannel::onLinkUp() {}
 
+bool PortChannel::handleLinkTimeout()
+{
+    return false;
+}
+
 void PortChannel::onStopping() {}
 
 bool PortChannel::handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) {
@@ -209,12 +279,11 @@ bool PortChannel::handleCommand(const ControlBinding& binding, const rtdb::Comma
 }
 
 const ControlBinding* PortChannel::findControl(qint64 ctrlSignalId) const {
-    for (int i = 0; i < m_config.controls.size(); ++i) {
-        if (m_config.controls.at(i).ctrlSignalId == ctrlSignalId) {
-            return &m_config.controls.at(i);
-        }
+    const QHash<qint64, int>::const_iterator found = m_controlIndex.constFind(ctrlSignalId);
+    if (found == m_controlIndex.constEnd()) {
+        return nullptr;
     }
-    return nullptr;
+    return &m_config.controls.at(found.value());
 }
 
 void PortChannel::reportControl(qint64 ctrlSignalId, int controlStep, int result) {
@@ -304,15 +373,25 @@ bool PortChannel::createTransports(QString* error)
             *error = name() + QStringLiteral(" 没有串口设备名（本机键 DEVICENAME）");
             return false;
         }
+        protocol::SerialLink serialLink = m_config.port.serial;
+        if (protocol::isCanPortType(m_config.port.PORTTYPE)
+            && !protocol::serialLinkUsable(serialLink)) {
+            // 组态库对 CAN 口（PORTTYPE=1）只填 PARACANMODE/PARACANSPEED，不填异步串口参数；
+            // 经串口转 CAN 网关打开时补齐合法缺省 115200 8N1，避免被串口校验 100% 拒绝打开。
+            serialLink.PARAASYNBAUD = 115200;
+            serialLink.PARAASYNDATABIT = 8;
+            serialLink.PARAASYNSTOPBIT = protocol::SerialStopBitsOne;
+            serialLink.PARAASYNCHECKBIT = protocol::SerialParityNone;
+        }
         SerialTransport* serialA = new SerialTransport(this);
         serialA->setDeviceName(m_config.deviceName);
-        serialA->setSerialLink(m_config.port.serial);
+        serialA->setSerialLink(serialLink);
         serialA->setReconnectIntervalMs(kReconnectMs);
         m_transports[0] = serialA;
         if (dualRequested()) {
             SerialTransport* serialB = new SerialTransport(this);
             serialB->setDeviceName(m_config.deviceNameB);
-            serialB->setSerialLink(m_config.port.serial);
+            serialB->setSerialLink(serialLink);
             serialB->setReconnectIntervalMs(kReconnectMs);
             m_transports[1] = serialB;
         }
@@ -419,6 +498,10 @@ QString PortChannel::name() const
 
 void PortChannel::onDriverLinkState(int state)
 {
+    if (state == protocol::LinkStateTimeout && handleLinkTimeout()) {
+        // 多从站共总线场景下仅单台从站无应答，已由子类隔离该从站，不触发整口置 IV 与重建。
+        return;
+    }
     logInfo(name() + QStringLiteral(" 链路状态：") + linkStateName(state));
     emit linkStateChanged(state);
     if (state == protocol::LinkStateUp) {
@@ -438,6 +521,12 @@ void PortChannel::onDriverLinkState(int state)
 void PortChannel::onHotGraceTimeout()
 {
     if (m_running && !m_linkWasUp) {
+        if (!m_hotGraceExtended && linkState() == protocol::LinkStateOpening) {
+            m_hotGraceExtended = true;
+            m_hotGraceTimer->setInterval(kHotStandbyExtendMs);
+            m_hotGraceTimer->start();
+            return;
+        }
         invalidatePoints(QStringLiteral("切换后建链超时"));
     }
 }
@@ -458,7 +547,10 @@ void PortChannel::invalidatePoints(const QString& why)
         if (point.role == protocol::RoleAnalog) {
             analogIds.push_back(point.signalId);
         } else if (point.role == protocol::RoleDigital) {
-            digitalIds.push_back(point.signalId);
+            // 通道/网卡状态遥信由前置本地直接观测维护，双网全断时保持有效 0 值，严禁打上 IV。
+            if (!m_statusYxIds.contains(point.signalId)) {
+                digitalIds.push_back(point.signalId);
+            }
         } else if (point.role == protocol::RolePower) {
             powerIds.push_back(point.signalId);
         }
@@ -466,6 +558,52 @@ void PortChannel::invalidatePoints(const QString& why)
     m_sink->markInvalidBatch(analogIds, digitalIds, powerIds, now);
     const int marked = static_cast<int>(analogIds.size() + digitalIds.size() + powerIds.size());
     logError(name() + QStringLiteral(" %1，%2 个点置为无效").arg(why).arg(marked));
+}
+
+void PortChannel::invalidateDevicePoints(int deviceAddress, const QString& why)
+{
+    if (m_sink == nullptr || m_invalidDevices.contains(deviceAddress)) {
+        return;
+    }
+    m_invalidDevices.insert(deviceAddress);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    std::vector<std::int64_t> analogIds;
+    std::vector<std::int64_t> digitalIds;
+    std::vector<std::int64_t> powerIds;
+    for (int i = 0; i < m_config.points.size(); ++i) {
+        const PointBinding& point = m_config.points.at(i);
+        const int effAddr =
+            point.deviceAddress >= 0 ? point.deviceAddress : m_config.slaveAddress;
+        if (effAddr != deviceAddress) {
+            continue;
+        }
+        if (point.role == protocol::RoleAnalog) {
+            analogIds.push_back(point.signalId);
+        } else if (point.role == protocol::RoleDigital) {
+            if (!m_statusYxIds.contains(point.signalId)) {
+                m_polledDigital.remove(point.signalId);
+                digitalIds.push_back(point.signalId);
+            }
+        } else if (point.role == protocol::RolePower) {
+            powerIds.push_back(point.signalId);
+        }
+    }
+    if (!analogIds.empty() || !digitalIds.empty() || !powerIds.empty()) {
+        m_sink->markInvalidBatch(analogIds, digitalIds, powerIds, now);
+        const int marked =
+            static_cast<int>(analogIds.size() + digitalIds.size() + powerIds.size());
+        logError(name() + QStringLiteral(" 装置 %1 %2，%3 个点置为无效（同口其余装置照常轮询）")
+                              .arg(deviceAddress)
+                              .arg(why)
+                              .arg(marked));
+    }
+}
+
+void PortChannel::markDeviceOnline(int deviceAddress)
+{
+    if (m_invalidDevices.remove(deviceAddress)) {
+        logInfo(name() + QStringLiteral(" 装置 %1 通讯恢复").arg(deviceAddress));
+    }
 }
 
 void PortChannel::markPointInvalid(const PointBinding& point)
@@ -775,7 +913,11 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
         return true;
     }
     if (message.exception) {
-        if (block.points.size() > 1) {
+        // 仅非法功能码(01)/非法数据地址(02)/非法数据值(03) 为永久性点表寻址错误，需要拆分块读；
+        // 从站忙(06)/网关忙(10/11)/设备故障(04) 等瞬态异常保留块读结构，不永久退化为单点轮询。
+        const bool permanentException =
+            message.exceptionCode == 1 || message.exceptionCode == 2 || message.exceptionCode == 3;
+        if (block.points.size() > 1 && permanentException) {
             // 多点块读触发装置异常应答：返回 false 让通道自动降级为逐点轮询，精准隔离异常点。
             logThrottled(0, name() + QStringLiteral(" 块读（功能码 %1，起始 %2，数量 %3）异常码 %4（%5），降级逐点读取")
                                          .arg(block.function)
@@ -784,6 +926,15 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
                                          .arg(message.exceptionCode)
                                          .arg(modbusExceptionName(message.exceptionCode)));
             return false;
+        }
+        if (block.points.size() > 1) {
+            logThrottled(0, name() + QStringLiteral(" 块读（功能码 %1，起始 %2，数量 %3）瞬态异常码 %4（%5），保持块读下轮重试")
+                                         .arg(block.function)
+                                         .arg(block.startChannel)
+                                         .arg(block.quantity)
+                                         .arg(message.exceptionCode)
+                                         .arg(modbusExceptionName(message.exceptionCode)));
+            return true;
         }
         const PointBinding& pt = block.points.at(0);
         const QString where = QStringLiteral("点 %1，功能码 %2，地址 %3")
@@ -813,6 +964,9 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool bitFunc = (block.function == protocol::ModbusReadCoils
                           || block.function == protocol::ModbusReadDiscreteInputs);
+    std::vector<rtdb::AnalogValue> analogBatch;
+    std::vector<rtdb::DigitalValue> digitalBatch;
+    std::vector<rtdb::PowerValue> powerBatch;
     for (int i = 0; i < block.points.size(); ++i) {
         const PointBinding& pt = block.points.at(i);
         const int offset = pt.pointId - static_cast<int>(block.startChannel);
@@ -822,7 +976,16 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
                 continue;
             }
             pointReadOk(pt);
-            writePolledDigital(pt.signalId, message.coils.at(offset) ? 1.0 : 0.0, now);
+            const double val = message.coils.at(offset) ? 1.0 : 0.0;
+            const QHash<qint64, double>::const_iterator last = m_polledDigital.constFind(pt.signalId);
+            if (last == m_polledDigital.constEnd() || last.value() != val) {
+                rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
+                dig.YXSIGNALID = pt.signalId;
+                dig.REALVALUE = val;
+                dig.STATUS = 0;
+                dig.CURRENTTIMETAG = now;
+                digitalBatch.push_back(dig);
+            }
             continue;
         }
         const ModbusDataType dtype = effectiveModbusDataType(m_config, pt);
@@ -857,12 +1020,34 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
         const std::int64_t status = finite ? 0 : kModbusQualityInvalid;
         const double safeVal = finite ? applyPointEngineering(pt, value) : 0.0;
         pointReadOk(pt);
-        if (m_sink != nullptr) {
-            if (pt.role == protocol::RolePower) {
-                m_sink->writePower(pt.signalId, safeVal, status, now);
-            } else {
-                m_sink->writeAnalog(pt.signalId, safeVal, status, now);
+        if (pt.role == protocol::RolePower) {
+            rtdb::PowerValue p = rtdb::PowerValue::empty();
+            p.YMSIGNALID = pt.signalId;
+            p.REALVALUE = safeVal;
+            p.STATUS = status;
+            p.CURRENTTIMETAG = now;
+            powerBatch.push_back(p);
+        } else {
+            rtdb::AnalogValue a = rtdb::AnalogValue::empty();
+            a.YCSIGNALID = pt.signalId;
+            a.REALVALUE = safeVal;
+            a.STATUS = status;
+            a.CURRENTTIMETAG = now;
+            analogBatch.push_back(a);
+        }
+    }
+    if (m_sink != nullptr) {
+        if (!digitalBatch.empty()) {
+            m_sink->writeDigitalBatch(digitalBatch);
+            for (std::size_t i = 0; i < digitalBatch.size(); ++i) {
+                m_polledDigital.insert(digitalBatch[i].YXSIGNALID, digitalBatch[i].REALVALUE);
             }
+        }
+        if (!analogBatch.empty()) {
+            m_sink->writeAnalogBatch(analogBatch);
+        }
+        if (!powerBatch.empty()) {
+            m_sink->writePowerBatch(powerBatch);
         }
     }
     return true;
@@ -896,7 +1081,30 @@ void PortChannel::onDriverYxWrites(const QVector<protocol::YxFieldWrite>& writes
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     for (int i = 0; i < writes.size(); ++i) {
         const protocol::YxFieldWrite& write = writes.at(i);
-        m_sink->writeDigital(write.yxSignalId, write.realValue, write.status, now);
+        writeStatusYxIfChanged(write.yxSignalId, write.realValue, write.status, now);
+        if (m_config.extraBindings.isEmpty() || write.sourceColumn == nullptr) {
+            continue;
+        }
+        for (int b = 0; b < m_config.extraBindings.size(); ++b) {
+            const protocol::DualNetBinding& extra = m_config.extraBindings.at(b);
+            qint64 mirrorId = 0;
+            if (std::strcmp(write.sourceColumn, "AYXID") == 0) {
+                mirrorId = extra.aYxId;
+            } else if (std::strcmp(write.sourceColumn, "BYXID") == 0) {
+                mirrorId = extra.bYxId;
+            } else if (std::strcmp(write.sourceColumn, "ACHANNELUSINGYXID") == 0) {
+                mirrorId = extra.aChannelUsingYxId;
+            } else if (std::strcmp(write.sourceColumn, "BCHANNELUSINGYXID") == 0) {
+                mirrorId = extra.bChannelUsingYxId;
+            } else if (std::strcmp(write.sourceColumn, "CARD1YXID") == 0) {
+                mirrorId = extra.card1YxId;
+            } else if (std::strcmp(write.sourceColumn, "CARD2YXID") == 0) {
+                mirrorId = extra.card2YxId;
+            }
+            if (mirrorId > 0 && mirrorId != write.yxSignalId) {
+                writeStatusYxIfChanged(mirrorId, write.realValue, write.status, now);
+            }
+        }
     }
 }
 

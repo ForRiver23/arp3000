@@ -25,6 +25,7 @@ SessionDriver::SessionDriver(protocol::Session* session, ByteTransport* transpor
       m_tickTimer(),
       m_tickMs(kDefaultTickMs),
       m_running(false),
+      m_stopping(false),
       m_started(false),
       m_lastState(protocol::LinkStateDown)
 {
@@ -94,12 +95,14 @@ void SessionDriver::start()
 void SessionDriver::stop()
 {
     m_running = false;
+    m_stopping = true;
     m_tickTimer.stop();
     for (int i = 0; i < 2; ++i) {
         if (m_transports[i] != nullptr) {
             m_transports[i]->close();
         }
     }
+    m_stopping = false;
     m_started = false;
     checkLinkState();
 }
@@ -127,6 +130,27 @@ bool SessionDriver::sideOpen(int netSide) const
 int SessionDriver::linkState() const
 {
     return m_lastState;
+}
+
+bool SessionDriver::failoverOnBusTimeout()
+{
+    if (!dualEnabled() || m_session == nullptr) {
+        return false;
+    }
+    const protocol::DualNetPath& dual = m_session->dualNet();
+    if (dual.mode() != protocol::DualRunSwitch) {
+        return false;
+    }
+    const int active = dual.active();
+    const int standby = protocol::DualNetPath::other(active);
+    if (!dual.sideUp(standby) || !sideOpen(standby)) {
+        return false;
+    }
+    m_session->clearSlaveTimeout();
+    writeTick(m_session->notePathDown(active, nowMs()));
+    flushQueued();
+    checkLinkState();
+    return true;
 }
 
 void SessionDriver::takeQueued(QVector<QByteArray>* frames, QVector<int>* sides)
@@ -303,11 +327,21 @@ void SessionDriver::handleSideOpened(int netSide)
 
     const qint64 now = nowMs();
     if (dualEnabled()) {
-        writeTick(m_session->notePathUp(netSide, now));
-        // 另一侧还没连上时先按断开告诉会话，否则会话会把帧发到没有连接的一侧。
         const int other = protocol::DualNetPath::other(netSide);
-        if (m_transports[sideIndexOf(other)] != nullptr && !m_sideOpen[sideIndexOf(other)]) {
+        const bool otherPending =
+            m_transports[sideIndexOf(other)] != nullptr && !m_sideOpen[sideIndexOf(other)];
+        if (!m_started && otherPending) {
+            // 首次启动时另一侧尚未连上：先抑制第一拍中把未连侧误报成 1 的状态遥信，
+            // 待紧接着将未连侧记为断开后再对外发出唯一一份真实状态，消除启动 1->0->1 假变位。
+            protocol::SessionTick upTick = m_session->notePathUp(netSide, now);
+            upTick.yxWrites.clear();
+            writeTick(upTick);
             writeTick(m_session->notePathDown(other, now));
+        } else {
+            writeTick(m_session->notePathUp(netSide, now));
+            if (otherPending) {
+                writeTick(m_session->notePathDown(other, now));
+            }
         }
     }
     if (!m_started) {
@@ -326,6 +360,10 @@ void SessionDriver::handleSideClosed(int netSide)
         return;
     }
     m_sideOpen[index] = false;
+    if (m_stopping) {
+        // 主动停机（如热备降备待命）不写断网遥信、不触发通道置 IV 回调。
+        return;
+    }
     emit sideChanged(netSide, false);
 
     if (dualEnabled()) {

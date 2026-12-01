@@ -35,6 +35,7 @@ public:
 protected:
     bool buildSession() override;
     void destroySession() override;
+    bool handleLinkTimeout() override;
 
 private slots:
     void onPollTimer();
@@ -105,6 +106,7 @@ private:
     QTimer m_pollTimer;
     QTimer m_controlTimer;
     QVector<UnitState> m_units;
+    QSet<int> m_failedUnits;
     int m_activeUnitIndex;
     int m_nextUnitCursor;
     PendingControl m_pending;

@@ -32,9 +32,11 @@ public:
 protected:
     bool buildSession() override;
     void destroySession() override;
+    bool handleLinkTimeout() override;
 
 private slots:
     void onPollTimer();
+    void pollNextBlock();
     void onMessage(const arp::protocol::ModbusMessage& message);
     void onControlTimer();
     void trySendControl();
@@ -61,7 +63,10 @@ private:
     QTimer m_pollTimer;
     QTimer m_controlTimer;
     QVector<ModbusReadBlock> m_blocks;
+    int m_distinctSlaveCount;
+    QSet<int> m_failedSlaves;
     int m_nextBlock;
+    int m_roundRemaining;
     int m_activeBlockIndex;
     ModbusReadBlock m_activeBlock;
     PendingControl m_pending;

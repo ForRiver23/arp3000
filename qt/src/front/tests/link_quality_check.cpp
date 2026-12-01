@@ -673,8 +673,117 @@ bool checkStartAndStop(arp::front::RtdbSink* sink)
     if (!digitalIs(kIecDigitalSignal, 1.0, kInvalid) || !analogIs(kIecAnalogSignal, 1000.0, kInvalid)) {
         return fail(QStringLiteral("端口停止后点应置无效、值保持"));
     }
+
+    // 主机降备待命（stop(false)）：不得触发 transportDisconnected 将热备断面误刷成 IV；
+    // 且端口状态遥信 AYXID/BYXID 在全断/停机时应豁免置 IV，保持可信值。
+    arp::front::PortConfig demoteCfg =
+        iec104Config(server.port(), kIecDigitalSignal, kIecAnalogSignal);
+    demoteCfg.binding.doubleNet = 1;
+    demoteCfg.binding.bDoubleNet = 1;
+    demoteCfg.binding.aYxId = kIecDigitalSignal + 100;
+    demoteCfg.binding.bYxId = kIecDigitalSignal + 101;
+    arp::front::PointBinding statusYx;
+    statusYx.role = arp::protocol::RoleDigital;
+    statusYx.pointId = 9001;
+    statusYx.signalId = demoteCfg.binding.aYxId;
+    demoteCfg.points.append(statusYx);
+    arp::rtdb::DigitalValue statusInit = arp::rtdb::DigitalValue();
+    statusInit.YXSIGNALID = demoteCfg.binding.aYxId;
+    statusInit.REALVALUE = 0.0;
+    statusInit.STATUS = 0;
+    db.writeYx(statusInit);
+    arp::front::Iec104PortChannel demote(demoteCfg, sink);
+    if (!demote.start(&error)) {
+        return fail(error);
+    }
+    const bool demoteReady = pumpUntil([]() {
+        return digitalIs(kIecDigitalSignal, 1.0, 0) && analogIs(kIecAnalogSignal, 1000.0, 0);
+    }, kWaitMs);
+    demote.stop(false);
+    drainQueues();
+    if (!demoteReady) {
+        return fail(QStringLiteral("降备用例 IEC 104 总召唤值未到达"));
+    }
+    if (!digitalIs(kIecDigitalSignal, 1.0, 0) || !analogIs(kIecAnalogSignal, 1000.0, 0)) {
+        return fail(QStringLiteral("stop(false) 主机降备待命时不应把有效断面刷成 IV"));
+    }
+    if (!digitalIs(demoteCfg.binding.aYxId, 0.0, 0)) {
+        return fail(QStringLiteral("通道状态遥信 AYXID 在启动置无效时应豁免 IV，保持可信状态"));
+    }
+
+    // 多从站共总线单机掉电隔离：从站 1、2、3 共用一口，从站 2 静默时不饿死从站 3、不置从站 1/3 为 IV、不重建会话。
+    arp::front::MemoryByteTransport* masterSide = new arp::front::MemoryByteTransport;
+    arp::front::MemoryByteTransport* busSide = new arp::front::MemoryByteTransport;
+    arp::front::MemoryByteTransport::pair(masterSide, busSide);
+    QObject::connect(busSide, &arp::front::ByteTransport::bytesReceived, busSide,
+                     [busSide](const QByteArray& bytes) {
+                         if (bytes.size() < 8) {
+                             return;
+                         }
+                         const quint8 slave = static_cast<quint8>(bytes.at(0));
+                         if (slave == 2) {
+                             // 模拟 2 号从站断电无应答。
+                             return;
+                         }
+                         arp::protocol::ModbusMessage resp;
+                         resp.slaveAddress = slave;
+                         resp.function = arp::protocol::ModbusReadHoldingRegisters;
+                         resp.quantity = 1;
+                         resp.isResponse = true;
+                         resp.registers.append(static_cast<quint16>(slave == 1 ? 111 : 333));
+                         QByteArray wire;
+                         if (arp::protocol::ModbusRtuSession::encodeResponse(resp, &wire)
+                             == arp::protocol::SessionOk) {
+                             busSide->write(wire);
+                         }
+                     });
+    arp::front::PortConfig busCfg;
+    busCfg.kind = arp::front::PortKind::ModbusRtu;
+    busCfg.port.PORTID = 905;
+    busCfg.port.IFOPENED = 1;
+    busCfg.port.PORTTYPE = arp::protocol::CommPortTypeSerial485;
+    busCfg.port.PORTPROTOCOLID = arp::front::kProtocolIdModbusRtu;
+    busCfg.port.POLLINGINTV = 40;
+    busCfg.port.serial.PARAASYNBAUD = 115200;
+    busCfg.port.serial.PARAASYNDATABIT = 8;
+    busCfg.port.serial.PARAASYNSTOPBIT = arp::protocol::SerialStopBitsOne;
+    busCfg.port.serial.PARAASYNCHECKBIT = arp::protocol::SerialParityNone;
+    busCfg.timeout.ackTimeoutMs = 80;
+    busCfg.timeout.retryLimit = 1;
+    busCfg.slaveAddress = 1;
+    for (int s = 1; s <= 3; ++s) {
+        arp::front::PointBinding pt;
+        pt.role = arp::protocol::RoleAnalog;
+        pt.pointId = 10;
+        pt.signalId = 9100 + s;
+        pt.deviceAddress = s;
+        busCfg.points.append(pt);
+    }
+    arp::front::ModbusRtuPortChannel busChan(busCfg, sink);
+    busChan.setTransports(masterSide, nullptr);
+    if (!busChan.start(&error)) {
+        delete busSide;
+        return fail(error);
+    }
+    masterSide->open();
+    busSide->open();
+    const bool busIsolated = pumpUntil([]() {
+        return analogIs(9101, 111.0, 0) && analogIs(9102, 0.0, kInvalid)
+               && analogIs(9103, 333.0, 0);
+    }, kWaitMs);
+    const int busRebuilds = busChan.rebuildCount();
+    busChan.stop(false);
+    delete busSide;
+    delete masterSide;
+    drainQueues();
+    if (!busIsolated || busRebuilds != 0) {
+        return fail(QStringLiteral("多从站共总线单机掉电隔离失败：隔离=%1，重建次数=%2")
+                        .arg(busIsolated)
+                        .arg(busRebuilds));
+    }
+
     arp::front::writeStdout(
-        QStringLiteral("link quality: points are invalid until the link is up and after stop\n"));
+        QStringLiteral("link quality: points are invalid until the link is up and after stop; stop(false) keeps image valid; multi-slave dead unit isolated\n"));
     return true;
 }
 

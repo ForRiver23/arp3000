@@ -58,6 +58,8 @@ protocol::CommPortLink commPortLinkOf(const acquire::CFGCOMMPORT &row)
     link.serial.PARAASYNSTOPBIT = static_cast<int>(row.PARAASYNSTOPBIT);
     link.serial.PARAASYNCHECKBIT = static_cast<int>(row.PARAASYNCHECKBIT);
     link.net.PARANETPORT = static_cast<int>(row.PARANETPORT);
+    // CFGCOMMPORT.MAINSLAVE：0 未区分、1 主口（A 网）、2 备口（B 网）。
+    link.net.useBackup = (row.MAINSLAVE == 2);
     link.net.PARANETADDR = row.PARANETADDR;
     link.net.PARANETADDRB = row.PARANETADDRB;
     link.can.PARACANMODE = static_cast<int>(row.PARACANMODE);
@@ -138,11 +140,74 @@ ControlBinding controlBindingOf(const config::ConfigRow<RTCONTROL> &item, PortKi
     return binding;
 }
 
-protocol::DualNetBinding bindingOf(const RTUNITINFO &unit)
+// RTNODEINFO 节点级双网配置（表列：NODEALIAID, BDOUBLENET, DOUBLEMAINORMAINSLAVE, CARD1YXID, CARD2YXID, ABFLAG）。
+struct NodeDualInfo {
+    int bDoubleNet;
+    int doubleMainOrMainSlave;
+    qint64 card1YxId;
+    qint64 card2YxId;
+    qint64 abFlag;
+
+    NodeDualInfo()
+        : bDoubleNet(0), doubleMainOrMainSlave(0), card1YxId(0), card2YxId(0), abFlag(-1)
+    {
+    }
+};
+
+// 未挂通讯口的 IEC 61850 装置合成端口号：使用 -(UNITID + 1)，使 UNITID=1 编为 -2，
+// 彻底避开 proto_page::kNoPortId (-1) 冲突（与 client/port_names.cpp 口径一致）。
+qint64 syntheticIec61850PortId(qint64 unitId)
+{
+    return -(unitId + 1);
+}
+
+QHash<qint64, NodeDualInfo> loadNodeDualInfo(arp::db::Database &db)
+{
+    QHash<qint64, NodeDualInfo> byAliaId;
+    QList<DbRow> rows;
+    QString err;
+    const QString sql = QStringLiteral(
+        "SELECT \"NODEALIAID\", \"BDOUBLENET\", \"DOUBLEMAINORMAINSLAVE\", "
+        "\"CARD1YXID\", \"CARD2YXID\", \"ABFLAG\" FROM \"RTNODEINFO\"");
+    if (!db.queryRows(sql, QList<DbParam>(), &rows, &err)) {
+        return byAliaId;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        if (row.size() < 6 || row.at(0).isNull()) {
+            continue;
+        }
+        const qint64 aliaId = row.at(0).toInteger(0);
+        NodeDualInfo &info = byAliaId[aliaId];
+        if (!row.at(1).isNull() && row.at(1).toInteger(0) != 0) {
+            info.bDoubleNet = static_cast<int>(row.at(1).toInteger(0));
+        }
+        if (!row.at(2).isNull() && row.at(2).toInteger(0) != 0) {
+            info.doubleMainOrMainSlave = static_cast<int>(row.at(2).toInteger(0));
+        }
+        if (!row.at(3).isNull() && row.at(3).toInteger(0) > 0 && info.card1YxId <= 0) {
+            info.card1YxId = row.at(3).toInteger(0);
+        }
+        if (!row.at(4).isNull() && row.at(4).toInteger(0) > 0 && info.card2YxId <= 0) {
+            info.card2YxId = row.at(4).toInteger(0);
+        }
+        if (!row.at(5).isNull() && info.abFlag < 0) {
+            info.abFlag = row.at(5).toInteger(-1);
+        }
+    }
+    return byAliaId;
+}
+
+protocol::DualNetBinding bindingOf(const RTUNITINFO &unit, const NodeDualInfo *node)
 {
     protocol::DualNetBinding binding;
     binding.doubleNet = static_cast<int>(unit.DOUBLENET);
-    binding.bDoubleNet = static_cast<int>(unit.DOUBLENET);
+    binding.bDoubleNet = (node != nullptr && node->bDoubleNet != 0)
+                             ? node->bDoubleNet
+                             : static_cast<int>(unit.DOUBLENET);
+    binding.doubleMainOrMainSlave = node != nullptr ? node->doubleMainOrMainSlave : 0;
+    binding.card1YxId = node != nullptr ? node->card1YxId : 0;
+    binding.card2YxId = node != nullptr ? node->card2YxId : 0;
     binding.aYxId = unit.AYXID;
     binding.bYxId = unit.BYXID;
     binding.aChannelUsingYxId = unit.ACHANNELUSINGYXID;
@@ -174,6 +239,7 @@ struct SnapshotIndex {
     QHash<qint64, QVector<const acquire::VARASSOCTABLE61850 *> > varsByDevice;
     QHash<qint64, QVector<const acquire::SOEASSOCTABLE61850 *> > soesByDevice;
     QVector<QVector<const config::ConfigRow<RTUNITINFO> *> > unitsByPort;
+    QHash<qint64, NodeDualInfo> nodesByAliaId;
 };
 
 SnapshotIndex buildSnapshotIndex(const config::ConfigSnapshot &snapshot,
@@ -364,11 +430,16 @@ PortConfig syntheticIec61850PortOf(const SnapshotIndex &index,
                                    const config::ConfigRow<RTUNITINFO> &unitItem, int timeoutMs)
 {
     const RTUNITINFO &unit = unitItem.row;
+    const QHash<qint64, NodeDualInfo>::const_iterator nodeIt =
+        index.nodesByAliaId.constFind(unit.NODEALIAID);
+    const NodeDualInfo *nodeInfo =
+        nodeIt != index.nodesByAliaId.constEnd() ? &nodeIt.value() : nullptr;
     PortConfig config;
     config.kind = PortKind::Iec61850;
     config.controlTimeoutMs = timeoutMs;
-    config.port.PORTID = -unit.UNITID;
-    config.port.PORTLOGICID = -unit.UNITID;
+    const qint64 synthId = syntheticIec61850PortId(unit.UNITID);
+    config.port.PORTID = synthId;
+    config.port.PORTLOGICID = synthId;
     config.port.IFOPENED = (!unitItem.isNull(QStringLiteral("POWERON")) && unit.POWERON == 0) ? 0 : 1;
     config.port.PORTUSAGE = protocol::CommPortUsageAcquisition;
     config.port.NODEALIAID = unit.NODEALIAID;
@@ -380,9 +451,10 @@ PortConfig syntheticIec61850PortOf(const SnapshotIndex &index,
     config.port.net.PARANETADDR = unit.IPA.trimmed();
     config.port.net.PARANETADDRB = unit.IPB.trimmed();
     config.port.net.PARANETPORT = portA;
-    config.binding = bindingOf(unit);
+    config.binding = bindingOf(unit, nodeInfo);
     config.binding.portA = portA;
     config.binding.portB = portB;
+    config.nodeAbFlag = nodeInfo != nullptr ? nodeInfo->abFlag : -1;
     config.commonAddress = static_cast<int>(unit.COMMADDR);
     config.slaveAddress = static_cast<int>(unit.COMMADDR);
     appendUnitPointsAndControls(index, unit, PortKind::Iec61850, &config);
@@ -394,11 +466,16 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
                                   const SnapshotIndex &index, int portIndex, int timeoutMs)
 {
     const acquire::CFGCOMMPORT &row = snapshot.ports.at(portIndex).row;
+    const QHash<qint64, NodeDualInfo>::const_iterator nodeIt =
+        index.nodesByAliaId.constFind(row.NODEALIAID);
+    const NodeDualInfo *nodeInfo =
+        nodeIt != index.nodesByAliaId.constEnd() ? &nodeIt.value() : nullptr;
     PortConfig base;
     base.port = commPortLinkOf(row);
     base.kind = portKindOf(row.PORTPROTOCOLID);
     base.deviceName = row.PORTNAME;
     base.binding = kNoBinding;
+    base.nodeAbFlag = nodeInfo != nullptr ? nodeInfo->abFlag : -1;
     base.controlTimeoutMs = timeoutMs;
     // 规约参数先取库里端口的保留信息列（RESINFO 的「键=值」），本机 front.ini 的同名键随后覆盖。
     const QHash<QString, QString> resInfo = config::resInfoValues(row.RESINFO);
@@ -410,24 +487,31 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
     const QVector<const config::ConfigRow<RTUNITINFO> *> &units = index.unitsByPort.at(portIndex);
     QVector<PortConfig> out;
     if (units.isEmpty()) {
+        if (nodeInfo != nullptr) {
+            base.binding.bDoubleNet = nodeInfo->bDoubleNet;
+            base.binding.doubleMainOrMainSlave = nodeInfo->doubleMainOrMainSlave;
+            base.binding.card1YxId = nodeInfo->card1YxId;
+            base.binding.card2YxId = nodeInfo->card2YxId;
+        }
         out.append(base);
         return out;
     }
     // IEC 61850 每台装置都是独立 MMS 关联：同一逻辑端口下挂多台 61850 装置时，为每台拆出独立通道，
-    // 第 1 台沿用原 PORTID，第 2 台起用 -UNITID（与未挂端口的合成通道一致），避免静默丢弃第 2 台起装置。
+    // 第 1 台沿用原 PORTID，第 2 台起用 -(UNITID + 1)（与未挂端口的合成通道一致），避免静默丢弃第 2 台起装置。
     if (base.kind == PortKind::Iec61850) {
         for (int u = 0; u < units.size(); ++u) {
             const config::ConfigRow<RTUNITINFO> &unitItem = *units.at(u);
             const RTUNITINFO &unit = unitItem.row;
             PortConfig cfg = base;
             if (u > 0) {
-                cfg.port.PORTID = -unit.UNITID;
-                cfg.port.PORTLOGICID = -unit.UNITID;
+                const qint64 synthId = syntheticIec61850PortId(unit.UNITID);
+                cfg.port.PORTID = synthId;
+                cfg.port.PORTLOGICID = synthId;
                 if (!unitItem.isNull(QStringLiteral("POWERON")) && unit.POWERON == 0) {
                     cfg.port.IFOPENED = 0;
                 }
             }
-            cfg.binding = bindingOf(unit);
+            cfg.binding = bindingOf(unit, nodeInfo);
             cfg.commonAddress = static_cast<int>(unit.COMMADDR);
             cfg.slaveAddress = static_cast<int>(unit.COMMADDR);
             if (u > 0 || cfg.port.net.PARANETPORT <= 0) {
@@ -456,11 +540,34 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
     }
 
     const RTUNITINFO &primary = units.at(0)->row;
-    base.binding = bindingOf(primary);
+    base.binding = bindingOf(primary, nodeInfo);
+    // 非 61850 网口（IEC 104 / Modbus TCP）：端口级 PARANETADDR/B 未填时，回退读取主装置 RTUNITINFO.IPA/IPB，
+    // 消除组态界面填在装置表中却因端口地址为空无法建链的问题。
+    if (protocol::isNetworkPortType(base.port.PORTTYPE)) {
+        if (base.port.net.PARANETADDR.trimmed().isEmpty() && !primary.IPA.trimmed().isEmpty()) {
+            base.port.net.PARANETADDR = primary.IPA.trimmed();
+        }
+        if (base.port.net.PARANETADDRB.trimmed().isEmpty() && !primary.IPB.trimmed().isEmpty()) {
+            base.port.net.PARANETADDRB = primary.IPB.trimmed();
+        }
+        if (base.port.net.PARANETPORT <= 0 && primary.PORTA > 0) {
+            base.port.net.PARANETPORT = static_cast<int>(primary.PORTA);
+        }
+        if (base.binding.portA <= 0) {
+            base.binding.portA = base.port.net.PARANETPORT;
+        }
+        if (base.binding.portB <= 0) {
+            base.binding.portB = base.binding.portA;
+        }
+    }
     base.commonAddress = static_cast<int>(primary.COMMADDR);
     base.slaveAddress = static_cast<int>(primary.COMMADDR);
     for (int u = 0; u < units.size(); ++u) {
-        appendUnitPointsAndControls(index, units.at(u)->row, base.kind, &base);
+        const RTUNITINFO &unit = units.at(u)->row;
+        if (u > 0) {
+            base.extraBindings.append(bindingOf(unit, nodeInfo));
+        }
+        appendUnitPointsAndControls(index, unit, base.kind, &base);
     }
     out.append(base);
     return out;
@@ -502,7 +609,8 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
     QSet<qint64> dispatchPortIds;
     *forwards = dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds);
     const QVector<int> unitPorts = unitPortsOf(snapshot);
-    const SnapshotIndex index = buildSnapshotIndex(snapshot, unitPorts);
+    SnapshotIndex index = buildSnapshotIndex(snapshot, unitPorts);
+    index.nodesByAliaId = loadNodeDualInfo(db);
     QVector<PortConfig> result;
     QSet<qint64> mountedIec61850Units;
     for (int i = 0; i < snapshot.ports.size(); ++i) {
@@ -550,16 +658,28 @@ QStringList ConfigPortSource::watchedTables() const
 {
     // arp_config 的 ConfigLoader 还装画面、符号等表，前置不用，改了不必重装。
     static const char* const kTables[] = {
-        "CFGCOMMPORT", "CFGSECTION", "RTUNITINFO", "RTANALOG", "RTDIGITAL", "RTCONTROL",
-        "RTPOWER", "SYSINFOTABLE", "CFGHOST", "CFGDIAODU", "CFGDIAODUSIG", "YCDDSCOPEMODEL",
-        "CFGUNITMODEL", "LDTABLE61850", "RCBTABLE61850", "GOCBTABLE61850", "SGCBTABLE61850",
-        "VARASSOCTABLE61850", "SOEASSOCTABLE61850",
+        "CFGCOMMPORT", "CFGSECTION", "RTNODEINFO", "RTUNITINFO", "RTANALOG", "RTDIGITAL",
+        "RTCONTROL", "RTPOWER", "SYSINFOTABLE", "CFGHOST", "CFGDIAODU", "CFGDIAODUSIG",
+        "YCDDSCOPEMODEL", "CFGUNITMODEL", "LDTABLE61850", "RCBTABLE61850", "GOCBTABLE61850",
+        "SGCBTABLE61850", "VARASSOCTABLE61850", "SOEASSOCTABLE61850"};
+    QStringList tables;
+    for (size_t i = 0; i < sizeof(kTables) / sizeof(kTables[0]); ++i) {
+        tables << QLatin1String(kTables[i]);
+    }
+    tables << wfOnlyTables();
+    return tables;
+}
+
+QStringList ConfigPortSource::wfOnlyTables() const
+{
+    // 日常挂牌/摘牌（HISSIGNDATA）及五防规则表变更不影响通讯端口配置，只触发轻量五防重载。
+    static const char* const kWfTables[] = {
         "CFGBAY", "CFGEQUIP", "CFGSIGNMODEL", "HISSIGNDATA",
         "CFGWFRULE", "CFGWFLINKDEFINE", "CFGWFEQUIPOPERTERM", "CFGWFDEFAULTOPERTERM",
         "CFGWFRULEWARNINGTYPE", "CFGWFSYSPARAM", "WFHOSTCFG"};
     QStringList tables;
-    for (size_t i = 0; i < sizeof(kTables) / sizeof(kTables[0]); ++i) {
-        tables << QLatin1String(kTables[i]);
+    for (size_t i = 0; i < sizeof(kWfTables) / sizeof(kWfTables[0]); ++i) {
+        tables << QLatin1String(kWfTables[i]);
     }
     return tables;
 }

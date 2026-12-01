@@ -37,6 +37,8 @@ public:
 
     SessionError sendRequest(const ModbusRequest& request, qint64 nowMs, QByteArray* out);
     SessionError feed(const QByteArray& bytes);
+    // 带网侧的喂入重载：双串口主备切换时丢弃非工作侧的干扰/回显字节，避免污染接收缓冲。
+    SessionError feed(const QByteArray& bytes, int netSide);
     bool takeMessage(ModbusMessage* out);
     SessionTick onTick(qint64 nowMs) override;
     bool hasOutstanding() const override;

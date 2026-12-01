@@ -296,6 +296,10 @@ struct Iec61850UnitConfig {
 struct PortConfig {
     protocol::CommPortLink port;
     protocol::DualNetBinding binding;
+    // 同口挂接第 2..N 台装置的双网通道遥信绑定，用于同步更新全部装置的 AYXID/BYXID 并在全断时豁免置 IV。
+    QVector<protocol::DualNetBinding> extraBindings;
+    // 所属通讯节点 RTNODEINFO.ABFLAG（-1 表示未配置/未知，用于报文监视上报主备标志）。
+    qint64 nodeAbFlag;
     QVector<PointBinding> points;
     QVector<ControlBinding> controls;
     QString deviceName;
@@ -338,7 +342,8 @@ struct PortConfig {
     bool modbusBlockRead;        // 是否将连续点合并为多寄存器/多线圈块读，缺省开启
 
     PortConfig()
-        : commonAddress(0),
+        : nodeAbFlag(-1),
+          commonAddress(0),
           slaveAddress(0),
           controlTimeoutMs(kDefaultOperTimeoutMs),
           kind(PortKind::Unsupported),

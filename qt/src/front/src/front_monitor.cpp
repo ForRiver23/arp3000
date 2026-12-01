@@ -100,6 +100,7 @@ void FrontMonitor::publish(const PortChannel* channel, bool sent, int netSide,
     draft.endpoint.nodeAliaId = config.port.NODEALIAID;
     draft.endpoint.protocolId = config.port.PORTPROTOCOLID;
     draft.dualNet.bDoubleNet = config.binding.bDoubleNet;
+    draft.dualNet.abFlag = config.nodeAbFlag;
     draft.dualNet.card1Status = channel->netSideState(protocol::NetSideA);
     draft.dualNet.card2Status = channel->netSideState(protocol::NetSideB);
     draft.dualNet.boundNet = sideB ? 2 : 1;

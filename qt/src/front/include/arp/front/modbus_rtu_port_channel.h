@@ -34,9 +34,11 @@ public:
 protected:
     bool buildSession() override;
     void destroySession() override;
+    bool handleLinkTimeout() override;
 
 private slots:
     void onPollTimer();
+    void pollNextBlock();
     void onMessage(const arp::protocol::ModbusMessage& message);
     void onControlTimer();
     void onTraffic(bool sent, int netSide, const QByteArray& bytes);
@@ -64,13 +66,17 @@ private:
     QTimer m_pollTimer;
     QTimer m_controlTimer;
     QVector<ModbusReadBlock> m_blocks;
+    int m_distinctSlaveCount;
+    QSet<int> m_failedSlaves;
     int m_nextBlock;
+    int m_roundRemaining;
     int m_activeBlockIndex;
     ModbusReadBlock m_activeBlock;
     PendingControl m_pending;
     // 最近一次收发字节的时刻（单调时钟毫秒），帧间静默从这里算。
     qint64 m_lastBusMs;
     QTimer m_sendTimer;
+    QTimer m_chainTimer;
 };
 
 }  // namespace front

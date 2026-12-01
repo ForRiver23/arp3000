@@ -389,6 +389,24 @@ bool FrontRuntime::pollConfiguration()
         }
         return false;
     }
+    // 若本次仅改动了五防/挂牌表（如 HISSIGNDATA），只做轻量五防重载，绝不重读全量 29 张点表卡死前置主循环。
+    const QStringList changedTables = m_watch->lastChangedTables();
+    const QStringList wfTables = m_source != nullptr ? m_source->wfOnlyTables() : QStringList();
+    bool wfOnly = !changedTables.isEmpty() && !wfTables.isEmpty();
+    for (int i = 0; wfOnly && i < changedTables.size(); ++i) {
+        if (!wfTables.contains(changedTables.at(i), Qt::CaseInsensitive)) {
+            wfOnly = false;
+        }
+    }
+    if (wfOnly) {
+        if (m_active) {
+            loadWf(m_forwardConfigs);
+        }
+        ++m_reloads;
+        m_watch->reloaded(stamp.generation, stamp.version);
+        logInfo(QStringLiteral("按新配置仅重载五防（%1），采集与转发通道照常运行").arg(why));
+        return true;
+    }
     QString summary;
     if (!reload(&summary, &error)) {
         // 正在运行的端口不动；ConfigWatch 已记下这次的版本，下一次段头再变时再试。

@@ -525,6 +525,11 @@ QStringList LocalKeyOverlaySource::watchedTables() const
     return m_inner.watchedTables();
 }
 
+QStringList LocalKeyOverlaySource::wfOnlyTables() const
+{
+    return m_inner.wfOnlyTables();
+}
+
 QString LocalKeyOverlaySource::databaseIniPath() const
 {
     return m_inner.databaseIniPath();

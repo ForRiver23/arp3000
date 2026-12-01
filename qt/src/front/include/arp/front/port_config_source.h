@@ -46,6 +46,12 @@ public:
     {
         return QStringList();
     }
+    // 仅影响五防/挂牌（不影响采集与转发端口配置）的表：若本次变更全部落在此集合内，
+    // FrontRuntime 仅轻量化重装 WfTables，不重读全量点表、不停启任何通讯通道。
+    virtual QStringList wfOnlyTables() const
+    {
+        return QStringList();
+    }
     // 数据库配置文件路径（供调度遥控在受理前实时刷新在线挂牌）；非库来源返回空串。
     virtual QString databaseIniPath() const
     {

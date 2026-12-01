@@ -192,6 +192,15 @@ SessionError ModbusRtuSession::sendRequest(const ModbusRequest& request, qint64 
 
 SessionError ModbusRtuSession::feed(const QByteArray& bytes)
 {
+    return feed(bytes, NetSideNone);
+}
+
+SessionError ModbusRtuSession::feed(const QByteArray& bytes, int netSide)
+{
+    if (!acceptSide(netSide)) {
+        setLastError(SessionUnexpected);
+        return SessionUnexpected;
+    }
     if (!m_pending.active) {
         // 没有在等应答时收到的字节（迟到的旧应答、线路噪声）都不用。
         m_rx.clear();

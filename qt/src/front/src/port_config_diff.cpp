@@ -40,6 +40,11 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out.setVersion(QDataStream::Qt_5_0);
     writeLink(out, config.port);
     writeBinding(out, config.binding);
+    out << qint32(config.extraBindings.size());
+    for (int i = 0; i < config.extraBindings.size(); ++i) {
+        writeBinding(out, config.extraBindings.at(i));
+    }
+    out << config.nodeAbFlag;
     out << qint32(config.points.size());
     for (int i = 0; i < config.points.size(); ++i) {
         const PointBinding& point = config.points.at(i);

@@ -9,6 +9,7 @@
 #include <QtCore/QTimer>
 
 #include <cstdint>
+#include <vector>
 
 namespace arp {
 namespace front {
@@ -66,6 +67,7 @@ Iec103PortChannel::Iec103PortChannel(const PortConfig& config, RtdbSink* sink, Q
     , m_pollTimer()
     , m_controlTimer()
     , m_units()
+    , m_failedUnits()
     , m_activeUnitIndex(0)
     , m_nextUnitCursor(0)
     , m_pending()
@@ -120,8 +122,8 @@ void Iec103PortChannel::initUnits()
         fallback.addr = static_cast<quint8>(portConfig().slaveAddress);
         m_units.append(fallback);
     }
-    m_activeUnitIndex = 0;
-    m_nextUnitCursor = 0;
+    m_activeUnitIndex = m_nextUnitCursor % m_units.size();
+    m_failedUnits.clear();
 }
 
 bool Iec103PortChannel::buildSession()
@@ -139,13 +141,16 @@ bool Iec103PortChannel::buildSession()
 
     initUnits();
     m_iec103 = new protocol::Iec103Session(name);
-    m_iec103->setLinkAddress(m_units.at(0).addr);
-    m_iec103->setCommonAddress(m_units.at(0).addr);
+    m_iec103->setLinkAddress(m_units.at(m_activeUnitIndex).addr);
+    m_iec103->setCommonAddress(m_units.at(m_activeUnitIndex).addr);
     m_iec103->setCommPort(portConfig().port);
     m_iec103->setTimeoutConfig(portConfig().timeout);
     m_iec103->setTimeSpec(portConfig().iec104.cp56Local ? Qt::LocalTime : Qt::UTC);
     if (dualRequested()) {
         m_iec103->setSerialDualNet(portConfig().binding);
+    }
+    if (m_units.size() > 1) {
+        m_iec103->setMultiSlaveBus(true);
     }
     m_iec103Driver = new Iec103FrontDriver(m_iec103, transport(protocol::NetSideA),
                                            transport(protocol::NetSideB), this);
@@ -160,6 +165,34 @@ bool Iec103PortChannel::buildSession()
     m_controlTimer.start();
     m_pending = PendingControl();
     return true;
+}
+
+bool Iec103PortChannel::handleLinkTimeout()
+{
+    if (m_units.size() <= 1 || m_iec103 == nullptr || m_iec103Driver == nullptr) {
+        return false;
+    }
+    if (m_activeUnitIndex < 0 || m_activeUnitIndex >= m_units.size()) {
+        return false;
+    }
+    UnitState& u = m_units[m_activeUnitIndex];
+    const int addr = static_cast<int>(u.addr);
+    u.resetSent = false;
+    u.giSent = false;
+    u.class1Pending = false;
+    m_failedUnits.insert(addr);
+    if (m_failedUnits.size() < m_units.size()) {
+        invalidateDevicePoints(addr, QStringLiteral("装置无应答"));
+        m_iec103->clearSlaveTimeout();
+        QTimer::singleShot(0, this, SLOT(onPollTimer()));
+        return true;
+    }
+    m_failedUnits.clear();
+    if (m_iec103Driver->failoverOnBusTimeout()) {
+        QTimer::singleShot(0, this, SLOT(onPollTimer()));
+        return true;
+    }
+    return false;
 }
 
 void Iec103PortChannel::destroySession()
@@ -343,6 +376,9 @@ void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
         unitIdx = m_activeUnitIndex;
     }
     if (!frame.prm && unitIdx >= 0) {
+        const int addr = static_cast<int>(m_units.at(unitIdx).addr);
+        m_failedUnits.remove(addr);
+        markDeviceOnline(addr);
         // 子站的应答：ACD 在固定帧、可变帧的控制域里；单字符 E5 表示没有一级数据。
         const bool acd = frame.kind != protocol::Iec103FrameSingle && frame.fcbOrAcd;
         m_units[unitIdx].class1Pending = acd;
@@ -408,6 +444,8 @@ void Iec103PortChannel::writeDigitalFrame(const protocol::Iec103Frame& frame, qi
 void Iec103PortChannel::writeMeasurands(const protocol::Iec103Frame& frame, qint64 nowMs)
 {
     const int devAddr = frame.commonAddress > 0 ? frame.commonAddress : frame.linkAddress;
+    std::vector<rtdb::AnalogValue> batch;
+    batch.reserve(static_cast<std::size_t>(frame.measurands.size()));
     for (int i = 0; i < frame.measurands.size() && frame.inf + i <= 255; ++i) {
         const PointBinding* point =
             findPoint(devAddr, protocol::RoleAnalog, iec103PointKey(frame.fun, frame.inf + i));
@@ -418,7 +456,15 @@ void Iec103PortChannel::writeMeasurands(const protocol::Iec103Frame& frame, qint
         const std::int64_t status = (measurand.error ? kQualityInvalid : 0)
                                     | (measurand.overflow ? kQualityOverflow : 0);
         const double value = applyPointEngineering(*point, static_cast<double>(measurand.value));
-        sink()->writeAnalog(point->signalId, value, status, nowMs);
+        rtdb::AnalogValue analog = rtdb::AnalogValue::empty();
+        analog.YCSIGNALID = point->signalId;
+        analog.REALVALUE = value;
+        analog.STATUS = status;
+        analog.CURRENTTIMETAG = nowMs;
+        batch.push_back(analog);
+    }
+    if (!batch.empty()) {
+        sink()->writeAnalogBatch(batch);
     }
 }
 

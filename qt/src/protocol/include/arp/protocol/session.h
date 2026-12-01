@@ -41,6 +41,12 @@ public:
     const DualNetPath& dualNet() const;
     DualNetPath& dualNet();
     QVector<int> transmitSides() const;
+    // 多从站共总线模式：单从站超时时由上层通道隔离该从站，不立即触发整口双网切换。
+    void setMultiSlaveBus(bool multi);
+    bool multiSlaveBus() const;
+    // 多从站单机超时隔离后复位超时状态，让会话继续轮询同总线上的其余健康从站。
+    void clearSlaveTimeout();
+
     virtual SessionTick notePathDown(int netSide, qint64 nowMs);
     virtual SessionTick notePathUp(int netSide, qint64 nowMs);
 
@@ -96,6 +102,7 @@ private:
     qint64 m_sentAtMs;
     int m_attempts;
     bool m_waiting;
+    bool m_multiSlaveBus;
     bool m_dualBound;
     DualNetBinding m_dualBinding;
     DualNetPath m_dual;

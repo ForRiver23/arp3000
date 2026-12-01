@@ -334,8 +334,8 @@ void runEndToEnd()
     QString err;
     check(source.loadChannels(&ports, &forwards, &err), "ConfigPortSource 装载 61850 夹具");
     check(ports.size() == 1 && ports.at(0).kind == PortKind::Iec61850
-              && ports.at(0).port.PORTID == -100,
-          "场景1: 无 CFGCOMMPORT 的 UNITTYPE=6 装置合成负 PORTID=-100");
+              && ports.at(0).port.PORTID == -101,
+          "场景1: 无 CFGCOMMPORT 的 UNITTYPE=6 装置合成负 PORTID=-(UNITID+1)=-101");
     if (ports.isEmpty()) {
         return;
     }

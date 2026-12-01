@@ -59,6 +59,7 @@ public:
     bool loadWfTables(wf::WfTables* tables, QString* error) const override;
     // 本机键不跟库的版本；跟着内层来源。
     QStringList watchedTables() const override;
+    QStringList wfOnlyTables() const override;
     QString databaseIniPath() const override;
 
 private:

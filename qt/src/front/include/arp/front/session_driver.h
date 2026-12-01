@@ -49,6 +49,8 @@ public:
 
     // 当前对外报告的链路状态（protocol::LinkState 的原始值）。没有任何一侧连上时为 LinkStateDown。
     int linkState() const;
+    // 多从站共总线整轮全无应答时主动触发主备切网；已成功切往备用侧返回 true，无法切换返回 false。
+    bool failoverOnBusTimeout();
 
 signals:
     // 参数是 protocol::LinkState 的原始值。
@@ -107,6 +109,7 @@ private:
     QTimer m_tickTimer;
     int m_tickMs;
     bool m_running;
+    bool m_stopping;
     bool m_started;
     int m_lastState;
 };

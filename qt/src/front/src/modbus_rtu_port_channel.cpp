@@ -27,12 +27,16 @@ ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* s
     , m_pollTimer()
     , m_controlTimer()
     , m_blocks()
+    , m_distinctSlaveCount(0)
+    , m_failedSlaves()
     , m_nextBlock(0)
+    , m_roundRemaining(0)
     , m_activeBlockIndex(-1)
     , m_activeBlock()
     , m_pending()
     , m_lastBusMs(0)
     , m_sendTimer()
+    , m_chainTimer()
 {
     m_pollTimer.setInterval(kDefaultPollMs);
     connect(&m_pollTimer, SIGNAL(timeout()), this, SLOT(onPollTimer()));
@@ -40,8 +44,16 @@ ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* s
     connect(&m_controlTimer, SIGNAL(timeout()), this, SLOT(onControlTimer()));
     m_sendTimer.setSingleShot(true);
     connect(&m_sendTimer, SIGNAL(timeout()), this, SLOT(trySendControl()));
+    m_chainTimer.setSingleShot(true);
+    connect(&m_chainTimer, SIGNAL(timeout()), this, SLOT(pollNextBlock()));
     connect(this, SIGNAL(trafficObserved(bool, int, QByteArray)), this,
             SLOT(onTraffic(bool, int, QByteArray)));
+    m_blocks = buildModbusReadBlocks(portConfig());
+    QSet<int> slaves;
+    for (int i = 0; i < m_blocks.size(); ++i) {
+        slaves.insert(static_cast<int>(m_blocks.at(i).slaveAddress));
+    }
+    m_distinctSlaveCount = slaves.size();
 }
 
 void ModbusRtuPortChannel::onTraffic(bool, int, const QByteArray&)
@@ -107,6 +119,9 @@ bool ModbusRtuPortChannel::buildSession()
     if (dualRequested()) {
         m_modbus->setSerialDualNet(portConfig().binding);
     }
+    if (m_distinctSlaveCount > 1) {
+        m_modbus->setMultiSlaveBus(true);
+    }
     m_modbusDriver = new ModbusRtuFrontDriver(m_modbus, transport(protocol::NetSideA),
                                               transport(protocol::NetSideB), this);
     m_driver = m_modbusDriver;
@@ -117,12 +132,44 @@ bool ModbusRtuPortChannel::buildSession()
     m_pollTimer.setInterval(pollMs > 0 ? pollMs : kDefaultPollMs);
     m_pollTimer.start();
     m_controlTimer.start();
-    m_blocks = buildModbusReadBlocks(portConfig());
-    m_nextBlock = 0;
+    // 跨会话重建保留 m_blocks 与轮询游标 m_nextBlock，避免单从站掉电饿死后续从站。
+    m_roundRemaining = 0;
+    m_failedSlaves.clear();
     m_activeBlockIndex = -1;
     m_activeBlock = ModbusReadBlock();
     m_pending = PendingControl();
     return true;
+}
+
+bool ModbusRtuPortChannel::handleLinkTimeout()
+{
+    if (m_distinctSlaveCount <= 1 || m_modbus == nullptr || m_modbusDriver == nullptr) {
+        return false;
+    }
+    if (m_activeBlockIndex < 0 || m_activeBlock.points.isEmpty()) {
+        return false;
+    }
+    const int slave = static_cast<int>(m_activeBlock.slaveAddress);
+    m_activeBlockIndex = -1;
+    m_failedSlaves.insert(slave);
+    if (m_failedSlaves.size() < m_distinctSlaveCount) {
+        invalidateDevicePoints(slave, QStringLiteral("装置无应答"));
+        m_modbus->clearSlaveTimeout();
+        if (m_roundRemaining > 0) {
+            const qint64 left = silenceLeftMs();
+            m_chainTimer.start(static_cast<int>(left > 0 ? left : 1));
+        }
+        return true;
+    }
+    m_failedSlaves.clear();
+    if (m_modbusDriver->failoverOnBusTimeout()) {
+        if (m_roundRemaining > 0) {
+            const qint64 left = silenceLeftMs();
+            m_chainTimer.start(static_cast<int>(left > 0 ? left : 1));
+        }
+        return true;
+    }
+    return false;
 }
 
 void ModbusRtuPortChannel::destroySession()
@@ -130,6 +177,7 @@ void ModbusRtuPortChannel::destroySession()
     m_pollTimer.stop();
     m_controlTimer.stop();
     m_sendTimer.stop();
+    m_chainTimer.stop();
     delete m_modbus;
     m_modbus = nullptr;
     m_modbusDriver = nullptr;
@@ -137,15 +185,32 @@ void ModbusRtuPortChannel::destroySession()
 
 void ModbusRtuPortChannel::onPollTimer()
 {
-    if (m_modbusDriver == nullptr || m_blocks.isEmpty() || m_modbus->hasOutstanding()) {
+    if (m_modbusDriver == nullptr || m_blocks.isEmpty()) {
         return;
     }
-    // 排队的写命令先发；线路还没静默满 3.5 个字符时这一轮不发。
+    if (m_roundRemaining <= 0) {
+        m_roundRemaining = m_blocks.size();
+    }
+    pollNextBlock();
+}
+
+void ModbusRtuPortChannel::pollNextBlock()
+{
+    if (m_modbusDriver == nullptr || m_blocks.isEmpty() || m_modbus == nullptr
+        || m_modbus->hasOutstanding()) {
+        return;
+    }
+    // 排队的写命令先发；线路还没静默满 3.5 个字符时这一轮延后。
     if (m_pending.active && !m_pending.sent) {
         trySendControl();
         return;
     }
-    if (silenceLeftMs() > 0) {
+    if (m_roundRemaining <= 0) {
+        return;
+    }
+    const qint64 left = silenceLeftMs();
+    if (left > 0) {
+        m_chainTimer.start(static_cast<int>(left));
         return;
     }
     // 任一侧连上就可以轮询，会话按双网语义选择发送侧。
@@ -154,6 +219,7 @@ void ModbusRtuPortChannel::onPollTimer()
     }
     const int blkIdx = m_nextBlock % m_blocks.size();
     ++m_nextBlock;
+    --m_roundRemaining;
     const ModbusReadBlock& blk = m_blocks.at(blkIdx);
     const PointBinding& first = blk.points.at(0);
 
@@ -277,6 +343,8 @@ void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
     const ModbusReadBlock blk = m_activeBlock;
     if (message.signalId != 0) {
         m_activeBlockIndex = -1;
+        m_failedSlaves.remove(static_cast<int>(blk.slaveAddress));
+        markDeviceOnline(static_cast<int>(blk.slaveAddress));
     }
     if (!applyModbusBlockRead(blk, message)) {
         if (idx >= 0 && idx < m_blocks.size() && m_blocks.at(idx).points.size() > 1) {
@@ -287,7 +355,12 @@ void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
                 m_blocks.insert(idx + s, singles.at(s));
             }
             m_nextBlock = idx;
+            m_roundRemaining += singles.size();
         }
+    }
+    if (m_roundRemaining > 0 && !(m_pending.active && !m_pending.sent)) {
+        const qint64 left = silenceLeftMs();
+        m_chainTimer.start(static_cast<int>(left > 0 ? left : 1));
     }
 }
 

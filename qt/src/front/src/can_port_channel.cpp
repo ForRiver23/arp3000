@@ -109,6 +109,9 @@ bool CanPortChannel::buildSession()
     m_can = new protocol::CanSession(name);
     m_can->setCommPort(portConfig().port);
     m_can->setTimeoutConfig(portConfig().timeout);
+    if (dualRequested()) {
+        m_can->setSerialDualNet(portConfig().binding);
+    }
     if (!protocol::commPortOpen(portConfig().port)
         || !protocol::canLinkUsable(portConfig().port.can)) {
         logError(QStringLiteral("端口 %1 CAN 参数未就绪（需打开端口且 PARACANSPEED > 0）")
@@ -238,13 +241,15 @@ bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::Co
     m_pending.controlStep = controlStep;
     m_pending.expectedDlc = frame.dlc;
     std::memcpy(m_pending.expectedData, frame.data, sizeof(m_pending.expectedData));
-    m_pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + portConfig().controlTimeoutMs;
+    m_pending.deadlineMs =
+        static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) + portConfig().controlTimeoutMs;
     return true;
 }
 
 void CanPortChannel::onControlTimer()
 {
-    if (m_pending.active && QDateTime::currentMSecsSinceEpoch() >= m_pending.deadlineMs) {
+    if (m_pending.active
+        && static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) >= m_pending.deadlineMs) {
         // 遥控已判超时，撤销底层 CAN 会话重发，避免超时后继续下发动作帧。
         if (m_can != nullptr) {
             m_can->cancelOutstanding();
@@ -262,9 +267,9 @@ void CanPortChannel::finishControl(int result)
 void CanPortChannel::onFrame(const protocol::CanFrame& frame)
 {
     if (frame.error != protocol::SessionOk) {
-        logError(QStringLiteral("CAN 端口 %1 收到异常帧（错误 %2）")
-                     .arg(static_cast<qlonglong>(portConfig().port.PORTID))
-                     .arg(static_cast<int>(frame.error)));
+        logThrottled(0, QStringLiteral("CAN 端口 %1 收到异常帧（错误 %2）")
+                            .arg(static_cast<qlonglong>(portConfig().port.PORTID))
+                            .arg(static_cast<int>(frame.error)));
         return;
     }
     if (frame.remote) {

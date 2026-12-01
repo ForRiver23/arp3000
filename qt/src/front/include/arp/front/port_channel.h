@@ -4,6 +4,7 @@
 #include <QtCore/QByteArray>
 #include <QtCore/QHash>
 #include <QtCore/QObject>
+#include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QVector>
 
@@ -123,6 +124,9 @@ protected:
     virtual void destroySession() = 0;
     // 链路变为 Up 时调用，例如 IEC 104 在这里发总召唤。
     virtual void onLinkUp();
+    // 驱动报 LinkStateTimeout 时调用；返回 true 表示子类已处理（如多从站共总线单机超时隔离），
+    // 跳过整口置 IV 与重建会话；默认返回 false 按整口中断处理。
+    virtual bool handleLinkTimeout();
     // 通道停止时调用（在驱动停止后），子类可在此落盘持久化状态（如 61850 EntryID）。
     virtual void onStopping();
 
@@ -140,6 +144,12 @@ protected:
     void reportControl(qint64 ctrlSignalId, int controlStep, int result);
     // 把一个点的品质置无效（值保持），子类用于单点的失败，如 Modbus 的异常应答。
     void markPointInvalid(const PointBinding& point);
+    // 多从站共总线单机超时隔离：仅将指定装置地址名下的非状态遥信点置无效，不影响同口其余装置。
+    void invalidateDevicePoints(int deviceAddress, const QString& why);
+    // 某台从站重新应答后清除其离线置无效标记。
+    void markDeviceOnline(int deviceAddress);
+    // 同一个 key（信号号；端口级的消息用 0）每分钟最多记一条错误日志，压下的条数并在下一条里。
+    void logThrottled(qint64 key, const QString& text);
     // 轮询得到的遥信（Modbus）：值或品质与本通道上次写的相同就不写，变了才写断面并入遥信队列，
     // 与 IEC 104 只在变位时上送一致；以前每轮都入队（用户 2026-11-23「修modebus」）。
     // 点被置无效（单点或整端口）后，下一次有效值一定写。
@@ -173,8 +183,9 @@ private:
     void scheduleRebuild();
     // 端口下的遥测、遥信、遥脉点全部置无效（值保持），why 写进日志。已经置过、还没恢复的不重复写。
     void invalidatePoints(const QString& why);
-    // 同一个 key（信号号；端口级的消息用 0）每分钟最多记一条错误日志，压下的条数并在下一条里。
-    void logThrottled(qint64 key, const QString& text);
+    void collectStatusYxIds(const protocol::DualNetBinding& binding);
+    void writeStatusYxIfChanged(qint64 signalId, int value, int status, qint64 timeMs);
+    void writeInitialDualNetDown();
     void pointReadFailed(const PointBinding& point, const QString& detail);
     void pointReadOk(const PointBinding& point);
 
@@ -189,6 +200,15 @@ private:
     // 按（角色，点号）及（装置地址，角色，点号）查绑定的下标。总召唤一次上千个信息体，逐个线性查找太慢。
     QHash<qint64, int> m_pointIndex;
     QHash<PointAddrKey, int> m_addrPointIndex;
+    // 按遥控信号号查绑定下标，避免遥控派发线性扫描。
+    QHash<qint64, int> m_controlIndex;
+    // 前置本地维护的通道/网卡状态遥信集合（AYXID/BYXID/USING/CARD1/2），断链置 IV 时豁免，
+    // 保证双网全断时主接线图按有效 0 值渲染红框「中断」而非白框「数据无效」。
+    QSet<qint64> m_statusYxIds;
+    // 上一次写入实时库的通道/网卡状态遥信值，用于抑制重复写队列。
+    QHash<qint64, int> m_lastStatusYx;
+    // 多从站共总线场景下已单独置无效的装置地址集合。
+    QSet<int> m_invalidDevices;
     RtdbSink* m_sink;
     ByteTransport* m_transports[2];
     bool m_running;
@@ -197,6 +217,7 @@ private:
     // 链路曾经建立过（之后变成断开才算中断），本次中断已经把点置了无效。
     bool m_linkWasUp;
     bool m_pointsInvalid;
+    bool m_hotGraceExtended;
     // 热备升主宽限期定时器：有效断面同步完后升主，在宽限期内建链成功不刷 IV。
     QTimer* m_hotGraceTimer;
     // 轮询遥信本通道上次写入的有效值（YXSIGNALID → 值），只有值或品质变了才入队。
