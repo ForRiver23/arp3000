@@ -621,7 +621,7 @@ void EventSync::sendUnacked(qint64 nowMs, netbus::NetBus *bus, const QString &pr
     }
     const QString baseSql = QStringLiteral(
         "SELECT \"LOCALID\" FROM \"HTCOSLOG\" WHERE \"REMOTEID\" = 0 AND "
-        "(\"FLAGACK\" = 0 OR \"FLAGACK\" IS NULL) ORDER BY \"LOCALID\" DESC");
+        "\"FLAGACK\" = 0 ORDER BY \"LOCALID\" DESC");
     if (!m_db->queryRows(m_dialect.paged(baseSql, 0, kMaxUnacked), QList<DbParam>(), &rows,
                          &error)) {
         fail(error, nowMs);

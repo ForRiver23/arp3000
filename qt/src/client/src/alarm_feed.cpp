@@ -324,7 +324,7 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
         QList<DbRow> unackedRows;
         QString error;
         const QString unackedSql = m_db->dialect().paged(
-            selectSql + QStringLiteral(" WHERE (\"FLAGACK\" IS NULL OR \"FLAGACK\" = 0) "
+            selectSql + QStringLiteral(" WHERE \"FLAGACK\" = 0 "
                                        "AND \"LOCALID\" < ? ORDER BY \"LOCALID\" DESC"),
             0, kInitialUnackedLimit);
         if (m_db->queryRows(unackedSql, QList<DbParam>() << DbParam::integerParam(oldestLoaded),

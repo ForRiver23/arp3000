@@ -34,8 +34,8 @@ namespace config {
 
 namespace {
 
-/* 建库脚本 141 条（139 张表加 2 个视图），合成夹具 16 条。 */
-const int kSchemaStatements = 141;
+/* 建库脚本 143 条（139 张表、2 个视图、2 个 HTCOSLOG 二级索引），合成夹具 16 条。 */
+const int kSchemaStatements = 143;
 const int kFixtureStatements = 16;
 
 const char kProgramName[] = "arp_config_load_check";

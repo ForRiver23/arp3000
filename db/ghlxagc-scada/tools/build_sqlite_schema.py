@@ -245,6 +245,21 @@ def render_sql(tables, views, claimed):
         lines.append('CREATE VIEW "%s" (%s) AS %s;' % (v.name, cols, v.select))
         lines.append("")
 
+    # HTCOSLOG 二级索引：仅针对业务热查询（按点确认与未确认告警扫描），不改表结构与列定义。
+    # FLAGACK 列声明 NOT NULL，部分索引 WHERE "FLAGACK" = 0 仅收录未确认行，
+    # 已确认历史行不占索引空间，告警风暴写入开销可控。
+    lines.append("-- INDEXES")
+    lines.append("-- HTCOSLOG")
+    lines.append(
+        'CREATE INDEX "IDX_HTCOSLOG_UNACK_YX" ON "HTCOSLOG" ("YXID", "REMOTEID") '
+        'WHERE "FLAGACK" = 0;'
+    )
+    lines.append(
+        'CREATE INDEX "IDX_HTCOSLOG_UNACK_LOCAL" ON "HTCOSLOG" ("LOCALID", "REMOTEID") '
+        'WHERE "FLAGACK" = 0;'
+    )
+    lines.append("")
+
     text = "\n".join(lines).rstrip("\n") + "\n"
     for raw in text.splitlines():
         if raw.lstrip().startswith("--") and ";" in raw:
@@ -253,6 +268,7 @@ def render_sql(tables, views, claimed):
     summary = {
         "tables": len(business),
         "views": len(views),
+        "indexes": 2,
         "primary_keys": business_pk,
         "defaults": business_defaults,
         "columns": business_columns,
@@ -328,6 +344,32 @@ def verify_with_sqlite(text, tables, views, summary):
         if got != want_views[name]:
             fail("视图列不一致: %s got=%s want=%s" % (name, got, want_views[name]))
         conn.execute('SELECT * FROM "%s" LIMIT 0' % name).fetchall()
+
+    idx_names = sorted(r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'HTCOSLOG' "
+        "AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name"))
+    want_indexes = ["IDX_HTCOSLOG_UNACK_LOCAL", "IDX_HTCOSLOG_UNACK_YX"]
+    if idx_names != want_indexes:
+        fail("HTCOSLOG 二级索引不一致: got=%s want=%s" % (idx_names, want_indexes))
+
+    plan_checks = [
+        ("IDX_HTCOSLOG_UNACK_YX",
+         'EXPLAIN QUERY PLAN UPDATE "HTCOSLOG" SET "FLAGACK" = 1, "ACKPERSON" = \'op\' '
+         'WHERE "YXID" = 1 AND "REMOTEID" = 0 AND "FLAGACK" = 0'),
+        ("IDX_HTCOSLOG_UNACK_YX",
+         'EXPLAIN QUERY PLAN UPDATE "HTCOSLOG" SET "FLAGACK" = 1, "ACKPERSON" = \'op\' '
+         'WHERE "YXID" IN (1, 2, 3) AND "REMOTEID" = 0 AND "FLAGACK" = 0'),
+        ("IDX_HTCOSLOG_UNACK_LOCAL",
+         'EXPLAIN QUERY PLAN SELECT "LOCALID" FROM "HTCOSLOG" '
+         'WHERE "REMOTEID" = 0 AND "FLAGACK" = 0 ORDER BY "LOCALID" DESC LIMIT 1000'),
+        ("IDX_HTCOSLOG_UNACK_LOCAL",
+         'EXPLAIN QUERY PLAN SELECT "LOCALID", "YXID" FROM "HTCOSLOG" '
+         'WHERE "FLAGACK" = 0 AND "LOCALID" < 99999 ORDER BY "LOCALID" DESC LIMIT 5000'),
+    ]
+    for expected_idx, plan_sql in plan_checks:
+        details = " ".join(r[3] for r in conn.execute(plan_sql))
+        if expected_idx not in details:
+            fail("HTCOSLOG 查询计划未命中 %s: %s" % (expected_idx, details))
 
     if len(table_names) != summary["tables"]:
         fail("表数不对")

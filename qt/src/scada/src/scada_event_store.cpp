@@ -194,7 +194,7 @@ QString sqlFor(const Statement &statement, const arp::db::SqlDialect &dialect)
     case StatementKind::Ack:
         return QStringLiteral(
             "UPDATE \"HTCOSLOG\" SET \"FLAGACK\" = ?, \"ACKPERSON\" = ? "
-            "WHERE \"YXID\" = ? AND \"REMOTEID\" = 0 AND (\"FLAGACK\" = 0 OR \"FLAGACK\" IS NULL)");
+            "WHERE \"YXID\" = ? AND \"REMOTEID\" = 0 AND \"FLAGACK\" = 0");
     case StatementKind::Sequences:
         return QStringLiteral(
             "UPDATE \"HTLOCALID\" SET \"COSID\" = ?, \"SOEID\" = ?, \"OVERLIMITID\" = ?, "
@@ -391,8 +391,7 @@ bool execOneStep(arp::db::Database *db, const arp::db::SqlDialect &dialect,
             }
             const QString sql = QStringLiteral(
                 "UPDATE \"HTCOSLOG\" SET \"FLAGACK\" = ?, \"ACKPERSON\" = ? "
-                "WHERE \"YXID\" IN (%1) AND \"REMOTEID\" = 0 "
-                "AND (\"FLAGACK\" = 0 OR \"FLAGACK\" IS NULL)")
+                "WHERE \"YXID\" IN (%1) AND \"REMOTEID\" = 0 AND \"FLAGACK\" = 0")
                                     .arg(marks.join(QStringLiteral(", ")));
             QString message;
             if (!db->execParams(sql, params, &message)) {

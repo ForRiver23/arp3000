@@ -31,8 +31,8 @@ namespace {
 /* SQL NULL 在结果里写成这个标记，和空串区分开。 */
 const char kNullMarker[] = "<NULL>";
 
-/* 建库脚本：139 张表加 2 个视图，每个都是一条语句。 */
-const int kSchemaStatements = 141;
+/* 建库脚本：139 张表、2 个视图、2 个 HTCOSLOG 二级索引，共 143 条语句。 */
+const int kSchemaStatements = 143;
 
 /* 合成夹具：站 1、间隔 2、设备 3、装置 1、遥测 3、遥信 2、遥控 1、遥脉 1、分段 1、端口 1，共 16 条。 */
 const int kFixtureStatements = 16;
@@ -184,6 +184,12 @@ QList<Expectation> schemaExpectations() {
                         QStringLiteral("SELECT COUNT(*) FROM sqlite_master "
                                        "WHERE name = 'ISA300BAK'"),
                         QStringList() << QStringLiteral("0")));
+    items.append(expect(QStringLiteral("HTCOSLOG 二级索引"),
+                        QStringLiteral("SELECT name FROM sqlite_master "
+                                       "WHERE type = 'index' AND tbl_name = 'HTCOSLOG' "
+                                       "AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name"),
+                        QStringList() << QStringLiteral("IDX_HTCOSLOG_UNACK_LOCAL")
+                                      << QStringLiteral("IDX_HTCOSLOG_UNACK_YX")));
     return items;
 }
 

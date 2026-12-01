@@ -223,4 +223,62 @@ AGVC：`AGVCADJUSTOBJ`、`HTAGVCFILE`。
 
 ## 核对
 
-上面各节出现的业务表合起来是 139 张。`ISA300BAK` 不在其中。四套 `CREATE TABLE` 各 139 条，没有 `FOREIGN KEY`。SQLite 脚本由上面的工具核对，C++ 自检 `arp_db_sqlite_check`（ctest 名 `db_sqlite`）也在库里核对 139 张表和 2 个视图。
+上面各节出现的业务表合起来是 139 张。`ISA300BAK` 不在其中。四套 `CREATE TABLE` 各 139 条，没有 `FOREIGN KEY`。SQLite 脚本由上面的工具核对，C++ 自检 `arp_db_sqlite_check`（ctest 名 `db_sqlite`）也在库里核对 139 张表、2 个视图和 2 个 `HTCOSLOG` 二级索引。
+
+## 二级索引规范（`HTCOSLOG`）
+
+原表结构只保留源库导出的主键，不增表、不增列、不建外键。在百万级历史变位记录下，`HTCOSLOG` 存在四类高频热查询（仅靠原主键 `(LOCALID, REMOTEID)` 会触发全表扫描）：
+
+1. `arp_scada` 单点确认：`UPDATE "HTCOSLOG" SET "FLAGACK" = ?, "ACKPERSON" = ? WHERE "YXID" = ? AND "REMOTEID" = 0 AND "FLAGACK" = 0`
+2. `arp_scada` 批量确认：`UPDATE "HTCOSLOG" SET "FLAGACK" = ?, "ACKPERSON" = ? WHERE "YXID" IN (...) AND "REMOTEID" = 0 AND "FLAGACK" = 0`
+3. 备机事件确认对账（`EventSync::sendUnacked`，每秒）：`SELECT "LOCALID" FROM "HTCOSLOG" WHERE "REMOTEID" = 0 AND "FLAGACK" = 0 ORDER BY "LOCALID" DESC`
+4. 客户端启动未确认回溯（`DbAlarmFeed::pollCos`）：`SELECT ... FROM "HTCOSLOG" WHERE "FLAGACK" = 0 AND "LOCALID" < ? ORDER BY "LOCALID" DESC`
+
+`HTCOSLOG.FLAGACK` 在四套结构中均为 `NOT NULL`（0 表示未确认，1 表示已确认），上述查询统一使用 `"FLAGACK" = 0` 谓词，以保证各库优化器稳定命中索引。
+
+### 四方言建库 DDL
+
+| 方言 | 脚本位置 | 索引定义 | 说明 |
+| --- | --- | --- | --- |
+| **SQLite 3** | [`sqlite/01_schema.sql`](sqlite/01_schema.sql)（由 `build_sqlite_schema.py` 生成） | `CREATE INDEX "IDX_HTCOSLOG_UNACK_YX" ON "HTCOSLOG" ("YXID", "REMOTEID") WHERE "FLAGACK" = 0;`<br>`CREATE INDEX "IDX_HTCOSLOG_UNACK_LOCAL" ON "HTCOSLOG" ("LOCALID", "REMOTEID") WHERE "FLAGACK" = 0;` | 部分索引仅收录未确认行；已确认历史行移出索引，稳态体积几乎零增长。 |
+| **MySQL 8** | [`mysql/01_schema.sql`](mysql/01_schema.sql) | ``CREATE INDEX `IDX_HTCOSLOG_UNACK_YX` ON `HTCOSLOG` (`FLAGACK`, `YXID`, `REMOTEID`);``<br>``CREATE INDEX `IDX_HTCOSLOG_UNACK_LOCAL` ON `HTCOSLOG` (`FLAGACK`, `LOCALID`, `REMOTEID`);`` | 复合 B-tree 索引，前导列 `FLAGACK` 过滤未确认集合，第二列按点或按 `LOCALID DESC` 无排序扫描。 |
+| **Oracle** | [`oracle/01_schema.sql`](oracle/01_schema.sql) | `CREATE INDEX "IDX_HTCOSLOG_UNACK_YX" ON "HTCOSLOG" ("FLAGACK", "YXID", "REMOTEID");`<br>`CREATE INDEX "IDX_HTCOSLOG_UNACK_LOCAL" ON "HTCOSLOG" ("FLAGACK", "LOCALID", "REMOTEID");` | 与标准 SQL 谓词直配；千万行以上现场亦可在运维期可选用基于 `CASE WHEN "FLAGACK" = 0 THEN ... END` 的函数索引进一步压减索引体积。 |
+| **达梦 DM8** | [`dameng/01_schema.sql`](dameng/01_schema.sql) | `CREATE INDEX "IDX_HTCOSLOG_UNACK_YX" ON "HTCOSLOG" ("FLAGACK", "YXID", "REMOTEID");`<br>`CREATE INDEX "IDX_HTCOSLOG_UNACK_LOCAL" ON "HTCOSLOG" ("FLAGACK", "LOCALID", "REMOTEID");` | 复合 B-tree 索引，与 Oracle 写法一致。 |
+
+### 既有现场库在线补建 DDL
+
+存量库升级时建议在业务低谷期按对应方言执行在线建索引（避免长时间锁写）：
+
+- **MySQL 8**：
+  ```sql
+  ALTER TABLE `HTCOSLOG`
+    ADD INDEX `IDX_HTCOSLOG_UNACK_YX` (`FLAGACK`, `YXID`, `REMOTEID`),
+    ADD INDEX `IDX_HTCOSLOG_UNACK_LOCAL` (`FLAGACK`, `LOCALID`, `REMOTEID`),
+    ALGORITHM=INPLACE, LOCK=NONE;
+  ```
+- **Oracle / 达梦 DM8**：
+  ```sql
+  CREATE INDEX "IDX_HTCOSLOG_UNACK_YX" ON "HTCOSLOG" ("FLAGACK", "YXID", "REMOTEID") ONLINE;
+  CREATE INDEX "IDX_HTCOSLOG_UNACK_LOCAL" ON "HTCOSLOG" ("FLAGACK", "LOCALID", "REMOTEID") ONLINE;
+  ```
+- **SQLite 3**（支持幂等补建）：
+  ```sql
+  CREATE INDEX IF NOT EXISTS "IDX_HTCOSLOG_UNACK_YX" ON "HTCOSLOG" ("YXID", "REMOTEID") WHERE "FLAGACK" = 0;
+  CREATE INDEX IF NOT EXISTS "IDX_HTCOSLOG_UNACK_LOCAL" ON "HTCOSLOG" ("LOCALID", "REMOTEID") WHERE "FLAGACK" = 0;
+  ```
+
+### 风暴写入与热查询实测对比
+
+使用 [`tools/bench_htcoslog_indexes.py`](tools/bench_htcoslog_indexes.py) 在 SQLite 3.49.1（WAL + `synchronous=NORMAL`，256 行/事务，10 万已确认历史行 + 2 万未确认风暴写入，稳态保留 500 条未确认）下实测：
+
+| 索引方案 | 10 万历史写入 (ms) | 2 万风暴写入 (ms) | 单点确认 `ack_1` (ms) | 100 点批量确认 `ack_in` (ms) | 备机未确认扫描 `sync_unack` (ms) | 客户端未确认回溯 `feed_unack` (ms) | 库体积 (MB) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 无二级索引（仅主键） | 196.44 | 35.49 | 11.875 | 15.118 | 26.300 | 27.765 | 15.15 |
+| 部分索引（SQLite 方案） | 283.70 | 59.67 | 0.016（742×） | 0.108（140×） | 0.136（193×） | 0.755（37×） | 15.40 |
+| 复合索引（MySQL/Oracle/达梦同构） | 781.64 | 160.11 | 0.068（175×） | 1.802（8.4×） | 0.421（62×） | 1.912（14.5×） | 18.56 |
+
+复测命令：
+
+```
+python db/ghlxagc-scada/tools/bench_htcoslog_indexes.py --history 100000 --storm 20000 --unacked 500
+```
