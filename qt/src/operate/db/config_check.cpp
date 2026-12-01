@@ -167,6 +167,26 @@ bool checkVersionMismatch(const QString &probePath) {
     return true;
 }
 
+bool checkIncompleteApiRejected(const QString &probePath) {
+    QString path = QDir::temp().filePath(QStringLiteral("arp-db-incomplete.ini"));
+    if (!writeIni(path, probePath)) {
+        return report("无法写入临时配置");
+    }
+    qputenv("ARP_DB_PROBE_MODE", QByteArray("incomplete"));
+    arp::db::Database db;
+    QString error;
+    const bool loaded = db.loadFromIni(path, &error);
+    qunsetenv("ARP_DB_PROBE_MODE");
+    QFile::remove(path);
+    if (loaded) {
+        return report("接口表不完整的驱动不应加载成功");
+    }
+    if (!error.contains(QStringLiteral("不完整"))) {
+        return report(error);
+    }
+    return true;
+}
+
 bool checkPasswordComesFromEnv(const QString &probePath) {
     QString path = QDir::temp().filePath(QStringLiteral("arp-db-password-env.ini"));
     if (!writeIni(path, probePath)) {
@@ -348,6 +368,7 @@ int main(int argc, char **argv) {
     const QString probePath = args.at(args.size() - 1);
     if (!checkExample(iniPath) || !checkMissingFile() || !checkInlinePasswordRejected()
         || !checkMissingLibrary() || !checkVersionMismatch(probePath)
+        || !checkIncompleteApiRejected(probePath)
         || !checkPasswordComesFromEnv(probePath) || !checkFailedReloadKeepsSession(probePath)
         || !checkLoadFromConfig(probePath) || !checkRelativeLibrary(probePath)) {
         return 1;

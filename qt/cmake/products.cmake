@@ -140,7 +140,7 @@ function(arp_organize_build_dir dir)
             endif()
         elseif(_type STREQUAL "MODULE_LIBRARY")
             # 业务驱动（bin/）与后台服务插件（含 arp_mod_service_test，arp_service 按名在 bin/modules/ 查找）
-            # 保持原位；其余测试专用插件（如 arp_db_version_probe、arp_db_legacy_v2_driver）收口到 bin/tests/。
+            # 保持原位；其余测试专用插件（如 arp_db_version_probe）收口到 bin/tests/。
             list(FIND ARP_DRIVER_TARGETS "${_t}" _is_driver)
             list(FIND ARP_SERVICE_MODULE_TARGETS "${_t}" _is_service)
             if(_is_driver EQUAL -1 AND _is_service EQUAL -1 AND NOT _t STREQUAL "arp_mod_service_test")

@@ -47,21 +47,34 @@ void expect(bool ok, const QString &what) {
 using arp::DbValue;
 using arp::db::SqlDialect;
 
-/* 结果值读整数（DbValue::toInteger、readInteger）：整数文本、带空白的、NUMBER 读成的「12.0」都认；
- * NULL、二进制、不是数的给缺省值，readInteger 返回 false 且不动输出。 */
+/* 结果值读整数与浮点（DbValue::toInteger、readInteger、toReal、readReal）：
+ * 原生 Integer/Real 直出，文本兼容带空白和 NUMBER 读成的「12.0」；NULL/二进制/非法文本不动输出。 */
 void checkIntegers() {
     qint64 out = -7;
+    double realOut = -3.5;
+    expect(DbValue::integerValue(42).isInteger() && DbValue::integerValue(42).isNumber() &&
+               DbValue::integerValue(42).toInteger() == 42 &&
+               DbValue::integerValue(42).text() == QStringLiteral("42") &&
+               DbValue::realValue(12.5).isReal() && DbValue::realValue(12.5).isNumber() &&
+               DbValue::realValue(12.5).toReal() == 12.5 &&
+               DbValue::realValue(12.0).toInteger() == 12 &&
+               DbValue::realValue(12.5).text() == QStringLiteral("12.5"),
+           QStringLiteral("原生 Integer 与 Real 值直出且 text() 兼容"));
     expect(DbValue::textValue(QStringLiteral("42")).toInteger() == 42 &&
                DbValue::textValue(QStringLiteral(" 15 ")).toInteger() == 15 &&
                DbValue::textValue(QStringLiteral("12.0")).toInteger() == 12 &&
-               DbValue::textValue(QStringLiteral("-3")).toInteger(9) == -3,
-           QStringLiteral("整数文本、带空白、12.0 都读成整数"));
+               DbValue::textValue(QStringLiteral("-3")).toInteger(9) == -3 &&
+               DbValue::textValue(QStringLiteral(" 3.25 ")).toReal() == 3.25 &&
+               DbValue::integerValue(7).readReal(&realOut) && realOut == 7.0,
+           QStringLiteral("整数文本、带空白、12.0 及实数解析正确"));
     expect(DbValue::nullValue().toInteger(5) == 5 &&
                DbValue::textValue(QStringLiteral("abc")).toInteger(6) == 6 &&
                DbValue::bytesValue(QByteArray("12")).toInteger(8) == 8 &&
                !DbValue::nullValue().readInteger(&out) && out == -7 &&
-               DbValue::textValue(QStringLiteral("99")).readInteger(&out) && out == 99,
-           QStringLiteral("NULL、不是数、二进制给缺省值；readInteger 读不出时不动输出"));
+               DbValue::textValue(QStringLiteral("99")).readInteger(&out) && out == 99 &&
+               !DbValue::textValue(QStringLiteral("abc")).readReal(&realOut) && realOut == 7.0 &&
+               DbValue::nullValue().toReal(2.5) == 2.5,
+           QStringLiteral("NULL、不是数、二进制给缺省值；readInteger/readReal 读不出时不动输出"));
 }
 
 void checkStrings() {

@@ -28,28 +28,40 @@ bool parsesAsDate(const QString &text) {
            QDateTime::fromString(canonical, QStringLiteral("yyyy-MM-dd")).isValid();
 }
 
-/* 数值按值比较（「1」与「1.0000000000」相同），日期按规范写法比较，其余按字节。 */
+/* 数值按值比较（「1」与「1.0000000000」、原生整数与归档文本相同），日期按规范写法比较，其余按字节。 */
 bool sameValue(const CatalogColumn &column, const DbValue &a, const DbValue &b) {
     if (a.isNull() || b.isNull()) {
         return a.isNull() && b.isNull();
     }
-    if (a.data == b.data && a.kind == b.kind) {
-        return true;
+    if (a.isBytes() || b.isBytes()) {
+        return a.isBytes() && b.isBytes() && a.data == b.data;
     }
-    if (a.kind != b.kind) {
-        return false;
+    if (a.kind == b.kind) {
+        if (a.isInteger()) {
+            return a.integer == b.integer;
+        }
+        if (a.isReal()) {
+            return a.real == b.real;
+        }
+        if (a.data == b.data) {
+            return true;
+        }
     }
     if (column.type == ColumnTypeNumber || column.type == ColumnTypeFloat) {
-        bool okA = false;
-        bool okB = false;
-        const double x = a.text().toDouble(&okA);
-        const double y = b.text().toDouble(&okB);
-        return okA && okB && x == y;
+        if (a.isInteger() && b.isInteger()) {
+            return a.integer == b.integer;
+        }
+        double x = 0.0;
+        double y = 0.0;
+        if (a.readReal(&x) && b.readReal(&y)) {
+            return x == y;
+        }
+        return false;
     }
     if (column.type == ColumnTypeDate) {
         return dateText(a.text()) == dateText(b.text());
     }
-    return false;
+    return a.text() == b.text();
 }
 
 }  // namespace
@@ -134,22 +146,29 @@ bool TableMerger::validate(const DbRow &row) {
             if (!value.isBytes()) {
                 issue = QString::fromUtf8("应为二进制内容");
             }
-        } else if (!value.isText()) {
+        } else if (value.isBytes()) {
             issue = QString::fromUtf8("应为文本");
         } else if (column.type == ColumnTypeNumber || column.type == ColumnTypeFloat) {
-            bool parsed = false;
-            const double number = value.text().trimmed().toDouble(&parsed);
-            if (!parsed) {
-                issue = QString::fromUtf8("不是数值：%1").arg(value.text().left(40));
-            } else if (column.scale == 0 && column.precision > 0 && number != static_cast<double>(static_cast<qint64>(number))) {
-                issue = QString::fromUtf8("应为整数：%1").arg(value.text().left(40));
+            if (value.isInteger()) {
+                // 原生整数已合法
+            } else {
+                double number = 0.0;
+                if (!value.readReal(&number)) {
+                    issue = QString::fromUtf8("不是数值：%1").arg(value.text().left(40));
+                } else if (column.scale == 0 && column.precision > 0
+                           && number != static_cast<double>(static_cast<qint64>(number))) {
+                    issue = QString::fromUtf8("应为整数：%1").arg(value.text().left(40));
+                }
             }
         } else if (column.type == ColumnTypeDate) {
             if (!parsesAsDate(value.text())) {
                 issue = QString::fromUtf8("不是日期时间：%1").arg(value.text().left(40));
             }
-        } else if (column.type == ColumnTypeText && value.data.size() > column.size) {
-            issue = QString::fromUtf8("超过 %1 字节").arg(column.size);
+        } else if (column.type == ColumnTypeText) {
+            const int byteCount = value.isText() ? value.data.size() : value.text().toUtf8().size();
+            if (byteCount > column.size) {
+                issue = QString::fromUtf8("超过 %1 字节").arg(column.size);
+            }
         } else if (column.type == ColumnTypeNText && value.text().size() > column.size) {
             issue = QString::fromUtf8("超过 %1 个字").arg(column.size);
         }

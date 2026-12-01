@@ -38,15 +38,22 @@ void appendRow(QByteArray *out, const DbRow &row) {
     for (int i = 0; i < row.size(); ++i) {
         const DbValue &value = row.at(i);
         quint8 kind = 0;
+        QByteArray encoded;
+        const QByteArray *payload = &value.data;
         if (value.kind == DbValue::Text) {
             kind = 1;
         } else if (value.kind == DbValue::Bytes) {
             kind = 2;
+        } else if (value.kind == DbValue::Integer || value.kind == DbValue::Real) {
+            /* 归档文件格式保持 0/1/2 兼容：原生数值按文本 UTF-8 落盘，恢复时按列类型还原。 */
+            kind = 1;
+            encoded = value.text().toUtf8();
+            payload = &encoded;
         }
         out->append(static_cast<char>(kind));
-        appendU32(out, kind == 0 ? 0u : static_cast<quint32>(value.data.size()));
+        appendU32(out, kind == 0 ? 0u : static_cast<quint32>(payload->size()));
         if (kind != 0) {
-            out->append(value.data);
+            out->append(*payload);
         }
     }
 }

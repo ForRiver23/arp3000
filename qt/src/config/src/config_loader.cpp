@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QVector>
 
+#include <cmath>
 #include <cstddef>
 
 namespace arp {
@@ -18,8 +19,11 @@ namespace config {
 
 namespace {
 
-bool parseInteger(const QString &text, qint64 *value) {
-    const QString trimmed = text.trimmed();
+const double kMinInt64AsDouble = -9223372036854775808.0;
+const double kMaxInt64ExclusiveAsDouble = 9223372036854775808.0;
+
+bool parseIntegerBytes(const QByteArray &raw, qint64 *value) {
+    const QByteArray trimmed = raw.trimmed();
     bool ok = false;
     *value = trimmed.toLongLong(&ok);
     if (ok) {
@@ -27,12 +31,12 @@ bool parseInteger(const QString &text, qint64 *value) {
     }
     // MySQL 将 Oracle NUMBER 映射为 DECIMAL(38,10)，整数会带全零小数（如 12.0000000000）；
     // 小数部分全为 0 才按整数读入，含非零小数仍拒绝。
-    const int dot = trimmed.indexOf(QLatin1Char('.'));
+    const int dot = trimmed.indexOf('.');
     if (dot <= 0 || dot + 1 >= trimmed.size()) {
         return false;
     }
     for (int i = dot + 1; i < trimmed.size(); ++i) {
-        if (trimmed.at(i) != QLatin1Char('0')) {
+        if (trimmed.at(i) != '0') {
             return false;
         }
     }
@@ -40,10 +44,27 @@ bool parseInteger(const QString &text, qint64 *value) {
     return ok;
 }
 
-bool parseReal(const QString &text, double *value) {
-    bool ok = false;
-    *value = text.toDouble(&ok);
-    return ok;
+bool parseIntegerCell(const DbValue &cell, qint64 *value) {
+    if (cell.isInteger()) {
+        *value = cell.integer;
+        return true;
+    }
+    if (cell.isReal()) {
+        if (!std::isfinite(cell.real) || std::floor(cell.real) != cell.real
+            || cell.real < kMinInt64AsDouble || cell.real >= kMaxInt64ExclusiveAsDouble) {
+            return false;
+        }
+        *value = static_cast<qint64>(cell.real);
+        return true;
+    }
+    if (cell.isText()) {
+        return parseIntegerBytes(cell.data, value);
+    }
+    return false;
+}
+
+bool parseRealCell(const DbValue &cell, double *value) {
+    return cell.readReal(value);
 }
 
 bool parseTime(const QString &text, QDateTime *value) {
@@ -123,7 +144,7 @@ ColumnNameCache makeColumnNames(const TableSpec<Row> &spec) {
 
 template <typename Row>
 bool decodeInts(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
-                const QString &keyValue, ConfigRow<Row> *out, QString *error) {
+                ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.ints.size(); ++i) {
         const IntColumn<Row> &column = spec.ints[i];
         const DbValue &cell = row.at(static_cast<int>(i));
@@ -132,8 +153,8 @@ bool decodeInts(const TableSpec<Row> &spec, const ColumnNameCache &names, const 
             continue;
         }
         qint64 value = 0;
-        if (!parseInteger(cell.text(), &value)) {
-            *error = typeError(spec.tableName, spec.keyName, keyValue, column.name, "整数",
+        if (!parseIntegerCell(cell, &value)) {
+            *error = typeError(spec.tableName, spec.keyName, keyText(spec, row), column.name, "整数",
                                cell.text());
             return false;
         }
@@ -144,7 +165,7 @@ bool decodeInts(const TableSpec<Row> &spec, const ColumnNameCache &names, const 
 
 template <typename Row>
 bool decodeReals(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
-                 const QString &keyValue, int offset, ConfigRow<Row> *out, QString *error) {
+                 int offset, ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.reals.size(); ++i) {
         const RealColumn<Row> &column = spec.reals[i];
         const DbValue &cell = row.at(offset + static_cast<int>(i));
@@ -153,8 +174,8 @@ bool decodeReals(const TableSpec<Row> &spec, const ColumnNameCache &names, const
             continue;
         }
         double value = 0.0;
-        if (!parseReal(cell.text(), &value)) {
-            *error = typeError(spec.tableName, spec.keyName, keyValue, column.name, "数值",
+        if (!parseRealCell(cell, &value)) {
+            *error = typeError(spec.tableName, spec.keyName, keyText(spec, row), column.name, "数值",
                                cell.text());
             return false;
         }
@@ -179,7 +200,7 @@ void decodeTexts(const TableSpec<Row> &spec, const ColumnNameCache &names, const
 
 template <typename Row>
 bool decodeTimes(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
-                 const QString &keyValue, int offset, ConfigRow<Row> *out, QString *error) {
+                 int offset, ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.times.size(); ++i) {
         const TimeColumn<Row> &column = spec.times[i];
         const DbValue &cell = row.at(offset + static_cast<int>(i));
@@ -189,8 +210,8 @@ bool decodeTimes(const TableSpec<Row> &spec, const ColumnNameCache &names, const
         }
         QDateTime value;
         if (!parseTime(cell.text(), &value)) {
-            *error = typeError(spec.tableName, spec.keyName, keyValue, column.name, "日期时间",
-                               cell.text());
+            *error = typeError(spec.tableName, spec.keyName, keyText(spec, row), column.name,
+                               "日期时间", cell.text());
             return false;
         }
         (out->row).*(column.field) = value;
@@ -209,24 +230,23 @@ void decodeBlobs(const TableSpec<Row> &spec, const ColumnNameCache &names, const
             out->nullColumns << names.blobs.at(static_cast<int>(i));
             continue;
         }
-        (out->row).*(column.field) = cell.data;
+        (out->row).*(column.field) = (cell.isBytes() || cell.isText()) ? cell.data : cell.text().toUtf8();
     }
 }
 
 template <typename Row>
 bool decodeRow(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
                ConfigRow<Row> *out, QString *error) {
-    const QString keyValue = keyText(spec, row);
     const int realOffset = static_cast<int>(spec.ints.size());
     const int textOffset = realOffset + static_cast<int>(spec.reals.size());
     const int timeOffset = textOffset + static_cast<int>(spec.texts.size());
     const int blobOffset = timeOffset + static_cast<int>(spec.times.size());
-    if (!decodeInts(spec, names, row, keyValue, out, error)
-        || !decodeReals(spec, names, row, keyValue, realOffset, out, error)) {
+    if (!decodeInts(spec, names, row, out, error)
+        || !decodeReals(spec, names, row, realOffset, out, error)) {
         return false;
     }
     decodeTexts(spec, names, row, textOffset, out);
-    if (!decodeTimes(spec, names, row, keyValue, timeOffset, out, error)) {
+    if (!decodeTimes(spec, names, row, timeOffset, out, error)) {
         return false;
     }
     decodeBlobs(spec, names, row, blobOffset, out);

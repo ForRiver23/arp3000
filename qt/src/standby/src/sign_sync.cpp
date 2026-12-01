@@ -86,14 +86,38 @@ quint64 fnv1aUpdate(quint64 hash, const void *data, int len)
     return hash;
 }
 
+void writeWireValue(QDataStream &out, const DbValue &value)
+{
+    if (value.isNull()) {
+        out << static_cast<quint8>(DbValue::Null) << QByteArray();
+    } else if (value.isBytes()) {
+        out << static_cast<quint8>(DbValue::Bytes) << value.data;
+    } else if (value.isText()) {
+        out << static_cast<quint8>(DbValue::Text) << value.data;
+    } else {
+        out << static_cast<quint8>(DbValue::Text) << value.text().toUtf8();
+    }
+}
+
 quint64 fnv1aUpdateValue(quint64 hash, const DbValue &value)
 {
-    const quint8 kind = static_cast<quint8>(value.kind);
+    quint8 kind = static_cast<quint8>(DbValue::Null);
+    QByteArray encoded;
+    const QByteArray *payload = &value.data;
+    if (value.isText()) {
+        kind = static_cast<quint8>(DbValue::Text);
+    } else if (value.isBytes()) {
+        kind = static_cast<quint8>(DbValue::Bytes);
+    } else if (value.isInteger() || value.isReal()) {
+        kind = static_cast<quint8>(DbValue::Text);
+        encoded = value.text().toUtf8();
+        payload = &encoded;
+    }
     hash = fnv1aUpdate(hash, &kind, 1);
-    const quint32 len = static_cast<quint32>(value.data.size());
+    const quint32 len = static_cast<quint32>(payload->size());
     hash = fnv1aUpdate(hash, &len, sizeof(len));
-    if (!value.data.isEmpty()) {
-        hash = fnv1aUpdate(hash, value.data.constData(), value.data.size());
+    if (!payload->isEmpty()) {
+        hash = fnv1aUpdate(hash, payload->constData(), payload->size());
     }
     return hash;
 }
@@ -117,6 +141,12 @@ DbParam paramOf(const DbValue &value)
     }
     if (value.isBytes()) {
         return DbParam::bytes(value.bytes());
+    }
+    if (value.isInteger()) {
+        return DbParam::integerParam(value.integer);
+    }
+    if (value.isReal()) {
+        return DbParam::realParam(value.real);
     }
     return DbParam::text(value.text());
 }
@@ -411,7 +441,7 @@ void SignSync::sendModels(qint64 nowMs, netbus::NetBus *bus, const QString &proc
             oneOut.setVersion(QDataStream::Qt_5_6);
             const DbRow &row = rows.at(idx);
             for (int c = 0; c < kModelColumnCount && c < row.size(); ++c) {
-                oneOut << static_cast<quint8>(row.at(c).kind) << row.at(c).data;
+                writeWireValue(oneOut, row.at(c));
             }
             if (oneRow.size() > kMaxSingleRowBytes) {
                 // 单条模板图像超过单帧上限时仅清空 BLOB 保留闭锁规则字段，绝不丢弃闭锁语义。
@@ -422,7 +452,7 @@ void SignSync::sendModels(qint64 nowMs, netbus::NetBus *bus, const QString &proc
                     if (c == 7) {
                         fallbackOut << static_cast<quint8>(DbValue::Null) << QByteArray();
                     } else {
-                        fallbackOut << static_cast<quint8>(row.at(c).kind) << row.at(c).data;
+                        writeWireValue(fallbackOut, row.at(c));
                     }
                 }
             }
@@ -554,7 +584,7 @@ void SignSync::sendHisRows(qint64 afterId, qint64 nowMs, netbus::NetBus *bus,
             for (int r = 0; r < rows.size(); ++r) {
                 const DbRow &row = rows.at(r);
                 for (int c = 0; c < kHisColumnCount && c < row.size(); ++c) {
-                    rowsOut << static_cast<quint8>(row.at(c).kind) << row.at(c).data;
+                    writeWireValue(rowsOut, row.at(c));
                 }
                 rowCount += 1;
             }
@@ -794,7 +824,7 @@ void SignSync::sendDataRows(qint64 afterId, qint64 nowMs, netbus::NetBus *bus,
             for (int r = 0; r < rows.size(); ++r) {
                 const DbRow &row = rows.at(r);
                 for (int c = 0; c < kDataColumnCount && c < row.size(); ++c) {
-                    rowsOut << static_cast<quint8>(row.at(c).kind) << row.at(c).data;
+                    writeWireValue(rowsOut, row.at(c));
                 }
                 rowCount += 1;
             }

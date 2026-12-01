@@ -196,7 +196,14 @@ QByteArray tableContent(const QString &table) {
     QByteArray out;
     for (const DbRow &r : rows) {
         for (const DbValue &v : r) {
-            out += QByteArray::number(static_cast<int>(v.kind)) + ':' + QByteArray::number(v.data.size()) + ':' + v.data + '|';
+            if (v.isInteger() || v.isReal()) {
+                const QByteArray bytes = v.text().toUtf8();
+                out += QByteArray::number(static_cast<int>(v.kind)) + ':'
+                       + QByteArray::number(bytes.size()) + ':' + bytes + '|';
+            } else {
+                out += QByteArray::number(static_cast<int>(v.kind)) + ':'
+                       + QByteArray::number(v.data.size()) + ':' + v.data + '|';
+            }
         }
         out += '\n';
     }

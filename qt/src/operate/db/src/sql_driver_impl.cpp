@@ -3,11 +3,11 @@
 #include <QAtomicInt>
 #include <QByteArray>
 #include <QDateTime>
+#include <QMetaType>
 #include <QSqlDatabase>
 #include <QSqlDriver>
 #include <QSqlError>
 #include <QSqlQuery>
-#include <QMetaType>
 #include <QSqlRecord>
 #include <QString>
 #include <QVariant>
@@ -18,12 +18,12 @@
 #include <exception>
 #include <new>
 
-static_assert(ARP_DB_API_VERSION == 1, "arp_db ABI version is 1");
+static_assert(ARP_DB_API_VERSION == 4, "arp_db ABI version is 4");
 
 namespace {
 
 struct ApiState {
-    ArpDbApiV3 api;
+    ArpDbApi api;
     QByteArray lastError;
     QVector<ArpDbConnection *> connections;
     QString driverTag;
@@ -347,23 +347,19 @@ int queryImpl(ApiState *state,
         namePtrs[i] = names[i].constData();
     }
 
+    /* 缓冲提到行循环外复用，避免逐行反复分配临时数组。 */
+    QVector<QByteArray> values(columnCount);
+    QVector<const char *> valuePtrs(columnCount);
+    const char *const *nameData = columnCount > 0 ? namePtrs.constData() : 0;
+    const char *const *valueData = columnCount > 0 ? valuePtrs.constData() : 0;
     while (query.next()) {
-        QVector<QByteArray> values(columnCount);
-        QVector<const char *> valuePtrs(columnCount);
         for (int column = 0; column < columnCount; ++column) {
             if (query.isNull(column)) {
                 valuePtrs[column] = 0;
             } else {
-                /* 目前统一按文本传出。BLOB 里的 0 字节会截断，长度接口以后再加。 */
                 values[column] = query.value(column).toString().toUtf8();
                 valuePtrs[column] = values[column].constData();
             }
-        }
-        const char *const *nameData = 0;
-        const char *const *valueData = 0;
-        if (columnCount > 0) {
-            nameData = namePtrs.constData();
-            valueData = valuePtrs.constData();
         }
         const int stop = callback(userData, columnCount, nameData, valueData);
         if (stop != 0) {
@@ -483,7 +479,7 @@ bool validParams(const ArpDbParam *params, int count) {
     return true;
 }
 
-/* 版本 2 的参数绑定：参数类型与 arp_db_api.h 中的常量一一对应。 */
+/* 参数绑定：参数类型与 arp_db_api.h 中的常量一一对应。 */
 QVariant variantOf(const ArpDbParam &param) {
     switch (param.type) {
     case ARP_DB_PARAM_TEXT:
@@ -658,7 +654,7 @@ int queryParamsImpl(ApiState *state,
                     const char *sql,
                     const ArpDbParam *params,
                     int count,
-                    ArpDbRowCallbackV2 callback,
+                    ArpDbTypedRowCallback callback,
                     void *userData) {
     ConnectionState *conn = findConnection(state, connection, false);
     if (conn == 0) {
@@ -698,36 +694,80 @@ int queryParamsImpl(ApiState *state,
         namePtrs[i] = names[i].constData();
     }
 
+    /* 行级缓冲提到循环外复用，整数与浮点列直接按原生值传出，不经字符串格式化。 */
+    QVector<QByteArray> cells(columnCount);
+    QVector<ArpDbValue> values(columnCount);
+    const bool isSqlite = (state->driverTag == QLatin1String("sqlite"));
+    const char *const *nameData = columnCount > 0 ? namePtrs.constData() : 0;
+    const ArpDbValue *valueData = columnCount > 0 ? values.constData() : 0;
+
     while (query.next()) {
-        /* 一行的字节保存在 cells 里，值指向这里的数据，回调结束后释放。 */
-        QVector<QByteArray> cells(columnCount);
-        QVector<ArpDbValue> values(columnCount);
         for (int column = 0; column < columnCount; ++column) {
             ArpDbValue &value = values[column];
             value.type = ARP_DB_VALUE_NULL;
             value.reserved = 0;
             value.length = 0;
             value.data = 0;
-            /* SQL NULL 是无效的 QVariant。空二进制也会被 isNull 判为空，所以不用 isNull。 */
+            value.integer = 0;
+            value.real = 0.0;
+
             const QVariant variant = query.value(column);
-            const bool binary = variant.userType() == QMetaType::QByteArray;
+            const int metaType = variant.userType();
+            const bool binary = (metaType == QMetaType::QByteArray);
             /*
              * SQLite 上 SQL NULL 的 userType 是 QString，空二进制的 userType 是 QByteArray，
              * 两者的 isNull() 都为真；但 MySQL/Oracle/达梦上 NULL BLOB 的 userType 也是 QByteArray，
              * 因此空二进制特判只用于 sqlite，其余驱动一律以 query.isNull 判定 SQL NULL。
              */
-            const bool isSqlite = state->driverTag == QLatin1String("sqlite");
             if (query.isNull(column) && !(isSqlite && binary)) {
                 continue;
             }
-            cells[column] = binary ? variant.toByteArray() : variant.toString().toUtf8();
-            value.type = binary ? ARP_DB_VALUE_BYTES : ARP_DB_VALUE_TEXT;
-            value.length = static_cast<size_t>(cells[column].size());
-            value.data = cells[column].constData();
+            switch (metaType) {
+            case QMetaType::Int:
+            case QMetaType::LongLong:
+            case QMetaType::Long:
+            case QMetaType::Short:
+            case QMetaType::SChar:
+            case QMetaType::Bool:
+            case QMetaType::UInt:
+            case QMetaType::UShort:
+            case QMetaType::UChar:
+                value.type = ARP_DB_VALUE_INTEGER;
+                value.integer = static_cast<int64_t>(variant.toLongLong());
+                break;
+            case QMetaType::ULongLong: {
+                const qulonglong raw = variant.toULongLong();
+                if (raw <= static_cast<qulonglong>(LLONG_MAX)) {
+                    value.type = ARP_DB_VALUE_INTEGER;
+                    value.integer = static_cast<int64_t>(raw);
+                } else {
+                    cells[column] = variant.toString().toUtf8();
+                    value.type = ARP_DB_VALUE_TEXT;
+                    value.length = static_cast<size_t>(cells[column].size());
+                    value.data = cells[column].constData();
+                }
+                break;
+            }
+            case QMetaType::Double:
+            case QMetaType::Float:
+                value.type = ARP_DB_VALUE_REAL;
+                value.real = variant.toDouble();
+                break;
+            case QMetaType::QByteArray:
+                cells[column] = variant.toByteArray();
+                value.type = ARP_DB_VALUE_BYTES;
+                value.length = static_cast<size_t>(cells[column].size());
+                value.data = cells[column].constData();
+                break;
+            default:
+                cells[column] = variant.toString().toUtf8();
+                value.type = ARP_DB_VALUE_TEXT;
+                value.length = static_cast<size_t>(cells[column].size());
+                value.data = cells[column].constData();
+                break;
+            }
         }
-        const int stop = callback(userData, columnCount,
-                                  columnCount > 0 ? namePtrs.constData() : 0,
-                                  columnCount > 0 ? values.constData() : 0);
+        const int stop = callback(userData, columnCount, nameData, valueData);
         if (stop != 0) {
             break;
         }
@@ -736,15 +776,12 @@ int queryParamsImpl(ApiState *state,
     return ARP_DB_OK;
 }
 
-extern "C" int apiExecParams(ArpDbApiV2 *api,
+extern "C" int apiExecParams(ArpDbApi *api,
                              ArpDbConnection *connection,
                              const char *sql,
                              const ArpDbParam *params,
                              int32_t paramCount) {
-    if (api == 0) {
-        return ARP_DB_ERR_ARGUMENT;
-    }
-    ApiState *state = stateFrom(&api->base);
+    ApiState *state = stateFrom(api);
     if (state == 0) {
         return ARP_DB_ERR_ARGUMENT;
     }
@@ -759,17 +796,14 @@ extern "C" int apiExecParams(ArpDbApiV2 *api,
     }
 }
 
-extern "C" int apiQueryParams(ArpDbApiV2 *api,
+extern "C" int apiQueryParams(ArpDbApi *api,
                               ArpDbConnection *connection,
                               const char *sql,
                               const ArpDbParam *params,
                               int32_t paramCount,
-                              ArpDbRowCallbackV2 callback,
+                              ArpDbTypedRowCallback callback,
                               void *userData) {
-    if (api == 0) {
-        return ARP_DB_ERR_ARGUMENT;
-    }
-    ApiState *state = stateFrom(&api->base);
+    ApiState *state = stateFrom(api);
     if (state == 0) {
         return ARP_DB_ERR_ARGUMENT;
     }
@@ -784,16 +818,13 @@ extern "C" int apiQueryParams(ArpDbApiV2 *api,
     }
 }
 
-extern "C" int apiExecParamsAffected(ArpDbApiV3 *api,
+extern "C" int apiExecParamsAffected(ArpDbApi *api,
                                      ArpDbConnection *connection,
                                      const char *sql,
                                      const ArpDbParam *params,
                                      int32_t paramCount,
                                      int64_t *outAffected) {
-    if (api == 0) {
-        return ARP_DB_ERR_ARGUMENT;
-    }
-    ApiState *state = stateFrom(&api->base.base);
+    ApiState *state = stateFrom(api);
     if (state == 0) {
         return ARP_DB_ERR_ARGUMENT;
     }
@@ -810,11 +841,8 @@ extern "C" int apiExecParamsAffected(ArpDbApiV3 *api,
 
 typedef int (*TransactionStep)(ApiState *state, ArpDbConnection *connection);
 
-int runTransactionStep(ArpDbApiV3 *api, ArpDbConnection *connection, TransactionStep step) {
-    if (api == 0) {
-        return ARP_DB_ERR_ARGUMENT;
-    }
-    ApiState *state = stateFrom(&api->base.base);
+int runTransactionStep(ArpDbApi *api, ArpDbConnection *connection, TransactionStep step) {
+    ApiState *state = stateFrom(api);
     if (state == 0) {
         return ARP_DB_ERR_ARGUMENT;
     }
@@ -829,32 +857,26 @@ int runTransactionStep(ArpDbApiV3 *api, ArpDbConnection *connection, Transaction
     }
 }
 
-extern "C" int apiBegin(ArpDbApiV3 *api, ArpDbConnection *connection) {
+extern "C" int apiBegin(ArpDbApi *api, ArpDbConnection *connection) {
     return runTransactionStep(api, connection, beginImpl);
 }
 
-extern "C" int apiCommit(ArpDbApiV3 *api, ArpDbConnection *connection) {
+extern "C" int apiCommit(ArpDbApi *api, ArpDbConnection *connection) {
     return runTransactionStep(api, connection, commitImpl);
 }
 
-extern "C" int apiRollback(ArpDbApiV3 *api, ArpDbConnection *connection) {
+extern "C" int apiRollback(ArpDbApi *api, ArpDbConnection *connection) {
     return runTransactionStep(api, connection, rollbackImpl);
 }
 
 } // namespace
 
-/*
- * 版本 1、2、3 都从这里取表。高版本的表以低版本的表开头，是同一块内存。
- * 要的版本低于 3 时版本 3 的函数指针留空，和只认到版本 2 的旧驱动一样。
- */
 ArpDbApi *arp_sql_driver_create(int requestedVersion,
                                 const char *driverTag,
                                 const char *qtDriver,
                                 const char *odbcDriver,
                                 const char *connectOptions) {
-    if ((requestedVersion != ARP_DB_API_VERSION && requestedVersion != ARP_DB_API_VERSION_2
-         && requestedVersion != ARP_DB_API_VERSION_3)
-        || driverTag == 0 || qtDriver == 0) {
+    if (requestedVersion != ARP_DB_API_VERSION || driverTag == 0 || qtDriver == 0) {
         return 0;
     }
     if (driverTag[0] == '\0' || qtDriver[0] == '\0') {
@@ -870,23 +892,21 @@ ArpDbApi *arp_sql_driver_create(int requestedVersion,
         if (connectOptions != 0) {
             state->connectOptions = QString::fromLatin1(connectOptions);
         }
-        ArpDbApi &v1 = state->api.base.base;
-        v1.destroy = apiDestroy;
-        v1.open = apiOpen;
-        v1.close = apiClose;
-        v1.exec = apiExec;
-        v1.query = apiQuery;
-        v1.last_error = apiLastError;
-        v1.impl = state;
-        state->api.base.exec_params = apiExecParams;
-        state->api.base.query_params = apiQueryParams;
-        if (requestedVersion == ARP_DB_API_VERSION_3) {
-            state->api.begin = apiBegin;
-            state->api.commit = apiCommit;
-            state->api.rollback = apiRollback;
-            state->api.exec_params_affected = apiExecParamsAffected;
-        }
-        return &v1;
+        ArpDbApi &api = state->api;
+        api.destroy = apiDestroy;
+        api.open = apiOpen;
+        api.close = apiClose;
+        api.exec = apiExec;
+        api.query = apiQuery;
+        api.exec_params = apiExecParams;
+        api.query_params = apiQueryParams;
+        api.begin = apiBegin;
+        api.commit = apiCommit;
+        api.rollback = apiRollback;
+        api.exec_params_affected = apiExecParamsAffected;
+        api.last_error = apiLastError;
+        api.impl = state;
+        return &api;
     } catch (...) {
         return 0;
     }

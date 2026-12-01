@@ -56,6 +56,12 @@ DbParam paramFor(Dialect dialect, const CatalogColumn &column, const DbValue &va
     if (value.isBytes()) {
         return DbParam::bytes(value.data);
     }
+    if (value.isInteger()) {
+        return DbParam::integerParam(value.integer);
+    }
+    if (value.isReal()) {
+        return DbParam::realParam(value.real);
+    }
     if (column.type == ColumnTypeDate && dialect != Dialect::Sqlite) {
         /* Oracle、达梦按格式串解析，MySQL 收这个写法；毫秒和时区后缀去掉（DATE 不带）。 */
         QString text = canonicalDate(value.text());

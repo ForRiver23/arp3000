@@ -4,8 +4,7 @@
 /*
  * arp_db 的 C++11 包装，只依赖 Qt 5 Core。
  * 从 ini（或已有的 DatabaseConfig，loadFromConfig）取 driver、library、host、port、database、user、
- * password_env，用 QLibrary 加载 library 指定的模块，
- * 依次调用 arp_db_create(3)、(2)、(1)，用驱动支持的最高版本。
+ * password_env，用 QLibrary 加载 library 指定的模块，调用 arp_db_create(ARP_DB_API_VERSION)。
  * 找不到库、缺少符号或版本不符时直接返回错误，不改试其他库。
  * driver 只作为配置记录，不参与选择库，也不传给 open。
  * 再次 loadFromIni 只有在新库加载成功后才替换当前会话。
@@ -23,6 +22,7 @@
 #include <QLibrary>
 #include <QList>
 #include <QString>
+#include <QVector>
 #include <QtGlobal>
 
 namespace arp {
@@ -30,33 +30,45 @@ namespace arp {
 /* 连接配置。没有口令字段，口令只在 open 时从 passwordEnv 读出。 */
 
 /*
- * 版本 2 的结果值。NULL、空串、空二进制三者用 kind 区分：
- * Null 没有数据；Text 是 UTF-8，空串也是 Text；Bytes 是原始字节，空二进制也是 Bytes。
+ * 类型化结果值。NULL、空串、空二进制、整数、浮点用 kind 区分：
+ * Null 没有数据；Text 是 UTF-8，空串也是 Text；Bytes 是原始字节，空二进制也是 Bytes；
+ * Integer 与 Real 直接保存原生数值，避免整数/浮点列经过文本往返。
+ * text() 在 Integer/Real 上按需格式化成字符串，兼容按文本读取的旧调用点。
  */
 struct ARP_DB_EXPORT DbValue {
-    enum Kind { Null, Text, Bytes };
+    enum Kind { Null, Text, Bytes, Integer, Real };
 
     Kind kind;
     QByteArray data;
+    qint64 integer;
+    double real;
 
     DbValue();
     bool isNull() const;
     bool isText() const;
     bool isBytes() const;
+    bool isInteger() const;
+    bool isReal() const;
+    bool isNumber() const;
     QString text() const;
     QByteArray bytes() const;
-    /* 整数列的值：NULL 或不是数时给 fallback。有的驱动把 NUMBER 读成「12.0」这样的文本，
-     * 这时按小数取整。原先各模块各写一个 integerOf。 */
+    /* 整数列的值：Integer 直接取，Real 取整，Text 兼容带空白及 NUMBER 读成的「12.0」；其余返回 fallback。 */
     qint64 toInteger(qint64 fallback = 0) const;
-    /* 同 toInteger，读得出数时写 *out 并返回 true；NULL 或不是数时 *out 不动、返回 false。 */
+    /* 同 toInteger，读得出数时写 *out 并返回 true；NULL、二进制或不是数时 *out 不动、返回 false。 */
     bool readInteger(qint64 *out) const;
+    /* 浮点列的值：Real/Integer 直接取，Text 按浮点解析；其余返回 fallback。 */
+    double toReal(double fallback = 0.0) const;
+    /* 同 toReal，读得出有限实数时写 *out 并返回 true；否则 *out 不动、返回 false。 */
+    bool readReal(double *out) const;
 
     static DbValue nullValue();
     static DbValue textValue(const QString &value);
     static DbValue bytesValue(const QByteArray &value);
+    static DbValue integerValue(qint64 value);
+    static DbValue realValue(double value);
 };
 
-/* 版本 2 的绑定参数，按占位符 ? 的位置顺序给出。 */
+/* 绑定参数，按占位符 ? 的位置顺序给出。 */
 struct ARP_DB_EXPORT DbParam {
     enum Kind { Null, Text, Bytes, Integer, Real };
 
@@ -73,7 +85,8 @@ struct ARP_DB_EXPORT DbParam {
     static DbParam realParam(double value);
 };
 
-typedef QList<DbValue> DbRow;
+/* 一行结果使用连续内存的 QVector，避免 Qt 5 QList 为 sizeof(DbValue) > sizeof(void*) 逐格堆分配。 */
+typedef QVector<DbValue> DbRow;
 
 /* 数据库连接，类名 arp::db::Database。 */
 namespace db {
@@ -127,18 +140,17 @@ public:
     bool execScript(const QString &path, int *statementCount, QString *errorMessage);
     bool query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage);
 
-    /* 下面两个方法需要 ABI 版本 2：驱动不支持时返回错误。apiVersion() 是 1、2 或 3，未加载时为 0。 */
+    /* 当前装载的 ABI 版本（未加载时为 0，已加载为 ARP_DB_API_VERSION = 4）。 */
     int apiVersion() const;
     bool execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage);
     bool queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
                    QString *errorMessage);
-    /* 与 queryRows 相同，但逐行交给 sink，不把整个结果装进内存（大表的备份和导出用）。 */
+    /* 与 queryRows 相同，但逐行复用缓冲交给 sink，不把整个结果装进内存（大表的装载、备份和导出用）。 */
     bool queryEach(const QString &sql, const QList<DbParam> &params, DbRowSink *sink,
                    QString *errorMessage);
 
     /*
-     * 事务与受影响行数需要 ABI 版本 3。supportsTransactions() 为假（旧驱动）时下面的方法
-     * 返回错误、不执行任何语句，调用方据此退回逐条自动提交的做法。
+     * 事务与受影响行数。
      * 事务按连接，不支持嵌套。commitTransaction 失败时驱动已回滚，返回后不在事务里。
      * close() 时还有进行中的事务，驱动先回滚。
      * Oracle、达梦、MySQL 的 DDL 会隐式提交，事务里只放 INSERT、UPDATE、DELETE。
@@ -179,8 +191,6 @@ private:
 
     QLibrary *m_library;
     ArpDbApi *m_api;
-    ArpDbApiV2 *m_apiV2;
-    ArpDbApiV3 *m_apiV3;
     int m_apiVersion;
     bool m_inTransaction;
     ArpDbConnection *m_connection;

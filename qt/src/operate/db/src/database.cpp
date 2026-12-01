@@ -9,7 +9,9 @@
 #include <QTextStream>
 #include <QVector>
 
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 
 namespace arp {
@@ -17,6 +19,8 @@ namespace arp {
 namespace {
 
 const qint64 kMaxIniBytes = 64 * 1024;
+const double kMinInt64AsDouble = -9223372036854775808.0;
+const double kMaxInt64ExclusiveAsDouble = 9223372036854775808.0;
 
 const char *const kIniKeys[] = {
     "driver",
@@ -220,6 +224,12 @@ bool apiComplete(const ArpDbApi *api) {
         && api->close != 0
         && api->exec != 0
         && api->query != 0
+        && api->exec_params != 0
+        && api->query_params != 0
+        && api->begin != 0
+        && api->commit != 0
+        && api->rollback != 0
+        && api->exec_params_affected != 0
         && api->last_error != 0;
 }
 
@@ -279,21 +289,10 @@ bool splitScript(const QString &path, QStringList *statements, QString *errorMes
     return true;
 }
 
-bool apiV2Complete(const ArpDbApi *api) {
-    const ArpDbApiV2 *v2 = reinterpret_cast<const ArpDbApiV2 *>(api);
-    return v2->exec_params != 0 && v2->query_params != 0;
-}
-
-bool apiV3Complete(const ArpDbApi *api) {
-    const ArpDbApiV3 *v3 = reinterpret_cast<const ArpDbApiV3 *>(api);
-    return v3->begin != 0 && v3->commit != 0 && v3->rollback != 0
-        && v3->exec_params_affected != 0;
-}
-
-typedef int (*TransactionFn)(ArpDbApiV3 *api, ArpDbConnection *connection);
+typedef int (*TransactionFn)(ArpDbApi *api, ArpDbConnection *connection);
 
 /* 调一次事务函数，失败时按「动作: 驱动的错误」报错。 */
-bool runTransactionFn(ArpDbApiV3 *api,
+bool runTransactionFn(ArpDbApi *api,
                       ArpDbConnection *connection,
                       TransactionFn fn,
                       const QString &what,
@@ -308,7 +307,7 @@ bool runTransactionFn(ArpDbApiV3 *api,
         return setError(errorMessage, QString::fromUtf8("%1失败").arg(what));
     }
     if (rc != ARP_DB_OK) {
-        QString detail = driverDetail(&api->base.base, QString());
+        QString detail = driverDetail(api, QString());
         if (detail.isEmpty()) {
             detail = QString::fromUtf8("错误码 %1").arg(rc);
         }
@@ -320,7 +319,7 @@ bool runTransactionFn(ArpDbApiV3 *api,
     return true;
 }
 
-/* 版本 2 的参数：指针指向 params 里的字节，调用期间 params 必须存活。 */
+/* 参数打包：指针指向 params 里的字节，调用期间 params 必须存活。 */
 QVector<ArpDbParam> rawParams(const QList<DbParam> &params) {
     QVector<ArpDbParam> raw(params.size());
     for (int i = 0; i < params.size(); ++i) {
@@ -359,46 +358,90 @@ QVector<ArpDbParam> rawParams(const QList<DbParam> &params) {
     return raw;
 }
 
-/* 版本 2 的一行：每列按类型取出，NULL 与空串、空二进制分开。 */
-DbRow rowFromValues(int32_t columnCount, const ArpDbValue *values) {
-    DbRow row;
+/* 把一行类型化结果写入 row，复用已分配的单元格与字节缓冲以消除每行堆分配。 */
+void fillRowFromValues(int32_t columnCount, const ArpDbValue *values, DbRow *row) {
     if (columnCount <= 0 || values == 0) {
-        return row;
+        row->clear();
+        return;
     }
+    if (!row->isDetached()) {
+        *row = DbRow(columnCount);
+    } else if (row->size() != columnCount) {
+        row->resize(columnCount);
+    }
+    DbValue *cells = row->data();
     for (int i = 0; i < columnCount; ++i) {
         const ArpDbValue &value = values[i];
-        DbValue cell;
-        if (value.type == ARP_DB_VALUE_BYTES) {
-            cell.kind = DbValue::Bytes;
-            cell.data = QByteArray(static_cast<const char *>(value.data),
-                                   static_cast<int>(value.length));
-        } else if (value.type == ARP_DB_VALUE_TEXT) {
-            cell.kind = DbValue::Text;
-            cell.data = QByteArray(static_cast<const char *>(value.data),
-                                   static_cast<int>(value.length));
+        DbValue &cell = cells[i];
+        switch (value.type) {
+        case ARP_DB_VALUE_INTEGER:
+            cell.kind = DbValue::Integer;
+            cell.integer = static_cast<qint64>(value.integer);
+            cell.real = 0.0;
+            if (!cell.data.isEmpty()) {
+                cell.data.resize(0);
+            }
+            break;
+        case ARP_DB_VALUE_REAL:
+            cell.kind = DbValue::Real;
+            cell.integer = 0;
+            cell.real = value.real;
+            if (!cell.data.isEmpty()) {
+                cell.data.resize(0);
+            }
+            break;
+        case ARP_DB_VALUE_BYTES:
+        case ARP_DB_VALUE_TEXT: {
+            cell.kind = value.type == ARP_DB_VALUE_BYTES ? DbValue::Bytes : DbValue::Text;
+            cell.integer = 0;
+            cell.real = 0.0;
+            const int len = static_cast<int>(value.length);
+            if (len <= 0) {
+                cell.data.resize(0);
+            } else {
+                cell.data.resize(len);
+                std::memcpy(cell.data.data(), value.data, static_cast<size_t>(len));
+            }
+            break;
         }
-        row.append(cell);
+        case ARP_DB_VALUE_NULL:
+        default:
+            cell.kind = DbValue::Null;
+            cell.integer = 0;
+            cell.real = 0.0;
+            if (!cell.data.isEmpty()) {
+                cell.data.resize(0);
+            }
+            break;
+        }
     }
-    return row;
 }
 
-int collectRowsV2(void *userData,
-                  int32_t columnCount,
-                  const char *const *columnNames,
-                  const ArpDbValue *values) {
+int collectRowsTyped(void *userData,
+                     int32_t columnCount,
+                     const char *const *columnNames,
+                     const ArpDbValue *values) {
     (void)columnNames;
-    static_cast<QList<DbRow> *>(userData)->append(rowFromValues(columnCount, values));
+    DbRow row;
+    fillRowFromValues(columnCount, values, &row);
+    static_cast<QList<DbRow> *>(userData)->append(row);
     return 0;
 }
 
-/* 逐行交给 DbRowSink；接收方返回 false 时让驱动停下。 */
-int forwardRowV2(void *userData,
-                 int32_t columnCount,
-                 const char *const *columnNames,
-                 const ArpDbValue *values) {
+/* 逐行查询共享同一块 DbRow 缓冲；若接收方未拷贝整行，全表扫描期间不产生每行容器分配。 */
+struct ForwardRowState {
+    db::DbRowSink *sink;
+    DbRow row;
+};
+
+int forwardRowTyped(void *userData,
+                    int32_t columnCount,
+                    const char *const *columnNames,
+                    const ArpDbValue *values) {
     (void)columnNames;
-    db::DbRowSink *sink = static_cast<db::DbRowSink *>(userData);
-    return sink->onRow(rowFromValues(columnCount, values)) ? 0 : 1;
+    ForwardRowState *state = static_cast<ForwardRowState *>(userData);
+    fillRowFromValues(columnCount, values, &state->row);
+    return state->sink->onRow(state->row) ? 0 : 1;
 }
 
 } // namespace
@@ -408,8 +451,6 @@ const char arp::db::Database::kExampleIniPath[] = "qt/src/operate/db/database.in
 arp::db::Database::Database()
     : m_library(0)
     , m_api(0)
-    , m_apiV2(0)
-    , m_apiV3(0)
     , m_apiVersion(0)
     , m_inTransaction(false)
     , m_connection(0)
@@ -429,15 +470,13 @@ void arp::db::Database::releaseSession() {
         api->destroy(api);
     }
     m_api = 0;
-    m_apiV2 = 0;
-    m_apiV3 = 0;
     m_apiVersion = 0;
     delete m_library;
     m_library = 0;
     m_loaded = false;
 }
 
-/* 还在事务里时由驱动的 close 回滚（见 arp_db_api.h 版本 3 的说明）。 */
+/* 还在事务里时由驱动的 close 回滚（见 arp_db_api.h 说明）。 */
 void arp::db::Database::close() {
     if (m_api != 0 && m_connection != 0 && m_api->close != 0) {
         m_api->close(m_api, m_connection);
@@ -492,16 +531,10 @@ bool arp::db::Database::loadFromConfig(const db::DatabaseConfig &config, const Q
                             .arg(QLatin1String(ARP_DB_CREATE_SYMBOL), fullName));
     }
 
-    /* 从版本 3 往下要；驱动不支持某个版本时返回空指针，再要低一个版本。 */
     ArpDbCreateFn createFn = reinterpret_cast<ArpDbCreateFn>(symbol);
     ArpDbApi *api = 0;
-    int version = 0;
     try {
-        const int versions[] = {ARP_DB_API_VERSION_3, ARP_DB_API_VERSION_2, ARP_DB_API_VERSION};
-        for (int i = 0; i < 3 && api == 0; ++i) {
-            api = createFn(versions[i]);
-            version = versions[i];
-        }
+        api = createFn(ARP_DB_API_VERSION);
     } catch (const std::exception &ex) {
         delete library;
         return setError(errorMessage, QString::fromUtf8("驱动创建异常: %1").arg(QString::fromUtf8(ex.what())));
@@ -513,19 +546,9 @@ bool arp::db::Database::loadFromConfig(const db::DatabaseConfig &config, const Q
     if (api == 0) {
         delete library;
         return setError(errorMessage,
-                        QString::fromUtf8("驱动拒绝接口版本 %1、%2 与 %3")
-                            .arg(ARP_DB_API_VERSION_3)
-                            .arg(ARP_DB_API_VERSION_2)
-                            .arg(ARP_DB_API_VERSION));
+                        QString::fromUtf8("驱动拒绝接口版本 %1").arg(ARP_DB_API_VERSION));
     }
-    bool complete = apiComplete(api);
-    if (complete && version >= ARP_DB_API_VERSION_2) {
-        complete = apiV2Complete(api);
-    }
-    if (complete && version >= ARP_DB_API_VERSION_3) {
-        complete = apiV3Complete(api);
-    }
-    if (!complete) {
+    if (!apiComplete(api)) {
         if (api->destroy != 0) {
             api->destroy(api);
         }
@@ -536,9 +559,7 @@ bool arp::db::Database::loadFromConfig(const db::DatabaseConfig &config, const Q
     releaseSession();
     m_library = library;
     m_api = api;
-    m_apiVersion = version;
-    m_apiV2 = version >= ARP_DB_API_VERSION_2 ? reinterpret_cast<ArpDbApiV2 *>(api) : 0;
-    m_apiV3 = version >= ARP_DB_API_VERSION_3 ? reinterpret_cast<ArpDbApiV3 *>(api) : 0;
+    m_apiVersion = ARP_DB_API_VERSION;
     m_driver = config.driver;
     m_libraryName = config.library;
     m_libraryPath = loadedLibraryPath(*library);
@@ -680,18 +701,15 @@ int arp::db::Database::apiVersion() const {
 }
 
 bool arp::db::Database::execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage) {
-    if (!m_loaded || m_connection == 0) {
+    if (!m_loaded || m_api == 0 || m_connection == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
-    }
-    if (m_apiV2 == 0) {
-        return setError(errorMessage, QString::fromUtf8("驱动只支持 ABI 版本 1，不能参数化执行"));
     }
     const QByteArray sqlUtf8 = sql.toUtf8();
     const QVector<ArpDbParam> raw = rawParams(params);
     int rc = ARP_DB_ERR_EXEC;
     try {
-        rc = m_apiV2->exec_params(m_apiV2, m_connection, sqlUtf8.constData(), raw.constData(),
-                                  raw.size());
+        rc = m_api->exec_params(m_api, m_connection, sqlUtf8.constData(), raw.constData(),
+                                raw.size());
     } catch (const std::exception &ex) {
         return setError(errorMessage, QString::fromUtf8("执行失败: %1").arg(QString::fromUtf8(ex.what())));
     } catch (...) {
@@ -715,18 +733,17 @@ bool arp::db::Database::queryEach(const QString &sql, const QList<DbParam> &para
     if (sink == 0) {
         return setError(errorMessage, QString::fromUtf8("结果接收方为空"));
     }
-    if (!m_loaded || m_connection == 0) {
+    if (!m_loaded || m_api == 0 || m_connection == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
-    }
-    if (m_apiV2 == 0) {
-        return setError(errorMessage, QString::fromUtf8("驱动只支持 ABI 版本 1，不能参数化查询"));
     }
     const QByteArray sqlUtf8 = sql.toUtf8();
     const QVector<ArpDbParam> raw = rawParams(params);
+    ForwardRowState state;
+    state.sink = sink;
     int rc = ARP_DB_ERR_QUERY;
     try {
-        rc = m_apiV2->query_params(m_apiV2, m_connection, sqlUtf8.constData(), raw.constData(),
-                                   raw.size(), forwardRowV2, sink);
+        rc = m_api->query_params(m_api, m_connection, sqlUtf8.constData(), raw.constData(),
+                                 raw.size(), forwardRowTyped, &state);
     } catch (const std::exception &ex) {
         return setError(errorMessage, QString::fromUtf8("查询失败: %1").arg(QString::fromUtf8(ex.what())));
     } catch (...) {
@@ -746,7 +763,7 @@ bool arp::db::Database::queryEach(const QString &sql, const QList<DbParam> &para
 }
 
 bool arp::db::Database::supportsTransactions() const {
-    return m_loaded && m_apiV3 != 0;
+    return m_loaded && m_api != 0;
 }
 
 bool arp::db::Database::inTransaction() const {
@@ -754,13 +771,8 @@ bool arp::db::Database::inTransaction() const {
 }
 
 bool arp::db::Database::transactionReady(QString *errorMessage) const {
-    if (!m_loaded || m_connection == 0) {
+    if (!m_loaded || m_api == 0 || m_connection == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
-    }
-    if (m_apiV3 == 0) {
-        return setError(errorMessage,
-                        QString::fromUtf8("驱动只支持 ABI 版本 %1，没有事务与受影响行数接口")
-                            .arg(m_apiVersion));
     }
     return true;
 }
@@ -772,7 +784,7 @@ bool arp::db::Database::beginTransaction(QString *errorMessage) {
     if (m_inTransaction) {
         return setError(errorMessage, QString::fromUtf8("开始事务失败: 事务已经开始，不支持嵌套"));
     }
-    if (!runTransactionFn(m_apiV3, m_connection, m_apiV3->begin, QString::fromUtf8("开始事务"),
+    if (!runTransactionFn(m_api, m_connection, m_api->begin, QString::fromUtf8("开始事务"),
                           errorMessage)) {
         return false;
     }
@@ -789,7 +801,7 @@ bool arp::db::Database::commitTransaction(QString *errorMessage) {
         return setError(errorMessage, QString::fromUtf8("提交事务失败: 没有进行中的事务"));
     }
     m_inTransaction = false;
-    return runTransactionFn(m_apiV3, m_connection, m_apiV3->commit, QString::fromUtf8("提交事务"),
+    return runTransactionFn(m_api, m_connection, m_api->commit, QString::fromUtf8("提交事务"),
                             errorMessage);
 }
 
@@ -801,7 +813,7 @@ bool arp::db::Database::rollbackTransaction(QString *errorMessage) {
         return setError(errorMessage, QString::fromUtf8("回滚事务失败: 没有进行中的事务"));
     }
     m_inTransaction = false;
-    return runTransactionFn(m_apiV3, m_connection, m_apiV3->rollback, QString::fromUtf8("回滚事务"),
+    return runTransactionFn(m_api, m_connection, m_api->rollback, QString::fromUtf8("回滚事务"),
                             errorMessage);
 }
 
@@ -818,8 +830,8 @@ bool arp::db::Database::execParams(const QString &sql, const QList<DbParam> &par
     int64_t affected = -1;
     int rc = ARP_DB_ERR_EXEC;
     try {
-        rc = m_apiV3->exec_params_affected(m_apiV3, m_connection, sqlUtf8.constData(),
-                                           raw.constData(), raw.size(), &affected);
+        rc = m_api->exec_params_affected(m_api, m_connection, sqlUtf8.constData(),
+                                         raw.constData(), raw.size(), &affected);
     } catch (const std::exception &ex) {
         return setError(errorMessage, QString::fromUtf8("执行失败: %1").arg(QString::fromUtf8(ex.what())));
     } catch (...) {
@@ -847,18 +859,15 @@ bool arp::db::Database::queryRows(const QString &sql, const QList<DbParam> &para
         return setError(errorMessage, QString::fromUtf8("结果为空指针"));
     }
     rows->clear();
-    if (!m_loaded || m_connection == 0) {
+    if (!m_loaded || m_api == 0 || m_connection == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
-    }
-    if (m_apiV2 == 0) {
-        return setError(errorMessage, QString::fromUtf8("驱动只支持 ABI 版本 1，不能参数化查询"));
     }
     const QByteArray sqlUtf8 = sql.toUtf8();
     const QVector<ArpDbParam> raw = rawParams(params);
     int rc = ARP_DB_ERR_QUERY;
     try {
-        rc = m_apiV2->query_params(m_apiV2, m_connection, sqlUtf8.constData(), raw.constData(),
-                                   raw.size(), collectRowsV2, rows);
+        rc = m_api->query_params(m_api, m_connection, sqlUtf8.constData(), raw.constData(),
+                                 raw.size(), collectRowsTyped, rows);
     } catch (const std::exception &ex) {
         return setError(errorMessage, QString::fromUtf8("查询失败: %1").arg(QString::fromUtf8(ex.what())));
     } catch (...) {
@@ -879,7 +888,9 @@ bool arp::db::Database::queryRows(const QString &sql, const QList<DbParam> &para
 }
 
 DbValue::DbValue()
-    : kind(Null) {
+    : kind(Null)
+    , integer(0)
+    , real(0.0) {
 }
 
 bool DbValue::isNull() const {
@@ -894,8 +905,31 @@ bool DbValue::isBytes() const {
     return kind == Bytes;
 }
 
+bool DbValue::isInteger() const {
+    return kind == Integer;
+}
+
+bool DbValue::isReal() const {
+    return kind == Real;
+}
+
+bool DbValue::isNumber() const {
+    return kind == Integer || kind == Real;
+}
+
 QString DbValue::text() const {
-    return kind == Text ? QString::fromUtf8(data) : QString();
+    switch (kind) {
+    case Text:
+        return QString::fromUtf8(data);
+    case Integer:
+        return QString::number(integer);
+    case Real:
+        return QString::number(real, 'g', 15);
+    case Null:
+    case Bytes:
+    default:
+        return QString();
+    }
 }
 
 QByteArray DbValue::bytes() const {
@@ -903,26 +937,74 @@ QByteArray DbValue::bytes() const {
 }
 
 bool DbValue::readInteger(qint64 *out) const {
+    if (out == 0) {
+        return false;
+    }
+    if (kind == Integer) {
+        *out = integer;
+        return true;
+    }
+    if (kind == Real) {
+        if (!std::isfinite(real) || real < kMinInt64AsDouble || real >= kMaxInt64ExclusiveAsDouble) {
+            return false;
+        }
+        *out = static_cast<qint64>(real);
+        return true;
+    }
     if (kind != Text) {
         return false;
     }
-    const QString value = text().trimmed();
+    const QByteArray trimmed = data.trimmed();
     bool ok = false;
-    const qint64 number = value.toLongLong(&ok);
+    const qint64 number = trimmed.toLongLong(&ok);
     if (ok) {
         *out = number;
         return true;
     }
-    const double real = value.toDouble(&ok);
-    if (ok) {
-        *out = static_cast<qint64>(real);
+    const double parsed = trimmed.toDouble(&ok);
+    if (ok && std::isfinite(parsed) && parsed >= kMinInt64AsDouble
+        && parsed < kMaxInt64ExclusiveAsDouble) {
+        *out = static_cast<qint64>(parsed);
+        return true;
     }
-    return ok;
+    return false;
 }
 
 qint64 DbValue::toInteger(qint64 fallback) const {
     qint64 number = fallback;
     return readInteger(&number) ? number : fallback;
+}
+
+bool DbValue::readReal(double *out) const {
+    if (out == 0) {
+        return false;
+    }
+    if (kind == Real) {
+        if (!std::isfinite(real)) {
+            return false;
+        }
+        *out = real;
+        return true;
+    }
+    if (kind == Integer) {
+        *out = static_cast<double>(integer);
+        return true;
+    }
+    if (kind != Text) {
+        return false;
+    }
+    bool ok = false;
+    const double parsed = data.trimmed().toDouble(&ok);
+    if (!ok || !std::isfinite(parsed)) {
+        return false;
+    }
+    *out = parsed;
+    return true;
+}
+
+double DbValue::toReal(double fallback) const {
+    double number = fallback;
+    return readReal(&number) ? number : fallback;
 }
 
 DbValue DbValue::nullValue() {
@@ -940,6 +1022,20 @@ DbValue DbValue::bytesValue(const QByteArray &value) {
     DbValue out;
     out.kind = Bytes;
     out.data = value;
+    return out;
+}
+
+DbValue DbValue::integerValue(qint64 value) {
+    DbValue out;
+    out.kind = Integer;
+    out.integer = value;
+    return out;
+}
+
+DbValue DbValue::realValue(double value) {
+    DbValue out;
+    out.kind = Real;
+    out.real = value;
     return out;
 }
 
@@ -1048,4 +1144,4 @@ QString arp::db::Database::passwordEnv() const {
 
 } // namespace arp
 
-static_assert(ARP_DB_API_VERSION == 1, "arp_db ABI version is 1");
+static_assert(ARP_DB_API_VERSION == 4, "arp_db ABI version is 4");

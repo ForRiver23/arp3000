@@ -304,62 +304,77 @@ bool expectTrue(bool ok, const char *label, QString *error) {
     return false;
 }
 
-/* 版本 2：参数绑定与二进制往返。单引号、问号、中文、0 字节、空串、空二进制、NULL 都要分得开。 */
+/* ABI 版本 4：参数绑定、原生整数/浮点直传与二进制往返。单引号、问号、中文、0 字节、空串、空二进制、NULL 都要分得开。 */
 bool checkBinaryAndParams(arp::db::Database &db, QString *error) {
-    if (db.apiVersion() != 3) {
-        *error = QStringLiteral("驱动应当报告 ABI 版本 3，实际 %1").arg(db.apiVersion());
+    if (db.apiVersion() != 4) {
+        *error = QStringLiteral("驱动应当报告 ABI 版本 4，实际 %1").arg(db.apiVersion());
         return false;
     }
     QString sqlError;
-    if (!db.exec(QStringLiteral("CREATE TABLE ABI_CHECK_SCRATCH (ID INTEGER, T TEXT, B BLOB)"),
+    if (!db.exec(QStringLiteral("CREATE TABLE ABI_CHECK_SCRATCH (ID INTEGER, T TEXT, B BLOB, R REAL)"),
                  &sqlError)) {
         *error = QStringLiteral("建临时表失败: %1").arg(sqlError);
         return false;
     }
     const QString insertSql =
-        QStringLiteral("INSERT INTO ABI_CHECK_SCRATCH (ID, T, B) VALUES (?, ?, ?)");
+        QStringLiteral("INSERT INTO ABI_CHECK_SCRATCH (ID, T, B, R) VALUES (?, ?, ?, ?)");
     QList<DbParam> first;
-    first << DbParam::integerParam(1) << DbParam::text(QString::fromUtf8("O'Brien 测试 ?"))
-          << DbParam::bytes(QByteArray::fromHex("00ff0001"));
+    first << DbParam::integerParam(1000000000001LL) << DbParam::text(QString::fromUtf8("O'Brien 测试 ?"))
+          << DbParam::bytes(QByteArray::fromHex("00ff0001")) << DbParam::realParam(123.625);
     QList<DbParam> second;
-    second << DbParam::integerParam(2) << DbParam::text(QString()) << DbParam::bytes(QByteArray());
+    second << DbParam::integerParam(2) << DbParam::text(QString()) << DbParam::bytes(QByteArray())
+           << DbParam::realParam(-0.5);
     QList<DbParam> third;
-    third << DbParam::integerParam(3) << DbParam::nullParam() << DbParam::nullParam();
+    third << DbParam::integerParam(3) << DbParam::nullParam() << DbParam::nullParam()
+          << DbParam::nullParam();
     if (!db.execParams(insertSql, first, error) || !db.execParams(insertSql, second, error)
         || !db.execParams(insertSql, third, error)) {
         *error = QStringLiteral("参数化写入失败: %1").arg(*error);
         return false;
     }
-    const QString selectSql = QStringLiteral("SELECT T, B FROM ABI_CHECK_SCRATCH WHERE ID = ?");
+    const QString selectSql = QStringLiteral("SELECT ID, T, B, R FROM ABI_CHECK_SCRATCH WHERE ID = ?");
     QList<DbRow> rows;
     QList<DbParam> key;
-    key << DbParam::integerParam(1);
+    key << DbParam::integerParam(1000000000001LL);
     if (!db.queryRows(selectSql, key, &rows, error) || rows.size() != 1) {
         *error = QStringLiteral("读第 1 行失败: %1").arg(*error);
         return false;
     }
-    if (!expectTrue(rows.at(0).at(0).isText()
-                        && rows.at(0).at(0).text() == QString::fromUtf8("O'Brien 测试 ?"),
-                    "文本原样读回", error)
-        || !expectTrue(rows.at(0).at(1).isBytes()
-                           && rows.at(0).at(1).bytes() == QByteArray::fromHex("00ff0001"),
-                       "含 0 字节的二进制原样读回", error)) {
+    qint64 gotId = 0;
+    double gotReal = 0.0;
+    if (!expectTrue(rows.at(0).at(0).isInteger() && rows.at(0).at(0).readInteger(&gotId)
+                        && gotId == 1000000000001LL
+                        && rows.at(0).at(0).text() == QStringLiteral("1000000000001"),
+                    "整数列以原生 Integer 传出且兼容 text()", error)
+        || !expectTrue(rows.at(0).at(1).isText()
+                           && rows.at(0).at(1).text() == QString::fromUtf8("O'Brien 测试 ?"),
+                       "文本原样读回", error)
+        || !expectTrue(rows.at(0).at(2).isBytes()
+                           && rows.at(0).at(2).bytes() == QByteArray::fromHex("00ff0001"),
+                       "含 0 字节的二进制原样读回", error)
+        || !expectTrue(rows.at(0).at(3).isReal() && rows.at(0).at(3).readReal(&gotReal)
+                           && gotReal == 123.625
+                           && rows.at(0).at(3).text() == QStringLiteral("123.625"),
+                       "浮点列以原生 Real 传出且兼容 text()", error)) {
         return false;
     }
     key.clear();
     key << DbParam::integerParam(2);
     if (!db.queryRows(selectSql, key, &rows, error) || rows.size() != 1
-        || !expectTrue(rows.at(0).at(0).isText() && rows.at(0).at(0).text().isEmpty(),
+        || !expectTrue(rows.at(0).at(1).isText() && rows.at(0).at(1).text().isEmpty(),
                        "空串是文本而不是 NULL", error)
-        || !expectTrue(rows.at(0).at(1).isBytes() && rows.at(0).at(1).bytes().isEmpty(),
-                       "空二进制是二进制而不是 NULL", error)) {
+        || !expectTrue(rows.at(0).at(2).isBytes() && rows.at(0).at(2).bytes().isEmpty(),
+                       "空二进制是二进制而不是 NULL", error)
+        || !expectTrue(rows.at(0).at(3).isReal() && rows.at(0).at(3).toReal() == -0.5,
+                       "负浮点原样读回", error)) {
         return false;
     }
     key.clear();
     key << DbParam::integerParam(3);
     if (!db.queryRows(selectSql, key, &rows, error) || rows.size() != 1
-        || !expectTrue(rows.at(0).at(0).isNull() && rows.at(0).at(1).isNull(), "NULL 读回为 NULL",
-                       error)) {
+        || !expectTrue(rows.at(0).at(1).isNull() && rows.at(0).at(2).isNull()
+                           && rows.at(0).at(3).isNull(),
+                       "NULL 读回为 NULL", error)) {
         return false;
     }
     if (!db.exec(QStringLiteral("DROP TABLE ABI_CHECK_SCRATCH"), &sqlError)) {
@@ -405,7 +420,7 @@ bool checkQueryEach(arp::db::Database &db, QString *error) {
         for (int c = 0; c < all.at(r).size(); ++c) {
             const DbValue &a = all.at(r).at(c);
             const DbValue &b = every.rows.at(r).at(c);
-            if (a.kind != b.kind || a.data != b.data) {
+            if (a.kind != b.kind || a.data != b.data || a.integer != b.integer || a.real != b.real) {
                 *error = QStringLiteral("逐行查询第 %1 行第 %2 列与 queryRows 不同").arg(r).arg(c);
                 return false;
             }

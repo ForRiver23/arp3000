@@ -8,7 +8,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `include/arp/db/arp_db_api.h` | 驱动与主程序之间的 C ABI，版本 1、2、3 的结构与函数指针。 |
+| `include/arp/db/arp_db_api.h` | 驱动与主程序之间的 C ABI（版本 4，统一结构与类型化结果值）。 |
 | `include/arp/db/database.h` | `arp::db::Database`、`DatabaseConfig`、`DbRowSink`，以及 `DbValue`、`DbParam`、`DbRow`（命名空间 `arp`）。 |
 | `include/arp/db/transaction.h` | `arp::db::Transaction`，事务守卫。 |
 | `include/arp/db/sql_dialect.h` | `arp::db::SqlDialect`，各库写法差别。头文件开头的注释写了以后加一种库要改哪几处。 |
@@ -23,7 +23,7 @@
 | `version_probe.cpp` | 版本探针，只给配置检查用，不是数据库驱动，不链 Qt SQL。 |
 | `config_check.cpp` | 配置解析与驱动版本检查的自检。 |
 
-自检的源文件在上一级的 `qt/src/operate/tests/`：`sqlite_check.cpp`、`dialect_check.cpp`、`transaction_check.cpp`、`legacy_v2_driver.cpp`（自检专用的旧驱动）、`synthetic_fixture.sql`（合成夹具）。
+自检的源文件在上一级的 `qt/src/operate/tests/`：`sqlite_check.cpp`、`dialect_check.cpp`、`transaction_check.cpp`、`synthetic_fixture.sql`（合成夹具）。
 
 ## 目标
 
@@ -31,17 +31,16 @@
 | --- | --- | --- | --- |
 | `arp_db_headers` | 接口库 | — | 只提供 `db/include` 的头文件路径。驱动只链它。 |
 | `arp_db` | 静态库 | — | `database.cpp`、`transaction.cpp`、`sql_dialect.cpp`，依赖 Qt5::Core。模块链接它。 |
-| `arp_db_mysql` | 驱动（动态库） | — | 内部 QMYSQL。连上后会话加 `ANSI_QUOTES`，事务用的表引擎要求 InnoDB。 |
-| `arp_db_oracle` | 驱动（动态库） | — | 内部 QOCI。 |
+| `arp_db_mysql` | 驱动（动态库） | — | 内部 QMYSQL。连上后会话加 `ANSI_QUOTES`，设置 5 秒连接/读写超时，事务用的表引擎要求 InnoDB。 |
+| `arp_db_oracle` | 驱动（动态库） | — | 内部 QOCI，默认开启 `OCI_ATTR_PREFETCH_ROWS=1000;OCI_ATTR_PREFETCH_MEMORY=2097152` 批量预取。 |
 | `arp_db_dameng` | 驱动（动态库） | — | 内部 QODBC，ODBC 驱动名 `DM8 ODBC DRIVER`。 |
-| `arp_db_sqlite` | 驱动（动态库） | — | 内部 QSQLITE，本地开发库。 |
+| `arp_db_sqlite` | 驱动（动态库） | — | 内部 QSQLITE，本地开发库，开启 `busy_timeout=200`。 |
 | `arp_db_version_probe` | 动态库 | — | 版本探针，给 `db_config` 用，不是驱动。 |
 | `arp_db_load_example` | 示例程序 | — | 从 ini 加载并打开。 |
-| `arp_db_legacy_v2_driver` | 动态库（仅自检） | — | 只认到 ABI 版本 2 的旧驱动，只在 `ARP_BUILD_TESTS` 下编。 |
-| `arp_db_config_check` | 自检 | `db_config` | 样例配置、口令规则、驱动版本检查。 |
-| `arp_db_sqlite_check` | 自检 | `db_sqlite` | SQLite 端到端：建库、核对表与视图、写入合成夹具并查询。 |
+| `arp_db_config_check` | 自检 | `db_config` | 样例配置、口令规则、驱动版本与接口完整性检查。 |
+| `arp_db_sqlite_check` | 自检 | `db_sqlite` | SQLite 端到端：建库、核对表与视图、写入合成夹具并查询，以及 ABI v4 原生整数/浮点直传与 `queryEach` 核对。 |
 | `arp_db_dialect_check` | 自检 | `db_dialect` | 四种库的写法逐条核对；SQLite 上真跑；设了 `ARP_MYSQL_HOST` 时 MySQL 上也跑。 |
-| `arp_db_transaction_check` | 自检 | `db_transaction` | 事务提交、回滚、受影响行数；旧驱动上的行为。 |
+| `arp_db_transaction_check` | 自检 | `db_transaction` | 事务提交、回滚、受影响行数与关闭回滚。 |
 
 所有自检在 `ARP_BUILD_TESTS`（缺省 ON）时注册。
 
@@ -90,25 +89,22 @@ password_env=ARP_DB_PASSWORD
 
 ## 驱动的装载与版本
 
-驱动是 C ABI 的动态库，导出函数 `arp_db_create(int api_version)`，主程序只通过 `QLibrary::resolve` 找它，不直接链接驱动。
+驱动是 C ABI（版本 4）的动态库，导出函数 `arp_db_create(int api_version)`，主程序只通过 `QLibrary::resolve` 找它，不直接链接驱动。
 
-- 主程序依次请求版本 3、2、1，取驱动支持的最高版本。驱动不支持某版本时返回空指针，就再要低一个版本。
-- 找不到库、缺导出符号、版本不符，直接返回错误，不改去试别的库。
-- 驱动声称版本 3 却缺事务函数时加载被拒绝（见 `db_transaction` 自检）。
+- 主程序直接请求 `ARP_DB_API_VERSION`（4），不兼容旧版本驱动；版本不符时驱动返回空指针。
+- 找不到库、缺导出符号、版本不符或接口函数表不完整时，直接返回错误，不改去试别的库。
 - 新库加载成功后才替换当前会话；失败时原来的连接还在。
 - 驱动动态库在进程里不卸载（`PreventUnloadHint`）。
 
-`apiVersion()` 返回 1、2 或 3，未加载时为 0。
+`apiVersion()` 在已加载时返回 4，未加载时为 0。
 
-## C ABI 的三个版本
+## C ABI 版本 4
 
-`arp_db_api.h` 写了 ABI 规则：结构体字段顺序不能改，新增字段只能加在末尾并增加版本号；高版本的表以低版本的表开头，同一块内存可以当低版本用；文本一律 UTF-8；不把 C++ 对象穿过边界。
+`arp_db_api.h` 定义统一的 `ArpDbApi` 结构体：文本一律 UTF-8，不把 C++ 对象穿过边界。包含：
 
-- **版本 1**：文本接口。`open`、`close`、`exec`、`query`（每行是 0 结尾的文本指针，NULL 用空指针表示，二进制列按文本传出，遇 0 字节截断）、`last_error`。
-- **版本 2**：在版本 1 上加 `exec_params`、`query_params`。参数用占位符 `?` 按位置绑定（`ARP_DB_PARAM_NULL`、`TEXT`、`BYTES`、`INTEGER`、`REAL`）。结果值带类型和长度（`NULL`、`TEXT`、`BYTES`），二进制按原始字节传出，0 字节不截断，空串与 NULL 能分开。
-- **版本 3**：在版本 2 上加 `begin`、`commit`、`rollback`、`exec_params_affected`（受影响行数，给不出时为 -1）。
-
-`Database` 的版本 2 方法（`execParams`、`queryRows`、`queryEach`）在驱动只有版本 1 时返回错误；版本 3 的方法（事务、带行数的 `execParams`）在驱动不支持事务时返回错误、不执行任何语句，调用方据此退回逐条自动提交的做法。
+- 连接与简单执行：`open`、`close`、`exec`、`query`、`last_error`、`destroy`。
+- 参数化执行与类型化查询：`exec_params`、`query_params`。参数用占位符 `?` 按位置绑定（`ARP_DB_PARAM_NULL`、`TEXT`、`BYTES`、`INTEGER`、`REAL`）。结果值直接区分 `NULL`、`TEXT`、`BYTES`、`INTEGER`、`REAL`，整数与浮点列零文本往返直传，二进制按原始字节传出，空串与 NULL 可区分。
+- 事务与受影响行数：`begin`、`commit`、`rollback`、`exec_params_affected`（受影响行数，给不出时为 -1）。
 
 ## 使用
 
@@ -143,7 +139,7 @@ db.queryRows(
 | `beginTransaction` / `commitTransaction` / `rollbackTransaction` | 手工事务。不支持嵌套。 |
 | `driver`、`dialect`、`libraryName`、`libraryPath`、`host`、`port`、`databaseName`、`user`、`passwordEnv` | 配置的只读信息。`dialect()` 按 `driver` 定。 |
 
-`DbValue` 的 `kind` 分 `Null`、`Text`、`Bytes`：空串是 `Text`，空二进制是 `Bytes`，二者都不是 NULL。整数列用 `toInteger(fallback)` 或 `readInteger(&out)` 读：认带空白的文本和 NUMBER 读成的「12.0」，NULL、二进制、不是数的给缺省值（原先历史存储、计算、主备同步、五防各写一个 integerOf）。`DbParam` 用静态函数构造：`text`、`bytes`、`integerParam`、`realParam`、`nullParam`。
+`DbValue` 的 `kind` 分 `Null`、`Text`、`Bytes`、`Integer`、`Real`：空串是 `Text`，空二进制是 `Bytes`，整数/浮点列以原生 `Integer`/`Real` 传出，避免文本往返。`DbRow` 为连续存储的 `QVector<DbValue>`，`queryEach` 复用行缓冲减少每行堆分配。整数列用 `toInteger(fallback)` / `readInteger(&out)`，浮点列用 `toReal(fallback)` / `readReal(&out)`，`text()` 亦对 `Integer`/`Real` 按需格式化。`DbParam` 用静态函数构造：`text`、`bytes`、`integerParam`、`realParam`、`nullParam`。
 
 `Database` 不是线程安全的。另一个线程要连同一个库，就按宿主的 `DatabaseConfig` 另开一个 `Database`。
 
@@ -214,10 +210,10 @@ if (!tx.commit(&error)) { return false; }                              // 失败
 
 | ctest | 程序 | 参数 | 核对什么 | 环境变量 |
 | --- | --- | --- | --- | --- |
-| `db_config` | `arp_db_config_check` | `database.ini.example`、`arp_db_version_probe` 的路径 | 样例能解析；口令只从 `password_env` 读；版本不符的驱动被拒绝；就绪的驱动加载成功；`password_env` 指向的变量未设置时 `open` 报错。 | 自检内部设 `ARP_DB_PROBE_MODE`（`mismatch` 或 `ready`）和 `ARP_DB_PASSWORD`，结束时清除。 |
-| `db_sqlite` | `arp_db_sqlite_check` | `arp_db_sqlite` 路径、`01_schema.sql`、`synthetic_fixture.sql` | 用临时目录里的库文件建库，核对表与视图的数目，写入合成夹具（站名、间隔名等都是测试名），查询核对。 | 无。 |
+| `db_config` | `arp_db_config_check` | `database.ini.example`、`arp_db_version_probe` 的路径 | 样例能解析；口令只从 `password_env` 读；版本不符或接口不完整的驱动被拒绝；就绪的驱动加载成功；`password_env` 指向的变量未设置时 `open` 报错。 | 自检内部设 `ARP_DB_PROBE_MODE`（`mismatch`、`incomplete` 或 `ready`）和 `ARP_DB_PASSWORD`，结束时清除。 |
+| `db_sqlite` | `arp_db_sqlite_check` | `arp_db_sqlite` 路径、`01_schema.sql`、`synthetic_fixture.sql` | 用临时目录里的库文件建库，核对表与视图的数目，写入合成夹具并查询核对，核对原生整数/浮点直传与 `queryEach`。 | 无。 |
 | `db_dialect` | `arp_db_dialect_check` | `arp_db_sqlite` 路径、`arp_db_mysql` 路径 | 四种库的写法逐条核对；SQLite 上真跑：建带保留字列名（`MAXVALUE`、`WHEN`）的表，写入日期、按日期筛选、读日期列、分页。 | 设 `ARP_MYSQL_HOST` 时在 MySQL 上再跑一遍。端口取 `ARP_MYSQL_PORT`（缺省 3306），库名取 `ARP_MYSQL_DATABASE`，用户取 `ARP_MYSQL_USER`。这个服务端不用口令。没设 `ARP_MYSQL_HOST` 时 MySQL 那一遍跳过并说明。 |
-| `db_transaction` | `arp_db_transaction_check` | `arp_db_sqlite` 路径、`arp_db_legacy_v2_driver` 路径、`01_schema.sql` | 提交后数据留下，回滚后不留；中途一条失败整体回滚；INSERT、UPDATE、DELETE 的受影响行数；不支持嵌套、没有事务时提交报错；守卫离开作用域自动回滚；关闭连接时回滚；含 0 字节的二进制；旧驱动报版本 2、事务返回错误且不执行语句；声称版本 3 却缺函数的驱动被拒绝。 | 自检内部设 `ARP_DB_LEGACY_MODE`（`broken3`），结束时清除。 |
+| `db_transaction` | `arp_db_transaction_check` | `arp_db_sqlite` 路径、`01_schema.sql` | 提交后数据留下，回滚后不留；中途一条失败整体回滚；INSERT、UPDATE、DELETE 的受影响行数；不支持嵌套、没有事务时提交报错；守卫离开作用域自动回滚；关闭连接时回滚；含 0 字节的二进制。 | 无。 |
 
 自检用的库文件和临时表都在 `QTemporaryDir` 里，结束时删除，可以同时跑多份（CLAUDE.md「自检隔离」）。`db_dialect` 的表名带进程号和随机数，跑完删表。
 

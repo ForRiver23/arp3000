@@ -1,13 +1,11 @@
 /*
- * arp_db_transaction_check：ABI 版本 3（事务与受影响行数）的自检。
+ * arp_db_transaction_check：ABI 版本 4 事务与受影响行数的自检。
  *
- * 用法：arp_db_transaction_check <arp_db_sqlite 驱动> <旧驱动 arp_db_legacy_v2_driver> <01_schema.sql>
+ * 用法：arp_db_transaction_check <arp_db_sqlite 驱动> <01_schema.sql>
  *
  * SQLite 上核对：提交后数据留下、回滚后数据不留；中途一条失败整体回滚；
  * INSERT、UPDATE（值没变的行也算）、DELETE 的受影响行数；不支持嵌套、没有事务时提交报错；
  * 事务守卫离开作用域自动回滚；关闭连接时进行中的事务被回滚；事务里写含 0 字节的二进制。
- * 旧驱动（只认到版本 2）：版本报告 2，事务和带行数的执行返回错误且不执行语句，
- * 原来的版本 2 接口照常可用；声称版本 3 却缺函数的驱动加载时被拒绝。
  * 用到的表 CFGSITE、FILECONF 来自建库脚本，库文件在临时目录里。返回 0 表示通过。
  */
 
@@ -105,7 +103,7 @@ bool insertSite(arp::db::Database *db, qint64 id, const QString &name, qint64 *a
 void checkCommitAndRollback(arp::db::Database *db) {
     QString error;
     qint64 affected = 0;
-    expect(db->apiVersion() == 3, QStringLiteral("SQLite 驱动报告 ABI 版本 3"));
+    expect(db->apiVersion() == 4, QStringLiteral("SQLite 驱动报告 ABI 版本 4"));
     expect(db->supportsTransactions(), QStringLiteral("SQLite 驱动支持事务"));
     expect(!db->inTransaction(), QStringLiteral("打开后不在事务里"));
 
@@ -249,46 +247,7 @@ void checkCloseRollsBack(const QString &driver, const QString &dbPath, const QSt
     }
 }
 
-/* 旧驱动：只认到版本 2，事务与带行数的执行返回错误且不执行，版本 2 接口照常可用。 */
-void checkLegacyDriver(const QString &legacy, const QString &dbPath, const QString &iniPath) {
-    QString error;
-    qunsetenv("ARP_DB_LEGACY_MODE");
-    arp::db::Database db;
-    expect(openWith(&db, legacy, dbPath, iniPath, &error), QStringLiteral("旧驱动打开: ") + error);
-    expect(db.apiVersion() == 2, QStringLiteral("旧驱动报告 ABI 版本 2，实际 %1").arg(db.apiVersion()));
-    expect(!db.supportsTransactions(), QStringLiteral("旧驱动不支持事务"));
-    expect(!db.beginTransaction(&error) && error.contains(QStringLiteral("2")),
-           QStringLiteral("旧驱动开始事务应当失败并说明版本: ") + error);
-    expect(!db.inTransaction(), QStringLiteral("旧驱动不在事务里"));
-    arp::db::Transaction tx(&db);
-    expect(!tx.begin(&error) && !tx.isActive(), QStringLiteral("旧驱动上守卫开始失败"));
-
-    const qint64 before = siteCount(&db);
-    qint64 affected = 7;
-    expect(!insertSite(&db, 30, QString::fromUtf8("旧驱动"), &affected, &error),
-           QStringLiteral("旧驱动带行数的执行应当失败"));
-    expect(affected == -1, QStringLiteral("旧驱动失败时行数为 -1"));
-    expect(siteCount(&db) == before, QStringLiteral("旧驱动带行数的执行没有执行语句"));
-
-    QList<arp::DbParam> params;
-    params << arp::DbParam::integerParam(30) << arp::DbParam::text(QString::fromUtf8("旧驱动"))
-           << arp::DbParam::integerParam(1);
-    expect(db.execParams(QStringLiteral("INSERT INTO CFGSITE (SITEID, SITENAME, SITETYPE) "
-                                        "VALUES (?, ?, ?)"),
-                         params, &error)
-               && siteCount(&db) == before + 1,
-           QStringLiteral("旧驱动的版本 2 执行照常可用: ") + error);
-    db.close();
-
-    /* 声称版本 3 却缺函数：加载必须失败，不能留下半套接口。 */
-    qputenv("ARP_DB_LEGACY_MODE", QByteArray("broken3"));
-    arp::db::Database broken;
-    expect(!broken.loadFromIni(iniPath, &error) && error.contains(QString::fromUtf8("不完整")),
-           QStringLiteral("缺函数的版本 3 驱动应当被拒绝: ") + error);
-    qunsetenv("ARP_DB_LEGACY_MODE");
-}
-
-int run(const QString &driver, const QString &legacy, const QString &schema) {
+int run(const QString &driver, const QString &schema) {
     QTemporaryDir dir;
     if (!dir.isValid()) {
         std::fprintf(stderr, "%s: 无法创建临时目录\n", kProgram);
@@ -311,7 +270,6 @@ int run(const QString &driver, const QString &legacy, const QString &schema) {
         checkBlobInTransaction(&db);
     }
     checkCloseRollsBack(driver, dbPath, iniPath);
-    checkLegacyDriver(legacy, dbPath, iniPath);
     if (g_failures > 0) {
         std::fprintf(stderr, "%s: %d 项失败，共 %d 项\n", kProgram, g_failures, g_checks);
         return 1;
@@ -324,17 +282,17 @@ int run(const QString &driver, const QString &legacy, const QString &schema) {
 
 int main(int argc, char **argv) {
     arp::core::Cli cli(kProgram,
-                       "用法：arp_db_transaction_check <SQLite 驱动> <旧驱动> <01_schema.sql>\n"
-                       "核对 arp_db 的事务与受影响行数接口（ABI 版本 3），以及旧驱动上的行为。");
+                       "用法：arp_db_transaction_check <SQLite 驱动> <01_schema.sql>\n"
+                       "核对 arp_db 的事务与受影响行数接口（ABI 版本 4）。");
     int exitCode = 0;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
     }
-    if (cli.positional().size() != 3) {
-        std::fprintf(stderr, "%s: 需要 3 个参数，用 --help 查看用法\n", kProgram);
+    if (cli.positional().size() != 2) {
+        std::fprintf(stderr, "%s: 需要 2 个参数，用 --help 查看用法\n", kProgram);
         return arp::core::kExitUsage;
     }
     QCoreApplication app(argc, argv);
     const QStringList args = QCoreApplication::arguments();
-    return run(args.at(args.size() - 3), args.at(args.size() - 2), args.at(args.size() - 1));
+    return run(args.at(args.size() - 2), args.at(args.size() - 1));
 }

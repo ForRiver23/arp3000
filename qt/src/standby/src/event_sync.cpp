@@ -195,6 +195,19 @@ QByteArray header(char tag)
     return out;
 }
 
+void writeWireValue(QDataStream &out, const DbValue &value)
+{
+    if (value.isNull()) {
+        out << static_cast<quint8>(DbValue::Null) << QByteArray();
+    } else if (value.isBytes()) {
+        out << static_cast<quint8>(DbValue::Bytes) << value.data;
+    } else if (value.isText()) {
+        out << static_cast<quint8>(DbValue::Text) << value.data;
+    } else {
+        out << static_cast<quint8>(DbValue::Text) << value.text().toUtf8();
+    }
+}
+
 DbParam paramOf(const DbValue &value)
 {
     if (value.isNull()) {
@@ -202,6 +215,12 @@ DbParam paramOf(const DbValue &value)
     }
     if (value.isBytes()) {
         return DbParam::bytes(value.bytes());
+    }
+    if (value.isInteger()) {
+        return DbParam::integerParam(value.integer);
+    }
+    if (value.isReal()) {
+        return DbParam::realParam(value.real);
     }
     return DbParam::text(value.text());
 }
@@ -425,7 +444,7 @@ void EventSync::sendRows(int table, qint64 afterId, qint64 nowMs, netbus::NetBus
             for (int r = 0; r < rows.size(); ++r) {
                 const DbRow &row = rows.at(r);
                 for (int c = 0; c < columns && c < row.size(); ++c) {
-                    rowsOut << static_cast<quint8>(row.at(c).kind) << row.at(c).data;
+                    writeWireValue(rowsOut, row.at(c));
                 }
                 rowCount += 1;
             }

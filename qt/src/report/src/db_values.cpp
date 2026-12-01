@@ -10,6 +10,12 @@ namespace report {
 
 qint64 dbInteger(const DbValue &value)
 {
+    if (value.isInteger()) {
+        return value.integer;
+    }
+    if (value.isReal()) {
+        return std::isfinite(value.real) ? qRound64(value.real) : 0;
+    }
     if (value.isNull()) {
         return 0;
     }
@@ -25,11 +31,8 @@ qint64 dbInteger(const DbValue &value)
 
 double dbReal(const DbValue &value, bool *ok)
 {
-    bool parsed = false;
     double real = 0.0;
-    if (!value.isNull()) {
-        real = value.text().trimmed().toDouble(&parsed);
-    }
+    const bool parsed = value.readReal(&real);
     if (ok != nullptr) {
         *ok = parsed;
     }
@@ -43,6 +46,12 @@ QVariant dbVariant(const DbValue &value)
     }
     if (value.isBytes()) {
         return QVariant(value.bytes());
+    }
+    if (value.isInteger()) {
+        return QVariant(static_cast<qlonglong>(value.integer));
+    }
+    if (value.isReal()) {
+        return QVariant(value.real);
     }
     return QVariant(value.text());
 }
