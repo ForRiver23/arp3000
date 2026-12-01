@@ -81,11 +81,13 @@ public:
         p.unacked = unacked;
         m_digital.insert(id, p);
     }
-    void analogBatch(const QList<qint64> &ids, QList<arp::realtime::LivePoint> *out,
-                     QList<bool> *found) const override
+    void analogBatch(const QVector<qint64> &ids, QVector<arp::realtime::LivePoint> *out,
+                     QVector<bool> *found) const override
     {
         out->clear();
         found->clear();
+        out->reserve(ids.size());
+        found->reserve(ids.size());
         for (int i = 0; i < ids.size(); ++i) {
             arp::realtime::LivePoint p;
             const bool here = analog(ids.at(i), &p);
@@ -93,11 +95,13 @@ public:
             found->append(here);
         }
     }
-    void digitalBatch(const QList<qint64> &ids, QList<arp::realtime::LivePoint> *out,
-                      QList<bool> *found) const override
+    void digitalBatch(const QVector<qint64> &ids, QVector<arp::realtime::LivePoint> *out,
+                      QVector<bool> *found) const override
     {
         out->clear();
         found->clear();
+        out->reserve(ids.size());
+        found->reserve(ids.size());
         for (int i = 0; i < ids.size(); ++i) {
             arp::realtime::LivePoint p;
             const bool here = digital(ids.at(i), &p);

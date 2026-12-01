@@ -9,6 +9,7 @@
 class QButtonGroup;
 class QLabel;
 class QLineEdit;
+class QTimer;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -44,12 +45,13 @@ signals:
 
 private:
     void rebuild();
-    void addLeaf(QTreeWidgetItem *parent, const HTDAYSTORE &item);
+    void addLeaf(QTreeWidgetItem *parent, const QString &ancestorText, const HTDAYSTORE &item);
     void applyFilter();
     void onItemChanged(QTreeWidgetItem *item);
     QTreeWidgetItem *itemOf(qint64 registrationId) const;
 
     QLineEdit *m_search;
+    QTimer *m_filterTimer;
     QButtonGroup *m_types;
     QTreeWidget *m_tree;
     QLabel *m_hint;

@@ -7,6 +7,7 @@
 #include "arp/ui/session.h"
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QList>
 
 #include <cstddef>
@@ -19,6 +20,11 @@ namespace client {
 
 namespace {
 
+// 无人工命令事件时的兜底整表核对周期（毫秒）；收到人工命令后短窗口内加速对账。
+const qint64 kFallbackScanMs = 5000;
+const qint64 kReconcileWindowMs = 2000;
+const qint64 kReconcileIntervalMs = 200;
+
 // HTOPERATIONLOG.CTRLTYPE：遥测 101、遥信 102、遥脉 103（100 加点表类型，与遥控的 0 到 7 不重叠）。
 qint64 operationType(int pointType)
 {
@@ -28,7 +34,13 @@ qint64 operationType(int pointType)
 } // namespace
 
 RtdbManualPort::RtdbManualPort(const ui::Session *session, const realtime::RtdbLiveDataSource *live)
-    : m_session(session), m_live(live), m_db(0)
+    : m_session(session),
+      m_live(live),
+      m_db(0),
+      m_cacheReady(false),
+      m_dirty(true),
+      m_lastScanMs(0),
+      m_reconcileUntilMs(0)
 {
 }
 
@@ -82,6 +94,8 @@ bool RtdbManualPort::send(int action, int pointType, qint64 pointId, double valu
     std::memcpy(command.operatorName, name.constData(), size < room ? size : room);
     const rtdb::WriteStatus status = rtdb::RtdbMng::instance().writeManual(command);
     if (status == rtdb::kOk) {
+        m_dirty = true;
+        m_reconcileUntilMs = QDateTime::currentMSecsSinceEpoch() + kReconcileWindowMs;
         return true;
     }
     if (error != 0) {
@@ -132,7 +146,56 @@ bool RtdbManualPort::resultSince(qint64 mark, int action, int pointType, qint64 
     if (result != 0) {
         *result = rows.first().first().isNull() ? QString() : rows.first().first().text();
     }
+    // 后台已将操作结果落库，下一次读取人工状态时强制刷新缓存以立刻反映最新状态。
+    m_dirty = true;
     return true;
+}
+
+void RtdbManualPort::refreshCacheIfNeeded() const
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    rtdb::RtdbMng &db = rtdb::RtdbMng::instance();
+
+    // 通过人工操作队列游标感知本机或其他客户端下发的新人工命令，避免空闲时每秒全表扫描百万断面。
+    std::vector<rtdb::ManualCommand> commands;
+    std::uint64_t lost = 0;
+    bool sawEvent = false;
+    for (;;) {
+        commands.clear();
+        const int n = db.readManualSince(&m_manualCursor, &commands, 64, &lost);
+        if (n > 0 || lost > 0) {
+            sawEvent = true;
+        }
+        if (n < 64) {
+            break;
+        }
+    }
+    if (sawEvent) {
+        m_dirty = true;
+        m_reconcileUntilMs = now + kReconcileWindowMs;
+    }
+
+    const bool inReconcile = now <= m_reconcileUntilMs && (now - m_lastScanMs) >= kReconcileIntervalMs;
+    const bool needScan = !m_cacheReady || m_dirty || inReconcile
+                          || (now - m_lastScanMs) >= kFallbackScanMs;
+    if (!needScan) {
+        return;
+    }
+
+    std::vector<std::int64_t> ids;
+    std::vector<int> values;
+    for (int type = 1; type <= 3; ++type) {
+        m_cachedStates[type].clear();
+        ids.clear();
+        values.clear();
+        db.readManualPoints(type, &ids, &values);
+        for (std::size_t i = 0; i < ids.size() && i < values.size(); ++i) {
+            m_cachedStates[type].insert(static_cast<qint64>(ids[i]), values[i]);
+        }
+    }
+    m_cacheReady = true;
+    m_dirty = false;
+    m_lastScanMs = now;
 }
 
 void RtdbManualPort::manualStates(int pointType, QHash<qint64, int> *states) const
@@ -142,14 +205,19 @@ void RtdbManualPort::manualStates(int pointType, QHash<qint64, int> *states) con
     }
     states->clear();
     if (m_live == 0 || !m_live->isAttached()) {
+        m_cacheReady = false;
+        m_dirty = true;
+        m_manualCursor.next = 0;
+        for (int type = 1; type <= 3; ++type) {
+            m_cachedStates[type].clear();
+        }
         return;
     }
-    std::vector<std::int64_t> ids;
-    std::vector<int> values;
-    rtdb::RtdbMng::instance().readManualPoints(pointType, &ids, &values);
-    for (std::size_t i = 0; i < ids.size() && i < values.size(); ++i) {
-        states->insert(static_cast<qint64>(ids[i]), values[i]);
+    if (pointType < 1 || pointType > 3) {
+        return;
     }
+    refreshCacheIfNeeded();
+    *states = m_cachedStates[pointType];
 }
 
 } // namespace client

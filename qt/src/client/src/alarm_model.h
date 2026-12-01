@@ -62,8 +62,14 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
     void sort(int column, Qt::SortOrder order = Qt::AscendingOrder) override;
 
+    static const int kDefaultMaxEvents = 20000;
+
     // 暂停时新事件只进待插队列并计数，恢复后补入。
     void addEvent(AlarmEvent event);
+    // 批量插入一批新事件，只触发一次模型重置与计数刷新，并按上限淘汰最旧的已确认记录。
+    void addEvents(const QList<AlarmEvent> &events);
+    void setMaxEvents(int maxEvents);
+    int maxEvents() const { return m_maxEvents; }
     /* 清空全部事件（接入真实配置库事件流前清掉离线的合成样例）。 */
     void clear();
     void setPaused(bool paused);
@@ -104,6 +110,7 @@ signals:
 
 private:
     void rebuildVisible();
+    void trimToLimit(QList<AlarmEvent> *list) const;
     bool matches(const AlarmEvent &event, AlarmCategory category) const;
 
     QList<AlarmEvent> m_all;
@@ -114,6 +121,7 @@ private:
     int m_sortColumn;
     Qt::SortOrder m_sortOrder;
     qint64 m_nextId;
+    int m_maxEvents;
 };
 
 } // namespace client

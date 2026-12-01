@@ -110,8 +110,16 @@ void SldRefresher::collectIds()
             digital.insert(b.hidePointId);
         }
     }
-    m_digitalIds = digital.values();
-    m_analogIds = analog.values();
+    m_digitalIds.clear();
+    m_digitalIds.reserve(digital.size());
+    for (QSet<qint64>::const_iterator it = digital.constBegin(); it != digital.constEnd(); ++it) {
+        m_digitalIds.append(*it);
+    }
+    m_analogIds.clear();
+    m_analogIds.reserve(analog.size());
+    for (QSet<qint64>::const_iterator it = analog.constBegin(); it != analog.constEnd(); ++it) {
+        m_analogIds.append(*it);
+    }
 }
 
 void SldRefresher::readPoints(bool connected)
@@ -123,8 +131,8 @@ void SldRefresher::readPoints(bool connected)
     if (m_source == nullptr || !connected) {
         return;
     }
-    QList<arp::realtime::LivePoint> points;
-    QList<bool> found;
+    QVector<arp::realtime::LivePoint> points;
+    QVector<bool> found;
     m_source->digitalBatch(m_digitalIds, &points, &found);
     for (int i = 0; i < m_digitalIds.size() && i < points.size(); ++i) {
         m_digital.insert(m_digitalIds.at(i), points.at(i));

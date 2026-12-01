@@ -26,6 +26,7 @@
 #include <QToolBar>
 #include <QFrame>
 #include <QHeaderView>
+#include <QHideEvent>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -816,6 +817,13 @@ void RealtimePage::showEvent(QShowEvent *event)
     QTimer::singleShot(0, this, [this]() { this->fitAfterShow(); });
 }
 
+void RealtimePage::hideEvent(QHideEvent *event)
+{
+    QWidget::hideEvent(event);
+    // 窗口隐藏后停止 1 秒整表轮询，避免在后台空耗 CPU 与 RTDB 带宽。
+    timer_->stop();
+}
+
 void RealtimePage::fitAfterShow()
 {
     if (width() < 50 || height() < 50) {
@@ -1027,11 +1035,22 @@ RealtimeWindow::RealtimeWindow(QWidget *parent, QSettings *settings)
     filter->setClearButtonEnabled(true);
     filter->setMinimumWidth(filter->fontMetrics().averageCharWidth() * 30);
     bar->addWidget(filter);
-    // 筛选词作用于全部页签（含调试对点页）：换页后仍按同一个词过滤。
-    connect(filter, &QLineEdit::textChanged, this, [this](const QString &text) {
+    // 筛选词作用于全部页签（含调试对点页）：交互输入 200ms 去抖，回车立即生效，避免大点表逐键重扫。
+    QTimer *filterTimer = new QTimer(this);
+    filterTimer->setSingleShot(true);
+    filterTimer->setInterval(200);
+    const auto applyFilter = [this, filter]() {
+        const QString text = filter->text();
         for (int index = 0; index <= page_->tableTabCount(); ++index) {
             page_->setFilter(index, text);
         }
+    };
+    connect(filterTimer, &QTimer::timeout, this, applyFilter);
+    connect(filter, &QLineEdit::textChanged, this,
+            [filterTimer](const QString &) { filterTimer->start(); });
+    connect(filter, &QLineEdit::returnPressed, this, [filterTimer, applyFilter]() {
+        filterTimer->stop();
+        applyFilter();
     });
 
     // 只看置数、封锁的点（监视页）。

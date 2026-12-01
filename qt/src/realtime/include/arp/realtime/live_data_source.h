@@ -3,9 +3,9 @@
 
 #include "arp/realtime/export.h"
 
-#include <QList>
 #include <QMap>
 #include <QString>
+#include <QVector>
 
 namespace arp {
 namespace realtime {
@@ -56,13 +56,13 @@ public:
     virtual bool digital(qint64 signalId, LivePoint *out) const = 0;
 
     /* 批量读：out 与 found 与 ids 一一对应，found[i] 为假表示该点不在断面里。 */
-    virtual void analogBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                             QList<bool> *found) const = 0;
-    virtual void digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                              QList<bool> *found) const = 0;
+    virtual void analogBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                             QVector<bool> *found) const = 0;
+    virtual void digitalBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                              QVector<bool> *found) const = 0;
     /* 遥脉（累计量）批量读，约定同上。缺省实现全部未找到，给只供遥测、遥信的数据源用。 */
-    virtual void powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                            QList<bool> *found) const;
+    virtual void powerBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                            QVector<bool> *found) const;
 
     /* 确认变位：写确认队列，由 scada 消费后清断面的 unacked。返回是否已排队。 */
     virtual bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) = 0;
@@ -87,12 +87,12 @@ public:
 
     bool analog(qint64 signalId, LivePoint *out) const override;
     bool digital(qint64 signalId, LivePoint *out) const override;
-    void analogBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                     QList<bool> *found) const override;
-    void digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                      QList<bool> *found) const override;
-    void powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                    QList<bool> *found) const override;
+    void analogBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                     QVector<bool> *found) const override;
+    void digitalBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                      QVector<bool> *found) const override;
+    void powerBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                    QVector<bool> *found) const override;
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override;
     bool connected() const override;
     /* 内存实现按 scada 的规则立即执行（样例和自检用）：置数与封锁互斥，封锁没有实时值的点拒绝；
@@ -104,8 +104,8 @@ private:
     QMap<qint64, LivePoint> *pointsOf(int pointType);
     const QMap<qint64, LivePoint> *pointsOf(int pointType) const;
 
-    void batch(const QMap<qint64, LivePoint> &points, const QList<qint64> &ids,
-               QList<LivePoint> *out, QList<bool> *found) const;
+    void batch(const QMap<qint64, LivePoint> &points, const QVector<qint64> &ids,
+               QVector<LivePoint> *out, QVector<bool> *found) const;
 
     QMap<qint64, LivePoint> m_analog;
     QMap<qint64, LivePoint> m_digital;
@@ -123,12 +123,12 @@ public:
 
     bool analog(qint64 signalId, LivePoint *out) const override;
     bool digital(qint64 signalId, LivePoint *out) const override;
-    void analogBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                     QList<bool> *found) const override;
-    void digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                      QList<bool> *found) const override;
-    void powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                    QList<bool> *found) const override;
+    void analogBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                     QVector<bool> *found) const override;
+    void digitalBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                      QVector<bool> *found) const override;
+    void powerBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                    QVector<bool> *found) const override;
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override;
     /* 附着了，而且现场数据还在刷新：心跳写过又停了超过 rtdb::kDataSilentMs（前置停了、崩了）按断开，
      * 断面上停住的值不当现场值显示。从没写过心跳的（这台节点没有前置，比如只开人机）不算。 */
@@ -142,5 +142,7 @@ private:
 
 } // namespace realtime
 } // namespace arp
+
+Q_DECLARE_TYPEINFO(arp::realtime::LivePoint, Q_MOVABLE_TYPE);
 
 #endif

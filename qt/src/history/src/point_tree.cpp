@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QRadioButton>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
@@ -20,10 +21,14 @@ namespace {
 
 const int kIdRole = Qt::UserRole + 1;
 const int kTypeRole = Qt::UserRole + 2;
+const int kSearchRole = Qt::UserRole + 3;
+// 搜索框交互输入去抖间隔（毫秒），避免大点表下逐键重排整棵树。
+const int kFilterDebounceMs = 200;
 
 }  // namespace
 
-PointTree::PointTree(QWidget *parent) : QWidget(parent), m_maxChecked(8), m_updating(false) {
+PointTree::PointTree(QWidget *parent)
+    : QWidget(parent), m_filterTimer(new QTimer(this)), m_maxChecked(8), m_updating(false) {
     setObjectName(QStringLiteral("history.pointTree"));
     const int gap = ui::Metrics::gap();
     QVBoxLayout *layout = new QVBoxLayout(this);
@@ -56,10 +61,21 @@ PointTree::PointTree(QWidget *parent) : QWidget(parent), m_maxChecked(8), m_upda
     m_hint->setWordWrap(true);
     ui::TextRoles::apply(m_hint, ui::TextRole::Hint);
     layout->addWidget(m_hint);
-    connect(m_search, &QLineEdit::textChanged, this, &PointTree::applyFilter);
+    m_filterTimer->setSingleShot(true);
+    m_filterTimer->setInterval(kFilterDebounceMs);
+    connect(m_filterTimer, &QTimer::timeout, this, &PointTree::applyFilter);
+    connect(m_search, &QLineEdit::textChanged, this,
+            [this](const QString &) { m_filterTimer->start(); });
+    connect(m_search, &QLineEdit::returnPressed, this, [this]() {
+        m_filterTimer->stop();
+        applyFilter();
+    });
     connect(m_types,
             static_cast<void (QButtonGroup::*)(QAbstractButton *)>(&QButtonGroup::buttonClicked),
-            this, [this](QAbstractButton *) { applyFilter(); });
+            this, [this](QAbstractButton *) {
+                m_filterTimer->stop();
+                applyFilter();
+            });
     connect(m_tree, &QTreeWidget::itemChanged, this, &PointTree::onItemChanged);
 }
 
@@ -77,13 +93,16 @@ void PointTree::setRegistrations(const QList<HTDAYSTORE> &registrations) {
     rebuild();
 }
 
-void PointTree::addLeaf(QTreeWidgetItem *parent, const HTDAYSTORE &item) {
+void PointTree::addLeaf(QTreeWidgetItem *parent, const QString &ancestorText,
+                        const HTDAYSTORE &item) {
     QTreeWidgetItem *leaf = new QTreeWidgetItem(parent);
-    leaf->setText(0, registrationLabel(item));
+    const QString label = registrationLabel(item);
+    leaf->setText(0, label);
     leaf->setToolTip(0, item.SITENAME + QLatin1Char(' ') + item.BAYNAME + QLatin1Char(' ') +
-                            item.EQUIPNAME + QLatin1Char(' ') + registrationLabel(item));
+                            item.EQUIPNAME + QLatin1Char(' ') + label);
     leaf->setData(0, kIdRole, item.ID);
     leaf->setData(0, kTypeRole, item.SIGTYPE);
+    leaf->setData(0, kSearchRole, ancestorText + label);
     leaf->setFlags(leaf->flags() | Qt::ItemIsUserCheckable);
     leaf->setCheckState(0, m_checked.contains(item.ID) ? Qt::Checked : Qt::Unchecked);
 }
@@ -93,6 +112,7 @@ void PointTree::setMaxChecked(int count) { m_maxChecked = qMax(1, count); }
 /* 树：厂站 → 间隔 → 设备 → 点，分组用 hisstore 共用登记清单的树。空名称的层写「（未命名）」。 */
 void PointTree::rebuild() {
     m_updating = true;
+    m_tree->setUpdatesEnabled(false);
     m_tree->clear();
     hisstore::RegistrationList list;
     list.setRegistrations(m_registrations);
@@ -101,57 +121,84 @@ void PointTree::rebuild() {
     const auto named = [&unnamed](const QString &name) { return name.isEmpty() ? unnamed : name; };
     for (int s = 0; s < sites.size(); ++s) {
         QTreeWidgetItem *site = new QTreeWidgetItem(m_tree);
-        site->setText(0, named(sites.at(s).SITENAME));
+        const QString siteLabel = named(sites.at(s).SITENAME);
+        site->setText(0, siteLabel);
         for (int b = 0; b < sites.at(s).bays.size(); ++b) {
             const hisstore::BayGroup &bayGroup = sites.at(s).bays.at(b);
             QTreeWidgetItem *bay = new QTreeWidgetItem(site);
-            bay->setText(0, named(bayGroup.BAYNAME));
+            const QString bayLabel = named(bayGroup.BAYNAME);
+            bay->setText(0, bayLabel);
             for (int e = 0; e < bayGroup.equipments.size(); ++e) {
                 const hisstore::EquipGroup &equipGroup = bayGroup.equipments.at(e);
                 QTreeWidgetItem *equip = new QTreeWidgetItem(bay);
-                equip->setText(0, named(equipGroup.EQUIPNAME));
+                const QString equipLabel = named(equipGroup.EQUIPNAME);
+                equip->setText(0, equipLabel);
+                const QString ancestorText = siteLabel + QLatin1Char(' ') + bayLabel +
+                                             QLatin1Char(' ') + equipLabel + QLatin1Char(' ');
                 for (int p = 0; p < equipGroup.points.size(); ++p) {
-                    addLeaf(equip, m_registrations.at(equipGroup.points.at(p)));
+                    addLeaf(equip, ancestorText, m_registrations.at(equipGroup.points.at(p)));
                 }
             }
         }
     }
     m_tree->expandAll();
+    m_tree->setUpdatesEnabled(true);
     m_updating = false;
+    m_filterTimer->stop();
     applyFilter();
 }
 
-/* 搜索在点名和上面三层的名称里找，不分大小写；类型按登记的 SIGTYPE。上层没有看得见的点时一起藏。 */
+/* 搜索在点名和上面三层的名称里找，不分大小写；类型按登记的 SIGTYPE。
+ * 自底向上计算显隐并仅在状态变化时调用 setHidden，避免全树先藏后显触发布局震荡。 */
 void PointTree::applyFilter() {
     const QString text = m_search->text().trimmed();
     const int type = m_types->checkedId();
-    QList<QTreeWidgetItem *> leaves;
-    QTreeWidgetItemIterator it(m_tree);
-    while (*it != nullptr) {
-        if ((*it)->childCount() == 0 && !(*it)->data(0, kIdRole).isNull()) {
-            leaves << *it;
-        }
-        ++it;
-    }
-    QTreeWidgetItemIterator all(m_tree);
-    while (*all != nullptr) {
-        (*all)->setHidden(true);
-        ++all;
-    }
-    for (int i = 0; i < leaves.size(); ++i) {
-        QTreeWidgetItem *leaf = leaves.at(i);
-        QString haystack;
-        for (QTreeWidgetItem *node = leaf; node != nullptr; node = node->parent()) {
-            haystack += node->text(0) + QLatin1Char(' ');
-        }
-        const bool typeOk = type <= 0 || leaf->data(0, kTypeRole).toInt() == type;
-        const bool textOk = text.isEmpty() || haystack.contains(text, Qt::CaseInsensitive);
-        if (typeOk && textOk) {
-            for (QTreeWidgetItem *node = leaf; node != nullptr; node = node->parent()) {
-                node->setHidden(false);
+    m_tree->setUpdatesEnabled(false);
+    for (int s = 0; s < m_tree->topLevelItemCount(); ++s) {
+        QTreeWidgetItem *site = m_tree->topLevelItem(s);
+        bool siteVisible = false;
+        for (int b = 0; b < site->childCount(); ++b) {
+            QTreeWidgetItem *bay = site->child(b);
+            bool bayVisible = false;
+            for (int e = 0; e < bay->childCount(); ++e) {
+                QTreeWidgetItem *equip = bay->child(e);
+                bool equipVisible = false;
+                for (int p = 0; p < equip->childCount(); ++p) {
+                    QTreeWidgetItem *leaf = equip->child(p);
+                    const bool typeOk = type <= 0 || leaf->data(0, kTypeRole).toInt() == type;
+                    const bool textOk =
+                        text.isEmpty() ||
+                        leaf->data(0, kSearchRole).toString().contains(text, Qt::CaseInsensitive);
+                    const bool hide = !(typeOk && textOk);
+                    if (leaf->isHidden() != hide) {
+                        leaf->setHidden(hide);
+                    }
+                    if (!hide) {
+                        equipVisible = true;
+                    }
+                }
+                const bool hideEquip = !equipVisible;
+                if (equip->isHidden() != hideEquip) {
+                    equip->setHidden(hideEquip);
+                }
+                if (equipVisible) {
+                    bayVisible = true;
+                }
+            }
+            const bool hideBay = !bayVisible;
+            if (bay->isHidden() != hideBay) {
+                bay->setHidden(hideBay);
+            }
+            if (bayVisible) {
+                siteVisible = true;
             }
         }
+        const bool hideSite = !siteVisible;
+        if (site->isHidden() != hideSite) {
+            site->setHidden(hideSite);
+        }
     }
+    m_tree->setUpdatesEnabled(true);
 }
 
 void PointTree::onItemChanged(QTreeWidgetItem *item) {
@@ -212,13 +259,18 @@ QList<HTDAYSTORE> PointTree::checked() const {
 
 QList<qint64> PointTree::checkedIds() const { return m_checked; }
 
-void PointTree::setFilterText(const QString &text) { m_search->setText(text); }
+void PointTree::setFilterText(const QString &text) {
+    m_search->setText(text);
+    m_filterTimer->stop();
+    applyFilter();
+}
 
 void PointTree::setTypeFilter(int sigType) {
     QAbstractButton *button = m_types->button(sigType);
     if (button != nullptr) {
         button->setChecked(true);
     }
+    m_filterTimer->stop();
     applyFilter();
 }
 

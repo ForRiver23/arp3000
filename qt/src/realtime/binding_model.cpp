@@ -14,8 +14,18 @@ BindingModel::BindingModel(MemoryStore *store, QObject *parent)
       rows_(signalBindings(store))
 {
     if (store_ != 0) {
-        connect(store_, &MemoryStore::tableReset, this, &BindingModel::reload);
+        connect(store_, &MemoryStore::tableReset, this, &BindingModel::onTableReset);
     }
+}
+
+void BindingModel::onTableReset(int tableKind)
+{
+    // 信号绑定只来自遥测、遥信、遥脉的 CALCID，忽略越限记录等表重置，避免越限刷新每秒重扫三张大点表。
+    const TableKind kind = static_cast<TableKind>(tableKind);
+    if (kind != TableKind::Analog && kind != TableKind::Digital && kind != TableKind::Power) {
+        return;
+    }
+    reload();
 }
 
 // 点表整表换过（配置库装入），绑定按新的 CALCID 重新列。

@@ -38,6 +38,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QVector>
 
 namespace arp {
 namespace trend {
@@ -998,15 +999,15 @@ void TrendWindow::tickLive(qint64 nowMs) {
         return;
     }
     if (m_live != nullptr && !m_curves.isEmpty()) {
-        QList<qint64> analogIds;
-        QList<qint64> powerIds;
+        QVector<qint64> analogIds;
+        QVector<qint64> powerIds;
         for (int i = 0; i < m_curves.size(); ++i) {
-            (m_curves.at(i).isEnergy() ? powerIds : analogIds) << m_curves.at(i).registration.SIGID;
+            (m_curves.at(i).isEnergy() ? powerIds : analogIds).append(m_curves.at(i).registration.SIGID);
         }
-        QList<realtime::LivePoint> analog;
-        QList<realtime::LivePoint> power;
-        QList<bool> analogFound;
-        QList<bool> powerFound;
+        QVector<realtime::LivePoint> analog;
+        QVector<realtime::LivePoint> power;
+        QVector<bool> analogFound;
+        QVector<bool> powerFound;
         m_live->analogBatch(analogIds, &analog, &analogFound);
         m_live->powerBatch(powerIds, &power, &powerFound);
         int a = 0;

@@ -129,6 +129,7 @@ signals:
 
 private:
     void put(QVector<QVariant> &row, TableKind kind, const char *name, const QVariant &value);
+    void rebuildRowIndex(TableKind kind);
     void loadSamples();
     void applyYc(const YcQueueItem &item);
     void applyYx(const YxQueueItem &item);
@@ -139,6 +140,8 @@ private:
     SoeQueueItem nextSoe();
 
     TableRows rows_[6];
+    int idColumn_[6];
+    QHash<qint64, int> rowIndex_[6];
     StoreNames names_;
     QHash<qint64, bool> unacked_;
     QVector<YcQueueItem> yc_;

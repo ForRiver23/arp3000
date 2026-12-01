@@ -2,6 +2,7 @@
 #define ARP_CLIENT_MANUAL_PORT_H
 
 #include "arp/realtime/manual_port.h"
+#include "arp/rtdb/rtdb_mng.h"
 
 #include <QHash>
 #include <QString>
@@ -44,9 +45,17 @@ public:
     void manualStates(int pointType, QHash<qint64, int> *states) const override;
 
 private:
+    void refreshCacheIfNeeded() const;
+
     const ui::Session *m_session;
     const realtime::RtdbLiveDataSource *m_live;
     db::Database *m_db;
+    mutable bool m_cacheReady;
+    mutable bool m_dirty;
+    mutable qint64 m_lastScanMs;
+    mutable qint64 m_reconcileUntilMs;
+    mutable rtdb::QueueCursor m_manualCursor;
+    mutable QHash<qint64, int> m_cachedStates[4];
 };
 
 } // namespace client

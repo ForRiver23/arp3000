@@ -5,6 +5,7 @@
 #include "arp/db/database.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QFile>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -130,11 +131,32 @@ int main(int argc, char **argv)
     expect(!feed.acknowledgeCos(31, QStringLiteral("值班员")), "同一条 COS 不会重复确认");
     expect(!feed.acknowledgeCos(12, QStringLiteral("值班员")), "SOE 不写确认队列");
 
-    /* 告警模型：事件 id 原样保留，用它能找回同一行。 */
+    /* 告警模型：事件 id 原样保留，用它能找回同一行；批量插入只触发一次重置且按上限优先淘汰旧已确认行。 */
     arp::client::AlarmModel model;
     model.addEvent(third.at(0));
     expect(model.rowOfId(31) >= 0 && model.idAtRow(model.rowOfId(31)) == 31,
            "告警模型按事件 id 找回同一行");
+    model.clear();
+    model.setMaxEvents(3);
+    int resetCount = 0;
+    QObject::connect(&model, &QAbstractItemModel::modelReset,
+                     [&resetCount]() { ++resetCount; });
+    QList<arp::client::AlarmEvent> batch;
+    for (int i = 1; i <= 4; ++i) {
+        arp::client::AlarmEvent ev;
+        ev.id = 100 + i;
+        ev.time = QDateTime(QDate(2026, 11, 10), QTime(12, 0, i));
+        ev.text = QStringLiteral("批量 %1").arg(i);
+        ev.category = arp::client::AlarmCategory::Cos;
+        ev.acked = (i == 1 || i == 3);
+        batch.append(ev);
+    }
+    model.addEvents(batch);
+    expect(resetCount == 1, QStringLiteral("批量插入只重置一次模型，实际 %1").arg(resetCount));
+    expect(model.rowCount() == 3, QStringLiteral("告警模型上限裁剪到 3 条，实际 %1").arg(model.rowCount()));
+    expect(model.rowOfId(101) < 0 && model.rowOfId(102) >= 0 && model.rowOfId(103) >= 0
+               && model.rowOfId(104) >= 0,
+           "超出上限时优先淘汰最旧的已确认事件，保留未确认事件");
 
     db.close();
     if (failures != 0) {

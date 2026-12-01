@@ -24,6 +24,9 @@ public:
 public slots:
     void reload();
 
+private slots:
+    void onTableReset(int tableKind);
+
 private:
     QString tableTitle(const QString &tableName) const;
 

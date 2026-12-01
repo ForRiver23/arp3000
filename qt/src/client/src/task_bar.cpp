@@ -2084,9 +2084,7 @@ void TaskBar::deliverAlarms(const QList<AlarmEvent> &events) {
     if (events.isEmpty()) {
         return;
     }
-    for (int i = 0; i < events.size(); ++i) {
-        m_alarms->model()->addEvent(events.at(i));
-    }
+    m_alarms->model()->addEvents(events);
     m_sound->eventsArrived(events);
     const AlarmEvent &last = events.last();
     m_messageLabel->setText(tr("%1  %2 %3 %4")

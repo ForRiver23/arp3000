@@ -14,6 +14,7 @@
 #include <QWidget>
 
 class QComboBox;
+class QHideEvent;
 class QLabel;
 class QMenu;
 class QSettings;
@@ -100,7 +101,8 @@ signals:
     void sourceChanged(const QString &text);
 
 protected:
-    void showEvent(QShowEvent *event);
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
 private slots:
     void fitAfterShow();

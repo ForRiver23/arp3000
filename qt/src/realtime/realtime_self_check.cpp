@@ -1244,6 +1244,25 @@ void checkPointCheck(QStringList *errors)
         fail(errors, QStringLiteral("筛选词没有作用到对点页"));
     }
     page.setFilter(analog, QString());
+
+    // 越限记录整表重置不应触发信号绑定表重建，避免越限刷新重扫大点表。
+    MemoryStore *s = page.store();
+    BindingModel bindingModel(s);
+    int bindingResets = 0;
+    QObject::connect(&bindingModel, &QAbstractItemModel::modelReset,
+                     [&bindingResets]() { ++bindingResets; });
+    s->replaceTable(TableKind::BreakLimit, s->table(TableKind::BreakLimit));
+    if (bindingResets != 0) {
+        fail(errors, QStringLiteral("越限记录重置不应触发 BindingModel 重建"));
+    }
+    s->replaceTable(TableKind::Analog, s->table(TableKind::Analog));
+    if (bindingResets != 1) {
+        fail(errors, QStringLiteral("遥测点表重置未触发 BindingModel 重建"));
+    }
+    if (s->rowOf(TableKind::Digital, "YXSIGNALID", 301) != 0
+        || s->rowOf(TableKind::Digital, "YXSIGNALID", 999999) != -1) {
+        fail(errors, QStringLiteral("MemoryStore::rowOf 哈希索引定位结果错误"));
+    }
 }
 
 } // namespace

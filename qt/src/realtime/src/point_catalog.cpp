@@ -148,7 +148,7 @@ void putValue(const DbValue &value, const ColumnSpec &column, QVariant *cell)
     }
 }
 
-// 逐行收越限记录，够 limit 条就停（各库的「前 N 行」写法不同，这里不拼进 SQL）。
+// 逐行收越限记录；SQL 侧已按方言截断至 limit 条，这里再保留上限作防御性兜底。
 class BreakLimitSink : public db::DbRowSink {
 public:
     BreakLimitSink(const QList<int> &columns, int limit, TableRows *rows)
@@ -234,6 +234,7 @@ bool loadBreakLimits(db::Database &db, qint64 afterLocalId, int limit, TableRows
         params.append(DbParam::integerParam(afterLocalId));
     }
     sql += QStringLiteral(" ORDER BY \"LOCALID\" DESC");
+    sql = db.dialect().paged(sql, 0, limit);
     BreakLimitSink sink(columns, limit, out);
     QString reason;
     if (!db.queryEach(sql, params, &sink, &reason)) {

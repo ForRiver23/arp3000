@@ -98,7 +98,8 @@ AlarmModel::AlarmModel(QObject *parent)
       m_paused(false),
       m_sortColumn(ColTime),
       m_sortOrder(Qt::DescendingOrder),
-      m_nextId(1)
+      m_nextId(1),
+      m_maxEvents(kDefaultMaxEvents)
 {
 }
 
@@ -186,22 +187,90 @@ void AlarmModel::sort(int column, Qt::SortOrder order)
 
 void AlarmModel::addEvent(AlarmEvent event)
 {
-    /* 调用方给了 id 就保留（告警流用表的 LOCALID 派生，便于确认时找回），没给才由模型编号。 */
-    if (event.id == 0) {
-        event.id = m_nextId++;
-    } else if (event.id >= m_nextId) {
-        m_nextId = event.id + 1;
+    QList<AlarmEvent> batch;
+    batch.append(event);
+    addEvents(batch);
+}
+
+void AlarmModel::addEvents(const QList<AlarmEvent> &events)
+{
+    if (events.isEmpty()) {
+        return;
     }
     if (m_paused) {
-        m_pending.append(event);
+        m_pending.reserve(m_pending.size() + events.size());
+        for (int i = 0; i < events.size(); ++i) {
+            AlarmEvent event = events.at(i);
+            /* 调用方给了 id 就保留（告警流用表的 LOCALID 派生，便于确认时找回），没给才由模型编号。 */
+            if (event.id == 0) {
+                event.id = m_nextId++;
+            } else if (event.id >= m_nextId) {
+                m_nextId = event.id + 1;
+            }
+            m_pending.append(event);
+        }
+        trimToLimit(&m_pending);
         emit countsChanged();
         return;
     }
     beginResetModel();
-    m_all.append(event);
+    m_all.reserve(m_all.size() + events.size());
+    for (int i = 0; i < events.size(); ++i) {
+        AlarmEvent event = events.at(i);
+        if (event.id == 0) {
+            event.id = m_nextId++;
+        } else if (event.id >= m_nextId) {
+            m_nextId = event.id + 1;
+        }
+        m_all.append(event);
+    }
+    trimToLimit(&m_all);
     rebuildVisible();
     endResetModel();
     emit countsChanged();
+}
+
+void AlarmModel::setMaxEvents(int maxEvents)
+{
+    m_maxEvents = qMax(1, maxEvents);
+    if (m_all.size() > m_maxEvents) {
+        beginResetModel();
+        trimToLimit(&m_all);
+        rebuildVisible();
+        endResetModel();
+        emit countsChanged();
+    }
+    trimToLimit(&m_pending);
+}
+
+void AlarmModel::trimToLimit(QList<AlarmEvent> *list) const
+{
+    if (list == nullptr || list->size() <= m_maxEvents) {
+        return;
+    }
+    const int excess = list->size() - m_maxEvents;
+    int ackedToDrop = 0;
+    for (int i = 0; i < list->size() && ackedToDrop < excess; ++i) {
+        if (list->at(i).acked) {
+            ++ackedToDrop;
+        }
+    }
+    int unackedToDrop = excess - ackedToDrop;
+    QList<AlarmEvent> kept;
+    kept.reserve(m_maxEvents);
+    for (int i = 0; i < list->size(); ++i) {
+        const AlarmEvent &event = list->at(i);
+        if (event.acked && ackedToDrop > 0) {
+            --ackedToDrop;
+            continue;
+        }
+        if (!event.acked && unackedToDrop > 0) {
+            --unackedToDrop;
+            continue;
+        }
+        kept.append(event);
+    }
+    *list = kept;
 }
 
 void AlarmModel::clear()
@@ -225,6 +294,7 @@ void AlarmModel::setPaused(bool paused)
         beginResetModel();
         m_all.append(m_pending);
         m_pending.clear();
+        trimToLimit(&m_all);
         rebuildVisible();
         endResetModel();
     }

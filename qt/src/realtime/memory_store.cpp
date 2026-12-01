@@ -32,6 +32,25 @@ QVariant opaque(int size)
     return QVariant(QByteArray(size, '\x01'));
 }
 
+const char *primaryIdColumn(TableKind kind)
+{
+    switch (kind) {
+    case TableKind::Analog:
+        return "YCSIGNALID";
+    case TableKind::Digital:
+        return "YXSIGNALID";
+    case TableKind::Power:
+        return "YMSIGNALID";
+    case TableKind::Control:
+        return "CTRLSIGNALID";
+    case TableKind::Calculation:
+        return "CALCID";
+    case TableKind::BreakLimit:
+        return "LOCALID";
+    }
+    return "";
+}
+
 } // namespace
 
 MemoryStore::MemoryStore(QObject *parent)
@@ -47,7 +66,14 @@ MemoryStore::MemoryStore(QObject *parent)
       lastSoeValue_(0),
       lastSoeMsec_(0)
 {
+    for (int k = 0; k < 6; ++k) {
+        const TableKind kind = static_cast<TableKind>(k);
+        idColumn_[k] = columnIndex(kind, primaryIdColumn(kind));
+    }
     loadSamples();
+    for (int k = 0; k < 6; ++k) {
+        rebuildRowIndex(static_cast<TableKind>(k));
+    }
     for (int i = 0; i < 3; ++i) {
         yc_.append(nextYc());
         yx_.append(nextYx());
@@ -107,10 +133,32 @@ void MemoryStore::setNames(const StoreNames &names)
     names_ = names;
 }
 
+void MemoryStore::rebuildRowIndex(TableKind kind)
+{
+    const int k = static_cast<int>(kind);
+    QHash<qint64, int> &index = rowIndex_[k];
+    index.clear();
+    const int col = idColumn_[k];
+    const TableRows &table = rows_[k];
+    if (col < 0 || table.isEmpty()) {
+        return;
+    }
+    index.reserve(table.size());
+    for (int row = 0; row < table.size(); ++row) {
+        if (col < table.at(row).size()) {
+            const qint64 id = table.at(row).at(col).toLongLong();
+            if (!index.contains(id)) {
+                index.insert(id, row);
+            }
+        }
+    }
+}
+
 void MemoryStore::replaceTable(TableKind kind, const TableRows &rows)
 {
     emit tableAboutToReset(static_cast<int>(kind));
     rows_[static_cast<int>(kind)] = rows;
+    rebuildRowIndex(kind);
     if (kind == TableKind::Digital) {
         unacked_.clear();
     }
@@ -124,12 +172,14 @@ const TableRows &MemoryStore::table(TableKind kind) const
 
 bool MemoryStore::updateCells(TableKind kind, int row, const CellChanges &changes)
 {
-    TableRows &table = rows_[static_cast<int>(kind)];
+    const int k = static_cast<int>(kind);
+    TableRows &table = rows_[k];
     if (row < 0 || row >= table.size()) {
         return false;
     }
     QVector<QVariant> &cells = table[row];
     bool changed = false;
+    bool idChanged = false;
     for (int i = 0; i < changes.size(); ++i) {
         const int column = changes.at(i).first;
         if (column < 0 || column >= cells.size() || cells.at(column) == changes.at(i).second) {
@@ -137,9 +187,15 @@ bool MemoryStore::updateCells(TableKind kind, int row, const CellChanges &change
         }
         cells[column] = changes.at(i).second;
         changed = true;
+        if (column == idColumn_[k]) {
+            idChanged = true;
+        }
+    }
+    if (idChanged) {
+        rebuildRowIndex(kind);
     }
     if (changed) {
-        emit rowUpdated(static_cast<int>(kind), row);
+        emit rowUpdated(k, row);
     }
     return changed;
 }
@@ -173,11 +229,16 @@ QVariant MemoryStore::cellByName(TableKind kind, int row, const char *name) cons
 
 int MemoryStore::rowOf(TableKind kind, const char *name, qint64 id) const
 {
+    const int k = static_cast<int>(kind);
     const int column = columnIndex(kind, name);
     if (column < 0) {
         return -1;
     }
-    const QVector<QVector<QVariant> > &table = rows_[static_cast<int>(kind)];
+    if (column == idColumn_[k]) {
+        const QHash<qint64, int>::const_iterator it = rowIndex_[k].constFind(id);
+        return it != rowIndex_[k].constEnd() ? it.value() : -1;
+    }
+    const QVector<QVector<QVariant> > &table = rows_[k];
     for (int row = 0; row < table.size(); ++row) {
         if (table.at(row).at(column).toLongLong() == id) {
             return row;
@@ -823,17 +884,28 @@ QVector<SignalBinding> signalBindings(const MemoryStore *store)
     const int sourceCount = int(sizeof(sources) / sizeof(sources[0]));
     for (int sourceIndex = 0; sourceIndex < sourceCount; ++sourceIndex) {
         const Source &source = sources[sourceIndex];
-        for (int row = 0; row < store->rowCount(source.kind); ++row) {
-            const qint64 calcId = store->cellByName(source.kind, row, "CALCID").toLongLong();
+        const int calcCol = columnIndex(source.kind, "CALCID");
+        const int idCol = columnIndex(source.kind, source.idColumn);
+        const int nameCol = columnIndex(source.kind, source.nameColumn);
+        if (calcCol < 0 || idCol < 0 || nameCol < 0) {
+            continue;
+        }
+        const TableRows &rows = store->table(source.kind);
+        const QString tableName = QString::fromLatin1(source.tableName);
+        const QString idColumn = QString::fromLatin1(source.idColumn);
+        const QString nameColumn = QString::fromLatin1(source.nameColumn);
+        for (int row = 0; row < rows.size(); ++row) {
+            const QVector<QVariant> &cells = rows.at(row);
+            const qint64 calcId = cells.at(calcCol).toLongLong();
             if (calcId == 0) {
                 continue;
             }
             SignalBinding binding;
-            binding.tableName = QString::fromLatin1(source.tableName);
-            binding.idColumn = QString::fromLatin1(source.idColumn);
-            binding.nameColumn = QString::fromLatin1(source.nameColumn);
-            binding.signalId = store->cellByName(source.kind, row, source.idColumn).toLongLong();
-            binding.signalName = store->cellByName(source.kind, row, source.nameColumn).toString();
+            binding.tableName = tableName;
+            binding.idColumn = idColumn;
+            binding.nameColumn = nameColumn;
+            binding.signalId = cells.at(idCol).toLongLong();
+            binding.signalName = cells.at(nameCol).toString();
             binding.calcId = calcId;
             bindings.append(binding);
         }

@@ -46,8 +46,10 @@ LivePoint fromPower(const rtdb::PowerValue &raw)
 }
 
 /* 没附着时每个点都是未找到。 */
-void allMissing(const QList<qint64> &ids, QList<LivePoint> *out, QList<bool> *found)
+void allMissing(const QVector<qint64> &ids, QVector<LivePoint> *out, QVector<bool> *found)
 {
+    out->reserve(ids.size());
+    found->reserve(ids.size());
     for (int i = 0; i < ids.size(); ++i) {
         out->append(LivePoint());
         found->append(false);
@@ -68,7 +70,7 @@ QString attachErrorText(rtdb::WriteStatus status)
         .arg(static_cast<int>(status));
 }
 
-std::vector<std::int64_t> toIds(const QList<qint64> &ids)
+std::vector<std::int64_t> toIds(const QVector<qint64> &ids)
 {
     std::vector<std::int64_t> out;
     out.reserve(static_cast<size_t>(ids.size()));
@@ -106,8 +108,8 @@ LiveDataSource::~LiveDataSource()
 {
 }
 
-void LiveDataSource::powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                                QList<bool> *found) const
+void LiveDataSource::powerBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                                QVector<bool> *found) const
 {
     out->clear();
     found->clear();
@@ -151,11 +153,13 @@ bool MemoryLiveDataSource::digital(qint64 signalId, LivePoint *out) const
     return true;
 }
 
-void MemoryLiveDataSource::batch(const QMap<qint64, LivePoint> &points, const QList<qint64> &ids,
-                                 QList<LivePoint> *out, QList<bool> *found) const
+void MemoryLiveDataSource::batch(const QMap<qint64, LivePoint> &points, const QVector<qint64> &ids,
+                                 QVector<LivePoint> *out, QVector<bool> *found) const
 {
     out->clear();
     found->clear();
+    out->reserve(ids.size());
+    found->reserve(ids.size());
     for (int i = 0; i < ids.size(); ++i) {
         const QMap<qint64, LivePoint>::const_iterator it = points.constFind(ids.at(i));
         out->append(it != points.constEnd() ? it.value() : LivePoint());
@@ -163,20 +167,20 @@ void MemoryLiveDataSource::batch(const QMap<qint64, LivePoint> &points, const QL
     }
 }
 
-void MemoryLiveDataSource::analogBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                                       QList<bool> *found) const
+void MemoryLiveDataSource::analogBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                                       QVector<bool> *found) const
 {
     batch(m_analog, ids, out, found);
 }
 
-void MemoryLiveDataSource::digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                                        QList<bool> *found) const
+void MemoryLiveDataSource::digitalBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                                        QVector<bool> *found) const
 {
     batch(m_digital, ids, out, found);
 }
 
-void MemoryLiveDataSource::powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                                      QList<bool> *found) const
+void MemoryLiveDataSource::powerBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                                      QVector<bool> *found) const
 {
     batch(m_power, ids, out, found);
 }
@@ -334,8 +338,8 @@ bool RtdbLiveDataSource::digital(qint64 signalId, LivePoint *out) const
     return true;
 }
 
-void RtdbLiveDataSource::analogBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                                     QList<bool> *found) const
+void RtdbLiveDataSource::analogBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                                     QVector<bool> *found) const
 {
     out->clear();
     found->clear();
@@ -346,6 +350,8 @@ void RtdbLiveDataSource::analogBatch(const QList<qint64> &ids, QList<LivePoint> 
     std::vector<rtdb::AnalogValue> raw;
     std::vector<bool> present;
     rtdb::RtdbMng::instance().readYcBatch(toIds(ids), &raw, &present);
+    out->reserve(ids.size());
+    found->reserve(ids.size());
     for (int i = 0; i < ids.size(); ++i) {
         const bool here = i < static_cast<int>(present.size()) && present[static_cast<size_t>(i)];
         out->append(here ? fromAnalog(raw[static_cast<size_t>(i)]) : LivePoint());
@@ -353,8 +359,8 @@ void RtdbLiveDataSource::analogBatch(const QList<qint64> &ids, QList<LivePoint> 
     }
 }
 
-void RtdbLiveDataSource::digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                                      QList<bool> *found) const
+void RtdbLiveDataSource::digitalBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                                      QVector<bool> *found) const
 {
     out->clear();
     found->clear();
@@ -365,6 +371,8 @@ void RtdbLiveDataSource::digitalBatch(const QList<qint64> &ids, QList<LivePoint>
     std::vector<rtdb::DigitalValue> raw;
     std::vector<bool> present;
     rtdb::RtdbMng::instance().readYxBatch(toIds(ids), &raw, &present);
+    out->reserve(ids.size());
+    found->reserve(ids.size());
     for (int i = 0; i < ids.size(); ++i) {
         const bool here = i < static_cast<int>(present.size()) && present[static_cast<size_t>(i)];
         out->append(here ? fromDigital(raw[static_cast<size_t>(i)]) : LivePoint());
@@ -372,8 +380,8 @@ void RtdbLiveDataSource::digitalBatch(const QList<qint64> &ids, QList<LivePoint>
     }
 }
 
-void RtdbLiveDataSource::powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                                    QList<bool> *found) const
+void RtdbLiveDataSource::powerBatch(const QVector<qint64> &ids, QVector<LivePoint> *out,
+                                    QVector<bool> *found) const
 {
     out->clear();
     found->clear();
@@ -384,6 +392,8 @@ void RtdbLiveDataSource::powerBatch(const QList<qint64> &ids, QList<LivePoint> *
     std::vector<rtdb::PowerValue> raw;
     std::vector<bool> present;
     rtdb::RtdbMng::instance().readPowerBatch(toIds(ids), &raw, &present);
+    out->reserve(ids.size());
+    found->reserve(ids.size());
     for (int i = 0; i < ids.size(); ++i) {
         const bool here = i < static_cast<int>(present.size()) && present[static_cast<size_t>(i)];
         out->append(here ? fromPower(raw[static_cast<size_t>(i)]) : LivePoint());

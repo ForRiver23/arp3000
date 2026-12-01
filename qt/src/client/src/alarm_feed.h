@@ -5,6 +5,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QQueue>
 #include <QString>
 
 namespace arp {
@@ -85,6 +86,7 @@ private:
     QHash<qint64, int> m_signalTypes;
     arp::realtime::LiveDataSource *m_ackSource;
     bool m_catalogLoaded;
+    bool m_initialPolled;
     QHash<qint64, QString> m_siteNames;
     QHash<qint64, QString> m_bayNames;
     QHash<qint64, qint64> m_siteByBay;
@@ -101,6 +103,7 @@ private:
     qint64 m_lastExecTicket;
     qint64 m_lastHistTicket;
     QHash<qint64, CosRef> m_cos;
+    QQueue<qint64> m_cosOrder;
 };
 
 } // namespace client

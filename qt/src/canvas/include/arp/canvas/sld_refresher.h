@@ -15,6 +15,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QVector>
 
 #include <functional>
 
@@ -96,8 +97,8 @@ private:
 
     arp::realtime::LiveDataSource *m_source;
     QList<ElementBinding> m_bindings;
-    QList<qint64> m_digitalIds;
-    QList<qint64> m_analogIds;
+    QVector<qint64> m_digitalIds;
+    QVector<qint64> m_analogIds;
     QHash<qint64, arp::realtime::LivePoint> m_digital;
     QHash<qint64, bool> m_digitalFound;
     QHash<qint64, arp::realtime::LivePoint> m_analog;
