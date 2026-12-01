@@ -118,6 +118,7 @@ private:
     void openStorage();
     void openLinkEquip();
     void openControlState();
+    void openModbusRules();
     QWidget *buildEquipTab();
     void refreshEquipList();
     void editEquip(const QString &equipId);
@@ -145,6 +146,7 @@ private:
     QAction *m_storageAction;
     QAction *m_linkAction;
     QAction *m_stateAction;
+    QAction *m_modbusAction;
 };
 
 }  // namespace studio

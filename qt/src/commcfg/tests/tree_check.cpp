@@ -464,6 +464,38 @@ void checkDoubleNet(StudioStore *s) {
     first.insert(QStringLiteral("IPB"), QStringLiteral("198.51.100.21"));
     CHECK(s->updateCells(units, u1, first, &error));
     CHECK(doubleNetIssues(s, errorLevel).isEmpty());
+
+    // 核对 COMM.MODBUS_MODEL：非法保留参数报错定位到装置，合法全类型规则零报错。
+    first.clear();
+    first.insert(QStringLiteral("RESINFO"), QStringLiteral("YTB=06,3104,A|0:4,1,0,FF"));
+    CHECK(s->updateCells(units, u1, first, &error));
+    {
+        bool foundModbusIssue = false;
+        const QVector<arp::studio::ValidationIssue> all = arp::commcfg::validateCommConfig(s);
+        for (int i = 0; i < all.size(); ++i) {
+            if (all.at(i).ruleId == QLatin1String("COMM.MODBUS_MODEL") &&
+                all.at(i).pageKey == QStringLiteral("db.unit:1")) {
+                foundModbusIssue = true;
+            }
+        }
+        CHECK(foundModbusIssue);
+    }
+    first.clear();
+    first.insert(
+        QStringLiteral("RESINFO"),
+        QStringLiteral("YC=03,0000,80,1,2,3,0,00020028;YKB=06,3104,4|3,1,00050002;"
+                       "YT=10,3200,4,1,3,1;YTB=06,3104,A|8:4,2,0,A;校时=4000,6,YMDhms"));
+    CHECK(s->updateCells(units, u1, first, &error));
+    {
+        bool foundModbusIssue = false;
+        const QVector<arp::studio::ValidationIssue> all = arp::commcfg::validateCommConfig(s);
+        for (int i = 0; i < all.size(); ++i) {
+            if (all.at(i).ruleId == QLatin1String("COMM.MODBUS_MODEL")) {
+                foundModbusIssue = true;
+            }
+        }
+        CHECK(!foundModbusIssue);
+    }
 }
 
 }  // namespace

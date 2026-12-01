@@ -13,10 +13,14 @@ namespace front {
 // 先库后 ini，所以 ini 的同名键优先。取值不认识时按缺省，不报错。
 void applyIec104Keys(const QHash<QString, QString>& keys, Iec104Options* options);
 
-// Modbus 端口的应答超时与重发次数键：RESPONSETIMEOUT（毫秒，大于 0 才认）、RETRYCOUNT（重发次数，
-// 不小于 0 才认，0 表示不重发）。只对 Modbus 端口生效，keys 里有的才覆盖 config->timeout。
-// 与 applyIec104Keys 一样先库（RESINFO）后 ini（用户 2026-11-23「修modebus」）。
+// Modbus 端口的应答超时、重发次数、默认解析类型、字节序、帧间隔与对时周期键：
+// RESPONSETIMEOUT、RETRYCOUNT、MODBUSDIFC、MODBUSAIFC、MODBUSAITYPE、MODBUSWORDSWAP、
+// MODBUSBYTEORDER、MODBUSBLOCKREAD、FRAMEINTV、CSPERIOD。只对 Modbus 端口生效。
 void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* config);
+
+// 将一台装置（unitId 为 0 时匹配未关联装置的绑定）的 ModbusUnitModel 规则绑定到端口配置的控制列表与装置列表。
+void bindModbusUnitModel(qint64 unitId, int slaveAddress, const protocol::ModbusUnitModel& model,
+                         PortConfig* config);
 
 // IEC 61850 扩展键（ARCBNO、BRCBNO、ENTRYIDDIR、KEEPALIVEMS、REQUESTTIMEOUTMS、RCBSILENTMS）：
 // 先模板/装置/端口 RESINFO 后本机 front.ini，后覆盖前。

@@ -27,7 +27,12 @@ ModbusTcpPortChannel::ModbusTcpPortChannel(const PortConfig& config, RtdbSink* s
     , m_modbusDriver(nullptr)
     , m_pollTimer()
     , m_controlTimer()
+    , m_chainTimer()
     , m_blocks()
+    , m_timeSyncUnits()
+    , m_pendingTimeSync()
+    , m_timeSyncInFlight(false)
+    , m_lastTimeSyncMs(0)
     , m_distinctSlaveCount(0)
     , m_failedSlaves()
     , m_nextBlock(0)
@@ -40,7 +45,15 @@ ModbusTcpPortChannel::ModbusTcpPortChannel(const PortConfig& config, RtdbSink* s
     connect(&m_pollTimer, SIGNAL(timeout()), this, SLOT(onPollTimer()));
     m_controlTimer.setInterval(kControlTickMs);
     connect(&m_controlTimer, SIGNAL(timeout()), this, SLOT(onControlTimer()));
+    m_chainTimer.setSingleShot(true);
+    connect(&m_chainTimer, SIGNAL(timeout()), this, SLOT(pollNextBlock()));
     m_blocks = buildModbusReadBlocks(portConfig());
+    for (int i = 0; i < portConfig().modbusUnits.size(); ++i) {
+        const ModbusUnitRuntime& mu = portConfig().modbusUnits.at(i);
+        if (mu.model.timeSync.enabled) {
+            m_timeSyncUnits.append(mu);
+        }
+    }
     QSet<int> slaves;
     for (int i = 0; i < m_blocks.size(); ++i) {
         slaves.insert(static_cast<int>(m_blocks.at(i).slaveAddress));
@@ -89,6 +102,8 @@ bool ModbusTcpPortChannel::buildSession()
     m_controlTimer.start();
     // 跨会话重建保留 m_blocks 与轮询游标 m_nextBlock，防止单台从站异常导致后续从站永久饿死。
     m_roundRemaining = 0;
+    m_pendingTimeSync.clear();
+    m_timeSyncInFlight = false;
     m_failedSlaves.clear();
     m_activeBlockIndex = -1;
     m_activeBlock = ModbusReadBlock();
@@ -111,7 +126,7 @@ bool ModbusTcpPortChannel::handleLinkTimeout()
         invalidateDevicePoints(slave, QStringLiteral("装置无应答"));
         m_modbus->clearSlaveTimeout();
         if (m_roundRemaining > 0) {
-            QTimer::singleShot(0, this, SLOT(pollNextBlock()));
+            scheduleNextPoll();
         }
         return true;
     }
@@ -119,7 +134,7 @@ bool ModbusTcpPortChannel::handleLinkTimeout()
     m_failedSlaves.clear();
     if (m_modbusDriver->failoverOnBusTimeout()) {
         if (m_roundRemaining > 0) {
-            QTimer::singleShot(0, this, SLOT(pollNextBlock()));
+            scheduleNextPoll();
         }
         return true;
     }
@@ -130,9 +145,67 @@ void ModbusTcpPortChannel::destroySession()
 {
     m_pollTimer.stop();
     m_controlTimer.stop();
+    m_chainTimer.stop();
     delete m_modbus;
     m_modbus = nullptr;
     m_modbusDriver = nullptr;
+}
+
+void ModbusTcpPortChannel::scheduleNextPoll()
+{
+    const int frameIntv = portConfig().modbusFrameIntervalMs;
+    if (frameIntv > 0) {
+        m_chainTimer.start(frameIntv);
+    } else {
+        QTimer::singleShot(0, this, SLOT(pollNextBlock()));
+    }
+}
+
+void ModbusTcpPortChannel::enqueueTimeSyncIfDue()
+{
+    if (m_timeSyncUnits.isEmpty() || m_modbus == nullptr
+        || m_modbus->linkState() != protocol::LinkStateUp) {
+        return;
+    }
+    const int periodMs = effectiveModbusCsPeriodMs(portConfig());
+    if (periodMs <= 0) {
+        return;
+    }
+    const qint64 nowMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    if (m_lastTimeSyncMs != 0 && nowMs - m_lastTimeSyncMs < periodMs) {
+        return;
+    }
+    m_lastTimeSyncMs = nowMs;
+    for (int i = 0; i < m_timeSyncUnits.size(); ++i) {
+        if (!m_pendingTimeSync.contains(i)) {
+            m_pendingTimeSync.append(i);
+        }
+    }
+}
+
+bool ModbusTcpPortChannel::trySendTimeSync()
+{
+    if (m_pendingTimeSync.isEmpty() || m_timeSyncInFlight || m_modbusDriver == nullptr
+        || m_modbus == nullptr || m_modbus->hasOutstanding()) {
+        return false;
+    }
+    const int unitIdx = m_pendingTimeSync.takeFirst();
+    if (unitIdx < 0 || unitIdx >= m_timeSyncUnits.size()) {
+        return false;
+    }
+    const ModbusUnitRuntime& mu = m_timeSyncUnits.at(unitIdx);
+    const quint8 slave =
+        static_cast<quint8>(mu.slaveAddress >= 0 ? mu.slaveAddress : portConfig().slaveAddress);
+    protocol::ModbusRequest req;
+    if (!buildModbusTimeSyncRequest(slave, mu.model.timeSync, QDateTime::currentDateTime(), true,
+                                    &req)) {
+        return false;
+    }
+    if (m_modbusDriver->sendRequest(req)) {
+        m_timeSyncInFlight = true;
+        return true;
+    }
+    return false;
 }
 
 void ModbusTcpPortChannel::trySendControl()
@@ -146,7 +219,7 @@ void ModbusTcpPortChannel::trySendControl()
     if (m_modbus->hasOutstanding()) {
         return;
     }
-    if (!m_modbusDriver->sendRequest(m_pending.request)) {
+    if (!m_modbusDriver->sendRequest(m_pending.plan.request)) {
         finishControl(arp::scada::control_result::Rejected);
         return;
     }
@@ -155,11 +228,12 @@ void ModbusTcpPortChannel::trySendControl()
 
 void ModbusTcpPortChannel::onPollTimer()
 {
-    if (m_modbusDriver == nullptr || m_blocks.isEmpty()) {
+    if (m_modbusDriver == nullptr || (m_blocks.isEmpty() && m_timeSyncUnits.isEmpty())) {
         return;
     }
+    enqueueTimeSyncIfDue();
     // 每个 POLLINGINTV 周期开启新一轮全块扫描；若上一轮尚未扫完，则维持剩余块数继续推进。
-    if (m_roundRemaining <= 0) {
+    if (m_roundRemaining <= 0 && !m_blocks.isEmpty()) {
         m_roundRemaining = m_blocks.size();
     }
     pollNextBlock();
@@ -167,8 +241,7 @@ void ModbusTcpPortChannel::onPollTimer()
 
 void ModbusTcpPortChannel::pollNextBlock()
 {
-    if (m_modbusDriver == nullptr || m_blocks.isEmpty() || m_modbus == nullptr
-        || m_modbus->hasOutstanding()) {
+    if (m_modbusDriver == nullptr || m_modbus == nullptr || m_modbus->hasOutstanding()) {
         return;
     }
     // 排队的写命令优先发出，避免高频率轮询抢占遥控/遥调。
@@ -180,28 +253,19 @@ void ModbusTcpPortChannel::pollNextBlock()
         && !m_modbusDriver->sideOpen(protocol::NetSideB)) {
         return;
     }
-    if (m_roundRemaining <= 0) {
+    if (trySendTimeSync()) {
+        return;
+    }
+    if (m_blocks.isEmpty() || m_roundRemaining <= 0) {
         return;
     }
     const int blkIdx = m_nextBlock % m_blocks.size();
     ++m_nextBlock;
     --m_roundRemaining;
     const ModbusReadBlock& blk = m_blocks.at(blkIdx);
-    const PointBinding& first = blk.points.at(0);
 
     protocol::ModbusRequest request;
-    protocol::ModbusPoint pt;
-    if (blk.role == protocol::RoleDigital) {
-        pt = protocol::ModbusRtuSession::digitalPoint(blk.startChannel, first.signalId);
-    } else if (blk.role == protocol::RolePower) {
-        pt = protocol::ModbusRtuSession::powerPoint(blk.startChannel, first.signalId);
-    } else {
-        pt = protocol::ModbusRtuSession::analogPoint(blk.startChannel, first.signalId);
-    }
-    const protocol::SessionError bound = protocol::ModbusTcpSession::bindRead(
-        pt, static_cast<protocol::ModbusFunction>(blk.function), blk.slaveAddress, blk.quantity,
-        &request);
-    if (bound == protocol::SessionOk && m_modbusDriver->sendRequest(request)) {
+    if (buildModbusBlockRequest(blk, true, &request) && m_modbusDriver->sendRequest(request)) {
         m_activeBlockIndex = blkIdx;
         m_activeBlock = blk;
     }
@@ -213,59 +277,22 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
     if (m_modbusDriver == nullptr) {
         return false;
     }
-    const bool writeCoil = command.CONTROLTYPE == arp::scada::control_type::ModbusCoil;
-    const bool writeRegister = command.CONTROLTYPE == arp::scada::control_type::ModbusRegister;
-    if (!writeCoil && !writeRegister) {
+    ModbusControlPlan plan;
+    bool immediateSuccess = false;
+    if (!prepareModbusControl(binding, command, true, &plan, &immediateSuccess)) {
         return false;
     }
-    const qint64 ctrlSignalId = command.CTRLSIGNALID;
-    const int controlStep = static_cast<int>(command.controlStep);
-    if (controlStep != arp::scada::control_phase::Executing
-        && controlStep != arp::scada::control_phase::Idle) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
+    if (immediateSuccess) {
+        reportControl(plan.ctrlSignalId, plan.controlStep, arp::scada::control_result::Success);
         return true;
     }
-    if (m_pending.active) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-        return true;
-    }
-
-    const int unitAddr =
-        binding.deviceAddress >= 0 ? binding.deviceAddress : portConfig().slaveAddress;
-    const quint8 slave = static_cast<quint8>(unitAddr);
-    const int targetPointId = binding.pointIdForOper(command.OPERTYPE);
-    protocol::ModbusRequest request;
-    protocol::SessionError bound = protocol::SessionRejected;
-    if (writeCoil) {
-        QVector<quint8> coils;
-        coils.append(command.OPERTYPE == arp::scada::oper_type::Close ? 1 : 0);
-        bound = protocol::ModbusTcpSession::bindWriteCoils(
-            protocol::ModbusRtuSession::controlPoint(targetPointId, 0, ctrlSignalId),
-            protocol::ModbusWriteSingleCoil, slave, coils, &request);
-    } else {
-        const double value = command.SETTINGVALUE;
-        if (!std::isfinite(value) || value < -32768.0 || value > 65535.0) {
-            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-            return true;
-        }
-        const quint16 raw = value < 0.0
-                                ? static_cast<quint16>(static_cast<qint16>(qRound(value)))
-                                : static_cast<quint16>(qRound(value));
-        QVector<quint16> registers;
-        registers.append(raw);
-        bound = protocol::ModbusTcpSession::bindWriteRegisters(
-            protocol::ModbusRtuSession::setpointPoint(targetPointId, 0, ctrlSignalId),
-            protocol::ModbusWriteSingleRegister, slave, registers, &request);
-    }
-    if (bound != protocol::SessionOk) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
+    if (m_pending.active || plan.stage == ModbusControlPlan::StageNone) {
+        reportControl(plan.ctrlSignalId, plan.controlStep, arp::scada::control_result::Rejected);
         return true;
     }
     m_pending.active = true;
     m_pending.sent = false;
-    m_pending.request = request;
-    m_pending.ctrlSignalId = ctrlSignalId;
-    m_pending.controlStep = controlStep;
+    m_pending.plan = plan;
     m_pending.deadlineMs =
         static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) + portConfig().controlTimeoutMs;
     trySendControl();
@@ -290,20 +317,40 @@ void ModbusTcpPortChannel::onControlTimer()
 
 void ModbusTcpPortChannel::finishControl(int result)
 {
-    m_pending.active = false;
-    m_pending.sent = false;
-    reportControl(m_pending.ctrlSignalId, m_pending.controlStep, result);
+    const qint64 ctrlId = m_pending.plan.ctrlSignalId;
+    const int step = m_pending.plan.controlStep;
+    m_pending = PendingControl();
+    reportControl(ctrlId, step, result);
 }
 
 void ModbusTcpPortChannel::onMessage(const protocol::ModbusMessage& message)
 {
     // 当前在途轮询应答收完后立即发出排队的写命令。
     QTimer::singleShot(0, this, SLOT(trySendControl()));
-    const bool isControl = message.role == protocol::RoleCommand || message.role == protocol::RoleSetpoint;
+    const bool isControl =
+        message.role == protocol::RoleCommand || message.role == protocol::RoleSetpoint;
     if (isControl) {
-        if (m_pending.active && message.signalId == m_pending.ctrlSignalId) {
+        if (message.signalId == kModbusTimeSyncSignalId) {
+            m_timeSyncInFlight = false;
+            if ((m_roundRemaining > 0 || !m_pendingTimeSync.isEmpty())
+                && !(m_pending.active && !m_pending.sent)) {
+                scheduleNextPoll();
+            }
+            return;
+        }
+        if (m_pending.active && message.signalId == m_pending.plan.ctrlSignalId) {
+            if (m_pending.plan.stage == ModbusControlPlan::StageRmwRead) {
+                if (!completeModbusRmwPlan(message, true, &m_pending.plan)) {
+                    finishControl(arp::scada::control_result::Rejected);
+                    return;
+                }
+                m_pending.sent = false;
+                trySendControl();
+                return;
+            }
             const bool ok = message.error == protocol::SessionOk && !message.exception;
-            finishControl(ok ? arp::scada::control_result::Success : arp::scada::control_result::Rejected);
+            finishControl(ok ? arp::scada::control_result::Success
+                             : arp::scada::control_result::Rejected);
         }
         return;
     }
@@ -326,9 +373,12 @@ void ModbusTcpPortChannel::onMessage(const protocol::ModbusMessage& message)
             m_roundRemaining += singles.size();
         }
     }
-    if (m_roundRemaining > 0 && !(m_pending.active && !m_pending.sent)) {
-        // 本轮内收到应答立即链式发下一块，消除多块/多装置下每块死等一个 POLLINGINTV 的退化。
-        QTimer::singleShot(0, this, SLOT(pollNextBlock()));
+    if (m_roundRemaining <= 0) {
+        enqueueTimeSyncIfDue();
+    }
+    if ((m_roundRemaining > 0 || !m_pendingTimeSync.isEmpty())
+        && !(m_pending.active && !m_pending.sent)) {
+        scheduleNextPoll();
     }
 }
 

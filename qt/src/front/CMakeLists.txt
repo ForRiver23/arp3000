@@ -516,6 +516,28 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     arp_target_defaults(arp_front_iec61850_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_iec61850 COMMAND arp_front_iec61850_check)
     set_tests_properties(front_iec61850 PROPERTIES TIMEOUT 60)
+
+    # Modbus 保留参数全类型（11种YC/YM、5种YX、4种字节序、帧分解、YK/YKB/YT/YTB RMW 与校时）端到端自检。
+    add_executable(arp_front_modbus_model_check tests/modbus_model_e2e_check.cpp)
+    target_link_libraries(arp_front_modbus_model_check
+        PRIVATE
+            arp_front_io
+            arp_config
+            arp_db
+            arp_rtdb
+            arp_core
+    )
+    add_dependencies(arp_front_modbus_model_check arp_db_sqlite)
+    target_compile_definitions(arp_front_modbus_model_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+            ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
+            ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
+    )
+    arp_target_defaults(arp_front_modbus_model_check EXTRA_WARNINGS -Werror)
+    add_test(NAME front_modbus_model COMMAND arp_front_modbus_model_check)
+    set_tests_properties(front_modbus_model PROPERTIES TIMEOUT 60)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。

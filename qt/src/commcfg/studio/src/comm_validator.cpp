@@ -1,6 +1,7 @@
 #include "arp/commcfg/comm_validator.h"
 
 #include "arp/commcfg/comm_tree_editor.h"
+#include "arp/protocol/modbus_model.h"
 #include "arp/studio/param_spec.h"
 #include "arp/studio/schema.h"
 #include "arp/studio/studio_store.h"
@@ -848,6 +849,53 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
                           .arg(cfgYxDp)
                           .arg(actYxDp),
                       QStringLiteral("comm.dd:") + ddId, QStringLiteral("CFGDIAODU#NUMYC_A"));
+        }
+    }
+
+    // ---------------- 8. Modbus 保留参数规则语法校验（COMM.MODBUS_MODEL） ----------------
+    {
+        const QString mTable = QStringLiteral("CFGUNITMODEL");
+        for (int r = 0; r < store->rowCount(mTable); ++r) {
+            const QString modelId = store->primaryKeyOf(mTable, r);
+            const QString modelName =
+                store->cell(mTable, r, QStringLiteral("UNITMODELNAME")).trimmed();
+            const QStringList rules = arp::protocol::extractCombinedModbusRuleLines(
+                store->cell(mTable, r, QStringLiteral("RES")),
+                store->cell(mTable, r, QStringLiteral("RESINFO")));
+            if (rules.isEmpty()) {
+                continue;
+            }
+            arp::protocol::ModbusUnitModel parsed;
+            QString parseErr;
+            if (!arp::protocol::parseModbusModelText(rules.join(QLatin1Char(';')), &parsed, true,
+                                                     nullptr, &parseErr)) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.MODBUS_MODEL",
+                          trCommVal("装置模板「%1」（%2）的 Modbus 保留参数错误：%3")
+                              .arg(modelName, modelId, parseErr),
+                          QStringLiteral("db.model:") + modelId,
+                          QStringLiteral("CFGUNITMODEL#RES"));
+            }
+        }
+        const QString uTable = QStringLiteral("RTUNITINFO");
+        for (int r = 0; r < store->rowCount(uTable); ++r) {
+            const QString unitId = store->primaryKeyOf(uTable, r);
+            const QString unitName = store->cell(uTable, r, QStringLiteral("UNITNAME")).trimmed();
+            const QStringList rules = arp::protocol::extractCombinedModbusRuleLines(
+                store->cell(uTable, r, QStringLiteral("RESINFO")),
+                store->cell(uTable, r, QStringLiteral("RES")));
+            if (rules.isEmpty()) {
+                continue;
+            }
+            arp::protocol::ModbusUnitModel parsed;
+            QString parseErr;
+            if (!arp::protocol::parseModbusModelText(rules.join(QLatin1Char(';')), &parsed, true,
+                                                     nullptr, &parseErr)) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.MODBUS_MODEL",
+                          trCommVal("装置「%1」（%2）的 Modbus 保留参数错误：%3")
+                              .arg(unitName, unitId, parseErr),
+                          QStringLiteral("db.unit:") + unitId,
+                          QStringLiteral("RTUNITINFO#RESINFO"));
+            }
         }
     }
 

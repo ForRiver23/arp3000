@@ -7,6 +7,7 @@
 
 #include "arp/protocol/dual_net.h"
 #include "arp/protocol/iec61850_session.h"
+#include "arp/protocol/modbus_model.h"
 #include "arp/protocol/port_link.h"
 #include "arp/protocol/types.h"
 #include "arp/proto_debug/frame_fields.h"
@@ -28,15 +29,56 @@ enum class PortKind { Unsupported, Iec104, ModbusTcp, ModbusRtu, Iec103, Can, Ie
 enum class AnalogForm { ShortFloat, Normalized, Scaled };
 
 // Modbus 模拟量/累计量寄存器的解码数据类型。Default 表示沿用端口级的 modbusAnalogType（缺省 Uint16）。
-enum class ModbusDataType { Default = 0, Uint16 = 1, Int16 = 2, Uint32 = 3, Int32 = 4, Float32 = 5 };
+enum class ModbusDataType {
+    Default = 0,
+    Uint16 = 1,
+    Int16 = 2,
+    Uint32 = 3,
+    Int32 = 4,
+    Float32 = 5,
+    Mixed16 = 6,
+    Mixed32 = 7,
+    Double64 = 8,
+    Bcd16 = 9,
+    Uint64 = 10
+};
 
 inline int modbusRegisterWidth(ModbusDataType type)
 {
+    if (type == ModbusDataType::Double64 || type == ModbusDataType::Uint64) {
+        return 4;
+    }
     if (type == ModbusDataType::Uint32 || type == ModbusDataType::Int32
-        || type == ModbusDataType::Float32) {
+        || type == ModbusDataType::Float32 || type == ModbusDataType::Mixed32) {
         return 2;
     }
     return 1;
+}
+
+inline protocol::ModbusYcType toModbusYcType(ModbusDataType type)
+{
+    switch (type) {
+    case ModbusDataType::Int16:
+        return protocol::ModbusYcType::Int16;
+    case ModbusDataType::Uint32:
+        return protocol::ModbusYcType::Uint32;
+    case ModbusDataType::Int32:
+        return protocol::ModbusYcType::Int32;
+    case ModbusDataType::Float32:
+        return protocol::ModbusYcType::Float32;
+    case ModbusDataType::Mixed16:
+        return protocol::ModbusYcType::Mixed16;
+    case ModbusDataType::Mixed32:
+        return protocol::ModbusYcType::Mixed32;
+    case ModbusDataType::Double64:
+        return protocol::ModbusYcType::Double64;
+    case ModbusDataType::Bcd16:
+        return protocol::ModbusYcType::Bcd16;
+    case ModbusDataType::Uint64:
+        return protocol::ModbusYcType::Uint64;
+    default:
+        return protocol::ModbusYcType::Uint16;
+    }
 }
 
 // 一个点的绑定：规约里的点号到实时库的信号号。
@@ -44,6 +86,8 @@ struct PointBinding {
     protocol::PointRole role;  // RoleDigital 为遥信，RoleAnalog 为遥测
     int pointId;               // IEC 104 为信息体地址 POINTID；Modbus 为通道号 SEQINNODE
     qint64 signalId;           // 遥信为 YXSIGNALID，遥测为 YCSIGNALID
+    qint64 unitId;             // 所属装置 RTUNITINFO.UNITID（0 表示未关联装置）
+    int unitPointNo;           // 装置内 1 基点号 POINTID（用于匹配 Modbus 保留参数规则中的装置内序号）
     // 所属装置通讯地址（RTUNITINFO.COMMADDR）。小于 0 表示沿用端口级的 slaveAddress / commonAddress。
     int deviceAddress;
     bool soeTransfer;  // 遥信是否转发 SOE（转发表 YXSOETRANSFER 为真），只对遥信有效
@@ -52,10 +96,12 @@ struct PointBinding {
     double fullScale;    // 归一化的满度值（工程量）：满度值对应满码值；不大于 0 表示没有配置
     double scaleFactor;  // 标度化的系数：上送值 = 工程值 × 系数
     double ycDeadband;   // 遥测越死区上送阈值（CFGDIAODUSIG.YCRANGE，工程量）；不大于 0 表示不抑制
-    // 以下三项只对 Modbus 采集有效：0 / Default / -1 均表示沿用端口级缺省设置。
+    // 以下五项只对 Modbus 采集有效：0 / Default / -1 均表示沿用端口级缺省设置。
     int modbusFunction;
     ModbusDataType modbusDataType;
-    int modbusWordSwap;  // -1 沿用端口级，0 高字在前（AB CD），1 低字在前（CD AB）
+    int modbusWordSwap;   // -1 沿用端口级，0 高字在前（AB CD），1 低字在前（CD AB）
+    int modbusByteOrder;  // -1 沿用端口级，0..3 对应 protocol::ModbusByteOrder
+    quint32 modbusSignParam;
     // 遥测/遥脉工程量换算系数（来自 RTANALOG / RTPOWER 的 SCALE、SCOPE、TIMESPARA、ADDPARA、PTORCT）。
     // 全为 0 时按原值入库（与 scada::engineerFromRaw 口径一致）。
     double analogScale;
@@ -68,6 +114,8 @@ struct PointBinding {
         : role(protocol::RoleNone),
           pointId(0),
           signalId(0),
+          unitId(0),
+          unitPointNo(0),
           deviceAddress(-1),
           soeTransfer(false),
           analogForm(AnalogForm::ShortFloat),
@@ -77,6 +125,8 @@ struct PointBinding {
           modbusFunction(0),
           modbusDataType(ModbusDataType::Default),
           modbusWordSwap(-1),
+          modbusByteOrder(-1),
+          modbusSignParam(0),
           analogScale(0.0),
           analogScope(0.0),
           analogTimesPara(0.0),
@@ -191,6 +241,15 @@ inline protocol::TimeoutConfig modbusTimeoutConfig(PortKind kind, int baud)
     return timeout;
 }
 
+// Modbus 下行控制/遥调编码方式：Legacy 沿用点号直接写 FC05/FC06；其余对应装置保留参数 YK/YKB/YT/YTB。
+enum class ModbusControlKind {
+    Legacy = 0,
+    Yk = 1,
+    Ykb = 2,
+    Yt = 3,
+    Ytb = 4
+};
+
 // 一个遥控的绑定：遥控信号号（RTCONTROL.CTRLSIGNALID）到本端口的点号。
 // pointId 为合闸/缺省点号；tripPointId、stopPointId 小于 0 表示与 pointId 相同；
 // deviceAddress 小于 0 表示沿用端口级的 slaveAddress / commonAddress。
@@ -200,9 +259,39 @@ struct ControlBinding {
     int tripPointId;
     int stopPointId;
     int deviceAddress;
+    qint64 unitId;
+    int unitPointNo;
+    int controlType;
+    double analogScale;
+    double analogScope;
+    double analogTimesPara;
+    double analogAddPara;
+    double analogPtOrCt;
+    ModbusControlKind modbusKind;
+    protocol::ModbusYkRule ykRule;
+    protocol::ModbusYkbRule ykbRule;
+    protocol::ModbusYtRule ytRule;
+    protocol::ModbusYtbRule ytbRule;
 
     ControlBinding()
-        : ctrlSignalId(0), pointId(0), tripPointId(-1), stopPointId(-1), deviceAddress(-1)
+        : ctrlSignalId(0),
+          pointId(0),
+          tripPointId(-1),
+          stopPointId(-1),
+          deviceAddress(-1),
+          unitId(0),
+          unitPointNo(0),
+          controlType(0),
+          analogScale(0.0),
+          analogScope(0.0),
+          analogTimesPara(0.0),
+          analogAddPara(0.0),
+          analogPtOrCt(0.0),
+          modbusKind(ModbusControlKind::Legacy),
+          ykRule(),
+          ykbRule(),
+          ytRule(),
+          ytbRule()
     {
     }
 
@@ -217,6 +306,32 @@ struct ControlBinding {
         }
         return pointId;
     }
+};
+
+// 遥调反工程量换算（与 applyPointEngineering 严格互逆）：有关联遥测系数时将工程设定值换回装置码值。
+inline double reverseControlEngineering(const ControlBinding& cb, double eng)
+{
+    double value = eng;
+    if (cb.analogPtOrCt != 0.0) {
+        value /= cb.analogPtOrCt;
+    }
+    value -= cb.analogAddPara;
+    if (cb.analogTimesPara != 0.0) {
+        value /= cb.analogTimesPara;
+    }
+    if (cb.analogScale != 0.0 && cb.analogScope != 0.0) {
+        value = value * cb.analogScope / cb.analogScale;
+    }
+    return value;
+}
+
+// 一台 Modbus 装置（来自 CFGUNITMODEL / RTUNITINFO 保留参数）的运行期规则绑定。
+struct ModbusUnitRuntime {
+    qint64 unitId;
+    int slaveAddress;
+    protocol::ModbusUnitModel model;
+
+    ModbusUnitRuntime() : unitId(0), slaveAddress(1), model() {}
 };
 
 // IEC 61850 变量关联（VARASSOCTABLE61850）：APPDATATYPE 1=遥测(RTANALOG)、2=遥信(RTDIGITAL)、3=遥脉(RTPOWER)。
@@ -334,12 +449,16 @@ struct PortConfig {
     // 对上转发：通道名称，优先取 CFGHOST.HOSTPORTDESCRIPTION，为空时取挂接端口 CFGCOMMPORT.PORTNAME。
     // 调度遥控的操作人写成「调度：名字」。
     QString channelName;
-    // Modbus 端口级读取参数（RESINFO 或本机 ini 覆盖）：功能码、默认数据类型、字序与连续块读开关。
+    // Modbus 端口级读取参数（RESINFO 或本机 ini 覆盖）：功能码、默认数据类型、字节序、帧间隔与连续块读开关。
     int modbusDigitalFunction;   // 0 表示默认 FC02（离散输入），可配 1（FC01 线圈）或 2（FC02）
     int modbusAnalogFunction;    // 0 表示默认 FC03（保持寄存器），可配 3（FC03）或 4（FC04 输入寄存器）
     ModbusDataType modbusAnalogType;
-    bool modbusWordSwap;         // 32 位类型是否低字在前（CD AB）
+    bool modbusWordSwap;         // 兼容旧配置：32 位类型是否低字在前（CD AB）
+    protocol::ModbusByteOrder modbusByteOrder;  // 0=ABCD, 1=DCBA, 2=BADC, 3=CDAB
     bool modbusBlockRead;        // 是否将连续点合并为多寄存器/多线圈块读，缺省开启
+    int modbusFrameIntervalMs;   // 帧间额外等待毫秒（键 FRAMEINTV / MODBUSFRAMEINTV，0 表示按规约最小静默）
+    int modbusCsPeriodSec;       // Modbus 校时周期（秒，键 CSPERIOD；-1 表示装置配了校时规则时默认 300 秒，0 表示禁用）
+    QVector<ModbusUnitRuntime> modbusUnits;  // 挂接装置的保留参数模型列表
 
     PortConfig()
         : nodeAbFlag(-1),
@@ -361,7 +480,11 @@ struct PortConfig {
           modbusAnalogFunction(0),
           modbusAnalogType(ModbusDataType::Uint16),
           modbusWordSwap(false),
-          modbusBlockRead(true)
+          modbusByteOrder(protocol::ModbusByteOrder::Normal),
+          modbusBlockRead(true),
+          modbusFrameIntervalMs(0),
+          modbusCsPeriodSec(-1),
+          modbusUnits()
     {
     }
 };
@@ -386,6 +509,7 @@ inline PointBinding pointBindingOf(protocol::PointRole role, PortKind kind, qint
 {
     PointBinding point;
     point.role = role;
+    point.unitPointNo = static_cast<int>(pointId);
     if (kind == PortKind::Iec104) {
         point.pointId = static_cast<int>(pointId);
     } else if (kind == PortKind::Iec103) {

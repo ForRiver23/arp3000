@@ -1,5 +1,6 @@
 #include "database_pages.h"
 
+#include "arp/studio/modbus_rule_editor.h"
 #include "arp/studio/param_form.h"
 #include "arp/studio/param_spec.h"
 #include "arp/studio/record_buffer.h"
@@ -107,6 +108,7 @@ public:
     UnitModelPage(const QString &pageKey, StudioContext *context, QWidget *parent)
         : RecordPage(pageKey, QString(), moduleName(), context, parent),
           m_modelId(keyOf(pageKey)),
+          m_modbusRules(nullptr),
           m_bar(new arp::ui::ToolBar(StudioUi::tr("模板"), QStringLiteral("toolbar.unitModel"), this)),
           m_replace(nullptr) {
         setPageTitle(StudioUi::tr("模板 %1").arg(
@@ -157,6 +159,9 @@ public:
         if (m_replace != nullptr) {
             m_replace->setEnabled(editable);
         }
+        if (m_modbusRules != nullptr) {
+            m_modbusRules->setEditable(editable);
+        }
     }
 
     QString statusHint() const override {
@@ -176,10 +181,12 @@ private:
                       QStringLiteral("UNITMODELNAME"));
     }
 
-    /* 谐波系数、保留参数两页：只读的小表，随模板参数里的值（含还没保存的）刷新。 */
+    /* 谐波系数、保留参数两页：保留参数页上方展示 RES1..RES5 整数预留字，下方提供可编辑的 Modbus 保留参数规则表
+     * （双向同步 CFGUNITMODEL 的 RES 800B + RESINFO 480B）。 */
     void addParamTabs() {
         const char *const names[] = {"harmonic", "reserve"};
         const QString titles[] = {StudioUi::tr("谐波系数"), StudioUi::tr("保留参数")};
+        RecordBuffer *buffer = forms().first()->buffer();
         for (int i = 0; i < 2; ++i) {
             QWidget *page = new QWidget(this);
             QTableView *view = new arp::ui::DataTable(page);
@@ -189,12 +196,30 @@ private:
             QVBoxLayout *layout = new QVBoxLayout(page);
             const int gap = arp::ui::Metrics::gap();
             layout->setContentsMargins(gap, gap, gap, gap);
-            layout->addWidget(view);
+            layout->setSpacing(gap * 2);
+            if (i == 1) {
+                view->setMaximumHeight(fontMetrics().height() * 8);
+                layout->addWidget(view);
+                QGroupBox *modbusBox = new QGroupBox(
+                    StudioUi::tr("Modbus 规约解析与控制保留参数（CFGUNITMODEL.RES / RESINFO）"),
+                    page);
+                QVBoxLayout *boxLayout = new QVBoxLayout(modbusBox);
+                boxLayout->setSpacing(gap);
+                m_modbusRules = new ModbusRulesWidget(
+                    QStringLiteral("grid.modelParams.modbusRules"), modbusBox);
+                m_modbusRules->setObjectName(QStringLiteral("widget.modelParams.modbusRules"));
+                m_modbusRules->bindRecordBuffer(buffer, undoStack(), QStringLiteral("RES"), 800,
+                                                QStringLiteral("RESINFO"), 480);
+                m_modbusRules->setEditable(isEditable());
+                boxLayout->addWidget(m_modbusRules, 1);
+                layout->addWidget(modbusBox, 1);
+            } else {
+                layout->addWidget(view);
+            }
             addTab(page, titles[i]);
             m_paramModels.append(model);
             m_paramViews.append(view);
         }
-        RecordBuffer *buffer = forms().first()->buffer();
         connect(buffer, &RecordBuffer::cellUpdated, this, [this](int, int) { fillParamTabs(); });
         connect(buffer, &RecordBuffer::reloaded, this, [this]() { fillParamTabs(); });
         fillParamTabs();
@@ -329,6 +354,7 @@ private:
     QList<ModelPointTab> m_pointTabs;
     QList<QStandardItemModel *> m_paramModels;
     QList<QTableView *> m_paramViews;
+    ModbusRulesWidget *m_modbusRules;
     arp::ui::ToolBar *m_bar;
     QAction *m_replace;
 };

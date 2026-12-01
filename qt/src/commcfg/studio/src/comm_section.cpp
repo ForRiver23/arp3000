@@ -2,6 +2,7 @@
 
 #include "arp/studio/config_page.h"
 #include "arp/studio/drag_mime.h"
+#include "arp/studio/modbus_rule_editor.h"
 #include "arp/studio/navigator_section.h"
 #include "arp/studio/navigator_tree.h"
 #include "arp/studio/param_spec.h"
@@ -1331,11 +1332,23 @@ QWidget *protocolParamTab(StudioContext *context, const QString &portId) {
          QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认"), 2},
         {"RETRYCOUNT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "超时重发次数"),
          QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "次，0 不重发，留空默认 3"), 2},
+        {"FRAMEINTV", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "帧间最小间隔"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，慢速串口从站可设 10..50，留空默认"), 2},
+        {"MODBUSBYTEORDER", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认字节序"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "ABCD / DCBA / BADC / CDAB，留空默认 ABCD"), 2},
+        {"MODBUSAITYPE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥测类型"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "U16 / I16 / F32 / U32 / I32 / F64 / BCD / U64"), 2},
+        {"MODBUSDIFC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥信功能码"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1(线圈) 或 2(离散输入)，留空默认 2"), 2},
+        {"MODBUSAIFC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥测功能码"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "3(保持寄存器) 或 4(输入寄存器)，留空默认 3"), 2},
+        {"MODBUSBLOCKREAD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "连续地址合并块读"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1 开启 / 0 逐点轮询，留空默认 1"), 2},
     };
     const QString groupTitles[3] = {
         trComm("安全隔离与时标"),
         trComm("IEC 104 召唤与对时"),
-        trComm("Modbus 应答与重试"),
+        trComm("Modbus 通讯与默认解析"),
     };
 
     QScrollArea *scroll = new QScrollArea;
@@ -1508,14 +1521,32 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
         QAction *unmountAction = page->recordToolBar()->addAction(
             arp::ui::Icons::icon(arp::ui::IconKind::Delete), trComm("从本口卸下"));
         unmountAction->setObjectName(QStringLiteral("comm.port.unmountUnits"));
-        const auto syncMountButtons = [page, unitGrid, mountAction, unmountAction]() {
+        QAction *modbusRulesAction = page->recordToolBar()->addAction(
+            arp::ui::Icons::icon(arp::ui::IconKind::Settings), trComm("保留参数…"));
+        modbusRulesAction->setObjectName(QStringLiteral("comm.port.unitModbusRules"));
+        const auto syncMountButtons = [page, unitGrid, mountAction, unmountAction, modbusRulesAction]() {
             const bool editable = page->isEditable();
+            const int selCount = unitGrid->selectedLines().size();
             mountAction->setEnabled(editable);
-            unmountAction->setEnabled(editable && !unitGrid->selectedLines().isEmpty());
+            unmountAction->setEnabled(editable && selCount > 0);
+            modbusRulesAction->setEnabled(selCount == 1);
         };
         QObject::connect(unitGrid, &arp::studio::RecordGrid::selectionChanged, page, syncMountButtons);
         QObject::connect(context, &StudioContext::sessionChanged, page, syncMountButtons);
         syncMountButtons();
+        QObject::connect(modbusRulesAction, &QAction::triggered, page,
+                         [page, context, unitGrid]() {
+                             const QList<int> lines = unitGrid->selectedLines();
+                             if (lines.size() != 1) {
+                                 return;
+                             }
+                             const QString uid = unitGrid->buffer()->keyOf(lines.first());
+                             if (!uid.isEmpty()) {
+                                 arp::studio::editUnitModbusRulesDialog(
+                                     context, uid, unitGrid->buffer(), page->undoStack(),
+                                     page->isEditable(), page);
+                             }
+                         });
         QObject::connect(mountAction, &QAction::triggered, page, [page, context, store, id]() {
             if (!page->isEditable()) {
                 return;

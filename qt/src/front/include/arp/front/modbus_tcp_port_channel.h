@@ -42,27 +42,31 @@ private slots:
     void trySendControl();
 
 private:
-    // 已接收或已发出、等待写响应的遥控/遥调（与 ModbusRtuPortChannel 同构，轮询在途时先排队）。
+    // 已接收或已发出、等待应答的遥控/遥调（支持单步写与 YKB/YTB 两步 RMW 读改写）。
     struct PendingControl {
         bool active;
         bool sent;
-        qint64 ctrlSignalId;
-        int controlStep;
         qint64 deadlineMs;
-        protocol::ModbusRequest request;
+        ModbusControlPlan plan;
 
-        PendingControl()
-            : active(false), sent(false), ctrlSignalId(0), controlStep(0), deadlineMs(0), request()
-        {}
+        PendingControl() : active(false), sent(false), deadlineMs(0), plan() {}
     };
 
     void finishControl(int result);
+    void enqueueTimeSyncIfDue();
+    bool trySendTimeSync();
+    void scheduleNextPoll();
 
     protocol::ModbusTcpSession* m_modbus;
     ModbusTcpFrontDriver* m_modbusDriver;
     QTimer m_pollTimer;
     QTimer m_controlTimer;
+    QTimer m_chainTimer;
     QVector<ModbusReadBlock> m_blocks;
+    QVector<ModbusUnitRuntime> m_timeSyncUnits;
+    QVector<int> m_pendingTimeSync;
+    bool m_timeSyncInFlight;
+    qint64 m_lastTimeSyncMs;
     int m_distinctSlaveCount;
     QSet<int> m_failedSlaves;
     int m_nextBlock;

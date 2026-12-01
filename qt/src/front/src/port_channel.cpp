@@ -11,10 +11,14 @@
 #include "arp/front/tcp_server_transport.h"
 #include "arp/protocol/dual_net.h"
 #include "arp/protocol/iec104_asdu.h"
+#include "arp/protocol/modbus_rtu_session.h"
+#include "arp/protocol/modbus_tcp_session.h"
 #include "arp/protocol/modbus_types.h"
+#include "arp/scada/records.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -774,9 +778,85 @@ int effectiveModbusWidth(const PortConfig& config, const PointBinding& pt)
     return modbusRegisterWidth(effectiveModbusDataType(config, pt));
 }
 
-bool effectiveModbusWordSwap(const PortConfig& config, const PointBinding& pt)
+protocol::ModbusByteOrder effectiveModbusByteOrder(const PortConfig& config, const PointBinding& pt)
 {
-    return pt.modbusWordSwap >= 0 ? (pt.modbusWordSwap != 0) : config.modbusWordSwap;
+    if (pt.modbusByteOrder >= 0 && pt.modbusByteOrder <= 3) {
+        return static_cast<protocol::ModbusByteOrder>(pt.modbusByteOrder);
+    }
+    if (pt.modbusWordSwap >= 0) {
+        return pt.modbusWordSwap != 0 ? protocol::ModbusByteOrder::LowFirst
+                                      : protocol::ModbusByteOrder::Normal;
+    }
+    if (config.modbusByteOrder != protocol::ModbusByteOrder::Normal) {
+        return config.modbusByteOrder;
+    }
+    return config.modbusWordSwap ? protocol::ModbusByteOrder::LowFirst
+                                 : protocol::ModbusByteOrder::Normal;
+}
+
+bool pointBelongsToUnit(const PointBinding& pt, const ModbusUnitRuntime& mu)
+{
+    if (mu.unitId > 0) {
+        return pt.unitId == mu.unitId;
+    }
+    return pt.unitId == 0 && (pt.deviceAddress < 0 || pt.deviceAddress == mu.slaveAddress);
+}
+
+PointBinding findUnitPointByDeviceIndex(const PortConfig& config, const ModbusUnitRuntime& mu,
+                                        protocol::PointRole role, int deviceIndex)
+{
+    for (int i = 0; i < config.points.size(); ++i) {
+        const PointBinding& pt = config.points.at(i);
+        if (pt.role == role && pointBelongsToUnit(pt, mu) && pt.unitPointNo > 0
+            && pt.unitPointNo == deviceIndex) {
+            return pt;
+        }
+    }
+    for (int i = 0; i < config.points.size(); ++i) {
+        const PointBinding& pt = config.points.at(i);
+        if (pt.role == role && pointBelongsToUnit(pt, mu) && pt.unitPointNo <= 0
+            && pt.pointId == deviceIndex) {
+            return pt;
+        }
+    }
+    PointBinding empty;
+    empty.role = role;
+    empty.unitId = mu.unitId;
+    empty.unitPointNo = deviceIndex;
+    empty.deviceAddress = mu.slaveAddress;
+    return empty;
+}
+
+protocol::SessionError bindModbusReadByMode(const protocol::ModbusPoint& pt,
+                                            protocol::ModbusFunction fn, quint8 slave,
+                                            quint16 quantity, bool allowExtendedUnitId,
+                                            protocol::ModbusRequest* out)
+{
+    return allowExtendedUnitId
+               ? protocol::ModbusTcpSession::bindRead(pt, fn, slave, quantity, out)
+               : protocol::ModbusRtuSession::bindRead(pt, fn, slave, quantity, out);
+}
+
+protocol::SessionError bindModbusWriteCoilsByMode(const protocol::ModbusPoint& pt,
+                                                  protocol::ModbusFunction fn, quint8 slave,
+                                                  const QVector<quint8>& coils,
+                                                  bool allowExtendedUnitId,
+                                                  protocol::ModbusRequest* out)
+{
+    return allowExtendedUnitId
+               ? protocol::ModbusTcpSession::bindWriteCoils(pt, fn, slave, coils, out)
+               : protocol::ModbusRtuSession::bindWriteCoils(pt, fn, slave, coils, out);
+}
+
+protocol::SessionError bindModbusWriteRegsByMode(const protocol::ModbusPoint& pt,
+                                                 protocol::ModbusFunction fn, quint8 slave,
+                                                 const QVector<quint16>& regs,
+                                                 bool allowExtendedUnitId,
+                                                 protocol::ModbusRequest* out)
+{
+    return allowExtendedUnitId
+               ? protocol::ModbusTcpSession::bindWriteRegisters(pt, fn, slave, regs, out)
+               : protocol::ModbusRtuSession::bindWriteRegisters(pt, fn, slave, regs, out);
 }
 
 struct ModbusPointSortItem {
@@ -810,8 +890,99 @@ QVector<ModbusReadBlock> PortChannel::buildModbusReadBlocks(const PortConfig& co
     if (config.points.isEmpty()) {
         return blocks;
     }
+
+    QVector<bool> pointHandled(config.points.size(), false);
+    for (int u = 0; u < config.modbusUnits.size(); ++u) {
+        const ModbusUnitRuntime& mu = config.modbusUnits.at(u);
+        if (!mu.model.hasPollSegments()) {
+            continue;
+        }
+        for (int p = 0; p < config.points.size(); ++p) {
+            if (pointBelongsToUnit(config.points.at(p), mu)) {
+                pointHandled[p] = true;
+            }
+        }
+        const quint8 slave =
+            static_cast<quint8>(mu.slaveAddress >= 0 ? mu.slaveAddress : config.slaveAddress);
+
+        for (int s = 0; s < mu.model.ycSegments.size(); ++s) {
+            const protocol::ModbusYcSegment& seg = mu.model.ycSegments.at(s);
+            ModbusReadBlock blk;
+            blk.slaveAddress = slave;
+            blk.function = seg.functionCode;
+            blk.role = protocol::RoleAnalog;
+            blk.startChannel = seg.startAddr;
+            blk.quantity = seg.registerCount;
+            blk.segmentMode = ModbusReadBlock::ModelYc;
+            blk.ycSegment = seg;
+            blk.points.reserve(seg.decodedPointCount);
+            for (int k = 0; k < seg.decodedPointCount; ++k) {
+                const PointBinding pt = findUnitPointByDeviceIndex(
+                    config, mu, protocol::RoleAnalog, static_cast<int>(seg.deviceIndex) + k);
+                if (blk.requestSignalId <= 0 && pt.signalId > 0) {
+                    blk.requestSignalId = pt.signalId;
+                }
+                blk.points.append(pt);
+            }
+            if (blk.requestSignalId > 0) {
+                blocks.append(blk);
+            }
+        }
+
+        for (int s = 0; s < mu.model.yxSegments.size(); ++s) {
+            const protocol::ModbusYxSegment& seg = mu.model.yxSegments.at(s);
+            ModbusReadBlock blk;
+            blk.slaveAddress = slave;
+            blk.function = seg.functionCode;
+            blk.role = protocol::RoleDigital;
+            blk.startChannel = seg.startAddr;
+            blk.quantity = seg.count;
+            blk.segmentMode = ModbusReadBlock::ModelYx;
+            blk.yxSegment = seg;
+            blk.points.reserve(seg.decodedPointCount);
+            for (int k = 0; k < seg.decodedPointCount; ++k) {
+                const PointBinding pt = findUnitPointByDeviceIndex(
+                    config, mu, protocol::RoleDigital, static_cast<int>(seg.deviceIndex) + k);
+                if (blk.requestSignalId <= 0 && pt.signalId > 0) {
+                    blk.requestSignalId = pt.signalId;
+                }
+                blk.points.append(pt);
+            }
+            if (blk.requestSignalId > 0) {
+                blocks.append(blk);
+            }
+        }
+
+        for (int s = 0; s < mu.model.ymSegments.size(); ++s) {
+            const protocol::ModbusYmSegment& seg = mu.model.ymSegments.at(s);
+            ModbusReadBlock blk;
+            blk.slaveAddress = slave;
+            blk.function = seg.functionCode;
+            blk.role = protocol::RolePower;
+            blk.startChannel = seg.startAddr;
+            blk.quantity = seg.registerCount;
+            blk.segmentMode = ModbusReadBlock::ModelYm;
+            blk.ymSegment = seg;
+            blk.points.reserve(seg.decodedPointCount);
+            for (int k = 0; k < seg.decodedPointCount; ++k) {
+                const PointBinding pt = findUnitPointByDeviceIndex(
+                    config, mu, protocol::RolePower, static_cast<int>(seg.deviceIndex) + k);
+                if (blk.requestSignalId <= 0 && pt.signalId > 0) {
+                    blk.requestSignalId = pt.signalId;
+                }
+                blk.points.append(pt);
+            }
+            if (blk.requestSignalId > 0) {
+                blocks.append(blk);
+            }
+        }
+    }
+
     if (!config.modbusBlockRead) {
         for (int i = 0; i < config.points.size(); ++i) {
+            if (pointHandled.at(i)) {
+                continue;
+            }
             const PointBinding& pt = config.points.at(i);
             if (pt.pointId < 0 || pt.pointId > 65535) {
                 continue;
@@ -827,6 +998,7 @@ QVector<ModbusReadBlock> PortChannel::buildModbusReadBlocks(const PortConfig& co
             blk.role = pt.role;
             blk.startChannel = static_cast<quint16>(pt.pointId);
             blk.quantity = static_cast<quint16>(width);
+            blk.requestSignalId = pt.signalId;
             blk.points.append(pt);
             blocks.append(blk);
         }
@@ -836,6 +1008,9 @@ QVector<ModbusReadBlock> PortChannel::buildModbusReadBlocks(const PortConfig& co
     QVector<ModbusPointSortItem> items;
     items.reserve(config.points.size());
     for (int i = 0; i < config.points.size(); ++i) {
+        if (pointHandled.at(i)) {
+            continue;
+        }
         const PointBinding& pt = config.points.at(i);
         if (pt.pointId < 0 || pt.pointId > 65535) {
             continue;
@@ -865,9 +1040,9 @@ QVector<ModbusReadBlock> PortChannel::buildModbusReadBlocks(const PortConfig& co
             ModbusReadBlock& cur = blocks.last();
             const int curEnd = static_cast<int>(cur.startChannel) + static_cast<int>(cur.quantity);
             const int nextEnd = it.channel + it.width;
-            // 仅合并严格连续（或重叠）的地址，严禁跨越空洞读取未定义寄存器以免触发异常码 02。
-            if (cur.slaveAddress == it.slave && cur.function == it.function
-                && it.channel <= curEnd && (nextEnd - static_cast<int>(cur.startChannel)) <= maxQty) {
+            if (cur.segmentMode == ModbusReadBlock::LegacyBlock && cur.slaveAddress == it.slave
+                && cur.function == it.function && it.channel <= curEnd
+                && (nextEnd - static_cast<int>(cur.startChannel)) <= maxQty) {
                 if (nextEnd > curEnd) {
                     cur.quantity = static_cast<quint16>(nextEnd - static_cast<int>(cur.startChannel));
                 }
@@ -881,6 +1056,7 @@ QVector<ModbusReadBlock> PortChannel::buildModbusReadBlocks(const PortConfig& co
         blk.role = it.point.role;
         blk.startChannel = static_cast<quint16>(it.channel);
         blk.quantity = static_cast<quint16>(it.width);
+        blk.requestSignalId = it.point.signalId;
         blk.points.append(it.point);
         blocks.append(blk);
     }
@@ -890,6 +1066,11 @@ QVector<ModbusReadBlock> PortChannel::buildModbusReadBlocks(const PortConfig& co
 QVector<ModbusReadBlock> PortChannel::splitModbusReadBlock(const ModbusReadBlock& block,
                                                            const PortConfig& config)
 {
+    if (block.segmentMode != ModbusReadBlock::LegacyBlock) {
+        QVector<ModbusReadBlock> same;
+        same.append(block);
+        return same;
+    }
     QVector<ModbusReadBlock> singles;
     singles.reserve(block.points.size());
     for (int i = 0; i < block.points.size(); ++i) {
@@ -900,10 +1081,37 @@ QVector<ModbusReadBlock> PortChannel::splitModbusReadBlock(const ModbusReadBlock
         s.role = pt.role;
         s.startChannel = static_cast<quint16>(pt.pointId);
         s.quantity = static_cast<quint16>(effectiveModbusWidth(config, pt));
+        s.requestSignalId = pt.signalId;
         s.points.append(pt);
         singles.append(s);
     }
     return singles;
+}
+
+bool PortChannel::buildModbusBlockRequest(const ModbusReadBlock& block, bool allowExtendedUnitId,
+                                          protocol::ModbusRequest* outRequest)
+{
+    if (outRequest == nullptr || block.points.isEmpty()) {
+        return false;
+    }
+    const qint64 sigId =
+        block.requestSignalId > 0 ? block.requestSignalId : block.points.at(0).signalId;
+    if (sigId <= 0) {
+        return false;
+    }
+    protocol::ModbusPoint pt;
+    const bool bitFunc = (block.function == protocol::ModbusReadCoils
+                          || block.function == protocol::ModbusReadDiscreteInputs);
+    if (bitFunc) {
+        pt = protocol::ModbusRtuSession::digitalPoint(block.startChannel, sigId);
+    } else if (block.role == protocol::RolePower) {
+        pt = protocol::ModbusRtuSession::powerPoint(block.startChannel, sigId);
+    } else {
+        pt = protocol::ModbusRtuSession::analogPoint(block.startChannel, sigId);
+    }
+    return bindModbusReadByMode(pt, static_cast<protocol::ModbusFunction>(block.function),
+                                block.slaveAddress, block.quantity, allowExtendedUnitId, outRequest)
+           == protocol::SessionOk;
 }
 
 bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
@@ -919,6 +1127,23 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
         return true;
     }
     if (message.exception) {
+        if (block.segmentMode != ModbusReadBlock::LegacyBlock) {
+            for (int i = 0; i < block.points.size(); ++i) {
+                const PointBinding& pt = block.points.at(i);
+                if (pt.signalId <= 0) {
+                    continue;
+                }
+                const QString where = QStringLiteral("功能码 %1，起始 %2，数量 %3")
+                                          .arg(block.function)
+                                          .arg(block.startChannel)
+                                          .arg(block.quantity);
+                pointReadFailed(pt, QStringLiteral("装置异常应答，异常码 %1（%2）（%3）")
+                                        .arg(message.exceptionCode)
+                                        .arg(modbusExceptionName(message.exceptionCode))
+                                        .arg(where));
+            }
+            return true;
+        }
         // 仅非法功能码(01)/非法数据地址(02)/非法数据值(03) 为永久性点表寻址错误，需要拆分块读；
         // 从站忙(06)/网关忙(10/11)/设备故障(04) 等瞬态异常保留块读结构，不永久退化为单点轮询。
         const bool permanentException =
@@ -956,10 +1181,13 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
     if (message.error != protocol::SessionOk) {
         for (int i = 0; i < block.points.size(); ++i) {
             const PointBinding& pt = block.points.at(i);
+            if (pt.signalId <= 0) {
+                continue;
+            }
             const QString where = QStringLiteral("点 %1，功能码 %2，地址 %3")
                                       .arg(pt.pointId)
                                       .arg(block.function)
-                                      .arg(pt.pointId);
+                                      .arg(block.startChannel);
             pointReadFailed(pt, QStringLiteral("应答格式不对，会话错误 %1（%2）")
                                     .arg(static_cast<int>(message.error))
                                     .arg(where));
@@ -973,16 +1201,79 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
     std::vector<rtdb::AnalogValue> analogBatch;
     std::vector<rtdb::DigitalValue> digitalBatch;
     std::vector<rtdb::PowerValue> powerBatch;
-    for (int i = 0; i < block.points.size(); ++i) {
-        const PointBinding& pt = block.points.at(i);
-        const int offset = pt.pointId - static_cast<int>(block.startChannel);
-        if (bitFunc || pt.role == protocol::RoleDigital) {
-            if (offset < 0 || offset >= message.coils.size()) {
-                pointReadFailed(pt, QStringLiteral("线圈/离散量应答长度不足"));
+
+    if (block.segmentMode == ModbusReadBlock::ModelYc) {
+        QVector<bool> validFlags;
+        const QVector<double> values = protocol::decodeModbusYcSegment(
+            message.registers.constData(), message.registers.size(), block.ycSegment, &validFlags);
+        for (int i = 0; i < block.points.size(); ++i) {
+            const PointBinding& pt = block.points.at(i);
+            if (pt.signalId <= 0) {
+                continue;
+            }
+            if (i >= values.size()) {
+                pointReadFailed(pt, QStringLiteral("寄存器段应答点数不足"));
+                continue;
+            }
+            const bool valid =
+                (i < validFlags.size() ? validFlags.at(i) : true) && std::isfinite(values.at(i));
+            const std::int64_t status = valid ? 0 : kModbusQualityInvalid;
+            const double safeVal = valid ? applyPointEngineering(pt, values.at(i)) : 0.0;
+            pointReadOk(pt);
+            rtdb::AnalogValue a = rtdb::AnalogValue::empty();
+            a.YCSIGNALID = pt.signalId;
+            a.REALVALUE = safeVal;
+            a.STATUS = status;
+            a.CURRENTTIMETAG = now;
+            analogBatch.push_back(a);
+        }
+    } else if (block.segmentMode == ModbusReadBlock::ModelYm) {
+        QVector<bool> validFlags;
+        const QVector<double> values = protocol::decodeModbusYmSegment(
+            message.registers.constData(), message.registers.size(), block.ymSegment, &validFlags);
+        for (int i = 0; i < block.points.size(); ++i) {
+            const PointBinding& pt = block.points.at(i);
+            if (pt.signalId <= 0) {
+                continue;
+            }
+            if (i >= values.size()) {
+                pointReadFailed(pt, QStringLiteral("遥脉段应答点数不足"));
+                continue;
+            }
+            const bool valid =
+                (i < validFlags.size() ? validFlags.at(i) : true) && std::isfinite(values.at(i));
+            const std::int64_t status = valid ? 0 : kModbusQualityInvalid;
+            const double safeVal = valid ? applyPointEngineering(pt, values.at(i)) : 0.0;
+            pointReadOk(pt);
+            rtdb::PowerValue p = rtdb::PowerValue::empty();
+            p.YMSIGNALID = pt.signalId;
+            p.REALVALUE = safeVal;
+            p.STATUS = status;
+            p.CURRENTTIMETAG = now;
+            powerBatch.push_back(p);
+        }
+    } else if (block.segmentMode == ModbusReadBlock::ModelYx) {
+        QVector<double> values;
+        if (bitFunc) {
+            values.reserve(message.coils.size());
+            for (int c = 0; c < message.coils.size(); ++c) {
+                values.append(message.coils.at(c) ? 1.0 : 0.0);
+            }
+        } else {
+            values = protocol::decodeModbusYxRegisters(
+                message.registers.constData(), message.registers.size(), block.yxSegment);
+        }
+        for (int i = 0; i < block.points.size(); ++i) {
+            const PointBinding& pt = block.points.at(i);
+            if (pt.signalId <= 0) {
+                continue;
+            }
+            if (i >= values.size()) {
+                pointReadFailed(pt, QStringLiteral("遥信段应答点数不足"));
                 continue;
             }
             pointReadOk(pt);
-            const double val = message.coils.at(offset) ? 1.0 : 0.0;
+            const double val = values.at(i);
             const QHash<qint64, double>::const_iterator last = m_polledDigital.constFind(pt.signalId);
             if (last == m_polledDigital.constEnd() || last.value() != val) {
                 rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
@@ -992,54 +1283,59 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
                 dig.CURRENTTIMETAG = now;
                 digitalBatch.push_back(dig);
             }
-            continue;
         }
-        const ModbusDataType dtype = effectiveModbusDataType(m_config, pt);
-        const int width = modbusRegisterWidth(dtype);
-        if (offset < 0 || offset + width > message.registers.size()) {
-            pointReadFailed(pt, QStringLiteral("寄存器应答长度不足"));
-            continue;
-        }
-        double value = 0.0;
-        if (dtype == ModbusDataType::Int16) {
-            value = static_cast<double>(static_cast<qint16>(message.registers.at(offset)));
-        } else if (width == 2) {
-            const bool swap = effectiveModbusWordSwap(m_config, pt);
-            const quint16 hi =
-                swap ? message.registers.at(offset + 1) : message.registers.at(offset);
-            const quint16 lo =
-                swap ? message.registers.at(offset) : message.registers.at(offset + 1);
-            const quint32 raw = (static_cast<quint32>(hi) << 16) | static_cast<quint32>(lo);
-            if (dtype == ModbusDataType::Uint32) {
-                value = static_cast<double>(raw);
-            } else if (dtype == ModbusDataType::Int32) {
-                value = static_cast<double>(static_cast<qint32>(raw));
-            } else {
-                float f = 0.0f;
-                std::memcpy(&f, &raw, sizeof(f));
-                value = static_cast<double>(f);
+    } else {
+        for (int i = 0; i < block.points.size(); ++i) {
+            const PointBinding& pt = block.points.at(i);
+            const int offset = pt.pointId - static_cast<int>(block.startChannel);
+            if (bitFunc || pt.role == protocol::RoleDigital) {
+                if (offset < 0 || offset >= message.coils.size()) {
+                    pointReadFailed(pt, QStringLiteral("线圈/离散量应答长度不足"));
+                    continue;
+                }
+                pointReadOk(pt);
+                const double val = message.coils.at(offset) ? 1.0 : 0.0;
+                const QHash<qint64, double>::const_iterator last =
+                    m_polledDigital.constFind(pt.signalId);
+                if (last == m_polledDigital.constEnd() || last.value() != val) {
+                    rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
+                    dig.YXSIGNALID = pt.signalId;
+                    dig.REALVALUE = val;
+                    dig.STATUS = 0;
+                    dig.CURRENTTIMETAG = now;
+                    digitalBatch.push_back(dig);
+                }
+                continue;
             }
-        } else {
-            value = static_cast<double>(message.registers.at(offset));
-        }
-        const bool finite = std::isfinite(value);
-        const std::int64_t status = finite ? 0 : kModbusQualityInvalid;
-        const double safeVal = finite ? applyPointEngineering(pt, value) : 0.0;
-        pointReadOk(pt);
-        if (pt.role == protocol::RolePower) {
-            rtdb::PowerValue p = rtdb::PowerValue::empty();
-            p.YMSIGNALID = pt.signalId;
-            p.REALVALUE = safeVal;
-            p.STATUS = status;
-            p.CURRENTTIMETAG = now;
-            powerBatch.push_back(p);
-        } else {
-            rtdb::AnalogValue a = rtdb::AnalogValue::empty();
-            a.YCSIGNALID = pt.signalId;
-            a.REALVALUE = safeVal;
-            a.STATUS = status;
-            a.CURRENTTIMETAG = now;
-            analogBatch.push_back(a);
+            const ModbusDataType dtype = effectiveModbusDataType(m_config, pt);
+            const int width = modbusRegisterWidth(dtype);
+            if (offset < 0 || offset + width > message.registers.size()) {
+                pointReadFailed(pt, QStringLiteral("寄存器应答长度不足"));
+                continue;
+            }
+            bool valid = true;
+            const double value = protocol::decodeModbusYcValue(
+                message.registers.constData() + offset, width, toModbusYcType(dtype),
+                effectiveModbusByteOrder(m_config, pt), pt.modbusSignParam, 0, &valid);
+            const bool okVal = valid && std::isfinite(value);
+            const std::int64_t status = okVal ? 0 : kModbusQualityInvalid;
+            const double safeVal = okVal ? applyPointEngineering(pt, value) : 0.0;
+            pointReadOk(pt);
+            if (pt.role == protocol::RolePower) {
+                rtdb::PowerValue p = rtdb::PowerValue::empty();
+                p.YMSIGNALID = pt.signalId;
+                p.REALVALUE = safeVal;
+                p.STATUS = status;
+                p.CURRENTTIMETAG = now;
+                powerBatch.push_back(p);
+            } else {
+                rtdb::AnalogValue a = rtdb::AnalogValue::empty();
+                a.YCSIGNALID = pt.signalId;
+                a.REALVALUE = safeVal;
+                a.STATUS = status;
+                a.CURRENTTIMETAG = now;
+                analogBatch.push_back(a);
+            }
         }
     }
     if (m_sink != nullptr) {
@@ -1057,6 +1353,274 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
         }
     }
     return true;
+}
+
+bool PortChannel::prepareModbusControl(const ControlBinding& binding,
+                                       const rtdb::CommandValue& command,
+                                       bool allowExtendedUnitId, ModbusControlPlan* outPlan,
+                                       bool* outImmediateSuccess)
+{
+    if (outPlan == nullptr || outImmediateSuccess == nullptr) {
+        return false;
+    }
+    *outPlan = ModbusControlPlan();
+    *outImmediateSuccess = false;
+
+    const qint64 ctype = command.CONTROLTYPE;
+    const bool isSwitchCmd = (ctype == arp::scada::control_type::SinglePoint
+                              || ctype == arp::scada::control_type::DoublePoint
+                              || ctype == arp::scada::control_type::ModbusCoil);
+    const bool isRegCmd = (ctype == arp::scada::control_type::ModbusRegister
+                           || arp::scada::control_type::isSetpoint(ctype)
+                           || ctype == arp::scada::control_type::RegulatingStep);
+
+    if (binding.modbusKind == ModbusControlKind::Legacy) {
+        if (ctype != arp::scada::control_type::ModbusCoil
+            && ctype != arp::scada::control_type::ModbusRegister) {
+            return false;
+        }
+    } else if (binding.modbusKind == ModbusControlKind::Yk) {
+        if (!isSwitchCmd && ctype != arp::scada::control_type::ModbusRegister) {
+            return false;
+        }
+    } else if (binding.modbusKind == ModbusControlKind::Ykb) {
+        if (!isSwitchCmd && !isRegCmd) {
+            return false;
+        }
+    } else {
+        if (!isRegCmd) {
+            return false;
+        }
+    }
+
+    const qint64 ctrlSignalId = command.CTRLSIGNALID;
+    const int controlStep = static_cast<int>(command.controlStep);
+    outPlan->ctrlSignalId = ctrlSignalId;
+    outPlan->controlStep = controlStep;
+    if (controlStep != arp::scada::control_phase::Executing
+        && controlStep != arp::scada::control_phase::Idle) {
+        *outImmediateSuccess = true;
+        return true;
+    }
+
+    const int unitAddr =
+        binding.deviceAddress >= 0 ? binding.deviceAddress : m_config.slaveAddress;
+    const quint8 slave = static_cast<quint8>(unitAddr);
+    outPlan->slaveAddress = slave;
+
+    if (binding.modbusKind == ModbusControlKind::Legacy) {
+        const int targetPointId = binding.pointIdForOper(command.OPERTYPE);
+        protocol::ModbusRequest req;
+        protocol::SessionError bound = protocol::SessionRejected;
+        if (ctype == arp::scada::control_type::ModbusCoil) {
+            QVector<quint8> coils;
+            coils.append(command.OPERTYPE == arp::scada::oper_type::Close ? 1 : 0);
+            bound = bindModbusWriteCoilsByMode(
+                protocol::ModbusRtuSession::controlPoint(targetPointId, 0, ctrlSignalId),
+                protocol::ModbusWriteSingleCoil, slave, coils, allowExtendedUnitId, &req);
+        } else {
+            const double value = command.SETTINGVALUE;
+            if (!std::isfinite(value) || value < -32768.0 || value > 65535.0) {
+                return true;
+            }
+            const quint16 raw = value < 0.0
+                                    ? static_cast<quint16>(static_cast<qint16>(qRound(value)))
+                                    : static_cast<quint16>(qRound(value));
+            QVector<quint16> regs;
+            regs.append(raw);
+            bound = bindModbusWriteRegsByMode(
+                protocol::ModbusRtuSession::setpointPoint(targetPointId, 0, ctrlSignalId),
+                protocol::ModbusWriteSingleRegister, slave, regs, allowExtendedUnitId, &req);
+        }
+        if (bound == protocol::SessionOk) {
+            outPlan->stage = ModbusControlPlan::StageWrite;
+            outPlan->request = req;
+        }
+        return true;
+    }
+
+    QString err;
+    if (binding.modbusKind == ModbusControlKind::Yk) {
+        quint16 targetAddr = 0;
+        quint16 modbusValue = 0;
+        if (!protocol::convertModbusYkCommand(binding.ykRule, static_cast<int>(command.OPERTYPE),
+                                              &targetAddr, &modbusValue, &err)) {
+            logError(name() + QStringLiteral(" 遥控 %1 YK 编码失败：%2")
+                                  .arg(static_cast<qlonglong>(ctrlSignalId))
+                                  .arg(err));
+            return true;
+        }
+        protocol::ModbusRequest req;
+        protocol::SessionError bound = protocol::SessionRejected;
+        if (binding.ykRule.functionCode == 5) {
+            QVector<quint8> coils;
+            coils.append(modbusValue != 0 ? 1 : 0);
+            bound = bindModbusWriteCoilsByMode(
+                protocol::ModbusRtuSession::controlPoint(targetAddr, 0, ctrlSignalId),
+                protocol::ModbusWriteSingleCoil, slave, coils, allowExtendedUnitId, &req);
+        } else {
+            QVector<quint16> regs;
+            regs.append(modbusValue);
+            bound = bindModbusWriteRegsByMode(
+                protocol::ModbusRtuSession::setpointPoint(targetAddr, 0, ctrlSignalId),
+                protocol::ModbusWriteSingleRegister, slave, regs, allowExtendedUnitId, &req);
+        }
+        if (bound == protocol::SessionOk) {
+            outPlan->stage = ModbusControlPlan::StageWrite;
+            outPlan->request = req;
+        }
+        return true;
+    }
+
+    if (binding.modbusKind == ModbusControlKind::Ykb) {
+        const double directVal = isRegCmd ? command.SETTINGVALUE
+                                          : static_cast<double>(command.OPERTYPE);
+        quint16 targetAddr = 0;
+        quint16 fieldValue = 0;
+        if (!protocol::convertModbusYkbCommand(binding.ykbRule, static_cast<int>(command.OPERTYPE),
+                                               directVal, &targetAddr, &fieldValue, &err)) {
+            logError(name() + QStringLiteral(" 位控 %1 YKB 编码失败：%2")
+                                  .arg(static_cast<qlonglong>(ctrlSignalId))
+                                  .arg(err));
+            return true;
+        }
+        const quint16 regCount = protocol::modbusBitFieldRegisterCount(binding.ykbRule.bitOffset,
+                                                                       binding.ykbRule.bitWidth);
+        protocol::ModbusRequest readReq;
+        const protocol::SessionError bound = bindModbusReadByMode(
+            protocol::ModbusRtuSession::setpointPoint(targetAddr, 0, ctrlSignalId),
+            protocol::ModbusReadHoldingRegisters, slave, regCount, allowExtendedUnitId, &readReq);
+        if (bound == protocol::SessionOk) {
+            outPlan->stage = ModbusControlPlan::StageRmwRead;
+            outPlan->request = readReq;
+            outPlan->rmwWriteFunction =
+                regCount > 1 ? 16 : binding.ykbRule.functionCode;
+            outPlan->rmwTargetAddr = targetAddr;
+            outPlan->rmwBitOffset = binding.ykbRule.bitOffset;
+            outPlan->rmwBitWidth = binding.ykbRule.bitWidth;
+            outPlan->rmwFieldValue = fieldValue;
+        }
+        return true;
+    }
+
+    if (binding.modbusKind == ModbusControlKind::Yt) {
+        const double adjusted = reverseControlEngineering(binding, command.SETTINGVALUE);
+        QVector<quint16> regs;
+        if (!protocol::encodeModbusYtRegisters(binding.ytRule, adjusted, &regs, &err)) {
+            logError(name() + QStringLiteral(" 遥调 %1 YT 编码失败：%2")
+                                  .arg(static_cast<qlonglong>(ctrlSignalId))
+                                  .arg(err));
+            return true;
+        }
+        const protocol::ModbusFunction fn =
+            (binding.ytRule.functionCode == 16 || regs.size() > 1)
+                ? protocol::ModbusWriteMultipleRegisters
+                : protocol::ModbusWriteSingleRegister;
+        protocol::ModbusRequest req;
+        if (bindModbusWriteRegsByMode(
+                protocol::ModbusRtuSession::setpointPoint(binding.ytRule.regAddr, 0, ctrlSignalId),
+                fn, slave, regs, allowExtendedUnitId, &req)
+            == protocol::SessionOk) {
+            outPlan->stage = ModbusControlPlan::StageWrite;
+            outPlan->request = req;
+        }
+        return true;
+    }
+
+    // Ytb
+    const double adjusted = reverseControlEngineering(binding, command.SETTINGVALUE);
+    quint16 fieldValue = 0;
+    if (!protocol::convertModbusYtbValue(binding.ytbRule, adjusted, &fieldValue, &err)) {
+        logError(name() + QStringLiteral(" 位域遥调 %1 YTB 编码失败：%2")
+                              .arg(static_cast<qlonglong>(ctrlSignalId))
+                              .arg(err));
+        return true;
+    }
+    const quint16 regCount = protocol::modbusBitFieldRegisterCount(binding.ytbRule.bitOffset,
+                                                                   binding.ytbRule.bitWidth);
+    protocol::ModbusRequest readReq;
+    if (bindModbusReadByMode(
+            protocol::ModbusRtuSession::setpointPoint(binding.ytbRule.regAddr, 0, ctrlSignalId),
+            protocol::ModbusReadHoldingRegisters, slave, regCount, allowExtendedUnitId, &readReq)
+        == protocol::SessionOk) {
+        outPlan->stage = ModbusControlPlan::StageRmwRead;
+        outPlan->request = readReq;
+        outPlan->rmwWriteFunction = regCount > 1 ? 16 : binding.ytbRule.functionCode;
+        outPlan->rmwTargetAddr = binding.ytbRule.regAddr;
+        outPlan->rmwBitOffset = binding.ytbRule.bitOffset;
+        outPlan->rmwBitWidth = binding.ytbRule.bitWidth;
+        outPlan->rmwFieldValue = fieldValue;
+    }
+    return true;
+}
+
+bool PortChannel::completeModbusRmwPlan(const protocol::ModbusMessage& readReply,
+                                        bool allowExtendedUnitId, ModbusControlPlan* plan)
+{
+    if (plan == nullptr || plan->stage != ModbusControlPlan::StageRmwRead) {
+        return false;
+    }
+    if (readReply.error != protocol::SessionOk || readReply.exception) {
+        return false;
+    }
+    const quint16 needRegs =
+        protocol::modbusBitFieldRegisterCount(plan->rmwBitOffset, plan->rmwBitWidth);
+    if (readReply.registers.size() < static_cast<int>(needRegs)) {
+        return false;
+    }
+    QVector<quint16> regs = readReply.registers.mid(0, needRegs);
+    protocol::applyModbusRegisterBitField(&regs, plan->rmwBitOffset, plan->rmwBitWidth,
+                                          plan->rmwFieldValue);
+    const protocol::ModbusFunction fn =
+        (plan->rmwWriteFunction == 16 || regs.size() > 1)
+            ? protocol::ModbusWriteMultipleRegisters
+            : protocol::ModbusWriteSingleRegister;
+    protocol::ModbusRequest writeReq;
+    if (bindModbusWriteRegsByMode(
+            protocol::ModbusRtuSession::setpointPoint(plan->rmwTargetAddr, 0, plan->ctrlSignalId),
+            fn, plan->slaveAddress, regs, allowExtendedUnitId, &writeReq)
+        != protocol::SessionOk) {
+        return false;
+    }
+    plan->stage = ModbusControlPlan::StageWrite;
+    plan->request = writeReq;
+    return true;
+}
+
+int PortChannel::effectiveModbusCsPeriodMs(const PortConfig& config)
+{
+    if (config.modbusCsPeriodSec == 0) {
+        return 0;
+    }
+    if (config.modbusCsPeriodSec > 0) {
+        return config.modbusCsPeriodSec * 1000;
+    }
+    if (config.iec104.csPeriodSec == 0) {
+        return 0;
+    }
+    if (config.iec104.csPeriodSec > 0) {
+        return config.iec104.csPeriodSec * 1000;
+    }
+    return 300000;
+}
+
+bool PortChannel::buildModbusTimeSyncRequest(quint8 slaveAddress,
+                                             const protocol::ModbusTimeSyncRule& rule,
+                                             const QDateTime& nowLocal, bool allowExtendedUnitId,
+                                             protocol::ModbusRequest* outRequest)
+{
+    if (outRequest == nullptr || !rule.enabled) {
+        return false;
+    }
+    QVector<quint16> regs;
+    if (!protocol::encodeModbusTimeSyncRegisters(rule, nowLocal, &regs)) {
+        return false;
+    }
+    return bindModbusWriteRegsByMode(
+               protocol::ModbusRtuSession::setpointPoint(rule.regAddr, 0, kModbusTimeSyncSignalId),
+               protocol::ModbusWriteMultipleRegisters, slaveAddress, regs, allowExtendedUnitId,
+               outRequest)
+           == protocol::SessionOk;
 }
 
 void PortChannel::onDriverSideChanged(int netSide, bool up)

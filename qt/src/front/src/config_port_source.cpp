@@ -7,6 +7,7 @@
 #include "arp/config/config_lookup.h"
 #include "arp/db/database.h"
 #include "arp/front/dispatch_forward_config.h"
+#include "arp/front/front_log.h"
 #include "arp/front/ini_port_config_source.h"
 #include "arp/wf/wf_config_loader.h"
 
@@ -108,6 +109,9 @@ ControlBinding controlBindingOf(const config::ConfigRow<RTCONTROL> &item, PortKi
     ControlBinding binding;
     binding.ctrlSignalId = control.CTRLSIGNALID;
     binding.deviceAddress = deviceAddress;
+    binding.unitId = control.UNITID;
+    binding.unitPointNo = static_cast<int>(control.CLOSEPOINTID);
+    binding.controlType = static_cast<int>(control.CONTROLTYPE);
     if (kind == PortKind::Iec104) {
         binding.pointId = static_cast<int>(control.CLOSEPOINTID);
         if (control.TRIPPOINTID > 0) {
@@ -298,11 +302,13 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
 {
     const qint64 unitId = unit.UNITID;
     const int unitAddress = static_cast<int>(unit.COMMADDR);
+    QHash<qint64, const RTANALOG *> linkedAnalogByCtrl;
     const QVector<const config::ConfigRow<RTANALOG> *> analogs = index.analogsByUnit.value(unitId);
     for (int i = 0; i < analogs.size(); ++i) {
         const RTANALOG &point = analogs.at(i)->row;
         PointBinding pb = pointBindingOf(protocol::RoleAnalog, kind, point.POINTID, point.SEQINNODE,
                                          point.FUN, point.INF, point.YCSIGNALID);
+        pb.unitId = unitId;
         pb.deviceAddress = unitAddress;
         pb.analogScale = point.SCALE;
         pb.analogScope = point.SCOPE;
@@ -310,6 +316,9 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
         pb.analogAddPara = point.ADDPARA;
         pb.analogPtOrCt = point.PTORCT;
         config->points.append(pb);
+        if (point.LINKCTRLID > 0 && !linkedAnalogByCtrl.contains(point.LINKCTRLID)) {
+            linkedAnalogByCtrl.insert(point.LINKCTRLID, &point);
+        }
     }
     const QVector<const config::ConfigRow<RTDIGITAL> *> digitals =
         index.digitalsByUnit.value(unitId);
@@ -317,6 +326,7 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
         const RTDIGITAL &point = digitals.at(i)->row;
         PointBinding pb = pointBindingOf(protocol::RoleDigital, kind, point.POINTID,
                                          point.SEQINNODE, point.FUN, point.INF, point.YXSIGNALID);
+        pb.unitId = unitId;
         pb.deviceAddress = unitAddress;
         config->points.append(pb);
     }
@@ -328,6 +338,7 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
             item.isNull(QStringLiteral("SEQINNODE")) ? point.POINTID : point.SEQINNODE;
         PointBinding pb = pointBindingOf(protocol::RolePower, kind, point.POINTID, seq, 0, 0,
                                          point.YMSIGNALID);
+        pb.unitId = unitId;
         pb.deviceAddress = unitAddress;
         pb.analogTimesPara = point.TIMESPARA;
         pb.analogAddPara = point.ADDPARA;
@@ -337,8 +348,59 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
     const QVector<const config::ConfigRow<RTCONTROL> *> controls =
         index.controlsByUnit.value(unitId);
     for (int i = 0; i < controls.size(); ++i) {
-        config->controls.append(controlBindingOf(*controls.at(i), kind, unitAddress));
+        ControlBinding cb = controlBindingOf(*controls.at(i), kind, unitAddress);
+        const RTANALOG *linked = linkedAnalogByCtrl.value(cb.ctrlSignalId, nullptr);
+        if (linked != nullptr) {
+            cb.analogScale = linked->SCALE;
+            cb.analogScope = linked->SCOPE;
+            cb.analogTimesPara = linked->TIMESPARA;
+            cb.analogAddPara = linked->ADDPARA;
+            cb.analogPtOrCt = linked->PTORCT;
+        }
+        config->controls.append(cb);
     }
+}
+
+void populateModbusUnit(const SnapshotIndex &index, const RTUNITINFO &unit,
+                        const QString &portResInfoRaw, PortConfig *config)
+{
+    const config::ConfigRow<CFGUNITMODEL> *modelRow =
+        index.modelsById.value(unit.UNITMODELID, nullptr);
+    // 优先级：装置保留参数（RTUNITINFO.RESINFO + RES，或导入在 YCYXCHANNELLINKEDINFO 的 UTF-8 规则）
+    // 高于装置模板保留参数（CFGUNITMODEL.RES + RESINFO），再回退端口级 RESINFO 规则。
+    QStringList ruleLines = protocol::extractCombinedModbusRuleLines(unit.RESINFO, unit.RES);
+    if (ruleLines.isEmpty() && !unit.YCYXCHANNELLINKEDINFO.isEmpty()) {
+        ruleLines = protocol::extractModbusRuleLines(QString::fromUtf8(unit.YCYXCHANNELLINKEDINFO));
+    }
+    if (ruleLines.isEmpty() && modelRow != nullptr) {
+        ruleLines = protocol::extractCombinedModbusRuleLines(modelRow->row.RES,
+                                                             modelRow->row.RESINFO);
+    }
+    if (ruleLines.isEmpty() && !portResInfoRaw.isEmpty()) {
+        ruleLines = protocol::extractModbusRuleLines(portResInfoRaw);
+    }
+    if (ruleLines.isEmpty()) {
+        return;
+    }
+    protocol::ModbusUnitModel unitModel;
+    QString parseErr;
+    if (!protocol::parseModbusModelText(ruleLines.join(QLatin1Char(';')), &unitModel, true, nullptr,
+                                        &parseErr)) {
+        logError(QStringLiteral("端口 %1 装置 %2（%3）Modbus 保留参数解析失败：%4")
+                     .arg(static_cast<qlonglong>(config->port.PORTID))
+                     .arg(static_cast<qlonglong>(unit.UNITID))
+                     .arg(unit.UNITNAME)
+                     .arg(parseErr));
+        return;
+    }
+    if (modelRow != nullptr && modelRow->row.IFPOLLINGTIME == 0 && config->modbusCsPeriodSec < 0) {
+        // 模板未开启 IFPOLLINGTIME 时若未在端口显式配置 CSPERIOD，仍对显式写了「校时=...」的装置按默认对时周期执行；
+        // 若端口显式配置 CSPERIOD=0 则禁用对时。
+    }
+    const int slaveAddr =
+        unit.COMMADDR > 0 ? static_cast<int>(unit.COMMADDR)
+                          : (config->slaveAddress > 0 ? config->slaveAddress : 1);
+    bindModbusUnitModel(unit.UNITID, slaveAddr, unitModel, config);
 }
 
 void populateIec61850Unit(const SnapshotIndex &index, const RTUNITINFO &unit,
@@ -568,6 +630,9 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
             base.extraBindings.append(bindingOf(unit, nodeInfo));
         }
         appendUnitPointsAndControls(index, unit, base.kind, &base);
+        if (isModbusKind(base.kind)) {
+            populateModbusUnit(index, unit, row.RESINFO, &base);
+        }
     }
     out.append(base);
     return out;

@@ -48,17 +48,21 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out << qint32(config.points.size());
     for (int i = 0; i < config.points.size(); ++i) {
         const PointBinding& point = config.points.at(i);
-        out << qint32(point.role) << qint32(point.pointId) << point.signalId
-            << qint32(point.deviceAddress) << point.soeTransfer << qint32(point.analogForm)
-            << point.fullScale << point.scaleFactor << point.ycDeadband
+        out << qint32(point.role) << qint32(point.pointId) << point.signalId << point.unitId
+            << qint32(point.unitPointNo) << qint32(point.deviceAddress) << point.soeTransfer
+            << qint32(point.analogForm) << point.fullScale << point.scaleFactor << point.ycDeadband
             << qint32(point.modbusFunction) << qint32(point.modbusDataType)
-            << qint32(point.modbusWordSwap);
+            << qint32(point.modbusWordSwap) << qint32(point.modbusByteOrder)
+            << point.modbusSignParam << point.analogScale << point.analogScope
+            << point.analogTimesPara << point.analogAddPara << point.analogPtOrCt;
     }
     out << qint32(config.controls.size());
     for (int i = 0; i < config.controls.size(); ++i) {
         const ControlBinding& control = config.controls.at(i);
         out << control.ctrlSignalId << qint32(control.pointId) << qint32(control.tripPointId)
-            << qint32(control.stopPointId) << qint32(control.deviceAddress);
+            << qint32(control.stopPointId) << qint32(control.deviceAddress) << control.unitId
+            << qint32(control.unitPointNo) << qint32(control.controlType)
+            << qint32(control.modbusKind);
     }
     out << config.deviceName << config.deviceNameB << qint32(config.commonAddress)
         << qint32(config.slaveAddress);
@@ -75,7 +79,14 @@ QByteArray portConfigFingerprint(const PortConfig& config)
         << qint32(config.ycAddrBase) << qint32(config.ymAddrBase) << qint32(config.ykAddrBase)
         << config.forwardSubstituted << config.channelName
         << qint32(config.modbusDigitalFunction) << qint32(config.modbusAnalogFunction)
-        << qint32(config.modbusAnalogType) << config.modbusWordSwap << config.modbusBlockRead;
+        << qint32(config.modbusAnalogType) << config.modbusWordSwap
+        << qint32(config.modbusByteOrder) << config.modbusBlockRead
+        << qint32(config.modbusFrameIntervalMs) << qint32(config.modbusCsPeriodSec);
+    out << qint32(config.modbusUnits.size());
+    for (int i = 0; i < config.modbusUnits.size(); ++i) {
+        const ModbusUnitRuntime& mu = config.modbusUnits.at(i);
+        out << mu.unitId << qint32(mu.slaveAddress) << mu.model.rawRules;
+    }
     const Iec61850UnitConfig& u61850 = config.iec61850;
     out << u61850.unitId << u61850.modelId << u61850.iedName << u61850.serverName
         << qint32(u61850.aRcbNo) << qint32(u61850.bRcbNo) << qint32(u61850.keepaliveIntervalMs)

@@ -45,19 +45,19 @@ private slots:
     void trySendControl();
 
 private:
-    // 等着发出或等待写响应的遥控。sent 为假时还在排队，request 是要发的写请求。
+    // 等着发出或等待应答的遥控/遥调（支持单步写与 YKB/YTB 两步 RMW 读改写）。
     struct PendingControl {
         bool active;
         bool sent;
-        qint64 ctrlSignalId;
-        int controlStep;
         qint64 deadlineMs;
-        protocol::ModbusRequest request;
+        ModbusControlPlan plan;
 
-        PendingControl() : active(false), sent(false), ctrlSignalId(0), controlStep(0), deadlineMs(0) {}
+        PendingControl() : active(false), sent(false), deadlineMs(0), plan() {}
     };
 
     void finishControl(int result);
+    void enqueueTimeSyncIfDue();
+    bool trySendTimeSync();
     // 线路还要静默多少毫秒才能发下一帧；0 表示现在就能发。
     qint64 silenceLeftMs() const;
 
@@ -66,6 +66,10 @@ private:
     QTimer m_pollTimer;
     QTimer m_controlTimer;
     QVector<ModbusReadBlock> m_blocks;
+    QVector<ModbusUnitRuntime> m_timeSyncUnits;
+    QVector<int> m_pendingTimeSync;
+    bool m_timeSyncInFlight;
+    qint64 m_lastTimeSyncMs;
     int m_distinctSlaveCount;
     QSet<int> m_failedSlaves;
     int m_nextBlock;

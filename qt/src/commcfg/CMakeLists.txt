@@ -53,7 +53,7 @@ if(NOT ARP_COMMcfg_STANDALONE)
         studio/src/comm_validator.cpp
     )
     target_include_directories(arp_commcfg_studio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include)
-    target_link_libraries(arp_commcfg_studio PUBLIC arp_studio_core arp_config Qt5::Widgets Qt5::Core)
+    target_link_libraries(arp_commcfg_studio PUBLIC arp_studio_core arp_config arp_protocol Qt5::Widgets Qt5::Core)
     arp_target_defaults(arp_commcfg_studio)
     arp_shared_export(arp_commcfg_studio ARP_COMMCFG_STUDIO)
 

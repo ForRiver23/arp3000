@@ -50,6 +50,7 @@ add_library(arp_studio_core SHARED
   include/arp/studio/export.h
   include/arp/studio/config_page.h
   include/arp/studio/message_log.h
+  include/arp/studio/modbus_rule_editor.h
   include/arp/studio/navigator_tree.h
   include/arp/studio/param_form.h
   include/arp/studio/record_buffer.h
@@ -75,6 +76,7 @@ add_library(arp_studio_core SHARED
   src/field_rules.cpp
   src/maintenance_section.cpp
   src/message_log.cpp
+  src/modbus_rule_editor.cpp
   src/navigator_section.cpp
   src/navigator_tree.cpp
   src/overview_model.cpp
@@ -109,7 +111,7 @@ add_library(arp_studio_core SHARED
 target_include_directories(arp_studio_core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(arp_studio_core PUBLIC arp_ui arp_db arp_core arp_operate_users arp_operate_modify Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_studio_core PUBLIC arp_ui arp_db arp_core arp_protocol arp_operate_users arp_operate_modify Qt5::Widgets Qt5::Core)
 arp_target_defaults(arp_studio_core)
 arp_shared_export(arp_studio_core ARP_STUDIO_CORE)
 set_target_properties(arp_studio_core PROPERTIES

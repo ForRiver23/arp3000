@@ -25,6 +25,7 @@ add_library(arp_protocol SHARED
     src/iec104_session.cpp
     src/iec104_slave_session.cpp
     src/modbus_codec.cpp
+    src/modbus_model.cpp
     src/modbus_rtu_session.cpp
     src/modbus_tcp_session.cpp
     src/can_session.cpp
@@ -95,4 +96,10 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(arp_protocol_iec61850_vectors_check PRIVATE arp_protocol arp_core)
     arp_target_defaults(arp_protocol_iec61850_vectors_check EXTRA_WARNINGS -Werror)
     add_test(NAME protocol_iec61850_vectors COMMAND arp_protocol_iec61850_vectors_check)
+
+    # Modbus 保留参数模型（YC/YX/YM/YK/YKB/YT/YTB/校时、4种字节序、11种类型、帧分解）自检。
+    add_executable(arp_protocol_modbus_model_check tests/modbus_model_check.cpp)
+    target_link_libraries(arp_protocol_modbus_model_check PRIVATE arp_protocol arp_core)
+    arp_target_defaults(arp_protocol_modbus_model_check EXTRA_WARNINGS -Werror)
+    add_test(NAME protocol_modbus_model COMMAND arp_protocol_modbus_model_check)
 endif()

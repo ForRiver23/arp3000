@@ -1,5 +1,6 @@
 #include "unit_page.h"
 
+#include "arp/studio/modbus_rule_editor.h"
 #include "arp/studio/param_form.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/record_grid.h"
@@ -111,7 +112,8 @@ UnitPage::UnitPage(const QString &key, const QString &unitId, StudioContext *con
       m_ratioAction(nullptr),
       m_storageAction(nullptr),
       m_linkAction(nullptr),
-      m_stateAction(nullptr) {
+      m_stateAction(nullptr),
+      m_modbusAction(nullptr) {
     addUnitForm();
     addPointGrids();
     addEquipSection();
@@ -1200,11 +1202,14 @@ void UnitPage::buildTools() {
         add(arp::ui::IconKind::Diagram, StudioUi::tr("批量关联一次设备…"), "unit.linkEquip");
     m_stateAction =
         add(arp::ui::IconKind::Check, StudioUi::tr("设置状态信号…"), "unit.controlState");
+    m_modbusAction =
+        add(arp::ui::IconKind::Settings, StudioUi::tr("保留参数…"), "action.unit.modbusRules");
     connect(m_importAction, &QAction::triggered, this, [this]() { openImport(); });
     connect(m_ratioAction, &QAction::triggered, this, [this]() { openRatio(); });
     connect(m_storageAction, &QAction::triggered, this, [this]() { openStorage(); });
     connect(m_linkAction, &QAction::triggered, this, [this]() { openLinkEquip(); });
     connect(m_stateAction, &QAction::triggered, this, [this]() { openControlState(); });
+    connect(m_modbusAction, &QAction::triggered, this, [this]() { openModbusRules(); });
 }
 
 void UnitPage::updateTools() {
@@ -1289,6 +1294,12 @@ void UnitPage::openImport() {
         context()->report(MessageLevel::Info, StudioUi::tr("数据库组态"),
                           StudioUi::tr("信号导入 %1 个点，保存后写库").arg(added), pageKey());
     }
+}
+
+void UnitPage::openModbusRules() {
+    editUnitModbusRulesDialog(context(), m_unitId,
+                              m_form != nullptr ? m_form->buffer() : nullptr, undoStack(),
+                              isEditable(), this);
 }
 
 void UnitPage::openRatio() {

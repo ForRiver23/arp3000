@@ -20,6 +20,7 @@
 #include "arp/canvas/wiring_scene.h"
 #include "arp/studio/config_page.h"
 #include "arp/studio/drag_mime.h"
+#include "arp/studio/modbus_rule_editor.h"
 #include "arp/studio/navigator_tree.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_renderer.h"
@@ -1372,6 +1373,33 @@ void checkModelPage(StudioWindow *window, const QString &modelId,
     expect(reserve != nullptr && reserve->model()->rowCount() == 5 &&
                reserve->model()->index(0, 2).data().toString().startsWith(QStringLiteral("0x")),
            key + QStringLiteral(" 的保留参数页列 RES1～RES5，十六进制"));
+    ModbusRulesWidget *modbusRules =
+        page->findChild<ModbusRulesWidget *>(QStringLiteral("widget.modelParams.modbusRules"));
+    QTableView *modbusGrid =
+        page->findChild<QTableView *>(QStringLiteral("grid.modelParams.modbusRules"));
+    expect(modbusRules != nullptr && modbusGrid != nullptr,
+           key + QStringLiteral(" 的保留参数页内嵌可编辑 Modbus 规约解析规则表"));
+    if (modbusRules != nullptr && !page->forms().isEmpty()) {
+        ModbusRuleEditDialog ruleDlg(QStringLiteral("YC=03,0000,80,1,2,3,0,00020028"));
+        expect(ruleDlg.ruleExpression() == QStringLiteral("YC=03,0000,80,1,2,3,0,00020028"),
+               QStringLiteral("ModbusRuleEditDialog 正确载入并回显 YC 规则表达式"));
+        ruleDlg.setRuleExpression(QStringLiteral("YKB=06,3104,4|3,1,00050002"));
+        expect(ruleDlg.ruleExpression() == QStringLiteral("YKB=06,3104,4|3,1,00050002"),
+               QStringLiteral("ModbusRuleEditDialog 正确切换并回显 YKB 位控规则"));
+        RecordBuffer *buf = page->forms().first()->buffer();
+        const int resCol = buf->definition()->indexOf(QStringLiteral("RES"));
+        if (page->isEditable() && resCol >= 0 && buf->count() > 0) {
+            page->undoStack()->push(RecordBuffer::makeSetCell(
+                buf, 0, resCol,
+                QStringLiteral("YC=03,0000,80,1,2,3,0,00020028;YT=10,3200,4,1,3,1")));
+            expect(modbusRules->rules().size() == 2 &&
+                       modbusGrid->model()->rowCount() == 2 && page->isModified(),
+                   key + QStringLiteral(" 保留参数修改 RES 后自动同步规则表并置修改态"));
+            page->undoStack()->undo();
+            expect(modbusRules->rules().isEmpty() && !page->isModified(),
+                   key + QStringLiteral(" 撤销后恢复原状"));
+        }
+    }
     const QVector<ModelPointKind> kinds = modelPointKinds();
     for (int k = 0; k < kinds.size(); ++k) {
         const ModelPointKind &kind = kinds.at(k);
@@ -1501,6 +1529,12 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
     expect(unitTabs != nullptr &&
                tabTexts(unitTabs->tabs()) == words("装置参数 遥测 遥信 遥控 遥脉 遥设 一次设备"),
            QStringLiteral("装置页配齐装置参数、五遥点表与一次设备（间隔只建间隔）"));
+    QToolBar *unitBar = unitTabs != nullptr ? unitTabs->pageToolBars().value(0) : nullptr;
+    QAction *unitModbusAct =
+        unitBar != nullptr ? unitBar->findChild<QAction *>(QStringLiteral("action.unit.modbusRules"))
+                           : nullptr;
+    expect(unitModbusAct != nullptr && unitModbusAct->text() == QStringLiteral("保留参数…"),
+           QStringLiteral("装置页工具条提供「保留参数…」Modbus 规则配置入口"));
     checkUnitDoubleNetParams(unitTabs);
 
     ConfigPage *unitsPage = window->openPage(QStringLiteral("db.units:1"));

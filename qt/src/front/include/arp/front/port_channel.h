@@ -9,13 +9,13 @@
 #include <QtCore/QVector>
 
 #include "arp/front/port_config.h"
+#include "arp/protocol/modbus_types.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 class QTimer;
 
 namespace arp {
 namespace protocol {
-struct ModbusMessage;
 struct YxFieldWrite;
 }
 
@@ -55,13 +55,26 @@ inline uint qHash(const PointAddrKey& key, uint seed = 0)
     return h;
 }
 
-// Modbus 连续地址块读计划：同从站、同功能码且严格连续的点合并为一次读请求。
+// Modbus 连续地址块读计划：同从站、同功能码且严格连续的点合并为一次读请求；
+// 当装置配置了保留参数模型（YC/YX/YM）时，按模型拆分后的段生成 ModelYc/ModelYx/ModelYm 块。
 struct ModbusReadBlock {
+    enum SegmentMode {
+        LegacyBlock = 0,
+        ModelYc = 1,
+        ModelYx = 2,
+        ModelYm = 3
+    };
+
     quint8 slaveAddress;
     int function;
     protocol::PointRole role;
     quint16 startChannel;
     quint16 quantity;
+    qint64 requestSignalId;
+    SegmentMode segmentMode;
+    protocol::ModbusYcSegment ycSegment;
+    protocol::ModbusYxSegment yxSegment;
+    protocol::ModbusYmSegment ymSegment;
     QVector<PointBinding> points;
 
     ModbusReadBlock()
@@ -70,9 +83,51 @@ struct ModbusReadBlock {
         , role(protocol::RoleNone)
         , startChannel(0)
         , quantity(0)
+        , requestSignalId(0)
+        , segmentMode(LegacyBlock)
+        , ycSegment()
+        , yxSegment()
+        , ymSegment()
+        , points()
     {
     }
 };
+
+// Modbus 下行控制/遥调计划（支持单步直接写 FC05/FC06/FC16，以及 YKB/YTB 两步 FC03 读-改-写）。
+struct ModbusControlPlan {
+    enum Stage {
+        StageNone = 0,
+        StageWrite = 1,
+        StageRmwRead = 2
+    };
+
+    Stage stage;
+    quint8 slaveAddress;
+    qint64 ctrlSignalId;
+    int controlStep;
+    protocol::ModbusRequest request;
+    quint8 rmwWriteFunction;
+    quint16 rmwTargetAddr;
+    quint16 rmwBitOffset;
+    quint8 rmwBitWidth;
+    quint16 rmwFieldValue;
+
+    ModbusControlPlan()
+        : stage(StageNone)
+        , slaveAddress(0)
+        , ctrlSignalId(0)
+        , controlStep(0)
+        , request()
+        , rmwWriteFunction(6)
+        , rmwTargetAddr(0)
+        , rmwBitOffset(0)
+        , rmwBitWidth(1)
+        , rmwFieldValue(0)
+    {
+    }
+};
+
+const qint64 kModbusTimeSyncSignalId = -1;
 
 // 一个端口的通道：按端口配置建 A/B 两侧的 TCP 传输，建会话和驱动，并把驱动的结果写实时库。
 // 双网时一侧断开由会话切到另一侧，并写日志。所有侧都断开、或会话重试耗尽时，
@@ -160,12 +215,25 @@ protected:
     // 不影响同端口的其他点，日志带端口、信号号、点号、功能码、地址，同一个点每分钟最多一条
     // （用户 2026-11-23「修modebus」）。
     void applyModbusRead(const protocol::ModbusMessage& message);
-    // Modbus 连续地址块构建、拆分与解码（支持 FC01/02/03/04、UINT16/INT16/UINT32/INT32/FLOAT32 与字序交换）。
+    // Modbus 连续地址块构建、拆分与解码（支持保留参数 YC/YX/YM 全类型及连续点块读）。
     static QVector<ModbusReadBlock> buildModbusReadBlocks(const PortConfig& config);
     static QVector<ModbusReadBlock> splitModbusReadBlock(const ModbusReadBlock& block,
                                                          const PortConfig& config);
+    static bool buildModbusBlockRequest(const ModbusReadBlock& block, bool allowExtendedUnitId,
+                                        protocol::ModbusRequest* outRequest);
     // 处理块读应答；若多点块收到装置异常应答，返回 false 提示调用方降级为逐点轮询。
     bool applyModbusBlockRead(const ModbusReadBlock& block, const protocol::ModbusMessage& message);
+    // 生成 Modbus 下行控制或 RMW 第一步读请求；返回 false 表示本绑定不支持该 CONTROLTYPE。
+    bool prepareModbusControl(const ControlBinding& binding, const rtdb::CommandValue& command,
+                              bool allowExtendedUnitId, ModbusControlPlan* outPlan,
+                              bool* outImmediateSuccess);
+    static bool completeModbusRmwPlan(const protocol::ModbusMessage& readReply,
+                                      bool allowExtendedUnitId, ModbusControlPlan* plan);
+    static int effectiveModbusCsPeriodMs(const PortConfig& config);
+    static bool buildModbusTimeSyncRequest(quint8 slaveAddress,
+                                           const protocol::ModbusTimeSyncRule& rule,
+                                           const QDateTime& nowLocal, bool allowExtendedUnitId,
+                                           protocol::ModbusRequest* outRequest);
 
     SessionDriver* m_driver;
 
