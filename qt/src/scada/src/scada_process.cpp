@@ -37,8 +37,10 @@ const int kPumpBatch = 256;
 
 // 只有现场值变了时，人工点的本机记录最多隔这么久重写一次。
 const qint64 kManualSaveMs = 5000;
-// 断库风暴期间落地文件的节流重写间隔（毫秒）：首次断库立即落盘，持续断库期间每 500ms 增量同步一次，退出时强制落盘。
+// 持续风暴与断库期间落地文件的节流重写间隔（毫秒）：首次断库与退出时立即落盘，持续积压期间每 500ms 同步一次。
 const qint64 kOutageSpoolIntervalMs = 500;
+// 常规单 tick 最多提交的事件批次数（每批 256 条），防止大风暴时单 tick 同步写库拖死 20ms 主循环；退出收尾不限。
+const int kMaxFlushBatchesPerTick = 4;
 
 // 实时库与运行库的人工取值各有一份定义（运行库不依赖实时库），这里核对一致。
 static_assert(static_cast<int>(rtdb::ManualPointAnalog) == static_cast<int>(manual_point::Analog)
@@ -189,6 +191,7 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_lastRetryMs(0)
     , m_dbOk(true)
     , m_spoolDirty(false)
+    , m_spoolFilePresent(false)
     , m_lastSpoolWriteMs(0)
     , m_manualDirty(false)
     , m_manualSavedMs(0)
@@ -375,8 +378,8 @@ void ScadaProcess::tick()
     const quint32 overflowGen = rtdb::RtdbMng::instance().overflowGeneration();
     if (overflowGen != m_lastOverflowGen) {
         m_lastOverflowGen = overflowGen;
+        // 溢出对账已合并普通点与人工点的 BREAKLIMIT 对齐，无需再跑第二遍全量 syncLimitImages()。
         reconcileOverflowImages();
-        syncLimitImages();
     }
     pumpAcks();
     pumpCommands();
@@ -447,8 +450,9 @@ void ScadaProcess::syncLimitImages()
     realtime.readYcBatch(ids, &images, &found);
     std::vector<rtdb::AnalogValue> changed;
     for (std::size_t i = 0; i < ids.size() && i < found.size(); ++i) {
-        const qint64 limit = m_runtime.analog(ids[i]).BREAKLIMIT;
-        if (found[i] && images[i].BREAKLIMIT != limit) {
+        qint64 limit = 0;
+        if (found[i] && m_runtime.analogRuntimeState(ids[i], nullptr, nullptr, nullptr, &limit)
+            && images[i].BREAKLIMIT != limit) {
             images[i].BREAKLIMIT = limit;
             changed.push_back(images[i]);
         }
@@ -597,10 +601,14 @@ void ScadaProcess::reconcileOverflowImages()
             m_manualDirty = true;
             continue;
         }
-        const RtDigital prev = m_runtime.digital(id);
+        qint64 prevVal = 0;
+        qint64 prevStatus = 0;
+        qint64 prevTime = 0;
+        if (!m_runtime.digitalRuntimeState(id, &prevVal, &prevStatus, &prevTime)) {
+            continue;
+        }
         const qint64 nextVal = static_cast<qint64>(digital[i].REALVALUE);
-        if (prev.CURRENTTIMETAG != 0 && prev.REALVALUE == nextVal
-            && prev.STATUS == digital[i].STATUS) {
+        if (prevTime != 0 && prevVal == nextVal && prevStatus == digital[i].STATUS) {
             continue;
         }
         DigitalSample sample;
@@ -650,15 +658,29 @@ void ScadaProcess::reconcileOverflowImages()
             continue;
         }
         const qint64 id = ids[i];
+        double prevVal = 0.0;
+        qint64 prevStatus = 0;
+        qint64 prevTime = 0;
+        qint64 prevBreakLimit = 0;
+        const bool hasAnalog = m_runtime.analogRuntimeState(id, &prevVal, &prevStatus, &prevTime,
+                                                            &prevBreakLimit);
         if (m_manual.recordField(manual_point::Analog, id,
                                  manualImage(analog[i].REALVALUE, analog[i].STATUS,
                                              analog[i].CURRENTTIMETAG))) {
             m_manualDirty = true;
+            // 人工点跳过现场值重判，但仍须对齐断面 BREAKLIMIT 与运行库当前越限态（合并原 syncLimitImages）。
+            if (hasAnalog && analog[i].BREAKLIMIT != prevBreakLimit) {
+                rtdb::AnalogValue image = analog[i];
+                image.BREAKLIMIT = prevBreakLimit;
+                updatedAnalogs.push_back(image);
+            }
             continue;
         }
-        const RtAnalog prev = m_runtime.analog(id);
-        if (prev.CURRENTTIMETAG != 0 && prev.REALVALUE == analog[i].REALVALUE
-            && prev.STATUS == analog[i].STATUS && prev.BREAKLIMIT == analog[i].BREAKLIMIT) {
+        if (!hasAnalog) {
+            continue;
+        }
+        if (prevTime != 0 && prevVal == analog[i].REALVALUE && prevStatus == analog[i].STATUS
+            && prevBreakLimit == analog[i].BREAKLIMIT) {
             continue;
         }
         AnalogSample sample;
@@ -907,6 +929,7 @@ void ScadaProcess::pumpAcks()
 {
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     rtdb::AckValue ack;
+    std::vector<std::int64_t> ackIds;
     while (realtime.popAck(&ack)) {
         const qint64 yxId = ack.YXSIGNALID;
         const char *end = std::find(ack.ackPerson, ack.ackPerson + sizeof(ack.ackPerson), '\0');
@@ -916,12 +939,25 @@ void ScadaProcess::pumpAcks()
         m_store.addAck(yxId, person);
         m_spoolDirty = true;
         m_unacked.remove(yxId);
-        // 清未确认标志，断面上的值与品质保持不变。
-        rtdb::DigitalValue current;
-        if (realtime.readYx(yxId, &current)) {
-            current.unacked = 0;
-            realtime.updateYxImage(current);
+        ackIds.push_back(yxId);
+    }
+    if (ackIds.empty()) {
+        return;
+    }
+    // 成批清未确认标志，避免「全部确认」时逐点抢实时库全局锁。
+    std::vector<rtdb::DigitalValue> current;
+    std::vector<bool> found;
+    realtime.readYxBatch(ackIds, &current, &found);
+    std::vector<rtdb::DigitalValue> updated;
+    updated.reserve(ackIds.size());
+    for (std::size_t i = 0; i < ackIds.size() && i < found.size(); ++i) {
+        if (found[i] && current[i].unacked != 0) {
+            current[i].unacked = 0;
+            updated.push_back(current[i]);
         }
+    }
+    if (!updated.empty()) {
+        realtime.updateYxImages(updated);
     }
 }
 
@@ -1511,7 +1547,9 @@ bool ScadaProcess::loadSpool(QString *error)
     if (!statements.isEmpty()) {
         m_store.prepend(statements);
         m_spoolDirty = true;
+        m_spoolFilePresent = true;
     } else {
+        m_spoolFilePresent = true;
         removeSpool();
     }
     m_runtime.setSequences(m_seqCos, m_seqSoe, m_seqLimit, m_seqOper);
@@ -1535,15 +1573,21 @@ void ScadaProcess::writeSpool()
     QSaveFile file(m_options.spoolPath);
     if (file.open(QIODevice::WriteOnly)) {
         file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
-        file.commit();
+        if (file.commit()) {
+            m_spoolFilePresent = true;
+        }
     }
 }
 
 void ScadaProcess::removeSpool()
 {
-    if (!m_options.spoolPath.isEmpty() && QFile::exists(m_options.spoolPath)) {
+    if (!m_spoolFilePresent || m_options.spoolPath.isEmpty()) {
+        return;
+    }
+    if (QFile::exists(m_options.spoolPath)) {
         QFile::remove(m_options.spoolPath);
     }
+    m_spoolFilePresent = false;
 }
 
 void ScadaProcess::flushEvents(bool forceSpool)
@@ -1564,18 +1608,16 @@ void ScadaProcess::flushEvents(bool forceSpool)
         return;
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    // 先落地再写库：写库途中进程被强制结束，事件仍在文件里，下次启动补写。
-    // 断库持续告警风暴期间按 kOutageSpoolIntervalMs 节流重写落地文件，避免每 20ms O(N^2) 重写大文件拖垮主循环；
-    // 正常写库前、首次断库或进程收尾退出时立即落盘。
-    if (m_spoolDirty
-        && (m_dbOk || forceSpool || m_lastSpoolWriteMs == 0
-            || (now - m_lastSpoolWriteMs) >= kOutageSpoolIntervalMs)) {
-        writeSpool();
-        m_lastSpoolWriteMs = now;
-        m_spoolDirty = false;
-    }
     if (!m_dbOk) {
-        if (now - m_lastRetryMs < kReconnectIntervalMs) {
+        // 断库持续风暴期间按 500ms 节流重写落地文件，首次断库与退出收尾立即落盘。
+        if (m_spoolDirty
+            && (forceSpool || m_lastSpoolWriteMs == 0
+                || (now - m_lastSpoolWriteMs) >= kOutageSpoolIntervalMs)) {
+            writeSpool();
+            m_lastSpoolWriteMs = now;
+            m_spoolDirty = false;
+        }
+        if (!forceSpool && now - m_lastRetryMs < kReconnectIntervalMs) {
             return;
         }
         m_lastRetryMs = now;
@@ -1583,39 +1625,41 @@ void ScadaProcess::flushEvents(bool forceSpool)
         if (!connectDb(&reconnectError)) {
             return;
         }
-        // 重连恢复写库前确保缓冲里的最新增量已落盘。
-        if (m_spoolDirty) {
-            writeSpool();
-            m_lastSpoolWriteMs = now;
-            m_spoolDirty = false;
-        }
+        m_dbOk = true;
     }
     const int beforePending = m_store.pending();
+    // 常规 tick 限制单次写库批次数避免阻塞 20ms 主循环；退出收尾（forceSpool）放开上限尽量清空。
+    const int maxBatches = forceSpool ? 0 : kMaxFlushBatchesPerTick;
     QString error;
-    if (m_store.flush(&m_db, &error)) {
+    if (m_store.flush(&m_db, &error, maxBatches)) {
         m_dbOk = true;
         if (m_store.pending() == 0) {
             removeSpool();
             m_lastSpoolWriteMs = 0;
-        } else {
+            m_spoolDirty = false;
+        } else if (forceSpool || m_lastSpoolWriteMs == 0
+                   || (now - m_lastSpoolWriteMs) >= kOutageSpoolIntervalMs) {
+            // 正常写库仍有积压时同样按 500ms 节流落盘，避免告警风暴期间每 tick 全量 fsync。
             writeSpool();
             m_lastSpoolWriteMs = now;
+            m_spoolDirty = false;
         }
-        m_spoolDirty = false;
         return;
     }
-    // 部分批次成功时已写入库的语句要从落地文件里去掉，减少重启补写量。
-    if (m_store.pending() < beforePending) {
-        writeSpool();
-        m_lastSpoolWriteMs = now;
-        m_spoolDirty = false;
-    }
-    if (m_dbOk) {
+    const bool wasDbOk = m_dbOk;
+    if (wasDbOk) {
         std::fprintf(stderr, "arp_scada: database write failed, events kept in memory: %s\n",
                      utf8(error).c_str());
     }
     m_dbOk = false;
     m_lastRetryMs = QDateTime::currentMSecsSinceEpoch();
+    // 首次断库、部分批次成功需删去已入库行、进程退出或超过节流间隔时立即落盘。
+    if (wasDbOk || forceSpool || m_store.pending() < beforePending || m_lastSpoolWriteMs == 0
+        || (now - m_lastSpoolWriteMs) >= kOutageSpoolIntervalMs) {
+        writeSpool();
+        m_lastSpoolWriteMs = now;
+        m_spoolDirty = false;
+    }
 }
 
 }  // namespace scada

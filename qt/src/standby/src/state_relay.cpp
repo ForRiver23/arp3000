@@ -25,6 +25,8 @@ const int kInjectedMemory = 256;
 const int kMaxRetryQueue = 256;
 const qint64 kDefaultCommandMaxAgeMs = 15000;
 const qint64 kHoldsScanMs = 250;
+const qint64 kHoldsFallbackScanMs = 5000;
+const qint64 kHoldsActiveWindowMs = 1500;
 const qint64 kHoldsRefreshMs = 5000;
 const quint32 kRelayMagic = 0x53524C31u;
 const quint32 kHoldChunkMagic = 0x484C4431u;
@@ -272,25 +274,32 @@ HoldMap readHolds()
 }
 
 // 把一个点的人工状态设成 state，断面上的值与品质不变（值与品质由断面同步带过来）。
-void setHold(int type, qint64 id, int state)
+// 槽位已存在且设置成功返回 true；断面尚未到达导致暂时设不上时返回 false，供备机后续重试。
+bool setHold(int type, qint64 id, int state)
 {
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     if (type == rtdb::ManualPointAnalog) {
         rtdb::AnalogValue value;
         if (realtime.readYc(id, &value)) {
-            realtime.setManualYc(value, state);
+            return realtime.setManualYc(value, state) == rtdb::kOk;
         }
-    } else if (type == rtdb::ManualPointDigital) {
+        return false;
+    }
+    if (type == rtdb::ManualPointDigital) {
         rtdb::DigitalValue value;
         if (realtime.readYx(id, &value)) {
-            realtime.setManualYx(value, state);
+            return realtime.setManualYx(value, state) == rtdb::kOk;
         }
-    } else if (type == rtdb::ManualPointPower) {
+        return false;
+    }
+    if (type == rtdb::ManualPointPower) {
         rtdb::PowerValue value;
         if (realtime.readPower(id, &value)) {
-            realtime.setManualPower(value, state);
+            return realtime.setManualPower(value, state) == rtdb::kOk;
         }
+        return false;
     }
+    return true;
 }
 
 }  // namespace
@@ -301,9 +310,13 @@ StateRelay::StateRelay()
     , m_forwarding(false)
     , m_cursorsReady(false)
     , m_relaying(false)
+    , m_primaryManualCursorReady(false)
+    , m_holdsDirty(true)
+    , m_holdsPendingReconcile(false)
+    , m_holdsActiveUntilMs(0)
     , m_holdGeneration(0)
     , m_lastHoldsMs(-kHoldsRefreshMs)
-    , m_lastHoldsScanMs(-kHoldsScanMs)
+    , m_lastHoldsScanMs(-kHoldsFallbackScanMs)
     , m_commandMaxAgeMs(kDefaultCommandMaxAgeMs)
     , m_retryQueue()
 {
@@ -538,15 +551,26 @@ void StateRelay::tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbu
     const bool wantRelaying = rolesResolved && localPrimary;
     if (wantRelaying && !m_relaying) {
         // 刚成为主机：只转之后的结论；cursorAtEnd 失败时下轮重试，不从 0 重放旧结论。
+        rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
         rtdb::WriteStatus resSt = rtdb::kNotOpen;
-        const rtdb::QueueCursor resCur
-            = rtdb::RtdbMng::instance().cursorAtEnd(rtdb::kQueueControlResult, &resSt);
+        rtdb::WriteStatus manSt = rtdb::kNotOpen;
+        const rtdb::QueueCursor resCur = realtime.cursorAtEnd(rtdb::kQueueControlResult, &resSt);
+        const rtdb::QueueCursor manCur = realtime.cursorAtEnd(rtdb::kQueueManual, &manSt);
         if (resSt == rtdb::kOk) {
             m_resultCursor = resCur;
             m_relaying = true;
+            m_holdsDirty = true;
+            m_lastHoldsScanMs = nowMs - kHoldsFallbackScanMs;
+            if (manSt == rtdb::kOk) {
+                m_primaryManualCursor = manCur;
+                m_primaryManualCursorReady = true;
+            } else {
+                m_primaryManualCursorReady = false;
+            }
         }
     } else if (!wantRelaying) {
         m_relaying = false;
+        m_primaryManualCursorReady = false;
     }
     if (forwarding) {
         if (m_cursorsReady) {
@@ -657,10 +681,31 @@ void StateRelay::forward(qint64 nowMs, netbus::NetBus *bus, const QString &proce
 
 void StateRelay::sendHolds(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
-    if (nowMs - m_lastHoldsScanMs < kHoldsScanMs) {
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    if (!m_primaryManualCursorReady) {
+        rtdb::WriteStatus st = rtdb::kNotOpen;
+        const rtdb::QueueCursor cur = realtime.cursorAtEnd(rtdb::kQueueManual, &st);
+        if (st == rtdb::kOk) {
+            m_primaryManualCursor = cur;
+            m_primaryManualCursorReady = true;
+        }
+    }
+    if (m_primaryManualCursorReady) {
+        std::vector<rtdb::ManualCommand> manuals;
+        std::uint64_t lost = 0;
+        realtime.readManualSince(&m_primaryManualCursor, &manuals, kReadBatch, &lost);
+        if (!manuals.empty() || lost > 0) {
+            m_holdsDirty = true;
+            m_holdsActiveUntilMs = nowMs + kHoldsActiveWindowMs;
+        }
+    }
+    const bool active = m_holdsDirty || (nowMs <= m_holdsActiveUntilMs);
+    const qint64 minInterval = active ? kHoldsScanMs : kHoldsFallbackScanMs;
+    if (nowMs - m_lastHoldsScanMs < minInterval) {
         return;
     }
     m_lastHoldsScanMs = nowMs;
+    m_holdsDirty = false;
     QByteArray body;
     QDataStream out(&body, QIODevice::WriteOnly);
     out.setVersion(QDataStream::Qt_5_6);
@@ -803,17 +848,25 @@ void StateRelay::applyHolds(const QByteArray &payload)
     m_holdAssembly.spans.insert(offset, end);
     m_holdAssembly.received += static_cast<quint32>(chunk.size());
     if (m_holdAssembly.received == m_holdAssembly.total) {
+        const bool changed = m_wantedHolds.isEmpty() || (m_wantedHolds != m_holdAssembly.buffer);
         m_wantedHolds = m_holdAssembly.buffer;
         m_holdAssembly.buffer.clear();
         m_holdAssembly.spans.clear();
         m_holdAssembly.completed = true;
-        m_lastHoldsScanMs = -kHoldsScanMs;
+        if (changed) {
+            m_holdsPendingReconcile = true;
+            m_lastHoldsScanMs = -kHoldsScanMs;
+        }
     }
 }
 
 void StateRelay::reconcileHolds(qint64 nowMs)
 {
-    if (m_wantedHolds.isEmpty() || nowMs - m_lastHoldsScanMs < kHoldsScanMs) {
+    if (m_wantedHolds.isEmpty()) {
+        return;
+    }
+    const qint64 minInterval = m_holdsPendingReconcile ? kHoldsScanMs : kHoldsFallbackScanMs;
+    if (nowMs - m_lastHoldsScanMs < minInterval) {
         return;
     }
     m_lastHoldsScanMs = nowMs;
@@ -823,21 +876,30 @@ void StateRelay::reconcileHolds(qint64 nowMs)
     in >> wanted;
     if (in.status() != QDataStream::Ok) {
         m_wantedHolds.clear();
+        m_holdsPendingReconcile = false;
         return;
     }
     const HoldMap current = readHolds();
+    bool allApplied = true;
     for (HoldMap::const_iterator it = wanted.constBegin(); it != wanted.constEnd(); ++it) {
         if (current.value(it.key(), rtdb::ManualStateNone) != it.value()) {
-            setHold(it.key().first, it.key().second, it.value());
-            m_stats.holdChanges += 1;
+            if (setHold(it.key().first, it.key().second, it.value())) {
+                m_stats.holdChanges += 1;
+            } else {
+                allApplied = false;
+            }
         }
     }
     for (HoldMap::const_iterator it = current.constBegin(); it != current.constEnd(); ++it) {
         if (!wanted.contains(it.key())) {
-            setHold(it.key().first, it.key().second, rtdb::ManualStateNone);
-            m_stats.holdChanges += 1;
+            if (setHold(it.key().first, it.key().second, rtdb::ManualStateNone)) {
+                m_stats.holdChanges += 1;
+            } else {
+                allApplied = false;
+            }
         }
     }
+    m_holdsPendingReconcile = !allApplied;
 }
 
 }  // namespace standby

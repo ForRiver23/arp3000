@@ -40,10 +40,16 @@ public:
     void setDigital(const RtDigital& row);
     bool hasDigital(qint64 YXSIGNALID) const;
     RtDigital digital(qint64 YXSIGNALID) const;
+    // 轻量读取运行态数值字段，避免对账时整行拷贝含 QString 的 RtDigital。
+    bool digitalRuntimeState(qint64 YXSIGNALID, qint64* realValue, qint64* status,
+                             qint64* timeTag) const;
 
     void setAnalog(const RtAnalog& row);
     bool hasAnalog(qint64 YCSIGNALID) const;
     RtAnalog analog(qint64 YCSIGNALID) const;
+    // 轻量读取运行态数值字段，避免对账与限值同步时整行拷贝含 QString 的 RtAnalog。
+    bool analogRuntimeState(qint64 YCSIGNALID, double* realValue, qint64* status, qint64* timeTag,
+                            qint64* breakLimit) const;
 
     // 装入的全部遥测、遥信点号（无序）。scada 由备升主时按断面重置运行库的值用。
     QVector<qint64> analogIds() const;

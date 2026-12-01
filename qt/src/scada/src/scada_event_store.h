@@ -46,8 +46,9 @@ public:
     // 把四个序号推进到 HTLOCALID 的对应列（COSID、SOEID、OVERLIMITID、OPERATIONID）。
     void addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 oper);
 
-    // 按顺序执行缓冲。全部成功返回 true；否则返回 false，error 是失败的那条的原因。
-    bool flush(arp::db::Database *db, QString *error);
+    // 按顺序执行缓冲。maxBatches <= 0 表示写空全部缓冲，> 0 表示单次调用最多提交这么多批事务（防止单 tick 阻塞）。
+    // 全部执行的批次均成功返回 true（有预算限制时缓冲可能仍有剩余，用 pending() 检查）；失败返回 false。
+    bool flush(arp::db::Database *db, QString *error, int maxBatches = 0);
     int pending() const;
     // 启动时把落地文件里的语句放回缓冲最前面，它们比之后产生的事件更早。
     void prepend(const QList<Statement> &statements);

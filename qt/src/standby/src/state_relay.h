@@ -125,6 +125,12 @@ private:
     // 主机：本机结果队列的游标（转 scada 的结论给备机）；m_relaying 为真表示游标已放到位。
     rtdb::QueueCursor m_resultCursor;
     bool m_relaying;
+    // 主机：用人工命令队列游标触发高频扫描，无命令时降频至 5 秒兜底，避免每 250ms 空扫全表槽位。
+    rtdb::QueueCursor m_primaryManualCursor;
+    bool m_primaryManualCursorReady;
+    bool m_holdsDirty;
+    bool m_holdsPendingReconcile;
+    qint64 m_holdsActiveUntilMs;
     // 主机写进本机队列的转来请求（原始字节），本机变成备机时不再转回去。
     QSet<QByteArray> m_injected;
     QQueue<QByteArray> m_injectedOrder;

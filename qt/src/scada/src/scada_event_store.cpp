@@ -5,7 +5,9 @@
 
 #include <QDateTime>
 #include <QJsonObject>
+#include <QSet>
 #include <QStringList>
+#include <QVector>
 
 #include <algorithm>
 
@@ -18,6 +20,8 @@ using StatementKind = ScadaEventStore::StatementKind;
 
 // 成批事务提交时每批最多包含的语句数，避免告警风暴时逐条提交拖慢写库。
 const int kFlushBatch = 256;
+// 连续同确认人的变位确认合并为单条 YXID IN (...) UPDATE 时，每条 IN 最多携带的点数（兼顾四大方言上限）。
+const int kAckInChunk = 256;
 
 bool isInt(const DbParam &param) { return param.kind == DbParam::Integer; }
 bool isText(const DbParam &param) { return param.kind == DbParam::Text; }
@@ -344,7 +348,86 @@ void ScadaEventStore::addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 
                          << DbParam::integerParam(limit) << DbParam::integerParam(oper));
 }
 
-bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
+// 将连续同确认人的变位确认合并为单条 YXID IN (...) UPDATE，其余语句按原顺序执行。
+bool execOneStep(arp::db::Database *db, const arp::db::SqlDialect &dialect,
+                 const QList<Statement> &statements, int start, int limitEnd, int *consumed,
+                 QString *error)
+{
+    const Statement &first = statements.at(start);
+    if (first.kind == StatementKind::Ack && first.params.size() == 3) {
+        const DbParam &flagParam = first.params.at(0);
+        const DbParam &personParam = first.params.at(1);
+        QVector<qint64> yxIds;
+        QSet<qint64> seen;
+        int end = start;
+        while (end < limitEnd && yxIds.size() < kAckInChunk) {
+            const Statement &cur = statements.at(end);
+            if (cur.kind != StatementKind::Ack || cur.params.size() != 3) {
+                break;
+            }
+            if (cur.params.at(0).kind != flagParam.kind
+                || cur.params.at(0).integer != flagParam.integer
+                || cur.params.at(1).kind != personParam.kind
+                || cur.params.at(1).data != personParam.data) {
+                break;
+            }
+            const qint64 yxId = cur.params.at(2).integer;
+            if (!seen.contains(yxId)) {
+                seen.insert(yxId);
+                yxIds.append(yxId);
+            }
+            end += 1;
+        }
+        if (yxIds.size() > 1) {
+            QStringList marks;
+            marks.reserve(yxIds.size());
+            QList<DbParam> params;
+            params.reserve(2 + yxIds.size());
+            params << flagParam << personParam;
+            for (int k = 0; k < yxIds.size(); ++k) {
+                marks << QStringLiteral("?");
+                params << DbParam::integerParam(yxIds.at(k));
+            }
+            const QString sql = QStringLiteral(
+                "UPDATE \"HTCOSLOG\" SET \"FLAGACK\" = ?, \"ACKPERSON\" = ? "
+                "WHERE \"YXID\" IN (%1) AND \"REMOTEID\" = 0 "
+                "AND (\"FLAGACK\" = 0 OR \"FLAGACK\" IS NULL)")
+                                    .arg(marks.join(QStringLiteral(", ")));
+            QString message;
+            if (!db->execParams(sql, params, &message)) {
+                if (error != nullptr) {
+                    *error = message.isEmpty() ? QStringLiteral("批量确认语句执行失败") : message;
+                }
+                return false;
+            }
+            *consumed = end - start;
+            return true;
+        }
+        // 单点（或多条重复指向同一点）：复用原有固定单点 SQL，跳过重复项。
+        QString message;
+        const QString sql = sqlFor(first, dialect);
+        if (sql.isEmpty() || !db->execParams(sql, first.params, &message)) {
+            if (error != nullptr) {
+                *error = message.isEmpty() ? QStringLiteral("事件语句无效") : message;
+            }
+            return false;
+        }
+        *consumed = end - start;
+        return true;
+    }
+    QString message;
+    const QString sql = sqlFor(first, dialect);
+    if (sql.isEmpty() || !db->execParams(sql, first.params, &message)) {
+        if (error != nullptr) {
+            *error = message.isEmpty() ? QStringLiteral("事件语句无效") : message;
+        }
+        return false;
+    }
+    *consumed = 1;
+    return true;
+}
+
+bool ScadaEventStore::flush(arp::db::Database *db, QString *error, int maxBatches)
 {
     if (db == nullptr) {
         if (error != nullptr) {
@@ -354,7 +437,8 @@ bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
     }
     const arp::db::SqlDialect dialect = db->dialect();
     if (db->supportsTransactions()) {
-        while (!m_statements.isEmpty()) {
+        int batchesRun = 0;
+        while (!m_statements.isEmpty() && (maxBatches <= 0 || batchesRun < maxBatches)) {
             const int batch = std::min(m_statements.size(), kFlushBatch);
             QString message;
             arp::db::Transaction tx(db);
@@ -364,15 +448,15 @@ bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
                 }
                 return false;
             }
-            for (int i = 0; i < batch; ++i) {
-                const Statement &statement = m_statements.at(i);
-                const QString sql = sqlFor(statement, dialect);
-                if (sql.isEmpty() || !db->execParams(sql, statement.params, &message)) {
+            for (int i = 0; i < batch;) {
+                int consumed = 0;
+                if (!execOneStep(db, dialect, m_statements, i, batch, &consumed, &message)) {
                     if (error != nullptr) {
-                        *error = message.isEmpty() ? QStringLiteral("事件语句无效") : message;
+                        *error = message;
                     }
                     return false;
                 }
+                i += consumed;
             }
             if (!tx.commit(&message)) {
                 if (error != nullptr) {
@@ -381,20 +465,26 @@ bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
                 return false;
             }
             m_statements.erase(m_statements.begin(), m_statements.begin() + batch);
+            batchesRun += 1;
         }
         return true;
     }
-    while (!m_statements.isEmpty()) {
+    const int maxStatements = maxBatches > 0 ? maxBatches * kFlushBatch : 0;
+    int doneStatements = 0;
+    while (!m_statements.isEmpty() && (maxStatements <= 0 || doneStatements < maxStatements)) {
+        const int limitEnd = maxStatements > 0
+                                 ? std::min(m_statements.size(), maxStatements - doneStatements)
+                                 : m_statements.size();
         QString message;
-        const Statement &statement = m_statements.first();
-        const QString sql = sqlFor(statement, dialect);
-        if (sql.isEmpty() || !db->execParams(sql, statement.params, &message)) {
+        int consumed = 0;
+        if (!execOneStep(db, dialect, m_statements, 0, limitEnd, &consumed, &message)) {
             if (error != nullptr) {
-                *error = message.isEmpty() ? QStringLiteral("事件语句无效") : message;
+                *error = message;
             }
             return false;
         }
-        m_statements.removeFirst();
+        m_statements.erase(m_statements.begin(), m_statements.begin() + consumed);
+        doneStatements += consumed;
     }
     return true;
 }

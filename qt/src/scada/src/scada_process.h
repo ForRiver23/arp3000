@@ -126,8 +126,9 @@ private:
     qint64 m_dbMaxOper;
     qint64 m_lastRetryMs;
     bool m_dbOk;
-    // 待写缓冲自上次落盘以来有改动时才重写落地文件，断库持续风暴期间按节流间隔写盘，避免 O(N^2) 磁盘重写。
+    // 待写缓冲自上次落盘以来有改动时才重写落地文件，持续风暴与断库期间均按 500ms 节流，退出时强制落盘。
     bool m_spoolDirty;
+    bool m_spoolFilePresent;
     qint64 m_lastSpoolWriteMs;
     // 未确认的变位：遥信点 YXSIGNALID 到它最近一条 HTCOSLOG 行的 LOCALID。
     QHash<qint64, qint64> m_unacked;

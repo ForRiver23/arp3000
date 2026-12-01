@@ -270,12 +270,15 @@ public:
     void reconfigureDigital(const RtDigital& row);
     bool hasDigital(qint64 id) const;
     RtDigital digital(qint64 id) const;
+    bool digitalRuntimeState(qint64 id, qint64* realValue, qint64* status, qint64* timeTag) const;
     DigitalUpdateResult applyDigital(qint64 id, const DigitalSample& sample);
 
     void setAnalog(const RtAnalog& row);
     void reconfigureAnalog(const RtAnalog& row);
     bool hasAnalog(qint64 id) const;
     RtAnalog analog(qint64 id) const;
+    bool analogRuntimeState(qint64 id, double* realValue, qint64* status, qint64* timeTag,
+                            qint64* breakLimit) const;
     AnalogUpdateResult applyAnalog(qint64 id, const AnalogSample& sample);
     void removePoint(bool analog, qint64 id);
 
@@ -566,6 +569,26 @@ RtDigital ScadaRuntime::Private::digital(qint64 id) const
     return it.value().row;
 }
 
+bool ScadaRuntime::Private::digitalRuntimeState(qint64 id, qint64* realValue, qint64* status,
+                                                qint64* timeTag) const
+{
+    const auto it = digitals.constFind(id);
+    if (it == digitals.constEnd()) {
+        return false;
+    }
+    const RtDigital& row = it.value().row;
+    if (realValue != nullptr) {
+        *realValue = row.REALVALUE;
+    }
+    if (status != nullptr) {
+        *status = row.STATUS;
+    }
+    if (timeTag != nullptr) {
+        *timeTag = row.CURRENTTIMETAG;
+    }
+    return true;
+}
+
 void ScadaRuntime::Private::acceptDigital(DigitalSlot& slot, qint64 value, qint64 when, bool soe,
     QVector<HtCosLog>* cosOut, QVector<HtSoeLog>* soeOut, bool* valueChanged)
 {
@@ -792,6 +815,29 @@ RtAnalog ScadaRuntime::Private::analog(qint64 id) const
         return RtAnalog();
     }
     return it.value().row;
+}
+
+bool ScadaRuntime::Private::analogRuntimeState(qint64 id, double* realValue, qint64* status,
+                                               qint64* timeTag, qint64* breakLimit) const
+{
+    const auto it = analogs.constFind(id);
+    if (it == analogs.constEnd()) {
+        return false;
+    }
+    const RtAnalog& row = it.value().row;
+    if (realValue != nullptr) {
+        *realValue = row.REALVALUE;
+    }
+    if (status != nullptr) {
+        *status = row.STATUS;
+    }
+    if (timeTag != nullptr) {
+        *timeTag = row.CURRENTTIMETAG;
+    }
+    if (breakLimit != nullptr) {
+        *breakLimit = row.BREAKLIMIT;
+    }
+    return true;
 }
 
 HtBreakLimitLog ScadaRuntime::Private::makeLimit(const AnalogSlot& slot, int type, qint64 start, qint64 end,
@@ -1762,6 +1808,12 @@ RtDigital ScadaRuntime::digital(qint64 YXSIGNALID) const
     return d_->digital(YXSIGNALID);
 }
 
+bool ScadaRuntime::digitalRuntimeState(qint64 YXSIGNALID, qint64* realValue, qint64* status,
+                                       qint64* timeTag) const
+{
+    return d_->digitalRuntimeState(YXSIGNALID, realValue, status, timeTag);
+}
+
 void ScadaRuntime::setAnalog(const RtAnalog& row)
 {
     d_->setAnalog(row);
@@ -1775,6 +1827,12 @@ bool ScadaRuntime::hasAnalog(qint64 YCSIGNALID) const
 RtAnalog ScadaRuntime::analog(qint64 YCSIGNALID) const
 {
     return d_->analog(YCSIGNALID);
+}
+
+bool ScadaRuntime::analogRuntimeState(qint64 YCSIGNALID, double* realValue, qint64* status,
+                                      qint64* timeTag, qint64* breakLimit) const
+{
+    return d_->analogRuntimeState(YCSIGNALID, realValue, status, timeTag, breakLimit);
 }
 
 QVector<qint64> ScadaRuntime::analogIds() const

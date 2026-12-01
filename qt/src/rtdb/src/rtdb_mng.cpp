@@ -1015,6 +1015,10 @@ bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner,
     int lastBeat = header->lockBeat.loadAcquire();
     qint64 lastChange = 0;
     qint64 lastAliveCheck = -kAliveCheckMs;
+    // 分级退避：先短让出时间片，避免 Windows 下直接掉进 Sleep(1) 触发约 15.6 ms 时钟粒度放大；
+    // 持续争用超过阈值后再进入 usleep(200) 省 CPU。
+    const int kYieldRetries = 32;
+    int yieldCount = 0;
     for (;;) {
         if (header->lockOwner.testAndSetOrdered(0, owner)) {
             header->lockOwnerStartTime.storeRelease(ownerStartTime);
@@ -1051,7 +1055,12 @@ bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner,
         if (now >= kLockWaitMs) {
             return false;
         }
-        QThread::usleep(200);
+        if (yieldCount < kYieldRetries && now < 1) {
+            yieldCount += 1;
+            QThread::yieldCurrentThread();
+        } else {
+            QThread::usleep(200);
+        }
     }
 }
 
