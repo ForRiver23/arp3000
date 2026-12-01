@@ -9,6 +9,8 @@
 #include <QtCore/QTimer>
 #include <QtCore/QVector>
 
+#include <deque>
+
 namespace arp {
 namespace front {
 
@@ -65,14 +67,34 @@ private:
         ParsedSoe() : scadaLinkId(0) {}
     };
 
-    struct SoeDedupeEntry {
+    struct SoeDedupeKey {
         qint64 yxSignalId;
         int value;
         qint64 timeMs;
+
+        SoeDedupeKey() : yxSignalId(0), value(0), timeMs(0) {}
+        SoeDedupeKey(qint64 id, int val, qint64 t) : yxSignalId(id), value(val), timeMs(t) {}
+        bool operator==(const SoeDedupeKey& other) const
+        {
+            return yxSignalId == other.yxSignalId && value == other.value && timeMs == other.timeMs;
+        }
+    };
+
+    struct SoeDedupeEntry {
+        SoeDedupeKey key;
         qint64 recvMs;
 
-        SoeDedupeEntry() : yxSignalId(0), value(0), timeMs(0), recvMs(0) {}
+        SoeDedupeEntry() : key(), recvMs(0) {}
     };
+
+    friend inline uint qHash(const SoeDedupeKey& k, uint seed)
+    {
+        uint h = seed;
+        h ^= ::qHash(k.yxSignalId, 0x9e3779b9u);
+        h ^= (static_cast<uint>(k.value) * 2654435761u) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= ::qHash(k.timeMs, 0x85ebca6bu) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        return h;
+    }
 
     struct PendingControl {
         bool active;
@@ -96,11 +118,16 @@ private:
     Iec61850FrontDriver* m_iecDriver;
     QVector<ParsedVar> m_vars;
     QVector<ParsedSoe> m_soes;
+    // 按 (短数据集名 -> FCDA 索引 -> 绑定下标列表) 预建哈希索引，消除 onReport 线性全扫。
+    QHash<QString, QHash<int, QVector<int> > > m_varsByDsFcda;
+    QHash<QString, QHash<int, QVector<int> > > m_soesByDsFcda;
+    QHash<qint64, int> m_iecControlIndex;
     QHash<QString, QByteArray> m_entryIds;
     bool m_entryIdsDirty;
     QTimer m_entryIdSaveTimer;
     QHash<qint64, qint64> m_lastPointTimeMs;
-    QVector<SoeDedupeEntry> m_recentSoes;
+    std::deque<SoeDedupeEntry> m_recentSoeOrder;
+    QHash<SoeDedupeKey, qint64> m_recentSoeMap;
     PendingControl m_pending;
     QTimer m_controlTimer;
 };

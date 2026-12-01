@@ -396,6 +396,9 @@ void runEndToEnd()
               && iedA.writtenItems.contains(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip01$RptEna"))
               && iedA.writtenItems.contains(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip01$GI")),
           "场景2: A 网使用尾号 01 完成 7 步使能");
+    check(iedA.writtenRawValues.value(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip01$OptFlds"))
+              == QByteArray::fromHex("067BC0"),
+          "场景2: OptFlds 写入 10 位完整掩码 0x7BC0（含 TimeOfEntry/DataSet/ConfRev）");
     check(iedB.writtenItems.size() == 7
               && iedB.writtenItems.contains(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip02$RptEna"))
               && iedB.writtenItems.contains(QStringLiteral("IED_A_PROT/LLN0$BR$brcbTrip02$GI")),
@@ -438,6 +441,9 @@ void runEndToEnd()
     check(!rtdb.popSoe(&soeOut), "场景3: GI 报告不写 SOE（防 GI SOE 风暴）");
 
     // 场景 3b + 场景 4：dchg 报告写 Dbpos 中间态(00b->2) + 13 位品质(Substituted 0x20)，且 A/B 双网重发去重
+    arp::rtdb::DigitalValue yxDrain;
+    while (rtdb.popYx(&yxDrain)) {
+    }
     const qint64 tDchg = 1730001002345LL;
     const QByteArray eid2 = QByteArray::fromHex("00000000000000A2");
     QVector<QByteArray> dchgVals;
@@ -454,6 +460,8 @@ void runEndToEnd()
     check(rtdb.readYx(2001, &yxPos) && yxPos.REALVALUE == 2.0 && (yxPos.STATUS & 0x20) != 0
               && (yxPos.STATUS & 0x80) != 0,
           "场景3: dchg 报告更新 Dbpos 中间态(2) 同时置 IV(0x80) 与 SB(0x20)");
+    check(rtdb.popYx(&yxDrain) && yxDrain.YXSIGNALID == 2001 && !rtdb.popYx(&yxDrain),
+          "场景4: A/B 双网重复 dchg 仅向 kQueueYx 入队一次");
     check(rtdb.popSoe(&soeOut) && soeOut.YXSIGNALID == 2001 && soeOut.REALVALUE == 2.0
               && soeOut.CURRENTTIMETAG == tDchg,
           "场景3/4: dchg 报告正确入 SOE 队列");
@@ -508,11 +516,32 @@ void runEndToEnd()
               && ctrlResults.at(0).second == arp::scada::control_result::Rejected,
           "场景6: LastApplError 正确回报 Rejected");
 
-    // 场景 7：A 网断开时 B 网继续保活收报；双网全断后所有点品质置 IV(0x80)
+    // 场景 7：A 网选择 SBOw 后 A 网断开，执行必须回报 NotSelected 且禁止跨网在 B 网发送 $Oper；
+    // 同时 B 网继续保活收报，双网全断后所有点品质置 IV(0x80)。
+    cmd.CTRLSIGNALID = 3001;
+    cmd.CONTROLTYPE = arp::scada::control_type::DoublePoint;
+    cmd.OPERTYPE = arp::scada::oper_type::Close;
+    cmd.controlStep = arp::scada::control_phase::Selected;
+    ctrlResults.clear();
+    check(channel.handleCommand(*b3001, cmd), "场景7a: 双网在线时在 A 网发起 SBOw 选择");
+    pumpEvents(40);
+    check(ctrlResults.size() == 1
+              && ctrlResults.at(0).second == arp::scada::control_result::Success,
+          "场景7a: A 网 SBOw 选择成功");
+
     serverA.close();
     clientA.close();
     pumpEvents(40);
     check(channel.linkState() == LinkStateUp, "场景7: A 网断开后 B 网保活，链路仍为 Up");
+
+    cmd.controlStep = arp::scada::control_phase::Executing;
+    ctrlResults.clear();
+    check(channel.handleCommand(*b3001, cmd), "场景7a: A 网断开后对原选择点尝试执行");
+    pumpEvents(40);
+    check(ctrlResults.size() == 1
+              && ctrlResults.at(0).second == arp::scada::control_result::NotSelected
+              && !iedB.writtenItems.contains(QStringLiteral("IED_A_CTRL/CSWI1$CO$Pos$Oper")),
+          "场景7a: A 网断开自动作废 SBOw 选择，拒绝跨 B 网盲发 $Oper");
     QVector<QByteArray> bVals;
     bVals.append(buildSampleAnalogStruct(221.5f, "0000", tDchg + 1000));
     QVector<quint8> bReasons;

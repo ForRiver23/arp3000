@@ -1,5 +1,6 @@
 #include "arp/front/iec104_front_driver.h"
 
+#include "arp/protocol/iec104_asdu.h"
 #include "arp/protocol/iec104_session.h"
 
 namespace arp {
@@ -42,28 +43,55 @@ bool Iec104FrontDriver::stopDt()
 
 bool Iec104FrontDriver::generalInterrogation(quint8 qoi, int commonAddress)
 {
-    QByteArray frame;
-    const protocol::SessionError error =
-        commonAddress >= 0
-            ? iec104()->encodeGeneralInterrogationAt(static_cast<quint16>(commonAddress), qoi,
-                                                     static_cast<quint8>(kActivationCot), nowMs(),
-                                                     &frame)
-            : iec104()->encodeGeneralInterrogation(qoi, static_cast<quint8>(kActivationCot),
-                                                   nowMs(), &frame);
-    return writeEncoded(error, frame);
+    if (iec104()->linkState() != protocol::LinkStateUp
+        || iec104()->direction() == protocol::Iec104ReceiveOnly) {
+        reportSessionError(protocol::SessionRejected);
+        return false;
+    }
+    const quint16 ca =
+        commonAddress >= 0 ? static_cast<quint16>(commonAddress) : iec104()->commonAddress();
+    protocol::Iec104Object object;
+    object.infoByte = qoi;
+    protocol::Iec104AsduBuilder builder(protocol::C_IC_NA_1, static_cast<quint8>(kActivationCot),
+                                        ca, false, iec104()->timeSpec());
+    if (!builder.append(object)) {
+        reportSessionError(protocol::SessionRejected);
+        return false;
+    }
+    // 走会话发送队列：单口挂超过 k(12) 个公共地址时按窗口平滑排发，避免触发 SessionBusy 每 5 秒重来。
+    const protocol::SessionError error = iec104()->queueAsdu(builder.asdu(), nowMs());
+    if (error != protocol::SessionOk) {
+        reportSessionError(error);
+        return false;
+    }
+    flushQueued();
+    return true;
 }
 
 bool Iec104FrontDriver::counterInterrogation(quint8 qcc, int commonAddress)
 {
-    QByteArray frame;
-    const protocol::SessionError error =
-        commonAddress >= 0
-            ? iec104()->encodeCounterInterrogationAt(static_cast<quint16>(commonAddress), qcc,
-                                                     static_cast<quint8>(kActivationCot), nowMs(),
-                                                     &frame)
-            : iec104()->encodeCounterInterrogation(qcc, static_cast<quint8>(kActivationCot),
-                                                   nowMs(), &frame);
-    return writeEncoded(error, frame);
+    if (iec104()->linkState() != protocol::LinkStateUp
+        || iec104()->direction() == protocol::Iec104ReceiveOnly) {
+        reportSessionError(protocol::SessionRejected);
+        return false;
+    }
+    const quint16 ca =
+        commonAddress >= 0 ? static_cast<quint16>(commonAddress) : iec104()->commonAddress();
+    protocol::Iec104Object object;
+    object.infoByte = qcc;
+    protocol::Iec104AsduBuilder builder(protocol::C_CI_NA_1, static_cast<quint8>(kActivationCot),
+                                        ca, false, iec104()->timeSpec());
+    if (!builder.append(object)) {
+        reportSessionError(protocol::SessionRejected);
+        return false;
+    }
+    const protocol::SessionError error = iec104()->queueAsdu(builder.asdu(), nowMs());
+    if (error != protocol::SessionOk) {
+        reportSessionError(error);
+        return false;
+    }
+    flushQueued();
+    return true;
 }
 
 bool Iec104FrontDriver::command(int typeId, const protocol::Iec104Object& object, quint8 cot,
@@ -80,13 +108,28 @@ bool Iec104FrontDriver::command(int typeId, const protocol::Iec104Object& object
 
 bool Iec104FrontDriver::clockSync(const QDateTime& time, int commonAddress)
 {
-    QByteArray frame;
-    const protocol::SessionError error =
-        commonAddress >= 0
-            ? iec104()->encodeTimeSyncAt(static_cast<quint16>(commonAddress), time,
-                                         static_cast<quint8>(kActivationCot), nowMs(), &frame)
-            : iec104()->encodeTimeSync(time, static_cast<quint8>(kActivationCot), nowMs(), &frame);
-    return writeEncoded(error, frame);
+    if (iec104()->linkState() != protocol::LinkStateUp
+        || iec104()->direction() == protocol::Iec104ReceiveOnly) {
+        reportSessionError(protocol::SessionRejected);
+        return false;
+    }
+    const quint16 ca =
+        commonAddress >= 0 ? static_cast<quint16>(commonAddress) : iec104()->commonAddress();
+    protocol::Iec104Object object;
+    object.absoluteTime = time;
+    protocol::Iec104AsduBuilder builder(protocol::C_CS_NA_1, static_cast<quint8>(kActivationCot),
+                                        ca, false, iec104()->timeSpec());
+    if (!builder.append(object)) {
+        reportSessionError(protocol::SessionRejected);
+        return false;
+    }
+    const protocol::SessionError error = iec104()->queueAsdu(builder.asdu(), nowMs());
+    if (error != protocol::SessionOk) {
+        reportSessionError(error);
+        return false;
+    }
+    flushQueued();
+    return true;
 }
 
 protocol::SessionError Iec104FrontDriver::feedSession(const QByteArray& bytes, qint64 nowMs,

@@ -817,6 +817,71 @@ bool runCheck()
         multiCh.stop();
         arp::front::writeStdout(
             QStringLiteral("e2e: multi-COMMADDR GI/data/control isolation and GI-no-fake-SOE passed\n"));
+
+        // 8. 超过 k(12) 个公共地址的总召排队验证：16 个 CA 挂在同一条 104 端口上，
+        // 借助会话发送队列平滑发完，不触发 SessionBusy 导致 5 秒周期反复重来。
+        arp::front::PortConfig manyCaCfg;
+        manyCaCfg.port = arp::front::checkPortFor(2404, 104);
+        manyCaCfg.port.PORTID = 98;
+        manyCaCfg.commonAddress = 1;
+        manyCaCfg.kind = arp::front::PortKind::Iec104;
+        manyCaCfg.controlTimeoutMs = 3000;
+        for (int ca = 1; ca <= 16; ++ca) {
+            arp::front::PointBinding pt;
+            pt.role = arp::protocol::RoleDigital;
+            pt.pointId = 1;
+            pt.signalId = 95000 + ca;
+            pt.deviceAddress = ca;
+            manyCaCfg.points.append(pt);
+        }
+        arp::front::MemoryByteTransport mcClient;
+        arp::front::MemoryByteTransport mcServer;
+        arp::front::MemoryByteTransport::pair(&mcClient, &mcServer);
+        arp::protocol::Iec104Session mcGw(pname);
+        mcGw.setCommPort(manyCaCfg.port);
+        mcGw.setCommonAddress(1);
+        mcGw.setControlledStation(true);
+        mcGw.setTimeSpec(Qt::LocalTime);
+        QVector<int> seenManyCas;
+        QObject::connect(&mcServer, &arp::front::ByteTransport::bytesReceived,
+                         [&](const QByteArray& bytes) {
+                             const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                             mcGw.feed(bytes, now);
+                             const QVector<QByteArray> out = mcGw.pullOutgoing();
+                             for (int i = 0; i < out.size(); ++i) {
+                                 mcServer.write(out.at(i));
+                             }
+                             arp::protocol::Iec104Apdu apdu;
+                             while (mcGw.takeApdu(&apdu)) {
+                                 if (apdu.typeId == arp::protocol::C_IC_NA_1 && apdu.cot == 6) {
+                                     if (!seenManyCas.contains(apdu.commonAddress)) {
+                                         seenManyCas.append(apdu.commonAddress);
+                                     }
+                                     arp::protocol::Iec104Object ackObj;
+                                     ackObj.infoByte = apdu.infoByte;
+                                     QByteArray ack;
+                                     if (mcGw.encodeObjectAt(apdu.commonAddress,
+                                                             arp::protocol::C_IC_NA_1, 7, ackObj,
+                                                             now, &ack)
+                                         == arp::protocol::SessionOk) {
+                                         mcServer.write(ack);
+                                     }
+                                 }
+                             }
+                         });
+        arp::front::Iec104PortChannel manyCaCh(manyCaCfg, &sink);
+        manyCaCh.setTransports(&mcClient, nullptr);
+        mcClient.open();
+        mcServer.open();
+        if (!manyCaCh.start(&error)) {
+            return fail(error);
+        }
+        if (!pumpUntil([&seenManyCas]() { return seenManyCas.size() == 16; }, 3000)) {
+            return fail(QStringLiteral("超过 k=12 的 16 个公共地址总召未能在窗口内排发完成（已收 %1/16）")
+                            .arg(seenManyCas.size()));
+        }
+        manyCaCh.stop();
+        arp::front::writeStdout(QStringLiteral("e2e: 16-COMMADDR queued GI (>k=12) passed\n"));
     }
     return true;
 }

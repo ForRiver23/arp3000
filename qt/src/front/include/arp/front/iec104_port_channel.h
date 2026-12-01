@@ -38,6 +38,7 @@ protected:
     bool buildSession() override;
     void destroySession() override;
     void onLinkUp() override;
+    void onLinkStateChanged(int state) override;
 
 private slots:
     void onApdu(const arp::protocol::Iec104Apdu& apdu);

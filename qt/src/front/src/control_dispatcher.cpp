@@ -33,6 +33,7 @@ ControlDispatcher::ControlDispatcher(rtdb::RtdbMng* db, QObject* parent)
     : QObject(parent)
     , m_db(db)
     , m_channels()
+    , m_controlChannels()
     , m_timer()
     , m_dispatched(0)
 {
@@ -45,9 +46,31 @@ ControlDispatcher::~ControlDispatcher()
     m_timer.stop();
 }
 
+void ControlDispatcher::rebuildControlIndex()
+{
+    m_controlChannels.clear();
+    for (int i = 0; i < m_channels.size(); ++i) {
+        PortChannel* channel = m_channels.at(i);
+        const QVector<ControlBinding>& controls = channel->config().controls;
+        for (int c = 0; c < controls.size(); ++c) {
+            const qint64 id = controls.at(c).ctrlSignalId;
+            if (!m_controlChannels.contains(id)) {
+                m_controlChannels.insert(id, channel);
+            }
+        }
+    }
+}
+
 void ControlDispatcher::addChannel(PortChannel* channel)
 {
     m_channels.append(channel);
+    const QVector<ControlBinding>& controls = channel->config().controls;
+    for (int c = 0; c < controls.size(); ++c) {
+        const qint64 id = controls.at(c).ctrlSignalId;
+        if (!m_controlChannels.contains(id)) {
+            m_controlChannels.insert(id, channel);
+        }
+    }
     connect(channel, SIGNAL(controlFinished(qint64, int, int)), this,
             SLOT(onControlFinished(qint64, int, int)));
 }
@@ -56,6 +79,7 @@ void ControlDispatcher::removeChannel(PortChannel* channel)
 {
     m_channels.removeAll(channel);
     disconnect(channel, nullptr, this, nullptr);
+    rebuildControlIndex();
 }
 
 void ControlDispatcher::start()
@@ -120,12 +144,10 @@ void ControlDispatcher::onPoll()
 
 void ControlDispatcher::dispatch(const rtdb::CommandValue& command)
 {
-    for (int i = 0; i < m_channels.size(); ++i) {
-        PortChannel* channel = m_channels.at(i);
-        const ControlBinding* binding = channel->findControl(command.CTRLSIGNALID);
-        if (binding == nullptr) {
-            continue;
-        }
+    PortChannel* channel = m_controlChannels.value(command.CTRLSIGNALID, nullptr);
+    const ControlBinding* binding =
+        channel != nullptr ? channel->findControl(command.CTRLSIGNALID) : nullptr;
+    if (channel != nullptr && binding != nullptr) {
         ++m_dispatched;
         if (!channel->handleCommand(*binding, command)) {
             logError(QStringLiteral("遥控 %1 的端口不支持该控制类型")

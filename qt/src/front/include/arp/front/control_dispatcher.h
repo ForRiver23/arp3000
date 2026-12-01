@@ -3,6 +3,7 @@
 
 #include "arp/rtdb/rtdb_mng.h"
 
+#include <QtCore/QHash>
 #include <QtCore/QObject>
 #include <QtCore/QTimer>
 #include <QtCore/QVector>
@@ -39,9 +40,11 @@ private slots:
 
 private:
     void dispatch(const rtdb::CommandValue& command);
+    void rebuildControlIndex();
 
     rtdb::RtdbMng* m_db;
     QVector<PortChannel*> m_channels;
+    QHash<qint64, PortChannel*> m_controlChannels;
     QTimer m_timer;
     int m_dispatched;
 };

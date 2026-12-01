@@ -265,6 +265,11 @@ int PortChannel::netSideState(int netSide) const
 
 void PortChannel::onLinkUp() {}
 
+void PortChannel::onLinkStateChanged(int state)
+{
+    Q_UNUSED(state);
+}
+
 bool PortChannel::handleLinkTimeout()
 {
     return false;
@@ -503,6 +508,7 @@ void PortChannel::onDriverLinkState(int state)
         return;
     }
     logInfo(name() + QStringLiteral(" 链路状态：") + linkStateName(state));
+    onLinkStateChanged(state);
     emit linkStateChanged(state);
     if (state == protocol::LinkStateUp) {
         m_hotGraceTimer->stop();

@@ -124,6 +124,8 @@ protected:
     virtual void destroySession() = 0;
     // 链路变为 Up 时调用，例如 IEC 104 在这里发总召唤。
     virtual void onLinkUp();
+    // 驱动链路状态变化时调用（先于 onLinkUp / 置无效），子类可清理跨网失效的遥控选择态。
+    virtual void onLinkStateChanged(int state);
     // 驱动报 LinkStateTimeout 时调用；返回 true 表示子类已处理（如多从站共总线单机超时隔离），
     // 跳过整口置 IV 与重建会话；默认返回 false 按整口中断处理。
     virtual bool handleLinkTimeout();

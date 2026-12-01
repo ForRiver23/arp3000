@@ -13,6 +13,7 @@
 #include "arp/front/iec104_port_channel.h"
 #include "arp/front/port_channel.h"
 #include "arp/front/rtdb_sink.h"
+#include "arp/front/tcp_client_transport.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QtCore/QCoreApplication>
@@ -280,6 +281,72 @@ bool runCheck()
     }
     writeStdout(QStringLiteral("备机角色实时拦截遥控下发：通过\n"));
     dispatcher.stop();
+    channel.stop();
+
+    // 8. 双网 SBO 切网作废回归：A 网选择成功后 A 网断开并切往 B 网，原选择状态必须立即清除，
+    // 防止跨新链路误发无前置选择的执行报文。
+    db.publishNodeRole(rtdb::NodeRoleMaster, 2u, rtdb::RtdbMng::monotonicNowMs(), true);
+    PeerServer serverA(PeerServer::Kind::Iec104);
+    PeerServer serverB(PeerServer::Kind::Iec104);
+    if (!serverA.listen() || !serverB.listen()) {
+        writeErrorLine(kControlCheckName, QStringLiteral("无法监听双网回环地址"));
+        return false;
+    }
+    PortConfig dualCfg = config;
+    dualCfg.port = checkPortFor(serverA.port(), kCheckIec104ProtocolId);
+    dualCfg.port.net.PARANETADDRB = QStringLiteral("127.0.0.1");
+    dualCfg.binding.doubleNet = true;
+    dualCfg.binding.doubleMainOrMainSlave = 0;
+    TcpClientTransport transportA;
+    transportA.setEndpoint(QStringLiteral("127.0.0.1"), serverA.port());
+    TcpClientTransport transportB;
+    transportB.setEndpoint(QStringLiteral("127.0.0.1"), serverB.port());
+    Iec104PortChannel dualChannel(dualCfg, &sink);
+    dualChannel.setTransports(&transportA, &transportB);
+    if (!dualChannel.start(&error)) {
+        writeErrorLine(kControlCheckName, error);
+        return false;
+    }
+    if (!pumpUntil(
+            [&dualChannel]() {
+                return dualChannel.linkState() == static_cast<int>(protocol::LinkStateUp);
+            },
+            kLinkWaitMs)) {
+        writeErrorLine(kControlCheckName, QStringLiteral("双网链路没有建立"));
+        return false;
+    }
+    ControlDispatcher dualDispatcher(&db);
+    dualDispatcher.addChannel(&dualChannel);
+    dualDispatcher.start();
+    // 排空前面遗留的结果队列。
+    drainResults(outcomes);
+    outcomes.clear();
+
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Selected);
+    if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Selected,
+                       arp::scada::control_result::Success, kOutcomeWaitMs,
+                       "双网A侧选择")) {
+        return false;
+    }
+    const qint64 bBytesBefore = serverB.bytesReceived();
+    serverA.closeServer();
+    if (!pumpUntil(
+            [&dualChannel, &serverB, bBytesBefore]() {
+                return serverB.bytesReceived() > bBytesBefore
+                       && dualChannel.linkState() == static_cast<int>(protocol::LinkStateUp);
+            },
+            kLinkWaitMs)) {
+        writeErrorLine(kControlCheckName, QStringLiteral("A网断开后未切换到B网"));
+        return false;
+    }
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Executing);
+    if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Executing,
+                       arp::scada::control_result::NotSelected, kOutcomeWaitMs,
+                       "切网后原选择作废拒绝执行")) {
+        return false;
+    }
+    dualDispatcher.stop();
+    dualChannel.stop();
     return true;
 }
 

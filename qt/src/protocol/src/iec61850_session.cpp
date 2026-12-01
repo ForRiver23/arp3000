@@ -294,8 +294,17 @@ void Iec61850ClientSession::startNextRcbStep(SideState* side, qint64 nowMs)
                 break;
             case StepOptFlds:
                 attr = QStringLiteral("$OptFlds");
-                // NS3000-S 约定：0x53 0x40（SeqNum|ReasonCode|DataSet|EntryID|ConfRev 等 10 位）。
-                value = encodeMmsBitString(QByteArray::fromHex("5340"), 6);
+                // 补齐 10 位 OptFlds：SeqNum|TimeOfEntry|ReasonCode|DataSet|BufOvfl|EntryID|ConfRev|Segmentation
+                // （0x7BC0，6 个未用位），确保双网报告均携带时标与数据集名，避免慢网旧包倒灌。
+                {
+                    const quint16 optMask = kOptFldSeqNum | kOptFldTimeOfEntry | kOptFldReasonCode
+                                            | kOptFldDataSet | kOptFldBufOvfl | kOptFldEntryId
+                                            | kOptFldConfRev | kOptFldSegmentation;
+                    QByteArray optBytes(2, '\0');
+                    optBytes[0] = static_cast<char>((optMask >> 8) & 0xFF);
+                    optBytes[1] = static_cast<char>(optMask & 0xFF);
+                    value = encodeMmsBitString(optBytes, 6);
+                }
                 break;
             case StepTrgOps:
                 attr = QStringLiteral("$TrgOps");
@@ -619,6 +628,10 @@ void Iec61850ClientSession::failSide(SideState* side, qint64 nowMs)
     Q_UNUSED(nowMs);
     failSideControlRequests(side, -1, QStringLiteral("关联中断"));
     const int netSide = side->netSide;
+    if (m_selection.active && m_selection.netSide == netSide) {
+        // 清理已断网侧上的 SBOw 选择态，防止后续执行被错误转发到从未选择过的另一网。
+        m_selection = ControlSelection();
+    }
     resetSide(side);
     if (dualNet().enabled()) {
         dualNetPath().markDown(netSide);
@@ -712,10 +725,34 @@ bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& m
                                            int controlStep, bool ctlBoolVal, int ctlValMode,
                                            double numericVal, quint8 checkBits, qint64 nowMs)
 {
-    const int sideId = (controlStep == kControlStepExecuting || controlStep == kControlStepCancel)
-                               && m_selection.active && sideReady(m_selection.netSide)
-                           ? m_selection.netSide
-                           : pickControlSide();
+    const bool isSbow = mmsVarName.contains(QStringLiteral("$SBOw"));
+    int sideId = NetSideNone;
+    if (isSbow && (controlStep == kControlStepExecuting || controlStep == kControlStepCancel)) {
+        if (!m_selection.active || m_selection.ctrlSignalId != ctrlSignalId
+            || !sideReady(m_selection.netSide)) {
+            if (m_selection.active && !sideReady(m_selection.netSide)) {
+                m_selection = ControlSelection();
+            }
+            Iec61850ControlEvent ev;
+            ev.ctrlSignalId = ctrlSignalId;
+            ev.controlStep = controlStep;
+            if (controlStep == kControlStepCancel) {
+                ev.success = true;
+            } else {
+                ev.success = false;
+                ev.addCause = -3;
+                ev.detail = QStringLiteral("SBOw 原选择侧关联已断开或未选择，请重新选择");
+            }
+            m_controlEvents.push_back(ev);
+            return true;
+        }
+        sideId = m_selection.netSide;
+    } else {
+        sideId = (controlStep == kControlStepExecuting || controlStep == kControlStepCancel)
+                         && m_selection.active && sideReady(m_selection.netSide)
+                     ? m_selection.netSide
+                     : pickControlSide();
+    }
     if (sideId == NetSideNone) {
         return false;
     }
@@ -723,7 +760,6 @@ bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& m
     if (hasPendingControl(*side) || side->pendingReqs.size() >= kMaxOutstandingRequests) {
         return false;
     }
-    const bool isSbow = mmsVarName.contains(QStringLiteral("$SBOw"));
     if (!isSbow) {
         // 直控模式（$Oper）：选择/撤销本地立即确认，执行/直控写 $Oper。
         if (controlStep == kControlStepSelected) {
@@ -1048,6 +1084,9 @@ SessionTick Iec61850ClientSession::notePathDown(int netSide, qint64 nowMs)
     if (netSide == NetSideA || netSide == NetSideB) {
         SideState* side = &m_sides[sideIndexOf(netSide)];
         failSideControlRequests(side, -1, QStringLiteral("网侧断开"));
+        if (m_selection.active && m_selection.netSide == netSide) {
+            m_selection = ControlSelection();
+        }
         resetSide(side);
     }
     if (dualNet().enabled()) {

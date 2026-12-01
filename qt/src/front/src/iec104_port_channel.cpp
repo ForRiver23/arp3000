@@ -163,6 +163,19 @@ void Iec104PortChannel::onLinkUp()
     sendPeriodic(static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()), true);
 }
 
+void Iec104PortChannel::onLinkStateChanged(int state)
+{
+    if (state == protocol::LinkStateUp) {
+        return;
+    }
+    // 链路离开 Up（含双网主备切网进入 LinkStateOpening 重发 STARTDT）：
+    // 原连接上的 SBO 选择态与在途遥控全部失效，立即清理并回报超时，防止向未选择的备网误发执行或死等 15s。
+    m_selection = Selection();
+    if (m_pending.active) {
+        finishControl(arp::scada::control_result::Timeout);
+    }
+}
+
 void Iec104PortChannel::onPeriodTimer()
 {
     if (m_iecDriver == nullptr || forwardReceiver() || linkState() != protocol::LinkStateUp) {
