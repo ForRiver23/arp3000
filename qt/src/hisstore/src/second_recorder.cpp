@@ -6,7 +6,12 @@
 #include "arp/scada/quality.h"
 
 #include <QDateTime>
+#include <QHash>
+#include <QVector>
 #include <QtGlobal>
+
+#include <cstdint>
+#include <vector>
 
 namespace arp {
 namespace hisstore {
@@ -104,16 +109,24 @@ void SecondRecorder::tick() {
     m_currentHour = segmentStartOf(kStoreSecond, now);
     // 前置停了、崩了（现场数据心跳停了）：断面上停住的值按品质无效记，与分钟级记录器一致。
     const bool stale = m_rtdb->dataStale(QDateTime::currentMSecsSinceEpoch());
+    std::vector<std::int64_t> analogIds;
+    QVector<int> analogIndices;
+    std::vector<std::int64_t> powerIds;
+    QVector<int> powerIndices;
     for (int i = 0; i < m_channels.size(); ++i) {
-        Channel &channel = m_channels[i];
+        const Channel &channel = m_channels.at(i);
         if (channel.hasSample && now - channel.lastSampleMs < channel.point.periodMs) {
             continue;
         }
-        double value = 0.0;
-        qint64 quality = 0;
-        if (!readStoreSample(m_rtdb, channel.point.sigType, channel.point.sigId, &value, &quality)) {
-            continue;
+        if (channel.point.sigType == 3) {
+            powerIds.push_back(channel.point.sigId);
+            powerIndices.append(i);
+        } else {
+            analogIds.push_back(channel.point.sigId);
+            analogIndices.append(i);
         }
+    }
+    const auto recordSample = [this, now, stale](Channel &channel, double value, qint64 quality) {
         if (stale) {
             quality |= scada::quality::Invalid;
         }
@@ -124,7 +137,7 @@ void SecondRecorder::tick() {
         const bool changed = !channel.hasLast || quality != channel.last.quality
                              || !sameValue(value, channel.last.value);
         if (!changed) {
-            continue;
+            return;
         }
         const HistoryPoint point(now, value, quality);
         if (!hour->points.isEmpty() && hour->points.last().timeMs == now) {
@@ -135,6 +148,32 @@ void SecondRecorder::tick() {
         hour->dirty = true;
         channel.last = point;
         channel.hasLast = true;
+    };
+    if (!analogIds.empty()) {
+        std::vector<rtdb::AnalogValue> values;
+        std::vector<bool> found;
+        m_rtdb->readYcBatch(analogIds, &values, &found);
+        for (int i = 0; i < analogIndices.size() && static_cast<std::size_t>(i) < found.size();
+             ++i) {
+            if (!found[static_cast<std::size_t>(i)]) {
+                continue;
+            }
+            const rtdb::AnalogValue &sample = values[static_cast<std::size_t>(i)];
+            recordSample(m_channels[analogIndices.at(i)], sample.REALVALUE, sample.STATUS);
+        }
+    }
+    if (!powerIds.empty()) {
+        std::vector<rtdb::PowerValue> values;
+        std::vector<bool> found;
+        m_rtdb->readPowerBatch(powerIds, &values, &found);
+        for (int i = 0; i < powerIndices.size() && static_cast<std::size_t>(i) < found.size();
+             ++i) {
+            if (!found[static_cast<std::size_t>(i)]) {
+                continue;
+            }
+            const rtdb::PowerValue &sample = values[static_cast<std::size_t>(i)];
+            recordSample(m_channels[powerIndices.at(i)], sample.REALVALUE, sample.STATUS);
+        }
     }
 }
 
@@ -235,33 +274,62 @@ void SecondRecorder::dropWrittenHours() {
 bool SecondRecorder::restoreCurrentHour(QString *error) {
     const qint64 now = m_clock.nowMs();
     m_currentHour = segmentStartOf(kStoreSecond, now);
-    bool ok = true;
+    if (m_channels.isEmpty()) {
+        return true;
+    }
+    QList<qint64> linkIds;
+    linkIds.reserve(m_channels.size());
+    QHash<qint64, int> indexByLink;
+    indexByLink.reserve(m_channels.size());
     for (int i = 0; i < m_channels.size(); ++i) {
-        Channel &channel = m_channels[i];
-        QList<Segment> segments;
-        if (!m_backend->readSegments(channel.point.linkId, kStoreSecond, m_currentHour - kMsPerHour,
-                                     now + 1, &segments, error)) {
-            ok = false;
-            continue;
+        m_channels[i].hasLast = false;
+        const qint64 linkId = m_channels.at(i).point.linkId;
+        linkIds.append(linkId);
+        indexByLink.insert(linkId, i);
+    }
+    class RestoreHourSink : public SegmentSink {
+    public:
+        RestoreHourSink(SecondRecorder *owner, const QHash<qint64, int> &indexByLink,
+                        qint64 currentHour, qint64 nowMs)
+            : m_owner(owner)
+            , m_indexByLink(indexByLink)
+            , m_currentHour(currentHour)
+            , m_nowMs(nowMs)
+        {
         }
-        channel.hasLast = false;
-        for (int s = 0; s < segments.size(); ++s) {
-            const QList<HistoryPoint> &points = segments.at(s).points;
+
+        bool onSegment(const Segment &segment) override {
+            const QHash<qint64, int>::const_iterator it = m_indexByLink.constFind(segment.linkId);
+            if (it == m_indexByLink.constEnd()) {
+                return true;
+            }
+            Channel &channel = m_owner->m_channels[it.value()];
+            const QList<HistoryPoint> &points = segment.points;
             for (int p = 0; p < points.size(); ++p) {
-                if (points.at(p).timeMs <= now) {
+                if (points.at(p).timeMs <= m_nowMs) {
                     channel.last = points.at(p);
                     channel.hasLast = true;
                 }
             }
-            if (segments.at(s).startMs == m_currentHour) {
+            if (segment.startMs == m_currentHour) {
                 Hour hour;
                 hour.points = points;
                 hour.dirty = false;
                 channel.hours.insert(m_currentHour, hour);
             }
+            return true;
         }
-    }
-    return ok;
+
+    private:
+        SecondRecorder *m_owner;
+        const QHash<qint64, int> &m_indexByLink;
+        qint64 m_currentHour;
+        qint64 m_nowMs;
+    };
+
+    RestoreHourSink sink(this, indexByLink, m_currentHour, now);
+    return m_backend->streamSegments(linkIds, kStoreSecond, m_currentHour - kMsPerHour, now + 1,
+                                     &sink, error);
 }
 
 int SecondRecorder::pointCount() const {

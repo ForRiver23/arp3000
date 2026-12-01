@@ -431,7 +431,13 @@ int runHisstore(const Options &options) {
         minute.tick();
         second.tick();
         const qint64 today = DayRecord::dayStartOf(clock.nowMs());
-        if (today != purgedDay) {
+        // 生产时钟下将每日过期清理错峰至 00:15 且避开正在进行的刷盘轮次，避免与零点昨日终写及内存翻倍叠加。
+        const qint64 kMidnightPurgeDelayMs = 15 * 60 * 1000;
+        const bool purgeReady = options.accelerated
+            ? (today != purgedDay)
+            : (today != purgedDay && clock.nowMs() >= today + kMidnightPurgeDelayMs
+               && !minute.flushPending() && !second.flushPending());
+        if (purgeReady) {
             purgedDay = today;
             purgeExpired(&backend, clock.nowMs(), options);
         }

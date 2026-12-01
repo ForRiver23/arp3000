@@ -33,6 +33,7 @@ DayRecord::DayRecord(qint64 dayStartMs, int periodMinutes)
     , m_sampled(false)
 {
     const int count = kMinutesPerDay / periodMinutes;
+    m_slots.reserve(count);
     for (int i = 0; i < count; ++i) {
         m_slots.append(CurveCodec::missingValue());
     }
@@ -139,6 +140,7 @@ QByteArray DayRecord::curveBlob() const {
 
 QByteArray DayRecord::clockBlob() const {
     QList<double> hourly;
+    hourly.reserve(24);
     for (int h = 0; h < 24; ++h) {
         hourly.append(CurveCodec::missingValue());
     }

@@ -10,6 +10,10 @@
 #include <QList>
 #include <QMap>
 #include <QString>
+#include <QVector>
+
+#include <cstdint>
+#include <vector>
 
 namespace arp {
 namespace hisstore {
@@ -79,6 +83,11 @@ private:
     rtdb::RtdbMng *m_rtdb;
     HistoryBackend *m_backend;
     QList<PointState> m_points;
+    // 预分组的遥测/遥脉点号与在 m_points 中的下标，供 tick() 一次无锁批量读断面。
+    std::vector<std::int64_t> m_analogIds;
+    QVector<int> m_analogIndices;
+    std::vector<std::int64_t> m_powerIds;
+    QVector<int> m_powerIndices;
     qint64 m_currentDayStart;
     /* 分摊写库：这一轮是否在写，下一批从第几个点开始。 */
     bool m_flushing;
