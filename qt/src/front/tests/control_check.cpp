@@ -309,7 +309,9 @@ bool runCheck()
     }
     if (!pumpUntil(
             [&dualChannel]() {
-                return dualChannel.linkState() == static_cast<int>(protocol::LinkStateUp);
+                return dualChannel.linkState() == static_cast<int>(protocol::LinkStateUp)
+                       && dualChannel.netSideState(protocol::NetSideA) == 1
+                       && dualChannel.netSideState(protocol::NetSideB) == 1;
             },
             kLinkWaitMs)) {
         writeErrorLine(kControlCheckName, QStringLiteral("双网链路没有建立"));
@@ -322,21 +324,28 @@ bool runCheck()
     drainResults(outcomes);
     outcomes.clear();
 
+    const qint64 aBytesBeforeSel = serverA.bytesReceived();
+    const qint64 bBytesBeforeSel = serverB.bytesReceived();
     writeCommand(db, kCtrlA, arp::scada::control_phase::Selected);
     if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Selected,
                        arp::scada::control_result::Success, kOutcomeWaitMs,
-                       "双网A侧选择")) {
+                       "双网工作侧选择")) {
         return false;
     }
-    const qint64 bBytesBefore = serverB.bytesReceived();
-    serverA.closeServer();
+    // 并发压力下 A/B 两侧回环建链先后不固定，断开实际承载选择报文的工作侧，验证切往对端后原选择作废。
+    const bool aWasActive = (serverA.bytesReceived() - aBytesBeforeSel)
+                            >= (serverB.bytesReceived() - bBytesBeforeSel);
+    PeerServer& activeServer = aWasActive ? serverA : serverB;
+    PeerServer& standbyServer = aWasActive ? serverB : serverA;
+    const qint64 standbyBytesBefore = standbyServer.bytesReceived();
+    activeServer.closeServer();
     if (!pumpUntil(
-            [&dualChannel, &serverB, bBytesBefore]() {
-                return serverB.bytesReceived() > bBytesBefore
+            [&dualChannel, &standbyServer, standbyBytesBefore]() {
+                return standbyServer.bytesReceived() > standbyBytesBefore
                        && dualChannel.linkState() == static_cast<int>(protocol::LinkStateUp);
             },
             kLinkWaitMs)) {
-        writeErrorLine(kControlCheckName, QStringLiteral("A网断开后未切换到B网"));
+        writeErrorLine(kControlCheckName, QStringLiteral("工作侧断开后未切换到备用侧"));
         return false;
     }
     writeCommand(db, kCtrlA, arp::scada::control_phase::Executing);
