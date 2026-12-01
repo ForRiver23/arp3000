@@ -55,6 +55,9 @@ private:
     mutable qint64 m_lastScanMs;
     mutable qint64 m_reconcileUntilMs;
     mutable rtdb::QueueCursor m_manualCursor;
+    // 游标已放到人工命令队列的末尾：附着后第一次读断面时放（之前的旧命令不用对账，整表读一次就是
+    // 现状），断开后重来。
+    mutable bool m_cursorReady;
     mutable QHash<qint64, int> m_cachedStates[4];
 };
 

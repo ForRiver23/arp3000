@@ -157,6 +157,9 @@ public:
     bool pollConfiguration();
     /* 运行中重装过几次（自检用）。 */
     int configReloads() const;
+    /* 重装时实时数据窗口、调试对点窗口藏着，点表目录还没重读、等打开时再读（自检用）。 */
+    bool realtimeReloadPending() const;
+    bool pointCheckReloadPending() const;
     /* 当前的运行目录（自检用）。 */
     arp::canvas::RuntimeCatalog runtimeCatalog() const;
 
@@ -226,7 +229,9 @@ public:
     arp::history::HistoryWindow *openHistory();
     /* 告警窗「历史查询」：打开事件页，按告警窗的分类勾类别、选级别（history_link.h）。 */
     void openHistoryFor(AlarmCategory category);
-    /* 历史查询双击事件：在主接线图上框出绑到这个点的图元；没有图元用到时在历史查询里说明。 */
+    /* 历史查询双击事件：在主接线图上框出绑到这个点的图元。遥信、遥测按点号；操作记录按遥控号，先找
+     * 关联这个遥控的按钮，再找遥控关联的位置遥信（RTDIGITAL.LINKCTRLID）的开关。当前画面没有时到别的
+     * 画面里找，找到就切过去再框；哪幅画面都没用到时在历史查询里说明。 */
     void locateFromHistory(int pointKind, qint64 pointId);
     /* 打开合并的「历史与曲线查询」窗口并切到「曲线查询」页签。 */
     arp::trend::TrendWindow *openTrend();
@@ -324,6 +329,10 @@ private:
     /* 换画面：读画面和挂牌，换场景，刷新器按新画面重编绑定后立即刷新一次。
      * pushBack 为真时把原画面记进「返回」的历史。失败时 error 给原因，画面不变。 */
     bool switchPicture(qint64 picId, bool pushBack, QString *error);
+    /* 在当前画面里框出用到这个点的图元（locateFromHistory 的一步），返回框出的图元。 */
+    QString locateInPicture(int pointKind, qint64 pointId);
+    /* 别的画面（存过内容的，当前画面除外）里第一幅用到这个点的，返回画面号；都没有返回 0。 */
+    qint64 pictureUsingPoint(int pointKind, qint64 pointId) const;
     void rememberPicture(qint64 picId);
     qint64 rememberedPicture() const;
     void refreshPictureMenu();
@@ -395,6 +404,10 @@ private:
     QTimer *m_configTimer;
     QTimer *m_chartHistoryTimer;
     int m_configReloads;
+    /* 重装配置时实时数据窗口、调试对点窗口没开着：不在界面线程里马上重读它们的点表目录（各一份
+     * 内存表，大库要读好一阵），记下来，下次打开窗口时再读。 */
+    bool m_realtimeStale;
+    bool m_pointCheckStale;
 };
 
 } // namespace client

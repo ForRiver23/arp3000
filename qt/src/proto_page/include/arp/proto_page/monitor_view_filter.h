@@ -18,7 +18,7 @@ const int kViewFilterNotReported = -2;
  * 第 8 节第 2 条的缺省：全部接收、只在界面过滤）。
  *   - 方向、模块、类别（按位多选）、只看解析失败；
  *   - 网（CFGCOMMPORT.BOUNDNET，1 为 A 网、2 为 B 网）和双网通道各项（RTNODEINFO.CARD1STATUS、
- *     CARD2STATUS、BDOUBLENET，CFGCOMMPORT.IFOPENED），取原值；
+ *     CARD2STATUS、BDOUBLENET、ABFLAG，CFGCOMMPORT.IFOPENED），取原值；
  *   - 左边端口树选中的端口（CFGCOMMPORT.PORTID）和模块：都空时不限，否则记录的端口在选中的端口里、
  *     或记录的模块在选中的模块里才显示。
  */
@@ -31,6 +31,7 @@ struct MonitorViewFilter {
     qint64 card1Status;
     qint64 card2Status;
     qint64 doubleNet;
+    qint64 abFlag;
     qint64 ifOpened;
     QSet<qint64> portIds;
     QSet<int> treeModules;

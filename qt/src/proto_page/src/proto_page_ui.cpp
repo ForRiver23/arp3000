@@ -120,6 +120,37 @@ QString ProtoPageUi::dualNetValueText(qint64 value) {
     return QString::number(value);
 }
 
+namespace {
+
+/* 0、1 两个取值各写一个词，没上报和别的取值同 dualNetValueText。 */
+QString twoStateText(qint64 value, const QString &zero, const QString &one) {
+    if (value == 0) {
+        return zero;
+    }
+    if (value == 1) {
+        return one;
+    }
+    return ProtoPageUi::dualNetValueText(value);
+}
+
+}  // namespace
+
+QString ProtoPageUi::doubleNetText(qint64 value) {
+    return twoStateText(value, tr("单网"), tr("双网"));
+}
+
+QString ProtoPageUi::abFlagText(qint64 value) {
+    return twoStateText(value, tr("A机"), tr("B机"));
+}
+
+QString ProtoPageUi::channelStateText(qint64 value) {
+    return twoStateText(value, tr("断开"), tr("连通"));
+}
+
+QString ProtoPageUi::portOpenedText(qint64 value) {
+    return twoStateText(value, tr("关闭"), tr("打开"));
+}
+
 QString ProtoPageUi::boundNetText(qint64 value) {
     if (value == 1) {
         return netName(1);

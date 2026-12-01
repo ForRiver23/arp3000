@@ -40,7 +40,8 @@ RtdbManualPort::RtdbManualPort(const ui::Session *session, const realtime::RtdbL
       m_cacheReady(false),
       m_dirty(true),
       m_lastScanMs(0),
-      m_reconcileUntilMs(0)
+      m_reconcileUntilMs(0),
+      m_cursorReady(false)
 {
 }
 
@@ -156,6 +157,17 @@ void RtdbManualPort::refreshCacheIfNeeded() const
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     rtdb::RtdbMng &db = rtdb::RtdbMng::instance();
 
+    // 附着后第一次：游标放到队列末尾，不把附着前就在队列里的旧命令当成新命令（否则一附着就白白
+    // 进 2 秒对账）；这一次缓存本来就要整表读一遍。
+    if (!m_cursorReady) {
+        rtdb::WriteStatus status = rtdb::kOk;
+        const rtdb::QueueCursor end = db.cursorAtEnd(rtdb::kQueueManual, &status);
+        if (status == rtdb::kOk) {
+            m_manualCursor = end;
+            m_cursorReady = true;
+        }
+    }
+
     // 通过人工操作队列游标感知本机或其他客户端下发的新人工命令，避免空闲时每秒全表扫描百万断面。
     std::vector<rtdb::ManualCommand> commands;
     std::uint64_t lost = 0;
@@ -208,6 +220,7 @@ void RtdbManualPort::manualStates(int pointType, QHash<qint64, int> *states) con
         m_cacheReady = false;
         m_dirty = true;
         m_manualCursor.next = 0;
+        m_cursorReady = false;
         for (int type = 1; type <= 3; ++type) {
             m_cachedStates[type].clear();
         }

@@ -15,9 +15,12 @@ namespace client {
 
 namespace {
 
-/* 首次轮询每张事件表最多拉取的最新条数，以及补拉历史未确认 COS 的上限，避免启动时全表拉取百万事件。 */
+/* 首次轮询每张事件表最多拉取的最新条数，以及补拉历史未确认 COS 的上限，避免启动时全表拉取百万事件。
+ * 之后每轮每张表最多拉 kIncrementalPollLimit 条：事件风暴时一轮拉不完的下一轮沿游标接着拉，不一次
+ * 拉几万行卡住界面。 */
 const int kInitialPollLimit = 2000;
 const int kInitialUnackedLimit = 5000;
+const int kIncrementalPollLimit = 2000;
 const int kMaxCosRefs = 40000;
 
 QString trFeed(const char *text)
@@ -87,8 +90,9 @@ bool queryBatch(arp::db::Database *db, const QString &selectSql, const QString &
         std::reverse(rows->begin(), rows->end());
         return true;
     }
-    const QString sql =
-        selectSql + QStringLiteral(" WHERE \"%1\" > ? ORDER BY \"%1\"").arg(keyColumn);
+    const QString sql = db->dialect().paged(
+        selectSql + QStringLiteral(" WHERE \"%1\" > ? ORDER BY \"%1\"").arg(keyColumn), 0,
+        kIncrementalPollLimit);
     return db->queryRows(sql, QList<DbParam>() << DbParam::integerParam(cursor), rows, &error);
 }
 
@@ -107,6 +111,26 @@ QString joinNonEmpty(const QStringList &parts)
 QString spaced(const QString &a, const QString &b)
 {
     return joinNonEmpty(QStringList() << a << b);
+}
+
+/* WFHISTORYTICKET.EXECUTERESULT 的文字（取值同 wf_convention.h 的 kExecuteResult*：0 执行中、1 完成、
+ * 2 中止，待现场确认）。空值不写；别的取值照原值写出来，不猜。 */
+QString executeResultText(const DbValue &value)
+{
+    if (value.isNull()) {
+        return QString();
+    }
+    switch (value.toInteger(-1)) {
+    case 0:
+        return trFeed("执行中");
+    case 1:
+        return trFeed("完成");
+    case 2:
+        return trFeed("中止");
+    default:
+        break;
+    }
+    return trFeed("执行结果 %1").arg(value.text().trimmed());
 }
 
 QString breakLimitTypeText(qint64 type, bool recovered)
@@ -332,6 +356,8 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
         ref.timeTag = time.toMSecsSinceEpoch();
         if (!m_cos.contains(event.id)) {
             m_cosOrder.enqueue(event.id);
+        } else {
+            ref.acked = m_cos.value(event.id).acked;
         }
         m_cos.insert(event.id, ref);
         while (m_cos.size() > kMaxCosRefs && !m_cosOrder.isEmpty()) {
@@ -531,9 +557,12 @@ void DbAlarmFeed::pollTickets(QList<AlarmEvent> *out)
         }
     }
     rows.clear();
+    /* 历史票另读执行结果（EXECUTERESULT，NUMBER），写在票名、运行方式（RUNMODE，文本）后面：
+     * 「合成历史票1 合成运行方式 完成」。 */
     if (queryBatch(m_db,
                    QStringLiteral("SELECT \"ID\", \"WFHISTORYTICKETNAME\", \"SITEID\", \"BAYID\", "
-                                  "\"RUNMODE\", \"STARTTIME\" FROM \"WFHISTORYTICKET\""),
+                                  "\"RUNMODE\", \"STARTTIME\", \"EXECUTERESULT\" "
+                                  "FROM \"WFHISTORYTICKET\""),
                    QStringLiteral("ID"), m_lastHistTicket, !m_initialPolled, &rows)) {
         for (int i = 0; i < rows.size(); ++i) {
             const DbRow &row = rows.at(i);
@@ -541,23 +570,66 @@ void DbAlarmFeed::pollTickets(QList<AlarmEvent> *out)
             QString site;
             QString bay;
             resolvePlace(longOf(row.at(2)), longOf(row.at(3)), PlaceRef(), &site, &bay);
-            out->append(makeEvent(id, kHistTicketTag, timeOf(row.at(5), 0), site, bay,
-                                  spaced(textOf(row.at(1)), textOf(row.at(4))), AlarmCategory::Wufang));
+            const QString text = joinNonEmpty(QStringList() << textOf(row.at(1)) << textOf(row.at(4))
+                                                            << executeResultText(row.at(6)));
+            out->append(makeEvent(id, kHistTicketTag, timeOf(row.at(5), 0), site, bay, text,
+                                  AlarmCategory::Wufang));
             m_lastHistTicket = qMax(m_lastHistTicket, id);
         }
     }
 }
 
-bool DbAlarmFeed::acknowledgeCos(qint64 eventId, const QString &person)
+bool DbAlarmFeed::isCos(qint64 eventId) const
 {
-    if (m_ackSource == nullptr || !m_cos.contains(eventId)) {
+    return eventId > 0 && eventId % 10 == kCosTag;
+}
+
+bool DbAlarmFeed::lookupCos(qint64 localId, CosRef *ref) const
+{
+    if (m_db == nullptr || !m_db->isOpen()) {
         return false;
     }
-    const CosRef ref = m_cos.value(eventId);
+    QList<DbRow> rows;
+    QString error;
+    if (!m_db->queryRows(QStringLiteral("SELECT \"YXID\", \"STARTTIME\", \"MSEC\", \"FLAGACK\" "
+                                        "FROM \"HTCOSLOG\" WHERE \"LOCALID\" = ?"),
+                         QList<DbParam>() << DbParam::integerParam(localId), &rows, &error)
+        || rows.isEmpty() || rows.first().size() < 4 || rows.first().at(0).isNull()) {
+        return false;
+    }
+    const DbRow &row = rows.first();
+    ref->yxId = longOf(row.at(0));
+    ref->timeTag = timeOf(row.at(1), longOf(row.at(2))).toMSecsSinceEpoch();
+    ref->acked = longOf(row.at(3)) != 0;
+    return true;
+}
+
+bool DbAlarmFeed::acknowledgeCos(qint64 eventId, const QString &person)
+{
+    if (m_ackSource == nullptr || !isCos(eventId)) {
+        return false;
+    }
+    CosRef ref;
+    if (m_cos.contains(eventId)) {
+        ref = m_cos.value(eventId);
+        if (ref.acked) {
+            return false;
+        }
+    } else {
+        if (!lookupCos(eventId / 10, &ref)) {
+            return false;
+        }
+        // 库里已经确认过（别的人机、主接线图先确认了）：不再写队列，这一条在告警窗里也算确认。
+        if (ref.acked) {
+            return true;
+        }
+    }
     if (!m_ackSource->acknowledge(ref.yxId, ref.timeTag, person)) {
         return false;
     }
-    m_cos.remove(eventId);
+    if (m_cos.contains(eventId)) {
+        m_cos[eventId].acked = true;
+    }
     return true;
 }
 

@@ -62,17 +62,17 @@ QString MonitorTableModel::displayText(int row, int column) const {
     case kColModule:
         return ProtoPageUi::moduleText(record.module);
     case kColDoubleNet:
-        return ProtoPageUi::dualNetValueText(record.dualNet.bDoubleNet);
+        return ProtoPageUi::doubleNetText(record.dualNet.bDoubleNet);
     case kColAbFlag:
-        return ProtoPageUi::dualNetValueText(record.dualNet.abFlag);
+        return ProtoPageUi::abFlagText(record.dualNet.abFlag);
     case kColCard1Status:
-        return ProtoPageUi::dualNetValueText(record.dualNet.card1Status);
+        return ProtoPageUi::channelStateText(record.dualNet.card1Status);
     case kColCard2Status:
-        return ProtoPageUi::dualNetValueText(record.dualNet.card2Status);
+        return ProtoPageUi::channelStateText(record.dualNet.card2Status);
     case kColBoundNet:
         return ProtoPageUi::boundNetText(record.dualNet.boundNet);
     case kColIfOpened:
-        return ProtoPageUi::dualNetValueText(record.dualNet.ifOpened);
+        return ProtoPageUi::portOpenedText(record.dualNet.ifOpened);
     default:
         break;
     }

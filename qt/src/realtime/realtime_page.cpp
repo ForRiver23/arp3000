@@ -258,6 +258,9 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
         tab.proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
         tab.proxy->setFilterKeyColumn(-1);
         tab.proxy->setSortRole(Qt::UserRole);
+        // 值每秒在变：不随值的变化自动重排、重筛（按当前值、时间排序时行会一直跳，右键置数容易点错行，
+        // 大表也卡）。点表头、改筛选词、切页签时排一次（resortTab）。
+        tab.proxy->setDynamicSortFilter(false);
         tab.view = new QTableView(this);
         tab.view->setModel(tab.proxy);
         tab.view->setObjectName(QStringLiteral("table_%1").arg(QString::fromLatin1(tableSpecAt(index).tableName)));
@@ -293,7 +296,8 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
     layout->setContentsMargins(kMargin, kMargin, kMargin, kMargin);
     layout->setSpacing(kMargin);
     layout->addWidget(tabs_, 1);
-    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int index) {
+        resortTab(index);
         QTimer::singleShot(0, this, [this]() { this->tightenStrip(this->bindingView_, 5, 1); });
     });
 
@@ -462,6 +466,18 @@ void RealtimePage::setPointCheckVisible(bool visible)
 PointCheckModel *RealtimePage::pointCheck() const
 {
     return check_;
+}
+
+/* 按当前的排序列和次序把这一页重排一次（代理不随值自动重排，见构造函数）；没按列排序时不动。 */
+void RealtimePage::resortTab(int index)
+{
+    if (index < 0 || index >= tab_.size()) {
+        return;
+    }
+    QSortFilterProxyModel *proxy = tab_.at(index).proxy;
+    if (proxy->sortColumn() >= 0) {
+        proxy->sort(proxy->sortColumn(), proxy->sortOrder());
+    }
 }
 
 void RealtimePage::setCurrentTab(int index)
@@ -762,6 +778,7 @@ void RealtimePage::setFilter(int index, const QString &text)
         return;
     }
     tab_.at(index).proxy->setFilterFixedString(text);
+    resortTab(index);
     // 计算量页下方的信号绑定随同一个筛选词过滤。
     if (tab_.at(index).kind == TableKind::Calculation && bindingProxy_ != 0) {
         bindingProxy_->setFilterFixedString(text);

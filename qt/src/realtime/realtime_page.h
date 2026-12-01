@@ -138,6 +138,7 @@ private:
     void showRowMenu(int index, const QPoint &pos);
     void performManual(int index, int row, int action);
     void tightenStrip(QTableView *view, int maxRows, int minRows);
+    void resortTab(int index);
     void pollBreakLimits();
     void updateSource();
 

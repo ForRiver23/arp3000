@@ -325,6 +325,37 @@ void checkLiveValues(arp::RealtimePage *page)
            QStringLiteral("确认后未确认标志没有清掉"));
 }
 
+// 按「当前值」排序后，每秒的实时刷新不挪行（不跳行，右键置数不点错行）；切页签回来时按新值重排一次。
+void checkSortStable(arp::RealtimePage *page)
+{
+    const qint64 when = QDateTime(QDate(2026, 11, 14), QTime(9, 31, 0)).toMSecsSinceEpoch();
+    QTableView *view = page->tableView(kAnalogTab);
+    writeAnalog(1, 10.0, 0, 0, when);
+    writeAnalog(2, 20.0, 0, 0, when);
+    page->refreshLive();
+    view->sortByColumn(columnOf(page, kAnalogTab, "REALVALUE"), Qt::DescendingOrder);
+    const int first = rowWithId(page, kAnalogTab, "YCSIGNALID", 1);
+    const int second = rowWithId(page, kAnalogTab, "YCSIGNALID", 2);
+    expect(first >= 0 && second >= 0 && second < first,
+           QStringLiteral("按当前值降序后遥测 2（20）排在遥测 1（10）前面"));
+    writeAnalog(1, 30.0, 0, 0, when);
+    page->refreshLive();
+    expect(rowWithId(page, kAnalogTab, "YCSIGNALID", 1) == first &&
+               rowWithId(page, kAnalogTab, "YCSIGNALID", 2) == second &&
+               cell(page, kAnalogTab, first, "REALVALUE").startsWith(QStringLiteral("30")),
+           QStringLiteral("实时刷新后行不跳（遥测 1 的值变成 30 仍在原行）"));
+    page->setCurrentTab(kDigitalTab);
+    page->setCurrentTab(kAnalogTab);
+    expect(rowWithId(page, kAnalogTab, "YCSIGNALID", 1) <
+               rowWithId(page, kAnalogTab, "YCSIGNALID", 2),
+           QStringLiteral("切回页签时按新值重排一次"));
+    // 收回排序、恢复前面写的断面，后面的核对照旧。
+    view->sortByColumn(-1, Qt::AscendingOrder);
+    writeAnalog(1, 220.5, 0, 1, QDateTime(QDate(2026, 11, 14), QTime(9, 30, 15)).toMSecsSinceEpoch());
+    writeAnalog(2, 7.0, 0x80, 0, QDateTime(QDate(2026, 11, 14), QTime(9, 30, 15)).toMSecsSinceEpoch());
+    page->refreshLive();
+}
+
 // 人工置数：scada 执行时一次写断面并设人工状态，品质带置数位。窗口里的值和品质跟着变；取消后恢复。
 void checkManualFollows(arp::RealtimePage *page)
 {
@@ -422,6 +453,7 @@ int run(const QStringList &args)
         checkCatalog(page, before);
         page->setLiveSource(&live);
         checkLiveValues(page);
+        checkSortStable(page);
         checkManualFollows(page);
         checkPointCheck(page);
         checkIncrementAndReload(page, db);

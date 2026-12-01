@@ -459,6 +459,19 @@ QString SldView::locatePoint(bool digital, qint64 pointId) {
     return elements.isEmpty() ? QString() : frameElement(elements.first());
 }
 
+QString SldView::locateControl(qint64 ctrlId) {
+    const QList<arp::canvas::CanvasElement> &all = m_document.sceneData().elements();
+    for (int i = 0; ctrlId > 0 && i < all.size(); ++i) {
+        const arp::canvas::PointBinding *binding =
+            m_document.sceneData().bindingForElement(all.at(i).id);
+        if (binding != nullptr && binding->tableKind == arp::canvas::PointTableKind::RtControl &&
+            binding->signalId == ctrlId) {
+            return frameElement(all.at(i).id);
+        }
+    }
+    return QString();
+}
+
 QString SldView::locateEquip(qint64 EQUIPID) {
     const QList<arp::canvas::CanvasElement> &all = m_document.sceneData().elements();
     for (int i = 0; EQUIPID > 0 && i < all.size(); ++i) {

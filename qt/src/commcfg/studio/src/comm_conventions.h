@@ -17,6 +17,9 @@ const int kPortTypePhysicalNet = arp::config::kCommPortTypePhysicalNet;
 const int kPortTypeCan = arp::config::kCommPortTypeCan;
 const int kPortTypeSerial = arp::config::kCommPortTypeSerial;
 const int kPortTypeNetwork = arp::config::kCommPortTypeNetwork;
+// CFGCOMMPORT.PORTPROTOCOLID 的 IEC 61850（同前置的 kProtocolIdIec61850）：每台装置各建一个 MMS
+// 关联，用装置自己的 A/B 网 IP；其它规约一个口只连端口参数里的一个对端。
+const qint64 kProtocolIdIec61850 = 61850;
 
 inline bool isSerialPortType(int portType) { return arp::config::isSerialPortType(portType); }
 

@@ -14,14 +14,15 @@
 - `PICFILEINFO`（`QTCONTENT`）、`SCENEFILEINFO`：运行画面与画面清单，读取与组态工具共用 `arp/canvas/picture_store.h`；`SIGNDATA`：换画面时只重读这幅画面的挂牌。
 - `RTDIGITAL.ALARMSIGNALTYPE`：遥信变位的告警级别（事故、预告、告知），决定闪烁、响声和自动弹出。
 - `CFGSYSUSER`、`CFGSYSUSERGROUP`：给了 `--db-config` 时登录按库里的用户核对（`arp::operate::DbUserDirectory`）；没连库时只有内存样例用户（开发和自检用）。
-- 实时数据不直接读表，经 `arp_realtime` 的实时库接入（L4-3）。实时数据窗口：给了 `--db-config` 时点表目录（RTANALOG、RTDIGITAL、RTPOWER、RTCONTROL、RTCALCULATION 和厂站、间隔、装置、量纲名称）由 `arp_realtime` 经 `arp_config` 从库里装，越限记录页增量读 HTBREAKLIMITLOG；给了 `--instance` 时值、品质、时标、越限、未确认每秒从实时库断面批量读（与主接线图同一个附着）。没给 `--db-config` 时窗口里是样例数据。第七页「对点」按装置列遥测、遥信、遥脉点和最近的值、品质、时标，「已对」和备注存本机设置（`arp3000/realtime`），按装置导出 UTF-8 的 CSV。
+- 实时数据不直接读表，经 `arp_realtime` 的实时库接入（L4-3）。实时数据窗口：给了 `--db-config` 时点表目录（RTANALOG、RTDIGITAL、RTPOWER、RTCONTROL、RTCALCULATION 和厂站、间隔、装置、量纲名称）由 `arp_realtime` 经 `arp_config` 从库里装，越限记录页增量读 HTBREAKLIMITLOG；给了 `--instance` 时值、品质、时标、越限、未确认每秒从实时库断面批量读（与主接线图同一个附着）。没给 `--db-config` 时窗口里是样例数据。第七页「对点」按装置列遥测、遥信、遥脉点和最近的值、品质、时标，「已对」和备注存本机设置（`arp3000/realtime`），按装置导出 UTF-8 的 CSV。各页的代理不随值自动重排、重筛（`setDynamicSortFilter(false)`）：按当前值、时间排序后每秒的刷新不挪行，右键置数不点错行；点表头、改筛选词、切页签时排一次。
+- 历史查询双击事件定位图元（`TaskBar::locateFromHistory`）：遥信、遥测按点号；操作记录按遥控号（`CTRLSIGID`），先找关联这个遥控的遥控、遥调按钮，再找遥控关联的位置遥信（`RTDIGITAL.LINKCTRLID`）的开关、刀闸。当前画面没有时到别的存过的画面里找，找到就切过去（记进「返回」）再框出来；哪幅都没用到时历史查询里写「没有画面用到这个点」。
 
 ## 运行中重装配置
 
 任务栏（`TaskBar`）接上配置库后，`attachPictures` 之后每 2 秒（`kConfigPollMs`）读一次实时库段头里的配置版本（只读共享内存，不碰库）。版本变了才查库，由 `arp::operate::ConfigWatch` 判断要不要重装（见 `qt/src/operate/modify/README.md`）：
 
 - 改到的表与人机用的表无关（运行目录用的表：RTANALOG、RTDIGITAL、RTPOWER、RTCONTROL、ARPSET、STDVALUNIT、SIGNDATA、SYMBOLGRPPOLICYINFO、CFGSITE、CFGBAY、CFGEQUIP、HTDAYSTORE、PICFILEINFO、SCENEFILEINFO）：不动。
-- 要重装：重读运行目录和画面清单；告警分类换上新的遥信类型（`DbAlarmFeed::setSignalTypes`）；开着的实时数据窗口重读点表。
+- 要重装：重读运行目录和画面清单；告警分类换上新的遥信类型（`DbAlarmFeed::setSignalTypes`）；开着的实时数据、调试对点窗口马上重读点表，藏着的只记一笔，下次打开窗口时再读（`TaskBar::realtimeReloadPending`），不在界面线程里白读两份内存表。
 - 改到 PICFILEINFO、SCENEFILEINFO、SIGNDATA 或 SYMBOLGRPPOLICYINFO（或全部重装）时，当前画面整幅重载，停在原来的画面；只改了点名、单位等时只换名称和绑定，开着的信息卡不收。
 - 当前画面被删了：回到编号最小、存过的那幅，「返回」的历史清掉；库里已经没有存过的画面时画面区提示。
 - 信息区写「配置已修改，画面和点表已按最新配置更新」；重读失败写「配置已修改，但重新读取没有成功，画面仍按修改前的显示」，原因只进日志。
@@ -76,7 +77,7 @@
 
 ## 告警流
 
-`alarm_feed` 增量读取事件表，把新行交给告警模型（`AlarmModel::addEvent`，事件 id 原样保留）。游标：HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG、HTRLYSOELOG、HTVQCLOG、SYSERRORINFO 用 `LOCALID`，WFEXECUTETICKET、WFHISTORYTICKET 用 `ID`。
+`alarm_feed` 增量读取事件表，把新行交给告警模型（`AlarmModel::addEvent`，事件 id 原样保留）。游标：HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG、HTRLYSOELOG、HTVQCLOG、SYSERRORINFO 用 `LOCALID`，WFEXECUTETICKET、WFHISTORYTICKET 用 `ID`。头一轮每张表取最新 2000 条（COS 另补更早的未确认 5000 条）；之后每轮每张表最多 2000 条，事件风暴时一轮拉不完的下一轮沿游标接着拉，不一次拉几万行卡住界面。
 
 | 页签 | 来源 |
 | --- | --- |
@@ -88,9 +89,9 @@
 | 保护 | HTRLYSOELOG |
 | VQC | HTVQCLOG |
 | 系统通讯 | SYSERRORINFO |
-| 五防 | WFEXECUTETICKET（执行中）、WFHISTORYTICKET（完成） |
+| 五防 | WFEXECUTETICKET（执行中）、WFHISTORYTICKET（完成）；历史票的正文是票名、运行方式（`RUNMODE`）加执行结果（`EXECUTERESULT`：0 执行中、1 完成、2 中止，同 `wf_convention.h`，别的取值写「执行结果 N」） |
 
-确认写回：只有 COS 写确认队列（`DbAlarmFeed::acknowledgeCos`，与主接线图的单击确认同一条路）。其它表的确认只改告警模型，不写回。
+确认写回：只有 COS 写确认队列（`DbAlarmFeed::acknowledgeCos`，与主接线图的单击确认同一条路）。其它表的确认只改告警模型，不写回。是不是 COS 按事件 id 的表标记认（`isCos`），不看缓存：遥信号、时标缓存最近 4 万条 COS，被挤出缓存的早期未确认 COS 按 `LOCALID` 回查 HTCOSLOG 一行还原后照样写确认队列（库里已确认的不再写），查不到、写不进队列的仍是未确认——不会当成别的表「假确认」。写过队列的留在缓存里挡住重复确认。
 
 尚未接入：「系统通讯」的节点与装置通讯状态变化（实时库的单元状态，不在事件表里）；五防「设备闭锁、解锁状态变化」（`RTDIGITAL.WFSTATUS` 是点值，要靠实时库比较变化，待做）。
 

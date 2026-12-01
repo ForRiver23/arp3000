@@ -168,9 +168,10 @@ void addCommPorts(const QList<DbRow> &ports, const QHash<qint64, QString> &proto
 }
 
 /*
- * 没挂通讯口的 61850 装置：前置给它单独起通道，端口号编成 -UNITID（前置的 config_port_source.cpp，
- * 型号 UNITTYPE 为 6 或规约 PROTOCOL 为 61850）。挂没挂口用前置和组态工具共用的规则
- * （portIndexOfUnit）。装置号 1 编出来是 -1，同报文记录的「没有端口」撞，前置改编号以前不列。
+ * 没挂通讯口的 61850 装置：前置给它单独起通道，端口号编成 -(UNITID + 1)（前置的
+ * config_port_source.cpp，型号 UNITTYPE 为 6 或规约 PROTOCOL 为 61850），从 -2 起，不和报文记录的
+ * 「没有端口」-1 撞，装置 1 也列（2026-12-01 与前置一起改的约定，原来编 -UNITID、装置 1 不列）。
+ * 挂没挂口用前置和组态工具共用的规则（portIndexOfUnit）。
  */
 void addIec61850Units(const QList<DbRow> &units, const QHash<qint64, qint64> &unitTypes,
                       const QVector<config::PortMount> &mounts,
@@ -192,7 +193,7 @@ void addIec61850Units(const QList<DbRow> &units, const QHash<qint64, qint64> &un
         mount.MAINPORTINSECTID = row.at(5).toInteger(0);
         const bool is61850 = unitTypes.value(row.at(6).toInteger(0), -1) == kUnitType61850 ||
                              row.at(7).toInteger(0) == proto_debug::kProtocolIdIec61850;
-        if (unitId <= 1 || !is61850 || config::portIndexOfUnit(mount, mounts) >= 0) {
+        if (unitId <= 0 || !is61850 || config::portIndexOfUnit(mount, mounts) >= 0) {
             continue;
         }
         proto_page::PortInfo info;
@@ -206,7 +207,7 @@ void addIec61850Units(const QList<DbRow> &units, const QHash<qint64, qint64> &un
         }
         // 同前置：POWERON 为 0 的不起，空的照起。
         info.opened = row.at(8).isNull() || row.at(8).toInteger(0) != 0;
-        table->setPort(-unitId, info);
+        table->setPort(-(unitId + 1), info);
     }
 }
 

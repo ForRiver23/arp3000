@@ -48,6 +48,10 @@ void RecordModel::setColumns(const QStringList &columns, const QHash<QString, QS
     endResetModel();
 }
 
+void RecordModel::setColumnNotes(const QHash<QString, QString> &notes) {
+    m_notes = notes;
+}
+
 void RecordModel::resetColumns(const QStringList &columns) {
     m_columns.clear();
     const TableDef *def = m_buffer->definition();
@@ -118,6 +122,10 @@ QVariant RecordModel::data(const QModelIndex &index, int role) const {
             }
         }
         return presentationText(column, m_buffer->table(), stored);
+    case Qt::ToolTipRole: {
+        const QString note = m_notes.value(columnName(index.column()));
+        return note.isEmpty() ? QVariant() : QVariant(note);
+    }
     case Qt::EditRole:
         return stored;
     case Qt::FontRole:

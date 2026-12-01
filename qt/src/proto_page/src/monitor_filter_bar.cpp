@@ -109,19 +109,19 @@ MonitorFilterBar::MonitorFilterBar(QWidget *parent)
     second->setContentsMargins(0, 0, 0, 0);
     second->setSpacing(gap);
     m_card1 = addCombo(second, tr("A网通道"), "Card1StatusFilterCombo");
-    fillStatusValues(m_card1);
+    fillStatusValues(m_card1, ProtoPageUi::channelStateText(0), ProtoPageUi::channelStateText(1));
     second->addSpacing(gap * 2);
     m_card2 = addCombo(second, tr("B网通道"), "Card2StatusFilterCombo");
-    fillStatusValues(m_card2);
+    fillStatusValues(m_card2, ProtoPageUi::channelStateText(0), ProtoPageUi::channelStateText(1));
     second->addSpacing(gap * 2);
     m_doubleNet = addCombo(second, tr("A/B网"), "DoubleNetFilterCombo");
-    m_doubleNet->addItem(tr("全部"), longValue(kViewFilterAny));
-    m_doubleNet->addItem(tr("未上报"), longValue(kViewFilterNotReported));
-    m_doubleNet->addItem(tr("关"), longValue(0));
-    m_doubleNet->addItem(tr("开"), longValue(1));
+    fillStatusValues(m_doubleNet, ProtoPageUi::doubleNetText(0), ProtoPageUi::doubleNetText(1));
+    second->addSpacing(gap * 2);
+    m_abFlag = addCombo(second, tr("主备标志"), "AbFlagFilterCombo");
+    fillStatusValues(m_abFlag, ProtoPageUi::abFlagText(0), ProtoPageUi::abFlagText(1));
     second->addSpacing(gap * 2);
     m_ifOpened = addCombo(second, tr("端口打开"), "IfOpenedFilterCombo");
-    fillStatusValues(m_ifOpened);
+    fillStatusValues(m_ifOpened, ProtoPageUi::portOpenedText(0), ProtoPageUi::portOpenedText(1));
     second->addStretch(1);
     rows->addWidget(m_moreRow);
     m_moreRow->setVisible(false);
@@ -129,7 +129,7 @@ MonitorFilterBar::MonitorFilterBar(QWidget *parent)
 
     const QList<QComboBox *> combos = QList<QComboBox *>()
                                       << m_direction << m_module << m_net << m_card1 << m_card2
-                                      << m_doubleNet << m_ifOpened;
+                                      << m_doubleNet << m_abFlag << m_ifOpened;
     for (int i = 0; i < combos.size(); ++i) {
         connect(combos.at(i),
                 static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
@@ -153,12 +153,12 @@ QComboBox *MonitorFilterBar::addCombo(QHBoxLayout *row, const QString &text, con
     return combo;
 }
 
-void MonitorFilterBar::fillStatusValues(QComboBox *combo) {
+/* 双网各项的选项：全部、未上报，再按 0、1 两个约定的取值写成文字（存的仍是原值）。 */
+void MonitorFilterBar::fillStatusValues(QComboBox *combo, const QString &zero, const QString &one) {
     combo->addItem(tr("全部"), longValue(kViewFilterAny));
     combo->addItem(tr("未上报"), longValue(kViewFilterNotReported));
-    for (int value = 0; value <= 2; ++value) {
-        combo->addItem(QString::number(value), longValue(value));
-    }
+    combo->addItem(zero, longValue(0));
+    combo->addItem(one, longValue(1));
 }
 
 MonitorViewFilter MonitorFilterBar::filter() const {
@@ -176,6 +176,7 @@ MonitorViewFilter MonitorFilterBar::filter() const {
     result.card1Status = m_card1->currentData().toLongLong();
     result.card2Status = m_card2->currentData().toLongLong();
     result.doubleNet = m_doubleNet->currentData().toLongLong();
+    result.abFlag = m_abFlag->currentData().toLongLong();
     result.ifOpened = m_ifOpened->currentData().toLongLong();
     return result;
 }
@@ -241,6 +242,7 @@ void MonitorFilterBar::save() const {
     m_settings->setValue(QStringLiteral("card1"), static_cast<qlonglong>(current.card1Status));
     m_settings->setValue(QStringLiteral("card2"), static_cast<qlonglong>(current.card2Status));
     m_settings->setValue(QStringLiteral("doubleNet"), static_cast<qlonglong>(current.doubleNet));
+    m_settings->setValue(QStringLiteral("abFlag"), static_cast<qlonglong>(current.abFlag));
     m_settings->setValue(QStringLiteral("ifOpened"), static_cast<qlonglong>(current.ifOpened));
     m_settings->setValue(QStringLiteral("more"), moreShown());
     m_settings->endGroup();
@@ -266,6 +268,7 @@ void MonitorFilterBar::restore() {
         << qMakePair(m_net, QStringLiteral("net")) << qMakePair(m_card1, QStringLiteral("card1"))
         << qMakePair(m_card2, QStringLiteral("card2"))
         << qMakePair(m_doubleNet, QStringLiteral("doubleNet"))
+        << qMakePair(m_abFlag, QStringLiteral("abFlag"))
         << qMakePair(m_ifOpened, QStringLiteral("ifOpened"));
     for (int i = 0; i < statusCombos.size(); ++i) {
         const qlonglong value = m_settings->value(statusCombos.at(i).second, -1).toLongLong();

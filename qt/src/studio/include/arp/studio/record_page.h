@@ -46,6 +46,9 @@ struct RecordGridSpec {
     QStringList columns;
     /* 列标题（键是原列名），覆盖通用的中文列名。 */
     QHash<QString, QString> columnTitles;
+    /* 列的说明（键是原列名）：鼠标停在这一列的格子上时显示，讲清这一列填什么、和别处同名的项
+     * 有什么区别。页上不写固定说明（studio-frame.md 第 2.1 节），规则放在悬停提示里。 */
+    QHash<QString, QString> columnNotes;
     /* 按选项显示、下拉编辑的列（原列名 → 选项），例如所属设备、单位、存储方式、控制类别。 */
     QHash<QString, std::function<QVector<ParamChoice>()> > choices;
     /* 能不能在这张表里直接新增、复制行。 */

@@ -53,16 +53,24 @@ public:
     /* 重新从配置库装入厂站/间隔名称及点表归属（补全事件表里未冗余写入的 SITENAME、BAYNAME）。 */
     void reloadCatalog();
 
-    /* 确认一条 COS：写确认队列。eventId 是 poll 给出的事件 id；非 COS 或未知返回 false。 */
+    /* 确认一条 COS：写确认队列。eventId 是 poll 给出的事件 id。缓存里有的（最近 kMaxCosRefs 条）
+     * 直接用缓存的遥信号和时标；被上限挤出缓存的按 LOCALID 回查 HTCOSLOG 一行还原（库里已确认的
+     * 不再写队列，直接算确认过）。非 COS、查不到、已经确认过、写不进队列都返回 false。 */
     bool acknowledgeCos(qint64 eventId, const QString &person);
-    /* 这条事件是不是 COS（要写确认队列的那种）；别的表的确认只改告警模型。 */
-    bool isCos(qint64 eventId) const { return m_cos.contains(eventId); }
+    /* 这条事件是不是 COS（要写确认队列的那种），按事件 id 的表标记判断，不看缓存：早先读到、已被
+     * 挤出缓存的未确认 COS 也要走确认队列，不能当成别的表只改告警模型（那是假确认）。 */
+    bool isCos(qint64 eventId) const;
 
 private:
     struct CosRef {
-        qint64 yxId;
-        qint64 timeTag;
+        qint64 yxId = 0;
+        qint64 timeTag = 0;
+        // 已经写进确认队列：留在缓存里挡住重复确认，随上限一起淘汰。
+        bool acked = false;
     };
+
+    /* 缓存里没有的 COS：按 LOCALID 回查 HTCOSLOG 一行。查不到返回 false。 */
+    bool lookupCos(qint64 localId, CosRef *ref) const;
 
     struct PlaceRef {
         qint64 siteId = 0;

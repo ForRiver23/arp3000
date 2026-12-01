@@ -1403,6 +1403,8 @@ void checkModelPage(StudioWindow *window, const QString &modelId,
 }
 
 /* 数据库组态菜单结构与网络配置总览表（12 列展示与实时刷新）。 */
+void checkUnitDoubleNetParams(RecordPage *unit);
+
 void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
     NavigatorTree *nav = window->findChild<NavigatorTree *>(QStringLiteral("nav.database"));
     expect(nav != nullptr && nav->tree()->topLevelItemCount() == 3,
@@ -1499,6 +1501,7 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
     expect(unitTabs != nullptr &&
                tabTexts(unitTabs->tabs()) == words("装置参数 遥测 遥信 遥控 遥脉 遥设 一次设备"),
            QStringLiteral("装置页配齐装置参数、五遥点表与一次设备（间隔只建间隔）"));
+    checkUnitDoubleNetParams(unitTabs);
 
     ConfigPage *unitsPage = window->openPage(QStringLiteral("db.units:1"));
     expect(unitsPage != nullptr && unitsPage->pageTitle() == QStringLiteral("二次设备配置"),
@@ -1779,6 +1782,44 @@ QString cellByKey(const StudioStore *store, const QString &table, const QString 
 /* 总览页里一列的序号（按表头的原列名）。 */
 int overviewSection(QTableView *view, const QString &column) {
     return headerNames(view->model(), Qt::ToolTipRole).indexOf(column);
+}
+
+/* 装置页的双网参数：双网是「单网 / 双网」下拉；A/B 网通道状态、使用遥信是本装置遥信的下拉
+ * （-1 未配置），不用记点号。 */
+void checkUnitDoubleNetParams(RecordPage *unit) {
+    QAbstractItemModel *model = nullptr;
+    const QList<QTableView *> views =
+        unit == nullptr ? QList<QTableView *>() : unit->findChildren<QTableView *>();
+    for (int i = 0; i < views.size() && model == nullptr; ++i) {
+        QAbstractItemModel *candidate = views.at(i)->model();
+        for (int r = 0; candidate != nullptr && r < candidate->rowCount(); ++r) {
+            if (candidate->index(r, 0).data(Qt::ToolTipRole).toString() == QLatin1String("DOUBLENET")) {
+                model = candidate;
+                break;
+            }
+        }
+    }
+    expect(model != nullptr, QStringLiteral("装置参数表单里有双网一项"));
+    if (model == nullptr) {
+        return;
+    }
+    QStringList found;
+    for (int r = 0; r < model->rowCount(); ++r) {
+        const QString column = model->index(r, 0).data(Qt::ToolTipRole).toString();
+        const QString rule = model->index(r, 1).data(Qt::ToolTipRole).toString();
+        if (column == QLatin1String("DOUBLENET") && rule.contains(QStringLiteral("单网 / 双网"))) {
+            found << column;
+        }
+        if ((column == QLatin1String("AYXID") || column == QLatin1String("BYXID") ||
+             column == QLatin1String("ACHANNELUSINGYXID") ||
+             column == QLatin1String("BCHANNELUSINGYXID")) &&
+            rule.contains(QStringLiteral("遥信点"))) {
+            found << column;
+        }
+    }
+    expect(found.size() == 5,
+           QStringLiteral("装置页双网是单网/双网下拉、A/B 网通道遥信是遥信下拉：%1")
+               .arg(found.join(QLatin1Char(' '))));
 }
 
 /* 「间隔配置」只有一个总览表：只列间隔自己的参数，名称、变比这些在表里就地改、Ctrl/Shift

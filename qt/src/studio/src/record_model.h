@@ -34,6 +34,8 @@ public:
     /* 只列 columns 里的列（原列名，按给出的顺序）；空时列出全部非 BLOB 列。
      * titles 按原列名给列标题，覆盖通用的中文列名。 */
     void setColumns(const QStringList &columns, const QHash<QString, QString> &titles);
+    /* 列的说明（原列名 → 文字）：这一列格子的悬停提示。表头的悬停提示仍是原列名。 */
+    void setColumnNotes(const QHash<QString, QString> &notes);
     /* 按选项显示的列（原列名）：外键、代码值显示成名称，编辑时给下拉（RecordGrid 的委托）。 */
     void setChoices(const QString &column, const QVector<ParamChoice> &choices);
     bool hasChoices(int section) const;
@@ -69,6 +71,7 @@ private:
     QUndoStack *m_undo;
     QVector<int> m_columns;
     QHash<QString, QString> m_titles;
+    QHash<QString, QString> m_notes;
     QHash<int, QVector<ParamChoice> > m_choices;  // 表列号 → 选项
     bool m_editable;
 };

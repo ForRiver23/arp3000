@@ -237,6 +237,10 @@ void RecordGrid::setColumns(const QStringList &columns, const QHash<QString, QSt
     fitColumns();
 }
 
+void RecordGrid::setColumnNotes(const QHash<QString, QString> &notes) {
+    m_model->setColumnNotes(notes);
+}
+
 void RecordGrid::setFilterPlaceholder(const QString &text) {
     m_filterText->setPlaceholderText(text);
 }

@@ -112,6 +112,11 @@ int main(int argc, char **argv)
                && findEvent(first, 18)->category == arp::client::AlarmCategory::Wufang, "执行中的操作票进五防");
     expect(findEvent(first, 19) != nullptr
                && findEvent(first, 19)->category == arp::client::AlarmCategory::Wufang, "完成的操作票进五防");
+    /* 历史票的执行结果（WFHISTORYTICKET.EXECUTERESULT，1 完成）写在运行方式（RUNMODE）后面。 */
+    expect(findEvent(first, 19) != nullptr
+               && findEvent(first, 19)->text == QStringLiteral("合成历史票1 合成运行方式 完成"),
+           QStringLiteral("历史票正文带执行结果：%1")
+               .arg(findEvent(first, 19) != nullptr ? findEvent(first, 19)->text : QString()));
 
     /* 增量：第二次没有新行；插入一条下午时间的 COS 后第三次只拿到它，且 24 小时制时间解析正确。 */
     expect(feed.poll().isEmpty(), "没有新行时第二次为空");
@@ -130,6 +135,50 @@ int main(int argc, char **argv)
     expect(feed.acknowledgeCos(31, QStringLiteral("值班员")), "COS 确认写入确认队列");
     expect(!feed.acknowledgeCos(31, QStringLiteral("值班员")), "同一条 COS 不会重复确认");
     expect(!feed.acknowledgeCos(12, QStringLiteral("值班员")), "SOE 不写确认队列");
+
+    /* 被挤出缓存的 COS（这里用一个还没读过事件的新告警流代替）：按事件 id 的表标记认 COS，按 LOCALID
+     * 回查 HTCOSLOG 还原遥信号再写确认队列；查不到、写不进队列返回 false；库里已确认的不再写队列。 */
+    arp::client::DbAlarmFeed cold(&db, signalTypes, &ackSource);
+    expect(cold.isCos(21) && cold.isCos(11) && !cold.isCos(12) && !cold.isCos(19) && !cold.isCos(0),
+           "按事件 id 的表标记认 COS，不看缓存");
+    expect(cold.acknowledgeCos(21, QStringLiteral("值班员")), "缓存里没有的 COS 回查 HTCOSLOG 后写确认队列");
+    expect(!cold.acknowledgeCos(991, QStringLiteral("值班员")), "HTCOSLOG 里查不到的 COS 返回 false");
+    expect(!cold.acknowledgeCos(11, QStringLiteral("值班员")),
+           "回查到的遥信不在实时库里（写不进确认队列）返回 false");
+    expect(db.exec(QStringLiteral("INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"MSEC\", \"SITEID\", "
+                                  "\"FLAGACK\", \"YXID\", \"YXNAME\", \"STARTTIME\") VALUES (4, 0, 0, 1, 1, 99, "
+                                  "'合成已确认', '2026-11-10 16:00:00')"),
+                   &error),
+           QStringLiteral("插入已确认的 COS 行：") + error);
+    expect(cold.acknowledgeCos(41, QStringLiteral("值班员")),
+           "库里已确认的 COS 不再写队列（遥信 99 不在实时库，也算确认过）");
+
+    /* 历史票执行结果：2 中止，空值不写。 */
+    expect(db.exec(QStringLiteral("INSERT INTO \"WFHISTORYTICKET\" (\"ID\", \"WFHISTORYTICKETNAME\", \"SITEID\", "
+                                  "\"BAYID\", \"RUNMODE\", \"STARTTIME\", \"EXECUTERESULT\") VALUES (2, '合成历史票2', "
+                                  "1, 1, '', '2026-11-10 16:00:01', 2), (3, '合成历史票3', 1, 1, '合成运行方式', "
+                                  "'2026-11-10 16:00:02', NULL)"),
+                   &error),
+           QStringLiteral("插入历史票：") + error);
+    const QList<arp::client::AlarmEvent> tickets = feed.poll();
+    expect(findEvent(tickets, 29) != nullptr
+               && findEvent(tickets, 29)->text == QStringLiteral("合成历史票2 中止"),
+           "历史票执行结果 2 写「中止」，运行方式空时不留空格");
+    expect(findEvent(tickets, 39) != nullptr
+               && findEvent(tickets, 39)->text == QStringLiteral("合成历史票3 合成运行方式"),
+           "历史票执行结果为空时不写");
+
+    /* 增量轮询每轮每表最多 2000 行：一次来 2100 条 SOE，第一轮拿 2000 条，下一轮接着拿剩下的 100 条。 */
+    expect(db.exec(QStringLiteral("WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 2101) "
+                                  "INSERT INTO \"HTSOELOG\" (\"LOCALID\", \"REMOTEID\", \"YXID\", \"YXNAME\", "
+                                  "\"EVENTNAME\", \"STARTTIME\", \"STARTMS\", \"FLAGACK\", \"SITEID\") "
+                                  "SELECT i, 0, 4, '844 位置', '风暴', '2026-11-10 17:00:00', 0, 0, 1 FROM n"),
+                   &error),
+           QStringLiteral("插入 2100 条 SOE：") + error);
+    const QList<arp::client::AlarmEvent> storm = feed.poll();
+    const QList<arp::client::AlarmEvent> rest = feed.poll();
+    expect(storm.size() == 2000 && rest.size() == 100 && findEvent(rest, 21012) != nullptr,
+           QStringLiteral("事件风暴分轮拉取：第一轮 %1 条，第二轮 %2 条").arg(storm.size()).arg(rest.size()));
 
     /* 告警模型：事件 id 原样保留，用它能找回同一行；批量插入只触发一次重置且按上限优先淘汰旧已确认行。 */
     arp::client::AlarmModel model;

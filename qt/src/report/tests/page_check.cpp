@@ -703,8 +703,8 @@ void runWindowChecks(arp::db::Database *db, const QString &snapDir)
     expect(picker.visiblePoints() == 0, QStringLiteral("搜索不到时树里没有点"));
     picker.setFilterText(QString());
     picker.selectSignal(1);
-    expect(picker.hasSignal() && picker.signal().ID == 1 && picker.decimals() == 1,
-           QStringLiteral("点一个信号就是选了它，缺省小数位 1"));
+    expect(picker.hasSignal() && picker.signal().ID == 1 && picker.decimals() == 2,
+           QStringLiteral("点一个信号就是选了它，缺省小数位 2（同数据面板）"));
 
     // 同原报表工具的信号关联：从选的信号起按设备的信号表往后取（同遥测、同存储周期），不够时
     // 取到末尾、给出一共有几个。

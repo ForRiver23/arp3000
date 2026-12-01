@@ -54,6 +54,8 @@ public:
     bool allowAdd() const;
     /* 只列这几列（原列名，按给出的顺序），titles 按原列名另给列标题；列宽随后按内容。 */
     void setColumns(const QStringList &columns, const QHash<QString, QString> &titles);
+    /* 列的说明（原列名 → 文字），鼠标停在这一列的格子上时显示。 */
+    void setColumnNotes(const QHash<QString, QString> &notes);
     /* 自定义筛选框占位提示文字。 */
     void setFilterPlaceholder(const QString &text);
 

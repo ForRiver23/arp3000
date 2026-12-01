@@ -11,7 +11,8 @@ namespace arp {
 namespace proto_page {
 
 /* 报文记录没带端口（proto_debug::DebugRecord 的缺省，服务器、实时库等模块的报文）。
- * 别的负数也是端口：前置给没挂通讯口的 61850 装置编的通道号（-UNITID）。 */
+ * 别的负数也是端口：前置给没挂通讯口的 61850 装置编的通道号 -(UNITID + 1)（装置 1 是 -2、装置 100 是
+ * -101），从 -2 起编，不和这里的 -1 撞（2026-12-01 与前置一起改，原来是 -UNITID，装置 1 撞 -1）。 */
 const qint64 kNoPortId = -1;
 
 inline bool hasPort(qint64 portId) { return portId != kNoPortId; }

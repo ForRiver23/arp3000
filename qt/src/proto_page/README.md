@@ -18,8 +18,8 @@
   - 端口名：`PORTTYPE` 定种类（COM、ETH、CAN）加板内序号 `PORTINSECTID`，`PORTNAME` 不是这个短名时接在后面；规约名 `PROTOCOLS.PROTOCOLNAME`（按 `PORTPROTOCOLID`）；用途 `PORTUSAGE`（0 监控，其余和空为采集）；启用 `IFOPENED`（1 为启用，空和 0 前置都不起）。物理网口模板（`PORTTYPE` 为 0）不列。
   - 板卡 `CFGSECTION`（按端口的 `SECTID`）：`SECTNAME`、`SEQINNODE`，节点取板卡的 `NODEALIAID`；不归板卡的端口取端口自己的 `NODEALIAID`。
   - 节点名 `RTNODEINFO`（同一个 `NODEALIAID` 的各台）：`NODEALIANAME` 都一样时用它，否则 `NODENAME` 用「/」连。
-  - 没挂通讯口的 61850 装置：`RTUNITINFO`（`UNITNAME`、`NODEALIAID`、`POWERON`）、`CFGUNITMODEL.UNITTYPE`，挂没挂口按 `arp_config` 的 `portIndexOfUnit`；前置给它编的通道号 -UNITID 作为端口编号。
-- 双网通道六项照原值显示：`RTNODEINFO.BDOUBLENET`、`ABFLAG`、`CARD1STATUS`、`CARD2STATUS`，`CFGCOMMPORT.BOUNDNET`、`IFOPENED`。
+  - 没挂通讯口的 61850 装置：`RTUNITINFO`（`UNITNAME`、`NODEALIAID`、`POWERON`）、`CFGUNITMODEL.UNITTYPE`，挂没挂口按 `arp_config` 的 `portIndexOfUnit`；前置给它编的通道号 -(UNITID + 1) 作为端口编号（装置 1 是 -2，不和「没有端口」`kNoPortId` -1 撞，2026-12-01 与前置一起定）。
+- 双网通道六项（`RTNODEINFO.BDOUBLENET`、`ABFLAG`、`CARD1STATUS`、`CARD2STATUS`，`CFGCOMMPORT.BOUNDNET`、`IFOPENED`）存原值，报文表、解析树和过滤条按列写成文字（`ProtoPageUi::doubleNetText`、`abFlagText`、`channelStateText`、`boundNetText`、`portOpenedText`）：单网 / 双网、A机 / B机、断开 / 连通、A网 / B网、关闭 / 打开；没带上的写「未上报」，约定以外的取值照写原值。
 
 ## 部件
 
@@ -27,7 +27,7 @@
 |----|------|------|
 | `ProtoMonitorPage` | `proto_monitor_page.h` | 整页：工具栏、端口树、过滤条、报文表、解析与原文、最下一行提示 |
 | `MonitorPortTree` | `monitor_port_tree.h` | 左栏：按模块分组、前置规约下照组态分节点和板卡的端口树，状态灯、收发条数、断开时长，没在跑的口灰显写原因，合计 |
-| `MonitorFilterBar` | `monitor_filter_bar.h` | 过滤条：方向、类别（多选）、模块、网、只看解析失败；「更多条件」里是双网通道各项 |
+| `MonitorFilterBar` | `monitor_filter_bar.h` | 过滤条：方向、类别（多选）、模块、网、只看解析失败；「更多条件」里是双网通道各项（A网通道、B网通道、A/B网、主备标志、端口打开，选项写成文字） |
 | `MonitorTableModel` | `monitor_table_model.h` | 报文表：时间、方向、端口、类别、解析、长度；模块和双网通道六列缺省隐藏 |
 | `MonitorRecordDetail` | `monitor_record_detail.h` | 一条报文的解析树和十六进制原文，选中解析项时原文对应字节加底色 |
 | `MonitorRecordFile` | `monitor_record_file.h` | 保存文本（可读回）和 CSV，读回文本 |

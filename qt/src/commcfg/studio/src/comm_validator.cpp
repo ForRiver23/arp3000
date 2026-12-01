@@ -561,6 +561,71 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
         }
     }
 
+    // ---------------- 5. 双网地址（COMM.DOUBLENET） ----------------
+    // 装置设成双网（DOUBLENET=1）就要有 B 网地址：A 网地址已经配了（装置的 A网IP 或网口的 A 网地址），
+    // 装置的 B网IP（IPB）和所在网口的 B 网地址（PARANETADDRB）却一个都没填时，B 网那一路连不上，报错。
+    // A、B 都还没填的是地址整个没配，不在这里报。同一网口挂几台装置时，除 IEC 61850
+    // （每台装置各连各的）外，前置一个口只按端口的 A/B 网地址连一个对端，装置上各填各的 IP 不起作用，
+    // 有效地址（装置的，没填取端口的）不一样时给警告。
+    {
+        CommTreeEditor editor(const_cast<arp::studio::StudioStore *>(store), nullptr);
+        const QString uTable = QStringLiteral("RTUNITINFO");
+        const QString pTable = QStringLiteral("CFGCOMMPORT");
+        QHash<QString, QStringList> unitsOfPort;
+        QHash<QString, QSet<QString> > ipAOfPort;
+        QHash<QString, QSet<QString> > ipBOfPort;
+        QStringList portOrder;
+        for (int r = 0; r < store->rowCount(uTable); ++r) {
+            const QString portId = editor.portOfUnit(r);
+            const int pRow = portId.isEmpty() ? -1 : store->findRow(pTable, QStringLiteral("PORTID"), portId);
+            if (pRow < 0 || intCell(store, pTable, pRow, QStringLiteral("PORTTYPE"), -1) != kPortTypeNetwork) {
+                continue;
+            }
+            const QString unitId = store->primaryKeyOf(uTable, r);
+            const QString unitName = store->cell(uTable, r, QStringLiteral("UNITNAME")).trimmed();
+            const QString portA = store->cell(pTable, pRow, QStringLiteral("PARANETADDR")).trimmed();
+            const QString portB = store->cell(pTable, pRow, QStringLiteral("PARANETADDRB")).trimmed();
+            const QString ipA = store->cell(uTable, r, QStringLiteral("IPA")).trimmed();
+            const QString ipB = store->cell(uTable, r, QStringLiteral("IPB")).trimmed();
+            const bool hasA = !ipA.isEmpty() || !portA.isEmpty();
+            if (intCell(store, uTable, r, QStringLiteral("DOUBLENET"), 0) == 1 && hasA &&
+                ipB.isEmpty() && portB.isEmpty()) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.DOUBLENET",
+                          trCommVal("装置「%1」（%2）设成双网，但装置的 B网IP 和所在网口 %3 的 B 网地址"
+                                    "都没填，B 网那一路连不上")
+                              .arg(unitName, unitId, portId),
+                          QStringLiteral("comm.port:") + portId,
+                          QStringLiteral("RTUNITINFO:") + unitId);
+            }
+            if (intCell(store, pTable, pRow, QStringLiteral("PORTPROTOCOLID"), 0) ==
+                kProtocolIdIec61850) {
+                continue;
+            }
+            if (!unitsOfPort.contains(portId)) {
+                portOrder.append(portId);
+            }
+            unitsOfPort[portId].append(unitId);
+            ipAOfPort[portId].insert(ipA.isEmpty() ? portA : ipA);
+            ipBOfPort[portId].insert(ipB.isEmpty() ? portB : ipB);
+        }
+        for (int i = 0; i < portOrder.size(); ++i) {
+            const QString &portId = portOrder.at(i);
+            const QStringList &units = unitsOfPort.value(portId);
+            if (units.size() < 2 ||
+                (ipAOfPort.value(portId).size() < 2 && ipBOfPort.value(portId).size() < 2)) {
+                continue;
+            }
+            pushIssue(&issues, MessageLevel::Warning, "COMM.DOUBLENET",
+                      trCommVal("网口 %1 挂了 %2 台装置（%3），A/B 网 IP 不一样：这个规约一个口只按端口的"
+                                " A/B 网地址连一个对端，装置上各填的 IP 不起作用；要各连各的，把装置挂到各自的网口")
+                          .arg(portId)
+                          .arg(units.size())
+                          .arg(units.join(QStringLiteral("、"))),
+                      QStringLiteral("comm.port:") + portId,
+                      QStringLiteral("CFGCOMMPORT#PARANETADDR"));
+        }
+    }
+
     // ---------------- 6 & 7. 对上通道 CFGHOST → CFGDIAODU / CFGDIAODUSIG（COMM.UPSTREAM / COMM.CALC） ----------------
     QHash<QString, QString> ddByNodeNo;  // "normNode:normDdNo" -> DIAODUID
     const QString ddTable = QStringLiteral("CFGDIAODU");

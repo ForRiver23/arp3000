@@ -46,6 +46,7 @@ void MonitorViewFilter::clear() {
     card1Status = kViewFilterAny;
     card2Status = kViewFilterAny;
     doubleNet = kViewFilterAny;
+    abFlag = kViewFilterAny;
     ifOpened = kViewFilterAny;
     portIds.clear();
     treeModules.clear();
@@ -68,6 +69,7 @@ bool MonitorViewFilter::accept(const MonitorRecord &record) const {
            matchStatusFilter(card1Status, record.dualNet.card1Status) &&
            matchStatusFilter(card2Status, record.dualNet.card2Status) &&
            matchStatusFilter(doubleNet, record.dualNet.bDoubleNet) &&
+           matchStatusFilter(abFlag, record.dualNet.abFlag) &&
            matchStatusFilter(ifOpened, record.dualNet.ifOpened) && matchTree(*this, record);
 }
 

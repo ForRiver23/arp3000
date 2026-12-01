@@ -1278,8 +1278,15 @@ QVector<arp::studio::ParamSpec> portParams(PortKind kind, const StudioStore *sto
                              QStringList() << trComm("异步") << trComm("同步")));
     } else if (kind == PortKind::Network) {
         params.append(spec("BOUNDNET", trComm("绑定物理网口"), ParamKind::Integer));
-        params.append(spec("PARANETADDR", trComm("A 网地址"), ParamKind::Text));
-        params.append(spec("PARANETADDRB", trComm("B 网地址"), ParamKind::Text));
+        // 端口级地址是这个口连接的对端，不是本机网卡（本机网卡见「绑定物理网口」）。采集口按它连一个
+        // 对端；IEC 61850 的口每台装置各连各的，用装置的 A网IP、B网IP（下面「端口上的装置」）。
+        arp::studio::ParamSpec netA = spec("PARANETADDR", trComm("A 网地址"), ParamKind::Text);
+        netA.note = trComm("对端的 A 网 IP（采集口填装置或子站的，监控口填主站的），不是本机网卡地址；"
+                           "IEC 61850 口留空时用各装置的 A网IP");
+        params.append(netA);
+        arp::studio::ParamSpec netB = spec("PARANETADDRB", trComm("B 网地址"), ParamKind::Text);
+        netB.note = trComm("对端的 B 网 IP；单网留空。装置设成双网时，这里和装置的 B网IP 至少填一个");
+        params.append(netB);
         params.append(spec("PARANETPORT", trComm("端口号"), ParamKind::Integer));
         params.append(spec("PARANETMASK", trComm("子网掩码"), ParamKind::Text));
         params.append(spec("PARANETGATE", trComm("网关"), ParamKind::Text));
@@ -1452,6 +1459,18 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
         for (int c = 0; c < units.columns.size(); ++c) {
             units.columnTitles.insert(units.columns.at(c), titles[c]);
         }
+        units.columnNotes.insert(
+            QStringLiteral("DOUBLENET"),
+            trComm("是：装置有 A、B 两个网口，前置两路都连、互为备用；B 网地址填装置的 B网IP 或端口的"
+                   " B 网地址"));
+        units.columnNotes.insert(
+            QStringLiteral("IPA"),
+            trComm("这台装置的 A 网 IP（装置级）。IEC 61850 每台装置各连各的，用这里；其它规约一个口"
+                   "只连端口参数里的 A 网地址（端口级），这里只作记录"));
+        units.columnNotes.insert(
+            QStringLiteral("IPB"),
+            trComm("这台装置的 B 网 IP（装置级），双网装置要填；IEC 61850 以外的规约按端口参数里的"
+                   " B 网地址连"));
         units.allowAdd = false;
         units.choices.insert(QStringLiteral("BAYID"), [store]() {
             QVector<arp::studio::ParamChoice> choices;
@@ -1464,7 +1483,12 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
         });
         units.choices.insert(QStringLiteral("PROTOCOL"),
                              [store]() { return protocolChoices(store); });
-        units.choices.insert(QStringLiteral("DOUBLENET"), []() { return yesNoChoices(); });
+        units.choices.insert(QStringLiteral("DOUBLENET"), []() {
+            QVector<arp::studio::ParamChoice> choices;
+            choices.append(arp::studio::ParamChoice{QStringLiteral("0"), trComm("单网")});
+            choices.append(arp::studio::ParamChoice{QStringLiteral("1"), trComm("双网")});
+            return choices;
+        });
         // 按与前置、通讯组态树一致的挂接规则过滤（优先 PORTLOGICID，未填时按节点+板卡+板内口号），
         // 老库里 PORTLOGICID 为空的装置也会显示出来。
         units.rowFilter = [id](const StudioStore *s, int row) {

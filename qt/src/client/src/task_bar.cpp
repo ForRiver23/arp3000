@@ -251,6 +251,51 @@ QStringList configTables()
                          << QStringLiteral("PICFILEINFO") << QStringLiteral("SCENEFILEINFO");
 }
 
+/* 遥控关联的位置遥信：RTDIGITAL.LINKCTRLID 指向这个遥控的那个遥信（运行目录装入）；没有时为 0。 */
+qint64 linkedDigitalOf(const arp::canvas::RuntimeCatalog &catalog, qint64 ctrlId)
+{
+    if (catalog.linkedDigitalByCtrl.contains(ctrlId)) {
+        return catalog.linkedDigitalByCtrl.value(ctrlId);
+    }
+    for (QHash<qint64, qint64>::const_iterator it = catalog.linkedControlByYx.constBegin();
+         it != catalog.linkedControlByYx.constEnd(); ++it) {
+        if (it.value() == ctrlId) {
+            return it.key();
+        }
+    }
+    return 0;
+}
+
+/* 画面内容用没用到这个点：遥控看图元的直接关联，再看它关联的位置遥信；遥信、遥测按运行时的绑定
+ * （图元关联、决策信号、挂牌、隐藏关联、表格行，同 SldRefresher::elementsOfPoint）。 */
+bool sceneUsesPoint(const arp::canvas::CanvasSceneData &scene,
+                    const arp::canvas::RuntimeCatalog &catalog, int pointKind, qint64 pointId)
+{
+    bool digital = pointKind == static_cast<int>(arp::history::PointKind::Digital);
+    const bool analog = pointKind == static_cast<int>(arp::history::PointKind::Analog);
+    const bool control = pointKind == static_cast<int>(arp::history::PointKind::Control);
+    qint64 id = pointId;
+    if (control) {
+        const QList<arp::canvas::PointBinding> &bindings = scene.bindings();
+        for (int i = 0; i < bindings.size(); ++i) {
+            if (bindings.at(i).tableKind == arp::canvas::PointTableKind::RtControl &&
+                bindings.at(i).signalId == pointId) {
+                return true;
+            }
+        }
+        id = linkedDigitalOf(catalog, pointId);
+        digital = true;
+    } else if (!digital && !analog) {
+        return false;
+    }
+    if (id <= 0) {
+        return false;
+    }
+    arp::canvas::SldRefresher probe;
+    probe.setBindings(arp::canvas::compileBindings(scene, catalog));
+    return !probe.elementsOfPoint(digital, id).isEmpty();
+}
+
 } // namespace
 
 TaskBar::TaskBar(QWidget *parent)
@@ -301,7 +346,9 @@ TaskBar::TaskBar(QWidget *parent)
       m_ticketWindow(nullptr),
       m_configTimer(nullptr),
       m_chartHistoryTimer(nullptr),
-      m_configReloads(0)
+      m_configReloads(0),
+      m_realtimeStale(false),
+      m_pointCheckStale(false)
 {
     setObjectName(QStringLiteral("taskbar"));
     m_manualPort.reset(new RtdbManualPort(&m_session, &m_live));
@@ -1125,11 +1172,20 @@ void TaskBar::reloadConfiguration(bool pictures)
         refreshHistoryCharts();
     }
     refreshPictureMenu();
-    if (m_realtime != nullptr && m_db != nullptr && m_db->isOpen()) {
-        m_realtime->page()->loadCatalog(m_db, nullptr);
+    // 开着的实时数据、调试对点窗口马上重读点表；藏着的只记一笔，打开时再读（openRealtime、
+    // openPointCheck），不在界面线程里白读两份内存表。
+    const bool dbOpen = m_db != nullptr && m_db->isOpen();
+    if (m_realtime != nullptr) {
+        m_realtimeStale = !m_realtime->isVisible();
+        if (!m_realtimeStale && dbOpen) {
+            m_realtime->page()->loadCatalog(m_db, nullptr);
+        }
     }
-    if (m_pointCheckWindow != nullptr && m_db != nullptr && m_db->isOpen()) {
-        m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
+    if (m_pointCheckWindow != nullptr) {
+        m_pointCheckStale = !m_pointCheckWindow->isVisible();
+        if (!m_pointCheckStale && dbOpen) {
+            m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
+        }
     }
     if (m_wf != nullptr) {
         m_wf->reloadSigns();
@@ -1141,6 +1197,16 @@ void TaskBar::reloadConfiguration(bool pictures)
 int TaskBar::configReloads() const
 {
     return m_configReloads;
+}
+
+bool TaskBar::realtimeReloadPending() const
+{
+    return m_realtimeStale;
+}
+
+bool TaskBar::pointCheckReloadPending() const
+{
+    return m_pointCheckStale;
 }
 
 arp::canvas::RuntimeCatalog TaskBar::runtimeCatalog() const
@@ -1879,17 +1945,58 @@ void TaskBar::openHistoryFor(AlarmCategory category)
 
 void TaskBar::locateFromHistory(int pointKind, qint64 pointId)
 {
-    const bool digital = pointKind == static_cast<int>(arp::history::PointKind::Digital);
-    const bool analog = pointKind == static_cast<int>(arp::history::PointKind::Analog);
-    QString element;
-    if (digital || analog) {
-        element = m_sld->locatePoint(digital, pointId);
+    QString element = locateInPicture(pointKind, pointId);
+    if (element.isEmpty()) {
+        // 当前画面没有：到别的画面里找，找到就切过去（记进「返回」）再框。
+        const qint64 picId = pictureUsingPoint(pointKind, pointId);
+        QString error;
+        if (picId != 0 && switchPicture(picId, true, &error)) {
+            element = locateInPicture(pointKind, pointId);
+        }
     }
     if (element.isEmpty()) {
         openHistory()->eventPage()->showNotice(tr("没有画面用到这个点"));
         return;
     }
     onShowSld();
+}
+
+QString TaskBar::locateInPicture(int pointKind, qint64 pointId)
+{
+    const bool digital = pointKind == static_cast<int>(arp::history::PointKind::Digital);
+    const bool analog = pointKind == static_cast<int>(arp::history::PointKind::Analog);
+    if (pointKind == static_cast<int>(arp::history::PointKind::Control)) {
+        // 操作记录的 CTRLSIGID 是遥控号：先找遥控、遥调按钮，再找这个遥控关联的位置遥信的开关、刀闸。
+        QString element = m_sld->locateControl(pointId);
+        const qint64 yx = linkedDigitalOf(m_pictureNav->catalog, pointId);
+        if (element.isEmpty() && yx > 0) {
+            element = m_sld->locatePoint(true, yx);
+        }
+        return element;
+    }
+    return digital || analog ? m_sld->locatePoint(digital, pointId) : QString();
+}
+
+qint64 TaskBar::pictureUsingPoint(int pointKind, qint64 pointId) const
+{
+    const PictureNavigator &nav = *m_pictureNav;
+    if (nav.db == nullptr || pointId <= 0) {
+        return 0;
+    }
+    for (int i = 0; i < nav.entries.size(); ++i) {
+        const arp::canvas::PictureEntry &entry = nav.entries.at(i);
+        if (!entry.hasContent || entry.picId == nav.current) {
+            continue;
+        }
+        arp::canvas::CanvasDocument document;
+        arp::canvas::PictureEntry loaded;
+        QString error;
+        if (arp::canvas::loadPicture(*nav.db, entry.picId, &document, &loaded, &error) &&
+            sceneUsesPoint(document.sceneData(), nav.catalog, pointKind, pointId)) {
+            return entry.picId;
+        }
+    }
+    return 0;
 }
 
 /* 报文来自本机前置进程的监视通道，通道名随实时库实例名；没给 --instance 时页面写明没有来源。
@@ -1965,7 +2072,11 @@ bool TaskBar::openRealtime()
         m_realtime->setWindowFlags(standardToolWindowFlags());
         prepareWindow(m_realtime);
         fitAboveBar(m_realtime);
+    } else if (m_realtimeStale && m_db != nullptr && m_db->isOpen()) {
+        // 藏着的时候配置改过：显示前补读一次点表目录。
+        m_realtime->page()->loadCatalog(m_db, nullptr);
     }
+    m_realtimeStale = false;
     showInFront(m_realtime);
     return true;
 }
@@ -1995,7 +2106,10 @@ bool TaskBar::openPointCheck()
         m_pointCheckWindow->setWindowFlags(standardToolWindowFlags());
         prepareWindow(m_pointCheckWindow);
         fitAboveBar(m_pointCheckWindow);
+    } else if (m_pointCheckStale && m_db != nullptr && m_db->isOpen()) {
+        m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
     }
+    m_pointCheckStale = false;
     m_pointCheckWindow->page()->setCurrentTab(m_pointCheckWindow->page()->tableTabCount());
     showInFront(m_pointCheckWindow);
     return true;

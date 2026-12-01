@@ -51,17 +51,16 @@ QList<ParsedField> basicFields(const MonitorRecord &record, const QString &portL
     fields << field(0, ProtoPageUi::tr("长度"), ProtoPageUi::tr("%1 字节").arg(record.raw.size()));
     fields << field(0, ProtoPageUi::tr("双网通道"), QString());
     fields << field(1, ProtoPageUi::tr("A/B网"),
-                    ProtoPageUi::dualNetValueText(record.dualNet.bDoubleNet));
-    fields << field(1, ProtoPageUi::tr("主备标志"),
-                    ProtoPageUi::dualNetValueText(record.dualNet.abFlag));
+                    ProtoPageUi::doubleNetText(record.dualNet.bDoubleNet));
+    fields << field(1, ProtoPageUi::tr("主备标志"), ProtoPageUi::abFlagText(record.dualNet.abFlag));
     fields << field(1, ProtoPageUi::tr("A网通道"),
-                    ProtoPageUi::dualNetValueText(record.dualNet.card1Status));
+                    ProtoPageUi::channelStateText(record.dualNet.card1Status));
     fields << field(1, ProtoPageUi::tr("B网通道"),
-                    ProtoPageUi::dualNetValueText(record.dualNet.card2Status));
+                    ProtoPageUi::channelStateText(record.dualNet.card2Status));
     fields << field(1, ProtoPageUi::tr("端口绑定"),
                     ProtoPageUi::boundNetText(record.dualNet.boundNet));
     fields << field(1, ProtoPageUi::tr("端口打开"),
-                    ProtoPageUi::dualNetValueText(record.dualNet.ifOpened));
+                    ProtoPageUi::portOpenedText(record.dualNet.ifOpened));
     return fields;
 }
 

@@ -3,8 +3,8 @@
  *   arp_client_ports_check <arp_db_sqlite> <01_schema.sql>
  * 在临时 SQLite 库里放合成的两个节点、两块板卡、三个通讯口（一个是物理网口模板）和几个装置，核对：
  * 端口名（COM1、ETH1 自起的名字）、规约名（查不到写「未选规约」）、用途、所属节点（别名一样用别名，
- * 否则名称用「/」连）、板卡和次序、是否启用；没挂通讯口的 61850 装置按 -UNITID 列出、写装置名，挂了
- * 口的、不是 61850 的、装置号 1 的不列；端口名的写法；没有打开的库报错。
+ * 否则名称用「/」连）、板卡和次序、是否启用；没挂通讯口的 61850 装置按 -(UNITID + 1) 列出（装置 1
+ * 是 -2，不和「没有端口」-1 撞）、写装置名，挂了口的、不是 61850 的不列；端口名的写法；没有打开的库报错。
  */
 
 #include "port_names.h"
@@ -140,8 +140,12 @@ int main(int argc, char **argv) {
         expect(db.exec(inserts.at(i), &error), QStringLiteral("写合成数据失败：") + error);
     }
     expect(arp::loadPortNames(&db, &table, &error) &&
-               table.portIds() == (QList<qint64>() << -6 << -5 << 1 << 7),
-           QStringLiteral("列出的不是 1、7 号口和 5、6 号 61850 装置：") + error);
+               table.portIds() == (QList<qint64>() << -7 << -6 << -2 << 1 << 7),
+           QStringLiteral("列出的不是 1、7 号口和 1、5、6 号 61850 装置（-2、-6、-7）：") + error);
+    arp::proto_page::PortInfo unitOne;
+    expect(table.portInfo(-2, &unitOne) && unitOne.name == QStringLiteral("合成装置一") &&
+               unitOne.order == 1 && unitOne.opened && arp::proto_page::hasPort(-2),
+           QStringLiteral("装置 1 没按 -2 列出，或和「没有端口」-1 撞"));
     arp::proto_page::PortInfo first;
     expect(table.portInfo(1, &first) && first.name == QStringLiteral("ETH1 合成端口一") &&
                first.protocolName == QStringLiteral("合成规约104") &&
@@ -161,15 +165,15 @@ int main(int argc, char **argv) {
                seventh.name + seventh.nodeName);
     arp::proto_page::PortInfo fifth;
     arp::proto_page::PortInfo sixth;
-    expect(table.portInfo(-5, &fifth) && fifth.name == QStringLiteral("合成装置五") &&
+    expect(table.portInfo(-6, &fifth) && fifth.name == QStringLiteral("合成装置五") &&
                fifth.protocolName == QStringLiteral("合成规约61850") && fifth.node == 1 &&
                fifth.nodeName == QStringLiteral("合成前置") && fifth.board == -1 && !fifth.opened &&
-               table.portInfo(-6, &sixth) && sixth.opened,
+               table.portInfo(-7, &sixth) && sixth.opened,
            QStringLiteral("没挂口的 61850 装置名称、节点或启用（POWERON）不对"));
     expect(
         arp::proto_page::ProtoPageUi::portLabel(1, &table) ==
                 QStringLiteral("ETH1 合成端口一 · 合成规约104 · 采集") &&
-            arp::proto_page::ProtoPageUi::portLabel(-6, &table) ==
+            arp::proto_page::ProtoPageUi::portLabel(-7, &table) ==
                 QStringLiteral("合成装置六 · 合成规约61850") &&
             arp::proto_page::ProtoPageUi::portLabel(5, &table) == QStringLiteral("端口 5"),
         QStringLiteral("端口名的写法不对：") + arp::proto_page::ProtoPageUi::portLabel(1, &table));

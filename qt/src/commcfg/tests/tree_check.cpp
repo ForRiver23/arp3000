@@ -400,6 +400,72 @@ void checkCommValidatorAndRepair(StudioStore *s) {
     CHECK(rep2.totalUpdated() == 0);
 }
 
+/* 双网一致性（COMM.DOUBLENET）：装置 1、2 挂到网口 50（IEC 104）。装置 1 设成双网、装置和网口的 B 网
+ * 地址都空 → 报错，定位到装置；两台装置 A 网 IP 不同 → 警告（104 一个口只连端口地址）；改成 IEC 61850
+ * 后不再警告（每台装置各连各的）；装置填上 B网IP 后不再报错。 */
+QVector<arp::studio::ValidationIssue> doubleNetIssues(StudioStore *s, int level) {
+    QVector<arp::studio::ValidationIssue> picked;
+    const QVector<arp::studio::ValidationIssue> issues = arp::commcfg::validateCommConfig(s);
+    for (int i = 0; i < issues.size(); ++i) {
+        if (issues.at(i).ruleId == QLatin1String("COMM.DOUBLENET") &&
+            static_cast<int>(issues.at(i).level) == level) {
+            picked.append(issues.at(i));
+        }
+    }
+    return picked;
+}
+
+void checkDoubleNet(StudioStore *s) {
+    QString error;
+    const QString ports = QStringLiteral("CFGCOMMPORT");
+    const QString units = QStringLiteral("RTUNITINFO");
+    const int pRow = s->findRow(ports, QStringLiteral("PORTID"), QStringLiteral("50"));
+    const int u1 = s->findRow(units, QStringLiteral("UNITID"), QStringLiteral("1"));
+    const int u2 = s->findRow(units, QStringLiteral("UNITID"), QStringLiteral("2"));
+    CHECK(pRow >= 0 && u1 >= 0 && u2 >= 0);
+    if (pRow < 0 || u1 < 0 || u2 < 0) {
+        return;
+    }
+    QHash<QString, QString> port;
+    port.insert(QStringLiteral("IFUSEFLOATIP"), QStringLiteral("0"));
+    port.insert(QStringLiteral("PARANETADDR"), QStringLiteral("192.0.2.20"));
+    port.insert(QStringLiteral("PARANETADDRB"), QString());
+    port.insert(QStringLiteral("PORTPROTOCOLID"), QStringLiteral("104"));
+    CHECK(s->updateCells(ports, pRow, port, &error));
+    const QString logic = s->cell(ports, pRow, QStringLiteral("PORTLOGICID"));
+    QHash<QString, QString> first;
+    first.insert(QStringLiteral("PORTLOGICID"), logic);
+    first.insert(QStringLiteral("DOUBLENET"), QStringLiteral("1"));
+    first.insert(QStringLiteral("IPA"), QStringLiteral("192.0.2.21"));
+    first.insert(QStringLiteral("IPB"), QString());
+    first.insert(QStringLiteral("COMMADDR"), QStringLiteral("11"));
+    CHECK(s->updateCells(units, u1, first, &error));
+    QHash<QString, QString> second;
+    second.insert(QStringLiteral("PORTLOGICID"), logic);
+    second.insert(QStringLiteral("DOUBLENET"), QStringLiteral("0"));
+    second.insert(QStringLiteral("IPA"), QStringLiteral("192.0.2.22"));
+    second.insert(QStringLiteral("COMMADDR"), QStringLiteral("12"));
+    CHECK(s->updateCells(units, u2, second, &error));
+
+    const int errorLevel = static_cast<int>(arp::studio::MessageLevel::Error);
+    const int warningLevel = static_cast<int>(arp::studio::MessageLevel::Warning);
+    QVector<arp::studio::ValidationIssue> errors = doubleNetIssues(s, errorLevel);
+    CHECK(errors.size() == 1 && errors.first().objectKey == QStringLiteral("RTUNITINFO:1"));
+    QVector<arp::studio::ValidationIssue> warnings = doubleNetIssues(s, warningLevel);
+    CHECK(warnings.size() == 1 && warnings.first().pageKey == QStringLiteral("comm.port:50"));
+
+    port.clear();
+    port.insert(QStringLiteral("PORTPROTOCOLID"), QStringLiteral("61850"));
+    CHECK(s->updateCells(ports, pRow, port, &error));
+    CHECK(doubleNetIssues(s, warningLevel).isEmpty());
+    CHECK(doubleNetIssues(s, errorLevel).size() == 1);
+
+    first.clear();
+    first.insert(QStringLiteral("IPB"), QStringLiteral("198.51.100.21"));
+    CHECK(s->updateCells(units, u1, first, &error));
+    CHECK(doubleNetIssues(s, errorLevel).isEmpty());
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -436,6 +502,7 @@ int main(int argc, char *argv[]) {
         checkUndoAll(&store, &undo, sectId);
     }
     checkCommValidatorAndRepair(&store);
+    checkDoubleNet(&store);
     store.detach();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
@@ -443,6 +510,6 @@ int main(int argc, char *argv[]) {
     }
     std::printf(
         "PASS: commcfg tree (comm nodes, board, default ports, COM/ETH/CAN ports, single and batch "
-        "unit mounts, dispatch mounts, RESINFO, undo)\n");
+        "unit mounts, dispatch mounts, RESINFO, undo, dual-net consistency)\n");
     return 0;
 }

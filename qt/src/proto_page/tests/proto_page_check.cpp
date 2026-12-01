@@ -18,6 +18,7 @@
 #include "arp/proto_page/monitor_table_model.h"
 #include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_monitor_page.h"
+#include "arp/proto_page/proto_page_ui.h"
 #include "arp/proto_page/record_field_parser.h"
 #include "arp/ui/layout_audit.h"
 #include "arp/ui/metrics.h"
@@ -261,6 +262,24 @@ void checkFilters(ProtoMonitorPage *page, Checks *checks) {
                    QStringLiteral("单击节点后不是它下面四个口（有报文的三个口 10 条）"));
     tree->selectPorts(QList<qint64>());
     checks->expect(model->rowCount() == 12, QStringLiteral("端口不选后不是 12 条"));
+
+    // 「更多条件」的双网各项写成文字，另有主备标志：演示记录的主备标志都是 0（A机），选 B机 一条不剩。
+    QComboBox *ab = page->findChild<QComboBox *>(QStringLiteral("AbFlagFilterCombo"));
+    QComboBox *card2 = page->findChild<QComboBox *>(QStringLiteral("Card2StatusFilterCombo"));
+    checks->expect(ab != nullptr && card2 != nullptr && ab->count() == 4 &&
+                       ab->itemText(2) == QStringLiteral("A机") &&
+                       ab->itemText(3) == QStringLiteral("B机") &&
+                       card2->itemText(2) == QStringLiteral("断开") &&
+                       card2->itemText(3) == QStringLiteral("连通"),
+                   QStringLiteral("更多条件里没有主备标志，或双网选项没写成文字"));
+    if (ab != nullptr) {
+        ab->setCurrentIndex(3);
+        checks->expect(model->rowCount() == 0 && bar->filter().abFlag == 1,
+                       QStringLiteral("按主备标志 B机 过滤后还有记录"));
+        ab->setCurrentIndex(2);
+        checks->expect(model->rowCount() > 0, QStringLiteral("按主备标志 A机 过滤后一条也没有"));
+        ab->setCurrentIndex(0);
+    }
 }
 
 /* 报文表：行高 1.4 倍字高、不折行；双网通道六列缺省隐藏、表头右键可勾出；方向两种字色。 */
@@ -289,6 +308,32 @@ void checkTable(ProtoMonitorPage *page, Checks *checks) {
                 QStringLiteral("A网"),
         QStringLiteral("勾出端口绑定列后没有显示「A网」"));
     page->setColumnShown(MonitorTableModel::kColBoundNet, false);
+    // 双网各列写成文字，不露 0、1：1 号口双网、A机、两网都连通、端口打开。
+    const int dualRow = 0;
+    const QAbstractItemModel *rows = table->model();
+    QStringList dualTexts;
+    const int dualColumns[] = {MonitorTableModel::kColDoubleNet, MonitorTableModel::kColAbFlag,
+                               MonitorTableModel::kColCard1Status, MonitorTableModel::kColCard2Status,
+                               MonitorTableModel::kColIfOpened};
+    for (int i = 0; i < 5; ++i) {
+        dualTexts << rows->index(dualRow, dualColumns[i]).data().toString();
+    }
+    const QStringList dualWords = QStringList() << QStringLiteral("单网") << QStringLiteral("双网")
+                                                << QStringLiteral("A机") << QStringLiteral("B机")
+                                                << QStringLiteral("断开") << QStringLiteral("连通")
+                                                << QStringLiteral("未上报") << QStringLiteral("关闭")
+                                                << QStringLiteral("打开");
+    bool allWords = true;
+    for (int i = 0; i < dualTexts.size(); ++i) {
+        allWords = allWords && dualWords.contains(dualTexts.at(i));
+    }
+    checks->expect(allWords && dualTexts.at(1) == QStringLiteral("A机") &&
+                       dualTexts.at(2) == QStringLiteral("连通") &&
+                       dualTexts.at(4) == QStringLiteral("打开"),
+                   QStringLiteral("双网各列没写成文字：") + dualTexts.join(QLatin1Char(' ')));
+    checks->expect(arp::proto_page::ProtoPageUi::abFlagText(7) == QStringLiteral("7") &&
+                       arp::proto_page::ProtoPageUi::channelStateText(-1) == QStringLiteral("未上报"),
+                   QStringLiteral("双网的别的取值没照原值写、没上报的没写「未上报」"));
     const QVariant receive =
         table->model()->index(1, MonitorTableModel::kColDirection).data(Qt::ForegroundRole);
     const QVariant send =
@@ -419,6 +464,29 @@ void checkDetail(ProtoMonitorPage *page, Checks *checks) {
             hex->toPlainText().startsWith(QStringLiteral("0000  68 04 07 00 00 00")),
         QStringLiteral("选中后原文区不对：") + (hex != nullptr ? hex->toPlainText() : QString()));
     checks->expect(detail->selectField(0) == 6, QStringLiteral("选中整条解析时原文没有全部加底色"));
+    // 1440 宽的窗口：原文区放得下一整行（16 字节十六进制加 ASCII），右边不截；解析树至少留四成。
+    {
+        const QSize wide = page->size();
+        page->resize(1440, 810);
+        settle();
+        table->selectRow(0);
+        settle();
+        QSplitter *split = page->findChild<QSplitter *>(QStringLiteral("MonitorDetailSplit"));
+        const QString fullLine = arp::proto_page::MonitorRecordDetail::hexDump(QByteArray(16, 'A'))
+                                     .split(QLatin1Char('\n'))
+                                     .first();
+        const int lineWidth = hex != nullptr ? hex->fontMetrics().horizontalAdvance(fullLine) : 0;
+        const QList<int> sizes = split != nullptr ? split->sizes() : QList<int>();
+        checks->expect(hex != nullptr && split != nullptr &&
+                           split->orientation() == Qt::Horizontal && sizes.size() == 2 &&
+                           hex->viewport()->width() >= lineWidth &&
+                           sizes.at(0) * 100 >= (sizes.at(0) + sizes.at(1)) * 40,
+                       QStringLiteral("1440 宽时原文区放不下一整行（%1 < %2），或解析树不到四成")
+                           .arg(hex != nullptr ? hex->viewport()->width() : 0)
+                           .arg(lineWidth));
+        page->resize(wide);
+        settle();
+    }
     // 104 的记录（演示里 1 号口带规约编号 104）逐字段解析：解析树里有 APCI，选中它时标出 6 个字节。
     table->selectRow(3);
     QTreeWidget *fields = detail->findChild<QTreeWidget *>(QStringLiteral("MonitorParseTree"));
@@ -556,7 +624,8 @@ void checkNarrow(ProtoMonitorPage *page, Checks *checks) {
 
 /*
  * 组态里的端口接实时：前置报了状态的照常；连着前置而没报的灰显写「前置未报」，前置断开后不知道，
- * 不再灰显；没挂通讯口的 61850 装置（前置编的端口号 -UNITID）挂在节点下，报文表写装置名，能单独看。
+ * 不再灰显；没挂通讯口的 61850 装置（前置编的端口号 -(UNITID + 1)，装置 7 是 -8）挂在节点下，报文表
+ * 写装置名，能单独看。
  */
 void checkLiveConfigured(Checks *checks) {
     const QString name = QStringLiteral("arp_monitor_page_configured_%1_%2")
@@ -588,7 +657,7 @@ void checkLiveConfigured(Checks *checks) {
     unit.node = 2;
     unit.nodeName = QStringLiteral("远动机");
     unit.order = 7;
-    ports->setPort(-7, unit);
+    ports->setPort(-8, unit);
     ProtoMonitorPage page;
     page.setAttribute(Qt::WA_DontShowOnScreen, true);
     page.resize(1440, 810);
@@ -597,8 +666,8 @@ void checkLiveConfigured(Checks *checks) {
     arp::proto_page::MonitorPortTree *tree = page.portTree();
     const QStringList unitPath = QStringList()
                                  << QStringLiteral("前置规约") << QStringLiteral("远动机");
-    checks->expect(tree->ports() == (QList<qint64>() << -7 << 1 << 5) &&
-                       tree->portPath(-7) == unitPath && !tree->portIdle(5),
+    checks->expect(tree->ports() == (QList<qint64>() << -8 << 1 << 5) &&
+                       tree->portPath(-8) == unitPath && !tree->portIdle(5),
                    QStringLiteral("没接前置时组态里的口没有全部列出，或 61850 装置没挂在节点下"));
     page.attachLive(name);
     if (!waitFor([&]() { return page.liveConnected() && publisher.clientCount() == 1; })) {
@@ -609,14 +678,14 @@ void checkLiveConfigured(Checks *checks) {
     up.portId = 1;
     up.link = arp::proto_debug::kPortLinkUp;
     publisher.publishPortStatus(up);
-    up.portId = -7;
+    up.portId = -8;
     publisher.publishPortStatus(up);
     MonitorRecord fromUnit = liveRecord(0);
-    fromUnit.endpoint.portId = -7;
+    fromUnit.endpoint.portId = -8;
     publisher.publish(fromUnit);
     MonitorTableModel *model = page.tableModel();
     const bool shown = waitFor([&]() {
-        return model->rowCount() == 1 && tree->portLink(-7) == arp::proto_page::PortLink::Up;
+        return model->rowCount() == 1 && tree->portLink(-8) == arp::proto_page::PortLink::Up;
     });
     const QModelIndex port = model->index(0, MonitorTableModel::kColPort);
     checks->expect(
@@ -627,13 +696,13 @@ void checkLiveConfigured(Checks *checks) {
         port.data().toString() == QStringLiteral("合成装置 · IEC 61850") &&
             port.data(Qt::ToolTipRole).toString() == QStringLiteral("远动机\n合成装置 · IEC 61850"),
         QStringLiteral("61850 装置的报文端口列没写装置名：") + port.data().toString());
-    tree->selectPorts(QList<qint64>() << -7);
+    tree->selectPorts(QList<qint64>() << -8);
     publisher.publish(liveRecord(0));
     waitFor([&]() { return tree->totals().sent == 2; });
     checks->expect(model->rowCount() == 1, QStringLiteral("只看 61850 装置时别的口的报文也进了表"));
     clickTreeItem(&page, treeItem(&page, QStringLiteral("远动机")));
     checks->expect(
-        tree->selectedPorts() == (QSet<qint64>() << -7 << 1 << 5) && model->rowCount() == 2,
+        tree->selectedPorts() == (QSet<qint64>() << -8 << 1 << 5) && model->rowCount() == 2,
         QStringLiteral("单击节点后不是它下面的全部端口"));
     publisher.close();
     checks->expect(

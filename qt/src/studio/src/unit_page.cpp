@@ -39,6 +39,15 @@ namespace {
 
 const char *const kPointTables[] = {"RTANALOG", "RTDIGITAL", "RTCONTROL", "RTPOWER", "ARPSET"};
 
+/* RTUNITINFO 里关联遥信的列：A/B/C 网通道状态（AYXID、BYXID、CYXID）和 A/B/C 网使用遥信
+ * （*CHANNELUSINGYXID），值是遥信号（YXSIGNALID），-1 未配置。 */
+bool isChannelSignal(const QString &column) {
+    return column == QLatin1String("AYXID") || column == QLatin1String("BYXID") ||
+           column == QLatin1String("CYXID") || column == QLatin1String("ACHANNELUSINGYXID") ||
+           column == QLatin1String("BCHANNELUSINGYXID") ||
+           column == QLatin1String("CCHANNELUSINGYXID");
+}
+
 QString cellOf(const StudioStore *store, const QString &table, const QString &key,
                const char *column) {
     const TableDef *def = findTable(table);
@@ -148,6 +157,20 @@ void UnitPage::addUnitForm() {
         } else if (spec.column == QLatin1String("SECTID") ||
                    spec.column == QLatin1String("MAINPORTINSECTID")) {
             spec.note = StudioUi::tr("随上方挂载采集端口自动同步");
+        } else if (spec.column == QLatin1String("DOUBLENET")) {
+            spec.kind = ParamKind::Choice;
+            spec.choices.clear();
+            spec.choices.append(ParamChoice{QStringLiteral("0"), StudioUi::tr("单网")});
+            spec.choices.append(ParamChoice{QStringLiteral("1"), StudioUi::tr("双网")});
+            spec.note = StudioUi::tr("双网时 B网IP 和所在网口的 B 网地址至少填一个");
+        } else if (isChannelSignal(spec.column)) {
+            // 通道状态、通道使用遥信选本装置的遥信（-1 未配置），不用记点号。
+            spec.kind = ParamKind::Choice;
+            spec.source = ParamSource::Digital;
+            spec.choices.clear();
+            spec.choices.append(ParamChoice{QStringLiteral("-1"), StudioUi::tr("未配置")});
+            spec.filterColumn = QStringLiteral("UNITID");
+            spec.filterValue = m_unitId;
         }
     }
     m_form = addForm(form);

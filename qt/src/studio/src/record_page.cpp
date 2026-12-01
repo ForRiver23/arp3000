@@ -137,6 +137,9 @@ RecordGrid *RecordPage::addGrid(const RecordGridSpec &spec) {
     if (!spec.columns.isEmpty() || !spec.columnTitles.isEmpty()) {
         grid->setColumns(spec.columns, spec.columnTitles);
     }
+    if (!spec.columnNotes.isEmpty()) {
+        grid->setColumnNotes(spec.columnNotes);
+    }
     for (QHash<QString, std::function<QVector<ParamChoice>()> >::const_iterator it =
              spec.choices.constBegin();
          it != spec.choices.constEnd(); ++it) {

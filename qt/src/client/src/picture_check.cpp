@@ -12,6 +12,7 @@
 #include "arp/canvas/wiring_scene.h"
 #include "arp/db/database.h"
 #include "arp/hisstore/relational_backend.h"
+#include "arp/history/event_query.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/symbols/symbol_kind.h"
 
@@ -334,9 +335,22 @@ void checkReload(arp::db::Database *db)
                                        << QStringLiteral("SIGNDATA"),
                          &error);
     expect(written, QStringLiteral("改不了画面：") + error);
+    // 实时数据窗口开过又藏起来：重装时不马上重读它的点表，打开时补读。
+    expect(bar.openRealtime(), QStringLiteral("打不开实时数据窗口"));
+    QWidget *realtime = bar.findChild<QWidget *>(QStringLiteral("realtime.window"));
+    if (realtime != nullptr) {
+        realtime->hide();
+    }
     rtdb.publishConfigVersion(2);
     expect(bar.pollConfiguration() && bar.configReloads() == 1,
            QStringLiteral("改了画面没有重装"));
+    expect(realtime != nullptr && bar.realtimeReloadPending(),
+           QStringLiteral("实时数据窗口藏着时重装就重读了点表，应等打开时再读"));
+    expect(bar.openRealtime() && !bar.realtimeReloadPending(),
+           QStringLiteral("打开实时数据窗口时没有补读点表"));
+    if (realtime != nullptr) {
+        realtime->hide();
+    }
     expect(bar.currentPicture() == 1, QStringLiteral("重装后换了画面"));
     expect(bar.sldView()->document().sceneData().elements().size() == elements + 1,
            QStringLiteral("重装后 1 号画面没有多出新按钮"));
@@ -348,6 +362,40 @@ void checkReload(arp::db::Database *db)
            QStringLiteral("重装后信息区没有说明：") + bar.messageText());
     expect(!bar.pollConfiguration(), QStringLiteral("重装后同一版本又重装了一次"));
     rtdb.close();
+}
+
+/* 历史查询双击操作记录（遥控号）：当前画面没有关联这个遥控的图元时，到别的画面里找，切过去再框出来。 */
+void checkLocateOtherPicture(arp::db::Database *db)
+{
+    arp::canvas::CanvasDocument far;
+    arp::canvas::CanvasSceneData &scene = far.sceneData();
+    scene.ensureDefaultLayers();
+    arp::canvas::CanvasElement button;
+    button.id = QStringLiteral("far.control");
+    button.layerId = scene.layers().first().id;
+    button.graId = arp::symbols::SymbolKindRemoteControl;
+    button.x = 200.0;
+    button.y = 200.0;
+    scene.elements().append(button);
+    arp::canvas::PointBinding ctrl;
+    ctrl.elementId = button.id;
+    ctrl.tableKind = arp::canvas::PointTableKind::RtControl;
+    ctrl.signalId = 777;
+    scene.setBinding(ctrl);
+    QString error;
+    expect(insertPicture(db, 99, QStringLiteral("far.pic"), QStringLiteral("遥控画面"), &far, &error),
+           QStringLiteral("写不进遥控画面：") + error);
+    TaskBar bar;
+    bar.setPictureSettingsPath(QString());
+    bar.placeForSnap(QSize(1920, 1080));
+    arp::canvas::RuntimeCatalog catalog;
+    expect(bar.attachPictures(db, 1, &catalog, &error) && bar.currentPicture() == 1,
+           QStringLiteral("定位自检装不进 1 号画面：") + error);
+    bar.locateFromHistory(static_cast<int>(arp::history::PointKind::Control), 777);
+    expect(bar.currentPicture() == 99 && bar.sldView()->framedElement() == button.id,
+           QStringLiteral("双击操作记录没有切到用到遥控 777 的画面并框出按钮：画面 %1，图元 %2")
+               .arg(bar.currentPicture())
+               .arg(bar.sldView()->framedElement()));
 }
 
 /* 运行画面上的历史曲线与统计图：写 HTDAYSTORE 和 HTDAYSTORE_DATA，切换画面后图元拿到真实序列。 */
@@ -488,6 +536,7 @@ int runClientPicturesCheck(const QString &driver, const QString &schema)
     checkEmptyDatabase(driver, schema, dir.path());
     checkReload(&db);
     checkHistoryCharts(&db);
+    checkLocateOtherPicture(&db);
     if (!g_failures.isEmpty()) {
         err << QStringLiteral("arp_client: 画面自检失败 %1 项，共 %2 项：\n")
                    .arg(g_failures.size())

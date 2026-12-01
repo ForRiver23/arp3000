@@ -27,7 +27,8 @@ namespace report {
 namespace {
 
 const int kIndexRole = Qt::UserRole + 1;
-const int kDefaultDecimals = 1;
+// 缺省小数位同报表数据面板（ReportSourcePanel）拖出的信号：2 位。
+const int kDefaultDecimals = 2;
 
 QTreeWidgetItem *groupItem(QTreeWidget *tree, QTreeWidgetItem *parent, const QString &name)
 {

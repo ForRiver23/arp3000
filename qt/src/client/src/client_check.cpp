@@ -1387,6 +1387,36 @@ bool checkHistoryLink(TaskBar *bar, QString *error) {
             error,
             QObject::tr("没有图元用到的点没有说明：%1").arg(window->eventPage()->statusText()));
     }
+    // 操作记录（遥控号）：框出关联这个遥控的遥控按钮；没有图元关联的遥控照样说明。
+    const arp::canvas::CanvasDocument original = bar->sldView()->document();
+    arp::canvas::CanvasDocument withControl = original;
+    arp::canvas::CanvasSceneData &scene = withControl.sceneData();
+    arp::canvas::CanvasElement button;
+    button.id = QStringLiteral("check.control");
+    button.layerId = scene.layers().isEmpty() ? QString() : scene.layers().first().id;
+    button.graId = arp::symbols::SymbolKindRemoteControl;
+    button.x = 60.0;
+    button.y = 60.0;
+    scene.elements().append(button);
+    arp::canvas::PointBinding ctrl;
+    ctrl.elementId = button.id;
+    ctrl.tableKind = arp::canvas::PointTableKind::RtControl;
+    ctrl.signalId = 4321;
+    scene.setBinding(ctrl);
+    bar->sldView()->showDocument(withControl);
+    const int control = static_cast<int>(arp::history::PointKind::Control);
+    bar->locateFromHistory(control, 4321);
+    const QString framed = bar->sldView()->framedElement();
+    bar->locateFromHistory(control, 98765);
+    const QString notice = window->eventPage()->statusText();
+    bar->sldView()->showDocument(original);
+    if (framed != button.id) {
+        return failWith(error, QObject::tr("双击操作记录后主接线图没有框出关联遥控 4321 的按钮：%1")
+                                   .arg(framed));
+    }
+    if (notice != QObject::tr("没有画面用到这个点")) {
+        return failWith(error, QObject::tr("没有图元关联的遥控没有说明：%1").arg(notice));
+    }
     return true;
 }
 

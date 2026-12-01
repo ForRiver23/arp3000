@@ -129,6 +129,9 @@ public:
     /* 历史查询双击事件：框出绑到这个点的第一个图元（同「定位」的白框，闪两下）。没有图元用到这个点
      * 时返回空。 */
     QString locatePoint(bool digital, qint64 pointId);
+    /* 历史查询双击操作记录：框出关联这个遥控（RTCONTROL.CTRLSIGNALID）的第一个图元（遥控、遥调按钮）。
+     * 画面上没有直接关联它的图元时返回空（再由调用方按遥控关联的位置遥信找开关）。 */
+    QString locateControl(qint64 ctrlId);
     /* 正在框出的图元（框闪完后为空），自检用。 */
     QString framedElement() const;
 

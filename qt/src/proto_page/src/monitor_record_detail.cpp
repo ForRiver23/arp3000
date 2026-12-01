@@ -192,7 +192,8 @@ void MonitorRecordDetail::fitFieldColumns(int availableWidth) {
     m_fields->setColumnWidth(0, qBound(minCol0, content, maxCol0));
 }
 
-/* 左右排时用等宽字体精确量出 16 字节原文行宽，上限占 46%，把 54%+ 宽度留给解析树；
+/* 左右排时用等宽字体量出一整行原文（16 字节的十六进制加 ASCII，72 列）的宽度，放得下就整行给足，
+ * 解析树至少留 40%；以前原文上限 43%（注释写的 46%），1440 宽的窗口里原文右边被截掉（2026-12-01）。
  * 上下排时解析在上占 62%、原文在下占 38%（常见报文只有几行十六进制）。 */
 void MonitorRecordDetail::fitSplit() {
     if (m_split->orientation() == Qt::Vertical) {
@@ -210,7 +211,8 @@ void MonitorRecordDetail::fitSplit() {
     const int line = m_hex->fontMetrics().horizontalAdvance(sampleLine);
     const int needed = line + m_hex->frameWidth() * 2 +
                        m_hex->verticalScrollBar()->sizeHint().width() + 16;
-    const int hex = qMin(needed, total * 43 / 100);
+    const int treeMin = total * 40 / 100;
+    const int hex = qMin(needed, total - treeMin);
     const int treeWidth = qMax(0, total - hex - m_split->handleWidth());
     m_split->setSizes(QList<int>() << treeWidth << hex);
     fitFieldColumns(treeWidth - m_fields->frameWidth() * 2 -
