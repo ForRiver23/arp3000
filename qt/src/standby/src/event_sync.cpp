@@ -54,7 +54,11 @@ const EventTable kTables[kEventTableCount] = {
     {"HTOPERATIONLOG",
      "LOCALID, REMOTEID, SITENAME, BAYNAME, EQUIPNAME, CTRLSIGID, CTRLSIGNAME, ORIGSTATION, "
      "CTRLTYPE, OPERTYPE, OPERVALUE, STARTTIME, OPERATORNAME, SUPERVISORNAME, OPERATIONMSG, "
-     "OPERATIONRESULT, FLAGACK, ACKPERSON"}};
+     "OPERATIONRESULT, FLAGACK, ACKPERSON"},
+    {"HTVQCLOG",
+     "LOCALID, REMOTEID, ACTTIME, SITEID, SITENAME, ACTDEVICEID, ACTDEVICENAME, TFUNITNAME, "
+     "ADJUSTSITE, RECTYPE, ACTTACTIC, ACTRESULT, ACTSET, ACTINFOBEFORE, ACTINFOAFTER, "
+     "ORIGSTATION, OPERATORNAME, SUPERVISORNAME, FLAGACK, ACKPERSON"}};
 
 QString tableName(int table)
 {
@@ -77,7 +81,7 @@ int columnCount(int table)
     return tableColumns(table).size();
 }
 
-// oracle_structure.sql 中四张事件表的核心身份列（信号/遥控点 ID 与 STARTTIME 下标），
+// oracle_structure.sql 中五张事件表的核心身份列（信号/遥控/调节对象 ID 与时间列下标），
 // 用于区分「重发/同库重复行」与「双主期间撞号的真实不同事件」。
 int signalColumnIndex(int table)
 {
@@ -90,6 +94,8 @@ int signalColumnIndex(int table)
         return 6; // HTBREAKLIMITLOG.SIGNALID
     case 3:
         return 5; // HTOPERATIONLOG.CTRLSIGID
+    case 4:
+        return 5; // HTVQCLOG.ACTDEVICEID
     default:
         return -1;
     }
@@ -105,6 +111,8 @@ const char *signalColumnName(int table)
         return "SIGNALID";
     case 3:
         return "CTRLSIGID";
+    case 4:
+        return "ACTDEVICEID";
     default:
         return "";
     }
@@ -120,8 +128,25 @@ int startTimeColumnIndex(int table)
         return 10; // HTBREAKLIMITLOG.STARTTIME
     case 3:
         return 11; // HTOPERATIONLOG.STARTTIME
+    case 4:
+        return 2;  // HTVQCLOG.ACTTIME
     default:
         return -1;
+    }
+}
+
+const char *timeColumnName(int table)
+{
+    switch (table) {
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+        return "STARTTIME";
+    case 4:
+        return "ACTTIME";
+    default:
+        return "STARTTIME";
     }
 }
 
@@ -147,7 +172,7 @@ QString normalizeDateFingerprint(const DbValue &value)
     return value.text().trimmed();
 }
 
-// oracle_structure.sql 中四张事件表的 DATE 列下标（与 kTables 的列顺序一致）。
+// oracle_structure.sql 中五张事件表的 DATE 列下标（与 kTables 的列顺序一致）。
 bool isDateColumn(int table, int column)
 {
     switch (table) {
@@ -159,6 +184,8 @@ bool isDateColumn(int table, int column)
         return column == 10 || column == 11; // HTBREAKLIMITLOG.STARTTIME, ENDTIME
     case 3:
         return column == 11; // HTOPERATIONLOG.STARTTIME
+    case 4:
+        return column == 2; // HTVQCLOG.ACTTIME
     default:
         return false;
     }
@@ -375,7 +402,7 @@ void EventSync::handleMessage(const QByteArray &payload, qint64 nowMs, netbus::N
     if (tag == kTagReport) {
         QDataStream in(payload.mid(2));
         in.setVersion(QDataStream::Qt_5_6);
-        qint64 peer[kEventTableCount] = {0, 0, 0, 0};
+        qint64 peer[kEventTableCount] = {0, 0, 0, 0, 0};
         for (int t = 0; t < kEventTableCount; ++t) {
             in >> peer[t];
         }
@@ -529,7 +556,8 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
     range << DbParam::integerParam(low) << DbParam::integerParam(high);
     const QString quotedTable = arp::db::SqlDialect::quote(tableName(table));
     const QString quotedSigCol = arp::db::SqlDialect::quote(QString::fromLatin1(signalColumnName(table)));
-    const QString startTimeExpr = m_dialect.dateText(arp::db::SqlDialect::quote(QStringLiteral("STARTTIME")));
+    const QString startTimeExpr =
+        m_dialect.dateText(arp::db::SqlDialect::quote(QString::fromLatin1(timeColumnName(table))));
     if (!m_db->queryRows(QStringLiteral("SELECT \"LOCALID\", %1, %2 FROM %3 WHERE \"REMOTEID\" = 0 "
                                         "AND \"LOCALID\" >= ? AND \"LOCALID\" <= ?")
                              .arg(quotedSigCol, startTimeExpr, quotedTable),

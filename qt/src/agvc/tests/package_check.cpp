@@ -1,0 +1,537 @@
+// arp_agvc_package_check：加密防篡改二进制策略包（ARPCTL2\0 / ARPRST2\0）、静态校验器、
+// SQLite 单事务发布（AGVCADJUSTOBJ + FILECONF + HTAGVCFILE + OnlineModifyLog）、
+// 冷启动快照（不递增改库版本）、HTVQCLOG + HTLOCALID.VQCID 单列推进与三级挂牌闭锁加载自检。
+
+#include "arp/agvc/agvc_package.h"
+#include "arp/agvc/agvc_store.h"
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+#include "arp/db/database.h"
+#include "arp/scada/records.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QTemporaryDir>
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace {
+
+const char kProgramName[] = "arp_agvc_package_check";
+int g_passed = 0;
+int g_failed = 0;
+
+void check(bool cond, const char* msg)
+{
+    if (cond) {
+        ++g_passed;
+    } else {
+        ++g_failed;
+        std::fprintf(stderr, "%s: FAIL: %s\n", kProgramName, msg);
+    }
+}
+
+qint64 scalar(arp::db::Database* db, const QString& sql)
+{
+    QList<arp::DbRow> rows;
+    QString err;
+    if (!db->queryRows(sql, QList<arp::DbParam>(), &rows, &err) || rows.isEmpty() ||
+        rows.first().isEmpty() || rows.first().first().isNull()) {
+        return -1;
+    }
+    return rows.first().first().toInteger(-1);
+}
+
+arp::agvc::ObjectPackage makeSamplePackage()
+{
+    using namespace arp::agvc;
+    ObjectPackage pkg;
+    pkg.objectId = 201;
+    pkg.objectName = QStringLiteral("光伏升压站AGC_秘密策略");
+    pkg.objectType = AdjustObjHybrid;
+    pkg.siteId = 1;
+    pkg.siteName = QStringLiteral("示例新能源站");
+    pkg.debugMode = false;
+    pkg.remoteMode = true;
+    pkg.gridPYcId = 1001;
+    pkg.gridQYcId = 1002;
+    pkg.gridVYcId = 1003;
+    pkg.gridFreqYcId = 1004;
+    pkg.gridBreakerYxId = 2001;
+    pkg.emergencyStopYxId = 2002;
+
+    pkg.agc.enabled = true;
+    pkg.agc.targetSource = AgcTargetSource::Dispatch;
+    pkg.agc.allocPolicy = AgcAllocPolicy::EqualMargin;
+    pkg.agc.scheduleTargetMw = 25.5;
+    pkg.agc.pMinStationMw = 0.0;
+    pkg.agc.pMaxStationMw = 50.0;
+    pkg.agc.deadbandMw = 0.25;
+    pkg.agc.rampMwPerMin = 45.0;
+    pkg.agc.kp = 0.6;
+    pkg.agc.ki = 0.12;
+    pkg.agc.integralLimitMw = 15.0;
+    pkg.agc.periodMs = 1000;
+
+    pkg.avc.enabled = true;
+    pkg.avc.mode = AvcMode::Voltage;
+    pkg.avc.pqPolicy = PqConflictPolicy::VoltageEmergencyYield;
+    pkg.avc.targetVoltageKv = 35.2;
+    pkg.avc.vMinKv = 32.0;
+    pkg.avc.vMaxKv = 38.0;
+    pkg.avc.vEmergLowKv = 33.0;
+    pkg.avc.vEmergHighKv = 37.2;
+
+    pkg.pfr.mode = PfrMode::Software;
+    pkg.pfr.nominalFreqHz = 50.0;
+    pkg.pfr.deadbandHz = 0.03;
+    pkg.pfr.droopRatio = 0.03;
+    pkg.pfr.maxDeltaPMw = 8.0;
+    pkg.pfr.softwarePeriodMs = 50;
+
+    pkg.virtualPoints.virtualUnitId = 900;
+    pkg.virtualPoints.agcTargetKind = arp::rtdb::SetpointTargetArpSet;
+    pkg.virtualPoints.agcTargetCmdId = 8001;
+    pkg.virtualPoints.avcTargetKind = arp::rtdb::SetpointTargetArpSet;
+    pkg.virtualPoints.avcTargetCmdId = 8002;
+    pkg.virtualPoints.agcEnableCmdId = 8101;
+    pkg.virtualPoints.activePTargetYcId = 9001;
+    pkg.virtualPoints.lockMaskYcId = 9010;
+    pkg.virtualPoints.packageCrcYcId = 9011;
+    pkg.virtualPoints.agcOnYxId = 9101;
+
+    UnitConfig u1;
+    u1.unitId = 1;
+    u1.equipId = 101;
+    u1.bayId = 11;
+    u1.siteId = 1;
+    u1.name = QStringLiteral("储能PCS_1号");
+    u1.kind = UnitKind::Pcs;
+    u1.priority = 10;
+    u1.fastEthernetPcs = true;
+    u1.pMeasYcId = 1101;
+    u1.qMeasYcId = 1102;
+    u1.onlineYxId = 2101;
+    u1.pSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+    u1.pSetTargetId = 7101;
+    u1.pSetControlType = arp::scada::control_type::SetpointFloat;
+    u1.qSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+    u1.qSetTargetId = 7102;
+    u1.qSetControlType = arp::scada::control_type::SetpointFloat;
+    u1.pRated = 20.0;
+    u1.pMin = -20.0;
+    u1.pMax = 20.0;
+    u1.qMin = -10.0;
+    u1.qMax = 10.0;
+    u1.sRated = 22.0;
+
+    UnitConfig u2 = u1;
+    u2.unitId = 2;
+    u2.equipId = 102;
+    u2.name = QStringLiteral("光伏逆变器_2号");
+    u2.kind = UnitKind::Inverter;
+    u2.fastEthernetPcs = false;
+    u2.pMeasYcId = 1201;
+    u2.qMeasYcId = 1202;
+    u2.onlineYxId = 2201;
+    u2.pSetTargetKind = arp::rtdb::SetpointTargetControl;
+    u2.pSetTargetId = 7201;
+    u2.pSetControlType = arp::scada::control_type::SetpointFloat;
+    u2.qSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+    u2.qSetTargetId = 7202;
+    u2.pRated = 30.0;
+    u2.pMin = 0.0;
+    u2.pMax = 30.0;
+    u2.sRated = 32.0;
+
+    pkg.units.append(u1);
+    pkg.units.append(u2);
+    return pkg;
+}
+
+void testBinaryPackageSecurity(const QString& tempDir)
+{
+    using namespace arp::agvc;
+    const ObjectPackage orig = makeSamplePackage();
+
+    QByteArray blob1;
+    QByteArray blob2;
+    quint32 crc1 = 0, crc2 = 0;
+    QString sha1, sha2, err;
+    check(AgvcPackageCodec::encodePackageWithSecret(orig, QByteArray(), false, &blob1, &crc1, &sha1,
+                                                    &err),
+          "encodePackage default secret succeeds");
+    check(AgvcPackageCodec::encodePackageWithSecret(orig, QByteArray(), false, &blob2, &crc2, &sha2,
+                                                    &err),
+          "second encodePackage succeeds");
+
+    check(blob1.size() > 64 && blob1.startsWith(QByteArray("ARPCTL2\0", 8)),
+          "encoded package starts with binary ARPCTL2 magic");
+    check(blob1 != blob2, "repeated encodes use fresh random nonce/salt (opaque ciphertext)");
+    check(crc1 == crc2 && crc1 != 0u && sha1 == sha2 && sha1.size() == 64,
+          "canonical CRC32 and SHA-256 are deterministic across randomized ciphertexts");
+    check(!blob1.contains(orig.objectName.toUtf8()) &&
+              !blob1.contains(orig.units.at(0).name.toUtf8()) &&
+              !blob1.contains("objectId") && !blob1.contains("agc"),
+          "binary package leaks zero plaintext names or JSON keys");
+
+    ObjectPackage decoded;
+    check(AgvcPackageCodec::decodePackageWithSecret(blob1, QByteArray(), false, &decoded, &err),
+          "decodePackage roundtrip succeeds");
+    check(decoded.objectId == orig.objectId && decoded.objectName == orig.objectName &&
+              decoded.units.size() == 2 && decoded.units.at(0).fastEthernetPcs &&
+              std::fabs(decoded.agc.scheduleTargetMw - 25.5) < 1e-6 &&
+              decoded.avc.pqPolicy == PqConflictPolicy::VoltageEmergencyYield &&
+              decoded.pfr.mode == PfrMode::Software && decoded.crc32 == crc1 &&
+              decoded.sha256 == sha1 && !decoded.siteKeyProtected,
+          "decoded ObjectPackage matches original field-for-field");
+
+    // 关键偏移单比特篡改全部拒收
+    const int tamperOffsets[] = {0, 7, 12, 24, blob1.size() / 2, blob1.size() - 1};
+    bool allTamperRejected = true;
+    for (int i = 0; i < 6; ++i) {
+        QByteArray bad = blob1;
+        bad[tamperOffsets[i]] = static_cast<char>(bad[tamperOffsets[i]] ^ 0x01);
+        ObjectPackage dummy;
+        QString tErr;
+        if (AgvcPackageCodec::decodePackageWithSecret(bad, QByteArray(), false, &dummy, &tErr)) {
+            allTamperRejected = false;
+        }
+    }
+    check(allTamperRejected, "single-bit tamper at header/salt/ciphertext/MAC rejected");
+
+    // 明文 JSON 严禁降级接受
+    ObjectPackage jsonDummy;
+    check(!AgvcPackageCodec::decodePackageWithSecret(
+              QByteArray("{\"objectId\":201,\"units\":[]}"), QByteArray(), false, &jsonDummy, &err),
+          "plaintext JSON rejected without downgrade");
+
+    // 站内密钥保护 + 防降级 + 错密钥拒绝
+    const QByteArray siteKey("station-test-secret-key-2026");
+    const QByteArray wrongKey("wrong-secret-key-2026");
+    QByteArray sealedSite;
+    quint32 crcSite = 0;
+    QString shaSite;
+    check(AgvcPackageCodec::encodePackageWithSecret(orig, siteKey, true, &sealedSite, &crcSite,
+                                                    &shaSite, &err),
+          "encodePackageWithSecret with site key succeeds");
+    check(crcSite == crc1 && shaSite == sha1,
+          "site-key protected package preserves canonical CRC32 and SHA-256");
+
+    ObjectPackage decSite;
+    check(AgvcPackageCodec::decodePackageWithSecret(sealedSite, siteKey, true, &decSite, &err) &&
+              decSite.siteKeyProtected,
+          "site-key protected package decodes with matching key");
+    check(!AgvcPackageCodec::decodePackageWithSecret(sealedSite, wrongKey, true, &decSite, &err),
+          "wrong site key rejected");
+    check(!AgvcPackageCodec::decodePackageWithSecret(blob1, siteKey, true, &decSite, &err),
+          "anti-downgrade rejects default-key package when requireSiteKey=true");
+
+    // 文件读写往返
+    const QString filePath = QDir(tempDir).filePath(QStringLiteral("test_obj.arpctl"));
+    check(AgvcPackageCodec::savePackageFile(filePath, orig, &err), "savePackageFile succeeds");
+    ObjectPackage fromFile;
+    check(AgvcPackageCodec::loadPackageFile(filePath, &fromFile, &err) &&
+              fromFile.crc32 == crc1,
+          "loadPackageFile roundtrip matches CRC32");
+
+    // RuntimeSnapshot (ARPRST2\0) 往返与防篡改
+    RuntimeSnapshot snap;
+    snap.objectId = 201;
+    snap.agcOn = true;
+    snap.avcOn = true;
+    snap.debugMode = false;
+    snap.remoteMode = true;
+    snap.activePTargetMw = 18.75;
+    snap.activeAvcTarget = 35.15;
+    snap.agcIntegralMw = 2.25;
+    snap.avcIntegralMvar = -1.5;
+    snap.agcRampedTargetMw = 17.0;
+    snap.savedAtUtcMs = 1700000123000LL;
+
+    QByteArray snapBytes;
+    check(AgvcPackageCodec::encodeRuntimeSnapshot(snap, &snapBytes, &err) &&
+              snapBytes.startsWith(QByteArray("ARPRST2\0", 8)),
+          "encodeRuntimeSnapshot succeeds with ARPRST2 magic");
+    RuntimeSnapshot snapDec;
+    check(AgvcPackageCodec::decodeRuntimeSnapshot(snapBytes, &snapDec, &err) &&
+              snapDec.objectId == 201 && std::fabs(snapDec.activePTargetMw - 18.75) < 1e-6 &&
+              std::fabs(snapDec.avcIntegralMvar + 1.5) < 1e-6,
+          "decodeRuntimeSnapshot roundtrip matches");
+    snapBytes[snapBytes.size() - 2] = static_cast<char>(snapBytes[snapBytes.size() - 2] ^ 0x80);
+    check(!AgvcPackageCodec::decodeRuntimeSnapshot(snapBytes, &snapDec, &err),
+          "tampered RuntimeSnapshot rejected");
+}
+
+void seedValidationTables(arp::db::Database* db)
+{
+    QString err;
+    auto execSql = [&](const QString& sql) {
+        if (!db->exec(sql, &err)) {
+            std::fprintf(stderr, "%s: seed SQL failed: %s\n", kProgramName,
+                         err.toUtf8().constData());
+        }
+    };
+    auto insertYc = [&](qint64 id, const QString& name, qint64 unitId, qint64 calcId) {
+        execSql(QStringLiteral(
+                    "INSERT INTO \"RTANALOG\" ("
+                    "\"YCSIGNALID\", \"YCSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", "
+                    "\"PROPERTY\", \"SIGNALGRADE\", \"TYPE\", \"NODEALIAID\", \"UNITID\", "
+                    "\"UNITMODELID\", \"POINTID\", \"ALARMAVAILBLE\", \"ALARMTOP\", "
+                    "\"ALARMTOPDEATH\", \"ALARMBOTTOM\", \"ALARMBOTTOMDEATH\", \"ALARMGRADE\", "
+                    "\"ALARMHITOP\", \"ALARMHITOPDEATH\", \"ALARMLOWBOTTOM\", "
+                    "\"ALARMLOWBOTTOMDEATH\", \"ALARMCHANGEVALUE\", \"PTORCT\", \"TIMESPARA\", "
+                    "\"ADDPARA\", \"SIGUNITNAMEID\", \"SENSITY\", \"CALCID\", \"STOREMODE\", "
+                    "\"LINKCTRLID\", \"SCALE\", \"SCOPE\", \"YCMAXVALUE\") "
+                    "VALUES (%1, '%2', 1, 11, 101, 0, 1, 1, 1, %3, 1, %1, 0, 0, 0, 0, 0, 0, "
+                    "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, %4, 0, 0, 0, 0, 0)")
+                    .arg(id)
+                    .arg(name)
+                    .arg(unitId)
+                    .arg(calcId));
+    };
+    auto insertYx = [&](qint64 id, const QString& name, qint64 unitId, qint64 calcId) {
+        execSql(QStringLiteral(
+                    "INSERT INTO \"RTDIGITAL\" ("
+                    "\"YXSIGNALID\", \"YXSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", "
+                    "\"PROPERTY\", \"TYPE\", \"NODEALIAID\", \"UNITID\", \"UNITMODELID\", "
+                    "\"POINTTYPE\", \"POINTID\", \"ALARMFLAGOPEN\", \"ALARMFLAGCLOSE\", "
+                    "\"CALCID\", \"ALWAYSONOFF\", \"OPENALWAYSONOFF\", \"CLOSEALWAYSONOFF\") "
+                    "VALUES (%1, '%2', 1, 11, 101, 0, 1, 1, %3, 1, 0, %1, 0, 0, %4, 0, 0, 0)")
+                    .arg(id)
+                    .arg(name)
+                    .arg(unitId)
+                    .arg(calcId));
+    };
+
+    execSql(QStringLiteral("INSERT INTO \"CFGBAY\" (\"BAYID\", \"BAYNAME\", \"SITEID\", \"ABNORMALFLASHFLAG\") VALUES (11, '间隔1', 1, 0)"));
+    execSql(QStringLiteral("INSERT INTO \"CFGBAY\" (\"BAYID\", \"BAYNAME\", \"SITEID\", \"ABNORMALFLASHFLAG\") VALUES (12, '间隔2', 2, 0)"));
+    execSql(QStringLiteral("INSERT INTO \"CFGEQUIP\" (\"EQUIPID\", \"EQUIPNAME\", \"BAYID\") VALUES (101, 'PCS1', 11)"));
+    execSql(QStringLiteral("INSERT INTO \"CFGEQUIP\" (\"EQUIPID\", \"EQUIPNAME\", \"BAYID\") VALUES (102, 'INV2', 11)"));
+    execSql(QStringLiteral("INSERT INTO \"CFGEQUIP\" (\"EQUIPID\", \"EQUIPNAME\", \"BAYID\") VALUES (201, 'BAY_EQ', 12)"));
+
+    insertYc(1001, QStringLiteral("GridP"), 1, 0);
+    insertYc(1002, QStringLiteral("GridQ"), 1, 0);
+    insertYc(1003, QStringLiteral("GridV"), 1, 0);
+    insertYc(1004, QStringLiteral("GridF"), 1, 0);
+    insertYc(1101, QStringLiteral("U1P"), 1, 0);
+    insertYc(1102, QStringLiteral("U1Q"), 1, 0);
+    insertYc(1201, QStringLiteral("U2P"), 2, 0);
+    insertYc(1202, QStringLiteral("U2Q"), 2, 0);
+    insertYc(9001, QStringLiteral("VP_P"), 900, 0);
+    insertYc(9010, QStringLiteral("VP_LOCK"), 900, 0);
+    insertYc(9011, QStringLiteral("VP_CRC"), 900, 0);
+    insertYc(9099, QStringLiteral("CALC_YC"), 900, 55);
+
+    insertYx(2001, QStringLiteral("Breaker"), 1, 0);
+    insertYx(2002, QStringLiteral("EStop"), 1, 0);
+    insertYx(2101, QStringLiteral("U1On"), 1, 0);
+    insertYx(2201, QStringLiteral("U2On"), 2, 0);
+    insertYx(9101, QStringLiteral("VP_AGC_ON"), 900, 0);
+
+    execSql(QStringLiteral("INSERT INTO \"ARPSET\" (\"YSSIGNALID\", \"YSSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", \"CHANNELTYPE\", \"NODEALIAID\", \"UNITLOGICID\", \"UNITID\", \"UNITMODELID\", \"CPUADR\", \"SEQINNODE\", \"POINTID\") VALUES (7101, 'U1_PSET', 1, 11, 101, 0, 1, 0, 1, 1, 0, 1, 1)"));
+    execSql(QStringLiteral("INSERT INTO \"ARPSET\" (\"YSSIGNALID\", \"YSSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", \"CHANNELTYPE\", \"NODEALIAID\", \"UNITLOGICID\", \"UNITID\", \"UNITMODELID\", \"CPUADR\", \"SEQINNODE\", \"POINTID\") VALUES (7102, 'U1_QSET', 1, 11, 101, 0, 1, 0, 1, 1, 0, 2, 2)"));
+    execSql(QStringLiteral("INSERT INTO \"ARPSET\" (\"YSSIGNALID\", \"YSSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", \"CHANNELTYPE\", \"NODEALIAID\", \"UNITLOGICID\", \"UNITID\", \"UNITMODELID\", \"CPUADR\", \"SEQINNODE\", \"POINTID\") VALUES (7202, 'U2_QSET', 1, 11, 102, 0, 1, 0, 2, 1, 0, 3, 3)"));
+    execSql(QStringLiteral("INSERT INTO \"ARPSET\" (\"YSSIGNALID\", \"YSSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", \"CHANNELTYPE\", \"NODEALIAID\", \"UNITLOGICID\", \"UNITID\", \"UNITMODELID\", \"CPUADR\", \"SEQINNODE\", \"POINTID\") VALUES (8001, 'VP_AGC_TGT', 1, 11, 101, 0, 1, 0, 900, 90, 0, 4, 4)"));
+    execSql(QStringLiteral("INSERT INTO \"ARPSET\" (\"YSSIGNALID\", \"YSSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", \"CHANNELTYPE\", \"NODEALIAID\", \"UNITLOGICID\", \"UNITID\", \"UNITMODELID\", \"CPUADR\", \"SEQINNODE\", \"POINTID\") VALUES (8002, 'VP_AVC_TGT', 1, 11, 101, 0, 1, 0, 900, 90, 0, 5, 5)"));
+    execSql(QStringLiteral("INSERT INTO \"RTCONTROL\" (\"CTRLSIGNALID\", \"CTRLSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", \"NODEALIAID\", \"UNITID\", \"UNITMODELID\", \"CLOSEPOINTID\", \"TRIPPOINTID\", \"STOPPOINTID\", \"CONTROLTYPE\", \"CONDITIONEXPID\", \"CLOSESEQINNODE\", \"TRIPSEQINNODE\", \"NEEDCHECKSTATE\", \"NEEDWFCHECK\", \"YKALLOWSTOP\") VALUES (7201, 'U2_PSET_CTRL', 1, 11, 102, 1, 2, 1, 1, 0, 0, 6, 0, 1, 0, 0, 0, 0)"));
+    execSql(QStringLiteral("INSERT INTO \"RTCONTROL\" (\"CTRLSIGNALID\", \"CTRLSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", \"NODEALIAID\", \"UNITID\", \"UNITMODELID\", \"CLOSEPOINTID\", \"TRIPPOINTID\", \"STOPPOINTID\", \"CONTROLTYPE\", \"CONDITIONEXPID\", \"CLOSESEQINNODE\", \"TRIPSEQINNODE\", \"NEEDCHECKSTATE\", \"NEEDWFCHECK\", \"YKALLOWSTOP\") VALUES (7999, 'BAD_STEP_CTRL', 1, 11, 102, 1, 2, 1, 2, 0, 0, 7, 0, 2, 0, 0, 0, 0)"));
+    execSql(QStringLiteral("INSERT INTO \"RTCONTROL\" (\"CTRLSIGNALID\", \"CTRLSIGNALNAME\", \"SITEID\", \"BAYID\", \"EQUIPID\", \"NODEALIAID\", \"UNITID\", \"UNITMODELID\", \"CLOSEPOINTID\", \"TRIPPOINTID\", \"STOPPOINTID\", \"CONTROLTYPE\", \"CONDITIONEXPID\", \"CLOSESEQINNODE\", \"TRIPSEQINNODE\", \"NEEDCHECKSTATE\", \"NEEDWFCHECK\", \"YKALLOWSTOP\") VALUES (8101, 'VP_AGC_EN', 1, 11, 101, 1, 900, 90, 3, 0, 0, 0, 0, 3, 0, 0, 0, 0)"));
+}
+
+void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
+                           const QString& tempDir)
+{
+    using namespace arp::agvc;
+    const QString iniPath = QDir(tempDir).filePath(QStringLiteral("agvc_pkg.ini"));
+    {
+        QFile f(iniPath);
+        check(f.open(QIODevice::WriteOnly | QIODevice::Text), "create sqlite ini");
+        QByteArray content;
+        content += "driver=sqlite\nlibrary=" + driverPath.toUtf8() + "\nhost=\nport=0\n";
+        content += "database=" + QDir(tempDir).filePath(QStringLiteral("agvc_pkg.db")).toUtf8() +
+                   "\nuser=\n";
+        f.write(content);
+    }
+
+    arp::db::Database db;
+    QString err;
+    int stmts = 0;
+    check(db.loadFromIni(iniPath, &err) && db.open(&err) &&
+              db.execScript(schemaPath, &stmts, &err),
+          "open sqlite and load full 140-table schema");
+
+    seedValidationTables(&db);
+
+    ValidationCatalog catalog;
+    check(AgvcStore::loadValidationCatalog(&db, &catalog, &err) && catalog.populated,
+          "loadValidationCatalog succeeds");
+
+    ObjectPackage validPkg = makeSamplePackage();
+    QVector<ValidationIssue> issues;
+    check(PackageValidator::validate(validPkg, catalog, &issues),
+          "PackageValidator accepts valid package against DB catalog");
+
+    // 拦截 CALCID > 0 的计算量作虚装置返送输出
+    ObjectPackage calcConflict = validPkg;
+    calcConflict.virtualPoints.activePTargetYcId = 9099;
+    issues.clear();
+    check(!PackageValidator::validate(calcConflict, catalog, &issues),
+          "PackageValidator rejects CALCID>0 point as virtual output");
+
+    // 拦截禁区 CONTROLTYPE (RegulatingStep=7)
+    ObjectPackage badCtrl = validPkg;
+    badCtrl.units[1].pSetTargetId = 7999;
+    badCtrl.units[1].pSetControlType = -1;
+    issues.clear();
+    check(!PackageValidator::validate(badCtrl, catalog, &issues),
+          "PackageValidator rejects forbidden RegulatingStep RTCONTROL target");
+
+    // 拦截重复控制目标
+    ObjectPackage dupTarget = validPkg;
+    dupTarget.units[1].pSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+    dupTarget.units[1].pSetTargetId = 7101;
+    issues.clear();
+    check(!PackageValidator::validate(dupTarget, catalog, &issues),
+          "PackageValidator rejects duplicate unit setpoint targets");
+
+    // 单事务发布策略包：写 FILECONF(21) + AGVCADJUSTOBJ + HTAGVCFILE(1) + CFGMODIFYINDEXLOG
+    qint64 ver1 = 0;
+    check(AgvcStore::publishPackage(&db, validPkg, QStringLiteral("调试工"), &ver1, &err) &&
+              ver1 >= 1,
+          "publishPackage v1 succeeds atomically");
+    check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"AGVCADJUSTOBJ\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 1,
+          "AGVCADJUSTOBJ row created");
+    check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"FILECONF\" WHERE \"FILETYPE\" = 21")) == 1,
+          "FILECONF(21) package blob stored");
+    check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"HTAGVCFILE\" WHERE \"HTAGVCFILETYPE\" = 1")) == 1,
+          "HTAGVCFILE(1) publish snapshot archived");
+    check(scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\"")) == ver1,
+          "OnlineModifyLog recorded publish version in CFGMODIFYINDEXLOG");
+
+    // 同秒再次发布：FILEVERSION 递增、HTAGVCFILE 追加第 2 份历史快照且不撞主键
+    ObjectPackage v2Pkg = validPkg;
+    v2Pkg.agc.scheduleTargetMw = 32.0;
+    qint64 ver2 = 0;
+    check(AgvcStore::publishPackage(&db, v2Pkg, QStringLiteral("调试工"), &ver2, &err) &&
+              ver2 > ver1,
+          "publishPackage v2 within same second succeeds");
+    check(scalar(&db, QStringLiteral("SELECT \"FILEVERSION\" FROM \"FILECONF\" WHERE \"FILETYPE\" = 21")) == 2,
+          "FILECONF(21) FILEVERSION incremented to 2");
+    check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"HTAGVCFILE\" WHERE \"HTAGVCFILETYPE\" = 1")) == 2,
+          "HTAGVCFILE(1) kept both snapshots without PK collision");
+
+    // 保存冷启动运行态快照：只写 FILECONF(22)，严禁递增 CFGMODIFYINDEXLOG
+    RuntimeSnapshot snap;
+    snap.objectId = 201;
+    snap.agcOn = true;
+    snap.avcOn = true;
+    snap.activePTargetMw = 31.25;
+    snap.agcIntegralMw = 1.75;
+    snap.savedAtUtcMs = 1700000200000LL;
+    check(AgvcStore::saveRuntimeSnapshot(&db, 201, snap, &err), "saveRuntimeSnapshot succeeds");
+    check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"FILECONF\" WHERE \"FILETYPE\" = 22")) == 1,
+          "FILECONF(22) cold-start snapshot stored");
+    check(scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\"")) == ver2,
+          "saveRuntimeSnapshot did NOT bump CFGMODIFYINDEXLOG");
+
+    // 重新加载对象应同时还原策略包与冷启动快照
+    QVector<LoadedObject> loaded;
+    check(AgvcStore::loadObjects(&db, &loaded, &err) && loaded.size() == 1 &&
+              loaded.at(0).hasSnapshot &&
+              std::fabs(loaded.at(0).snapshot.activePTargetMw - 31.25) < 1e-6 &&
+              std::fabs(loaded.at(0).package.agc.scheduleTargetMw - 32.0) < 1e-6,
+          "loadObjects restores both package v2 and cold-start RuntimeSnapshot");
+
+    // HTLOCALID.VQCID 单列推进：预置其他序号列，写 HTVQCLOG 后绝不覆写 COSID/OPERATIONID
+    check(db.exec(QStringLiteral(
+                      "INSERT INTO \"HTLOCALID\" (\"FAULTCURVEID\", \"VQCID\", \"COSID\", "
+                      "\"SOEID\", \"OVERLIMITID\", \"OPERATIONID\") VALUES (7, 10, 88, 99, 77, 66)"),
+                  &err),
+          "seed HTLOCALID with pre-existing SCADA sequences");
+
+    QVector<VqcLogEntry> logs;
+    VqcLogEntry e1;
+    e1.siteId = 1;
+    e1.siteName = QStringLiteral("示例站");
+    e1.deviceId = 201;
+    e1.deviceName = QStringLiteral("AGC对象");
+    e1.tfUnitName = e1.deviceName;
+    e1.adjustSite = 1;
+    e1.recType = RecTargetAccept;
+    e1.actTactic = ActAgc;
+    e1.actResult = QStringLiteral("有功目标受理成功");
+    e1.actSet = QStringLiteral("P=32.00MW");
+    e1.origStation = QStringLiteral("调度");
+    e1.operatorName = QStringLiteral("AGVC");
+    e1.utcMs = 1700000300000LL;
+    logs.append(e1);
+    logs.append(e1);
+    check(AgvcStore::appendVqcLogs(&db, logs, &err), "appendVqcLogs succeeds");
+    check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"HTVQCLOG\"")) == 2 &&
+              scalar(&db, QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTVQCLOG\"")) == 12 &&
+              scalar(&db, QStringLiteral("SELECT \"VQCID\" FROM \"HTLOCALID\"")) == 12 &&
+              scalar(&db, QStringLiteral("SELECT \"COSID\" FROM \"HTLOCALID\"")) == 88 &&
+              scalar(&db, QStringLiteral("SELECT \"OPERATIONID\" FROM \"HTLOCALID\"")) == 66,
+          "appendVqcLogs advances ONLY HTLOCALID.VQCID and preserves SCADA sequence columns");
+
+    // 三级挂牌加载（设备/间隔/厂站，忽略 BANTYPE=0 与已摘牌）
+    check(db.exec(QStringLiteral(
+                      "INSERT INTO \"CFGSIGNMODEL\" (\"SIGNID\", \"SIGNNAME\", \"BANOBJECT\", "
+                      "\"BANTYPE\", \"ORGSIZEX\", \"ORGSIZEY\", \"SHOWTYPE\") VALUES "
+                      "(1, '设备禁操', 0, 3, 64, 32, 1), "
+                      "(2, '间隔禁操', 1, 1, 64, 32, 1), "
+                      "(3, '仅提示牌', 0, 0, 64, 32, 1)"),
+                  &err) &&
+              db.exec(QStringLiteral(
+                          "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", "
+                          "\"POINTX\", \"POINTY\", \"SIZEX\", \"SIZEY\", \"SIGNONLINE\", \"OVERTIME\") "
+                          "VALUES "
+                          "(1, 1, 101, 0, 0, 10, 10, 1, NULL), "
+                          "(2, 2, 201, 0, 0, 10, 10, 1, NULL), "
+                          "(3, 3, 102, 0, 0, 10, 10, 1, NULL), "
+                          "(4, 1, 102, 0, 0, 10, 10, 0, '2026-11-30 10:00:00')"),
+                      &err),
+          "seed active and inactive safety signs");
+
+    ActiveSignBlocks blocks;
+    check(AgvcStore::loadActiveSignBlocks(&db, &blocks, &err) &&
+              blocks.isBlocked(101, 11, 1) &&
+              !blocks.isBlocked(102, 11, 1) &&
+              blocks.isBlocked(999, 12, 2),
+          "loadActiveSignBlocks enforces Equip/Bay blocking and ignores BANTYPE=0 or removed signs");
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::setupConsoleUtf8();
+    QCoreApplication app(argc, argv);
+
+    arp::core::Cli cli(kProgramName, "用法：arp_agvc_package_check <arp_db_sqlite> <01_schema.sql>");
+    int exitCode = arp::core::kExitOk;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+
+    const std::vector<std::string>& pos = cli.positional();
+    if (pos.size() < 2) {
+        std::fprintf(stderr, "%s: need <arp_db_sqlite> <01_schema.sql>\n", kProgramName);
+        return arp::core::kExitUsage;
+    }
+
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "QTemporaryDir valid");
+
+    testBinaryPackageSecurity(tempDir.path());
+    testValidatorAndStore(QString::fromStdString(pos[0]), QString::fromStdString(pos[1]),
+                          tempDir.path());
+
+    std::printf("%s: passed=%d failed=%d\n", kProgramName, g_passed, g_failed);
+    return g_failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;
+}

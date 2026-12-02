@@ -22,8 +22,8 @@
 | 表与列 | 取值约定 | 说明 |
 | --- | --- | --- |
 | `AGVCADJUSTOBJ.AGVCADJUSTOBJTYPE` | `1` 新能源场站 AGC/AVC、`2` 储能/微网 EMS、`3` 风光储混合 | 一行对应一个并网点或储能控制对象（待现场确认）。 |
-| `AGVCADJUSTOBJ.FILECFGINFOID` → `FILECONF` | `FILETYPE = 21` | UTF-8 JSON 策略包（`schema = "arp.agvc"`, `schemaVersion = 1`），发布走统一事务 `OnlineModifyLog`。 |
-| `AGVCADJUSTOBJ.FILERUNSTATEID` → `FILECONF` | `FILETYPE = 22` | 主机运行状态快照，仅用于全站冷启动恢复；定时直接 `UPDATE`，**不写改库版本**。 |
+| `AGVCADJUSTOBJ.FILECFGINFOID` → `FILECONF` | `FILETYPE = 21` | 加密防篡改紧凑二进制策略包（`.arpctl`，魔数 `ARPCTL2\0`，复用 `arp::core::SealedBlob`：zlib + HKDF-SHA256 + ChaCha20 + Encrypt-then-MAC HMAC-SHA256，无明文 JSON/INI），发布走统一事务 `OnlineModifyLog`。 |
+| `AGVCADJUSTOBJ.FILERUNSTATEID` → `FILECONF` | `FILETYPE = 22` | 主机加密二进制运行态快照（`ARPRST2\0`），仅用于全站冷启动恢复；定时直接 `UPDATE`，**不写改库版本**。 |
 | `AGVCADJUSTOBJ.FILERUNDATAID` → `FILECONF` | `FILETYPE = 23` | 当日运行累计数据快照。 |
 | `HTAGVCFILE.HTAGVCFILETYPE` | `1` 策略包发布历史快照、`2` 日 KPI 归档、`3` 状态归档 | 供版本回溯与「两个细则」日报归档。 |
 | `HTVQCLOG.RECTYPE` | `1` 目标受理、`2` 调节、`3` 离散动作、`4` 闭锁/解锁、`5` 投退/模式、`6` 配置、`7` 异常 | 序号取 `HTLOCALID.VQCID`（只按列 `UPDATE VQCID`，不覆写其余列）。客户端告警窗已按 VQC 类展示该表。 |

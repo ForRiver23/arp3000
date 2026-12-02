@@ -44,7 +44,8 @@ set(ARP_SERVICE_MODULE_TARGETS
     arp_mod_soundplay
     arp_mod_standby
     arp_mod_fep_hub
-    arp_mod_fep_link)
+    arp_mod_fep_link
+    arp_mod_agvc)
 
 # 平台共享库（借鉴 NS3000-S lib/ 分层：L1 平台基础库 + L2 界面/图形/组态公共库）。
 # Windows 装到 bin/，Linux 装到 lib/。

@@ -1,11 +1,11 @@
 #ifndef ARP_STANDBY_EVENT_SYNC_H
 #define ARP_STANDBY_EVENT_SYNC_H
 
-// 双机事件复制：scada 写进本机库的事件行（HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG，
-// REMOTEID = 0 的本站事件）经主备节点的 netbus 复制到对端库，确认状态（HTCOSLOG.FLAGACK、ACKPERSON）两边对齐。
+// 双机事件复制：scada/agvc 写进本机库的事件行（HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG、
+// HTVQCLOG，REMOTEID = 0 的本站事件）经主备节点的 netbus 复制到对端库，确认状态（HTCOSLOG.FLAGACK、ACKPERSON）两边对齐。
 //
 // 报文（正文第一个字节 'E'）：
-//   报告 V：本机库里四张表各自的最大 LOCALID。每 100 毫秒一次，应用了对端的行后立即再发。
+//   报告 V：本机库里五张表各自的最大 LOCALID。每 100 毫秒一次，应用了对端的行后立即再发。
 //   行   R：一张表里 LOCALID 大于对端报告值的行，按 LOCALID 升序，一条报文约 48 KB，一次最多 4 条。
 //   查询 Q：本机库里未确认的变位行的 LOCALID（最多 1000 个，取最新的），每秒一次。
 //   回答 A：对端问到的行里本机已经确认的，带 ACKPERSON。
@@ -29,12 +29,12 @@
 namespace arp {
 namespace standby {
 
-const int kEventTableCount = 4;
+const int kEventTableCount = 5;
 
 struct EventSyncStats {
-    // 本机库里四张表的最大 LOCALID，与对端最近一次报告的值（-1 表示还没收到）。
-    qint64 localMax[kEventTableCount] = {0, 0, 0, 0};
-    qint64 peerMax[kEventTableCount] = {-1, -1, -1, -1};
+    // 本机库里五张表的最大 LOCALID，与对端最近一次报告的值（-1 表示还没收到）。
+    qint64 localMax[kEventTableCount] = {0, 0, 0, 0, 0};
+    qint64 peerMax[kEventTableCount] = {-1, -1, -1, -1, -1};
     quint64 rowsSent = 0;
     quint64 rowsInserted = 0;
     quint64 rowsSkipped = 0;

@@ -138,7 +138,8 @@ QString tableDigest(const QString &ini, const char *table)
 QString eventsDigest(const QString &ini)
 {
     return tableDigest(ini, "HTCOSLOG") + QLatin1Char(' ') + tableDigest(ini, "HTSOELOG")
-        + QLatin1Char(' ') + tableDigest(ini, "HTOPERATIONLOG");
+        + QLatin1Char(' ') + tableDigest(ini, "HTOPERATIONLOG") + QLatin1Char(' ')
+        + tableDigest(ini, "HTVQCLOG");
 }
 
 bool makeDatabase(const QString &dir, const QString &name, const Tools &tools, QString *ini)
@@ -376,11 +377,27 @@ int runCheck(const Tools &tools)
     expect(withRealtime(a, [&](RtdbMng &db) {
         return db.writeSoe(arp::rtdb::SoeValue{yxFirst, 1.0, 0, when}) == arp::rtdb::kOk;
     }), "front writes an soe on the master");
+    {
+        arp::db::Database masterDb;
+        QString dbErr;
+        const bool vqcInserted = masterDb.loadFromIni(a.ini, &dbErr) && masterDb.open(&dbErr)
+            && masterDb.exec(QStringLiteral(
+                                 "INSERT INTO \"HTVQCLOG\" (\"LOCALID\", \"REMOTEID\", \"ACTTIME\", "
+                                 "\"SITEID\", \"SITENAME\", \"ACTDEVICEID\", \"ACTDEVICENAME\", "
+                                 "\"TFUNITNAME\", \"ADJUSTSITE\", \"RECTYPE\", \"ACTTACTIC\", "
+                                 "\"ACTRESULT\", \"ACTSET\", \"ORIGSTATION\", \"OPERATORNAME\", "
+                                 "\"FLAGACK\") VALUES (1, 0, '2026-11-29 12:00:01', 1, '场站1', "
+                                 "101, 'AGC对象1', 'AGC对象1', 1, 1, 1, '有功目标受理成功', "
+                                 "'P=30.00MW', '调度通道', 'AGVC', 0)"),
+                             &dbErr);
+        expect(vqcInserted, "master wrote an HTVQCLOG row");
+    }
     QElapsedTimer copyClock;
     copyClock.start();
     const bool copied = waitUntil([&]() {
         const qint64 cos = scalar(a.ini, QStringLiteral("SELECT COUNT(*) FROM HTCOSLOG"));
         return cos >= 18 && scalar(a.ini, QStringLiteral("SELECT COUNT(*) FROM HTSOELOG")) >= 1
+            && scalar(b.ini, QStringLiteral("SELECT COUNT(*) FROM HTVQCLOG WHERE REMOTEID = 0")) >= 1
             && eventsDigest(a.ini) == eventsDigest(b.ini);
     }, kWaitMs);
     expect(copied, "standby database holds the same event rows as the master");
@@ -687,6 +704,15 @@ int runCheck(const Tools &tools)
                                     "\"SIGNONLINE\") VALUES (802, 801, %1, 15, 25, 64, 32, '检修乙', "
                                     "'2026-11-29 12:12:00', 1)")
                                     .arg(ctrlEquipId),
+                                &dbErr)
+            && newMasterDb.exec(QStringLiteral(
+                                    "INSERT INTO \"HTVQCLOG\" (\"LOCALID\", \"REMOTEID\", \"ACTTIME\", "
+                                    "\"SITEID\", \"SITENAME\", \"ACTDEVICEID\", \"ACTDEVICENAME\", "
+                                    "\"TFUNITNAME\", \"ADJUSTSITE\", \"RECTYPE\", \"ACTTACTIC\", "
+                                    "\"ACTRESULT\", \"ACTSET\", \"ORIGSTATION\", \"OPERATORNAME\", "
+                                    "\"FLAGACK\") VALUES (2, 0, '2026-11-29 12:12:05', 1, '场站1', "
+                                    "101, 'AGC对象1', 'AGC对象1', 1, 4, 1, '闭锁解除', "
+                                    "'正常', '主备切换', 'AGVC', 0)"),
                                 &dbErr);
         expect(updatedOnB, "safety sign failover: promoted master closed sign 801 and placed sign 802");
     }

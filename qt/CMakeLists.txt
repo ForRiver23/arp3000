@@ -279,3 +279,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/fep/CMakeLists.txt)
     add_subdirectory(src/fep)
 endif()
+
+# 场站 AGVC 自动闭环控制独立服务插件 arp_agvc（按需启用，缺省关闭）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/agvc/CMakeLists.txt)
+    add_subdirectory(src/agvc)
+endif()

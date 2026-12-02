@@ -1,0 +1,716 @@
+#include "arp/agvc/agvc_runtime.h"
+
+#include "arp/scada/records.h"
+
+#include <QtCore/QDateTime>
+#include <QtCore/QHash>
+
+#include <algorithm>
+#include <cmath>
+
+namespace arp {
+namespace agvc {
+
+namespace {
+
+const int kMaxPendingLogs = 2048;
+
+bool isMasterRole(int role)
+{
+    return role == rtdb::NodeRoleMaster || role == rtdb::NodeRoleUnknown;
+}
+
+void collectUniqueId(qint64 id, std::vector<std::int64_t>* ids, QHash<qint64, int>* indexMap)
+{
+    if (id <= 0 || indexMap->contains(id)) {
+        return;
+    }
+    indexMap->insert(id, static_cast<int>(ids->size()));
+    ids->push_back(id);
+}
+
+AnalogSample lookupAnalog(qint64 id, const QHash<qint64, int>& idxMap,
+                          const std::vector<rtdb::AnalogRawValue>& rawVals,
+                          const std::vector<bool>& found)
+{
+    AnalogSample s;
+    if (id <= 0 || !idxMap.contains(id)) {
+        return s;
+    }
+    const int idx = idxMap.value(id);
+    if (idx < 0 || static_cast<std::size_t>(idx) >= found.size() || !found[idx]) {
+        return s;
+    }
+    const rtdb::AnalogRawValue& rv = rawVals[idx];
+    s.present = true;
+    s.value = (rv.rawFieldMonoMs > 0) ? rv.rawFieldValue : rv.REALVALUE;
+    s.status = rv.STATUS;
+    s.monoMs = rv.rawFieldMonoMs;
+    s.manualState = rv.manual;
+    return s;
+}
+
+DigitalSample lookupDigital(qint64 id, const QHash<qint64, int>& idxMap,
+                            const std::vector<rtdb::DigitalValue>& vals,
+                            const std::vector<bool>& found, const rtdb::RtdbMng* rtdb)
+{
+    DigitalSample s;
+    if (id <= 0 || !idxMap.contains(id)) {
+        return s;
+    }
+    const int idx = idxMap.value(id);
+    if (idx < 0 || static_cast<std::size_t>(idx) >= found.size() || !found[idx]) {
+        return s;
+    }
+    const rtdb::DigitalValue& dv = vals[idx];
+    s.present = true;
+    s.value = static_cast<int>(dv.REALVALUE);
+    s.status = dv.STATUS;
+    const int ms = rtdb->manualState(rtdb::ManualPointDigital, id);
+    s.manualState = (ms >= 0) ? ms : rtdb::ManualStateNone;
+    return s;
+}
+
+quint32 doubleToCrc32(double value)
+{
+    if (!std::isfinite(value) || value < 0.0 || value > 4294967295.0) {
+        return 0u;
+    }
+    return static_cast<quint32>(value + 0.5);
+}
+
+}  // namespace
+
+AgvcRuntime::AgvcRuntime()
+    : m_config()
+    , m_ownedDb()
+    , m_rtdb(nullptr)
+    , m_ownsRtdb(false)
+    , m_started(false)
+    , m_systemAgvcOn(false)
+    , m_engines()
+    , m_signBlocks()
+    , m_lastConfigGen(0u)
+    , m_lastSignGen(0u)
+    , m_lastSnapshotSaveMonoMs(0)
+    , m_dbRetryAfterMonoMs(0)
+    , m_pendingLogs()
+    , m_stats()
+{
+}
+
+AgvcRuntime::~AgvcRuntime()
+{
+    stop();
+}
+
+db::Database* AgvcRuntime::activeDb()
+{
+    return m_config.externalDb != nullptr ? m_config.externalDb : &m_ownedDb;
+}
+
+bool AgvcRuntime::ensureDbOpen(qint64 nowMonoMs, QString* error)
+{
+    db::Database* db = activeDb();
+    if (db->isOpen()) {
+        return true;
+    }
+    if (m_config.externalDb != nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("外部数据库连接未打开");
+        }
+        return false;
+    }
+    if (nowMonoMs > 0 && nowMonoMs < m_dbRetryAfterMonoMs) {
+        return false;
+    }
+    QString err;
+    if (!m_ownedDb.loadFromIni(m_config.dbConfigPath, &err) || !m_ownedDb.open(&err)) {
+        recordDbError(err, nowMonoMs);
+        if (error != nullptr) {
+            *error = err;
+        }
+        return false;
+    }
+    return true;
+}
+
+void AgvcRuntime::recordDbError(const QString& err, qint64 nowMonoMs)
+{
+    m_stats.dbErrors += 1;
+    m_stats.lastError = err;
+    m_dbRetryAfterMonoMs = nowMonoMs + std::max(200, m_config.dbRetryPeriodMs);
+    if (m_config.externalDb == nullptr && m_ownedDb.isOpen()) {
+        m_ownedDb.close();
+    }
+}
+
+bool AgvcRuntime::start(const AgvcRuntimeConfig& config, QString* error)
+{
+    stop();
+    m_config = config;
+    m_stats = AgvcRuntimeStats();
+    m_pendingLogs.clear();
+
+    if (m_config.externalRtdb != nullptr) {
+        m_rtdb = m_config.externalRtdb;
+        m_ownsRtdb = false;
+        if (!m_rtdb->isOpen()) {
+            if (error != nullptr) {
+                *error = QStringLiteral("注入的实时库尚未打开");
+            }
+            return false;
+        }
+    } else {
+        if (m_config.instanceName.isEmpty()) {
+            if (error != nullptr) {
+                *error = QStringLiteral("--instance 必填");
+            }
+            return false;
+        }
+        m_rtdb = &rtdb::RtdbMng::instance();
+        const rtdb::WriteStatus ws = m_rtdb->attachShared(m_config.instanceName.toStdString());
+        if (ws != rtdb::kOk) {
+            if (error != nullptr) {
+                *error = QStringLiteral("附着实时库实例 %1 失败（状态码=%2）")
+                             .arg(m_config.instanceName)
+                             .arg(static_cast<int>(ws));
+            }
+            m_rtdb = nullptr;
+            return false;
+        }
+        m_ownsRtdb = true;
+    }
+
+    if (m_config.externalDb == nullptr && m_config.dbConfigPath.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("--db-config 必填");
+        }
+        stop();
+        return false;
+    }
+
+    QString dbErr;
+    if (!ensureDbOpen(0, &dbErr)) {
+        if (error != nullptr) {
+            *error = dbErr;
+        }
+        stop();
+        return false;
+    }
+
+    const qint64 nowUtcMs = QDateTime::currentMSecsSinceEpoch();
+    if (!reloadFromDatabase(nowUtcMs, true, &dbErr)) {
+        if (error != nullptr) {
+            *error = dbErr;
+        }
+        stop();
+        return false;
+    }
+
+    m_lastConfigGen = m_rtdb->configStamp().generation;
+    m_lastSignGen = m_rtdb->signGeneration();
+    m_lastSnapshotSaveMonoMs = rtdb::RtdbMng::monotonicNowMs();
+    m_started = true;
+    return true;
+}
+
+void AgvcRuntime::stop()
+{
+    if (m_started) {
+        const qint64 nowUtcMs = QDateTime::currentMSecsSinceEpoch();
+        const qint64 nowMonoMs = rtdb::RtdbMng::monotonicNowMs();
+        int effectiveRole = m_rtdb != nullptr ? m_rtdb->effectiveNodeRole(nowMonoMs) : -1;
+        if (m_config.redundant && effectiveRole != rtdb::NodeRoleMaster) {
+            effectiveRole = rtdb::NodeRoleStandby;
+        }
+        if (isMasterRole(effectiveRole)) {
+            flushRuntimeSnapshots(nowUtcMs, nullptr);
+            if (!m_pendingLogs.isEmpty()) {
+                flushVqcLogs(QVector<VqcLogEntry>(), nowMonoMs);
+            }
+        }
+    }
+    m_engines.clear();
+    m_signBlocks = ActiveSignBlocks();
+    m_pendingLogs.clear();
+    m_systemAgvcOn = false;
+    if (m_ownsRtdb && m_rtdb != nullptr) {
+        m_rtdb->close();
+    }
+    m_rtdb = nullptr;
+    m_ownsRtdb = false;
+    if (m_config.externalDb == nullptr && m_ownedDb.isOpen()) {
+        m_ownedDb.close();
+    }
+    m_started = false;
+}
+
+bool AgvcRuntime::reloadFromDatabase(qint64 nowUtcMs, bool initial, QString* error)
+{
+    db::Database* db = activeDb();
+    bool sysOn = false;
+    if (!AgvcStore::loadSystemAgvcOn(db, &sysOn, error)) {
+        return false;
+    }
+    QVector<LoadedObject> loaded;
+    if (!AgvcStore::loadObjects(db, &loaded, error)) {
+        return false;
+    }
+    ActiveSignBlocks signs;
+    if (!AgvcStore::loadActiveSignBlocks(db, &signs, error)) {
+        return false;
+    }
+
+    m_systemAgvcOn = sysOn;
+    m_signBlocks = signs;
+
+    QHash<qint64, std::size_t> existingIdx;
+    for (std::size_t i = 0; i < m_engines.size(); ++i) {
+        existingIdx.insert(m_engines[i]->package().objectId, i);
+    }
+
+    std::vector<std::unique_ptr<AgvcEngine> > nextEngines;
+    nextEngines.reserve(static_cast<std::size_t>(loaded.size()));
+    QVector<VqcLogEntry> reloadLogs;
+
+    for (int i = 0; i < loaded.size(); ++i) {
+        const LoadedObject& lo = loaded.at(i);
+        const bool effAgcOn = m_systemAgvcOn && lo.agcOn;
+        const bool effAvcOn = m_systemAgvcOn && lo.avcOn;
+
+        if (!initial && existingIdx.contains(lo.package.objectId)) {
+            const std::size_t oldPos = existingIdx.value(lo.package.objectId);
+            std::unique_ptr<AgvcEngine> eng(m_engines[oldPos].release());
+            if (eng->package().crc32 != lo.package.crc32) {
+                reloadLogs.append(eng->reloadPackage(lo.package, nowUtcMs));
+            }
+            eng->applyDatabaseFlags(effAgcOn, effAvcOn, lo.debugMode, nowUtcMs, &reloadLogs);
+            nextEngines.push_back(std::move(eng));
+        } else {
+            ObjectPackage pkg = lo.package;
+            pkg.agc.enabled = effAgcOn;
+            pkg.avc.enabled = effAvcOn;
+            pkg.debugMode = lo.debugMode;
+            std::unique_ptr<AgvcEngine> eng(new AgvcEngine(pkg));
+            if (initial && lo.hasSnapshot) {
+                eng->restoreSnapshot(lo.snapshot);
+                // 仍以库内 AGVCON / AGVCADJUSTOBJ 开关为最终准绳。
+                eng->applyDatabaseFlags(effAgcOn, effAvcOn, lo.debugMode, nowUtcMs, nullptr);
+            }
+            nextEngines.push_back(std::move(eng));
+        }
+    }
+
+    m_engines.swap(nextEngines);
+    if (!initial) {
+        m_stats.configReloads += 1;
+        for (int i = 0; i < reloadLogs.size(); ++i) {
+            m_pendingLogs.append(reloadLogs.at(i));
+        }
+    }
+    return true;
+}
+
+bool AgvcRuntime::reloadSigns(qint64 nowMonoMs)
+{
+    QString err;
+    if (!ensureDbOpen(nowMonoMs, &err)) {
+        return false;
+    }
+    ActiveSignBlocks nextSigns;
+    if (!AgvcStore::loadActiveSignBlocks(activeDb(), &nextSigns, &err)) {
+        recordDbError(err, nowMonoMs);
+        return false;
+    }
+    m_signBlocks = nextSigns;
+    m_stats.signReloads += 1;
+    return true;
+}
+
+void AgvcRuntime::drainVirtualCommands(int effectiveRole, qint64 nowUtcMs, qint64 nowMonoMs,
+                                       QVector<VqcLogEntry>* pendingLogs)
+{
+    rtdb::CommandValue cmd = rtdb::CommandValue::empty();
+    while (m_rtdb->popVirtualDown(&cmd)) {
+        m_stats.virtualCommandsHandled += 1;
+
+        VirtualCmdDecision decision;
+        AgvcEngine* matchedEngine = nullptr;
+        bool oldAgcOn = false;
+        bool oldAvcOn = false;
+        bool oldDebug = false;
+
+        if (!m_systemAgvcOn) {
+            decision.handled = true;
+            decision.accepted = false;
+            decision.reason = QStringLiteral("站级总开关 AGVCON 未投入");
+        } else {
+            for (std::size_t i = 0; i < m_engines.size(); ++i) {
+                oldAgcOn = m_engines[i]->agcOn();
+                oldAvcOn = m_engines[i]->avcOn();
+                oldDebug = m_engines[i]->debugMode();
+                decision = m_engines[i]->handleVirtualCommand(cmd, effectiveRole, nowUtcMs);
+                if (decision.handled) {
+                    matchedEngine = m_engines[i].get();
+                    break;
+                }
+            }
+            if (!decision.handled) {
+                decision.accepted = false;
+                decision.reason = QStringLiteral("未找到匹配的虚装置控制目标");
+            }
+        }
+
+        if (decision.accepted) {
+            m_stats.virtualCommandsAccepted += 1;
+        } else {
+            m_stats.virtualCommandsRejected += 1;
+        }
+
+        rtdb::ControlResult receipt = rtdb::ControlResult::empty();
+        receipt.CTRLSIGNALID = cmd.CTRLSIGNALID;
+        receipt.targetKind = cmd.targetKind;
+        receipt.controlStep = cmd.controlStep;
+        receipt.resultCode =
+            decision.accepted ? scada::control_result::Success : scada::control_result::Rejected;
+        receipt.CURRENTTIMETAG = nowUtcMs;
+        receipt.source = rtdb::ControlResultSourceFront;
+        rtdb::copyUtf8Field(decision.reason.toUtf8().toStdString(), receipt.reason,
+                            sizeof(receipt.reason));
+        m_rtdb->writeControlResult(receipt);
+
+        for (int i = 0; i < decision.logs.size(); ++i) {
+            pendingLogs->append(decision.logs.at(i));
+        }
+
+        // 执行态虚装置命令改变了 AGC/AVC/调试开关时同步落盘 AGVCADJUSTOBJ（不递增改库版本）。
+        if (matchedEngine != nullptr && decision.accepted &&
+            (cmd.controlStep == scada::control_phase::Idle ||
+             cmd.controlStep == scada::control_phase::Executing) &&
+            (matchedEngine->agcOn() != oldAgcOn || matchedEngine->avcOn() != oldAvcOn ||
+             matchedEngine->debugMode() != oldDebug)) {
+            QString dbErr;
+            if (ensureDbOpen(nowMonoMs, &dbErr)) {
+                if (!AgvcStore::updateObjectFlags(
+                        activeDb(), matchedEngine->package().objectId, matchedEngine->agcOn(),
+                        matchedEngine->avcOn(), matchedEngine->debugMode(), &dbErr)) {
+                    recordDbError(dbErr, nowMonoMs);
+                }
+            }
+        }
+    }
+}
+
+void AgvcRuntime::buildTickInput(const AgvcEngine& engine, int effectiveRole, quint32 roleEpoch,
+                                 qint64 frontBeatUtcMs, qint64 nowUtcMs, qint64 nowMonoMs,
+                                 TickInput* out) const
+{
+    const ObjectPackage& pkg = engine.package();
+    *out = TickInput();
+    out->nowUtcMs = nowUtcMs;
+    out->nowMonoMs = nowMonoMs;
+    out->effectiveRole = effectiveRole;
+    out->roleEpoch = roleEpoch;
+    out->frontDataBeatUtcMs = frontBeatUtcMs;
+    out->requireFrontBeat = m_config.requireFrontBeat;
+
+    std::vector<std::int64_t> ycIds;
+    QHash<qint64, int> ycMap;
+    collectUniqueId(pkg.gridPYcId, &ycIds, &ycMap);
+    collectUniqueId(pkg.gridQYcId, &ycIds, &ycMap);
+    collectUniqueId(pkg.gridVYcId, &ycIds, &ycMap);
+    collectUniqueId(pkg.gridFreqYcId, &ycIds, &ycMap);
+
+    const bool standby = !isMasterRole(effectiveRole);
+    const VirtualPointMap& vp = pkg.virtualPoints;
+    if (standby) {
+        collectUniqueId(vp.activePTargetYcId, &ycIds, &ycMap);
+        collectUniqueId(vp.activeQTargetYcId, &ycIds, &ycMap);
+        collectUniqueId(vp.agcIntegralYcId, &ycIds, &ycMap);
+        collectUniqueId(vp.avcIntegralYcId, &ycIds, &ycMap);
+        collectUniqueId(vp.agcRampedYcId, &ycIds, &ycMap);
+        collectUniqueId(vp.packageCrcYcId, &ycIds, &ycMap);
+    }
+
+    std::vector<std::int64_t> yxIds;
+    QHash<qint64, int> yxMap;
+    collectUniqueId(pkg.gridBreakerYxId, &yxIds, &yxMap);
+    collectUniqueId(pkg.emergencyStopYxId, &yxIds, &yxMap);
+    collectUniqueId(pkg.bayWfLockYxId, &yxIds, &yxMap);
+    collectUniqueId(pkg.pfr.externalActiveYxId, &yxIds, &yxMap);
+
+    for (int i = 0; i < pkg.units.size(); ++i) {
+        const UnitConfig& u = pkg.units.at(i);
+        collectUniqueId(u.pMeasYcId, &ycIds, &ycMap);
+        collectUniqueId(u.qMeasYcId, &ycIds, &ycMap);
+        collectUniqueId(u.onlineYxId, &yxIds, &yxMap);
+        collectUniqueId(u.commFaultYxId, &yxIds, &yxMap);
+        collectUniqueId(u.localLockYxId, &yxIds, &yxMap);
+    }
+
+    std::vector<rtdb::AnalogRawValue> ycVals;
+    std::vector<bool> ycFound;
+    if (!ycIds.empty()) {
+        m_rtdb->readYcRawBatch(ycIds, &ycVals, &ycFound);
+    }
+    std::vector<rtdb::DigitalValue> yxVals;
+    std::vector<bool> yxFound;
+    if (!yxIds.empty()) {
+        m_rtdb->readYxBatch(yxIds, &yxVals, &yxFound);
+    }
+
+    out->gridP = lookupAnalog(pkg.gridPYcId, ycMap, ycVals, ycFound);
+    out->gridQ = lookupAnalog(pkg.gridQYcId, ycMap, ycVals, ycFound);
+    out->gridV = lookupAnalog(pkg.gridVYcId, ycMap, ycVals, ycFound);
+    out->gridFreq = lookupAnalog(pkg.gridFreqYcId, ycMap, ycVals, ycFound);
+    out->gridBreaker = lookupDigital(pkg.gridBreakerYxId, yxMap, yxVals, yxFound, m_rtdb);
+    out->emergencyStop = lookupDigital(pkg.emergencyStopYxId, yxMap, yxVals, yxFound, m_rtdb);
+    out->bayWfLock = lookupDigital(pkg.bayWfLockYxId, yxMap, yxVals, yxFound, m_rtdb);
+    out->externalPfrActive =
+        lookupDigital(pkg.pfr.externalActiveYxId, yxMap, yxVals, yxFound, m_rtdb);
+
+    if (standby) {
+        const AnalogSample pTgt = lookupAnalog(vp.activePTargetYcId, ycMap, ycVals, ycFound);
+        const AnalogSample qTgt = lookupAnalog(vp.activeQTargetYcId, ycMap, ycVals, ycFound);
+        const AnalogSample agcI = lookupAnalog(vp.agcIntegralYcId, ycMap, ycVals, ycFound);
+        const AnalogSample avcI = lookupAnalog(vp.avcIntegralYcId, ycMap, ycVals, ycFound);
+        const AnalogSample ramp = lookupAnalog(vp.agcRampedYcId, ycMap, ycVals, ycFound);
+        const AnalogSample crc = lookupAnalog(vp.packageCrcYcId, ycMap, ycVals, ycFound);
+        if (pTgt.present || crc.present) {
+            out->hasPeerMirror = true;
+            out->peerActivePTarget = pTgt.present ? pTgt.value : engine.activePTargetMw();
+            out->peerActiveAvcTarget = qTgt.present ? qTgt.value : engine.activeAvcTarget();
+            out->peerAgcIntegral = agcI.present ? agcI.value : 0.0;
+            out->peerAvcIntegral = avcI.present ? avcI.value : 0.0;
+            out->peerAgcRamped = ramp.present ? ramp.value : out->peerActivePTarget;
+            out->peerPackageCrc = crc.present ? doubleToCrc32(crc.value) : 0u;
+        }
+    }
+
+    out->units.resize(pkg.units.size());
+    for (int i = 0; i < pkg.units.size(); ++i) {
+        const UnitConfig& uc = pkg.units.at(i);
+        UnitRuntimeInput& ui = out->units[i];
+        ui.pMeas = lookupAnalog(uc.pMeasYcId, ycMap, ycVals, ycFound);
+        ui.qMeas = lookupAnalog(uc.qMeasYcId, ycMap, ycVals, ycFound);
+        ui.online = lookupDigital(uc.onlineYxId, yxMap, yxVals, yxFound, m_rtdb);
+        ui.commFault = lookupDigital(uc.commFaultYxId, yxMap, yxVals, yxFound, m_rtdb);
+        ui.localLock = lookupDigital(uc.localLockYxId, yxMap, yxVals, yxFound, m_rtdb);
+        ui.signBlocked = m_signBlocks.isBlocked(uc.equipId, uc.bayId, uc.siteId);
+
+        if (uc.pSetTargetId > 0) {
+            rtdb::AutoSetpointRequest req = rtdb::AutoSetpointRequest::empty();
+            rtdb::AutoSetpointResponse resp = rtdb::AutoSetpointResponse::empty();
+            if (m_rtdb->readAutoSetpoint(uc.pSetTargetKind, uc.pSetTargetId, &req, &resp)) {
+                if (resp.state == rtdb::AutoHeldByManual) {
+                    ui.manualHeld = true;
+                }
+                if (resp.state == rtdb::AutoDone || resp.state == rtdb::AutoSent) {
+                    ui.hasLastSentP = true;
+                    ui.lastSentP = resp.lastSentValue;
+                }
+            }
+        }
+        if (uc.qSetTargetId > 0) {
+            rtdb::AutoSetpointRequest req = rtdb::AutoSetpointRequest::empty();
+            rtdb::AutoSetpointResponse resp = rtdb::AutoSetpointResponse::empty();
+            if (m_rtdb->readAutoSetpoint(uc.qSetTargetKind, uc.qSetTargetId, &req, &resp)) {
+                if (resp.state == rtdb::AutoHeldByManual) {
+                    ui.manualHeld = true;
+                }
+                if (resp.state == rtdb::AutoDone || resp.state == rtdb::AutoSent) {
+                    ui.hasLastSentQ = true;
+                    ui.lastSentQ = resp.lastSentValue;
+                }
+            }
+        }
+    }
+}
+
+void AgvcRuntime::flushVqcLogs(const QVector<VqcLogEntry>& logs, qint64 nowMonoMs)
+{
+    for (int i = 0; i < logs.size(); ++i) {
+        if (m_pendingLogs.size() >= kMaxPendingLogs) {
+            m_pendingLogs.removeFirst();
+        }
+        m_pendingLogs.append(logs.at(i));
+    }
+    if (m_pendingLogs.isEmpty()) {
+        return;
+    }
+    QString err;
+    if (!ensureDbOpen(nowMonoMs, &err)) {
+        return;
+    }
+    if (!AgvcStore::appendVqcLogs(activeDb(), m_pendingLogs, &err)) {
+        recordDbError(err, nowMonoMs);
+        return;
+    }
+    m_stats.logsWritten += static_cast<quint64>(m_pendingLogs.size());
+    m_pendingLogs.clear();
+}
+
+bool AgvcRuntime::flushRuntimeSnapshots(qint64 nowUtcMs, QString* error)
+{
+    if (!m_started || m_engines.empty()) {
+        return true;
+    }
+    const qint64 nowMonoMs = rtdb::RtdbMng::monotonicNowMs();
+    QString err;
+    if (!ensureDbOpen(nowMonoMs, &err)) {
+        if (error != nullptr) {
+            *error = err;
+        }
+        return false;
+    }
+    bool allOk = true;
+    for (std::size_t i = 0; i < m_engines.size(); ++i) {
+        const RuntimeSnapshot snap = m_engines[i]->runtimeSnapshot(nowUtcMs);
+        if (!AgvcStore::saveRuntimeSnapshot(activeDb(), snap.objectId, snap, &err)) {
+            recordDbError(err, nowMonoMs);
+            if (error != nullptr) {
+                *error = err;
+            }
+            allOk = false;
+            break;
+        }
+        m_stats.snapshotsSaved += 1;
+    }
+    return allOk;
+}
+
+bool AgvcRuntime::tick(qint64 nowUtcMs, qint64 nowMonoMs)
+{
+    if (!m_started || m_rtdb == nullptr || !m_rtdb->isOpen()) {
+        return false;
+    }
+    m_stats.ticks += 1;
+
+    // 1. 挂牌门铃检查：arp_scada 改写 HISSIGNDATA 立即递增 signGeneration，单拍内重装挂牌闭锁集。
+    const quint32 signGen = m_rtdb->signGeneration();
+    if (signGen != m_lastSignGen) {
+        if (reloadSigns(nowMonoMs)) {
+            m_lastSignGen = signGen;
+        }
+    }
+
+    // 2. 配置版本检查：策略发布或 AGVCON/AGVCADJUSTOBJ 变更后在拍边界无扰热重载。
+    const quint32 cfgGen = m_rtdb->configStamp().generation;
+    if (cfgGen != m_lastConfigGen) {
+        QString err;
+        if (ensureDbOpen(nowMonoMs, &err)) {
+            if (reloadFromDatabase(nowUtcMs, false, &err)) {
+                m_lastConfigGen = cfgGen;
+            } else {
+                recordDbError(err, nowMonoMs);
+            }
+        }
+    }
+
+    // 3. 判定有效运行角色（双机冗余模式下非有效主机一律 fail-safe 降为备机跟踪）。
+    int effectiveRole = m_rtdb->effectiveNodeRole(nowMonoMs);
+    if (m_config.redundant && effectiveRole != rtdb::NodeRoleMaster) {
+        effectiveRole = rtdb::NodeRoleStandby;
+    }
+    const quint32 roleEpoch = m_rtdb->roleEpoch();
+    const qint64 frontBeatUtcMs = m_rtdb->dataBeatMs();
+
+    QVector<VqcLogEntry> tickLogs;
+
+    // 4. 消费虚装置下行队列并即时回执 ACTCON+ / ACTCON-。
+    drainVirtualCommands(effectiveRole, nowUtcMs, nowMonoMs, &tickLogs);
+
+    // 5. SYSINFOTABLE.AGVCON == 0 或无调节对象时进入低功耗空转，不产生任何下行命令。
+    if (m_systemAgvcOn && !m_engines.empty()) {
+        std::vector<rtdb::AutoSetpointRequest> allSetpoints;
+        std::vector<rtdb::AnalogValue> virtualYcs;
+        std::vector<rtdb::DigitalValue> virtualYxs;
+
+        for (std::size_t i = 0; i < m_engines.size(); ++i) {
+            TickInput in;
+            buildTickInput(*m_engines[i], effectiveRole, roleEpoch, frontBeatUtcMs, nowUtcMs,
+                           nowMonoMs, &in);
+            const TickOutput out = m_engines[i]->step(in);
+
+            for (int k = 0; k < out.setpoints.size(); ++k) {
+                allSetpoints.push_back(out.setpoints.at(k));
+            }
+            for (int k = 0; k < out.virtualAnalogs.size(); ++k) {
+                rtdb::AnalogValue av = rtdb::AnalogValue::empty();
+                av.YCSIGNALID = out.virtualAnalogs.at(k).signalId;
+                av.REALVALUE = out.virtualAnalogs.at(k).value;
+                av.STATUS = 0;
+                av.CURRENTTIMETAG = nowUtcMs;
+                virtualYcs.push_back(av);
+            }
+            for (int k = 0; k < out.virtualDigitals.size(); ++k) {
+                rtdb::DigitalValue dv = rtdb::DigitalValue::empty();
+                dv.YXSIGNALID = out.virtualDigitals.at(k).signalId;
+                dv.REALVALUE = static_cast<double>(out.virtualDigitals.at(k).value);
+                dv.STATUS = 0;
+                dv.CURRENTTIMETAG = nowUtcMs;
+                virtualYxs.push_back(dv);
+            }
+            for (int k = 0; k < out.logs.size(); ++k) {
+                tickLogs.append(out.logs.at(k));
+            }
+        }
+
+        if (!allSetpoints.empty()) {
+            const int written = m_rtdb->writeAutoSetpoints(&allSetpoints);
+            if (written > 0) {
+                m_stats.setpointsWritten += static_cast<quint64>(written);
+            }
+        }
+        if (!virtualYcs.empty()) {
+            m_rtdb->updateYcImages(virtualYcs);
+        }
+        if (!virtualYxs.empty()) {
+            m_rtdb->updateYxImages(virtualYxs);
+        }
+    }
+
+    // 6. 写控制引擎心跳，供人机与监控监视控制进程存活。
+    m_rtdb->beatControl(nowUtcMs);
+
+    // 7. 仅主机落库 HTVQCLOG 与周期性冷启动运行态快照（FILECONF FILETYPE=22）。
+    if (isMasterRole(effectiveRole)) {
+        if (!tickLogs.isEmpty() || !m_pendingLogs.isEmpty()) {
+            flushVqcLogs(tickLogs, nowMonoMs);
+        }
+        if (m_systemAgvcOn && !m_engines.empty() && m_config.snapshotSavePeriodMs > 0 &&
+            (nowMonoMs - m_lastSnapshotSaveMonoMs) >= m_config.snapshotSavePeriodMs) {
+            if (flushRuntimeSnapshots(nowUtcMs, nullptr)) {
+                m_lastSnapshotSaveMonoMs = nowMonoMs;
+            }
+        }
+    }
+
+    return true;
+}
+
+int AgvcRuntime::recommendedTickMs(int defaultTickMs) const
+{
+    int period = std::max(20, defaultTickMs);
+    for (std::size_t i = 0; i < m_engines.size(); ++i) {
+        const PfrConfig& pfr = m_engines[i]->package().pfr;
+        if (pfr.mode == PfrMode::Software) {
+            period = std::min(period, std::max(20, pfr.softwarePeriodMs));
+        }
+    }
+    return period;
+}
+
+const AgvcEngine* AgvcRuntime::findEngine(qint64 objectId) const
+{
+    for (std::size_t i = 0; i < m_engines.size(); ++i) {
+        if (m_engines[i]->package().objectId == objectId) {
+            return m_engines[i].get();
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace agvc
+}  // namespace arp

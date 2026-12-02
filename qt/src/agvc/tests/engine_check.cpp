@@ -1,0 +1,642 @@
+// arp_agvc_engine_check：纯内存 AGVC 控制引擎自检（AGC 分配、AVC 两层无功、P/Q 功率圆、
+// 一次调频双模、四级安全闭锁、品质/挂牌/人工保持拦截、虚装置命令裁决与主备 CRC 联锁）。
+
+#include "arp/agvc/agvc_engine.h"
+#include "arp/agvc/agvc_package.h"
+#include "arp/agvc/plant_simulator.h"
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+#include "arp/scada/quality.h"
+#include "arp/scada/records.h"
+
+#include <QtCore/QCoreApplication>
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+namespace {
+
+const char kProgramName[] = "arp_agvc_engine_check";
+int g_passed = 0;
+int g_failed = 0;
+
+void check(bool cond, const char* msg)
+{
+    if (cond) {
+        ++g_passed;
+    } else {
+        ++g_failed;
+        std::fprintf(stderr, "%s: FAIL: %s\n", kProgramName, msg);
+    }
+}
+
+arp::agvc::ObjectPackage makeBasePackage()
+{
+    using namespace arp::agvc;
+    ObjectPackage pkg;
+    pkg.objectId = 101;
+    pkg.objectName = QStringLiteral("场站AGC_1");
+    pkg.objectType = AdjustObjRenewableAgvc;
+    pkg.siteId = 1;
+    pkg.siteName = QStringLiteral("示例站");
+    pkg.debugMode = false;
+    pkg.remoteMode = true;
+
+    pkg.gridPYcId = 1001;
+    pkg.gridQYcId = 1002;
+    pkg.gridVYcId = 1003;
+    pkg.gridFreqYcId = 1004;
+    pkg.gridBreakerYxId = 2001;
+    pkg.emergencyStopYxId = 2002;
+    pkg.dataBeatTimeoutMs = 2500;
+    pkg.sampleMaxAgeMs = 5000;
+    pkg.setpointTtlMs = 3000;
+
+    pkg.agc.enabled = true;
+    pkg.agc.targetSource = AgcTargetSource::Schedule;
+    pkg.agc.allocPolicy = AgcAllocPolicy::EqualMargin;
+    pkg.agc.scheduleTargetMw = 15.0;
+    pkg.agc.pMinStationMw = 0.0;
+    pkg.agc.pMaxStationMw = 30.0;
+    pkg.agc.deadbandMw = 0.1;
+    pkg.agc.rampMwPerMin = 600.0;  // 10 MW/s，便于单拍测试
+    pkg.agc.kp = 0.0;
+    pkg.agc.ki = 0.0;
+    pkg.agc.integralLimitMw = 20.0;
+    pkg.agc.periodMs = 1000;
+
+    pkg.avc.enabled = false;
+    pkg.avc.mode = AvcMode::Reactive;
+    pkg.avc.pqPolicy = PqConflictPolicy::ActivePriority;
+    pkg.avc.targetVoltageKv = 35.0;
+    pkg.avc.targetReactiveMvar = 0.0;
+    pkg.avc.vMinKv = 32.0;
+    pkg.avc.vMaxKv = 38.0;
+    pkg.avc.vEmergLowKv = 33.0;
+    pkg.avc.vEmergHighKv = 37.2;
+    pkg.avc.qMinStationMvar = -20.0;
+    pkg.avc.qMaxStationMvar = 20.0;
+    pkg.avc.vDeadbandKv = 0.05;
+    pkg.avc.qDeadbandMvar = 0.1;
+    pkg.avc.vGainMvarPerKv = 20.0;
+    pkg.avc.kp = 0.0;
+    pkg.avc.ki = 0.0;
+    pkg.avc.integralLimitMvar = 15.0;
+    pkg.avc.svgReserveRatio = 0.70;
+    pkg.avc.svgTransferStepMvar = 2.0;
+    pkg.avc.periodMs = 1000;
+
+    pkg.pfr.mode = PfrMode::External;
+    pkg.pfr.nominalFreqHz = 50.0;
+    pkg.pfr.deadbandHz = 0.03;
+    pkg.pfr.droopRatio = 0.03;
+    pkg.pfr.maxDeltaPMw = 10.0;
+    pkg.pfr.externalActiveYxId = 2003;
+    pkg.pfr.softwarePeriodMs = 50;
+
+    pkg.virtualPoints.virtualUnitId = 900;
+    pkg.virtualPoints.agcTargetKind = arp::rtdb::SetpointTargetArpSet;
+    pkg.virtualPoints.agcTargetCmdId = 8001;
+    pkg.virtualPoints.avcTargetKind = arp::rtdb::SetpointTargetArpSet;
+    pkg.virtualPoints.avcTargetCmdId = 8002;
+    pkg.virtualPoints.agcEnableCmdId = 8101;
+    pkg.virtualPoints.avcEnableCmdId = 8102;
+    pkg.virtualPoints.debugModeCmdId = 8103;
+    pkg.virtualPoints.remoteModeCmdId = 8104;
+    pkg.virtualPoints.activePTargetYcId = 9001;
+    pkg.virtualPoints.activeQTargetYcId = 9002;
+    pkg.virtualPoints.agcIntegralYcId = 9007;
+    pkg.virtualPoints.avcIntegralYcId = 9008;
+    pkg.virtualPoints.agcRampedYcId = 9009;
+    pkg.virtualPoints.lockMaskYcId = 9010;
+    pkg.virtualPoints.packageCrcYcId = 9011;
+    pkg.virtualPoints.agcOnYxId = 9101;
+    pkg.virtualPoints.avcOnYxId = 9102;
+    pkg.virtualPoints.remoteYxId = 9103;
+    pkg.virtualPoints.debugYxId = 9104;
+    pkg.virtualPoints.lockedYxId = 9105;
+
+    UnitConfig u1;
+    u1.unitId = 1;
+    u1.equipId = 101;
+    u1.bayId = 11;
+    u1.siteId = 1;
+    u1.name = QStringLiteral("逆变器1");
+    u1.kind = UnitKind::Inverter;
+    u1.priority = 10;
+    u1.pMeasYcId = 1101;
+    u1.qMeasYcId = 1102;
+    u1.onlineYxId = 2101;
+    u1.pSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+    u1.pSetTargetId = 7101;
+    u1.pSetControlType = arp::scada::control_type::SetpointFloat;
+    u1.qSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+    u1.qSetTargetId = 7102;
+    u1.qSetControlType = arp::scada::control_type::SetpointFloat;
+    u1.pRated = 10.0;
+    u1.pMin = 0.0;
+    u1.pMax = 10.0;
+    u1.qMin = -6.0;
+    u1.qMax = 6.0;
+    u1.sRated = 11.0;
+    u1.pDeadband = 0.02;
+    u1.qDeadband = 0.02;
+
+    UnitConfig u2 = u1;
+    u2.unitId = 2;
+    u2.equipId = 102;
+    u2.name = QStringLiteral("逆变器2");
+    u2.priority = 20;
+    u2.pMeasYcId = 1201;
+    u2.qMeasYcId = 1202;
+    u2.onlineYxId = 2201;
+    u2.pSetTargetId = 7201;
+    u2.qSetTargetId = 7202;
+    u2.pRated = 20.0;
+    u2.pMax = 20.0;
+    u2.sRated = 21.0;
+
+    pkg.units.append(u1);
+    pkg.units.append(u2);
+    pkg.crc32 = AgvcPackageCodec::computePackageCrc32(pkg, &pkg.sha256);
+    return pkg;
+}
+
+arp::agvc::TickInput makeHealthyInput(const arp::agvc::ObjectPackage& pkg, double p1, double p2,
+                                      double q1, double q2, qint64 tMs)
+{
+    using namespace arp::agvc;
+    TickInput in;
+    in.nowUtcMs = 1700000000000LL + tMs;
+    in.nowMonoMs = 100000 + tMs;
+    in.effectiveRole = arp::rtdb::NodeRoleMaster;
+    in.roleEpoch = 1;
+    in.frontDataBeatUtcMs = in.nowUtcMs;
+    in.requireFrontBeat = true;
+
+    in.gridP.present = true;
+    in.gridP.value = p1 + p2;
+    in.gridP.monoMs = in.nowMonoMs;
+    in.gridQ.present = true;
+    in.gridQ.value = q1 + q2;
+    in.gridQ.monoMs = in.nowMonoMs;
+    in.gridV.present = true;
+    in.gridV.value = 35.0;
+    in.gridV.monoMs = in.nowMonoMs;
+    in.gridFreq.present = true;
+    in.gridFreq.value = 50.0;
+    in.gridFreq.monoMs = in.nowMonoMs;
+
+    in.gridBreaker.present = true;
+    in.gridBreaker.value = 1;
+    in.emergencyStop.present = true;
+    in.emergencyStop.value = 0;
+    in.externalPfrActive.present = true;
+    in.externalPfrActive.value = 0;
+
+    in.units.resize(pkg.units.size());
+    for (int i = 0; i < pkg.units.size(); ++i) {
+        in.units[i].pMeas.present = true;
+        in.units[i].pMeas.value = (i == 0) ? p1 : p2;
+        in.units[i].pMeas.monoMs = in.nowMonoMs;
+        in.units[i].qMeas.present = true;
+        in.units[i].qMeas.value = (i == 0) ? q1 : q2;
+        in.units[i].qMeas.monoMs = in.nowMonoMs;
+        in.units[i].online.present = true;
+        in.units[i].online.value = 1;
+    }
+    return in;
+}
+
+double findSetpoint(const arp::agvc::TickOutput& out, qint64 targetId, bool* found)
+{
+    for (int i = 0; i < out.setpoints.size(); ++i) {
+        if (out.setpoints.at(i).targetId == targetId) {
+            if (found != nullptr) {
+                *found = true;
+            }
+            return out.setpoints.at(i).value;
+        }
+    }
+    if (found != nullptr) {
+        *found = false;
+    }
+    return 0.0;
+}
+
+void testAgcAllocations()
+{
+    using namespace arp::agvc;
+    // 1. 等裕度分配：u1(p=6, max=10 -> margin 4), u2(p=4, max=20 -> margin 16)，总加 +5 MW => u1 +1, u2 +4
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.agc.allocPolicy = AgcAllocPolicy::EqualMargin;
+        pkg.agc.scheduleTargetMw = 15.0;
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 6.0, 4.0, 0.0, 0.0, 1000);
+        const TickOutput out = eng.step(in);
+        bool f1 = false, f2 = false;
+        const double sp1 = findSetpoint(out, 7101, &f1);
+        const double sp2 = findSetpoint(out, 7201, &f2);
+        check(f1 && f2, "EqualMargin emits setpoints for both units");
+        check(std::fabs(sp1 - 7.0) < 0.05 && std::fabs(sp2 - 8.0) < 0.05,
+              "EqualMargin distributes delta strictly by remaining headroom");
+    }
+
+    // 2. 按额定容量等比例 + 饱和残差重分配：u1(p=9, rated=10, max=10), u2(p=10, rated=20, max=20), target=25 (+6 MW)
+    //    u1 最多吸收 +1 MW 达满发 10，其余 +5 MW 由 u2 吸收到 15。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.agc.allocPolicy = AgcAllocPolicy::Proportional;
+        pkg.agc.scheduleTargetMw = 25.0;
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 9.0, 10.0, 0.0, 0.0, 1000);
+        const TickOutput out = eng.step(in);
+        bool f1 = false, f2 = false;
+        const double sp1 = findSetpoint(out, 7101, &f1);
+        const double sp2 = findSetpoint(out, 7201, &f2);
+        check(f1 && f2, "Proportional emits setpoints for both units");
+        check(std::fabs(sp1 - 10.0) < 0.05 && std::fabs(sp2 - 15.0) < 0.05,
+              "Proportional redistributes saturation residual cleanly");
+    }
+
+    // 3. 优先级分配：u1 priority=10 先增满，u2 priority=20 接残差；降出力时 u2 先降。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.agc.allocPolicy = AgcAllocPolicy::Priority;
+        pkg.agc.scheduleTargetMw = 16.0;
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        const TickOutput out = eng.step(in);
+        bool f1 = false, f2 = false;
+        const double sp1 = findSetpoint(out, 7101, &f1);
+        const double sp2 = findSetpoint(out, 7201, &f2);
+        check(f1 && f2 && std::fabs(sp1 - 10.0) < 0.05 && std::fabs(sp2 - 6.0) < 0.05,
+              "Priority fills high-priority unit first on ramp-up");
+    }
+}
+
+void testAvcTwoLayerAndPqCircle()
+{
+    using namespace arp::agvc;
+    // 1. AVC 两层无功：SVG 先吸收动态增量；当 SVG 超出保留区（>70%），平稳置换至逆变器。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.agc.enabled = false;
+        pkg.avc.enabled = true;
+        pkg.avc.mode = AvcMode::Reactive;
+        pkg.avc.targetReactiveMvar = 4.0;
+        pkg.avc.svgReserveRatio = 0.70;
+        pkg.avc.svgTransferStepMvar = 2.0;
+
+        UnitConfig svg;
+        svg.unitId = 3;
+        svg.equipId = 103;
+        svg.bayId = 11;
+        svg.siteId = 1;
+        svg.name = QStringLiteral("SVG_1");
+        svg.kind = UnitKind::Svg;
+        svg.pMeasYcId = 0;
+        svg.qMeasYcId = 1302;
+        svg.onlineYxId = 2301;
+        svg.pSetTargetId = 0;
+        svg.qSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+        svg.qSetTargetId = 7302;
+        svg.qSetControlType = arp::scada::control_type::SetpointFloat;
+        svg.pRated = 0.0;
+        svg.pMin = 0.0;
+        svg.pMax = 0.0;
+        svg.qMin = -10.0;
+        svg.qMax = 10.0;
+        svg.sRated = 10.0;
+        svg.qDeadband = 0.02;
+        pkg.units.append(svg);
+
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.units[2].qMeas.present = true;
+        in.units[2].qMeas.value = 0.0;
+        in.units[2].qMeas.monoMs = in.nowMonoMs;
+        in.units[2].online.present = true;
+        in.units[2].online.value = 1;
+
+        const TickOutput out1 = eng.step(in);
+        bool fSvg = false, fInv1 = false;
+        const double qSvg1 = findSetpoint(out1, 7302, &fSvg);
+        findSetpoint(out1, 7102, &fInv1);
+        check(fSvg && std::fabs(qSvg1 - 4.0) < 0.05 && !fInv1,
+              "AVC absorbs moderate reactive step with SVG first");
+
+        // SVG 已出力 9.0 Mvar（>7.0 保留区），目标维持 9.0 Mvar -> 触发向逆变器平滑置换
+        pkg.avc.targetReactiveMvar = 9.0;
+        AgvcEngine eng2(pkg);
+        TickInput in2 = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 2000);
+        in2.gridQ.value = 9.0;
+        in2.units[2].qMeas.present = true;
+        in2.units[2].qMeas.value = 9.0;
+        in2.units[2].qMeas.monoMs = in2.nowMonoMs;
+        in2.units[2].online.present = true;
+        in2.units[2].online.value = 1;
+        const TickOutput out2 = eng2.step(in2);
+        bool fSvg2 = false, fInv2 = false;
+        const double qSvg2 = findSetpoint(out2, 7302, &fSvg2);
+        const double qInv1 = findSetpoint(out2, 7102, &fInv2);
+        check(fSvg2 && qSvg2 < 8.5 && fInv2 && qInv1 > 0.5,
+              "AVC smoothly transfers excess steady reactive from SVG to inverters");
+    }
+
+    // 2. P/Q 视在功率圆仲裁：ActivePriority vs VoltageEmergencyYield
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.units.resize(1);
+        pkg.units[0].pRated = 10.0;
+        pkg.units[0].pMax = 10.0;
+        pkg.units[0].sRated = 10.0;
+        pkg.units[0].qMax = 8.0;
+        pkg.units[0].qMin = -8.0;
+        pkg.agc.enabled = true;
+        pkg.agc.scheduleTargetMw = 9.5;
+        pkg.avc.enabled = true;
+        pkg.avc.mode = AvcMode::Voltage;
+        pkg.avc.targetVoltageKv = 35.0;
+        pkg.avc.vEmergLowKv = 33.0;
+        pkg.avc.kp = 0.6;
+        pkg.avc.pqPolicy = PqConflictPolicy::ActivePriority;
+
+        AgvcEngine engActive(pkg);
+        TickInput in = makeHealthyInput(pkg, 9.5, 0.0, 0.0, 0.0, 1000);
+        in.gridP.value = 9.5;
+        in.gridV.value = 32.5;  // 严重低电压，需要大无功支撑
+        const TickOutput outA = engActive.step(in);
+        const double pA = outA.trials.at(0).targetP;
+        const double qA = outA.trials.at(0).targetQ;
+        const double sA = std::sqrt(pA * pA + qA * qA);
+        check(std::fabs(pA - 9.5) < 0.05 && sA <= 10.005,
+              "PQ ActivePriority preserves active power and caps reactive inside S_N circle");
+
+        pkg.avc.pqPolicy = PqConflictPolicy::VoltageEmergencyYield;
+        AgvcEngine engYield(pkg);
+        const TickOutput outY = engYield.step(in);
+        const double pY = outY.trials.at(0).targetP;
+        const double qY = outY.trials.at(0).targetQ;
+        const double sY = std::sqrt(pY * pY + qY * qY);
+        check(pY < 9.4 && qY > qA + 0.5 && sY <= 10.005,
+              "PQ VoltageEmergencyYield yields active power for emergency reactive within S_N circle");
+    }
+}
+
+void testPfrDualMode()
+{
+    using namespace arp::agvc;
+    // 1. 外部硬件一调模式：低频 49.85Hz + 外部快频动作，冻结向下 AGC 指令防止反向拉扯。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.pfr.mode = PfrMode::External;
+        pkg.agc.scheduleTargetMw = 10.0;  // 想要降出力（当前 16 MW）
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 8.0, 8.0, 0.0, 0.0, 1000);
+        in.gridFreq.value = 49.85;
+        in.externalPfrActive.value = 1;
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockExternalPfr) != 0u,
+              "External PFR sets LockExternalPfr when hardware PFR is active");
+        check(out.setpoints.isEmpty(),
+              "External PFR freezes reverse AGC downward command during under-frequency");
+    }
+
+    // 2. 直连高速 PCS 软件 50ms 一调快环：低频 49.80Hz 下立即发 AutoPriorityFast 抢占遥调。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.pfr.mode = PfrMode::Software;
+        pkg.pfr.droopRatio = 0.03;
+        pkg.pfr.deadbandHz = 0.03;
+        pkg.pfr.maxDeltaPMw = 8.0;
+        pkg.units[0].kind = UnitKind::Pcs;
+        pkg.units[0].fastEthernetPcs = true;
+        pkg.agc.scheduleTargetMw = 10.0;
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 50);
+        in.gridFreq.value = 49.80;  // df = -0.20 Hz -> 应增发有功
+        const TickOutput out = eng.step(in);
+        check(out.pfrActive && out.fastPreempt, "Software PFR activates fast preempt on low freq");
+        bool foundFast = false;
+        for (int i = 0; i < out.setpoints.size(); ++i) {
+            if (out.setpoints.at(i).targetId == 7101 &&
+                out.setpoints.at(i).priority == arp::rtdb::AutoPriorityFast &&
+                (out.setpoints.at(i).flags & arp::rtdb::AutoFlagFast) != 0 &&
+                out.setpoints.at(i).value > 5.5) {
+                foundFast = true;
+            }
+        }
+        check(foundFast, "Software PFR sends AutoPriorityFast upward setpoint to direct PCS");
+    }
+}
+
+void testSafetyLocksAndVirtualCommands()
+{
+    using namespace arp::agvc;
+    ObjectPackage pkg = makeBasePackage();
+    pkg.agc.scheduleTargetMw = 20.0;
+
+    // 1. 四级安全闭锁逐项核验
+    {
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.effectiveRole = arp::rtdb::NodeRoleStandby;
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockNotMaster) != 0u && out.setpoints.isEmpty() &&
+                  out.virtualAnalogs.isEmpty(),
+              "Standby role locks output and suppresses virtual writes");
+    }
+    {
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.frontDataBeatUtcMs = in.nowUtcMs - 5000;
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockDataStale) != 0u && out.setpoints.isEmpty(),
+              "Stale front heartbeat triggers LockDataStale and zero setpoints");
+    }
+    {
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.gridBreaker.value = 0;
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockBreakerOpen) != 0u && out.setpoints.isEmpty(),
+              "Open grid breaker triggers LockBreakerOpen and zero setpoints");
+    }
+    {
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.emergencyStop.value = 1;
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockEmergencyStop) != 0u && out.setpoints.isEmpty(),
+              "Emergency stop triggers LockEmergencyStop and zero setpoints");
+    }
+    {
+        ObjectPackage dbgPkg = pkg;
+        dbgPkg.debugMode = true;
+        AgvcEngine eng(dbgPkg);
+        TickInput in = makeHealthyInput(dbgPkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockDebugMode) != 0u && out.setpoints.isEmpty() &&
+                  out.trials.size() == 2 && out.trials.at(0).targetP > 5.0,
+              "AGVCISDEBUG=1 produces trial targets with strictly zero physical setpoints");
+    }
+    {
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.gridP.status = arp::scada::quality::Invalid;
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockGridMeasureBad) != 0u && out.setpoints.isEmpty(),
+              "Invalid quality on gridP triggers LockGridMeasureBad");
+    }
+    {
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.gridP.manualState = arp::rtdb::ManualStateSet;
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockGridMeasureBad) != 0u && out.setpoints.isEmpty(),
+              "Manual substituted gridP triggers LockGridMeasureBad");
+    }
+    {
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.gridP.monoMs = in.nowMonoMs - 8000;  // 超过 sampleMaxAgeMs=5000
+        const TickOutput out = eng.step(in);
+        check((out.lockMask & LockGridMeasureBad) != 0u && out.setpoints.isEmpty(),
+              "Stale single-point sample age (>sampleMaxAgeMs) triggers LockGridMeasureBad");
+    }
+    {
+        // 单机挂牌闭锁 + 人工保持剔除：u1 挂牌后 0 发令，u2 兜底吸收增量
+        AgvcEngine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        in.units[0].signBlocked = true;
+        const TickOutput out = eng.step(in);
+        bool f1 = false, f2 = false;
+        const double sp2 = findSetpoint(out, 7201, &f2);
+        findSetpoint(out, 7101, &f1);
+        check(!f1 && f2 && sp2 > 14.0,
+              "Sign-blocked unit receives zero setpoints while healthy unit absorbs station demand");
+    }
+
+    // 2. 虚装置命令裁决（ACTCON+ / ACTCON-）
+    {
+        AgvcEngine eng(pkg);
+        arp::rtdb::CommandValue cmd = arp::rtdb::CommandValue::empty();
+        cmd.CTRLSIGNALID = 8001;
+        cmd.targetKind = arp::rtdb::SetpointTargetArpSet;
+        cmd.SETTINGVALUE = 22.5;
+        cmd.controlStep = arp::scada::control_phase::Idle;
+        cmd.source = arp::rtdb::CommandSourceDispatch;
+
+        VirtualCmdDecision d1 =
+            eng.handleVirtualCommand(cmd, arp::rtdb::NodeRoleMaster, 1700000001000LL);
+        check(d1.handled && d1.accepted && std::fabs(eng.activePTargetMw() - 22.5) < 1e-6,
+              "Virtual dispatch AGC target within bounds gets ACTCON+");
+
+        cmd.SETTINGVALUE = 999.0;
+        VirtualCmdDecision d2 =
+            eng.handleVirtualCommand(cmd, arp::rtdb::NodeRoleMaster, 1700000002000LL);
+        check(d2.handled && !d2.accepted, "Out-of-bounds virtual AGC target gets ACTCON-");
+
+        // 切至就地后拒绝调度目标，但接受本站人机目标
+        arp::rtdb::CommandValue remCmd = arp::rtdb::CommandValue::empty();
+        remCmd.CTRLSIGNALID = 8104;
+        remCmd.targetKind = arp::rtdb::SetpointTargetControl;
+        remCmd.OPERTYPE = arp::scada::oper_type::Trip;
+        remCmd.controlStep = arp::scada::control_phase::Executing;
+        VirtualCmdDecision dRem =
+            eng.handleVirtualCommand(remCmd, arp::rtdb::NodeRoleMaster, 1700000003000LL);
+        check(dRem.handled && dRem.accepted && !eng.remoteMode(),
+              "Virtual remote/local switch toggles to local mode");
+
+        cmd.SETTINGVALUE = 18.0;
+        VirtualCmdDecision dLocalRej =
+            eng.handleVirtualCommand(cmd, arp::rtdb::NodeRoleMaster, 1700000004000LL);
+        check(dLocalRej.handled && !dLocalRej.accepted,
+              "Dispatch AGC target rejected in local mode (ACTCON-)");
+
+        cmd.source = arp::rtdb::CommandSourceLocalHmi;
+        VirtualCmdDecision dHmiOk =
+            eng.handleVirtualCommand(cmd, arp::rtdb::NodeRoleMaster, 1700000005000LL);
+        check(dHmiOk.handled && dHmiOk.accepted && std::fabs(eng.activePTargetMw() - 18.0) < 1e-6,
+              "Local HMI AGC target accepted in local mode (ACTCON+)");
+
+        VirtualCmdDecision dStandbyRej =
+            eng.handleVirtualCommand(cmd, arp::rtdb::NodeRoleStandby, 1700000006000LL);
+        check(dStandbyRej.handled && !dStandbyRej.accepted,
+              "Standby node rejects virtual commands (ACTCON-)");
+    }
+}
+
+void testStandbyTrackingAndCrcInterlock()
+{
+    using namespace arp::agvc;
+    ObjectPackage pkg = makeBasePackage();
+
+    // 1. CRC 一致时备机跟踪并平滑升主
+    {
+        AgvcEngine standby(pkg);
+        TickInput in = makeHealthyInput(pkg, 10.0, 10.0, 0.0, 0.0, 1000);
+        in.effectiveRole = arp::rtdb::NodeRoleStandby;
+        in.hasPeerMirror = true;
+        in.peerActivePTarget = 24.0;
+        in.peerAgcRamped = 22.0;
+        in.peerAgcIntegral = 1.5;
+        in.peerPackageCrc = pkg.crc32;
+        standby.step(in);
+        check(std::fabs(standby.activePTargetMw() - 24.0) < 1e-6 &&
+                  std::fabs(standby.agcIntegralMw() - 1.5) < 1e-6,
+              "Standby tracks peer target and PI integrator");
+
+        in.nowMonoMs += 1000;
+        in.nowUtcMs += 1000;
+        in.effectiveRole = arp::rtdb::NodeRoleMaster;
+        const TickOutput out = standby.step(in);
+        check(!standby.crcLocked() && (out.lockMask & LockCrcMismatch) == 0u,
+              "Promotion with matching CRC32 unlocks seamlessly without mismatch lock");
+    }
+
+    // 2. CRC 不一致时升主强制退开环并落 HTVQCLOG
+    {
+        AgvcEngine standby(pkg);
+        TickInput in = makeHealthyInput(pkg, 10.0, 10.0, 0.0, 0.0, 1000);
+        in.effectiveRole = arp::rtdb::NodeRoleStandby;
+        in.hasPeerMirror = true;
+        in.peerActivePTarget = 24.0;
+        in.peerPackageCrc = pkg.crc32 ^ 0x12345678u;
+        standby.step(in);
+
+        in.nowMonoMs += 1000;
+        in.nowUtcMs += 1000;
+        in.effectiveRole = arp::rtdb::NodeRoleMaster;
+        const TickOutput out = standby.step(in);
+        check(standby.crcLocked() && (out.lockMask & LockCrcMismatch) != 0u &&
+                  out.setpoints.isEmpty() && !out.logs.isEmpty(),
+              "Promotion with mismatched CRC32 locks open-loop and emits HTVQCLOG");
+    }
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::setupConsoleUtf8();
+    QCoreApplication app(argc, argv);
+
+    arp::core::Cli cli(kProgramName, "用法：arp_agvc_engine_check");
+    int exitCode = arp::core::kExitOk;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+
+    testAgcAllocations();
+    testAvcTwoLayerAndPqCircle();
+    testPfrDualMode();
+    testSafetyLocksAndVirtualCommands();
+    testStandbyTrackingAndCrcInterlock();
+
+    std::printf("%s: passed=%d failed=%d\n", kProgramName, g_passed, g_failed);
+    return g_failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;
+}
