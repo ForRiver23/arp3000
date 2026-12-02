@@ -7,6 +7,8 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QHostAddress>
+#include <QNetworkInterface>
 #include <QSysInfo>
 
 #include <cstdint>
@@ -22,6 +24,35 @@ QString trChannel(const char *text) {
 }
 
 const int kDefaultPollMs = 100;
+
+// 取本工作站首个非回环 IP（优先 IPv4），写入命令 peerEndpoint 供 HTOPERATIONLOG.ORIGSTATION 留痕。
+QString localWorkstationIp() {
+    QString fallbackV6;
+    const QList<QNetworkInterface> ifaces = QNetworkInterface::allInterfaces();
+    for (int i = 0; i < ifaces.size(); ++i) {
+        const QNetworkInterface &iface = ifaces.at(i);
+        const QNetworkInterface::InterfaceFlags flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) ||
+            !flags.testFlag(QNetworkInterface::IsRunning) ||
+            flags.testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        const QList<QNetworkAddressEntry> entries = iface.addressEntries();
+        for (int j = 0; j < entries.size(); ++j) {
+            const QHostAddress ip = entries.at(j).ip();
+            if (ip.isLoopback() || ip.isNull()) {
+                continue;
+            }
+            if (ip.protocol() == QAbstractSocket::IPv4Protocol) {
+                return ip.toString();
+            }
+            if (fallbackV6.isEmpty() && ip.protocol() == QAbstractSocket::IPv6Protocol) {
+                fallbackV6 = ip.toString();
+            }
+        }
+    }
+    return fallbackV6;
+}
 
 }  // namespace
 
@@ -91,6 +122,11 @@ bool RtdbControlWriter::write(const wf::ControlOrder &order, qint64 controlStep,
     command.source = order.ticketId != 0 ? rtdb::CommandSourceTicket : rtdb::CommandSourceLocalHmi;
     rtdb::copyUtf8Field(QSysInfo::machineHostName().toUtf8().toStdString(), command.sourceName,
                         sizeof(command.sourceName));
+    const QString localIp = localWorkstationIp();
+    if (!localIp.isEmpty()) {
+        rtdb::copyUtf8Field(localIp.toUtf8().toStdString(), command.peerEndpoint,
+                            sizeof(command.peerEndpoint));
+    }
     command.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
     const rtdb::WriteStatus status = rtdb::RtdbMng::instance().writeCommand(command);
     if (status == rtdb::kOk) {

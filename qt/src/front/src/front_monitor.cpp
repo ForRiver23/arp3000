@@ -72,10 +72,11 @@ void FrontMonitor::watch(Iec104ForwardChannel* channel)
     if (!m_countTimer.isActive()) {
         m_countTimer.start();
     }
-    connect(channel, &Iec104ForwardChannel::trafficObserved, this,
-            [this, channel](bool sent, int netSide, const QByteArray& bytes) {
+    connect(channel, &Iec104ForwardChannel::peerTrafficObserved, this,
+            [this, channel](bool sent, int netSide, const QByteArray& bytes,
+                            const QString& peerEndpoint) {
                 const int linkUp = channel->linkState() == protocol::LinkStateUp ? 1 : 0;
-                publishBytes(channel->config(), linkUp, -1, sent, netSide, bytes);
+                publishBytes(channel->config(), linkUp, -1, sent, netSide, bytes, peerEndpoint);
             });
     connect(channel, &Iec104ForwardChannel::linkStateChanged, this,
             [this, portId](int state) { noteLinkState(portId, state); });
@@ -109,11 +110,13 @@ void FrontMonitor::publish(const PortChannel* channel, bool sent, int netSide,
                            const QByteArray& bytes)
 {
     publishBytes(channel->config(), channel->netSideState(protocol::NetSideA),
-                 channel->netSideState(protocol::NetSideB), sent, netSide, bytes);
+                 channel->netSideState(protocol::NetSideB), sent, netSide, bytes,
+                 channel->peerEndpointForSide(netSide));
 }
 
 void FrontMonitor::publishBytes(const PortConfig& config, int card1State, int card2State,
-                                bool sent, int netSide, const QByteArray& bytes)
+                                bool sent, int netSide, const QByteArray& bytes,
+                                const QString& peerEndpoint)
 {
     // 无订阅方或全部订阅方均已积压超限时，跳过切帧解析与记录拼装，只维护收发帧计数。
     if (!m_publisher->hasWritableSubscriber()) {
@@ -137,6 +140,7 @@ void FrontMonitor::publishBytes(const PortConfig& config, int card1State, int ca
     draft.dualNet.card2Status = card2State;
     draft.dualNet.boundNet = sideB ? 2 : 1;
     draft.dualNet.ifOpened = config.port.IFOPENED;
+    draft.peerEndpoint = peerEndpoint;
 
     const QVector<QByteArray> frames = splitFrames(config.kind, bytes);
     m_ports.addFrames(config.port.PORTID, sent, frames.size());

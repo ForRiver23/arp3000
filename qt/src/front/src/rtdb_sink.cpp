@@ -253,7 +253,10 @@ int RtdbSink::pendingSoeCount() const
 
 rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
                                                std::int64_t resultCode, std::int64_t timeMs,
-                                               std::int64_t targetKind)
+                                               std::int64_t targetKind,
+                                               const QString& peerEndpoint,
+                                               const QByteArray& txFrame,
+                                               const QByteArray& rxFrame)
 {
     rtdb::ControlResult result = rtdb::ControlResult();
     result.CTRLSIGNALID = ctrlSignalId;
@@ -261,6 +264,20 @@ rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::i
     result.resultCode = resultCode;
     result.CURRENTTIMETAG = timeMs;
     result.targetKind = targetKind;
+    if (!peerEndpoint.isEmpty()) {
+        rtdb::copyUtf8Field(peerEndpoint.toUtf8().toStdString(), result.peerEndpoint,
+                            sizeof(result.peerEndpoint));
+    }
+    if (!txFrame.isEmpty()) {
+        result.txFrameLen = rtdb::copyRawFrame(txFrame.constData(),
+                                               static_cast<std::size_t>(txFrame.size()),
+                                               result.txFrame, sizeof(result.txFrame));
+    }
+    if (!rxFrame.isEmpty()) {
+        result.rxFrameLen = rtdb::copyRawFrame(rxFrame.constData(),
+                                               static_cast<std::size_t>(rxFrame.size()),
+                                               result.rxFrame, sizeof(result.rxFrame));
+    }
     return recordStatus(m_db->writeControlResult(result),
                         rtdb::CapacityWarning::Target::ControlResult, ctrlSignalId);
 }

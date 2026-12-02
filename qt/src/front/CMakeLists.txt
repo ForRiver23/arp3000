@@ -75,6 +75,7 @@ add_library(arp_front_io STATIC
     include/arp/front/front_runtime.h
     include/arp/front/port_config_diff.h
     include/arp/front/config_port_source.h
+    include/arp/front/control_audit_log.h
     include/arp/front/control_dispatcher.h
     include/arp/front/control_scheduler.h
     include/arp/front/frame_note.h
@@ -104,6 +105,7 @@ add_library(arp_front_io STATIC
     src/iec61850_port_channel.cpp
     src/front_runtime.cpp
     src/port_config_diff.cpp
+    src/control_audit_log.cpp
     src/control_dispatcher.cpp
     src/control_scheduler.cpp
     src/config_port_source.cpp
@@ -579,6 +581,23 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     arp_target_defaults(arp_front_setpoint_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_setpoint COMMAND arp_front_setpoint_check)
     set_tests_properties(front_setpoint PROPERTIES TIMEOUT 60)
+
+    # 控制全链路溯源（来源+对端 IP/端口/OA+原始报文不可变落盘审计与回执带回）自检。ctest 名 front_audit_trace。
+    add_executable(arp_front_audit_trace_check tests/audit_trace_check.cpp)
+    target_link_libraries(arp_front_audit_trace_check
+        PRIVATE
+            arp_front_io
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_audit_trace_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    arp_target_defaults(arp_front_audit_trace_check EXTRA_WARNINGS -Werror)
+    add_test(NAME front_audit_trace COMMAND arp_front_audit_trace_check)
+    set_tests_properties(front_audit_trace PROPERTIES TIMEOUT 60)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。

@@ -44,6 +44,9 @@
 //      - AnalogSlot 末尾增 rawFieldValue 与 rawFieldMonoMs（56 → 72 字节），消除 SENSITY 死区回滚对闭环采样的污染；
 //      - CommandValue（304 → 312 字节）与 ControlResult（128 → 136 字节）末尾增加 targetKind（0 RTCONTROL / 1 ARPSET）；
 //      - 新增第 10 条 FIFO 队列 kQueueVirtualDown 与 128 字节双缓存行 AutoSetpointSlot 邮箱槽表。
+//   19 控制全链路溯源（段头仍为 320 字节）：
+//      - CommandValue（312 → 448 字节）末尾增加 peerEndpoint[64]（对端 IP:Port 及 OA）与 rawFrameLen/rawFrame[64]（入站原始控制帧）；
+//      - ControlResult（136 → 336 字节）末尾增加 peerEndpoint[64]（目标装置/对端地址）与 txFrame[64]/rxFrame[64]（出站与回执原始帧）。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -61,7 +64,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 18u;
+const std::uint32_t kVersion = 19u;
 // 缓存行长度。x86-64 与常见 ARM64 都是 64 字节。
 const std::uint32_t kCacheLine = 64u;
 // roleMeta 高位：1 表示本实时库运行在双机冗余模式下，段头角色未定或租约过期一律按备机处理（fail-safe）。

@@ -54,7 +54,8 @@ DebugRecord::DebugRecord()
       parseOk(false),
       iec61850(false),
       iec61850Item(kIec61850YcChange),
-      profile(kProfileNormal) {
+      profile(kProfileNormal),
+      peerEndpoint() {
     briefParse = failedParseNote();
 }
 
@@ -71,7 +72,8 @@ ObservedDraft::ObservedDraft()
       parseOk(false),
       iec61850(false),
       iec61850Item(kIec61850YcChange),
-      profile(kProfileNormal) {
+      profile(kProfileNormal),
+      peerEndpoint() {
 }
 
 const char* moduleName(MonitorModule module) {
@@ -264,6 +266,7 @@ DebugRecord sealObserved(const ObservedDraft& draft) {
     record.iec61850 = draft.iec61850;
     record.iec61850Item = draft.iec61850Item;
     record.profile = draft.profile;
+    record.peerEndpoint = draft.peerEndpoint;
     retainOriginal(&record);
     return record;
 }

@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "arp/front/control_audit_log.h"
 #include "arp/front/port_config_source.h"
 
 class QTimer;
@@ -56,6 +57,9 @@ public:
     // 未定角色或租约过期一律保持热备待命（fail-safe）。
     void setRedundantMode(bool enabled);
     bool redundantMode() const;
+    // 控制类原始报文不可变落盘审计目录；为空时停用。
+    void setAuditLogDir(const QString& directory);
+    QString auditLogDir() const;
 
     // 跟库的配置版本（给了 --db 时调）：dbIniPath 是 arp_db 的配置文件，查两个版本之间改了哪些表用。
     // 来源不跟库（watchedTables 为空）或连不上库时返回 false，这时不自动重装。
@@ -126,6 +130,7 @@ private:
     int m_reloads;
     struct AsyncReloadState;
     std::unique_ptr<AsyncReloadState> m_asyncReload;
+    ControlAuditLog m_auditLog;
 };
 
 }  // namespace front

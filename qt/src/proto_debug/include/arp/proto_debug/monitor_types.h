@@ -114,6 +114,8 @@ struct ARP_PROTO_DEBUG_EXPORT DebugRecord {
     bool iec61850;
     Iec61850DebugItem iec61850Item;
     WatchProfile profile;
+    // 对端网络地址/串口端点（如 IP:Port），用于多连接调度口与采集口区分来源，缺省为空。
+    QString peerEndpoint;
 
     DebugRecord();
 };
@@ -133,6 +135,7 @@ struct ARP_PROTO_DEBUG_EXPORT ObservedDraft {
     bool iec61850;
     Iec61850DebugItem iec61850Item;
     WatchProfile profile;
+    QString peerEndpoint;
 
     ObservedDraft();
 };

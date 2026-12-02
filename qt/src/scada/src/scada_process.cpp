@@ -20,6 +20,7 @@
 #include <QMutexLocker>
 #include <QSaveFile>
 #include <QSet>
+#include <QStringList>
 #include <QThread>
 
 #include <algorithm>
@@ -51,6 +52,74 @@ const qint64 kSignCacheTtlMs = 250;
 const qint64 kDispatchDedupWindowMs = 60000;
 const double kDispatchDedupEps = 1e-6;
 const int kDispatchDedupPruneLimit = 4096;
+const int kMaxOperMsgBytes = 300;
+
+QString truncateOperUtf8(const QString &text, int maxBytes)
+{
+    if (maxBytes <= 0 || text.isEmpty()) {
+        return QString();
+    }
+    const QByteArray utf8 = text.toUtf8();
+    if (utf8.size() <= maxBytes) {
+        return text;
+    }
+    int cut = maxBytes;
+    while (cut > 0 && (static_cast<unsigned char>(utf8.at(cut)) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    return QString::fromUtf8(utf8.constData(), cut);
+}
+
+QByteArray rawFrameOf(const std::uint8_t *buf, std::uint16_t len, std::size_t cap)
+{
+    const std::size_t n = std::min<std::size_t>(len, cap);
+    if (buf == nullptr || n == 0) {
+        return QByteArray();
+    }
+    return QByteArray(reinterpret_cast<const char *>(buf), static_cast<int>(n));
+}
+
+// 将前置随遥控回执带回的装置对端地址与收发原始帧摘要拼入 HTOPERATIONLOG.OPERATIONMSG（不超过 300 字节）。
+void appendDeviceFrameTrace(HtOperationLog *log, const rtdb::ControlResult &result)
+{
+    if (log == nullptr) {
+        return;
+    }
+    const QString devicePeer = QString::fromUtf8(
+        rtdb::utf8Field(result.peerEndpoint, sizeof(result.peerEndpoint)).c_str());
+    const QByteArray tx = rawFrameOf(result.txFrame, result.txFrameLen, sizeof(result.txFrame));
+    const QByteArray rx = rawFrameOf(result.rxFrame, result.rxFrameLen, sizeof(result.rxFrame));
+    log->txFrame = tx;
+    log->rxFrame = rx;
+    if (log->peerEndpoint.isEmpty() && !devicePeer.isEmpty()) {
+        log->peerEndpoint = devicePeer;
+    }
+    if (devicePeer.isEmpty() && tx.isEmpty() && rx.isEmpty()) {
+        return;
+    }
+    QStringList parts;
+    if (!devicePeer.isEmpty()) {
+        parts.append(QCoreApplication::translate("ScadaProcess", "设备=%1").arg(devicePeer));
+    }
+    if (log->requestId != 0) {
+        parts.append(QStringLiteral("req=%1").arg(log->requestId));
+    }
+    if (!tx.isEmpty()) {
+        parts.append(QStringLiteral("TX=%1").arg(QString::fromLatin1(tx.toHex().toUpper())));
+    }
+    if (!rx.isEmpty()) {
+        parts.append(QStringLiteral("RX=%1").arg(QString::fromLatin1(rx.toHex().toUpper())));
+    }
+    const QString trace = parts.join(QLatin1Char(' '));
+    if (!trace.isEmpty()) {
+        if (log->OPERATIONMSG.isEmpty()) {
+            log->OPERATIONMSG = trace;
+        } else {
+            log->OPERATIONMSG += QCoreApplication::translate("ScadaProcess", "；") + trace;
+        }
+        log->OPERATIONMSG = truncateOperUtf8(log->OPERATIONMSG, kMaxOperMsgBytes);
+    }
+}
 
 // 实时库与运行库的人工取值各有一份定义（运行库不依赖实时库），这里核对一致。
 static_assert(static_cast<int>(rtdb::ManualPointAnalog) == static_cast<int>(manual_point::Analog)
@@ -1647,11 +1716,15 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     control.ticketId = command.ticketId;
     control.ticketItem = command.ticketItem;
     control.requestId = command.requestId;
-    // 来源（布局 13/18）：远方/就地按它放行（CommandSourceAuto 旁路站级远方/就地），写 HTOPERATIONLOG.ORIGSTATION。
+    // 来源（布局 13/18/19）：远方/就地按它放行（CommandSourceAuto 旁路站级远方/就地），写 HTOPERATIONLOG.ORIGSTATION。
     control.source = command.source;
     control.sourceChannel = command.sourceChannel;
     control.sourceName = QString::fromUtf8(
         rtdb::utf8Field(command.sourceName, sizeof(command.sourceName)).c_str());
+    control.peerEndpoint = QString::fromUtf8(
+        rtdb::utf8Field(command.peerEndpoint, sizeof(command.peerEndpoint)).c_str());
+    control.rawFrame =
+        rawFrameOf(command.rawFrame, command.rawFrameLen, sizeof(command.rawFrame));
 
     const int rawStep = static_cast<int>(command.controlStep);
     if (rawStep != control_phase::Idle && rawStep != control_phase::Selected
@@ -1689,7 +1762,12 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
         expired.STARTTIME = now;
         expired.OPERATORNAME = control.OPERATORNAME;
         expired.SUPERVISORNAME = control.SUPERVISORNAME;
-        expired.ORIGSTATION = control.sourceName;
+        expired.ORIGSTATION = control.peerEndpoint.isEmpty()
+            ? control.sourceName
+            : truncateOperUtf8(control.sourceName + QStringLiteral(" [") + control.peerEndpoint
+                                   + QLatin1Char(']'),
+                               kMaxOperMsgBytes);
+        expired.peerEndpoint = control.peerEndpoint;
         expired.OPERATIONRESULT = processText("遥控命令已过期，拒绝执行");
         expired.controlStep = command.controlStep;
         expired.ticketId = command.ticketId;
@@ -1789,6 +1867,12 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
             selected.requestId = session.requestId;
             selected.STARTTIME = result.CURRENTTIMETAG;
             selected.OPERATIONRESULT = processText("选择成功");
+            selected.peerEndpoint = QString::fromUtf8(
+                rtdb::utf8Field(result.peerEndpoint, sizeof(result.peerEndpoint)).c_str());
+            selected.txFrame =
+                rawFrameOf(result.txFrame, result.txFrameLen, sizeof(result.txFrame));
+            selected.rxFrame =
+                rawFrameOf(result.rxFrame, result.rxFrameLen, sizeof(result.rxFrame));
             publishLog(selected, control_phase::Selected);
             return;
         }
@@ -1804,11 +1888,13 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
         control.source = session.source;
         control.sourceChannel = session.sourceChannel;
         control.sourceName = session.sourceName;
+        control.peerEndpoint = session.peerEndpoint;
         HtOperationLog log = m_runtime.cancel(control);
         if (log.ok) {
             log.ok = false;
             log.OPERATIONRESULT = processText("装置拒绝选择");
         }
+        appendDeviceFrameTrace(&log, result);
         recordOperation(log);
         publishLog(log, control_phase::Selected);
         return;
@@ -1816,7 +1902,8 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
     if (result.controlStep == control_phase::Cancel) {
         return;
     }
-    const HtOperationLog log = m_runtime.confirm(targetKind, id, deviceOk);
+    HtOperationLog log = m_runtime.confirm(targetKind, id, deviceOk);
+    appendDeviceFrameTrace(&log, result);
     const bool suppressed = m_dispatchDedup
         && m_dispatchDedup->consumeSuppressConfirm(targetKind, id) && deviceOk && log.ok;
     if (!suppressed) {
@@ -1828,7 +1915,7 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
     }
 }
 
-// 一条遥控结论写进结果队列（source 为 scada）：带这条请求的编号、票号与结论文字。
+// 一条遥控结论写进结果队列（source 为 scada）：带这条请求的编号、票号、结论文字与取证端点/帧摘要。
 void ScadaProcess::publishLog(const HtOperationLog &log, qint64 step)
 {
     rtdb::ControlResult outcome = rtdb::ControlResult();
@@ -1844,6 +1931,20 @@ void ScadaProcess::publishLog(const HtOperationLog &log, qint64 step)
     outcome.requestId = log.requestId;
     rtdb::copyUtf8Field(std::string(log.OPERATIONRESULT.toUtf8().constData()), outcome.reason,
                         sizeof(outcome.reason));
+    if (!log.peerEndpoint.isEmpty()) {
+        rtdb::copyUtf8Field(std::string(log.peerEndpoint.toUtf8().constData()),
+                            outcome.peerEndpoint, sizeof(outcome.peerEndpoint));
+    }
+    if (!log.txFrame.isEmpty()) {
+        outcome.txFrameLen = rtdb::copyRawFrame(log.txFrame.constData(),
+                                                static_cast<std::size_t>(log.txFrame.size()),
+                                                outcome.txFrame, sizeof(outcome.txFrame));
+    }
+    if (!log.rxFrame.isEmpty()) {
+        outcome.rxFrameLen = rtdb::copyRawFrame(log.rxFrame.constData(),
+                                                static_cast<std::size_t>(log.rxFrame.size()),
+                                                outcome.rxFrame, sizeof(outcome.rxFrame));
+    }
     if (rtdb::RtdbMng::instance().writeControlResult(outcome) != rtdb::kOk) {
         std::fprintf(stderr, "arp_scada: control result queue is full, conclusion for %lld lost\n",
                      static_cast<long long>(log.CTRLSIGID));

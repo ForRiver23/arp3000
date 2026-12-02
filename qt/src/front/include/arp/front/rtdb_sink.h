@@ -1,6 +1,9 @@
 #ifndef ARP_FRONT_RTDB_SINK_H
 #define ARP_FRONT_RTDB_SINK_H
 
+#include <QtCore/QByteArray>
+#include <QtCore/QString>
+
 #include <cstdint>
 #include <deque>
 #include <vector>
@@ -38,10 +41,14 @@ public:
     int flushPendingSoe();
     int pendingSoeCount() const;
 
-    // 遥控结果：CTRLSIGNALID、controlStep、resultCode（取值见 scada 的 records.h）、时间、targetKind（0=RTCONTROL，1=ARPSET）。
+    // 遥控结果：CTRLSIGNALID、controlStep、resultCode（取值见 scada 的 records.h）、时间、targetKind（0=RTCONTROL，1=ARPSET），
+    // 以及可选的装置对端地址与收发原始控制帧摘要（布局 19，供 HTOPERATIONLOG 取证）。
     rtdb::WriteStatus writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
                                          std::int64_t resultCode, std::int64_t timeMs,
-                                         std::int64_t targetKind = 0);
+                                         std::int64_t targetKind = 0,
+                                         const QString& peerEndpoint = QString(),
+                                         const QByteArray& txFrame = QByteArray(),
+                                         const QByteArray& rxFrame = QByteArray());
 
     // 底层实时库句柄（供 PortChannel 回写自动遥调邮箱响应半区及查询双机任期）。
     rtdb::RtdbMng* db() const { return m_db; }

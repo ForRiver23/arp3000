@@ -3,6 +3,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QTimer>
 
+#include "arp/front/control_audit_log.h"
 #include "arp/front/front_log.h"
 #include "arp/front/rtdb_sink.h"
 #include "arp/front/serial_transport.h"
@@ -122,8 +123,14 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
       m_linkWasUp(false),
       m_pointsInvalid(false),
       m_hotGraceExtended(false),
-      m_hotGraceTimer(new QTimer(this))
+      m_hotGraceTimer(new QTimer(this)),
+      m_auditLog(nullptr),
+      m_activeNetSide(protocol::NetSideA),
+      m_activeTxFrame(),
+      m_activeRxFrame()
 {
+    connect(this, SIGNAL(trafficObserved(bool, int, QByteArray)), this,
+            SLOT(onControlTraffic(bool, int, QByteArray)));
     ControlSchedulerConfig schedCfg;
     schedCfg.ctrlBurst = m_config.ctrlBurst;
     schedCfg.pollGuardMs = m_config.pollGuardMs;
@@ -278,6 +285,83 @@ int PortChannel::netSideState(int netSide) const
     return m_driver != nullptr && m_driver->sideOpen(netSide) ? 1 : 0;
 }
 
+QString PortChannel::peerEndpointForSide(int netSide) const
+{
+    if (protocol::isSerialPortType(m_config.port.PORTTYPE)
+        || protocol::isCanPortType(m_config.port.PORTTYPE)) {
+        if (netSide == protocol::NetSideB && !m_config.deviceNameB.isEmpty()) {
+            return m_config.deviceNameB;
+        }
+        return m_config.deviceName;
+    }
+    if (!protocol::isNetworkPortType(m_config.port.PORTTYPE)) {
+        return QString();
+    }
+    const protocol::NetLink& net = m_config.port.net;
+    const bool sideB = (netSide == protocol::NetSideB);
+    const QString addr =
+        (sideB && !net.PARANETADDRB.isEmpty()) ? net.PARANETADDRB : net.PARANETADDR;
+    int port = sideB ? (m_config.binding.portB > 0 ? m_config.binding.portB : net.PARANETPORT)
+                     : (m_config.binding.portA > 0 ? m_config.binding.portA : net.PARANETPORT);
+    if (port <= 0 && m_config.kind == PortKind::Iec61850) {
+        port = 102;
+    }
+    if (addr.isEmpty()) {
+        return QString();
+    }
+    return port > 0 ? QStringLiteral("%1:%2").arg(addr).arg(port) : addr;
+}
+
+void PortChannel::setAuditLog(ControlAuditLog* log)
+{
+    m_auditLog = log;
+}
+
+void PortChannel::recordAudit(const QString& event, const ScheduledCommand& cmd, int netSide,
+                              const QByteArray& frame, int resultCode, const QString& note)
+{
+    if (m_auditLog == nullptr || !m_auditLog->isEnabled()) {
+        return;
+    }
+    ControlAuditRecord rec;
+    rec.utcMs = QDateTime::currentMSecsSinceEpoch();
+    rec.monoMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    rec.event = event;
+    rec.lane = cmd.isAuto ? QStringLiteral("A") : QStringLiteral("M");
+    rec.portId = m_config.port.PORTID;
+    rec.channelId = cmd.command.sourceChannel;
+    rec.requestId = cmd.command.requestId;
+    rec.autoReqSeq = cmd.autoReqSeq;
+    rec.targetKind = static_cast<int>(cmd.command.targetKind);
+    rec.signalId = cmd.command.CTRLSIGNALID;
+    rec.controlType = static_cast<int>(cmd.command.CONTROLTYPE);
+    rec.operType = static_cast<int>(cmd.command.OPERTYPE);
+    rec.controlStep = static_cast<int>(cmd.command.controlStep);
+    rec.value = cmd.command.SETTINGVALUE;
+    rec.originator = -1;
+    rec.resultCode = resultCode;
+    rec.peerEndpoint = peerEndpointForSide(netSide);
+    rec.sourceName = QString::fromUtf8(
+        rtdb::utf8Field(cmd.command.sourceName, sizeof(cmd.command.sourceName)).c_str());
+    rec.rawFrame = frame;
+    rec.note = note;
+    m_auditLog->record(rec);
+}
+
+void PortChannel::onControlTraffic(bool sent, int netSide, const QByteArray& bytes)
+{
+    if (!m_hasActiveControl || bytes.isEmpty()) {
+        return;
+    }
+    m_activeNetSide = netSide;
+    if (sent) {
+        m_activeTxFrame = bytes;
+        recordAudit(QStringLiteral("device_tx"), m_activeControl, netSide, bytes, -1, QString());
+    } else {
+        m_activeRxFrame = bytes;
+    }
+}
+
 void PortChannel::onLinkUp() {}
 
 void PortChannel::onLinkStateChanged(int state)
@@ -414,12 +498,15 @@ void PortChannel::reportControl(qint64 ctrlSignalId, int controlStep, int result
     reportControl(rtdb::SetpointTargetControl, ctrlSignalId, controlStep, result);
 }
 
-void PortChannel::reportControl(int targetKind, qint64 ctrlSignalId, int controlStep, int result)
+void PortChannel::reportControl(int targetKind, qint64 ctrlSignalId, int controlStep, int result,
+                                const QString& peerEndpoint, const QByteArray& txFrame,
+                                const QByteArray& rxFrame)
 {
     emit controlFinished(ctrlSignalId, controlStep, result);
     if (m_sink != nullptr) {
         m_sink->writeControlResult(ctrlSignalId, controlStep, result,
-                                   QDateTime::currentMSecsSinceEpoch(), targetKind);
+                                   QDateTime::currentMSecsSinceEpoch(), targetKind,
+                                   peerEndpoint, txFrame, rxFrame);
     }
 }
 
@@ -429,14 +516,20 @@ void PortChannel::completeActiveControl(int result)
         return;
     }
     ScheduledCommand done = m_activeControl;
+    const int activeSide = m_activeNetSide;
+    const QByteArray txFrame = m_activeTxFrame;
+    const QByteArray rxFrame = m_activeRxFrame;
     const ControlKey key(static_cast<int>(done.command.targetKind), done.command.CTRLSIGNALID);
     m_scheduler.unlockRegisterRange(key);
+    recordAudit(QStringLiteral("device_rx"), done, activeSide, rxFrame, result, QString());
 
     if (done.isAuto && done.binding.setpointSbo
         && done.command.controlStep == arp::scada::control_phase::Selected
         && result == arp::scada::control_result::Success) {
         // SBO 自动遥调选择成功后立即转入执行阶段，完成闭环后统一回写邮箱。
         m_activeControl.command.controlStep = arp::scada::control_phase::Executing;
+        m_activeTxFrame.clear();
+        m_activeRxFrame.clear();
         if (startScheduledCommand(m_activeControl)) {
             return;
         }
@@ -445,10 +538,13 @@ void PortChannel::completeActiveControl(int result)
 
     m_hasActiveControl = false;
     m_activeControl = ScheduledCommand();
+    m_activeTxFrame.clear();
+    m_activeRxFrame.clear();
 
     if (!done.isAuto) {
         reportControl(static_cast<int>(done.command.targetKind), done.command.CTRLSIGNALID,
-                      static_cast<int>(done.command.controlStep), result);
+                      static_cast<int>(done.command.controlStep), result,
+                      peerEndpointForSide(activeSide), txFrame, rxFrame);
     } else {
         const bool ok = (result == arp::scada::control_result::Success);
         m_scheduler.recordAutoSentResult(key, done.command.SETTINGVALUE, ok);
@@ -518,6 +614,9 @@ void PortChannel::pumpControlScheduler()
         }
         m_hasActiveControl = true;
         m_activeControl = next;
+        m_activeNetSide = protocol::NetSideA;
+        m_activeTxFrame.clear();
+        m_activeRxFrame.clear();
         if (!startScheduledCommand(next)) {
             completeActiveControl(arp::scada::control_result::Rejected);
             continue;

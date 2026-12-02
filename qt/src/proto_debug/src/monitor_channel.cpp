@@ -50,6 +50,9 @@ QByteArray encodeRecord(const DebugRecord& record) {
         << end.sectId << end.protocolId << end.portModelId;
     out << record.raw << record.briefParse << record.parseOk << record.iec61850
         << static_cast<qint32>(record.iec61850Item) << static_cast<qint32>(record.profile);
+    if (!record.peerEndpoint.isEmpty()) {
+        out << record.peerEndpoint;
+    }
     return bytes;
 }
 
@@ -80,8 +83,14 @@ bool decodeRecord(const QByteArray& bytes, DebugRecord* record) {
     qint32 profile = -1;
     in >> decoded.raw >> decoded.briefParse >> decoded.parseOk >> decoded.iec61850 >> item
         >> profile;
-    if (in.status() != QDataStream::Ok || !in.atEnd()) {
+    if (in.status() != QDataStream::Ok) {
         return false;
+    }
+    if (!in.atEnd()) {
+        in >> decoded.peerEndpoint;
+        if (in.status() != QDataStream::Ok || !in.atEnd()) {
+            return false;
+        }
     }
     if (!inRange(direction, 2) || !inRange(module, kModuleCount) || !inRange(category, kCatCount)
         || !inRange(item, kIec61850DebugCount) || !inRange(profile, kProfileCount)) {

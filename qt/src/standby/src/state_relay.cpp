@@ -98,7 +98,12 @@ QByteArray encodeCommand(const rtdb::CommandValue &value, qint64 relayedMs)
            << static_cast<qint64>(value.sourcePort) << static_cast<qint64>(value.sourceChannel)
            << textBytes(value.sourceName, sizeof(value.sourceName))
            << static_cast<qint64>(value.CURRENTTIMETAG) << relayedMs
-           << static_cast<qint64>(value.targetKind);
+           << static_cast<qint64>(value.targetKind)
+           << textBytes(value.peerEndpoint, sizeof(value.peerEndpoint))
+           << QByteArray(reinterpret_cast<const char *>(value.rawFrame),
+                         static_cast<int>(value.rawFrameLen <= sizeof(value.rawFrame)
+                                              ? value.rawFrameLen
+                                              : sizeof(value.rawFrame)));
     return out;
 }
 
@@ -151,8 +156,21 @@ bool decodeCommand(const QByteArray &payload, rtdb::CommandValue *out, qint64 *r
         }
         if (!in.atEnd()) {
             in >> targetKind;
-            if (in.status() != QDataStream::Ok || !in.atEnd()) {
+            if (in.status() != QDataStream::Ok) {
                 return false;
+            }
+            if (!in.atEnd()) {
+                if (!readField(in, out->peerEndpoint, sizeof(out->peerEndpoint))) {
+                    return false;
+                }
+                QByteArray rawFrame;
+                in >> rawFrame;
+                if (in.status() != QDataStream::Ok || !in.atEnd()) {
+                    return false;
+                }
+                out->rawFrameLen = rtdb::copyRawFrame(rawFrame.constData(),
+                                                      static_cast<std::size_t>(rawFrame.size()),
+                                                      out->rawFrame, sizeof(out->rawFrame));
             }
         }
     }
@@ -224,7 +242,16 @@ QByteArray encodeResult(const rtdb::ControlResult &value)
            << static_cast<qint64>(value.ticketId) << static_cast<qint64>(value.ticketItem)
            << textBytes(value.reason, sizeof(value.reason))
            << static_cast<qint64>(value.requestId)
-           << static_cast<qint64>(value.targetKind);
+           << static_cast<qint64>(value.targetKind)
+           << textBytes(value.peerEndpoint, sizeof(value.peerEndpoint))
+           << QByteArray(reinterpret_cast<const char *>(value.txFrame),
+                         static_cast<int>(value.txFrameLen <= sizeof(value.txFrame)
+                                              ? value.txFrameLen
+                                              : sizeof(value.txFrame)))
+           << QByteArray(reinterpret_cast<const char *>(value.rxFrame),
+                         static_cast<int>(value.rxFrameLen <= sizeof(value.rxFrame)
+                                              ? value.rxFrameLen
+                                              : sizeof(value.rxFrame)));
     return out;
 }
 
@@ -254,8 +281,23 @@ bool decodeResult(const QByteArray &payload, rtdb::ControlResult *out)
     }
     if (!in.atEnd()) {
         in >> targetKind;
-        if (in.status() != QDataStream::Ok || !in.atEnd()) {
+        if (in.status() != QDataStream::Ok) {
             return false;
+        }
+        if (!in.atEnd()) {
+            if (!readField(in, out->peerEndpoint, sizeof(out->peerEndpoint))) {
+                return false;
+            }
+            QByteArray tx;
+            QByteArray rx;
+            in >> tx >> rx;
+            if (in.status() != QDataStream::Ok || !in.atEnd()) {
+                return false;
+            }
+            out->txFrameLen = rtdb::copyRawFrame(tx.constData(), static_cast<std::size_t>(tx.size()),
+                                                 out->txFrame, sizeof(out->txFrame));
+            out->rxFrameLen = rtdb::copyRawFrame(rx.constData(), static_cast<std::size_t>(rx.size()),
+                                                 out->rxFrame, sizeof(out->rxFrame));
         }
     }
     out->CTRLSIGNALID = ctrlId;

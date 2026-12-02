@@ -33,6 +33,8 @@ struct CheckResult;
 
 namespace front {
 
+class ControlAuditLog;
+
 // 调度转发：IEC 60870-5-104 子站（服务端）。监听 PARANETPORT，
 // 每个主站连接一个生产子站会话（多主站各自独立）。
 // 点的号是转发表的序号 DDSEQID（PointBinding.pointId），信号号是断面的遥测、遥信号。
@@ -77,6 +79,8 @@ public:
     // 调度遥控的五防入口：checker 一般是 arp_wf 的 Gate，view 是实时库断面，都不归本类所有。
     // FrontRuntime 总会设上；没设时（单独测通道）不经五防，命令的五防结果记「未经五防」。
     void setWf(wf::Checker* checker, const wf::StateView* view);
+    // 控制类原始报文不可变审计落盘器（不归本类所有）；未设置时不写磁盘。
+    void setAuditLog(ControlAuditLog* log);
     // 调度遥控命令里的操作人：「调度：」加调度通道名（挂接端口的 PORTNAME，没有时用调度通道号）。
     QString operatorName() const;
     // 命令里的来源名称：调度通道名（同上，不带「调度：」）。
@@ -84,6 +88,9 @@ public:
 
 signals:
     void trafficObserved(bool sent, int netSide, const QByteArray& bytes);
+    // 带主站对端地址（IP:Port）的报文观察信号，供报文监视页与审计展示来源。
+    void peerTrafficObserved(bool sent, int netSide, const QByteArray& bytes,
+                             const QString& peerEndpoint);
     void linkStateChanged(int state);
 
 private slots:
@@ -176,6 +183,10 @@ private:
     const PointBinding* findSoePoint(qint64 signalId) const;
     void expireControls(qint64 now);
     void finishControl(const PendingControl& pending, bool success, qint64 now);
+    void recordDispatchAudit(const QString& event, QTcpSocket* socket,
+                             const protocol::Iec104SlaveCommand* command,
+                             const rtdb::CommandValue* value, int resultCode,
+                             const QString& note) const;
 
     PortConfig m_config;
     rtdb::RtdbMng* m_db;
@@ -213,6 +224,7 @@ private:
     QTimer m_reconnectTimer;
     qint64 m_nextPushMs;
     int m_lastLinkState;
+    ControlAuditLog* m_auditLog;
 };
 
 }  // namespace front

@@ -47,6 +47,9 @@ QList<ParsedField> basicFields(const MonitorRecord &record, const QString &portL
     if (hasPort(record.endpoint.portId)) {
         fields << field(0, ProtoPageUi::tr("端口"), portLabel);
     }
+    if (!record.peerEndpoint.isEmpty()) {
+        fields << field(0, ProtoPageUi::tr("对端地址"), record.peerEndpoint);
+    }
     fields << field(0, ProtoPageUi::tr("类别"), ProtoPageUi::categoryText(record.category));
     fields << field(0, ProtoPageUi::tr("长度"), ProtoPageUi::tr("%1 字节").arg(record.raw.size()));
     fields << field(0, ProtoPageUi::tr("双网通道"), QString());

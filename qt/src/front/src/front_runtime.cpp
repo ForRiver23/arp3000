@@ -143,7 +143,8 @@ FrontRuntime::FrontRuntime(QObject* parent)
       m_started(false),
       m_source(nullptr),
       m_reloads(0),
-      m_asyncReload(new AsyncReloadState())
+      m_asyncReload(new AsyncReloadState()),
+      m_auditLog()
 {
     m_beat->setInterval(kBeatMs);
     connect(m_beat, SIGNAL(timeout()), this, SLOT(onBeat()));
@@ -166,6 +167,16 @@ void FrontRuntime::setRedundantMode(bool enabled)
 bool FrontRuntime::redundantMode() const
 {
     return m_redundant;
+}
+
+void FrontRuntime::setAuditLogDir(const QString& directory)
+{
+    m_auditLog.setDirectory(directory);
+}
+
+QString FrontRuntime::auditLogDir() const
+{
+    return m_auditLog.directory();
 }
 
 int FrontRuntime::currentEffectiveRole() const
@@ -347,6 +358,7 @@ bool FrontRuntime::startChannel(const PortConfig& config, bool preserveHotImage)
         return false;
     }
     QString channelError;
+    channel->setAuditLog(&m_auditLog);
     m_monitor->watch(channel);
     if (!channel->start(&channelError, preserveHotImage)) {
         logError(channelError);
@@ -423,6 +435,7 @@ bool FrontRuntime::startForward(const PortConfig& config)
     Iec104ForwardChannel* forward =
         new Iec104ForwardChannel(config, &rtdb::RtdbMng::instance(), this);
     forward->setWf(m_wf->checker(), m_wf->view());
+    forward->setAuditLog(&m_auditLog);
     m_monitor->watch(forward);
     QString error;
     if (!forward->start(&error)) {

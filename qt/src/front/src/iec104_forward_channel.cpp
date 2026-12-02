@@ -1,5 +1,6 @@
 #include "arp/front/iec104_forward_channel.h"
 
+#include "arp/front/control_audit_log.h"
 #include "arp/front/dispatch_convention.h"
 #include "arp/front/front_log.h"
 #include "arp/scada/records.h"
@@ -91,7 +92,8 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
       m_connecting(0),
       m_reconnectTimer(),
       m_nextPushMs(0),
-      m_lastLinkState(protocol::LinkStateDown)
+      m_lastLinkState(protocol::LinkStateDown),
+      m_auditLog(nullptr)
 {
     m_server.setProxy(QNetworkProxy::NoProxy);
     m_scanTimer.setInterval(kScanMs);
@@ -178,6 +180,48 @@ void Iec104ForwardChannel::setWf(wf::Checker* checker, const wf::StateView* view
 {
     m_wfChecker = checker;
     m_wfView = view;
+}
+
+void Iec104ForwardChannel::setAuditLog(ControlAuditLog* log)
+{
+    m_auditLog = log;
+}
+
+void Iec104ForwardChannel::recordDispatchAudit(const QString& event, QTcpSocket* socket,
+                                               const protocol::Iec104SlaveCommand* command,
+                                               const rtdb::CommandValue* value, int resultCode,
+                                               const QString& note) const
+{
+    if (m_auditLog == nullptr || !m_auditLog->isEnabled()) {
+        return;
+    }
+    ControlAuditRecord rec;
+    rec.utcMs = QDateTime::currentMSecsSinceEpoch();
+    rec.monoMs = forwardNowMonoMs();
+    rec.event = event;
+    rec.lane = QStringLiteral("dispatch");
+    rec.portId = m_config.port.PORTID;
+    rec.channelId = m_config.hostId;
+    rec.sourceName = m_sourceName;
+    rec.resultCode = resultCode;
+    rec.note = note;
+    if (socket != nullptr) {
+        rec.peerEndpoint = formatPeerEndpoint(socket->peerAddress(), socket->peerPort());
+    }
+    if (command != nullptr) {
+        rec.originator = static_cast<int>(command->originator);
+        rec.rawFrame = command->asdu;
+    }
+    if (value != nullptr) {
+        rec.requestId = value->requestId;
+        rec.targetKind = static_cast<int>(value->targetKind);
+        rec.signalId = value->CTRLSIGNALID;
+        rec.controlType = static_cast<int>(value->CONTROLTYPE);
+        rec.operType = static_cast<int>(value->OPERTYPE);
+        rec.controlStep = static_cast<int>(value->controlStep);
+        rec.value = value->SETTINGVALUE;
+    }
+    m_auditLog->record(rec);
 }
 
 QString Iec104ForwardChannel::operatorName() const
@@ -487,6 +531,8 @@ void Iec104ForwardChannel::onNewConnection()
     while (m_server.hasPendingConnections()) {
         QTcpSocket* socket = m_server.nextPendingConnection();
         if (!peerAllowed(socket->peerAddress())) {
+            recordDispatchAudit(QStringLiteral("dispatch_reject_peer"), socket, nullptr, nullptr,
+                                scada::control_result::Rejected, QStringLiteral("不在主站白名单内"));
             logError(QStringLiteral("调度转发 %1 拒绝不在主站白名单内的连接：%2")
                          .arg(static_cast<qlonglong>(m_config.hostId))
                          .arg(socket->peerAddress().toString()));
@@ -612,7 +658,9 @@ void Iec104ForwardChannel::onSocketReadyRead()
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     const QByteArray incoming = socket->readAll();
     if (!incoming.isEmpty()) {
+        const QString peer = formatPeerEndpoint(socket->peerAddress(), socket->peerPort());
         emit trafficObserved(false, protocol::NetSideA, incoming);
+        emit peerTrafficObserved(false, protocol::NetSideA, incoming, peer);
     }
     QVector<QByteArray> frames;
     const protocol::SessionError fed =
@@ -804,6 +852,7 @@ bool Iec104ForwardChannel::writeFrames(QTcpSocket* socket, const QVector<QByteAr
     if (frames.isEmpty()) {
         return true;
     }
+    const QString peer = formatPeerEndpoint(socket->peerAddress(), socket->peerPort());
     for (int i = 0; i < frames.size(); ++i) {
         if (socket->bytesToWrite() > kMaxPendingWriteBytes) {
             logError(QStringLiteral("调度转发连接 %1 发送缓冲积压超过上限，断开连接")
@@ -815,6 +864,7 @@ bool Iec104ForwardChannel::writeFrames(QTcpSocket* socket, const QVector<QByteAr
         socket->write(frame);
         if (!frame.isEmpty()) {
             emit trafficObserved(true, protocol::NetSideA, frame);
+            emit peerTrafficObserved(true, protocol::NetSideA, frame, peer);
         }
     }
     return true;
@@ -971,13 +1021,17 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
 {
     const qint64 now = forwardNowMonoMs();
     const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
+    QTcpSocket* socket = m_links.at(index).socket;
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
     const ControlBinding* binding = findControl(static_cast<int>(command.pointId));
     if (binding == 0) {
         // 点号不认识：COT 47，命令不进队列。
+        recordDispatchAudit(QStringLiteral("dispatch_rx"), socket, &command, nullptr,
+                            scada::control_result::Rejected,
+                            QStringLiteral("未知信息体地址 %1").arg(command.pointId));
         session->rejectCommand(command, protocol::Iec104CotUnknownObjectAddress, now, &frames);
-        writeFrames(m_links.at(index).socket, frames);
+        writeFrames(socket, frames);
         return;
     }
     if (protocol::iec104HasCp56(command.typeId)) {
@@ -986,18 +1040,22 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
                                 ? qAbs(command.absoluteTime.toMSecsSinceEpoch() - nowWall)
                                 : kMaxCommandTimeSkewMs + 1;
         if (!command.hasTime || command.timeInvalid || skew > kMaxCommandTimeSkewMs) {
+            recordDispatchAudit(QStringLiteral("dispatch_rx"), socket, &command, nullptr,
+                                scada::control_result::Rejected, QStringLiteral("带时标命令时标无效或超时"));
             logError(QStringLiteral("调度带时标命令时标无效或超时（信号 %1），已拒绝")
                          .arg(static_cast<qlonglong>(binding->ctrlSignalId)));
             session->confirmCommand(command, false, now, &frames);
-            writeFrames(m_links.at(index).socket, frames);
+            writeFrames(socket, frames);
             return;
         }
     }
     rtdb::CommandValue value = rtdb::CommandValue();
     if (!commandValueOf(command, *binding, m_config.fullScaleCode, &value)) {
         // 位串命令、步调节的不允许取值、设定值超出类型范围：否定，绝不写进命令队列。
+        recordDispatchAudit(QStringLiteral("dispatch_rx"), socket, &command, nullptr,
+                            scada::control_result::Rejected, QStringLiteral("控制类型不支持或设定值越界"));
         session->confirmCommand(command, false, now, &frames);
-        writeFrames(m_links.at(index).socket, frames);
+        writeFrames(socket, frames);
         return;
     }
     // 选择、执行、撤销与直控阶段：未在本连接先经选择的执行命令（S/E=0，含设点/步调节/单双点直控）
@@ -1010,21 +1068,22 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
     } else if (!m_links.at(index).selectedControls.contains(binding->key())) {
         controlStep = scada::control_phase::Idle;
     }
+    value.CTRLSIGNALID = binding->ctrlSignalId;
+    value.targetKind = binding->targetKind;
+    value.controlStep = controlStep;
     if (controlStep != scada::control_phase::Cancel) {
         QString blockReason;
         if (!controlEnabledByYx(&blockReason)) {
+            recordDispatchAudit(QStringLiteral("dispatch_rx"), socket, &command, &value,
+                                scada::control_result::Rejected, blockReason);
             logError(QStringLiteral("调度遥控被总投入信号闭锁，回否定确认（信号 %1）：%2")
                          .arg(static_cast<qlonglong>(binding->ctrlSignalId))
                          .arg(blockReason));
             session->confirmCommand(command, false, now, &frames);
-            writeFrames(m_links.at(index).socket, frames);
+            writeFrames(socket, frames);
             return;
         }
     }
-    value.CTRLSIGNALID = binding->ctrlSignalId;
-    value.targetKind = binding->targetKind;
-    value.controlStep = controlStep;
-    QTcpSocket* socket = m_links.at(index).socket;
     if (controlStep == scada::control_phase::Cancel
         || binding->targetKind == rtdb::SetpointTargetArpSet || m_wfChecker == nullptr
         || m_wfView == nullptr) {
@@ -1066,6 +1125,8 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
     if (!result.allowed) {
+        recordDispatchAudit(QStringLiteral("dispatch_rx"), socket, &command, &value,
+                            scada::control_result::Rejected, result.message);
         logError(QStringLiteral("调度遥控不允许下发，回否定确认（信号 %1）：%2")
                      .arg(static_cast<qlonglong>(value.CTRLSIGNALID))
                      .arg(result.message));
@@ -1102,12 +1163,25 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
     filled.sourceChannel = m_config.hostId;
     rtdb::copyUtf8Field(m_sourceName.toUtf8().toStdString(), filled.sourceName,
                         sizeof(filled.sourceName));
+    // 控制全链路取证（布局 19）：写入调度主站规范化 IP:Port 与源发地址 OA，以及原始 ASDU 字节。
+    const QString peerEp = formatPeerEndpoint(socket->peerAddress(), socket->peerPort());
+    const QString peerWithOa =
+        peerEp.isEmpty() ? QStringLiteral("OA=%1").arg(command.originator)
+                         : QStringLiteral("%1 OA=%2").arg(peerEp).arg(command.originator);
+    rtdb::copyUtf8Field(peerWithOa.toUtf8().toStdString(), filled.peerEndpoint,
+                        sizeof(filled.peerEndpoint));
+    filled.rawFrameLen = rtdb::copyRawFrame(command.asdu.constData(),
+                                            static_cast<std::size_t>(command.asdu.size()),
+                                            filled.rawFrame, sizeof(filled.rawFrame));
     filled.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
     if (m_db->writeCommand(filled) != rtdb::kOk) {
+        recordDispatchAudit(QStringLiteral("dispatch_rx"), socket, &command, &filled,
+                            scada::control_result::Rejected, QStringLiteral("实时库命令队列满"));
         session->confirmCommand(command, false, now, &frames);
         writeFrames(socket, frames);
         return;
     }
+    recordDispatchAudit(QStringLiteral("dispatch_rx"), socket, &command, &filled, -1, QString());
     const int controlStep = static_cast<int>(filled.controlStep);
     // 延后回送 ACTCON：等待 scada 完成远方/就地与状态机校验及装置确认后，在 finishControl 里按真实结论回送
     // ACTCON+ / ACTTERM+ 或 ACTCON-，绝不在入队瞬间抢回肯定 ACTCON+。
@@ -1412,6 +1486,29 @@ void Iec104ForwardChannel::finishControl(const PendingControl& pending, bool suc
             // scada 拒绝、装置拒绝或超时：仅回否定 ACTCON-，不发误导性的 ACTCON+。
             session->confirmCommand(pending.command, false, now, &frames);
         }
+    }
+    if (m_auditLog != nullptr && m_auditLog->isEnabled()) {
+        ControlAuditRecord rec;
+        rec.utcMs = QDateTime::currentMSecsSinceEpoch();
+        rec.monoMs = now;
+        rec.event = QStringLiteral("dispatch_ack");
+        rec.lane = QStringLiteral("dispatch");
+        rec.portId = m_config.port.PORTID;
+        rec.channelId = m_config.hostId;
+        rec.requestId = pending.requestId;
+        rec.targetKind = pending.targetKind;
+        rec.signalId = pending.ctrlSignalId;
+        rec.controlStep = pending.controlStep;
+        rec.originator = static_cast<int>(pending.command.originator);
+        rec.resultCode =
+            success ? scada::control_result::Success : scada::control_result::Rejected;
+        rec.peerEndpoint =
+            formatPeerEndpoint(pending.socket->peerAddress(), pending.socket->peerPort());
+        rec.sourceName = m_sourceName;
+        if (!frames.isEmpty()) {
+            rec.rawFrame = frames.first();
+        }
+        m_auditLog->record(rec);
     }
     writeFrames(pending.socket, frames);
 }

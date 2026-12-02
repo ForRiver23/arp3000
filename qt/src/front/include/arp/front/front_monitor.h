@@ -44,7 +44,8 @@ public:
 private:
     void publish(const PortChannel* channel, bool sent, int netSide, const QByteArray& bytes);
     void publishBytes(const PortConfig& config, int card1State, int card2State, bool sent,
-                      int netSide, const QByteArray& bytes);
+                      int netSide, const QByteArray& bytes,
+                      const QString& peerEndpoint = QString());
     void noteLinkState(qint64 portId, int linkState);
     void publishPortChanges();
 

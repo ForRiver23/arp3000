@@ -13,7 +13,7 @@ endif()
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-find_package(Qt5 REQUIRED COMPONENTS Widgets Core PrintSupport)
+find_package(Qt5 REQUIRED COMPONENTS Widgets Core PrintSupport Network)
 
 # 五防的客户端一侧：遥控确认对话框、操作票窗口、遥控通道（docs/ui/wf-client.md）。arp_wf 在顶层排在
 # client 之后，这里按目标名链接，生成时才解析。
@@ -45,8 +45,8 @@ set_target_properties(arp_client_wf PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-# 票面打印（ticket_print_dialog）用 Qt5::PrintSupport，顶层 find_package 已带上。
-target_link_libraries(arp_client_wf PUBLIC arp_wf arp_ui arp_rtdb Qt5::Widgets Qt5::PrintSupport Qt5::Core)
+# 票面打印（ticket_print_dialog）用 Qt5::PrintSupport，取工作站本机 IP（control_channel）用 Qt5::Network。
+target_link_libraries(arp_client_wf PUBLIC arp_wf arp_ui arp_rtdb Qt5::Widgets Qt5::PrintSupport Qt5::Network Qt5::Core)
 
 add_executable(arp_client
     src/main.cpp

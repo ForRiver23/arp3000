@@ -137,6 +137,24 @@ bool signBansOper(qint64 banType, qint64 operType)
     return true;
 }
 
+const int kMaxOperTextBytes = 300;
+
+QString truncateUtf8Bytes(const QString& text, int maxBytes)
+{
+    if (maxBytes <= 0 || text.isEmpty()) {
+        return QString();
+    }
+    const QByteArray utf8 = text.toUtf8();
+    if (utf8.size() <= maxBytes) {
+        return text;
+    }
+    int cut = maxBytes;
+    while (cut > 0 && (static_cast<unsigned char>(utf8.at(cut)) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    return QString::fromUtf8(utf8.constData(), cut);
+}
+
 void appendNoteText(QString* target, const QString& extra)
 {
     if (extra.isEmpty()) {
@@ -156,6 +174,7 @@ HtOperationLog withNote(HtOperationLog log, const QString& note)
         log.OPERATIONMSG = log.OPERATIONMSG.isEmpty()
             ? note
             : note + ScadaRuntime::tr("；") + log.OPERATIONMSG;
+        log.OPERATIONMSG = truncateUtf8Bytes(log.OPERATIONMSG, kMaxOperTextBytes);
     }
     return log;
 }
@@ -177,20 +196,34 @@ qint64 normalizedSource(qint64 source)
 }
 
 // 发令来源，写 HTOPERATIONLOG.ORIGSTATION：调度来的写「调度：通道名」（没有名字时「调度通道 N」），
-// 本站人机、操作票后面括注发令的工作站名（有的话）。
-QString origStationOf(qint64 source, qint64 channel, const QString& name)
+// 本站人机、操作票、自动控制后面括注发令的工作站/模块名；当 peerEndpoint 非空时附加网络地址/OA，
+// 保持不超过表列 VARCHAR2(300) 上限。peerEndpoint 为空时保持与既有格式完全一致。
+QString origStationOf(qint64 source, qint64 channel, const QString& name,
+                      const QString& peerEndpoint = QString())
 {
+    QString text;
     if (source == command_source::Dispatch) {
-        return name.isEmpty() ? ScadaRuntime::tr("调度通道 %1").arg(channel)
+        text = name.isEmpty() ? ScadaRuntime::tr("调度通道 %1").arg(channel)
                               : ScadaRuntime::tr("调度：%1").arg(name);
+        if (!peerEndpoint.isEmpty()) {
+            text += QStringLiteral(" [") + peerEndpoint + QLatin1Char(']');
+        }
+        return truncateUtf8Bytes(text, kMaxOperTextBytes);
     }
+    QString kind;
     if (source == command_source::Auto) {
-        const QString kind = ctrlText("自动控制");
-        return name.isEmpty() ? kind : ScadaRuntime::tr("%1（%2）").arg(kind, name);
+        kind = ctrlText("自动控制");
+    } else {
+        kind = source == command_source::Ticket ? ctrlText("操作票") : ctrlText("本站人机");
     }
-    const QString kind =
-        source == command_source::Ticket ? ctrlText("操作票") : ctrlText("本站人机");
-    return name.isEmpty() ? kind : ScadaRuntime::tr("%1（%2）").arg(kind, name);
+    if (peerEndpoint.isEmpty()) {
+        text = name.isEmpty() ? kind : ScadaRuntime::tr("%1（%2）").arg(kind, name);
+    } else if (name.isEmpty()) {
+        text = ScadaRuntime::tr("%1（%2）").arg(kind, peerEndpoint);
+    } else {
+        text = ScadaRuntime::tr("%1（%2 %3）").arg(kind, name, peerEndpoint);
+    }
+    return truncateUtf8Bytes(text, kMaxOperTextBytes);
 }
 
 struct TargetKey {
@@ -290,6 +323,7 @@ public:
         qint64 source = command_source::LocalHmi;
         qint64 sourceChannel = 0;
         QString sourceName;
+        QString peerEndpoint;
     };
 
     explicit Private(ScadaRuntime* owner);
@@ -1510,8 +1544,9 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
     log.LOCALID = ++operSeq;
     log.CTRLSIGID = command.CTRLSIGNALID;
     log.targetKind = command.targetKind;
-    log.ORIGSTATION =
-        origStationOf(normalizedSource(command.source), command.sourceChannel, command.sourceName);
+    log.ORIGSTATION = origStationOf(normalizedSource(command.source), command.sourceChannel,
+                                    command.sourceName, command.peerEndpoint);
+    log.peerEndpoint = command.peerEndpoint;
     log.OPERTYPE = command.OPERTYPE;
     if (row) {
         log.CTRLSIGNAME = row->CTRLSIGNALNAME;
@@ -1530,6 +1565,15 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
     log.OPERATORNAME = command.OPERATORNAME;
     log.SUPERVISORNAME = command.SUPERVISORNAME;
     log.OPERATIONMSG = ticketText(command.ticketId, command.ticketItem);
+    if (!command.rawFrame.isEmpty()) {
+        const QString hex = QString::fromLatin1(command.rawFrame.toHex().toUpper());
+        const QString frameTrace = command.requestId != 0
+            ? QStringLiteral("req=%1 RX=%2").arg(command.requestId).arg(hex)
+            : QStringLiteral("RX=%1").arg(hex);
+        appendNoteText(&log.OPERATIONMSG, frameTrace);
+        log.OPERATIONMSG = truncateUtf8Bytes(log.OPERATIONMSG, kMaxOperTextBytes);
+        log.rxFrame = command.rawFrame;
+    }
     log.OPERATIONRESULT = result;
     log.ticketId = command.ticketId;
     log.ticketItem = command.ticketItem;
@@ -1546,6 +1590,7 @@ HtOperationLog ScadaRuntime::Private::rejectOper(const RtControl& row, const Con
         log.OPERATIONMSG = log.OPERATIONMSG.isEmpty()
             ? detail
             : detail + ScadaRuntime::tr("；") + log.OPERATIONMSG;
+        log.OPERATIONMSG = truncateUtf8Bytes(log.OPERATIONMSG, kMaxOperTextBytes);
     }
     return log;
 }
@@ -1559,7 +1604,9 @@ HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bo
     log.CTRLSIGID = session.CTRLSIGNALID;
     log.targetKind = session.targetKind;
     log.CTRLSIGNAME = session.CTRLSIGNAME;
-    log.ORIGSTATION = origStationOf(session.source, session.sourceChannel, session.sourceName);
+    log.ORIGSTATION = origStationOf(session.source, session.sourceChannel, session.sourceName,
+                                    session.peerEndpoint);
+    log.peerEndpoint = session.peerEndpoint;
     log.CTRLTYPE = session.CTRLTYPE;
     log.OPERTYPE = session.OPERTYPE;
     log.OPERVALUE = session.OPERVALUE;
@@ -1636,6 +1683,7 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     session.source = normalizedSource(command.source);
     session.sourceChannel = command.sourceChannel;
     session.sourceName = command.sourceName;
+    session.peerEndpoint = command.peerEndpoint;
     sessions.insert(key, session);
     if (!isArpSet) {
         auto ctrlIt = controlRows.find(command.CTRLSIGNALID);
@@ -1692,6 +1740,9 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
     sessionIt.value().ticketId = command.ticketId;
     sessionIt.value().ticketItem = command.ticketItem;
     sessionIt.value().requestId = command.requestId;
+    if (!command.peerEndpoint.isEmpty()) {
+        sessionIt.value().peerEndpoint = command.peerEndpoint;
+    }
     if (command.hasOperValue) {
         if (!isArpSet) {
             auto ctrlIt = controlRows.find(command.CTRLSIGNALID);
@@ -1748,6 +1799,7 @@ HtOperationLog ScadaRuntime::Private::directExecute(const ControlCommand& comman
     session.source = normalizedSource(command.source);
     session.sourceChannel = command.sourceChannel;
     session.sourceName = command.sourceName;
+    session.peerEndpoint = command.peerEndpoint;
     sessions.insert(key, session);
     if (!isArpSet) {
         auto ctrlIt = controlRows.find(command.CTRLSIGNALID);
@@ -1831,6 +1883,7 @@ bool ScadaRuntime::Private::controlSession(qint64 targetKind, qint64 id,
     out->source = session.source;
     out->sourceChannel = session.sourceChannel;
     out->sourceName = session.sourceName;
+    out->peerEndpoint = session.peerEndpoint;
     out->OPERATORNAME = session.OPERATORNAME;
     out->SUPERVISORNAME = session.SUPERVISORNAME;
     out->ticketId = session.ticketId;

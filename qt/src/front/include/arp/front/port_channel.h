@@ -23,6 +23,7 @@ struct YxFieldWrite;
 namespace front {
 
 class ByteTransport;
+class ControlAuditLog;
 class RtdbSink;
 class SessionDriver;
 
@@ -159,6 +160,10 @@ public:
     int rebuildCount() const;
     // 网侧 A 或 B 的通断：-1 本端口没有这一侧，0 断开，1 连上。
     int netSideState(int netSide) const;
+    // 指定网侧的对端地址（网口为 ip:port，串口/CAN 为设备名），供控制取证与报文监视附注。
+    QString peerEndpointForSide(int netSide) const;
+    // 挂接控制原始报文不可变审计落盘器（不归本类所有）；未设置时不写磁盘。
+    void setAuditLog(ControlAuditLog* log);
 
     // 测试用：替换 A、B 两侧的传输（如内存传输），必须在 start 之前调用。
     void setTransports(ByteTransport* sideA, ByteTransport* sideB);
@@ -221,7 +226,10 @@ protected:
     const PointBinding* findPoint(int deviceAddress, protocol::PointRole role, int pointId) const;
     QString name() const;
     void reportControl(qint64 ctrlSignalId, int controlStep, int result);
-    void reportControl(int targetKind, qint64 ctrlSignalId, int controlStep, int result);
+    void reportControl(int targetKind, qint64 ctrlSignalId, int controlStep, int result,
+                       const QString& peerEndpoint = QString(),
+                       const QByteArray& txFrame = QByteArray(),
+                       const QByteArray& rxFrame = QByteArray());
     // 子类完成当前调度中的控制/遥调时调用：自动路由至 Lane M（controlFinished + kQueueControlResult）
     // 或 Lane A（仅写自动遥调邮箱响应半区），并驱动下一条排队命令出队。
     void completeActiveControl(int result);
@@ -279,12 +287,15 @@ private slots:
     void rebuildSession();
     void onHotGraceTimeout();
     void pumpControlScheduler();
+    void onControlTraffic(bool sent, int netSide, const QByteArray& bytes);
 
 private:
     bool createTransports(QString* error);
     void connectDriver();
     void scheduleRebuild();
     void writeAutoAck(const AutoAckNotice& notice);
+    void recordAudit(const QString& event, const ScheduledCommand& cmd, int netSide,
+                     const QByteArray& frame, int resultCode, const QString& note);
     quint32 activeRoleEpoch() const;
     // 端口下的遥测、遥信、遥脉点全部置无效（值保持），why 写进日志。已经置过、还没恢复的不重复写。
     void invalidatePoints(const QString& why);
@@ -334,6 +345,10 @@ private:
     // 正在读失败、已单独置了无效的点（按角色和点号的键）。
     QHash<qint64, int> m_failedPoints;
     QHash<qint64, LogThrottle> m_logThrottle;
+    ControlAuditLog* m_auditLog;
+    int m_activeNetSide;
+    QByteArray m_activeTxFrame;
+    QByteArray m_activeRxFrame;
 };
 
 }  // namespace front

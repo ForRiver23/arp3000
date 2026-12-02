@@ -68,6 +68,8 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
     cli.addOption("db", true, "arp_db 配置文件。给出时端口配置从数据库装载。");
     cli.addOption("run-for-ms", true, "运行这么多毫秒后退出，0 为一直运行。缺省 0。");
     cli.addOption("redundant", false, "双机冗余模式：角色未定或租约过期时保持备机待命，不连外设与调度。");
+    cli.addOption("audit-log-dir", true,
+                  "控制原始报文审计落盘目录（按日写 JSONL）。未指定时若设了环境变量 ARP_LOG_DIR 则使用该目录。");
 
     int exitCode = arp::core::kExitOk;
     if (cli.parse(args, &exitCode) == arp::core::CliAction::Exit) {
@@ -103,6 +105,12 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
     arp::front::FrontRuntime runtime;
     if (cli.has("redundant")) {
         runtime.setRedundantMode(true);
+    }
+    const QString auditDir = cli.has("audit-log-dir")
+                                 ? QString::fromStdString(cli.value("audit-log-dir"))
+                                 : qEnvironmentVariable("ARP_LOG_DIR");
+    if (!auditDir.isEmpty()) {
+        runtime.setAuditLogDir(auditDir);
     }
     QString error;
     if (!runtime.start(instance, source, &error)) {

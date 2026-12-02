@@ -1,6 +1,7 @@
 #ifndef ARP_SCADA_RECORDS_H
 #define ARP_SCADA_RECORDS_H
 
+#include <QByteArray>
 #include <QString>
 #include <QVector>
 #include <QtGlobal>
@@ -555,6 +556,9 @@ struct ControlCommand {
     qint64 source = command_source::Unknown;
     qint64 sourceChannel = 0;
     QString sourceName;
+    // 发令端网络端点/源发地址（如调度 "ip:port OA=n"、工作站 IP）与入站原始控制帧摘要（实时库布局 19）。
+    QString peerEndpoint;
+    QByteArray rawFrame;
 };
 
 // 一个遥控点当前会话（选择到执行结束）的请求信息：给前置回执的结论、装置拒绝选择的记录用。
@@ -567,6 +571,7 @@ struct ControlSessionInfo {
     qint64 source = 0;
     qint64 sourceChannel = 0;
     QString sourceName;
+    QString peerEndpoint;
     QString OPERATORNAME;
     QString SUPERVISORNAME;
     qint64 ticketId = 0;
@@ -656,6 +661,9 @@ struct HtOperationLog {
     qint64 ticketItem = 0;
     qint64 requestId = 0;
     bool timedOut = false;
+    QString peerEndpoint;
+    QByteArray txFrame;
+    QByteArray rxFrame;
 };
 
 struct DigitalUpdateResult {

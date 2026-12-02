@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -340,6 +341,11 @@ struct CommandValue {
     std::int64_t CURRENTTIMETAG;
     // 布局 18：目标表种类 SetpointTargetKind（0=RTCONTROL，1=ARPSET），默认 0 兼容既有代码。
     std::int64_t targetKind;
+    // 布局 19：全链路控制溯源（对端 IP:Port 及 OA；入站原始控制帧字节，最多 64 字节）。
+    char peerEndpoint[64];
+    std::uint16_t rawFrameLen;
+    std::uint8_t rawFrame[64];
+    std::uint8_t rawFrameReserved[6];
 };
 
 // ControlResult::source 的取值：结果队列里有两种记录。
@@ -371,6 +377,13 @@ struct ControlResult {
     std::int64_t requestId;
     // 布局 18：目标表种类 SetpointTargetKind（0=RTCONTROL，1=ARPSET），默认 0 兼容既有代码。
     std::int64_t targetKind;
+    // 布局 19：目标装置/对端地址及前置下发/装置回执的原始报文（各最多 64 字节）。
+    char peerEndpoint[64];
+    std::uint16_t txFrameLen;
+    std::uint16_t rxFrameLen;
+    std::uint32_t frameReserved;
+    std::uint8_t txFrame[64];
+    std::uint8_t rxFrame[64];
 };
 
 // 变位确认。人机写入，scada 消费：清除遥信断面上的未确认标志，并把对应 HTCOSLOG 行的
@@ -424,6 +437,22 @@ ARP_RTDB_EXPORT std::int64_t newRequestId();
 // utf8Field：读出字段里的文本，到第一个 0 为止，没有 0 时取满 size 字节。
 ARP_RTDB_EXPORT void copyUtf8Field(const std::string &utf8, char *field, std::size_t size);
 ARP_RTDB_EXPORT std::string utf8Field(const char *field, std::size_t size);
+
+// 把原始报文切片（最多 dstSize 字节）拷入定长缓冲区并返回实际拷贝字节数；空输入清空并返回 0。
+inline std::uint16_t copyRawFrame(const void *src, std::size_t srcLen, std::uint8_t *dst,
+                                  std::size_t dstSize)
+{
+    if (dst == nullptr || dstSize == 0) {
+        return 0;
+    }
+    std::memset(dst, 0, dstSize);
+    if (src == nullptr || srcLen == 0) {
+        return 0;
+    }
+    const std::size_t n = srcLen < dstSize ? srcLen : dstSize;
+    std::memcpy(dst, src, n);
+    return static_cast<std::uint16_t>(n);
+}
 
 // 整个进程共用 instance() 持有的那一个库句柄。
 class ARP_RTDB_EXPORT RtdbMng {
