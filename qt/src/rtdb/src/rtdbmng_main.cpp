@@ -13,7 +13,9 @@
 #include "arp/rtdb/capacity_plan.h"
 #include "arp/rtdb/rtdb_mng.h"
 
+#include "arp/core/binary_codec.h"
 #include "arp/core/build_info.h"
+#include "arp/core/sealed_blob.h"
 #include "arp/core/service_plugin_api.h"
 #include "arp/core/stop_signal.h"
 #include "arp/core/text.h"
@@ -23,11 +25,8 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
-#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QRandomGenerator>
 #include <QStringList>
 #include <QThread>
@@ -232,7 +231,8 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
     return true;
 }
 
-// 前置分离部署模式：直接从 .arpfep（8 字节魔数 ARPFEP1\0 + 32 字节 SHA-256 + zlib JSON）读取容量与初始版本，零数据库依赖。
+// 前置分离部署模式：从受保护二进制配置包 .arpfep（ARPFEP2\0 加密认证封装 + 内部 ARPB 二进制前缀）
+// 验签、解密并读取容量与初始配置版本，零数据库依赖、不接受明文 JSON/INI。
 bool readBundleCapacity(const QString &bundlePath, arp::rtdb::Capacity *capacityOut,
                         qint64 *dbVersionOut, QString *error)
 {
@@ -242,58 +242,72 @@ bool readBundleCapacity(const QString &bundlePath, arp::rtdb::Capacity *capacity
         return false;
     }
     const QByteArray raw = file.readAll();
-    QByteArray jsonBytes;
-    const char kMagic[8] = {'A', 'R', 'P', 'F', 'E', 'P', '1', '\0'};
-    if (raw.size() >= 40 && std::memcmp(raw.constData(), kMagic, 8) == 0) {
-        const QByteArray expectedSha = raw.mid(8, 32);
-        jsonBytes = qUncompress(raw.mid(40));
-        if (jsonBytes.isEmpty()) {
-            *error = QStringLiteral("fep bundle decompression failed");
-            return false;
-        }
-        if (QCryptographicHash::hash(jsonBytes, QCryptographicHash::Sha256) != expectedSha) {
-            *error = QStringLiteral("fep bundle SHA-256 mismatch");
-            return false;
-        }
-    } else if (raw.trimmed().startsWith('{')) {
-        jsonBytes = raw;
-    } else {
-        *error = QStringLiteral("invalid fep bundle magic");
+    const char kBundleMagicBytes[8] = {'A', 'R', 'P', 'F', 'E', 'P', '2', '\0'};
+    const QByteArray magic(kBundleMagicBytes, 8);
+
+    QByteArray secret = qgetenv("ARP_FEP_KEY");
+    if (secret.isEmpty()) {
+        secret = qgetenv("ARP_NETBUS_SECRET");
+    }
+    const QString reqFlag =
+        QString::fromUtf8(qgetenv("ARP_FEP_REQUIRE_KEY")).trimmed().toLower();
+    const bool requireSiteKey = (reqFlag == QLatin1String("1") || reqFlag == QLatin1String("true")
+                                 || reqFlag == QLatin1String("yes")
+                                 || reqFlag == QLatin1String("on"));
+
+    QByteArray plain;
+    if (!arp::core::unsealBlob(magic, raw, secret, requireSiteKey, &plain, nullptr, error)) {
         return false;
     }
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
-    if (!doc.isObject()) {
-        *error = QStringLiteral("invalid fep bundle JSON");
+
+    arp::core::BinaryReader r(plain);
+    quint32 innerMagic = 0;
+    quint16 schemaVer = 0;
+    quint16 sectionFlags = 0;
+    r.readU32(&innerMagic);
+    r.readU16(&schemaVer);
+    r.readU16(&sectionFlags);
+    if (!r.ok() || innerMagic != 0x41525042u) {
+        *error = QStringLiteral("invalid fep bundle binary header");
         return false;
     }
-    const QJsonObject root = doc.object();
-    const QJsonObject cap = root.value(QStringLiteral("capacity")).toObject();
-    if (cap.isEmpty()) {
-        *error = QStringLiteral("fep bundle missing capacity section");
+    if (schemaVer != 2u) {
+        *error = QStringLiteral("unsupported fep bundle schema version: %1").arg(schemaVer);
         return false;
     }
+    if ((sectionFlags & static_cast<quint16>(~0x0001u)) != 0u) {
+        *error = QStringLiteral("invalid fep bundle section flags");
+        return false;
+    }
+
     arp::rtdb::Capacity c = arp::rtdb::defaultPointLimits();
-    c.analogPoints = cap.value(QStringLiteral("analogPoints")).toInt(c.analogPoints);
-    c.digitalPoints = cap.value(QStringLiteral("digitalPoints")).toInt(c.digitalPoints);
-    c.powerPoints = cap.value(QStringLiteral("powerPoints")).toInt(c.powerPoints);
-    c.autoSetpointSlots = cap.value(QStringLiteral("autoSetpointSlots")).toInt(c.autoSetpointSlots);
-    arp::rtdb::setQueueDepths(&c);
-    c.ycQueue = cap.value(QStringLiteral("ycQueue")).toInt(c.ycQueue);
-    c.yxQueue = cap.value(QStringLiteral("yxQueue")).toInt(c.yxQueue);
-    c.soeQueue = cap.value(QStringLiteral("soeQueue")).toInt(c.soeQueue);
-    c.commandQueue = cap.value(QStringLiteral("commandQueue")).toInt(c.commandQueue);
-    c.controlResultQueue = cap.value(QStringLiteral("controlResultQueue")).toInt(c.controlResultQueue);
-    c.controlDownQueue = cap.value(QStringLiteral("controlDownQueue")).toInt(c.controlDownQueue);
-    c.ackQueue = cap.value(QStringLiteral("ackQueue")).toInt(c.ackQueue);
-    c.ymQueue = cap.value(QStringLiteral("ymQueue")).toInt(c.ymQueue);
-    c.manualQueue = cap.value(QStringLiteral("manualQueue")).toInt(c.manualQueue);
-    c.virtualDownQueue = cap.value(QStringLiteral("virtualDownQueue")).toInt(c.virtualDownQueue);
+    r.readI32(&c.analogPoints);
+    r.readI32(&c.digitalPoints);
+    r.readI32(&c.powerPoints);
+    r.readI32(&c.ycQueue);
+    r.readI32(&c.yxQueue);
+    r.readI32(&c.soeQueue);
+    r.readI32(&c.commandQueue);
+    r.readI32(&c.controlResultQueue);
+    r.readI32(&c.controlDownQueue);
+    r.readI32(&c.ackQueue);
+    r.readI32(&c.ymQueue);
+    r.readI32(&c.manualQueue);
+    r.readI32(&c.autoSetpointSlots);
+    r.readI32(&c.virtualDownQueue);
+
+    qint64 nodeAliaId = 0;
+    qint64 dbConfigVersion = 0;
+    r.readI64(&nodeAliaId);
+    r.readI64(&dbConfigVersion);
+    if (!r.ok()) {
+        *error = QStringLiteral("truncated fep bundle capacity/meta header");
+        return false;
+    }
+
     *capacityOut = c;
-    const QJsonObject meta = root.value(QStringLiteral("meta")).toObject();
-    const QJsonValue verVal = meta.value(QStringLiteral("dbConfigVersion"));
     if (dbVersionOut != nullptr) {
-        *dbVersionOut = verVal.isString() ? verVal.toString().toLongLong()
-                                          : static_cast<qint64>(verVal.toDouble(0.0));
+        *dbVersionOut = dbConfigVersion;
     }
     return true;
 }

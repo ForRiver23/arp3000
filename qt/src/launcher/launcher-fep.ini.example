@@ -29,7 +29,10 @@ ready_ms=3000
 
 ; 前置双网桥接：维持到中心服务器（主/备）A/B 双网长连接，承载四遥上送、遥控/自动遥调下行与显式配置包下发/回滚。
 ; 现场请将 <主中心A网IP> / <备中心A网IP> 与 B 网地址替换为实际中心汇聚服务地址；
-; 若启用链路认证，请在运行环境中设置共享密钥环境变量 ARP_NETBUS_SECRET。
+; 生产环境安全加固（口令/密钥只通过运行环境变量提供，不写入本文件）：
+;   - ARP_NETBUS_SECRET：中心与前置双网帧 HMAC-SHA256 认证密钥（未单独设 ARP_FEP_KEY 时同步保护 .arpfep）；
+;   - ARP_FEP_KEY：专用 .arpfep 二进制配置包 ChaCha20+HMAC-SHA256 站内加密与防篡改密钥；
+;   - ARP_FEP_REQUIRE_KEY=1：强制拒绝未带站内密钥签名的配置包（防止降级替换）。
 [arp_fep_link]
 module=arp_mod_fep_link
 args=--instance fep --bundle-dir conf/fep --hub-a <主中心A网IP>:29100 --hub-b <主中心B网IP>:29101

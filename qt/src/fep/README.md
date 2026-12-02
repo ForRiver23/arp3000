@@ -1,11 +1,11 @@
 # fep（分离式前置机框架）
 
-`arp::fep` 实现中心服务器与独立前置机之间的分离部署、双网 A/B 实时数据与控制桥接、压缩配置包（`.arpfep`）显式下发/回滚，以及前置机无数据库本地轻量实时监视界面。
+`arp::fep` 实现中心服务器与独立前置机之间的分离部署、双网 A/B 实时数据与控制桥接、防篡改加密二进制配置包（`.arpfep`）显式下发/回滚，以及前置机无数据库本地轻量实时监视界面。
 
 ## 对应数据库表（中心打包侧只读，前置机零数据库）
 
 - `RTNODEINFO`：读取节点清单（`NODEID`、`NODEALIAID`、`NODENAME`、`NODEIP1`/`NODEIP2`、`BDOUBLENET`、`ABFLAG`）。
-- `CFGSECTION`、`CFGCOMMPORT`、`RTUNITINFO`、`CFGUNITMODEL`、`CFGHOST`、`CFGDIAODUSIG`、`RTANALOG`、`RTDIGITAL`、`RTPOWER`、`RTCONTROL`、`ARPSET`、`CFGMODIFYINDEXLOG`、`PROTOCOLS`、`CFGSITE`、`CFGBAY`、`STDVALUNIT`：由中心侧 `FepBundle::exportFromDatabase` 按 `NODEALIAID` 过滤打包为 `.arpfep`（8B `"ARPFEP1\0"` + 32B SHA-256 + zlib 压缩 UTF-8 JSON），前置机上无 SQLite、无关系数据库驱动。
+- `CFGSECTION`、`CFGCOMMPORT`、`RTUNITINFO`、`CFGUNITMODEL`、`CFGHOST`、`CFGDIAODUSIG`、`RTANALOG`、`RTDIGITAL`、`RTPOWER`、`RTCONTROL`、`ARPSET`、`CFGMODIFYINDEXLOG`、`PROTOCOLS`、`CFGSITE`、`CFGBAY`、`STDVALUNIT`：由中心侧 `FepBundle::exportFromDatabase` 按 `NODEALIAID` 过滤打包为受保护二进制文件 `.arpfep`（`ARPFEP2\0` + 随机盐/Nonce + HKDF-SHA256 + RFC 8439 ChaCha20 加密压缩二进制载荷 + Encrypt-then-MAC HMAC-SHA256，彻底无 JSON/INI 明文，支持 `ARP_FEP_KEY`/`ARP_NETBUS_SECRET` 与 `ARP_FEP_REQUIRE_KEY=1` 防降级策略），前置机上无 SQLite、无关系数据库驱动。
 
 ## 目标清单
 

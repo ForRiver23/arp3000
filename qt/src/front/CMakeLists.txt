@@ -132,6 +132,7 @@ target_include_directories(arp_front_io
 target_link_libraries(arp_front_io
     PUBLIC
         arp_front_transport
+        arp_core_runtime
         arp_wf
         arp_operate_modify
         arp_protocol

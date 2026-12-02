@@ -66,6 +66,7 @@ QJsonObject bundleSummaryJson(const arp::front::FepBundle& b)
     o.insert(QStringLiteral("publisher"), b.meta.publisher);
     o.insert(QStringLiteral("note"), b.meta.note);
     o.insert(QStringLiteral("sha256"), b.meta.sha256);
+    o.insert(QStringLiteral("siteKeyProtected"), b.meta.siteKeyProtected);
     o.insert(QStringLiteral("portCount"), b.ports.size());
     o.insert(QStringLiteral("forwardCount"), b.forwards.size());
     o.insert(QStringLiteral("catalogAnalogs"), b.catalog.analogs.size());
@@ -94,8 +95,8 @@ int main(int argc, char* argv[])
 
     arp::core::Cli cli(kProgramName, "用法：arp_fep_deploy <动作> [选项]");
     cli.addOption("list-nodes", false, "列出配置库 RTNODEINFO 中的节点。");
-    cli.addOption("export", false, "从配置库按 --node-alia 导出压缩配置包（.arpfep）。");
-    cli.addOption("inspect", false, "校验并查看 .arpfep 配置包摘要与 SHA-256。");
+    cli.addOption("export", false, "从配置库按 --node-alia 导出加密二进制配置包（.arpfep）。");
+    cli.addOption("inspect", false, "验签解密并查看 .arpfep 二进制配置包摘要与保护模式。");
     cli.addOption("status", false, "查询中心汇聚服务（arp_mod_fep_hub）当前在线前置节点状态。");
     cli.addOption("push", false, "显式人工下发配置包到指定在线前置节点并触发热重载。");
     cli.addOption("rollback", false, "向指定在线前置节点下发回滚指令（切回 previous.arpfep）。");
@@ -243,12 +244,16 @@ int main(int argc, char* argv[])
         } else {
             printUtf8(stdout,
                       QStringLiteral("配置包校验通过：%1\n"
-                                     "  bundleId=%2\n"
-                                     "  节点=%3 (%4)\n"
-                                     "  配置库版本=%5  发布时间=%6  发布人=%7\n"
-                                     "  采集口=%8  调度转发=%9  遥测=%10  遥信=%11  遥脉=%12  遥控目标=%13\n"
-                                     "  SHA256=%14\n")
+                                     "  bundleId=%2  格式=二进制v%3  保护=%4\n"
+                                     "  节点=%5 (%6)\n"
+                                     "  配置库版本=%7  发布时间=%8  发布人=%9\n"
+                                     "  采集口=%10  调度转发=%11  遥测=%12  遥信=%13  遥脉=%14  遥控目标=%15\n"
+                                     "  SHA256=%16\n")
                           .arg(bundlePath, bundle.meta.bundleId)
+                          .arg(bundle.meta.formatVersion)
+                          .arg(bundle.meta.siteKeyProtected
+                                   ? QStringLiteral("站内密钥(ChaCha20+HMAC-SHA256)")
+                                   : QStringLiteral("内置封装(ChaCha20+HMAC-SHA256)"))
                           .arg(bundle.meta.nodeAliaId)
                           .arg(bundle.meta.nodeName)
                           .arg(bundle.meta.dbConfigVersion)
@@ -334,7 +339,12 @@ int main(int argc, char* argv[])
                 printError(err);
                 return arp::core::kExitFailure;
             }
-            rawBundle = bundle.encode();
+            if (!bundle.encodeWithSecret(arp::front::FepBundle::envSecret(),
+                                         arp::front::FepBundle::envRequireSiteKey(), &rawBundle,
+                                         nullptr, &err)) {
+                printError(err);
+                return arp::core::kExitFailure;
+            }
         } else {
             QFile f(bundlePath);
             if (!f.open(QIODevice::ReadOnly)) {

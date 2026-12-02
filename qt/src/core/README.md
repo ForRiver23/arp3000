@@ -17,6 +17,8 @@
 | `include/arp/core/build_info.h`、`src/build_info.cpp` | 版本说明 `versionText`：程序名、版本、提交号、编译时间；编译时间由 `qt/cmake/build_stamp.cmake` 生成的源文件登记。 |
 | `include/arp/core/crash_report.h`、`src/crash_report.cpp` | `installCrashReport`：装上崩溃处理，Windows 写 minidump，Linux 写文本（信号、出错地址或发送方进程、版本、时间、调用栈）。 |
 | `include/arp/core/stop_signal.h`、`src/stop_signal.cpp` | `installStopHandler`：守护进程的退出请求（SIGINT、SIGTERM，Windows 上另接控制台的 Ctrl+C、Ctrl+Break、关闭、注销、关机），收到时调回调置停止标志。arp_rtdbmng、arp_scada、arp_rtcalc、arp_hisstore 共用，原先各个 main 各写一份。 |
+| `include/arp/core/binary_codec.h`、`src/binary_codec.cpp` | `BinaryWriter` / `BinaryReader`：大端紧凑二进制编解码与严格长度/边界检查（`arp_core_runtime`）。 |
+| `include/arp/core/sealed_blob.h`、`src/sealed_blob.cpp` | `sealBlob` / `unsealBlob`：zlib 压缩 + HKDF-SHA256 + RFC 8439 ChaCha20 + Encrypt-then-MAC HMAC-SHA256 不可读防篡改二进制封装与防降级校验（`arp_core_runtime`）。 |
 | `include/arp/core/rotating_file.h`、`src/rotating_file.cpp` | `RotatingFile`：按大小轮换的追加写文件。 |
 | `include/arp/core/product_runtime.h`、`src/product_runtime.cpp` | 依赖 Qt5::Core。日志目录规则、运行日志（接管 Qt 消息输出）、崩溃报告目录与清理，`startProductRuntime()`。 |
 | `src/text.cpp` | 用 `std::wstring_convert` 实现。Windows 用 `codecvt_utf8_utf16<wchar_t>`，其他平台用 `codecvt_utf8<wchar_t>`。宽字符的合法性（代理项、码位上界）在两个平台上用同一套规则检查。 |
@@ -34,6 +36,7 @@
 | `arp_core_cli_check` | 自检 | `core_cli` | `--help`、`--version`、两种长选项写法、`--`、用法错误、短横线选项 |
 | `arp_core_runtime` | 静态库 | — | `rotating_file.h`、`product_runtime.h` 的实现，依赖 Qt5::Core |
 | `arp_core_runtime_check` | 自检 | `core_runtime` | 轮换、运行日志、四种崩溃（访问违例、abort、未捕获的异常、qFatal，各自检查报告）、清理、目录规则 |
+| `arp_core_sealed_blob_check` | 自检 | `core_sealed_blob` | RFC 8439 ChaCha20 测试向量、HKDF+Encrypt-then-MAC 防篡改/防降级与大端二进制编解码边界检查 |
 
 自检在 `ARP_BUILD_TESTS`（缺省 ON）时编入。
 

@@ -21,11 +21,13 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFile>
 #include <QtCore/QProcess>
+#include <QtCore/QProcessEnvironment>
 #include <QtCore/QRandomGenerator>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTextStream>
 #include <QtCore/QThread>
 
+#include <cmath>
 #include <cstdio>
 
 namespace {
@@ -271,22 +273,104 @@ int main(int argc, char* argv[])
     expectEq(b102.ports.isEmpty() ? 0 : b102.ports.first().port.PORTID, 1021, "b102_port_id");
     expectEq(b102.ownedAnalogIds().empty() ? 0 : b102.ownedAnalogIds().front(), 10201, "b102_yc_id");
 
-    // 3. 编码/解码往返 + SHA-256 篡改拒绝。
+    // 3. 加密认证二进制（ARPFEP2\0）往返、不可读性、随机密文与防篡改/防降级检验。
     QString shaV1;
+    QString shaV1Again;
     const QByteArray rawV1 = b101.encode(&shaV1);
-    expectTrue(rawV1.startsWith(QByteArray("ARPFEP1\0", 8)), "bundle_magic");
+    const QByteArray rawV1Again = b101.encode(&shaV1Again);
+    expectTrue(rawV1.startsWith(QByteArray("ARPFEP2\0", 8)), "bundle_magic_v2");
     expectEq(shaV1.size(), 64, "bundle_sha256_len");
+    expectTrue(shaV1 == shaV1Again, "bundle_sha256_deterministic");
+    expectTrue(rawV1 != rawV1Again, "bundle_ciphertext_randomized");
+    // 不可人工可读：落盘字节中不得包含明文 IP、端口名、点名、JSON 键名或明文 zlib 头。
+    expectTrue(!rawV1.contains("127.0.0.1"), "bundle_no_plaintext_ip");
+    expectTrue(!rawV1.contains("FEP1-ETH1"), "bundle_no_plaintext_port");
+    expectTrue(!rawV1.contains(QStringLiteral("1号有功功率").toUtf8()), "bundle_no_plaintext_signal");
+    expectTrue(!rawV1.contains("analogPoints"), "bundle_no_json_keys");
+    expectTrue(!rawV1.contains("ARPFEP1"), "bundle_no_legacy_magic");
 
     arp::front::FepBundle decodedV1;
     expectTrue(arp::front::FepBundle::decode(rawV1, &decodedV1, &err), "bundle_decode_v1");
+    expectEq(decodedV1.meta.formatVersion, 2, "bundle_format_v2");
     expectTrue(decodedV1.meta.sha256 == shaV1, "bundle_sha_match");
     expectEq(decodedV1.ports.size(), 1, "decoded_port_count");
     expectEq(decodedV1.catalog.analogs.size(), 1, "decoded_catalog_yc");
+    expectTrue(!decodedV1.ports.isEmpty() && decodedV1.ports.first().controls.size() == 2,
+               "decoded_controls_roundtrip");
+    expectTrue(!decodedV1.ports.isEmpty() && !decodedV1.ports.first().modbusUnits.isEmpty()
+                   && !decodedV1.ports.first().modbusUnits.first().model.rawRules.isEmpty(),
+               "decoded_modbus_rules_roundtrip");
 
+    // 拒绝明文 JSON 与旧版 ARPFEP1 格式。
+    arp::front::FepBundle rejectedOut;
+    expectTrue(!arp::front::FepBundle::decode(QByteArray("{\"meta\":{\"formatVersion\":1}}"),
+                                              &rejectedOut, &err),
+               "plain_json_rejected");
+    expectTrue(!arp::front::FepBundle::decode(QByteArray("ARPFEP1\0", 8) + QByteArray(64, '\x01'),
+                                              &rejectedOut, &err),
+               "legacy_v1_rejected");
+
+    // 头部标志位与密文/认证码单比特篡改全部被拒。
     QByteArray tampered = rawV1;
-    tampered[tampered.size() - 1] = static_cast<char>(tampered[tampered.size() - 1] ^ 0xFF);
-    arp::front::FepBundle tamperedOut;
-    expectTrue(!arp::front::FepBundle::decode(tampered, &tamperedOut, &err), "tamper_rejected");
+    tampered[tampered.size() - 1] = static_cast<char>(tampered[tampered.size() - 1] ^ 0x01);
+    expectTrue(!arp::front::FepBundle::decode(tampered, &rejectedOut, &err), "tamper_mac_rejected");
+    QByteArray tamperedHeader = rawV1;
+    tamperedHeader[9] = static_cast<char>(tamperedHeader[9] ^ 0x02);
+    expectTrue(!arp::front::FepBundle::decode(tamperedHeader, &rejectedOut, &err),
+               "tamper_flags_rejected");
+    QByteArray tamperedBody = rawV1;
+    tamperedBody[50] = static_cast<char>(tamperedBody[50] ^ 0x80);
+    expectTrue(!arp::front::FepBundle::decode(tamperedBody, &rejectedOut, &err),
+               "tamper_ciphertext_rejected");
+
+    // 站内密钥（ChaCha20 + HMAC-SHA256）加密认证与防降级检验。
+    const QByteArray siteKey("fep-check-site-secret-2026");
+    const QByteArray wrongKey("fep-check-wrong-secret-2026");
+    QByteArray keyedRaw;
+    QString keyedSha;
+    expectTrue(b101.encodeWithSecret(siteKey, true, &keyedRaw, &keyedSha, &err),
+               "bundle_encode_site_key");
+    expectTrue(keyedSha == shaV1, "bundle_site_key_same_content_sha");
+    arp::front::FepBundle keyedDecoded;
+    expectTrue(arp::front::FepBundle::decodeWithSecret(keyedRaw, siteKey, true, &keyedDecoded,
+                                                       &err),
+               "bundle_decode_site_key_ok");
+    expectTrue(keyedDecoded.meta.siteKeyProtected, "bundle_site_key_flag_true");
+    expectTrue(!arp::front::FepBundle::decodeWithSecret(keyedRaw, wrongKey, false, &rejectedOut,
+                                                        &err),
+               "bundle_decode_wrong_site_key_rejected");
+    expectTrue(!arp::front::FepBundle::decodeWithSecret(keyedRaw, QByteArray(), false, &rejectedOut,
+                                                        &err),
+               "bundle_decode_missing_site_key_rejected");
+    expectTrue(!arp::front::FepBundle::decodeWithSecret(rawV1, siteKey, false, &rejectedOut, &err),
+               "bundle_downgrade_rejected_when_key_set");
+    expectTrue(!arp::front::FepBundle::decodeWithSecret(rawV1, QByteArray(), true, &rejectedOut,
+                                                        &err),
+               "bundle_downgrade_rejected_when_key_required");
+
+    // 携带五防表二进制往返校验。
+    arp::front::FepBundle wfBundle = b101;
+    wfBundle.hasWfTables = true;
+    arp::CFGWFRULE wfRule;
+    wfRule.ID = 7;
+    wfRule.RULEID = 701;
+    wfRule.SITEID = 1;
+    wfRule.WFEQUIPSN = QStringLiteral("QF101");
+    wfRule.RULETYPE = 1;
+    wfRule.WFEXP = QStringLiteral("YX10102==0");
+    wfRule.VALID = 1;
+    wfBundle.wfTables.rules.append(wfRule);
+    QByteArray wfRaw;
+    expectTrue(wfBundle.encodeWithSecret(siteKey, true, &wfRaw, nullptr, &err),
+               "bundle_wf_encode");
+    expectTrue(!wfRaw.contains("QF101") && !wfRaw.contains("YX10102"),
+               "bundle_wf_no_plaintext");
+    arp::front::FepBundle wfDecoded;
+    expectTrue(arp::front::FepBundle::decodeWithSecret(wfRaw, siteKey, true, &wfDecoded, &err),
+               "bundle_wf_decode");
+    expectTrue(wfDecoded.hasWfTables && wfDecoded.wfTables.rules.size() == 1
+                   && wfDecoded.wfTables.rules.first().WFEXP == QStringLiteral("YX10102==0"),
+               "bundle_wf_rules_match");
 
     // 4. FepBundleStore 原子应用 v1 -> v2 + 篡改不破坏 + 回滚恢复 v1。
     const QString storeDir = tmpDir.filePath(QStringLiteral("fep_store"));
@@ -380,6 +464,90 @@ int main(int argc, char* argv[])
         rtdbProc.kill();
         rtdbProc.waitForFinished(2000);
     }
+
+    // 7. arp_mod_rtdbmng --fep-bundle 在站内密钥（ARP_FEP_KEY）启用下的正确解密与错密钥拒绝。
+    const QString keyedPath = tmpDir.filePath(QStringLiteral("keyed.arpfep"));
+    {
+        QFile kf(keyedPath);
+        expectTrue(kf.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                       && kf.write(keyedRaw) == keyedRaw.size(),
+                   "write_keyed_bundle_file");
+    }
+
+    auto runRtdbWithKey = [&](const QByteArray& envKey, bool requireKey,
+                              qint64* versionOut, QByteArray* stderrOut) -> bool {
+        const QString inst =
+            QStringLiteral("fepk_%1_%2")
+                .arg(QCoreApplication::applicationPid())
+                .arg(QRandomGenerator::global()->generate() & 0xFFFFu);
+        QString prog;
+        QStringList lArgs;
+        arp::core::resolveServiceLaunch(
+            rtdbModule,
+            QStringList() << QStringLiteral("--instance") << inst
+                          << QStringLiteral("--fep-bundle") << keyedPath,
+            &prog, &lArgs);
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.remove(QStringLiteral("ARP_FEP_KEY"));
+        env.remove(QStringLiteral("ARP_NETBUS_SECRET"));
+        env.remove(QStringLiteral("ARP_FEP_REQUIRE_KEY"));
+        if (!envKey.isEmpty()) {
+            env.insert(QStringLiteral("ARP_FEP_KEY"), QString::fromUtf8(envKey));
+        }
+        if (requireKey) {
+            env.insert(QStringLiteral("ARP_FEP_REQUIRE_KEY"), QStringLiteral("1"));
+        }
+        proc.setProcessEnvironment(env);
+        proc.start(prog, lArgs);
+        if (!proc.waitForStarted(5000)) {
+            return false;
+        }
+        bool isReady = false;
+        QByteArray outBuf;
+        QByteArray errBuf;
+        QElapsedTimer wt;
+        wt.start();
+        while (wt.elapsed() < 8000 && proc.state() == QProcess::Running) {
+            if (proc.waitForReadyRead(100)) {
+                outBuf.append(proc.readAllStandardOutput());
+                errBuf.append(proc.readAllStandardError());
+                if (outBuf.contains("ARP_READY")) {
+                    isReady = true;
+                    break;
+                }
+            }
+        }
+        if (isReady && arp::rtdb::RtdbMng::instance().attachShared(inst.toStdString())
+                           == arp::rtdb::kOk) {
+            if (versionOut != nullptr) {
+                *versionOut = arp::rtdb::RtdbMng::instance().configStamp().version;
+            }
+            arp::rtdb::RtdbMng::instance().close();
+        }
+        proc.terminate();
+        if (!proc.waitForFinished(3000)) {
+            proc.kill();
+            proc.waitForFinished(2000);
+        }
+        errBuf.append(proc.readAllStandardError());
+        if (stderrOut != nullptr) {
+            *stderrOut = errBuf;
+        }
+        return isReady;
+    };
+
+    qint64 keyedVer = -1;
+    QByteArray keyedErr;
+    expectTrue(runRtdbWithKey(siteKey, true, &keyedVer, &keyedErr), "rtdb_keyed_started");
+    expectEq(keyedVer, 42, "rtdb_keyed_version_42");
+
+    qint64 wrongKeyVer = -1;
+    QByteArray wrongKeyErr;
+    expectTrue(runRtdbWithKey(wrongKey, true, &wrongKeyVer, &wrongKeyErr),
+               "rtdb_wrong_key_fallback_started");
+    expectEq(wrongKeyVer, 0, "rtdb_wrong_key_did_not_load_bundle");
+    expectTrue(wrongKeyErr.contains("HMAC-SHA256"), "rtdb_wrong_key_reported_hmac_error");
 
     std::printf("%s: %d checks, %d failed\n", kProgramName, g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

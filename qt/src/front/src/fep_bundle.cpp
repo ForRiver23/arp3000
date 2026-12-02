@@ -3,6 +3,8 @@
 #include "arp/config/comm_mount.h"
 #include "arp/config/config_loader.h"
 #include "arp/config/config_snapshot.h"
+#include "arp/core/binary_codec.h"
+#include "arp/core/sealed_blob.h"
 #include "arp/db/database.h"
 #include "arp/front/config_port_source.h"
 #include "arp/operate/config_watch.h"
@@ -15,9 +17,6 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QHash>
-#include <QtCore/QJsonArray>
-#include <QtCore/QJsonDocument>
-#include <QtCore/QJsonObject>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSet>
 
@@ -29,1109 +28,1418 @@ namespace front {
 
 namespace {
 
-const char kBundleMagic[8] = {'A', 'R', 'P', 'F', 'E', 'P', '1', '\0'};
-const int kBundleHeaderBytes = 8 + 32;
+// 外层二进制加密认证容器魔数与内部二进制载荷前缀（与 arp_mod_rtdbmng 共享同一二进制契约）。
+const char kBundleMagicBytes[8] = {'A', 'R', 'P', 'F', 'E', 'P', '2', '\0'};
+const quint32 kInnerBinaryMagic = 0x41525042u;  // "ARPB"
+const quint16 kInnerSchemaVersion = 2u;
+const quint16 kSectionFlagWfTables = 0x0001u;
+const quint32 kMaxVectorItems = 2000000u;
 
-QString sKey(const char* ascii)
+QByteArray bundleMagic()
 {
-    return QString::fromLatin1(ascii);
+    return QByteArray(kBundleMagicBytes, 8);
 }
 
-QJsonValue i64Val(qint64 v)
+void writeDualNet(core::BinaryWriter& w, const protocol::DualNetBinding& b)
 {
-    return QJsonValue(QString::number(v));
+    w.writeI32(b.doubleNet);
+    w.writeI32(b.bDoubleNet);
+    w.writeI32(b.doubleMainOrMainSlave);
+    w.writeI64(b.protocolsId);
+    w.writeI64(b.card1YxId);
+    w.writeI64(b.card2YxId);
+    w.writeI64(b.aYxId);
+    w.writeI64(b.bYxId);
+    w.writeI64(b.aChannelUsingYxId);
+    w.writeI64(b.bChannelUsingYxId);
+    w.writeI32(b.portA);
+    w.writeI32(b.portB);
 }
 
-qint64 readI64(const QJsonObject& obj, const char* key, qint64 fallback = 0)
-{
-    const QJsonValue v = obj.value(sKey(key));
-    if (v.isString()) {
-        bool ok = false;
-        const qint64 parsed = v.toString().toLongLong(&ok);
-        return ok ? parsed : fallback;
-    }
-    if (v.isDouble()) {
-        return static_cast<qint64>(v.toDouble());
-    }
-    return fallback;
-}
-
-int readInt(const QJsonObject& obj, const char* key, int fallback = 0)
-{
-    return static_cast<int>(readI64(obj, key, fallback));
-}
-
-double readDouble(const QJsonObject& obj, const char* key, double fallback = 0.0)
-{
-    const QJsonValue v = obj.value(sKey(key));
-    return v.isDouble() ? v.toDouble() : fallback;
-}
-
-bool readBool(const QJsonObject& obj, const char* key, bool fallback = false)
-{
-    const QJsonValue v = obj.value(sKey(key));
-    return v.isBool() ? v.toBool() : fallback;
-}
-
-QString readStr(const QJsonObject& obj, const char* key, const QString& fallback = QString())
-{
-    const QJsonValue v = obj.value(sKey(key));
-    return v.isString() ? v.toString() : fallback;
-}
-
-QJsonArray encodeStringList(const QStringList& list)
-{
-    QJsonArray arr;
-    for (int i = 0; i < list.size(); ++i) {
-        arr.append(list.at(i));
-    }
-    return arr;
-}
-
-QStringList decodeStringList(const QJsonArray& arr)
-{
-    QStringList out;
-    for (int i = 0; i < arr.size(); ++i) {
-        out.append(arr.at(i).toString());
-    }
-    return out;
-}
-
-QJsonObject encodeDualNet(const protocol::DualNetBinding& b)
-{
-    QJsonObject o;
-    o.insert(sKey("doubleNet"), b.doubleNet);
-    o.insert(sKey("bDoubleNet"), b.bDoubleNet);
-    o.insert(sKey("doubleMainOrMainSlave"), b.doubleMainOrMainSlave);
-    o.insert(sKey("protocolsId"), i64Val(b.protocolsId));
-    o.insert(sKey("card1YxId"), i64Val(b.card1YxId));
-    o.insert(sKey("card2YxId"), i64Val(b.card2YxId));
-    o.insert(sKey("aYxId"), i64Val(b.aYxId));
-    o.insert(sKey("bYxId"), i64Val(b.bYxId));
-    o.insert(sKey("aChannelUsingYxId"), i64Val(b.aChannelUsingYxId));
-    o.insert(sKey("bChannelUsingYxId"), i64Val(b.bChannelUsingYxId));
-    o.insert(sKey("portA"), b.portA);
-    o.insert(sKey("portB"), b.portB);
-    return o;
-}
-
-protocol::DualNetBinding decodeDualNet(const QJsonObject& o)
+bool readDualNet(core::BinaryReader& r, protocol::DualNetBinding* out)
 {
     protocol::DualNetBinding b;
-    b.doubleNet = readInt(o, "doubleNet", 0);
-    b.bDoubleNet = readInt(o, "bDoubleNet", 0);
-    b.doubleMainOrMainSlave = readInt(o, "doubleMainOrMainSlave", 0);
-    b.protocolsId = readI64(o, "protocolsId", 0);
-    b.card1YxId = readI64(o, "card1YxId", 0);
-    b.card2YxId = readI64(o, "card2YxId", 0);
-    b.aYxId = readI64(o, "aYxId", 0);
-    b.bYxId = readI64(o, "bYxId", 0);
-    b.aChannelUsingYxId = readI64(o, "aChannelUsingYxId", 0);
-    b.bChannelUsingYxId = readI64(o, "bChannelUsingYxId", 0);
-    b.portA = readInt(o, "portA", 0);
-    b.portB = readInt(o, "portB", 0);
-    return b;
+    r.readI32(&b.doubleNet);
+    r.readI32(&b.bDoubleNet);
+    r.readI32(&b.doubleMainOrMainSlave);
+    r.readI64(&b.protocolsId);
+    r.readI64(&b.card1YxId);
+    r.readI64(&b.card2YxId);
+    r.readI64(&b.aYxId);
+    r.readI64(&b.bYxId);
+    r.readI64(&b.aChannelUsingYxId);
+    r.readI64(&b.bChannelUsingYxId);
+    r.readI32(&b.portA);
+    r.readI32(&b.portB);
+    if (!r.ok()) {
+        return false;
+    }
+    *out = b;
+    return true;
 }
 
-QJsonObject encodeCommPortLink(const protocol::CommPortLink& p)
+void writeCommPortLink(core::BinaryWriter& w, const protocol::CommPortLink& p)
 {
-    QJsonObject o;
-    o.insert(sKey("PORTID"), i64Val(p.PORTID));
-    o.insert(sKey("PORTLOGICID"), i64Val(p.PORTLOGICID));
-    o.insert(sKey("IFOPENED"), p.IFOPENED);
-    o.insert(sKey("PORTUSAGE"), p.PORTUSAGE);
-    o.insert(sKey("NODEALIAID"), i64Val(p.NODEALIAID));
-    o.insert(sKey("SITEID"), i64Val(p.SITEID));
-    o.insert(sKey("PORTINSECTID"), p.PORTINSECTID);
-    o.insert(sKey("SLAVEPORTINSECTID"), p.SLAVEPORTINSECTID);
-    o.insert(sKey("MAINSLAVE"), p.MAINSLAVE);
-    o.insert(sKey("PORTTYPE"), p.PORTTYPE);
-    o.insert(sKey("PORTPROTOCOLID"), i64Val(p.PORTPROTOCOLID));
-    o.insert(sKey("POLLINGINTV"), p.POLLINGINTV);
-    o.insert(sKey("IDLEINTV"), p.IDLEINTV);
-    o.insert(sKey("PARAASYNMODE"), p.serial.PARAASYNMODE);
-    o.insert(sKey("PARAASYNBAUD"), p.serial.PARAASYNBAUD);
-    o.insert(sKey("PARAASYNDATABIT"), p.serial.PARAASYNDATABIT);
-    o.insert(sKey("PARAASYNSTOPBIT"), p.serial.PARAASYNSTOPBIT);
-    o.insert(sKey("PARAASYNCHECKBIT"), p.serial.PARAASYNCHECKBIT);
-    o.insert(sKey("PARANETPORT"), p.net.PARANETPORT);
-    o.insert(sKey("useBackup"), p.net.useBackup);
-    o.insert(sKey("PARANETADDR"), p.net.PARANETADDR);
-    o.insert(sKey("PARANETADDRB"), p.net.PARANETADDRB);
-    o.insert(sKey("PARACANMODE"), p.can.PARACANMODE);
-    o.insert(sKey("PARACANSPEED"), p.can.PARACANSPEED);
-    return o;
+    w.writeI64(p.PORTID);
+    w.writeI64(p.PORTLOGICID);
+    w.writeI32(p.IFOPENED);
+    w.writeI32(p.PORTUSAGE);
+    w.writeI64(p.NODEALIAID);
+    w.writeI64(p.SITEID);
+    w.writeI32(p.PORTINSECTID);
+    w.writeI32(p.SLAVEPORTINSECTID);
+    w.writeI32(p.MAINSLAVE);
+    w.writeI32(p.PORTTYPE);
+    w.writeI64(p.PORTPROTOCOLID);
+    w.writeI32(p.POLLINGINTV);
+    w.writeI32(p.IDLEINTV);
+    w.writeI32(p.serial.PARAASYNMODE);
+    w.writeI32(p.serial.PARAASYNBAUD);
+    w.writeI32(p.serial.PARAASYNDATABIT);
+    w.writeI32(p.serial.PARAASYNSTOPBIT);
+    w.writeI32(p.serial.PARAASYNCHECKBIT);
+    w.writeI32(p.net.PARANETPORT);
+    w.writeBool(p.net.useBackup);
+    w.writeString(p.net.PARANETADDR);
+    w.writeString(p.net.PARANETADDRB);
+    w.writeI32(p.can.PARACANMODE);
+    w.writeI32(p.can.PARACANSPEED);
 }
 
-protocol::CommPortLink decodeCommPortLink(const QJsonObject& o)
+bool readCommPortLink(core::BinaryReader& r, protocol::CommPortLink* out)
 {
     protocol::CommPortLink p;
-    p.PORTID = readI64(o, "PORTID", 0);
-    p.PORTLOGICID = readI64(o, "PORTLOGICID", 0);
-    p.IFOPENED = readInt(o, "IFOPENED", 0);
-    p.PORTUSAGE = readInt(o, "PORTUSAGE", 0);
-    p.NODEALIAID = readI64(o, "NODEALIAID", 0);
-    p.SITEID = readI64(o, "SITEID", 0);
-    p.PORTINSECTID = readInt(o, "PORTINSECTID", 0);
-    p.SLAVEPORTINSECTID = readInt(o, "SLAVEPORTINSECTID", 0);
-    p.MAINSLAVE = readInt(o, "MAINSLAVE", 0);
-    p.PORTTYPE = readInt(o, "PORTTYPE", 0);
-    p.PORTPROTOCOLID = readI64(o, "PORTPROTOCOLID", 0);
-    p.POLLINGINTV = readInt(o, "POLLINGINTV", 0);
-    p.IDLEINTV = readInt(o, "IDLEINTV", 0);
-    p.serial.PARAASYNMODE = readInt(o, "PARAASYNMODE", 0);
-    p.serial.PARAASYNBAUD = readInt(o, "PARAASYNBAUD", 0);
-    p.serial.PARAASYNDATABIT = readInt(o, "PARAASYNDATABIT", 0);
-    p.serial.PARAASYNSTOPBIT = readInt(o, "PARAASYNSTOPBIT", 0);
-    p.serial.PARAASYNCHECKBIT = readInt(o, "PARAASYNCHECKBIT", 0);
-    p.net.PARANETPORT = readInt(o, "PARANETPORT", 0);
-    p.net.useBackup = readBool(o, "useBackup", false);
-    p.net.PARANETADDR = readStr(o, "PARANETADDR");
-    p.net.PARANETADDRB = readStr(o, "PARANETADDRB");
-    p.can.PARACANMODE = readInt(o, "PARACANMODE", 0);
-    p.can.PARACANSPEED = readInt(o, "PARACANSPEED", 0);
-    return p;
+    r.readI64(&p.PORTID);
+    r.readI64(&p.PORTLOGICID);
+    r.readI32(&p.IFOPENED);
+    r.readI32(&p.PORTUSAGE);
+    r.readI64(&p.NODEALIAID);
+    r.readI64(&p.SITEID);
+    r.readI32(&p.PORTINSECTID);
+    r.readI32(&p.SLAVEPORTINSECTID);
+    r.readI32(&p.MAINSLAVE);
+    r.readI32(&p.PORTTYPE);
+    r.readI64(&p.PORTPROTOCOLID);
+    r.readI32(&p.POLLINGINTV);
+    r.readI32(&p.IDLEINTV);
+    r.readI32(&p.serial.PARAASYNMODE);
+    r.readI32(&p.serial.PARAASYNBAUD);
+    r.readI32(&p.serial.PARAASYNDATABIT);
+    r.readI32(&p.serial.PARAASYNSTOPBIT);
+    r.readI32(&p.serial.PARAASYNCHECKBIT);
+    r.readI32(&p.net.PARANETPORT);
+    r.readBool(&p.net.useBackup);
+    r.readString(&p.net.PARANETADDR);
+    r.readString(&p.net.PARANETADDRB);
+    r.readI32(&p.can.PARACANMODE);
+    r.readI32(&p.can.PARACANSPEED);
+    if (!r.ok()) {
+        return false;
+    }
+    *out = p;
+    return true;
 }
 
-QJsonObject encodePointBinding(const PointBinding& pt)
+void writePointBinding(core::BinaryWriter& w, const PointBinding& pt)
 {
-    QJsonObject o;
-    o.insert(sKey("role"), static_cast<int>(pt.role));
-    o.insert(sKey("pointId"), pt.pointId);
-    o.insert(sKey("signalId"), i64Val(pt.signalId));
-    if (pt.unitId != 0) o.insert(sKey("unitId"), i64Val(pt.unitId));
-    if (pt.unitPointNo != 0) o.insert(sKey("unitPointNo"), pt.unitPointNo);
-    if (pt.deviceAddress >= 0) o.insert(sKey("deviceAddress"), pt.deviceAddress);
-    if (pt.soeTransfer) o.insert(sKey("soeTransfer"), true);
-    if (pt.analogForm != AnalogForm::ShortFloat) {
-        o.insert(sKey("analogForm"), static_cast<int>(pt.analogForm));
-    }
-    if (pt.fullScale != 0.0) o.insert(sKey("fullScale"), pt.fullScale);
-    if (pt.scaleFactor != 1.0) o.insert(sKey("scaleFactor"), pt.scaleFactor);
-    if (pt.ycDeadband != 0.0) o.insert(sKey("ycDeadband"), pt.ycDeadband);
-    if (pt.modbusFunction != 0) o.insert(sKey("modbusFunction"), pt.modbusFunction);
-    if (pt.modbusDataType != ModbusDataType::Default) {
-        o.insert(sKey("modbusDataType"), static_cast<int>(pt.modbusDataType));
-    }
-    if (pt.modbusWordSwap >= 0) o.insert(sKey("modbusWordSwap"), pt.modbusWordSwap);
-    if (pt.modbusByteOrder >= 0) o.insert(sKey("modbusByteOrder"), pt.modbusByteOrder);
-    if (pt.modbusSignParam != 0) o.insert(sKey("modbusSignParam"), i64Val(pt.modbusSignParam));
-    if (pt.analogScale != 0.0) o.insert(sKey("analogScale"), pt.analogScale);
-    if (pt.analogScope != 0.0) o.insert(sKey("analogScope"), pt.analogScope);
-    if (pt.analogTimesPara != 0.0) o.insert(sKey("analogTimesPara"), pt.analogTimesPara);
-    if (pt.analogAddPara != 0.0) o.insert(sKey("analogAddPara"), pt.analogAddPara);
-    if (pt.analogPtOrCt != 0.0) o.insert(sKey("analogPtOrCt"), pt.analogPtOrCt);
-    return o;
+    w.writeI32(static_cast<qint32>(pt.role));
+    w.writeI32(pt.pointId);
+    w.writeI64(pt.signalId);
+    w.writeI64(pt.unitId);
+    w.writeI32(pt.unitPointNo);
+    w.writeI32(pt.deviceAddress);
+    w.writeBool(pt.soeTransfer);
+    w.writeI32(static_cast<qint32>(pt.analogForm));
+    w.writeDouble(pt.fullScale);
+    w.writeDouble(pt.scaleFactor);
+    w.writeDouble(pt.ycDeadband);
+    w.writeI32(pt.modbusFunction);
+    w.writeI32(static_cast<qint32>(pt.modbusDataType));
+    w.writeI32(pt.modbusWordSwap);
+    w.writeI32(pt.modbusByteOrder);
+    w.writeU32(pt.modbusSignParam);
+    w.writeDouble(pt.analogScale);
+    w.writeDouble(pt.analogScope);
+    w.writeDouble(pt.analogTimesPara);
+    w.writeDouble(pt.analogAddPara);
+    w.writeDouble(pt.analogPtOrCt);
 }
 
-PointBinding decodePointBinding(const QJsonObject& o)
+bool readPointBinding(core::BinaryReader& r, PointBinding* out)
 {
     PointBinding pt;
-    pt.role = static_cast<protocol::PointRole>(readInt(o, "role", 0));
-    pt.pointId = readInt(o, "pointId", 0);
-    pt.signalId = readI64(o, "signalId", 0);
-    pt.unitId = readI64(o, "unitId", 0);
-    pt.unitPointNo = readInt(o, "unitPointNo", 0);
-    pt.deviceAddress = readInt(o, "deviceAddress", -1);
-    pt.soeTransfer = readBool(o, "soeTransfer", false);
-    pt.analogForm = static_cast<AnalogForm>(readInt(o, "analogForm", 0));
-    pt.fullScale = readDouble(o, "fullScale", 0.0);
-    pt.scaleFactor = readDouble(o, "scaleFactor", 1.0);
-    pt.ycDeadband = readDouble(o, "ycDeadband", 0.0);
-    pt.modbusFunction = readInt(o, "modbusFunction", 0);
-    pt.modbusDataType = static_cast<ModbusDataType>(readInt(o, "modbusDataType", 0));
-    pt.modbusWordSwap = readInt(o, "modbusWordSwap", -1);
-    pt.modbusByteOrder = readInt(o, "modbusByteOrder", -1);
-    pt.modbusSignParam = static_cast<quint32>(readI64(o, "modbusSignParam", 0));
-    pt.analogScale = readDouble(o, "analogScale", 0.0);
-    pt.analogScope = readDouble(o, "analogScope", 0.0);
-    pt.analogTimesPara = readDouble(o, "analogTimesPara", 0.0);
-    pt.analogAddPara = readDouble(o, "analogAddPara", 0.0);
-    pt.analogPtOrCt = readDouble(o, "analogPtOrCt", 0.0);
-    return pt;
-}
-
-QJsonObject encodeControlBinding(const ControlBinding& cb)
-{
-    QJsonObject o;
-    o.insert(sKey("ctrlSignalId"), i64Val(cb.ctrlSignalId));
-    if (cb.targetKind != 0) o.insert(sKey("targetKind"), cb.targetKind);
-    o.insert(sKey("pointId"), cb.pointId);
-    if (cb.tripPointId >= 0) o.insert(sKey("tripPointId"), cb.tripPointId);
-    if (cb.stopPointId >= 0) o.insert(sKey("stopPointId"), cb.stopPointId);
-    if (cb.deviceAddress >= 0) o.insert(sKey("deviceAddress"), cb.deviceAddress);
-    if (cb.unitId != 0) o.insert(sKey("unitId"), i64Val(cb.unitId));
-    if (cb.unitPointNo != 0) o.insert(sKey("unitPointNo"), cb.unitPointNo);
-    if (cb.controlType != 0) o.insert(sKey("controlType"), cb.controlType);
-    if (cb.needCheckValue) o.insert(sKey("needCheckValue"), true);
-    if (cb.virtualDevice) o.insert(sKey("virtualDevice"), true);
-    if (cb.linkAnalogId != 0) o.insert(sKey("linkAnalogId"), i64Val(cb.linkAnalogId));
-    if (cb.parallelControlNum != 1) o.insert(sKey("parallelControlNum"), cb.parallelControlNum);
-    if (cb.parallelSetNum != 1) o.insert(sKey("parallelSetNum"), cb.parallelSetNum);
-    if (cb.setpointType != 6) o.insert(sKey("setpointType"), cb.setpointType);
-    if (cb.setpointSbo) o.insert(sKey("setpointSbo"), true);
-    if (cb.dispatchFullScale != 0.0) o.insert(sKey("dispatchFullScale"), cb.dispatchFullScale);
-    if (cb.dispatchScaleFactor != 0.0) o.insert(sKey("dispatchScaleFactor"), cb.dispatchScaleFactor);
-    if (cb.analogScale != 0.0) o.insert(sKey("analogScale"), cb.analogScale);
-    if (cb.analogScope != 0.0) o.insert(sKey("analogScope"), cb.analogScope);
-    if (cb.analogTimesPara != 0.0) o.insert(sKey("analogTimesPara"), cb.analogTimesPara);
-    if (cb.analogAddPara != 0.0) o.insert(sKey("analogAddPara"), cb.analogAddPara);
-    if (cb.analogPtOrCt != 0.0) o.insert(sKey("analogPtOrCt"), cb.analogPtOrCt);
-    if (cb.modbusKind != ModbusControlKind::Legacy) {
-        o.insert(sKey("modbusKind"), static_cast<int>(cb.modbusKind));
-        if (cb.modbusKind == ModbusControlKind::Yk) {
-            QJsonObject r;
-            r.insert(sKey("fc"), cb.ykRule.functionCode);
-            r.insert(sKey("reg"), cb.ykRule.regAddr);
-            r.insert(sKey("cnt"), cb.ykRule.count);
-            r.insert(sKey("idx"), cb.ykRule.deviceIndex);
-            r.insert(sKey("on"), cb.ykRule.onValue);
-            r.insert(sKey("off"), cb.ykRule.offValue);
-            r.insert(sKey("onOffs"), cb.ykRule.onAddrOffset);
-            r.insert(sKey("offOffs"), cb.ykRule.offAddrOffset);
-            r.insert(sKey("sel"), i64Val(cb.ykRule.selectMode));
-            o.insert(sKey("ykRule"), r);
-        } else if (cb.modbusKind == ModbusControlKind::Ykb) {
-            QJsonObject r;
-            r.insert(sKey("fc"), cb.ykbRule.functionCode);
-            r.insert(sKey("reg"), cb.ykbRule.regAddr);
-            r.insert(sKey("idx"), cb.ykbRule.deviceIndex);
-            r.insert(sKey("bit"), cb.ykbRule.bitOffset);
-            r.insert(sKey("w"), cb.ykbRule.bitWidth);
-            r.insert(sKey("dir"), cb.ykbRule.directValueMode);
-            r.insert(sKey("on"), cb.ykbRule.onValue);
-            r.insert(sKey("off"), cb.ykbRule.offValue);
-            r.insert(sKey("onOffs"), cb.ykbRule.onAddrOffset);
-            r.insert(sKey("offOffs"), cb.ykbRule.offAddrOffset);
-            r.insert(sKey("sel"), i64Val(cb.ykbRule.selectMode));
-            o.insert(sKey("ykbRule"), r);
-        } else if (cb.modbusKind == ModbusControlKind::Yt) {
-            QJsonObject r;
-            r.insert(sKey("fc"), cb.ytRule.functionCode);
-            r.insert(sKey("reg"), cb.ytRule.regAddr);
-            r.insert(sKey("cnt"), cb.ytRule.count);
-            r.insert(sKey("idx"), cb.ytRule.deviceIndex);
-            r.insert(sKey("dt"), static_cast<int>(cb.ytRule.dataType));
-            r.insert(sKey("bo"), static_cast<int>(cb.ytRule.byteOrder));
-            o.insert(sKey("ytRule"), r);
-        } else if (cb.modbusKind == ModbusControlKind::Ytb) {
-            QJsonObject r;
-            r.insert(sKey("fc"), cb.ytbRule.functionCode);
-            r.insert(sKey("reg"), cb.ytbRule.regAddr);
-            r.insert(sKey("idx"), cb.ytbRule.deviceIndex);
-            r.insert(sKey("bit"), cb.ytbRule.bitOffset);
-            r.insert(sKey("w"), cb.ytbRule.bitWidth);
-            r.insert(sKey("dt"), cb.ytbRule.dataType);
-            r.insert(sKey("max"), i64Val(cb.ytbRule.maxValue));
-            o.insert(sKey("ytbRule"), r);
-        }
+    qint32 role = 0;
+    qint32 analogForm = 0;
+    qint32 modbusDataType = 0;
+    r.readI32(&role);
+    r.readI32(&pt.pointId);
+    r.readI64(&pt.signalId);
+    r.readI64(&pt.unitId);
+    r.readI32(&pt.unitPointNo);
+    r.readI32(&pt.deviceAddress);
+    r.readBool(&pt.soeTransfer);
+    r.readI32(&analogForm);
+    r.readDouble(&pt.fullScale);
+    r.readDouble(&pt.scaleFactor);
+    r.readDouble(&pt.ycDeadband);
+    r.readI32(&pt.modbusFunction);
+    r.readI32(&modbusDataType);
+    r.readI32(&pt.modbusWordSwap);
+    r.readI32(&pt.modbusByteOrder);
+    r.readU32(&pt.modbusSignParam);
+    r.readDouble(&pt.analogScale);
+    r.readDouble(&pt.analogScope);
+    r.readDouble(&pt.analogTimesPara);
+    r.readDouble(&pt.analogAddPara);
+    r.readDouble(&pt.analogPtOrCt);
+    if (!r.ok()) {
+        return false;
     }
-    return o;
+    pt.role = static_cast<protocol::PointRole>(role);
+    pt.analogForm = static_cast<AnalogForm>(analogForm);
+    pt.modbusDataType = static_cast<ModbusDataType>(modbusDataType);
+    *out = pt;
+    return true;
 }
 
-ControlBinding decodeControlBinding(const QJsonObject& o)
+void writeControlBinding(core::BinaryWriter& w, const ControlBinding& cb)
+{
+    w.writeI64(cb.ctrlSignalId);
+    w.writeI32(cb.targetKind);
+    w.writeI32(cb.pointId);
+    w.writeI32(cb.tripPointId);
+    w.writeI32(cb.stopPointId);
+    w.writeI32(cb.deviceAddress);
+    w.writeI64(cb.unitId);
+    w.writeI32(cb.unitPointNo);
+    w.writeI32(cb.controlType);
+    w.writeBool(cb.needCheckValue);
+    w.writeBool(cb.virtualDevice);
+    w.writeI64(cb.linkAnalogId);
+    w.writeI32(cb.parallelControlNum);
+    w.writeI32(cb.parallelSetNum);
+    w.writeI32(cb.setpointType);
+    w.writeBool(cb.setpointSbo);
+    w.writeDouble(cb.dispatchFullScale);
+    w.writeDouble(cb.dispatchScaleFactor);
+    w.writeDouble(cb.analogScale);
+    w.writeDouble(cb.analogScope);
+    w.writeDouble(cb.analogTimesPara);
+    w.writeDouble(cb.analogAddPara);
+    w.writeDouble(cb.analogPtOrCt);
+    w.writeU8(static_cast<quint8>(cb.modbusKind));
+    if (cb.modbusKind == ModbusControlKind::Yk) {
+        w.writeU8(cb.ykRule.functionCode);
+        w.writeU16(cb.ykRule.regAddr);
+        w.writeU16(cb.ykRule.count);
+        w.writeU16(cb.ykRule.deviceIndex);
+        w.writeU16(cb.ykRule.onValue);
+        w.writeU16(cb.ykRule.offValue);
+        w.writeU16(cb.ykRule.onAddrOffset);
+        w.writeU16(cb.ykRule.offAddrOffset);
+        w.writeU32(cb.ykRule.selectMode);
+    } else if (cb.modbusKind == ModbusControlKind::Ykb) {
+        w.writeU8(cb.ykbRule.functionCode);
+        w.writeU16(cb.ykbRule.regAddr);
+        w.writeU16(cb.ykbRule.deviceIndex);
+        w.writeU16(cb.ykbRule.bitOffset);
+        w.writeU8(cb.ykbRule.bitWidth);
+        w.writeBool(cb.ykbRule.directValueMode);
+        w.writeU16(cb.ykbRule.onValue);
+        w.writeU16(cb.ykbRule.offValue);
+        w.writeU16(cb.ykbRule.onAddrOffset);
+        w.writeU16(cb.ykbRule.offAddrOffset);
+        w.writeU32(cb.ykbRule.selectMode);
+    } else if (cb.modbusKind == ModbusControlKind::Yt) {
+        w.writeU8(cb.ytRule.functionCode);
+        w.writeU16(cb.ytRule.regAddr);
+        w.writeU16(cb.ytRule.count);
+        w.writeU16(cb.ytRule.deviceIndex);
+        w.writeI32(static_cast<qint32>(cb.ytRule.dataType));
+        w.writeI32(static_cast<qint32>(cb.ytRule.byteOrder));
+    } else if (cb.modbusKind == ModbusControlKind::Ytb) {
+        w.writeU8(cb.ytbRule.functionCode);
+        w.writeU16(cb.ytbRule.regAddr);
+        w.writeU16(cb.ytbRule.deviceIndex);
+        w.writeU16(cb.ytbRule.bitOffset);
+        w.writeU8(cb.ytbRule.bitWidth);
+        w.writeU8(cb.ytbRule.dataType);
+        w.writeU32(cb.ytbRule.maxValue);
+    }
+}
+
+bool readControlBinding(core::BinaryReader& r, ControlBinding* out)
 {
     ControlBinding cb;
-    cb.ctrlSignalId = readI64(o, "ctrlSignalId", 0);
-    cb.targetKind = readInt(o, "targetKind", 0);
-    cb.pointId = readInt(o, "pointId", 0);
-    cb.tripPointId = readInt(o, "tripPointId", -1);
-    cb.stopPointId = readInt(o, "stopPointId", -1);
-    cb.deviceAddress = readInt(o, "deviceAddress", -1);
-    cb.unitId = readI64(o, "unitId", 0);
-    cb.unitPointNo = readInt(o, "unitPointNo", 0);
-    cb.controlType = readInt(o, "controlType", 0);
-    cb.needCheckValue = readBool(o, "needCheckValue", false);
-    cb.virtualDevice = readBool(o, "virtualDevice", false);
-    cb.linkAnalogId = readI64(o, "linkAnalogId", 0);
-    cb.parallelControlNum = readInt(o, "parallelControlNum", 1);
-    cb.parallelSetNum = readInt(o, "parallelSetNum", 1);
-    cb.setpointType = readInt(o, "setpointType", 6);
-    cb.setpointSbo = readBool(o, "setpointSbo", false);
-    cb.dispatchFullScale = readDouble(o, "dispatchFullScale", 0.0);
-    cb.dispatchScaleFactor = readDouble(o, "dispatchScaleFactor", 0.0);
-    cb.analogScale = readDouble(o, "analogScale", 0.0);
-    cb.analogScope = readDouble(o, "analogScope", 0.0);
-    cb.analogTimesPara = readDouble(o, "analogTimesPara", 0.0);
-    cb.analogAddPara = readDouble(o, "analogAddPara", 0.0);
-    cb.analogPtOrCt = readDouble(o, "analogPtOrCt", 0.0);
-    cb.modbusKind = static_cast<ModbusControlKind>(readInt(o, "modbusKind", 0));
+    quint8 modbusKind = 0;
+    r.readI64(&cb.ctrlSignalId);
+    r.readI32(&cb.targetKind);
+    r.readI32(&cb.pointId);
+    r.readI32(&cb.tripPointId);
+    r.readI32(&cb.stopPointId);
+    r.readI32(&cb.deviceAddress);
+    r.readI64(&cb.unitId);
+    r.readI32(&cb.unitPointNo);
+    r.readI32(&cb.controlType);
+    r.readBool(&cb.needCheckValue);
+    r.readBool(&cb.virtualDevice);
+    r.readI64(&cb.linkAnalogId);
+    r.readI32(&cb.parallelControlNum);
+    r.readI32(&cb.parallelSetNum);
+    r.readI32(&cb.setpointType);
+    r.readBool(&cb.setpointSbo);
+    r.readDouble(&cb.dispatchFullScale);
+    r.readDouble(&cb.dispatchScaleFactor);
+    r.readDouble(&cb.analogScale);
+    r.readDouble(&cb.analogScope);
+    r.readDouble(&cb.analogTimesPara);
+    r.readDouble(&cb.analogAddPara);
+    r.readDouble(&cb.analogPtOrCt);
+    r.readU8(&modbusKind);
+    if (!r.ok()) {
+        return false;
+    }
+    cb.modbusKind = static_cast<ModbusControlKind>(modbusKind);
     if (cb.modbusKind == ModbusControlKind::Yk) {
-        const QJsonObject r = o.value(sKey("ykRule")).toObject();
-        cb.ykRule.functionCode = static_cast<quint8>(readInt(r, "fc", 5));
-        cb.ykRule.regAddr = static_cast<quint16>(readInt(r, "reg", 0));
-        cb.ykRule.count = static_cast<quint16>(readInt(r, "cnt", 1));
-        cb.ykRule.deviceIndex = static_cast<quint16>(readInt(r, "idx", 1));
-        cb.ykRule.onValue = static_cast<quint16>(readInt(r, "on", 0xFF00));
-        cb.ykRule.offValue = static_cast<quint16>(readInt(r, "off", 0));
-        cb.ykRule.onAddrOffset = static_cast<quint16>(readInt(r, "onOffs", 0));
-        cb.ykRule.offAddrOffset = static_cast<quint16>(readInt(r, "offOffs", 0));
-        cb.ykRule.selectMode = static_cast<quint32>(readI64(r, "sel", 0));
+        r.readU8(&cb.ykRule.functionCode);
+        r.readU16(&cb.ykRule.regAddr);
+        r.readU16(&cb.ykRule.count);
+        r.readU16(&cb.ykRule.deviceIndex);
+        r.readU16(&cb.ykRule.onValue);
+        r.readU16(&cb.ykRule.offValue);
+        r.readU16(&cb.ykRule.onAddrOffset);
+        r.readU16(&cb.ykRule.offAddrOffset);
+        r.readU32(&cb.ykRule.selectMode);
     } else if (cb.modbusKind == ModbusControlKind::Ykb) {
-        const QJsonObject r = o.value(sKey("ykbRule")).toObject();
-        cb.ykbRule.functionCode = static_cast<quint8>(readInt(r, "fc", 6));
-        cb.ykbRule.regAddr = static_cast<quint16>(readInt(r, "reg", 0));
-        cb.ykbRule.deviceIndex = static_cast<quint16>(readInt(r, "idx", 1));
-        cb.ykbRule.bitOffset = static_cast<quint16>(readInt(r, "bit", 0));
-        cb.ykbRule.bitWidth = static_cast<quint8>(readInt(r, "w", 1));
-        cb.ykbRule.directValueMode = readBool(r, "dir", false);
-        cb.ykbRule.onValue = static_cast<quint16>(readInt(r, "on", 1));
-        cb.ykbRule.offValue = static_cast<quint16>(readInt(r, "off", 0));
-        cb.ykbRule.onAddrOffset = static_cast<quint16>(readInt(r, "onOffs", 0));
-        cb.ykbRule.offAddrOffset = static_cast<quint16>(readInt(r, "offOffs", 0));
-        cb.ykbRule.selectMode = static_cast<quint32>(readI64(r, "sel", 0));
+        r.readU8(&cb.ykbRule.functionCode);
+        r.readU16(&cb.ykbRule.regAddr);
+        r.readU16(&cb.ykbRule.deviceIndex);
+        r.readU16(&cb.ykbRule.bitOffset);
+        r.readU8(&cb.ykbRule.bitWidth);
+        r.readBool(&cb.ykbRule.directValueMode);
+        r.readU16(&cb.ykbRule.onValue);
+        r.readU16(&cb.ykbRule.offValue);
+        r.readU16(&cb.ykbRule.onAddrOffset);
+        r.readU16(&cb.ykbRule.offAddrOffset);
+        r.readU32(&cb.ykbRule.selectMode);
     } else if (cb.modbusKind == ModbusControlKind::Yt) {
-        const QJsonObject r = o.value(sKey("ytRule")).toObject();
-        cb.ytRule.functionCode = static_cast<quint8>(readInt(r, "fc", 6));
-        cb.ytRule.regAddr = static_cast<quint16>(readInt(r, "reg", 0));
-        cb.ytRule.count = static_cast<quint16>(readInt(r, "cnt", 1));
-        cb.ytRule.deviceIndex = static_cast<quint16>(readInt(r, "idx", 1));
-        cb.ytRule.dataType = static_cast<protocol::ModbusYtType>(readInt(r, "dt", 0));
-        cb.ytRule.byteOrder = static_cast<protocol::ModbusByteOrder>(readInt(r, "bo", 0));
+        qint32 dt = 0;
+        qint32 bo = 0;
+        r.readU8(&cb.ytRule.functionCode);
+        r.readU16(&cb.ytRule.regAddr);
+        r.readU16(&cb.ytRule.count);
+        r.readU16(&cb.ytRule.deviceIndex);
+        r.readI32(&dt);
+        r.readI32(&bo);
+        cb.ytRule.dataType = static_cast<protocol::ModbusYtType>(dt);
+        cb.ytRule.byteOrder = static_cast<protocol::ModbusByteOrder>(bo);
     } else if (cb.modbusKind == ModbusControlKind::Ytb) {
-        const QJsonObject r = o.value(sKey("ytbRule")).toObject();
-        cb.ytbRule.functionCode = static_cast<quint8>(readInt(r, "fc", 6));
-        cb.ytbRule.regAddr = static_cast<quint16>(readInt(r, "reg", 0));
-        cb.ytbRule.deviceIndex = static_cast<quint16>(readInt(r, "idx", 1));
-        cb.ytbRule.bitOffset = static_cast<quint16>(readInt(r, "bit", 0));
-        cb.ytbRule.bitWidth = static_cast<quint8>(readInt(r, "w", 1));
-        cb.ytbRule.dataType = static_cast<quint8>(readInt(r, "dt", 0));
-        cb.ytbRule.maxValue = static_cast<quint32>(readI64(r, "max", 1));
+        r.readU8(&cb.ytbRule.functionCode);
+        r.readU16(&cb.ytbRule.regAddr);
+        r.readU16(&cb.ytbRule.deviceIndex);
+        r.readU16(&cb.ytbRule.bitOffset);
+        r.readU8(&cb.ytbRule.bitWidth);
+        r.readU8(&cb.ytbRule.dataType);
+        r.readU32(&cb.ytbRule.maxValue);
+    } else if (cb.modbusKind != ModbusControlKind::Legacy) {
+        r.fail();
+        return false;
     }
-    return cb;
+    if (!r.ok()) {
+        return false;
+    }
+    *out = cb;
+    return true;
 }
 
-QJsonObject encodeIec61850(const Iec61850UnitConfig& u)
+void writeIec61850(core::BinaryWriter& w, const Iec61850UnitConfig& u)
 {
-    QJsonObject o;
-    o.insert(sKey("unitId"), i64Val(u.unitId));
-    o.insert(sKey("modelId"), i64Val(u.modelId));
-    o.insert(sKey("iedName"), u.iedName);
-    o.insert(sKey("serverName"), u.serverName);
-    o.insert(sKey("aRcbNo"), u.aRcbNo);
-    o.insert(sKey("bRcbNo"), u.bRcbNo);
-    o.insert(sKey("keepaliveIntervalMs"), u.keepaliveIntervalMs);
-    o.insert(sKey("requestTimeoutMs"), u.requestTimeoutMs);
-    o.insert(sKey("rcbSilentTimeoutMs"), u.rcbSilentTimeoutMs);
-    if (!u.entryIdDir.isEmpty()) o.insert(sKey("entryIdDir"), u.entryIdDir);
-    QJsonArray rcbs;
+    w.writeI64(u.unitId);
+    w.writeI64(u.modelId);
+    w.writeString(u.iedName);
+    w.writeString(u.serverName);
+    w.writeI32(u.aRcbNo);
+    w.writeI32(u.bRcbNo);
+    w.writeI32(u.keepaliveIntervalMs);
+    w.writeI32(u.requestTimeoutMs);
+    w.writeI32(u.rcbSilentTimeoutMs);
+    w.writeString(u.entryIdDir);
+
+    w.writeU32(static_cast<quint32>(u.rcbs.size()));
     for (int i = 0; i < u.rcbs.size(); ++i) {
-        QJsonObject r;
-        r.insert(sKey("ld"), u.rcbs.at(i).ldName);
-        r.insert(sKey("rcb"), u.rcbs.at(i).rcbName);
-        r.insert(sKey("ds"), u.rcbs.at(i).dataSetName);
-        r.insert(sKey("buf"), u.rcbs.at(i).buffered);
-        r.insert(sKey("intgPdMs"), u.rcbs.at(i).intgPdMs);
-        rcbs.append(r);
+        const protocol::Iec61850RcbConfig& rcb = u.rcbs.at(i);
+        w.writeString(rcb.ldName);
+        w.writeString(rcb.rcbName);
+        w.writeString(rcb.dataSetName);
+        w.writeBool(rcb.buffered);
+        w.writeI32(rcb.intgPdMs);
     }
-    o.insert(sKey("rcbs"), rcbs);
-    QJsonArray vars;
+
+    w.writeU32(static_cast<quint32>(u.vars.size()));
     for (int i = 0; i < u.vars.size(); ++i) {
-        QJsonObject v;
-        v.insert(sKey("id"), i64Val(u.vars.at(i).scadaLinkId));
-        v.insert(sKey("app"), u.vars.at(i).appDataType);
-        v.insert(sKey("mms"), u.vars.at(i).mmsDataType);
-        v.insert(sKey("var"), u.vars.at(i).mmsVarName);
-        v.insert(sKey("ds"), u.vars.at(i).dataSetName);
-        v.insert(sKey("lvl"), u.vars.at(i).mmsLevel);
-        vars.append(v);
+        const Iec61850VarBinding& vb = u.vars.at(i);
+        w.writeI64(vb.scadaLinkId);
+        w.writeI32(vb.appDataType);
+        w.writeI32(vb.mmsDataType);
+        w.writeString(vb.mmsVarName);
+        w.writeString(vb.dataSetName);
+        w.writeString(vb.mmsLevel);
     }
-    o.insert(sKey("vars"), vars);
-    QJsonArray soes;
+
+    w.writeU32(static_cast<quint32>(u.soes.size()));
     for (int i = 0; i < u.soes.size(); ++i) {
-        QJsonObject s;
-        s.insert(sKey("id"), i64Val(u.soes.at(i).scadaLinkId));
-        s.insert(sKey("ds"), u.soes.at(i).dataSetName);
-        s.insert(sKey("idx"), u.soes.at(i).stateIdx);
-        s.insert(sKey("st"), u.soes.at(i).stValLevel);
-        s.insert(sKey("q"), u.soes.at(i).qLevel);
-        s.insert(sKey("t"), u.soes.at(i).tLevel);
-        soes.append(s);
+        const Iec61850SoeBinding& sb = u.soes.at(i);
+        w.writeI64(sb.scadaLinkId);
+        w.writeString(sb.dataSetName);
+        w.writeI32(sb.stateIdx);
+        w.writeString(sb.stValLevel);
+        w.writeString(sb.qLevel);
+        w.writeString(sb.tLevel);
     }
-    o.insert(sKey("soes"), soes);
-    QJsonArray ctrls;
+
+    w.writeU32(static_cast<quint32>(u.controls.size()));
     for (int i = 0; i < u.controls.size(); ++i) {
-        QJsonObject c;
-        c.insert(sKey("id"), i64Val(u.controls.at(i).ctrlSignalId));
-        c.insert(sKey("tk"), u.controls.at(i).targetKind);
-        c.insert(sKey("var"), u.controls.at(i).mmsVarName);
-        if (!u.controls.at(i).stopMmsVarName.isEmpty()) {
-            c.insert(sKey("stopVar"), u.controls.at(i).stopMmsVarName);
-        }
-        c.insert(sKey("ct"), u.controls.at(i).controlType);
-        ctrls.append(c);
+        const Iec61850ControlBinding& cb = u.controls.at(i);
+        w.writeI64(cb.ctrlSignalId);
+        w.writeI32(cb.targetKind);
+        w.writeString(cb.mmsVarName);
+        w.writeString(cb.stopMmsVarName);
+        w.writeI32(cb.controlType);
     }
-    o.insert(sKey("controls"), ctrls);
-    return o;
 }
 
-Iec61850UnitConfig decodeIec61850(const QJsonObject& o)
+bool readIec61850(core::BinaryReader& r, Iec61850UnitConfig* out)
 {
     Iec61850UnitConfig u;
-    u.unitId = readI64(o, "unitId", 0);
-    u.modelId = readI64(o, "modelId", 0);
-    u.iedName = readStr(o, "iedName");
-    u.serverName = readStr(o, "serverName");
-    u.aRcbNo = readInt(o, "aRcbNo", 1);
-    u.bRcbNo = readInt(o, "bRcbNo", 2);
-    u.keepaliveIntervalMs = readInt(o, "keepaliveIntervalMs", 20000);
-    u.requestTimeoutMs = readInt(o, "requestTimeoutMs", 5000);
-    u.rcbSilentTimeoutMs = readInt(o, "rcbSilentTimeoutMs", 120000);
-    u.entryIdDir = readStr(o, "entryIdDir");
-    const QJsonArray rcbs = o.value(sKey("rcbs")).toArray();
-    for (int i = 0; i < rcbs.size(); ++i) {
-        const QJsonObject r = rcbs.at(i).toObject();
+    r.readI64(&u.unitId);
+    r.readI64(&u.modelId);
+    r.readString(&u.iedName);
+    r.readString(&u.serverName);
+    r.readI32(&u.aRcbNo);
+    r.readI32(&u.bRcbNo);
+    r.readI32(&u.keepaliveIntervalMs);
+    r.readI32(&u.requestTimeoutMs);
+    r.readI32(&u.rcbSilentTimeoutMs);
+    r.readString(&u.entryIdDir);
+
+    quint32 count = 0;
+    if (!r.readCount(kMaxVectorItems, 17, &count)) {
+        return false;
+    }
+    u.rcbs.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         protocol::Iec61850RcbConfig cfg;
-        cfg.ldName = readStr(r, "ld");
-        cfg.rcbName = readStr(r, "rcb");
-        cfg.dataSetName = readStr(r, "ds");
-        cfg.buffered = readBool(r, "buf", true);
-        cfg.intgPdMs = readInt(r, "intgPdMs", 180000);
+        r.readString(&cfg.ldName);
+        r.readString(&cfg.rcbName);
+        r.readString(&cfg.dataSetName);
+        r.readBool(&cfg.buffered);
+        r.readI32(&cfg.intgPdMs);
+        if (!r.ok()) {
+            return false;
+        }
         u.rcbs.append(cfg);
     }
-    const QJsonArray vars = o.value(sKey("vars")).toArray();
-    for (int i = 0; i < vars.size(); ++i) {
-        const QJsonObject v = vars.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 28, &count)) {
+        return false;
+    }
+    u.vars.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         Iec61850VarBinding vb;
-        vb.scadaLinkId = readI64(v, "id", 0);
-        vb.appDataType = readInt(v, "app", 0);
-        vb.mmsDataType = readInt(v, "mms", 0);
-        vb.mmsVarName = readStr(v, "var");
-        vb.dataSetName = readStr(v, "ds");
-        vb.mmsLevel = readStr(v, "lvl");
+        r.readI64(&vb.scadaLinkId);
+        r.readI32(&vb.appDataType);
+        r.readI32(&vb.mmsDataType);
+        r.readString(&vb.mmsVarName);
+        r.readString(&vb.dataSetName);
+        r.readString(&vb.mmsLevel);
+        if (!r.ok()) {
+            return false;
+        }
         u.vars.append(vb);
     }
-    const QJsonArray soes = o.value(sKey("soes")).toArray();
-    for (int i = 0; i < soes.size(); ++i) {
-        const QJsonObject s = soes.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 28, &count)) {
+        return false;
+    }
+    u.soes.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         Iec61850SoeBinding sb;
-        sb.scadaLinkId = readI64(s, "id", 0);
-        sb.dataSetName = readStr(s, "ds");
-        sb.stateIdx = readInt(s, "idx", 0);
-        sb.stValLevel = readStr(s, "st");
-        sb.qLevel = readStr(s, "q");
-        sb.tLevel = readStr(s, "t");
+        r.readI64(&sb.scadaLinkId);
+        r.readString(&sb.dataSetName);
+        r.readI32(&sb.stateIdx);
+        r.readString(&sb.stValLevel);
+        r.readString(&sb.qLevel);
+        r.readString(&sb.tLevel);
+        if (!r.ok()) {
+            return false;
+        }
         u.soes.append(sb);
     }
-    const QJsonArray ctrls = o.value(sKey("controls")).toArray();
-    for (int i = 0; i < ctrls.size(); ++i) {
-        const QJsonObject c = ctrls.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 24, &count)) {
+        return false;
+    }
+    u.controls.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         Iec61850ControlBinding cb;
-        cb.ctrlSignalId = readI64(c, "id", 0);
-        cb.targetKind = readInt(c, "tk", 0);
-        cb.mmsVarName = readStr(c, "var");
-        cb.stopMmsVarName = readStr(c, "stopVar");
-        cb.controlType = readInt(c, "ct", 0);
+        r.readI64(&cb.ctrlSignalId);
+        r.readI32(&cb.targetKind);
+        r.readString(&cb.mmsVarName);
+        r.readString(&cb.stopMmsVarName);
+        r.readI32(&cb.controlType);
+        if (!r.ok()) {
+            return false;
+        }
         u.controls.append(cb);
     }
-    return u;
+
+    *out = u;
+    return true;
 }
 
-QJsonObject encodePortConfig(const PortConfig& cfg)
+void writePortConfig(core::BinaryWriter& w, const PortConfig& cfg)
 {
-    QJsonObject o;
-    o.insert(sKey("kind"), static_cast<int>(cfg.kind));
-    o.insert(sKey("port"), encodeCommPortLink(cfg.port));
-    o.insert(sKey("binding"), encodeDualNet(cfg.binding));
-    if (!cfg.extraBindings.isEmpty()) {
-        QJsonArray extras;
-        for (int i = 0; i < cfg.extraBindings.size(); ++i) {
-            extras.append(encodeDualNet(cfg.extraBindings.at(i)));
-        }
-        o.insert(sKey("extraBindings"), extras);
+    w.writeI32(static_cast<qint32>(cfg.kind));
+    writeCommPortLink(w, cfg.port);
+    writeDualNet(w, cfg.binding);
+    w.writeU32(static_cast<quint32>(cfg.extraBindings.size()));
+    for (int i = 0; i < cfg.extraBindings.size(); ++i) {
+        writeDualNet(w, cfg.extraBindings.at(i));
     }
-    o.insert(sKey("nodeAbFlag"), i64Val(cfg.nodeAbFlag));
-    o.insert(sKey("deviceName"), cfg.deviceName);
-    if (!cfg.deviceNameB.isEmpty()) o.insert(sKey("deviceNameB"), cfg.deviceNameB);
-    o.insert(sKey("commonAddress"), cfg.commonAddress);
-    o.insert(sKey("slaveAddress"), cfg.slaveAddress);
-    QJsonObject to;
-    to.insert(sKey("ackMs"), cfg.timeout.ackTimeoutMs);
-    to.insert(sKey("ackDelayMs"), cfg.timeout.ackDelayMs);
-    to.insert(sKey("idleMs"), cfg.timeout.idleTimeoutMs);
-    to.insert(sKey("retry"), cfg.timeout.retryLimit);
-    o.insert(sKey("timeout"), to);
-    o.insert(sKey("controlTimeoutMs"), cfg.controlTimeoutMs);
+    w.writeI64(cfg.nodeAbFlag);
+    w.writeString(cfg.deviceName);
+    w.writeString(cfg.deviceNameB);
+    w.writeI32(cfg.commonAddress);
+    w.writeI32(cfg.slaveAddress);
+    w.writeI32(cfg.timeout.ackTimeoutMs);
+    w.writeI32(cfg.timeout.ackDelayMs);
+    w.writeI32(cfg.timeout.idleTimeoutMs);
+    w.writeI32(cfg.timeout.retryLimit);
+    w.writeI32(cfg.controlTimeoutMs);
 
-    QJsonObject i104;
-    i104.insert(sKey("isolation"), static_cast<int>(cfg.iec104.isolation));
-    i104.insert(sKey("gi"), cfg.iec104.giPeriodSec);
-    i104.insert(sKey("ci"), cfg.iec104.ciPeriodSec);
-    i104.insert(sKey("cs"), cfg.iec104.csPeriodSec);
-    i104.insert(sKey("qcc"), cfg.iec104.qcc);
-    i104.insert(sKey("cp56Local"), cfg.iec104.cp56Local);
-    i104.insert(sKey("oneWay"), cfg.iec104.oneWayTimeoutSec);
-    o.insert(sKey("iec104"), i104);
+    w.writeI32(static_cast<qint32>(cfg.iec104.isolation));
+    w.writeI32(cfg.iec104.giPeriodSec);
+    w.writeI32(cfg.iec104.ciPeriodSec);
+    w.writeI32(cfg.iec104.csPeriodSec);
+    w.writeI32(cfg.iec104.qcc);
+    w.writeBool(cfg.iec104.cp56Local);
+    w.writeI32(cfg.iec104.oneWayTimeoutSec);
 
-    if (cfg.kind == PortKind::Iec61850 || cfg.iec61850.unitId != 0) {
-        o.insert(sKey("iec61850"), encodeIec61850(cfg.iec61850));
+    const bool has61850 = (cfg.kind == PortKind::Iec61850 || cfg.iec61850.unitId != 0);
+    w.writeBool(has61850);
+    if (has61850) {
+        writeIec61850(w, cfg.iec61850);
     }
 
-    if (cfg.hostId != 0) o.insert(sKey("hostId"), i64Val(cfg.hostId));
-    if (cfg.forwardTableNo != 0) o.insert(sKey("forwardTableNo"), i64Val(cfg.forwardTableNo));
-    o.insert(sKey("fullScaleCode"), cfg.fullScaleCode);
-    if (!cfg.allowedMasterIps.isEmpty()) {
-        o.insert(sKey("allowedMasterIps"), encodeStringList(cfg.allowedMasterIps));
-    }
-    if (cfg.controlEnableYxId != 0) {
-        o.insert(sKey("controlEnableYxId"), i64Val(cfg.controlEnableYxId));
-        o.insert(sKey("controlEnableYxState"), cfg.controlEnableYxState);
-    }
-    if (cfg.yxAddrBase != 0) o.insert(sKey("yxAddrBase"), cfg.yxAddrBase);
-    if (cfg.ycAddrBase != 0) o.insert(sKey("ycAddrBase"), cfg.ycAddrBase);
-    if (cfg.ymAddrBase != 0) o.insert(sKey("ymAddrBase"), cfg.ymAddrBase);
-    if (cfg.ykAddrBase != 0) o.insert(sKey("ykAddrBase"), cfg.ykAddrBase);
-    o.insert(sKey("forwardSubstituted"), cfg.forwardSubstituted);
-    if (!cfg.channelName.isEmpty()) o.insert(sKey("channelName"), cfg.channelName);
+    w.writeI64(cfg.hostId);
+    w.writeI64(cfg.forwardTableNo);
+    w.writeI32(cfg.fullScaleCode);
+    w.writeStringList(cfg.allowedMasterIps);
+    w.writeI64(cfg.controlEnableYxId);
+    w.writeI32(cfg.controlEnableYxState);
+    w.writeI32(cfg.yxAddrBase);
+    w.writeI32(cfg.ycAddrBase);
+    w.writeI32(cfg.ymAddrBase);
+    w.writeI32(cfg.ykAddrBase);
+    w.writeBool(cfg.forwardSubstituted);
+    w.writeString(cfg.channelName);
 
-    o.insert(sKey("mbDigFc"), cfg.modbusDigitalFunction);
-    o.insert(sKey("mbAnaFc"), cfg.modbusAnalogFunction);
-    o.insert(sKey("mbAnaType"), static_cast<int>(cfg.modbusAnalogType));
-    o.insert(sKey("mbWordSwap"), cfg.modbusWordSwap);
-    o.insert(sKey("mbByteOrder"), static_cast<int>(cfg.modbusByteOrder));
-    o.insert(sKey("mbBlockRead"), cfg.modbusBlockRead);
-    o.insert(sKey("mbFrameIntv"), cfg.modbusFrameIntervalMs);
-    o.insert(sKey("mbCsPeriod"), cfg.modbusCsPeriodSec);
-    if (!cfg.modbusUnits.isEmpty()) {
-        QJsonArray units;
-        for (int i = 0; i < cfg.modbusUnits.size(); ++i) {
-            QJsonObject u;
-            u.insert(sKey("unitId"), i64Val(cfg.modbusUnits.at(i).unitId));
-            u.insert(sKey("slave"), cfg.modbusUnits.at(i).slaveAddress);
-            u.insert(sKey("rules"), encodeStringList(cfg.modbusUnits.at(i).model.rawRules));
-            units.append(u);
-        }
-        o.insert(sKey("modbusUnits"), units);
+    w.writeI32(cfg.modbusDigitalFunction);
+    w.writeI32(cfg.modbusAnalogFunction);
+    w.writeI32(static_cast<qint32>(cfg.modbusAnalogType));
+    w.writeBool(cfg.modbusWordSwap);
+    w.writeI32(static_cast<qint32>(cfg.modbusByteOrder));
+    w.writeBool(cfg.modbusBlockRead);
+    w.writeI32(cfg.modbusFrameIntervalMs);
+    w.writeI32(cfg.modbusCsPeriodSec);
+    w.writeU32(static_cast<quint32>(cfg.modbusUnits.size()));
+    for (int i = 0; i < cfg.modbusUnits.size(); ++i) {
+        const ModbusUnitRuntime& u = cfg.modbusUnits.at(i);
+        w.writeI64(u.unitId);
+        w.writeI32(u.slaveAddress);
+        w.writeStringList(u.model.rawRules);
     }
 
-    o.insert(sKey("ctrlBurst"), cfg.ctrlBurst);
-    o.insert(sKey("pollGuardMs"), cfg.pollGuardMs);
-    o.insert(sKey("manualHoldMs"), cfg.manualHoldMs);
-    o.insert(sKey("ctrlQueueLimit"), cfg.ctrlQueueLimit);
-    o.insert(sKey("defaultSetpointType"), cfg.defaultSetpointType);
-    o.insert(sKey("defaultSetpointSbo"), cfg.defaultSetpointSbo);
+    w.writeI32(cfg.ctrlBurst);
+    w.writeI32(cfg.pollGuardMs);
+    w.writeI32(cfg.manualHoldMs);
+    w.writeI32(cfg.ctrlQueueLimit);
+    w.writeI32(cfg.defaultSetpointType);
+    w.writeBool(cfg.defaultSetpointSbo);
 
-    QJsonArray pts;
+    w.writeU32(static_cast<quint32>(cfg.points.size()));
     for (int i = 0; i < cfg.points.size(); ++i) {
-        pts.append(encodePointBinding(cfg.points.at(i)));
+        writePointBinding(w, cfg.points.at(i));
     }
-    o.insert(sKey("points"), pts);
-
-    QJsonArray ctrls;
+    w.writeU32(static_cast<quint32>(cfg.controls.size()));
     for (int i = 0; i < cfg.controls.size(); ++i) {
-        ctrls.append(encodeControlBinding(cfg.controls.at(i)));
+        writeControlBinding(w, cfg.controls.at(i));
     }
-    o.insert(sKey("controls"), ctrls);
-    return o;
 }
 
-PortConfig decodePortConfig(const QJsonObject& o)
+bool readPortConfig(core::BinaryReader& r, PortConfig* out)
 {
     PortConfig cfg;
-    cfg.kind = static_cast<PortKind>(readInt(o, "kind", 0));
-    cfg.port = decodeCommPortLink(o.value(sKey("port")).toObject());
-    cfg.binding = decodeDualNet(o.value(sKey("binding")).toObject());
-    const QJsonArray extras = o.value(sKey("extraBindings")).toArray();
-    for (int i = 0; i < extras.size(); ++i) {
-        cfg.extraBindings.append(decodeDualNet(extras.at(i).toObject()));
+    qint32 kind = 0;
+    r.readI32(&kind);
+    cfg.kind = static_cast<PortKind>(kind);
+    if (!readCommPortLink(r, &cfg.port) || !readDualNet(r, &cfg.binding)) {
+        return false;
     }
-    cfg.nodeAbFlag = readI64(o, "nodeAbFlag", -1);
-    cfg.deviceName = readStr(o, "deviceName");
-    cfg.deviceNameB = readStr(o, "deviceNameB");
-    cfg.commonAddress = readInt(o, "commonAddress", 0);
-    cfg.slaveAddress = readInt(o, "slaveAddress", 0);
-    const QJsonObject to = o.value(sKey("timeout")).toObject();
-    if (!to.isEmpty()) {
-        cfg.timeout.ackTimeoutMs = readInt(to, "ackMs", cfg.timeout.ackTimeoutMs);
-        cfg.timeout.ackDelayMs = readInt(to, "ackDelayMs", cfg.timeout.ackDelayMs);
-        cfg.timeout.idleTimeoutMs = readInt(to, "idleMs", cfg.timeout.idleTimeoutMs);
-        cfg.timeout.retryLimit = readInt(to, "retry", cfg.timeout.retryLimit);
+
+    quint32 count = 0;
+    if (!r.readCount(kMaxVectorItems, 68, &count)) {
+        return false;
     }
-    cfg.controlTimeoutMs = readInt(o, "controlTimeoutMs", kDefaultOperTimeoutMs);
-    const QJsonObject i104 = o.value(sKey("iec104")).toObject();
-    if (!i104.isEmpty()) {
-        cfg.iec104.isolation = static_cast<Isolation>(readInt(i104, "isolation", 0));
-        cfg.iec104.giPeriodSec = readInt(i104, "gi", -1);
-        cfg.iec104.ciPeriodSec = readInt(i104, "ci", -1);
-        cfg.iec104.csPeriodSec = readInt(i104, "cs", -1);
-        cfg.iec104.qcc = readInt(i104, "qcc", 5);
-        cfg.iec104.cp56Local = readBool(i104, "cp56Local", true);
-        cfg.iec104.oneWayTimeoutSec = readInt(i104, "oneWay", 180);
+    cfg.extraBindings.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        protocol::DualNetBinding extra;
+        if (!readDualNet(r, &extra)) {
+            return false;
+        }
+        cfg.extraBindings.append(extra);
     }
-    if (o.contains(sKey("iec61850"))) {
-        cfg.iec61850 = decodeIec61850(o.value(sKey("iec61850")).toObject());
+
+    r.readI64(&cfg.nodeAbFlag);
+    r.readString(&cfg.deviceName);
+    r.readString(&cfg.deviceNameB);
+    r.readI32(&cfg.commonAddress);
+    r.readI32(&cfg.slaveAddress);
+    r.readI32(&cfg.timeout.ackTimeoutMs);
+    r.readI32(&cfg.timeout.ackDelayMs);
+    r.readI32(&cfg.timeout.idleTimeoutMs);
+    r.readI32(&cfg.timeout.retryLimit);
+    r.readI32(&cfg.controlTimeoutMs);
+
+    qint32 iso = 0;
+    r.readI32(&iso);
+    cfg.iec104.isolation = static_cast<Isolation>(iso);
+    r.readI32(&cfg.iec104.giPeriodSec);
+    r.readI32(&cfg.iec104.ciPeriodSec);
+    r.readI32(&cfg.iec104.csPeriodSec);
+    r.readI32(&cfg.iec104.qcc);
+    r.readBool(&cfg.iec104.cp56Local);
+    r.readI32(&cfg.iec104.oneWayTimeoutSec);
+
+    bool has61850 = false;
+    r.readBool(&has61850);
+    if (!r.ok()) {
+        return false;
     }
-    cfg.hostId = readI64(o, "hostId", 0);
-    cfg.forwardTableNo = readI64(o, "forwardTableNo", 0);
-    cfg.fullScaleCode = readInt(o, "fullScaleCode", 32767);
-    cfg.allowedMasterIps = decodeStringList(o.value(sKey("allowedMasterIps")).toArray());
-    cfg.controlEnableYxId = readI64(o, "controlEnableYxId", 0);
-    cfg.controlEnableYxState = readInt(o, "controlEnableYxState", 1);
-    cfg.yxAddrBase = readInt(o, "yxAddrBase", 0);
-    cfg.ycAddrBase = readInt(o, "ycAddrBase", 0);
-    cfg.ymAddrBase = readInt(o, "ymAddrBase", 0);
-    cfg.ykAddrBase = readInt(o, "ykAddrBase", 0);
-    cfg.forwardSubstituted = readBool(o, "forwardSubstituted", true);
-    cfg.channelName = readStr(o, "channelName");
-    cfg.modbusDigitalFunction = readInt(o, "mbDigFc", 0);
-    cfg.modbusAnalogFunction = readInt(o, "mbAnaFc", 0);
-    cfg.modbusAnalogType = static_cast<ModbusDataType>(readInt(o, "mbAnaType", 1));
-    cfg.modbusWordSwap = readBool(o, "mbWordSwap", false);
-    cfg.modbusByteOrder = static_cast<protocol::ModbusByteOrder>(readInt(o, "mbByteOrder", 0));
-    cfg.modbusBlockRead = readBool(o, "mbBlockRead", true);
-    cfg.modbusFrameIntervalMs = readInt(o, "mbFrameIntv", 0);
-    cfg.modbusCsPeriodSec = readInt(o, "mbCsPeriod", -1);
-    const QJsonArray mbUnits = o.value(sKey("modbusUnits")).toArray();
-    for (int i = 0; i < mbUnits.size(); ++i) {
-        const QJsonObject u = mbUnits.at(i).toObject();
+    if (has61850 && !readIec61850(r, &cfg.iec61850)) {
+        return false;
+    }
+
+    r.readI64(&cfg.hostId);
+    r.readI64(&cfg.forwardTableNo);
+    r.readI32(&cfg.fullScaleCode);
+    r.readStringList(&cfg.allowedMasterIps);
+    r.readI64(&cfg.controlEnableYxId);
+    r.readI32(&cfg.controlEnableYxState);
+    r.readI32(&cfg.yxAddrBase);
+    r.readI32(&cfg.ycAddrBase);
+    r.readI32(&cfg.ymAddrBase);
+    r.readI32(&cfg.ykAddrBase);
+    r.readBool(&cfg.forwardSubstituted);
+    r.readString(&cfg.channelName);
+
+    qint32 mbAnaType = 0;
+    qint32 mbByteOrder = 0;
+    r.readI32(&cfg.modbusDigitalFunction);
+    r.readI32(&cfg.modbusAnalogFunction);
+    r.readI32(&mbAnaType);
+    r.readBool(&cfg.modbusWordSwap);
+    r.readI32(&mbByteOrder);
+    r.readBool(&cfg.modbusBlockRead);
+    r.readI32(&cfg.modbusFrameIntervalMs);
+    r.readI32(&cfg.modbusCsPeriodSec);
+    cfg.modbusAnalogType = static_cast<ModbusDataType>(mbAnaType);
+    cfg.modbusByteOrder = static_cast<protocol::ModbusByteOrder>(mbByteOrder);
+
+    if (!r.readCount(kMaxVectorItems, 16, &count)) {
+        return false;
+    }
+    cfg.modbusUnits.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         ModbusUnitRuntime rt;
-        rt.unitId = readI64(u, "unitId", 0);
-        rt.slaveAddress = readInt(u, "slave", 1);
-        const QStringList rules = decodeStringList(u.value(sKey("rules")).toArray());
+        QStringList rules;
+        r.readI64(&rt.unitId);
+        r.readI32(&rt.slaveAddress);
+        r.readStringList(&rules);
+        if (!r.ok()) {
+            return false;
+        }
         if (!rules.isEmpty()) {
             protocol::parseModbusModelText(rules.join(QLatin1Char(';')), &rt.model, false);
         }
         cfg.modbusUnits.append(rt);
     }
-    cfg.ctrlBurst = readInt(o, "ctrlBurst", kDefaultCtrlBurst);
-    cfg.pollGuardMs = readInt(o, "pollGuardMs", kDefaultPollGuardMs);
-    cfg.manualHoldMs = readInt(o, "manualHoldMs", kDefaultManualHoldMs);
-    cfg.ctrlQueueLimit = readInt(o, "ctrlQueueLimit", kDefaultCtrlQueueLimit);
-    cfg.defaultSetpointType = readInt(o, "defaultSetpointType", 6);
-    cfg.defaultSetpointSbo = readBool(o, "defaultSetpointSbo", false);
 
-    const QJsonArray pts = o.value(sKey("points")).toArray();
-    cfg.points.reserve(pts.size());
-    for (int i = 0; i < pts.size(); ++i) {
-        cfg.points.append(decodePointBinding(pts.at(i).toObject()));
+    r.readI32(&cfg.ctrlBurst);
+    r.readI32(&cfg.pollGuardMs);
+    r.readI32(&cfg.manualHoldMs);
+    r.readI32(&cfg.ctrlQueueLimit);
+    r.readI32(&cfg.defaultSetpointType);
+    r.readBool(&cfg.defaultSetpointSbo);
+    if (!r.ok()) {
+        return false;
     }
-    const QJsonArray ctrls = o.value(sKey("controls")).toArray();
-    cfg.controls.reserve(ctrls.size());
-    for (int i = 0; i < ctrls.size(); ++i) {
-        cfg.controls.append(decodeControlBinding(ctrls.at(i).toObject()));
+
+    if (!r.readCount(kMaxVectorItems, 100, &count)) {
+        return false;
     }
-    return cfg;
+    cfg.points.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        PointBinding pt;
+        if (!readPointBinding(r, &pt)) {
+            return false;
+        }
+        cfg.points.append(pt);
+    }
+
+    if (!r.readCount(kMaxVectorItems, 100, &count)) {
+        return false;
+    }
+    cfg.controls.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        ControlBinding cb;
+        if (!readControlBinding(r, &cb)) {
+            return false;
+        }
+        cfg.controls.append(cb);
+    }
+
+    *out = cfg;
+    return true;
 }
 
-QJsonObject encodeWfTables(const wf::WfTables& wf)
+void writeWfTables(core::BinaryWriter& w, const wf::WfTables& wf)
 {
-    QJsonObject o;
+    w.writeBool(!wf.sysInfo.isEmpty());
     if (!wf.sysInfo.isEmpty()) {
         const arp::SYSINFOTABLE& s = wf.sysInfo.first();
-        QJsonObject so;
-        so.insert(sKey("ISWFEXIST"), i64Val(s.ISWFEXIST));
-        so.insert(sKey("WFLOCK"), i64Val(s.WFLOCK));
-        so.insert(sKey("WFTYPE"), i64Val(s.WFTYPE));
-        so.insert(sKey("OPERTIMEOUT"), i64Val(s.OPERTIMEOUT));
-        o.insert(sKey("sysInfo"), so);
+        w.writeI64(s.ISWFEXIST);
+        w.writeI64(s.WFLOCK);
+        w.writeI64(s.WFTYPE);
+        w.writeI64(s.OPERTIMEOUT);
     }
+    w.writeBool(!wf.sysParams.isEmpty());
     if (!wf.sysParams.isEmpty()) {
         const arp::CFGWFSYSPARAM& p = wf.sysParams.first();
-        QJsonObject po;
-        po.insert(sKey("ID"), i64Val(p.ID));
-        po.insert(sKey("ISWFFORCEDINTO"), i64Val(p.ISWFFORCEDINTO));
-        o.insert(sKey("sysParam"), po);
+        w.writeI64(p.ID);
+        w.writeI64(p.ISWFFORCEDINTO);
     }
-    QJsonArray rules;
+
+    w.writeU32(static_cast<quint32>(wf.rules.size()));
     for (int i = 0; i < wf.rules.size(); ++i) {
         const arp::CFGWFRULE& r = wf.rules.at(i);
-        QJsonObject ro;
-        ro.insert(sKey("ID"), i64Val(r.ID));
-        ro.insert(sKey("RULEID"), i64Val(r.RULEID));
-        ro.insert(sKey("SITEID"), i64Val(r.SITEID));
-        ro.insert(sKey("WFEQUIPSN"), r.WFEQUIPSN);
-        ro.insert(sKey("RULETYPE"), i64Val(r.RULETYPE));
-        ro.insert(sKey("WFEXP"), r.WFEXP);
-        ro.insert(sKey("VALID"), i64Val(r.VALID));
-        rules.append(ro);
+        w.writeI64(r.ID);
+        w.writeI64(r.RULEID);
+        w.writeI64(r.SITEID);
+        w.writeString(r.WFEQUIPSN);
+        w.writeI64(r.RULETYPE);
+        w.writeString(r.WFEXP);
+        w.writeI64(r.VALID);
     }
-    o.insert(sKey("rules"), rules);
-    QJsonArray warns;
+
+    w.writeU32(static_cast<quint32>(wf.warningTypes.size()));
     for (int i = 0; i < wf.warningTypes.size(); ++i) {
-        const arp::CFGWFRULEWARNINGTYPE& w = wf.warningTypes.at(i);
-        QJsonObject wo;
-        wo.insert(sKey("WARNINGCODE"), i64Val(w.WARNINGCODE));
-        wo.insert(sKey("WARNINGINFO"), w.WARNINGINFO);
-        warns.append(wo);
+        const arp::CFGWFRULEWARNINGTYPE& wt = wf.warningTypes.at(i);
+        w.writeI64(wt.WARNINGCODE);
+        w.writeString(wt.WARNINGINFO);
     }
-    o.insert(sKey("warningTypes"), warns);
-    QJsonArray bays;
+
+    w.writeU32(static_cast<quint32>(wf.bays.size()));
     for (int i = 0; i < wf.bays.size(); ++i) {
-        QJsonObject bo;
-        bo.insert(sKey("BAYID"), i64Val(wf.bays.at(i).BAYID));
-        bo.insert(sKey("SITEID"), i64Val(wf.bays.at(i).SITEID));
-        bo.insert(sKey("BAYNAME"), wf.bays.at(i).BAYNAME);
-        bo.insert(sKey("BAYWFLOCKYXID"), i64Val(wf.bays.at(i).BAYWFLOCKYXID));
-        bays.append(bo);
+        const arp::CFGBAY& b = wf.bays.at(i);
+        w.writeI64(b.BAYID);
+        w.writeI64(b.SITEID);
+        w.writeString(b.BAYNAME);
+        w.writeI64(b.BAYWFLOCKYXID);
     }
-    o.insert(sKey("bays"), bays);
-    QJsonArray equips;
+
+    w.writeU32(static_cast<quint32>(wf.equips.size()));
     for (int i = 0; i < wf.equips.size(); ++i) {
-        QJsonObject eo;
-        eo.insert(sKey("EQUIPID"), i64Val(wf.equips.at(i).EQUIPID));
-        eo.insert(sKey("BAYID"), i64Val(wf.equips.at(i).BAYID));
-        eo.insert(sKey("EQUIPNAME"), wf.equips.at(i).EQUIPNAME);
-        eo.insert(sKey("WFEQUIPSN"), wf.equips.at(i).WFEQUIPSN);
-        equips.append(eo);
+        const arp::CFGEQUIP& e = wf.equips.at(i);
+        w.writeI64(e.EQUIPID);
+        w.writeI64(e.BAYID);
+        w.writeString(e.EQUIPNAME);
+        w.writeString(e.WFEQUIPSN);
     }
-    o.insert(sKey("equips"), equips);
-    QJsonArray digitals;
+
+    w.writeU32(static_cast<quint32>(wf.digitals.size()));
     for (int i = 0; i < wf.digitals.size(); ++i) {
-        QJsonObject d;
-        d.insert(sKey("YXSIGNALID"), i64Val(wf.digitals.at(i).YXSIGNALID));
-        d.insert(sKey("EQUIPID"), i64Val(wf.digitals.at(i).EQUIPID));
-        d.insert(sKey("LINKCTRLID"), i64Val(wf.digitals.at(i).LINKCTRLID));
-        digitals.append(d);
+        const arp::RTDIGITAL& d = wf.digitals.at(i);
+        w.writeI64(d.YXSIGNALID);
+        w.writeI64(d.EQUIPID);
+        w.writeI64(d.LINKCTRLID);
     }
-    o.insert(sKey("digitals"), digitals);
-    QJsonArray controls;
+
+    w.writeU32(static_cast<quint32>(wf.controls.size()));
     for (int i = 0; i < wf.controls.size(); ++i) {
-        QJsonObject c;
-        c.insert(sKey("CTRLSIGNALID"), i64Val(wf.controls.at(i).CTRLSIGNALID));
-        c.insert(sKey("CTRLSIGNALNAME"), wf.controls.at(i).CTRLSIGNALNAME);
-        c.insert(sKey("SITEID"), i64Val(wf.controls.at(i).SITEID));
-        c.insert(sKey("BAYID"), i64Val(wf.controls.at(i).BAYID));
-        c.insert(sKey("EQUIPID"), i64Val(wf.controls.at(i).EQUIPID));
-        c.insert(sKey("NEEDWFCHECK"), i64Val(wf.controls.at(i).NEEDWFCHECK));
-        c.insert(sKey("CLOSERULEID"), i64Val(wf.controls.at(i).CLOSERULEID));
-        c.insert(sKey("TRIPRULEID"), i64Val(wf.controls.at(i).TRIPRULEID));
-        controls.append(c);
+        const arp::RTCONTROL& c = wf.controls.at(i);
+        w.writeI64(c.CTRLSIGNALID);
+        w.writeString(c.CTRLSIGNALNAME);
+        w.writeI64(c.SITEID);
+        w.writeI64(c.BAYID);
+        w.writeI64(c.EQUIPID);
+        w.writeI64(c.NEEDWFCHECK);
+        w.writeI64(c.CLOSERULEID);
+        w.writeI64(c.TRIPRULEID);
     }
-    o.insert(sKey("controls"), controls);
-    QJsonArray signModels;
+
+    w.writeU32(static_cast<quint32>(wf.signModels.size()));
     for (int i = 0; i < wf.signModels.size(); ++i) {
-        QJsonObject sm;
-        sm.insert(sKey("SIGNID"), i64Val(wf.signModels.at(i).SIGNID));
-        sm.insert(sKey("SIGNNAME"), wf.signModels.at(i).SIGNNAME);
-        sm.insert(sKey("BANOBJECT"), i64Val(wf.signModels.at(i).BANOBJECT));
-        sm.insert(sKey("BANTYPE"), i64Val(wf.signModels.at(i).BANTYPE));
-        signModels.append(sm);
+        const arp::CFGSIGNMODEL& sm = wf.signModels.at(i);
+        w.writeI64(sm.SIGNID);
+        w.writeString(sm.SIGNNAME);
+        w.writeI64(sm.BANOBJECT);
+        w.writeI64(sm.BANTYPE);
     }
-    o.insert(sKey("signModels"), signModels);
-    QJsonArray signs;
+
+    w.writeU32(static_cast<quint32>(wf.activeSigns.size()));
     for (int i = 0; i < wf.activeSigns.size(); ++i) {
-        QJsonObject as;
-        as.insert(sKey("ID"), i64Val(wf.activeSigns.at(i).ID));
-        as.insert(sKey("MODELID"), i64Val(wf.activeSigns.at(i).MODELID));
-        as.insert(sKey("EQUIPID"), i64Val(wf.activeSigns.at(i).EQUIPID));
-        as.insert(sKey("CREATEPERSON"), wf.activeSigns.at(i).CREATEPERSON);
-        as.insert(sKey("SIGNONLINE"), i64Val(wf.activeSigns.at(i).SIGNONLINE));
-        signs.append(as);
+        const arp::HISSIGNDATA& as = wf.activeSigns.at(i);
+        w.writeI64(as.ID);
+        w.writeI64(as.MODELID);
+        w.writeI64(as.EQUIPID);
+        w.writeString(as.CREATEPERSON);
+        w.writeI64(as.SIGNONLINE);
     }
-    o.insert(sKey("activeSigns"), signs);
-    return o;
 }
 
-wf::WfTables decodeWfTables(const QJsonObject& o)
+bool readWfTables(core::BinaryReader& r, wf::WfTables* out)
 {
     wf::WfTables wf;
-    if (o.contains(sKey("sysInfo"))) {
-        const QJsonObject so = o.value(sKey("sysInfo")).toObject();
+    bool hasSysInfo = false;
+    r.readBool(&hasSysInfo);
+    if (!r.ok()) {
+        return false;
+    }
+    if (hasSysInfo) {
         arp::SYSINFOTABLE s;
-        s.ISWFEXIST = readI64(so, "ISWFEXIST", 0);
-        s.WFLOCK = readI64(so, "WFLOCK", 0);
-        s.WFTYPE = readI64(so, "WFTYPE", 0);
-        s.OPERTIMEOUT = readI64(so, "OPERTIMEOUT", 15);
+        r.readI64(&s.ISWFEXIST);
+        r.readI64(&s.WFLOCK);
+        r.readI64(&s.WFTYPE);
+        r.readI64(&s.OPERTIMEOUT);
+        if (!r.ok()) {
+            return false;
+        }
         wf.sysInfo.append(s);
     }
-    if (o.contains(sKey("sysParam"))) {
-        const QJsonObject po = o.value(sKey("sysParam")).toObject();
+
+    bool hasSysParam = false;
+    r.readBool(&hasSysParam);
+    if (!r.ok()) {
+        return false;
+    }
+    if (hasSysParam) {
         arp::CFGWFSYSPARAM p;
-        p.ID = readI64(po, "ID", 1);
-        p.ISWFFORCEDINTO = readI64(po, "ISWFFORCEDINTO", 0);
+        r.readI64(&p.ID);
+        r.readI64(&p.ISWFFORCEDINTO);
+        if (!r.ok()) {
+            return false;
+        }
         wf.sysParams.append(p);
     }
-    const QJsonArray rules = o.value(sKey("rules")).toArray();
-    for (int i = 0; i < rules.size(); ++i) {
-        const QJsonObject ro = rules.at(i).toObject();
-        arp::CFGWFRULE r;
-        r.ID = readI64(ro, "ID", 0);
-        r.RULEID = readI64(ro, "RULEID", 0);
-        r.SITEID = readI64(ro, "SITEID", 0);
-        r.WFEQUIPSN = readStr(ro, "WFEQUIPSN");
-        r.RULETYPE = readI64(ro, "RULETYPE", 0);
-        r.WFEXP = readStr(ro, "WFEXP");
-        r.VALID = readI64(ro, "VALID", 1);
-        wf.rules.append(r);
+
+    quint32 count = 0;
+    if (!r.readCount(kMaxVectorItems, 48, &count)) {
+        return false;
     }
-    const QJsonArray warns = o.value(sKey("warningTypes")).toArray();
-    for (int i = 0; i < warns.size(); ++i) {
-        const QJsonObject wo = warns.at(i).toObject();
-        arp::CFGWFRULEWARNINGTYPE w;
-        w.WARNINGCODE = readI64(wo, "WARNINGCODE", 0);
-        w.WARNINGINFO = readStr(wo, "WARNINGINFO");
-        wf.warningTypes.append(w);
+    wf.rules.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        arp::CFGWFRULE row;
+        r.readI64(&row.ID);
+        r.readI64(&row.RULEID);
+        r.readI64(&row.SITEID);
+        r.readString(&row.WFEQUIPSN);
+        r.readI64(&row.RULETYPE);
+        r.readString(&row.WFEXP);
+        r.readI64(&row.VALID);
+        if (!r.ok()) {
+            return false;
+        }
+        wf.rules.append(row);
     }
-    const QJsonArray bays = o.value(sKey("bays")).toArray();
-    for (int i = 0; i < bays.size(); ++i) {
-        const QJsonObject bo = bays.at(i).toObject();
-        arp::CFGBAY b;
-        b.BAYID = readI64(bo, "BAYID", 0);
-        b.SITEID = readI64(bo, "SITEID", 0);
-        b.BAYNAME = readStr(bo, "BAYNAME");
-        b.BAYWFLOCKYXID = readI64(bo, "BAYWFLOCKYXID", -1);
-        wf.bays.append(b);
+
+    if (!r.readCount(kMaxVectorItems, 12, &count)) {
+        return false;
     }
-    const QJsonArray equips = o.value(sKey("equips")).toArray();
-    for (int i = 0; i < equips.size(); ++i) {
-        const QJsonObject eo = equips.at(i).toObject();
-        arp::CFGEQUIP e;
-        e.EQUIPID = readI64(eo, "EQUIPID", 0);
-        e.BAYID = readI64(eo, "BAYID", 0);
-        e.EQUIPNAME = readStr(eo, "EQUIPNAME");
-        e.WFEQUIPSN = readStr(eo, "WFEQUIPSN");
-        wf.equips.append(e);
+    wf.warningTypes.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        arp::CFGWFRULEWARNINGTYPE row;
+        r.readI64(&row.WARNINGCODE);
+        r.readString(&row.WARNINGINFO);
+        if (!r.ok()) {
+            return false;
+        }
+        wf.warningTypes.append(row);
     }
-    const QJsonArray digitals = o.value(sKey("digitals")).toArray();
-    for (int i = 0; i < digitals.size(); ++i) {
-        const QJsonObject d = digitals.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 28, &count)) {
+        return false;
+    }
+    wf.bays.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        arp::CFGBAY row;
+        r.readI64(&row.BAYID);
+        r.readI64(&row.SITEID);
+        r.readString(&row.BAYNAME);
+        r.readI64(&row.BAYWFLOCKYXID);
+        if (!r.ok()) {
+            return false;
+        }
+        wf.bays.append(row);
+    }
+
+    if (!r.readCount(kMaxVectorItems, 24, &count)) {
+        return false;
+    }
+    wf.equips.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        arp::CFGEQUIP row;
+        r.readI64(&row.EQUIPID);
+        r.readI64(&row.BAYID);
+        r.readString(&row.EQUIPNAME);
+        r.readString(&row.WFEQUIPSN);
+        if (!r.ok()) {
+            return false;
+        }
+        wf.equips.append(row);
+    }
+
+    if (!r.readCount(kMaxVectorItems, 24, &count)) {
+        return false;
+    }
+    wf.digitals.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         arp::RTDIGITAL row;
-        row.YXSIGNALID = readI64(d, "YXSIGNALID", 0);
-        row.EQUIPID = readI64(d, "EQUIPID", 0);
-        row.LINKCTRLID = readI64(d, "LINKCTRLID", 0);
+        r.readI64(&row.YXSIGNALID);
+        r.readI64(&row.EQUIPID);
+        r.readI64(&row.LINKCTRLID);
+        if (!r.ok()) {
+            return false;
+        }
         wf.digitals.append(row);
     }
-    const QJsonArray controls = o.value(sKey("controls")).toArray();
-    for (int i = 0; i < controls.size(); ++i) {
-        const QJsonObject c = controls.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 60, &count)) {
+        return false;
+    }
+    wf.controls.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         arp::RTCONTROL row;
-        row.CTRLSIGNALID = readI64(c, "CTRLSIGNALID", 0);
-        row.CTRLSIGNALNAME = readStr(c, "CTRLSIGNALNAME");
-        row.SITEID = readI64(c, "SITEID", 0);
-        row.BAYID = readI64(c, "BAYID", 0);
-        row.EQUIPID = readI64(c, "EQUIPID", 0);
-        row.NEEDWFCHECK = readI64(c, "NEEDWFCHECK", 0);
-        row.CLOSERULEID = readI64(c, "CLOSERULEID", 0);
-        row.TRIPRULEID = readI64(c, "TRIPRULEID", 0);
+        r.readI64(&row.CTRLSIGNALID);
+        r.readString(&row.CTRLSIGNALNAME);
+        r.readI64(&row.SITEID);
+        r.readI64(&row.BAYID);
+        r.readI64(&row.EQUIPID);
+        r.readI64(&row.NEEDWFCHECK);
+        r.readI64(&row.CLOSERULEID);
+        r.readI64(&row.TRIPRULEID);
+        if (!r.ok()) {
+            return false;
+        }
         wf.controls.append(row);
     }
-    const QJsonArray signModels = o.value(sKey("signModels")).toArray();
-    for (int i = 0; i < signModels.size(); ++i) {
-        const QJsonObject sm = signModels.at(i).toObject();
-        arp::CFGSIGNMODEL m;
-        m.SIGNID = readI64(sm, "SIGNID", 0);
-        m.SIGNNAME = readStr(sm, "SIGNNAME");
-        m.BANOBJECT = readI64(sm, "BANOBJECT", 0);
-        m.BANTYPE = readI64(sm, "BANTYPE", 0);
-        wf.signModels.append(m);
-    }
-    const QJsonArray signs = o.value(sKey("activeSigns")).toArray();
-    for (int i = 0; i < signs.size(); ++i) {
-        const QJsonObject as = signs.at(i).toObject();
-        arp::HISSIGNDATA s;
-        s.ID = readI64(as, "ID", 0);
-        s.MODELID = readI64(as, "MODELID", 0);
-        s.EQUIPID = readI64(as, "EQUIPID", 0);
-        s.CREATEPERSON = readStr(as, "CREATEPERSON");
-        s.SIGNONLINE = readI64(as, "SIGNONLINE", 1);
-        wf.activeSigns.append(s);
-    }
-    return wf;
-}
 
-QJsonObject encodeIdNameMap(const QMap<qint64, QString>& m)
-{
-    QJsonObject o;
-    for (QMap<qint64, QString>::const_iterator it = m.constBegin(); it != m.constEnd(); ++it) {
-        o.insert(QString::number(it.key()), it.value());
+    if (!r.readCount(kMaxVectorItems, 28, &count)) {
+        return false;
     }
-    return o;
-}
-
-QMap<qint64, QString> decodeIdNameMap(const QJsonObject& o)
-{
-    QMap<qint64, QString> m;
-    for (QJsonObject::const_iterator it = o.constBegin(); it != o.constEnd(); ++it) {
-        bool ok = false;
-        const qint64 id = it.key().toLongLong(&ok);
-        if (ok) {
-            m.insert(id, it.value().toString());
+    wf.signModels.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        arp::CFGSIGNMODEL row;
+        r.readI64(&row.SIGNID);
+        r.readString(&row.SIGNNAME);
+        r.readI64(&row.BANOBJECT);
+        r.readI64(&row.BANTYPE);
+        if (!r.ok()) {
+            return false;
         }
+        wf.signModels.append(row);
     }
-    return m;
+
+    if (!r.readCount(kMaxVectorItems, 36, &count)) {
+        return false;
+    }
+    wf.activeSigns.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        arp::HISSIGNDATA row;
+        r.readI64(&row.ID);
+        r.readI64(&row.MODELID);
+        r.readI64(&row.EQUIPID);
+        r.readString(&row.CREATEPERSON);
+        r.readI64(&row.SIGNONLINE);
+        if (!r.ok()) {
+            return false;
+        }
+        wf.activeSigns.append(row);
+    }
+
+    *out = wf;
+    return true;
 }
 
-QJsonObject encodeCatalog(const FepCatalog& cat)
+void writeIdNameMap(core::BinaryWriter& w, const QMap<qint64, QString>& map)
 {
-    QJsonObject o;
-    o.insert(sKey("sites"), encodeIdNameMap(cat.sites));
-    o.insert(sKey("bays"), encodeIdNameMap(cat.bays));
-    o.insert(sKey("valueUnits"), encodeIdNameMap(cat.valueUnits));
-    QJsonArray units;
-    for (int i = 0; i < cat.units.size(); ++i) {
-        QJsonObject u;
-        u.insert(sKey("id"), i64Val(cat.units.at(i).unitId));
-        u.insert(sKey("name"), cat.units.at(i).unitName);
-        u.insert(sKey("siteId"), i64Val(cat.units.at(i).siteId));
-        units.append(u);
+    w.writeU32(static_cast<quint32>(map.size()));
+    for (QMap<qint64, QString>::const_iterator it = map.constBegin(); it != map.constEnd(); ++it) {
+        w.writeI64(it.key());
+        w.writeString(it.value());
     }
-    o.insert(sKey("units"), units);
-    QJsonArray ports;
+}
+
+bool readIdNameMap(core::BinaryReader& r, QMap<qint64, QString>* out)
+{
+    quint32 count = 0;
+    if (!r.readCount(kMaxVectorItems, 12, &count)) {
+        return false;
+    }
+    QMap<qint64, QString> m;
+    for (quint32 i = 0; i < count; ++i) {
+        qint64 key = 0;
+        QString val;
+        r.readI64(&key);
+        r.readString(&val);
+        if (!r.ok()) {
+            return false;
+        }
+        m.insert(key, val);
+    }
+    *out = m;
+    return true;
+}
+
+void writeCatalog(core::BinaryWriter& w, const FepCatalog& cat)
+{
+    writeIdNameMap(w, cat.sites);
+    writeIdNameMap(w, cat.bays);
+    writeIdNameMap(w, cat.valueUnits);
+
+    w.writeU32(static_cast<quint32>(cat.units.size()));
+    for (int i = 0; i < cat.units.size(); ++i) {
+        const FepCatalogUnit& u = cat.units.at(i);
+        w.writeI64(u.unitId);
+        w.writeString(u.unitName);
+        w.writeI64(u.siteId);
+    }
+
+    w.writeU32(static_cast<quint32>(cat.ports.size()));
     for (int i = 0; i < cat.ports.size(); ++i) {
         const FepCatalogPort& p = cat.ports.at(i);
-        QJsonObject po;
-        po.insert(sKey("portId"), i64Val(p.portId));
-        po.insert(sKey("name"), p.name);
-        po.insert(sKey("protocolName"), p.protocolName);
-        po.insert(sKey("usage"), p.usage);
-        po.insert(sKey("node"), i64Val(p.node));
-        po.insert(sKey("nodeName"), p.nodeName);
-        po.insert(sKey("board"), i64Val(p.board));
-        po.insert(sKey("boardName"), p.boardName);
-        po.insert(sKey("boardOrder"), i64Val(p.boardOrder));
-        po.insert(sKey("order"), i64Val(p.order));
-        po.insert(sKey("opened"), p.opened);
-        ports.append(po);
+        w.writeI64(p.portId);
+        w.writeString(p.name);
+        w.writeString(p.protocolName);
+        w.writeString(p.usage);
+        w.writeI64(p.node);
+        w.writeString(p.nodeName);
+        w.writeI64(p.board);
+        w.writeString(p.boardName);
+        w.writeI64(p.boardOrder);
+        w.writeI64(p.order);
+        w.writeBool(p.opened);
     }
-    o.insert(sKey("ports"), ports);
-    QJsonArray analogs;
+
+    w.writeU32(static_cast<quint32>(cat.analogs.size()));
     for (int i = 0; i < cat.analogs.size(); ++i) {
         const FepCatalogAnalog& a = cat.analogs.at(i);
-        QJsonObject ao;
-        ao.insert(sKey("id"), i64Val(a.signalId));
-        ao.insert(sKey("name"), a.signalName);
-        ao.insert(sKey("siteId"), i64Val(a.siteId));
-        ao.insert(sKey("bayId"), i64Val(a.bayId));
-        ao.insert(sKey("unitId"), i64Val(a.unitId));
-        ao.insert(sKey("pointId"), i64Val(a.pointId));
-        ao.insert(sKey("valUnitId"), i64Val(a.valUnitId));
-        ao.insert(sKey("alarmTop"), a.alarmTop);
-        ao.insert(sKey("alarmBottom"), a.alarmBottom);
-        ao.insert(sKey("scale"), a.scale);
-        ao.insert(sKey("scope"), a.scope);
-        analogs.append(ao);
+        w.writeI64(a.signalId);
+        w.writeString(a.signalName);
+        w.writeI64(a.siteId);
+        w.writeI64(a.bayId);
+        w.writeI64(a.unitId);
+        w.writeI64(a.pointId);
+        w.writeI64(a.valUnitId);
+        w.writeDouble(a.alarmTop);
+        w.writeDouble(a.alarmBottom);
+        w.writeDouble(a.scale);
+        w.writeDouble(a.scope);
     }
-    o.insert(sKey("analogs"), analogs);
-    QJsonArray digitals;
+
+    w.writeU32(static_cast<quint32>(cat.digitals.size()));
     for (int i = 0; i < cat.digitals.size(); ++i) {
         const FepCatalogDigital& d = cat.digitals.at(i);
-        QJsonObject dobj;
-        dobj.insert(sKey("id"), i64Val(d.signalId));
-        dobj.insert(sKey("name"), d.signalName);
-        dobj.insert(sKey("siteId"), i64Val(d.siteId));
-        dobj.insert(sKey("bayId"), i64Val(d.bayId));
-        dobj.insert(sKey("unitId"), i64Val(d.unitId));
-        dobj.insert(sKey("pointId"), i64Val(d.pointId));
-        digitals.append(dobj);
+        w.writeI64(d.signalId);
+        w.writeString(d.signalName);
+        w.writeI64(d.siteId);
+        w.writeI64(d.bayId);
+        w.writeI64(d.unitId);
+        w.writeI64(d.pointId);
     }
-    o.insert(sKey("digitals"), digitals);
-    QJsonArray powers;
+
+    w.writeU32(static_cast<quint32>(cat.powers.size()));
     for (int i = 0; i < cat.powers.size(); ++i) {
         const FepCatalogPower& p = cat.powers.at(i);
-        QJsonObject po;
-        po.insert(sKey("id"), i64Val(p.signalId));
-        po.insert(sKey("name"), p.signalName);
-        po.insert(sKey("siteId"), i64Val(p.siteId));
-        po.insert(sKey("bayId"), i64Val(p.bayId));
-        po.insert(sKey("unitId"), i64Val(p.unitId));
-        po.insert(sKey("pointId"), i64Val(p.pointId));
-        powers.append(po);
+        w.writeI64(p.signalId);
+        w.writeString(p.signalName);
+        w.writeI64(p.siteId);
+        w.writeI64(p.bayId);
+        w.writeI64(p.unitId);
+        w.writeI64(p.pointId);
     }
-    o.insert(sKey("powers"), powers);
-    QJsonArray controls;
+
+    w.writeU32(static_cast<quint32>(cat.controls.size()));
     for (int i = 0; i < cat.controls.size(); ++i) {
         const FepCatalogControl& c = cat.controls.at(i);
-        QJsonObject co;
-        co.insert(sKey("id"), i64Val(c.signalId));
-        co.insert(sKey("name"), c.signalName);
-        co.insert(sKey("siteId"), i64Val(c.siteId));
-        co.insert(sKey("bayId"), i64Val(c.bayId));
-        co.insert(sKey("unitId"), i64Val(c.unitId));
-        co.insert(sKey("closePointId"), i64Val(c.closePointId));
-        co.insert(sKey("controlType"), i64Val(c.controlType));
-        controls.append(co);
+        w.writeI64(c.signalId);
+        w.writeString(c.signalName);
+        w.writeI64(c.siteId);
+        w.writeI64(c.bayId);
+        w.writeI64(c.unitId);
+        w.writeI64(c.closePointId);
+        w.writeI64(c.controlType);
     }
-    o.insert(sKey("controls"), controls);
-    return o;
 }
 
-FepCatalog decodeCatalog(const QJsonObject& o)
+bool readCatalog(core::BinaryReader& r, FepCatalog* out)
 {
     FepCatalog cat;
-    cat.sites = decodeIdNameMap(o.value(sKey("sites")).toObject());
-    cat.bays = decodeIdNameMap(o.value(sKey("bays")).toObject());
-    cat.valueUnits = decodeIdNameMap(o.value(sKey("valueUnits")).toObject());
-    const QJsonArray units = o.value(sKey("units")).toArray();
-    for (int i = 0; i < units.size(); ++i) {
-        const QJsonObject u = units.at(i).toObject();
+    if (!readIdNameMap(r, &cat.sites) || !readIdNameMap(r, &cat.bays)
+        || !readIdNameMap(r, &cat.valueUnits)) {
+        return false;
+    }
+
+    quint32 count = 0;
+    if (!r.readCount(kMaxVectorItems, 20, &count)) {
+        return false;
+    }
+    cat.units.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         FepCatalogUnit item;
-        item.unitId = readI64(u, "id", 0);
-        item.unitName = readStr(u, "name");
-        item.siteId = readI64(u, "siteId", 0);
+        r.readI64(&item.unitId);
+        r.readString(&item.unitName);
+        r.readI64(&item.siteId);
+        if (!r.ok()) {
+            return false;
+        }
         cat.units.append(item);
     }
-    const QJsonArray ports = o.value(sKey("ports")).toArray();
-    for (int i = 0; i < ports.size(); ++i) {
-        const QJsonObject po = ports.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 61, &count)) {
+        return false;
+    }
+    cat.ports.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         FepCatalogPort p;
-        p.portId = readI64(po, "portId", 0);
-        p.name = readStr(po, "name");
-        p.protocolName = readStr(po, "protocolName");
-        p.usage = readStr(po, "usage");
-        p.node = readI64(po, "node", -1);
-        p.nodeName = readStr(po, "nodeName");
-        p.board = readI64(po, "board", -1);
-        p.boardName = readStr(po, "boardName");
-        p.boardOrder = readI64(po, "boardOrder", 0);
-        p.order = readI64(po, "order", 0);
-        p.opened = readBool(po, "opened", true);
+        r.readI64(&p.portId);
+        r.readString(&p.name);
+        r.readString(&p.protocolName);
+        r.readString(&p.usage);
+        r.readI64(&p.node);
+        r.readString(&p.nodeName);
+        r.readI64(&p.board);
+        r.readString(&p.boardName);
+        r.readI64(&p.boardOrder);
+        r.readI64(&p.order);
+        r.readBool(&p.opened);
+        if (!r.ok()) {
+            return false;
+        }
         cat.ports.append(p);
     }
-    const QJsonArray analogs = o.value(sKey("analogs")).toArray();
-    for (int i = 0; i < analogs.size(); ++i) {
-        const QJsonObject ao = analogs.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 84, &count)) {
+        return false;
+    }
+    cat.analogs.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         FepCatalogAnalog a;
-        a.signalId = readI64(ao, "id", 0);
-        a.signalName = readStr(ao, "name");
-        a.siteId = readI64(ao, "siteId", 0);
-        a.bayId = readI64(ao, "bayId", 0);
-        a.unitId = readI64(ao, "unitId", 0);
-        a.pointId = readI64(ao, "pointId", 0);
-        a.valUnitId = readI64(ao, "valUnitId", 0);
-        a.alarmTop = readDouble(ao, "alarmTop", 0.0);
-        a.alarmBottom = readDouble(ao, "alarmBottom", 0.0);
-        a.scale = readDouble(ao, "scale", 0.0);
-        a.scope = readDouble(ao, "scope", 0.0);
+        r.readI64(&a.signalId);
+        r.readString(&a.signalName);
+        r.readI64(&a.siteId);
+        r.readI64(&a.bayId);
+        r.readI64(&a.unitId);
+        r.readI64(&a.pointId);
+        r.readI64(&a.valUnitId);
+        r.readDouble(&a.alarmTop);
+        r.readDouble(&a.alarmBottom);
+        r.readDouble(&a.scale);
+        r.readDouble(&a.scope);
+        if (!r.ok()) {
+            return false;
+        }
         cat.analogs.append(a);
     }
-    const QJsonArray digitals = o.value(sKey("digitals")).toArray();
-    for (int i = 0; i < digitals.size(); ++i) {
-        const QJsonObject dobj = digitals.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 44, &count)) {
+        return false;
+    }
+    cat.digitals.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         FepCatalogDigital d;
-        d.signalId = readI64(dobj, "id", 0);
-        d.signalName = readStr(dobj, "name");
-        d.siteId = readI64(dobj, "siteId", 0);
-        d.bayId = readI64(dobj, "bayId", 0);
-        d.unitId = readI64(dobj, "unitId", 0);
-        d.pointId = readI64(dobj, "pointId", 0);
+        r.readI64(&d.signalId);
+        r.readString(&d.signalName);
+        r.readI64(&d.siteId);
+        r.readI64(&d.bayId);
+        r.readI64(&d.unitId);
+        r.readI64(&d.pointId);
+        if (!r.ok()) {
+            return false;
+        }
         cat.digitals.append(d);
     }
-    const QJsonArray powers = o.value(sKey("powers")).toArray();
-    for (int i = 0; i < powers.size(); ++i) {
-        const QJsonObject po = powers.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 44, &count)) {
+        return false;
+    }
+    cat.powers.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         FepCatalogPower p;
-        p.signalId = readI64(po, "id", 0);
-        p.signalName = readStr(po, "name");
-        p.siteId = readI64(po, "siteId", 0);
-        p.bayId = readI64(po, "bayId", 0);
-        p.unitId = readI64(po, "unitId", 0);
-        p.pointId = readI64(po, "pointId", 0);
+        r.readI64(&p.signalId);
+        r.readString(&p.signalName);
+        r.readI64(&p.siteId);
+        r.readI64(&p.bayId);
+        r.readI64(&p.unitId);
+        r.readI64(&p.pointId);
+        if (!r.ok()) {
+            return false;
+        }
         cat.powers.append(p);
     }
-    const QJsonArray controls = o.value(sKey("controls")).toArray();
-    for (int i = 0; i < controls.size(); ++i) {
-        const QJsonObject co = controls.at(i).toObject();
+
+    if (!r.readCount(kMaxVectorItems, 52, &count)) {
+        return false;
+    }
+    cat.controls.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
         FepCatalogControl c;
-        c.signalId = readI64(co, "id", 0);
-        c.signalName = readStr(co, "name");
-        c.siteId = readI64(co, "siteId", 0);
-        c.bayId = readI64(co, "bayId", 0);
-        c.unitId = readI64(co, "unitId", 0);
-        c.closePointId = readI64(co, "closePointId", 0);
-        c.controlType = readI64(co, "controlType", 0);
+        r.readI64(&c.signalId);
+        r.readString(&c.signalName);
+        r.readI64(&c.siteId);
+        r.readI64(&c.bayId);
+        r.readI64(&c.unitId);
+        r.readI64(&c.closePointId);
+        r.readI64(&c.controlType);
+        if (!r.ok()) {
+            return false;
+        }
         cat.controls.append(c);
     }
-    return cat;
+
+    *out = cat;
+    return true;
+}
+
+// 规范二进制载荷编码（大端固定前缀，无任何文本键名）：
+//   [0..3]   uint32 内部魔数 "ARPB" (0x41525042)
+//   [4..5]   uint16 结构版本 (2)
+//   [6..7]   uint16 分节标志 (bit0 = hasWfTables)
+//   [8..63]  14 x int32 实时库容量块（arp_mod_rtdbmng 与本模块按完全相同顺序读取）
+//   [64..79] int64 nodeAliaId + int64 dbConfigVersion
+//   随后依次写入 meta 字符串、nodes、ports、forwards、可选 wfTables 与 catalog。
+QByteArray serializeCanonicalBinary(const FepBundle& bundle)
+{
+    core::BinaryWriter w(4096);
+    w.writeU32(kInnerBinaryMagic);
+    w.writeU16(kInnerSchemaVersion);
+    w.writeU16(bundle.hasWfTables ? kSectionFlagWfTables : static_cast<quint16>(0u));
+
+    w.writeI32(bundle.capacity.analogPoints);
+    w.writeI32(bundle.capacity.digitalPoints);
+    w.writeI32(bundle.capacity.powerPoints);
+    w.writeI32(bundle.capacity.ycQueue);
+    w.writeI32(bundle.capacity.yxQueue);
+    w.writeI32(bundle.capacity.soeQueue);
+    w.writeI32(bundle.capacity.commandQueue);
+    w.writeI32(bundle.capacity.controlResultQueue);
+    w.writeI32(bundle.capacity.controlDownQueue);
+    w.writeI32(bundle.capacity.ackQueue);
+    w.writeI32(bundle.capacity.ymQueue);
+    w.writeI32(bundle.capacity.manualQueue);
+    w.writeI32(bundle.capacity.autoSetpointSlots);
+    w.writeI32(bundle.capacity.virtualDownQueue);
+
+    w.writeI64(bundle.meta.nodeAliaId);
+    w.writeI64(bundle.meta.dbConfigVersion);
+    w.writeString(bundle.meta.bundleId);
+    w.writeString(bundle.meta.nodeName);
+    w.writeString(bundle.meta.publishedAtUtc);
+    w.writeString(bundle.meta.publisher);
+    w.writeString(bundle.meta.note);
+
+    w.writeU32(static_cast<quint32>(bundle.nodes.size()));
+    for (int i = 0; i < bundle.nodes.size(); ++i) {
+        const FepNodeEndpoint& n = bundle.nodes.at(i);
+        w.writeI64(n.nodeId);
+        w.writeI64(n.nodeAliaId);
+        w.writeString(n.nodeName);
+        w.writeString(n.nodeAliaName);
+        w.writeI64(n.nodeType);
+        w.writeI64(n.hostSlaveProp);
+        w.writeString(n.addressA);
+        w.writeString(n.addressB);
+        w.writeI32(n.bDoubleNet);
+        w.writeI64(n.abFlag);
+    }
+
+    w.writeU32(static_cast<quint32>(bundle.ports.size()));
+    for (int i = 0; i < bundle.ports.size(); ++i) {
+        writePortConfig(w, bundle.ports.at(i));
+    }
+
+    w.writeU32(static_cast<quint32>(bundle.forwards.size()));
+    for (int i = 0; i < bundle.forwards.size(); ++i) {
+        writePortConfig(w, bundle.forwards.at(i));
+    }
+
+    if (bundle.hasWfTables) {
+        writeWfTables(w, bundle.wfTables);
+    }
+
+    writeCatalog(w, bundle.catalog);
+    return w.takeBytes();
+}
+
+bool deserializeCanonicalBinary(const QByteArray& binary, FepBundle* out, QString* error)
+{
+    core::BinaryReader r(binary);
+    quint32 innerMagic = 0;
+    quint16 schemaVer = 0;
+    quint16 sectionFlags = 0;
+    r.readU32(&innerMagic);
+    r.readU16(&schemaVer);
+    r.readU16(&sectionFlags);
+    if (!r.ok() || innerMagic != kInnerBinaryMagic) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包内部二进制魔数无效");
+        }
+        return false;
+    }
+    if (schemaVer != kInnerSchemaVersion) {
+        if (error != nullptr) {
+            *error = QStringLiteral("不支持的前置配置包二进制结构版本：%1").arg(schemaVer);
+        }
+        return false;
+    }
+    if ((sectionFlags & static_cast<quint16>(~kSectionFlagWfTables)) != 0u) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包二进制分节标志非法");
+        }
+        return false;
+    }
+
+    FepBundle bundle;
+    bundle.meta.formatVersion = static_cast<int>(schemaVer);
+    bundle.hasWfTables = (sectionFlags & kSectionFlagWfTables) != 0u;
+
+    r.readI32(&bundle.capacity.analogPoints);
+    r.readI32(&bundle.capacity.digitalPoints);
+    r.readI32(&bundle.capacity.powerPoints);
+    r.readI32(&bundle.capacity.ycQueue);
+    r.readI32(&bundle.capacity.yxQueue);
+    r.readI32(&bundle.capacity.soeQueue);
+    r.readI32(&bundle.capacity.commandQueue);
+    r.readI32(&bundle.capacity.controlResultQueue);
+    r.readI32(&bundle.capacity.controlDownQueue);
+    r.readI32(&bundle.capacity.ackQueue);
+    r.readI32(&bundle.capacity.ymQueue);
+    r.readI32(&bundle.capacity.manualQueue);
+    r.readI32(&bundle.capacity.autoSetpointSlots);
+    r.readI32(&bundle.capacity.virtualDownQueue);
+
+    r.readI64(&bundle.meta.nodeAliaId);
+    r.readI64(&bundle.meta.dbConfigVersion);
+    r.readString(&bundle.meta.bundleId);
+    r.readString(&bundle.meta.nodeName);
+    r.readString(&bundle.meta.publishedAtUtc);
+    r.readString(&bundle.meta.publisher);
+    r.readString(&bundle.meta.note);
+    if (!r.ok()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包元信息段解码失败");
+        }
+        return false;
+    }
+
+    quint32 count = 0;
+    if (!r.readCount(kMaxVectorItems, 60, &count)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包节点表解码失败");
+        }
+        return false;
+    }
+    bundle.nodes.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        FepNodeEndpoint ep;
+        r.readI64(&ep.nodeId);
+        r.readI64(&ep.nodeAliaId);
+        r.readString(&ep.nodeName);
+        r.readString(&ep.nodeAliaName);
+        r.readI64(&ep.nodeType);
+        r.readI64(&ep.hostSlaveProp);
+        r.readString(&ep.addressA);
+        r.readString(&ep.addressB);
+        r.readI32(&ep.bDoubleNet);
+        r.readI64(&ep.abFlag);
+        if (!r.ok()) {
+            if (error != nullptr) {
+                *error = QStringLiteral("前置配置包节点项解码失败");
+            }
+            return false;
+        }
+        bundle.nodes.append(ep);
+    }
+
+    if (!r.readCount(kMaxVectorItems, 64, &count)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包采集端口段解码失败");
+        }
+        return false;
+    }
+    bundle.ports.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        PortConfig cfg;
+        if (!readPortConfig(r, &cfg)) {
+            if (error != nullptr) {
+                *error = QStringLiteral("前置配置包采集端口配置解码失败");
+            }
+            return false;
+        }
+        bundle.ports.append(cfg);
+    }
+
+    if (!r.readCount(kMaxVectorItems, 64, &count)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包调度转发段解码失败");
+        }
+        return false;
+    }
+    bundle.forwards.reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        PortConfig cfg;
+        if (!readPortConfig(r, &cfg)) {
+            if (error != nullptr) {
+                *error = QStringLiteral("前置配置包调度转发配置解码失败");
+            }
+            return false;
+        }
+        bundle.forwards.append(cfg);
+    }
+
+    if (bundle.hasWfTables && !readWfTables(r, &bundle.wfTables)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包五防规则段解码失败");
+        }
+        return false;
+    }
+
+    if (!readCatalog(r, &bundle.catalog)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包实时点表目录段解码失败");
+        }
+        return false;
+    }
+
+    if (!r.atEnd()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包二进制载荷末尾存在未解析残余字节");
+        }
+        return false;
+    }
+
+    *out = bundle;
+    return true;
 }
 
 QString portKindLabel(int portType)
@@ -1244,87 +1552,50 @@ FepBundle::FepBundle()
     rtdb::setQueueDepths(&capacity);
 }
 
-QByteArray FepBundle::encode(QString* sha256Hex) const
+QByteArray FepBundle::envSecret()
 {
-    QJsonObject root;
-    QJsonObject m;
-    m.insert(sKey("formatVersion"), meta.formatVersion);
-    m.insert(sKey("bundleId"), meta.bundleId);
-    m.insert(sKey("nodeAliaId"), i64Val(meta.nodeAliaId));
-    m.insert(sKey("nodeName"), meta.nodeName);
-    m.insert(sKey("dbConfigVersion"), i64Val(meta.dbConfigVersion));
-    m.insert(sKey("publishedAtUtc"), meta.publishedAtUtc);
-    m.insert(sKey("publisher"), meta.publisher);
-    m.insert(sKey("note"), meta.note);
-    root.insert(sKey("meta"), m);
-
-    QJsonObject cap;
-    cap.insert(sKey("analogPoints"), capacity.analogPoints);
-    cap.insert(sKey("digitalPoints"), capacity.digitalPoints);
-    cap.insert(sKey("powerPoints"), capacity.powerPoints);
-    cap.insert(sKey("ycQueue"), capacity.ycQueue);
-    cap.insert(sKey("yxQueue"), capacity.yxQueue);
-    cap.insert(sKey("soeQueue"), capacity.soeQueue);
-    cap.insert(sKey("commandQueue"), capacity.commandQueue);
-    cap.insert(sKey("controlResultQueue"), capacity.controlResultQueue);
-    cap.insert(sKey("controlDownQueue"), capacity.controlDownQueue);
-    cap.insert(sKey("ackQueue"), capacity.ackQueue);
-    cap.insert(sKey("ymQueue"), capacity.ymQueue);
-    cap.insert(sKey("manualQueue"), capacity.manualQueue);
-    cap.insert(sKey("autoSetpointSlots"), capacity.autoSetpointSlots);
-    cap.insert(sKey("virtualDownQueue"), capacity.virtualDownQueue);
-    root.insert(sKey("capacity"), cap);
-
-    QJsonArray nodesArr;
-    for (int i = 0; i < nodes.size(); ++i) {
-        const FepNodeEndpoint& n = nodes.at(i);
-        QJsonObject no;
-        no.insert(sKey("nodeId"), i64Val(n.nodeId));
-        no.insert(sKey("nodeAliaId"), i64Val(n.nodeAliaId));
-        no.insert(sKey("nodeName"), n.nodeName);
-        no.insert(sKey("nodeAliaName"), n.nodeAliaName);
-        no.insert(sKey("nodeType"), i64Val(n.nodeType));
-        no.insert(sKey("hostSlaveProp"), i64Val(n.hostSlaveProp));
-        no.insert(sKey("addressA"), n.addressA);
-        no.insert(sKey("addressB"), n.addressB);
-        no.insert(sKey("bDoubleNet"), n.bDoubleNet);
-        no.insert(sKey("abFlag"), i64Val(n.abFlag));
-        nodesArr.append(no);
+    const QByteArray key = qgetenv("ARP_FEP_KEY");
+    if (!key.isEmpty()) {
+        return key;
     }
-    root.insert(sKey("nodes"), nodesArr);
+    return qgetenv("ARP_NETBUS_SECRET");
+}
 
-    QJsonArray portsArr;
-    for (int i = 0; i < ports.size(); ++i) {
-        portsArr.append(encodePortConfig(ports.at(i)));
+bool FepBundle::envRequireSiteKey()
+{
+    const QString flag = QString::fromUtf8(qgetenv("ARP_FEP_REQUIRE_KEY")).trimmed().toLower();
+    return flag == QLatin1String("1") || flag == QLatin1String("true")
+           || flag == QLatin1String("yes") || flag == QLatin1String("on");
+}
+
+bool FepBundle::encodeWithSecret(const QByteArray& secret, bool requireSiteKey,
+                                 QByteArray* outBytes, QString* sha256Hex, QString* error) const
+{
+    if (outBytes == nullptr) {
+        return false;
     }
-    root.insert(sKey("ports"), portsArr);
-
-    QJsonArray fwdsArr;
-    for (int i = 0; i < forwards.size(); ++i) {
-        fwdsArr.append(encodePortConfig(forwards.at(i)));
+    const QByteArray canonical = serializeCanonicalBinary(*this);
+    const QByteArray digest = QCryptographicHash::hash(canonical, QCryptographicHash::Sha256);
+    if (!core::sealBlob(bundleMagic(), canonical, secret, requireSiteKey, outBytes, error)) {
+        return false;
     }
-    root.insert(sKey("forwards"), fwdsArr);
-
-    if (hasWfTables) {
-        root.insert(sKey("wf"), encodeWfTables(wfTables));
-    }
-    root.insert(sKey("catalog"), encodeCatalog(catalog));
-
-    const QByteArray jsonBytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    const QByteArray digest = QCryptographicHash::hash(jsonBytes, QCryptographicHash::Sha256);
     if (sha256Hex != nullptr) {
         *sha256Hex = QString::fromLatin1(digest.toHex());
     }
-    const QByteArray compressed = qCompress(jsonBytes, 6);
+    return true;
+}
+
+QByteArray FepBundle::encode(QString* sha256Hex) const
+{
     QByteArray out;
-    out.reserve(kBundleHeaderBytes + compressed.size());
-    out.append(kBundleMagic, 8);
-    out.append(digest);
-    out.append(compressed);
+    if (!encodeWithSecret(envSecret(), envRequireSiteKey(), &out, sha256Hex, nullptr)) {
+        return QByteArray();
+    }
     return out;
 }
 
-bool FepBundle::decode(const QByteArray& rawBytes, FepBundle* out, QString* error)
+bool FepBundle::decodeWithSecret(const QByteArray& rawBytes, const QByteArray& secret,
+                                 bool requireSiteKey, FepBundle* out, QString* error)
 {
     if (out == nullptr) {
         return false;
@@ -1335,128 +1606,37 @@ bool FepBundle::decode(const QByteArray& rawBytes, FepBundle* out, QString* erro
         }
         return false;
     }
-    QByteArray jsonBytes;
-    QString computedShaHex;
-    if (rawBytes.size() >= kBundleHeaderBytes
-        && std::memcmp(rawBytes.constData(), kBundleMagic, 8) == 0) {
-        const QByteArray expectedDigest = rawBytes.mid(8, 32);
-        const QByteArray compressed = rawBytes.mid(kBundleHeaderBytes);
-        jsonBytes = qUncompress(compressed);
-        if (jsonBytes.isEmpty()) {
-            if (error != nullptr) {
-                *error = QStringLiteral("前置配置包解压失败或数据损坏");
-            }
-            return false;
-        }
-        const QByteArray actualDigest =
-            QCryptographicHash::hash(jsonBytes, QCryptographicHash::Sha256);
-        if (actualDigest != expectedDigest) {
-            if (error != nullptr) {
-                *error = QStringLiteral("前置配置包 SHA-256 校验失败，文件已被篡改或传输截断");
-            }
-            return false;
-        }
-        computedShaHex = QString::fromLatin1(actualDigest.toHex());
-    } else if (rawBytes.trimmed().startsWith('{')) {
-        jsonBytes = rawBytes;
-        computedShaHex = QString::fromLatin1(
-            QCryptographicHash::hash(jsonBytes, QCryptographicHash::Sha256).toHex());
-    } else {
-        if (error != nullptr) {
-            *error = QStringLiteral("前置配置包魔数无效（非 ARPFEP1 格式）");
-        }
+
+    QByteArray canonical;
+    core::SealInfo sealInfo;
+    if (!core::unsealBlob(bundleMagic(), rawBytes, secret, requireSiteKey, &canonical, &sealInfo,
+                          error)) {
         return false;
     }
 
-    QJsonParseError parseErr;
-    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &parseErr);
-    if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
-        if (error != nullptr) {
-            *error = QStringLiteral("前置配置包 JSON 解析失败：%1").arg(parseErr.errorString());
-        }
-        return false;
-    }
-    const QJsonObject root = doc.object();
-    const QJsonObject m = root.value(sKey("meta")).toObject();
     FepBundle bundle;
-    bundle.meta.formatVersion = readInt(m, "formatVersion", 1);
-    if (bundle.meta.formatVersion != 1) {
-        if (error != nullptr) {
-            *error = QStringLiteral("不支持的前置配置包格式版本：%1").arg(bundle.meta.formatVersion);
-        }
+    if (!deserializeCanonicalBinary(canonical, &bundle, error)) {
         return false;
     }
-    bundle.meta.bundleId = readStr(m, "bundleId");
-    bundle.meta.nodeAliaId = readI64(m, "nodeAliaId", 0);
-    bundle.meta.nodeName = readStr(m, "nodeName");
-    bundle.meta.dbConfigVersion = readI64(m, "dbConfigVersion", 0);
-    bundle.meta.publishedAtUtc = readStr(m, "publishedAtUtc");
-    bundle.meta.publisher = readStr(m, "publisher");
-    bundle.meta.note = readStr(m, "note");
-    bundle.meta.sha256 = computedShaHex;
-
-    const QJsonObject cap = root.value(sKey("capacity")).toObject();
-    if (!cap.isEmpty()) {
-        bundle.capacity.analogPoints = readInt(cap, "analogPoints", bundle.capacity.analogPoints);
-        bundle.capacity.digitalPoints =
-            readInt(cap, "digitalPoints", bundle.capacity.digitalPoints);
-        bundle.capacity.powerPoints = readInt(cap, "powerPoints", bundle.capacity.powerPoints);
-        bundle.capacity.ycQueue = readInt(cap, "ycQueue", bundle.capacity.ycQueue);
-        bundle.capacity.yxQueue = readInt(cap, "yxQueue", bundle.capacity.yxQueue);
-        bundle.capacity.soeQueue = readInt(cap, "soeQueue", bundle.capacity.soeQueue);
-        bundle.capacity.commandQueue = readInt(cap, "commandQueue", bundle.capacity.commandQueue);
-        bundle.capacity.controlResultQueue =
-            readInt(cap, "controlResultQueue", bundle.capacity.controlResultQueue);
-        bundle.capacity.controlDownQueue =
-            readInt(cap, "controlDownQueue", bundle.capacity.controlDownQueue);
-        bundle.capacity.ackQueue = readInt(cap, "ackQueue", bundle.capacity.ackQueue);
-        bundle.capacity.ymQueue = readInt(cap, "ymQueue", bundle.capacity.ymQueue);
-        bundle.capacity.manualQueue = readInt(cap, "manualQueue", bundle.capacity.manualQueue);
-        bundle.capacity.autoSetpointSlots =
-            readInt(cap, "autoSetpointSlots", bundle.capacity.autoSetpointSlots);
-        bundle.capacity.virtualDownQueue =
-            readInt(cap, "virtualDownQueue", bundle.capacity.virtualDownQueue);
-    }
-
-    const QJsonArray nodesArr = root.value(sKey("nodes")).toArray();
-    for (int i = 0; i < nodesArr.size(); ++i) {
-        const QJsonObject no = nodesArr.at(i).toObject();
-        FepNodeEndpoint ep;
-        ep.nodeId = readI64(no, "nodeId", 0);
-        ep.nodeAliaId = readI64(no, "nodeAliaId", 0);
-        ep.nodeName = readStr(no, "nodeName");
-        ep.nodeAliaName = readStr(no, "nodeAliaName");
-        ep.nodeType = readI64(no, "nodeType", 0);
-        ep.hostSlaveProp = readI64(no, "hostSlaveProp", 0);
-        ep.addressA = readStr(no, "addressA");
-        ep.addressB = readStr(no, "addressB");
-        ep.bDoubleNet = readInt(no, "bDoubleNet", 0);
-        ep.abFlag = readI64(no, "abFlag", -1);
-        bundle.nodes.append(ep);
-    }
-
-    const QJsonArray portsArr = root.value(sKey("ports")).toArray();
-    bundle.ports.reserve(portsArr.size());
-    for (int i = 0; i < portsArr.size(); ++i) {
-        bundle.ports.append(decodePortConfig(portsArr.at(i).toObject()));
-    }
-    const QJsonArray fwdsArr = root.value(sKey("forwards")).toArray();
-    bundle.forwards.reserve(fwdsArr.size());
-    for (int i = 0; i < fwdsArr.size(); ++i) {
-        bundle.forwards.append(decodePortConfig(fwdsArr.at(i).toObject()));
-    }
-    if (root.contains(sKey("wf"))) {
-        bundle.hasWfTables = true;
-        bundle.wfTables = decodeWfTables(root.value(sKey("wf")).toObject());
-    }
-    bundle.catalog = decodeCatalog(root.value(sKey("catalog")).toObject());
+    const QByteArray digest = QCryptographicHash::hash(canonical, QCryptographicHash::Sha256);
+    bundle.meta.sha256 = QString::fromLatin1(digest.toHex());
+    bundle.meta.siteKeyProtected = sealInfo.siteKeyProtected;
     *out = bundle;
     return true;
 }
 
+bool FepBundle::decode(const QByteArray& rawBytes, FepBundle* out, QString* error)
+{
+    return decodeWithSecret(rawBytes, envSecret(), envRequireSiteKey(), out, error);
+}
+
 bool FepBundle::saveToFile(const QString& path, QString* error) const
 {
-    return writeFileAtomic(path, encode(), error);
+    QByteArray raw;
+    if (!encodeWithSecret(envSecret(), envRequireSiteKey(), &raw, nullptr, error)) {
+        return false;
+    }
+    return writeFileAtomic(path, raw, error);
 }
 
 bool FepBundle::loadFromFile(const QString& path, FepBundle* out, QString* error)
@@ -1513,7 +1693,7 @@ bool FepBundle::exportFromDatabase(const QString& dbIniPath, qint64 nodeAliaId,
         bundle.meta.dbConfigVersion = dbVer;
     }
     const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
-    bundle.meta.formatVersion = 1;
+    bundle.meta.formatVersion = static_cast<int>(kInnerSchemaVersion);
     bundle.meta.nodeAliaId = nodeAliaId;
     bundle.meta.nodeName = nodeCaptionFor(bundle.nodes, nodeAliaId);
     bundle.meta.publishedAtUtc = nowUtc.toString(QStringLiteral("yyyy-MM-ddTHH:mm:ss.zzzZ"));
@@ -1538,7 +1718,9 @@ bool FepBundle::exportFromDatabase(const QString& dbIniPath, qint64 nodeAliaId,
         portIdSet.insert(cfg.port.PORTID);
         for (int p = 0; p < cfg.points.size(); ++p) {
             const PointBinding& pb = cfg.points.at(p);
-            if (pb.unitId > 0) unitIdSet.insert(pb.unitId);
+            if (pb.unitId > 0) {
+                unitIdSet.insert(pb.unitId);
+            }
             if (pb.role == protocol::RoleAnalog) {
                 analogSet.insert(pb.signalId);
             } else if (pb.role == protocol::RoleDigital) {
@@ -1549,7 +1731,9 @@ bool FepBundle::exportFromDatabase(const QString& dbIniPath, qint64 nodeAliaId,
         }
         for (int c = 0; c < cfg.controls.size(); ++c) {
             const ControlBinding& cb = cfg.controls.at(c);
-            if (cb.unitId > 0) unitIdSet.insert(cb.unitId);
+            if (cb.unitId > 0) {
+                unitIdSet.insert(cb.unitId);
+            }
             if (cb.targetKind == rtdb::SetpointTargetArpSet) {
                 setpointSet.insert(cb.ctrlSignalId);
             } else {
@@ -1758,9 +1942,10 @@ bool FepBundle::exportFromDatabase(const QString& dbIniPath, qint64 nodeAliaId,
         }
     }
 
-    QString sha;
-    bundle.encode(&sha);
-    bundle.meta.sha256 = sha;
+    const QByteArray canonical = serializeCanonicalBinary(bundle);
+    bundle.meta.sha256 = QString::fromLatin1(
+        QCryptographicHash::hash(canonical, QCryptographicHash::Sha256).toHex());
+    bundle.meta.siteKeyProtected = !envSecret().isEmpty();
     *out = bundle;
     return true;
 }

@@ -33,7 +33,7 @@ arp_shared_export(arp_rtdb ARP_RTDB)
 # 实时库宿主插件（由统一宿主 arp_service 加载）。给了 --db-config 时按配置库点数定容量、定时查改库版本，
 # 所以链 arp_db 和 arp_operate_modify（版本查询，arp/operate/config_watch.h）。
 arp_add_service_plugin(arp_mod_rtdbmng src/rtdbmng_main.cpp)
-target_link_libraries(arp_mod_rtdbmng PRIVATE arp_rtdb arp_core arp_db arp_operate_modify Qt5::Core)
+target_link_libraries(arp_mod_rtdbmng PRIVATE arp_rtdb arp_core arp_core_runtime arp_db arp_operate_modify Qt5::Core)
 arp_target_defaults(arp_mod_rtdbmng EXTRA_WARNINGS -pedantic -Werror)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。

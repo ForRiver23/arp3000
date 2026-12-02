@@ -361,12 +361,13 @@ void ViewWindow::updateStatusLabels()
                                  .arg(m_bundle.meta.nodeAliaId)
                                  .arg(m_bundle.meta.nodeName.isEmpty() ? tr("未命名")
                                                                        : m_bundle.meta.nodeName));
-        m_bundleLabel->setText(tr("版本=%1  SHA256=%2  发布人=%3  时间=%4")
-                                   .arg(m_bundle.meta.dbConfigVersion)
-                                   .arg(m_bundle.meta.sha256.left(16))
-                                   .arg(m_bundle.meta.publisher.isEmpty() ? tr("未标注")
-                                                                          : m_bundle.meta.publisher,
-                                        m_bundle.meta.publishedAtUtc));
+        m_bundleLabel->setText(
+            tr("版本=%1  %2  SHA256=%3  发布人=%4  时间=%5")
+                .arg(m_bundle.meta.dbConfigVersion)
+                .arg(m_bundle.meta.siteKeyProtected ? tr("站内密钥保护") : tr("二进制封装"))
+                .arg(m_bundle.meta.sha256.left(16))
+                .arg(m_bundle.meta.publisher.isEmpty() ? tr("未标注") : m_bundle.meta.publisher,
+                     m_bundle.meta.publishedAtUtc));
         m_countsLabel->setText(tr("采集口 %1  调度转发 %2  遥测 %3  遥信 %4  遥脉 %5  遥控 %6")
                                    .arg(m_bundle.ports.size())
                                    .arg(m_bundle.forwards.size())

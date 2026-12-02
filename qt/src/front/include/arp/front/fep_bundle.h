@@ -16,8 +16,12 @@
 namespace arp {
 namespace front {
 
-// 前置压缩配置包（.arpfep）元信息：
-//   - 线上采用 8 字节魔数 "ARPFEP1\0" + 32 字节 SHA-256（未压缩 UTF-8 JSON 摘要）+ zlib 压缩体；
+// 前置受保护二进制配置包（.arpfep）元信息：
+//   - 线上与落盘采用纯二进制紧凑结构 + zlib 压缩 + RFC 8439 ChaCha20 加密 +
+//     Encrypt-then-MAC HMAC-SHA256 认证封装（魔数 "ARPFEP2\0"），彻底无 JSON/INI 明文，
+//     既无法人工阅读，又拒绝任何单比特篡改、截断、附加数据或降级攻击；
+//   - 生产环境通过环境变量 ARP_FEP_KEY（缺省回退 ARP_NETBUS_SECRET）启用站内密钥保护，
+//     可选设置 ARP_FEP_REQUIRE_KEY=1 强制拒绝未带站内密钥的配置包；
 //   - 前置机完全无数据库、无 SQLite，仅凭本文件即可完成本地实时库建段、采集/转发驱动、
 //     双网桥接与前置本地轻量实时监视（arp_fep_view）。
 struct FepBundleMeta {
@@ -30,9 +34,10 @@ struct FepBundleMeta {
     QString publisher;
     QString note;
     QString sha256;
+    bool siteKeyProtected;
 
     FepBundleMeta()
-        : formatVersion(1)
+        : formatVersion(2)
         , bundleId()
         , nodeAliaId(0)
         , nodeName()
@@ -41,6 +46,7 @@ struct FepBundleMeta {
         , publisher()
         , note()
         , sha256()
+        , siteKeyProtected(false)
     {
     }
 };
@@ -213,7 +219,7 @@ struct FepCatalog {
     QVector<FepCatalogControl> controls;
 };
 
-// 前置完整离线/下发配置包。
+// 前置完整离线/下发配置包（纯二进制认证加密格式 ARPFEP2\0）。
 struct FepBundle {
     FepBundleMeta meta;
     rtdb::Capacity capacity;
@@ -226,10 +232,23 @@ struct FepBundle {
 
     FepBundle();
 
-    // 编码为带魔数与 SHA-256 校验的 zlib 压缩包；sha256Hex 可选输出 64 位小写十六进制摘要。
+    // 从运行环境读取配置包保护密钥（优先 ARP_FEP_KEY，未设时回退 ARP_NETBUS_SECRET）。
+    static QByteArray envSecret();
+    // 从运行环境读取是否强制要求站内密钥（ARP_FEP_REQUIRE_KEY=1/true/yes）。
+    static bool envRequireSiteKey();
+
+    // 使用当前环境密钥策略编码为不可读、防篡改二进制包（ARPFEP2\0）；
+    // sha256Hex 可选输出规范二进制明文载荷的 64 位小写十六进制内容指纹。
     QByteArray encode(QString* sha256Hex = nullptr) const;
-    // 解码并校验 SHA-256（同时兼容未压缩 UTF-8 JSON 以便人工排查）。
+    // 显式指定密钥与强制策略编码为二进制包；失败时返回 false 并填写 error。
+    bool encodeWithSecret(const QByteArray& secret, bool requireSiteKey, QByteArray* outBytes,
+                          QString* sha256Hex = nullptr, QString* error = nullptr) const;
+
+    // 使用当前环境密钥策略验签、解密并解析二进制配置包（拒绝任何明文 JSON/INI 或旧版格式）。
     static bool decode(const QByteArray& rawBytes, FepBundle* out, QString* error);
+    // 显式指定密钥与强制策略验签、解密并解析二进制配置包。
+    static bool decodeWithSecret(const QByteArray& rawBytes, const QByteArray& secret,
+                                 bool requireSiteKey, FepBundle* out, QString* error);
 
     bool saveToFile(const QString& path, QString* error) const;
     static bool loadFromFile(const QString& path, FepBundle* out, QString* error);
@@ -249,7 +268,7 @@ struct FepBundle {
     std::vector<rtdb::ControlTargetKey> ownedControlTargets() const;
 };
 
-// 前置机本地配置包原子存储：维护 active.arpfep 与 previous.arpfep，支持校验后原子替换与一键回滚。
+// 前置机本地配置包原子存储：维护 active.arpfep 与 previous.arpfep，支持验签后原子替换与一键回滚。
 class FepBundleStore {
 public:
     explicit FepBundleStore(const QString& directory);
@@ -261,7 +280,7 @@ public:
     bool hasPrevious() const;
 
     bool loadActive(FepBundle* out, QString* error) const;
-    // 先校验 SHA-256 并解码，通过后备份旧 active -> previous，再经 QSaveFile 原子写入新 active。
+    // 先校验 HMAC-SHA256、解密并解码，通过后备份旧 active -> previous，再经 QSaveFile 原子写入新 active。
     bool applyBytes(const QByteArray& rawBytes, FepBundle* appliedOut, QString* error);
     // 校验 previous.arpfep 后与 active.arpfep 原子互换。
     bool rollback(FepBundle* restoredOut, QString* error);

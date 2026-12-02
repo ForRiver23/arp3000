@@ -40,13 +40,17 @@ endif()
 # 产品程序的运行支撑。产品程序经 arp_build_stamp（qt/cmake/products.cmake）链它，arp_launcher 也直接用。
 find_package(Qt5 REQUIRED COMPONENTS Core)
 add_library(arp_core_runtime SHARED
+    include/arp/core/binary_codec.h
     include/arp/core/rotating_file.h
     include/arp/core/product_runtime.h
     include/arp/core/process_stop.h
+    include/arp/core/sealed_blob.h
     include/arp/core/service_launch.h
+    src/binary_codec.cpp
     src/rotating_file.cpp
     src/product_runtime.cpp
     src/process_stop.cpp
+    src/sealed_blob.cpp
     src/service_launch.cpp
 )
 target_link_libraries(arp_core_runtime PUBLIC arp_core Qt5::Core)
@@ -69,4 +73,9 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(arp_core_runtime_check PRIVATE arp_core_runtime arp_core Qt5::Core)
     arp_target_defaults(arp_core_runtime_check EXTRA_WARNINGS -Wpedantic -Werror)
     add_test(NAME core_runtime COMMAND arp_core_runtime_check)
+
+    add_executable(arp_core_sealed_blob_check tests/sealed_blob_check.cpp)
+    target_link_libraries(arp_core_sealed_blob_check PRIVATE arp_core_runtime arp_core Qt5::Core)
+    arp_target_defaults(arp_core_sealed_blob_check EXTRA_WARNINGS -Wpedantic -Werror)
+    add_test(NAME core_sealed_blob COMMAND arp_core_sealed_blob_check)
 endif()
