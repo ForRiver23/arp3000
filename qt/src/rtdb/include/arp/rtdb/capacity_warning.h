@@ -28,7 +28,9 @@ public:
         Command,
         ControlDown,
         Ack,
-        Manual
+        Manual,
+        AutoSetpoint,
+        VirtualDown
     };
 
     static const qint64 kDefaultIntervalMs = 60000;
@@ -43,7 +45,7 @@ public:
     bool noteBatch(Target target, WriteStatus status, int rejected, QString *text);
 
 private:
-    static const int kTargetCount = 9;
+    static const int kTargetCount = 11;
 
     struct Entry {
         QElapsedTimer lastReport;

@@ -32,13 +32,15 @@ public:
     Iec104PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);
     virtual ~Iec104PortChannel();
 
-    bool handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) override;
-
 protected:
     bool buildSession() override;
     void destroySession() override;
     void onLinkUp() override;
     void onLinkStateChanged(int state) override;
+    bool supportsCommand(const ControlBinding& binding,
+                         const rtdb::CommandValue& command) const override;
+    bool isControlBusy() const override;
+    bool startScheduledCommand(const ScheduledCommand& item) override;
 
 private slots:
     void onApdu(const arp::protocol::Iec104Apdu& apdu);
@@ -50,6 +52,7 @@ private:
     struct PendingControl {
         bool active;
         qint64 ctrlSignalId;
+        int targetKind;
         int controlStep;
         quint16 commonAddress;
         int pointId;
@@ -61,6 +64,7 @@ private:
         PendingControl()
             : active(false),
               ctrlSignalId(0),
+              targetKind(0),
               controlStep(0),
               commonAddress(0),
               pointId(0),
@@ -76,12 +80,18 @@ private:
     struct Selection {
         bool active;
         qint64 ctrlSignalId;
+        int targetKind;
         quint16 commonAddress;
         int pointId;
         qint64 deadlineMs;
 
         Selection()
-            : active(false), ctrlSignalId(0), commonAddress(0), pointId(0), deadlineMs(0)
+            : active(false),
+              ctrlSignalId(0),
+              targetKind(0),
+              commonAddress(0),
+              pointId(0),
+              deadlineMs(0)
         {
         }
     };
@@ -95,9 +105,10 @@ private:
 
     const QVector<quint16>& targetCommonAddresses() const;
     bool sendControl(quint16 targetCommonAddress, int targetPointId,
-                     const rtdb::CommandValue& command, int controlStep, quint8 cot, bool select);
-    bool buildCommand(const rtdb::CommandValue& command, bool select, int* typeId,
-                      protocol::Iec104Object* object, quint8* infoMask) const;
+                     const ControlBinding& binding, const rtdb::CommandValue& command,
+                     int controlStep, quint8 cot, bool select);
+    bool buildCommand(const ControlBinding& binding, const rtdb::CommandValue& command, bool select,
+                      int* typeId, protocol::Iec104Object* object, quint8* infoMask) const;
     bool commonAddressMatches(quint16 address) const;
     void onControlConfirm(const protocol::Iec104Apdu& apdu);
     void finishControl(int result);

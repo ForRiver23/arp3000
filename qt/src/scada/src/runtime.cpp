@@ -4,6 +4,7 @@
 
 #include <QDateTime>
 #include <QHash>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 
@@ -183,9 +184,45 @@ QString origStationOf(qint64 source, qint64 channel, const QString& name)
         return name.isEmpty() ? ScadaRuntime::tr("调度通道 %1").arg(channel)
                               : ScadaRuntime::tr("调度：%1").arg(name);
     }
+    if (source == command_source::Auto) {
+        const QString kind = ctrlText("自动控制");
+        return name.isEmpty() ? kind : ScadaRuntime::tr("%1（%2）").arg(kind, name);
+    }
     const QString kind =
         source == command_source::Ticket ? ctrlText("操作票") : ctrlText("本站人机");
     return name.isEmpty() ? kind : ScadaRuntime::tr("%1（%2）").arg(kind, name);
+}
+
+struct TargetKey {
+    qint64 targetKind;
+    qint64 id;
+
+    TargetKey()
+        : targetKind(control_target::Control)
+        , id(0)
+    {
+    }
+    TargetKey(qint64 k, qint64 i)
+        : targetKind(k)
+        , id(i)
+    {
+    }
+    bool operator==(const TargetKey& other) const
+    {
+        return targetKind == other.targetKind && id == other.id;
+    }
+};
+
+inline uint qHash(const TargetKey& key, uint seed = 0)
+{
+    return ::qHash(key.id, seed) ^ (::qHash(key.targetKind, seed) * 2654435761u);
+}
+
+qint64 effectiveArpSetType(qint64 commandControlType)
+{
+    return (commandControlType >= 0 && control_type::isSetpoint(commandControlType))
+        ? commandControlType
+        : static_cast<qint64>(control_type::SetpointFloat);
 }
 
 void appendEvents(ScadaEvents* to, const ScadaEvents& from)
@@ -234,8 +271,11 @@ public:
     };
     struct Session {
         qint64 CTRLSIGNALID = 0;
+        qint64 targetKind = control_target::Control;
         QString CTRLSIGNAME;
         qint64 CTRLTYPE = 0;
+        // 原始控制类型（供设点阶段判断，ARPSET 时 CTRLTYPE 存 200+effectiveType，rawControlType 存 4/5/6）。
+        qint64 rawControlType = 0;
         qint64 OPERTYPE = 0;
         double OPERVALUE = 0;
         int phase = control_phase::Idle;
@@ -285,13 +325,20 @@ public:
     void setControl(const RtControl& row);
     bool hasControl(qint64 id) const;
     RtControl control(qint64 id) const;
+    void setSetpoint(const ArpSet& row);
+    bool hasSetpoint(qint64 id) const;
+    ArpSet setpoint(qint64 id) const;
+    bool isVirtualUnit(qint64 unitId, qint64 unitModelId) const;
+    bool isVirtualTarget(qint64 targetKind, qint64 id) const;
+    bool resolveTarget(qint64 targetKind, qint64 id, qint64 commandControlType, RtControl* viewOut,
+                       bool* isArpSetOut, bool* isVirtualOut) const;
     HtOperationLog select(const ControlCommand& command);
     HtOperationLog execute(const ControlCommand& command);
     HtOperationLog directExecute(const ControlCommand& command);
     HtOperationLog cancel(const ControlCommand& command);
-    HtOperationLog confirm(qint64 id, bool deviceOk);
-    int controlPhase(qint64 id) const;
-    bool controlSession(qint64 id, ControlSessionInfo* out) const;
+    HtOperationLog confirm(qint64 targetKind, qint64 id, bool deviceOk);
+    int controlPhase(qint64 targetKind, qint64 id) const;
+    bool controlSession(qint64 targetKind, qint64 id, ControlSessionInfo* out) const;
     void clearControlSessions();
 
     ScadaEvents poll();
@@ -305,11 +352,14 @@ public:
     QHash<qint64, DigitalSlot> digitals;
     QHash<qint64, AnalogSlot> analogs;
     QHash<qint64, RtControl> controlRows;
+    QHash<qint64, ArpSet> setpointRows;
+    QSet<qint64> virtualModels;
+    QHash<qint64, qint64> unitToModel;
     QHash<qint64, CfgBay> bays;
     QHash<qint64, CfgEquip> equips;
     QHash<qint64, CfgSignModel> signModels;
     QVector<ActiveSign> activeSigns;
-    QHash<qint64, Session> sessions;
+    QHash<TargetKey, Session> sessions;
     // 定时索引：(到期毫秒, 点号)。有防抖、告警延迟或长期不变定时的点各占一项，键是它最早的
     // 到期时间。改动一个点后只重算这一个点，所以排定时和 poll 都不用遍历全部点。
     std::set<std::pair<qint64, qint64>> digitalDue;
@@ -332,8 +382,8 @@ private:
         double breakValue, double recoverValue) ;
     // 拒绝原因；五防拒绝时 detail 给出写进 OPERATIONMSG 的说明（违反的规则），其余拒绝不动它。
     // 五防不可用而按设置放行时，note 给出写进 OPERATIONMSG 的说明（这时不拒绝）。
-    QString rejectReason(const RtControl& row, const ControlCommand& command, QString* detail,
-        QString* note) const;
+    QString rejectReason(const RtControl& row, const ControlCommand& command, bool isArpSet,
+        bool isVirtual, QString* detail, QString* note) const;
     QString signVerdict(const RtControl& row, const ControlCommand& command, QString* detail) const;
     QString bayWfLockVerdict(const RtControl& row, QString* detail, QString* note) const;
     QString wfVerdict(const RtControl& row, const ControlCommand& command, QString* detail,
@@ -341,11 +391,11 @@ private:
     int remoteLocalPosition() const;
     QString remoteLocalVerdict(const ControlCommand& command) const;
     static bool sameSource(const Session& session, const ControlCommand& command);
-    HtOperationLog rejectOper(const RtControl& row, const ControlCommand& command, const QString& reason,
-        const QString& detail, qint64 when);
-    bool takeExpired(qint64 id, qint64 when, HtOperationLog* out);
-    HtOperationLog makeOper(const RtControl* row, const ControlCommand& command, bool ok, const QString& result,
-        qint64 when);
+    HtOperationLog rejectOper(const RtControl& row, const ControlCommand& command, bool isArpSet,
+        const QString& reason, const QString& detail, qint64 when);
+    bool takeExpired(const TargetKey& key, qint64 when, HtOperationLog* out);
+    HtOperationLog makeOper(const RtControl* row, const ControlCommand& command, bool isArpSet,
+        bool ok, const QString& result, qint64 when);
     HtOperationLog makeSessionOper(const Session& session, bool ok, const QString& result, qint64 when);
 };
 
@@ -990,7 +1040,7 @@ void ScadaRuntime::Private::setControl(const RtControl& row)
         return;
     }
     controlRows.insert(row.CTRLSIGNALID, row);
-    sessions.remove(row.CTRLSIGNALID);
+    sessions.remove(TargetKey(control_target::Control, row.CTRLSIGNALID));
     reschedule();
 }
 
@@ -1006,6 +1056,104 @@ RtControl ScadaRuntime::Private::control(qint64 id) const
         return RtControl();
     }
     return it.value();
+}
+
+void ScadaRuntime::Private::setSetpoint(const ArpSet& row)
+{
+    if (row.YSSIGNALID <= 0) {
+        return;
+    }
+    setpointRows.insert(row.YSSIGNALID, row);
+    sessions.remove(TargetKey(control_target::ArpSet, row.YSSIGNALID));
+    reschedule();
+}
+
+bool ScadaRuntime::Private::hasSetpoint(qint64 id) const
+{
+    return setpointRows.contains(id);
+}
+
+ArpSet ScadaRuntime::Private::setpoint(qint64 id) const
+{
+    const auto it = setpointRows.constFind(id);
+    if (it == setpointRows.constEnd()) {
+        return ArpSet();
+    }
+    return it.value();
+}
+
+bool ScadaRuntime::Private::isVirtualUnit(qint64 unitId, qint64 unitModelId) const
+{
+    if (unitModelId > 0 && virtualModels.contains(unitModelId)) {
+        return true;
+    }
+    if (unitId > 0) {
+        const auto it = unitToModel.constFind(unitId);
+        if (it != unitToModel.constEnd() && virtualModels.contains(it.value())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ScadaRuntime::Private::isVirtualTarget(qint64 targetKind, qint64 id) const
+{
+    if (targetKind == control_target::ArpSet) {
+        const auto it = setpointRows.constFind(id);
+        return it != setpointRows.constEnd()
+            && isVirtualUnit(it.value().UNITID, it.value().UNITMODELID);
+    }
+    const auto it = controlRows.constFind(id);
+    return it != controlRows.constEnd()
+        && isVirtualUnit(it.value().UNITID, it.value().UNITMODELID);
+}
+
+bool ScadaRuntime::Private::resolveTarget(qint64 targetKind, qint64 id, qint64 commandControlType,
+                                          RtControl* viewOut, bool* isArpSetOut,
+                                          bool* isVirtualOut) const
+{
+    if (id <= 0 || viewOut == nullptr) {
+        return false;
+    }
+    if (targetKind == control_target::ArpSet) {
+        const auto it = setpointRows.constFind(id);
+        if (it == setpointRows.constEnd()) {
+            return false;
+        }
+        const ArpSet& sp = it.value();
+        RtControl view;
+        view.CTRLSIGNALID = sp.YSSIGNALID;
+        view.CTRLSIGNALNAME = sp.YSSIGNALNAME;
+        view.SITEID = sp.SITEID;
+        view.BAYID = sp.BAYID;
+        view.EQUIPID = sp.EQUIPID;
+        view.NODEALIAID = sp.NODEALIAID;
+        view.UNITID = sp.UNITID;
+        view.UNITMODELID = sp.UNITMODELID;
+        view.CHANNELTYPE = sp.CHANNELTYPE;
+        view.UNITLOGICID = sp.UNITLOGICID;
+        view.CONTROLTYPE = effectiveArpSetType(commandControlType);
+        *viewOut = view;
+        if (isArpSetOut != nullptr) {
+            *isArpSetOut = true;
+        }
+        if (isVirtualOut != nullptr) {
+            *isVirtualOut = isVirtualUnit(sp.UNITID, sp.UNITMODELID);
+        }
+        return true;
+    }
+    const auto it = controlRows.constFind(id);
+    if (it == controlRows.constEnd()) {
+        return false;
+    }
+    *viewOut = it.value();
+    if (isArpSetOut != nullptr) {
+        *isArpSetOut = false;
+    }
+    if (isVirtualOut != nullptr) {
+        *isVirtualOut = isVirtualUnit(it.value().UNITID, it.value().UNITMODELID);
+    }
+    return true;
 }
 
 // 五防放行的一处判断（用户 2026-11-14 定的统一规则，客户端、前置、scada 一致）：
@@ -1101,7 +1249,12 @@ QString ScadaRuntime::Private::remoteLocalVerdict(const ControlCommand& command)
     if (sys.REMOTELOCALLOCK == 0) {
         return QString();
     }
-    const bool fromDispatch = normalizedSource(command.source) == command_source::Dispatch;
+    const qint64 src = normalizedSource(command.source);
+    // 自动控制（AGVC/EMS 离散动作）不受站级远方/就地约束，但仍经挂牌硬闭锁、五防与操作日志审计。
+    if (src == command_source::Auto) {
+        return QString();
+    }
+    const bool fromDispatch = src == command_source::Dispatch;
     switch (remoteLocalPosition()) {
     case remote_local::Remote:
         return fromDispatch ? QString() : ctrlText("远方位置，本站不能操作");
@@ -1268,9 +1421,9 @@ QString ScadaRuntime::Private::bayWfLockVerdict(const RtControl& row, QString* d
 }
 
 QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command,
-    QString* detail, QString* note) const
+    bool isArpSet, bool isVirtual, QString* detail, QString* note) const
 {
-    // 1. 挂牌硬闭锁最高优先级：本站人机、操作票与远方调度 IEC 104 遥控均强制硬闭锁，不可旁路。
+    // 1. 挂牌硬闭锁最高优先级：本站人机、操作票、自动控制与远方调度 IEC 104 遥控均强制硬闭锁，不可旁路。
     const QString sign = signVerdict(row, command, detail);
     if (!sign.isEmpty()) {
         return sign;
@@ -1296,16 +1449,29 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
     if (command.OPERTYPE == oper_type::Stop && row.YKALLOWSTOP == 0) {
         return ctrlText("急停未允许");
     }
-    if ((control_type::isRegulating(row.CONTROLTYPE) || control_type::isRegulating(command.CONTROLTYPE))
-        && command.CONTROLTYPE >= 0 && command.CONTROLTYPE != row.CONTROLTYPE) {
-        return ctrlText("控制类型不一致");
+    qint64 effectiveType = row.CONTROLTYPE;
+    if (isArpSet) {
+        if (command.CONTROLTYPE >= 0 && !control_type::isSetpoint(command.CONTROLTYPE)) {
+            return ctrlText("控制类型不一致");
+        }
+        effectiveType = effectiveArpSetType(command.CONTROLTYPE);
+    } else if ((control_type::isRegulating(row.CONTROLTYPE)
+                || control_type::isRegulating(command.CONTROLTYPE))
+               && command.CONTROLTYPE >= 0 && command.CONTROLTYPE != row.CONTROLTYPE) {
+        // 虚装置设点允许调度换算为工程量 SetpointFloat 下发（避免 C_SE_NA_1/NB_1 换算后类型失配）。
+        if (isVirtual && control_type::isSetpoint(row.CONTROLTYPE)
+            && control_type::isSetpoint(command.CONTROLTYPE)) {
+            effectiveType = command.CONTROLTYPE;
+        } else {
+            return ctrlText("控制类型不一致");
+        }
     }
-    if (control_type::isSetpoint(row.CONTROLTYPE)) {
+    if (control_type::isSetpoint(effectiveType)) {
         if (command.OPERTYPE != oper_type::Close) {
             return ctrlText("操作类型无效");
         }
         const double value = command.hasOperValue ? command.OPERVALUE : row.SETTINGVALUE;
-        if (!control_type::settingInRange(row.CONTROLTYPE, value)) {
+        if (!control_type::settingInRange(effectiveType, value)) {
             return ctrlText("设定值超出范围");
         }
     }
@@ -1319,7 +1485,7 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
         return ctrlText("条件不满足");
     }
     if (row.NEEDCHECKSTATE != 0 && command.OPERTYPE != oper_type::Stop
-        && !control_type::isRegulating(row.CONTROLTYPE)) {
+        && !control_type::isRegulating(effectiveType)) {
         const bool forceOk = command.force && sys.FORCEOPENORCLOSECHECK != 0;
         if (!forceOk) {
             if (!command.hasDigital) {
@@ -1336,22 +1502,26 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
     return QString();
 }
 
-HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const ControlCommand& command, bool ok,
-    const QString& result, qint64 when)
+HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const ControlCommand& command,
+    bool isArpSet, bool ok, const QString& result, qint64 when)
 {
     HtOperationLog log;
     log.ok = ok;
     log.LOCALID = ++operSeq;
     log.CTRLSIGID = command.CTRLSIGNALID;
+    log.targetKind = command.targetKind;
     log.ORIGSTATION =
         origStationOf(normalizedSource(command.source), command.sourceChannel, command.sourceName);
     log.OPERTYPE = command.OPERTYPE;
     if (row) {
         log.CTRLSIGNAME = row->CTRLSIGNALNAME;
-        log.CTRLTYPE = row->CONTROLTYPE;
+        log.CTRLTYPE = isArpSet ? (arpset_log::CtrlTypeBase + effectiveArpSetType(command.CONTROLTYPE))
+                                : row->CONTROLTYPE;
         if (!command.hasOperValue) {
             log.OPERVALUE = row->SETTINGVALUE;
         }
+    } else if (isArpSet) {
+        log.CTRLTYPE = arpset_log::CtrlTypeBase + effectiveArpSetType(command.CONTROLTYPE);
     }
     if (command.hasOperValue) {
         log.OPERVALUE = command.OPERVALUE;
@@ -1369,9 +1539,9 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
 
 // 拒绝的记录：五防拒绝时 OPERATIONMSG 记违反的规则，票内遥控再接上票号与项号。
 HtOperationLog ScadaRuntime::Private::rejectOper(const RtControl& row, const ControlCommand& command,
-    const QString& reason, const QString& detail, qint64 when)
+    bool isArpSet, const QString& reason, const QString& detail, qint64 when)
 {
-    HtOperationLog log = makeOper(&row, command, false, reason, when);
+    HtOperationLog log = makeOper(&row, command, isArpSet, false, reason, when);
     if (!detail.isEmpty()) {
         log.OPERATIONMSG = log.OPERATIONMSG.isEmpty()
             ? detail
@@ -1387,6 +1557,7 @@ HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bo
     log.ok = ok;
     log.LOCALID = ++operSeq;
     log.CTRLSIGID = session.CTRLSIGNALID;
+    log.targetKind = session.targetKind;
     log.CTRLSIGNAME = session.CTRLSIGNAME;
     log.ORIGSTATION = origStationOf(session.source, session.sourceChannel, session.sourceName);
     log.CTRLTYPE = session.CTRLTYPE;
@@ -1404,14 +1575,14 @@ HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bo
     return log;
 }
 
-bool ScadaRuntime::Private::takeExpired(qint64 id, qint64 when, HtOperationLog* out)
+bool ScadaRuntime::Private::takeExpired(const TargetKey& key, qint64 when, HtOperationLog* out)
 {
-    auto it = sessions.find(id);
+    auto it = sessions.find(key);
     if (it == sessions.end() || it.value().deadlineMs > when) {
         return false;
     }
     const Session session = it.value();
-    sessions.remove(id);
+    sessions.remove(key);
     const QString result = session.phase == control_phase::Executing ? ctrlText("执行超时") : ctrlText("选择超时");
     if (out) {
         *out = makeSessionOper(session, false, result, when);
@@ -1425,29 +1596,36 @@ bool ScadaRuntime::Private::takeExpired(qint64 id, qint64 when, HtOperationLog* 
 HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
 {
     const qint64 when = nowMs();
+    const TargetKey key(command.targetKind, command.CTRLSIGNALID);
+    const bool wantArpSet = command.targetKind == control_target::ArpSet;
     HtOperationLog expired;
-    if (takeExpired(command.CTRLSIGNALID, when, &expired)) {
+    if (takeExpired(key, when, &expired)) {
         return expired;
     }
-    auto it = controlRows.find(command.CTRLSIGNALID);
-    if (command.CTRLSIGNALID <= 0 || it == controlRows.end()) {
-        return makeOper(0, command, false, ctrlText("信号不存在"), when);
+    RtControl row;
+    bool isArpSet = wantArpSet;
+    bool isVirtual = false;
+    if (!resolveTarget(command.targetKind, command.CTRLSIGNALID, command.CONTROLTYPE, &row,
+                       &isArpSet, &isVirtual)) {
+        return makeOper(0, command, wantArpSet, false, ctrlText("信号不存在"), when);
     }
-    if (sessions.contains(command.CTRLSIGNALID)) {
-        return makeOper(&it.value(), command, false, ctrlText("已在选择或执行"), when);
+    if (sessions.contains(key)) {
+        return makeOper(&row, command, isArpSet, false, ctrlText("已在选择或执行"), when);
     }
     QString detail;
     QString note;
-    const QString reason = rejectReason(it.value(), command, &detail, &note);
+    const QString reason = rejectReason(row, command, isArpSet, isVirtual, &detail, &note);
     if (!reason.isEmpty()) {
-        return rejectOper(it.value(), command, reason, detail, when);
+        return rejectOper(row, command, isArpSet, reason, detail, when);
     }
     Session session;
     session.CTRLSIGNALID = command.CTRLSIGNALID;
-    session.CTRLSIGNAME = it.value().CTRLSIGNALNAME;
-    session.CTRLTYPE = it.value().CONTROLTYPE;
+    session.targetKind = command.targetKind;
+    session.CTRLSIGNAME = row.CTRLSIGNALNAME;
+    session.rawControlType = isArpSet ? effectiveArpSetType(command.CONTROLTYPE) : row.CONTROLTYPE;
+    session.CTRLTYPE = isArpSet ? (arpset_log::CtrlTypeBase + session.rawControlType) : row.CONTROLTYPE;
     session.OPERTYPE = command.OPERTYPE;
-    session.OPERVALUE = command.hasOperValue ? command.OPERVALUE : it.value().SETTINGVALUE;
+    session.OPERVALUE = command.hasOperValue ? command.OPERVALUE : row.SETTINGVALUE;
     session.phase = control_phase::Selected;
     session.deadlineMs = when + operTimeoutMs();
     session.OPERATORNAME = command.OPERATORNAME;
@@ -1458,44 +1636,54 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     session.source = normalizedSource(command.source);
     session.sourceChannel = command.sourceChannel;
     session.sourceName = command.sourceName;
-    sessions.insert(command.CTRLSIGNALID, session);
-    it.value().OPERTYPE = command.OPERTYPE;
+    sessions.insert(key, session);
+    if (!isArpSet) {
+        auto ctrlIt = controlRows.find(command.CTRLSIGNALID);
+        if (ctrlIt != controlRows.end()) {
+            ctrlIt.value().OPERTYPE = command.OPERTYPE;
+        }
+    }
     reschedule();
-    return withNote(makeOper(&it.value(), command, true, ctrlText("选择成功"), when), note);
+    return withNote(makeOper(&row, command, isArpSet, true, ctrlText("选择成功"), when), note);
 }
 
 HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
 {
     const qint64 when = nowMs();
+    const TargetKey key(command.targetKind, command.CTRLSIGNALID);
+    const bool wantArpSet = command.targetKind == control_target::ArpSet;
     HtOperationLog expired;
-    if (takeExpired(command.CTRLSIGNALID, when, &expired)) {
+    if (takeExpired(key, when, &expired)) {
         return expired;
     }
-    auto it = controlRows.find(command.CTRLSIGNALID);
-    if (command.CTRLSIGNALID <= 0 || it == controlRows.end()) {
-        return makeOper(0, command, false, ctrlText("信号不存在"), when);
+    RtControl row;
+    bool isArpSet = wantArpSet;
+    bool isVirtual = false;
+    if (!resolveTarget(command.targetKind, command.CTRLSIGNALID, command.CONTROLTYPE, &row,
+                       &isArpSet, &isVirtual)) {
+        return makeOper(0, command, wantArpSet, false, ctrlText("信号不存在"), when);
     }
-    auto sessionIt = sessions.find(command.CTRLSIGNALID);
+    auto sessionIt = sessions.find(key);
     if (sessionIt == sessions.end() || sessionIt.value().phase != control_phase::Selected) {
-        return makeOper(&it.value(), command, false, ctrlText("未选择"), when);
+        return makeOper(&row, command, isArpSet, false, ctrlText("未选择"), when);
     }
     // 执行要与选择同一来源（同一类来源；调度的还要同一通道），不能由别处执行这里选的遥控。
     if (!sameSource(sessionIt.value(), command)) {
-        return makeOper(&it.value(), command, false, ctrlText("来源与选择时不一致"), when);
+        return makeOper(&row, command, isArpSet, false, ctrlText("来源与选择时不一致"), when);
     }
     if (sessionIt.value().OPERTYPE != command.OPERTYPE) {
-        return makeOper(&it.value(), command, false, ctrlText("操作类型不一致"), when);
+        return makeOper(&row, command, isArpSet, false, ctrlText("操作类型不一致"), when);
     }
     // 设点：执行的值必须与选择时相同，不能在选择后换值。
-    if (control_type::isSetpoint(it.value().CONTROLTYPE) && command.hasOperValue
+    if (control_type::isSetpoint(sessionIt.value().rawControlType) && command.hasOperValue
         && command.OPERVALUE != sessionIt.value().OPERVALUE) {
-        return makeOper(&it.value(), command, false, ctrlText("设定值与选择时不一致"), when);
+        return makeOper(&row, command, isArpSet, false, ctrlText("设定值与选择时不一致"), when);
     }
     QString detail;
     QString note;
-    const QString reason = rejectReason(it.value(), command, &detail, &note);
+    const QString reason = rejectReason(row, command, isArpSet, isVirtual, &detail, &note);
     if (!reason.isEmpty()) {
-        return rejectOper(it.value(), command, reason, detail, when);
+        return rejectOper(row, command, isArpSet, reason, detail, when);
     }
     sessionIt.value().phase = control_phase::Executing;
     sessionIt.value().deadlineMs = when + operTimeoutMs();
@@ -1505,39 +1693,51 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
     sessionIt.value().ticketItem = command.ticketItem;
     sessionIt.value().requestId = command.requestId;
     if (command.hasOperValue) {
-        it.value().SETTINGVALUE = command.OPERVALUE;
+        if (!isArpSet) {
+            auto ctrlIt = controlRows.find(command.CTRLSIGNALID);
+            if (ctrlIt != controlRows.end()) {
+                ctrlIt.value().SETTINGVALUE = command.OPERVALUE;
+            }
+        }
         sessionIt.value().OPERVALUE = command.OPERVALUE;
     }
     reschedule();
-    return withNote(makeOper(&it.value(), command, true, ctrlText("执行已下发"), when), note);
+    return withNote(makeOper(&row, command, isArpSet, true, ctrlText("执行已下发"), when), note);
 }
 
 HtOperationLog ScadaRuntime::Private::directExecute(const ControlCommand& command)
 {
     const qint64 when = nowMs();
+    const TargetKey key(command.targetKind, command.CTRLSIGNALID);
+    const bool wantArpSet = command.targetKind == control_target::ArpSet;
     HtOperationLog expired;
-    if (takeExpired(command.CTRLSIGNALID, when, &expired)) {
+    if (takeExpired(key, when, &expired)) {
         return expired;
     }
-    auto it = controlRows.find(command.CTRLSIGNALID);
-    if (command.CTRLSIGNALID <= 0 || it == controlRows.end()) {
-        return makeOper(0, command, false, ctrlText("信号不存在"), when);
+    RtControl row;
+    bool isArpSet = wantArpSet;
+    bool isVirtual = false;
+    if (!resolveTarget(command.targetKind, command.CTRLSIGNALID, command.CONTROLTYPE, &row,
+                       &isArpSet, &isVirtual)) {
+        return makeOper(0, command, wantArpSet, false, ctrlText("信号不存在"), when);
     }
-    if (sessions.contains(command.CTRLSIGNALID)) {
-        return makeOper(&it.value(), command, false, ctrlText("已在选择或执行"), when);
+    if (sessions.contains(key)) {
+        return makeOper(&row, command, isArpSet, false, ctrlText("已在选择或执行"), when);
     }
     QString detail;
     QString note;
-    const QString reason = rejectReason(it.value(), command, &detail, &note);
+    const QString reason = rejectReason(row, command, isArpSet, isVirtual, &detail, &note);
     if (!reason.isEmpty()) {
-        return rejectOper(it.value(), command, reason, detail, when);
+        return rejectOper(row, command, isArpSet, reason, detail, when);
     }
     Session session;
     session.CTRLSIGNALID = command.CTRLSIGNALID;
-    session.CTRLSIGNAME = it.value().CTRLSIGNALNAME;
-    session.CTRLTYPE = it.value().CONTROLTYPE;
+    session.targetKind = command.targetKind;
+    session.CTRLSIGNAME = row.CTRLSIGNALNAME;
+    session.rawControlType = isArpSet ? effectiveArpSetType(command.CONTROLTYPE) : row.CONTROLTYPE;
+    session.CTRLTYPE = isArpSet ? (arpset_log::CtrlTypeBase + session.rawControlType) : row.CONTROLTYPE;
     session.OPERTYPE = command.OPERTYPE;
-    session.OPERVALUE = command.hasOperValue ? command.OPERVALUE : it.value().SETTINGVALUE;
+    session.OPERVALUE = command.hasOperValue ? command.OPERVALUE : row.SETTINGVALUE;
     session.phase = control_phase::Executing;
     session.deadlineMs = when + operTimeoutMs();
     session.OPERATORNAME = command.OPERATORNAME;
@@ -1548,55 +1748,68 @@ HtOperationLog ScadaRuntime::Private::directExecute(const ControlCommand& comman
     session.source = normalizedSource(command.source);
     session.sourceChannel = command.sourceChannel;
     session.sourceName = command.sourceName;
-    sessions.insert(command.CTRLSIGNALID, session);
-    it.value().OPERTYPE = command.OPERTYPE;
-    if (command.hasOperValue) {
-        it.value().SETTINGVALUE = command.OPERVALUE;
+    sessions.insert(key, session);
+    if (!isArpSet) {
+        auto ctrlIt = controlRows.find(command.CTRLSIGNALID);
+        if (ctrlIt != controlRows.end()) {
+            ctrlIt.value().OPERTYPE = command.OPERTYPE;
+            if (command.hasOperValue) {
+                ctrlIt.value().SETTINGVALUE = command.OPERVALUE;
+            }
+        }
     }
     reschedule();
-    return withNote(makeOper(&it.value(), command, true, ctrlText("直接执行已下发"), when), note);
+    return withNote(makeOper(&row, command, isArpSet, true, ctrlText("直接执行已下发"), when), note);
 }
 
 HtOperationLog ScadaRuntime::Private::cancel(const ControlCommand& command)
 {
     const qint64 when = nowMs();
+    const TargetKey key(command.targetKind, command.CTRLSIGNALID);
+    const bool wantArpSet = command.targetKind == control_target::ArpSet;
     HtOperationLog expired;
-    if (takeExpired(command.CTRLSIGNALID, when, &expired)) {
+    if (takeExpired(key, when, &expired)) {
         return expired;
     }
-    auto it = controlRows.find(command.CTRLSIGNALID);
-    const RtControl* row = it == controlRows.end() ? 0 : &it.value();
-    const auto sessionIt = sessions.constFind(command.CTRLSIGNALID);
+    RtControl rowView;
+    bool isArpSet = wantArpSet;
+    bool isVirtual = false;
+    const bool found = resolveTarget(command.targetKind, command.CTRLSIGNALID, command.CONTROLTYPE,
+                                     &rowView, &isArpSet, &isVirtual);
+    const RtControl* row = found ? &rowView : 0;
+    const auto sessionIt = sessions.constFind(key);
     if (sessionIt == sessions.constEnd()) {
-        return makeOper(row, command, false, ctrlText("未选择"), when);
+        return makeOper(row, command, isArpSet, false, ctrlText("未选择"), when);
     }
     if (!sameSource(sessionIt.value(), command)) {
-        return makeOper(row, command, false, ctrlText("来源与选择时不一致"), when);
+        return makeOper(row, command, isArpSet, false, ctrlText("来源与选择时不一致"), when);
     }
-    sessions.remove(command.CTRLSIGNALID);
+    sessions.remove(key);
     reschedule();
-    return makeOper(row, command, true, ctrlText("撤销"), when);
+    return makeOper(row, command, isArpSet, true, ctrlText("撤销"), when);
 }
 
-HtOperationLog ScadaRuntime::Private::confirm(qint64 id, bool deviceOk)
+HtOperationLog ScadaRuntime::Private::confirm(qint64 targetKind, qint64 id, bool deviceOk)
 {
     const qint64 when = nowMs();
+    const TargetKey key(targetKind, id);
     HtOperationLog expired;
-    if (takeExpired(id, when, &expired)) {
+    if (takeExpired(key, when, &expired)) {
         return expired;
     }
-    auto sessionIt = sessions.find(id);
+    auto sessionIt = sessions.find(key);
     if (sessionIt == sessions.end() || sessionIt.value().phase != control_phase::Executing) {
         HtOperationLog log;
         log.ok = false;
         log.LOCALID = ++operSeq;
         log.CTRLSIGID = id;
+        log.targetKind = targetKind;
         log.STARTTIME = when;
         log.OPERATIONRESULT = ctrlText("未执行");
         return log;
     }
     const Session session = sessionIt.value();
-    sessions.remove(id);
+    sessions.remove(key);
     reschedule();
     if (deviceOk) {
         return makeSessionOper(session, true, ctrlText("执行成功"), when);
@@ -1604,14 +1817,16 @@ HtOperationLog ScadaRuntime::Private::confirm(qint64 id, bool deviceOk)
     return makeSessionOper(session, false, ctrlText("装置拒绝"), when);
 }
 
-bool ScadaRuntime::Private::controlSession(qint64 id, ControlSessionInfo* out) const
+bool ScadaRuntime::Private::controlSession(qint64 targetKind, qint64 id,
+                                           ControlSessionInfo* out) const
 {
-    const auto it = sessions.constFind(id);
+    const auto it = sessions.constFind(TargetKey(targetKind, id));
     if (it == sessions.constEnd()) {
         return false;
     }
     const Session& session = it.value();
     out->phase = session.phase;
+    out->targetKind = session.targetKind;
     out->OPERTYPE = session.OPERTYPE;
     out->source = session.source;
     out->sourceChannel = session.sourceChannel;
@@ -1624,9 +1839,9 @@ bool ScadaRuntime::Private::controlSession(qint64 id, ControlSessionInfo* out) c
     return true;
 }
 
-int ScadaRuntime::Private::controlPhase(qint64 id) const
+int ScadaRuntime::Private::controlPhase(qint64 targetKind, qint64 id) const
 {
-    const auto it = sessions.constFind(id);
+    const auto it = sessions.constFind(TargetKey(targetKind, id));
     if (it == sessions.constEnd()) {
         return control_phase::Idle;
     }
@@ -1719,15 +1934,15 @@ ScadaEvents ScadaRuntime::Private::poll()
         }
     }
 
-    QVector<qint64> sessionIds;
+    QVector<TargetKey> sessionKeys;
     for (auto it = sessions.constBegin(); it != sessions.constEnd(); ++it) {
         if (it.value().deadlineMs <= now) {
-            sessionIds.append(it.key());
+            sessionKeys.append(it.key());
         }
     }
-    for (int i = 0; i < sessionIds.size(); ++i) {
+    for (int i = 0; i < sessionKeys.size(); ++i) {
         HtOperationLog expired;
-        if (takeExpired(sessionIds.at(i), now, &expired)) {
+        if (takeExpired(sessionKeys.at(i), now, &expired)) {
             events.controls.append(expired);
         }
     }
@@ -1863,6 +2078,63 @@ void ScadaRuntime::removeControl(qint64 CTRLSIGNALID)
     d_->controlRows.remove(CTRLSIGNALID);
 }
 
+void ScadaRuntime::setSetpoint(const ArpSet& row)
+{
+    d_->setSetpoint(row);
+}
+
+void ScadaRuntime::reconfigureSetpoint(const ArpSet& row)
+{
+    if (row.YSSIGNALID > 0) {
+        d_->setpointRows.insert(row.YSSIGNALID, row);
+    }
+}
+
+void ScadaRuntime::removeSetpoint(qint64 YSSIGNALID)
+{
+    d_->setpointRows.remove(YSSIGNALID);
+}
+
+bool ScadaRuntime::hasSetpoint(qint64 YSSIGNALID) const
+{
+    return d_->hasSetpoint(YSSIGNALID);
+}
+
+ArpSet ScadaRuntime::setpoint(qint64 YSSIGNALID) const
+{
+    return d_->setpoint(YSSIGNALID);
+}
+
+QVector<qint64> ScadaRuntime::setpointIds() const
+{
+    return d_->setpointRows.keys().toVector();
+}
+
+void ScadaRuntime::setUnitModels(const QVector<CfgUnitModel>& models)
+{
+    d_->virtualModels.clear();
+    for (int i = 0; i < models.size(); ++i) {
+        if (models.at(i).UNITMODELID > 0 && models.at(i).VIRTUALFLAG != 0) {
+            d_->virtualModels.insert(models.at(i).UNITMODELID);
+        }
+    }
+}
+
+void ScadaRuntime::setUnits(const QVector<RtUnit>& units)
+{
+    d_->unitToModel.clear();
+    for (int i = 0; i < units.size(); ++i) {
+        if (units.at(i).UNITID > 0 && units.at(i).UNITMODELID > 0) {
+            d_->unitToModel.insert(units.at(i).UNITID, units.at(i).UNITMODELID);
+        }
+    }
+}
+
+bool ScadaRuntime::isVirtualTarget(qint64 targetKind, qint64 signalId) const
+{
+    return d_->isVirtualTarget(targetKind, signalId);
+}
+
 void ScadaRuntime::reconfigureAnalog(const RtAnalog& row)
 {
     d_->reconfigureAnalog(row);
@@ -1989,12 +2261,22 @@ HtOperationLog ScadaRuntime::cancel(const ControlCommand& command)
 
 HtOperationLog ScadaRuntime::confirm(qint64 CTRLSIGNALID, bool deviceOk)
 {
-    return d_->confirm(CTRLSIGNALID, deviceOk);
+    return d_->confirm(control_target::Control, CTRLSIGNALID, deviceOk);
+}
+
+HtOperationLog ScadaRuntime::confirm(qint64 targetKind, qint64 signalId, bool deviceOk)
+{
+    return d_->confirm(targetKind, signalId, deviceOk);
 }
 
 int ScadaRuntime::controlPhase(qint64 CTRLSIGNALID) const
 {
-    return d_->controlPhase(CTRLSIGNALID);
+    return d_->controlPhase(control_target::Control, CTRLSIGNALID);
+}
+
+int ScadaRuntime::controlPhase(qint64 targetKind, qint64 signalId) const
+{
+    return d_->controlPhase(targetKind, signalId);
 }
 
 void ScadaRuntime::Private::clearControlSessions()
@@ -2006,7 +2288,12 @@ void ScadaRuntime::Private::clearControlSessions()
 
 bool ScadaRuntime::controlSession(qint64 CTRLSIGNALID, ControlSessionInfo* out) const
 {
-    return d_->controlSession(CTRLSIGNALID, out);
+    return d_->controlSession(control_target::Control, CTRLSIGNALID, out);
+}
+
+bool ScadaRuntime::controlSession(qint64 targetKind, qint64 signalId, ControlSessionInfo* out) const
+{
+    return d_->controlSession(targetKind, signalId, out);
 }
 
 void ScadaRuntime::clearControlSessions()

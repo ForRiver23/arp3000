@@ -9,6 +9,7 @@
 #include "arp/front/dispatch_forward_config.h"
 #include "arp/front/front_log.h"
 #include "arp/front/ini_port_config_source.h"
+#include "arp/rtdb/rtdb_mng.h"
 #include "arp/wf/wf_config_loader.h"
 
 #include <QHash>
@@ -238,6 +239,7 @@ struct SnapshotIndex {
     QHash<qint64, QVector<const config::ConfigRow<RTDIGITAL> *> > digitalsByUnit;
     QHash<qint64, QVector<const config::ConfigRow<RTPOWER> *> > powersByUnit;
     QHash<qint64, QVector<const config::ConfigRow<RTCONTROL> *> > controlsByUnit;
+    QHash<qint64, QVector<const config::ConfigRow<ARPSET> *> > setpointsByUnit;
     QHash<qint64, const config::ConfigRow<CFGUNITMODEL> *> modelsById;
     QHash<qint64, QVector<const acquire::RCBTABLE61850 *> > rcbsByModel;
     QHash<qint64, QVector<const acquire::VARASSOCTABLE61850 *> > varsByDevice;
@@ -269,6 +271,11 @@ SnapshotIndex buildSnapshotIndex(const config::ConfigSnapshot &snapshot,
     for (int i = 0; i < snapshot.controls.size(); ++i) {
         const config::ConfigRow<RTCONTROL> &item = snapshot.controls.at(i);
         idx.controlsByUnit[item.row.UNITID].append(&item);
+    }
+    idx.setpointsByUnit.reserve(snapshot.units.size());
+    for (int i = 0; i < snapshot.setpoints.size(); ++i) {
+        const config::ConfigRow<ARPSET> &item = snapshot.setpoints.at(i);
+        idx.setpointsByUnit[item.row.UNITID].append(&item);
     }
     idx.modelsById.reserve(snapshot.unitModels.size());
     for (int i = 0; i < snapshot.unitModels.size(); ++i) {
@@ -302,7 +309,14 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
 {
     const qint64 unitId = unit.UNITID;
     const int unitAddress = static_cast<int>(unit.COMMADDR);
+    const config::ConfigRow<CFGUNITMODEL> *modelRow =
+        index.modelsById.value(unit.UNITMODELID, nullptr);
+    const bool isVirtual = (modelRow != nullptr && modelRow->row.VIRTUALFLAG != 0);
+    const int parallelCtrl =
+        unit.PARALLELCONTROLNUM > 0 ? static_cast<int>(unit.PARALLELCONTROLNUM) : 1;
+    const int parallelSet = unit.PARALLELSETNUM > 0 ? static_cast<int>(unit.PARALLELSETNUM) : 1;
     QHash<qint64, const RTANALOG *> linkedAnalogByCtrl;
+    QHash<qint64, const RTANALOG *> linkedAnalogByYs;
     const QVector<const config::ConfigRow<RTANALOG> *> analogs = index.analogsByUnit.value(unitId);
     for (int i = 0; i < analogs.size(); ++i) {
         const RTANALOG &point = analogs.at(i)->row;
@@ -318,6 +332,9 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
         config->points.append(pb);
         if (point.LINKCTRLID > 0 && !linkedAnalogByCtrl.contains(point.LINKCTRLID)) {
             linkedAnalogByCtrl.insert(point.LINKCTRLID, &point);
+        }
+        if (point.LINKYSID > 0 && !linkedAnalogByYs.contains(point.LINKYSID)) {
+            linkedAnalogByYs.insert(point.LINKYSID, &point);
         }
     }
     const QVector<const config::ConfigRow<RTDIGITAL> *> digitals =
@@ -349,8 +366,44 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
         index.controlsByUnit.value(unitId);
     for (int i = 0; i < controls.size(); ++i) {
         ControlBinding cb = controlBindingOf(*controls.at(i), kind, unitAddress);
+        cb.targetKind = rtdb::SetpointTargetControl;
+        cb.virtualDevice = isVirtual;
+        cb.parallelControlNum = parallelCtrl;
+        cb.parallelSetNum = parallelSet;
         const RTANALOG *linked = linkedAnalogByCtrl.value(cb.ctrlSignalId, nullptr);
         if (linked != nullptr) {
+            cb.linkAnalogId = linked->YCSIGNALID;
+            cb.analogScale = linked->SCALE;
+            cb.analogScope = linked->SCOPE;
+            cb.analogTimesPara = linked->TIMESPARA;
+            cb.analogAddPara = linked->ADDPARA;
+            cb.analogPtOrCt = linked->PTORCT;
+        }
+        config->controls.append(cb);
+    }
+    // ARPSET（遥设表）：按协议取 POINTID(104) 或 SEQINNODE(Modbus/其余)，并通过 RTANALOG.LINKYSID 关联反工程换算系数。
+    const QVector<const config::ConfigRow<ARPSET> *> setpoints =
+        index.setpointsByUnit.value(unitId);
+    for (int i = 0; i < setpoints.size(); ++i) {
+        const ARPSET &sp = setpoints.at(i)->row;
+        ControlBinding cb;
+        cb.ctrlSignalId = sp.YSSIGNALID;
+        cb.targetKind = rtdb::SetpointTargetArpSet;
+        cb.deviceAddress = unitAddress;
+        cb.unitId = unitId;
+        cb.unitPointNo = static_cast<int>(sp.POINTID);
+        cb.pointId = (kind == PortKind::Iec104) ? static_cast<int>(sp.POINTID)
+                                                : static_cast<int>(sp.SEQINNODE);
+        cb.controlType = config->defaultSetpointType;
+        cb.setpointType = config->defaultSetpointType;
+        cb.setpointSbo = config->defaultSetpointSbo;
+        cb.needCheckValue = (sp.NEEDCHECKVALUE != 0);
+        cb.virtualDevice = isVirtual;
+        cb.parallelControlNum = parallelCtrl;
+        cb.parallelSetNum = parallelSet;
+        const RTANALOG *linked = linkedAnalogByYs.value(sp.YSSIGNALID, nullptr);
+        if (linked != nullptr) {
+            cb.linkAnalogId = linked->YCSIGNALID;
             cb.analogScale = linked->SCALE;
             cb.analogScope = linked->SCOPE;
             cb.analogTimesPara = linked->TIMESPARA;
@@ -481,9 +534,25 @@ void populateIec61850Unit(const SnapshotIndex &index, const RTUNITINFO &unit,
         }
         Iec61850ControlBinding cb;
         cb.ctrlSignalId = ctrl.CTRLSIGNALID;
+        cb.targetKind = rtdb::SetpointTargetControl;
         cb.mmsVarName = replaceIedPrefix(ctrl.MMSVARNAME.trimmed(), serverName, iedName);
         cb.stopMmsVarName = replaceIedPrefix(ctrl.YTSTOPMMSVARNAME.trimmed(), serverName, iedName);
         cb.controlType = static_cast<int>(ctrl.CONTROLTYPE);
+        u.controls.append(cb);
+    }
+    // ARPSET：带 MMSVARNAME 的 61850 遥设点。
+    const QVector<const config::ConfigRow<ARPSET> *> setpoints =
+        index.setpointsByUnit.value(unit.UNITID);
+    for (int i = 0; i < setpoints.size(); ++i) {
+        const ARPSET &sp = setpoints.at(i)->row;
+        if (sp.MMSVARNAME.trimmed().isEmpty()) {
+            continue;
+        }
+        Iec61850ControlBinding cb;
+        cb.ctrlSignalId = sp.YSSIGNALID;
+        cb.targetKind = rtdb::SetpointTargetArpSet;
+        cb.mmsVarName = replaceIedPrefix(sp.MMSVARNAME.trimmed(), serverName, iedName);
+        cb.controlType = config->defaultSetpointType;
         u.controls.append(cb);
     }
 }
@@ -546,6 +615,7 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
     // （用户 2026-11-23「修modebus」）。
     base.timeout = modbusTimeoutConfig(base.kind, base.port.serial.PARAASYNBAUD);
     applyModbusTimeoutKeys(resInfo, &base);
+    applyControlSchedulerKeys(resInfo, &base);
     const QVector<const config::ConfigRow<RTUNITINFO> *> &units = index.unitsByPort.at(portIndex);
     QVector<PortConfig> out;
     if (units.isEmpty()) {
@@ -724,7 +794,7 @@ QStringList ConfigPortSource::watchedTables() const
     // arp_config 的 ConfigLoader 还装画面、符号等表，前置不用，改了不必重装。
     static const char* const kTables[] = {
         "CFGCOMMPORT", "CFGSECTION", "RTNODEINFO", "RTUNITINFO", "RTANALOG", "RTDIGITAL",
-        "RTCONTROL", "RTPOWER", "SYSINFOTABLE", "CFGHOST", "CFGDIAODU", "CFGDIAODUSIG",
+        "RTCONTROL", "ARPSET", "RTPOWER", "SYSINFOTABLE", "CFGHOST", "CFGDIAODU", "CFGDIAODUSIG",
         "YCDDSCOPEMODEL", "CFGUNITMODEL", "LDTABLE61850", "RCBTABLE61850", "GOCBTABLE61850",
         "SGCBTABLE61850", "VARASSOCTABLE61850", "SOEASSOCTABLE61850"};
     QStringList tables;

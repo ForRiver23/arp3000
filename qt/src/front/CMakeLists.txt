@@ -76,6 +76,7 @@ add_library(arp_front_io STATIC
     include/arp/front/port_config_diff.h
     include/arp/front/config_port_source.h
     include/arp/front/control_dispatcher.h
+    include/arp/front/control_scheduler.h
     include/arp/front/frame_note.h
     include/arp/front/front_monitor.h
     include/arp/front/port_status_tracker.h
@@ -104,6 +105,7 @@ add_library(arp_front_io STATIC
     src/front_runtime.cpp
     src/port_config_diff.cpp
     src/control_dispatcher.cpp
+    src/control_scheduler.cpp
     src/config_port_source.cpp
     src/frame_note.cpp
     src/front_monitor.cpp
@@ -538,6 +540,45 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     arp_target_defaults(arp_front_modbus_model_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_modbus_model COMMAND arp_front_modbus_model_check)
     set_tests_properties(front_modbus_model PROPERTIES TIMEOUT 60)
+
+    # 端口级控制调度器（Lane M/A 优先级、合并禁区、公平轮转、人工让权、RMW 锁、轮询公平、离线退避与邮箱回执）自检。
+    add_executable(arp_front_scheduler_check tests/scheduler_check.cpp)
+    target_link_libraries(arp_front_scheduler_check
+        PRIVATE
+            arp_front_io
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_scheduler_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    arp_target_defaults(arp_front_scheduler_check EXTRA_WARNINGS -Werror)
+    add_test(NAME front_scheduler COMMAND arp_front_scheduler_check)
+    set_tests_properties(front_scheduler PROPERTIES TIMEOUT 60)
+
+    # ARPSET 遥设全链路与调度 C_SE_NA_1/C_SE_NB_1 工程量换算修复自检。
+    add_executable(arp_front_setpoint_check tests/setpoint_check.cpp)
+    target_link_libraries(arp_front_setpoint_check
+        PRIVATE
+            arp_front_io
+            arp_config
+            arp_db
+            arp_rtdb
+            arp_core
+    )
+    add_dependencies(arp_front_setpoint_check arp_db_sqlite)
+    target_compile_definitions(arp_front_setpoint_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+            ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
+            ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
+    )
+    arp_target_defaults(arp_front_setpoint_check EXTRA_WARNINGS -Werror)
+    add_test(NAME front_setpoint COMMAND arp_front_setpoint_check)
+    set_tests_properties(front_setpoint PROPERTIES TIMEOUT 60)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。

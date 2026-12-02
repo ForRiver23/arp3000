@@ -250,11 +250,48 @@ enum class ModbusControlKind {
     Ytb = 4
 };
 
-// 一个遥控的绑定：遥控信号号（RTCONTROL.CTRLSIGNALID）到本端口的点号。
+// 控制/遥设复合键：(目标表种类, 信号号)。targetKind 取值同 arp::rtdb::SetpointTargetKind（0=RTCONTROL，1=ARPSET）。
+struct ControlKey {
+    int targetKind;
+    qint64 id;
+
+    ControlKey() : targetKind(0), id(0) {}
+    ControlKey(int kind, qint64 signalId) : targetKind(kind), id(signalId) {}
+
+    bool operator==(const ControlKey& other) const
+    {
+        return targetKind == other.targetKind && id == other.id;
+    }
+
+    bool operator<(const ControlKey& other) const
+    {
+        if (targetKind != other.targetKind) {
+            return targetKind < other.targetKind;
+        }
+        return id < other.id;
+    }
+};
+
+inline uint qHash(const ControlKey& key, uint seed = 0)
+{
+    uint h = seed;
+    h ^= static_cast<uint>(key.targetKind) * 2654435761u;
+    h ^= ::qHash(key.id, 0x9e3779b9u) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    return h;
+}
+
+// 端口级控制调度缺省参数（可通过端口 RESINFO 或本机 front.ini 覆盖）。
+const int kDefaultCtrlBurst = 4;
+const int kDefaultPollGuardMs = 1000;
+const int kDefaultManualHoldMs = 60000;
+const int kDefaultCtrlQueueLimit = 64;
+
+// 一个遥控/遥设的绑定：RTCONTROL.CTRLSIGNALID（targetKind=0）或 ARPSET.YSSIGNALID（targetKind=1）到本端口的点号。
 // pointId 为合闸/缺省点号；tripPointId、stopPointId 小于 0 表示与 pointId 相同；
 // deviceAddress 小于 0 表示沿用端口级的 slaveAddress / commonAddress。
 struct ControlBinding {
     qint64 ctrlSignalId;
+    int targetKind;       // 0=RTCONTROL, 1=ARPSET（arp::rtdb::SetpointTargetKind）
     int pointId;
     int tripPointId;
     int stopPointId;
@@ -262,6 +299,15 @@ struct ControlBinding {
     qint64 unitId;
     int unitPointNo;
     int controlType;
+    bool needCheckValue;      // ARPSET.NEEDCHECKVALUE != 0
+    bool virtualDevice;       // CFGUNITMODEL.VIRTUALFLAG != 0（虚装置，不上采集端口）
+    qint64 linkAnalogId;      // 关联遥测 RTANALOG.YCSIGNALID（经 LINKCTRLID / LINKYSID 关联）
+    int parallelControlNum;   // RTUNITINFO.PARALLELCONTROLNUM（缺省 1）
+    int parallelSetNum;       // RTUNITINFO.PARALLELSETNUM（缺省 1）
+    int setpointType;         // ARPSET 默认遥调类型：4=归一化 / 5=标度化 / 6=短浮点（缺省 6）
+    bool setpointSbo;         // ARPSET 是否先选择后执行（缺省 false 直控，可配 SETPOINTSBO=1）
+    double dispatchFullScale;    // 调度转发 C_SE_NA_1 归一化满度值（CFGDIAODUSIG.YCSCOPE / YCDDSCOPEMODEL，<=0 原值透传）
+    double dispatchScaleFactor;  // 调度转发 C_SE_NB_1 标度化系数（CFGDIAODUSIG.SCALE，0 或 1 原值透传）
     double analogScale;
     double analogScope;
     double analogTimesPara;
@@ -275,6 +321,7 @@ struct ControlBinding {
 
     ControlBinding()
         : ctrlSignalId(0),
+          targetKind(0),
           pointId(0),
           tripPointId(-1),
           stopPointId(-1),
@@ -282,6 +329,15 @@ struct ControlBinding {
           unitId(0),
           unitPointNo(0),
           controlType(0),
+          needCheckValue(false),
+          virtualDevice(false),
+          linkAnalogId(0),
+          parallelControlNum(1),
+          parallelSetNum(1),
+          setpointType(6),
+          setpointSbo(false),
+          dispatchFullScale(0.0),
+          dispatchScaleFactor(0.0),
           analogScale(0.0),
           analogScope(0.0),
           analogTimesPara(0.0),
@@ -293,6 +349,11 @@ struct ControlBinding {
           ytRule(),
           ytbRule()
     {
+    }
+
+    ControlKey key() const
+    {
+        return ControlKey(targetKind, ctrlSignalId);
     }
 
     // 按操作类型（scada::oper_type：Trip=0、Close=1、Stop=2）选取对应点号。
@@ -307,6 +368,13 @@ struct ControlBinding {
         return pointId;
     }
 };
+
+// 是否配置了关联遥测反工程量换算系数。全为 0 时保持原值透传，兼容既有无系数点表与自检。
+inline bool hasControlEngineering(const ControlBinding& cb)
+{
+    return (cb.analogScale != 0.0 && cb.analogScope != 0.0) || cb.analogTimesPara != 0.0
+           || cb.analogAddPara != 0.0 || cb.analogPtOrCt != 0.0;
+}
 
 // 遥调反工程量换算（与 applyPointEngineering 严格互逆）：有关联遥测系数时将工程设定值换回装置码值。
 inline double reverseControlEngineering(const ControlBinding& cb, double eng)
@@ -364,16 +432,22 @@ struct Iec61850SoeBinding {
     }
 };
 
-// IEC 61850 遥控绑定（RTCONTROL.MMSVARNAME / YTSTOPMMSVARNAME）。
+// IEC 61850 遥控/遥设绑定（RTCONTROL.MMSVARNAME / YTSTOPMMSVARNAME 及 ARPSET.MMSVARNAME）。
 struct Iec61850ControlBinding {
     qint64 ctrlSignalId;
+    int targetKind;  // 0=RTCONTROL, 1=ARPSET
     QString mmsVarName;
     QString stopMmsVarName;
     int controlType;
 
     Iec61850ControlBinding()
-        : ctrlSignalId(0), controlType(0)
+        : ctrlSignalId(0), targetKind(0), controlType(0)
     {
+    }
+
+    ControlKey key() const
+    {
+        return ControlKey(targetKind, ctrlSignalId);
     }
 };
 
@@ -459,6 +533,13 @@ struct PortConfig {
     int modbusFrameIntervalMs;   // 帧间额外等待毫秒（键 FRAMEINTV / MODBUSFRAMEINTV，0 表示按规约最小静默）
     int modbusCsPeriodSec;       // Modbus 校时周期（秒，键 CSPERIOD；-1 表示装置配了校时规则时默认 300 秒，0 表示禁用）
     QVector<ModbusUnitRuntime> modbusUnits;  // 挂接装置的保留参数模型列表
+    // 端口级控制调度与 ARPSET 缺省参数（RESINFO / front.ini：CTRLBURST、POLLGUARDMS、MANUALHOLDMS、CTRLQUEUE、SETPOINTTYPE、SETPOINTSBO）。
+    int ctrlBurst;
+    int pollGuardMs;
+    int manualHoldMs;
+    int ctrlQueueLimit;
+    int defaultSetpointType;
+    bool defaultSetpointSbo;
 
     PortConfig()
         : nodeAbFlag(-1),
@@ -484,7 +565,13 @@ struct PortConfig {
           modbusBlockRead(true),
           modbusFrameIntervalMs(0),
           modbusCsPeriodSec(-1),
-          modbusUnits()
+          modbusUnits(),
+          ctrlBurst(kDefaultCtrlBurst),
+          pollGuardMs(kDefaultPollGuardMs),
+          manualHoldMs(kDefaultManualHoldMs),
+          ctrlQueueLimit(kDefaultCtrlQueueLimit),
+          defaultSetpointType(6),
+          defaultSetpointSbo(false)
     {
     }
 };

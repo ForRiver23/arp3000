@@ -93,6 +93,14 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
     set_tests_properties(rtdb_capacity PROPERTIES TIMEOUT 120)
 
+    # 布局 18：无死区原始遥测、自动遥调邮箱、虚装置下行队列、目标过滤出队与崩溃接管修复。
+    add_executable(arp_rtdb_mailbox_check tests/mailbox_check.cpp)
+    target_include_directories(arp_rtdb_mailbox_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(arp_rtdb_mailbox_check PRIVATE arp_rtdb Qt5::Core)
+    arp_target_defaults(arp_rtdb_mailbox_check EXTRA_WARNINGS -pedantic -Werror)
+    add_test(NAME rtdb_mailbox COMMAND arp_rtdb_mailbox_check)
+    set_tests_properties(rtdb_mailbox PROPERTIES TIMEOUT 60)
+
     # 性能基准：进程内单线程，以及前置、scada、历史存储三个进程同时读写共享段。
     # ctest 跑短模式（5000 点、2 秒），只核对正确性；完整规模用 --points 100000 手动跑。
     add_executable(arp_rtdb_perf_check tests/perf_check.cpp)

@@ -166,8 +166,10 @@ void CanPortChannel::onPollTimer()
     m_canDriver->sendFrame(request, true);
 }
 
-bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command)
+bool CanPortChannel::supportsCommand(const ControlBinding& binding,
+                                     const rtdb::CommandValue& command) const
 {
+    Q_UNUSED(binding);
     if (m_canDriver == nullptr) {
         return false;
     }
@@ -178,20 +180,37 @@ bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::Co
     const bool isInt16 = type == arp::scada::control_type::ModbusRegister
                          || type == arp::scada::control_type::SetpointScaled;
     const bool isFloat = type == arp::scada::control_type::SetpointFloat;
-    if (!isSwitch && !isInt16 && !isFloat) {
+    return isSwitch || isInt16 || isFloat;
+}
+
+bool CanPortChannel::isControlBusy() const
+{
+    return m_pending.active || (m_can != nullptr && m_can->hasOutstanding());
+}
+
+bool CanPortChannel::startScheduledCommand(const ScheduledCommand& item)
+{
+    if (m_canDriver == nullptr || isControlBusy()) {
         return false;
     }
+    const ControlBinding& binding = item.binding;
+    const rtdb::CommandValue& command = item.command;
+    const qint64 type = command.CONTROLTYPE;
+    const bool isSwitch = type == arp::scada::control_type::SinglePoint
+                          || type == arp::scada::control_type::DoublePoint
+                          || type == arp::scada::control_type::ModbusCoil;
+    const bool isInt16 = type == arp::scada::control_type::ModbusRegister
+                         || type == arp::scada::control_type::SetpointScaled;
     const qint64 ctrlSignalId = command.CTRLSIGNALID;
     const int controlStep = static_cast<int>(command.controlStep);
     if (controlStep != arp::scada::control_phase::Executing
         && controlStep != arp::scada::control_phase::Idle) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
+        completeActiveControl(arp::scada::control_result::Success);
         return true;
     }
     const int targetPointId = binding.pointIdForOper(command.OPERTYPE);
-    if (m_pending.active || m_can->hasOutstanding() || targetPointId < 0) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-        return true;
+    if (targetPointId < 0) {
+        return false;
     }
 
     protocol::CanFrame frame;
@@ -204,10 +223,11 @@ bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::Co
         frame.dlc = 1;
         frame.data[0] = command.OPERTYPE == arp::scada::oper_type::Close ? 1 : 0;
     } else if (isInt16) {
-        const double value = command.SETTINGVALUE;
+        const double value = hasControlEngineering(binding)
+                                 ? reverseControlEngineering(binding, command.SETTINGVALUE)
+                                 : command.SETTINGVALUE;
         if (!std::isfinite(value) || value < -32768.0 || value > 32767.0) {
-            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-            return true;
+            return false;
         }
         frame.role = protocol::RoleSetpoint;
         const quint16 raw = static_cast<quint16>(static_cast<qint16>(qRound(value)));
@@ -215,10 +235,11 @@ bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::Co
         frame.data[0] = static_cast<quint8>((raw >> 8) & 0xFF);
         frame.data[1] = static_cast<quint8>(raw & 0xFF);
     } else {
-        const double rawValue = command.SETTINGVALUE;
+        const double rawValue = hasControlEngineering(binding)
+                                    ? reverseControlEngineering(binding, command.SETTINGVALUE)
+                                    : command.SETTINGVALUE;
         if (!std::isfinite(rawValue) || std::fabs(rawValue) > 3.4028234663852886e38) {
-            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-            return true;
+            return false;
         }
         frame.role = protocol::RoleSetpoint;
         const float value = static_cast<float>(rawValue);
@@ -232,8 +253,7 @@ bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::Co
     }
 
     if (!m_canDriver->sendFrame(frame, true)) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-        return true;
+        return false;
     }
     m_pending.active = true;
     m_pending.ctrlSignalId = ctrlSignalId;
@@ -255,13 +275,17 @@ void CanPortChannel::onControlTimer()
             m_can->cancelOutstanding();
         }
         finishControl(arp::scada::control_result::Timeout);
+        return;
+    }
+    if (!isControlBusy() && controlScheduler().totalQueuedCount() > 0) {
+        scheduleControlPump();
     }
 }
 
 void CanPortChannel::finishControl(int result)
 {
     m_pending.active = false;
-    reportControl(m_pending.ctrlSignalId, m_pending.controlStep, result);
+    completeActiveControl(result);
 }
 
 void CanPortChannel::onFrame(const protocol::CanFrame& frame)
@@ -270,6 +294,9 @@ void CanPortChannel::onFrame(const protocol::CanFrame& frame)
         logThrottled(0, QStringLiteral("CAN 端口 %1 收到异常帧（错误 %2）")
                             .arg(static_cast<qlonglong>(portConfig().port.PORTID))
                             .arg(static_cast<int>(frame.error)));
+        if (!isControlBusy() && controlScheduler().totalQueuedCount() > 0) {
+            scheduleControlPump();
+        }
         return;
     }
     if (frame.remote) {
@@ -279,6 +306,8 @@ void CanPortChannel::onFrame(const protocol::CanFrame& frame)
     if (m_pending.active && id == m_pending.pointId && frame.dlc == m_pending.expectedDlc
         && std::memcmp(frame.data, m_pending.expectedData, m_pending.expectedDlc) == 0) {
         finishControl(arp::scada::control_result::Success);
+    } else if (!isControlBusy() && controlScheduler().totalQueuedCount() > 0) {
+        scheduleControlPump();
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (const PointBinding* digital = findPoint(protocol::RoleDigital, id)) {

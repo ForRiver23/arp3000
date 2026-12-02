@@ -59,10 +59,15 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out << qint32(config.controls.size());
     for (int i = 0; i < config.controls.size(); ++i) {
         const ControlBinding& control = config.controls.at(i);
-        out << control.ctrlSignalId << qint32(control.pointId) << qint32(control.tripPointId)
-            << qint32(control.stopPointId) << qint32(control.deviceAddress) << control.unitId
-            << qint32(control.unitPointNo) << qint32(control.controlType)
-            << qint32(control.modbusKind);
+        out << control.ctrlSignalId << qint32(control.targetKind) << qint32(control.pointId)
+            << qint32(control.tripPointId) << qint32(control.stopPointId)
+            << qint32(control.deviceAddress) << control.unitId << qint32(control.unitPointNo)
+            << qint32(control.controlType) << control.needCheckValue << control.virtualDevice
+            << control.linkAnalogId << qint32(control.parallelControlNum)
+            << qint32(control.parallelSetNum) << qint32(control.setpointType)
+            << control.setpointSbo << control.dispatchFullScale << control.dispatchScaleFactor
+            << control.analogScale << control.analogScope << control.analogTimesPara
+            << control.analogAddPara << control.analogPtOrCt << qint32(control.modbusKind);
     }
     out << config.deviceName << config.deviceNameB << qint32(config.commonAddress)
         << qint32(config.slaveAddress);
@@ -81,7 +86,10 @@ QByteArray portConfigFingerprint(const PortConfig& config)
         << qint32(config.modbusDigitalFunction) << qint32(config.modbusAnalogFunction)
         << qint32(config.modbusAnalogType) << config.modbusWordSwap
         << qint32(config.modbusByteOrder) << config.modbusBlockRead
-        << qint32(config.modbusFrameIntervalMs) << qint32(config.modbusCsPeriodSec);
+        << qint32(config.modbusFrameIntervalMs) << qint32(config.modbusCsPeriodSec)
+        << qint32(config.ctrlBurst) << qint32(config.pollGuardMs) << qint32(config.manualHoldMs)
+        << qint32(config.ctrlQueueLimit) << qint32(config.defaultSetpointType)
+        << config.defaultSetpointSbo;
     out << qint32(config.modbusUnits.size());
     for (int i = 0; i < config.modbusUnits.size(); ++i) {
         const ModbusUnitRuntime& mu = config.modbusUnits.at(i);
@@ -111,7 +119,8 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out << qint32(u61850.controls.size());
     for (int i = 0; i < u61850.controls.size(); ++i) {
         const Iec61850ControlBinding& c = u61850.controls.at(i);
-        out << c.ctrlSignalId << c.mmsVarName << c.stopMmsVarName << qint32(c.controlType);
+        out << c.ctrlSignalId << qint32(c.targetKind) << c.mmsVarName << c.stopMmsVarName
+            << qint32(c.controlType);
     }
     return bytes;
 }

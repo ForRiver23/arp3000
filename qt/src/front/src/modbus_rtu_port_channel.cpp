@@ -18,6 +18,20 @@ const int kDefaultPollMs = 1000;
 // 写命令超时的检查间隔（毫秒）。
 const int kControlTickMs = 100;
 
+qint64 slaveBackoffDelayMs(int failCount)
+{
+    if (failCount <= 1) {
+        return 2000;
+    }
+    if (failCount == 2) {
+        return 4000;
+    }
+    if (failCount == 3) {
+        return 8000;
+    }
+    return 15000;
+}
+
 }  // namespace
 
 ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent)
@@ -33,6 +47,7 @@ ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* s
     , m_lastTimeSyncMs(0)
     , m_distinctSlaveCount(0)
     , m_failedSlaves()
+    , m_slaveBackoff()
     , m_nextBlock(0)
     , m_roundRemaining(0)
     , m_activeBlockIndex(-1)
@@ -149,6 +164,7 @@ bool ModbusRtuPortChannel::buildSession()
     m_pendingTimeSync.clear();
     m_timeSyncInFlight = false;
     m_failedSlaves.clear();
+    m_slaveBackoff.clear();
     m_activeBlockIndex = -1;
     m_activeBlock = ModbusReadBlock();
     m_pending = PendingControl();
@@ -166,6 +182,10 @@ bool ModbusRtuPortChannel::handleLinkTimeout()
     const int slave = static_cast<int>(m_activeBlock.slaveAddress);
     m_activeBlockIndex = -1;
     m_failedSlaves.insert(slave);
+    SlaveBackoff& backoff = m_slaveBackoff[slave];
+    backoff.failCount += 1;
+    backoff.nextRetryMonoMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs())
+                              + slaveBackoffDelayMs(backoff.failCount);
     if (m_failedSlaves.size() < m_distinctSlaveCount) {
         invalidateDevicePoints(slave, QStringLiteral("装置无应答"));
         m_modbus->clearSlaveTimeout();
@@ -176,6 +196,7 @@ bool ModbusRtuPortChannel::handleLinkTimeout()
         return true;
     }
     m_failedSlaves.clear();
+    m_slaveBackoff.clear();
     if (m_modbusDriver->failoverOnBusTimeout()) {
         if (m_roundRemaining > 0) {
             const qint64 left = silenceLeftMs();
@@ -258,12 +279,23 @@ void ModbusRtuPortChannel::onPollTimer()
 
 void ModbusRtuPortChannel::pollNextBlock()
 {
+    pollNextBlockInternal(true);
+}
+
+void ModbusRtuPortChannel::pollNextBlockInternal(bool allowControlYield)
+{
     if (m_modbusDriver == nullptr || m_modbus == nullptr || m_modbus->hasOutstanding()) {
         return;
     }
     // 排队的写命令先发；线路还没静默满 3.5 个字符时这一轮延后。
     if (m_pending.active && !m_pending.sent) {
         trySendControl();
+        return;
+    }
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    if (allowControlYield && !m_pending.active && controlScheduler().totalQueuedCount() > 0
+        && !controlScheduler().shouldYieldToPoll(isPollDueForScheduler(), nowMono)) {
+        scheduleControlPump();
         return;
     }
     if (m_roundRemaining <= 0 && m_pendingTimeSync.isEmpty()) {
@@ -284,37 +316,103 @@ void ModbusRtuPortChannel::pollNextBlock()
     if (m_blocks.isEmpty() || m_roundRemaining <= 0) {
         return;
     }
-    const int blkIdx = m_nextBlock % m_blocks.size();
-    ++m_nextBlock;
-    --m_roundRemaining;
-    const ModbusReadBlock& blk = m_blocks.at(blkIdx);
+    int chosenIdx = -1;
+    while (m_roundRemaining > 0) {
+        const int idx = m_nextBlock % m_blocks.size();
+        ++m_nextBlock;
+        --m_roundRemaining;
+        const int slave = static_cast<int>(m_blocks.at(idx).slaveAddress);
+        const QHash<int, SlaveBackoff>::const_iterator bIt = m_slaveBackoff.constFind(slave);
+        if (m_distinctSlaveCount > 1 && bIt != m_slaveBackoff.constEnd()
+            && nowMono < bIt.value().nextRetryMonoMs) {
+            continue;
+        }
+        chosenIdx = idx;
+        break;
+    }
+    if (chosenIdx < 0) {
+        if (!m_pending.active && controlScheduler().totalQueuedCount() > 0) {
+            scheduleControlPump();
+        }
+        return;
+    }
+    const ModbusReadBlock& blk = m_blocks.at(chosenIdx);
 
     protocol::ModbusRequest request;
     if (buildModbusBlockRequest(blk, false, &request) && m_modbusDriver->sendRequest(request)) {
-        m_activeBlockIndex = blkIdx;
+        m_activeBlockIndex = chosenIdx;
         m_activeBlock = blk;
+        notePollForScheduler();
     }
 }
 
-bool ModbusRtuPortChannel::handleCommand(const ControlBinding& binding,
-                                         const rtdb::CommandValue& command)
+bool ModbusRtuPortChannel::isPollDueForScheduler() const
+{
+    return !m_blocks.isEmpty() && m_roundRemaining > 0 && m_modbusDriver != nullptr
+           && (m_modbusDriver->sideOpen(protocol::NetSideA)
+               || m_modbusDriver->sideOpen(protocol::NetSideB));
+}
+
+void ModbusRtuPortChannel::runScheduledPoll()
+{
+    pollNextBlockInternal(false);
+}
+
+bool ModbusRtuPortChannel::supportsCommand(const ControlBinding& binding,
+                                           const rtdb::CommandValue& command) const
 {
     if (m_modbusDriver == nullptr) {
         return false;
     }
+    const qint64 ctype = command.CONTROLTYPE;
+    const bool isSwitchCmd = (ctype == arp::scada::control_type::SinglePoint
+                              || ctype == arp::scada::control_type::DoublePoint
+                              || ctype == arp::scada::control_type::ModbusCoil);
+    const bool isRegCmd = (ctype == arp::scada::control_type::ModbusRegister
+                           || arp::scada::control_type::isSetpoint(ctype)
+                           || ctype == arp::scada::control_type::RegulatingStep);
+    if (binding.modbusKind == ModbusControlKind::Legacy) {
+        const bool isArpSetReg = (binding.targetKind == rtdb::SetpointTargetArpSet) && isRegCmd;
+        return isArpSetReg || ctype == arp::scada::control_type::ModbusCoil
+               || ctype == arp::scada::control_type::ModbusRegister;
+    }
+    if (binding.modbusKind == ModbusControlKind::Yk) {
+        return isSwitchCmd || ctype == arp::scada::control_type::ModbusRegister;
+    }
+    if (binding.modbusKind == ModbusControlKind::Ykb) {
+        return isSwitchCmd || isRegCmd;
+    }
+    return isRegCmd;
+}
+
+bool ModbusRtuPortChannel::isControlBusy() const
+{
+    return m_pending.active;
+}
+
+bool ModbusRtuPortChannel::startScheduledCommand(const ScheduledCommand& item)
+{
+    if (m_modbusDriver == nullptr || m_pending.active) {
+        return false;
+    }
     ModbusControlPlan plan;
     bool immediateSuccess = false;
-    if (!prepareModbusControl(binding, command, false, &plan, &immediateSuccess)) {
+    if (!prepareModbusControl(item.binding, item.command, false, &plan, &immediateSuccess)) {
         return false;
     }
     if (immediateSuccess) {
-        reportControl(plan.ctrlSignalId, plan.controlStep, arp::scada::control_result::Success);
+        completeActiveControl(arp::scada::control_result::Success);
         return true;
     }
-    if (m_pending.active || plan.stage == ModbusControlPlan::StageNone) {
-        // 一次只做一个写命令。
-        reportControl(plan.ctrlSignalId, plan.controlStep, arp::scada::control_result::Rejected);
-        return true;
+    if (plan.stage == ModbusControlPlan::StageNone) {
+        return false;
+    }
+    if (plan.stage == ModbusControlPlan::StageRmwRead) {
+        const ControlKey owner(plan.targetKind, plan.ctrlSignalId);
+        if (!scheduler().tryLockRegisterRange(plan.slaveAddress, plan.rmwTargetAddr,
+                                              plan.rmwRegCount, owner)) {
+            return false;
+        }
     }
     m_pending.active = true;
     m_pending.sent = false;
@@ -344,10 +442,12 @@ void ModbusRtuPortChannel::onControlTimer()
 void ModbusRtuPortChannel::finishControl(int result)
 {
     m_sendTimer.stop();
-    const qint64 ctrlId = m_pending.plan.ctrlSignalId;
-    const int step = m_pending.plan.controlStep;
     m_pending = PendingControl();
-    reportControl(ctrlId, step, result);
+    completeActiveControl(result);
+    if (m_roundRemaining > 0 && controlScheduler().totalQueuedCount() == 0) {
+        const qint64 left = silenceLeftMs();
+        m_chainTimer.start(static_cast<int>(left > 0 ? left : 1));
+    }
 }
 
 void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
@@ -359,8 +459,10 @@ void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
     if (isControl) {
         if (message.signalId == kModbusTimeSyncSignalId) {
             m_timeSyncInFlight = false;
-            if ((m_roundRemaining > 0 || !m_pendingTimeSync.isEmpty())
-                && !(m_pending.active && !m_pending.sent)) {
+            if (!m_pending.active && controlScheduler().totalQueuedCount() > 0) {
+                scheduleControlPump();
+            } else if ((m_roundRemaining > 0 || !m_pendingTimeSync.isEmpty())
+                       && !(m_pending.active && !m_pending.sent)) {
                 const qint64 left = silenceLeftMs();
                 m_chainTimer.start(static_cast<int>(left > 0 ? left : 1));
             }
@@ -387,6 +489,7 @@ void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
     if (message.signalId != 0) {
         m_activeBlockIndex = -1;
         m_failedSlaves.remove(static_cast<int>(blk.slaveAddress));
+        m_slaveBackoff.remove(static_cast<int>(blk.slaveAddress));
         markDeviceOnline(static_cast<int>(blk.slaveAddress));
     }
     if (!applyModbusBlockRead(blk, message)) {
@@ -400,6 +503,10 @@ void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
             m_nextBlock = idx;
             m_roundRemaining += singles.size();
         }
+    }
+    if (!m_pending.active && controlScheduler().totalQueuedCount() > 0) {
+        scheduleControlPump();
+        return;
     }
     if (m_roundRemaining <= 0) {
         enqueueTimeSyncIfDue();

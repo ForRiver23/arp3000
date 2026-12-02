@@ -27,12 +27,16 @@ public:
     ModbusTcpPortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);
     virtual ~ModbusTcpPortChannel();
 
-    bool handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) override;
-
 protected:
     bool buildSession() override;
     void destroySession() override;
     bool handleLinkTimeout() override;
+    bool supportsCommand(const ControlBinding& binding,
+                         const rtdb::CommandValue& command) const override;
+    bool isControlBusy() const override;
+    bool startScheduledCommand(const ScheduledCommand& item) override;
+    bool isPollDueForScheduler() const override;
+    void runScheduledPoll() override;
 
 private slots:
     void onPollTimer();
@@ -52,10 +56,18 @@ private:
         PendingControl() : active(false), sent(false), deadlineMs(0), plan() {}
     };
 
+    struct SlaveBackoff {
+        int failCount;
+        qint64 nextRetryMonoMs;
+
+        SlaveBackoff() : failCount(0), nextRetryMonoMs(0) {}
+    };
+
     void finishControl(int result);
     void enqueueTimeSyncIfDue();
     bool trySendTimeSync();
     void scheduleNextPoll();
+    void pollNextBlockInternal(bool allowControlYield);
 
     protocol::ModbusTcpSession* m_modbus;
     ModbusTcpFrontDriver* m_modbusDriver;
@@ -69,6 +81,7 @@ private:
     qint64 m_lastTimeSyncMs;
     int m_distinctSlaveCount;
     QSet<int> m_failedSlaves;
+    QHash<int, SlaveBackoff> m_slaveBackoff;
     int m_nextBlock;
     int m_roundRemaining;
     int m_activeBlockIndex;

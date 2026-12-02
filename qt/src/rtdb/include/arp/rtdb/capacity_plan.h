@@ -22,14 +22,16 @@ namespace rtdb {
 
 // 配置库里的点数。
 struct PointCounts {
-    std::int64_t analog;   // RTANALOG 行数
-    std::int64_t digital;  // RTDIGITAL 行数
-    std::int64_t power;    // RTPOWER 行数
+    std::int64_t analog;         // RTANALOG 行数
+    std::int64_t digital;        // RTDIGITAL 行数
+    std::int64_t power;          // RTPOWER 行数
+    std::int64_t autoSetpoints;  // RTCONTROL(设点类) + ARPSET 行数
 
     PointCounts()
         : analog(0)
         , digital(0)
         , power(0)
+        , autoSetpoints(0)
     {
     }
 };
@@ -38,17 +40,20 @@ struct PointCounts {
 const int kMinAnalogPoints = 1024;
 const int kMinDigitalPoints = 1024;
 const int kMinPowerPoints = 256;
+const int kMinAutoSetpointSlots = 256;
 
-// 连不上配置库时的点数上限。连同跟着定的队列，共享段约 13 MB。
+// 连不上配置库时的点数上限。连同跟着定的队列，共享段约 13~15 MB。
 const int kDefaultAnalogPoints = 20000;
 const int kDefaultDigitalPoints = 40000;
 const int kDefaultPowerPoints = 5000;
+const int kDefaultAutoSetpointSlots = 1024;
 
 // 队列深度的下限（与点数有关的队列），以及命令类队列的固定深度。
 const int kMinQueueDepth = 256;
 const int kCommandQueueDepth = 256;
 const int kControlResultQueueDepth = 256;
 const int kControlDownQueueDepth = 256;
+const int kVirtualDownQueueDepth = 256;
 const int kManualQueueDepth = 64;
 
 // 按配置库点数定点数上限（analogPoints、digitalPoints、powerPoints），其余项为 0。

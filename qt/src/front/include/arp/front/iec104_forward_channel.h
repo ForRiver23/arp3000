@@ -99,8 +99,8 @@ private:
     struct Link {
         QTcpSocket* socket;
         protocol::Iec104SlaveSession* session;
-        // 本主站连接已通过 SBO 选择的遥控信号集合；未在集合内的 S/E=0 执行按直控（Idle）下发。
-        QSet<qint64> selectedControls;
+        // 本主站连接已通过 SBO 选择的遥控/遥设集合（按 (targetKind, id) 区分）；未在集合内的 S/E=0 执行按直控（Idle）下发。
+        QSet<ControlKey> selectedControls;
     };
     // 一次扫描里要上送的变化。
     typedef QVector<protocol::Iec104SlavePoint> PointList;
@@ -119,6 +119,7 @@ private:
         QTcpSocket* socket;
         protocol::Iec104SlaveCommand command;
         qint64 ctrlSignalId;
+        int targetKind;
         int controlStep;
         qint64 requestId;
         qint64 deadlineMs;
@@ -164,6 +165,8 @@ private:
     // scada 对调度遥控的拒绝、超时（结果队列里 scada 写的结论）：对应的等待项立即回否定。
     void applyScadaConclusions(qint64 now);
     static bool commandValueOf(const protocol::Iec104SlaveCommand& command,
+                               const ControlBinding& binding,
+                               int fullScaleCode,
                                rtdb::CommandValue* value);
     QVector<protocol::Iec104SlavePoint> counterPoints();
     void tickLinks(qint64 now);

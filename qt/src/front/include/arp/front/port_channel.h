@@ -8,6 +8,7 @@
 #include <QtCore/QString>
 #include <QtCore/QVector>
 
+#include "arp/front/control_scheduler.h"
 #include "arp/front/port_config.h"
 #include "arp/protocol/modbus_types.h"
 #include "arp/rtdb/rtdb_mng.h"
@@ -104,10 +105,12 @@ struct ModbusControlPlan {
     Stage stage;
     quint8 slaveAddress;
     qint64 ctrlSignalId;
+    int targetKind;
     int controlStep;
     protocol::ModbusRequest request;
     quint8 rmwWriteFunction;
     quint16 rmwTargetAddr;
+    quint16 rmwRegCount;
     quint16 rmwBitOffset;
     quint8 rmwBitWidth;
     quint16 rmwFieldValue;
@@ -116,10 +119,12 @@ struct ModbusControlPlan {
         : stage(StageNone)
         , slaveAddress(0)
         , ctrlSignalId(0)
+        , targetKind(0)
         , controlStep(0)
         , request()
         , rmwWriteFunction(6)
         , rmwTargetAddr(0)
+        , rmwRegCount(1)
         , rmwBitOffset(0)
         , rmwBitWidth(1)
         , rmwFieldValue(0)
@@ -158,11 +163,20 @@ public:
     // 测试用：替换 A、B 两侧的传输（如内存传输），必须在 start 之前调用。
     void setTransports(ByteTransport* sideA, ByteTransport* sideB);
 
-    // 处理一条遥控命令。返回 false 表示本端口不支持这种遥控，调用方记日志。
-    // 结果不在返回值里，而是通过 controlFinished 发出，可能在本函数返回之后才发。
+    // 处理一条遥控/遥设命令（Lane M，P0 优先，通道忙时排队不拒，仅超上限或不支持类型时拒绝）。
+    // 返回 false 表示本端口不支持这种遥控类型，调用方记日志。
     virtual bool handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command);
-    // 按遥控信号号查绑定，找不到返回 nullptr。
+    // 投递一条自动遥调邮箱请求（Lane A，P1/P2 按目标最新值覆盖，回执只写邮箱响应半区，不写遥控结果队列）。
+    bool offerAutoSetpoint(int mailboxSlot,
+                           const ControlBinding& binding,
+                           const rtdb::AutoSetpointRequest& req,
+                           quint32 activeEpoch);
+    // 按遥控信号号查绑定（缺省 targetKind=0，RTCONTROL），找不到返回 nullptr。
     const ControlBinding* findControl(qint64 ctrlSignalId) const;
+    // 按 (targetKind, id) 查绑定（0=RTCONTROL，1=ARPSET），找不到返回 nullptr。
+    const ControlBinding* findControl(int targetKind, qint64 id) const;
+    // 访问端口控制调度器（供自检与诊断读取排队深度、覆盖次数等状态）。
+    const ControlScheduler& controlScheduler() const;
 
 signals:
     // 一次遥控操作的结果：controlStep 为 arp::scada::control_phase::Selected 等，result 为 arp::scada::control_result 之一，同时写入遥控结果队列。
@@ -186,6 +200,14 @@ protected:
     virtual bool handleLinkTimeout();
     // 通道停止时调用（在驱动停止后），子类可在此落盘持久化状态（如 61850 EntryID）。
     virtual void onStopping();
+    // 端口级控制调度器挂钩：子类只需实现单条命令的支持判定、忙态判定与发送逻辑。
+    virtual bool supportsCommand(const ControlBinding& binding,
+                                 const rtdb::CommandValue& command) const;
+    virtual bool isControlBusy() const;
+    virtual bool startScheduledCommand(const ScheduledCommand& item);
+    // 轮询公平挂钩：总线型轮询通道（Modbus TCP/RTU）覆盖以在连续发令达到 CTRLBURST 时插入 1 次轮询。
+    virtual bool isPollDueForScheduler() const;
+    virtual void runScheduledPoll();
 
     const PortConfig& portConfig() const;
     ByteTransport* transport(int netSide) const;
@@ -199,6 +221,16 @@ protected:
     const PointBinding* findPoint(int deviceAddress, protocol::PointRole role, int pointId) const;
     QString name() const;
     void reportControl(qint64 ctrlSignalId, int controlStep, int result);
+    void reportControl(int targetKind, qint64 ctrlSignalId, int controlStep, int result);
+    // 子类完成当前调度中的控制/遥调时调用：自动路由至 Lane M（controlFinished + kQueueControlResult）
+    // 或 Lane A（仅写自动遥调邮箱响应半区），并驱动下一条排队命令出队。
+    void completeActiveControl(int result);
+    void clearQueuedControls(int autoClearState);
+    void notePollForScheduler();
+    void scheduleControlPump();
+    ControlScheduler& scheduler();
+    bool hasActiveScheduledControl() const;
+    const ScheduledCommand& activeScheduledControl() const;
     // 把一个点的品质置无效（值保持），子类用于单点的失败，如 Modbus 的异常应答。
     void markPointInvalid(const PointBinding& point);
     // 多从站共总线单机超时隔离：仅将指定装置地址名下的非状态遥信点置无效，不影响同口其余装置。
@@ -246,11 +278,14 @@ private slots:
     void onDriverYxWrites(const QVector<arp::protocol::YxFieldWrite>& writes);
     void rebuildSession();
     void onHotGraceTimeout();
+    void pumpControlScheduler();
 
 private:
     bool createTransports(QString* error);
     void connectDriver();
     void scheduleRebuild();
+    void writeAutoAck(const AutoAckNotice& notice);
+    quint32 activeRoleEpoch() const;
     // 端口下的遥测、遥信、遥脉点全部置无效（值保持），why 写进日志。已经置过、还没恢复的不重复写。
     void invalidatePoints(const QString& why);
     void collectStatusYxIds(const protocol::DualNetBinding& binding);
@@ -270,8 +305,12 @@ private:
     // 按（角色，点号）及（装置地址，角色，点号）查绑定的下标。总召唤一次上千个信息体，逐个线性查找太慢。
     QHash<qint64, int> m_pointIndex;
     QHash<PointAddrKey, int> m_addrPointIndex;
-    // 按遥控信号号查绑定下标，避免遥控派发线性扫描。
-    QHash<qint64, int> m_controlIndex;
+    // 按 (targetKind, signalId) 查绑定下标，消除 RTCONTROL 与 ARPSET 撞号。
+    QHash<ControlKey, int> m_controlIndex;
+    ControlScheduler m_scheduler;
+    bool m_hasActiveControl;
+    ScheduledCommand m_activeControl;
+    bool m_pumpScheduled;
     // 前置本地维护的通道/网卡状态遥信集合（AYXID/BYXID/USING/CARD1/2），断链置 IV 时豁免，
     // 保证双网全断时主接线图按有效 0 值渲染红框「中断」而非白框「数据无效」。
     QSet<qint64> m_statusYxIds;

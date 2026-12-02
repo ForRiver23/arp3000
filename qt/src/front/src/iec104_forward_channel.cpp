@@ -891,8 +891,11 @@ void Iec104ForwardChannel::answerRead(int index, const protocol::Iec104SlaveComm
 }
 
 // 主站命令换成命令队列里的记录（约定见 scada 的 records.h）：类型取 control_type，操作取 oper_type，
-// 设定值放 SETTINGVALUE。不认识或越界返回假。
+// 设定值放 SETTINGVALUE。当转发表配置了 YCSCOPE/YCDDSCOPEMODEL（归一化）或非 1 的 SCALE（标度化）时，
+// 先把调度规约码值反算成站内工程量并以 SetpointFloat 下传，避免归一化小数直通 Modbus/非同构通道。
 bool Iec104ForwardChannel::commandValueOf(const protocol::Iec104SlaveCommand& command,
+                                          const ControlBinding& binding,
+                                          int fullScaleCode,
                                           rtdb::CommandValue* value)
 {
     namespace ct = scada::control_type;
@@ -915,14 +918,30 @@ bool Iec104ForwardChannel::commandValueOf(const protocol::Iec104SlaveCommand& co
         }
         case protocol::C_SE_NA_1:
         case protocol::C_SE_TA_1:
-            // NVA 是 2^-15 为单位的定点数。
-            value->CONTROLTYPE = ct::SetpointNormalized;
-            value->SETTINGVALUE = command.integerValue / 32768.0;
+            if (binding.dispatchFullScale > 0.0) {
+                const double codeBase =
+                    fullScaleCode > 0 ? static_cast<double>(fullScaleCode) : 32768.0;
+                value->CONTROLTYPE = ct::SetpointFloat;
+                value->SETTINGVALUE =
+                    (static_cast<double>(command.integerValue) / codeBase)
+                    * binding.dispatchFullScale;
+            } else {
+                // 未配置调度满度时保持原始 NVA（2^-15 定点数）透传，兼容既有一致性自检。
+                value->CONTROLTYPE = ct::SetpointNormalized;
+                value->SETTINGVALUE = command.integerValue / 32768.0;
+            }
             break;
         case protocol::C_SE_NB_1:
         case protocol::C_SE_TB_1:
-            value->CONTROLTYPE = ct::SetpointScaled;
-            value->SETTINGVALUE = command.integerValue;
+            if (binding.dispatchScaleFactor != 0.0
+                && std::fabs(binding.dispatchScaleFactor - 1.0) > 1e-12) {
+                value->CONTROLTYPE = ct::SetpointFloat;
+                value->SETTINGVALUE =
+                    static_cast<double>(command.integerValue) / binding.dispatchScaleFactor;
+            } else {
+                value->CONTROLTYPE = ct::SetpointScaled;
+                value->SETTINGVALUE = command.integerValue;
+            }
             break;
         case protocol::C_SE_NC_1:
         case protocol::C_SE_TC_1:
@@ -975,7 +994,7 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
         }
     }
     rtdb::CommandValue value = rtdb::CommandValue();
-    if (!commandValueOf(command, &value)) {
+    if (!commandValueOf(command, *binding, m_config.fullScaleCode, &value)) {
         // 位串命令、步调节的不允许取值、设定值超出类型范围：否定，绝不写进命令队列。
         session->confirmCommand(command, false, now, &frames);
         writeFrames(m_links.at(index).socket, frames);
@@ -988,7 +1007,7 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
         controlStep = scada::control_phase::Cancel;
     } else if (command.select) {
         controlStep = scada::control_phase::Selected;
-    } else if (!m_links.at(index).selectedControls.contains(binding->ctrlSignalId)) {
+    } else if (!m_links.at(index).selectedControls.contains(binding->key())) {
         controlStep = scada::control_phase::Idle;
     }
     if (controlStep != scada::control_phase::Cancel) {
@@ -1003,11 +1022,13 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
         }
     }
     value.CTRLSIGNALID = binding->ctrlSignalId;
+    value.targetKind = binding->targetKind;
     value.controlStep = controlStep;
     QTcpSocket* socket = m_links.at(index).socket;
-    if (controlStep == scada::control_phase::Cancel || m_wfChecker == nullptr
+    if (controlStep == scada::control_phase::Cancel
+        || binding->targetKind == rtdb::SetpointTargetArpSet || m_wfChecker == nullptr
         || m_wfView == nullptr) {
-        // 撤销只让设备放弃这次选择，不经五防；没设五防入口时（单独测通道）也不经五防。
+        // 撤销或 ARPSET 遥设（五防规则表按 RTCONTROL 建键，避免跨表撞号）不经五防；没设五防入口时也不经五防。
         wf::CheckResult unchecked;
         unchecked.allowed = true;
         unchecked.wfResult = wf::WfResultNotChecked;
@@ -1094,6 +1115,7 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
     pending.socket = socket;
     pending.command = command;
     pending.ctrlSignalId = filled.CTRLSIGNALID;
+    pending.targetKind = static_cast<int>(filled.targetKind);
     pending.controlStep = controlStep;
     pending.requestId = filled.requestId;
     pending.deadlineMs = now + m_config.controlTimeoutMs;
@@ -1366,18 +1388,19 @@ void Iec104ForwardChannel::finishControl(const PendingControl& pending, bool suc
     Link& link = m_links[index];
     protocol::Iec104SlaveSession* session = link.session;
     QVector<QByteArray> frames;
+    const ControlKey ctrlKey(pending.targetKind, pending.ctrlSignalId);
     if (pending.command.select) {
         if (success) {
-            link.selectedControls.insert(pending.ctrlSignalId);
+            link.selectedControls.insert(ctrlKey);
         } else {
-            link.selectedControls.remove(pending.ctrlSignalId);
+            link.selectedControls.remove(ctrlKey);
         }
         session->confirmCommand(pending.command, success, now, &frames);
     } else if (pending.command.deactivate) {
-        link.selectedControls.remove(pending.ctrlSignalId);
+        link.selectedControls.remove(ctrlKey);
         session->confirmCommand(pending.command, success, now, &frames);
     } else {
-        link.selectedControls.remove(pending.ctrlSignalId);
+        link.selectedControls.remove(ctrlKey);
         if (success) {
             // scada 与装置均已受理并完成执行：先回肯定 ACTCON+，再回肯定 ACTTERM+。
             // 注意 confirmCommand/terminateCommand 内部会清空输出缓冲，须分别接收再顺序合并发送。

@@ -440,7 +440,7 @@ int runCheck(const QStringList &args) {
     checkEvents(window.eventPage(), &checks);
     checkWindow(&window, &checks);
 
-    // 核对 HTOPERATIONLOG 中人工操作记录（CTRLTYPE=101 遥测 / 102 遥信）按点表类型映射 PointKind。
+    // 核对 HTOPERATIONLOG 中人工操作记录（CTRLTYPE=101/102）及 ARPSET 遥设记录（CTRLTYPE=206）的 PointKind 与详情映射。
     {
         QString opErr;
         const bool insOk =
@@ -455,8 +455,14 @@ int runCheck(const QStringList &args) {
                            "CTRLSIGNAME, CTRLTYPE, OPERTYPE, OPERVALUE, STARTTIME, OPERATIONRESULT, "
                            "FLAGACK) VALUES (9002, 0, '测试站', 101, '测试开关', 102, 2, 1, "
                            "'2026-01-15 08:01:00', '人工封锁', 0)"),
+                       &opErr)
+            && db.exec(QStringLiteral(
+                           "INSERT INTO HTOPERATIONLOG (LOCALID, REMOTEID, SITENAME, CTRLSIGID, "
+                           "CTRLSIGNAME, CTRLTYPE, OPERTYPE, OPERVALUE, STARTTIME, OPERATIONRESULT, "
+                           "FLAGACK) VALUES (9003, 0, '测试站', 7001, '测试有功目标', 206, 1, 50.0, "
+                           "'2026-01-15 08:02:00', '执行成功', 0)"),
                        &opErr);
-        checks.expect(insOk, QStringLiteral("插入人工操作测试行失败：") + opErr);
+        checks.expect(insOk, QStringLiteral("插入人工操作与遥设测试行失败：") + opErr);
         arp::history::EventPage *ep = window.eventPage();
         ep->setLevel(EventLevel::Any);
         ep->setAck(arp::history::AckFilter::Any);
@@ -464,12 +470,16 @@ int runCheck(const QStringList &args) {
         ep->setCategories(only(EventCategory::Operation));
         ep->setAscending(true);
         const bool qOk = ep->runQuery(&opErr);
-        checks.expect(qOk && ep->rows().size() == 2
+        ep->selectRow(2);
+        checks.expect(qOk && ep->rows().size() == 3
                           && ep->rows().at(0).pointKind == arp::history::PointKind::Analog
                           && ep->rows().at(0).pointId == 201
                           && ep->rows().at(1).pointKind == arp::history::PointKind::Digital
-                          && ep->rows().at(1).pointId == 101,
-                      QStringLiteral("HTOPERATIONLOG 人工操作记录(CTRLTYPE 101/102)的 PointKind 映射不对"));
+                          && ep->rows().at(1).pointId == 101
+                          && ep->rows().at(2).pointKind == arp::history::PointKind::None
+                          && ep->rows().at(2).pointId == 7001
+                          && ep->detailText().contains(QStringLiteral("遥设点\t测试有功目标")),
+                      QStringLiteral("HTOPERATIONLOG 人工操作(101/102)与遥设(206)的映射不对"));
     }
     for (int i = 0; i < checks.problems().size(); ++i) {
         printError(checks.problems().at(i));

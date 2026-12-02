@@ -8,6 +8,7 @@
 
 #include <QtCore/QDateTime>
 
+#include <cmath>
 #include <cstdint>
 
 namespace arp {
@@ -246,69 +247,93 @@ void Iec104PortChannel::sendPeriodic(qint64 nowMs, bool firstAfterLinkUp)
     }
 }
 
-bool Iec104PortChannel::handleCommand(const ControlBinding& binding,
-                                      const rtdb::CommandValue& command)
+bool Iec104PortChannel::supportsCommand(const ControlBinding& binding,
+                                        const rtdb::CommandValue& command) const
 {
-    if (m_iecDriver == nullptr) {
+    Q_UNUSED(binding);
+    Q_UNUSED(command);
+    return m_iecDriver != nullptr;
+}
+
+bool Iec104PortChannel::isControlBusy() const
+{
+    return m_pending.active;
+}
+
+bool Iec104PortChannel::startScheduledCommand(const ScheduledCommand& item)
+{
+    if (m_iecDriver == nullptr || m_pending.active) {
         return false;
     }
+    const ControlBinding& binding = item.binding;
+    const rtdb::CommandValue& command = item.command;
     const qint64 ctrlSignalId = command.CTRLSIGNALID;
+    const int targetKind = static_cast<int>(command.targetKind);
     const int controlStep = static_cast<int>(command.controlStep);
-    if (m_pending.active) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-        return true;
-    }
     const qint64 now = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     const int targetPointId = binding.pointIdForOper(command.OPERTYPE);
     const quint16 targetCa = static_cast<quint16>(
         binding.deviceAddress >= 0 ? binding.deviceAddress : portConfig().commonAddress);
     const bool selected = m_selection.active && m_selection.ctrlSignalId == ctrlSignalId
+                          && m_selection.targetKind == targetKind
                           && m_selection.commonAddress == targetCa
                           && m_selection.pointId == targetPointId && now <= m_selection.deadlineMs;
     if (controlStep == arp::scada::control_phase::Selected) {
-        return sendControl(targetCa, targetPointId, command, arp::scada::control_phase::Selected,
-                           kCotActivation, true);
+        return sendControl(targetCa, targetPointId, binding, command,
+                           arp::scada::control_phase::Selected, kCotActivation, true);
     }
     if (controlStep == arp::scada::control_phase::Executing) {
         if (!selected) {
             m_selection.active = false;
-            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::NotSelected);
+            completeActiveControl(arp::scada::control_result::NotSelected);
             return true;
         }
-        return sendControl(targetCa, targetPointId, command, arp::scada::control_phase::Executing,
-                           kCotActivation, false);
+        return sendControl(targetCa, targetPointId, binding, command,
+                           arp::scada::control_phase::Executing, kCotActivation, false);
     }
     if (controlStep == arp::scada::control_phase::Cancel) {
         const bool cancelMatch = m_selection.active && m_selection.ctrlSignalId == ctrlSignalId
+                                 && m_selection.targetKind == targetKind
                                  && now <= m_selection.deadlineMs;
         if (!cancelMatch) {
-            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
+            completeActiveControl(arp::scada::control_result::Success);
             return true;
         }
-        return sendControl(m_selection.commonAddress, m_selection.pointId, command,
+        return sendControl(m_selection.commonAddress, m_selection.pointId, binding, command,
                            arp::scada::control_phase::Cancel, kCotDeactivation, false);
     }
     if (controlStep == arp::scada::control_phase::Idle) {
         // 没有阶段的直接执行，不需要先选择。
-        return sendControl(targetCa, targetPointId, command, arp::scada::control_phase::Idle,
-                           kCotActivation, false);
+        return sendControl(targetCa, targetPointId, binding, command,
+                           arp::scada::control_phase::Idle, kCotActivation, false);
     }
-    reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
+    completeActiveControl(arp::scada::control_result::Rejected);
     return true;
 }
 
-// 按 RTCONTROL.CONTROLTYPE 选 ASDU（约定见 scada 的 records.h）：单点、双点遥控，设点三种，步调节。
-bool Iec104PortChannel::buildCommand(const rtdb::CommandValue& command, bool select, int* typeId,
+// 按 RTCONTROL.CONTROLTYPE 或 ARPSET.setpointType 选 ASDU：单点、双点遥控，设点三种，步调节。
+// 设点若在关联遥测上配置了 SCALE/SCOPE/TIMESPARA/ADDPARA/PTORCT，则做反工程量换算回规约码值。
+bool Iec104PortChannel::buildCommand(const ControlBinding& binding,
+                                     const rtdb::CommandValue& command, bool select, int* typeId,
                                      protocol::Iec104Object* object, quint8* infoMask) const
 {
     namespace ct = arp::scada::control_type;
     const bool close = command.OPERTYPE == arp::scada::oper_type::Close;
     const quint8 selectBit = select ? 0x80 : 0x00;
-    if (ct::isSetpoint(command.CONTROLTYPE)
-        && !ct::settingInRange(command.CONTROLTYPE, command.SETTINGVALUE)) {
+    const int wireType =
+        (binding.targetKind == rtdb::SetpointTargetArpSet && ct::isSetpoint(binding.setpointType))
+            ? binding.setpointType
+            : static_cast<int>(command.CONTROLTYPE);
+    const bool hasEng = ct::isSetpoint(wireType) && hasControlEngineering(binding);
+    const double rawSetting =
+        hasEng ? reverseControlEngineering(binding, command.SETTINGVALUE) : command.SETTINGVALUE;
+    if (!hasEng && ct::isSetpoint(wireType) && !ct::settingInRange(wireType, rawSetting)) {
         return false;
     }
-    switch (command.CONTROLTYPE) {
+    if (hasEng && !std::isfinite(rawSetting)) {
+        return false;
+    }
+    switch (wireType) {
         case ct::DoublePoint:
             // DCS：2 合，1 分；方向由 OPERTYPE 决定。
             *typeId = protocol::C_DC_NA_1;
@@ -316,21 +341,36 @@ bool Iec104PortChannel::buildCommand(const rtdb::CommandValue& command, bool sel
             *infoMask = 0x83;
             return true;
         case ct::SetpointNormalized:
-            // NVA = 值 × 2^15，取整到最近。范围已按约定核过，最大 1 - 2^-15 对应 32767。
             *typeId = protocol::C_SE_NA_1;
-            object->integerValue = static_cast<qint16>(qRound(command.SETTINGVALUE * 32768.0));
+            if (hasEng) {
+                // 反工程量换算（与 collectAnalog 的 applyPointEngineering 严格互逆）已得到规约原始 16 位码值。
+                const double rounded = std::floor(rawSetting + 0.5);
+                if (rounded < -32768.0 || rounded > 32767.0) {
+                    return false;
+                }
+                object->integerValue = static_cast<qint16>(rounded);
+            } else {
+                // NVA = 值 × 2^15，取整到最近。范围已按约定核过，最大 1 - 2^-15 对应 32767。
+                object->integerValue = static_cast<qint16>(qRound(rawSetting * 32768.0));
+            }
             object->infoByte = selectBit;
             *infoMask = 0x80;
             return true;
         case ct::SetpointScaled:
+            if (hasEng && (rawSetting < -32768.0 || rawSetting > 32767.0)) {
+                return false;
+            }
             *typeId = protocol::C_SE_NB_1;
-            object->integerValue = static_cast<qint16>(command.SETTINGVALUE);
+            object->integerValue = static_cast<qint16>(qRound(rawSetting));
             object->infoByte = selectBit;
             *infoMask = 0x80;
             return true;
         case ct::SetpointFloat:
+            if (hasEng && !ct::settingInRange(ct::SetpointFloat, rawSetting)) {
+                return false;
+            }
             *typeId = protocol::C_SE_NC_1;
-            object->realValue = static_cast<float>(command.SETTINGVALUE);
+            object->realValue = static_cast<float>(rawSetting);
             object->infoByte = selectBit;
             *infoMask = 0x80;
             return true;
@@ -352,6 +392,7 @@ bool Iec104PortChannel::buildCommand(const rtdb::CommandValue& command, bool sel
 }
 
 bool Iec104PortChannel::sendControl(quint16 targetCommonAddress, int targetPointId,
+                                    const ControlBinding& binding,
                                     const rtdb::CommandValue& command, int controlStep, quint8 cot,
                                     bool select)
 {
@@ -359,15 +400,16 @@ bool Iec104PortChannel::sendControl(quint16 targetCommonAddress, int targetPoint
     quint8 infoMask = 0;
     protocol::Iec104Object object;
     object.pointId = static_cast<quint32>(targetPointId);
-    if (!buildCommand(command, select, &typeId, &object, &infoMask)
+    if (!buildCommand(binding, command, select, &typeId, &object, &infoMask)
         || !m_iecDriver->command(typeId, object, cot, static_cast<int>(targetCommonAddress))) {
         // 设定值超出类型范围、步调节要急停，或发不出去：不等确认，直接否定。
-        reportControl(command.CTRLSIGNALID, controlStep, arp::scada::control_result::Rejected);
+        completeActiveControl(arp::scada::control_result::Rejected);
         return true;
     }
     const qint64 now = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     m_pending.active = true;
     m_pending.ctrlSignalId = command.CTRLSIGNALID;
+    m_pending.targetKind = static_cast<int>(command.targetKind);
     m_pending.controlStep = controlStep;
     m_pending.commonAddress = targetCommonAddress;
     m_pending.pointId = targetPointId;
@@ -399,7 +441,7 @@ void Iec104PortChannel::onControlTimer()
 void Iec104PortChannel::finishControl(int result)
 {
     m_pending.active = false;
-    reportControl(m_pending.ctrlSignalId, m_pending.controlStep, result);
+    completeActiveControl(result);
 }
 
 void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
@@ -434,6 +476,7 @@ void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
     if (m_pending.controlStep == arp::scada::control_phase::Selected) {
         m_selection.active = true;
         m_selection.ctrlSignalId = m_pending.ctrlSignalId;
+        m_selection.targetKind = m_pending.targetKind;
         m_selection.commonAddress = m_pending.commonAddress;
         m_selection.pointId = m_pending.pointId;
         m_selection.deadlineMs = now + portConfig().controlTimeoutMs;

@@ -7,6 +7,7 @@
 #include "arp/front/dispatch_convention.h"
 #include "arp/front/front_log.h"
 #include "arp/front/ini_port_config_source.h"
+#include "arp/rtdb/rtdb_mng.h"
 
 #include <QtCore/QHash>
 #include <QtCore/QPair>
@@ -28,11 +29,14 @@ struct PointIndex {
     QHash<ChannelKey, qint64> digitals;
     QHash<ChannelKey, qint64> powers;
     QHash<ChannelKey, qint64> controls;
+    QHash<ChannelKey, qint64> setpoints;
+    QHash<qint64, const RTANALOG*> analogByCtrlId;
+    QHash<qint64, const RTANALOG*> analogByYsId;
     // 遥测属性名（YCDDSCOPEMODEL.YCPROPERTYNAME）到调度满度值 DDSCOPE。
     QHash<QString, double> scopeModels;
 };
 
-enum class TargetKind { None, Analog, Digital, Power, Control };
+enum class TargetKind { None, Analog, Digital, Power, Control, Setpoint };
 
 // 转发表一行对到的实时库点。
 struct Target {
@@ -67,6 +71,12 @@ PointIndex indexOf(const config::ConfigSnapshot& snapshot)
         if (!item.isNull(QStringLiteral("SEQINNODE")) && !index.analogs.contains(key)) {
             index.analogs.insert(key, &item.row);
         }
+        if (item.row.LINKCTRLID > 0 && !index.analogByCtrlId.contains(item.row.LINKCTRLID)) {
+            index.analogByCtrlId.insert(item.row.LINKCTRLID, &item.row);
+        }
+        if (item.row.LINKYSID > 0 && !index.analogByYsId.contains(item.row.LINKYSID)) {
+            index.analogByYsId.insert(item.row.LINKYSID, &item.row);
+        }
     }
     for (int i = 0; i < snapshot.digitals.size(); ++i) {
         const config::ConfigRow<RTDIGITAL>& item = snapshot.digitals.at(i);
@@ -80,6 +90,10 @@ PointIndex indexOf(const config::ConfigSnapshot& snapshot)
         const config::ConfigRow<RTCONTROL>& item = snapshot.controls.at(i);
         insertKey(&index.controls, item, item.row.CLOSESEQINNODE, "CLOSESEQINNODE",
                   item.row.CTRLSIGNALID);
+    }
+    for (int i = 0; i < snapshot.setpoints.size(); ++i) {
+        const config::ConfigRow<ARPSET>& item = snapshot.setpoints.at(i);
+        insertKey(&index.setpoints, item, item.row.SEQINNODE, "SEQINNODE", item.row.YSSIGNALID);
     }
     for (int i = 0; i < snapshot.dispatchScopeModels.size(); ++i) {
         const acquire::YCDDSCOPEMODEL& model = snapshot.dispatchScopeModels.at(i).row;
@@ -102,6 +116,8 @@ TargetKind declaredKindOf(qint64 sigType)
             return TargetKind::Power;
         case kDispatchSigTypeControl:
             return TargetKind::Control;
+        case kDispatchSigTypeSetpoint:
+            return TargetKind::Setpoint;
         default:
             return TargetKind::None;
     }
@@ -125,15 +141,22 @@ Target targetIn(const PointIndex& index, TargetKind kind, const ChannelKey& key)
         table = &index.powers;
     } else if (kind == TargetKind::Control) {
         table = &index.controls;
+    } else if (kind == TargetKind::Setpoint) {
+        table = &index.setpoints;
     }
     if (table != nullptr && table->contains(key)) {
         target.kind = kind;
         target.signalId = table->value(key);
+        if (kind == TargetKind::Control) {
+            target.analog = index.analogByCtrlId.value(target.signalId, nullptr);
+        } else if (kind == TargetKind::Setpoint) {
+            target.analog = index.analogByYsId.value(target.signalId, nullptr);
+        }
     }
     return target;
 }
 
-// SIGTYPE 认识时只在对应的表里找；不认识时在四张表里找，恰好一张表有才算数。
+// SIGTYPE 认识时只在对应的表里找；不认识时在五张表里找，恰好一张表有才算数。
 // ambiguous 报告不止一张表有。
 Target resolveTarget(const PointIndex& index, const acquire::CFGDIAODUSIG& row, bool* ambiguous)
 {
@@ -144,7 +167,7 @@ Target resolveTarget(const PointIndex& index, const acquire::CFGDIAODUSIG& row, 
         return targetIn(index, declared, key);
     }
     const TargetKind kinds[] = {TargetKind::Analog, TargetKind::Digital, TargetKind::Power,
-                                TargetKind::Control};
+                                TargetKind::Control, TargetKind::Setpoint};
     Target found;
     for (std::size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); ++i) {
         const Target candidate = targetIn(index, kinds[i], key);
@@ -230,15 +253,24 @@ void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64
         logError(QStringLiteral("%1：%2，不转发").arg(rowText(hostId, row)).arg(why));
         return;
     }
-    if (target.kind == TargetKind::Control) {
+    if (target.kind == TargetKind::Control || target.kind == TargetKind::Setpoint) {
         if (controlIds->contains(row.DDSEQID)) {
-            logError(QStringLiteral("%1：遥控序号重复，不转发").arg(rowText(hostId, row)));
+            logError(QStringLiteral("%1：遥控/遥设序号重复，不转发").arg(rowText(hostId, row)));
             return;
         }
         controlIds->insert(row.DDSEQID);
         ControlBinding control;
         control.ctrlSignalId = target.signalId;
+        control.targetKind = (target.kind == TargetKind::Setpoint)
+                                 ? rtdb::SetpointTargetArpSet
+                                 : rtdb::SetpointTargetControl;
         control.pointId = static_cast<int>(row.DDSEQID);
+        const double modelScope =
+            target.analog != nullptr
+                ? index.scopeModels.value(target.analog->YCPROPERTYNAME.trimmed(), 0.0)
+                : 0.0;
+        control.dispatchFullScale = dispatchFullScaleOf(row.YCSCOPE, modelScope);
+        control.dispatchScaleFactor = row.SCALE;
         config->controls.append(control);
         return;
     }

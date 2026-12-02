@@ -20,6 +20,7 @@ const char kHostSectionPrefix[] = "CFGHOST.";
 const char kYxPrefix[] = "YX.";
 const char kYcPrefix[] = "YC.";
 const char kYkPrefix[] = "YK.";
+const char kYsPrefix[] = "YS.";
 const char kYmPrefix[] = "YM.";
 
 qint64 readInt(const QSettings& settings, const char* key, qint64 fallback)
@@ -68,6 +69,28 @@ bool readControl(const QSettings& settings, const QString& key, PortConfig* conf
     ControlBinding control;
     control.ctrlSignalId = ctrlSignalId;
     control.pointId = pointId;
+    config->controls.append(control);
+    return true;
+}
+
+// 读一个遥设（ARPSET）绑定。键形如 YS.<YSSIGNALID>，值为本端口的点号。
+bool readSetpoint(const QSettings& settings, const QString& key, PortConfig* config, QString* error)
+{
+    bool ysOk = false;
+    bool pointOk = false;
+    const qint64 ysSignalId = key.mid(3).toLongLong(&ysOk);
+    const int pointId = settings.value(key).toInt(&pointOk);
+    if (!ysOk || !pointOk || ysSignalId <= 0 || pointId < 0) {
+        *error = QStringLiteral("遥设绑定 %1 的信号号或点号不合法").arg(key);
+        return false;
+    }
+    ControlBinding control;
+    control.ctrlSignalId = ysSignalId;
+    control.targetKind = 1;  // arp::rtdb::SetpointTargetArpSet
+    control.pointId = pointId;
+    control.controlType = config->defaultSetpointType;
+    control.setpointType = config->defaultSetpointType;
+    control.setpointSbo = config->defaultSetpointSbo;
     config->controls.append(control);
     return true;
 }
@@ -146,6 +169,9 @@ const char* const kModbusTimeoutKeys[] = {
 };
 const char* const kIec61850Keys[] = {"ARCBNO", "BRCBNO", "ENTRYIDDIR",
                                      "KEEPALIVEMS", "REQUESTTIMEOUTMS", "RCBSILENTMS"};
+const char* const kControlSchedulerKeys[] = {
+    "CTRLBURST", "POLLGUARDMS", "MANUALHOLDMS", "CTRLQUEUE", "SETPOINTTYPE", "SETPOINTSBO"
+};
 
 QString readIniSettingString(const QSettings& settings, const QString& key)
 {
@@ -234,7 +260,9 @@ ControlBinding* findTargetControlForRule(PortConfig* config, qint64 unitId, int 
             if (cb.unitId != unitId || cb.modbusKind != ModbusControlKind::Legacy) {
                 continue;
             }
-            const bool typeMatches = isSetpointControlType(cb.controlType) == wantSetpoint;
+            const bool isSetpointBinding =
+                (cb.targetKind == 1) || isSetpointControlType(cb.controlType);
+            const bool typeMatches = isSetpointBinding == wantSetpoint;
             if ((pass == 0 || pass == 1) && !typeMatches) {
                 continue;
             }
@@ -335,6 +363,19 @@ void readIec61850Options(const QSettings& settings, Iec61850UnitConfig* config)
     applyIec61850Keys(keys, config);
 }
 
+void readControlSchedulerOptions(const QSettings& settings, PortConfig* config)
+{
+    QHash<QString, QString> keys;
+    for (std::size_t i = 0; i < sizeof(kControlSchedulerKeys) / sizeof(kControlSchedulerKeys[0]);
+         ++i) {
+        const QString key = QString::fromLatin1(kControlSchedulerKeys[i]);
+        if (settings.contains(key)) {
+            keys.insert(key, settings.value(key).toString());
+        }
+    }
+    applyControlSchedulerKeys(keys, config);
+}
+
 // 对上转发通道段 [CFGHOST.<ID>] 的本机键。有键才覆盖库里装配出的值。
 void readHostKeys(const QSettings& settings, PortConfig* config)
 {
@@ -377,6 +418,7 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     readIec104Options(*settings, &config->iec104);
     config->timeout = modbusTimeoutConfig(config->kind, port.serial.PARAASYNBAUD);
     readModbusTimeout(*settings, config);
+    readControlSchedulerOptions(*settings, config);
     readIec61850Options(*settings, &config->iec61850);
 
     bool ok = true;
@@ -389,6 +431,8 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
             ok = readPoint(*settings, key, config, error);
         } else if (key.startsWith(QString::fromLatin1(kYkPrefix))) {
             ok = readControl(*settings, key, config, error);
+        } else if (key.startsWith(QString::fromLatin1(kYsPrefix))) {
+            ok = readSetpoint(*settings, key, config, error);
         }
     }
     if (ok) {
@@ -573,6 +617,78 @@ void bindModbusUnitModel(qint64 unitId, int slaveAddress, const protocol::Modbus
     rt.slaveAddress = slaveAddress;
     rt.model = model;
     config->modbusUnits.append(rt);
+}
+
+void applyControlSchedulerKeys(const QHash<QString, QString>& keys, PortConfig* config)
+{
+    if (config == nullptr || keys.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const int burst = keys.value(QStringLiteral("CTRLBURST")).trimmed().toInt(&ok);
+    if (ok && burst > 0) {
+        config->ctrlBurst = burst;
+    }
+    const int guardMs = keys.value(QStringLiteral("POLLGUARDMS")).trimmed().toInt(&ok);
+    if (ok && guardMs >= 0) {
+        config->pollGuardMs = guardMs;
+    }
+    const int holdMs = keys.value(QStringLiteral("MANUALHOLDMS")).trimmed().toInt(&ok);
+    if (ok && holdMs >= 0) {
+        config->manualHoldMs = holdMs;
+    }
+    const int queueLim = keys.value(QStringLiteral("CTRLQUEUE")).trimmed().toInt(&ok);
+    if (ok && queueLim > 0) {
+        config->ctrlQueueLimit = queueLim;
+    }
+    bool spTypeChanged = false;
+    const QString spTypeText = keys.value(QStringLiteral("SETPOINTTYPE")).trimmed().toUpper();
+    if (!spTypeText.isEmpty()) {
+        const int spInt = spTypeText.toInt(&ok);
+        if (ok && arp::scada::control_type::isSetpoint(spInt)) {
+            config->defaultSetpointType = spInt;
+            spTypeChanged = true;
+        } else if (spTypeText == QStringLiteral("NORM")
+                   || spTypeText == QStringLiteral("NORMALIZED")) {
+            config->defaultSetpointType = arp::scada::control_type::SetpointNormalized;
+            spTypeChanged = true;
+        } else if (spTypeText == QStringLiteral("SCALED")) {
+            config->defaultSetpointType = arp::scada::control_type::SetpointScaled;
+            spTypeChanged = true;
+        } else if (spTypeText == QStringLiteral("FLOAT")
+                   || spTypeText == QStringLiteral("SHORTFLOAT")) {
+            config->defaultSetpointType = arp::scada::control_type::SetpointFloat;
+            spTypeChanged = true;
+        }
+    }
+    bool spSboChanged = false;
+    const QString spSboText = keys.value(QStringLiteral("SETPOINTSBO")).trimmed().toUpper();
+    if (!spSboText.isEmpty()) {
+        const int v = spSboText.toInt(&ok);
+        if (ok) {
+            config->defaultSetpointSbo = (v != 0);
+            spSboChanged = true;
+        } else {
+            config->defaultSetpointSbo = (spSboText == QStringLiteral("TRUE")
+                                          || spSboText == QStringLiteral("YES")
+                                          || spSboText == QStringLiteral("ON"));
+            spSboChanged = true;
+        }
+    }
+    if (spTypeChanged || spSboChanged) {
+        for (int i = 0; i < config->controls.size(); ++i) {
+            ControlBinding& cb = config->controls[i];
+            if (cb.targetKind == 1) {
+                if (spTypeChanged) {
+                    cb.setpointType = config->defaultSetpointType;
+                    cb.controlType = config->defaultSetpointType;
+                }
+                if (spSboChanged) {
+                    cb.setpointSbo = config->defaultSetpointSbo;
+                }
+            }
+        }
+    }
 }
 
 void applyIec61850Keys(const QHash<QString, QString>& keys, Iec61850UnitConfig* config)
@@ -771,6 +887,7 @@ bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<Por
         settings.beginGroup(group);
         readIec104Options(settings, &config.iec104);
         readModbusTimeout(settings, &config);
+        readControlSchedulerOptions(settings, &config);
         readModbusIniRules(settings, &config, nullptr);
         readIec61850Options(settings, &config.iec61850);
         settings.endGroup();

@@ -252,13 +252,15 @@ int RtdbSink::pendingSoeCount() const
 }
 
 rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
-                                               std::int64_t resultCode, std::int64_t timeMs)
+                                               std::int64_t resultCode, std::int64_t timeMs,
+                                               std::int64_t targetKind)
 {
     rtdb::ControlResult result = rtdb::ControlResult();
     result.CTRLSIGNALID = ctrlSignalId;
     result.controlStep = controlStep;
     result.resultCode = resultCode;
     result.CURRENTTIMETAG = timeMs;
+    result.targetKind = targetKind;
     return recordStatus(m_db->writeControlResult(result),
                         rtdb::CapacityWarning::Target::ControlResult, ctrlSignalId);
 }

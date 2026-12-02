@@ -102,6 +102,12 @@ inline bool isRegulating(qint64 type)
     return isSetpoint(type) || type == RegulatingStep;
 }
 
+// 仅绝对值设点类型允许进入自动遥调邮箱（车道 A）按目标合并；遥控、步调节、旧写寄存器永不合并。
+inline bool isAutoMergeAllowed(qint64 type)
+{
+    return isSetpoint(type);
+}
+
 // 设定值在该设点类型的取值范围内。非设点类型返回真。
 inline bool settingInRange(qint64 type, double value)
 {
@@ -141,13 +147,22 @@ enum Value {
 };
 }
 
+// 控制目标表种类（与实时库 SetpointTargetKind 一致，消除 RTCONTROL.CTRLSIGNALID 与 ARPSET.YSSIGNALID 撞号）。
+namespace control_target {
+enum Value {
+    Control = 0,  // RTCONTROL
+    ArpSet = 1    // ARPSET
+};
+}
+
 // 遥控、遥调的来源（取值与实时库命令记录的 CommandSource 相同，scada_process.cpp 里核对）。
 namespace command_source {
 enum Value {
     Unknown = 0,   // 没填：按本站处理
     LocalHmi = 1,  // 本站人机
     Ticket = 2,    // 本站操作票
-    Dispatch = 3   // 调度转发
+    Dispatch = 3,  // 调度转发
+    Auto = 4       // 自动控制（AGVC/EMS 离散动作：过五防与操作日志，不受站级远方/就地约束）
 };
 }
 
@@ -212,6 +227,12 @@ enum Value {
 // NS3000 原取值未知，待现场确认。
 namespace manual_log {
 const qint64 CtrlTypeBase = 100;
+}
+
+// ARPSET 遥设写 HTOPERATIONLOG 时的 CTRLTYPE：基数 200 加 control_type（204 归一化、205 标度化、206 短浮点）。
+// 与遥控（0..7）及人工操作（101..103）不重叠。本程序约定，待现场确认。
+namespace arpset_log {
+const qint64 CtrlTypeBase = 200;
 }
 
 // ANALOGLINKVIEW 中 HTDayStore.SigType = 1 表示遥测。
@@ -322,6 +343,32 @@ struct RtControl {
     qint64 CLOSERULEID = 0;
     qint64 TRIPRULEID = 0;
     QString YTSTOPMMSVARNAME;
+};
+struct ArpSet {
+    qint64 YSSIGNALID = 0;
+    QString YSSIGNALNAME;
+    qint64 SITEID = 0;
+    qint64 BAYID = 0;
+    qint64 EQUIPID = 0;
+    qint64 CHANNELTYPE = 0;
+    qint64 NODEALIAID = 0;
+    qint64 UNITLOGICID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
+    qint64 CPUADR = 0;
+    QString MMSVARNAME;
+    qint64 SEQINNODE = 0;
+    qint64 POINTID = 0;
+    QString SHORTADDR61850;
+    qint64 NEEDCHECKVALUE = 0;
+};
+struct CfgUnitModel {
+    qint64 UNITMODELID = 0;
+    qint64 VIRTUALFLAG = 0;
+};
+struct RtUnit {
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
 };
 struct RtDigital {
     qint64 YXSIGNALID = 0;
@@ -477,6 +524,8 @@ struct AnalogSample {
 
 struct ControlCommand {
     qint64 CTRLSIGNALID = 0;
+    // 目标表种类（control_target）：0=RTCONTROL，1=ARPSET。缺省为 RTCONTROL，兼容既有调用方。
+    qint64 targetKind = control_target::Control;
     // 请求里的控制类型（control_type）。-1 表示没给，按 RTCONTROL 行处理。
     qint64 CONTROLTYPE = -1;
     qint64 OPERTYPE = oper_type::Close;
@@ -512,6 +561,7 @@ struct ControlCommand {
 // requestId 是开会话的选择请求的编号，执行被接受后换成执行请求的编号。
 struct ControlSessionInfo {
     int phase = 0;
+    qint64 targetKind = control_target::Control;
     qint64 OPERTYPE = 0;
     // 开会话的命令的来源，装置拒绝选择时撤销会话要用同一来源。
     qint64 source = 0;
@@ -601,6 +651,7 @@ struct HtOperationLog {
     // controlStep 是这条记录对应的阶段（control_phase），运行库能确定时填（回执、超时），否则为 0；
     // ticketId、ticketItem、requestId 取自命令（回执、超时取自会话）；timedOut 表示这是超时结算。
     qint64 controlStep = 0;
+    qint64 targetKind = control_target::Control;
     qint64 ticketId = 0;
     qint64 ticketItem = 0;
     qint64 requestId = 0;

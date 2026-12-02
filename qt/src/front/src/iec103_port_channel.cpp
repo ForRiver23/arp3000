@@ -204,38 +204,48 @@ void Iec103PortChannel::destroySession()
     m_iec103Driver = nullptr;
 }
 
-bool Iec103PortChannel::handleCommand(const ControlBinding& binding,
-                                      const rtdb::CommandValue& command)
+bool Iec103PortChannel::supportsCommand(const ControlBinding& binding,
+                                        const rtdb::CommandValue& command) const
 {
+    Q_UNUSED(binding);
     if (m_iec103Driver == nullptr) {
         return false;
     }
-    const bool supported = command.CONTROLTYPE == arp::scada::control_type::SinglePoint
-                           || command.CONTROLTYPE == arp::scada::control_type::DoublePoint;
-    if (!supported) {
+    return command.CONTROLTYPE == arp::scada::control_type::SinglePoint
+           || command.CONTROLTYPE == arp::scada::control_type::DoublePoint;
+}
+
+bool Iec103PortChannel::isControlBusy() const
+{
+    return m_pending.active;
+}
+
+bool Iec103PortChannel::startScheduledCommand(const ScheduledCommand& item)
+{
+    if (m_iec103Driver == nullptr || m_pending.active) {
         return false;
     }
+    const ControlBinding& binding = item.binding;
+    const rtdb::CommandValue& command = item.command;
     const qint64 ctrlSignalId = command.CTRLSIGNALID;
     const int controlStep = static_cast<int>(command.controlStep);
     if (controlStep != arp::scada::control_phase::Executing
         && controlStep != arp::scada::control_phase::Idle) {
         // IEC 103 一般命令（ASDU 20）直接执行，选择与撤销直接回报成功。
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
+        completeActiveControl(arp::scada::control_result::Success);
         return true;
     }
     const quint8 targetAddr = static_cast<quint8>(
         binding.deviceAddress >= 0 ? binding.deviceAddress : portConfig().slaveAddress);
     const int unitIdx = findUnitIndex(targetAddr);
-    if (m_pending.active || unitIdx < 0 || !m_units.at(unitIdx).resetSent) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-        return true;
+    if (unitIdx < 0 || !m_units.at(unitIdx).resetSent) {
+        return false;
     }
     const int pointKey = binding.pointIdForOper(command.OPERTYPE);
     const int fun = (pointKey >> 8) & 0xFF;
     const int inf = pointKey & 0xFF;
     if (pointKey < 0 || fun > 255 || inf > 255) {
-        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
-        return true;
+        return false;
     }
     m_pending.active = true;
     m_pending.sent = false;
@@ -268,7 +278,7 @@ void Iec103PortChannel::finishControl(int result)
 {
     m_pending.active = false;
     m_pending.sent = false;
-    reportControl(m_pending.ctrlSignalId, m_pending.controlStep, result);
+    completeActiveControl(result);
 }
 
 void Iec103PortChannel::onPollTimer()

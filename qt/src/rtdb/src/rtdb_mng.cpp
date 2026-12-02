@@ -49,6 +49,7 @@ namespace rtdb {
 namespace {
 
 using shm::AnalogSlot;
+using shm::AutoSetpointSlot;
 using shm::DigitalSlot;
 using shm::PowerSlot;
 using shm::QueueHeader;
@@ -66,8 +67,8 @@ const qint64 kAliveCheckMs = 20;
 // 抢不到锁时先让出处理器重试这么久，再退到每次睡 200 微秒。持锁的临界区一般只有几百纳秒，
 // 直接去睡要多等两三百微秒（前置、scada、历史存储同时读写时 p99.9 都是这个数）。
 const qint64 kLockSpinNs = 50000;
-// 段内队列的条数：遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉、人工操作。
-const int kQueueCount = 9;
+// 段内队列的条数：遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉、人工操作、虚装置下行。
+const int kQueueCount = 10;
 // 无锁读一个槽（或配置版本）时最多重读几次。写者改一个槽只要几十纳秒，正常一两次就读齐；
 // 前 kSeqSpinTries 次直接重读，之后每次先让出处理器。还读不齐（写者崩在半路，序号一直是奇数）
 // 就改为持段锁读：持段锁会接管死掉的持锁者并修复序号。
@@ -79,12 +80,14 @@ struct Layout {
     std::uint32_t analogOffset;
     std::uint32_t digitalOffset;
     std::uint32_t powerOffset;
+    std::uint32_t autoSetpointOffset;
     std::uint32_t ycOffset;
     std::uint32_t yxOffset;
     std::uint32_t soeOffset;
     std::uint32_t cmdOffset;
     std::uint32_t controlResultOffset;
     std::uint32_t controlDownOffset;
+    std::uint32_t virtualDownOffset;
     std::uint32_t ackOffset;
     std::uint32_t ymOffset;
     std::uint32_t manualOffset;
@@ -94,22 +97,29 @@ static_assert(std::is_trivial<QueueHeader>::value, "QueueHeader");
 static_assert(std::is_trivial<AnalogValue>::value, "AnalogValue");
 static_assert(std::is_standard_layout<AnalogValue>::value, "AnalogValue layout");
 static_assert(sizeof(AnalogValue) % 8 == 0, "AnalogValue size");
+static_assert(std::is_trivial<AnalogRawValue>::value, "AnalogRawValue");
+static_assert(sizeof(AnalogRawValue) % 8 == 0, "AnalogRawValue size");
 static_assert(std::is_trivial<DigitalValue>::value, "DigitalValue");
 static_assert(sizeof(DigitalValue) % 8 == 0, "DigitalValue size");
 static_assert(std::is_trivial<SoeValue>::value, "SoeValue");
 static_assert(sizeof(SoeValue) % 8 == 0, "SoeValue size");
 static_assert(std::is_trivial<CommandValue>::value, "CommandValue");
-static_assert(sizeof(CommandValue) == 304, "CommandValue size is part of layout 17");
+static_assert(sizeof(CommandValue) == 312, "CommandValue size is part of layout 18");
 static_assert(sizeof(CommandValue) % 8 == 0, "CommandValue size");
 static_assert(sizeof(PowerValue) % 8 == 0, "PowerValue size");
 static_assert(std::is_trivial<PowerValue>::value, "PowerValue");
+static_assert(std::is_trivial<ControlResult>::value, "ControlResult");
+static_assert(sizeof(ControlResult) == 136, "ControlResult size is part of layout 18");
 static_assert(sizeof(ControlResult) % 8 == 0, "ControlResult size");
 static_assert(sizeof(AckValue) % 8 == 0, "AckValue size");
 static_assert(std::is_trivial<ManualCommand>::value, "ManualCommand");
 static_assert(sizeof(ManualCommand) % 8 == 0, "ManualCommand size");
+static_assert(std::is_trivial<AutoSetpointRequest>::value, "AutoSetpointRequest");
+static_assert(std::is_trivial<AutoSetpointResponse>::value, "AutoSetpointResponse");
 static_assert(alignof(AnalogSlot) <= 8, "AnalogSlot align");
 static_assert(alignof(DigitalSlot) <= 8, "DigitalSlot align");
 static_assert(alignof(PowerSlot) <= 8, "PowerSlot align");
+static_assert(alignof(AutoSetpointSlot) <= 8, "AutoSetpointSlot align");
 
 qint64 doubleToBits(double value)
 {
@@ -151,6 +161,12 @@ PowerSlot *powerSlots(ShmHeader *header)
 {
     unsigned char *base = reinterpret_cast<unsigned char *>(header);
     return reinterpret_cast<PowerSlot *>(base + header->powerOffset);
+}
+
+AutoSetpointSlot *autoSetpointSlots(ShmHeader *header)
+{
+    unsigned char *base = reinterpret_cast<unsigned char *>(header);
+    return reinterpret_cast<AutoSetpointSlot *>(base + header->autoSetpointOffset);
 }
 
 template <typename T>
@@ -247,6 +263,53 @@ Slot *probe(Slot *table,
         }
         if (slot->*key == id) {
             *found = true;
+            return slot;
+        }
+        index = (index + 1u) & (capacity - 1u);
+    }
+    return nullptr;
+}
+
+std::uint32_t autoSlotHashIndex(std::int64_t targetKind,
+                                std::int64_t targetId,
+                                std::uint32_t capacity)
+{
+    std::uint64_t mixed = static_cast<std::uint64_t>(targetId)
+        ^ (static_cast<std::uint64_t>(targetKind) * 0x9e3779b97f4a7c15ULL);
+    mixed ^= mixed >> 30;
+    mixed *= 0xbf58476d1ce4e5b9ULL;
+    mixed ^= mixed >> 27;
+    mixed *= 0x94d049bb133111ebULL;
+    mixed ^= mixed >> 31;
+    return static_cast<std::uint32_t>(mixed) & (capacity - 1u);
+}
+
+template <typename Slot>
+Slot *probeAutoSlot(Slot *table,
+                    std::uint32_t capacity,
+                    std::int64_t targetKind,
+                    std::int64_t targetId,
+                    bool *found,
+                    std::uint32_t *indexOut = nullptr)
+{
+    *found = false;
+    if (capacity == 0 || table == nullptr) {
+        return nullptr;
+    }
+    std::uint32_t index = autoSlotHashIndex(targetKind, targetId, capacity);
+    for (std::uint32_t n = 0; n < capacity; ++n) {
+        Slot *slot = &table[index];
+        if (slot->occupied.loadAcquire() == 0u) {
+            if (indexOut != nullptr) {
+                *indexOut = index;
+            }
+            return slot;
+        }
+        if (slot->targetKind == targetKind && slot->targetId == targetId) {
+            *found = true;
+            if (indexOut != nullptr) {
+                *indexOut = index;
+            }
             return slot;
         }
         index = (index + 1u) & (capacity - 1u);
@@ -353,9 +416,12 @@ bool plan(const Capacity &capacity, Layout *layout)
     std::uint64_t ackBytes = 0;
     std::uint64_t ymBytes = 0;
     std::uint64_t manualBytes = 0;
+    std::uint64_t autoSetpointBytes = 0;
+    std::uint64_t virtualDownBytes = 0;
     if (!tableBytes(capacity.analogPoints, sizeof(AnalogSlot), &analogBytes)
         || !tableBytes(capacity.digitalPoints, sizeof(DigitalSlot), &digitalBytes)
         || !tableBytes(capacity.powerPoints, sizeof(PowerSlot), &powerBytes)
+        || !tableBytes(capacity.autoSetpointSlots, sizeof(AutoSetpointSlot), &autoSetpointBytes)
         || !queueBytes<AnalogValue>(capacity.ycQueue, &ycBytes)
         || !queueBytes<DigitalValue>(capacity.yxQueue, &yxBytes)
         || !queueBytes<SoeValue>(capacity.soeQueue, &soeBytes)
@@ -364,7 +430,8 @@ bool plan(const Capacity &capacity, Layout *layout)
         || !queueBytes<CommandValue>(capacity.controlDownQueue, &controlDownBytes)
         || !queueBytes<AckValue>(capacity.ackQueue, &ackBytes)
         || !queueBytes<PowerValue>(capacity.ymQueue, &ymBytes)
-        || !queueBytes<ManualCommand>(capacity.manualQueue, &manualBytes)) {
+        || !queueBytes<ManualCommand>(capacity.manualQueue, &manualBytes)
+        || !queueBytes<CommandValue>(capacity.virtualDownQueue, &virtualDownBytes)) {
         return false;
     }
     std::uint64_t cursor = sizeof(ShmHeader);
@@ -379,7 +446,9 @@ bool plan(const Capacity &capacity, Layout *layout)
         || !place(&cursor, controlDownBytes, &layout->controlDownOffset)
         || !place(&cursor, ackBytes, &layout->ackOffset)
         || !place(&cursor, ymBytes, &layout->ymOffset)
-        || !place(&cursor, manualBytes, &layout->manualOffset)) {
+        || !place(&cursor, manualBytes, &layout->manualOffset)
+        || !place(&cursor, autoSetpointBytes, &layout->autoSetpointOffset)
+        || !place(&cursor, virtualDownBytes, &layout->virtualDownOffset)) {
         return false;
     }
     layout->total = static_cast<std::uint32_t>(cursor);
@@ -427,6 +496,9 @@ int depthOf(unsigned char *block, QueueKind kind)
         break;
     case kQueueManual:
         offset = header->manualOffset;
+        break;
+    case kQueueVirtualDown:
+        offset = header->virtualDownOffset;
         break;
     default:
         return 0;
@@ -479,6 +551,11 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     header->manualCapacity = static_cast<std::uint32_t>(capacity.manualQueue);
     header->manualOffset = layout.manualOffset;
     initQueue(block, layout.manualOffset, capacity.manualQueue);
+    header->autoSetpointCapacity = static_cast<std::uint32_t>(capacity.autoSetpointSlots);
+    header->autoSetpointOffset = layout.autoSetpointOffset;
+    header->virtualDownCapacity = static_cast<std::uint32_t>(capacity.virtualDownQueue);
+    header->virtualDownOffset = layout.virtualDownOffset;
+    initQueue(block, layout.virtualDownOffset, capacity.virtualDownQueue);
     header->nodeRole.storeRelaxed(0);
     header->configSeq.storeRelaxed(0u);
     header->configGeneration.storeRelaxed(0u);
@@ -487,6 +564,11 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     header->roleLeaseMs.storeRelaxed(0);
     header->roleMeta.storeRelaxed(0u);
     header->overflowGen.storeRelaxed(0u);
+    header->autoSetpointCount.storeRelaxed(0u);
+    header->autoSetpointSeq.storeRelaxed(0u);
+    header->signGeneration.storeRelaxed(0u);
+    header->reservedState2Pad = 0u;
+    header->controlBeatMs.storeRelaxed(0);
     std::atomic_thread_fence(std::memory_order_release);
     header->magic = kMagic;
 }
@@ -512,6 +594,8 @@ Capacity capacityOf(const ShmHeader *header)
     capacity.ackQueue = static_cast<int>(header->ackCapacity);
     capacity.ymQueue = static_cast<int>(header->ymCapacity);
     capacity.manualQueue = static_cast<int>(header->manualCapacity);
+    capacity.autoSetpointSlots = static_cast<int>(header->autoSetpointCapacity);
+    capacity.virtualDownQueue = static_cast<int>(header->virtualDownCapacity);
     return capacity;
 }
 
@@ -525,7 +609,8 @@ bool layoutOffsetsMatch(const ShmHeader *header)
     }
     if (!fitsInt(header->powerCapacity) || !fitsInt(header->controlResultCapacity)
         || !fitsInt(header->controlDownCapacity) || !fitsInt(header->ackCapacity)
-        || !fitsInt(header->ymCapacity) || !fitsInt(header->manualCapacity)) {
+        || !fitsInt(header->ymCapacity) || !fitsInt(header->manualCapacity)
+        || !fitsInt(header->autoSetpointCapacity) || !fitsInt(header->virtualDownCapacity)) {
         return false;
     }
     const Capacity capacity = capacityOf(header);
@@ -546,7 +631,9 @@ bool layoutOffsetsMatch(const ShmHeader *header)
         && expected.controlDownOffset == header->controlDownOffset
         && expected.ackOffset == header->ackOffset
         && expected.ymOffset == header->ymOffset
-        && expected.manualOffset == header->manualOffset;
+        && expected.manualOffset == header->manualOffset
+        && expected.autoSetpointOffset == header->autoSetpointOffset
+        && expected.virtualDownOffset == header->virtualDownOffset;
 }
 
 bool countWithin(const QBasicAtomicInteger<quint32> &count, std::uint32_t capacity)
@@ -562,7 +649,8 @@ bool layoutMatches(const ShmHeader *header)
     }
     return countWithin(header->analogCount, header->analogCapacity)
         && countWithin(header->digitalCount, header->digitalCapacity)
-        && countWithin(header->powerCount, header->powerCapacity);
+        && countWithin(header->powerCount, header->powerCapacity)
+        && countWithin(header->autoSetpointCount, header->autoSetpointCapacity);
 }
 
 // 各条队列头的容量要与容量头一致，计数和读写指针都要在范围内。
@@ -571,12 +659,12 @@ bool queuesMatch(unsigned char *block, const ShmHeader *header)
     const std::uint32_t offsets[kQueueCount] = {
         header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset,
         header->controlResultOffset, header->controlDownOffset, header->ackOffset, header->ymOffset,
-        header->manualOffset
+        header->manualOffset, header->virtualDownOffset
     };
     const std::uint32_t capacities[kQueueCount] = {
         header->ycCapacity, header->yxCapacity, header->soeCapacity, header->commandCapacity,
         header->controlResultCapacity, header->controlDownCapacity, header->ackCapacity,
-        header->ymCapacity, header->manualCapacity
+        header->ymCapacity, header->manualCapacity, header->virtualDownCapacity
     };
     for (int i = 0; i < kQueueCount; ++i) {
         const QueueHeader *queue = queueAt(block, offsets[i]);
@@ -617,6 +705,18 @@ void loadAnalog(const AnalogSlot *slot, AnalogValue *out)
     out->STATUS = slot->STATUS.loadRelaxed();
     out->CURRENTTIMETAG = slot->CURRENTTIMETAG.loadRelaxed();
     out->BREAKLIMIT = slot->BREAKLIMIT.loadRelaxed();
+}
+
+void loadAnalogRaw(const AnalogSlot *slot, AnalogRawValue *out)
+{
+    out->YCSIGNALID = slot->YCSIGNALID;
+    out->REALVALUE = bitsToDouble(slot->REALVALUE.loadRelaxed());
+    out->rawFieldValue = bitsToDouble(slot->rawFieldValue.loadRelaxed());
+    out->rawFieldMonoMs = slot->rawFieldMonoMs.loadRelaxed();
+    out->STATUS = slot->STATUS.loadRelaxed();
+    out->CURRENTTIMETAG = slot->CURRENTTIMETAG.loadRelaxed();
+    out->manual = static_cast<std::int32_t>(slot->manual.loadRelaxed());
+    out->reserved = 0;
 }
 
 void loadDigital(const DigitalSlot *slot, DigitalValue *out)
@@ -928,6 +1028,23 @@ quint32 repairSlots(Slot *table, std::uint32_t slotCount)
     return used;
 }
 
+quint32 repairAutoSetpointSlots(AutoSetpointSlot *table, std::uint32_t slotCount)
+{
+    quint32 used = 0u;
+    for (std::uint32_t i = 0; i < slotCount; ++i) {
+        if (table[i].occupied.loadRelaxed() != 0u) {
+            used += 1u;
+        }
+        if ((table[i].reqSeqLock.loadRelaxed() & 1u) != 0u) {
+            table[i].reqSeqLock.fetchAndAddRelease(1u);
+        }
+        if ((table[i].ackSeqLock.loadRelaxed() & 1u) != 0u) {
+            table[i].ackSeqLock.fetchAndAddRelease(1u);
+        }
+    }
+    return used;
+}
+
 // 接管后的修复。先完整核对版本、段长与布局偏移，再重算已占用槽数与检查队列头，
 // 避免在旧版或损坏段上越界访问。返回清空的队列数。
 int repairAfterTakeover(unsigned char *block, std::uint64_t mappedBytes)
@@ -951,6 +1068,8 @@ int repairAfterTakeover(unsigned char *block, std::uint64_t mappedBytes)
         repairSlots(digitalSlots(header), tableSlots(header->digitalCapacity)));
     header->powerCount.storeRelease(
         repairSlots(powerSlots(header), tableSlots(header->powerCapacity)));
+    header->autoSetpointCount.storeRelease(repairAutoSetpointSlots(
+        autoSetpointSlots(header), tableSlots(header->autoSetpointCapacity)));
     // 宿主写配置版本写到一半崩溃：序号停在奇数，读者会一直重读，改回偶数（值以写到的为准）。
     if ((header->configSeq.loadRelaxed() & 1u) != 0u) {
         header->configSeq.fetchAndAddRelease(1u);
@@ -959,7 +1078,7 @@ int repairAfterTakeover(unsigned char *block, std::uint64_t mappedBytes)
     const std::uint32_t offsets[kQueueCount] = {
         header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset,
         header->controlResultOffset, header->controlDownOffset, header->ackOffset, header->ymOffset,
-        header->manualOffset
+        header->manualOffset, header->virtualDownOffset
     };
     int reset = 0;
     for (int i = 0; i < kQueueCount; ++i) {
@@ -1118,6 +1237,144 @@ private:
     quint32 m_startSeq;
 };
 
+class AutoReqWrite {
+public:
+    explicit AutoReqWrite(AutoSetpointSlot *slot)
+        : m_slot(slot)
+        , m_startSeq(slot->reqSeqLock.loadRelaxed())
+    {
+        m_slot->reqSeqLock.storeRelaxed(m_startSeq + 1u);
+        std::atomic_thread_fence(std::memory_order_release);
+    }
+
+    ~AutoReqWrite()
+    {
+        m_slot->reqSeqLock.storeRelease(m_startSeq + 2u);
+    }
+
+private:
+    AutoReqWrite(const AutoReqWrite &) = delete;
+    AutoReqWrite &operator=(const AutoReqWrite &) = delete;
+
+    AutoSetpointSlot *m_slot;
+    quint32 m_startSeq;
+};
+
+class AutoAckWrite {
+public:
+    explicit AutoAckWrite(AutoSetpointSlot *slot)
+        : m_slot(slot)
+        , m_startSeq(slot->ackSeqLock.loadRelaxed())
+    {
+        m_slot->ackSeqLock.storeRelaxed(m_startSeq + 1u);
+        std::atomic_thread_fence(std::memory_order_release);
+    }
+
+    ~AutoAckWrite()
+    {
+        m_slot->ackSeqLock.storeRelease(m_startSeq + 2u);
+    }
+
+private:
+    AutoAckWrite(const AutoAckWrite &) = delete;
+    AutoAckWrite &operator=(const AutoAckWrite &) = delete;
+
+    AutoSetpointSlot *m_slot;
+    quint32 m_startSeq;
+};
+
+bool autoSetpointControlTypeAllowed(std::int32_t controlType)
+{
+    // 合并禁区硬拦截：仅允许 -1（按绑定默认设点）与 4/5/6（归一化/标度化/短浮点设点）；
+    // 单双点遥控(0/1)、Modbus 线圈(2)、单寄存器写(3)、档位升降步(7) 及其他未知值一律拒收。
+    return controlType == -1 || controlType == 4 || controlType == 5 || controlType == 6;
+}
+
+bool validSetpointTargetKind(std::int64_t targetKind)
+{
+    return targetKind == SetpointTargetControl || targetKind == SetpointTargetArpSet;
+}
+
+quint32 packPriorityAndFlags(std::uint16_t priority, std::uint16_t flags)
+{
+    return (static_cast<quint32>(priority) << 16) | static_cast<quint32>(flags);
+}
+
+void loadAutoRequest(const AutoSetpointSlot *slot, AutoSetpointRequest *out)
+{
+    out->targetKind = slot->targetKind;
+    out->targetId = slot->targetId;
+    out->value = bitsToDouble(slot->valueBits.loadRelaxed());
+    out->CONTROLTYPE = static_cast<std::int32_t>(slot->controlType.loadRelaxed());
+    out->objectId = static_cast<std::int32_t>(slot->objectId.loadRelaxed());
+    out->reqSeq = static_cast<std::uint64_t>(slot->reqSeq.loadRelaxed());
+    out->issuerEpoch = static_cast<std::uint32_t>(slot->issuerEpoch.loadRelaxed());
+    const quint32 pf = slot->priorityAndFlags.loadRelaxed();
+    out->priority = static_cast<std::uint16_t>((pf >> 16) & 0xffffu);
+    out->flags = static_cast<std::uint16_t>(pf & 0xffffu);
+    out->validUntilMonoMs = static_cast<std::int64_t>(slot->validUntilMonoMs.loadRelaxed());
+}
+
+void loadAutoResponse(const AutoSetpointSlot *slot, AutoSetpointResponse *out)
+{
+    out->ackReqSeq = static_cast<std::uint64_t>(slot->ackReqSeq.loadRelaxed());
+    out->state = static_cast<std::int32_t>(slot->state.loadRelaxed());
+    out->reserved = 0;
+    out->resultCode = static_cast<std::int64_t>(slot->resultCode.loadRelaxed());
+    out->lastSentValue = bitsToDouble(slot->lastSentValueBits.loadRelaxed());
+    out->ackMonoMs = static_cast<std::int64_t>(slot->ackMonoMs.loadRelaxed());
+}
+
+bool readAutoReqStable(const AutoSetpointSlot *slot, AutoSetpointRequest *out)
+{
+    for (int attempt = 0; attempt < kSeqReadTries; ++attempt) {
+        if (attempt >= kSeqSpinTries) {
+            QThread::yieldCurrentThread();
+        }
+        const quint32 before = slot->reqSeqLock.loadAcquire();
+        if ((before & 1u) != 0u) {
+            continue;
+        }
+        AutoSetpointRequest snapshot = AutoSetpointRequest::empty();
+        loadAutoRequest(slot, &snapshot);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (slot->reqSeqLock.loadRelaxed() == before) {
+            *out = snapshot;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool readAutoAckStable(const AutoSetpointSlot *slot, AutoSetpointResponse *out)
+{
+    for (int attempt = 0; attempt < kSeqReadTries; ++attempt) {
+        if (attempt >= kSeqSpinTries) {
+            QThread::yieldCurrentThread();
+        }
+        const quint32 before = slot->ackSeqLock.loadAcquire();
+        if ((before & 1u) != 0u) {
+            continue;
+        }
+        AutoSetpointResponse snapshot = AutoSetpointResponse::empty();
+        loadAutoResponse(slot, &snapshot);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (slot->ackSeqLock.loadRelaxed() == before) {
+            *out = snapshot;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool targetKeyLess(const ControlTargetKey &a, const ControlTargetKey &b)
+{
+    if (a.targetKind != b.targetKind) {
+        return a.targetKind < b.targetKind;
+    }
+    return a.targetId < b.targetId;
+}
+
 // 建槽的最后一步：主键和值都写好后 release 置占用，再记已占用槽数。没被占用过的槽序号是 0（偶数），
 // 无锁读者 acquire 读到占用就能读到写全的主键和值。调用方须已持有锁。
 template <typename Slot>
@@ -1204,6 +1461,8 @@ WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value, int manual
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
         slot->BREAKLIMIT.storeRelaxed(value.BREAKLIMIT);
+        slot->rawFieldValue.storeRelaxed(0);
+        slot->rawFieldMonoMs.storeRelaxed(0);
         publishSlot(slot, &header->analogCount);
         return kOk;
     }
@@ -1303,19 +1562,27 @@ WriteStatus storeYc(unsigned char *block, const AnalogValue &value)
     if (queueFull(queue)) {
         return kQueueFull;
     }
+    const qint64 rawBits = doubleToBits(value.REALVALUE);
+    const std::int64_t fieldMonoMs = systemMonotonicMs();
     if (!found) {
         slot->manual.storeRelaxed(0u);
         slot->YCSIGNALID = value.YCSIGNALID;
-        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+        slot->REALVALUE.storeRelaxed(rawBits);
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
         slot->BREAKLIMIT.storeRelaxed(0);
+        slot->rawFieldValue.storeRelaxed(rawBits);
+        slot->rawFieldMonoMs.storeRelaxed(fieldMonoMs);
         publishSlot(slot, &header->analogCount);
-    } else if (slot->manual.loadRelaxed() == ManualStateNone) {
+    } else {
         SlotWrite<AnalogSlot> write(slot);
-        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
-        slot->STATUS.storeRelaxed(value.STATUS);
-        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        slot->rawFieldValue.storeRelaxed(rawBits);
+        slot->rawFieldMonoMs.storeRelaxed(fieldMonoMs);
+        if (slot->manual.loadRelaxed() == ManualStateNone) {
+            slot->REALVALUE.storeRelaxed(rawBits);
+            slot->STATUS.storeRelaxed(value.STATUS);
+            slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        }
     }
     AnalogValue queued = value;
     queued.BREAKLIMIT = 0;
@@ -1372,19 +1639,27 @@ WriteStatus storeYcImageFromField(ShmHeader *header, const AnalogValue &value,
     if (!found && (slot == nullptr || tableFull(header->analogCount, header->analogCapacity))) {
         return kNoSlot;
     }
+    const qint64 rawBits = doubleToBits(value.REALVALUE);
+    const std::int64_t fieldMonoMs = systemMonotonicMs();
     if (!found) {
         slot->manual.storeRelaxed(0u);
         slot->YCSIGNALID = value.YCSIGNALID;
-        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+        slot->REALVALUE.storeRelaxed(rawBits);
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
         slot->BREAKLIMIT.storeRelaxed(0);
+        slot->rawFieldValue.storeRelaxed(rawBits);
+        slot->rawFieldMonoMs.storeRelaxed(fieldMonoMs);
         publishSlot(slot, &header->analogCount);
-    } else if (slot->manual.loadRelaxed() == ManualStateNone) {
+    } else {
         SlotWrite<AnalogSlot> write(slot);
-        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
-        slot->STATUS.storeRelaxed(value.STATUS);
-        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        slot->rawFieldValue.storeRelaxed(rawBits);
+        slot->rawFieldMonoMs.storeRelaxed(fieldMonoMs);
+        if (slot->manual.loadRelaxed() == ManualStateNone) {
+            slot->REALVALUE.storeRelaxed(rawBits);
+            slot->STATUS.storeRelaxed(value.STATUS);
+            slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        }
     }
     if (bumpOverflow) {
         header->overflowGen.fetchAndAddRelease(1u);
@@ -2510,6 +2785,15 @@ int RtdbMng::readYcBatch(const std::vector<std::int64_t> &ids,
                               &loadAnalog, ids, out, found, status);
 }
 
+int RtdbMng::readYcRawBatch(const std::vector<std::int64_t> &ids,
+                            std::vector<AnalogRawValue> *out,
+                            std::vector<bool> *found,
+                            WriteStatus *status) const
+{
+    return m_impl->readPoints(&analogSlots, &ShmHeader::analogCapacity, &AnalogSlot::YCSIGNALID,
+                              &loadAnalogRaw, ids, out, found, status);
+}
+
 int RtdbMng::readYxBatch(const std::vector<std::int64_t> &ids,
                          std::vector<DigitalValue> *out,
                          std::vector<bool> *found,
@@ -2831,9 +3115,443 @@ bool RtdbMng::popControlDown(CommandValue *out)
     return queuePop<CommandValue>(m_impl->block, shmHeader(m_impl->block)->controlDownOffset, out);
 }
 
+bool RtdbMng::popControlDownForTargets(const ControlTargetKey *sortedTargets,
+                                       std::size_t targetCount,
+                                       CommandValue *out)
+{
+    if (out == nullptr || targetCount == 0 || sortedTargets == nullptr) {
+        return false;
+    }
+    Impl::Access access(m_impl);
+    if (!access.held() || !usable()) {
+        return false;
+    }
+    const std::uint32_t offset = shmHeader(m_impl->block)->controlDownOffset;
+    QueueHeader *queue = queueAt(m_impl->block, offset);
+    if (queue->count == 0) {
+        return false;
+    }
+    CommandValue *records = recordsAt<CommandValue>(m_impl->block, offset);
+    const CommandValue &head = records[queue->head];
+    ControlTargetKey key;
+    key.targetKind = head.targetKind;
+    key.targetId = head.CTRLSIGNALID;
+    if (!std::binary_search(sortedTargets, sortedTargets + targetCount, key, &targetKeyLess)) {
+        return false;
+    }
+    *out = head;
+    std::uint32_t nextHead = queue->head + 1;
+    if (nextHead == queue->capacity) {
+        nextHead = 0;
+    }
+    orderedWriteU32(&queue->head, nextHead);
+    orderedWriteU32(&queue->count, queue->count - 1);
+    std::atomic_thread_fence(std::memory_order_release);
+    return true;
+}
+
 int RtdbMng::controlDownCount() const
 {
     return queueCount(kQueueControlDown);
+}
+
+WriteStatus RtdbMng::writeVirtualDown(const CommandValue &value)
+{
+    Impl::Access access(m_impl);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    return storeQueued(m_impl->block, shmHeader(m_impl->block)->virtualDownOffset, value);
+}
+
+bool RtdbMng::popVirtualDown(CommandValue *out)
+{
+    Impl::Access access(m_impl);
+    if (!access.held() || !usable()) {
+        return false;
+    }
+    return queuePop<CommandValue>(m_impl->block, shmHeader(m_impl->block)->virtualDownOffset, out);
+}
+
+int RtdbMng::virtualDownCount() const
+{
+    return queueCount(kQueueVirtualDown);
+}
+
+void RtdbMng::bumpSignGeneration()
+{
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return;
+    }
+    shmHeader(m_impl->block)->signGeneration.fetchAndAddRelease(1u);
+}
+
+std::uint32_t RtdbMng::signGeneration() const
+{
+    Impl::Reader reader(m_impl);
+    return reader.usable() ? shmHeader(m_impl->block)->signGeneration.loadAcquire() : 0u;
+}
+
+WriteStatus RtdbMng::beatControl(std::int64_t nowMs)
+{
+    if (nowMs <= 0) {
+        return kBadArgument;
+    }
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return kNotOpen;
+    }
+    shmHeader(m_impl->block)->controlBeatMs.storeRelease(nowMs);
+    return kOk;
+}
+
+std::int64_t RtdbMng::controlBeatMs() const
+{
+    Impl::Reader reader(m_impl);
+    return reader.usable() ? shmHeader(m_impl->block)->controlBeatMs.loadAcquire() : 0;
+}
+
+std::uint32_t RtdbMng::autoSetpointSeq() const
+{
+    Impl::Reader reader(m_impl);
+    return reader.usable() ? shmHeader(m_impl->block)->autoSetpointSeq.loadAcquire() : 0u;
+}
+
+int RtdbMng::autoSetpointCount() const
+{
+    Impl::Reader reader(m_impl);
+    return reader.usable()
+        ? static_cast<int>(shmHeader(m_impl->block)->autoSetpointCount.loadAcquire())
+        : 0;
+}
+
+int RtdbMng::autoSetpointSlotTableSize() const
+{
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return 0;
+    }
+    return static_cast<int>(tableSlots(shmHeader(m_impl->block)->autoSetpointCapacity));
+}
+
+int RtdbMng::writeAutoSetpoints(std::vector<AutoSetpointRequest> *requests,
+                                std::vector<WriteStatus> *statuses,
+                                WriteStatus *lastStatus)
+{
+    if (requests == nullptr) {
+        setStatus(lastStatus, kBadArgument);
+        return 0;
+    }
+    if (statuses != nullptr) {
+        try {
+            statuses->assign(requests->size(), kOk);
+        } catch (const std::exception &) {
+            setStatus(lastStatus, kNoMemory);
+            return 0;
+        }
+    }
+    setStatus(lastStatus, kOk);
+    if (requests->empty()) {
+        return 0;
+    }
+    int written = 0;
+    std::size_t next = 0;
+    while (next < requests->size()) {
+        Impl::Access access(m_impl);
+        if (!access.held()) {
+            setStatus(lastStatus, kSystemError);
+            if (statuses != nullptr) {
+                for (std::size_t j = next; j < requests->size(); ++j) {
+                    (*statuses)[j] = kSystemError;
+                }
+            }
+            return written;
+        }
+        if (!usable()) {
+            setStatus(lastStatus, kNotOpen);
+            if (statuses != nullptr) {
+                for (std::size_t j = next; j < requests->size(); ++j) {
+                    (*statuses)[j] = kNotOpen;
+                }
+            }
+            return written;
+        }
+        ShmHeader *header = shmHeader(m_impl->block);
+        AutoSetpointSlot *table = autoSetpointSlots(header);
+        const std::uint32_t slotCount = tableSlots(header->autoSetpointCapacity);
+        const std::size_t end =
+            std::min(requests->size(), next + static_cast<std::size_t>(kBatchChunk));
+        int chunkWritten = 0;
+        for (; next < end; ++next) {
+            AutoSetpointRequest &req = (*requests)[next];
+            if (!validSetpointTargetKind(req.targetKind)
+                || !autoSetpointControlTypeAllowed(req.CONTROLTYPE)) {
+                setStatus(lastStatus, kBadArgument);
+                if (statuses != nullptr) {
+                    (*statuses)[next] = kBadArgument;
+                }
+                continue;
+            }
+            if (slotCount == 0u) {
+                setStatus(lastStatus, kNoSlot);
+                if (statuses != nullptr) {
+                    (*statuses)[next] = kNoSlot;
+                }
+                continue;
+            }
+            bool found = false;
+            AutoSetpointSlot *slot =
+                probeAutoSlot(table, slotCount, req.targetKind, req.targetId, &found);
+            if (!found
+                && (slot == nullptr
+                    || tableFull(header->autoSetpointCount, header->autoSetpointCapacity))) {
+                setStatus(lastStatus, kNoSlot);
+                if (statuses != nullptr) {
+                    (*statuses)[next] = kNoSlot;
+                }
+                continue;
+            }
+            const quint32 pf = packPriorityAndFlags(req.priority, req.flags);
+            if (!found) {
+                slot->targetKind = req.targetKind;
+                slot->targetId = req.targetId;
+                slot->reqSeqLock.storeRelaxed(0u);
+                slot->valueBits.storeRelaxed(doubleToBits(req.value));
+                slot->reqSeq.storeRelaxed(1ULL);
+                slot->validUntilMonoMs.storeRelaxed(req.validUntilMonoMs);
+                slot->issuerEpoch.storeRelaxed(req.issuerEpoch);
+                slot->controlType.storeRelaxed(req.CONTROLTYPE);
+                slot->objectId.storeRelaxed(req.objectId);
+                slot->priorityAndFlags.storeRelaxed(pf);
+                // 初始化响应半区（缓存行 1）。
+                slot->ackSeqLock.storeRelaxed(0u);
+                slot->state.storeRelaxed(static_cast<quint32>(AutoIdle));
+                slot->ackReqSeq.storeRelaxed(0ULL);
+                slot->resultCode.storeRelaxed(0);
+                slot->lastSentValueBits.storeRelaxed(0);
+                slot->ackMonoMs.storeRelaxed(0);
+                slot->reservedAck[0] = 0ULL;
+                slot->reservedAck[1] = 0ULL;
+                slot->reservedAck[2] = 0ULL;
+                req.reqSeq = 1ULL;
+                publishSlot(slot, &header->autoSetpointCount);
+            } else {
+                AutoReqWrite write(slot);
+                quint64 nextReqSeq = slot->reqSeq.loadRelaxed() + 1ULL;
+                if (nextReqSeq == 0ULL) {
+                    nextReqSeq = 1ULL;
+                }
+                slot->valueBits.storeRelaxed(doubleToBits(req.value));
+                slot->reqSeq.storeRelaxed(nextReqSeq);
+                slot->validUntilMonoMs.storeRelaxed(req.validUntilMonoMs);
+                slot->issuerEpoch.storeRelaxed(req.issuerEpoch);
+                slot->controlType.storeRelaxed(req.CONTROLTYPE);
+                slot->objectId.storeRelaxed(req.objectId);
+                slot->priorityAndFlags.storeRelaxed(pf);
+                req.reqSeq = static_cast<std::uint64_t>(nextReqSeq);
+            }
+            written += 1;
+            chunkWritten += 1;
+        }
+        if (chunkWritten > 0) {
+            header->autoSetpointSeq.fetchAndAddRelease(1u);
+        }
+    }
+    return written;
+}
+
+int RtdbMng::findAutoSetpointSlot(std::int64_t targetKind, std::int64_t targetId) const
+{
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        return -1;
+    }
+    ShmHeader *header = shmHeader(m_impl->block);
+    const std::uint32_t slotCount = tableSlots(header->autoSetpointCapacity);
+    if (slotCount == 0u) {
+        return -1;
+    }
+    bool found = false;
+    std::uint32_t index = 0u;
+    probeAutoSlot(static_cast<const AutoSetpointSlot *>(autoSetpointSlots(header)),
+                  slotCount, targetKind, targetId, &found, &index);
+    return found ? static_cast<int>(index) : -1;
+}
+
+bool RtdbMng::readAutoSetpointAt(int slotIndex,
+                                 AutoSetpointRequest *requestOut,
+                                 AutoSetpointResponse *responseOut,
+                                 WriteStatus *status) const
+{
+    if (requestOut == nullptr && responseOut == nullptr) {
+        setStatus(status, kBadArgument);
+        return false;
+    }
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        setStatus(status, kNotOpen);
+        return false;
+    }
+    ShmHeader *header = shmHeader(m_impl->block);
+    const std::uint32_t slotCount = tableSlots(header->autoSetpointCapacity);
+    if (slotIndex < 0 || static_cast<std::uint32_t>(slotIndex) >= slotCount) {
+        setStatus(status, kBadArgument);
+        return false;
+    }
+    const AutoSetpointSlot *slot = &autoSetpointSlots(header)[slotIndex];
+    if (slot->occupied.loadAcquire() == 0u) {
+        setStatus(status, kOk);
+        return false;
+    }
+    bool reqOk = (requestOut == nullptr) || readAutoReqStable(slot, requestOut);
+    bool ackOk = (responseOut == nullptr) || readAutoAckStable(slot, responseOut);
+    if (reqOk && ackOk) {
+        setStatus(status, kOk);
+        return true;
+    }
+    Impl::Access access(m_impl);
+    if (!access.held()) {
+        setStatus(status, kSystemError);
+        return false;
+    }
+    if (!usable()) {
+        setStatus(status, kNotOpen);
+        return false;
+    }
+    if (slot->occupied.loadRelaxed() == 0u) {
+        setStatus(status, kOk);
+        return false;
+    }
+    if (requestOut != nullptr) {
+        loadAutoRequest(slot, requestOut);
+    }
+    if (responseOut != nullptr) {
+        loadAutoResponse(slot, responseOut);
+    }
+    setStatus(status, kOk);
+    return true;
+}
+
+bool RtdbMng::readAutoSetpoint(std::int64_t targetKind,
+                               std::int64_t targetId,
+                               AutoSetpointRequest *requestOut,
+                               AutoSetpointResponse *responseOut,
+                               WriteStatus *status) const
+{
+    if (requestOut == nullptr && responseOut == nullptr) {
+        setStatus(status, kBadArgument);
+        return false;
+    }
+    Impl::Reader reader(m_impl);
+    if (!reader.usable()) {
+        setStatus(status, kNotOpen);
+        return false;
+    }
+    ShmHeader *header = shmHeader(m_impl->block);
+    const std::uint32_t slotCount = tableSlots(header->autoSetpointCapacity);
+    if (slotCount == 0u) {
+        setStatus(status, kOk);
+        return false;
+    }
+    bool found = false;
+    std::uint32_t index = 0u;
+    const AutoSetpointSlot *slot = probeAutoSlot(
+        static_cast<const AutoSetpointSlot *>(autoSetpointSlots(header)),
+        slotCount, targetKind, targetId, &found, &index);
+    if (!found || slot == nullptr) {
+        setStatus(status, kOk);
+        return false;
+    }
+    bool reqOk = (requestOut == nullptr) || readAutoReqStable(slot, requestOut);
+    bool ackOk = (responseOut == nullptr) || readAutoAckStable(slot, responseOut);
+    if (reqOk && ackOk) {
+        setStatus(status, kOk);
+        return true;
+    }
+    Impl::Access access(m_impl);
+    if (!access.held()) {
+        setStatus(status, kSystemError);
+        return false;
+    }
+    if (!usable()) {
+        setStatus(status, kNotOpen);
+        return false;
+    }
+    if (requestOut != nullptr) {
+        loadAutoRequest(slot, requestOut);
+    }
+    if (responseOut != nullptr) {
+        loadAutoResponse(slot, responseOut);
+    }
+    setStatus(status, kOk);
+    return true;
+}
+
+WriteStatus RtdbMng::ackAutoSetpointAt(int slotIndex, const AutoSetpointResponse &response)
+{
+    Impl::Access access(m_impl);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(m_impl->block);
+    const std::uint32_t slotCount = tableSlots(header->autoSetpointCapacity);
+    if (slotIndex < 0 || static_cast<std::uint32_t>(slotIndex) >= slotCount) {
+        return kBadArgument;
+    }
+    AutoSetpointSlot *slot = &autoSetpointSlots(header)[slotIndex];
+    if (slot->occupied.loadRelaxed() == 0u) {
+        return kBadArgument;
+    }
+    const std::int64_t ackMono = response.ackMonoMs > 0 ? response.ackMonoMs : systemMonotonicMs();
+    AutoAckWrite write(slot);
+    slot->ackReqSeq.storeRelaxed(static_cast<quint64>(response.ackReqSeq));
+    slot->state.storeRelaxed(static_cast<quint32>(response.state));
+    slot->resultCode.storeRelaxed(response.resultCode);
+    slot->lastSentValueBits.storeRelaxed(doubleToBits(response.lastSentValue));
+    slot->ackMonoMs.storeRelaxed(ackMono);
+    return kOk;
+}
+
+int RtdbMng::invalidateAutoSetpointsForEpoch(std::uint32_t currentEpoch,
+                                             std::int64_t nowMonotonicMs)
+{
+    Impl::Access access(m_impl);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    ShmHeader *header = shmHeader(m_impl->block);
+    const std::uint32_t slotCount = tableSlots(header->autoSetpointCapacity);
+    if (slotCount == 0u) {
+        return 0;
+    }
+    AutoSetpointSlot *table = autoSetpointSlots(header);
+    const std::int64_t nowMs = nowMonotonicMs > 0 ? nowMonotonicMs : systemMonotonicMs();
+    int invalidated = 0;
+    for (std::uint32_t i = 0; i < slotCount; ++i) {
+        AutoSetpointSlot *slot = &table[i];
+        if (slot->occupied.loadRelaxed() == 0u) {
+            continue;
+        }
+        const quint64 reqSeq = slot->reqSeq.loadRelaxed();
+        const quint64 ackReqSeq = slot->ackReqSeq.loadRelaxed();
+        const quint32 issuerEpoch = slot->issuerEpoch.loadRelaxed();
+        if (reqSeq > ackReqSeq && issuerEpoch != currentEpoch) {
+            AutoAckWrite write(slot);
+            slot->ackReqSeq.storeRelaxed(reqSeq);
+            slot->state.storeRelaxed(static_cast<quint32>(AutoStaleEpoch));
+            slot->resultCode.storeRelaxed(1);
+            slot->ackMonoMs.storeRelaxed(nowMs);
+            invalidated += 1;
+        }
+    }
+    return invalidated;
 }
 
 WriteStatus RtdbMng::writeAck(const AckValue &value)
@@ -2898,6 +3616,9 @@ QueueCursor RtdbMng::cursorAtEnd(QueueKind kind, WriteStatus *status) const
         break;
     case kQueueManual:
         offset = header->manualOffset;
+        break;
+    case kQueueVirtualDown:
+        offset = header->virtualDownOffset;
         break;
     default:
         setStatus(status, kBadArgument);
@@ -3292,6 +4013,13 @@ int RtdbMng::readControlDownSince(QueueCursor *cursor, std::vector<CommandValue>
                                   int maxCount, std::uint64_t *lost, WriteStatus *status) const
 {
     return m_impl->readQueueSince(&ShmHeader::controlDownOffset, cursor, out, maxCount, lost,
+                                  status);
+}
+
+int RtdbMng::readVirtualDownSince(QueueCursor *cursor, std::vector<CommandValue> *out,
+                                  int maxCount, std::uint64_t *lost, WriteStatus *status) const
+{
+    return m_impl->readQueueSince(&ShmHeader::virtualDownOffset, cursor, out, maxCount, lost,
                                   status);
 }
 

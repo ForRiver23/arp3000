@@ -63,7 +63,8 @@ enum QueueKind {
     kQueueControlDown = 5,
     kQueueAck = 6,
     kQueueYm = 7,
-    kQueueManual = 8
+    kQueueManual = 8,
+    kQueueVirtualDown = 9
 };
 
 // 人工置数与封锁。点表类型，同时是 ManualCommand::pointType 的取值。
@@ -114,6 +115,10 @@ struct Capacity {
     int ymQueue;
     // 人工操作（置数、封锁）队列深度。0 表示不接收 writeManual。
     int manualQueue;
+    // 布局 18：自动遥调邮箱目标上限（0 表示关闭自动遥调邮箱）。
+    int autoSetpointSlots;
+    // 布局 18：虚装置下行队列深度（0 表示不接收 writeVirtualDown）。
+    int virtualDownQueue;
 
     Capacity()
         : analogPoints(0)
@@ -128,6 +133,8 @@ struct Capacity {
         , ackQueue(0)
         , ymQueue(0)
         , manualQueue(0)
+        , autoSetpointSlots(0)
+        , virtualDownQueue(0)
     {
     }
 };
@@ -158,6 +165,20 @@ struct AnalogValue {
     std::int64_t STATUS;
     std::int64_t CURRENTTIMETAG;
     std::int64_t BREAKLIMIT;
+};
+
+// 遥测无死区原始采集值（布局 18）：供闭环控制引擎读取未经 SENSITY 死区回滚的真实前置采样与单调新鲜度。
+struct AnalogRawValue {
+    static AnalogRawValue empty() { return AnalogRawValue(); }
+
+    std::int64_t YCSIGNALID;
+    double REALVALUE;       // SCADA 处理后的断面值
+    double rawFieldValue;   // 前置原始无死区工程值（updateYcImage 不覆盖）
+    std::int64_t rawFieldMonoMs;  // 前置写入时的系统单调时钟毫秒（0 表示从未由前置写入）
+    std::int64_t STATUS;
+    std::int64_t CURRENTTIMETAG;
+    std::int32_t manual;    // ManualState
+    std::int32_t reserved;
 };
 
 // 遥信断面值。unacked 是变位未确认标志（进程间字段，不是数据库列）：
@@ -207,7 +228,76 @@ enum CommandSource {
     CommandSourceUnknown = 0,   // 没填来源（布局 13 以前的写法）：scada 按本站处理
     CommandSourceLocalHmi = 1,  // 本站人机：运行主程序上的单项遥控、遥调
     CommandSourceTicket = 2,    // 本站操作票：票内遥控
-    CommandSourceDispatch = 3   // 调度：前置调度转发通道收到的主站命令
+    CommandSourceDispatch = 3,  // 调度：前置调度转发通道收到的主站命令
+    CommandSourceAuto = 4       // 自动控制（布局 18）：AGVC/EMS 自动离散动作（过五防与操作日志，不受站级远方/就地约束）
+};
+
+// 控制目标表种类（布局 18）：消除 RTCONTROL.CTRLSIGNALID 与 ARPSET.YSSIGNALID 主键空间撞号。
+enum SetpointTargetKind {
+    SetpointTargetControl = 0,  // RTCONTROL.CTRLSIGNALID
+    SetpointTargetArpSet = 1    // ARPSET.YSSIGNALID
+};
+
+// 二元组控制目标键（popControlDownForTargets 等接口按 (targetKind, targetId) 排序匹配）。
+struct ControlTargetKey {
+    std::int64_t targetKind;
+    std::int64_t targetId;
+};
+
+// 自动遥调邮箱优先级（布局 18）。
+enum AutoSetpointPriority {
+    AutoPriorityFast = 1,    // 一次调频 / 防逆流快切（抢占常规遥调）
+    AutoPriorityNormal = 2   // AGC / AVC / EMS 常规调节
+};
+
+// 自动遥调邮箱标志位（AutoSetpointRequest::flags）。
+enum AutoSetpointFlags {
+    AutoFlagNone = 0,
+    AutoFlagPeriodicRefresh = 0x01,  // 值未变化也按周期刷新下发
+    AutoFlagNeedCheckValue = 0x02,   // 需要返校核对（ARPSET.NEEDCHECKVALUE）
+    AutoFlagFast = 0x04              // 快环一次调频/防逆流标记
+};
+
+// 自动遥调邮箱响应状态（AutoSetpointResponse::state）。
+enum AutoSetpointState {
+    AutoIdle = 0,
+    AutoQueued = 1,
+    AutoSent = 2,
+    AutoDone = 3,
+    AutoFailed = 4,
+    AutoExpired = 5,
+    AutoSuperseded = 6,
+    AutoHeldByManual = 7,
+    AutoStaleEpoch = 8,
+    AutoNoBinding = 9
+};
+
+// 自动遥调邮箱请求半区（控制引擎批量写，前置无锁读）。
+struct AutoSetpointRequest {
+    static AutoSetpointRequest empty() { return AutoSetpointRequest(); }
+
+    std::int64_t targetKind;        // SetpointTargetKind (0=RTCONTROL, 1=ARPSET)
+    std::int64_t targetId;          // CTRLSIGNALID 或 YSSIGNALID
+    double value;                   // 工程值
+    std::int32_t CONTROLTYPE;       // -1 按绑定；否则只允许设点类 4/5/6（非设点类型被硬拒绝）
+    std::int32_t objectId;          // AGVCADJUSTOBJ.AGVCADJUSTOBJID
+    std::uint64_t reqSeq;           // 写入时由实时库自增并回填（从 1 起）
+    std::uint32_t issuerEpoch;      // 发令时的 roleEpoch()
+    std::uint16_t priority;         // AutoSetpointPriority (1 快抢占 / 2 常规)
+    std::uint16_t flags;            // AutoSetpointFlags 掩码
+    std::int64_t validUntilMonoMs;  // 单调时钟截止时刻（0 表示不限期）
+};
+
+// 自动遥调邮箱响应半区（前置写，控制引擎无锁读）。
+struct AutoSetpointResponse {
+    static AutoSetpointResponse empty() { return AutoSetpointResponse(); }
+
+    std::uint64_t ackReqSeq;        // 对应的 AutoSetpointRequest::reqSeq
+    std::int32_t state;             // AutoSetpointState
+    std::int32_t reserved;
+    std::int64_t resultCode;        // scada::control_result
+    double lastSentValue;           // 最近一次成功送达设备的工程值
+    std::int64_t ackMonoMs;         // 回执时的本机单调时钟毫秒
 };
 
 // 遥控命令（命令队列 writeCommand，遥控下行队列 writeControlDown 用同一个记录）。
@@ -248,6 +338,8 @@ struct CommandValue {
     std::int64_t sourceChannel;
     char sourceName[64];
     std::int64_t CURRENTTIMETAG;
+    // 布局 18：目标表种类 SetpointTargetKind（0=RTCONTROL，1=ARPSET），默认 0 兼容既有代码。
+    std::int64_t targetKind;
 };
 
 // ControlResult::source 的取值：结果队列里有两种记录。
@@ -277,6 +369,8 @@ struct ControlResult {
     std::int64_t ticketItem;
     char reason[64];
     std::int64_t requestId;
+    // 布局 18：目标表种类 SetpointTargetKind（0=RTCONTROL，1=ARPSET），默认 0 兼容既有代码。
+    std::int64_t targetKind;
 };
 
 // 变位确认。人机写入，scada 消费：清除遥信断面上的未确认标志，并把对应 HTCOSLOG 行的
@@ -396,6 +490,43 @@ public:
     WriteStatus writeControlResult(const ControlResult &value);
     // 遥控下行：scada 把通过状态机的阶段命令写进下行队列，前置取走下发。
     WriteStatus writeControlDown(const CommandValue &value);
+    // 虚装置下行（布局 18）：scada 把归属 VIRTUALFLAG=1 虚装置的命令写进虚装置队列，控制引擎消费并回执。
+    WriteStatus writeVirtualDown(const CommandValue &value);
+    // 挂牌变更门铃（布局 18）：scada 在 HISSIGNDATA 变更时递增，控制引擎据此 100ms 内重装挂牌闭锁集。
+    void bumpSignGeneration();
+    std::uint32_t signGeneration() const;
+    // 控制引擎心跳（布局 18）：arp_mod_agvc 周期写入纪元毫秒，供人机与监控检测控制引擎存活。
+    WriteStatus beatControl(std::int64_t nowMs);
+    std::int64_t controlBeatMs() const;
+    // 自动遥调邮箱门铃与已占用槽数（布局 18）：无锁原子读，前置看门铃变化再扫描缓存槽号。
+    std::uint32_t autoSetpointSeq() const;
+    int autoSetpointCount() const;
+    // 批量写入自动遥调邮箱（布局 18）：按 kBatchChunk 分块持段锁写请求半区，回填 reqSeq 并递增 autoSetpointSeq；
+    // 非设点类 CONTROLTYPE（合并禁区）直接置对应 statuses[i] = kBadArgument 拒收，槽满置 kNoSlot 跳过。
+    // 返回成功写入的条数。
+    int writeAutoSetpoints(std::vector<AutoSetpointRequest> *requests,
+                           std::vector<WriteStatus> *statuses = nullptr,
+                           WriteStatus *lastStatus = nullptr);
+    // 无锁查找自动遥调邮箱槽号（(targetKind, targetId) -> 槽下标，未找到或未开邮箱返回 -1）。
+    int findAutoSetpointSlot(std::int64_t targetKind, std::int64_t targetId) const;
+    // 邮箱槽表的总槽数（2 的幂，用于前置缓存边界检查或遍历）。未打开或关闭邮箱返回 0。
+    int autoSetpointSlotTableSize() const;
+    // 按槽号无锁读请求半区与响应半区（任一参数可为 nullptr）。空槽或越界返回 false。
+    bool readAutoSetpointAt(int slotIndex,
+                            AutoSetpointRequest *requestOut,
+                            AutoSetpointResponse *responseOut,
+                            WriteStatus *status = nullptr) const;
+    // 按 (targetKind, targetId) 无锁读邮箱请求与响应。未找到返回 false。
+    bool readAutoSetpoint(std::int64_t targetKind,
+                          std::int64_t targetId,
+                          AutoSetpointRequest *requestOut,
+                          AutoSetpointResponse *responseOut,
+                          WriteStatus *status = nullptr) const;
+    // 前置按槽号回写自动遥调响应半区（不触碰请求半区缓存行，零伪共享）。
+    WriteStatus ackAutoSetpointAt(int slotIndex, const AutoSetpointResponse &response);
+    // 双机升主激活或降备清扫：将所有待发（ackReqSeq < reqSeq）且 issuerEpoch != currentEpoch 的槽标为 AutoStaleEpoch。
+    int invalidateAutoSetpointsForEpoch(std::uint32_t currentEpoch,
+                                        std::int64_t nowMonotonicMs = 0);
     // 只更新断面，不进队列。scada 把品质、越限状态、未确认标志回写到段里时用，
     // 避免自己消费自己写的数据。
     WriteStatus updateYcImage(const AnalogValue &value);
@@ -494,6 +625,11 @@ public:
                     std::vector<AnalogValue> *out,
                     std::vector<bool> *found,
                     WriteStatus *status = nullptr) const;
+    // 布局 18：批量无锁读取遥测原始无死区工程值与单调时钟新鲜度（供闭环控制消除 SENSITY 回滚污染）。
+    int readYcRawBatch(const std::vector<std::int64_t> &ids,
+                       std::vector<AnalogRawValue> *out,
+                       std::vector<bool> *found,
+                       WriteStatus *status = nullptr) const;
     int readYxBatch(const std::vector<std::int64_t> &ids,
                     std::vector<DigitalValue> *out,
                     std::vector<bool> *found,
@@ -509,6 +645,12 @@ public:
     bool popCommand(CommandValue *out);
     bool popControlResult(ControlResult *out);
     bool popControlDown(CommandValue *out);
+    // 按已升序排列的 (targetKind, targetId) 归属集合过滤出队：若队首不属于本前置集合则保留在队内不误弹。
+    bool popControlDownForTargets(const ControlTargetKey *sortedTargets,
+                                  std::size_t targetCount,
+                                  CommandValue *out);
+    // 虚装置下行出队（布局 18）：控制引擎消费。
+    bool popVirtualDown(CommandValue *out);
     bool popAck(AckValue *out);
     // 一次加锁最多取出 maxCount 条，按先进先出追加到 out 末尾，返回取出的条数。
     // 成批消费时比逐条 popYc / popYx 少加锁。队列空返回 0（*status 为 kOk）；出错返回 0，原因见 *status。
@@ -541,6 +683,9 @@ public:
     // 遥控下行队列的只读游标：调试、监视用，不影响前置出队。
     int readControlDownSince(QueueCursor *cursor, std::vector<CommandValue> *out, int maxCount,
                              std::uint64_t *lost, WriteStatus *status = nullptr) const;
+    // 虚装置下行队列只读游标（布局 18）。
+    int readVirtualDownSince(QueueCursor *cursor, std::vector<CommandValue> *out, int maxCount,
+                             std::uint64_t *lost, WriteStatus *status = nullptr) const;
     int readSoeSince(QueueCursor *cursor, std::vector<SoeValue> *out, int maxCount,
                      std::uint64_t *lost, WriteStatus *status = nullptr) const;
     int readYcSince(QueueCursor *cursor, std::vector<AnalogValue> *out, int maxCount,
@@ -557,6 +702,7 @@ public:
     int commandCount() const;
     int controlResultCount() const;
     int controlDownCount() const;
+    int virtualDownCount() const;
     int ackCount() const;
     int ymCount() const;
     int manualCount() const;

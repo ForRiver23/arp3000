@@ -38,9 +38,13 @@ public:
     int flushPendingSoe();
     int pendingSoeCount() const;
 
-    // 遥控结果：CTRLSIGNALID、controlStep、resultCode（取值见 scada 的 records.h）、时间。
+    // 遥控结果：CTRLSIGNALID、controlStep、resultCode（取值见 scada 的 records.h）、时间、targetKind（0=RTCONTROL，1=ARPSET）。
     rtdb::WriteStatus writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
-                                         std::int64_t resultCode, std::int64_t timeMs);
+                                         std::int64_t resultCode, std::int64_t timeMs,
+                                         std::int64_t targetKind = 0);
+
+    // 底层实时库句柄（供 PortChannel 回写自动遥调邮箱响应半区及查询双机任期）。
+    rtdb::RtdbMng* db() const { return m_db; }
 
     // 通讯中断：把一个点的品质置无效（STATUS 加 IV 0x80），值保持断面里的值，断面里还没有的写 0。
     // role 为 RoleAnalog、RoleDigital、RolePower，其他角色不写。和普通写入一样进队列。

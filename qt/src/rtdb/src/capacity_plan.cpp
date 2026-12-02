@@ -30,6 +30,7 @@ Capacity pointLimitsFor(const PointCounts &counts)
     capacity.analogPoints = limitFor(counts.analog, kMinAnalogPoints);
     capacity.digitalPoints = limitFor(counts.digital, kMinDigitalPoints);
     capacity.powerPoints = limitFor(counts.power, kMinPowerPoints);
+    capacity.autoSetpointSlots = limitFor(counts.autoSetpoints, kMinAutoSetpointSlots);
     return capacity;
 }
 
@@ -39,6 +40,7 @@ Capacity defaultPointLimits()
     capacity.analogPoints = kDefaultAnalogPoints;
     capacity.digitalPoints = kDefaultDigitalPoints;
     capacity.powerPoints = kDefaultPowerPoints;
+    capacity.autoSetpointSlots = kDefaultAutoSetpointSlots;
     return capacity;
 }
 
@@ -57,6 +59,7 @@ void setQueueDepths(Capacity *capacity)
     capacity->commandQueue = kCommandQueueDepth;
     capacity->controlResultQueue = kControlResultQueueDepth;
     capacity->controlDownQueue = kControlDownQueueDepth;
+    capacity->virtualDownQueue = kVirtualDownQueueDepth;
     capacity->manualQueue = kManualQueueDepth;
 }
 
@@ -70,7 +73,9 @@ std::string capacityText(const Capacity &capacity)
         << " command-queue=" << capacity.commandQueue
         << " control-result-queue=" << capacity.controlResultQueue
         << " control-down-queue=" << capacity.controlDownQueue
-        << " manual-queue=" << capacity.manualQueue;
+        << " manual-queue=" << capacity.manualQueue
+        << " auto-setpoint-slots=" << capacity.autoSetpointSlots
+        << " virtual-down-queue=" << capacity.virtualDownQueue;
     return out.str();
 }
 

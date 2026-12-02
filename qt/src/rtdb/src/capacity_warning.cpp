@@ -23,6 +23,8 @@ const TargetInfo kTargets[] = {
     {"", "遥控下行队列", "", "--control-down-queue"},
     {"", "变位确认队列", "", "--ack-queue"},
     {"", "人工操作队列", "", "--manual-queue"},
+    {"自动遥调目标上限", "", "--auto-setpoint-slots", ""},
+    {"", "虚装置下行队列", "", "--virtual-down-queue"},
 };
 
 int pointLimitOf(const Capacity &capacity, CapacityWarning::Target target)
@@ -35,11 +37,14 @@ int pointLimitOf(const Capacity &capacity, CapacityWarning::Target target)
         return capacity.digitalPoints;
     case CapacityWarning::Target::Power:
         return capacity.powerPoints;
+    case CapacityWarning::Target::AutoSetpoint:
+        return capacity.autoSetpointSlots;
     case CapacityWarning::Target::ControlResult:
     case CapacityWarning::Target::Command:
     case CapacityWarning::Target::ControlDown:
     case CapacityWarning::Target::Ack:
     case CapacityWarning::Target::Manual:
+    case CapacityWarning::Target::VirtualDown:
         break;
     }
     return 0;
@@ -66,6 +71,10 @@ int queueDepthOf(const Capacity &capacity, CapacityWarning::Target target)
         return capacity.ackQueue;
     case CapacityWarning::Target::Manual:
         return capacity.manualQueue;
+    case CapacityWarning::Target::VirtualDown:
+        return capacity.virtualDownQueue;
+    case CapacityWarning::Target::AutoSetpoint:
+        break;
     }
     return 0;
 }

@@ -86,6 +86,7 @@ const CountOption kPointOptions[] = {
     {"analog", &arp::rtdb::Capacity::analogPoints},
     {"digital", &arp::rtdb::Capacity::digitalPoints},
     {"power", &arp::rtdb::Capacity::powerPoints},
+    {"auto-setpoint-slots", &arp::rtdb::Capacity::autoSetpointSlots},
 };
 
 const CountOption kQueueOptions[] = {
@@ -95,6 +96,7 @@ const CountOption kQueueOptions[] = {
     {"command-queue", &arp::rtdb::Capacity::commandQueue},
     {"control-result-queue", &arp::rtdb::Capacity::controlResultQueue},
     {"control-down-queue", &arp::rtdb::Capacity::controlDownQueue},
+    {"virtual-down-queue", &arp::rtdb::Capacity::virtualDownQueue},
     {"ack-queue", &arp::rtdb::Capacity::ackQueue},
     {"ym-queue", &arp::rtdb::Capacity::ymQueue},
     {"manual-queue", &arp::rtdb::Capacity::manualQueue},
@@ -118,6 +120,7 @@ void addHostOptions(QCommandLineParser *parser)
         {"analog", QT_TRANSLATE_NOOP("main", "遥测点数上限，缺省按配置库点数的 1.5 倍，没有配置库时 20000")},
         {"digital", QT_TRANSLATE_NOOP("main", "遥信点数上限，缺省按配置库点数的 1.5 倍，没有配置库时 40000")},
         {"power", QT_TRANSLATE_NOOP("main", "遥脉点数上限，缺省按配置库点数的 1.5 倍，没有配置库时 5000")},
+        {"auto-setpoint-slots", QT_TRANSLATE_NOOP("main", "自动遥调邮箱目标上限，缺省按设点类点数的 1.5 倍（下限 256），没有配置库时 1024")},
         {"yc-queue", QT_TRANSLATE_NOOP("main", "遥测队列深度，缺省等于遥测点数上限")},
         {"yx-queue", QT_TRANSLATE_NOOP("main", "遥信队列深度，缺省等于遥信点数上限")},
         {"soe-queue", QT_TRANSLATE_NOOP("main", "SOE 队列深度，缺省等于遥信点数上限")},
@@ -126,6 +129,7 @@ void addHostOptions(QCommandLineParser *parser)
         {"command-queue", QT_TRANSLATE_NOOP("main", "命令队列深度，缺省 256")},
         {"control-result-queue", QT_TRANSLATE_NOOP("main", "遥控结果队列深度，缺省 256")},
         {"control-down-queue", QT_TRANSLATE_NOOP("main", "遥控下行队列深度，缺省 256")},
+        {"virtual-down-queue", QT_TRANSLATE_NOOP("main", "虚装置下行队列深度，缺省 256")},
         {"manual-queue", QT_TRANSLATE_NOOP("main", "人工操作（置数、封锁）队列深度，缺省 64")},
     };
     for (const auto &count : counts) {
@@ -240,6 +244,34 @@ bool countConfiguredPoints(const QString &iniPath, arp::rtdb::PointCounts *count
         }
         *targets[i] = count;
     }
+    // 布局 18：估算自动遥调邮箱目标数（RTCONTROL 设点类 + ARPSET）；老库或空库查不到时不阻断启动。
+    std::int64_t autoCount = 0;
+    {
+        QList<arp::DbRow> rows;
+        QString ignored;
+        if (db.queryRows(
+                QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2 IN (3, 4, 5, 6)")
+                    .arg(arp::db::SqlDialect::quote(QStringLiteral("RTCONTROL")),
+                         arp::db::SqlDialect::quote(QStringLiteral("CONTROLTYPE"))),
+                QList<arp::DbParam>(), &rows, &ignored)
+            && rows.size() == 1 && !rows.at(0).isEmpty()) {
+            qint64 n = 0;
+            if (rows.at(0).at(0).readInteger(&n) && n > 0) {
+                autoCount += n;
+            }
+        }
+        rows.clear();
+        if (db.queryRows(QStringLiteral("SELECT COUNT(*) FROM %1")
+                             .arg(arp::db::SqlDialect::quote(QStringLiteral("ARPSET"))),
+                         QList<arp::DbParam>(), &rows, &ignored)
+            && rows.size() == 1 && !rows.at(0).isEmpty()) {
+            qint64 n = 0;
+            if (rows.at(0).at(0).readInteger(&n) && n > 0) {
+                autoCount += n;
+            }
+        }
+    }
+    counts->autoSetpoints = autoCount;
     return true;
 }
 
@@ -413,11 +445,13 @@ int runHost(const HostOptions &options)
         const bool smaller = actual.analogPoints < options.capacity.analogPoints
             || actual.digitalPoints < options.capacity.digitalPoints
             || actual.powerPoints < options.capacity.powerPoints
+            || actual.autoSetpointSlots < options.capacity.autoSetpointSlots
             || actual.ycQueue < options.capacity.ycQueue
             || actual.yxQueue < options.capacity.yxQueue
             || actual.soeQueue < options.capacity.soeQueue
             || actual.ymQueue < options.capacity.ymQueue
-            || actual.commandQueue < options.capacity.commandQueue;
+            || actual.commandQueue < options.capacity.commandQueue
+            || actual.virtualDownQueue < options.capacity.virtualDownQueue;
         if (smaller) {
             std::fprintf(stderr,
                          "%s: warning: adopted existing segment capacity (%s) is smaller than "

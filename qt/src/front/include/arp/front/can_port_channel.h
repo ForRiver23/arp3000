@@ -27,11 +27,13 @@ public:
     CanPortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);
     virtual ~CanPortChannel();
 
-    bool handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) override;
-
 protected:
     bool buildSession() override;
     void destroySession() override;
+    bool supportsCommand(const ControlBinding& binding,
+                         const rtdb::CommandValue& command) const override;
+    bool isControlBusy() const override;
+    bool startScheduledCommand(const ScheduledCommand& item) override;
 
 private slots:
     void onPollTimer();

@@ -132,4 +132,17 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
     --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
   set_tests_properties(scada_calc PROPERTIES TIMEOUT 150)
+
+  # B1.4 自检：ARPSET 遥设、同号隔离、虚装置路由（kQueueVirtualDown）、调度 60s 去重、自动来源与挂牌门铃。
+  add_executable(arp_scada_setpoint_check tests/setpoint_check.cpp)
+  target_link_libraries(arp_scada_setpoint_check PRIVATE arp_scada_run arp_db arp_rtdb arp_core_runtime Qt5::Core)
+  arp_target_defaults(arp_scada_setpoint_check)
+  add_dependencies(arp_scada_setpoint_check arp_service arp_mod_scada arp_mod_rtdbmng arp_db_sqlite)
+  add_test(NAME scada_setpoint COMMAND arp_scada_setpoint_check
+    --host $<TARGET_FILE:arp_mod_rtdbmng>
+    --scada $<TARGET_FILE:arp_mod_scada>
+    --driver $<TARGET_FILE:arp_db_sqlite>
+    --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
+    --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
+  set_tests_properties(scada_setpoint PROPERTIES TIMEOUT 120)
 endif()

@@ -25,6 +25,8 @@ struct ScadaReloadReport {
     int removedAnalogs = 0;
     int removedDigitals = 0;
     int removedControls = 0;
+    int removedSetpoints = 0;
+    bool signsChanged = false;
 };
 
 // 后台线程预装的紧凑全量配置快照：不含 QObject 线程亲和，主线程拿到后一次性原子应用到 ScadaRuntime。
@@ -32,11 +34,15 @@ struct ScadaConfigSnapshot {
     QVector<RtAnalog> analogs;
     QVector<RtDigital> digitals;
     QVector<RtControl> controls;
+    QVector<ArpSet> setpoints;
+    QVector<CfgUnitModel> unitModels;
+    QVector<RtUnit> units;
     SysInfo sysInfo;
     QVector<CfgBay> bays;
     QVector<CfgEquip> equips;
     QVector<CfgSignModel> signModels;
     QVector<ActiveSign> activeSigns;
+    quint64 signFingerprint = 0;
 };
 
 // 点表与限值的装载源：经 arp_config 从数据库读出，灌入 ScadaRuntime。
@@ -46,7 +52,8 @@ public:
     // 装载用到的表（在线改了配置时，改了这些表才重装，见 arp/operate/config_watch.h）。
     static QStringList tables();
 
-    static bool load(arp::db::Database *db, ScadaRuntime *runtime, QString *error);
+    static bool load(arp::db::Database *db, ScadaRuntime *runtime, QString *error,
+                     quint64 *signFingerprintOut = nullptr);
     // 读取全量紧凑配置快照（可在后台工作线程独立连接上调用）。
     static bool loadSnapshot(arp::db::Database *db, ScadaConfigSnapshot *snapshot, QString *error);
     // 把预装好的全量快照原子应用到运行库（主线程调用）。
@@ -65,8 +72,11 @@ public:
                                  ScadaRuntime *runtime, ScadaReloadReport *report,
                                  bool *wfHintsChanged, QString *error);
     // 轻量热刷新标志牌模板与当前在线挂牌（CFGSIGNMODEL + HISSIGNDATA）：遥控受理前同步核对，消除配置轮询窗口。
-    // 读库失败时保持运行库已有挂牌缓存不变。
-    static bool reloadActiveSigns(arp::db::Database *db, ScadaRuntime *runtime, QString *error);
+    // 读库失败时保持运行库已有挂牌缓存不变；fingerprintOut 非空时返回当前挂牌快照指纹供门铃判变。
+    static bool reloadActiveSigns(arp::db::Database *db, ScadaRuntime *runtime, QString *error,
+                                  quint64 *fingerprintOut = nullptr);
+    static quint64 signFingerprint(const QVector<CfgSignModel> &models,
+                                   const QVector<ActiveSign> &signs);
 };
 
 } // namespace scada

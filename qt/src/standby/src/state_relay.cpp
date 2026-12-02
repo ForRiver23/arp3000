@@ -97,7 +97,8 @@ QByteArray encodeCommand(const rtdb::CommandValue &value, qint64 relayedMs)
            << static_cast<qint64>(value.requestId) << static_cast<qint64>(value.source)
            << static_cast<qint64>(value.sourcePort) << static_cast<qint64>(value.sourceChannel)
            << textBytes(value.sourceName, sizeof(value.sourceName))
-           << static_cast<qint64>(value.CURRENTTIMETAG) << relayedMs;
+           << static_cast<qint64>(value.CURRENTTIMETAG) << relayedMs
+           << static_cast<qint64>(value.targetKind);
     return out;
 }
 
@@ -142,10 +143,17 @@ bool decodeCommand(const QByteArray &payload, rtdb::CommandValue *out, qint64 *r
     }
     qint64 currentTimeTag = 0;
     qint64 sentMs = 0;
+    qint64 targetKind = 0;
     if (!in.atEnd()) {
         in >> currentTimeTag >> sentMs;
-        if (in.status() != QDataStream::Ok || !in.atEnd()) {
+        if (in.status() != QDataStream::Ok) {
             return false;
+        }
+        if (!in.atEnd()) {
+            in >> targetKind;
+            if (in.status() != QDataStream::Ok || !in.atEnd()) {
+                return false;
+            }
         }
     }
     out->CTRLSIGNALID = ctrlId;
@@ -162,6 +170,7 @@ bool decodeCommand(const QByteArray &payload, rtdb::CommandValue *out, qint64 *r
     out->sourcePort = sourcePort;
     out->sourceChannel = sourceChannel;
     out->CURRENTTIMETAG = currentTimeTag;
+    out->targetKind = targetKind;
     if (relayedMs != nullptr) {
         *relayedMs = sentMs;
     }
@@ -214,7 +223,8 @@ QByteArray encodeResult(const rtdb::ControlResult &value)
            << static_cast<qint64>(value.CURRENTTIMETAG) << static_cast<qint64>(value.source)
            << static_cast<qint64>(value.ticketId) << static_cast<qint64>(value.ticketItem)
            << textBytes(value.reason, sizeof(value.reason))
-           << static_cast<qint64>(value.requestId);
+           << static_cast<qint64>(value.requestId)
+           << static_cast<qint64>(value.targetKind);
     return out;
 }
 
@@ -237,9 +247,16 @@ bool decodeResult(const QByteArray &payload, rtdb::ControlResult *out)
         return false;
     }
     qint64 requestId = 0;
+    qint64 targetKind = 0;
     in >> requestId;
-    if (in.status() != QDataStream::Ok || !in.atEnd()) {
+    if (in.status() != QDataStream::Ok) {
         return false;
+    }
+    if (!in.atEnd()) {
+        in >> targetKind;
+        if (in.status() != QDataStream::Ok || !in.atEnd()) {
+            return false;
+        }
     }
     out->CTRLSIGNALID = ctrlId;
     out->controlStep = step;
@@ -249,6 +266,7 @@ bool decodeResult(const QByteArray &payload, rtdb::ControlResult *out)
     out->ticketId = ticketId;
     out->ticketItem = ticketItem;
     out->requestId = requestId;
+    out->targetKind = targetKind;
     return true;
 }
 
@@ -421,6 +439,7 @@ void StateRelay::writeLocalRefusal(const rtdb::CommandValue &command, const char
     }
     rtdb::ControlResult refused = rtdb::ControlResult::empty();
     refused.CTRLSIGNALID = command.CTRLSIGNALID;
+    refused.targetKind = command.targetKind;
     refused.controlStep = command.controlStep;
     refused.resultCode = timedOut ? 2 : 1;  // 2=Timeout, 1=Rejected
     refused.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();

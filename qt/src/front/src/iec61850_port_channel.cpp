@@ -255,8 +255,9 @@ void Iec61850PortChannel::compileBindings()
         }
     }
     for (int i = 0; i < u.controls.size(); ++i) {
-        if (!m_iecControlIndex.contains(u.controls.at(i).ctrlSignalId)) {
-            m_iecControlIndex.insert(u.controls.at(i).ctrlSignalId, i);
+        const ControlKey key = u.controls.at(i).key();
+        if (!m_iecControlIndex.contains(key)) {
+            m_iecControlIndex.insert(key, i);
         }
     }
 }
@@ -382,8 +383,7 @@ bool Iec61850PortChannel::buildSession()
 
     if (m_pending.active) {
         m_pending.active = false;
-        reportControl(m_pending.ctrlSignalId, m_pending.controlStep,
-                      arp::scada::control_result::Timeout);
+        completeActiveControl(arp::scada::control_result::Timeout);
     }
     m_controlTimer.start();
     return true;
@@ -435,9 +435,11 @@ bool Iec61850PortChannel::acceptReportTime(int appType, qint64 signalId, bool ha
     return true;
 }
 
-const Iec61850ControlBinding* Iec61850PortChannel::findIec61850Control(qint64 ctrlSignalId) const
+const Iec61850ControlBinding* Iec61850PortChannel::findIec61850Control(int targetKind,
+                                                                       qint64 ctrlSignalId) const
 {
-    const QHash<qint64, int>::const_iterator it = m_iecControlIndex.constFind(ctrlSignalId);
+    const QHash<ControlKey, int>::const_iterator it =
+        m_iecControlIndex.constFind(ControlKey(targetKind, ctrlSignalId));
     if (it == m_iecControlIndex.constEnd()) {
         return nullptr;
     }
@@ -446,19 +448,32 @@ const Iec61850ControlBinding* Iec61850PortChannel::findIec61850Control(qint64 ct
     return (idx >= 0 && idx < list.size()) ? &list.at(idx) : nullptr;
 }
 
-bool Iec61850PortChannel::handleCommand(const ControlBinding& binding,
-                                        const rtdb::CommandValue& command)
+bool Iec61850PortChannel::supportsCommand(const ControlBinding& binding,
+                                          const rtdb::CommandValue& command) const
 {
     Q_UNUSED(binding);
-    if (m_iecDriver == nullptr) {
+    Q_UNUSED(command);
+    return m_iecDriver != nullptr;
+}
+
+bool Iec61850PortChannel::isControlBusy() const
+{
+    return m_pending.active;
+}
+
+bool Iec61850PortChannel::startScheduledCommand(const ScheduledCommand& item)
+{
+    if (m_iecDriver == nullptr || m_pending.active) {
         return false;
     }
+    const ControlBinding& binding = item.binding;
+    const rtdb::CommandValue& command = item.command;
     const qint64 ctrlId = command.CTRLSIGNALID;
+    const int targetKind = static_cast<int>(command.targetKind);
     const int step = static_cast<int>(command.controlStep);
-    const Iec61850ControlBinding* cb = findIec61850Control(ctrlId);
-    if (cb == nullptr || cb->mmsVarName.isEmpty() || m_pending.active) {
-        reportControl(ctrlId, step, arp::scada::control_result::Rejected);
-        return true;
+    const Iec61850ControlBinding* cb = findIec61850Control(targetKind, ctrlId);
+    if (cb == nullptr || cb->mmsVarName.isEmpty()) {
+        return false;
     }
 
     QString varRef = cb->mmsVarName;
@@ -466,7 +481,10 @@ bool Iec61850PortChannel::handleCommand(const ControlBinding& binding,
         varRef = cb->stopMmsVarName;
     }
     int ctlValMode = 0;
-    double numVal = command.SETTINGVALUE;
+    const bool isSp = arp::scada::control_type::isSetpoint(command.CONTROLTYPE);
+    double numVal = (isSp && hasControlEngineering(binding))
+                        ? reverseControlEngineering(binding, command.SETTINGVALUE)
+                        : command.SETTINGVALUE;
     const bool boolVal = command.OPERTYPE == arp::scada::oper_type::Close;
     if (command.CONTROLTYPE == arp::scada::control_type::SetpointFloat
         || command.CONTROLTYPE == arp::scada::control_type::SetpointNormalized) {
@@ -488,12 +506,13 @@ bool Iec61850PortChannel::handleCommand(const ControlBinding& binding,
     const qint64 now = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     m_pending.active = true;
     m_pending.ctrlSignalId = ctrlId;
+    m_pending.targetKind = targetKind;
     m_pending.controlStep = step;
     m_pending.deadlineMs = now + portConfig().controlTimeoutMs;
 
     if (!m_iecDriver->requestControl(ctrlId, varRef, step, boolVal, ctlValMode, numVal, 0x03)) {
         m_pending.active = false;
-        reportControl(ctrlId, step, arp::scada::control_result::Rejected);
+        return false;
     }
     return true;
 }
@@ -505,16 +524,11 @@ void Iec61850PortChannel::onControlTimer()
         return;
     }
     m_pending.active = false;
-    reportControl(m_pending.ctrlSignalId, m_pending.controlStep,
-                  arp::scada::control_result::Timeout);
+    completeActiveControl(arp::scada::control_result::Timeout);
 }
 
 void Iec61850PortChannel::onControlEvent(const protocol::Iec61850ControlEvent& event)
 {
-    if (m_pending.active && m_pending.ctrlSignalId == event.ctrlSignalId
-        && m_pending.controlStep == event.controlStep) {
-        m_pending.active = false;
-    }
     int result = arp::scada::control_result::Rejected;
     if (event.success) {
         result = arp::scada::control_result::Success;
@@ -527,6 +541,12 @@ void Iec61850PortChannel::onControlEvent(const protocol::Iec61850ControlEvent& e
         logError(name() + QStringLiteral(" 61850 遥控 %1 拒绝：%2")
                               .arg(static_cast<qlonglong>(event.ctrlSignalId))
                               .arg(event.detail));
+    }
+    if (m_pending.active && m_pending.ctrlSignalId == event.ctrlSignalId
+        && m_pending.controlStep == event.controlStep) {
+        m_pending.active = false;
+        completeActiveControl(result);
+        return;
     }
     reportControl(event.ctrlSignalId, event.controlStep, result);
 }

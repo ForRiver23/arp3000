@@ -13,6 +13,7 @@
 #include "arp/db/database.h"
 #include "arp/operate/config_watch.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QString>
 #include <QVector>
@@ -108,6 +109,8 @@ private:
     void flushEvents(bool forceSpool = false);
     void handleCommand(const arp::rtdb::CommandValue &command);
     void handleResult(const arp::rtdb::ControlResult &result);
+    // 刷新在线挂牌缓存：forceSync=true 同步直查（开关遥控零窗口）；false 走 250ms 单调 TTL 缓存（遥设）。
+    void refreshSignsIfNeeded(bool forceSync);
     // 遥控结论写进实时库结果队列（source 为 scada，带请求编号），给人机、操作票和调度转发用只读游标读。
     void publishLog(const HtOperationLog &log, qint64 step);
     void trackSequence(qint64 localId, qint64 *current);
@@ -156,6 +159,14 @@ private:
     // 全量重装后台任务（不阻塞 20ms 主循环）。
     struct AsyncReloadState;
     std::unique_ptr<AsyncReloadState> m_asyncReload;
+    // 单调时钟：驱动挂牌 250ms TTL 缓存与调度相同遥设 60s 日志去重。
+    QElapsedTimer m_monoClock;
+    qint64 m_signCacheMs;
+    bool m_signCacheValid;
+    bool m_signFingerprintValid;
+    quint64 m_signFingerprint;
+    struct DispatchDedup;
+    std::unique_ptr<DispatchDedup> m_dispatchDedup;
 };
 
 }  // namespace scada

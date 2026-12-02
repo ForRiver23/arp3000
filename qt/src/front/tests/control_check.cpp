@@ -122,7 +122,7 @@ void writeRequest(rtdb::RtdbMng& db, qint64 ctrl, int op)
 // scada 通过状态机后的阶段：写进遥控下行队列。
 void writeCommand(rtdb::RtdbMng& db, qint64 ctrl, int op)
 {
-    rtdb::CommandValue command;
+    rtdb::CommandValue command = rtdb::CommandValue();
     command.CTRLSIGNALID = ctrl;
     command.CONTROLTYPE = arp::scada::control_type::SinglePoint;
     command.OPERTYPE = arp::scada::oper_type::Close;

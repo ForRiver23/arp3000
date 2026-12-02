@@ -22,6 +22,8 @@ const qint64 kDispatchSigTypeAnalog = 1;
 const qint64 kDispatchSigTypeDigital = 2;
 const qint64 kDispatchSigTypePower = 3;
 const qint64 kDispatchSigTypeControl = 4;
+// 遥设（ARPSET）：按 (UNITID, CHANNELID) 匹配 ARPSET (UNITID, SEQINNODE)。本程序约定，待现场确认。
+const qint64 kDispatchSigTypeSetpoint = 5;
 
 // 遥测的 CFGDIAODUSIG.SIGSUBTYPE：上送形式。0 和不认识的取值按短浮点，
 // 与有转发表之前的行为一致。

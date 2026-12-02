@@ -29,12 +29,14 @@ public:
     Iec61850PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);
     virtual ~Iec61850PortChannel();
 
-    bool handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) override;
-
 protected:
     bool buildSession() override;
     void destroySession() override;
     void onStopping() override;
+    bool supportsCommand(const ControlBinding& binding,
+                         const rtdb::CommandValue& command) const override;
+    bool isControlBusy() const override;
+    bool startScheduledCommand(const ScheduledCommand& item) override;
 
 private slots:
     void onReport(const arp::protocol::Iec61850ReportEvent& event);
@@ -99,10 +101,14 @@ private:
     struct PendingControl {
         bool active;
         qint64 ctrlSignalId;
+        int targetKind;
         int controlStep;
         qint64 deadlineMs;
 
-        PendingControl() : active(false), ctrlSignalId(0), controlStep(0), deadlineMs(0) {}
+        PendingControl()
+            : active(false), ctrlSignalId(0), targetKind(0), controlStep(0), deadlineMs(0)
+        {
+        }
     };
 
     void compileBindings();
@@ -112,7 +118,7 @@ private:
     void flushEntryIds();
     bool acceptReportTime(int appType, qint64 signalId, bool hasExplicitTime, qint64 timeMs);
     bool isDuplicateSoe(qint64 yxSignalId, int value, qint64 timeMs, qint64 nowMs);
-    const Iec61850ControlBinding* findIec61850Control(qint64 ctrlSignalId) const;
+    const Iec61850ControlBinding* findIec61850Control(int targetKind, qint64 ctrlSignalId) const;
 
     protocol::Iec61850ClientSession* m_iec61850;
     Iec61850FrontDriver* m_iecDriver;
@@ -121,7 +127,7 @@ private:
     // 按 (短数据集名 -> FCDA 索引 -> 绑定下标列表) 预建哈希索引，消除 onReport 线性全扫。
     QHash<QString, QHash<int, QVector<int> > > m_varsByDsFcda;
     QHash<QString, QHash<int, QVector<int> > > m_soesByDsFcda;
-    QHash<qint64, int> m_iecControlIndex;
+    QHash<ControlKey, int> m_iecControlIndex;
     QHash<QString, QByteArray> m_entryIds;
     bool m_entryIdsDirty;
     QTimer m_entryIdSaveTimer;

@@ -38,6 +38,12 @@
 //   17 遥控命令时效保护（段头仍为 256 字节）：
 //      - CommandValue 末尾增加 CURRENTTIMETAG（Unix 纪元毫秒），每条从 296 字节变为 304 字节，
 //        供 scada 与主备转发链路拦截超期滞后与重放命令。
+//   18 自动控制与遥设（AGVC/EMS/ARPSET）高速通道（段头从 256 字节扩为 320 字节）：
+//      - 第 1 缓存行末尾复用 reservedMeta[4] 存 autoSetpointCapacity/Offset 与 virtualDownCapacity/Offset；
+//      - 新增第 4 缓存行存 autoSetpointCount、autoSetpointSeq（邮箱写门铃）、signGeneration（挂牌变更门铃）与 controlBeatMs；
+//      - AnalogSlot 末尾增 rawFieldValue 与 rawFieldMonoMs（56 → 72 字节），消除 SENSITY 死区回滚对闭环采样的污染；
+//      - CommandValue（304 → 312 字节）与 ControlResult（128 → 136 字节）末尾增加 targetKind（0 RTCONTROL / 1 ARPSET）；
+//      - 新增第 10 条 FIFO 队列 kQueueVirtualDown 与 128 字节双缓存行 AutoSetpointSlot 邮箱槽表。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -55,7 +61,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 17u;
+const std::uint32_t kVersion = 18u;
 // 缓存行长度。x86-64 与常见 ARM64 都是 64 字节。
 const std::uint32_t kCacheLine = 64u;
 // roleMeta 高位：1 表示本实时库运行在双机冗余模式下，段头角色未定或租约过期一律按备机处理（fail-safe）。
@@ -97,7 +103,11 @@ struct ShmHeader {
     // 版本 8：人工操作队列。人机写入置数、取消置数、封锁、解除封锁，scada 消费。
     std::uint32_t manualCapacity;
     std::uint32_t manualOffset;
-    std::uint32_t reservedMeta[4];
+    // 版本 18：自动遥调邮箱槽表与虚装置下行队列。
+    std::uint32_t autoSetpointCapacity;
+    std::uint32_t autoSetpointOffset;
+    std::uint32_t virtualDownCapacity;
+    std::uint32_t virtualDownOffset;
 
     // 第 2 缓存行：锁字与心跳，每次加锁、解锁都写，单独占一行。
     // 锁字：0 表示空闲，否则是持锁进程的进程号。用 CAS 抢占，跨进程有效。
@@ -138,6 +148,14 @@ struct ShmHeader {
     QBasicAtomicInteger<quint32> roleMeta;
     // 版本 16：队列满导致未入队但断面已更新时的溢出代次，scada 发现变化后按断面补对账。
     QBasicAtomicInteger<quint32> overflowGen;
+
+    // 第 4 缓存行（版本 18）：自动遥调邮箱已用槽数、邮箱写门铃、挂牌变更门铃与控制引擎心跳。
+    QBasicAtomicInteger<quint32> autoSetpointCount;
+    QBasicAtomicInteger<quint32> autoSetpointSeq;
+    QBasicAtomicInteger<quint32> signGeneration;
+    std::uint32_t reservedState2Pad;
+    QBasicAtomicInteger<qint64> controlBeatMs;
+    std::uint32_t reservedState2[10];
 };
 
 // 队列头。pushed 是累计入队条数，只增不减：第 p 条记录（从 0 计）存在 p % capacity 槽里。
@@ -171,6 +189,35 @@ struct AnalogSlot {
     QBasicAtomicInteger<qint64> CURRENTTIMETAG;
     // 越限状态（RTANALOG.BREAKLIMIT）。scada 判越限时写。
     QBasicAtomicInteger<qint64> BREAKLIMIT;
+    // 版本 18：前置原始无死区工程值（IEEE-754 位模式）与采集单调时钟（毫秒）。
+    // 仅前置现场写入更新，scada 回写断面（updateYcImage）绝不覆写。
+    QBasicAtomicInteger<qint64> rawFieldValue;
+    QBasicAtomicInteger<qint64> rawFieldMonoMs;
+};
+
+// 自动遥调邮箱槽（版本 18，128 字节 = 2 个独立 64B 缓存行，消除控制进程写请求与前置写回执间的伪共享）。
+struct AutoSetpointSlot {
+    // 缓存行 0：请求半区（控制引擎持段锁写，前置无锁序号锁读）。
+    QBasicAtomicInteger<quint32> occupied;
+    QBasicAtomicInteger<quint32> reqSeqLock;
+    std::int64_t targetKind;
+    std::int64_t targetId;
+    QBasicAtomicInteger<qint64> valueBits;
+    QBasicAtomicInteger<quint64> reqSeq;
+    QBasicAtomicInteger<qint64> validUntilMonoMs;
+    QBasicAtomicInteger<quint32> issuerEpoch;
+    QBasicAtomicInteger<qint32> controlType;
+    QBasicAtomicInteger<qint32> objectId;
+    QBasicAtomicInteger<quint32> priorityAndFlags;
+
+    // 缓存行 1：响应半区（前置持段锁写，控制引擎无锁序号锁读）。
+    QBasicAtomicInteger<quint32> ackSeqLock;
+    QBasicAtomicInteger<quint32> state;
+    QBasicAtomicInteger<quint64> ackReqSeq;
+    QBasicAtomicInteger<qint64> resultCode;
+    QBasicAtomicInteger<qint64> lastSentValueBits;
+    QBasicAtomicInteger<qint64> ackMonoMs;
+    std::uint64_t reservedAck[3];
 };
 
 struct DigitalSlot {
@@ -202,20 +249,28 @@ static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
 static_assert(std::is_standard_layout<AnalogSlot>::value, "AnalogSlot layout");
 static_assert(std::is_standard_layout<DigitalSlot>::value, "DigitalSlot layout");
 static_assert(std::is_standard_layout<PowerSlot>::value, "PowerSlot layout");
-static_assert(sizeof(ShmHeader) == 256, "ShmHeader size is part of the layout");
+static_assert(std::is_standard_layout<AutoSetpointSlot>::value, "AutoSetpointSlot layout");
+static_assert(sizeof(ShmHeader) == 320, "ShmHeader size is part of the layout");
 static_assert(offsetof(ShmHeader, lockOwner) == 2 * kCacheLine, "lock words start a cache line");
 static_assert(offsetof(ShmHeader, analogCount) == 3 * kCacheLine, "state words start a cache line");
+static_assert(offsetof(ShmHeader, autoSetpointCount) == 4 * kCacheLine,
+              "auto control state words start cache line 4");
 static_assert(offsetof(ShmHeader, configVersion) % 8 == 0, "64-bit atomics are 8-byte aligned");
 static_assert(offsetof(ShmHeader, lockOwnerStartTime) % 8 == 0, "lockOwnerStartTime is 8-byte aligned");
 static_assert(offsetof(ShmHeader, roleLeaseMs) % 8 == 0, "roleLeaseMs is 8-byte aligned");
+static_assert(offsetof(ShmHeader, controlBeatMs) % 8 == 0, "controlBeatMs is 8-byte aligned");
 static_assert(sizeof(QBasicAtomicInt) == 4, "QBasicAtomicInt is one 32-bit word");
 static_assert(sizeof(QBasicAtomicInteger<quint32>) == 4, "32-bit unsigned atomic is 4 bytes");
 static_assert(sizeof(QBasicAtomicInteger<qint64>) == 8, "64-bit atomic is one 64-bit word");
+static_assert(sizeof(QBasicAtomicInteger<quint64>) == 8, "64-bit unsigned atomic is one 64-bit word");
 static_assert(sizeof(double) == sizeof(qint64), "double fits in 64-bit atomic");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
-static_assert(sizeof(AnalogSlot) == 56, "AnalogSlot size is part of the layout");
+static_assert(sizeof(AnalogSlot) == 72, "AnalogSlot size is part of the layout");
 static_assert(sizeof(DigitalSlot) == 56, "DigitalSlot size is part of the layout");
 static_assert(sizeof(PowerSlot) == 48, "PowerSlot size is part of the layout");
+static_assert(sizeof(AutoSetpointSlot) == 128, "AutoSetpointSlot size is 2 cache lines");
+static_assert(offsetof(AutoSetpointSlot, ackSeqLock) == kCacheLine,
+              "AutoSetpointSlot response half starts on cache line 1");
 
 } // namespace shm
 } // namespace rtdb

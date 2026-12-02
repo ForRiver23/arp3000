@@ -146,6 +146,60 @@ RtControl toControl(const config::ConfigRow<arp::RTCONTROL> &source)
     return out;
 }
 
+ArpSet toSetpoint(const config::ConfigRow<arp::ARPSET> &source)
+{
+    const arp::ARPSET &m = source.row;
+    ArpSet out;
+    out.YSSIGNALID = m.YSSIGNALID;
+    out.YSSIGNALNAME = m.YSSIGNALNAME;
+    out.SITEID = m.SITEID;
+    out.BAYID = m.BAYID;
+    out.EQUIPID = m.EQUIPID;
+    out.CHANNELTYPE = m.CHANNELTYPE;
+    out.NODEALIAID = m.NODEALIAID;
+    out.UNITLOGICID = m.UNITLOGICID;
+    out.UNITID = m.UNITID;
+    out.UNITMODELID = m.UNITMODELID;
+    out.CPUADR = m.CPUADR;
+    out.MMSVARNAME = m.MMSVARNAME;
+    out.SEQINNODE = m.SEQINNODE;
+    out.POINTID = m.POINTID;
+    out.SHORTADDR61850 = m.SHORTADDR61850;
+    out.NEEDCHECKVALUE = m.NEEDCHECKVALUE;
+    return out;
+}
+
+CfgUnitModel toUnitModel(const config::ConfigRow<arp::CFGUNITMODEL> &source)
+{
+    CfgUnitModel out;
+    out.UNITMODELID = source.row.UNITMODELID;
+    out.VIRTUALFLAG = source.isNull(QStringLiteral("VIRTUALFLAG")) ? 0 : source.row.VIRTUALFLAG;
+    return out;
+}
+
+RtUnit toUnit(const config::ConfigRow<arp::RTUNITINFO> &source)
+{
+    RtUnit out;
+    out.UNITID = source.row.UNITID;
+    out.UNITMODELID = source.row.UNITMODELID;
+    return out;
+}
+
+void hashMix64(quint64 *h, quint64 v)
+{
+    *h ^= v;
+    *h *= 1099511628211ULL;
+}
+
+void hashMixString(quint64 *h, const QString &text)
+{
+    const QByteArray bytes = text.toUtf8();
+    hashMix64(h, static_cast<quint64>(bytes.size()));
+    for (int i = 0; i < bytes.size(); ++i) {
+        hashMix64(h, static_cast<unsigned char>(bytes.at(i)));
+    }
+}
+
 // 系统参数：取是否有五防 ISWFEXIST、五防闭锁 WFLOCK、远方/就地闭锁 REMOTELOCALLOCK 与位置信号
 // REMOTELOCALYXID（第一行，空值按 0：没有、退出、没配），其余列仍用运行库的缺省值
 // （OPERTIMEOUT 15 秒、操作人与监护人按人机已核对）。
@@ -241,16 +295,43 @@ bool loadSignData(arp::db::Database *db, QVector<CfgSignModel> *modelsOut,
 
 QStringList ScadaConfigSource::tables()
 {
-    // 五防规则给拒绝记录取提示文字；CFGBAY/CFGEQUIP/CFGSIGNMODEL/HISSIGNDATA 用于挂牌硬闭锁与间隔五防闭锁。
+    // 五防规则给拒绝记录取提示文字；CFGBAY/CFGEQUIP/CFGSIGNMODEL/HISSIGNDATA 用于挂牌硬闭锁与间隔五防闭锁；
+    // ARPSET/CFGUNITMODEL/RTUNITINFO 用于遥设与虚装置（VIRTUALFLAG）识别。
     return QStringList() << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
-                         << QStringLiteral("RTCONTROL") << QStringLiteral("SYSINFOTABLE")
+                         << QStringLiteral("RTCONTROL") << QStringLiteral("ARPSET")
+                         << QStringLiteral("CFGUNITMODEL") << QStringLiteral("RTUNITINFO")
+                         << QStringLiteral("SYSINFOTABLE")
                          << QStringLiteral("CFGBAY") << QStringLiteral("CFGEQUIP")
                          << QStringLiteral("CFGSIGNMODEL") << QStringLiteral("HISSIGNDATA")
                          << QStringLiteral("CFGWFRULE") << QStringLiteral("CFGWFRULEWARNINGTYPE");
 }
 
+quint64 ScadaConfigSource::signFingerprint(const QVector<CfgSignModel> &models,
+                                           const QVector<ActiveSign> &signs)
+{
+    quint64 h = 14695981039346656037ULL;
+    hashMix64(&h, static_cast<quint64>(models.size()));
+    for (int i = 0; i < models.size(); ++i) {
+        const CfgSignModel &m = models.at(i);
+        hashMix64(&h, static_cast<quint64>(m.SIGNID));
+        hashMix64(&h, static_cast<quint64>(m.BANOBJECT));
+        hashMix64(&h, static_cast<quint64>(m.BANTYPE));
+        hashMixString(&h, m.SIGNNAME);
+    }
+    hashMix64(&h, static_cast<quint64>(signs.size()));
+    for (int i = 0; i < signs.size(); ++i) {
+        const ActiveSign &s = signs.at(i);
+        hashMix64(&h, static_cast<quint64>(s.ID));
+        hashMix64(&h, static_cast<quint64>(s.MODELID));
+        hashMix64(&h, static_cast<quint64>(s.EQUIPID));
+        hashMix64(&h, static_cast<quint64>(s.SIGNONLINE));
+        hashMixString(&h, s.CREATEPERSON);
+    }
+    return h;
+}
+
 bool ScadaConfigSource::reloadActiveSigns(arp::db::Database *db, ScadaRuntime *runtime,
-                                          QString *error)
+                                          QString *error, quint64 *fingerprintOut)
 {
     if (db == nullptr || runtime == nullptr) {
         if (error != nullptr) {
@@ -265,10 +346,14 @@ bool ScadaConfigSource::reloadActiveSigns(arp::db::Database *db, ScadaRuntime *r
     }
     runtime->setSignModels(models);
     runtime->setActiveSigns(signs);
+    if (fingerprintOut != nullptr) {
+        *fingerprintOut = signFingerprint(models, signs);
+    }
     return true;
 }
 
-bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QString *error)
+bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QString *error,
+                             quint64 *signFingerprintOut)
 {
     if (db == nullptr || runtime == nullptr) {
         if (error != nullptr) {
@@ -307,6 +392,39 @@ bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QStri
         }
     }
     {
+        QList<config::ConfigRow<arp::ARPSET>> rows;
+        if (!loader.loadSetpoints(*db, &rows, error)) {
+            return false;
+        }
+        for (int i = 0; i < rows.size(); ++i) {
+            runtime->setSetpoint(toSetpoint(rows.at(i)));
+        }
+    }
+    {
+        QList<config::ConfigRow<arp::CFGUNITMODEL>> rows;
+        if (!loader.loadUnitModels(*db, &rows, error)) {
+            return false;
+        }
+        QVector<CfgUnitModel> models;
+        models.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            models.append(toUnitModel(rows.at(i)));
+        }
+        runtime->setUnitModels(models);
+    }
+    {
+        QList<config::ConfigRow<arp::RTUNITINFO>> rows;
+        if (!loader.loadUnits(*db, &rows, error)) {
+            return false;
+        }
+        QVector<RtUnit> units;
+        units.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            units.append(toUnit(rows.at(i)));
+        }
+        runtime->setUnits(units);
+    }
+    {
         QList<config::ConfigRow<arp::SYSINFOTABLE>> rows;
         if (!loader.loadSysInfo(*db, &rows, error)) {
             return false;
@@ -337,7 +455,7 @@ bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QStri
         }
         runtime->setEquips(equips);
     }
-    if (!reloadActiveSigns(db, runtime, error)) {
+    if (!reloadActiveSigns(db, runtime, error, signFingerprintOut)) {
         return false;
     }
     return true;
@@ -385,6 +503,36 @@ bool ScadaConfigSource::loadSnapshot(arp::db::Database *db, ScadaConfigSnapshot 
         }
     }
     {
+        QList<config::ConfigRow<arp::ARPSET>> rows;
+        if (!loader.loadSetpoints(*db, &rows, error)) {
+            return false;
+        }
+        out.setpoints.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            out.setpoints.append(toSetpoint(rows.at(i)));
+        }
+    }
+    {
+        QList<config::ConfigRow<arp::CFGUNITMODEL>> rows;
+        if (!loader.loadUnitModels(*db, &rows, error)) {
+            return false;
+        }
+        out.unitModels.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            out.unitModels.append(toUnitModel(rows.at(i)));
+        }
+    }
+    {
+        QList<config::ConfigRow<arp::RTUNITINFO>> rows;
+        if (!loader.loadUnits(*db, &rows, error)) {
+            return false;
+        }
+        out.units.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            out.units.append(toUnit(rows.at(i)));
+        }
+    }
+    {
         QList<config::ConfigRow<arp::SYSINFOTABLE>> rows;
         if (!loader.loadSysInfo(*db, &rows, error)) {
             return false;
@@ -414,6 +562,7 @@ bool ScadaConfigSource::loadSnapshot(arp::db::Database *db, ScadaConfigSnapshot 
     if (!loadSignData(db, &out.signModels, &out.activeSigns, error)) {
         return false;
     }
+    out.signFingerprint = signFingerprint(out.signModels, out.activeSigns);
     *snapshot = out;
     return true;
 }
@@ -452,6 +601,13 @@ void ScadaConfigSource::applySnapshot(const ScadaConfigSnapshot &snapshot, Scada
         runtime->reconfigureControl(row);
         controls.insert(row.CTRLSIGNALID);
     }
+    QSet<qint64> setpoints;
+    setpoints.reserve(snapshot.setpoints.size());
+    for (int i = 0; i < snapshot.setpoints.size(); ++i) {
+        const ArpSet &row = snapshot.setpoints.at(i);
+        runtime->reconfigureSetpoint(row);
+        setpoints.insert(row.YSSIGNALID);
+    }
     for (const qint64 id : runtime->analogIds()) {
         if (!analogs.contains(id)) {
             runtime->removeAnalog(id);
@@ -470,11 +626,20 @@ void ScadaConfigSource::applySnapshot(const ScadaConfigSnapshot &snapshot, Scada
             report->removedControls += 1;
         }
     }
+    for (const qint64 id : runtime->setpointIds()) {
+        if (!setpoints.contains(id)) {
+            runtime->removeSetpoint(id);
+            report->removedSetpoints += 1;
+        }
+    }
+    runtime->setUnitModels(snapshot.unitModels);
+    runtime->setUnits(snapshot.units);
     runtime->setSysInfo(snapshot.sysInfo);
     runtime->setBays(snapshot.bays);
     runtime->setEquips(snapshot.equips);
     runtime->setSignModels(snapshot.signModels);
     runtime->setActiveSigns(snapshot.activeSigns);
+    report->signsChanged = true;
 }
 
 bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
@@ -505,6 +670,11 @@ bool ScadaConfigSource::canApplyIncremental(const QVector<operate::ConfigChangeR
         if (rec.recordId <= 0 || !known.contains(rec.tableName)) {
             return false;
         }
+        // 装置模板与装置列表变更走后台全量重装，确保虚装置映射完全一致。
+        if (rec.tableName == QLatin1String("CFGUNITMODEL")
+            || rec.tableName == QLatin1String("RTUNITINFO")) {
+            return false;
+        }
     }
     return true;
 }
@@ -527,6 +697,7 @@ bool ScadaConfigSource::applyIncremental(arp::db::Database *db,
     QVector<qint64> analogIds;
     QVector<qint64> digitalIds;
     QVector<qint64> controlIds;
+    QVector<qint64> setpointIds;
     QVector<qint64> bayIds;
     QVector<qint64> equipIds;
     bool reloadSysInfo = false;
@@ -541,6 +712,8 @@ bool ScadaConfigSource::applyIncremental(arp::db::Database *db,
             digitalIds.append(rec.recordId);
         } else if (rec.tableName == QLatin1String("RTCONTROL")) {
             controlIds.append(rec.recordId);
+        } else if (rec.tableName == QLatin1String("ARPSET")) {
+            setpointIds.append(rec.recordId);
         } else if (rec.tableName == QLatin1String("CFGBAY")) {
             bayIds.append(rec.recordId);
         } else if (rec.tableName == QLatin1String("CFGEQUIP")) {
@@ -589,6 +762,17 @@ bool ScadaConfigSource::applyIncremental(arp::db::Database *db,
         controlRows.reserve(rows.size());
         for (int i = 0; i < rows.size(); ++i) {
             controlRows.append(toControl(rows.at(i)));
+        }
+    }
+    QVector<ArpSet> setpointRows;
+    if (!setpointIds.isEmpty()) {
+        QList<config::ConfigRow<arp::ARPSET>> rows;
+        if (!loader.loadSetpointsByIds(*db, setpointIds, &rows, error)) {
+            return false;
+        }
+        setpointRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            setpointRows.append(toSetpoint(rows.at(i)));
         }
     }
     QVector<CfgBay> bayRows;
@@ -687,6 +871,23 @@ bool ScadaConfigSource::applyIncremental(arp::db::Database *db,
             visited.insert(id);
         }
     }
+    if (!setpointIds.isEmpty()) {
+        QSet<qint64> found;
+        for (int i = 0; i < setpointRows.size(); ++i) {
+            const ArpSet &row = setpointRows.at(i);
+            runtime->reconfigureSetpoint(row);
+            found.insert(row.YSSIGNALID);
+        }
+        QSet<qint64> visited;
+        for (int i = 0; i < setpointIds.size(); ++i) {
+            const qint64 id = setpointIds.at(i);
+            if (!found.contains(id) && !visited.contains(id) && runtime->hasSetpoint(id)) {
+                runtime->removeSetpoint(id);
+                report->removedSetpoints += 1;
+            }
+            visited.insert(id);
+        }
+    }
     if (!bayIds.isEmpty()) {
         QSet<qint64> found;
         for (int i = 0; i < bayRows.size(); ++i) {
@@ -717,6 +918,7 @@ bool ScadaConfigSource::applyIncremental(arp::db::Database *db,
     if (reloadSigns) {
         runtime->setSignModels(signModels);
         runtime->setActiveSigns(activeSigns);
+        report->signsChanged = true;
     }
     if (wfHintsChanged != nullptr) {
         *wfHintsChanged = reloadWfHints;

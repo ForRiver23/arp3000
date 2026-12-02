@@ -22,6 +22,10 @@ void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* con
 void bindModbusUnitModel(qint64 unitId, int slaveAddress, const protocol::ModbusUnitModel& model,
                          PortConfig* config);
 
+// 端口级控制调度与 ARPSET 默认参数键（CTRLBURST、POLLGUARDMS、MANUALHOLDMS、CTRLQUEUE、
+// SETPOINTTYPE、SETPOINTSBO）：先端口 RESINFO 后本机 front.ini，后覆盖前。
+void applyControlSchedulerKeys(const QHash<QString, QString>& keys, PortConfig* config);
+
 // IEC 61850 扩展键（ARCBNO、BRCBNO、ENTRYIDDIR、KEEPALIVEMS、REQUESTTIMEOUTMS、RCBSILENTMS）：
 // 先模板/装置/端口 RESINFO 后本机 front.ini，后覆盖前。
 void applyIec61850Keys(const QHash<QString, QString>& keys, Iec61850UnitConfig* config);

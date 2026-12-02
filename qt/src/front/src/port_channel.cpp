@@ -107,6 +107,10 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
       m_pointIndex(),
       m_addrPointIndex(),
       m_controlIndex(),
+      m_scheduler(),
+      m_hasActiveControl(false),
+      m_activeControl(),
+      m_pumpScheduled(false),
       m_statusYxIds(),
       m_lastStatusYx(),
       m_invalidDevices(),
@@ -120,6 +124,12 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
       m_hotGraceExtended(false),
       m_hotGraceTimer(new QTimer(this))
 {
+    ControlSchedulerConfig schedCfg;
+    schedCfg.ctrlBurst = m_config.ctrlBurst;
+    schedCfg.pollGuardMs = m_config.pollGuardMs;
+    schedCfg.manualHoldMs = m_config.manualHoldMs;
+    schedCfg.ctrlQueueLimit = m_config.ctrlQueueLimit;
+    m_scheduler.setConfig(schedCfg);
     m_hotGraceTimer->setSingleShot(true);
     m_hotGraceTimer->setInterval(kHotStandbyGraceMs);
     connect(m_hotGraceTimer, SIGNAL(timeout()), this, SLOT(onHotGraceTimeout()));
@@ -137,7 +147,7 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
         }
     }
     for (int i = m_config.controls.size() - 1; i >= 0; --i) {
-        m_controlIndex.insert(m_config.controls.at(i).ctrlSignalId, i);
+        m_controlIndex.insert(m_config.controls.at(i).key(), i);
     }
     collectStatusYxIds(m_config.binding);
     for (int i = 0; i < m_config.extraBindings.size(); ++i) {
@@ -232,6 +242,7 @@ void PortChannel::stop(bool invalidateOnStop)
     m_running = false;
     m_rebuildPending = false;
     m_hotGraceTimer->stop();
+    clearQueuedControls(invalidateOnStop ? rtdb::AutoFailed : rtdb::AutoStaleEpoch);
     if (m_driver != nullptr) {
         // 主动停机（含主机降备待命）前先断开驱动信号，避免底层关套接字同步触发 transportDisconnected 把断面错刷成 IV。
         disconnect(m_driver, nullptr, this, nullptr);
@@ -281,25 +292,241 @@ bool PortChannel::handleLinkTimeout()
 
 void PortChannel::onStopping() {}
 
-bool PortChannel::handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) {
+bool PortChannel::supportsCommand(const ControlBinding& binding,
+                                  const rtdb::CommandValue& command) const
+{
     Q_UNUSED(binding);
     Q_UNUSED(command);
     return false;
 }
 
-const ControlBinding* PortChannel::findControl(qint64 ctrlSignalId) const {
-    const QHash<qint64, int>::const_iterator found = m_controlIndex.constFind(ctrlSignalId);
+bool PortChannel::isControlBusy() const
+{
+    return false;
+}
+
+bool PortChannel::startScheduledCommand(const ScheduledCommand& item)
+{
+    Q_UNUSED(item);
+    return false;
+}
+
+bool PortChannel::isPollDueForScheduler() const
+{
+    return false;
+}
+
+void PortChannel::runScheduledPoll() {}
+
+quint32 PortChannel::activeRoleEpoch() const
+{
+    if (m_sink == nullptr || m_sink->db() == nullptr) {
+        return 0u;
+    }
+    return static_cast<quint32>(m_sink->db()->roleEpoch());
+}
+
+void PortChannel::writeAutoAck(const AutoAckNotice& notice)
+{
+    if (notice.mailboxSlot < 0 || m_sink == nullptr || m_sink->db() == nullptr) {
+        return;
+    }
+    m_sink->db()->ackAutoSetpointAt(notice.mailboxSlot, notice.response);
+}
+
+bool PortChannel::handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command)
+{
+    if (!supportsCommand(binding, command)) {
+        return false;
+    }
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    AutoAckNotice evicted;
+    bool hasEvicted = false;
+    if (!m_scheduler.enqueueManual(binding, command, nowMono, &evicted, &hasEvicted)) {
+        reportControl(static_cast<int>(command.targetKind), command.CTRLSIGNALID,
+                      static_cast<int>(command.controlStep), arp::scada::control_result::Rejected);
+        return true;
+    }
+    if (hasEvicted) {
+        writeAutoAck(evicted);
+    }
+    pumpControlScheduler();
+    return true;
+}
+
+bool PortChannel::offerAutoSetpoint(int mailboxSlot,
+                                    const ControlBinding& binding,
+                                    const rtdb::AutoSetpointRequest& req,
+                                    quint32 activeEpoch)
+{
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    AutoAckNotice immediate;
+    bool hasImmediate = false;
+    const bool accepted =
+        m_scheduler.offerAuto(mailboxSlot, binding, req, activeEpoch, nowMono, &immediate,
+                              &hasImmediate);
+    if (hasImmediate) {
+        writeAutoAck(immediate);
+    }
+    if (accepted) {
+        pumpControlScheduler();
+    }
+    return accepted;
+}
+
+const ControlBinding* PortChannel::findControl(qint64 ctrlSignalId) const
+{
+    return findControl(rtdb::SetpointTargetControl, ctrlSignalId);
+}
+
+const ControlBinding* PortChannel::findControl(int targetKind, qint64 id) const
+{
+    const QHash<ControlKey, int>::const_iterator found =
+        m_controlIndex.constFind(ControlKey(targetKind, id));
     if (found == m_controlIndex.constEnd()) {
         return nullptr;
     }
     return &m_config.controls.at(found.value());
 }
 
-void PortChannel::reportControl(qint64 ctrlSignalId, int controlStep, int result) {
+const ControlScheduler& PortChannel::controlScheduler() const
+{
+    return m_scheduler;
+}
+
+ControlScheduler& PortChannel::scheduler()
+{
+    return m_scheduler;
+}
+
+bool PortChannel::hasActiveScheduledControl() const
+{
+    return m_hasActiveControl;
+}
+
+const ScheduledCommand& PortChannel::activeScheduledControl() const
+{
+    return m_activeControl;
+}
+
+void PortChannel::reportControl(qint64 ctrlSignalId, int controlStep, int result)
+{
+    reportControl(rtdb::SetpointTargetControl, ctrlSignalId, controlStep, result);
+}
+
+void PortChannel::reportControl(int targetKind, qint64 ctrlSignalId, int controlStep, int result)
+{
     emit controlFinished(ctrlSignalId, controlStep, result);
     if (m_sink != nullptr) {
         m_sink->writeControlResult(ctrlSignalId, controlStep, result,
-                                   QDateTime::currentMSecsSinceEpoch());
+                                   QDateTime::currentMSecsSinceEpoch(), targetKind);
+    }
+}
+
+void PortChannel::completeActiveControl(int result)
+{
+    if (!m_hasActiveControl) {
+        return;
+    }
+    ScheduledCommand done = m_activeControl;
+    const ControlKey key(static_cast<int>(done.command.targetKind), done.command.CTRLSIGNALID);
+    m_scheduler.unlockRegisterRange(key);
+
+    if (done.isAuto && done.binding.setpointSbo
+        && done.command.controlStep == arp::scada::control_phase::Selected
+        && result == arp::scada::control_result::Success) {
+        // SBO 自动遥调选择成功后立即转入执行阶段，完成闭环后统一回写邮箱。
+        m_activeControl.command.controlStep = arp::scada::control_phase::Executing;
+        if (startScheduledCommand(m_activeControl)) {
+            return;
+        }
+        result = arp::scada::control_result::Rejected;
+    }
+
+    m_hasActiveControl = false;
+    m_activeControl = ScheduledCommand();
+
+    if (!done.isAuto) {
+        reportControl(static_cast<int>(done.command.targetKind), done.command.CTRLSIGNALID,
+                      static_cast<int>(done.command.controlStep), result);
+    } else {
+        const bool ok = (result == arp::scada::control_result::Success);
+        m_scheduler.recordAutoSentResult(key, done.command.SETTINGVALUE, ok);
+        AutoAckNotice notice;
+        notice.mailboxSlot = done.mailboxSlot;
+        notice.response.ackReqSeq = done.autoReqSeq;
+        notice.response.state = ok ? rtdb::AutoDone
+                                   : (result == arp::scada::control_result::Timeout
+                                          ? rtdb::AutoExpired
+                                          : rtdb::AutoFailed);
+        notice.response.resultCode = result;
+        notice.response.lastSentValue = m_scheduler.lastSentAutoValue(key);
+        notice.response.ackMonoMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+        writeAutoAck(notice);
+    }
+    scheduleControlPump();
+}
+
+void PortChannel::clearQueuedControls(int autoClearState)
+{
+    QVector<rtdb::CommandValue> droppedManual;
+    QVector<AutoAckNotice> droppedAuto;
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    m_scheduler.clearQueued(autoClearState, nowMono, &droppedManual, &droppedAuto);
+    for (int i = 0; i < droppedManual.size(); ++i) {
+        const rtdb::CommandValue& cmd = droppedManual.at(i);
+        reportControl(static_cast<int>(cmd.targetKind), cmd.CTRLSIGNALID,
+                      static_cast<int>(cmd.controlStep), arp::scada::control_result::Rejected);
+    }
+    for (int i = 0; i < droppedAuto.size(); ++i) {
+        writeAutoAck(droppedAuto.at(i));
+    }
+}
+
+void PortChannel::notePollForScheduler()
+{
+    m_scheduler.notePollExecuted(static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()));
+}
+
+void PortChannel::scheduleControlPump()
+{
+    if (m_pumpScheduled || m_scheduler.totalQueuedCount() == 0) {
+        return;
+    }
+    m_pumpScheduled = true;
+    QTimer::singleShot(0, this, SLOT(pumpControlScheduler()));
+}
+
+void PortChannel::pumpControlScheduler()
+{
+    m_pumpScheduled = false;
+    while (m_running && !m_hasActiveControl && !isControlBusy()
+           && m_scheduler.totalQueuedCount() > 0) {
+        const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+        if (m_scheduler.shouldYieldToPoll(isPollDueForScheduler(), nowMono)) {
+            runScheduledPoll();
+            return;
+        }
+        ScheduledCommand next;
+        QVector<AutoAckNotice> expiredAcks;
+        const bool got = m_scheduler.takeNext(nowMono, activeRoleEpoch(), &next, &expiredAcks);
+        for (int i = 0; i < expiredAcks.size(); ++i) {
+            writeAutoAck(expiredAcks.at(i));
+        }
+        if (!got) {
+            return;
+        }
+        m_hasActiveControl = true;
+        m_activeControl = next;
+        if (!startScheduledCommand(next)) {
+            completeActiveControl(arp::scada::control_result::Rejected);
+            continue;
+        }
+        // 若 startScheduledCommand 内部已同步调用 completeActiveControl，循环继续处理下一条；
+        // 否则命令已在途，退出等待对端回执。
+        if (m_hasActiveControl) {
+            return;
+        }
     }
 }
 
@@ -479,6 +706,7 @@ void PortChannel::rebuildSession()
     }
     delete m_driver;
     m_driver = nullptr;
+    clearQueuedControls(rtdb::AutoFailed);
     destroySession();
     ++m_rebuilds;
     if (!buildSession()) {
@@ -1375,7 +1603,8 @@ bool PortChannel::prepareModbusControl(const ControlBinding& binding,
                            || ctype == arp::scada::control_type::RegulatingStep);
 
     if (binding.modbusKind == ModbusControlKind::Legacy) {
-        if (ctype != arp::scada::control_type::ModbusCoil
+        const bool isArpSetReg = (binding.targetKind == rtdb::SetpointTargetArpSet) && isRegCmd;
+        if (!isArpSetReg && ctype != arp::scada::control_type::ModbusCoil
             && ctype != arp::scada::control_type::ModbusRegister) {
             return false;
         }
@@ -1396,6 +1625,7 @@ bool PortChannel::prepareModbusControl(const ControlBinding& binding,
     const qint64 ctrlSignalId = command.CTRLSIGNALID;
     const int controlStep = static_cast<int>(command.controlStep);
     outPlan->ctrlSignalId = ctrlSignalId;
+    outPlan->targetKind = static_cast<int>(command.targetKind);
     outPlan->controlStep = controlStep;
     if (controlStep != arp::scada::control_phase::Executing
         && controlStep != arp::scada::control_phase::Idle) {
@@ -1419,7 +1649,9 @@ bool PortChannel::prepareModbusControl(const ControlBinding& binding,
                 protocol::ModbusRtuSession::controlPoint(targetPointId, 0, ctrlSignalId),
                 protocol::ModbusWriteSingleCoil, slave, coils, allowExtendedUnitId, &req);
         } else {
-            const double value = command.SETTINGVALUE;
+            const double value = hasControlEngineering(binding)
+                                     ? reverseControlEngineering(binding, command.SETTINGVALUE)
+                                     : command.SETTINGVALUE;
             if (!std::isfinite(value) || value < -32768.0 || value > 65535.0) {
                 return true;
             }
@@ -1496,6 +1728,7 @@ bool PortChannel::prepareModbusControl(const ControlBinding& binding,
             outPlan->rmwWriteFunction =
                 regCount > 1 ? 16 : binding.ykbRule.functionCode;
             outPlan->rmwTargetAddr = targetAddr;
+            outPlan->rmwRegCount = regCount;
             outPlan->rmwBitOffset = binding.ykbRule.bitOffset;
             outPlan->rmwBitWidth = binding.ykbRule.bitWidth;
             outPlan->rmwFieldValue = fieldValue;
@@ -1547,6 +1780,7 @@ bool PortChannel::prepareModbusControl(const ControlBinding& binding,
         outPlan->request = readReq;
         outPlan->rmwWriteFunction = regCount > 1 ? 16 : binding.ytbRule.functionCode;
         outPlan->rmwTargetAddr = binding.ytbRule.regAddr;
+        outPlan->rmwRegCount = regCount;
         outPlan->rmwBitOffset = binding.ytbRule.bitOffset;
         outPlan->rmwBitWidth = binding.ytbRule.bitWidth;
         outPlan->rmwFieldValue = fieldValue;

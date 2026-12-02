@@ -60,6 +60,17 @@ public:
     RtControl control(qint64 CTRLSIGNALID) const;
     QVector<qint64> controlIds() const;
 
+    // 遥设（ARPSET）：与 RTCONTROL 按 (targetKind, id) 分开建会话与审计（HTOPERATIONLOG.CTRLTYPE=200+type）。
+    void setSetpoint(const ArpSet& row);
+    bool hasSetpoint(qint64 YSSIGNALID) const;
+    ArpSet setpoint(qint64 YSSIGNALID) const;
+    QVector<qint64> setpointIds() const;
+
+    // 装置型号（CFGUNITMODEL.VIRTUALFLAG）与装置表（RTUNITINFO）：判别目标归属虚装置，路由至 kQueueVirtualDown。
+    void setUnitModels(const QVector<CfgUnitModel>& models);
+    void setUnits(const QVector<RtUnit>& units);
+    bool isVirtualTarget(qint64 targetKind, qint64 signalId) const;
+
     // 挂牌硬闭锁与间隔五防闭锁所需的配置与在线挂牌快照（来自 CFGBAY / CFGEQUIP / CFGSIGNMODEL / HISSIGNDATA）。
     // 挂牌硬闭锁对本站人机、操作票与远方调度 IEC 104 遥控均强制生效，不受 WFLOCK/ISWFEXIST/NEEDWFCHECK 旁路。
     void setBays(const QVector<CfgBay>& bays);
@@ -78,10 +89,12 @@ public:
     void reconfigureAnalog(const RtAnalog& row);
     void reconfigureDigital(const RtDigital& row);
     void reconfigureControl(const RtControl& row);
-    // 库里删掉的点、遥控。
+    void reconfigureSetpoint(const ArpSet& row);
+    // 库里删掉的点、遥控、遥设。
     void removeAnalog(qint64 YCSIGNALID);
     void removeDigital(qint64 YXSIGNALID);
     void removeControl(qint64 CTRLSIGNALID);
+    void removeSetpoint(qint64 YSSIGNALID);
 
     DigitalUpdateResult applyDigital(qint64 YXSIGNALID, const DigitalSample& sample);
     AnalogUpdateResult applyAnalog(qint64 YCSIGNALID, const AnalogSample& sample);
@@ -92,9 +105,12 @@ public:
     HtOperationLog directExecute(const ControlCommand& command);
     HtOperationLog cancel(const ControlCommand& command);
     HtOperationLog confirm(qint64 CTRLSIGNALID, bool deviceOk);
+    HtOperationLog confirm(qint64 targetKind, qint64 signalId, bool deviceOk);
     int controlPhase(qint64 CTRLSIGNALID) const;
+    int controlPhase(qint64 targetKind, qint64 signalId) const;
     // 当前会话的请求信息；没有会话时返回假。
     bool controlSession(qint64 CTRLSIGNALID, ControlSessionInfo* out) const;
+    bool controlSession(qint64 targetKind, qint64 signalId, ControlSessionInfo* out) const;
     // 清空所有进行中的遥控会话并重排定时（由主降备时调用，避免旧会话在备机期间超时误写）。
     void clearControlSessions();
 

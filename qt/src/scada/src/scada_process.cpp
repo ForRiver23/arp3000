@@ -19,9 +19,11 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QSaveFile>
+#include <QSet>
 #include <QThread>
 
 #include <algorithm>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <string>
@@ -43,6 +45,12 @@ const qint64 kManualSaveMs = 5000;
 const qint64 kOutageSpoolIntervalMs = 500;
 // 常规单 tick 最多提交的事件批次数（每批 256 条），防止大风暴时单 tick 同步写库拖死 20ms 主循环；退出收尾不限。
 const int kMaxFlushBatchesPerTick = 4;
+// 高频遥设在线挂牌缓存单调 TTL（毫秒）：避免遥设高频下发每拍两次全表 SQL；配置变更与开关遥控不受此限。
+const qint64 kSignCacheTtlMs = 250;
+// 调度同通道同目标同值遥设去重窗（毫秒）：60 秒内重复直控设点仍正常转发并回执，但不重复灌水 HTOPERATIONLOG。
+const qint64 kDispatchDedupWindowMs = 60000;
+const double kDispatchDedupEps = 1e-6;
+const int kDispatchDedupPruneLimit = 4096;
 
 // 实时库与运行库的人工取值各有一份定义（运行库不依赖实时库），这里核对一致。
 static_assert(static_cast<int>(rtdb::ManualPointAnalog) == static_cast<int>(manual_point::Analog)
@@ -75,8 +83,15 @@ static_assert(static_cast<int>(rtdb::CommandSourceUnknown) == static_cast<int>(c
                          == static_cast<int>(command_source::LocalHmi)
                   && static_cast<int>(rtdb::CommandSourceTicket) == static_cast<int>(command_source::Ticket)
                   && static_cast<int>(rtdb::CommandSourceDispatch)
-                         == static_cast<int>(command_source::Dispatch),
+                         == static_cast<int>(command_source::Dispatch)
+                  && static_cast<int>(rtdb::CommandSourceAuto)
+                         == static_cast<int>(command_source::Auto),
               "command sources differ between rtdb and scada");
+
+static_assert(static_cast<int>(rtdb::SetpointTargetControl) == static_cast<int>(control_target::Control)
+                  && static_cast<int>(rtdb::SetpointTargetArpSet)
+                         == static_cast<int>(control_target::ArpSet),
+              "control target kinds differ between rtdb and scada");
 
 static_assert(static_cast<qint64>(sign_ban_type::None) == wf::kSignBanNone
                   && static_cast<qint64>(sign_ban_type::Close) == wf::kSignBanClose
@@ -266,6 +281,95 @@ struct ScadaProcess::AsyncReloadState {
     std::unique_ptr<ScadaReloadThread> worker;
 };
 
+struct DedupKey {
+    qint64 sourceChannel;
+    qint64 targetKind;
+    qint64 signalId;
+
+    bool operator==(const DedupKey &other) const
+    {
+        return sourceChannel == other.sourceChannel && targetKind == other.targetKind
+               && signalId == other.signalId;
+    }
+};
+
+inline uint qHash(const DedupKey &k, uint seed = 0)
+{
+    return ::qHash(k.signalId, seed) ^ (::qHash(k.targetKind, seed) * 2654435761u)
+           ^ (::qHash(k.sourceChannel, seed) * 40503u);
+}
+
+struct ActiveTargetKey {
+    qint64 targetKind;
+    qint64 signalId;
+
+    bool operator==(const ActiveTargetKey &other) const
+    {
+        return targetKind == other.targetKind && signalId == other.signalId;
+    }
+};
+
+inline uint qHash(const ActiveTargetKey &k, uint seed = 0)
+{
+    return ::qHash(k.signalId, seed) ^ (::qHash(k.targetKind, seed) * 2654435761u);
+}
+
+struct ScadaProcess::DispatchDedup {
+    struct Entry {
+        double value = 0.0;
+        qint64 lastLoggedMonoMs = 0;
+    };
+
+    QHash<DedupKey, Entry> recent;
+    QSet<ActiveTargetKey> suppressedConfirm;
+
+    bool shouldSuppressDirectLog(qint64 sourceChannel, qint64 targetKind, qint64 signalId,
+                                 double value, qint64 monoNowMs)
+    {
+        const DedupKey key = {sourceChannel, targetKind, signalId};
+        const ActiveTargetKey activeKey = {targetKind, signalId};
+        const auto it = recent.find(key);
+        if (it != recent.end() && std::fabs(it.value().value - value) <= kDispatchDedupEps
+            && (monoNowMs - it.value().lastLoggedMonoMs) < kDispatchDedupWindowMs) {
+            suppressedConfirm.insert(activeKey);
+            return true;
+        }
+        if (recent.size() >= kDispatchDedupPruneLimit) {
+            for (auto p = recent.begin(); p != recent.end();) {
+                if ((monoNowMs - p.value().lastLoggedMonoMs) >= kDispatchDedupWindowMs) {
+                    p = recent.erase(p);
+                } else {
+                    ++p;
+                }
+            }
+        }
+        Entry entry;
+        entry.value = value;
+        entry.lastLoggedMonoMs = monoNowMs;
+        recent.insert(key, entry);
+        suppressedConfirm.remove(activeKey);
+        return false;
+    }
+
+    bool consumeSuppressConfirm(qint64 targetKind, qint64 signalId)
+    {
+        const ActiveTargetKey activeKey = {targetKind, signalId};
+        return suppressedConfirm.remove(activeKey);
+    }
+
+    void clearPendingConfirm(qint64 targetKind, qint64 signalId)
+    {
+        const ActiveTargetKey activeKey = {targetKind, signalId};
+        suppressedConfirm.remove(activeKey);
+    }
+
+    void clear()
+    {
+        recent.clear();
+        suppressedConfirm.clear();
+    }
+};
+
 void ScadaProcess::requestStop()
 {
     g_stopRequested = 1;
@@ -300,7 +404,14 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_capacityWarning(&rtdb::RtdbMng::instance())
     , m_configWatch(ScadaConfigSource::tables())
     , m_asyncReload(new AsyncReloadState())
+    , m_monoClock()
+    , m_signCacheMs(0)
+    , m_signCacheValid(false)
+    , m_signFingerprintValid(false)
+    , m_signFingerprint(0)
+    , m_dispatchDedup(new DispatchDedup())
 {
+    m_monoClock.start();
 }
 
 ScadaProcess::~ScadaProcess()
@@ -329,11 +440,14 @@ int ScadaProcess::run()
     }
 
     markConfigLoaded();
-    if (!ScadaConfigSource::load(&m_db, &m_runtime, &error)) {
+    if (!ScadaConfigSource::load(&m_db, &m_runtime, &error, &m_signFingerprint)) {
         std::fprintf(stderr, "arp_scada: cannot load configuration: %s\n",
                      utf8(error).c_str());
         return 4;
     }
+    m_signFingerprintValid = true;
+    m_signCacheValid = true;
+    m_signCacheMs = m_monoClock.elapsed();
     // scada 重启时前置、断面都还在：运行库从断面接着走，不从库里的旧值起算。
     m_lastOverflowGen = rtdb::RtdbMng::instance().overflowGeneration();
     adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
@@ -536,6 +650,15 @@ void ScadaProcess::consumeAsyncReload()
     }
     ScadaReloadReport report;
     ScadaConfigSource::applySnapshot(snapshot, &m_runtime, &report);
+    if (report.signsChanged) {
+        m_signCacheValid = true;
+        m_signCacheMs = m_monoClock.elapsed();
+        if (!m_signFingerprintValid || snapshot.signFingerprint != m_signFingerprint) {
+            m_signFingerprint = snapshot.signFingerprint;
+            m_signFingerprintValid = true;
+            rtdb::RtdbMng::instance().bumpSignGeneration();
+        }
+    }
     adoptImages(report.addedAnalogs, report.addedDigitals);
     syncLimitImages();
     if (wfHintOk && wfHint) {
@@ -589,6 +712,12 @@ void ScadaProcess::followConfig()
                          "%s\n",
                          utf8(error).c_str());
             return;
+        }
+        if (report.signsChanged) {
+            m_signCacheValid = true;
+            m_signCacheMs = m_monoClock.elapsed();
+            m_signFingerprintValid = false;
+            rtdb::RtdbMng::instance().bumpSignGeneration();
         }
         adoptImages(report.addedAnalogs, report.addedDigitals);
         if (!report.modifiedAnalogs.isEmpty()) {
@@ -663,6 +792,9 @@ void ScadaProcess::followRole()
     if (role == rtdb::NodeRoleStandby) {
         // 由主降备时放弃未完结的遥控会话，避免备机期间会话超时写入本机事件或误干扰切换后的主机。
         m_runtime.clearControlSessions();
+        if (m_dispatchDedup) {
+            m_dispatchDedup->clear();
+        }
     } else if (previous == rtdb::NodeRoleStandby) {
         promote();
     }
@@ -1458,6 +1590,35 @@ void ScadaProcess::pumpResults()
     }
 }
 
+void ScadaProcess::refreshSignsIfNeeded(bool forceSync)
+{
+    if (!m_dbOk || !m_db.isOpen()) {
+        return;
+    }
+    const qint64 nowMono = m_monoClock.elapsed();
+    if (!forceSync && m_signCacheValid && (nowMono - m_signCacheMs) < kSignCacheTtlMs) {
+        return;
+    }
+    quint64 fp = 0;
+    QString signError;
+    if (!ScadaConfigSource::reloadActiveSigns(&m_db, &m_runtime, &signError, &fp)) {
+        std::fprintf(stderr,
+                     "arp_scada: failed to refresh active safety signs before control, "
+                     "keeping cached tags: %s\n",
+                     utf8(signError).c_str());
+        return;
+    }
+    m_signCacheValid = true;
+    m_signCacheMs = nowMono;
+    if (!m_signFingerprintValid) {
+        m_signFingerprint = fp;
+        m_signFingerprintValid = true;
+    } else if (fp != m_signFingerprint) {
+        m_signFingerprint = fp;
+        rtdb::RtdbMng::instance().bumpSignGeneration();
+    }
+}
+
 void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
 {
     // 操作员身份和条件由人机在下发请求时已经核对，这里按已核对处理。
@@ -1466,6 +1627,7 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     // 操作人、监护人、操作票取命令里的，照写 HTOPERATIONLOG。
     ControlCommand control;
     control.CTRLSIGNALID = command.CTRLSIGNALID;
+    control.targetKind = command.targetKind;
     control.CONTROLTYPE = command.CONTROLTYPE;
     control.OPERTYPE = command.OPERTYPE;
     control.hasOperValue = true;
@@ -1485,7 +1647,7 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     control.ticketId = command.ticketId;
     control.ticketItem = command.ticketItem;
     control.requestId = command.requestId;
-    // 来源（布局 13）：远方/就地按它放行，执行、撤销要与选择同一来源，写 HTOPERATIONLOG.ORIGSTATION。
+    // 来源（布局 13/18）：远方/就地按它放行（CommandSourceAuto 旁路站级远方/就地），写 HTOPERATIONLOG.ORIGSTATION。
     control.source = command.source;
     control.sourceChannel = command.sourceChannel;
     control.sourceName = QString::fromUtf8(
@@ -1506,7 +1668,16 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
         expired.timedOut = true;
         expired.LOCALID = m_runtime.nextOperationId();
         expired.CTRLSIGID = command.CTRLSIGNALID;
-        if (m_runtime.hasControl(command.CTRLSIGNALID)) {
+        expired.targetKind = command.targetKind;
+        if (command.targetKind == control_target::ArpSet) {
+            if (m_runtime.hasSetpoint(command.CTRLSIGNALID)) {
+                expired.CTRLSIGNAME = m_runtime.setpoint(command.CTRLSIGNALID).YSSIGNALNAME;
+            }
+            const qint64 effType = control_type::isSetpoint(command.CONTROLTYPE)
+                ? command.CONTROLTYPE
+                : static_cast<qint64>(control_type::SetpointFloat);
+            expired.CTRLTYPE = arpset_log::CtrlTypeBase + effType;
+        } else if (m_runtime.hasControl(command.CTRLSIGNALID)) {
             const RtControl row = m_runtime.control(command.CTRLSIGNALID);
             expired.CTRLSIGNAME = row.CTRLSIGNALNAME;
             expired.CTRLTYPE = row.CONTROLTYPE;
@@ -1529,16 +1700,16 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
         return;
     }
 
-    // 遥控受理前同步向数据库复核一次在线挂牌，消除配置版本轮询窗口，确保挂牌后毫秒级即硬闭锁（含远方调度 IEC 104 遥控）。
+    const bool isSetpointCmd = (command.targetKind == control_target::ArpSet)
+        || control_type::isSetpoint(command.CONTROLTYPE)
+        || (command.targetKind == control_target::Control
+            && m_runtime.hasControl(command.CTRLSIGNALID)
+            && control_type::isSetpoint(m_runtime.control(command.CTRLSIGNALID).CONTROLTYPE));
+
+    // 开关遥控受理前保持零轮询窗口同步复核在线挂牌；高频遥设（ARPSET/设点）走 250ms 单调 TTL 缓存。
     // 若库瞬断则保留已有挂牌缓存不清空（从严不失防）。
-    if (rawStep != control_phase::Cancel && m_dbOk && m_db.isOpen()) {
-        QString signError;
-        if (!ScadaConfigSource::reloadActiveSigns(&m_db, &m_runtime, &signError)) {
-            std::fprintf(stderr,
-                         "arp_scada: failed to refresh active safety signs before control, "
-                         "keeping cached tags: %s\n",
-                         utf8(signError).c_str());
-        }
+    if (rawStep != control_phase::Cancel) {
+        refreshSignsIfNeeded(!isSetpointCmd);
     }
 
     HtOperationLog log;
@@ -1559,41 +1730,59 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
         return;
     }
     const qint64 step = log.controlStep != 0 ? log.controlStep : command.controlStep;
+    const bool isVirtual = m_runtime.isVirtualTarget(command.targetKind, command.CTRLSIGNALID);
     bool sentDown = false;
     if (log.ok) {
-        // 通过状态机的阶段交给前置下发。队列满时这一条不下发，结果仍写 HTOPERATIONLOG。
+        // 通过状态机的阶段交给前置（物理装置）或虚装置控制进程（VIRTUALFLAG=1）下发。
         rtdb::CommandValue down = command;
-        sentDown = rtdb::RtdbMng::instance().writeControlDown(down) == rtdb::kOk;
+        sentDown = isVirtual
+            ? (rtdb::RtdbMng::instance().writeVirtualDown(down) == rtdb::kOk)
+            : (rtdb::RtdbMng::instance().writeControlDown(down) == rtdb::kOk);
         if (!sentDown) {
-            std::fprintf(stderr, "arp_scada: control downlink queue is full\n");
+            std::fprintf(stderr, "arp_scada: %s downlink queue is full\n",
+                         isVirtual ? "virtual device" : "control");
         }
     }
-    recordOperation(log);
-    // 给人机的结论：被拒（含会话超时）、撤销立即给；选择、执行下发了就等前置的回执再给。
+    bool suppressAudit = false;
+    if (log.ok && sentDown && isSetpointCmd && rawStep == control_phase::Idle
+        && command.source == rtdb::CommandSourceDispatch && m_dispatchDedup) {
+        suppressAudit = m_dispatchDedup->shouldSuppressDirectLog(
+            command.sourceChannel, command.targetKind, command.CTRLSIGNALID, command.SETTINGVALUE,
+            m_monoClock.elapsed());
+    } else if (m_dispatchDedup) {
+        m_dispatchDedup->clearPendingConfirm(command.targetKind, command.CTRLSIGNALID);
+    }
+    if (!suppressAudit) {
+        recordOperation(log);
+    }
+    // 给人机的结论：被拒（含会话超时）、撤销立即给；选择、执行下发了就等前置或虚装置的回执再给。
     if (!log.ok || command.controlStep == control_phase::Cancel) {
         publishLog(log, step);
     } else if (!sentDown) {
         HtOperationLog refused = log;
         refused.ok = false;
-        refused.OPERATIONRESULT = processText("遥控下行队列满");
+        refused.OPERATIONRESULT =
+            isVirtual ? processText("虚装置下行队列满") : processText("遥控下行队列满");
         publishLog(refused, step);
     }
 }
 
-// 前置的回执：执行的回执结束这条遥控（执行成功或装置拒绝）；选择的回执成功时只给人机结论
+// 前置或虚装置的回执：执行的回执结束这条遥控（执行成功或装置拒绝）；选择的回执成功时只给人机结论
 // （选择成功已在请求时记过），失败时结束会话并记「装置拒绝选择」；撤销的回执不再记（撤销在请求时已记、已给结论）。
 void ScadaProcess::handleResult(const rtdb::ControlResult &result)
 {
     const bool deviceOk = result.resultCode == control_result::Success;
     const qint64 id = result.CTRLSIGNALID;
+    const qint64 targetKind = result.targetKind;
     if (result.controlStep == control_phase::Selected) {
-        // 回执属于这个遥控点当前的会话（一个点同时只有一个会话），请求编号、人名、票号都取会话的。
+        // 回执属于这个控制点当前的会话（一个 (targetKind, id) 同时只有一个会话），请求编号、人名、票号都取会话的。
         ControlSessionInfo session;
-        m_runtime.controlSession(id, &session);
+        m_runtime.controlSession(targetKind, id, &session);
         if (deviceOk) {
             HtOperationLog selected;
             selected.ok = true;
             selected.CTRLSIGID = id;
+            selected.targetKind = targetKind;
             selected.controlStep = control_phase::Selected;
             selected.ticketId = session.ticketId;
             selected.ticketItem = session.ticketItem;
@@ -1605,6 +1794,7 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
         }
         ControlCommand control;
         control.CTRLSIGNALID = id;
+        control.targetKind = targetKind;
         control.OPERTYPE = session.OPERTYPE;
         control.OPERATORNAME = session.OPERATORNAME;
         control.SUPERVISORNAME = session.SUPERVISORNAME;
@@ -1626,8 +1816,12 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
     if (result.controlStep == control_phase::Cancel) {
         return;
     }
-    const HtOperationLog log = m_runtime.confirm(id, deviceOk);
-    recordOperation(log);
+    const HtOperationLog log = m_runtime.confirm(targetKind, id, deviceOk);
+    const bool suppressed = m_dispatchDedup
+        && m_dispatchDedup->consumeSuppressConfirm(targetKind, id) && deviceOk && log.ok;
+    if (!suppressed) {
+        recordOperation(log);
+    }
     if (result.controlStep == control_phase::Executing
         || result.controlStep == control_phase::Idle) {
         publishLog(log, control_phase::Executing);
@@ -1639,6 +1833,7 @@ void ScadaProcess::publishLog(const HtOperationLog &log, qint64 step)
 {
     rtdb::ControlResult outcome = rtdb::ControlResult();
     outcome.CTRLSIGNALID = log.CTRLSIGID;
+    outcome.targetKind = log.targetKind;
     outcome.controlStep = log.controlStep != 0 ? log.controlStep : step;
     outcome.resultCode = log.ok ? control_result::Success
                                 : (log.timedOut ? control_result::Timeout : control_result::Rejected);

@@ -244,19 +244,22 @@ void fillContent(EventCategory category, const DbRow &row, const NameLookup *nam
         case EventCategory::Operation: {
             event->content = spaced(QStringList() << text(row, x + 1) << text(row, x + 4));
             // 人工操作写 HTOPERATIONLOG 的 CTRLTYPE 为 100 + 点表类型（101 遥测、102 遥信、103 遥脉），
-            // 与遥控/设点（0..7）分开映射 PointKind，避免历史查询双击人工操作记录误按遥控号定位。
+            // ARPSET 遥设写 HTOPERATIONLOG 的 CTRLTYPE 为 200 + control_type（204..206），
+            // 与遥控/设点（0..7）分开映射 PointKind，避免历史查询双击人工操作或遥设记录误按遥控号定位。
             const qint64 ctrlType = SqlDialect::longOf(row.value(x + 8));
+            const bool isArpSet = (ctrlType >= 200 && ctrlType < 210);
             if (ctrlType == 101) {
                 event->pointKind = PointKind::Analog;
             } else if (ctrlType == 102) {
                 event->pointKind = PointKind::Digital;
-            } else if (ctrlType == 103) {
+            } else if (ctrlType == 103 || isArpSet) {
                 event->pointKind = PointKind::None;
             } else {
                 event->pointKind = PointKind::Control;
             }
             event->pointId = SqlDialect::longOf(row.value(x));
-            d << Detail(HistoryText::tr("控制点"), text(row, x + 1))
+            d << Detail(isArpSet ? HistoryText::tr("遥设点") : HistoryText::tr("控制点"),
+                        text(row, x + 1))
               << Detail(HistoryText::tr("操作类型"), text(row, x + 2))
               << Detail(HistoryText::tr("操作值"), text(row, x + 3))
               << Detail(HistoryText::tr("操作结果"), text(row, x + 5))
