@@ -73,6 +73,8 @@ add_library(arp_studio_core SHARED
   src/cell_batch.h
   src/database_pages.cpp
   src/database_section.cpp
+  src/fep_deploy_dialog.cpp
+  src/fep_deploy_dialog.h
   src/field_rules.cpp
   src/maintenance_section.cpp
   src/message_log.cpp

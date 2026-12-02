@@ -4,6 +4,7 @@
 
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
+#include "arp/realtime/point_catalog_data.h"
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
 #include "live_refresh.h"
@@ -220,6 +221,8 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
       db_(0),
       live_(0),
       fromDb_(false),
+      fromCatalogData_(false),
+      catalogSourceLabel_(),
       catalogFailed_(false),
       lastBreakLimitId_(realtime::kNoBreakLimit),
       checkPage_(0),
@@ -309,7 +312,7 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
 // 每秒一次：接了配置库或实时库时读断面和新的越限记录，否则推进样例队列；然后读人工状态。
 void RealtimePage::tick()
 {
-    if (fromDb_ || live_ != 0) {
+    if (fromDb_ || fromCatalogData_ || live_ != 0) {
         refreshLive();
     } else {
         store_->pump();
@@ -321,6 +324,8 @@ bool RealtimePage::loadCatalog(db::Database *db, QString *error)
 {
     db_ = db;
     fromDb_ = true;
+    fromCatalogData_ = false;
+    catalogSourceLabel_.clear();
     realtime::PointCatalog catalog;
     TableRows breaks;
     QString reason;
@@ -348,6 +353,94 @@ bool RealtimePage::loadCatalog(db::Database *db, QString *error)
         *error = reason;
     }
     return ok;
+}
+
+bool RealtimePage::loadCatalogData(const realtime::PointCatalogData &data,
+                                   const QString &sourceLabel)
+{
+    auto setCell = [](TableKind kind, QVector<QVariant> *row, const char *col, const QVariant &val) {
+        const int idx = columnIndex(kind, col);
+        if (idx >= 0 && idx < row->size()) {
+            (*row)[idx] = val;
+        }
+    };
+    db_ = 0;
+    fromDb_ = false;
+    fromCatalogData_ = true;
+    catalogSourceLabel_ = sourceLabel;
+    catalogFailed_ = false;
+    check_->setSettingsGroup(QStringLiteral("pointCheck"));
+
+    realtime::PointCatalog catalog;
+    catalog.names = data.names;
+    TableRows analogs;
+    analogs.reserve(data.analogs.size());
+    for (int i = 0; i < data.analogs.size(); ++i) {
+        const realtime::CatalogAnalog &a = data.analogs.at(i);
+        QVector<QVariant> row = MemoryStore::blankRow(TableKind::Analog);
+        setCell(TableKind::Analog, &row, "YCSIGNALID", static_cast<qlonglong>(a.signalId));
+        setCell(TableKind::Analog, &row, "YCSIGNALNAME", a.signalName);
+        setCell(TableKind::Analog, &row, "SITEID", static_cast<qlonglong>(a.siteId));
+        setCell(TableKind::Analog, &row, "BAYID", static_cast<qlonglong>(a.bayId));
+        setCell(TableKind::Analog, &row, "UNITID", static_cast<qlonglong>(a.unitId));
+        setCell(TableKind::Analog, &row, "POINTID", static_cast<qlonglong>(a.pointId));
+        setCell(TableKind::Analog, &row, "SIGUNITNAMEID", static_cast<qlonglong>(a.valUnitId));
+        setCell(TableKind::Analog, &row, "ALARMTOP", a.alarmTop);
+        setCell(TableKind::Analog, &row, "ALARMBOTTOM", a.alarmBottom);
+        setCell(TableKind::Analog, &row, "SCALE", a.scale);
+        setCell(TableKind::Analog, &row, "SCOPE", a.scope);
+        analogs.append(row);
+    }
+    TableRows digitals;
+    digitals.reserve(data.digitals.size());
+    for (int i = 0; i < data.digitals.size(); ++i) {
+        const realtime::CatalogDigital &d = data.digitals.at(i);
+        QVector<QVariant> row = MemoryStore::blankRow(TableKind::Digital);
+        setCell(TableKind::Digital, &row, "YXSIGNALID", static_cast<qlonglong>(d.signalId));
+        setCell(TableKind::Digital, &row, "YXSIGNALNAME", d.signalName);
+        setCell(TableKind::Digital, &row, "SITEID", static_cast<qlonglong>(d.siteId));
+        setCell(TableKind::Digital, &row, "BAYID", static_cast<qlonglong>(d.bayId));
+        setCell(TableKind::Digital, &row, "UNITID", static_cast<qlonglong>(d.unitId));
+        setCell(TableKind::Digital, &row, "POINTID", static_cast<qlonglong>(d.pointId));
+        digitals.append(row);
+    }
+    TableRows powers;
+    powers.reserve(data.powers.size());
+    for (int i = 0; i < data.powers.size(); ++i) {
+        const realtime::CatalogPower &p = data.powers.at(i);
+        QVector<QVariant> row = MemoryStore::blankRow(TableKind::Power);
+        setCell(TableKind::Power, &row, "YMSIGNALID", static_cast<qlonglong>(p.signalId));
+        setCell(TableKind::Power, &row, "YMSIGNALNAME", p.signalName);
+        setCell(TableKind::Power, &row, "SITEID", static_cast<qlonglong>(p.siteId));
+        setCell(TableKind::Power, &row, "BAYID", static_cast<qlonglong>(p.bayId));
+        setCell(TableKind::Power, &row, "UNITID", static_cast<qlonglong>(p.unitId));
+        setCell(TableKind::Power, &row, "POINTID", static_cast<qlonglong>(p.pointId));
+        powers.append(row);
+    }
+    TableRows controls;
+    controls.reserve(data.controls.size());
+    for (int i = 0; i < data.controls.size(); ++i) {
+        const realtime::CatalogControl &c = data.controls.at(i);
+        QVector<QVariant> row = MemoryStore::blankRow(TableKind::Control);
+        setCell(TableKind::Control, &row, "CTRLSIGNALID", static_cast<qlonglong>(c.signalId));
+        setCell(TableKind::Control, &row, "CTRLSIGNALNAME", c.signalName);
+        setCell(TableKind::Control, &row, "SITEID", static_cast<qlonglong>(c.siteId));
+        setCell(TableKind::Control, &row, "BAYID", static_cast<qlonglong>(c.bayId));
+        setCell(TableKind::Control, &row, "UNITID", static_cast<qlonglong>(c.unitId));
+        setCell(TableKind::Control, &row, "CLOSEPOINTID", static_cast<qlonglong>(c.closePointId));
+        setCell(TableKind::Control, &row, "CONTROLTYPE", static_cast<qlonglong>(c.controlType));
+        controls.append(row);
+    }
+    catalog.tables[static_cast<int>(TableKind::Analog)] = analogs;
+    catalog.tables[static_cast<int>(TableKind::Digital)] = digitals;
+    catalog.tables[static_cast<int>(TableKind::Power)] = powers;
+    catalog.tables[static_cast<int>(TableKind::Control)] = controls;
+    realtime::applyPointCatalog(catalog, store_);
+    store_->replaceTable(TableKind::BreakLimit, TableRows());
+    lastBreakLimitId_ = realtime::kNoBreakLimit;
+    refreshLive();
+    updateSource();
+    return true;
 }
 
 void RealtimePage::setLiveSource(realtime::LiveDataSource *live)
@@ -419,6 +512,9 @@ void RealtimePage::updateSource()
         text = live_->connected() ? tr("数据来源：实时库") : tr("实时数据中断");
     } else if (fromDb_) {
         text = tr("数据来源：配置库，没有实时数据");
+    } else if (fromCatalogData_) {
+        text = catalogSourceLabel_.isEmpty() ? tr("数据来源：前置配置包，没有实时数据")
+                                             : catalogSourceLabel_;
     } else {
         text = tr("数据来源：示例数据");
     }

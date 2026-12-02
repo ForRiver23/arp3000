@@ -30,7 +30,9 @@ set(ARP_PRODUCT_TARGETS
     arp_client
     arp_launcher
     arp_service
-    arp_dbarchive)
+    arp_dbarchive
+    arp_fep_deploy
+    arp_fep_view)
 
 # 后台服务插件库。MODULE 库，安装到 bin/modules/，运行时由 arp_service 按 --module 加载。
 set(ARP_SERVICE_MODULE_TARGETS
@@ -40,7 +42,9 @@ set(ARP_SERVICE_MODULE_TARGETS
     arp_mod_rtcalc
     arp_mod_hisstore
     arp_mod_soundplay
-    arp_mod_standby)
+    arp_mod_standby
+    arp_mod_fep_hub
+    arp_mod_fep_link)
 
 # 平台共享库（借鉴 NS3000-S lib/ 分层：L1 平台基础库 + L2 界面/图形/组态公共库）。
 # Windows 装到 bin/，Linux 装到 lib/。
@@ -102,7 +106,8 @@ set(ARP_PRODUCT_ICONS
     arp_client client
     arp_launcher launcher
     arp_service scada
-    arp_dbarchive archive)
+    arp_dbarchive archive
+    arp_fep_view client)
 
 function(arp_products_icons)
     if(NOT COMMAND arp_ui_app_icon)
@@ -280,6 +285,10 @@ function(arp_products_install)
     set(_launcher_ini "${ARP_QT_ROOT}/src/launcher/launcher.ini.example")
     if(EXISTS "${_launcher_ini}")
         install(FILES "${_launcher_ini}" DESTINATION conf)
+    endif()
+    set(_launcher_fep_ini "${ARP_QT_ROOT}/src/launcher/launcher-fep.ini.example")
+    if(EXISTS "${_launcher_fep_ini}")
+        install(FILES "${_launcher_fep_ini}" DESTINATION conf)
     endif()
 
     # 历史数据存放位置样例。现场要把历史数据存到 ClickHouse 时复制为 conf/history.ini 后修改。

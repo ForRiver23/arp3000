@@ -23,7 +23,11 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRandomGenerator>
 #include <QStringList>
 #include <QThread>
@@ -32,6 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 
@@ -62,13 +67,16 @@ struct HostOptions {
     arp::rtdb::Capacity capacity;
     std::string capacitySource;
     QString dbConfig;
+    QString fepBundle;
+    qint64 bundleInitialVersion;
     bool dbAvailable;
     bool redundant;
     qlonglong configPollMs;
     qlonglong runForMs;
 
     HostOptions()
-        : dbAvailable(true)
+        : bundleInitialVersion(0)
+        , dbAvailable(true)
         , redundant(false)
         , configPollMs(0)
         , runForMs(0)
@@ -113,6 +121,11 @@ void addHostOptions(QCommandLineParser *parser)
         QCoreApplication::translate("main",
                                     "配置库连接配置（ini），按库里的点数定容量；口令只从环境变量读"),
         QStringLiteral("ini")));
+    parser->addOption(QCommandLineOption(
+        QStringLiteral("fep-bundle"),
+        QCoreApplication::translate("main",
+                                    "前置压缩配置包（.arpfep），无数据库模式按包内容量定段并发布初始版本戳"),
+        QStringLiteral("file")));
     const struct {
         const char *name;
         const char *help;
@@ -214,7 +227,74 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
         return false;
     }
     options->dbConfig = parser.value(QStringLiteral("db-config"));
+    options->fepBundle = parser.value(QStringLiteral("fep-bundle"));
     options->redundant = parser.isSet(QStringLiteral("redundant"));
+    return true;
+}
+
+// 前置分离部署模式：直接从 .arpfep（8 字节魔数 ARPFEP1\0 + 32 字节 SHA-256 + zlib JSON）读取容量与初始版本，零数据库依赖。
+bool readBundleCapacity(const QString &bundlePath, arp::rtdb::Capacity *capacityOut,
+                        qint64 *dbVersionOut, QString *error)
+{
+    QFile file(bundlePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = QStringLiteral("cannot open fep bundle %1: %2").arg(bundlePath, file.errorString());
+        return false;
+    }
+    const QByteArray raw = file.readAll();
+    QByteArray jsonBytes;
+    const char kMagic[8] = {'A', 'R', 'P', 'F', 'E', 'P', '1', '\0'};
+    if (raw.size() >= 40 && std::memcmp(raw.constData(), kMagic, 8) == 0) {
+        const QByteArray expectedSha = raw.mid(8, 32);
+        jsonBytes = qUncompress(raw.mid(40));
+        if (jsonBytes.isEmpty()) {
+            *error = QStringLiteral("fep bundle decompression failed");
+            return false;
+        }
+        if (QCryptographicHash::hash(jsonBytes, QCryptographicHash::Sha256) != expectedSha) {
+            *error = QStringLiteral("fep bundle SHA-256 mismatch");
+            return false;
+        }
+    } else if (raw.trimmed().startsWith('{')) {
+        jsonBytes = raw;
+    } else {
+        *error = QStringLiteral("invalid fep bundle magic");
+        return false;
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes);
+    if (!doc.isObject()) {
+        *error = QStringLiteral("invalid fep bundle JSON");
+        return false;
+    }
+    const QJsonObject root = doc.object();
+    const QJsonObject cap = root.value(QStringLiteral("capacity")).toObject();
+    if (cap.isEmpty()) {
+        *error = QStringLiteral("fep bundle missing capacity section");
+        return false;
+    }
+    arp::rtdb::Capacity c = arp::rtdb::defaultPointLimits();
+    c.analogPoints = cap.value(QStringLiteral("analogPoints")).toInt(c.analogPoints);
+    c.digitalPoints = cap.value(QStringLiteral("digitalPoints")).toInt(c.digitalPoints);
+    c.powerPoints = cap.value(QStringLiteral("powerPoints")).toInt(c.powerPoints);
+    c.autoSetpointSlots = cap.value(QStringLiteral("autoSetpointSlots")).toInt(c.autoSetpointSlots);
+    arp::rtdb::setQueueDepths(&c);
+    c.ycQueue = cap.value(QStringLiteral("ycQueue")).toInt(c.ycQueue);
+    c.yxQueue = cap.value(QStringLiteral("yxQueue")).toInt(c.yxQueue);
+    c.soeQueue = cap.value(QStringLiteral("soeQueue")).toInt(c.soeQueue);
+    c.commandQueue = cap.value(QStringLiteral("commandQueue")).toInt(c.commandQueue);
+    c.controlResultQueue = cap.value(QStringLiteral("controlResultQueue")).toInt(c.controlResultQueue);
+    c.controlDownQueue = cap.value(QStringLiteral("controlDownQueue")).toInt(c.controlDownQueue);
+    c.ackQueue = cap.value(QStringLiteral("ackQueue")).toInt(c.ackQueue);
+    c.ymQueue = cap.value(QStringLiteral("ymQueue")).toInt(c.ymQueue);
+    c.manualQueue = cap.value(QStringLiteral("manualQueue")).toInt(c.manualQueue);
+    c.virtualDownQueue = cap.value(QStringLiteral("virtualDownQueue")).toInt(c.virtualDownQueue);
+    *capacityOut = c;
+    const QJsonObject meta = root.value(QStringLiteral("meta")).toObject();
+    const QJsonValue verVal = meta.value(QStringLiteral("dbConfigVersion"));
+    if (dbVersionOut != nullptr) {
+        *dbVersionOut = verVal.isString() ? verVal.toString().toLongLong()
+                                          : static_cast<qint64>(verVal.toDouble(0.0));
+    }
     return true;
 }
 
@@ -281,8 +361,23 @@ bool planHostCapacity(const QCommandLineParser &parser, HostOptions *options)
 {
     arp::rtdb::Capacity capacity = arp::rtdb::defaultPointLimits();
     const QString dbConfig = parser.value(QStringLiteral("db-config"));
+    const QString fepBundle = parser.value(QStringLiteral("fep-bundle"));
+    bool fromBundle = false;
     options->dbAvailable = !dbConfig.isEmpty();
-    if (dbConfig.isEmpty()) {
+    if (!fepBundle.isEmpty()) {
+        options->dbAvailable = false;
+        QString error;
+        if (readBundleCapacity(fepBundle, &capacity, &options->bundleInitialVersion, &error)) {
+            fromBundle = true;
+            options->capacitySource = "source=fep-bundle";
+        } else {
+            const QByteArray text = error.toUtf8();
+            std::fprintf(stderr,
+                         "%s: cannot read capacity from fep bundle, using default capacity: %s\n",
+                         kProgramName, text.constData());
+            options->capacitySource = "source=default reason=fep-bundle-unavailable";
+        }
+    } else if (dbConfig.isEmpty()) {
         options->capacitySource = "source=default reason=no-db-config";
     } else {
         arp::rtdb::PointCounts counts;
@@ -304,15 +399,19 @@ bool planHostCapacity(const QCommandLineParser &parser, HostOptions *options)
         }
     }
     std::string overrides;
+    bool pointOverridden = false;
     for (const CountOption &option : kPointOptions) {
         if (!readCount(parser, option.name, &(capacity.*option.field))) {
             return false;
         }
         if (parser.isSet(QString::fromLatin1(option.name))) {
+            pointOverridden = true;
             overrides += overrides.empty() ? option.name : std::string(",") + option.name;
         }
     }
-    arp::rtdb::setQueueDepths(&capacity);
+    if (!fromBundle || pointOverridden) {
+        arp::rtdb::setQueueDepths(&capacity);
+    }
     for (const CountOption &option : kQueueOptions) {
         if (!readCount(parser, option.name, &(capacity.*option.field))) {
             return false;
@@ -468,6 +567,8 @@ int runHost(const HostOptions &options)
     ConfigVersionPoller poller(options.dbConfig);
     if (watchConfig && options.dbAvailable) {
         poller.poll(&db);
+    } else if (!options.fepBundle.isEmpty()) {
+        db.publishConfigVersion(options.bundleInitialVersion);
     }
     // 实际实例名打在就绪行之前，自检和脚本据此找到段。ARP_READY 是启动器约定的就绪行。
     std::printf("%s instance=%s bytes=%u\nARP_READY\n", kProgramName,

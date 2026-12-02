@@ -13,6 +13,7 @@
 #include "arp/ui/text_role.h"
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
+#include "fep_deploy_dialog.h"
 #include "studio_ui.h"
 
 #include <QAction>
@@ -200,6 +201,7 @@ void StudioWindow::buildActions() {
     m_checkAllAction = new QAction(StudioUi::tr("检查全部打开的页(&A)"), this);
     m_checkProjectAction = new QAction(StudioUi::tr("全库与通讯配置检查(&P)"), this);
     m_rebuildSeqAction = new QAction(StudioUi::tr("重算节点内序号(&Q)"), this);
+    m_deployFepAction = new QAction(StudioUi::tr("下发前置配置(&D)…"), this);
     m_reloadAction = new QAction(StudioUi::tr("重新读取配置库(&R)"), this);
     m_clearLogAction = new QAction(StudioUi::tr("清空信息输出(&E)"), this);
     m_aboutAction = new QAction(StudioUi::tr("关于组态工具(&A)"), this);
@@ -267,6 +269,10 @@ void StudioWindow::buildActions() {
             m_context->report(MessageLevel::Error, frameModule(), error);
         }
     });
+    connect(m_deployFepAction, &QAction::triggered, this, [this]() {
+        FepDeployDialog dlg(m_context, this);
+        dlg.exec();
+    });
     connect(m_reloadAction, &QAction::triggered, this, [this]() {
         QString error;
         if (m_context->store()->reload(&error)) {
@@ -295,6 +301,7 @@ QString StudioWindow::productTitle() const { return m_productTitle; }
 
 void StudioWindow::setMaintenanceOnly(bool maintenanceOnly) {
     m_rebuildSeqAction->setVisible(!maintenanceOnly);
+    m_deployFepAction->setVisible(!maintenanceOnly);
     m_checkProjectAction->setVisible(!maintenanceOnly);
 }
 
@@ -332,6 +339,7 @@ void StudioWindow::buildMenus() {
 
     m_toolsMenu = menuBar()->addMenu(StudioUi::tr("工具(&T)"));
     m_toolsMenu->addAction(m_rebuildSeqAction);
+    m_toolsMenu->addAction(m_deployFepAction);
     m_toolsMenu->addSeparator();
     m_toolsMenu->addAction(m_reloadAction);
     m_toolsMenu->addAction(m_clearLogAction);

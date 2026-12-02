@@ -144,7 +144,10 @@ FrontRuntime::FrontRuntime(QObject* parent)
       m_source(nullptr),
       m_reloads(0),
       m_asyncReload(new AsyncReloadState()),
-      m_auditLog()
+      m_auditLog(),
+      m_filterOwnedTargets(false),
+      m_watchBundle(false),
+      m_bundleGeneration(0)
 {
     m_beat->setInterval(kBeatMs);
     connect(m_beat, SIGNAL(timeout()), this, SLOT(onBeat()));
@@ -177,6 +180,25 @@ void FrontRuntime::setAuditLogDir(const QString& directory)
 QString FrontRuntime::auditLogDir() const
 {
     return m_auditLog.directory();
+}
+
+void FrontRuntime::setFilterOwnedTargets(bool enabled)
+{
+    m_filterOwnedTargets = enabled;
+    if (m_dispatcher != nullptr) {
+        m_dispatcher->setFilterOwnedTargets(enabled);
+    }
+}
+
+bool FrontRuntime::filterOwnedTargets() const
+{
+    return m_filterOwnedTargets;
+}
+
+void FrontRuntime::watchBundleConfiguration()
+{
+    m_watchBundle = true;
+    m_bundleGeneration = rtdb::RtdbMng::instance().configStamp().generation;
 }
 
 int FrontRuntime::currentEffectiveRole() const
@@ -218,6 +240,7 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
     }
     m_sink = new RtdbSink(&db);
     m_dispatcher = new ControlDispatcher(&db, this);
+    m_dispatcher->setFilterOwnedTargets(m_filterOwnedTargets);
     m_monitor = new FrontMonitor(this);
     const QString monitorChannel = proto_debug::monitorChannelName(instanceName);
     QString monitorError;
@@ -488,7 +511,29 @@ bool FrontRuntime::watchConfiguration(const QString& dbIniPath, QString* error)
 
 bool FrontRuntime::pollConfiguration()
 {
-    if (m_watch == nullptr || !m_started) {
+    if (!m_started) {
+        return false;
+    }
+    if (m_watchBundle) {
+        const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+        if (stamp.generation == m_bundleGeneration) {
+            return false;
+        }
+        m_bundleGeneration = stamp.generation;
+        QString summary;
+        QString error;
+        if (!reload(&summary, &error)) {
+            logError(QStringLiteral("按新前置配置包重装失败（版本 %1），端口照旧运行：%2")
+                         .arg(static_cast<qlonglong>(stamp.version))
+                         .arg(error));
+            return false;
+        }
+        logInfo(QStringLiteral("按新前置配置包热重载完成（版本 %1）：%2")
+                    .arg(static_cast<qlonglong>(stamp.version))
+                    .arg(summary));
+        return true;
+    }
+    if (m_watch == nullptr) {
         return false;
     }
     const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
@@ -543,6 +588,9 @@ void FrontRuntime::stopAsyncReload()
 
 bool FrontRuntime::pollConfigurationAsync()
 {
+    if (m_watchBundle) {
+        return pollConfiguration();
+    }
     if (m_watch == nullptr || !m_started || m_source == nullptr) {
         return false;
     }

@@ -710,9 +710,20 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
 
 }  // namespace
 
-ConfigPortSource::ConfigPortSource(const QString &dbIniPath)
+ConfigPortSource::ConfigPortSource(const QString &dbIniPath, qint64 nodeAliaId)
     : m_dbIniPath(dbIniPath)
+    , m_nodeAliaId(nodeAliaId)
 {
+}
+
+void ConfigPortSource::setNodeAliaId(qint64 nodeAliaId)
+{
+    m_nodeAliaId = nodeAliaId;
+}
+
+qint64 ConfigPortSource::nodeAliaId() const
+{
+    return m_nodeAliaId;
 }
 
 bool ConfigPortSource::load(QVector<PortConfig> *ports, QString *error) const
@@ -721,18 +732,15 @@ bool ConfigPortSource::load(QVector<PortConfig> *ports, QString *error) const
     return loadChannels(ports, &forwards, error);
 }
 
-bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConfig> *forwards,
-                                    QString *error) const
+bool ConfigPortSource::buildChannelsFromSnapshot(arp::db::Database &db,
+                                                 const config::ConfigSnapshot &snapshot,
+                                                 qint64 nodeAliaId, QVector<PortConfig> *ports,
+                                                 QVector<PortConfig> *forwards, QString *error)
 {
     if (ports == nullptr || forwards == nullptr) {
-        return false;
-    }
-    arp::db::Database db;
-    if (!db.loadFromIni(m_dbIniPath, error) || !db.open(error)) {
-        return false;
-    }
-    config::ConfigSnapshot snapshot;
-    if (!config::ConfigLoader().load(db, &snapshot, error)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("输出参数为空");
+        }
         return false;
     }
     // 遥控确认超时取自 SYSINFOTABLE.OPERTIMEOUT（秒）；没有系统参数行时用缺省值。
@@ -740,9 +748,25 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
     const int timeoutMs = config::operateTimeoutSeconds(snapshot, &seconds)
         ? static_cast<int>(seconds * 1000)
         : kDefaultOperTimeoutMs;
+    QHash<qint64, qint64> sectionNode;
+    for (int i = 0; i < snapshot.sections.size(); ++i) {
+        const acquire::CFGSECTION &sec = snapshot.sections.at(i).row;
+        if (sec.SECTID > 0 && sec.NODEALIAID > 0) {
+            sectionNode.insert(sec.SECTID, sec.NODEALIAID);
+        }
+    }
     // 对上转发通道占用的端口及明确标为监控口（PORTUSAGE=0）或物理网口模板（PORTTYPE=0）的端口不按采集端口启动。
     QSet<qint64> dispatchPortIds;
-    *forwards = dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds);
+    QVector<PortConfig> allForwards = dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds);
+    QVector<PortConfig> filteredForwards;
+    for (int i = 0; i < allForwards.size(); ++i) {
+        const PortConfig &fwd = allForwards.at(i);
+        if (nodeAliaId > 0 && fwd.port.NODEALIAID != nodeAliaId) {
+            continue;
+        }
+        filteredForwards.append(fwd);
+    }
+    *forwards = filteredForwards;
     const QVector<int> unitPorts = unitPortsOf(snapshot);
     SnapshotIndex index = buildSnapshotIndex(snapshot, unitPorts);
     index.nodesByAliaId = loadNodeDualInfo(db);
@@ -760,6 +784,14 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
             && item.row.PORTUSAGE == protocol::CommPortUsageMonitoring) {
             continue;
         }
+        if (nodeAliaId > 0) {
+            const qint64 portNode = item.row.NODEALIAID > 0
+                ? item.row.NODEALIAID
+                : sectionNode.value(item.row.SECTID, 0);
+            if (portNode != nodeAliaId) {
+                continue;
+            }
+        }
         const QVector<PortConfig> built = portConfigsOf(snapshot, index, i, timeoutMs);
         for (int b = 0; b < built.size(); ++b) {
             result.append(built.at(b));
@@ -769,11 +801,14 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
         }
     }
     // NS3000-S 61850 装置无需挂接 CFGCOMMPORT：对未挂端口且型号 UNITTYPE=6（或 PROTOCOL=61850）的
-    // RTUNITINFO，以负 PORTID (-UNITID) 合成独立 61850 通道。
+    // RTUNITINFO，以负 PORTID -(UNITID+1) 合成独立 61850 通道。
     for (int i = 0; i < snapshot.units.size(); ++i) {
         const config::ConfigRow<RTUNITINFO> &unitItem = snapshot.units.at(i);
         const RTUNITINFO &unit = unitItem.row;
         if (unitPorts.at(i) >= 0 || mountedIec61850Units.contains(unit.UNITID)) {
+            continue;
+        }
+        if (nodeAliaId > 0 && unit.NODEALIAID != nodeAliaId) {
             continue;
         }
         const config::ConfigRow<CFGUNITMODEL> *model =
@@ -787,6 +822,23 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
     }
     *ports = result;
     return true;
+}
+
+bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConfig> *forwards,
+                                    QString *error) const
+{
+    if (ports == nullptr || forwards == nullptr) {
+        return false;
+    }
+    arp::db::Database db;
+    if (!db.loadFromIni(m_dbIniPath, error) || !db.open(error)) {
+        return false;
+    }
+    config::ConfigSnapshot snapshot;
+    if (!config::ConfigLoader().load(db, &snapshot, error)) {
+        return false;
+    }
+    return buildChannelsFromSnapshot(db, snapshot, m_nodeAliaId, ports, forwards, error);
 }
 
 QStringList ConfigPortSource::watchedTables() const

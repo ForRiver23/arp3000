@@ -32,6 +32,7 @@ class Database;
 
 namespace realtime {
 class LiveDataSource;
+struct PointCatalogData;
 }
 
 class PointCheckModel;
@@ -74,6 +75,9 @@ public:
     // 点表目录从配置库装入，换掉样例行；之后「重载」重读。db 由宿主持有，页面只借用，
     // 要在页面之后析构。失败时各页清空，数据来源写明没有装入，返回假，error 给出原因。
     bool loadCatalog(db::Database *db, QString *error);
+    // 无数据库模式：直接从内存目录（例如前置 .arpfep 配置包）装入四遥点表与名称表，不连配置库、不查越限库表。
+    bool loadCatalogData(const realtime::PointCatalogData &data,
+                         const QString &sourceLabel = QString());
     // 实时值的来源，页面不拥有。为空时不读断面（只有配置库里的值）。
     void setLiveSource(realtime::LiveDataSource *live);
     // 读一次断面，再读新的越限记录。定时器每秒调用，自检也直接调。
@@ -160,6 +164,8 @@ private:
     realtime::LiveDataSource *live_;
     // 点表来自配置库（不再推进样例队列）；装入失败时为真且 catalogFailed_ 也为真。
     bool fromDb_;
+    bool fromCatalogData_;
+    QString catalogSourceLabel_;
     bool catalogFailed_;
     // 已读到的越限记录的最大 LOCALID。
     qint64 lastBreakLimitId_;

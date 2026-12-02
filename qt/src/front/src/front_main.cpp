@@ -7,6 +7,7 @@
 #include "arp/core/cli.h"
 #include "arp/core/service_plugin_api.h"
 #include "arp/core/text.h"
+#include "arp/front/bundle_port_source.h"
 #include "arp/front/config_port_source.h"
 #include "arp/front/front_log.h"
 #include "arp/front/front_runtime.h"
@@ -64,8 +65,14 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
     // 版本号取自统一版本来源 arp/core/version.h（Cli 两参数形式）。
     arp::core::Cli cli(kProgramName, "用法：arp_front [选项]");
     cli.addOption("instance", true, "实时库实例名，必填。");
-    cli.addOption("config", true, "本机配置文件（不用数据库时）。缺省 conf/front.ini。");
+    cli.addOption("config", true, "本机配置文件（不用数据库时，或叠加本机串口设备名等键）。缺省 conf/front.ini。");
     cli.addOption("db", true, "arp_db 配置文件。给出时端口配置从数据库装载。");
+    cli.addOption("fep-bundle", true,
+                  "前置压缩配置包（.arpfep）路径。给出时完全无数据库运行，并随本机实时库版本戳热重载。");
+    cli.addOption("node-alia", true,
+                  "通讯逻辑节点号（NODEALIAID，>0 时仅装载归属本节点的采集口、61850 装置与调度转发通道）。");
+    cli.addOption("filter-owned-targets", false,
+                  "多前置共享实时库模式：仅消费归属本前置端口集合的遥控下行命令。");
     cli.addOption("run-for-ms", true, "运行这么多毫秒后退出，0 为一直运行。缺省 0。");
     cli.addOption("redundant", false, "双机冗余模式：角色未定或租约过期时保持备机待命，不连外设与调度。");
     cli.addOption("audit-log-dir", true,
@@ -91,20 +98,41 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
     }
 
     const QString dbIni = QString::fromStdString(cli.value("db"));
+    const QString bundlePath = QString::fromStdString(cli.value("fep-bundle"));
+    if (!dbIni.isEmpty() && !bundlePath.isEmpty()) {
+        printCliError(QStringLiteral("--db 与 --fep-bundle 不能同时指定"));
+        return arp::core::kExitUsage;
+    }
+    qint64 nodeAliaId = 0;
+    if (cli.has("node-alia")) {
+        bool nodeOk = false;
+        nodeAliaId = QString::fromStdString(cli.value("node-alia")).toLongLong(&nodeOk);
+        if (!nodeOk || nodeAliaId < 0) {
+            printCliError(QStringLiteral("--node-alia 需要不小于 0 的整数"));
+            return arp::core::kExitUsage;
+        }
+    }
     const QString configIni = cli.has("config") ? QString::fromStdString(cli.value("config"))
                                                 : QStringLiteral("conf/front.ini");
     arp::front::IniPortConfigSource iniSource(configIni);
-    arp::front::ConfigPortSource dbSource(dbIni);
+    arp::front::ConfigPortSource dbSource(dbIni, nodeAliaId);
+    arp::front::BundlePortSource bundleSource(bundlePath);
     const bool fromDb = !dbIni.isEmpty();
-    // 从数据库装载时，表里没有的本机键（IEC 104 的隔离方式、周期、时基，调度通道的置数标识等）从 front.ini 叠加。
-    arp::front::LocalKeyOverlaySource overlaySource(dbSource, configIni);
+    const bool fromBundle = !bundlePath.isEmpty();
+    // 从数据库或前置配置包装载时，表里没有的本机键（串口设备名、IEC 104 隔离方式等）从 front.ini 叠加。
+    arp::front::LocalKeyOverlaySource dbOverlaySource(dbSource, configIni);
+    arp::front::LocalKeyOverlaySource bundleOverlaySource(bundleSource, configIni);
     const arp::front::PortConfigSource& source =
-        fromDb ? static_cast<const arp::front::PortConfigSource&>(overlaySource)
-               : static_cast<const arp::front::PortConfigSource&>(iniSource);
+        fromBundle ? static_cast<const arp::front::PortConfigSource&>(bundleOverlaySource)
+                   : (fromDb ? static_cast<const arp::front::PortConfigSource&>(dbOverlaySource)
+                             : static_cast<const arp::front::PortConfigSource&>(iniSource));
 
     arp::front::FrontRuntime runtime;
     if (cli.has("redundant")) {
         runtime.setRedundantMode(true);
+    }
+    if (cli.has("filter-owned-targets")) {
+        runtime.setFilterOwnedTargets(true);
     }
     const QString auditDir = cli.has("audit-log-dir")
                                  ? QString::fromStdString(cli.value("audit-log-dir"))
@@ -117,8 +145,12 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
         arp::front::logError(error);
         return arp::core::kExitFailure;
     }
-    // 从数据库装载时跟库的配置版本：在线改了端口、点、调度转发、五防的表，按端口重装，不用重启前置。
-    if (fromDb) {
+    // 从数据库装载时跟库的配置版本；从前置包（.arpfep）装载时跟本机实时库段头版本戳热重载。
+    if (fromBundle) {
+        runtime.watchBundleConfiguration();
+        arp::front::logInfo(
+            QStringLiteral("无数据库前置包模式（%1），随本机实时库版本戳按端口热重载").arg(bundlePath));
+    } else if (fromDb) {
         QString watchError;
         if (runtime.watchConfiguration(dbIni, &watchError)) {
             arp::front::logInfo(QStringLiteral("跟库的配置版本，改了配置按端口重装"));

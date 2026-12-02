@@ -351,6 +351,7 @@ PortConfig hostConfigOf(const config::ConfigSnapshot& snapshot, const PointIndex
             protocolId = port->row.PORTPROTOCOLID;
         }
     } else {
+        config.port.NODEALIAID = row.NODEALIAID;
         config.port.PORTPROTOCOLID = protocolId;
         config.port.net.PARANETPORT = -1;
         config.channelName = row.HOSTPORTDESCRIPTION.trimmed();

@@ -15,6 +15,7 @@ find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 
 add_library(arp_realtime SHARED
     include/arp/realtime/export.h
+    include/arp/realtime/point_catalog_data.h
     column_spec.h
     column_spec.cpp
     memory_store.h

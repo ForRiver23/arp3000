@@ -1,0 +1,48 @@
+; 分离前置机专用 arp_launcher 配置样例。复制为前置机安装目录的 conf/launcher.ini 后按现场修改。
+; 前置机完全无数据库、无 SQLite、无 SCADA/历史存储，仅运行本机实时库、前置通讯、双网桥接与可选轻量监视界面。
+; 中心服务器显式下发或回滚配置包时，arp_fep_link 会原子更新 conf/fep/active.arpfep 并推进本机实时库配置版本戳，
+; 本机 arp_front 与 arp_fep_view 自动无重启热重载。
+
+[launcher]
+log_dir=logs
+workdir=..
+stop_timeout_ms=5000
+backoff_base_ms=1000
+backoff_max_ms=60000
+restart_window_ms=600000
+status_name=arp_launcher_fep_status
+
+; 本机实时库：完全无数据库，仅依据 conf/fep/active.arpfep 确定共享段容量与初始配置版本。
+[arp_rtdbmng]
+module=arp_mod_rtdbmng
+args=--instance fep --fep-bundle conf/fep/active.arpfep
+restart_limit=5
+ready_ms=10000
+
+; 前置通讯：从本机 conf/fep/active.arpfep 装载归属本节点的采集与调度转发通道，并落盘控制原始报文审计。
+[arp_front]
+module=arp_mod_front
+args=--instance fep --fep-bundle conf/fep/active.arpfep --config conf/front.ini --audit-log-dir logs/control_audit
+depends=arp_rtdbmng
+restart_limit=5
+ready_ms=3000
+
+; 前置双网桥接：维持到中心服务器（主/备）A/B 双网长连接，承载四遥上送、遥控/自动遥调下行与显式配置包下发/回滚。
+; 现场请将 <主中心A网IP> / <备中心A网IP> 与 B 网地址替换为实际中心汇聚服务地址；
+; 若启用链路认证，请在运行环境中设置共享密钥环境变量 ARP_NETBUS_SECRET。
+[arp_fep_link]
+module=arp_mod_fep_link
+args=--instance fep --bundle-dir conf/fep --hub-a <主中心A网IP>:29100 --hub-b <主中心B网IP>:29101
+depends=arp_rtdbmng,arp_front
+restart_limit=5
+ready_ms=3000
+
+; 可选：前置机本地无数据库轻量实时监视窗口（有桌面环境时将 autostart 改为 true）。
+[arp_fep_view]
+program=arp_fep_view
+args=--instance fep --fep-bundle conf/fep/active.arpfep --audit-log-dir logs/control_audit
+depends=arp_rtdbmng,arp_front
+autostart=false
+optional=true
+restart_limit=3
+ready_ms=3000

@@ -74,10 +74,12 @@ add_library(arp_front_io STATIC
     include/arp/front/iec61850_port_channel.h
     include/arp/front/front_runtime.h
     include/arp/front/port_config_diff.h
+    include/arp/front/bundle_port_source.h
     include/arp/front/config_port_source.h
     include/arp/front/control_audit_log.h
     include/arp/front/control_dispatcher.h
     include/arp/front/control_scheduler.h
+    include/arp/front/fep_bundle.h
     include/arp/front/frame_note.h
     include/arp/front/front_monitor.h
     include/arp/front/port_status_tracker.h
@@ -105,10 +107,12 @@ add_library(arp_front_io STATIC
     src/iec61850_port_channel.cpp
     src/front_runtime.cpp
     src/port_config_diff.cpp
+    src/bundle_port_source.cpp
     src/control_audit_log.cpp
     src/control_dispatcher.cpp
     src/control_scheduler.cpp
     src/config_port_source.cpp
+    src/fep_bundle.cpp
     src/frame_note.cpp
     src/front_monitor.cpp
     src/port_status_tracker.cpp

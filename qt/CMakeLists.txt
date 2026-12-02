@@ -274,3 +274,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/trend/CMakeLists.txt)
     add_subdirectory(src/trend)
 endif()
+
+# 分离式前置机框架 arp_fep（中心汇聚插件、前置无库桥接插件、显式下发工具、前置无库轻量监视界面）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/fep/CMakeLists.txt)
+    add_subdirectory(src/fep)
+endif()

@@ -176,6 +176,7 @@ private:
     QAction *m_checkAllAction;
     QAction *m_checkProjectAction;
     QAction *m_rebuildSeqAction;
+    QAction *m_deployFepAction;
     QAction *m_reloadAction;
     QAction *m_clearLogAction;
     QAction *m_aboutAction;

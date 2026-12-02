@@ -1,0 +1,20 @@
+# fep（分离式前置机框架）
+
+`arp::fep` 实现中心服务器与独立前置机之间的分离部署、双网 A/B 实时数据与控制桥接、压缩配置包（`.arpfep`）显式下发/回滚，以及前置机无数据库本地轻量实时监视界面。
+
+## 对应数据库表（中心打包侧只读，前置机零数据库）
+
+- `RTNODEINFO`：读取节点清单（`NODEID`、`NODEALIAID`、`NODENAME`、`NODEIP1`/`NODEIP2`、`BDOUBLENET`、`ABFLAG`）。
+- `CFGSECTION`、`CFGCOMMPORT`、`RTUNITINFO`、`CFGUNITMODEL`、`CFGHOST`、`CFGDIAODUSIG`、`RTANALOG`、`RTDIGITAL`、`RTPOWER`、`RTCONTROL`、`ARPSET`、`CFGMODIFYINDEXLOG`、`PROTOCOLS`、`CFGSITE`、`CFGBAY`、`STDVALUNIT`：由中心侧 `FepBundle::exportFromDatabase` 按 `NODEALIAID` 过滤打包为 `.arpfep`（8B `"ARPFEP1\0"` + 32B SHA-256 + zlib 压缩 UTF-8 JSON），前置机上无 SQLite、无关系数据库驱动。
+
+## 目标清单
+
+| 目标 | 类型 | 说明 |
+| --- | --- | --- |
+| `arp_fep_core` | 静态库 | 线协议（`wire_protocol`）、本机管理 IPC（`hub_control`）、中心汇聚（`HubService`）、前置桥接（`LinkService`） |
+| `arp_mod_fep_hub` | 后台服务插件 | 中心服务器侧多前置双网 A/B 汇聚服务 |
+| `arp_mod_fep_link` | 后台服务插件 | 前置机侧无库双网 A/B 桥接与远程配置包热重载服务 |
+| `arp_fep_deploy` | 产品命令行 | 离线打包、SHA-256 校验、在线状态查询、显式人工下发与一键回滚 |
+| `arp_fep_view` | 产品界面 | 前置机本地无数据库轻量监视窗口（实时数据 / 报文监视 / 前置状态与控制审计） |
+| `arp_fep_bundle_check` | 自检（`fep_bundle`） | 多节点隔离打包、篡改拒绝、原子回滚、无库 `arp_mod_rtdbmng --fep-bundle` 启动 |
+| `arp_fep_bridge_check` | 自检（`fep_bridge`） | 多进程双网 A/B 遥测/遥信/Lane M/Lane A/调度溯源/显式下发与回滚/断网容灾端到端自检 |
