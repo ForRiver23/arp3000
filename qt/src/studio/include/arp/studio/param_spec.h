@@ -15,9 +15,22 @@ struct ColumnDef;
 
 enum class ParamKind { Integer, Number, Text, Choice, ReadOnly };
 
-/* 选项的取值来自数据行：遥信点、厂站、间隔、装置、模板、节点名。 */
+/* 选项的取值来自数据行：遥信、遥测、遥控、遥设、厂站、间隔、设备、装置、模板、节点名。 */
 /* FrontAlias：通讯类节点（isCommNodeType）的逻辑号，后台校时设置用。 */
-enum class ParamSource { None, Digital, Site, Bay, Unit, UnitModel, NodeName, FrontAlias };
+enum class ParamSource {
+    None,
+    Digital,
+    Analog,
+    Control,
+    ArpSet,
+    Site,
+    Bay,
+    Equip,
+    Unit,
+    UnitModel,
+    NodeName,
+    FrontAlias
+};
 
 struct ParamChoice {
     QString value;

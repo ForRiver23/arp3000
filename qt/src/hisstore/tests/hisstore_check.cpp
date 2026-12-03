@@ -50,8 +50,8 @@ const char kProgramName[] = "arp_hisstore_check";
 const char kVersionText[] = "arp_hisstore_check 1.0";
 const char kNullMarker[] = "<NULL>";
 
-/* 建库脚本 143 条（139 表 + 2 视图 + 2 索引），操作模块的合成夹具 16 条，历史存储登记 2 条。 */
-const int kSchemaStatements = 143;
+/* 建库脚本 146 条（142 表 + 2 视图 + 2 索引），操作模块的合成夹具 16 条，历史存储登记 2 条。 */
+const int kSchemaStatements = 146;
 const int kOperateFixtureStatements = 16;
 const int kHisstoreFixtureStatements = 4;
 

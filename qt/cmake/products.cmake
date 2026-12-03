@@ -76,6 +76,7 @@ set(ARP_SHARED_LIB_TARGETS
     arp_studio_core
     arp_canvas_studio
     arp_commcfg_studio
+    arp_agvc_studio
     arp_dbmaint_studio)
 
 # 数据库驱动。MODULE 库，运行时由 QLibrary 按名字加载，与产品程序同装到 bin/。

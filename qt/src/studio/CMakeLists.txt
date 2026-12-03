@@ -132,7 +132,7 @@ add_executable(arp_studio
 )
 target_include_directories(arp_studio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(arp_studio PRIVATE arp_studio_core arp_canvas_studio arp_report_studio arp_commcfg_studio
-  arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
+  arp_agvc_studio arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
 arp_target_defaults(arp_studio)
 set_target_properties(arp_studio PROPERTIES
   AUTOMOC ON)

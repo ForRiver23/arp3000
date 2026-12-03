@@ -101,6 +101,7 @@ QVector<ParamSpec> systemSpecs() {
     specs << digital("DUALCTRLID", StudioUi::tr("双机遥控投退虚信号"));
     specs << onOff("ISCVTEXIST", StudioUi::tr("CVT 功能投退"));
     specs << onOff("VQCON", StudioUi::tr("VQC 功能投退"));
+    specs << onOff("AGVCON", StudioUi::tr("AGVC 功能投退"));
     return specs;
 }
 
@@ -419,6 +420,14 @@ QString rangeText(const ParamSpec &spec, const ColumnDef *column) {
         parts.append(texts.join(QStringLiteral(" / ")));
     } else if (spec.source == ParamSource::Digital) {
         parts.append(StudioUi::tr("遥信点"));
+    } else if (spec.source == ParamSource::Analog) {
+        parts.append(StudioUi::tr("遥测点"));
+    } else if (spec.source == ParamSource::Control) {
+        parts.append(StudioUi::tr("遥控点"));
+    } else if (spec.source == ParamSource::ArpSet) {
+        parts.append(StudioUi::tr("遥设点"));
+    } else if (spec.source == ParamSource::Equip) {
+        parts.append(StudioUi::tr("一次设备"));
     } else if (spec.kind == ParamKind::Integer) {
         parts.append(StudioUi::tr("整数"));
     } else if (column != nullptr && column->kind == ColumnKind::Text && column->length > 0 &&
@@ -440,11 +449,23 @@ QVector<ParamChoice> choicesOf(const ParamSpec &spec, const StudioStore *store) 
     case ParamSource::Digital:
         appendRows(&choices, store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", false, &spec);
         break;
+    case ParamSource::Analog:
+        appendRows(&choices, store, "RTANALOG", "YCSIGNALID", "YCSIGNALNAME", false, &spec);
+        break;
+    case ParamSource::Control:
+        appendRows(&choices, store, "RTCONTROL", "CTRLSIGNALID", "CTRLSIGNALNAME", false, &spec);
+        break;
+    case ParamSource::ArpSet:
+        appendRows(&choices, store, "ARPSET", "YSSIGNALID", "YSSIGNALNAME", false, &spec);
+        break;
     case ParamSource::Site:
         appendRows(&choices, store, "CFGSITE", "SITEID", "SITENAME", false);
         break;
     case ParamSource::Bay:
         appendRows(&choices, store, "CFGBAY", "BAYID", "BAYNAME", false, &spec);
+        break;
+    case ParamSource::Equip:
+        appendRows(&choices, store, "CFGEQUIP", "EQUIPID", "EQUIPNAME", false, &spec);
         break;
     case ParamSource::Unit:
         appendRows(&choices, store, "RTUNITINFO", "UNITID", "UNITNAME", false);

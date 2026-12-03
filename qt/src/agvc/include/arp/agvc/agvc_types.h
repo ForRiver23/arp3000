@@ -12,7 +12,7 @@
 namespace arp {
 namespace agvc {
 
-// 对应 docs/data/agvc-conventions.md 冻结的数据库枚举约定（零新表、零新列）。
+// 对应 docs/data/agvc-conventions.md 的数据库约定（AGVC 关系配置表 CFGAGVCPARAM/CFGAGVCUNIT/CFGAGVCVIRTUAL 豁免零新表）。
 const qint64 kFileTypePackage = 21;   // FILECONF.FILETYPE：策略包（加密二进制 ARPCTL2\0）
 const qint64 kFileTypeRunState = 22;  // FILECONF.FILETYPE：冷启动运行态快照
 const qint64 kFileTypeRunData = 23;   // FILECONF.FILETYPE：当日运行数据快照

@@ -12,7 +12,7 @@
 | ctest `studio_layout_1k100 … studio_layout_2k150` | `arp_studio --layout-check <宽x高>`：1920x1080、2560x1440 在 100%、125%、150% 缩放下打开各类页，逐页做版面检查（`arp_ui::LayoutAudit`：文字放得下、工具条不溢出、表格格子不截短） |
 | ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表；示例数据与三张合成示例画面逐点核对（见下） |
 
-各模块的注册函数（库名）：组态工具用 `arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::report::registerStudio`（`arp_report_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）；系统维护 `arp_maint` 用 `arp::studio::registerMaintenance`（`arp_studio_core`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
+各模块的注册函数（库名）：组态工具用 `arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::report::registerStudio`（`arp_report_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）、`arp::agvc::registerStudio`（`arp_agvc_studio`）；系统维护 `arp_maint` 用 `arp::studio::registerMaintenance`（`arp_studio_core`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
 
 ## 命令行
 

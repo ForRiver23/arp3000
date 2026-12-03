@@ -31,6 +31,7 @@ struct SectionOrder {
     static const int kGraphics = 200;
     static const int kComm = 300;
     static const int kSequence = 400;
+    static const int kAgvc = 450;
     static const int kMaintenance = 500;
 };
 

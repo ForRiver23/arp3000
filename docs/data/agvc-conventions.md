@@ -15,9 +15,14 @@
 | `RTANALOG.LINKYSID` | 关联 `ARPSET.YSSIGNALID` | 提供遥设点对应的返校遥测与工程量反算系数（`SCALE`/`SCOPE`/`TIMESPARA`/`ADDPARA`/`PTORCT`）。 |
 | `RTUNITINFO.PARALLELCONTROLNUM` / `PARALLELSETNUM` | 装置级并行遥控/遥调上限（缺省 `1`） | 前置端口调度器消费该列，受规约物理线并发上限封顶。 |
 
-### 1.2 AGVC / EMS 策略落盘与动作日志（复用原 140 表，绝不挪用 `POLICYFILEINFO`）
+### 1.2 AGVC / EMS 策略落盘与动作日志（AGVC 关系配置表豁免零新表，绝不挪用 `POLICYFILEINFO`）
 
 > 注：`POLICYFILEINFO` 归属图元决策策略（`db/ghlxagc-scada/README.md`），本体系严禁挪用；`FILECONF.FILETYPE = 7` 已被画布图元模板占用。
+> 经用户明确豁免，新增 3 张 AGVC 关系配置表（零外键、四方言对齐）作为运行时主配置源，支持逐参数/逐机组在线改库并经 `OnlineModifyLog` → `configStamp` 无扰热重载、无需重启：
+> - `CFGAGVCPARAM`（PK `AGVCADJUSTOBJID`）：对象级并网点测点、硬闭锁信号、AGC/AVC/一次调频参数；
+> - `CFGAGVCVIRTUAL`（PK `AGVCADJUSTOBJID`）：虚装置下行命令与返送 YC/YX 映射；
+> - `CFGAGVCUNIT`（PK `ID`）：可控设备（逆变器/风机/PCS/SVG）清单、测点与物理限值。
+> 既有 `FILECONF(FILETYPE=21)` 作为加密离线导入导出（`.arpctl`）镜像与未迁移库兼容回退保留。
 
 | 表与列 | 取值约定 | 说明 |
 | --- | --- | --- |

@@ -15,6 +15,7 @@ const int SectionOrder::kDatabase;
 const int SectionOrder::kGraphics;
 const int SectionOrder::kComm;
 const int SectionOrder::kSequence;
+const int SectionOrder::kAgvc;
 const int SectionOrder::kMaintenance;
 
 namespace {

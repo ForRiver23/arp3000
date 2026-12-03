@@ -1135,6 +1135,133 @@ bool fillSequence(StudioStore *store, QString *error) {
                error);
 }
 
+bool fillAgvc(StudioStore *store, QString *error) {
+    return put(store, "AGVCADJUSTOBJ",
+               {{"AGVCADJUSTOBJID", n(1)},
+                {"AGVCADJUSTOBJNAME", StudioUi::tr("光伏电站 AGVC")},
+                {"AGVCADJUSTOBJTYPE", n(1)},
+                {"AGCISON", n(1)},
+                {"AVCISON", n(1)},
+                {"AGVCISDEBUG", n(0)},
+                {"AGVCSITEID", n(1)}},
+               error) &&
+           put(store, "CFGAGVCPARAM",
+               {{"AGVCADJUSTOBJID", n(1)},
+                {"SITENAME", StudioUi::tr("测试站")},
+                {"REMOTEMODE", n(1)},
+                {"GRIDPYCID", n(1)},
+                {"GRIDQYCID", n(2)},
+                {"GRIDVYCID", n(3)},
+                {"GRIDFREQYCID", n(4)},
+                {"GRIDBREAKERYXID", n(1)},
+                {"EMERGENCYSTOPYXID", n(0)},
+                {"BAYWFLOCKYXID", n(0)},
+                {"DATABEATTIMEOUTMS", n(2500)},
+                {"SAMPLEMAXAGEMS", n(5000)},
+                {"SETPOINTTTLMS", n(3000)},
+                {"AGCTARGETSOURCE", n(1)},
+                {"AGCALLOCPOLICY", n(0)},
+                {"AGCSCHEDULETARGETMW", QStringLiteral("20")},
+                {"AGCPMINSTATIONMW", QStringLiteral("0")},
+                {"AGCPMAXSTATIONMW", QStringLiteral("50")},
+                {"AGCDEADBANDMW", QStringLiteral("0.2")},
+                {"AGCRAMPMWPERMIN", QStringLiteral("60")},
+                {"AGCKP", QStringLiteral("0.25")},
+                {"AGCKI", QStringLiteral("0.08")},
+                {"AGCINTEGRALLIMITMW", QStringLiteral("20")},
+                {"AGCPERIODMS", n(1000)},
+                {"AVCMODE", n(0)},
+                {"AVCPQPOLICY", n(0)},
+                {"AVCTARGETVOLTAGEKV", QStringLiteral("35")},
+                {"AVCTARGETREACTIVEMVAR", QStringLiteral("0")},
+                {"AVCTARGETPOWERFACTOR", QStringLiteral("0.98")},
+                {"AVCVMINKV", QStringLiteral("32")},
+                {"AVCVMAXKV", QStringLiteral("38")},
+                {"AVCVEMERGLOWKV", QStringLiteral("33")},
+                {"AVCVEMERGHIGHKV", QStringLiteral("37.2")},
+                {"AVCQMINSTATIONMVAR", QStringLiteral("-30")},
+                {"AVCQMAXSTATIONMVAR", QStringLiteral("30")},
+                {"AVCVDEADBANDKV", QStringLiteral("0.15")},
+                {"AVCQDEADBANDMVAR", QStringLiteral("0.2")},
+                {"AVCPFDEADBAND", QStringLiteral("0.005")},
+                {"AVCVGAINMVARPERKV", QStringLiteral("20")},
+                {"AVCKP", QStringLiteral("0.6")},
+                {"AVCKI", QStringLiteral("0.12")},
+                {"AVCINTEGRALLIMITMVAR", QStringLiteral("15")},
+                {"AVCSVGRESERVERATIO", QStringLiteral("0.75")},
+                {"AVCSVGTRANSFERSTEPMVAR", QStringLiteral("1")},
+                {"AVCPERIODMS", n(2000)},
+                {"PFRMODE", n(1)},
+                {"PFRNOMINALFREQHZ", QStringLiteral("50")},
+                {"PFRDEADBANDHZ", QStringLiteral("0.03")},
+                {"PFRDROOPRATIO", QStringLiteral("0.03")},
+                {"PFRMAXDELTAPMW", QStringLiteral("10")},
+                {"PFREXTERNALACTIVEYXID", n(0)},
+                {"PFRSOFTWAREPERIODMS", n(50)}},
+               error) &&
+           put(store, "CFGAGVCVIRTUAL",
+               {{"AGVCADJUSTOBJID", n(1)},
+                {"VIRTUALUNITID", n(0)},
+                {"AGCTARGETKIND", n(1)},
+                {"AGCTARGETCMDID", n(0)},
+                {"AVCTARGETKIND", n(1)},
+                {"AVCTARGETCMDID", n(0)},
+                {"AGCENABLECMDID", n(0)},
+                {"AVCENABLECMDID", n(0)},
+                {"DEBUGMODECMDID", n(0)},
+                {"REMOTEMODECMDID", n(0)},
+                {"ACTIVEPTARGETYCID", n(0)},
+                {"ACTIVEQTARGETYCID", n(0)},
+                {"PCAPMAXYCID", n(0)},
+                {"PCAPMINYCID", n(0)},
+                {"QCAPMAXYCID", n(0)},
+                {"QCAPMINYCID", n(0)},
+                {"AGCINTEGRALYCID", n(0)},
+                {"AVCINTEGRALYCID", n(0)},
+                {"AGCRAMPEDYCID", n(0)},
+                {"LOCKMASKYCID", n(0)},
+                {"PACKAGECRCYCID", n(0)},
+                {"AGCONYXID", n(0)},
+                {"AVCONYXID", n(0)},
+                {"REMOTEYXID", n(0)},
+                {"DEBUGYXID", n(0)},
+                {"LOCKEDYXID", n(0)}},
+               error) &&
+           put(store, "CFGAGVCUNIT",
+               {{"ID", n(1)},
+                {"AGVCADJUSTOBJID", n(1)},
+                {"SEQNO", n(0)},
+                {"UNITID", n(1)},
+                {"EQUIPID", n(1)},
+                {"BAYID", n(1)},
+                {"SITEID", n(1)},
+                {"UNITNAME", StudioUi::tr("1号逆变器")},
+                {"UNITKIND", n(1)},
+                {"PRIORITY", n(10)},
+                {"ENABLED", n(1)},
+                {"FASTETHERNETPCS", n(0)},
+                {"PMEASYCID", n(5)},
+                {"QMEASYCID", n(6)},
+                {"ONLINEYXID", n(2)},
+                {"COMMFAULTYXID", n(0)},
+                {"LOCALLOCKYXID", n(0)},
+                {"PSETTARGETKIND", n(1)},
+                {"PSETTARGETID", n(1)},
+                {"PSETCONTROLTYPE", n(-1)},
+                {"QSETTARGETKIND", n(1)},
+                {"QSETTARGETID", n(0)},
+                {"QSETCONTROLTYPE", n(-1)},
+                {"PRATED", QStringLiteral("25")},
+                {"PMIN", QStringLiteral("0")},
+                {"PMAX", QStringLiteral("25")},
+                {"QMIN", QStringLiteral("-10")},
+                {"QMAX", QStringLiteral("10")},
+                {"SRATED", QStringLiteral("27")},
+                {"PDEADBAND", QStringLiteral("0.05")},
+                {"QDEADBAND", QStringLiteral("0.05")}},
+               error);
+}
+
 /* 角色齐全（维护、监视、值长、运行），合成数据不写口令（空口令登录），便于测试挂摘牌代摘与操作票审核。 */
 bool fillUsers(StudioStore *store, QString *error) {
     return put(store, "CFGSYSUSERGROUP",
@@ -1190,7 +1317,7 @@ bool fillSyntheticFixture(StudioStore *store, QString *error) {
     store->beginBatch();
     const bool ok = fillStation(store, out) && fillUnits(store, out) && fillPoints(store, out) &&
                     fillComm(store, out) && fillSystem(store, out) && fillSequence(store, out) &&
-                    fillUsers(store, out);
+                    fillAgvc(store, out) && fillUsers(store, out);
     return store->endBatch(out) && ok;
 }
 
@@ -1474,6 +1601,19 @@ bool ensureSyntheticUnits(StudioStore *store, QString *error) {
                 ok = putMonitorDigital(store, kBaseDigitalCount + 1 + i, kMonitorDigitals[i], out);
             }
         }
+        if (!store->endBatch(out) || !ok) {
+            return false;
+        }
+        needReload = true;
+    }
+    // 6. 老版示例库升级：若 AGVCADJUSTOBJ 为空，补齐 1 个示例 AGVC 调节对象及其关系配置行。
+    if (store->rowCount(QStringLiteral("AGVCADJUSTOBJ")) == 0 &&
+        store->rowCount(QStringLiteral("CFGSITE")) > 0 &&
+        store->rowCount(QStringLiteral("RTANALOG")) >= 6 &&
+        store->rowCount(QStringLiteral("RTDIGITAL")) >= 2 &&
+        store->rowCount(QStringLiteral("ARPSET")) >= 1) {
+        store->beginBatch();
+        const bool ok = fillAgvc(store, out);
         if (!store->endBatch(out) || !ok) {
             return false;
         }

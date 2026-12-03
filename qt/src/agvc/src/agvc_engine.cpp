@@ -266,9 +266,13 @@ void AgvcEngine::restoreSnapshot(const RuntimeSnapshot& snap)
 VqcLogEntry AgvcEngine::reloadPackage(const ObjectPackage& newPkg, qint64 nowUtcMs)
 {
     const quint32 oldCrc = m_pkg.crc32;
+    const bool oldRemoteMode = m_pkg.remoteMode;
     m_pkg = newPkg;
     if (m_pkg.crc32 == 0u) {
         m_pkg.crc32 = AgvcPackageCodec::computePackageCrc32(m_pkg, &m_pkg.sha256);
+    }
+    if (m_pkg.remoteMode != oldRemoteMode) {
+        m_remoteMode = m_pkg.remoteMode;
     }
     // 无扰继承当前生效目标、PI 积分与斜坡状态（仅钳位至新限值）。
     m_activePTargetMw = clampPTarget(m_activePTargetMw);

@@ -8,8 +8,10 @@
 //   --validate-package <文件>    离线校验加密 .arpctl 策略包（提供 --db-config 时连库校验点表）
 //   --import-package <文件>      校验并单事务发布 .arpctl 策略包至配置库
 //   --export-package <文件>      从配置库导出指定调节对象的加密 .arpctl 策略包
-//   --object-id <对象号>         --export-package 所需的 AGVCADJUSTOBJID
-//   --operator <操作人>          --import-package 写入在线改库日志的操作人名
+//   --show-config                打印配置库中的 AGVC 关系配置（可配合 --object-id 过滤）
+//   --set-param <键=值>          在线修改单个 AGVC 配置参数并记在线改库日志（无需重启）
+//   --object-id <对象号>         --export-package / --show-config / --set-param 指定的 AGVCADJUSTOBJID
+//   --operator <操作人>          --import-package / --set-param 写入在线改库日志的操作人名
 
 #include "arp/agvc/agvc_package.h"
 #include "arp/agvc/agvc_runtime.h"
@@ -186,6 +188,153 @@ int runExportMode(const QString& filePath, const QString& dbConfig, qint64 objec
     return arp::core::kExitOk;
 }
 
+int runShowConfigMode(const QString& dbConfig, qint64 filterObjectId)
+{
+    if (dbConfig.isEmpty()) {
+        printError(QStringLiteral("--show-config 需要指定 --db-config"));
+        return arp::core::kExitUsage;
+    }
+
+    arp::db::Database db;
+    QString err;
+    if (!db.loadFromIni(dbConfig, &err) || !db.open(&err)) {
+        printError(err);
+        return arp::core::kExitFailure;
+    }
+
+    QVector<arp::agvc::LoadedObject> loaded;
+    if (!arp::agvc::AgvcStore::loadObjects(&db, &loaded, &err)) {
+        printError(err);
+        return arp::core::kExitFailure;
+    }
+
+    int shown = 0;
+    for (int i = 0; i < loaded.size(); ++i) {
+        const arp::agvc::LoadedObject& lo = loaded.at(i);
+        const arp::agvc::ObjectPackage& p = lo.package;
+        if (filterObjectId > 0 && p.objectId != filterObjectId) {
+            continue;
+        }
+        ++shown;
+        printUtf8(stdout,
+                  QStringLiteral("OBJECT id=%1 type=%2 siteId=%3 source=%4 crc32=0x%5 name=%6\n")
+                      .arg(p.objectId)
+                      .arg(p.objectType)
+                      .arg(p.siteId)
+                      .arg(lo.loadedFromRelational ? QStringLiteral("relational")
+                                                   : QStringLiteral("fileconf"))
+                      .arg(QString::number(p.crc32, 16).rightJustified(8, QLatin1Char('0')))
+                      .arg(p.objectName));
+        printUtf8(stdout,
+                  QStringLiteral("  flags: agc.enabled=%1 avc.enabled=%2 debugMode=%3 "
+                                 "remoteMode=%4\n")
+                      .arg(p.agc.enabled ? 1 : 0)
+                      .arg(p.avc.enabled ? 1 : 0)
+                      .arg(p.debugMode ? 1 : 0)
+                      .arg(p.remoteMode ? 1 : 0));
+        printUtf8(stdout,
+                  QStringLiteral("  agc: targetSource=%1 allocPolicy=%2 scheduleTargetMw=%3 "
+                                 "pMin=%4 pMax=%5 deadbandMw=%6 rampMwPerMin=%7 kp=%8 ki=%9 "
+                                 "periodMs=%10\n")
+                      .arg(static_cast<int>(p.agc.targetSource))
+                      .arg(static_cast<int>(p.agc.allocPolicy))
+                      .arg(p.agc.scheduleTargetMw, 0, 'g', 8)
+                      .arg(p.agc.pMinStationMw, 0, 'g', 8)
+                      .arg(p.agc.pMaxStationMw, 0, 'g', 8)
+                      .arg(p.agc.deadbandMw, 0, 'g', 8)
+                      .arg(p.agc.rampMwPerMin, 0, 'g', 8)
+                      .arg(p.agc.kp, 0, 'g', 8)
+                      .arg(p.agc.ki, 0, 'g', 8)
+                      .arg(p.agc.periodMs));
+        printUtf8(stdout,
+                  QStringLiteral("  avc: mode=%1 pqPolicy=%2 targetVoltageKv=%3 vMin=%4 vMax=%5 "
+                                 "vDeadbandKv=%6 kp=%7 ki=%8 periodMs=%9\n")
+                      .arg(static_cast<int>(p.avc.mode))
+                      .arg(static_cast<int>(p.avc.pqPolicy))
+                      .arg(p.avc.targetVoltageKv, 0, 'g', 8)
+                      .arg(p.avc.vMinKv, 0, 'g', 8)
+                      .arg(p.avc.vMaxKv, 0, 'g', 8)
+                      .arg(p.avc.vDeadbandKv, 0, 'g', 8)
+                      .arg(p.avc.kp, 0, 'g', 8)
+                      .arg(p.avc.ki, 0, 'g', 8)
+                      .arg(p.avc.periodMs));
+        printUtf8(stdout,
+                  QStringLiteral("  pfr: mode=%1 nominalFreqHz=%2 deadbandHz=%3 droopRatio=%4 "
+                                 "maxDeltaPMw=%5\n  units: count=%6\n")
+                      .arg(static_cast<int>(p.pfr.mode))
+                      .arg(p.pfr.nominalFreqHz, 0, 'g', 8)
+                      .arg(p.pfr.deadbandHz, 0, 'g', 8)
+                      .arg(p.pfr.droopRatio, 0, 'g', 8)
+                      .arg(p.pfr.maxDeltaPMw, 0, 'g', 8)
+                      .arg(p.units.size()));
+        for (int u = 0; u < p.units.size(); ++u) {
+            const arp::agvc::UnitConfig& uc = p.units.at(u);
+            printUtf8(stdout,
+                      QStringLiteral(
+                          "    unit[%1] unitId=%2 name=%3 kind=%4 enabled=%5 priority=%6 "
+                          "p=[%7,%8] q=[%9,%10]\n")
+                          .arg(u)
+                          .arg(uc.unitId)
+                          .arg(uc.name)
+                          .arg(static_cast<int>(uc.kind))
+                          .arg(uc.enabled ? 1 : 0)
+                          .arg(uc.priority)
+                          .arg(uc.pMin, 0, 'g', 6)
+                          .arg(uc.pMax, 0, 'g', 6)
+                          .arg(uc.qMin, 0, 'g', 6)
+                          .arg(uc.qMax, 0, 'g', 6));
+        }
+    }
+    if (filterObjectId > 0 && shown == 0) {
+        printError(QStringLiteral("未找到调节对象 AGVCADJUSTOBJID=%1").arg(filterObjectId));
+        return arp::core::kExitFailure;
+    }
+    return arp::core::kExitOk;
+}
+
+int runSetParamMode(const QString& assignment, const QString& dbConfig, qint64 objectId,
+                    const QString& opName)
+{
+    if (dbConfig.isEmpty() || objectId <= 0) {
+        printError(QStringLiteral("--set-param 需要指定 --db-config 和正整数 --object-id"));
+        return arp::core::kExitUsage;
+    }
+    const int eqPos = assignment.indexOf(QLatin1Char('='));
+    if (eqPos <= 0) {
+        printError(QStringLiteral("--set-param 格式应为 <参数名>=<值>"));
+        return arp::core::kExitUsage;
+    }
+    const QString key = assignment.left(eqPos).trimmed();
+    const QString val = assignment.mid(eqPos + 1).trimmed();
+
+    arp::db::Database db;
+    QString err;
+    if (!db.loadFromIni(dbConfig, &err) || !db.open(&err)) {
+        printError(err);
+        return arp::core::kExitFailure;
+    }
+
+    qint64 version = 0;
+    if (!arp::agvc::AgvcStore::updateParamField(&db, objectId, key, val, opName, &version, &err)) {
+        printError(err);
+        return arp::core::kExitFailure;
+    }
+
+    arp::agvc::ObjectPackage updated;
+    if (!arp::agvc::AgvcStore::loadObjectById(&db, objectId, &updated, &err)) {
+        printError(err);
+        return arp::core::kExitFailure;
+    }
+
+    printUtf8(stdout,
+              QStringLiteral("UPDATED object=%1 %2=%3 version=%4 crc32=0x%5\n")
+                  .arg(objectId)
+                  .arg(key, val)
+                  .arg(version)
+                  .arg(QString::number(updated.crc32, 16).rightJustified(8, QLatin1Char('0'))));
+    return arp::core::kExitOk;
+}
+
 }  // namespace
 
 extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char* argv[])
@@ -213,8 +362,10 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char* argv[])
     cli.addOption("validate-package", true, "离线校验加密 .arpctl 策略包并退出。");
     cli.addOption("import-package", true, "校验并单事务发布加密 .arpctl 策略包到配置库。");
     cli.addOption("export-package", true, "从配置库导出加密 .arpctl 策略包。");
-    cli.addOption("object-id", true, "导出策略包时指定的 AGVCADJUSTOBJID。");
-    cli.addOption("operator", true, "导入策略包时写入在线改库日志的操作人名。");
+    cli.addOption("show-config", false, "打印配置库中的 AGVC 关系配置并退出。");
+    cli.addOption("set-param", true, "在线修改单个 AGVC 配置参数（格式：键=值）并记改库日志。");
+    cli.addOption("object-id", true, "操作指定调节对象的 AGVCADJUSTOBJID。");
+    cli.addOption("operator", true, "写入在线改库日志的操作人名。");
 
     int exitCode = arp::core::kExitOk;
     if (cli.parse(args, &exitCode) == arp::core::CliAction::Exit) {
@@ -237,6 +388,28 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char* argv[])
             return arp::core::kExitUsage;
         }
         return runExportMode(QString::fromStdString(cli.value("export-package")), dbConfig, objId);
+    }
+    if (cli.has("show-config")) {
+        qint64 objId = 0;
+        if (cli.has("object-id")) {
+            bool ok = false;
+            objId = QString::fromStdString(cli.value("object-id")).toLongLong(&ok);
+            if (!ok || objId <= 0) {
+                printError(QStringLiteral("--object-id 需要正整数"));
+                return arp::core::kExitUsage;
+            }
+        }
+        return runShowConfigMode(dbConfig, objId);
+    }
+    if (cli.has("set-param")) {
+        bool ok = false;
+        const qint64 objId = QString::fromStdString(cli.value("object-id")).toLongLong(&ok);
+        if (!ok || objId <= 0) {
+            printError(QStringLiteral("--object-id 需要正整数"));
+            return arp::core::kExitUsage;
+        }
+        return runSetParamMode(QString::fromStdString(cli.value("set-param")), dbConfig, objId,
+                               QString::fromStdString(cli.value("operator")));
     }
 
     arp::agvc::AgvcRuntimeConfig cfg;

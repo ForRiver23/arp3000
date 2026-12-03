@@ -399,19 +399,39 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     check(!PackageValidator::validate(dupTarget, catalog, &issues),
           "PackageValidator rejects duplicate unit setpoint targets");
 
-    // 单事务发布策略包：写 FILECONF(21) + AGVCADJUSTOBJ + HTAGVCFILE(1) + CFGMODIFYINDEXLOG
+    // 单事务发布策略包：写 AGVCADJUSTOBJ + CFGAGVCPARAM/CFGAGVCVIRTUAL/CFGAGVCUNIT +
+    // FILECONF(21) + HTAGVCFILE(1) + CFGMODIFYINDEXLOG
     qint64 ver1 = 0;
     check(AgvcStore::publishPackage(&db, validPkg, QStringLiteral("调试工"), &ver1, &err) &&
               ver1 >= 1,
           "publishPackage v1 succeeds atomically");
     check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"AGVCADJUSTOBJ\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 1,
           "AGVCADJUSTOBJ row created");
+    check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 1 &&
+              scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCVIRTUAL\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 1 &&
+              scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 2,
+          "CFGAGVCPARAM / CFGAGVCVIRTUAL / CFGAGVCUNIT relational rows created");
     check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"FILECONF\" WHERE \"FILETYPE\" = 21")) == 1,
           "FILECONF(21) package blob stored");
     check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"HTAGVCFILE\" WHERE \"HTAGVCFILETYPE\" = 1")) == 1,
           "HTAGVCFILE(1) publish snapshot archived");
     check(scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\"")) == ver1,
           "OnlineModifyLog recorded publish version in CFGMODIFYINDEXLOG");
+
+    // 校验关系表主库读取与规范 CRC32/SHA-256 逐位一致
+    {
+        QString expectedSha;
+        const quint32 expectedCrc = AgvcPackageCodec::computePackageCrc32(validPkg, &expectedSha);
+        QVector<LoadedObject> relLoaded;
+        check(AgvcStore::loadObjects(&db, &relLoaded, &err) && relLoaded.size() == 1 &&
+                  relLoaded.at(0).loadedFromRelational &&
+                  relLoaded.at(0).package.crc32 == expectedCrc &&
+                  relLoaded.at(0).package.sha256 == expectedSha &&
+                  relLoaded.at(0).package.units.size() == 2 &&
+                  relLoaded.at(0).package.units.at(0).unitId == 1 &&
+                  relLoaded.at(0).package.units.at(1).unitId == 2,
+              "loadObjects reads from relational tables with exact canonical CRC32 and SHA-256");
+    }
 
     // 同秒再次发布：FILEVERSION 递增、HTAGVCFILE 追加第 2 份历史快照且不撞主键
     ObjectPackage v2Pkg = validPkg;
@@ -425,6 +445,105 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"HTAGVCFILE\" WHERE \"HTAGVCFILETYPE\" = 1")) == 2,
           "HTAGVCFILE(1) kept both snapshots without PK collision");
 
+    // 直接 SQL 修改关系表 CFGAGVCPARAM，无需改 FILECONF 即刻生效
+    check(db.exec(QStringLiteral("UPDATE \"CFGAGVCPARAM\" SET \"AGCRAMPMWPERMIN\" = 75.0 "
+                                 "WHERE \"AGVCADJUSTOBJID\" = 201"),
+                  &err),
+          "direct SQL UPDATE on CFGAGVCPARAM succeeds");
+    {
+        ObjectPackage sqlPkg;
+        check(AgvcStore::loadObjectById(&db, 201, &sqlPkg, &err) &&
+                  std::fabs(sqlPkg.agc.rampMwPerMin - 75.0) < 1e-6,
+              "direct SQL edit to CFGAGVCPARAM takes effect on load without touching FILECONF");
+    }
+
+    // 在线单参数修改：点路径与数据库列名均受支持，并写 OnlineModifyLog 审计明细
+    qint64 ver3 = 0;
+    qint64 ver4 = 0;
+    check(AgvcStore::updateParamField(&db, 201, QStringLiteral("agc.deadbandMw"),
+                                      QStringLiteral("0.4"), QStringLiteral("现场维护"), &ver3,
+                                      &err) &&
+              ver3 > ver2,
+          "updateParamField supports camelCase dot path");
+    check(AgvcStore::updateParamField(&db, 201, QStringLiteral("AVCTARGETVOLTAGEKV"),
+                                      QStringLiteral("35.5"), QStringLiteral("现场维护"), &ver4,
+                                      &err) &&
+              ver4 > ver3,
+          "updateParamField supports uppercase DB column name");
+    {
+        ObjectPackage editedPkg;
+        check(AgvcStore::loadObjectById(&db, 201, &editedPkg, &err) &&
+                  std::fabs(editedPkg.agc.deadbandMw - 0.4) < 1e-6 &&
+                  std::fabs(editedPkg.avc.targetVoltageKv - 35.5) < 1e-6,
+              "updateParamField changes persist and round-trip from CFGAGVCPARAM");
+    }
+
+    // 非法在线参数修改全部拦截（不写库、不递增版本）
+    qint64 verBad = 0;
+    check(!AgvcStore::updateParamField(&db, 201, QStringLiteral("agc.pMinStationMw"),
+                                       QStringLiteral("999"), QStringLiteral("现场维护"), &verBad,
+                                       &err),
+          "updateParamField rejects pMinStationMw > pMaxStationMw");
+    check(!AgvcStore::updateParamField(&db, 201, QStringLiteral("virtual.activePTargetYcId"),
+                                       QStringLiteral("9099"), QStringLiteral("现场维护"), &verBad,
+                                       &err),
+          "updateParamField rejects CALCID>0 point as virtual output");
+    check(!AgvcStore::updateParamField(&db, 201, QStringLiteral("no.such.param"),
+                                       QStringLiteral("1"), QStringLiteral("现场维护"), &verBad,
+                                       &err),
+          "updateParamField rejects unknown parameter name");
+    check(scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\"")) == ver4,
+          "rejected updateParamField calls did not advance CFGMODIFYINDEXLOG");
+
+    // 在线增改删可控机组（CFGAGVCUNIT）
+    UnitConfig u3 = validPkg.units.at(1);
+    u3.unitId = 3;
+    u3.name = QStringLiteral("静止无功_SVG3");
+    u3.kind = UnitKind::Svg;
+    u3.pSetTargetId = 0;
+    u3.qSetTargetId = 0;
+    u3.pRated = 0.0;
+    u3.pMin = 0.0;
+    u3.pMax = 0.0;
+    u3.qMin = -12.0;
+    u3.qMax = 12.0;
+    u3.sRated = 12.0;
+    qint64 ver5 = 0;
+    qint64 ver6 = 0;
+    qint64 ver7 = 0;
+    check(AgvcStore::upsertUnit(&db, 201, u3, QStringLiteral("现场维护"), &ver5, &err) &&
+              ver5 > ver4 &&
+              scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 3,
+          "upsertUnit inserts new unit row into CFGAGVCUNIT");
+    u3.qMax = 15.0;
+    check(AgvcStore::upsertUnit(&db, 201, u3, QStringLiteral("现场维护"), &ver6, &err) &&
+              ver6 > ver5 &&
+              scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 3,
+          "upsertUnit updates existing unit in-place without duplicating row");
+    check(AgvcStore::deleteUnit(&db, 201, 3, QStringLiteral("现场维护"), &ver7, &err) &&
+              ver7 > ver6 &&
+              scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 2,
+          "deleteUnit removes unit row and logs OnlineModifyLog");
+
+    // 兼容回退测试：删掉 CFGAGVCPARAM 时自动回退 FILECONF(21)，在线改参数后自动物化关系表
+    check(db.exec(QStringLiteral("DELETE FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 201"),
+                  &err),
+          "delete CFGAGVCPARAM to simulate legacy FILECONF-only DB");
+    {
+        QVector<LoadedObject> fallbackLoaded;
+        check(AgvcStore::loadObjects(&db, &fallbackLoaded, &err) && fallbackLoaded.size() == 1 &&
+                  !fallbackLoaded.at(0).loadedFromRelational &&
+                  std::fabs(fallbackLoaded.at(0).package.agc.scheduleTargetMw - 32.0) < 1e-6,
+              "loadObjects gracefully falls back to legacy FILECONF(21) when CFGAGVCPARAM absent");
+    }
+    qint64 ver8 = 0;
+    check(AgvcStore::updateParamField(&db, 201, QStringLiteral("agc.deadbandMw"),
+                                      QStringLiteral("0.3"), QStringLiteral("迁移维护"), &ver8,
+                                      &err) &&
+              ver8 > ver7 &&
+              scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 1,
+          "updateParamField auto-materializes relational rows for legacy object");
+
     // 保存冷启动运行态快照：只写 FILECONF(22)，严禁递增 CFGMODIFYINDEXLOG
     RuntimeSnapshot snap;
     snap.objectId = 201;
@@ -436,16 +555,17 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     check(AgvcStore::saveRuntimeSnapshot(&db, 201, snap, &err), "saveRuntimeSnapshot succeeds");
     check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"FILECONF\" WHERE \"FILETYPE\" = 22")) == 1,
           "FILECONF(22) cold-start snapshot stored");
-    check(scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\"")) == ver2,
+    check(scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\"")) == ver8,
           "saveRuntimeSnapshot did NOT bump CFGMODIFYINDEXLOG");
 
     // 重新加载对象应同时还原策略包与冷启动快照
     QVector<LoadedObject> loaded;
     check(AgvcStore::loadObjects(&db, &loaded, &err) && loaded.size() == 1 &&
-              loaded.at(0).hasSnapshot &&
+              loaded.at(0).loadedFromRelational && loaded.at(0).hasSnapshot &&
               std::fabs(loaded.at(0).snapshot.activePTargetMw - 31.25) < 1e-6 &&
-              std::fabs(loaded.at(0).package.agc.scheduleTargetMw - 32.0) < 1e-6,
-          "loadObjects restores both package v2 and cold-start RuntimeSnapshot");
+              std::fabs(loaded.at(0).package.agc.scheduleTargetMw - 32.0) < 1e-6 &&
+              std::fabs(loaded.at(0).package.agc.deadbandMw - 0.3) < 1e-6,
+          "loadObjects restores relational config and cold-start RuntimeSnapshot");
 
     // HTLOCALID.VQCID 单列推进：预置其他序号列，写 HTVQCLOG 后绝不覆写 COSID/OPERATIONID
     check(db.exec(QStringLiteral(

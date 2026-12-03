@@ -4,7 +4,7 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 
 ## 硬约束
 
-- **表和列只来自** `db/ghlxagc-scada/source/oracle_structure.sql`。不新建表，不新造列，不建外键。内存结构的字段名与原列一致。导出缺口（如 `ALARMSCHEME`）只记录，不编列。
+- **表和列只来自** `db/ghlxagc-scada/source/oracle_structure.sql`。不建外键；除经用户明确豁免的 3 张 AGVC 关系配置表（`CFGAGVCPARAM`、`CFGAGVCUNIT`、`CFGAGVCVIRTUAL`，已并入四套建库脚本）外，不新建表、不新造列。内存结构的字段名与原列一致。导出缺口（如 `ALARMSCHEME`）只记录，不编列。
 - **C++11**：不用 `std::make_unique`、`std::optional`、`std::variant`、`std::string_view`、结构化绑定、泛型 lambda。`unique_ptr` 用 `reset(new T)`。Linux g++ 上是严格 C++11；MSVC 最低只有 C++14，版本守卫在 MSVC 上只拒绝 C++17+，但写法仍守 C++11。
 - **Qt 5 Widgets**，不用 Qt 6。可用模块：Core、Gui、Widgets、Sql、Network、SerialPort、Test。
 - **界面文字**：中文写在 `tr()` / `QCoreApplication::translate` 里做源串，不写死在无法抽取的包装里。不给文字控件设固定宽度。

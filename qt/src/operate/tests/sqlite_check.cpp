@@ -31,8 +31,8 @@ namespace {
 /* SQL NULL 在结果里写成这个标记，和空串区分开。 */
 const char kNullMarker[] = "<NULL>";
 
-/* 建库脚本：139 张表、2 个视图、2 个 HTCOSLOG 二级索引，共 143 条语句。 */
-const int kSchemaStatements = 143;
+/* 建库脚本：142 张表、2 个视图、2 个 HTCOSLOG 二级索引，共 146 条语句。 */
+const int kSchemaStatements = 146;
 
 /* 合成夹具：站 1、间隔 2、设备 3、装置 1、遥测 3、遥信 2、遥控 1、遥脉 1、分段 1、端口 1，共 16 条。 */
 const int kFixtureStatements = 16;
@@ -166,12 +166,12 @@ bool checkAll(arp::db::Database &db, const QList<Expectation> &items, QString *e
     return true;
 }
 
-/* 结构核对：139 张业务表、2 个视图，ISA300BAK 已去掉。 */
+/* 结构核对：142 张业务表、2 个视图，ISA300BAK 已去掉。 */
 QList<Expectation> schemaExpectations() {
     QList<Expectation> items;
     items.append(expect(QStringLiteral("表数"),
                         QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"),
-                        QStringList() << QStringLiteral("139")));
+                        QStringList() << QStringLiteral("142")));
     items.append(expect(QStringLiteral("视图数"),
                         QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view'"),
                         QStringList() << QStringLiteral("2")));

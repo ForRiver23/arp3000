@@ -2,7 +2,7 @@
 
 NS3000-S V2.01beta（源码 r6278，运行目录 `arp3000`）的库结构参考。源库是 Oracle，模式名 `GHLXAGC`，导出名 `GHLXAGC_202312292141`。
 
-事实来源是 [`source/oracle_structure.sql`](source/oracle_structure.sql)：140 张表、103 个主键、159 个列缺省、2 个视图。没有行数据、库链接和口令。安装目录 `NS3000-S_V2.01beta/` 被 gitignore，二进制、节点 IP 和现场站名数据不进入仓库。
+事实来源是 [`source/oracle_structure.sql`](source/oracle_structure.sql)：143 张表（原库导出 140 张 + 经豁免新增的 3 张 AGVC 关系配置表 `CFGAGVCPARAM`/`CFGAGVCUNIT`/`CFGAGVCVIRTUAL`）、106 个主键、165 个列缺省、2 个视图。没有行数据、库链接和口令。安装目录 `NS3000-S_V2.01beta/` 被 gitignore，二进制、节点 IP 和现场站名数据不进入仓库。
 
 四套脚本只做类型和语法翻译。表名、列名、列顺序、空值属性和主键与导出一致。源库没有外键，脚本里也不建外键。
 
@@ -18,11 +18,11 @@ NS3000-S V2.01beta（源码 r6278，运行目录 `arp3000`）的库结构参考�
 
 ## 规模
 
-导出 140 张表。`ISA300BAK` 是 Oracle Data Pump 的主表，四套脚本都去掉它。业务表 139 张。
+导出 140 张表，另豁免新增 3 张 AGVC 关系配置表（`CFGAGVCPARAM`、`CFGAGVCUNIT`、`CFGAGVCVIRTUAL`），共 143 张。`ISA300BAK` 是 Oracle Data Pump 的主表，四套脚本都去掉它。业务表 142 张。
 
-主键 103 个，都在这 139 张表上。`WFSIGMAP`、`WFTICKETTEMPLATEPARA` 的主键在导出里没有约束名，脚本保持不命名。其余主键沿用原约束名。
+主键 106 个，都在这 142 张表上。`WFSIGMAP`、`WFTICKETTEMPLATEPARA` 的主键在导出里没有约束名，脚本保持不命名。其余主键沿用原约束名（3 张新增 AGVC 表主键名为 `CFGAGVCPARAMID`、`CFGAGVCUNITID`、`CFGAGVCVIRTUALID`）。
 
-列缺省 159 个，写在列定义上，取值与导出相同，都是整数。`CFGSYSUSER.PASSWORD` 保留字段，类型与导出一致，没有缺省口令。
+列缺省 165 个，写在列定义上，取值与导出相同，都是整数。`CFGSYSUSER.PASSWORD` 保留字段，类型与导出一致，没有缺省口令。
 
 视图 2 个：`ANALOGLINKVIEW`、`POWERLINKVIEW`。
 
@@ -215,7 +215,10 @@ VQC：`VQCACTCUSTOM`、`VQCADJUSTOBJ`、`VQCOTHER`、`VQCSYS`、`VQCXDL_BUS`、`
 
 CVT：`CFGCVT`。
 
-AGVC：`AGVCADJUSTOBJ`、`HTAGVCFILE`。
+AGVC：`AGVCADJUSTOBJ`、`HTAGVCFILE`，以及经豁免新增的 3 张关系配置表：
+- `CFGAGVCPARAM`（主键 `AGVCADJUSTOBJID`）：并网点测点、安全闭锁信号、AGC/AVC/一次调频站级整定参数；
+- `CFGAGVCVIRTUAL`（主键 `AGVCADJUSTOBJID`）：虚装置调度命令与返送遥测/遥信点映射；
+- `CFGAGVCUNIT`（主键 `ID`）：可控机组（逆变器/风机/PCS/SVG）清单、测点、下发目标与物理限值。
 
 ## 11. 计算 cal_analysis
 
@@ -223,7 +226,7 @@ AGVC：`AGVCADJUSTOBJ`、`HTAGVCFILE`。
 
 ## 核对
 
-上面各节出现的业务表合起来是 139 张。`ISA300BAK` 不在其中。四套 `CREATE TABLE` 各 139 条，没有 `FOREIGN KEY`。SQLite 脚本由上面的工具核对，C++ 自检 `arp_db_sqlite_check`（ctest 名 `db_sqlite`）也在库里核对 139 张表、2 个视图和 2 个 `HTCOSLOG` 二级索引。
+上面各节出现的业务表合起来是 142 张。`ISA300BAK` 不在其中。四套 `CREATE TABLE` 各 142 条，没有 `FOREIGN KEY`。SQLite 脚本由上面的工具核对，C++ 自检 `arp_db_sqlite_check`（ctest 名 `db_sqlite`）也在库里核对 142 张表、2 个视图和 2 个 `HTCOSLOG` 二级索引。
 
 ## 二级索引规范（`HTCOSLOG`）
 

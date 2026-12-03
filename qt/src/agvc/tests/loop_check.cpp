@@ -532,6 +532,26 @@ void runInProcLoopSuite(arp::db::Database* db)
                   std::fabs(eng->agcIntegralMw() - integralBefore) < 0.5 &&
                   !eng->debugMode(),
               "configStamp hot-reload seamlessly preserves active target and integrator");
+
+        // 5b. 直接在线改单个关系表参数（updateParamField）触发无重启无扰热重载。
+        const double integralBeforeParam = eng->agcIntegralMw();
+        qint64 verParam = 0;
+        check(AgvcStore::updateParamField(db, 301, QStringLiteral("agc.deadbandMw"),
+                                          QStringLiteral("0.35"), QStringLiteral("在线整定"),
+                                          &verParam, &err) &&
+                  verParam > verReload,
+              "updateParamField updates CFGAGVCPARAM without full package republish");
+        rtdb.publishConfigVersion(verParam);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        eng = runtime.findEngine(301);
+        check(runtime.stats().configReloads == reloadsBefore + 2 && eng != nullptr &&
+                  std::fabs(eng->package().agc.deadbandMw - 0.35) < 1e-6 &&
+                  std::fabs(eng->activePTargetMw() - 18.0) < 1e-6 &&
+                  std::fabs(eng->agcIntegralMw() - integralBeforeParam) < 0.5,
+              "single-column CFGAGVCPARAM edit hot-reloads bumplessly without restart");
     }
 
     // 6. 主备跟踪与升主 CRC32 联锁（经真实实时库虚装置镜像 YC）。
@@ -607,6 +627,45 @@ void runMultiProcessPluginSmoke(const QString& iniPath, const QString& tempDir,
         const QByteArray out = proc.readAll();
         check(out.contains("OK object=301") && out.contains("crc32=0x"),
               "arp_mod_agvc --validate-package prints object summary and CRC32");
+    }
+
+    // 1b. --show-config 与 --set-param 在线关系表读写命令行冒烟。
+    {
+        QString prog;
+        QStringList args;
+        arp::core::resolveServiceLaunch(
+            agvcModule,
+            QStringList() << QStringLiteral("--show-config") << QStringLiteral("--db-config")
+                          << iniPath << QStringLiteral("--object-id") << QStringLiteral("301"),
+            &prog, &args);
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(prog, args);
+        check(proc.waitForFinished(15000) && proc.exitCode() == 0,
+              "arp_mod_agvc --show-config exits 0");
+        const QByteArray out = proc.readAll();
+        check(out.contains("OBJECT id=301") && out.contains("source=relational") &&
+                  out.contains("deadbandMw=0.35"),
+              "arp_mod_agvc --show-config prints relational AGVC config");
+    }
+    {
+        QString prog;
+        QStringList args;
+        arp::core::resolveServiceLaunch(
+            agvcModule,
+            QStringList() << QStringLiteral("--set-param") << QStringLiteral("agc.rampMwPerMin=90")
+                          << QStringLiteral("--db-config") << iniPath
+                          << QStringLiteral("--object-id") << QStringLiteral("301")
+                          << QStringLiteral("--operator") << QStringLiteral("现场运维"),
+            &prog, &args);
+        QProcess proc;
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(prog, args);
+        check(proc.waitForFinished(15000) && proc.exitCode() == 0,
+              "arp_mod_agvc --set-param exits 0");
+        const QByteArray out = proc.readAll();
+        check(out.contains("UPDATED object=301 agc.rampMwPerMin=90"),
+              "arp_mod_agvc --set-param updates CFGAGVCPARAM and prints new version/CRC32");
     }
 
     // 2. 启动 arp_mod_rtdbmng + arp_mod_agvc 真实双进程共享内存段冒烟。

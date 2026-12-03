@@ -26,7 +26,7 @@ struct RawTable {
 namespace {
 
 ColumnKind kindFromSql(const QString& sqlType) {
-    if (sqlType.startsWith(QLatin1String("NUMBER"))) {
+    if (sqlType.startsWith(QLatin1String("NUMBER")) || sqlType.startsWith(QLatin1String("FLOAT"))) {
         return ColumnKind::Number;
     }
     if (sqlType.startsWith(QLatin1String("DATE"))) {

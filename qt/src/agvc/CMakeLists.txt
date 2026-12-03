@@ -15,7 +15,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTORCC OFF)
 
-find_package(Qt5 REQUIRED COMPONENTS Core)
+find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
 
 add_library(arp_agvc_core STATIC
     include/arp/agvc/agvc_types.h
@@ -173,5 +173,70 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         set_tests_properties(agvc_loop PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
             TIMEOUT 90)
+    endif()
+endif()
+
+# 组态工具的「AGVC 控制组态」分区（arp_agvc_studio），由 arp_studio 链接。
+if(TARGET arp_studio_core)
+    add_library(arp_agvc_studio SHARED
+        studio/include/arp/agvc/studio_export.h
+        studio/include/arp/agvc/register_studio.h
+        studio/src/agvc_section.cpp
+    )
+    target_include_directories(arp_agvc_studio
+        PUBLIC
+            $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/studio/include>
+    )
+    target_link_libraries(arp_agvc_studio
+        PUBLIC
+            arp_studio_core
+            arp_agvc_io
+            arp_ui
+            Qt5::Widgets
+            Qt5::Core
+    )
+    arp_target_defaults(arp_agvc_studio EXTRA_WARNINGS -Werror)
+    arp_shared_export(arp_agvc_studio ARP_AGVC_STUDIO)
+    target_compile_definitions(arp_agvc_studio
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+
+    if(ARP_BUILD_TESTS AND TARGET arp_db_sqlite)
+        get_filename_component(ARP_AGVC_STUDIO_SCHEMA
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
+        add_executable(arp_agvc_studio_check tests/studio_check.cpp)
+        target_link_libraries(arp_agvc_studio_check
+            PRIVATE
+                arp_agvc_studio
+                arp_agvc_io
+                arp_studio_core
+                arp_db
+                arp_rtdb
+                arp_core
+                Qt5::Widgets
+                Qt5::Core
+        )
+        add_dependencies(arp_agvc_studio_check arp_db_sqlite)
+        arp_target_defaults(arp_agvc_studio_check EXTRA_WARNINGS -Werror)
+        target_compile_definitions(arp_agvc_studio_check
+            PRIVATE
+                QT_NO_CAST_FROM_ASCII
+                QT_NO_CAST_TO_ASCII
+        )
+        add_test(NAME agvc_studio
+            COMMAND arp_agvc_studio_check
+                $<TARGET_FILE:arp_db_sqlite>
+                ${ARP_AGVC_STUDIO_SCHEMA})
+        if(WIN32)
+            set_tests_properties(agvc_studio PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=windows"
+                TIMEOUT 60)
+        else()
+            set_tests_properties(agvc_studio PROPERTIES
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+                TIMEOUT 60)
+        endif()
     endif()
 endif()

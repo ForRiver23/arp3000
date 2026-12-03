@@ -1,6 +1,6 @@
 // 由 db/ghlxagc-scada/tools/build_catalog.py 从 db/ghlxagc-scada/source/oracle_structure.sql 生成，
 // 不要手改。改源或分组后重新生成，并用 --check 核对。
-// 表 139 张，列 2554 个，历史与日志表 28 张。
+// 表 142 张，列 2663 个，历史与日志表 28 张。
 
 // AGVCADJUSTOBJ
 const CatalogColumn kColumns0[] = {
@@ -85,8 +85,129 @@ const CatalogColumn kColumns3[] = {
     {"XIAOSHUWEI", ColumnTypeNumber, -1, -1, -1, false, true},
 };
 
-// CFGBAY
+// CFGAGVCPARAM
 const CatalogColumn kColumns4[] = {
+    {"AGVCADJUSTOBJID", ColumnTypeNumber, -1, -1, -1, true, false},
+    {"SITENAME", ColumnTypeText, 128, -1, -1, false, false},
+    {"REMOTEMODE", ColumnTypeNumber, -1, -1, -1, true, true},
+    {"GRIDPYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"GRIDQYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"GRIDVYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"GRIDFREQYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"GRIDBREAKERYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EMERGENCYSTOPYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"BAYWFLOCKYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DATABEATTIMEOUTMS", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SAMPLEMAXAGEMS", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SETPOINTTTLMS", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCTARGETSOURCE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCALLOCPOLICY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCSCHEDULETARGETMW", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AGCPMINSTATIONMW", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AGCPMAXSTATIONMW", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AGCDEADBANDMW", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AGCRAMPMWPERMIN", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AGCKP", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AGCKI", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AGCINTEGRALLIMITMW", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AGCPERIODMS", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AVCMODE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AVCPQPOLICY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AVCTARGETVOLTAGEKV", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCTARGETREACTIVEMVAR", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCTARGETPOWERFACTOR", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCVMINKV", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCVMAXKV", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCVEMERGLOWKV", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCVEMERGHIGHKV", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCQMINSTATIONMVAR", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCQMAXSTATIONMVAR", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCVDEADBANDKV", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCQDEADBANDMVAR", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCPFDEADBAND", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCVGAINMVARPERKV", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCKP", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCKI", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCINTEGRALLIMITMVAR", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCSVGRESERVERATIO", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCSVGTRANSFERSTEPMVAR", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"AVCPERIODMS", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PFRMODE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PFRNOMINALFREQHZ", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"PFRDEADBANDHZ", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"PFRDROOPRATIO", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"PFRMAXDELTAPMW", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"PFREXTERNALACTIVEYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PFRSOFTWAREPERIODMS", ColumnTypeNumber, -1, -1, -1, false, false},
+};
+
+// CFGAGVCUNIT
+const CatalogColumn kColumns5[] = {
+    {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
+    {"AGVCADJUSTOBJID", ColumnTypeNumber, -1, -1, -1, true, false},
+    {"SEQNO", ColumnTypeNumber, -1, -1, -1, true, true},
+    {"UNITID", ColumnTypeNumber, -1, -1, -1, true, false},
+    {"EQUIPID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"BAYID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"UNITNAME", ColumnTypeText, 128, -1, -1, false, false},
+    {"UNITKIND", ColumnTypeNumber, -1, -1, -1, true, true},
+    {"PRIORITY", ColumnTypeNumber, -1, -1, -1, true, true},
+    {"ENABLED", ColumnTypeNumber, -1, -1, -1, true, true},
+    {"FASTETHERNETPCS", ColumnTypeNumber, -1, -1, -1, true, true},
+    {"PMEASYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"QMEASYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ONLINEYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"COMMFAULTYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"LOCALLOCKYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PSETTARGETKIND", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PSETTARGETID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PSETCONTROLTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"QSETTARGETKIND", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"QSETTARGETID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"QSETCONTROLTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PRATED", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"PMIN", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"PMAX", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"QMIN", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"QMAX", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"SRATED", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"PDEADBAND", ColumnTypeFloat, -1, -1, -1, false, false},
+    {"QDEADBAND", ColumnTypeFloat, -1, -1, -1, false, false},
+};
+
+// CFGAGVCVIRTUAL
+const CatalogColumn kColumns6[] = {
+    {"AGVCADJUSTOBJID", ColumnTypeNumber, -1, -1, -1, true, false},
+    {"VIRTUALUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCTARGETKIND", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCTARGETCMDID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AVCTARGETKIND", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AVCTARGETCMDID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCENABLECMDID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AVCENABLECMDID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEBUGMODECMDID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"REMOTEMODECMDID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACTIVEPTARGETYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACTIVEQTARGETYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PCAPMAXYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PCAPMINYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"QCAPMAXYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"QCAPMINYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCINTEGRALYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AVCINTEGRALYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCRAMPEDYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"LOCKMASKYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"PACKAGECRCYCID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AGCONYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"AVCONYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"REMOTEYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEBUGYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"LOCKEDYXID", ColumnTypeNumber, -1, -1, -1, false, false},
+};
+
+// CFGBAY
+const CatalogColumn kColumns7[] = {
     {"BAYID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"BAYNAME", ColumnTypeText, 80, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -98,7 +219,7 @@ const CatalogColumn kColumns4[] = {
 };
 
 // CFGCOMMPORT
-const CatalogColumn kColumns5[] = {
+const CatalogColumn kColumns8[] = {
     {"PORTID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"PORTLOGICID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"IFOPENED", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -137,7 +258,7 @@ const CatalogColumn kColumns5[] = {
 };
 
 // CFGCVT
-const CatalogColumn kColumns6[] = {
+const CatalogColumn kColumns9[] = {
     {"UNITID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"UAID", ColumnTypeText, 256, -1, -1, false, false},
     {"UBID", ColumnTypeText, 256, -1, -1, false, false},
@@ -164,7 +285,7 @@ const CatalogColumn kColumns6[] = {
 };
 
 // CFGDIAODU
-const CatalogColumn kColumns7[] = {
+const CatalogColumn kColumns10[] = {
     {"DIAODUID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"NODEALIAID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -187,7 +308,7 @@ const CatalogColumn kColumns7[] = {
 };
 
 // CFGDIAODUSIG
-const CatalogColumn kColumns8[] = {
+const CatalogColumn kColumns11[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"NODEALIAID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -216,7 +337,7 @@ const CatalogColumn kColumns8[] = {
 };
 
 // CFGEQUIP
-const CatalogColumn kColumns9[] = {
+const CatalogColumn kColumns12[] = {
     {"EQUIPID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"EQUIPNAME", ColumnTypeText, 80, -1, -1, false, false},
     {"BAYID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -259,7 +380,7 @@ const CatalogColumn kColumns9[] = {
 };
 
 // CFGHOST
-const CatalogColumn kColumns10[] = {
+const CatalogColumn kColumns13[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"NODEALIAID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -287,7 +408,7 @@ const CatalogColumn kColumns10[] = {
 };
 
 // CFGMODIFYINDEXLOG
-const CatalogColumn kColumns11[] = {
+const CatalogColumn kColumns14[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"INDEXID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"MODIFYTIME", ColumnTypeDate, -1, -1, -1, true, false},
@@ -299,7 +420,7 @@ const CatalogColumn kColumns11[] = {
 };
 
 // CFGMODIFYLOG
-const CatalogColumn kColumns12[] = {
+const CatalogColumn kColumns15[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"INDEXID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"TABLETYPE", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -310,7 +431,7 @@ const CatalogColumn kColumns12[] = {
 };
 
 // CFGSECTION
-const CatalogColumn kColumns13[] = {
+const CatalogColumn kColumns16[] = {
     {"SECTID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SECTALIAID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SECTMODELID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -333,7 +454,7 @@ const CatalogColumn kColumns13[] = {
 };
 
 // CFGSIGNMODEL
-const CatalogColumn kColumns14[] = {
+const CatalogColumn kColumns17[] = {
     {"SIGNID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SIGNNAME", ColumnTypeText, 80, -1, -1, true, false},
     {"BANOBJECT", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -355,7 +476,7 @@ const CatalogColumn kColumns14[] = {
 };
 
 // CFGSITE
-const CatalogColumn kColumns15[] = {
+const CatalogColumn kColumns18[] = {
     {"SITEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITENAME", ColumnTypeText, 80, -1, -1, true, false},
     {"SITETYPE", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -364,7 +485,7 @@ const CatalogColumn kColumns15[] = {
 };
 
 // CFGSYSUSER
-const CatalogColumn kColumns16[] = {
+const CatalogColumn kColumns19[] = {
     {"PERSONID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"PERSONNAME", ColumnTypeText, 80, -1, -1, true, false},
     {"USERGROUPID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -382,7 +503,7 @@ const CatalogColumn kColumns16[] = {
 };
 
 // CFGSYSUSERGROUP
-const CatalogColumn kColumns17[] = {
+const CatalogColumn kColumns20[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"USERGROUPNAME", ColumnTypeText, 200, -1, -1, false, false},
     {"USERGROUPAUTHORITY", ColumnTypeNumber, -1, -1, -1, false, true},
@@ -399,7 +520,7 @@ const CatalogColumn kColumns17[] = {
 };
 
 // CFGUNITMODEL
-const CatalogColumn kColumns18[] = {
+const CatalogColumn kColumns21[] = {
     {"UNITMODELID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"UNITMODELNAME", ColumnTypeText, 80, -1, -1, true, false},
     {"BHEVENTTERMINALSTART", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -426,7 +547,7 @@ const CatalogColumn kColumns18[] = {
 };
 
 // CFGWFDEFAULTOPERTERM
-const CatalogColumn kColumns19[] = {
+const CatalogColumn kColumns22[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"OPERTERMID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"EQUIPTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -447,7 +568,7 @@ const CatalogColumn kColumns19[] = {
 };
 
 // CFGWFEQUIPLOCK
-const CatalogColumn kColumns20[] = {
+const CatalogColumn kColumns23[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"EQUIPLOCKID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"EQUIPID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -461,7 +582,7 @@ const CatalogColumn kColumns20[] = {
 };
 
 // CFGWFEQUIPOPERTERM
-const CatalogColumn kColumns21[] = {
+const CatalogColumn kColumns24[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"EQUIPOPERTERMID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"EQUIPID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -474,7 +595,7 @@ const CatalogColumn kColumns21[] = {
 };
 
 // CFGWFKEYCOMMPARAM
-const CatalogColumn kColumns22[] = {
+const CatalogColumn kColumns25[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"KEYID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"HOSTNAME", ColumnTypeText, 31, -1, -1, false, false},
@@ -487,7 +608,7 @@ const CatalogColumn kColumns22[] = {
 };
 
 // CFGWFLINKDEFINE
-const CatalogColumn kColumns23[] = {
+const CatalogColumn kColumns26[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"EQUIPID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"OPERTERMID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -496,7 +617,7 @@ const CatalogColumn kColumns23[] = {
 };
 
 // CFGWFRULE
-const CatalogColumn kColumns24[] = {
+const CatalogColumn kColumns27[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"RULEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -509,7 +630,7 @@ const CatalogColumn kColumns24[] = {
 };
 
 // CFGWFRULEWARNINGTYPE
-const CatalogColumn kColumns25[] = {
+const CatalogColumn kColumns28[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WARNINGTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WARNINGCODE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -517,7 +638,7 @@ const CatalogColumn kColumns25[] = {
 };
 
 // CFGWFSYSPARAM
-const CatalogColumn kColumns26[] = {
+const CatalogColumn kColumns29[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"ISWFFORCEDINTO", ColumnTypeNumber, -1, -1, -1, false, false},
     {"ISHAVEMONITORMODE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -540,7 +661,7 @@ const CatalogColumn kColumns26[] = {
 };
 
 // CFGWFTICKETTEMPLATEPARA
-const CatalogColumn kColumns27[] = {
+const CatalogColumn kColumns30[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"TICKETNO", ColumnTypeNumber, -1, -1, -1, false, false},
     {"TICKETNOLENGTH", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -555,7 +676,7 @@ const CatalogColumn kColumns27[] = {
 };
 
 // DBMODIFYVERSION
-const CatalogColumn kColumns28[] = {
+const CatalogColumn kColumns31[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"MODIFYFLAG", ColumnTypeNumber, -1, -1, -1, false, false},
     {"DBVERSION", ColumnTypeDate, -1, -1, -1, false, false},
@@ -563,7 +684,7 @@ const CatalogColumn kColumns28[] = {
 };
 
 // FILECONF
-const CatalogColumn kColumns29[] = {
+const CatalogColumn kColumns32[] = {
     {"FILEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"FILEVERSION", ColumnTypeNumber, -1, -1, -1, false, false},
     {"FILETYPE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -573,7 +694,7 @@ const CatalogColumn kColumns29[] = {
 };
 
 // FUNCTABLE
-const CatalogColumn kColumns30[] = {
+const CatalogColumn kColumns33[] = {
     {"FUNCID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"NAME", ColumnTypeText, 100, -1, -1, false, false},
     {"EXPLAIN", ColumnTypeText, 500, -1, -1, false, false},
@@ -584,7 +705,7 @@ const CatalogColumn kColumns30[] = {
 };
 
 // GOCBTABLE61850
-const CatalogColumn kColumns31[] = {
+const CatalogColumn kColumns34[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"MODELID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"LDNAME", ColumnTypeText, 80, -1, -1, true, false},
@@ -594,7 +715,7 @@ const CatalogColumn kColumns31[] = {
 };
 
 // HISSIGNDATA
-const CatalogColumn kColumns32[] = {
+const CatalogColumn kColumns35[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"MODELID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"EQUIPID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -610,7 +731,7 @@ const CatalogColumn kColumns32[] = {
 };
 
 // HTAGVCFILE
-const CatalogColumn kColumns33[] = {
+const CatalogColumn kColumns36[] = {
     {"AGVCADJUSTOBJID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"HTAGVCFILEDATE", ColumnTypeDate, -1, -1, -1, false, false},
     {"HTAGVCFILETYPE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -620,7 +741,7 @@ const CatalogColumn kColumns33[] = {
 };
 
 // HTBREAKLIMITLOG
-const CatalogColumn kColumns34[] = {
+const CatalogColumn kColumns37[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITENAME", ColumnTypeText, 50, -1, -1, false, false},
@@ -646,7 +767,7 @@ const CatalogColumn kColumns34[] = {
 };
 
 // HTCOSLOG
-const CatalogColumn kColumns35[] = {
+const CatalogColumn kColumns38[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITENAME", ColumnTypeText, 200, -1, -1, false, false},
@@ -666,7 +787,7 @@ const CatalogColumn kColumns35[] = {
 };
 
 // HTDAYSTORE
-const CatalogColumn kColumns36[] = {
+const CatalogColumn kColumns39[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SIGTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SIGID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -679,7 +800,7 @@ const CatalogColumn kColumns36[] = {
 };
 
 // HTDAYSTORE_DATA
-const CatalogColumn kColumns37[] = {
+const CatalogColumn kColumns40[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, true},
     {"LINKID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"YMD", ColumnTypeDate, -1, -1, -1, false, false},
@@ -697,7 +818,7 @@ const CatalogColumn kColumns37[] = {
 };
 
 // HTEQUIPCHECKLOG
-const CatalogColumn kColumns38[] = {
+const CatalogColumn kColumns41[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITENAME", ColumnTypeText, 50, -1, -1, false, false},
@@ -712,7 +833,7 @@ const CatalogColumn kColumns38[] = {
 };
 
 // HTFAULTCURVELOG
-const CatalogColumn kColumns39[] = {
+const CatalogColumn kColumns42[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITENAME", ColumnTypeText, 50, -1, -1, false, false},
@@ -728,7 +849,7 @@ const CatalogColumn kColumns39[] = {
 };
 
 // HTFAULTREMLOG
-const CatalogColumn kColumns40[] = {
+const CatalogColumn kColumns43[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"NAME", ColumnTypeText, 50, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -748,7 +869,7 @@ const CatalogColumn kColumns40[] = {
 };
 
 // HTLOCALID
-const CatalogColumn kColumns41[] = {
+const CatalogColumn kColumns44[] = {
     {"FAULTCURVEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"OVERLIMITID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SOEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -765,14 +886,14 @@ const CatalogColumn kColumns41[] = {
 };
 
 // HTMODIFYINFO
-const CatalogColumn kColumns42[] = {
+const CatalogColumn kColumns45[] = {
     {"TABLEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"RECORDID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"ISACK", ColumnTypeNumber, -1, -1, -1, false, true},
 };
 
 // HTOPERATIONLOG
-const CatalogColumn kColumns43[] = {
+const CatalogColumn kColumns46[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITENAME", ColumnTypeText, 300, -1, -1, false, false},
@@ -794,7 +915,7 @@ const CatalogColumn kColumns43[] = {
 };
 
 // HTRLYSELFCHECKLOG
-const CatalogColumn kColumns44[] = {
+const CatalogColumn kColumns47[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITENAME", ColumnTypeText, 50, -1, -1, false, false},
@@ -815,7 +936,7 @@ const CatalogColumn kColumns44[] = {
 };
 
 // HTRLYSETTINGCONSISTLOG
-const CatalogColumn kColumns45[] = {
+const CatalogColumn kColumns48[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITENAME", ColumnTypeText, 50, -1, -1, false, false},
     {"BAYID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -839,7 +960,7 @@ const CatalogColumn kColumns45[] = {
 };
 
 // HTRLYSETTINGLOG
-const CatalogColumn kColumns46[] = {
+const CatalogColumn kColumns49[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITENAME", ColumnTypeText, 50, -1, -1, false, false},
     {"BAYID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -863,7 +984,7 @@ const CatalogColumn kColumns46[] = {
 };
 
 // HTRLYSOELOG
-const CatalogColumn kColumns47[] = {
+const CatalogColumn kColumns50[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITENAME", ColumnTypeText, 50, -1, -1, false, false},
@@ -892,7 +1013,7 @@ const CatalogColumn kColumns47[] = {
 };
 
 // HTRLYWAVEANDLOGICLOG
-const CatalogColumn kColumns48[] = {
+const CatalogColumn kColumns51[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITENAME", ColumnTypeText, 80, -1, -1, true, false},
@@ -914,7 +1035,7 @@ const CatalogColumn kColumns48[] = {
 };
 
 // HTSOELOG
-const CatalogColumn kColumns49[] = {
+const CatalogColumn kColumns52[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITENAME", ColumnTypeText, 200, -1, -1, false, false},
@@ -936,7 +1057,7 @@ const CatalogColumn kColumns49[] = {
 };
 
 // HTUSERLOG
-const CatalogColumn kColumns50[] = {
+const CatalogColumn kColumns53[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"USERNAME", ColumnTypeText, 50, -1, -1, false, false},
@@ -946,7 +1067,7 @@ const CatalogColumn kColumns50[] = {
 };
 
 // HTVQCLOG
-const CatalogColumn kColumns51[] = {
+const CatalogColumn kColumns54[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"ACTTIME", ColumnTypeDate, -1, -1, -1, false, false},
@@ -970,14 +1091,14 @@ const CatalogColumn kColumns51[] = {
 };
 
 // LDTABLE61850
-const CatalogColumn kColumns52[] = {
+const CatalogColumn kColumns55[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"MODELID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"LDREF", ColumnTypeText, 80, -1, -1, true, false},
 };
 
 // PICCONTROLINFO
-const CatalogColumn kColumns53[] = {
+const CatalogColumn kColumns56[] = {
     {"NID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SWITCHLIB", ColumnTypeBlob, -1, -1, -1, false, false},
     {"SWITCHIMG", ColumnTypeBlob, -1, -1, -1, false, false},
@@ -991,7 +1112,7 @@ const CatalogColumn kColumns53[] = {
 };
 
 // PICENGINEERINFO
-const CatalogColumn kColumns54[] = {
+const CatalogColumn kColumns57[] = {
     {"PICID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"PICFILENAME", ColumnTypeText, 80, -1, -1, false, false},
     {"PICVERSIONINFO", ColumnTypeText, 80, -1, -1, false, false},
@@ -1000,7 +1121,7 @@ const CatalogColumn kColumns54[] = {
 };
 
 // PICFILEINFO
-const CatalogColumn kColumns55[] = {
+const CatalogColumn kColumns58[] = {
     {"PICID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"PICFILENAME", ColumnTypeText, 80, -1, -1, false, false},
     {"PICVERSIONINFO", ColumnTypeText, 80, -1, -1, false, false},
@@ -1012,7 +1133,7 @@ const CatalogColumn kColumns55[] = {
 };
 
 // POLICYFILEINFO
-const CatalogColumn kColumns56[] = {
+const CatalogColumn kColumns59[] = {
     {"POLID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"POLNAME", ColumnTypeText, 256, -1, -1, false, false},
     {"REMARK", ColumnTypeText, 256, -1, -1, false, false},
@@ -1022,7 +1143,7 @@ const CatalogColumn kColumns56[] = {
 };
 
 // PORTMODEL
-const CatalogColumn kColumns57[] = {
+const CatalogColumn kColumns60[] = {
     {"ID", ColumnTypeNumber, -1, 10, 0, true, false},
     {"SECTTYPE", ColumnTypeNumber, -1, 10, 0, false, false},
     {"PORTINSECTID", ColumnTypeNumber, -1, 10, 0, false, false},
@@ -1046,7 +1167,7 @@ const CatalogColumn kColumns57[] = {
 };
 
 // PORTMODEL1
-const CatalogColumn kColumns58[] = {
+const CatalogColumn kColumns61[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SECTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
     {"PORTINSECTID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1071,7 +1192,7 @@ const CatalogColumn kColumns58[] = {
 };
 
 // PROTOCOLS
-const CatalogColumn kColumns59[] = {
+const CatalogColumn kColumns62[] = {
     {"ID", ColumnTypeNumber, -1, 10, 0, true, false},
     {"PROTOCOLID", ColumnTypeNumber, -1, 10, 0, true, false},
     {"PROTOCOLNAME", ColumnTypeText, 50, -1, -1, true, false},
@@ -1079,7 +1200,7 @@ const CatalogColumn kColumns59[] = {
 };
 
 // RCBTABLE61850
-const CatalogColumn kColumns60[] = {
+const CatalogColumn kColumns63[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"MODELID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"LDNAME", ColumnTypeText, 80, -1, -1, true, false},
@@ -1088,7 +1209,7 @@ const CatalogColumn kColumns60[] = {
 };
 
 // REPORTFILEINFO
-const CatalogColumn kColumns61[] = {
+const CatalogColumn kColumns64[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"FILENAME", ColumnTypeText, 100, -1, -1, false, false},
     {"VERSION", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1097,7 +1218,7 @@ const CatalogColumn kColumns61[] = {
 };
 
 // REPORTFILEINFOU
-const CatalogColumn kColumns62[] = {
+const CatalogColumn kColumns65[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"FILENAME", ColumnTypeText, 600, -1, -1, false, false},
     {"VERSION", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1106,7 +1227,7 @@ const CatalogColumn kColumns62[] = {
 };
 
 // REPORTINFO
-const CatalogColumn kColumns63[] = {
+const CatalogColumn kColumns66[] = {
     {"REPORTID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REPORTNAME", ColumnTypeText, 80, -1, -1, false, false},
     {"REPORTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1127,7 +1248,7 @@ const CatalogColumn kColumns63[] = {
 };
 
 // REPORTINFO1
-const CatalogColumn kColumns64[] = {
+const CatalogColumn kColumns67[] = {
     {"REPORTID", ColumnTypeNumber, -1, 38, 0, true, false},
     {"REPORTNAME", ColumnTypeText, 80, -1, -1, false, false},
     {"REPORTTYPE", ColumnTypeNumber, -1, 38, 0, false, false},
@@ -1148,7 +1269,7 @@ const CatalogColumn kColumns64[] = {
 };
 
 // REPORTINFOU
-const CatalogColumn kColumns65[] = {
+const CatalogColumn kColumns68[] = {
     {"REPORTID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REPORTNAME", ColumnTypeText, 480, -1, -1, false, false},
     {"REPORTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1169,7 +1290,7 @@ const CatalogColumn kColumns65[] = {
 };
 
 // REPORTMODEL
-const CatalogColumn kColumns66[] = {
+const CatalogColumn kColumns69[] = {
     {"REPORTID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REPORTNAME", ColumnTypeText, 80, -1, -1, false, false},
     {"REPORTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1190,7 +1311,7 @@ const CatalogColumn kColumns66[] = {
 };
 
 // RPTTIMECELL
-const CatalogColumn kColumns67[] = {
+const CatalogColumn kColumns70[] = {
     {"TIMECELLID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"REPORTID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"CELLROW", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1199,7 +1320,7 @@ const CatalogColumn kColumns67[] = {
 };
 
 // RPTTIMECELLU
-const CatalogColumn kColumns68[] = {
+const CatalogColumn kColumns71[] = {
     {"TIMECELLID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"REPORTID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"CELLROW", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1208,7 +1329,7 @@ const CatalogColumn kColumns68[] = {
 };
 
 // RTANALOG
-const CatalogColumn kColumns69[] = {
+const CatalogColumn kColumns72[] = {
     {"YCSIGNALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"YCSIGNALNAME", ColumnTypeText, 128, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1269,7 +1390,7 @@ const CatalogColumn kColumns69[] = {
 };
 
 // RTCALCULATION
-const CatalogColumn kColumns70[] = {
+const CatalogColumn kColumns73[] = {
     {"CALCID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"EQUIPID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1285,7 +1406,7 @@ const CatalogColumn kColumns70[] = {
 };
 
 // RTCOMPOSITESIGNAL
-const CatalogColumn kColumns71[] = {
+const CatalogColumn kColumns74[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, true},
     {"YXLINKID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"DELAYRETURNON", ColumnTypeNumber, -1, -1, -1, true, true},
@@ -1302,7 +1423,7 @@ const CatalogColumn kColumns71[] = {
 };
 
 // RTCONTROL
-const CatalogColumn kColumns72[] = {
+const CatalogColumn kColumns75[] = {
     {"CTRLSIGNALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"CTRLSIGNALNAME", ColumnTypeText, 128, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1346,7 +1467,7 @@ const CatalogColumn kColumns72[] = {
 };
 
 // RTDIGITAL
-const CatalogColumn kColumns73[] = {
+const CatalogColumn kColumns76[] = {
     {"YXSIGNALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"YXSIGNALNAME", ColumnTypeText, 128, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1416,7 +1537,7 @@ const CatalogColumn kColumns73[] = {
 };
 
 // RTMODIFYONLINE
-const CatalogColumn kColumns74[] = {
+const CatalogColumn kColumns77[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"TABLETYPE", ColumnTypeNumber, -1, -1, -1, true, false},
     {"TABLENAME", ColumnTypeText, 80, -1, -1, false, false},
@@ -1428,7 +1549,7 @@ const CatalogColumn kColumns74[] = {
 };
 
 // RTNODEINFO
-const CatalogColumn kColumns75[] = {
+const CatalogColumn kColumns78[] = {
     {"NODEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"NODENAME", ColumnTypeText, 50, -1, -1, true, false},
     {"NODEALIAID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1473,7 +1594,7 @@ const CatalogColumn kColumns75[] = {
 };
 
 // RTPOWER
-const CatalogColumn kColumns76[] = {
+const CatalogColumn kColumns79[] = {
     {"YMSIGNALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"YMSIGNALNAME", ColumnTypeText, 128, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1509,7 +1630,7 @@ const CatalogColumn kColumns76[] = {
 };
 
 // RTSCRIPTEXPRESSINFO
-const CatalogColumn kColumns77[] = {
+const CatalogColumn kColumns80[] = {
     {"SCRIPTID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SCRIPTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SCRIPTEXP", ColumnTypeText, 2048, -1, -1, false, false},
@@ -1517,7 +1638,7 @@ const CatalogColumn kColumns77[] = {
 };
 
 // RTUNITINFO
-const CatalogColumn kColumns78[] = {
+const CatalogColumn kColumns81[] = {
     {"UNITID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"UNITNAME", ColumnTypeText, 80, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1576,7 +1697,7 @@ const CatalogColumn kColumns78[] = {
 };
 
 // RTUNITINFO1
-const CatalogColumn kColumns79[] = {
+const CatalogColumn kColumns82[] = {
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"UNITNODEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"NODEALIAID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1593,7 +1714,7 @@ const CatalogColumn kColumns79[] = {
 };
 
 // RULEINFO
-const CatalogColumn kColumns80[] = {
+const CatalogColumn kColumns83[] = {
     {"RULEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REPORTID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SQLRULE", ColumnTypeNText, 80, -1, -1, false, false},
@@ -1602,7 +1723,7 @@ const CatalogColumn kColumns80[] = {
 };
 
 // RULEINFOU
-const CatalogColumn kColumns81[] = {
+const CatalogColumn kColumns84[] = {
     {"RULEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REPORTID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SQLRULE", ColumnTypeNText, 80, -1, -1, false, false},
@@ -1611,7 +1732,7 @@ const CatalogColumn kColumns81[] = {
 };
 
 // SCENEFILEINFO
-const CatalogColumn kColumns82[] = {
+const CatalogColumn kColumns85[] = {
     {"PICID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"PICNAME", ColumnTypeText, 256, -1, -1, false, false},
     {"REMARK", ColumnTypeText, 256, -1, -1, false, false},
@@ -1621,7 +1742,7 @@ const CatalogColumn kColumns82[] = {
 };
 
 // SECTMODEL
-const CatalogColumn kColumns83[] = {
+const CatalogColumn kColumns86[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SECTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SECTTYPENAME", ColumnTypeText, 80, -1, -1, false, false},
@@ -1629,7 +1750,7 @@ const CatalogColumn kColumns83[] = {
 };
 
 // SEQCTRLTICKET
-const CatalogColumn kColumns84[] = {
+const CatalogColumn kColumns87[] = {
     {"SEQCTRLTICKETID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SEQCTRLTICKETNAME", ColumnTypeText, 480, -1, -1, true, false},
     {"DEVSTATUSGROUPID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1647,7 +1768,7 @@ const CatalogColumn kColumns84[] = {
 };
 
 // SEQCTRLTICKETITEM
-const CatalogColumn kColumns85[] = {
+const CatalogColumn kColumns88[] = {
     {"SEQCTRLTICKETITEMID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SEQCTRLTICKETITEMDESC", ColumnTypeText, 480, -1, -1, true, false},
     {"SEQCTRLTICKETID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1667,7 +1788,7 @@ const CatalogColumn kColumns85[] = {
 };
 
 // SEQDEVSTATUS
-const CatalogColumn kColumns86[] = {
+const CatalogColumn kColumns89[] = {
     {"DEVSTATUSID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"DEVSTATUSNAME", ColumnTypeText, 480, -1, -1, true, false},
     {"DEVSTATUSGROUPID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1676,7 +1797,7 @@ const CatalogColumn kColumns86[] = {
 };
 
 // SEQDEVSTATUSGROUP
-const CatalogColumn kColumns87[] = {
+const CatalogColumn kColumns90[] = {
     {"DEVSTATUSGROUPID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"DEVSTATUSGROUPNAME", ColumnTypeText, 480, -1, -1, true, false},
     {"LINKUNITID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1690,13 +1811,13 @@ const CatalogColumn kColumns87[] = {
 };
 
 // SERVEREXITLOG
-const CatalogColumn kColumns88[] = {
+const CatalogColumn kColumns91[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"EXITDATE", ColumnTypeDate, -1, -1, -1, false, false},
 };
 
 // SGCBTABLE61850
-const CatalogColumn kColumns89[] = {
+const CatalogColumn kColumns92[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"DEVICEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"LDNAME", ColumnTypeText, 80, -1, -1, true, false},
@@ -1705,7 +1826,7 @@ const CatalogColumn kColumns89[] = {
 };
 
 // SIGNDATA
-const CatalogColumn kColumns90[] = {
+const CatalogColumn kColumns93[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SIGNINDEX", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1721,7 +1842,7 @@ const CatalogColumn kColumns90[] = {
 };
 
 // SIGYXANDOR
-const CatalogColumn kColumns91[] = {
+const CatalogColumn kColumns94[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SIGNAME", ColumnTypeText, 50, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1742,7 +1863,7 @@ const CatalogColumn kColumns91[] = {
 };
 
 // SIGYXANDOR_CONTENT
-const CatalogColumn kColumns92[] = {
+const CatalogColumn kColumns95[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SIGYXANDORID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SEQID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1763,7 +1884,7 @@ const CatalogColumn kColumns92[] = {
 };
 
 // SOEASSOCTABLE61850
-const CatalogColumn kColumns93[] = {
+const CatalogColumn kColumns96[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SCADALINKID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"DEVICEID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -1776,7 +1897,7 @@ const CatalogColumn kColumns93[] = {
 };
 
 // STDEQUIPTYPE
-const CatalogColumn kColumns94[] = {
+const CatalogColumn kColumns97[] = {
     {"EQUIPTYPEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"EQUIPTYPENAME", ColumnTypeText, 80, -1, -1, true, false},
     {"TAGINFO", ColumnTypeText, 80, -1, -1, false, false},
@@ -1787,35 +1908,35 @@ const CatalogColumn kColumns94[] = {
 };
 
 // STDPROTOCOL
-const CatalogColumn kColumns95[] = {
+const CatalogColumn kColumns98[] = {
     {"PROTOCOLID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"PROTOCOLNAME", ColumnTypeText, 80, -1, -1, true, false},
     {"TAGINFO", ColumnTypeText, 80, -1, -1, false, false},
 };
 
 // STDUSERGROUPAUTHORITY
-const CatalogColumn kColumns96[] = {
+const CatalogColumn kColumns99[] = {
     {"USERGROUPID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"USERGROUPNAME", ColumnTypeText, 80, -1, -1, true, false},
     {"GROUPAUTHORITY", ColumnTypeNumber, -1, -1, -1, false, false},
 };
 
 // STDVALUNIT
-const CatalogColumn kColumns97[] = {
+const CatalogColumn kColumns100[] = {
     {"VALUNITID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"VALUNITNAME", ColumnTypeText, 80, -1, -1, true, false},
     {"TAGINFO", ColumnTypeText, 80, -1, -1, false, false},
 };
 
 // STDVOLTAGETYPE
-const CatalogColumn kColumns98[] = {
+const CatalogColumn kColumns101[] = {
     {"VOLTAGEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"VOLTAGENAME", ColumnTypeText, 80, -1, -1, true, false},
     {"TAGINFO", ColumnTypeText, 80, -1, -1, false, false},
 };
 
 // STDWFLOCKTYPE
-const CatalogColumn kColumns99[] = {
+const CatalogColumn kColumns102[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WFLOCKTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WFLOCKTYPENAME", ColumnTypeText, 80, -1, -1, false, false},
@@ -1825,7 +1946,7 @@ const CatalogColumn kColumns99[] = {
 };
 
 // STDWFRUNMODE
-const CatalogColumn kColumns100[] = {
+const CatalogColumn kColumns103[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"RUNMODEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"RUNMODENAME", ColumnTypeText, 80, -1, -1, false, false},
@@ -1833,7 +1954,7 @@ const CatalogColumn kColumns100[] = {
 };
 
 // SYMBOLFILEINFO
-const CatalogColumn kColumns101[] = {
+const CatalogColumn kColumns104[] = {
     {"GRAID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"GRANAME", ColumnTypeText, 256, -1, -1, false, false},
     {"REMARK", ColumnTypeText, 256, -1, -1, false, false},
@@ -1843,14 +1964,14 @@ const CatalogColumn kColumns101[] = {
 };
 
 // SYMBOLGRPINFO
-const CatalogColumn kColumns102[] = {
+const CatalogColumn kColumns105[] = {
     {"GRPID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"GRPNAME", ColumnTypeText, 256, -1, -1, false, false},
     {"REMARK", ColumnTypeText, 256, -1, -1, false, false},
 };
 
 // SYMBOLGRPPOLICYINFO
-const CatalogColumn kColumns103[] = {
+const CatalogColumn kColumns106[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"GRPID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"POLID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1858,7 +1979,7 @@ const CatalogColumn kColumns103[] = {
 };
 
 // SYSERRORINFO
-const CatalogColumn kColumns104[] = {
+const CatalogColumn kColumns107[] = {
     {"LOCALID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REMOTEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SITENAME", ColumnTypeText, 50, -1, -1, false, false},
@@ -1873,7 +1994,7 @@ const CatalogColumn kColumns104[] = {
 };
 
 // SYSINFOTABLE
-const CatalogColumn kColumns105[] = {
+const CatalogColumn kColumns108[] = {
     {"SERVERMODE", ColumnTypeNumber, -1, -1, -1, true, false},
     {"FRONTERMODE", ColumnTypeNumber, -1, -1, -1, false, false},
     {"NETMODE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -1988,14 +2109,14 @@ const CatalogColumn kColumns105[] = {
 };
 
 // TABLEMODIFYTIME
-const CatalogColumn kColumns106[] = {
+const CatalogColumn kColumns109[] = {
     {"TABLEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"TABLENAME", ColumnTypeText, 80, -1, -1, false, false},
     {"MODIFYTIME", ColumnTypeDate, -1, -1, -1, false, false},
 };
 
 // USERLOGINFO
-const CatalogColumn kColumns107[] = {
+const CatalogColumn kColumns110[] = {
     {"LOGID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"USERID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"USERNAME", ColumnTypeText, 50, -1, -1, false, false},
@@ -2004,7 +2125,7 @@ const CatalogColumn kColumns107[] = {
 };
 
 // VARASSOCTABLE61850
-const CatalogColumn kColumns108[] = {
+const CatalogColumn kColumns111[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SCADALINKID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"DEVICEID", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -2017,7 +2138,7 @@ const CatalogColumn kColumns108[] = {
 };
 
 // VQCACTCUSTOM
-const CatalogColumn kColumns109[] = {
+const CatalogColumn kColumns112[] = {
     {"ID", ColumnTypeNumber, -1, 10, 0, true, false},
     {"ZONETYPE", ColumnTypeNumber, -1, 10, 0, true, false},
     {"ZONENUMBER", ColumnTypeNumber, -1, 10, 0, true, false},
@@ -2026,7 +2147,7 @@ const CatalogColumn kColumns109[] = {
 };
 
 // VQCADJUSTOBJ
-const CatalogColumn kColumns110[] = {
+const CatalogColumn kColumns113[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"FILECFGINFOID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2037,7 +2158,7 @@ const CatalogColumn kColumns110[] = {
 };
 
 // VQCOTHER
-const CatalogColumn kColumns111[] = {
+const CatalogColumn kColumns114[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"VQCID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"TYPE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2047,7 +2168,7 @@ const CatalogColumn kColumns111[] = {
 };
 
 // VQCSYS
-const CatalogColumn kColumns112[] = {
+const CatalogColumn kColumns115[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"DIAODUID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"IP", ColumnTypeText, 50, -1, -1, false, false},
@@ -2061,7 +2182,7 @@ const CatalogColumn kColumns112[] = {
 };
 
 // VQCXDL_BUS
-const CatalogColumn kColumns113[] = {
+const CatalogColumn kColumns116[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"VQCID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"BUSTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2071,7 +2192,7 @@ const CatalogColumn kColumns113[] = {
 };
 
 // VQCXDL_FEED
-const CatalogColumn kColumns114[] = {
+const CatalogColumn kColumns117[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"XDLBUSID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SEQID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2080,7 +2201,7 @@ const CatalogColumn kColumns114[] = {
 };
 
 // WEBDATA
-const CatalogColumn kColumns115[] = {
+const CatalogColumn kColumns118[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"FILENAME", ColumnTypeText, 50, -1, -1, false, false},
     {"DATA", ColumnTypeBlob, -1, -1, -1, false, false},
@@ -2089,7 +2210,7 @@ const CatalogColumn kColumns115[] = {
 };
 
 // WEBREPORT
-const CatalogColumn kColumns116[] = {
+const CatalogColumn kColumns119[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"REPORTID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"DATE_OPER", ColumnTypeDate, -1, -1, -1, false, false},
@@ -2101,7 +2222,7 @@ const CatalogColumn kColumns116[] = {
 };
 
 // WFDEFAULTOPERTERM
-const CatalogColumn kColumns117[] = {
+const CatalogColumn kColumns120[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"EQUIPTYPEID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"OPERTYPE", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -2112,7 +2233,7 @@ const CatalogColumn kColumns117[] = {
 };
 
 // WFEQUIPLOCK
-const CatalogColumn kColumns118[] = {
+const CatalogColumn kColumns121[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"EQUIPID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"OPERTYPE", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -2121,7 +2242,7 @@ const CatalogColumn kColumns118[] = {
 };
 
 // WFEQUIPOPERTERM
-const CatalogColumn kColumns119[] = {
+const CatalogColumn kColumns122[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"EQUIPID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"OPERTYPE", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -2132,7 +2253,7 @@ const CatalogColumn kColumns119[] = {
 };
 
 // WFEXECUTETICKET
-const CatalogColumn kColumns120[] = {
+const CatalogColumn kColumns123[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WFEXECUTETICKETNAME", ColumnTypeText, 128, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2156,7 +2277,7 @@ const CatalogColumn kColumns120[] = {
 };
 
 // WFHISTORYTICKET
-const CatalogColumn kColumns121[] = {
+const CatalogColumn kColumns124[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WFHISTORYTICKETNAME", ColumnTypeText, 128, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2178,7 +2299,7 @@ const CatalogColumn kColumns121[] = {
 };
 
 // WFHOSTCFG
-const CatalogColumn kColumns122[] = {
+const CatalogColumn kColumns125[] = {
     {"ISWFHOSTEXIST", ColumnTypeNumber, -1, 10, 0, true, false},
     {"PROTOCOLTYPE", ColumnTypeNumber, -1, 10, 0, true, false},
     {"COMMTYPE", ColumnTypeNumber, -1, 10, 0, true, false},
@@ -2197,14 +2318,14 @@ const CatalogColumn kColumns122[] = {
 };
 
 // WFKEYVIEW
-const CatalogColumn kColumns123[] = {
+const CatalogColumn kColumns126[] = {
     {"BASTX2LINE7", ColumnTypeText, 80, -1, -1, true, false},
     {"BASTX2LINE8", ColumnTypeText, 80, -1, -1, false, false},
     {"BASTX2LINE9", ColumnTypeText, 80, -1, -1, false, false},
 };
 
 // WFPRESAVEDTICKET
-const CatalogColumn kColumns124[] = {
+const CatalogColumn kColumns127[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WFPRESAVEDTICKETNAME", ColumnTypeText, 128, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2224,7 +2345,7 @@ const CatalogColumn kColumns124[] = {
 };
 
 // WFSIGMAP
-const CatalogColumn kColumns125[] = {
+const CatalogColumn kColumns128[] = {
     {"WFKEY", ColumnTypeNumber, -1, -1, -1, false, false},
     {"SEQNUM", ColumnTypeNumber, -1, -1, -1, false, false},
     {"UNITID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2235,7 +2356,7 @@ const CatalogColumn kColumns125[] = {
 };
 
 // WFSYSINFO
-const CatalogColumn kColumns126[] = {
+const CatalogColumn kColumns129[] = {
     {"TEMPLATID", ColumnTypeNumber, -1, -1, -1, true, true},
     {"WFKEYCOMNO", ColumnTypeNumber, -1, -1, -1, true, false},
     {"ALARMVOICE", ColumnTypeNumber, -1, -1, -1, true, true},
@@ -2243,7 +2364,7 @@ const CatalogColumn kColumns126[] = {
 };
 
 // WFTEMPSAVEDTICKET
-const CatalogColumn kColumns127[] = {
+const CatalogColumn kColumns130[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WFTEMPSAVEDTICKETNAME", ColumnTypeText, 128, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2260,7 +2381,7 @@ const CatalogColumn kColumns127[] = {
 };
 
 // WFTICKET
-const CatalogColumn kColumns128[] = {
+const CatalogColumn kColumns131[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"DIRID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"NODETYPE", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -2272,7 +2393,7 @@ const CatalogColumn kColumns128[] = {
 };
 
 // WFTICKETITEM
-const CatalogColumn kColumns129[] = {
+const CatalogColumn kColumns132[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, true},
     {"TICKETID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"ITEMINDEX", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2285,7 +2406,7 @@ const CatalogColumn kColumns129[] = {
 };
 
 // WFTICKETTEMPLATEPARA
-const CatalogColumn kColumns130[] = {
+const CatalogColumn kColumns133[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, true},
     {"TEMPLATENAME", ColumnTypeText, 200, -1, -1, true, false},
     {"TEMPLATEDIR", ColumnTypeText, 200, -1, -1, false, false},
@@ -2319,7 +2440,7 @@ const CatalogColumn kColumns130[] = {
 };
 
 // WFTYPICALTICKET
-const CatalogColumn kColumns131[] = {
+const CatalogColumn kColumns134[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"WFTYPICALTICKETNAME", ColumnTypeText, 128, -1, -1, false, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2337,7 +2458,7 @@ const CatalogColumn kColumns131[] = {
 };
 
 // WHOLEYKSIGS
-const CatalogColumn kColumns132[] = {
+const CatalogColumn kColumns135[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"SITEID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"NODEALIAID", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2350,7 +2471,7 @@ const CatalogColumn kColumns132[] = {
 };
 
 // YCDDSCOPEMODEL
-const CatalogColumn kColumns133[] = {
+const CatalogColumn kColumns136[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, true, false},
     {"YCPROPERTYNAME", ColumnTypeText, 80, -1, -1, false, false},
     {"DDSCOPE", ColumnTypeNumber, -1, -1, -1, true, false},
@@ -2358,459 +2479,6 @@ const CatalogColumn kColumns133[] = {
 };
 
 // 后台AGVC_1
-const CatalogColumn kColumns134[] = {
-    {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"CPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"CPUNAME", ColumnTypeText, 4, -1, -1, false, false},
-    {"YCPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCSCOPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCMAXVALUE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YCPROPERTYNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"YCISRLYYC", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB1SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB2SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB3SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB4SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCDDSQ", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ALWAYSONOFF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YXPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOESTVALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOEQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOETLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YX61850SHOWASEVENT", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YKFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YKCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YKMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"YSMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YMSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YMTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YMSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTCODE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTKIND", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"EVENTCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTISDIRECTION61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTGENERALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTRECOVERLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTMEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SELFCHECKCODE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"SELFCHECKRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"FAULTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"FAULTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"MEASUREFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURETYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURESCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURETYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"MEASURECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASUREMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASURESADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"ACCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACC", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"ACCPHASE", ColumnTypeText, 480, -1, -1, false, false},
-    {"ACCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFGROUP", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"DEFTAGCTRLWORD", ColumnTypeText, 4000, -1, -1, false, false},
-    {"DEFTYPECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFOREF61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFONAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFOMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"SOFTSWITCHFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTREF61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTLEVEL61850", ColumnTypeText, 1000, -1, -1, false, false},
-    {"SEQOPRESULTTYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SEQRWOBJECTREF61850", ColumnTypeText, 240, -1, -1, false, false},
-    {"SEQRWOBJECTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"YMEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"YXEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"DZEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"ZJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"SJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"BHYCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"CMDERRORCODEREF61850", ColumnTypeText, 80, -1, -1, false, false},
-};
-
-// 升压站数据
-const CatalogColumn kColumns135[] = {
-    {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"CPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"CPUNAME", ColumnTypeText, 4, -1, -1, false, false},
-    {"YCPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCSCOPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCMAXVALUE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YCPROPERTYNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"YCISRLYYC", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB1SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB2SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB3SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB4SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCDDSQ", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ALWAYSONOFF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YXPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOESTVALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOEQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOETLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YX61850SHOWASEVENT", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YKFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YKCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YKMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"YSMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YMSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YMTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YMSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTCODE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTKIND", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"EVENTCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTISDIRECTION61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTGENERALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTRECOVERLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTMEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SELFCHECKCODE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"SELFCHECKRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"FAULTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"FAULTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"MEASUREFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURETYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURESCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURETYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"MEASURECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASUREMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASURESADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"ACCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACC", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"ACCPHASE", ColumnTypeText, 480, -1, -1, false, false},
-    {"ACCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFGROUP", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"DEFTAGCTRLWORD", ColumnTypeText, 4000, -1, -1, false, false},
-    {"DEFTYPECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFOREF61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFONAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFOMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"SOFTSWITCHFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTREF61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTLEVEL61850", ColumnTypeText, 1000, -1, -1, false, false},
-    {"SEQOPRESULTTYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SEQRWOBJECTREF61850", ColumnTypeText, 240, -1, -1, false, false},
-    {"SEQRWOBJECTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"YMEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"YXEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"DZEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"ZJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"SJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"BHYCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"CMDERRORCODEREF61850", ColumnTypeText, 80, -1, -1, false, false},
-};
-
-// 通讯机虚装置模板
-const CatalogColumn kColumns136[] = {
-    {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"CPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"CPUNAME", ColumnTypeText, 4, -1, -1, false, false},
-    {"YCPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCSCOPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCMAXVALUE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YCPROPERTYNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"YCISRLYYC", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB1SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB2SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB3SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCZFB4SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCDDSQ", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ALWAYSONOFF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YXPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOESTVALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOEQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXSOETLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
-    {"YXGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YX61850SHOWASEVENT", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YXSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YKFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YKCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YKMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YKSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"YSMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"YSFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YSINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YMSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YMTYPE", ColumnTypeText, 480, -1, -1, false, false},
-    {"YMSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTCODE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTKIND", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"EVENTCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTISDIRECTION61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"EVENTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTGENERALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTRECOVERLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTMEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTDIRNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"EVENTSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SELFCHECKCODE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SELFCHECKTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"SELFCHECKRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"FAULTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"FAULTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"MEASUREFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURETYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURESCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASURETYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"MEASURECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASUREMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"MEASUREDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASURESADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"MEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"ACCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACC", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"ACCNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"ACCPHASE", ColumnTypeText, 480, -1, -1, false, false},
-    {"ACCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFGROUP", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"DEFTAGCTRLWORD", ColumnTypeText, 4000, -1, -1, false, false},
-    {"DEFTYPECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"DEFDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"DEFSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFOREF61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFONAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"UNITINFOMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHNAME", ColumnTypeText, 480, -1, -1, false, false},
-    {"SOFTSWITCHFUN", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHINF", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SOFTSWITCHSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTREF61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
-    {"SEQOPRESULTLEVEL61850", ColumnTypeText, 1000, -1, -1, false, false},
-    {"SEQOPRESULTTYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"SEQRWOBJECTREF61850", ColumnTypeText, 240, -1, -1, false, false},
-    {"SEQRWOBJECTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
-    {"YCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"YMEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"YXEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"DZEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"ZJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"SJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"BHYCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
-    {"CMDERRORCODEREF61850", ColumnTypeText, 80, -1, -1, false, false},
-};
-
-// 虚装置模版
 const CatalogColumn kColumns137[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"CPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
@@ -2961,8 +2629,461 @@ const CatalogColumn kColumns137[] = {
     {"CMDERRORCODEREF61850", ColumnTypeText, 80, -1, -1, false, false},
 };
 
-// 远景风机scada数据
+// 升压站数据
 const CatalogColumn kColumns138[] = {
+    {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"CPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"CPUNAME", ColumnTypeText, 4, -1, -1, false, false},
+    {"YCPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCSCOPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCMAXVALUE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YCPROPERTYNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"YCISRLYYC", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB1SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB2SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB3SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB4SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCDDSQ", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ALWAYSONOFF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YXPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOESTVALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOEQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOETLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YX61850SHOWASEVENT", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YKFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YKCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YKMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"YSMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YMSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YMTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YMSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTCODE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTKIND", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"EVENTCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTISDIRECTION61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTGENERALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTRECOVERLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTMEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SELFCHECKCODE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"SELFCHECKRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"FAULTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"FAULTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"MEASUREFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURETYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURESCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURETYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"MEASURECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASUREMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASURESADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"ACCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACC", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"ACCPHASE", ColumnTypeText, 480, -1, -1, false, false},
+    {"ACCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFGROUP", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"DEFTAGCTRLWORD", ColumnTypeText, 4000, -1, -1, false, false},
+    {"DEFTYPECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFOREF61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFONAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFOMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"SOFTSWITCHFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTREF61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTLEVEL61850", ColumnTypeText, 1000, -1, -1, false, false},
+    {"SEQOPRESULTTYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SEQRWOBJECTREF61850", ColumnTypeText, 240, -1, -1, false, false},
+    {"SEQRWOBJECTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"YMEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"YXEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"DZEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"ZJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"SJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"BHYCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"CMDERRORCODEREF61850", ColumnTypeText, 80, -1, -1, false, false},
+};
+
+// 通讯机虚装置模板
+const CatalogColumn kColumns139[] = {
+    {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"CPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"CPUNAME", ColumnTypeText, 4, -1, -1, false, false},
+    {"YCPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCSCOPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCMAXVALUE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YCPROPERTYNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"YCISRLYYC", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB1SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB2SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB3SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB4SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCDDSQ", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ALWAYSONOFF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YXPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOESTVALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOEQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOETLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YX61850SHOWASEVENT", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YKFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YKCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YKMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"YSMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YMSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YMTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YMSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTCODE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTKIND", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"EVENTCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTISDIRECTION61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTGENERALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTRECOVERLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTMEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SELFCHECKCODE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"SELFCHECKRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"FAULTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"FAULTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"MEASUREFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURETYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURESCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURETYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"MEASURECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASUREMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASURESADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"ACCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACC", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"ACCPHASE", ColumnTypeText, 480, -1, -1, false, false},
+    {"ACCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFGROUP", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"DEFTAGCTRLWORD", ColumnTypeText, 4000, -1, -1, false, false},
+    {"DEFTYPECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFOREF61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFONAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFOMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"SOFTSWITCHFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTREF61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTLEVEL61850", ColumnTypeText, 1000, -1, -1, false, false},
+    {"SEQOPRESULTTYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SEQRWOBJECTREF61850", ColumnTypeText, 240, -1, -1, false, false},
+    {"SEQRWOBJECTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"YMEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"YXEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"DZEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"ZJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"SJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"BHYCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"CMDERRORCODEREF61850", ColumnTypeText, 80, -1, -1, false, false},
+};
+
+// 虚装置模版
+const CatalogColumn kColumns140[] = {
+    {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"CPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"CPUNAME", ColumnTypeText, 4, -1, -1, false, false},
+    {"YCPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCSCOPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCMAXVALUE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YCPROPERTYNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"YCISRLYYC", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB1SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB2SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB3SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCZFB4SCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCDDSQ", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ALWAYSONOFF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YXPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOESTVALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOEQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXSOETLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXGOOSEDATASETNAME", ColumnTypeText, 80, -1, -1, false, false},
+    {"YXGOOSELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YX61850SHOWASEVENT", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YXSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YKFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKPROPERTY", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YKCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YKMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YKSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"YSMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"YSFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YSINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YMSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YMTYPE", ColumnTypeText, 480, -1, -1, false, false},
+    {"YMSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTCODE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTKIND", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"EVENTCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTISDIRECTION61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"EVENTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTGENERALLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTRECOVERLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTMEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSALEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSBLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRPHSCLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTDIRNEUTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTTLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTQLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"EVENTSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SELFCHECKCODE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKFUNID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SELFCHECKTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"SELFCHECKRETURNTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"FAULTTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"FAULTTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"MEASUREFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURETYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURESCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASURETYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"MEASURECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASUREMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"MEASUREDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASURESADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"MEASURELEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"ACCFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACC", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"ACCNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"ACCPHASE", ColumnTypeText, 480, -1, -1, false, false},
+    {"ACCCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFGROUP", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPEID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFSCALE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFUNITID", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFTYPENAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"DEFTAGCTRLWORD", ColumnTypeText, 4000, -1, -1, false, false},
+    {"DEFTYPECPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFMMSVARNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFLEVEL61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"DEFDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"DEFSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFOREF61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFONAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"UNITINFOMMSDATATYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHNAME", ColumnTypeText, 480, -1, -1, false, false},
+    {"SOFTSWITCHFUN", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHINF", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHCPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SOFTSWITCHSADDR61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTREF61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTDATASETNAME61850", ColumnTypeText, 80, -1, -1, false, false},
+    {"SEQOPRESULTLEVEL61850", ColumnTypeText, 1000, -1, -1, false, false},
+    {"SEQOPRESULTTYPE61850", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"SEQRWOBJECTREF61850", ColumnTypeText, 240, -1, -1, false, false},
+    {"SEQRWOBJECTTYPE", ColumnTypeNumber, -1, -1, -1, false, false},
+    {"YCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"YMEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"YXEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"DZEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"ZJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"SJEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"BHYCEXTINFO", ColumnTypeText, 1200, -1, -1, false, false},
+    {"CMDERRORCODEREF61850", ColumnTypeText, 80, -1, -1, false, false},
+};
+
+// 远景风机scada数据
+const CatalogColumn kColumns141[] = {
     {"ID", ColumnTypeNumber, -1, -1, -1, false, false},
     {"CPUADR", ColumnTypeNumber, -1, -1, -1, false, false},
     {"CPUNAME", ColumnTypeText, 4, -1, -1, false, false},
@@ -3117,142 +3238,145 @@ const CatalogTable kCatalogTables[] = {
     {"ARPSET", TableGroupConfig, kColumns1, 16, "YSSIGNALID"},
     {"CELLINFO", TableGroupConfig, kColumns2, 20, ""},
     {"CELLINFOU", TableGroupConfig, kColumns3, 21, ""},
-    {"CFGBAY", TableGroupConfig, kColumns4, 8, "BAYID"},
-    {"CFGCOMMPORT", TableGroupConfig, kColumns5, 35, "PORTID"},
-    {"CFGCVT", TableGroupConfig, kColumns6, 23, ""},
-    {"CFGDIAODU", TableGroupConfig, kColumns7, 19, "DIAODUID"},
-    {"CFGDIAODUSIG", TableGroupConfig, kColumns8, 25, "ID"},
-    {"CFGEQUIP", TableGroupConfig, kColumns9, 39, "EQUIPID"},
-    {"CFGHOST", TableGroupConfig, kColumns10, 24, "ID"},
-    {"CFGMODIFYINDEXLOG", TableGroupHistory, kColumns11, 8, ""},
-    {"CFGMODIFYLOG", TableGroupHistory, kColumns12, 7, ""},
-    {"CFGSECTION", TableGroupConfig, kColumns13, 19, "SECTID"},
-    {"CFGSIGNMODEL", TableGroupConfig, kColumns14, 18, ""},
-    {"CFGSITE", TableGroupConfig, kColumns15, 5, "SITEID"},
-    {"CFGSYSUSER", TableGroupConfig, kColumns16, 14, "PERSONID"},
-    {"CFGSYSUSERGROUP", TableGroupConfig, kColumns17, 13, "ID"},
-    {"CFGUNITMODEL", TableGroupConfig, kColumns18, 23, "UNITMODELID"},
-    {"CFGWFDEFAULTOPERTERM", TableGroupConfig, kColumns19, 17, "ID"},
-    {"CFGWFEQUIPLOCK", TableGroupConfig, kColumns20, 10, "ID"},
-    {"CFGWFEQUIPOPERTERM", TableGroupConfig, kColumns21, 9, "ID"},
-    {"CFGWFKEYCOMMPARAM", TableGroupConfig, kColumns22, 9, "ID"},
-    {"CFGWFLINKDEFINE", TableGroupConfig, kColumns23, 5, "ID"},
-    {"CFGWFRULE", TableGroupConfig, kColumns24, 9, "ID"},
-    {"CFGWFRULEWARNINGTYPE", TableGroupConfig, kColumns25, 4, "ID"},
-    {"CFGWFSYSPARAM", TableGroupConfig, kColumns26, 19, "ID"},
-    {"CFGWFTICKETTEMPLATEPARA", TableGroupConfig, kColumns27, 11, "ID"},
-    {"DBMODIFYVERSION", TableGroupConfig, kColumns28, 4, ""},
-    {"FILECONF", TableGroupConfig, kColumns29, 6, "FILEID"},
-    {"FUNCTABLE", TableGroupConfig, kColumns30, 7, "FUNCID"},
-    {"GOCBTABLE61850", TableGroupConfig, kColumns31, 6, "ID"},
-    {"HISSIGNDATA", TableGroupHistory, kColumns32, 12, ""},
-    {"HTAGVCFILE", TableGroupHistory, kColumns33, 6, "AGVCADJUSTOBJID,HTAGVCFILEDATE,HTAGVCFILETYPE"},
-    {"HTBREAKLIMITLOG", TableGroupHistory, kColumns34, 22, "LOCALID,REMOTEID"},
-    {"HTCOSLOG", TableGroupHistory, kColumns35, 16, "LOCALID,REMOTEID"},
-    {"HTDAYSTORE", TableGroupConfig, kColumns36, 9, "ID"},
-    {"HTDAYSTORE_DATA", TableGroupHistory, kColumns37, 14, "LINKID,YMD"},
-    {"HTEQUIPCHECKLOG", TableGroupHistory, kColumns38, 11, "LOCALID,REMOTEID"},
-    {"HTFAULTCURVELOG", TableGroupHistory, kColumns39, 12, "LOCALID,REMOTEID"},
-    {"HTFAULTREMLOG", TableGroupHistory, kColumns40, 16, "LOCALID,REMOTEID"},
-    {"HTLOCALID", TableGroupHistory, kColumns41, 13, ""},
-    {"HTMODIFYINFO", TableGroupHistory, kColumns42, 3, ""},
-    {"HTOPERATIONLOG", TableGroupHistory, kColumns43, 18, "LOCALID,REMOTEID"},
-    {"HTRLYSELFCHECKLOG", TableGroupHistory, kColumns44, 17, "LOCALID,REMOTEID"},
-    {"HTRLYSETTINGCONSISTLOG", TableGroupHistory, kColumns45, 20, ""},
-    {"HTRLYSETTINGLOG", TableGroupHistory, kColumns46, 20, ""},
-    {"HTRLYSOELOG", TableGroupHistory, kColumns47, 25, "LOCALID,REMOTEID"},
-    {"HTRLYWAVEANDLOGICLOG", TableGroupHistory, kColumns48, 18, ""},
-    {"HTSOELOG", TableGroupHistory, kColumns49, 18, "LOCALID,REMOTEID"},
-    {"HTUSERLOG", TableGroupHistory, kColumns50, 6, "LOCALID,REMOTEID"},
-    {"HTVQCLOG", TableGroupHistory, kColumns51, 20, "LOCALID,REMOTEID"},
-    {"LDTABLE61850", TableGroupConfig, kColumns52, 3, "ID"},
-    {"PICCONTROLINFO", TableGroupConfig, kColumns53, 10, "NID"},
-    {"PICENGINEERINFO", TableGroupConfig, kColumns54, 5, "PICID"},
-    {"PICFILEINFO", TableGroupConfig, kColumns55, 8, "PICID"},
-    {"POLICYFILEINFO", TableGroupConfig, kColumns56, 6, "POLID"},
-    {"PORTMODEL", TableGroupConfig, kColumns57, 20, "ID"},
-    {"PORTMODEL1", TableGroupConfig, kColumns58, 21, ""},
-    {"PROTOCOLS", TableGroupConfig, kColumns59, 4, "ID"},
-    {"RCBTABLE61850", TableGroupConfig, kColumns60, 5, "ID"},
-    {"REPORTFILEINFO", TableGroupConfig, kColumns61, 5, "ID"},
-    {"REPORTFILEINFOU", TableGroupConfig, kColumns62, 5, ""},
-    {"REPORTINFO", TableGroupConfig, kColumns63, 17, ""},
-    {"REPORTINFO1", TableGroupConfig, kColumns64, 17, ""},
-    {"REPORTINFOU", TableGroupConfig, kColumns65, 17, ""},
-    {"REPORTMODEL", TableGroupConfig, kColumns66, 17, "REPORTID"},
-    {"RPTTIMECELL", TableGroupConfig, kColumns67, 5, ""},
-    {"RPTTIMECELLU", TableGroupConfig, kColumns68, 5, ""},
-    {"RTANALOG", TableGroupConfig, kColumns69, 57, "YCSIGNALID"},
-    {"RTCALCULATION", TableGroupConfig, kColumns70, 12, ""},
-    {"RTCOMPOSITESIGNAL", TableGroupConfig, kColumns71, 13, ""},
-    {"RTCONTROL", TableGroupConfig, kColumns72, 40, "CTRLSIGNALID"},
-    {"RTDIGITAL", TableGroupConfig, kColumns73, 66, "YXSIGNALID"},
-    {"RTMODIFYONLINE", TableGroupHistory, kColumns74, 8, "ID"},
-    {"RTNODEINFO", TableGroupConfig, kColumns75, 41, "NODEID"},
-    {"RTPOWER", TableGroupConfig, kColumns76, 32, "YMSIGNALID"},
-    {"RTSCRIPTEXPRESSINFO", TableGroupConfig, kColumns77, 4, "SCRIPTID"},
-    {"RTUNITINFO", TableGroupConfig, kColumns78, 55, "UNITID"},
-    {"RTUNITINFO1", TableGroupConfig, kColumns79, 13, ""},
-    {"RULEINFO", TableGroupConfig, kColumns80, 5, ""},
-    {"RULEINFOU", TableGroupConfig, kColumns81, 5, ""},
-    {"SCENEFILEINFO", TableGroupConfig, kColumns82, 6, "PICID"},
-    {"SECTMODEL", TableGroupConfig, kColumns83, 4, "ID"},
-    {"SEQCTRLTICKET", TableGroupConfig, kColumns84, 14, "SEQCTRLTICKETID"},
-    {"SEQCTRLTICKETITEM", TableGroupConfig, kColumns85, 16, "SEQCTRLTICKETITEMID"},
-    {"SEQDEVSTATUS", TableGroupConfig, kColumns86, 5, "DEVSTATUSID"},
-    {"SEQDEVSTATUSGROUP", TableGroupConfig, kColumns87, 10, "DEVSTATUSGROUPID"},
-    {"SERVEREXITLOG", TableGroupHistory, kColumns88, 2, ""},
-    {"SGCBTABLE61850", TableGroupConfig, kColumns89, 5, "ID"},
-    {"SIGNDATA", TableGroupConfig, kColumns90, 12, "LOCALID"},
-    {"SIGYXANDOR", TableGroupConfig, kColumns91, 17, "ID"},
-    {"SIGYXANDOR_CONTENT", TableGroupConfig, kColumns92, 17, "ID"},
-    {"SOEASSOCTABLE61850", TableGroupConfig, kColumns93, 9, "ID"},
-    {"STDEQUIPTYPE", TableGroupConfig, kColumns94, 7, "EQUIPTYPEID"},
-    {"STDPROTOCOL", TableGroupConfig, kColumns95, 3, "PROTOCOLID"},
-    {"STDUSERGROUPAUTHORITY", TableGroupConfig, kColumns96, 3, "USERGROUPID"},
-    {"STDVALUNIT", TableGroupConfig, kColumns97, 3, "VALUNITID"},
-    {"STDVOLTAGETYPE", TableGroupConfig, kColumns98, 3, "VOLTAGEID"},
-    {"STDWFLOCKTYPE", TableGroupConfig, kColumns99, 6, "ID"},
-    {"STDWFRUNMODE", TableGroupConfig, kColumns100, 4, "ID"},
-    {"SYMBOLFILEINFO", TableGroupConfig, kColumns101, 6, "GRAID"},
-    {"SYMBOLGRPINFO", TableGroupConfig, kColumns102, 3, "GRPID"},
-    {"SYMBOLGRPPOLICYINFO", TableGroupConfig, kColumns103, 4, "ID"},
-    {"SYSERRORINFO", TableGroupHistory, kColumns104, 11, "LOCALID,REMOTEID"},
-    {"SYSINFOTABLE", TableGroupConfig, kColumns105, 111, "ID"},
-    {"TABLEMODIFYTIME", TableGroupConfig, kColumns106, 3, ""},
-    {"USERLOGINFO", TableGroupHistory, kColumns107, 5, ""},
-    {"VARASSOCTABLE61850", TableGroupConfig, kColumns108, 9, "ID"},
-    {"VQCACTCUSTOM", TableGroupConfig, kColumns109, 5, ""},
-    {"VQCADJUSTOBJ", TableGroupConfig, kColumns110, 7, "ID"},
-    {"VQCOTHER", TableGroupConfig, kColumns111, 6, "ID"},
-    {"VQCSYS", TableGroupConfig, kColumns112, 10, "ID"},
-    {"VQCXDL_BUS", TableGroupConfig, kColumns113, 6, "ID"},
-    {"VQCXDL_FEED", TableGroupConfig, kColumns114, 5, "ID"},
-    {"WEBDATA", TableGroupHistory, kColumns115, 5, "ID"},
-    {"WEBREPORT", TableGroupHistory, kColumns116, 8, "ID"},
-    {"WFDEFAULTOPERTERM", TableGroupConfig, kColumns117, 7, "ID"},
-    {"WFEQUIPLOCK", TableGroupConfig, kColumns118, 5, "ID"},
-    {"WFEQUIPOPERTERM", TableGroupConfig, kColumns119, 7, "ID"},
-    {"WFEXECUTETICKET", TableGroupConfig, kColumns120, 20, "ID"},
-    {"WFHISTORYTICKET", TableGroupHistory, kColumns121, 18, "ID"},
-    {"WFHOSTCFG", TableGroupConfig, kColumns122, 15, "ID"},
-    {"WFKEYVIEW", TableGroupConfig, kColumns123, 3, "BASTX2LINE7"},
-    {"WFPRESAVEDTICKET", TableGroupConfig, kColumns124, 16, "ID"},
-    {"WFSIGMAP", TableGroupConfig, kColumns125, 7, "WFKEY"},
-    {"WFSYSINFO", TableGroupConfig, kColumns126, 4, ""},
-    {"WFTEMPSAVEDTICKET", TableGroupConfig, kColumns127, 13, "ID"},
-    {"WFTICKET", TableGroupConfig, kColumns128, 8, "ID"},
-    {"WFTICKETITEM", TableGroupConfig, kColumns129, 9, "ID"},
-    {"WFTICKETTEMPLATEPARA", TableGroupConfig, kColumns130, 30, "ID"},
-    {"WFTYPICALTICKET", TableGroupConfig, kColumns131, 14, "ID"},
-    {"WHOLEYKSIGS", TableGroupConfig, kColumns132, 9, "ID"},
-    {"YCDDSCOPEMODEL", TableGroupConfig, kColumns133, 4, ""},
-    {"后台AGVC_1", TableGroupConfig, kColumns134, 147, ""},
-    {"升压站数据", TableGroupConfig, kColumns135, 147, ""},
-    {"通讯机虚装置模板", TableGroupConfig, kColumns136, 147, ""},
-    {"虚装置模版", TableGroupConfig, kColumns137, 147, ""},
-    {"远景风机scada数据", TableGroupConfig, kColumns138, 147, ""},
+    {"CFGAGVCPARAM", TableGroupConfig, kColumns4, 52, "AGVCADJUSTOBJID"},
+    {"CFGAGVCUNIT", TableGroupConfig, kColumns5, 31, "ID"},
+    {"CFGAGVCVIRTUAL", TableGroupConfig, kColumns6, 26, "AGVCADJUSTOBJID"},
+    {"CFGBAY", TableGroupConfig, kColumns7, 8, "BAYID"},
+    {"CFGCOMMPORT", TableGroupConfig, kColumns8, 35, "PORTID"},
+    {"CFGCVT", TableGroupConfig, kColumns9, 23, ""},
+    {"CFGDIAODU", TableGroupConfig, kColumns10, 19, "DIAODUID"},
+    {"CFGDIAODUSIG", TableGroupConfig, kColumns11, 25, "ID"},
+    {"CFGEQUIP", TableGroupConfig, kColumns12, 39, "EQUIPID"},
+    {"CFGHOST", TableGroupConfig, kColumns13, 24, "ID"},
+    {"CFGMODIFYINDEXLOG", TableGroupHistory, kColumns14, 8, ""},
+    {"CFGMODIFYLOG", TableGroupHistory, kColumns15, 7, ""},
+    {"CFGSECTION", TableGroupConfig, kColumns16, 19, "SECTID"},
+    {"CFGSIGNMODEL", TableGroupConfig, kColumns17, 18, ""},
+    {"CFGSITE", TableGroupConfig, kColumns18, 5, "SITEID"},
+    {"CFGSYSUSER", TableGroupConfig, kColumns19, 14, "PERSONID"},
+    {"CFGSYSUSERGROUP", TableGroupConfig, kColumns20, 13, "ID"},
+    {"CFGUNITMODEL", TableGroupConfig, kColumns21, 23, "UNITMODELID"},
+    {"CFGWFDEFAULTOPERTERM", TableGroupConfig, kColumns22, 17, "ID"},
+    {"CFGWFEQUIPLOCK", TableGroupConfig, kColumns23, 10, "ID"},
+    {"CFGWFEQUIPOPERTERM", TableGroupConfig, kColumns24, 9, "ID"},
+    {"CFGWFKEYCOMMPARAM", TableGroupConfig, kColumns25, 9, "ID"},
+    {"CFGWFLINKDEFINE", TableGroupConfig, kColumns26, 5, "ID"},
+    {"CFGWFRULE", TableGroupConfig, kColumns27, 9, "ID"},
+    {"CFGWFRULEWARNINGTYPE", TableGroupConfig, kColumns28, 4, "ID"},
+    {"CFGWFSYSPARAM", TableGroupConfig, kColumns29, 19, "ID"},
+    {"CFGWFTICKETTEMPLATEPARA", TableGroupConfig, kColumns30, 11, "ID"},
+    {"DBMODIFYVERSION", TableGroupConfig, kColumns31, 4, ""},
+    {"FILECONF", TableGroupConfig, kColumns32, 6, "FILEID"},
+    {"FUNCTABLE", TableGroupConfig, kColumns33, 7, "FUNCID"},
+    {"GOCBTABLE61850", TableGroupConfig, kColumns34, 6, "ID"},
+    {"HISSIGNDATA", TableGroupHistory, kColumns35, 12, ""},
+    {"HTAGVCFILE", TableGroupHistory, kColumns36, 6, "AGVCADJUSTOBJID,HTAGVCFILEDATE,HTAGVCFILETYPE"},
+    {"HTBREAKLIMITLOG", TableGroupHistory, kColumns37, 22, "LOCALID,REMOTEID"},
+    {"HTCOSLOG", TableGroupHistory, kColumns38, 16, "LOCALID,REMOTEID"},
+    {"HTDAYSTORE", TableGroupConfig, kColumns39, 9, "ID"},
+    {"HTDAYSTORE_DATA", TableGroupHistory, kColumns40, 14, "LINKID,YMD"},
+    {"HTEQUIPCHECKLOG", TableGroupHistory, kColumns41, 11, "LOCALID,REMOTEID"},
+    {"HTFAULTCURVELOG", TableGroupHistory, kColumns42, 12, "LOCALID,REMOTEID"},
+    {"HTFAULTREMLOG", TableGroupHistory, kColumns43, 16, "LOCALID,REMOTEID"},
+    {"HTLOCALID", TableGroupHistory, kColumns44, 13, ""},
+    {"HTMODIFYINFO", TableGroupHistory, kColumns45, 3, ""},
+    {"HTOPERATIONLOG", TableGroupHistory, kColumns46, 18, "LOCALID,REMOTEID"},
+    {"HTRLYSELFCHECKLOG", TableGroupHistory, kColumns47, 17, "LOCALID,REMOTEID"},
+    {"HTRLYSETTINGCONSISTLOG", TableGroupHistory, kColumns48, 20, ""},
+    {"HTRLYSETTINGLOG", TableGroupHistory, kColumns49, 20, ""},
+    {"HTRLYSOELOG", TableGroupHistory, kColumns50, 25, "LOCALID,REMOTEID"},
+    {"HTRLYWAVEANDLOGICLOG", TableGroupHistory, kColumns51, 18, ""},
+    {"HTSOELOG", TableGroupHistory, kColumns52, 18, "LOCALID,REMOTEID"},
+    {"HTUSERLOG", TableGroupHistory, kColumns53, 6, "LOCALID,REMOTEID"},
+    {"HTVQCLOG", TableGroupHistory, kColumns54, 20, "LOCALID,REMOTEID"},
+    {"LDTABLE61850", TableGroupConfig, kColumns55, 3, "ID"},
+    {"PICCONTROLINFO", TableGroupConfig, kColumns56, 10, "NID"},
+    {"PICENGINEERINFO", TableGroupConfig, kColumns57, 5, "PICID"},
+    {"PICFILEINFO", TableGroupConfig, kColumns58, 8, "PICID"},
+    {"POLICYFILEINFO", TableGroupConfig, kColumns59, 6, "POLID"},
+    {"PORTMODEL", TableGroupConfig, kColumns60, 20, "ID"},
+    {"PORTMODEL1", TableGroupConfig, kColumns61, 21, ""},
+    {"PROTOCOLS", TableGroupConfig, kColumns62, 4, "ID"},
+    {"RCBTABLE61850", TableGroupConfig, kColumns63, 5, "ID"},
+    {"REPORTFILEINFO", TableGroupConfig, kColumns64, 5, "ID"},
+    {"REPORTFILEINFOU", TableGroupConfig, kColumns65, 5, ""},
+    {"REPORTINFO", TableGroupConfig, kColumns66, 17, ""},
+    {"REPORTINFO1", TableGroupConfig, kColumns67, 17, ""},
+    {"REPORTINFOU", TableGroupConfig, kColumns68, 17, ""},
+    {"REPORTMODEL", TableGroupConfig, kColumns69, 17, "REPORTID"},
+    {"RPTTIMECELL", TableGroupConfig, kColumns70, 5, ""},
+    {"RPTTIMECELLU", TableGroupConfig, kColumns71, 5, ""},
+    {"RTANALOG", TableGroupConfig, kColumns72, 57, "YCSIGNALID"},
+    {"RTCALCULATION", TableGroupConfig, kColumns73, 12, ""},
+    {"RTCOMPOSITESIGNAL", TableGroupConfig, kColumns74, 13, ""},
+    {"RTCONTROL", TableGroupConfig, kColumns75, 40, "CTRLSIGNALID"},
+    {"RTDIGITAL", TableGroupConfig, kColumns76, 66, "YXSIGNALID"},
+    {"RTMODIFYONLINE", TableGroupHistory, kColumns77, 8, "ID"},
+    {"RTNODEINFO", TableGroupConfig, kColumns78, 41, "NODEID"},
+    {"RTPOWER", TableGroupConfig, kColumns79, 32, "YMSIGNALID"},
+    {"RTSCRIPTEXPRESSINFO", TableGroupConfig, kColumns80, 4, "SCRIPTID"},
+    {"RTUNITINFO", TableGroupConfig, kColumns81, 55, "UNITID"},
+    {"RTUNITINFO1", TableGroupConfig, kColumns82, 13, ""},
+    {"RULEINFO", TableGroupConfig, kColumns83, 5, ""},
+    {"RULEINFOU", TableGroupConfig, kColumns84, 5, ""},
+    {"SCENEFILEINFO", TableGroupConfig, kColumns85, 6, "PICID"},
+    {"SECTMODEL", TableGroupConfig, kColumns86, 4, "ID"},
+    {"SEQCTRLTICKET", TableGroupConfig, kColumns87, 14, "SEQCTRLTICKETID"},
+    {"SEQCTRLTICKETITEM", TableGroupConfig, kColumns88, 16, "SEQCTRLTICKETITEMID"},
+    {"SEQDEVSTATUS", TableGroupConfig, kColumns89, 5, "DEVSTATUSID"},
+    {"SEQDEVSTATUSGROUP", TableGroupConfig, kColumns90, 10, "DEVSTATUSGROUPID"},
+    {"SERVEREXITLOG", TableGroupHistory, kColumns91, 2, ""},
+    {"SGCBTABLE61850", TableGroupConfig, kColumns92, 5, "ID"},
+    {"SIGNDATA", TableGroupConfig, kColumns93, 12, "LOCALID"},
+    {"SIGYXANDOR", TableGroupConfig, kColumns94, 17, "ID"},
+    {"SIGYXANDOR_CONTENT", TableGroupConfig, kColumns95, 17, "ID"},
+    {"SOEASSOCTABLE61850", TableGroupConfig, kColumns96, 9, "ID"},
+    {"STDEQUIPTYPE", TableGroupConfig, kColumns97, 7, "EQUIPTYPEID"},
+    {"STDPROTOCOL", TableGroupConfig, kColumns98, 3, "PROTOCOLID"},
+    {"STDUSERGROUPAUTHORITY", TableGroupConfig, kColumns99, 3, "USERGROUPID"},
+    {"STDVALUNIT", TableGroupConfig, kColumns100, 3, "VALUNITID"},
+    {"STDVOLTAGETYPE", TableGroupConfig, kColumns101, 3, "VOLTAGEID"},
+    {"STDWFLOCKTYPE", TableGroupConfig, kColumns102, 6, "ID"},
+    {"STDWFRUNMODE", TableGroupConfig, kColumns103, 4, "ID"},
+    {"SYMBOLFILEINFO", TableGroupConfig, kColumns104, 6, "GRAID"},
+    {"SYMBOLGRPINFO", TableGroupConfig, kColumns105, 3, "GRPID"},
+    {"SYMBOLGRPPOLICYINFO", TableGroupConfig, kColumns106, 4, "ID"},
+    {"SYSERRORINFO", TableGroupHistory, kColumns107, 11, "LOCALID,REMOTEID"},
+    {"SYSINFOTABLE", TableGroupConfig, kColumns108, 111, "ID"},
+    {"TABLEMODIFYTIME", TableGroupConfig, kColumns109, 3, ""},
+    {"USERLOGINFO", TableGroupHistory, kColumns110, 5, ""},
+    {"VARASSOCTABLE61850", TableGroupConfig, kColumns111, 9, "ID"},
+    {"VQCACTCUSTOM", TableGroupConfig, kColumns112, 5, ""},
+    {"VQCADJUSTOBJ", TableGroupConfig, kColumns113, 7, "ID"},
+    {"VQCOTHER", TableGroupConfig, kColumns114, 6, "ID"},
+    {"VQCSYS", TableGroupConfig, kColumns115, 10, "ID"},
+    {"VQCXDL_BUS", TableGroupConfig, kColumns116, 6, "ID"},
+    {"VQCXDL_FEED", TableGroupConfig, kColumns117, 5, "ID"},
+    {"WEBDATA", TableGroupHistory, kColumns118, 5, "ID"},
+    {"WEBREPORT", TableGroupHistory, kColumns119, 8, "ID"},
+    {"WFDEFAULTOPERTERM", TableGroupConfig, kColumns120, 7, "ID"},
+    {"WFEQUIPLOCK", TableGroupConfig, kColumns121, 5, "ID"},
+    {"WFEQUIPOPERTERM", TableGroupConfig, kColumns122, 7, "ID"},
+    {"WFEXECUTETICKET", TableGroupConfig, kColumns123, 20, "ID"},
+    {"WFHISTORYTICKET", TableGroupHistory, kColumns124, 18, "ID"},
+    {"WFHOSTCFG", TableGroupConfig, kColumns125, 15, "ID"},
+    {"WFKEYVIEW", TableGroupConfig, kColumns126, 3, "BASTX2LINE7"},
+    {"WFPRESAVEDTICKET", TableGroupConfig, kColumns127, 16, "ID"},
+    {"WFSIGMAP", TableGroupConfig, kColumns128, 7, "WFKEY"},
+    {"WFSYSINFO", TableGroupConfig, kColumns129, 4, ""},
+    {"WFTEMPSAVEDTICKET", TableGroupConfig, kColumns130, 13, "ID"},
+    {"WFTICKET", TableGroupConfig, kColumns131, 8, "ID"},
+    {"WFTICKETITEM", TableGroupConfig, kColumns132, 9, "ID"},
+    {"WFTICKETTEMPLATEPARA", TableGroupConfig, kColumns133, 30, "ID"},
+    {"WFTYPICALTICKET", TableGroupConfig, kColumns134, 14, "ID"},
+    {"WHOLEYKSIGS", TableGroupConfig, kColumns135, 9, "ID"},
+    {"YCDDSCOPEMODEL", TableGroupConfig, kColumns136, 4, ""},
+    {"后台AGVC_1", TableGroupConfig, kColumns137, 147, ""},
+    {"升压站数据", TableGroupConfig, kColumns138, 147, ""},
+    {"通讯机虚装置模板", TableGroupConfig, kColumns139, 147, ""},
+    {"虚装置模版", TableGroupConfig, kColumns140, 147, ""},
+    {"远景风机scada数据", TableGroupConfig, kColumns141, 147, ""},
 };
 
-const int kCatalogTableCount = 139;
-const char kCatalogSchemaVersion[] = "d286b1cb55df037135dfe4d574cd3fd7f66dff802a50563c33422072abe8fbc8";
+const int kCatalogTableCount = 142;
+const char kCatalogSchemaVersion[] = "3c36312c0577fccbc1003671342111345c1b93fdd2cb0b26ae2b48055280a7c5";

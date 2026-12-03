@@ -16,13 +16,15 @@ class Database;
 
 namespace agvc {
 
-// 从配置库加载的单个调节对象（AGVCADJUSTOBJ + FILECONF(21/22)）。
+// 从配置库加载的单个调节对象（主配置源为 AGVCADJUSTOBJ + CFGAGVCPARAM/CFGAGVCVIRTUAL/CFGAGVCUNIT，
+// 未迁移对象兼容回退 FILECONF(21)；运行态冷启动快照来自 FILECONF(22)）。
 struct LoadedObject {
     ObjectPackage package;
     bool agcOn;
     bool avcOn;
     bool debugMode;
     bool hasSnapshot;
+    bool loadedFromRelational;
     RuntimeSnapshot snapshot;
     qint64 fileCfgInfoId;
     qint64 fileRunStateId;
@@ -33,6 +35,7 @@ struct LoadedObject {
         , avcOn(false)
         , debugMode(false)
         , hasSnapshot(false)
+        , loadedFromRelational(false)
         , snapshot()
         , fileCfgInfoId(0)
         , fileRunStateId(0)
@@ -54,9 +57,13 @@ struct ActiveSignBlocks {
     }
 };
 
-// AGVC/EMS 持久化存储层：严格基于 oracle_structure.sql 既有表（零新表、零新列）：
-//   - 读取 SYSINFOTABLE.AGVCON 总开关与 AGVCADJUSTOBJ + FILECONF(FILETYPE=21/22)；
-//   - 单事务发布策略包：写 FILECONF(21) + AGVCADJUSTOBJ + HTAGVCFILE(1) + OnlineModifyLog；
+// AGVC/EMS 持久化存储层（豁免零新表，关系配置表为主库）：
+//   - 读取 SYSINFOTABLE.AGVCON 总开关与 AGVCADJUSTOBJ + CFGAGVCPARAM/CFGAGVCVIRTUAL/CFGAGVCUNIT；
+//     未迁移至关系表的既有对象兼容回退读取 FILECONF(21)；
+//   - 单事务发布策略包：写 AGVCADJUSTOBJ + CFGAGVCPARAM + CFGAGVCVIRTUAL + CFGAGVCUNIT
+//     + FILECONF(21) 同步镜像 + HTAGVCFILE(1) 归档快照 + OnlineModifyLog；
+//   - 在线单参数更新与单机组维护（updateParamField / upsertUnit / deleteUnit）：
+//     静态校验通过后单事务直写关系表并提交 OnlineModifyLog，驱动热重载、无需重启；
 //   - 冷启动快照直写 FILECONF(22)（不递增 CFGMODIFYINDEXLOG，避免热重载抖动）；
 //   - 按需写入 HTVQCLOG，且仅推进 HTLOCALID.VQCID 单列，不碰其他事件序号列。
 class AgvcStore {
@@ -70,6 +77,16 @@ public:
     static bool publishPackage(db::Database* db, const ObjectPackage& pkg,
                                const QString& operatorName, qint64* configVersionOut,
                                QString* error);
+
+    static bool updateParamField(db::Database* db, qint64 objectId, const QString& fieldKey,
+                                 const QString& valueText, const QString& operatorName,
+                                 qint64* configVersionOut, QString* error);
+
+    static bool upsertUnit(db::Database* db, qint64 objectId, const UnitConfig& unit,
+                           const QString& operatorName, qint64* configVersionOut, QString* error);
+
+    static bool deleteUnit(db::Database* db, qint64 objectId, qint64 unitId,
+                           const QString& operatorName, qint64* configVersionOut, QString* error);
 
     static bool saveRuntimeSnapshot(db::Database* db, qint64 objectId,
                                     const RuntimeSnapshot& snap, QString* error);

@@ -409,8 +409,8 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
     expect(library.dialect() == SqlDialectSqlite, "SQLite 连接使用 SQLite 方言");
     step(library.execScript(schemaPath, &error), "执行 SQLite 建库脚本", error);
     expect(scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"))
-               == 139,
-           "建库后有 139 张表");
+               == 142,
+           "建库后有 142 张表");
     expect(scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view'"))
                == 2,
            "建库后有 2 个视图");

@@ -267,9 +267,9 @@ void checkBackupRestore() {
     ArchiveManifest manifest;
     expect(inspectArchive(path(QStringLiteral("a.arpbak")), &manifest, &error) &&
                manifest.purpose == ArchivePurpose::Backup && manifest.findTable(QStringLiteral("HTCOSLOG")) == nullptr &&
-               manifest.findTable(QString::fromUtf8("后台AGVC_1")) != nullptr && manifest.tables.size() == 111 &&
+               manifest.findTable(QString::fromUtf8("后台AGVC_1")) != nullptr && manifest.tables.size() == 114 &&
                manifest.schemaVersion == catalogSchemaVersion() && manifest.note == QStringLiteral("自检"),
-           QStringLiteral("清单：用途、111 张配置表、不含历史表、结构版本、备注"));
+           QStringLiteral("清单：用途、114 张配置表、不含历史表、结构版本、备注"));
     expect(verifyArchive(path(QStringLiteral("a.arpbak")), nullptr, &error), QStringLiteral("完整校验：") + error);
 
     modifyDatabase();
@@ -323,9 +323,9 @@ void checkHistoryScope() {
     options.scope = BackupScope::ConfigAndHistory;
     ArchiveManifest manifest;
     expect(backupDatabase(g_db, path(QStringLiteral("all.arpbak")), options, nullptr, nullptr, &error) &&
-               inspectArchive(path(QStringLiteral("all.arpbak")), &manifest, &error) && manifest.tables.size() == 139 &&
+               inspectArchive(path(QStringLiteral("all.arpbak")), &manifest, &error) && manifest.tables.size() == 142 &&
                manifest.findTable(QStringLiteral("HTCOSLOG"))->rows == 2,
-           QStringLiteral("配置和历史备份 139 张表：") + error);
+           QStringLiteral("配置和历史备份 142 张表：") + error);
     exec(QStringLiteral("DELETE FROM \"HTCOSLOG\""));
     RestoreOptions restore;
     restore.safetyBackupPath = path(QStringLiteral("safety3.arpbak"));
@@ -624,7 +624,7 @@ int run(const QString &driver, const QString &schema) {
     }
     int tableCount = 0;
     catalogTables(&tableCount);
-    expect(tableCount == 139 && catalogSchemaVersion().size() == 64, QStringLiteral("表目录 139 张表，结构版本 64 位"));
+    expect(tableCount == 142 && catalogSchemaVersion().size() == 64, QStringLiteral("表目录 142 张表，结构版本 64 位"));
     expect(fillData(), QStringLiteral("写合成数据"));
     checkBackupRestore();
     checkHistoryScope();

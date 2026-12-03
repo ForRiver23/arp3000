@@ -1062,6 +1062,18 @@ QString tableLabel(const QString& table) {
     if (table == QLatin1String("SOEASSOCTABLE61850")) {
         return StudioUi::tr("61850 SOE 关联");
     }
+    if (table == QLatin1String("AGVCADJUSTOBJ")) {
+        return StudioUi::tr("AGVC 调节对象");
+    }
+    if (table == QLatin1String("CFGAGVCPARAM")) {
+        return StudioUi::tr("AGVC 控制参数");
+    }
+    if (table == QLatin1String("CFGAGVCUNIT")) {
+        return StudioUi::tr("AGVC 可控机组");
+    }
+    if (table == QLatin1String("CFGAGVCVIRTUAL")) {
+        return StudioUi::tr("AGVC 虚装置映射");
+    }
     return table;
 }
 

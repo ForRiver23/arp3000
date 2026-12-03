@@ -175,6 +175,7 @@ QString sampleKey(const QString &prefix) {
         return QStringLiteral("report:builtin:17");
     }
     if (prefix.startsWith(QLatin1String("seq.tickets")) || prefix == QLatin1String("seq.groups") ||
+        prefix == QLatin1String("agvc.objects") ||
         prefix == QLatin1String("db.models") || prefix == QLatin1String("db.network") ||
         prefix == QLatin1String("db.sites") || prefix.startsWith(QLatin1String("maint."))) {
         return prefix;
@@ -228,7 +229,7 @@ void checkFrame(StudioWindow *window) {
     expect(titles == QStringList()
                          << QStringLiteral("数据库组态") << QStringLiteral("图形组态")
                          << QStringLiteral("报表组态") << QStringLiteral("通讯组态")
-                         << QStringLiteral("程序化操作组态"),
+                         << QStringLiteral("程序化操作组态") << QStringLiteral("AGVC 控制组态"),
            QStringLiteral("分区标题：") + titles.join(QLatin1Char(' ')));
     expect(!window->windowTitle().contains(QStringLiteral("系统维护")),
            QStringLiteral("组态工具不带系统维护"));
