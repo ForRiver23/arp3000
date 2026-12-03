@@ -33,7 +33,7 @@
 #include "sld_view.h"
 #include "task_bar.h"
 
-#include "realtime_page.h"
+#include "arp/realtime/realtime_page.h"
 #include "arp/ui/session_subscriber.h"
 
 #include <QAction>

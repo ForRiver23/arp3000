@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.10)
-
 # 共享界面库 arp_ui：调色板、状态色、字号间距、公共控件、页面注册、会话角色与登录共享通道。只能从 qt/ 顶层配置。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     message(FATAL_ERROR "arp_ui 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/ui。")

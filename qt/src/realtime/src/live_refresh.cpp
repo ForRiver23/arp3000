@@ -1,8 +1,8 @@
 #include "live_refresh.h"
 
 #include "arp/realtime/live_data_source.h"
-#include "column_spec.h"
-#include "memory_store.h"
+#include "arp/realtime/column_spec.h"
+#include "arp/realtime/memory_store.h"
 
 #include <QDateTime>
 #include <QVariant>

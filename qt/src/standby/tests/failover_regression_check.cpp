@@ -9,7 +9,7 @@
 #include "event_sync.h"
 #include "image_sync.h"
 #include "node_config.h"
-#include "standby_machine.h"
+#include "arp/standby/standby_machine.h"
 #include "standby_pair_node.h"
 #include "state_relay.h"
 

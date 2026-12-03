@@ -297,22 +297,17 @@ python qt\tools\gcc-check.py --build qt\build-msvc core
 | `arp_dbmaint_flow_check` | `qt/src/dbmaint` | 数据库维护自检：`--self-test`、`--self-test-sqlite`，对应 ctest `dbmaint_selfcheck`、`dbmaint_sqlite` |
 | `arp_realtime_demo` | `qt/src/realtime` | 实时数据页演示（`ARP_BUILD_DEMOS` 下编） |
 
-单独配置一个演示（以报表为例）：
+从 `qt/` 顶层打开演示开关并编译单个演示（以报表为例）：
 
 ```bash
-cmake -S src/report -B build-report -DCMAKE_CXX_COMPILER=g++
-cmake --build build-report
-./build-report/arp_report_demo
+cmake -S . -B build -DCMAKE_CXX_COMPILER=g++ -DARP_BUILD_DEMOS=ON
+cmake --build build --target arp_report_demo
+./build/bin/demos/arp_report_demo
 ```
 
-其余演示把 `src/report` 换成上表里的目录，可执行文件名换成对应目标名。产物在该构建目录下，不在 `qt/build/` 里。
+其余演示把目标名换成上表里的目标即可；产物统一输出在构建目录的 `bin/demos/` 下。
 
-`arp_proto_page_demo` 在单独配置 `src/proto_page` 时会自己编进旁边的 `arp_proto_debug`。顶层已经编过 `arp_proto_debug` 时，用：
-
-```bash
-cmake -S . -B build -DCMAKE_CXX_COMPILER=g++ -DARP_PROTO_PAGE_DEMO=ON
-cmake --build build --target arp_proto_page_demo
-```
+`arp_proto_page_demo` 通过顶层构建自动链接 `arp_proto_debug`，打开 `-DARP_BUILD_DEMOS=ON` 后可用 `ctest -R proto_page_smoke` 跑离屏冒烟校验。
 
 ## 编码与规范
 

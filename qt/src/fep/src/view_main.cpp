@@ -13,7 +13,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/qt_translation.h"
-#include "realtime_page.h"
+#include "arp/realtime/realtime_page.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>

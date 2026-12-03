@@ -1,4 +1,4 @@
-#include "column_spec.h"
+#include "arp/realtime/column_spec.h"
 
 #include <QObject>
 #include <QtGlobal>

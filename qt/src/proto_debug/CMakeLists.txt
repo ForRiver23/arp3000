@@ -1,7 +1,6 @@
-# 报文监视库。被上层 add_subdirectory 引入时不再声明嵌套工程。
+# 报文监视库。只能从 qt/ 顶层配置。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  cmake_minimum_required(VERSION 3.16)
-  project(arp_proto_debug LANGUAGES CXX)
+    message(FATAL_ERROR "arp_proto_debug 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/proto_debug。")
 endif()
 
 set(CMAKE_CXX_STANDARD 11)

@@ -1,7 +1,7 @@
 #ifndef ARP_REALTIME_POINT_CATALOG_DATA_H
 #define ARP_REALTIME_POINT_CATALOG_DATA_H
 
-#include "memory_store.h"
+#include "arp/realtime/memory_store.h"
 
 #include <QString>
 #include <QVector>

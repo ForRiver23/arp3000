@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.10)
-
 # 组态工具：库 arp_studio_core（外框的页面接口、数据库组态的数据层与页面）和产品程序 arp_studio。
 # 只能从 qt/ 顶层配置；各模块库的 registerStudio 由 arp_studio 的 main 显式调用（src/studio_modules.cpp）。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

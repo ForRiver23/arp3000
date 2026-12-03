@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.10)
-
 # 系统维护 arp_maint：组态工具的外框（arp_studio_core）上只装「系统维护」分区——用户与权限、
 # 连接配置（arp_studio_core 注册），数据库维护（arp_dbmaint_studio）。数据导入在组态工具里做，这里不再有。
 # 只给维护角色用。只能从 qt/ 顶层配置。

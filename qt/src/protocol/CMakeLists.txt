@@ -1,12 +1,5 @@
-cmake_minimum_required(VERSION 3.16)
-
-set(CMAKE_CXX_STANDARD 11)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
-
-# 单独配置本目录时建立工程。被 add_subdirectory 引入时不再调用 project()，避免嵌套。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(arp_protocol LANGUAGES CXX)
+    message(FATAL_ERROR "arp_protocol 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/protocol。")
 endif()
 
 if(NOT CMAKE_CXX_STANDARD EQUAL 11)

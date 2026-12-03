@@ -1,4 +1,6 @@
-cmake_minimum_required(VERSION 3.10)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    message(FATAL_ERROR "arp_soundplay 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/soundplay。")
+endif()
 
 # 告警声音进程 arp_soundplay（对应 NS3000 的 soundplay）与 arp_client 用的命令通道。
 # 只用 Qt Core、Network；声卡在运行时接：Windows 链 winmm，Linux 运行时加载 libasound.so.2。

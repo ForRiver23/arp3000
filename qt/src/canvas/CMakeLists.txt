@@ -1,12 +1,5 @@
-cmake_minimum_required(VERSION 3.10)
-
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(arp_canvas LANGUAGES CXX)
-    set(CMAKE_CXX_STANDARD 11)
-    set(CMAKE_CXX_STANDARD_REQUIRED ON)
-    set(CMAKE_CXX_EXTENSIONS OFF)
-    set(CMAKE_AUTOMOC ON)
-    find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
+    message(FATAL_ERROR "arp_canvas 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/canvas。")
 endif()
 
 # 顶层已经 find_package(Qt5 Core) 时 Qt5_FOUND 为真，但还没有 Qt5::Widgets。
@@ -148,7 +141,7 @@ target_link_libraries(arp_canvas
 arp_target_defaults(arp_canvas)
 arp_shared_export(arp_canvas ARP_CANVAS)
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+if(ARP_BUILD_DEMOS)
     add_executable(arp_canvas_demo demo/main.cpp)
     target_link_libraries(arp_canvas_demo PRIVATE arp_canvas)
     arp_target_defaults(arp_canvas_demo)

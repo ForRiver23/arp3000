@@ -1,6 +1,6 @@
-#include "realtime_table_model.h"
+#include "arp/realtime/realtime_table_model.h"
 
-#include "memory_store.h"
+#include "arp/realtime/memory_store.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"

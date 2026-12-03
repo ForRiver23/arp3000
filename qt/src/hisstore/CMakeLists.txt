@@ -1,8 +1,5 @@
-cmake_minimum_required(VERSION 3.16)
-
-# 本目录可单独配置。被上级 add_subdirectory 引入时不再调用 project()。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(arp_hisstore LANGUAGES CXX)
+    message(FATAL_ERROR "arp_hisstore 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/hisstore。")
 endif()
 
 set(CMAKE_CXX_STANDARD 11)

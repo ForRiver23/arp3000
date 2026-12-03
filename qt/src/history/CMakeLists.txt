@@ -1,7 +1,6 @@
 # 历史数据查询窗口（docs/ui/history-query.md）：采样值和事件两页，客户端的工具窗。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    cmake_minimum_required(VERSION 3.16)
-    project(arp_history LANGUAGES CXX)
+    message(FATAL_ERROR "arp_history 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/history。")
 endif()
 
 set(CMAKE_CXX_STANDARD 11)

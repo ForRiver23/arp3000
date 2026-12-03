@@ -1,4 +1,4 @@
-#include "realtime_self_check.h"
+#include "arp/realtime/realtime_self_check.h"
 
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"

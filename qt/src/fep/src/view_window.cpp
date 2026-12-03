@@ -5,7 +5,7 @@
 #include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_monitor_page.h"
 #include "arp/rtdb/rtdb_mng.h"
-#include "realtime_page.h"
+#include "arp/realtime/realtime_page.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QFileInfo>

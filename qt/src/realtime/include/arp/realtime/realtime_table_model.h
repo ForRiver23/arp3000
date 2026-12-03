@@ -3,7 +3,7 @@
 
 #include "arp/realtime/export.h"
 
-#include "column_spec.h"
+#include "arp/realtime/column_spec.h"
 
 #include <QAbstractTableModel>
 #include <QHash>

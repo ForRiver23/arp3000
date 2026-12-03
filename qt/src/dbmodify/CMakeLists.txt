@@ -1,11 +1,5 @@
-cmake_minimum_required(VERSION 3.10)
-
-# 只有本目录作为顶层工程配置时才调用 project()。
-# 被 add_subdirectory 接入时不得再嵌套一层工程。
-set(ARP_DBMODIFY_STANDALONE OFF)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    set(ARP_DBMODIFY_STANDALONE ON)
-    project(arp_dbmodify LANGUAGES CXX)
+    message(FATAL_ERROR "arp_dbmodify 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/dbmodify。")
 endif()
 
 set(CMAKE_CXX_STANDARD 11)
@@ -33,7 +27,7 @@ target_link_libraries(arp_dbmodify
 arp_target_defaults(arp_dbmodify)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
-if(ARP_BUILD_TESTS OR ARP_DBMODIFY_STANDALONE)
+if(ARP_BUILD_TESTS)
     add_executable(arp_dbmodify_sync_check src/sync_check.cpp)
     target_link_libraries(arp_dbmodify_sync_check PRIVATE arp_dbmodify arp_core)
     arp_target_defaults(arp_dbmodify_sync_check)

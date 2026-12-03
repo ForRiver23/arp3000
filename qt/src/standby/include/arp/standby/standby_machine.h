@@ -6,7 +6,7 @@
 // 本模块不实现 netbus，也不实现 TCP/UDP 总线，只维护主备角色和双网状态。
 // 心跳不新增报文表。模块内计时器只保存时间戳，不保存地址。
 
-#include "standby_types.h"
+#include "arp/standby/standby_types.h"
 
 #include <QElapsedTimer>
 #include <QObject>

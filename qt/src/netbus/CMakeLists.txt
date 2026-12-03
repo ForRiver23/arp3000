@@ -1,15 +1,5 @@
-cmake_minimum_required(VERSION 3.10)
-
-# standalone 守卫：只有本目录作为顶层工程配置时才调用 project()。
-# 被 add_subdirectory 接入时，CMAKE_SOURCE_DIR 是上层源码根，不得嵌套 project()。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    set(ARP_NETBUS_STANDALONE ON)
-else()
-    set(ARP_NETBUS_STANDALONE OFF)
-endif()
-
-if(ARP_NETBUS_STANDALONE)
-    project(arp_netbus LANGUAGES CXX)
+    message(FATAL_ERROR "arp_netbus 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/netbus。")
 endif()
 
 set(CMAKE_CXX_STANDARD 11)
@@ -50,7 +40,7 @@ target_compile_definitions(arp_netbus
 )
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
-if(ARP_BUILD_TESTS OR ARP_NETBUS_STANDALONE)
+if(ARP_BUILD_TESTS)
     enable_testing()
 
     add_executable(arp_netbus_dual_net_check smoke/smoke_dual_net.cpp)

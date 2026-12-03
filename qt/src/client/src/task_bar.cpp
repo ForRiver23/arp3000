@@ -49,7 +49,7 @@
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
-#include "realtime_page.h"
+#include "arp/realtime/realtime_page.h"
 #include "arp/report/report_auto_printer.h"
 #include "arp/report/report_page.h"
 #include "arp/rtdb/rtdb_mng.h"

@@ -1,7 +1,5 @@
-# 单独配置本目录时才声明工程。被上级 add_subdirectory 接入时不再调用 project()，避免嵌套工程。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    cmake_minimum_required(VERSION 3.16)
-    project(arp_operate LANGUAGES CXX)
+    message(FATAL_ERROR "arp_operate 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/operate。")
 endif()
 
 # 操作模块：控制、人机、统一数据库接口和四个驱动。

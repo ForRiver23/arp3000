@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.10)
-
 # 运行主程序 arp_client。只能作为 qt/ 顶层的子目录配置：它链的 arp_canvas、arp_realtime 都在树内，
 # 所以这里不调用 project()，也不引入树外目录。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

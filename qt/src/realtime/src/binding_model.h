@@ -3,7 +3,7 @@
 
 #include "arp/realtime/export.h"
 
-#include "memory_store.h"
+#include "arp/realtime/memory_store.h"
 
 #include <QAbstractTableModel>
 

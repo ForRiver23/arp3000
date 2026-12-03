@@ -12,7 +12,7 @@
 #include "modify_sync.h"
 #include "node_info_writer.h"
 #include "sign_sync.h"
-#include "standby_machine.h"
+#include "arp/standby/standby_machine.h"
 #include "state_relay.h"
 
 #include "arp/dbmodify/dbmodifyserver.h"

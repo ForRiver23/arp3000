@@ -1,6 +1,6 @@
 #include "point_catalog.h"
 
-#include "column_spec.h"
+#include "arp/realtime/column_spec.h"
 
 #include "arp/config/config_loader.h"
 #include "arp/config/config_values.h"

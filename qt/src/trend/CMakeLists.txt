@@ -1,8 +1,7 @@
 # 曲线查询窗口（docs/ui/curve-query.md）：选点树与历史查询共用（arp_history），读 hisstore 的历史数据，
 # 实时滚动取 arp_realtime 的断面。客户端的工具窗。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    cmake_minimum_required(VERSION 3.16)
-    project(arp_trend LANGUAGES CXX)
+    message(FATAL_ERROR "arp_trend 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/trend。")
 endif()
 
 set(CMAKE_CXX_STANDARD 11)

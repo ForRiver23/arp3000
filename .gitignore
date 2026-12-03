@@ -15,7 +15,6 @@ NS3000-S_V2.01beta/
 credentials.json
 id_rsa
 id_ed25519
-qt/src/import/build/
 qt/build/
 qt/build-*/
 

@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.10)
-
 # 图符库 arp_symbols：图元种类与目录、矢量绘制、画布显示策略。只能从 qt/ 顶层配置。
 # 自检 arp_symbols_gallery_check 还要链 arp_canvas，它在本文件之后定义，CMake 在生成时解析。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

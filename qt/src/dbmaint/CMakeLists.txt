@@ -1,13 +1,9 @@
-cmake_minimum_required(VERSION 3.16)
-
-# 被上级工程 add_subdirectory 引入时不再调用 project()。
+# 数据库维护与备份恢复：archive（无界面共享库与命令行 arp_dbarchive）、arp_dbmaint（维护界面内部库）
+# 与 arp_dbmaint_studio（arp_maint 的「数据库维护」分区）。只能从 qt/ 顶层配置。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(arp_dbmaint LANGUAGES CXX)
+    message(FATAL_ERROR "arp_dbmaint 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/dbmaint。")
 endif()
 
-set(CMAKE_CXX_STANDARD 11)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTORCC OFF)
@@ -22,24 +18,24 @@ endfunction()
 add_subdirectory(archive)
 
 set(ARP_DBMAINT_SOURCES
-    dbmaint_schema.cpp
-    dbmaint_style.cpp
-    dbmaint_sql.cpp
-    dbmaint_session.cpp
-    dbmaint_memory_session.cpp
-    dbmaint_library_session.cpp
-    dbmaint_service.cpp
-    dbmaint_model.cpp
-    dbmaint_worker.cpp
-    dbmaint_window.cpp
-    archive_runner.cpp
-    backup_panel.cpp
-    export_panel.cpp
-    import_panel.cpp
+    src/dbmaint_schema.cpp
+    src/dbmaint_style.cpp
+    src/dbmaint_sql.cpp
+    src/dbmaint_session.cpp
+    src/dbmaint_memory_session.cpp
+    src/dbmaint_library_session.cpp
+    src/dbmaint_service.cpp
+    src/dbmaint_model.cpp
+    src/dbmaint_worker.cpp
+    src/dbmaint_window.cpp
+    src/archive_runner.cpp
+    src/backup_panel.cpp
+    src/export_panel.cpp
+    src/import_panel.cpp
 )
 
 add_library(arp_dbmaint STATIC ${ARP_DBMAINT_SOURCES})
-target_include_directories(arp_dbmaint PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(arp_dbmaint PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db arp_ui arp_dbmaint_archive arp_operate_modify)
 arp_dbmaint_cxx11(arp_dbmaint)
 
@@ -56,8 +52,8 @@ arp_dbmaint_reject_sql(arp_dbmaint)
 # 演示程序：只在 ARP_BUILD_DEMOS 下编，不承载自检。
 if(ARP_BUILD_DEMOS)
     add_executable(arp_dbmaint_demo
-        demo_main.cpp
-        demo_data.cpp
+        demo/demo_main.cpp
+        src/demo_data.cpp
     )
     target_link_libraries(arp_dbmaint_demo PRIVATE arp_dbmaint Qt5::Core Qt5::Widgets)
     arp_dbmaint_cxx11(arp_dbmaint_demo)
@@ -65,12 +61,13 @@ if(ARP_BUILD_DEMOS)
 endif()
 
 # 自检程序：维护流程和界面的自检，与演示分开编。arp_dbmaint_flow_check --self-test 返回 0 表示通过。
-if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+if(ARP_BUILD_TESTS)
     add_executable(arp_dbmaint_flow_check
         tests/flow_check_main.cpp
-        self_check.cpp
-        demo_data.cpp
+        tests/self_check.cpp
+        src/demo_data.cpp
     )
+    target_include_directories(arp_dbmaint_flow_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_link_libraries(arp_dbmaint_flow_check PRIVATE arp_dbmaint arp_core Qt5::Core Qt5::Widgets)
     arp_dbmaint_cxx11(arp_dbmaint_flow_check)
     arp_dbmaint_reject_sql(arp_dbmaint_flow_check)

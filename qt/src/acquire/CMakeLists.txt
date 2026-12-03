@@ -1,18 +1,13 @@
-cmake_minimum_required(VERSION 3.16)
-
-# 本目录可单独配置。根工程以后用 add_subdirectory 引入时，不再重复建工程。
+# 采集与历史配置表结构体 arp_acquire：按 oracle_structure.sql 定义通讯、61850、转发、历史表。
+# 只能从 qt/ 顶层配置。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(arp_acquire LANGUAGES CXX)
+    message(FATAL_ERROR "arp_acquire 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/acquire。")
 endif()
-
-set(CMAKE_CXX_STANDARD 11)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(arp_acquire STATIC
-    acquire_tables.cpp
+    src/acquire_tables.cpp
     include/arp/acquire/acquire_tables.h
     include/arp/acquire/front_tables.h
     include/arp/acquire/iec61850_tables.h

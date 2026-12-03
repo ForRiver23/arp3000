@@ -1,5 +1,5 @@
-#include "realtime_page.h"
-#include "realtime_self_check.h"
+#include "arp/realtime/realtime_page.h"
+#include "arp/realtime/realtime_self_check.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 

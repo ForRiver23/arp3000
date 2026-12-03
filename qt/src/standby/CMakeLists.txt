@@ -1,25 +1,20 @@
-# arp_standby_core：主备角色和双网状态的判定（库）。产品程序 arp_standby 在下面。
-# 本目录单独配置，不修改仓库根 CMakeLists，也不链接总线或数据库。
-# 只链接 Qt5::Core。语言标准固定为 C++11，关闭编译器扩展。
-
-cmake_minimum_required(VERSION 3.10)
-
-project(arp_standby LANGUAGES CXX)
-
-set(CMAKE_CXX_STANDARD 11)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+# arp_standby_core：主备角色和双网状态的判定（库）；arp_standby_pair 与插件 arp_mod_standby 在下面。
+# 只能从 qt/ 顶层配置。
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    message(FATAL_ERROR "arp_standby 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/standby。")
+endif()
 
 find_package(Qt5 REQUIRED COMPONENTS Core Network)
 
 add_library(arp_standby_core STATIC
-    standby_machine.cpp
+    include/arp/standby/standby_types.h
+    include/arp/standby/standby_machine.h
+    src/standby_machine.cpp
 )
 
 # include/arp/standby/column_values.h：主备与改库同步共用的列取值，dbsync、dbmodify 也包含它。
 target_include_directories(arp_standby_core
     PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
@@ -30,10 +25,10 @@ target_link_libraries(arp_standby_core
 
 arp_target_defaults(arp_standby_core EXTRA_WARNINGS -pedantic)
 
-# 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
-if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+# 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest。
+if(ARP_BUILD_TESTS)
     add_executable(arp_standby_selftest_check
-        standby_selftest.cpp
+        tests/selftest_check.cpp
     )
 
     target_link_libraries(arp_standby_selftest_check
@@ -44,7 +39,6 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     arp_target_defaults(arp_standby_selftest_check EXTRA_WARNINGS -pedantic)
 
-    enable_testing()
     add_test(NAME standby_selftest COMMAND arp_standby_selftest_check)
 endif()
 

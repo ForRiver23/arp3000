@@ -1,9 +1,9 @@
-#include "point_check_model.h"
+#include "arp/realtime/point_check_model.h"
 
 #include "arp/ui/csv_text.h"
 
-#include "memory_store.h"
-#include "realtime_table_model.h"
+#include "arp/realtime/memory_store.h"
+#include "arp/realtime/realtime_table_model.h"
 
 #include <QFile>
 #include <QSet>

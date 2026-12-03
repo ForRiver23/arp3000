@@ -1,11 +1,5 @@
-cmake_minimum_required(VERSION 3.16)
-
-# 只有作为顶层工程配置时才调用 project()。被 add_subdirectory 接入时不得嵌套。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  project(arp_scada_run LANGUAGES CXX)
-  message(STATUS "arp_scada_run configured standalone")
-else()
-  message(STATUS "arp_scada_run configured as subdirectory")
+    message(FATAL_ERROR "arp_scada_run 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/scada。")
 endif()
 
 set(CMAKE_CXX_STANDARD 11)

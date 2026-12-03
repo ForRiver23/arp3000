@@ -1,9 +1,5 @@
-cmake_minimum_required(VERSION 3.10)
-
-# 仅当本目录是顶层工程时才调用 project()。
-# 被 add_subdirectory 接入时，CMAKE_SOURCE_DIR 与本目录不同，不再嵌套 project()。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(arp_rtdb LANGUAGES CXX)
+    message(FATAL_ERROR "arp_rtdb 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/rtdb。")
 endif()
 
 set(CMAKE_CXX_STANDARD 11)

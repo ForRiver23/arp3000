@@ -1,4 +1,4 @@
-#include "realtime_page.h"
+#include "arp/realtime/realtime_page.h"
 
 #include "binding_model.h"
 
@@ -9,8 +9,8 @@
 #include "arp/ui/widgets.h"
 #include "live_refresh.h"
 #include "point_catalog.h"
-#include "point_check_model.h"
-#include "realtime_table_model.h"
+#include "arp/realtime/point_check_model.h"
+#include "arp/realtime/realtime_table_model.h"
 
 #include <QAbstractItemView>
 #include <QAction>

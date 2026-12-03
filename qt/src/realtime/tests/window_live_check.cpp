@@ -17,8 +17,8 @@
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
-#include "point_check_model.h"
-#include "realtime_page.h"
+#include "arp/realtime/point_check_model.h"
+#include "arp/realtime/realtime_page.h"
 
 #include <QAbstractItemModel>
 #include <QApplication>
