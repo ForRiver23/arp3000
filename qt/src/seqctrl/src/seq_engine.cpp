@@ -16,91 +16,61 @@ const qint64 kDefaultTicketOvertimeSec = 300;
 const qint64 kActTacticSeq = 8;
 const qint64 kActTacticSg = 9;
 
-bool isActiveState(RunState s)
-{
-    return s == RunState::Running || s == RunState::Paused || s == RunState::WaitProceed
-           || s == RunState::WaitManualConfirm;
+bool isActiveState(RunState s) {
+    return s == RunState::Running || s == RunState::Paused || s == RunState::WaitProceed ||
+           s == RunState::WaitManualConfirm;
 }
 
 }  // namespace
 
 SeqEngine::SeqEngine()
-    : m_catalog()
-    , m_evaluator()
-    , m_controlTimeoutMs(kDefaultControlTimeoutMs)
-    , m_activeTicket()
-    , m_stepByStep(false)
-    , m_useSbo(true)
-    , m_origin()
-    , m_ticketStartMonoMs(0)
-    , m_stepPhaseStartMonoMs(0)
-    , m_pendingRequestId(0)
-    , m_hasActiveSelection(false)
-    , m_lastDispatchedCmd()
-    , m_currentWfResult()
-    , m_standaloneOldSg(0)
-    , m_standaloneTargetKind(rtdb::SetpointTargetArpSet)
-    , m_snapshot()
-{
-}
+    : m_catalog(),
+      m_evaluator(),
+      m_controlTimeoutMs(kDefaultControlTimeoutMs),
+      m_activeTicket(),
+      m_stepByStep(false),
+      m_useSbo(true),
+      m_origin(),
+      m_ticketStartMonoMs(0),
+      m_stepPhaseStartMonoMs(0),
+      m_pendingRequestId(0),
+      m_hasActiveSelection(false),
+      m_lastDispatchedCmd(),
+      m_currentWfResult(),
+      m_standaloneOldSg(0),
+      m_standaloneTargetKind(rtdb::SetpointTargetArpSet),
+      m_snapshot() {}
 
-void SeqEngine::setCatalog(const SeqCatalog& catalog)
-{
+void SeqEngine::setCatalog(const SeqCatalog &catalog) {
     m_catalog = catalog;
     m_evaluator.clearCache();
 }
 
-bool SeqEngine::busy() const
-{
-    return isActiveState(m_snapshot.state);
-}
+bool SeqEngine::busy() const { return isActiveState(m_snapshot.state); }
 
-const ControlMeta* SeqEngine::resolveControlMeta(const SeqTicketItem& item,
-                                                 qint64* targetKindOut) const
-{
-    if (item.ADDITIONALTYPE == StepSetpoint || item.ADDITIONALTYPE == StepSettingGroup) {
-        if (m_snapshot.isStandaloneSg && m_standaloneTargetKind == rtdb::SetpointTargetControl) {
-            const QHash<qint64, ControlMeta>::const_iterator it =
-                m_catalog.controls.constFind(item.DEVICEID);
-            if (it != m_catalog.controls.constEnd()) {
-                if (targetKindOut != nullptr) {
-                    *targetKindOut = rtdb::SetpointTargetControl;
-                }
-                return &it.value();
-            }
+const ControlMeta *SeqEngine::resolveControlMeta(const SeqTicketItem &item,
+                                                 qint64 *targetKindOut) const {
+    const bool preferControl =
+        (item.ADDITIONALTYPE != StepSetpoint && item.ADDITIONALTYPE != StepSettingGroup) ||
+        (m_snapshot.isStandaloneSg && m_standaloneTargetKind == rtdb::SetpointTargetControl);
+    auto lookup = [&](const QHash<qint64, ControlMeta> &table, qint64 kind) -> const ControlMeta * {
+        const QHash<qint64, ControlMeta>::const_iterator it = table.constFind(item.DEVICEID);
+        if (it == table.constEnd()) {
+            return nullptr;
         }
-        const QHash<qint64, ControlMeta>::const_iterator spIt =
-            m_catalog.setpoints.constFind(item.DEVICEID);
-        if (spIt != m_catalog.setpoints.constEnd()) {
-            if (targetKindOut != nullptr) {
-                *targetKindOut = rtdb::SetpointTargetArpSet;
-            }
-            return &spIt.value();
-        }
-        const QHash<qint64, ControlMeta>::const_iterator ctIt =
-            m_catalog.controls.constFind(item.DEVICEID);
-        if (ctIt != m_catalog.controls.constEnd()) {
-            if (targetKindOut != nullptr) {
-                *targetKindOut = rtdb::SetpointTargetControl;
-            }
-            return &ctIt.value();
-        }
-        return nullptr;
-    }
-
-    const QHash<qint64, ControlMeta>::const_iterator ctIt =
-        m_catalog.controls.constFind(item.DEVICEID);
-    if (ctIt != m_catalog.controls.constEnd()) {
         if (targetKindOut != nullptr) {
-            *targetKindOut = rtdb::SetpointTargetControl;
+            *targetKindOut = kind;
         }
-        return &ctIt.value();
+        return &it.value();
+    };
+    if (preferControl) {
+        return lookup(m_catalog.controls, rtdb::SetpointTargetControl);
     }
-    return nullptr;
+    const ControlMeta *sp = lookup(m_catalog.setpoints, rtdb::SetpointTargetArpSet);
+    return sp != nullptr ? sp : lookup(m_catalog.controls, rtdb::SetpointTargetControl);
 }
 
-ConditionOutcome SeqEngine::evalScriptId(qint64 scriptId, calc::PointSource* source) const
-{
+ConditionOutcome SeqEngine::evalScriptId(qint64 scriptId, calc::PointSource *source) const {
     ConditionOutcome out;
     if (scriptId <= 0) {
         out.verdict = ConditionVerdict::Satisfied;
@@ -115,11 +85,10 @@ ConditionOutcome SeqEngine::evalScriptId(qint64 scriptId, calc::PointSource* sou
     return m_evaluator.evaluate(it.value(), source);
 }
 
-wf::CheckResult SeqEngine::runWfCheck(const SeqTicketItem& item, const ControlMeta* meta,
-                                      const wf::StateView& view, wf::Checker* wfChecker,
-                                      bool rehearsal, const QString& opName,
-                                      const QString& supName) const
-{
+wf::CheckResult SeqEngine::runWfCheck(const SeqTicketItem &item, const ControlMeta *meta,
+                                      const wf::StateView &view, wf::Checker *wfChecker,
+                                      bool rehearsal, const QString &opName,
+                                      const QString &supName) const {
     wf::CheckResult res;
     if (wfChecker == nullptr) {
         res.allowed = true;
@@ -130,13 +99,13 @@ wf::CheckResult SeqEngine::runWfCheck(const SeqTicketItem& item, const ControlMe
         return res;
     }
     wf::OperationRequest wfReq;
-    wfReq.CTRLSIGNALID = (meta != nullptr && meta->targetKind == rtdb::SetpointTargetControl)
-                             ? meta->signalId
-                             : 0;
+    wfReq.CTRLSIGNALID =
+        (meta != nullptr && meta->targetKind == rtdb::SetpointTargetControl) ? meta->signalId : 0;
     wfReq.EQUIPID = meta != nullptr ? meta->equipId : 0;
     wfReq.YXID = meta != nullptr ? meta->linkedYxId : 0;
-    wfReq.OPERTYPE = (item.ADDITIONALTYPE == StepControl) ? item.OPERTYPE
-                                                          : static_cast<qint64>(scada::oper_type::Close);
+    wfReq.OPERTYPE = (item.ADDITIONALTYPE == StepControl)
+                         ? item.OPERTYPE
+                         : static_cast<qint64>(scada::oper_type::Close);
     wfReq.operatorName = opName;
     wfReq.supervisorName = supName;
     wfReq.rehearsal = rehearsal;
@@ -144,7 +113,7 @@ wf::CheckResult SeqEngine::runWfCheck(const SeqTicketItem& item, const ControlMe
     wfReq.ticketItem = item.SEQCTRLTICKETITEMNO;
 
     bool invoked = false;
-    wfChecker->check(wfReq, view, [&](const wf::CheckResult& r) {
+    wfChecker->check(wfReq, view, [&](const wf::CheckResult &r) {
         res = r;
         invoked = true;
     });
@@ -158,8 +127,8 @@ wf::CheckResult SeqEngine::runWfCheck(const SeqTicketItem& item, const ControlMe
     return res;
 }
 
-bool SeqEngine::evaluateGroupState(qint64 groupId, calc::PointSource* source, DevStatus* out) const
-{
+bool SeqEngine::evaluateGroupState(qint64 groupId, calc::PointSource *source,
+                                   DevStatus *out) const {
     QVector<DevStatus> list;
     for (QHash<qint64, DevStatus>::const_iterator it = m_catalog.statuses.constBegin();
          it != m_catalog.statuses.constEnd(); ++it) {
@@ -167,7 +136,7 @@ bool SeqEngine::evaluateGroupState(qint64 groupId, calc::PointSource* source, De
             list.append(it.value());
         }
     }
-    std::sort(list.begin(), list.end(), [](const DevStatus& a, const DevStatus& b) {
+    std::sort(list.begin(), list.end(), [](const DevStatus &a, const DevStatus &b) {
         if (a.DEVSTATUSINGROUPNO != b.DEVSTATUSINGROUPNO) {
             return a.DEVSTATUSINGROUPNO < b.DEVSTATUSINGROUPNO;
         }
@@ -189,20 +158,20 @@ bool SeqEngine::evaluateGroupState(qint64 groupId, calc::PointSource* source, De
 }
 
 bool SeqEngine::findTicketForTransition(qint64 groupId, qint64 sourceStateId, qint64 targetStateNo,
-                                        qint64* ticketIdOut, QString* error) const
-{
+                                        qint64 *ticketIdOut, QString *error) const {
     qint64 targetStateId = 0;
     for (QHash<qint64, DevStatus>::const_iterator it = m_catalog.statuses.constBegin();
          it != m_catalog.statuses.constEnd(); ++it) {
-        if (it.value().DEVSTATUSGROUPID == groupId
-            && it.value().DEVSTATUSINGROUPNO == targetStateNo) {
+        if (it.value().DEVSTATUSGROUPID == groupId &&
+            it.value().DEVSTATUSINGROUPNO == targetStateNo) {
             targetStateId = it.value().DEVSTATUSID;
             break;
         }
     }
     if (targetStateId <= 0) {
         if (error != nullptr) {
-            *error = QStringLiteral("设备态组 %1 不存在目标态序号 %2").arg(groupId).arg(targetStateNo);
+            *error =
+                QStringLiteral("设备态组 %1 不存在目标态序号 %2").arg(groupId).arg(targetStateNo);
         }
         return false;
     }
@@ -211,7 +180,7 @@ bool SeqEngine::findTicketForTransition(qint64 groupId, qint64 sourceStateId, qi
     qint64 fallbackMulti = 0;
     for (QHash<qint64, SeqTicket>::const_iterator it = m_catalog.tickets.constBegin();
          it != m_catalog.tickets.constEnd(); ++it) {
-        const SeqTicket& t = it.value();
+        const SeqTicket &t = it.value();
         if (t.DEVSTATUSGROUPID != groupId || t.TARGETDEVSTATEID != targetStateId) {
             continue;
         }
@@ -246,24 +215,123 @@ bool SeqEngine::findTicketForTransition(qint64 groupId, qint64 sourceStateId, qi
     return false;
 }
 
-RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView& liveView,
-                                    calc::PointSource* livePoints, wf::Checker* wfChecker,
-                                    const QString& operatorName,
-                                    const QString& supervisorName) const
-{
+bool SeqEngine::rehearseStep(const SeqTicketItem &item, wf::SimulatedStateView *simView,
+                             SimulatedPointSource *simPoints, wf::Checker *wfChecker,
+                             const QString &opName, const QString &supName,
+                             RehearsalItemResult *out) const {
+    out->itemNo = item.SEQCTRLTICKETITEMNO;
+    out->desc = item.SEQCTRLTICKETITEMDESC;
+    out->passed = false;
+
+    if (item.EXECUTECONDITIONID > 0) {
+        const ConditionOutcome pre = evalScriptId(item.EXECUTECONDITIONID, simPoints);
+        if (pre.verdict != ConditionVerdict::Satisfied) {
+            out->message = QStringLiteral("前置条件不满足：%1")
+                               .arg(pre.detail.isEmpty() ? QStringLiteral("条件为假") : pre.detail);
+            return false;
+        }
+    }
+
+    if (item.ADDITIONALTYPE == StepControl) {
+        qint64 tk = rtdb::SetpointTargetControl;
+        const ControlMeta *meta = resolveControlMeta(item, &tk);
+        if (meta == nullptr) {
+            out->message = QStringLiteral("找不到遥控点 CTRLSIGNALID=%1").arg(item.DEVICEID);
+            return false;
+        }
+        const wf::CheckResult wfRes =
+            runWfCheck(item, meta, *simView, wfChecker, true, opName, supName);
+        if (!wfRes.allowed) {
+            out->message = QStringLiteral("五防校验拒绝：%1").arg(wfRes.message);
+            return false;
+        }
+        if (meta->linkedYxId > 0) {
+            double targetPos = 0.0;
+            if (wf::targetPositionOf(item.OPERTYPE, &targetPos)) {
+                simView->setDigital(meta->linkedYxId, targetPos, 0);
+                simPoints->setDigital(meta->linkedYxId, targetPos, 0, true);
+            }
+        }
+        out->passed = true;
+        out->message = wfRes.message.isEmpty() ? QStringLiteral("五防预演通过") : wfRes.message;
+        return true;
+    }
+
+    if (item.ADDITIONALTYPE == StepSettingGroup) {
+        const quint32 sg = parseSettingGroupNumber(item);
+        qint64 tk = rtdb::SetpointTargetArpSet;
+        const ControlMeta *meta = resolveControlMeta(item, &tk);
+        if (sg == 0u || sg > 255u) {
+            out->message = QStringLiteral("非法定值区号（需 1~255）");
+            return false;
+        }
+        if (meta == nullptr) {
+            out->message = QStringLiteral("找不到定值区控制点 ID=%1").arg(item.DEVICEID);
+            return false;
+        }
+        const wf::CheckResult wfRes =
+            runWfCheck(item, meta, *simView, wfChecker, true, opName, supName);
+        if (!wfRes.allowed) {
+            out->message = QStringLiteral("五防/挂牌拒绝定值区切换：%1").arg(wfRes.message);
+            return false;
+        }
+        out->passed = true;
+        out->message = QStringLiteral("定值区切至 %1 区预演通过").arg(sg);
+        return true;
+    }
+
+    if (item.ADDITIONALTYPE == StepSetpoint) {
+        qint64 tk = rtdb::SetpointTargetArpSet;
+        if (resolveControlMeta(item, &tk) == nullptr) {
+            out->message = QStringLiteral("找不到遥设点 ID=%1").arg(item.DEVICEID);
+            return false;
+        }
+        out->passed = true;
+        out->message = QStringLiteral("遥设项预演通过");
+        return true;
+    }
+
+    if (item.ADDITIONALTYPE == StepCheck) {
+        const qint64 condId =
+            item.CONFIRMCONDITIONID > 0 ? item.CONFIRMCONDITIONID : item.EXECUTECONDITIONID;
+        const ConditionOutcome co = evalScriptId(condId, simPoints);
+        out->passed = (co.verdict == ConditionVerdict::Satisfied);
+        out->message = out->passed ? QStringLiteral("检查条件满足")
+                                   : QStringLiteral("检查条件不满足：%1").arg(co.detail);
+        return out->passed;
+    }
+
+    if (item.ADDITIONALTYPE == StepDelay) {
+        out->passed = true;
+        out->message = QStringLiteral("延时 %1 秒").arg(std::max<qint64>(0, item.DELAYTIME));
+        return true;
+    }
+
+    if (item.ADDITIONALTYPE == StepManualConfirm) {
+        out->passed = true;
+        out->message = QStringLiteral("人工确认项");
+        return true;
+    }
+
+    out->message = QStringLiteral("不支持的顺控动作类型 %1").arg(item.ADDITIONALTYPE);
+    return false;
+}
+
+RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView &liveView,
+                                    calc::PointSource *livePoints, wf::Checker *wfChecker,
+                                    const QString &operatorName,
+                                    const QString &supervisorName) const {
     RehearsalReport rep;
     rep.ticketId = ticketId;
 
     const QHash<qint64, SeqTicket>::const_iterator tit = m_catalog.tickets.constFind(ticketId);
     if (tit == m_catalog.tickets.constEnd()) {
-        rep.passed = false;
         rep.summary = QStringLiteral("顺控票 %1 不存在").arg(ticketId);
         return rep;
     }
-    const SeqTicket& ticket = tit.value();
+    const SeqTicket &ticket = tit.value();
     rep.ticketName = ticket.SEQCTRLTICKETNAME;
     if (ticket.items.isEmpty()) {
-        rep.passed = false;
         rep.summary = QStringLiteral("顺控票 %1 没有任何操作项").arg(ticketId);
         return rep;
     }
@@ -275,7 +343,6 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView& liveVi
     if (ticket.ERROREXPID > 0) {
         const ConditionOutcome errCo = evalScriptId(ticket.ERROREXPID, &simPoints);
         if (errCo.verdict == ConditionVerdict::Satisfied) {
-            rep.passed = false;
             rep.summary = QStringLiteral("预演拒绝：异常中止公式(SCRIPTID=%1)当前已触发")
                               .arg(ticket.ERROREXPID);
             return rep;
@@ -289,7 +356,6 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView& liveVi
         if (sit != m_catalog.statuses.constEnd() && sit.value().DEVSTATUSFORMULAID > 0) {
             const ConditionOutcome srcCo = evalScriptId(sit.value().DEVSTATUSFORMULAID, &simPoints);
             if (srcCo.verdict != ConditionVerdict::Satisfied) {
-                rep.passed = false;
                 rep.summary = QStringLiteral("预演失败：当前不满足起始设备态「%1」(%2)")
                                   .arg(sit.value().DEVSTATUSNAME, srcCo.detail);
                 return rep;
@@ -299,130 +365,15 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView& liveVi
 
     // 3. 逐项在模拟断面上校核执行前条件与五防规则，通过后推演模拟开关位置。
     for (int i = 0; i < ticket.items.size(); ++i) {
-        const SeqTicketItem& item = ticket.items.at(i);
         RehearsalItemResult ir;
-        ir.itemNo = item.SEQCTRLTICKETITEMNO;
-        ir.desc = item.SEQCTRLTICKETITEMDESC;
-
-        if (item.EXECUTECONDITIONID > 0) {
-            const ConditionOutcome pre = evalScriptId(item.EXECUTECONDITIONID, &simPoints);
-            if (pre.verdict != ConditionVerdict::Satisfied) {
-                ir.passed = false;
-                ir.message = QStringLiteral("前置条件不满足：%1")
-                                 .arg(pre.detail.isEmpty() ? QStringLiteral("条件为假") : pre.detail);
-                rep.items.append(ir);
-                rep.passed = false;
-                rep.failedItemNo = item.SEQCTRLTICKETITEMNO;
-                rep.summary = QStringLiteral("第 %1 项预演失败：%2").arg(ir.itemNo).arg(ir.message);
-                return rep;
-            }
-        }
-
-        if (item.ADDITIONALTYPE == StepControl) {
-            qint64 tk = rtdb::SetpointTargetControl;
-            const ControlMeta* meta = resolveControlMeta(item, &tk);
-            if (meta == nullptr) {
-                ir.passed = false;
-                ir.message = QStringLiteral("找不到遥控点 CTRLSIGNALID=%1").arg(item.DEVICEID);
-                rep.items.append(ir);
-                rep.passed = false;
-                rep.failedItemNo = item.SEQCTRLTICKETITEMNO;
-                rep.summary = QStringLiteral("第 %1 项预演失败：%2").arg(ir.itemNo).arg(ir.message);
-                return rep;
-            }
-            const wf::CheckResult wfRes =
-                runWfCheck(item, meta, simView, wfChecker, true, operatorName, supervisorName);
-            if (!wfRes.allowed) {
-                ir.passed = false;
-                ir.message = QStringLiteral("五防校验拒绝：%1").arg(wfRes.message);
-                rep.items.append(ir);
-                rep.passed = false;
-                rep.failedItemNo = item.SEQCTRLTICKETITEMNO;
-                rep.summary = QStringLiteral("第 %1 项预演失败：%2").arg(ir.itemNo).arg(ir.message);
-                return rep;
-            }
-            // 推演模拟断面上的目标遥信位置，供后续项五防与条件判据继续验证。
-            if (meta->linkedYxId > 0) {
-                double targetPos = 0.0;
-                if (wf::targetPositionOf(item.OPERTYPE, &targetPos)) {
-                    simView.setDigital(meta->linkedYxId, targetPos, 0);
-                    simPoints.setDigital(meta->linkedYxId, targetPos, 0, true);
-                }
-            }
-            ir.passed = true;
-            ir.message = wfRes.message.isEmpty() ? QStringLiteral("五防预演通过") : wfRes.message;
-        } else if (item.ADDITIONALTYPE == StepSettingGroup) {
-            const quint32 sg = parseSettingGroupNumber(item);
-            qint64 tk = rtdb::SetpointTargetArpSet;
-            const ControlMeta* meta = resolveControlMeta(item, &tk);
-            if (sg == 0u || sg > 255u) {
-                ir.passed = false;
-                ir.message = QStringLiteral("非法定值区号（需 1~255）");
-            } else if (meta == nullptr) {
-                ir.passed = false;
-                ir.message = QStringLiteral("找不到定值区控制点 ID=%1").arg(item.DEVICEID);
-            } else {
-                const wf::CheckResult wfRes =
-                    runWfCheck(item, meta, simView, wfChecker, true, operatorName, supervisorName);
-                if (!wfRes.allowed) {
-                    ir.passed = false;
-                    ir.message = QStringLiteral("五防/挂牌拒绝定值区切换：%1").arg(wfRes.message);
-                } else {
-                    ir.passed = true;
-                    ir.message = QStringLiteral("定值区切至 %1 区预演通过").arg(sg);
-                }
-            }
-            if (!ir.passed) {
-                rep.items.append(ir);
-                rep.passed = false;
-                rep.failedItemNo = item.SEQCTRLTICKETITEMNO;
-                rep.summary = QStringLiteral("第 %1 项预演失败：%2").arg(ir.itemNo).arg(ir.message);
-                return rep;
-            }
-        } else if (item.ADDITIONALTYPE == StepSetpoint) {
-            qint64 tk = rtdb::SetpointTargetArpSet;
-            const ControlMeta* meta = resolveControlMeta(item, &tk);
-            if (meta == nullptr) {
-                ir.passed = false;
-                ir.message = QStringLiteral("找不到遥设点 ID=%1").arg(item.DEVICEID);
-                rep.items.append(ir);
-                rep.passed = false;
-                rep.failedItemNo = item.SEQCTRLTICKETITEMNO;
-                rep.summary = QStringLiteral("第 %1 项预演失败：%2").arg(ir.itemNo).arg(ir.message);
-                return rep;
-            }
-            ir.passed = true;
-            ir.message = QStringLiteral("遥设项预演通过");
-        } else if (item.ADDITIONALTYPE == StepCheck) {
-            const qint64 condId =
-                item.CONFIRMCONDITIONID > 0 ? item.CONFIRMCONDITIONID : item.EXECUTECONDITIONID;
-            const ConditionOutcome co = evalScriptId(condId, &simPoints);
-            ir.passed = (co.verdict == ConditionVerdict::Satisfied);
-            ir.message = ir.passed ? QStringLiteral("检查条件满足")
-                                   : QStringLiteral("检查条件不满足：%1").arg(co.detail);
-            if (!ir.passed) {
-                rep.items.append(ir);
-                rep.passed = false;
-                rep.failedItemNo = item.SEQCTRLTICKETITEMNO;
-                rep.summary = QStringLiteral("第 %1 项预演失败：%2").arg(ir.itemNo).arg(ir.message);
-                return rep;
-            }
-        } else if (item.ADDITIONALTYPE == StepDelay) {
-            ir.passed = true;
-            ir.message = QStringLiteral("延时 %1 秒").arg(std::max<qint64>(0, item.DELAYTIME));
-        } else if (item.ADDITIONALTYPE == StepManualConfirm) {
-            ir.passed = true;
-            ir.message = QStringLiteral("人工确认项");
-        } else {
-            ir.passed = false;
-            ir.message = QStringLiteral("不支持的顺控动作类型 %1").arg(item.ADDITIONALTYPE);
-            rep.items.append(ir);
-            rep.passed = false;
-            rep.failedItemNo = item.SEQCTRLTICKETITEMNO;
+        const bool ok = rehearseStep(ticket.items.at(i), &simView, &simPoints, wfChecker,
+                                     operatorName, supervisorName, &ir);
+        rep.items.append(ir);
+        if (!ok) {
+            rep.failedItemNo = ir.itemNo;
             rep.summary = QStringLiteral("第 %1 项预演失败：%2").arg(ir.itemNo).arg(ir.message);
             return rep;
         }
-        rep.items.append(ir);
     }
 
     // 4. 校验目标终态公式。
@@ -433,7 +384,6 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView& liveVi
             const ConditionOutcome dstCo =
                 evalScriptId(dstIt.value().DEVSTATUSFORMULAID, &simPoints);
             if (dstCo.verdict != ConditionVerdict::Satisfied) {
-                rep.passed = false;
                 rep.summary = QStringLiteral("预演完成全部步骤后未满足目标设备态「%1」")
                                   .arg(dstIt.value().DEVSTATUSNAME);
                 return rep;
@@ -446,10 +396,9 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView& liveVi
     return rep;
 }
 
-bool SeqEngine::startTicket(const StartTicketRequest& req, calc::PointSource* livePoints,
-                            qint64 nowUtcMs, qint64 nowMonoMs, const SeqCallbacks& cb,
-                            QString* error)
-{
+bool SeqEngine::startTicket(const StartTicketRequest &req, calc::PointSource *livePoints,
+                            qint64 nowUtcMs, qint64 nowMonoMs, const SeqCallbacks &cb,
+                            QString *error) {
     if (busy()) {
         if (error != nullptr) {
             *error = QStringLiteral("当前已有顺控票 %1 正在执行").arg(m_snapshot.ticketId);
@@ -463,7 +412,7 @@ bool SeqEngine::startTicket(const StartTicketRequest& req, calc::PointSource* li
         }
         return false;
     }
-    const SeqTicket& ticket = it.value();
+    const SeqTicket &ticket = it.value();
     if (ticket.items.isEmpty()) {
         if (error != nullptr) {
             *error = QStringLiteral("顺控票 %1 没有操作项").arg(req.ticketId);
@@ -529,15 +478,15 @@ bool SeqEngine::startTicket(const StartTicketRequest& req, calc::PointSource* li
         m_snapshot.steps.append(sp);
     }
 
-    recordAudit(5, kActTacticSeq, QStringLiteral("顺控票启动"),
-                QStringLiteral("票号=%1 共%2步").arg(ticket.SEQCTRLTICKETID).arg(ticket.items.size()),
-                QString(), ticket.SEQCTRLTICKETNAME, nowUtcMs, cb);
+    recordAudit(
+        5, kActTacticSeq, QStringLiteral("顺控票启动"),
+        QStringLiteral("票号=%1 共%2步").arg(ticket.SEQCTRLTICKETID).arg(ticket.items.size()),
+        QString(), ticket.SEQCTRLTICKETNAME, nowUtcMs, cb);
     return true;
 }
 
-bool SeqEngine::startSettingGroupSwitch(const SettingGroupSwitchRequest& req, qint64 nowUtcMs,
-                                        qint64 nowMonoMs, const SeqCallbacks& cb, QString* error)
-{
+bool SeqEngine::startSettingGroupSwitch(const SettingGroupSwitchRequest &req, qint64 nowUtcMs,
+                                        qint64 nowMonoMs, const SeqCallbacks &cb, QString *error) {
     if (busy()) {
         if (error != nullptr) {
             *error = QStringLiteral("当前已有顺控任务正在执行");
@@ -550,7 +499,7 @@ bool SeqEngine::startSettingGroupSwitch(const SettingGroupSwitchRequest& req, qi
         }
         return false;
     }
-    const ControlMeta* meta = nullptr;
+    const ControlMeta *meta = nullptr;
     if (req.targetKind == rtdb::SetpointTargetControl) {
         const QHash<qint64, ControlMeta>::const_iterator it =
             m_catalog.controls.constFind(req.targetSignalId);
@@ -632,11 +581,10 @@ bool SeqEngine::startSettingGroupSwitch(const SettingGroupSwitchRequest& req, qi
     return true;
 }
 
-bool SeqEngine::dispatchStepCommand(const SeqTicketItem& item, const ControlMeta* meta,
+bool SeqEngine::dispatchStepCommand(const SeqTicketItem &item, const ControlMeta *meta,
                                     qint64 targetKind, qint64 controlStep,
-                                    const wf::CheckResult& wfRes, qint64 nowMonoMs,
-                                    const SeqCallbacks& cb, QString* error)
-{
+                                    const wf::CheckResult &wfRes, qint64 nowMonoMs,
+                                    const SeqCallbacks &cb, QString *error) {
     if (!cb.dispatchCommand) {
         if (error != nullptr) {
             *error = QStringLiteral("未绑定控制命令出口");
@@ -661,15 +609,15 @@ bool SeqEngine::dispatchStepCommand(const SeqTicketItem& item, const ControlMeta
         cmd.operType = item.OPERTYPE;
         cmd.settingValue = 0.0;
     } else if (item.ADDITIONALTYPE == StepSettingGroup) {
-        cmd.controlType = (meta != nullptr && meta->targetKind == rtdb::SetpointTargetControl
-                           && scada::control_type::isSetpoint(meta->controlType))
+        cmd.controlType = (meta != nullptr && meta->targetKind == rtdb::SetpointTargetControl &&
+                           scada::control_type::isSetpoint(meta->controlType))
                               ? meta->controlType
                               : static_cast<qint64>(scada::control_type::SetpointScaled);
         cmd.operType = scada::oper_type::Close;
         cmd.settingValue = static_cast<double>(parseSettingGroupNumber(item));
     } else if (item.ADDITIONALTYPE == StepSetpoint) {
-        cmd.controlType = (meta != nullptr && meta->targetKind == rtdb::SetpointTargetControl
-                           && scada::control_type::isSetpoint(meta->controlType))
+        cmd.controlType = (meta != nullptr && meta->targetKind == rtdb::SetpointTargetControl &&
+                           scada::control_type::isSetpoint(meta->controlType))
                               ? meta->controlType
                               : static_cast<qint64>(scada::control_type::SetpointFloat);
         cmd.operType = scada::oper_type::Close;
@@ -691,8 +639,7 @@ bool SeqEngine::dispatchStepCommand(const SeqTicketItem& item, const ControlMeta
     return true;
 }
 
-void SeqEngine::sendCancelIfSelected(const SeqCallbacks& cb)
-{
+void SeqEngine::sendCancelIfSelected(const SeqCallbacks &cb) {
     if (!m_hasActiveSelection || !cb.dispatchCommand) {
         m_hasActiveSelection = false;
         return;
@@ -705,21 +652,19 @@ void SeqEngine::sendCancelIfSelected(const SeqCallbacks& cb)
     m_pendingRequestId = 0;
 }
 
-void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* livePoints,
-                                 const wf::StateView& liveView, wf::Checker* wfChecker,
-                                 const SeqCallbacks& cb)
-{
+void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
+                                 const wf::StateView &liveView, wf::Checker *wfChecker,
+                                 const SeqCallbacks &cb) {
     const int idx = m_snapshot.currentStepIndex;
     if (idx < 0 || idx >= m_activeTicket.items.size()) {
         finishExecution(RunState::Completed, QStringLiteral("顺控全部步骤执行完成"), nowUtcMs, cb);
         return;
     }
-    const SeqTicketItem& item = m_activeTicket.items.at(idx);
-    StepProgress& prog = m_snapshot.steps[idx];
+    const SeqTicketItem &item = m_activeTicket.items.at(idx);
+    StepProgress &prog = m_snapshot.steps[idx];
 
     // 1. 前置执行条件判据（EXECUTECONDITIONID）。
     if (item.EXECUTECONDITIONID > 0) {
-        prog.status = StepStatus::CheckingPreCond;
         const ConditionOutcome pre = evalScriptId(item.EXECUTECONDITIONID, livePoints);
         if (pre.verdict != ConditionVerdict::Satisfied) {
             handleStepFailure(
@@ -767,7 +712,7 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
 
     // 5. 遥控 / 遥设 / IEC 61850 定值区切换项：先过五防与挂牌硬闭锁校验！
     qint64 targetKind = rtdb::SetpointTargetControl;
-    const ControlMeta* meta = resolveControlMeta(item, &targetKind);
+    const ControlMeta *meta = resolveControlMeta(item, &targetKind);
     if (meta == nullptr) {
         handleStepFailure(QStringLiteral("找不到控制目标点 ID=%1").arg(item.DEVICEID), false,
                           nowUtcMs, cb);
@@ -781,7 +726,6 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
         }
     }
 
-    prog.status = StepStatus::CheckingWf;
     const wf::CheckResult wfRes = runWfCheck(item, meta, liveView, wfChecker, false,
                                              m_snapshot.operatorName, m_snapshot.supervisorName);
     m_currentWfResult = wfRes;
@@ -799,13 +743,14 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
         return;
     }
     prog.status = m_useSbo ? StepStatus::Selecting : StepStatus::Executing;
-    prog.message = m_useSbo ? QStringLiteral("已下发选择，等待回执") : QStringLiteral("已下发直控执行");
-    m_snapshot.message = QStringLiteral("第 %1 步：%2").arg(item.SEQCTRLTICKETITEMNO).arg(prog.message);
+    prog.message =
+        m_useSbo ? QStringLiteral("已下发选择，等待回执") : QStringLiteral("已下发直控执行");
+    m_snapshot.message =
+        QStringLiteral("第 %1 步：%2").arg(item.SEQCTRLTICKETITEMNO).arg(prog.message);
 }
 
-bool SeqEngine::checkConfirmationReached(const SeqTicketItem& item, const ControlMeta* meta,
-                                         calc::PointSource* livePoints, QString* detailOut) const
-{
+bool SeqEngine::checkConfirmationReached(const SeqTicketItem &item, const ControlMeta *meta,
+                                         calc::PointSource *livePoints, QString *detailOut) const {
     if (item.CONFIRMCONDITIONID > 0) {
         const ConditionOutcome co = evalScriptId(item.CONFIRMCONDITIONID, livePoints);
         if (detailOut != nullptr) {
@@ -819,9 +764,8 @@ bool SeqEngine::checkConfirmationReached(const SeqTicketItem& item, const Contro
             return true;
         }
         calc::PointValue pv;
-        if (livePoints != nullptr
-            && livePoints->readPoint(calc::PointType::Digital, meta->linkedYxId, &pv)
-            && pv.usable) {
+        if (livePoints != nullptr &&
+            livePoints->readPoint(calc::PointType::Digital, meta->linkedYxId, &pv) && pv.usable) {
             return std::fabs(pv.value - expectPos) < 0.5;
         }
         if (detailOut != nullptr) {
@@ -834,9 +778,9 @@ bool SeqEngine::checkConfirmationReached(const SeqTicketItem& item, const Contro
     return true;
 }
 
-void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* livePoints,
-                     const wf::StateView& liveView, wf::Checker* wfChecker, const SeqCallbacks& cb)
-{
+void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
+                     const wf::StateView &liveView, wf::Checker *wfChecker,
+                     const SeqCallbacks &cb) {
     if (!busy()) {
         return;
     }
@@ -854,20 +798,21 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* liveP
 
     // 2. 整票总超时守护（安全失败，并撤销任何已下发的悬空选择）。
     const qint64 maxMs =
-        (m_activeTicket.OVERTIME > 0 ? m_activeTicket.OVERTIME : kDefaultTicketOvertimeSec) * 1000LL;
+        (m_activeTicket.OVERTIME > 0 ? m_activeTicket.OVERTIME : kDefaultTicketOvertimeSec) *
+        1000LL;
     if (m_ticketStartMonoMs > 0 && (nowMonoMs - m_ticketStartMonoMs) > maxMs) {
         sendCancelIfSelected(cb);
         const int idx = m_snapshot.currentStepIndex;
         if (idx >= 0 && idx < m_snapshot.steps.size()) {
-            StepProgress& curProg = m_snapshot.steps[idx];
+            StepProgress &curProg = m_snapshot.steps[idx];
             if (curProg.status != StepStatus::Succeeded) {
                 curProg.status = StepStatus::Failed;
                 curProg.message = QStringLiteral("整票超时");
             }
         }
         finishExecution(RunState::Failed,
-                        QStringLiteral("顺控执行超过整票时限(%1 秒)").arg(maxMs / 1000LL),
-                        nowUtcMs, cb);
+                        QStringLiteral("顺控执行超过整票时限(%1 秒)").arg(maxMs / 1000LL), nowUtcMs,
+                        cb);
         return;
     }
 
@@ -881,8 +826,8 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* liveP
         return;
     }
 
-    const SeqTicketItem& item = m_activeTicket.items.at(idx);
-    StepProgress& prog = m_snapshot.steps[idx];
+    const SeqTicketItem &item = m_activeTicket.items.at(idx);
+    StepProgress &prog = m_snapshot.steps[idx];
 
     if (prog.status == StepStatus::Pending) {
         beginCurrentStep(nowUtcMs, nowMonoMs, livePoints, liveView, wfChecker, cb);
@@ -900,7 +845,7 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* liveP
 
     if (prog.status == StepStatus::Confirming) {
         qint64 tk = rtdb::SetpointTargetControl;
-        const ControlMeta* meta = resolveControlMeta(item, &tk);
+        const ControlMeta *meta = resolveControlMeta(item, &tk);
         QString detail;
         if (checkConfirmationReached(item, meta, livePoints, &detail)) {
             if (item.DELAYTIME > 0) {
@@ -936,10 +881,9 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* liveP
     }
 }
 
-void SeqEngine::onControlResult(qint64 requestId, bool success, const QString& detail,
-                                qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* livePoints,
-                                const SeqCallbacks& cb)
-{
+void SeqEngine::onControlResult(qint64 requestId, bool success, const QString &detail,
+                                qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
+                                const SeqCallbacks &cb) {
     if (!busy() || requestId <= 0 || requestId != m_pendingRequestId) {
         return;
     }
@@ -947,8 +891,8 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString& d
     if (idx < 0 || idx >= m_activeTicket.items.size()) {
         return;
     }
-    const SeqTicketItem& item = m_activeTicket.items.at(idx);
-    StepProgress& prog = m_snapshot.steps[idx];
+    const SeqTicketItem &item = m_activeTicket.items.at(idx);
+    StepProgress &prog = m_snapshot.steps[idx];
     m_pendingRequestId = 0;
 
     if (prog.status == StepStatus::Selecting) {
@@ -959,17 +903,18 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString& d
         }
         m_hasActiveSelection = true;
         qint64 tk = rtdb::SetpointTargetControl;
-        const ControlMeta* meta = resolveControlMeta(item, &tk);
+        const ControlMeta *meta = resolveControlMeta(item, &tk);
         QString err;
-        if (!dispatchStepCommand(item, meta, tk, scada::control_phase::Executing,
-                                 m_currentWfResult, nowMonoMs, cb, &err)) {
+        if (!dispatchStepCommand(item, meta, tk, scada::control_phase::Executing, m_currentWfResult,
+                                 nowMonoMs, cb, &err)) {
             sendCancelIfSelected(cb);
             handleStepFailure(QStringLiteral("下发执行命令失败：%1").arg(err), false, nowUtcMs, cb);
             return;
         }
         prog.status = StepStatus::Executing;
         prog.message = QStringLiteral("选择成功，已下发执行");
-        m_snapshot.message = QStringLiteral("第 %1 步：%2").arg(item.SEQCTRLTICKETITEMNO).arg(prog.message);
+        m_snapshot.message =
+            QStringLiteral("第 %1 步：%2").arg(item.SEQCTRLTICKETITEMNO).arg(prog.message);
         return;
     }
 
@@ -981,7 +926,7 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString& d
         }
 
         qint64 tk = rtdb::SetpointTargetControl;
-        const ControlMeta* meta = resolveControlMeta(item, &tk);
+        const ControlMeta *meta = resolveControlMeta(item, &tk);
 
         // IEC 61850 定值区切换成功（含装置 $ActSG 读回返校通过）：写 HTRLYSETTINGLOG。
         if (item.ADDITIONALTYPE == StepSettingGroup && cb.emitRelaySettingLog) {
@@ -1005,7 +950,7 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString& d
                 log.modelName = meta->modelName;
                 log.defDetailName = meta->mmsVarName;
                 if (m_catalog.sgcbsByUnit.contains(meta->unitId)) {
-                    const SgcbMeta& sgMeta = m_catalog.sgcbsByUnit.value(meta->unitId);
+                    const SgcbMeta &sgMeta = m_catalog.sgcbsByUnit.value(meta->unitId);
                     if (log.defDetailName.isEmpty()) {
                         log.defDetailName = sgMeta.ldName + QLatin1Char('/') + sgMeta.sgcbName;
                     }
@@ -1026,9 +971,9 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString& d
             cb.emitRelaySettingLog(log);
         }
 
-        const bool needConfirm = (item.CONFIRMCONDITIONID > 0)
-                                 || (item.ADDITIONALTYPE == StepControl && meta != nullptr
-                                     && meta->linkedYxId > 0);
+        const bool needConfirm =
+            (item.CONFIRMCONDITIONID > 0) ||
+            (item.ADDITIONALTYPE == StepControl && meta != nullptr && meta->linkedYxId > 0);
         if (needConfirm) {
             prog.status = StepStatus::Confirming;
             prog.message = QStringLiteral("执行回执成功，等待双确认判据");
@@ -1044,14 +989,14 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString& d
         prog.status = StepStatus::Succeeded;
         prog.message = detail.isEmpty() ? QStringLiteral("执行成功") : detail;
         recordAudit(3, item.ADDITIONALTYPE == StepSettingGroup ? kActTacticSg : kActTacticSeq,
-                    prog.message, item.SEQCTRLTICKETITEMDESC, QString(), prog.message, nowUtcMs, cb);
+                    prog.message, item.SEQCTRLTICKETITEMDESC, QString(), prog.message, nowUtcMs,
+                    cb);
         advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
     }
 }
 
-void SeqEngine::advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* livePoints,
-                                 const SeqCallbacks& cb)
-{
+void SeqEngine::advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
+                                 const SeqCallbacks &cb) {
     const int nextIdx = m_snapshot.currentStepIndex + 1;
     if (nextIdx >= m_activeTicket.items.size()) {
         // 全部步骤完成后复核目标设备态公式（如配置）。
@@ -1089,16 +1034,15 @@ void SeqEngine::advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
     }
 }
 
-void SeqEngine::handleStepFailure(const QString& reason, bool allowSkipPolicy, qint64 nowUtcMs,
-                                  const SeqCallbacks& cb)
-{
+void SeqEngine::handleStepFailure(const QString &reason, bool allowSkipPolicy, qint64 nowUtcMs,
+                                  const SeqCallbacks &cb) {
     const int idx = m_snapshot.currentStepIndex;
     if (idx < 0 || idx >= m_activeTicket.items.size()) {
         finishExecution(RunState::Failed, reason, nowUtcMs, cb);
         return;
     }
-    const SeqTicketItem& item = m_activeTicket.items.at(idx);
-    StepProgress& prog = m_snapshot.steps[idx];
+    const SeqTicketItem &item = m_activeTicket.items.at(idx);
+    StepProgress &prog = m_snapshot.steps[idx];
 
     const qint64 policy =
         item.DEALERRORTYPE != 0 ? item.DEALERRORTYPE : m_activeTicket.DEALERRORTYPE;
@@ -1127,18 +1071,16 @@ void SeqEngine::handleStepFailure(const QString& reason, bool allowSkipPolicy, q
                     nowUtcMs, cb);
 }
 
-void SeqEngine::finishExecution(RunState finalState, const QString& message, qint64 nowUtcMs,
-                                const SeqCallbacks& cb)
-{
+void SeqEngine::finishExecution(RunState finalState, const QString &message, qint64 nowUtcMs,
+                                const SeqCallbacks &cb) {
     m_pendingRequestId = 0;
     m_hasActiveSelection = false;
     m_snapshot.state = finalState;
     m_snapshot.finishedAtUtcMs = nowUtcMs;
     m_snapshot.message = message;
 
-    const qint64 recType = (finalState == RunState::Completed)
-                               ? 5
-                               : ((finalState == RunState::Aborted) ? 4 : 7);
+    const qint64 recType =
+        (finalState == RunState::Completed) ? 5 : ((finalState == RunState::Aborted) ? 4 : 7);
     const qint64 tactic = m_snapshot.isStandaloneSg ? kActTacticSg : kActTacticSeq;
     recordAudit(recType, tactic,
                 finalState == RunState::Completed
@@ -1148,10 +1090,9 @@ void SeqEngine::finishExecution(RunState finalState, const QString& message, qin
                 m_activeTicket.SEQCTRLTICKETNAME, QString(), message, nowUtcMs, cb);
 }
 
-void SeqEngine::recordAudit(qint64 recType, qint64 tactic, const QString& result,
-                            const QString& actSet, const QString& before, const QString& after,
-                            qint64 utcMs, const SeqCallbacks& cb) const
-{
+void SeqEngine::recordAudit(qint64 recType, qint64 tactic, const QString &result,
+                            const QString &actSet, const QString &before, const QString &after,
+                            qint64 utcMs, const SeqCallbacks &cb) const {
     if (!cb.emitAuditLog) {
         return;
     }
@@ -1174,9 +1115,7 @@ void SeqEngine::recordAudit(qint64 recType, qint64 tactic, const QString& result
     cb.emitAuditLog(e);
 }
 
-bool SeqEngine::proceed(qint64 nowUtcMs, qint64 nowMonoMs, QString* error)
-{
-    Q_UNUSED(nowUtcMs);
+bool SeqEngine::proceed(qint64 nowMonoMs, QString *error) {
     if (m_snapshot.state != RunState::WaitProceed) {
         if (error != nullptr) {
             *error = QStringLiteral("当前未处于逐项等待推进态");
@@ -1188,9 +1127,8 @@ bool SeqEngine::proceed(qint64 nowUtcMs, qint64 nowMonoMs, QString* error)
     return true;
 }
 
-bool SeqEngine::confirm(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* livePoints,
-                        const SeqCallbacks& cb, QString* error)
-{
+bool SeqEngine::confirm(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
+                        const SeqCallbacks &cb, QString *error) {
     if (m_snapshot.state != RunState::WaitManualConfirm) {
         if (error != nullptr) {
             *error = QStringLiteral("当前未处于等待人工确认态");
@@ -1207,8 +1145,7 @@ bool SeqEngine::confirm(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource* li
     return true;
 }
 
-bool SeqEngine::pause(QString* error)
-{
+bool SeqEngine::pause(QString *error) {
     if (m_snapshot.state != RunState::Running) {
         if (error != nullptr) {
             *error = QStringLiteral("当前未处于运行中，无法暂停");
@@ -1220,8 +1157,7 @@ bool SeqEngine::pause(QString* error)
     return true;
 }
 
-bool SeqEngine::resume(qint64 nowMonoMs, QString* error)
-{
+bool SeqEngine::resume(qint64 nowMonoMs, QString *error) {
     if (m_snapshot.state != RunState::Paused) {
         if (error != nullptr) {
             *error = QStringLiteral("当前未处于暂停态");
@@ -1234,15 +1170,14 @@ bool SeqEngine::resume(qint64 nowMonoMs, QString* error)
     return true;
 }
 
-void SeqEngine::abort(const QString& reason, qint64 nowUtcMs, const SeqCallbacks& cb)
-{
+void SeqEngine::abort(const QString &reason, qint64 nowUtcMs, const SeqCallbacks &cb) {
     if (!busy()) {
         return;
     }
     sendCancelIfSelected(cb);
     const int idx = m_snapshot.currentStepIndex;
     if (idx >= 0 && idx < m_snapshot.steps.size()) {
-        StepProgress& prog = m_snapshot.steps[idx];
+        StepProgress &prog = m_snapshot.steps[idx];
         if (prog.status != StepStatus::Succeeded && prog.status != StepStatus::Failed) {
             prog.status = StepStatus::Aborted;
             prog.message = reason;

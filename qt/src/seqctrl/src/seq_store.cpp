@@ -17,37 +17,52 @@ namespace seqctrl {
 
 namespace {
 
-bool fail(QString* error, const QString& message)
-{
+struct ModelInfo {
+    QString name;
+    QString serverName61850;
+};
+
+struct UnitInfo {
+    QString name;
+    qint64 siteId;
+    qint64 bayId;
+    qint64 modelId;
+    QString iedName;
+    UnitInfo() : siteId(0), bayId(0), modelId(0) {}
+};
+
+struct UnitLookup {
+    QHash<qint64, ModelInfo> models;
+    QHash<qint64, UnitInfo> units;
+    QHash<qint64, qint64> ctrlToYx;
+};
+
+bool fail(QString *error, const QString &message) {
     if (error != nullptr) {
         *error = message;
     }
     return false;
 }
 
-QString truncateChars(const QString& text, int maxChars)
-{
+QString truncateChars(const QString &text, int maxChars) {
     return text.size() <= maxChars ? text : text.left(maxChars);
 }
 
-DbParam optionalTruncatedText(const QString& text, int maxChars)
-{
+DbParam optionalTruncatedText(const QString &text, int maxChars) {
     if (text.isEmpty()) {
         return DbParam::nullParam();
     }
     return DbParam::text(truncateChars(text, maxChars));
 }
 
-QDateTime wholeSecondUtc(qint64 utcMs)
-{
+QDateTime wholeSecondUtc(qint64 utcMs) {
     const QDateTime dt =
         utcMs > 0 ? QDateTime::fromMSecsSinceEpoch(utcMs) : QDateTime::currentDateTime();
     const QTime t = dt.time();
     return QDateTime(dt.date(), QTime(t.hour(), t.minute(), t.second()));
 }
 
-QString replaceIedPrefix(const QString& ref, const QString& serverName, const QString& iedName)
-{
+QString replaceIedPrefix(const QString &ref, const QString &serverName, const QString &iedName) {
     if (ref.isEmpty() || serverName.isEmpty() || iedName.isEmpty() || serverName == iedName) {
         return ref;
     }
@@ -57,8 +72,7 @@ QString replaceIedPrefix(const QString& ref, const QString& serverName, const QS
     return ref;
 }
 
-bool queryMaxId(db::Database* db, const QString& sql, qint64* out, QString* error)
-{
+bool queryMaxId(db::Database *db, const QString &sql, qint64 *out, QString *error) {
     QList<DbRow> rows;
     if (!db->queryRows(sql, QList<DbParam>(), &rows, error)) {
         return false;
@@ -70,16 +84,41 @@ bool queryMaxId(db::Database* db, const QString& sql, qint64* out, QString* erro
     return true;
 }
 
-}  // namespace
-
-bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
-{
-    if (db == nullptr || !db->isOpen() || out == nullptr) {
-        return fail(error, QStringLiteral("数据库连接未打开或参数无效"));
+// 读取 HTLOCALID 单列序号；表为空时插入全 0 初始行（保证不越界改写其他并发服务的序号列）。
+bool readOrInitLocalSeq(db::Database *db, const char *colName, qint64 *seqOut, QString *error) {
+    QList<DbRow> localRows;
+    const QString selSql =
+        QStringLiteral("SELECT \"%1\" FROM \"HTLOCALID\"").arg(QString::fromLatin1(colName));
+    if (!db->queryRows(selSql, QList<DbParam>(), &localRows, error)) {
+        return false;
     }
-    *out = SeqCatalog();
+    *seqOut = 0;
+    if (localRows.isEmpty()) {
+        return db->exec(QStringLiteral("INSERT INTO \"HTLOCALID\" (\"FAULTCURVEID\", \"VQCID\", "
+                                       "\"COSID\", \"SOEID\", \"OVERLIMITID\", \"OPERATIONID\", "
+                                       "\"RELAYSETTINGID\") VALUES (0, 0, 0, 0, 0, 0, 0)"),
+                        error);
+    }
+    if (!localRows.first().isEmpty() && !localRows.first().first().isNull()) {
+        *seqOut = localRows.first().first().toInteger(0);
+    }
+    return true;
+}
 
-    // 1. 厂站与间隔名（供审计与定值区记录使用）。
+void fillControlMetaUnitFields(const UnitLookup &lookup, const SeqCatalog &cat,
+                               const QString &rawMms, ControlMeta *cm) {
+    const UnitInfo ui = lookup.units.value(cm->unitId);
+    const ModelInfo mi = lookup.models.value(ui.modelId);
+    const QString ied = ui.iedName.isEmpty() ? mi.serverName61850 : ui.iedName;
+    cm->mmsVarName = replaceIedPrefix(rawMms, mi.serverName61850, ied);
+    cm->unitName = ui.name;
+    cm->modelId = ui.modelId;
+    cm->modelName = mi.name;
+    cm->bayName = cat.bayNames.value(cm->bayId);
+    cm->siteName = cat.siteNames.value(cm->siteId);
+}
+
+bool loadSiteBayAndUnitMaps(db::Database *db, SeqCatalog *out, UnitLookup *lookup, QString *error) {
     QList<DbRow> rows;
     if (!db->queryRows(QStringLiteral("SELECT \"SITEID\", \"SITENAME\" FROM \"CFGSITE\""),
                        QList<DbParam>(), &rows, error)) {
@@ -102,12 +141,6 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         }
     }
 
-    // 2. 装置模板与装置台账（解析 61850 SERVERNAME61850 -> IEDNAME）。
-    struct ModelInfo {
-        QString name;
-        QString serverName61850;
-    };
-    QHash<qint64, ModelInfo> models;
     rows.clear();
     if (!db->queryRows(
             QStringLiteral("SELECT \"UNITMODELID\", \"UNITMODELNAME\", \"SERVERNAME61850\" "
@@ -120,24 +153,14 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
             ModelInfo mi;
             mi.name = rows.at(i).at(1).text().trimmed();
             mi.serverName61850 = rows.at(i).at(2).text().trimmed();
-            models.insert(rows.at(i).at(0).toInteger(0), mi);
+            lookup->models.insert(rows.at(i).at(0).toInteger(0), mi);
         }
     }
 
-    struct UnitInfo {
-        QString name;
-        qint64 siteId;
-        qint64 bayId;
-        qint64 modelId;
-        QString iedName;
-        UnitInfo() : siteId(0), bayId(0), modelId(0) {}
-    };
-    QHash<qint64, UnitInfo> units;
     rows.clear();
-    if (!db->queryRows(
-            QStringLiteral("SELECT \"UNITID\", \"UNITNAME\", \"SITEID\", \"BAYID\", "
-                           "\"UNITMODELID\", \"IEDNAME\" FROM \"RTUNITINFO\""),
-            QList<DbParam>(), &rows, error)) {
+    if (!db->queryRows(QStringLiteral("SELECT \"UNITID\", \"UNITNAME\", \"SITEID\", \"BAYID\", "
+                                      "\"UNITMODELID\", \"IEDNAME\" FROM \"RTUNITINFO\""),
+                       QList<DbParam>(), &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
@@ -148,31 +171,31 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
             ui.bayId = rows.at(i).at(3).toInteger(0);
             ui.modelId = rows.at(i).at(4).toInteger(0);
             ui.iedName = rows.at(i).at(5).text().trimmed();
-            units.insert(rows.at(i).at(0).toInteger(0), ui);
+            lookup->units.insert(rows.at(i).at(0).toInteger(0), ui);
         }
     }
 
-    // 3. RTDIGITAL 关联控制点（LINKCTRLID -> YXSIGNALID，供默认到位双确认与模拟预演）。
-    QHash<qint64, qint64> ctrlToYx;
     rows.clear();
-    if (!db->queryRows(
-            QStringLiteral("SELECT \"YXSIGNALID\", \"LINKCTRLID\" FROM \"RTDIGITAL\" "
-                           "WHERE \"LINKCTRLID\" > 0"),
-            QList<DbParam>(), &rows, error)) {
+    if (!db->queryRows(QStringLiteral("SELECT \"YXSIGNALID\", \"LINKCTRLID\" FROM \"RTDIGITAL\" "
+                                      "WHERE \"LINKCTRLID\" > 0"),
+                       QList<DbParam>(), &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
         if (rows.at(i).size() >= 2) {
             const qint64 yxId = rows.at(i).at(0).toInteger(0);
             const qint64 ctrlId = rows.at(i).at(1).toInteger(0);
-            if (ctrlId > 0 && !ctrlToYx.contains(ctrlId)) {
-                ctrlToYx.insert(ctrlId, yxId);
+            if (ctrlId > 0 && !lookup->ctrlToYx.contains(ctrlId)) {
+                lookup->ctrlToYx.insert(ctrlId, yxId);
             }
         }
     }
+    return true;
+}
 
-    // 4. SGCBTABLE61850：保护定值区控制块元数据。
-    rows.clear();
+bool loadSgcbAndControlTargets(db::Database *db, const UnitLookup &lookup, SeqCatalog *out,
+                               QString *error) {
+    QList<DbRow> rows;
     if (!db->queryRows(
             QStringLiteral("SELECT \"ID\", \"DEVICEID\", \"LDNAME\", \"SGCBNAME\", \"MODELID\" "
                            "FROM \"SGCBTABLE61850\""),
@@ -187,8 +210,8 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         sg.id = rows.at(i).at(0).toInteger(0);
         sg.deviceId = rows.at(i).at(1).toInteger(0);
         sg.modelId = rows.at(i).at(4).toInteger(0);
-        const UnitInfo ui = units.value(sg.deviceId);
-        const ModelInfo mi = models.value(ui.modelId > 0 ? ui.modelId : sg.modelId);
+        const UnitInfo ui = lookup.units.value(sg.deviceId);
+        const ModelInfo mi = lookup.models.value(ui.modelId > 0 ? ui.modelId : sg.modelId);
         const QString ied = ui.iedName.isEmpty() ? mi.serverName61850 : ui.iedName;
         sg.ldName = replaceIedPrefix(rows.at(i).at(2).text().trimmed(), mi.serverName61850, ied);
         sg.sgcbName = rows.at(i).at(3).text().trimmed();
@@ -202,7 +225,6 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         }
     }
 
-    // 5. RTCONTROL 与 ARPSET 目标元数据。
     rows.clear();
     if (!db->queryRows(
             QStringLiteral("SELECT \"CTRLSIGNALID\", \"CTRLSIGNALNAME\", \"CONTROLTYPE\", "
@@ -224,17 +246,8 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         cm.equipId = rows.at(i).at(4).toInteger(0);
         cm.bayId = rows.at(i).at(5).toInteger(0);
         cm.siteId = rows.at(i).at(6).toInteger(0);
-        cm.linkedYxId = ctrlToYx.value(cm.signalId, 0);
-        const UnitInfo ui = units.value(cm.unitId);
-        const ModelInfo mi = models.value(ui.modelId);
-        const QString ied = ui.iedName.isEmpty() ? mi.serverName61850 : ui.iedName;
-        cm.mmsVarName =
-            replaceIedPrefix(rows.at(i).at(7).text().trimmed(), mi.serverName61850, ied);
-        cm.unitName = ui.name;
-        cm.modelId = ui.modelId;
-        cm.modelName = mi.name;
-        cm.bayName = out->bayNames.value(cm.bayId);
-        cm.siteName = out->siteNames.value(cm.siteId);
+        cm.linkedYxId = lookup.ctrlToYx.value(cm.signalId, 0);
+        fillControlMetaUnitFields(lookup, *out, rows.at(i).at(7).text().trimmed(), &cm);
         out->controls.insert(cm.signalId, cm);
     }
 
@@ -257,21 +270,14 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         cm.equipId = rows.at(i).at(3).toInteger(0);
         cm.bayId = rows.at(i).at(4).toInteger(0);
         cm.siteId = rows.at(i).at(5).toInteger(0);
-        const UnitInfo ui = units.value(cm.unitId);
-        const ModelInfo mi = models.value(ui.modelId);
-        const QString ied = ui.iedName.isEmpty() ? mi.serverName61850 : ui.iedName;
-        cm.mmsVarName =
-            replaceIedPrefix(rows.at(i).at(6).text().trimmed(), mi.serverName61850, ied);
-        cm.unitName = ui.name;
-        cm.modelId = ui.modelId;
-        cm.modelName = mi.name;
-        cm.bayName = out->bayNames.value(cm.bayId);
-        cm.siteName = out->siteNames.value(cm.siteId);
+        fillControlMetaUnitFields(lookup, *out, rows.at(i).at(6).text().trimmed(), &cm);
         out->setpoints.insert(cm.signalId, cm);
     }
+    return true;
+}
 
-    // 6. RTSCRIPTEXPRESSINFO 条件公式表。
-    rows.clear();
+bool loadScriptsAndGroups(db::Database *db, SeqCatalog *out, QString *error) {
+    QList<DbRow> rows;
     if (!db->queryRows(
             QStringLiteral("SELECT \"SCRIPTID\", \"SCRIPTEXP\" FROM \"RTSCRIPTEXPRESSINFO\""),
             QList<DbParam>(), &rows, error)) {
@@ -283,7 +289,6 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         }
     }
 
-    // 7. SEQDEVSTATUSGROUP 设备态组。
     rows.clear();
     if (!db->queryRows(
             QStringLiteral("SELECT \"DEVSTATUSGROUPID\", \"DEVSTATUSGROUPNAME\", \"LINKUNITID\", "
@@ -311,7 +316,6 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         out->groups.insert(g.DEVSTATUSGROUPID, g);
     }
 
-    // 8. SEQDEVSTATUS 设备态。
     rows.clear();
     if (!db->queryRows(
             QStringLiteral("SELECT \"DEVSTATUSID\", \"DEVSTATUSNAME\", \"DEVSTATUSGROUPID\", "
@@ -331,9 +335,11 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         st.DEVSTATUSFORMULAID = rows.at(i).at(4).toInteger(0);
         out->statuses.insert(st.DEVSTATUSID, st);
     }
+    return true;
+}
 
-    // 9. SEQCTRLTICKET 顺控票头。
-    rows.clear();
+bool loadTicketsAndItems(db::Database *db, SeqCatalog *out, QString *error) {
+    QList<DbRow> rows;
     if (!db->queryRows(
             QStringLiteral("SELECT \"SEQCTRLTICKETID\", \"SEQCTRLTICKETNAME\", "
                            "\"DEVSTATUSGROUPID\", \"SOURCEDEVSTATEID\", \"TARGETDEVSTATEID\", "
@@ -365,7 +371,6 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
         out->tickets.insert(t.SEQCTRLTICKETID, t);
     }
 
-    // 10. SEQCTRLTICKETITEM 顺控票项（按 SEQCTRLTICKETITEMNO 升序装入对应顺控票）。
     rows.clear();
     if (!db->queryRows(
             QStringLiteral("SELECT \"SEQCTRLTICKETITEMID\", \"SEQCTRLTICKETITEMDESC\", "
@@ -406,14 +411,33 @@ bool SeqStore::loadCatalog(db::Database* db, SeqCatalog* out, QString* error)
             tit.value().items.append(item);
         }
     }
-
     return true;
 }
 
-bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationIssue>* issues)
-{
+}  // namespace
+
+bool SeqStore::loadCatalog(db::Database *db, SeqCatalog *out, QString *error) {
+    if (db == nullptr || !db->isOpen() || out == nullptr) {
+        return fail(error, QStringLiteral("数据库连接未打开或参数无效"));
+    }
+    *out = SeqCatalog();
+
+    UnitLookup lookup;
+    if (!loadSiteBayAndUnitMaps(db, out, &lookup, error)) {
+        return false;
+    }
+    if (!loadSgcbAndControlTargets(db, lookup, out, error)) {
+        return false;
+    }
+    if (!loadScriptsAndGroups(db, out, error)) {
+        return false;
+    }
+    return loadTicketsAndItems(db, out, error);
+}
+
+bool SeqStore::validateCatalog(const SeqCatalog &catalog, QVector<SeqValidationIssue> *issues) {
     bool hasError = false;
-    auto report = [&](bool isErr, const QString& target, const QString& msg) {
+    auto report = [&](bool isErr, const QString &target, const QString &msg) {
         if (isErr) {
             hasError = true;
         }
@@ -428,7 +452,7 @@ bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationI
         return false;
     }
 
-    auto checkScript = [&](qint64 scriptId, const QString& owner) {
+    auto checkScript = [&](qint64 scriptId, const QString &owner) {
         if (scriptId <= 0) {
             return;
         }
@@ -445,7 +469,7 @@ bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationI
 
     for (QHash<qint64, DevStatus>::const_iterator it = catalog.statuses.constBegin();
          it != catalog.statuses.constEnd(); ++it) {
-        const DevStatus& st = it.value();
+        const DevStatus &st = it.value();
         const QString tag = QStringLiteral("SEQDEVSTATUS:%1").arg(st.DEVSTATUSID);
         if (!catalog.groups.contains(st.DEVSTATUSGROUPID)) {
             report(true, tag, QStringLiteral("所属设备态组 %1 不存在").arg(st.DEVSTATUSGROUPID));
@@ -455,7 +479,7 @@ bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationI
 
     for (QHash<qint64, SeqTicket>::const_iterator it = catalog.tickets.constBegin();
          it != catalog.tickets.constEnd(); ++it) {
-        const SeqTicket& t = it.value();
+        const SeqTicket &t = it.value();
         const QString tag = QStringLiteral("SEQCTRLTICKET:%1").arg(t.SEQCTRLTICKETID);
         if (t.DEVSTATUSGROUPID > 0 && !catalog.groups.contains(t.DEVSTATUSGROUPID)) {
             report(true, tag, QStringLiteral("所属设备态组 %1 不存在").arg(t.DEVSTATUSGROUPID));
@@ -472,9 +496,8 @@ bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationI
         }
 
         for (int i = 0; i < t.items.size(); ++i) {
-            const SeqTicketItem& item = t.items.at(i);
-            const QString iTag =
-                QStringLiteral("%1#%2").arg(tag).arg(item.SEQCTRLTICKETITEMNO);
+            const SeqTicketItem &item = t.items.at(i);
+            const QString iTag = QStringLiteral("%1#%2").arg(tag).arg(item.SEQCTRLTICKETITEMNO);
             checkScript(item.EXECUTECONDITIONID, iTag + QStringLiteral(".EXEC"));
             checkScript(item.CONFIRMCONDITIONID, iTag + QStringLiteral(".CONFIRM"));
 
@@ -484,8 +507,8 @@ bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationI
                            QStringLiteral("遥控项指向的 RTCONTROL=%1 不存在").arg(item.DEVICEID));
                 }
             } else if (item.ADDITIONALTYPE == StepSetpoint) {
-                if (!catalog.setpoints.contains(item.DEVICEID)
-                    && !catalog.controls.contains(item.DEVICEID)) {
+                if (!catalog.setpoints.contains(item.DEVICEID) &&
+                    !catalog.controls.contains(item.DEVICEID)) {
                     report(true, iTag,
                            QStringLiteral("遥设项指向的 ARPSET/RTCONTROL=%1 不存在")
                                .arg(item.DEVICEID));
@@ -495,7 +518,7 @@ bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationI
                 if (sg == 0u || sg > 255u) {
                     report(true, iTag, QStringLiteral("定值区切换项的区号必须为 1~255"));
                 }
-                const ControlMeta* meta = nullptr;
+                const ControlMeta *meta = nullptr;
                 if (catalog.setpoints.contains(item.DEVICEID)) {
                     meta = &catalog.setpoints.find(item.DEVICEID).value();
                 } else if (catalog.controls.contains(item.DEVICEID)) {
@@ -505,18 +528,18 @@ bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationI
                     report(true, iTag,
                            QStringLiteral("定值区切换项指向的 ARPSET/RTCONTROL=%1 不存在")
                                .arg(item.DEVICEID));
-                } else if (!meta->mmsVarName.contains(QStringLiteral("$SGCB"))
-                           && !meta->mmsVarName.endsWith(QStringLiteral("$ActSG"))) {
+                } else if (!meta->mmsVarName.contains(QStringLiteral("$SGCB")) &&
+                           !meta->mmsVarName.endsWith(QStringLiteral("$ActSG"))) {
                     report(false, iTag,
                            QStringLiteral("定值区目标点 %1 的 MMSVARNAME(%2) 未指向 $SGCB/$ActSG")
                                .arg(item.DEVICEID)
                                .arg(meta->mmsVarName));
                 }
-            } else if (item.ADDITIONALTYPE != StepCheck && item.ADDITIONALTYPE != StepDelay
-                       && item.ADDITIONALTYPE != StepManualConfirm) {
-                report(true, iTag,
-                       QStringLiteral("不支持的动作类型 ADDITIONALTYPE=%1")
-                           .arg(item.ADDITIONALTYPE));
+            } else if (item.ADDITIONALTYPE != StepCheck && item.ADDITIONALTYPE != StepDelay &&
+                       item.ADDITIONALTYPE != StepManualConfirm) {
+                report(
+                    true, iTag,
+                    QStringLiteral("不支持的动作类型 ADDITIONALTYPE=%1").arg(item.ADDITIONALTYPE));
             }
         }
     }
@@ -524,9 +547,8 @@ bool SeqStore::validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationI
     return !hasError;
 }
 
-bool SeqStore::appendRelaySettingLog(db::Database* db, const RelaySettingLogEntry& entry,
-                                     QString* error)
-{
+bool SeqStore::appendRelaySettingLog(db::Database *db, const RelaySettingLogEntry &entry,
+                                     QString *error) {
     if (db == nullptr || !db->isOpen()) {
         return fail(error, QStringLiteral("数据库未打开"));
     }
@@ -539,24 +561,10 @@ bool SeqStore::appendRelaySettingLog(db::Database* db, const RelaySettingLogEntr
     }
 
     // 仅读取并推进 HTLOCALID.RELAYSETTINGID 单列，绝不覆写 COSID/SOEID/VQCID/OPERATIONID。
-    QList<DbRow> localRows;
-    if (!db->queryRows(QStringLiteral("SELECT \"RELAYSETTINGID\" FROM \"HTLOCALID\""),
-                       QList<DbParam>(), &localRows, error)) {
+    qint64 seqId = 0;
+    if (!readOrInitLocalSeq(db, "RELAYSETTINGID", &seqId, error)) {
         return false;
     }
-    qint64 seqId = 0;
-    if (localRows.isEmpty()) {
-        if (!db->exec(
-                QStringLiteral("INSERT INTO \"HTLOCALID\" (\"FAULTCURVEID\", \"VQCID\", "
-                               "\"COSID\", \"SOEID\", \"OVERLIMITID\", \"OPERATIONID\", "
-                               "\"RELAYSETTINGID\") VALUES (0, 0, 0, 0, 0, 0, 0)"),
-                error)) {
-            return false;
-        }
-    } else if (!localRows.first().isEmpty() && !localRows.first().first().isNull()) {
-        seqId = localRows.first().first().toInteger(0);
-    }
-
     qint64 maxTableId = 0;
     if (!queryMaxId(db, QStringLiteral("SELECT MAX(\"ID\") FROM \"HTRLYSETTINGLOG\""), &maxTableId,
                     error)) {
@@ -565,13 +573,14 @@ bool SeqStore::appendRelaySettingLog(db::Database* db, const RelaySettingLogEntr
     const qint64 nextId = std::max(seqId, maxTableId) + 1;
 
     const QString sql =
-        QStringLiteral("INSERT INTO \"HTRLYSETTINGLOG\" ("
-                       "\"ID\", \"SITENAME\", \"BAYID\", \"BAYNAME\", \"UNITID\", \"UNITNAME\", "
-                       "\"UNITMODELID\", \"UNITMODELNAME\", \"DEFGROUP\", \"DEFID\", \"DEFNAME\", "
-                       "\"DEFTYPENAME\", \"DEFDETAILNAME\", \"DEFDETAILPOSITION\", \"DEFTYPEID\", "
-                       "\"SETTINGDEFVALUE\", \"OLDDEFVALUE\", \"OPERATORNAME\", "
-                       "\"SUPERVISORNAME\", \"STARTTIME\") "
-                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, 0, ?, ?, ?, ?, %1)")
+        QStringLiteral(
+            "INSERT INTO \"HTRLYSETTINGLOG\" ("
+            "\"ID\", \"SITENAME\", \"BAYID\", \"BAYNAME\", \"UNITID\", \"UNITNAME\", "
+            "\"UNITMODELID\", \"UNITMODELNAME\", \"DEFGROUP\", \"DEFID\", \"DEFNAME\", "
+            "\"DEFTYPENAME\", \"DEFDETAILNAME\", \"DEFDETAILPOSITION\", \"DEFTYPEID\", "
+            "\"SETTINGDEFVALUE\", \"OLDDEFVALUE\", \"OPERATORNAME\", "
+            "\"SUPERVISORNAME\", \"STARTTIME\") "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 0, 0, ?, ?, ?, ?, %1)")
             .arg(dialect.dateSlot());
 
     QList<DbParam> p;
@@ -598,15 +607,11 @@ bool SeqStore::appendRelaySettingLog(db::Database* db, const RelaySettingLogEntr
         return false;
     }
 
-    if (transactional && !tx.commit(error)) {
-        return false;
-    }
-    return true;
+    return !transactional || tx.commit(error);
 }
 
-bool SeqStore::appendAuditLogs(db::Database* db, const QVector<SeqAuditLogEntry>& entries,
-                               QString* error)
-{
+bool SeqStore::appendAuditLogs(db::Database *db, const QVector<SeqAuditLogEntry> &entries,
+                               QString *error) {
     if (entries.isEmpty()) {
         return true;
     }
@@ -621,65 +626,43 @@ bool SeqStore::appendAuditLogs(db::Database* db, const QVector<SeqAuditLogEntry>
         return false;
     }
 
-    QList<DbRow> localRows;
-    if (!db->queryRows(QStringLiteral("SELECT \"VQCID\" FROM \"HTLOCALID\""), QList<DbParam>(),
-                       &localRows, error)) {
+    qint64 vqcSeq = 0;
+    if (!readOrInitLocalSeq(db, "VQCID", &vqcSeq, error)) {
         return false;
     }
-    qint64 vqcSeq = 0;
-    if (localRows.isEmpty()) {
-        if (!db->exec(
-                QStringLiteral("INSERT INTO \"HTLOCALID\" (\"FAULTCURVEID\", \"VQCID\", "
-                               "\"COSID\", \"SOEID\", \"OVERLIMITID\", \"OPERATIONID\") "
-                               "VALUES (0, 0, 0, 0, 0, 0)"),
-                error)) {
-            return false;
-        }
-    } else if (!localRows.first().isEmpty() && !localRows.first().first().isNull()) {
-        vqcSeq = localRows.first().first().toInteger(0);
-    }
-
     qint64 maxLocalId = 0;
     if (!queryMaxId(
-            db,
-            QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTVQCLOG\" WHERE \"REMOTEID\" = 0"),
+            db, QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTVQCLOG\" WHERE \"REMOTEID\" = 0"),
             &maxLocalId, error)) {
         return false;
     }
     qint64 nextId = std::max(vqcSeq, maxLocalId);
 
     const QString insertSql =
-        QStringLiteral("INSERT INTO \"HTVQCLOG\" ("
-                       "\"LOCALID\", \"REMOTEID\", \"ACTTIME\", \"SITEID\", \"SITENAME\", "
-                       "\"ACTDEVICEID\", \"ACTDEVICENAME\", \"TFUNITNAME\", \"ADJUSTSITE\", "
-                       "\"RECTYPE\", \"ACTTACTIC\", \"ACTRESULT\", \"ACTSET\", "
-                       "\"ACTINFOBEFORE\", \"ACTINFOAFTER\", \"ORIGSTATION\", \"OPERATORNAME\", "
-                       "\"SUPERVISORNAME\", \"FLAGACK\", \"ACKPERSON\") "
-                       "VALUES (?, 0, %1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)")
+        QStringLiteral(
+            "INSERT INTO \"HTVQCLOG\" ("
+            "\"LOCALID\", \"REMOTEID\", \"ACTTIME\", \"SITEID\", \"SITENAME\", "
+            "\"ACTDEVICEID\", \"ACTDEVICENAME\", \"TFUNITNAME\", \"ADJUSTSITE\", "
+            "\"RECTYPE\", \"ACTTACTIC\", \"ACTRESULT\", \"ACTSET\", "
+            "\"ACTINFOBEFORE\", \"ACTINFOAFTER\", \"ORIGSTATION\", \"OPERATORNAME\", "
+            "\"SUPERVISORNAME\", \"FLAGACK\", \"ACKPERSON\") "
+            "VALUES (?, 0, %1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)")
             .arg(dialect.dateSlot());
 
     for (int i = 0; i < entries.size(); ++i) {
-        const SeqAuditLogEntry& e = entries.at(i);
+        const SeqAuditLogEntry &e = entries.at(i);
         nextId += 1;
         QList<DbParam> p;
-        p << DbParam::integerParam(nextId)
-          << db::SqlDialect::dateParam(wholeSecondUtc(e.utcMs))
-          << DbParam::integerParam(e.siteId)
-          << optionalTruncatedText(e.siteName, 80)
-          << DbParam::integerParam(e.deviceId)
-          << optionalTruncatedText(e.deviceName, 80)
-          << optionalTruncatedText(e.tfUnitName, 80)
-          << DbParam::integerParam(e.siteId)
-          << DbParam::integerParam(e.recType)
-          << DbParam::integerParam(e.actTactic)
-          << optionalTruncatedText(e.actResult, 80)
-          << optionalTruncatedText(e.actSet, 512)
+        p << DbParam::integerParam(nextId) << db::SqlDialect::dateParam(wholeSecondUtc(e.utcMs))
+          << DbParam::integerParam(e.siteId) << optionalTruncatedText(e.siteName, 80)
+          << DbParam::integerParam(e.deviceId) << optionalTruncatedText(e.deviceName, 80)
+          << optionalTruncatedText(e.tfUnitName, 80) << DbParam::integerParam(e.siteId)
+          << DbParam::integerParam(e.recType) << DbParam::integerParam(e.actTactic)
+          << optionalTruncatedText(e.actResult, 80) << optionalTruncatedText(e.actSet, 512)
           << optionalTruncatedText(e.actInfoBefore, 512)
-          << optionalTruncatedText(e.actInfoAfter, 512)
-          << optionalTruncatedText(e.origStation, 80)
+          << optionalTruncatedText(e.actInfoAfter, 512) << optionalTruncatedText(e.origStation, 80)
           << optionalTruncatedText(e.operatorName, 80)
-          << optionalTruncatedText(e.supervisorName, 80)
-          << DbParam::nullParam();
+          << optionalTruncatedText(e.supervisorName, 80) << DbParam::nullParam();
         if (!db->execParams(insertSql, p, error)) {
             return false;
         }
@@ -691,10 +674,7 @@ bool SeqStore::appendAuditLogs(db::Database* db, const QVector<SeqAuditLogEntry>
         return false;
     }
 
-    if (transactional && !tx.commit(error)) {
-        return false;
-    }
-    return true;
+    return !transactional || tx.commit(error);
 }
 
 }  // namespace seqctrl

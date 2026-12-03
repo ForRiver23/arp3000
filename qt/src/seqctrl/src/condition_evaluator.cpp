@@ -1,6 +1,8 @@
 #include "arp/seqctrl/condition_evaluator.h"
 
+#include "arp/calc/engine.h"
 #include "arp/calc/value.h"
+#include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/quality.h"
 
 #include <cmath>
@@ -8,13 +10,9 @@
 namespace arp {
 namespace seqctrl {
 
-RtdbPointSource::RtdbPointSource(const rtdb::RtdbMng* rtdb)
-    : m_rtdb(rtdb)
-{
-}
+RtdbPointSource::RtdbPointSource(const rtdb::RtdbMng *rtdb) : m_rtdb(rtdb) {}
 
-bool RtdbPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValue* out)
-{
+bool RtdbPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValue *out) {
     if (m_rtdb == nullptr || !m_rtdb->isOpen() || out == nullptr || id <= 0) {
         return false;
     }
@@ -51,22 +49,9 @@ bool RtdbPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValu
     return false;
 }
 
-SimulatedPointSource::SimulatedPointSource(calc::PointSource* base)
-    : m_base(base)
-{
-}
+SimulatedPointSource::SimulatedPointSource(calc::PointSource *base) : m_base(base) {}
 
-void SimulatedPointSource::setAnalog(qint64 id, double value, qint64 quality, bool usable)
-{
-    calc::PointValue pv;
-    pv.value = value;
-    pv.quality = quality;
-    pv.usable = usable && !scada::quality::suppressesAlarm(quality);
-    m_analogs.insert(id, pv);
-}
-
-void SimulatedPointSource::setDigital(qint64 id, double value, qint64 quality, bool usable)
-{
+void SimulatedPointSource::setDigital(qint64 id, double value, qint64 quality, bool usable) {
     calc::PointValue pv;
     pv.value = value;
     pv.quality = quality;
@@ -74,58 +59,28 @@ void SimulatedPointSource::setDigital(qint64 id, double value, qint64 quality, b
     m_digitals.insert(id, pv);
 }
 
-void SimulatedPointSource::setPower(qint64 id, double value, qint64 quality, bool usable)
-{
-    calc::PointValue pv;
-    pv.value = value;
-    pv.quality = quality;
-    pv.usable = usable && !scada::quality::suppressesAlarm(quality);
-    m_powers.insert(id, pv);
-}
-
-bool SimulatedPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValue* out)
-{
+bool SimulatedPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValue *out) {
     if (out == nullptr) {
         return false;
-    }
-    if ((type == calc::PointType::Analog || type == calc::PointType::Calculation)
-        && m_analogs.contains(id)) {
-        *out = m_analogs.value(id);
-        return true;
     }
     if (type == calc::PointType::Digital && m_digitals.contains(id)) {
         *out = m_digitals.value(id);
         return true;
     }
-    if (type == calc::PointType::Accumulator && m_powers.contains(id)) {
-        *out = m_powers.value(id);
-        return true;
-    }
     return m_base != nullptr ? m_base->readPoint(type, id, out) : false;
 }
 
-ConditionEvaluator::ConditionEvaluator()
-    : m_engine(new calc::Engine())
-{
-}
+ConditionEvaluator::ConditionEvaluator() : m_engine(new calc::Engine()) {}
 
-ConditionEvaluator::~ConditionEvaluator()
-{
-    clearCache();
-}
+ConditionEvaluator::~ConditionEvaluator() { clearCache(); }
 
-bool ConditionEvaluator::isReady() const
-{
-    return m_engine && m_engine->isReady();
-}
+bool ConditionEvaluator::isReady() const { return m_engine && m_engine->isReady(); }
 
-QString ConditionEvaluator::initError() const
-{
+QString ConditionEvaluator::initError() const {
     return m_engine ? m_engine->initError() : QStringLiteral("计算引擎未初始化");
 }
 
-void ConditionEvaluator::clearCache()
-{
+void ConditionEvaluator::clearCache() {
     if (m_engine) {
         for (QHash<QString, int>::const_iterator it = m_handles.constBegin();
              it != m_handles.constEnd(); ++it) {
@@ -138,8 +93,7 @@ void ConditionEvaluator::clearCache()
     m_compileErrors.clear();
 }
 
-int ConditionEvaluator::compileCached(const QString& expression, QString* error)
-{
+int ConditionEvaluator::compileCached(const QString &expression, QString *error) {
     const QString trimmed = expression.trimmed();
     if (trimmed.isEmpty()) {
         if (error != nullptr) {
@@ -171,8 +125,7 @@ int ConditionEvaluator::compileCached(const QString& expression, QString* error)
     return handle;
 }
 
-bool ConditionEvaluator::validateExpression(const QString& expression, QString* error)
-{
+bool ConditionEvaluator::validateExpression(const QString &expression, QString *error) {
     if (!isReady()) {
         if (error != nullptr) {
             *error = initError();
@@ -182,8 +135,8 @@ bool ConditionEvaluator::validateExpression(const QString& expression, QString* 
     return compileCached(expression, error) > 0;
 }
 
-ConditionOutcome ConditionEvaluator::evaluate(const QString& expression, calc::PointSource* source)
-{
+ConditionOutcome ConditionEvaluator::evaluate(const QString &expression,
+                                              calc::PointSource *source) {
     ConditionOutcome out;
     if (!isReady()) {
         out.verdict = ConditionVerdict::Error;

@@ -18,18 +18,19 @@ namespace seqctrl {
 //   - 加载 SEQDEVSTATUSGROUP / SEQDEVSTATUS / SEQCTRLTICKET / SEQCTRLTICKETITEM /
 //     RTSCRIPTEXPRESSINFO / SGCBTABLE61850 / RTCONTROL / ARPSET / RTDIGITAL / RTUNITINFO 等既有表；
 //   - 静态校验全部顺控票（公式语法、点表引用、定值区号与 61850 SGCB 引用合法性）；
-//   - 写入 HTRLYSETTINGLOG（单列推进 HTLOCALID.RELAYSETTINGID）与 HTVQCLOG（单列推进 HTLOCALID.VQCID）。
+//   - 写入 HTRLYSETTINGLOG（单列推进 HTLOCALID.RELAYSETTINGID）与 HTVQCLOG（单列推进
+//   HTLOCALID.VQCID）。
 class SeqStore {
 public:
-    static bool loadCatalog(db::Database* db, SeqCatalog* out, QString* error);
+    static bool loadCatalog(db::Database *db, SeqCatalog *out, QString *error);
 
-    static bool validateCatalog(const SeqCatalog& catalog, QVector<SeqValidationIssue>* issues);
+    static bool validateCatalog(const SeqCatalog &catalog, QVector<SeqValidationIssue> *issues);
 
-    static bool appendRelaySettingLog(db::Database* db, const RelaySettingLogEntry& entry,
-                                      QString* error);
+    static bool appendRelaySettingLog(db::Database *db, const RelaySettingLogEntry &entry,
+                                      QString *error);
 
-    static bool appendAuditLogs(db::Database* db, const QVector<SeqAuditLogEntry>& entries,
-                                QString* error);
+    static bool appendAuditLogs(db::Database *db, const QVector<SeqAuditLogEntry> &entries,
+                                QString *error);
 };
 
 }  // namespace seqctrl

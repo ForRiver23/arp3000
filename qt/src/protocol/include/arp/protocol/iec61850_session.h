@@ -94,24 +94,20 @@ struct Iec61850EntryIdUpdate {
     QByteArray entryId;
 };
 
-// IEC 61850 定值区控制块（SGCB）读写与返校回报。
+// IEC 61850 定值区控制块（SGCB）切换与返校回报。
 struct Iec61850SgEvent {
     qint64 ctrlSignalId;
     QString ldName;
     QString sgcbName;
-    bool isWrite;
     bool success;
     quint32 activeSg;
-    quint32 numOfSg;
     int addCause;
     QString detail;
 
     Iec61850SgEvent()
         : ctrlSignalId(0)
-        , isWrite(false)
         , success(false)
         , activeSg(0)
-        , numOfSg(0)
         , addCause(0)
     {
     }
@@ -136,8 +132,8 @@ public:
     // 喂入从传输收到的原始字节流。
     SessionError feed(const QByteArray& bytes, qint64 nowMs, int netSide = NetSideA);
 
-    // 发起遥控请求（controlStep: 1=选择, 2=执行, 3=撤销, 0=直接执行；
-    // ctlValMode: 0=bool, 1=int, 2=float32；当 mmsVarName 指向 $SP$SGCB/$ActSG 时自动走定值区切换与返校流程）。
+    // 发起遥控请求（controlStep: 1=选择, 2=执行, 3=撤销, 0=直接执行；ctlValMode: 0=bool, 1=int,
+    // 2=float32；mmsVarName 指向 $SP$SGCB/$ActSG 时自动走定值区切换与返校流程）。
     // 返回 false 表示当前无可用关联或在途冲突。
     bool requestControl(qint64 ctrlSignalId, const QString& mmsVarName, int controlStep,
                         bool ctlBoolVal, int ctlValMode, double numericVal, quint8 checkBits,
@@ -146,9 +142,6 @@ public:
     // 发起 IEC 61850 定值区切换（写 <ldName>/<sgcbName>$ActSG = Unsigned(targetGroup) 并读回返校）。
     bool requestSelectActiveSg(qint64 ctrlSignalId, const QString& ldName, const QString& sgcbName,
                                quint32 targetGroup, qint64 nowMs);
-    // 读取 IEC 61850 当前运行定值区号（<ldName>/<sgcbName>$ActSG）。
-    bool requestReadSgcb(qint64 ctrlSignalId, const QString& ldName, const QString& sgcbName,
-                         qint64 nowMs);
 
     void takeOutgoing(QVector<QByteArray>* frames, QVector<int>* sides);
     bool takeReport(Iec61850ReportEvent* out);
@@ -181,8 +174,7 @@ private:
         ReqControlWrite = 5,
         ReqSgcbReadNum = 6,
         ReqSgcbWriteAct = 7,
-        ReqSgcbVerifyAct = 8,
-        ReqSgcbReadStatus = 9
+        ReqSgcbVerifyAct = 8
     };
 
     struct RcbRuntime {
@@ -333,7 +325,12 @@ private:
     void handleConfirmedError(SideState* side, const MmsConfirmedErrorInfo& err, qint64 nowMs);
     void handleApplError(SideState* side, const MmsLastApplError& applErr, qint64 nowMs);
     void emitControlFailure(const PendingReq& req, int addCause, const QString& detail);
+    void emitSgEvent(const PendingReq& req, bool success, quint32 activeSg, int addCause,
+                     const QString& detail);
+    void failControlOrSgcbReq(const PendingReq& req, int addCause, const QString& detail);
     void failSideControlRequests(SideState* side, int addCause, const QString& detail);
+    bool requestSgcbControl(qint64 ctrlSignalId, const QString& mmsVarName, int controlStep,
+                            double numericVal, qint64 nowMs);
     void failSide(SideState* side, qint64 nowMs);
     void updateOverallLinkState();
     int pickControlSide() const;

@@ -1,8 +1,10 @@
 // arp_seqctrl_engine_check：纯内存顺控引擎自检：
 //   1. ConditionEvaluator（Lua 5.4 沙箱：EQ/NE/AND/OR、品质不良判 Unknown、语法错判 Error）；
 //   2. 设备态实时识别（evaluateGroupState）与一键顺控票匹配（findTicketForTransition）；
-//   3. 模拟预演（arp_wf 一体化五防 + 模拟断面推演：违序分刀闸被拒，先分开关后分刀闸通过并满足终态）；
-//   4. 完整执行流（SBO Select/Execute -> 双确认公式 -> 延时 -> 人工确认 -> 61850 定值区切换 -> 终态验证）；
+//   3. 模拟预演（arp_wf 一体化五防 +
+//   模拟断面推演：违序分刀闸被拒，先分开关后分刀闸通过并满足终态）；
+//   4. 完整执行流（SBO Select/Execute -> 双确认公式 -> 延时 -> 人工确认 -> 61850 定值区切换 ->
+//   终态验证）；
 //   5. 异常中止公式（ERROREXPID）每拍守护：运行中故障置位立即中止并自动对已选目标发送 Cancel；
 //   6. 整票 OVERTIME 与步内 AFFIRMTIME 超时安全失败。
 
@@ -29,8 +31,7 @@ const char kProgramName[] = "arp_seqctrl_engine_check";
 int g_passed = 0;
 int g_failed = 0;
 
-void check(bool cond, const char* msg)
-{
+void check(bool cond, const char *msg) {
     if (cond) {
         ++g_passed;
     } else {
@@ -49,17 +50,14 @@ struct FakePoint {
 
 class MemoryWorld : public arp::calc::PointSource, public arp::wf::StateView {
 public:
-    void setYx(qint64 id, double val, qint64 status = 0)
-    {
+    void setYx(qint64 id, double val, qint64 status = 0) {
         m_yx.insert(id, FakePoint(val, status, true));
     }
-    void setYc(qint64 id, double val, qint64 status = 0)
-    {
+    void setYc(qint64 id, double val, qint64 status = 0) {
         m_yc.insert(id, FakePoint(val, status, true));
     }
 
-    bool readPoint(arp::calc::PointType type, qint64 id, arp::calc::PointValue* out) override
-    {
+    bool readPoint(arp::calc::PointType type, qint64 id, arp::calc::PointValue *out) override {
         if (out == nullptr) {
             return false;
         }
@@ -86,8 +84,7 @@ public:
         return false;
     }
 
-    bool readDigital(qint64 YXSIGNALID, arp::wf::PointState* out) const override
-    {
+    bool readDigital(qint64 YXSIGNALID, arp::wf::PointState *out) const override {
         if (!m_yx.contains(YXSIGNALID) || out == nullptr) {
             return false;
         }
@@ -98,8 +95,7 @@ public:
         return true;
     }
 
-    bool readAnalog(qint64 YCSIGNALID, arp::wf::PointState* out) const override
-    {
+    bool readAnalog(qint64 YCSIGNALID, arp::wf::PointState *out) const override {
         if (!m_yc.contains(YCSIGNALID) || out == nullptr) {
             return false;
         }
@@ -115,8 +111,7 @@ private:
     QHash<qint64, FakePoint> m_yc;
 };
 
-arp::wf::WfTables makeWfTables()
-{
+arp::wf::WfTables makeWfTables() {
     arp::wf::WfTables t;
 
     arp::SYSINFOTABLE sys;
@@ -199,8 +194,7 @@ arp::wf::WfTables makeWfTables()
     return t;
 }
 
-arp::seqctrl::SeqCatalog makeCatalog()
-{
+arp::seqctrl::SeqCatalog makeCatalog() {
     using namespace arp::seqctrl;
     SeqCatalog cat;
 
@@ -371,8 +365,7 @@ arp::seqctrl::SeqCatalog makeCatalog()
     return cat;
 }
 
-void testConditionEvaluator()
-{
+void testConditionEvaluator() {
     using namespace arp::seqctrl;
     MemoryWorld world;
     world.setYx(1001, 0.0, 0);
@@ -398,8 +391,7 @@ void testConditionEvaluator()
     check(r5.verdict == ConditionVerdict::Error, "syntax error yields Error");
 }
 
-void testRehearsalAndFullLifecycle()
-{
+void testRehearsalAndFullLifecycle() {
     using namespace arp::seqctrl;
     MemoryWorld world;
     world.setYx(1001, 1.0, 0);
@@ -421,15 +413,15 @@ void testRehearsalAndFullLifecycle()
           "evaluateGroupState identifies running state");
     qint64 matchedTicket = 0;
     QString err;
-    check(engine.findTicketForTransition(1, cur.DEVSTATUSID, 2, &matchedTicket, &err)
-              && matchedTicket == 10,
+    check(engine.findTicketForTransition(1, cur.DEVSTATUSID, 2, &matchedTicket, &err) &&
+              matchedTicket == 10,
           "findTicketForTransition resolves ticket 10");
 
     // 2. 模拟预演：违序票 20 被一体化五防拦截，正确票 10 通过并推演满足冷备用终态。
     const RehearsalReport badRep =
         engine.rehearse(20, world, &world, &wfGate, QStringLiteral("甲"), QStringLiteral("乙"));
-    check(!badRep.passed && badRep.failedItemNo == 1
-              && badRep.summary.contains(QStringLiteral("五防")),
+    check(!badRep.passed && badRep.failedItemNo == 1 &&
+              badRep.summary.contains(QStringLiteral("五防")),
           "rehearsal rejects out-of-order isolator ticket via arp_wf");
 
     const RehearsalReport goodRep =
@@ -444,12 +436,12 @@ void testRehearsalAndFullLifecycle()
     qint64 nextReqId = 100;
 
     SeqCallbacks cb;
-    cb.dispatchCommand = [&](const SeqCommandRequest& req, QString*) -> qint64 {
+    cb.dispatchCommand = [&](const SeqCommandRequest &req, QString *) -> qint64 {
         sentCmds.append(req);
         return ++nextReqId;
     };
-    cb.emitAuditLog = [&](const SeqAuditLogEntry& e) { auditLogs.append(e); };
-    cb.emitRelaySettingLog = [&](const RelaySettingLogEntry& e) { sgLogs.append(e); };
+    cb.emitAuditLog = [&](const SeqAuditLogEntry &e) { auditLogs.append(e); };
+    cb.emitRelaySettingLog = [&](const RelaySettingLogEntry &e) { sgLogs.append(e); };
 
     StartTicketRequest sreq;
     sreq.ticketId = 10;
@@ -458,14 +450,13 @@ void testRehearsalAndFullLifecycle()
     sreq.supervisorName = QStringLiteral("监护人B");
     qint64 nowUtc = 1700000000000LL;
     qint64 nowMono = 10000LL;
-    check(engine.startTicket(sreq, &world, nowUtc, nowMono, cb, &err),
-          "startTicket succeeds");
+    check(engine.startTicket(sreq, &world, nowUtc, nowMono, cb, &err), "startTicket succeeds");
 
     // Tick 1: 第 1 步断路器发出 SBO Select。
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(sentCmds.size() == 1 && sentCmds.last().signalId == 501
-              && sentCmds.last().controlStep == arp::scada::control_phase::Selected
-              && sentCmds.last().wfResult == arp::wf::WfResultPassed,
+    check(sentCmds.size() == 1 && sentCmds.last().signalId == 501 &&
+              sentCmds.last().controlStep == arp::scada::control_phase::Selected &&
+              sentCmds.last().wfResult == arp::wf::WfResultPassed,
           "step 1 dispatches SBO Select with wfResult=Passed");
     const qint64 reqSel1 = nextReqId;
 
@@ -473,8 +464,9 @@ void testRehearsalAndFullLifecycle()
     nowMono += 100;
     nowUtc += 100;
     engine.onControlResult(reqSel1, true, QStringLiteral("选择成功"), nowUtc, nowMono, &world, cb);
-    check(sentCmds.size() == 2 && sentCmds.last().controlStep == arp::scada::control_phase::Executing,
-          "step 1 dispatches Execute after Select ack");
+    check(
+        sentCmds.size() == 2 && sentCmds.last().controlStep == arp::scada::control_phase::Executing,
+        "step 1 dispatches Execute after Select ack");
     const qint64 reqExe1 = nextReqId;
 
     // 收到 Execute 成功 -> 进入双确认等待（此时开关未分、电流未归零）。
@@ -497,8 +489,8 @@ void testRehearsalAndFullLifecycle()
     nowMono += 200;
     nowUtc += 200;
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(engine.snapshot().steps.at(0).status == StepStatus::Succeeded
-              && engine.snapshot().currentStepIndex == 1,
+    check(engine.snapshot().steps.at(0).status == StepStatus::Succeeded &&
+              engine.snapshot().currentStepIndex == 1,
           "step 1 completes when dual confirmation holds");
 
     // 启动延时项并等待 1 秒。
@@ -508,23 +500,22 @@ void testRehearsalAndFullLifecycle()
     nowMono += 1100;
     nowUtc += 1100;
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(engine.snapshot().steps.at(1).status == StepStatus::Succeeded
-              && engine.snapshot().currentStepIndex == 2,
+    check(engine.snapshot().steps.at(1).status == StepStatus::Succeeded &&
+              engine.snapshot().currentStepIndex == 2,
           "step 2 finishes after 1s delay");
 
     // 第 3 步人工确认项 -> WaitManualConfirm -> confirm() 推进到第 4 步。
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(engine.state() == RunState::WaitManualConfirm,
-          "step 3 enters WaitManualConfirm");
-    check(engine.confirm(nowUtc, nowMono, &world, cb, &err)
-              && engine.snapshot().currentStepIndex == 3,
+    check(engine.state() == RunState::WaitManualConfirm, "step 3 enters WaitManualConfirm");
+    check(engine.confirm(nowUtc, nowMono, &world, cb, &err) &&
+              engine.snapshot().currentStepIndex == 3,
           "confirm() advances past manual confirm step");
 
     // 第 4 步拉开刀闸（此时 101 断路器已分，五防规则 100 应通过）。
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(sentCmds.size() == 3 && sentCmds.last().signalId == 502
-              && sentCmds.last().controlStep == arp::scada::control_phase::Selected
-              && sentCmds.last().wfResult == arp::wf::WfResultPassed,
+    check(sentCmds.size() == 3 && sentCmds.last().signalId == 502 &&
+              sentCmds.last().controlStep == arp::scada::control_phase::Selected &&
+              sentCmds.last().wfResult == arp::wf::WfResultPassed,
           "step 4 isolator SBO Select passes integrated WF check");
     engine.onControlResult(nextReqId, true, QStringLiteral("OK"), nowUtc, nowMono, &world, cb);
     engine.onControlResult(nextReqId, true, QStringLiteral("OK"), nowUtc, nowMono, &world, cb);
@@ -532,37 +523,36 @@ void testRehearsalAndFullLifecycle()
     nowMono += 100;
     nowUtc += 100;
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(engine.snapshot().steps.at(3).status == StepStatus::Succeeded
-              && engine.snapshot().currentStepIndex == 4,
+    check(engine.snapshot().steps.at(3).status == StepStatus::Succeeded &&
+              engine.snapshot().currentStepIndex == 4,
           "step 4 isolator completes");
 
     // 第 5 步保护定值区切换至 2 区（SBO Select NumOfSG -> Execute ActSG=2）。
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(sentCmds.size() == 5 && sentCmds.last().targetKind == arp::rtdb::SetpointTargetArpSet
-              && sentCmds.last().signalId == 601
-              && sentCmds.last().settingValue == 2.0
-              && sentCmds.last().controlStep == arp::scada::control_phase::Selected,
+    check(sentCmds.size() == 5 && sentCmds.last().targetKind == arp::rtdb::SetpointTargetArpSet &&
+              sentCmds.last().signalId == 601 && sentCmds.last().settingValue == 2.0 &&
+              sentCmds.last().controlStep == arp::scada::control_phase::Selected,
           "step 5 dispatches SGCB Select to ARPSET 601 with targetGroup=2");
     engine.onControlResult(nextReqId, true, QStringLiteral("NumOfSG OK"), nowUtc, nowMono, &world,
                            cb);
-    check(sentCmds.size() == 6 && sentCmds.last().controlStep == arp::scada::control_phase::Executing
-              && sentCmds.last().settingValue == 2.0,
+    check(sentCmds.size() == 6 &&
+              sentCmds.last().controlStep == arp::scada::control_phase::Executing &&
+              sentCmds.last().settingValue == 2.0,
           "step 5 dispatches SGCB Execute after Select ack");
     engine.onControlResult(nextReqId, true, QStringLiteral("ActSG=2 verified"), nowUtc, nowMono,
                            &world, cb);
 
     check(engine.state() == RunState::Completed,
           "ticket reaches Completed after all 5 steps and target state verified");
-    check(sgLogs.size() == 1 && sgLogs.first().defGroup == 2
-              && sgLogs.first().settingDefValue == QStringLiteral("2")
-              && sgLogs.first().oldDefValue == QStringLiteral("1")
-              && sgLogs.first().unitName == QStringLiteral("1#线路保护"),
+    check(sgLogs.size() == 1 && sgLogs.first().defGroup == 2 &&
+              sgLogs.first().settingDefValue == QStringLiteral("2") &&
+              sgLogs.first().oldDefValue == QStringLiteral("1") &&
+              sgLogs.first().unitName == QStringLiteral("1#线路保护"),
           "step 5 emits RelaySettingLogEntry for HTRLYSETTINGLOG");
     check(!auditLogs.isEmpty(), "audit logs emitted for ticket lifecycle");
 }
 
-void testAnomalyAbortAndTimeouts()
-{
+void testAnomalyAbortAndTimeouts() {
     using namespace arp::seqctrl;
     MemoryWorld world;
     world.setYx(1001, 1.0, 0);
@@ -581,7 +571,7 @@ void testAnomalyAbortAndTimeouts()
     QVector<SeqCommandRequest> sentCmds;
     qint64 nextReqId = 500;
     SeqCallbacks cb;
-    cb.dispatchCommand = [&](const SeqCommandRequest& req, QString*) -> qint64 {
+    cb.dispatchCommand = [&](const SeqCommandRequest &req, QString *) -> qint64 {
         sentCmds.append(req);
         return ++nextReqId;
     };
@@ -596,8 +586,9 @@ void testAnomalyAbortAndTimeouts()
     check(engine.startTicket(sreq, &world, nowUtc, nowMono, cb, &err),
           "start ticket for ERROREXPID abort test");
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(sentCmds.size() == 1 && sentCmds.last().controlStep == arp::scada::control_phase::Selected,
-          "step 1 selected");
+    check(
+        sentCmds.size() == 1 && sentCmds.last().controlStep == arp::scada::control_phase::Selected,
+        "step 1 selected");
     world.setYx(1099, 1.0, 0);  // 保护动作异常公式触发！
     nowMono += 100;
     nowUtc += 100;
@@ -618,8 +609,7 @@ void testAnomalyAbortAndTimeouts()
     nowMono += 11000;
     nowUtc += 11000;
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(engine.state() == RunState::Failed,
-          "confirmation timeout fails ticket safely");
+    check(engine.state() == RunState::Failed, "confirmation timeout fails ticket safely");
 
     // 3. 整票 OVERTIME=60s 超时安全失败。
     sentCmds.clear();
@@ -628,14 +618,12 @@ void testAnomalyAbortAndTimeouts()
     nowMono += 61000;
     nowUtc += 61000;
     engine.tick(nowUtc, nowMono, &world, world, &wfGate, cb);
-    check(engine.state() == RunState::Failed,
-          "ticket OVERTIME fails ticket safely");
+    check(engine.state() == RunState::Failed, "ticket OVERTIME fails ticket safely");
 }
 
 }  // namespace
 
-int main(int argc, char* argv[])
-{
+int main(int argc, char *argv[]) {
     arp::core::setupConsoleUtf8();
     arp::core::Cli cli(kProgramName, "用法：arp_seqctrl_engine_check [--help | --version]");
     int exitCode = arp::core::kExitOk;

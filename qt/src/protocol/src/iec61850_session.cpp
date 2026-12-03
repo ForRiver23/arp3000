@@ -658,19 +658,9 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
     if (req.kind == ReqSgcbWriteAct) {
         if (!resp.writeOk) {
             const QString errMsg =
-                QStringLiteral("定值区 ActSG 写入拒绝 DataAccessError=%1").arg(resp.dataAccessError);
-            if (req.emitControlEvent) {
-                emitControlFailure(req, resp.dataAccessError, errMsg);
-            }
-            Iec61850SgEvent sgEv;
-            sgEv.ctrlSignalId = req.ctrlSignalId;
-            sgEv.ldName = req.sgcbDomain;
-            sgEv.sgcbName = req.sgcbBaseItem;
-            sgEv.isWrite = true;
-            sgEv.success = false;
-            sgEv.addCause = resp.dataAccessError;
-            sgEv.detail = errMsg;
-            m_sgEvents.push_back(sgEv);
+                QStringLiteral("定值区 ActSG 写入拒绝 DataAccessError=%1")
+                    .arg(resp.dataAccessError);
+            failControlOrSgcbReq(req, resp.dataAccessError, errMsg);
             return;
         }
         // ActSG 写成功后立即发起 MMS Read 回读确认，防止虚假切换。
@@ -697,43 +687,17 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
                                      .arg(req.targetSg)
                                      .arg(readAct)
                                : QStringLiteral("定值区 ActSG 回读失败"));
+        const int cause = matched ? 0 : -4;
         if (req.emitControlEvent) {
             Iec61850ControlEvent ev;
             ev.ctrlSignalId = req.ctrlSignalId;
             ev.controlStep = req.controlStep;
             ev.success = matched;
-            ev.addCause = matched ? 0 : -4;
+            ev.addCause = cause;
             ev.detail = detail;
             m_controlEvents.push_back(ev);
         }
-        Iec61850SgEvent sgEv;
-        sgEv.ctrlSignalId = req.ctrlSignalId;
-        sgEv.ldName = req.sgcbDomain;
-        sgEv.sgcbName = req.sgcbBaseItem;
-        sgEv.isWrite = true;
-        sgEv.success = matched;
-        sgEv.activeSg = readAct;
-        sgEv.addCause = matched ? 0 : -4;
-        sgEv.detail = detail;
-        m_sgEvents.push_back(sgEv);
-        return;
-    }
-
-    if (req.kind == ReqSgcbReadStatus) {
-        quint32 readAct = 0;
-        const bool decoded = !resp.readResults.isEmpty()
-                             && decodeMmsSgUint(resp.readResults.at(0), &readAct);
-        Iec61850SgEvent sgEv;
-        sgEv.ctrlSignalId = req.ctrlSignalId;
-        sgEv.ldName = req.sgcbDomain;
-        sgEv.sgcbName = req.sgcbBaseItem;
-        sgEv.isWrite = false;
-        sgEv.success = decoded;
-        sgEv.activeSg = readAct;
-        sgEv.addCause = decoded ? 0 : -4;
-        sgEv.detail = decoded ? QStringLiteral("当前定值区=%1").arg(readAct)
-                              : QStringLiteral("读取 ActSG 失败");
-        m_sgEvents.push_back(sgEv);
+        emitSgEvent(req, matched, readAct, cause, detail);
         return;
     }
 }
@@ -758,34 +722,7 @@ void Iec61850ClientSession::handleConfirmedError(SideState* side, const MmsConfi
         const QString errText = QStringLiteral("MMS ConfirmedError class=%1 code=%2")
                                     .arg(err.errorClass)
                                     .arg(err.errorCode);
-        if (req.emitControlEvent) {
-            emitControlFailure(req, err.errorCode, errText);
-        } else {
-            m_selection.active = false;
-        }
-        if (req.kind == ReqSgcbWriteAct || req.kind == ReqSgcbVerifyAct) {
-            Iec61850SgEvent sgEv;
-            sgEv.ctrlSignalId = req.ctrlSignalId;
-            sgEv.ldName = req.sgcbDomain;
-            sgEv.sgcbName = req.sgcbBaseItem;
-            sgEv.isWrite = true;
-            sgEv.success = false;
-            sgEv.addCause = err.errorCode;
-            sgEv.detail = errText;
-            m_sgEvents.push_back(sgEv);
-        }
-    } else if (req.kind == ReqSgcbReadStatus) {
-        Iec61850SgEvent sgEv;
-        sgEv.ctrlSignalId = req.ctrlSignalId;
-        sgEv.ldName = req.sgcbDomain;
-        sgEv.sgcbName = req.sgcbBaseItem;
-        sgEv.isWrite = false;
-        sgEv.success = false;
-        sgEv.addCause = err.errorCode;
-        sgEv.detail = QStringLiteral("MMS ConfirmedError class=%1 code=%2")
-                          .arg(err.errorClass)
-                          .arg(err.errorCode);
-        m_sgEvents.push_back(sgEv);
+        failControlOrSgcbReq(req, err.errorCode, errText);
     }
 }
 
@@ -802,6 +739,33 @@ void Iec61850ClientSession::emitControlFailure(const PendingReq& req, int addCau
     m_controlEvents.push_back(ev);
 }
 
+void Iec61850ClientSession::emitSgEvent(const PendingReq& req, bool success, quint32 activeSg,
+                                        int addCause, const QString& detail)
+{
+    Iec61850SgEvent sgEv;
+    sgEv.ctrlSignalId = req.ctrlSignalId;
+    sgEv.ldName = req.sgcbDomain;
+    sgEv.sgcbName = req.sgcbBaseItem;
+    sgEv.success = success;
+    sgEv.activeSg = activeSg;
+    sgEv.addCause = addCause;
+    sgEv.detail = detail;
+    m_sgEvents.push_back(sgEv);
+}
+
+void Iec61850ClientSession::failControlOrSgcbReq(const PendingReq& req, int addCause,
+                                                 const QString& detail)
+{
+    if (req.emitControlEvent) {
+        emitControlFailure(req, addCause, detail);
+    } else {
+        m_selection.active = false;
+    }
+    if (req.kind == ReqSgcbWriteAct || req.kind == ReqSgcbVerifyAct) {
+        emitSgEvent(req, false, 0u, addCause, detail);
+    }
+}
+
 void Iec61850ClientSession::failSideControlRequests(SideState* side, int addCause,
                                                     const QString& detail)
 {
@@ -810,30 +774,7 @@ void Iec61850ClientSession::failSideControlRequests(SideState* side, int addCaus
         const PendingReqKind k = it.value().kind;
         if (k == ReqControlAttr || k == ReqControlWrite || k == ReqSgcbReadNum
             || k == ReqSgcbWriteAct || k == ReqSgcbVerifyAct) {
-            if (it.value().emitControlEvent) {
-                emitControlFailure(it.value(), addCause, detail);
-            }
-            if (k == ReqSgcbWriteAct || k == ReqSgcbVerifyAct) {
-                Iec61850SgEvent sgEv;
-                sgEv.ctrlSignalId = it.value().ctrlSignalId;
-                sgEv.ldName = it.value().sgcbDomain;
-                sgEv.sgcbName = it.value().sgcbBaseItem;
-                sgEv.isWrite = true;
-                sgEv.success = false;
-                sgEv.addCause = addCause;
-                sgEv.detail = detail;
-                m_sgEvents.push_back(sgEv);
-            }
-        } else if (k == ReqSgcbReadStatus) {
-            Iec61850SgEvent sgEv;
-            sgEv.ctrlSignalId = it.value().ctrlSignalId;
-            sgEv.ldName = it.value().sgcbDomain;
-            sgEv.sgcbName = it.value().sgcbBaseItem;
-            sgEv.isWrite = false;
-            sgEv.success = false;
-            sgEv.addCause = addCause;
-            sgEv.detail = detail;
-            m_sgEvents.push_back(sgEv);
+            failControlOrSgcbReq(it.value(), addCause, detail);
         }
     }
 }
@@ -936,80 +877,86 @@ void Iec61850ClientSession::sendControlWrite(SideState* side, qint64 ctrlSignalI
     sendOsiMms(side, encodeMmsWriteRequest(inv, dom, item, payload));
 }
 
+bool Iec61850ClientSession::requestSgcbControl(qint64 ctrlSignalId, const QString& mmsVarName,
+                                               int controlStep, double numericVal, qint64 nowMs)
+{
+    const bool reuseSide = (controlStep == kControlStepExecuting
+                            || controlStep == kControlStepCancel)
+                           && m_selection.active && sideReady(m_selection.netSide);
+    const int sideId = reuseSide ? m_selection.netSide : pickControlSide();
+    if (sideId == NetSideNone) {
+        return false;
+    }
+    SideState* side = &m_sides[sideIndexOf(sideId)];
+    if (hasPendingControl(*side) || side->pendingReqs.size() >= kMaxOutstandingRequests) {
+        return false;
+    }
+    if (controlStep == kControlStepCancel) {
+        m_selection.active = false;
+        Iec61850ControlEvent ev;
+        ev.ctrlSignalId = ctrlSignalId;
+        ev.controlStep = controlStep;
+        ev.success = true;
+        m_controlEvents.push_back(ev);
+        return true;
+    }
+    QString dom;
+    QString baseItem;
+    if (!normalizeSgcbTarget(mmsVarName, &dom, &baseItem)) {
+        Iec61850ControlEvent ev;
+        ev.ctrlSignalId = ctrlSignalId;
+        ev.controlStep = controlStep;
+        ev.success = false;
+        ev.addCause = -4;
+        ev.detail = QStringLiteral("非法 61850 定值区引用：%1").arg(mmsVarName);
+        m_controlEvents.push_back(ev);
+        return true;
+    }
+    if (!std::isfinite(numericVal) || std::floor(numericVal) != numericVal || numericVal < 1.0
+        || numericVal > 255.0) {
+        Iec61850ControlEvent ev;
+        ev.ctrlSignalId = ctrlSignalId;
+        ev.controlStep = controlStep;
+        ev.success = false;
+        ev.addCause = -4;
+        ev.detail = QStringLiteral("非法定值区号（需 1~255 整数）");
+        m_controlEvents.push_back(ev);
+        return true;
+    }
+    const quint32 targetSg = static_cast<quint32>(numericVal);
+    const quint32 inv = allocInvokeId(side);
+    PendingReq req;
+    req.invokeId = inv;
+    req.sentAtMs = nowMs;
+    req.ctrlSignalId = ctrlSignalId;
+    req.controlStep = controlStep;
+    req.controlFullRef = dom + QLatin1Char('/') + baseItem + QStringLiteral("$ActSG");
+    req.targetSg = targetSg;
+    req.sgcbDomain = dom;
+    req.sgcbBaseItem = baseItem;
+    req.emitControlEvent = true;
+    if (controlStep == kControlStepSelected) {
+        req.kind = ReqSgcbReadNum;
+        side->pendingReqs.insert(inv, req);
+        sendOsiMms(side, encodeMmsReadRequest(inv, dom, baseItem + QStringLiteral("$NumOfSG")));
+        return true;
+    }
+    if (controlStep == kControlStepExecuting || controlStep == kControlStepIdle) {
+        req.kind = ReqSgcbWriteAct;
+        side->pendingReqs.insert(inv, req);
+        sendOsiMms(side, encodeMmsWriteRequest(inv, dom, baseItem + QStringLiteral("$ActSG"),
+                                               encodeMmsUnsigned(targetSg)));
+        return true;
+    }
+    return false;
+}
+
 bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& mmsVarName,
                                            int controlStep, bool ctlBoolVal, int ctlValMode,
                                            double numericVal, quint8 checkBits, qint64 nowMs)
 {
     if (isSgcbTargetRef(mmsVarName)) {
-        const int sideId = (controlStep == kControlStepExecuting || controlStep == kControlStepCancel)
-                                   && m_selection.active && sideReady(m_selection.netSide)
-                               ? m_selection.netSide
-                               : pickControlSide();
-        if (sideId == NetSideNone) {
-            return false;
-        }
-        SideState* side = &m_sides[sideIndexOf(sideId)];
-        if (hasPendingControl(*side) || side->pendingReqs.size() >= kMaxOutstandingRequests) {
-            return false;
-        }
-        if (controlStep == kControlStepCancel) {
-            m_selection.active = false;
-            Iec61850ControlEvent ev;
-            ev.ctrlSignalId = ctrlSignalId;
-            ev.controlStep = controlStep;
-            ev.success = true;
-            m_controlEvents.push_back(ev);
-            return true;
-        }
-        QString dom;
-        QString baseItem;
-        if (!normalizeSgcbTarget(mmsVarName, &dom, &baseItem)) {
-            Iec61850ControlEvent ev;
-            ev.ctrlSignalId = ctrlSignalId;
-            ev.controlStep = controlStep;
-            ev.success = false;
-            ev.addCause = -4;
-            ev.detail = QStringLiteral("非法 61850 定值区引用：%1").arg(mmsVarName);
-            m_controlEvents.push_back(ev);
-            return true;
-        }
-        if (!std::isfinite(numericVal) || std::floor(numericVal) != numericVal
-            || numericVal < 1.0 || numericVal > 255.0) {
-            Iec61850ControlEvent ev;
-            ev.ctrlSignalId = ctrlSignalId;
-            ev.controlStep = controlStep;
-            ev.success = false;
-            ev.addCause = -4;
-            ev.detail = QStringLiteral("非法定值区号（需 1~255 整数）");
-            m_controlEvents.push_back(ev);
-            return true;
-        }
-        const quint32 targetSg = static_cast<quint32>(numericVal);
-        const quint32 inv = allocInvokeId(side);
-        PendingReq req;
-        req.invokeId = inv;
-        req.sentAtMs = nowMs;
-        req.ctrlSignalId = ctrlSignalId;
-        req.controlStep = controlStep;
-        req.controlFullRef = dom + QLatin1Char('/') + baseItem + QStringLiteral("$ActSG");
-        req.targetSg = targetSg;
-        req.sgcbDomain = dom;
-        req.sgcbBaseItem = baseItem;
-        req.emitControlEvent = true;
-        if (controlStep == kControlStepSelected) {
-            req.kind = ReqSgcbReadNum;
-            side->pendingReqs.insert(inv, req);
-            sendOsiMms(side, encodeMmsReadRequest(inv, dom, baseItem + QStringLiteral("$NumOfSG")));
-            return true;
-        }
-        if (controlStep == kControlStepExecuting || controlStep == kControlStepIdle) {
-            req.kind = ReqSgcbWriteAct;
-            side->pendingReqs.insert(inv, req);
-            sendOsiMms(side, encodeMmsWriteRequest(inv, dom, baseItem + QStringLiteral("$ActSG"),
-                                                   encodeMmsUnsigned(targetSg)));
-            return true;
-        }
-        return false;
+        return requestSgcbControl(ctrlSignalId, mmsVarName, controlStep, numericVal, nowMs);
     }
 
     const bool isSbow = mmsVarName.contains(QStringLiteral("$SBOw"));
@@ -1181,40 +1128,6 @@ bool Iec61850ClientSession::requestSelectActiveSg(qint64 ctrlSignalId, const QSt
     return true;
 }
 
-bool Iec61850ClientSession::requestReadSgcb(qint64 ctrlSignalId, const QString& ldName,
-                                            const QString& sgcbName, qint64 nowMs)
-{
-    if (ldName.trimmed().isEmpty() || sgcbName.trimmed().isEmpty()) {
-        return false;
-    }
-    const int sideId = pickControlSide();
-    if (sideId == NetSideNone) {
-        return false;
-    }
-    SideState* side = &m_sides[sideIndexOf(sideId)];
-    if (side->pendingReqs.size() >= kMaxOutstandingRequests) {
-        return false;
-    }
-    QString dom;
-    QString baseItem;
-    if (!normalizeSgcbTarget(ldName.trimmed() + QLatin1Char('/') + sgcbName.trimmed(), &dom,
-                             &baseItem)) {
-        return false;
-    }
-    const quint32 inv = allocInvokeId(side);
-    PendingReq req;
-    req.kind = ReqSgcbReadStatus;
-    req.invokeId = inv;
-    req.sentAtMs = nowMs;
-    req.ctrlSignalId = ctrlSignalId;
-    req.sgcbDomain = dom;
-    req.sgcbBaseItem = baseItem;
-    req.emitControlEvent = false;
-    side->pendingReqs.insert(inv, req);
-    sendOsiMms(side, encodeMmsReadRequest(inv, dom, baseItem + QStringLiteral("$ActSG")));
-    return true;
-}
-
 SessionError Iec61850ClientSession::feed(const QByteArray& bytes, qint64 nowMs, int netSide)
 {
     SideState* side = &m_sides[sideIndexOf(netSide)];
@@ -1368,30 +1281,12 @@ SessionTick Iec61850ClientSession::onTick(qint64 nowMs)
                 } else if (expired.kind == ReqControlAttr || expired.kind == ReqControlWrite
                            || expired.kind == ReqSgcbReadNum || expired.kind == ReqSgcbWriteAct
                            || expired.kind == ReqSgcbVerifyAct) {
-                    if (expired.emitControlEvent) {
-                        emitControlFailure(expired, -2, QStringLiteral("MMS 控制应答超时"));
-                    }
-                    if (expired.kind == ReqSgcbWriteAct || expired.kind == ReqSgcbVerifyAct) {
-                        Iec61850SgEvent sgEv;
-                        sgEv.ctrlSignalId = expired.ctrlSignalId;
-                        sgEv.ldName = expired.sgcbDomain;
-                        sgEv.sgcbName = expired.sgcbBaseItem;
-                        sgEv.isWrite = true;
-                        sgEv.success = false;
-                        sgEv.addCause = -2;
-                        sgEv.detail = QStringLiteral("MMS 定值区切换应答超时");
-                        m_sgEvents.push_back(sgEv);
-                    }
-                } else if (expired.kind == ReqSgcbReadStatus) {
-                    Iec61850SgEvent sgEv;
-                    sgEv.ctrlSignalId = expired.ctrlSignalId;
-                    sgEv.ldName = expired.sgcbDomain;
-                    sgEv.sgcbName = expired.sgcbBaseItem;
-                    sgEv.isWrite = false;
-                    sgEv.success = false;
-                    sgEv.addCause = -2;
-                    sgEv.detail = QStringLiteral("MMS 定值区读取超时");
-                    m_sgEvents.push_back(sgEv);
+                    const bool isSg = (expired.kind == ReqSgcbWriteAct
+                                       || expired.kind == ReqSgcbVerifyAct);
+                    failControlOrSgcbReq(
+                        expired, -2,
+                        isSg ? QStringLiteral("MMS 定值区切换应答超时")
+                             : QStringLiteral("MMS 控制应答超时"));
                 }
             }
         }

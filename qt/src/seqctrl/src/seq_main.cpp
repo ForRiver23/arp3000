@@ -43,27 +43,21 @@ namespace {
 const char kProgramName[] = "arp_seqctrl";
 volatile std::sig_atomic_t g_stopRequested = 0;
 
-void onStopSignal()
-{
-    g_stopRequested = 1;
-}
+void onStopSignal() { g_stopRequested = 1; }
 
-void printUtf8(FILE* stream, const QString& text)
-{
+void printUtf8(FILE *stream, const QString &text) {
     QTextStream out(stream);
     out.setCodec("UTF-8");
     out << text;
     out.flush();
 }
 
-void printError(const QString& text)
-{
-    printUtf8(stderr, QString::fromLatin1(kProgramName) + QStringLiteral(": ") + text
-                          + QStringLiteral("\n"));
+void printError(const QString &text) {
+    printUtf8(stderr, QString::fromLatin1(kProgramName) + QStringLiteral(": ") + text +
+                          QStringLiteral("\n"));
 }
 
-int runValidateMode(const QString& dbConfig)
-{
+int runValidateMode(const QString &dbConfig) {
     if (dbConfig.isEmpty()) {
         printError(QStringLiteral("--validate 需要指定 --db-config"));
         return arp::core::kExitUsage;
@@ -82,7 +76,7 @@ int runValidateMode(const QString& dbConfig)
     QVector<arp::seqctrl::SeqValidationIssue> issues;
     const bool ok = arp::seqctrl::SeqStore::validateCatalog(cat, &issues);
     for (int i = 0; i < issues.size(); ++i) {
-        const arp::seqctrl::SeqValidationIssue& iss = issues.at(i);
+        const arp::seqctrl::SeqValidationIssue &iss = issues.at(i);
         printUtf8(iss.isError ? stderr : stdout,
                   QStringLiteral("%1: [%2] %3: %4\n")
                       .arg(QString::fromLatin1(kProgramName),
@@ -92,17 +86,15 @@ int runValidateMode(const QString& dbConfig)
     if (!ok) {
         return arp::core::kExitFailure;
     }
-    printUtf8(stdout,
-              QStringLiteral("OK groups=%1 statuses=%2 tickets=%3 sgcbs=%4\n")
-                  .arg(cat.groups.size())
-                  .arg(cat.statuses.size())
-                  .arg(cat.tickets.size())
-                  .arg(cat.sgcbsByUnit.size()));
+    printUtf8(stdout, QStringLiteral("OK groups=%1 statuses=%2 tickets=%3 sgcbs=%4\n")
+                          .arg(cat.groups.size())
+                          .arg(cat.statuses.size())
+                          .arg(cat.tickets.size())
+                          .arg(cat.sgcbsByUnit.size()));
     return arp::core::kExitOk;
 }
 
-int runListMode(const QString& dbConfig)
-{
+int runListMode(const QString &dbConfig) {
     if (dbConfig.isEmpty()) {
         printError(QStringLiteral("--list-tickets 需要指定 --db-config"));
         return arp::core::kExitUsage;
@@ -122,7 +114,7 @@ int runListMode(const QString& dbConfig)
     QList<qint64> gIds = cat.groups.keys();
     std::sort(gIds.begin(), gIds.end());
     for (int i = 0; i < gIds.size(); ++i) {
-        const arp::seqctrl::DevStatusGroup& g = cat.groups.value(gIds.at(i));
+        const arp::seqctrl::DevStatusGroup &g = cat.groups.value(gIds.at(i));
         printUtf8(stdout, QStringLiteral("GROUP id=%1 name=%2 bay=%3 linkVirtualYs=%4\n")
                               .arg(g.DEVSTATUSGROUPID)
                               .arg(g.DEVSTATUSGROUPNAME)
@@ -133,7 +125,7 @@ int runListMode(const QString& dbConfig)
     QList<qint64> tIds = cat.tickets.keys();
     std::sort(tIds.begin(), tIds.end());
     for (int i = 0; i < tIds.size(); ++i) {
-        const arp::seqctrl::SeqTicket& t = cat.tickets.value(tIds.at(i));
+        const arp::seqctrl::SeqTicket &t = cat.tickets.value(tIds.at(i));
         printUtf8(stdout,
                   QStringLiteral("TICKET id=%1 name=%2 group=%3 src=%4 dst=%5 items=%6 linkYk=%7\n")
                       .arg(t.SEQCTRLTICKETID)
@@ -148,7 +140,7 @@ int runListMode(const QString& dbConfig)
     QList<qint64> uIds = cat.sgcbsByUnit.keys();
     std::sort(uIds.begin(), uIds.end());
     for (int i = 0; i < uIds.size(); ++i) {
-        const arp::seqctrl::SgcbMeta& sg = cat.sgcbsByUnit.value(uIds.at(i));
+        const arp::seqctrl::SgcbMeta &sg = cat.sgcbsByUnit.value(uIds.at(i));
         printUtf8(stdout, QStringLiteral("SGCB unit=%1 name=%2 ref=%3/%4\n")
                               .arg(sg.deviceId)
                               .arg(sg.unitName)
@@ -158,8 +150,7 @@ int runListMode(const QString& dbConfig)
     return arp::core::kExitOk;
 }
 
-int runSendCmdMode(const QString& sockName, const QString& jsonText)
-{
+int runSendCmdMode(const QString &sockName, const QString &jsonText) {
     if (sockName.isEmpty()) {
         printError(QStringLiteral("--send-cmd 需要指定 --ctl-name 或 --instance"));
         return arp::core::kExitUsage;
@@ -167,8 +158,8 @@ int runSendCmdMode(const QString& sockName, const QString& jsonText)
     QJsonParseError parseErr;
     const QJsonDocument doc = QJsonDocument::fromJson(jsonText.toUtf8(), &parseErr);
     if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
-        printError(QStringLiteral("--send-cmd 参数不是合法的 JSON 对象：%1")
-                       .arg(parseErr.errorString()));
+        printError(
+            QStringLiteral("--send-cmd 参数不是合法的 JSON 对象：%1").arg(parseErr.errorString()));
         return arp::core::kExitUsage;
     }
     QJsonObject resp;
@@ -185,8 +176,7 @@ int runSendCmdMode(const QString& sockName, const QString& jsonText)
 
 }  // namespace
 
-extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char* argv[])
-{
+extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[]) {
     arp::core::setupConsoleUtf8();
     g_stopRequested = 0;
 
@@ -220,8 +210,8 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char* argv[])
     const QString dbConfig = QString::fromStdString(cli.value("db-config"));
     const QString instanceName = QString::fromStdString(cli.value("instance"));
     const QString ctlName = cli.has("ctl-name")
-        ? QString::fromStdString(cli.value("ctl-name"))
-        : arp::seqctrl::SeqRuntime::defaultSocketName(instanceName);
+                                ? QString::fromStdString(cli.value("ctl-name"))
+                                : arp::seqctrl::SeqRuntime::defaultSocketName(instanceName);
 
     if (cli.has("validate")) {
         return runValidateMode(dbConfig);

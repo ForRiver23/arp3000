@@ -37,7 +37,6 @@ target_link_libraries(arp_seqctrl_core
         arp_rtdb
         arp_scada_run
         arp_core
-        arp_core_runtime
         Qt5::Core
 )
 
