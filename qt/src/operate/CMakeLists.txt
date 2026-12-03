@@ -60,19 +60,6 @@ arp_add_sql_driver(arp_db_oracle db_oracle)
 arp_add_sql_driver(arp_db_dameng db_dameng)
 arp_add_sql_driver(arp_db_sqlite db_sqlite)
 
-# 版本探针只给配置检查用，不是数据库驱动，也不链 Sql。
-add_library(arp_db_version_probe MODULE db/version_probe.cpp)
-target_compile_definitions(arp_db_version_probe PRIVATE ARP_DB_DRIVER_BUILD)
-target_link_libraries(arp_db_version_probe PRIVATE arp_db_headers Qt5::Core)
-set_target_properties(arp_db_version_probe PROPERTIES
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON)
-if(UNIX AND NOT APPLE)
-    set_property(TARGET arp_db_version_probe APPEND_STRING PROPERTY
-        LINK_FLAGS " -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/db/export.map")
-endif()
-arp_use_cxx11(arp_db_version_probe)
-
 if(ARP_BUILD_DEMOS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_db_load_example db/load_example.cpp)
     target_link_libraries(arp_db_load_example PRIVATE arp_db Qt5::Core)
@@ -137,6 +124,19 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         enable_testing()
     endif()
+
+    # 版本探针只给配置检查用，不是数据库驱动，也不链 Sql。
+    add_library(arp_db_version_probe MODULE db/version_probe.cpp)
+    target_compile_definitions(arp_db_version_probe PRIVATE ARP_DB_DRIVER_BUILD)
+    target_link_libraries(arp_db_version_probe PRIVATE arp_db_headers Qt5::Core)
+    set_target_properties(arp_db_version_probe PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    if(UNIX AND NOT APPLE)
+        set_property(TARGET arp_db_version_probe APPEND_STRING PROPERTY
+            LINK_FLAGS " -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/db/export.map")
+    endif()
+    arp_use_cxx11(arp_db_version_probe)
 
     add_executable(arp_db_config_check db/config_check.cpp)
     target_link_libraries(arp_db_config_check PRIVATE arp_db arp_core Qt5::Core)

@@ -145,71 +145,54 @@ target_link_libraries(arp_canvas
     PRIVATE arp_hisstore_query arp_realtime arp_config
 )
 
-target_compile_options(arp_canvas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+arp_target_defaults(arp_canvas)
 arp_shared_export(arp_canvas ARP_CANVAS)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_canvas_demo demo/main.cpp)
     target_link_libraries(arp_canvas_demo PRIVATE arp_canvas)
+    arp_target_defaults(arp_canvas_demo)
 endif()
 
-# 运行画面自检：决策真值表、REMARK 往返、刷新器（含子进程 arp_rtdbmng 写值）、2000 点耗时、
-# 3000 图元场景的建图、整屏变状态和闪烁耗时。
-add_executable(arp_canvas_runtime_check tests/runtime_check.cpp)
-target_compile_options(arp_canvas_runtime_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-set_target_properties(arp_canvas_runtime_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_hisstore_query arp_realtime arp_rtdb arp_core_runtime Qt5::Widgets Qt5::Core)
-add_dependencies(arp_canvas_runtime_check arp_service arp_mod_rtdbmng)
-if(ARP_BUILD_TESTS)
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    # 运行画面自检：决策真值表、REMARK 往返、刷新器（含子进程 arp_rtdbmng 写值）、2000 点耗时、
+    # 3000 图元场景的建图、整屏变状态和闪烁耗时。
+    add_executable(arp_canvas_runtime_check tests/runtime_check.cpp)
+    arp_target_defaults(arp_canvas_runtime_check EXTRA_WARNINGS -Wpedantic)
+    target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_hisstore_query arp_realtime arp_rtdb arp_core_runtime Qt5::Widgets Qt5::Core)
+    add_dependencies(arp_canvas_runtime_check arp_service arp_mod_rtdbmng)
     add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_mod_rtdbmng>)
     # 3000 图元建图的耗时上限按真实平台定。Windows 的 offscreen 没有字库，每个文字图元都要退回去找字体，
-    # CI 上建图要 1 秒多（Linux 上几十毫秒），所以 Windows 用 windows 平台（CLAUDE.md「自检注册」）。
+    # CI 上建图要 1 秒多（Linux 上几十毫秒），所以 Windows 用 windows 平台（AGENTS.md「自检注册」）。
     if(WIN32)
         set_tests_properties(canvas_runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     else()
         set_tests_properties(canvas_runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
-endif()
 
-# 画布编辑命令层自检：每个命令执行、撤销、重做后逐项回到期望状态；关联检查逐项发现问题。
-add_executable(arp_canvas_editor_check tests/editor_check.cpp)
-target_compile_options(arp_canvas_editor_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-set_target_properties(arp_canvas_editor_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_link_libraries(arp_canvas_editor_check PRIVATE arp_canvas Qt5::Core)
-if(ARP_BUILD_TESTS)
+    # 画布编辑命令层自检：每个命令执行、撤销、重做后逐项回到期望状态；关联检查逐项发现问题。
+    add_executable(arp_canvas_editor_check tests/editor_check.cpp)
+    arp_target_defaults(arp_canvas_editor_check EXTRA_WARNINGS -Wpedantic)
+    target_link_libraries(arp_canvas_editor_check PRIVATE arp_canvas Qt5::Core)
     add_test(NAME canvas_editor COMMAND arp_canvas_editor_check)
     set_tests_properties(canvas_editor PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-endif()
 
-# 样例站自检：临时 SQLite 库（建库脚本加合成夹具）→ 运行目录 → 样例站绑定 → 子进程 arp_rtdbmng 写值 → 刷新器。
-add_executable(arp_canvas_station_check tests/station_check.cpp)
-target_compile_options(arp_canvas_station_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-set_target_properties(arp_canvas_station_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_link_libraries(arp_canvas_station_check PRIVATE arp_canvas arp_realtime arp_rtdb arp_config arp_db arp_core_runtime Qt5::Core)
-add_dependencies(arp_canvas_station_check arp_service arp_mod_rtdbmng arp_db_sqlite)
-if(ARP_BUILD_TESTS)
-    add_test(NAME canvas_station COMMAND arp_canvas_station_check
-        $<TARGET_FILE:arp_db_sqlite>
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/station_fixture.sql
-        $<TARGET_FILE:arp_mod_rtdbmng>)
-    set_tests_properties(canvas_station PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # 样例站自检：临时 SQLite 库（建库脚本加合成夹具）→ 运行目录 → 样例站绑定 → 子进程 arp_rtdbmng 写值 → 刷新器。
+    if(TARGET arp_db_sqlite)
+        add_executable(arp_canvas_station_check tests/station_check.cpp)
+        arp_target_defaults(arp_canvas_station_check EXTRA_WARNINGS -Wpedantic)
+        target_link_libraries(arp_canvas_station_check PRIVATE arp_canvas arp_realtime arp_rtdb arp_config arp_db arp_core_runtime Qt5::Core)
+        add_dependencies(arp_canvas_station_check arp_service arp_mod_rtdbmng arp_db_sqlite)
+        add_test(NAME canvas_station COMMAND arp_canvas_station_check
+            $<TARGET_FILE:arp_db_sqlite>
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/station_fixture.sql
+            $<TARGET_FILE:arp_mod_rtdbmng>)
+        set_tests_properties(canvas_station PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()
 
 # 组态工具的图形组态分区：导航四个页签和画面编辑页。由 arp_studio 链接，运行程序 arp_client 不带它。
-# arp_studio_core 在顶层排在 canvas 之后，这里按目标名链接，生成时才解析。
 add_library(arp_canvas_studio SHARED
     studio/include/arp/canvas/studio_export.h
     studio/include/arp/canvas/register_studio.h
@@ -259,62 +242,40 @@ target_include_directories(arp_canvas_studio
 )
 target_link_libraries(arp_canvas_studio PUBLIC arp_canvas arp_studio_core arp_realtime arp_symbols arp_ui arp_db arp_operate_modify
     Qt5::Widgets Qt5::Core)
-target_compile_options(arp_canvas_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-set_target_properties(arp_canvas_studio PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-    AUTOMOC ON
-)
+arp_target_defaults(arp_canvas_studio)
+set_target_properties(arp_canvas_studio PROPERTIES AUTOMOC ON)
 arp_shared_export(arp_canvas_studio ARP_CANVAS_STUDIO)
 
-# 图元库预览带颜色：黑底、一次设备按所选电压等级着色、别的图元不着色、母线厚度、拖出的数据带电压等级。
-add_executable(arp_canvas_palette_check tests/palette_check.cpp)
-target_include_directories(arp_canvas_palette_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
-target_compile_options(arp_canvas_palette_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-set_target_properties(arp_canvas_palette_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_link_libraries(arp_canvas_palette_check PRIVATE arp_canvas_studio arp_canvas arp_core Qt5::Widgets Qt5::Core)
-if(ARP_BUILD_TESTS)
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    # 图元库预览带颜色：黑底、一次设备按所选电压等级着色、别的图元不着色、母线厚度、拖出的数据带电压等级。
+    add_executable(arp_canvas_palette_check tests/palette_check.cpp)
+    target_include_directories(arp_canvas_palette_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
+    arp_target_defaults(arp_canvas_palette_check)
+    target_link_libraries(arp_canvas_palette_check PRIVATE arp_canvas_studio arp_canvas arp_core Qt5::Widgets Qt5::Core)
     add_test(NAME canvas_palette COMMAND arp_canvas_palette_check)
     set_tests_properties(canvas_palette PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-endif()
 
-# 图元电压等级自动识别：名称解析、按接线传播（遇变压器为止）、按位置、手工优先、冲突、撤销；组态工具里
-# 从临时 SQLite 库取设备电压、属性窗的「自动（按接线）」、关联检查、库里改了电压后重新识别。
-add_executable(arp_canvas_voltage_check tests/voltage_check.cpp)
-target_include_directories(arp_canvas_voltage_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
-target_compile_options(arp_canvas_voltage_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-set_target_properties(arp_canvas_voltage_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_link_libraries(arp_canvas_voltage_check PRIVATE arp_canvas_studio arp_canvas arp_db arp_core
-    Qt5::Widgets Qt5::Core)
-add_dependencies(arp_canvas_voltage_check arp_db_sqlite)
-if(ARP_BUILD_TESTS)
-    add_test(NAME canvas_voltage COMMAND arp_canvas_voltage_check
-        $<TARGET_FILE:arp_db_sqlite>
-        ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
-    set_tests_properties(canvas_voltage PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-endif()
+    # 图元电压等级自动识别：名称解析、按接线传播（遇变压器为止）、按位置、手工优先、冲突、撤销；组态工具里
+    # 从临时 SQLite 库取设备电压、属性窗的「自动（按接线）」、关联检查、库里改了电压后重新识别。
+    if(TARGET arp_db_sqlite)
+        add_executable(arp_canvas_voltage_check tests/voltage_check.cpp)
+        target_include_directories(arp_canvas_voltage_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
+        arp_target_defaults(arp_canvas_voltage_check)
+        target_link_libraries(arp_canvas_voltage_check PRIVATE arp_canvas_studio arp_canvas arp_db arp_core
+            Qt5::Widgets Qt5::Core)
+        add_dependencies(arp_canvas_voltage_check arp_db_sqlite)
+        add_test(NAME canvas_voltage COMMAND arp_canvas_voltage_check
+            $<TARGET_FILE:arp_db_sqlite>
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
+        set_tests_properties(canvas_voltage PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 
-# 编辑画布残影自检：拖动图元和基本图形、框选、控制点拉伸、母线拉长、连线、方向键、滚动之后，
-# 比较局部重画与整幅重画的像素。小数缩放下重画区的边落在设备像素中间，各缩放比都跑一遍。
-add_executable(arp_canvas_repaint_check tests/repaint_check.cpp)
-target_include_directories(arp_canvas_repaint_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
-target_compile_options(arp_canvas_repaint_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-set_target_properties(arp_canvas_repaint_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_link_libraries(arp_canvas_repaint_check PRIVATE arp_canvas_studio arp_canvas arp_core Qt5::Widgets Qt5::Core)
-if(ARP_BUILD_TESTS)
+    # 编辑画布残影自检：拖动图元和基本图形、框选、控制点拉伸、母线拉长、连线、方向键、滚动之后，
+    # 比较局部重画与整幅重画的像素。小数缩放下重画区的边落在设备像素中间，各缩放比都跑一遍。
+    add_executable(arp_canvas_repaint_check tests/repaint_check.cpp)
+    target_include_directories(arp_canvas_repaint_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
+    arp_target_defaults(arp_canvas_repaint_check)
+    target_link_libraries(arp_canvas_repaint_check PRIVATE arp_canvas_studio arp_canvas arp_core Qt5::Widgets Qt5::Core)
     foreach(scale 100 125 150 175)
         math(EXPR whole "${scale} / 100")
         math(EXPR part "${scale} % 100")

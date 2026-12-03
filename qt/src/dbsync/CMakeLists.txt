@@ -12,7 +12,7 @@ endif()
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
-add_library(arp_dbsync
+add_library(arp_dbsync STATIC
     src/channel_validate.cpp
     src/memory_channel.cpp
     src/sync_engine.cpp

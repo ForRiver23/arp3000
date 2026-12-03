@@ -38,13 +38,8 @@ add_library(arp_client_wf STATIC
     src/wf_service.h
 )
 target_include_directories(arp_client_wf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_compile_options(arp_client_wf PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-set_target_properties(arp_client_wf PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-    AUTOMOC ON
-)
+arp_target_defaults(arp_client_wf EXTRA_WARNINGS -Wpedantic)
+set_target_properties(arp_client_wf PROPERTIES AUTOMOC ON)
 # 票面打印（ticket_print_dialog）用 Qt5::PrintSupport，取工作站本机 IP（control_channel）用 Qt5::Network。
 target_link_libraries(arp_client_wf PUBLIC arp_wf arp_ui arp_rtdb Qt5::Widgets Qt5::PrintSupport Qt5::Network Qt5::Core)
 
@@ -69,13 +64,8 @@ add_executable(arp_client
 )
 
 target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_compile_options(arp_client PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-set_target_properties(arp_client PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-    AUTOMOC ON
-)
+arp_target_defaults(arp_client EXTRA_WARNINGS -Wpedantic)
+set_target_properties(arp_client PROPERTIES AUTOMOC ON)
 target_link_libraries(arp_client PRIVATE arp_client_wf arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page arp_history arp_trend arp_hisstore_query arp_soundplay_core arp_rtdb
     arp_operate_modify Qt5::Widgets Qt5::PrintSupport Qt5::Core)
 arp_ui_app_icon(arp_client client)
@@ -95,17 +85,12 @@ if(ARP_BUILD_TESTS)
 endif()
 
 # 告警流自检：临时 SQLite 库建好 schema 与告警合成夹具，DbAlarmFeed 对 SQLite 读一次并核对增量。
-add_executable(arp_client_alarm_check tests/alarm_feed_check.cpp src/alarm_feed.cpp src/alarm_model.cpp)
-target_include_directories(arp_client_alarm_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_compile_options(arp_client_alarm_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-set_target_properties(arp_client_alarm_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_link_libraries(arp_client_alarm_check PRIVATE arp_db arp_realtime Qt5::Widgets Qt5::Core)
-add_dependencies(arp_client_alarm_check arp_db_sqlite)
-if(ARP_BUILD_TESTS)
+if(ARP_BUILD_TESTS AND TARGET arp_db_sqlite)
+    add_executable(arp_client_alarm_check tests/alarm_feed_check.cpp src/alarm_feed.cpp src/alarm_model.cpp)
+    target_include_directories(arp_client_alarm_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    arp_target_defaults(arp_client_alarm_check EXTRA_WARNINGS -Wpedantic)
+    target_link_libraries(arp_client_alarm_check PRIVATE arp_db arp_realtime Qt5::Widgets Qt5::Core)
+    add_dependencies(arp_client_alarm_check arp_db_sqlite)
     add_test(NAME client_alarm COMMAND arp_client_alarm_check
         $<TARGET_FILE:arp_db_sqlite>
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
@@ -119,12 +104,7 @@ if(ARP_BUILD_TESTS)
     add_executable(arp_client_sound_check tests/alarm_sound_check.cpp src/alarm_sound.cpp
         src/alarm_model.cpp src/alarm_window.cpp src/alarm_settings_dialog.cpp)
     target_include_directories(arp_client_sound_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_compile_options(arp_client_sound_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-    set_target_properties(arp_client_sound_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_client_sound_check EXTRA_WARNINGS -Wpedantic)
     target_link_libraries(arp_client_sound_check PRIVATE arp_ui arp_soundplay_core
         Qt5::Widgets Qt5::PrintSupport Qt5::Core)
     add_test(NAME client_sound COMMAND arp_client_sound_check)
@@ -132,15 +112,10 @@ if(ARP_BUILD_TESTS)
 endif()
 
 # 报文监视的端口：临时 SQLite 库放合成的节点、板卡、端口和 61850 装置，核对从配置库读出的名称和挂法。
-if(ARP_BUILD_TESTS)
+if(ARP_BUILD_TESTS AND TARGET arp_db_sqlite)
     add_executable(arp_client_ports_check tests/port_names_check.cpp src/port_names.cpp)
     target_include_directories(arp_client_ports_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_compile_options(arp_client_ports_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-    set_target_properties(arp_client_ports_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_client_ports_check EXTRA_WARNINGS -Wpedantic)
     target_link_libraries(arp_client_ports_check PRIVATE arp_db arp_config arp_proto_page Qt5::Widgets Qt5::Core)
     add_dependencies(arp_client_ports_check arp_db_sqlite)
     add_test(NAME client_ports COMMAND arp_client_ports_check
@@ -152,17 +127,12 @@ endif()
 # 五防客户端一侧的自检：临时 SQLite 库装合成五防配置，遥控确认对话框（一体化允许与禁止、人员核对、
 # 没有五防、模拟五防机超时、读不回结果）和操作票（预演不通过不能执行、预演通过后执行、归档）；
 # 起 arp_rtdbmng（实例名唯一）核对结论经实时库回到对话框和操作票。
-if(ARP_BUILD_TESTS)
+if(ARP_BUILD_TESTS AND TARGET arp_db_sqlite)
     # 主接线图的挂牌角标、信息卡和模拟预演联动一起核对：把运行画面的 SldView 也编进来。
     add_executable(arp_client_wf_check tests/wf_check.cpp src/sld_view.cpp src/sld_signs.cpp
         src/element_card.cpp)
     target_include_directories(arp_client_wf_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_compile_options(arp_client_wf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-    set_target_properties(arp_client_wf_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_client_wf_check EXTRA_WARNINGS -Wpedantic)
     target_link_libraries(arp_client_wf_check PRIVATE arp_client_wf arp_wf arp_canvas arp_realtime arp_ui
         arp_db arp_core arp_core_runtime Qt5::Widgets Qt5::PrintSupport Qt5::Core)
     add_dependencies(arp_client_wf_check arp_service arp_db_sqlite arp_mod_rtdbmng)

@@ -71,21 +71,20 @@ endif()
 # 产品安装不含演示，与这个开关无关。
 option(ARP_BUILD_DEMOS "编入各模块的演示程序" OFF)
 
-# 顶层自检程序：输出产品名和 C++11，并支持 --help、--version。ctest 名仍是 arp3000_cxx11。
-add_executable(arp_cxx11_check src/main.cpp)
-target_link_libraries(arp_cxx11_check PRIVATE arp_core Qt5::Core)
-
-if(ARP_BUILD_TESTS)
-    # 顶层自检：输出一行 C++11。MSVC 上源码仍按 C++11 写，输出不变。
-    add_test(NAME arp3000_cxx11 COMMAND arp_cxx11_check)
-    set_tests_properties(arp3000_cxx11 PROPERTIES PASS_REGULAR_EXPRESSION "C\\+\\+11")
-endif()
-
-# 产品清单、安装布局、windeployqt。安装段在整个 qt/ 配置结束时计算，放在这里不影响末尾追加的模块块。
+# 产品清单、安装布局、windeployqt。安装段在整个 qt/ 配置结束时计算，放在这里不影响下面纳入的模块。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/products.cmake")
 arp_products_schedule()
 
-# 公共库 arp_core 不依赖 Qt，排在所有模块之前，各模块都可以链它。
+# ============================================================================
+# 一、第三方与平台基础库（核心、插件宿主、数据模型、公共界面、数据库驱动、实时库、计算引擎、图符、配置）
+# ============================================================================
+
+# 第三方源码（Lua 等），供 arp_calc 使用。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/CMakeLists.txt)
+    add_subdirectory(third_party)
+endif()
+
+# 公共库 arp_core 不依赖 Qt，排在所有业务模块之前，各模块都可以链它。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/core/CMakeLists.txt)
     add_subdirectory(src/core)
 endif()
@@ -95,12 +94,11 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/service/CMakeLists.txt)
     add_subdirectory(src/service)
 endif()
 
-# 模块可以晚于顶层落地。只有该目录自己的 CMakeLists.txt 已存在时才纳入构建。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/model/CMakeLists.txt)
     add_subdirectory(src/model)
 endif()
 
-# arp_ui 是共享界面库，canvas、symbols、realtime、client 都要链它，所以排在 model 之后、其余界面模块之前。
+# arp_ui 是共享界面库并提供 arp_ui_app_icon / arp_ui_add_layout_tests，排在 operate 及全部界面模块之前。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/CMakeLists.txt)
     add_subdirectory(src/ui)
 endif()
@@ -109,35 +107,9 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/acquire/CMakeLists.txt)
     add_subdirectory(src/acquire)
 endif()
 
+# 统一数据库接口、四个驱动与用户/在线修改库；后续大量自检通过 TARGET arp_db_sqlite 判断，排在基础层。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/operate/CMakeLists.txt)
     add_subdirectory(src/operate)
-endif()
-
-# standby 放在 studio 前面，studio 才能在配置时看到 arp_standby_core。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/standby/CMakeLists.txt)
-    add_subdirectory(src/standby)
-endif()
-
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/proto_debug/CMakeLists.txt)
-    add_subdirectory(src/proto_debug)
-endif()
-
-# 以下目录由后续 PR 落地。仍按“有 CMakeLists.txt 才纳入”接入。
-# proto_page 依赖已经存在的 arp_proto_debug，所以排在 proto_debug 之后。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/proto_page/CMakeLists.txt)
-    add_subdirectory(src/proto_page)
-endif()
-
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/symbols/CMakeLists.txt)
-    add_subdirectory(src/symbols)
-endif()
-
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbsync/CMakeLists.txt)
-    add_subdirectory(src/dbsync)
-endif()
-
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbmodify/CMakeLists.txt)
-    add_subdirectory(src/dbmodify)
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/rtdb/CMakeLists.txt)
@@ -148,16 +120,110 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/netbus/CMakeLists.txt)
     add_subdirectory(src/netbus)
 endif()
 
+# 计算引擎 arp_calc（报表公式、计算量、五防规则、顺控判据共用，内核是 third_party 的 Lua）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/calc/CMakeLists.txt)
+    add_subdirectory(src/calc)
+endif()
+
+# 图符库 arp_symbols 与纯头文件目标 arp_symbols_headers（供 arp_config 使用）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/symbols/CMakeLists.txt)
+    add_subdirectory(src/symbols)
+endif()
+
+# 配置装载库依赖 arp_db、arp_model、arp_acquire、arp_symbols_headers，放在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/config/CMakeLists.txt)
+    add_subdirectory(src/config)
+endif()
+
+# ============================================================================
+# 二、规约、主备同步、历史存储、五防与后台服务插件
+# ============================================================================
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/protocol/CMakeLists.txt)
     add_subdirectory(src/protocol)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/proto_debug/CMakeLists.txt)
+    add_subdirectory(src/proto_debug)
+endif()
+
+# proto_page 依赖已经存在的 arp_proto_debug，排在 proto_debug 之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/proto_page/CMakeLists.txt)
+    add_subdirectory(src/proto_page)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbsync/CMakeLists.txt)
+    add_subdirectory(src/dbsync)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbmodify/CMakeLists.txt)
+    add_subdirectory(src/dbmodify)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/standby/CMakeLists.txt)
+    add_subdirectory(src/standby)
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/scada/CMakeLists.txt)
     add_subdirectory(src/scada)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/import/CMakeLists.txt)
-    add_subdirectory(src/import)
+# 历史存储进程依赖 arp_config、arp_rtdb、arp_scada_run、arp_db、arp_acquire，放在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/hisstore/CMakeLists.txt)
+    add_subdirectory(src/hisstore)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/front/CMakeLists.txt)
+    add_subdirectory(src/front)
+endif()
+
+# 五防 arp_wf：一体化规则校验用 arp_calc，独立五防装置链路用 arp_front_transport，排在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/wf/CMakeLists.txt)
+    add_subdirectory(src/wf)
+endif()
+
+# 告警声音进程 arp_soundplay：arp_client 经本地套接字发命令，声卡在运行时接。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/soundplay/CMakeLists.txt)
+    add_subdirectory(src/soundplay)
+endif()
+
+# 进程拉起与守护 arp_launcher：依赖 arp_core 的命令行约定。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher/CMakeLists.txt)
+    add_subdirectory(src/launcher)
+endif()
+
+# 独立顺控与 IEC 61850 保护定值区切换服务插件 arp_seqctrl（按需启用，缺省关闭）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/seqctrl/CMakeLists.txt)
+    add_subdirectory(src/seqctrl)
+endif()
+
+# ============================================================================
+# 三、界面业务库与组态分区（studio_core 排在各 *_studio 适配库之前）
+# ============================================================================
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/realtime/CMakeLists.txt)
+    add_subdirectory(src/realtime)
+endif()
+
+# 分离式前置机框架 arp_fep（含中心汇聚/前置桥接插件、下发工具及依赖 arp_realtime 的无库监视界面）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/fep/CMakeLists.txt)
+    add_subdirectory(src/fep)
+endif()
+
+# 历史数据查询 arp_history：读 hisstore 的历史数据和事件表，排在 hisstore 之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/history/CMakeLists.txt)
+    add_subdirectory(src/history)
+endif()
+
+# 曲线查询 arp_trend：链 arp_history、hisstore、arp_realtime，排在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/trend/CMakeLists.txt)
+    add_subdirectory(src/trend)
+endif()
+
+# studio 提供外框库 arp_studio_core，排在各组态分区之前使 TARGET arp_studio_core 可见；
+# 可执行文件 arp_studio 链各 *_studio 适配库由 CMake 在生成时解析。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/studio/CMakeLists.txt)
+    add_subdirectory(src/studio)
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/canvas/CMakeLists.txt)
@@ -168,57 +234,60 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/commcfg/CMakeLists.txt)
     add_subdirectory(src/commcfg)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbcfg/CMakeLists.txt)
-    add_subdirectory(src/dbcfg)
-endif()
-
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/report/CMakeLists.txt)
     add_subdirectory(src/report)
 endif()
 
-# studio 放在各页面模块之后，才能链上已经生成的目标，避免再添加一次同名库。
-# dbmaint 还没有 studio 要挂的 DbMaintPage，所以排在 studio 后面，只编库和演示。
-# realtime 的页会带六个页签。壳的自检还不允许，所以也排在 studio 后面，只编库和演示。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/studio/CMakeLists.txt)
-    add_subdirectory(src/studio)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbcfg/CMakeLists.txt)
+    add_subdirectory(src/dbcfg)
 endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbmaint/CMakeLists.txt)
     add_subdirectory(src/dbmaint)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/realtime/CMakeLists.txt)
-    add_subdirectory(src/realtime)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/import/CMakeLists.txt)
+    add_subdirectory(src/import)
 endif()
 
-# 运行主程序 arp_client 链 arp_canvas 与 arp_realtime，必须排在它们之后。
+# 场站 AGVC 自动闭环控制独立服务插件与组态分区（按需启用，缺省关闭）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/agvc/CMakeLists.txt)
+    add_subdirectory(src/agvc)
+endif()
+
+# ============================================================================
+# 四、顶层界面产品程序
+# ============================================================================
+
+# 系统维护 arp_maint：组态工具外框上只装「系统维护」分区，链 arp_studio_core 与 arp_dbmaint_studio。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/maint/CMakeLists.txt)
+    add_subdirectory(src/maint)
+endif()
+
+# 运行主程序 arp_client：链画布、实时数据、五防、报表、历史、曲线、报文监视与告警声音，排在全部业务库之后。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/client/CMakeLists.txt)
     add_subdirectory(src/client)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/front/CMakeLists.txt)
-    add_subdirectory(src/front)
-endif()
+# ============================================================================
+# 五、顶层自检与系统级自检（排在所有模块之后）
+# ============================================================================
 
-# 进程拉起与守护 arp_launcher：依赖 arp_core 的命令行约定，排在 core 之后即可。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher/CMakeLists.txt)
-    add_subdirectory(src/launcher)
-endif()
-
-# 配置装载库依赖 arp_db、arp_model、arp_acquire，放在它们之后。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/config/CMakeLists.txt)
-    add_subdirectory(src/config)
-endif()
-
-# 历史存储进程依赖 arp_config、arp_rtdb、arp_scada_run、arp_db，放在它们之后。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/hisstore/CMakeLists.txt)
-    add_subdirectory(src/hisstore)
-endif()
-
-# 系统级自检 arp_system_check：要用到前置、实时库、历史存储和 launcher，放在所有模块之后。
 if(ARP_BUILD_TESTS)
+    # 顶层自检程序：输出产品名和 C++11，并支持 --help、--version。ctest 名仍是 arp3000_cxx11。
+    add_executable(arp_cxx11_check src/main.cpp)
+    target_link_libraries(arp_cxx11_check PRIVATE arp_core Qt5::Core)
+    arp_target_defaults(arp_cxx11_check)
+    add_test(NAME arp3000_cxx11 COMMAND arp_cxx11_check)
+    set_tests_properties(arp3000_cxx11 PROPERTIES PASS_REGULAR_EXPRESSION "C\\+\\+11")
+
+    # 系统级自检 arp_system_check 与全流程真库自检 arp_mysql_flow_check。
     add_subdirectory(tests)
 endif()
+
+# ============================================================================
+# 六、打包（CPack）
+# ============================================================================
 
 # 打包：CPack 生成 Windows ZIP、Linux TGZ。内容就是安装布局（cmake/products.cmake 的 install 规则），
 # 顶层目录名是 arp3000-<版本>-<平台>。在构建目录里执行 cpack -C Release 生成。
@@ -237,55 +306,3 @@ set(CPACK_PACKAGE_FILE_NAME "arp3000-${PROJECT_VERSION}-${ARP_PLATFORM_TAG}")
 set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
 set(CPACK_STRIP_FILES OFF)
 include(CPack)
-
-# 第三方源码（Lua 等），供 arp_calc 使用。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/CMakeLists.txt)
-    add_subdirectory(third_party)
-endif()
-
-# 计算引擎 arp_calc（报表公式与计算量共用，内核是 third_party 的 Lua）。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/calc/CMakeLists.txt)
-    add_subdirectory(src/calc)
-endif()
-
-# 告警声音进程 arp_soundplay（L6 界面分道）：arp_client 经本地套接字发命令，声卡在运行时接。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/soundplay/CMakeLists.txt)
-    add_subdirectory(src/soundplay)
-endif()
-
-# 系统维护 arp_maint（L6 界面分道）：组态工具外框上只装「系统维护」分区，链 arp_dbmaint_studio，
-# 按目标名在生成时解析。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/maint/CMakeLists.txt)
-    add_subdirectory(src/maint)
-endif()
-
-# 五防 arp_wf（协议分道）：一体化规则校验用 arp_calc，独立五防装置链路用 arp_front_transport，排在它们之后。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/wf/CMakeLists.txt)
-    add_subdirectory(src/wf)
-endif()
-
-# 历史数据查询 arp_history（L6 界面分道）：读 hisstore 的历史数据和事件表，排在 hisstore 之后；
-# arp_client 按目标名在生成时解析。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/history/CMakeLists.txt)
-    add_subdirectory(src/history)
-endif()
-
-# 曲线查询 arp_trend（L6 界面分道）：链 arp_history（共用选点树）、hisstore、arp_realtime，排在 history 之后。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/trend/CMakeLists.txt)
-    add_subdirectory(src/trend)
-endif()
-
-# 分离式前置机框架 arp_fep（中心汇聚插件、前置无库桥接插件、显式下发工具、前置无库轻量监视界面）。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/fep/CMakeLists.txt)
-    add_subdirectory(src/fep)
-endif()
-
-# 场站 AGVC 自动闭环控制独立服务插件 arp_agvc（按需启用，缺省关闭）。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/agvc/CMakeLists.txt)
-    add_subdirectory(src/agvc)
-endif()
-
-# 独立顺控与 IEC 61850 保护定值区切换服务插件 arp_seqctrl（按需启用，缺省关闭）。
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/seqctrl/CMakeLists.txt)
-    add_subdirectory(src/seqctrl)
-endif()

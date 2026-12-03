@@ -106,18 +106,21 @@ endif()
 if(ARP_BUILD_TESTS)
     add_executable(arp_ui_palette_check tests/palette_check.cpp)
     target_link_libraries(arp_ui_palette_check PRIVATE arp_ui)
+    arp_target_defaults(arp_ui_palette_check)
     add_test(NAME ui_palette COMMAND arp_ui_palette_check)
     set_tests_properties(ui_palette PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # 登录共享通道：一个发布方、两个订阅方，验证登录、注销、发布方退出、重启重连。
     add_executable(arp_ui_session_check tests/session_check.cpp)
     target_link_libraries(arp_ui_session_check PRIVATE arp_ui)
+    arp_target_defaults(arp_ui_session_check)
     add_test(NAME ui_session COMMAND arp_ui_session_check)
     set_tests_properties(ui_session PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # Qt 自带对话框（选颜色、标准按钮）的中文译文：查找顺序、装上、卸下。
     add_executable(arp_ui_qt_translation_check tests/qt_translation_check.cpp)
     target_link_libraries(arp_ui_qt_translation_check PRIVATE arp_ui)
+    arp_target_defaults(arp_ui_qt_translation_check)
     add_test(NAME ui_qt_translation COMMAND arp_ui_qt_translation_check)
     set_tests_properties(ui_qt_translation PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 

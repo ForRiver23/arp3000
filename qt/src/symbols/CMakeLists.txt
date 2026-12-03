@@ -34,23 +34,14 @@ add_library(arp_symbols SHARED
 
 target_include_directories(arp_symbols PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(arp_symbols PUBLIC arp_ui arp_model Qt5::Core Qt5::Gui Qt5::Widgets)
-target_compile_options(arp_symbols PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-set_target_properties(arp_symbols PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_symbols EXTRA_WARNINGS -Wpedantic)
 arp_shared_export(arp_symbols ARP_SYMBOLS)
 
 # 自检：遍历全部种类与状态，断言图形非空、端子在包围盒内、合红分绿；带 --snap <目录> 时输出对照图。
 if(ARP_BUILD_TESTS)
     add_executable(arp_symbols_gallery_check tests/symbols_gallery_check.cpp)
     target_link_libraries(arp_symbols_gallery_check PRIVATE arp_symbols arp_canvas arp_realtime)
-    set_target_properties(arp_symbols_gallery_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_symbols_gallery_check)
     add_test(NAME symbols_gallery COMMAND arp_symbols_gallery_check)
     # 双网、动态元件要比较画没画出名称和读数：Windows 的 offscreen 平台没有字库，用 windows 平台。
     if(WIN32)

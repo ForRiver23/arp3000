@@ -53,52 +53,55 @@ target_link_libraries(arp_realtime PUBLIC Qt5::Widgets Qt5::Core arp_ui)
 # 点表目录经 arp_config 从配置库装入，越限记录经 arp_db 读。
 target_link_libraries(arp_realtime PRIVATE arp_rtdb arp_config arp_db)
 
-add_executable(arp_realtime_demo
-    demo/main.cpp
-)
-arp_target_defaults(arp_realtime_demo EXTRA_WARNINGS -Wpedantic)
-set_target_properties(arp_realtime_demo PROPERTIES
-    AUTOMOC ON
-)
-target_link_libraries(arp_realtime_demo PRIVATE arp_realtime)
+# 演示程序只在 ARP_BUILD_DEMOS 下编，不再与自检耦合。
+if(ARP_BUILD_DEMOS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_realtime_demo
+        demo/main.cpp
+    )
+    arp_target_defaults(arp_realtime_demo EXTRA_WARNINGS -Wpedantic)
+    set_target_properties(arp_realtime_demo PROPERTIES
+        AUTOMOC ON
+    )
+    target_link_libraries(arp_realtime_demo PRIVATE arp_realtime)
+endif()
 
-# --check 自己退出，不进入事件循环。
-# 自检要量文字宽高。MSVC 上的离屏平台没有字库，量出的尺寸不可信，所以 Windows 上改用本机平台。
-if(ARP_BUILD_TESTS)
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    # 界面与表格自检：自己退出，不进入事件循环。
+    # 自检要量文字宽高。MSVC 上的离屏平台没有字库，量出的尺寸不可信，所以 Windows 上改用本机平台。
+    add_executable(arp_realtime_check tests/self_check_main.cpp)
+    arp_target_defaults(arp_realtime_check EXTRA_WARNINGS -Wpedantic)
+    target_link_libraries(arp_realtime_check PRIVATE arp_realtime)
     if(WIN32)
         set(ARP_REALTIME_CHECK_PLATFORM windows)
     else()
         set(ARP_REALTIME_CHECK_PLATFORM offscreen)
     endif()
-    add_test(NAME realtime_check COMMAND arp_realtime_demo --check)
+    add_test(NAME realtime_check COMMAND arp_realtime_check)
     set_tests_properties(realtime_check PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=${ARP_REALTIME_CHECK_PLATFORM}")
-endif()
 
-# 数据源自检：内存实现 + 实时库实现。实时库一侧由子进程 rtdbmng 插件建段，本进程附着后写入、读回。
-add_executable(arp_realtime_live_check tests/live_data_source_check.cpp)
-arp_target_defaults(arp_realtime_live_check EXTRA_WARNINGS -Wpedantic)
-target_link_libraries(arp_realtime_live_check PRIVATE arp_realtime arp_rtdb arp_core_runtime Qt5::Core)
-add_dependencies(arp_realtime_live_check arp_service arp_mod_rtdbmng)
-
-if(ARP_BUILD_TESTS)
+    # 数据源自检：内存实现 + 实时库实现。实时库一侧由子进程 rtdbmng 插件建段，本进程附着后写入、读回。
+    add_executable(arp_realtime_live_check tests/live_data_source_check.cpp)
+    arp_target_defaults(arp_realtime_live_check EXTRA_WARNINGS -Wpedantic)
+    target_link_libraries(arp_realtime_live_check PRIVATE arp_realtime arp_rtdb arp_core_runtime Qt5::Core)
+    add_dependencies(arp_realtime_live_check arp_service arp_mod_rtdbmng)
     add_test(NAME realtime_live COMMAND arp_realtime_live_check $<TARGET_FILE:arp_mod_rtdbmng>)
     set_tests_properties(realtime_live PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-endif()
 
-# 窗口接真实数据路径：临时 SQLite 配置库（合成夹具）加 rtdbmng 插件宿主，核对窗口里的值和品质。
-if(ARP_BUILD_TESTS AND TARGET arp_db_sqlite)
-    get_filename_component(ARP_REALTIME_SCHEMA
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
-    add_executable(arp_realtime_window_live_check tests/window_live_check.cpp)
-    arp_target_defaults(arp_realtime_window_live_check EXTRA_WARNINGS -Wpedantic)
-    target_link_libraries(arp_realtime_window_live_check PRIVATE arp_realtime arp_rtdb arp_db arp_core_runtime Qt5::Widgets Qt5::Core)
-    add_dependencies(arp_realtime_window_live_check arp_service arp_mod_rtdbmng arp_db_sqlite)
-    add_test(NAME realtime_window_live
-        COMMAND arp_realtime_window_live_check
-            $<TARGET_FILE:arp_db_sqlite>
-            ${ARP_REALTIME_SCHEMA}
-            ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql
-            $<TARGET_FILE:arp_mod_rtdbmng>)
-    set_tests_properties(realtime_window_live PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # 窗口接真实数据路径：临时 SQLite 配置库（合成夹具）加 rtdbmng 插件宿主，核对窗口里的值和品质。
+    if(TARGET arp_db_sqlite)
+        get_filename_component(ARP_REALTIME_SCHEMA
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
+        add_executable(arp_realtime_window_live_check tests/window_live_check.cpp)
+        arp_target_defaults(arp_realtime_window_live_check EXTRA_WARNINGS -Wpedantic)
+        target_link_libraries(arp_realtime_window_live_check PRIVATE arp_realtime arp_rtdb arp_db arp_core_runtime Qt5::Widgets Qt5::Core)
+        add_dependencies(arp_realtime_window_live_check arp_service arp_mod_rtdbmng arp_db_sqlite)
+        add_test(NAME realtime_window_live
+            COMMAND arp_realtime_window_live_check
+                $<TARGET_FILE:arp_db_sqlite>
+                ${ARP_REALTIME_SCHEMA}
+                ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql
+                $<TARGET_FILE:arp_mod_rtdbmng>)
+        set_tests_properties(realtime_window_live PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()

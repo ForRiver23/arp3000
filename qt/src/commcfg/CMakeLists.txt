@@ -34,10 +34,12 @@ target_include_directories(arp_commcfg PUBLIC
 target_link_libraries(arp_commcfg
     PUBLIC arp_ui Qt5::Core Qt5::Widgets
 )
+arp_target_defaults(arp_commcfg)
 
 if(ARP_BUILD_DEMOS)
     add_executable(arp_commcfg_demo commcfg_standalone_main.cpp)
     target_link_libraries(arp_commcfg_demo PRIVATE arp_commcfg arp_core)
+    arp_target_defaults(arp_commcfg_demo)
 endif()
 
 # 组态工具的通讯组态分区，由 arp_studio 链接。单独配置本目录时没有 arp_studio_core，不建这个库。

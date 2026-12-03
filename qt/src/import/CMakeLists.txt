@@ -36,7 +36,7 @@ set(ARP_IMPORT_SOURCES
     resources/import_resources.qrc
 )
 
-add_library(arp_import ${ARP_IMPORT_SOURCES})
+add_library(arp_import STATIC ${ARP_IMPORT_SOURCES})
 add_library(arp::import ALIAS arp_import)
 
 target_include_directories(arp_import
@@ -56,13 +56,13 @@ endif()
 target_link_libraries(arp_import PUBLIC arp_dbmaint_archive)
 # 导入经在线修改统一入口记版本（arp/operate/online_modify.h），运行中的进程和主备节点据此知道配置改了。
 target_link_libraries(arp_import PUBLIC arp_operate_modify)
-
-target_compile_features(arp_import PUBLIC cxx_std_11)
+arp_target_defaults(arp_import)
 
 # 演示程序：只在 ARP_BUILD_DEMOS 下编。
 if(ARP_BUILD_DEMOS)
     add_executable(arp_import_demo demo/import_demo_main.cpp)
     target_link_libraries(arp_import_demo PRIVATE arp_import)
+    arp_target_defaults(arp_import_demo)
 endif()
 
 # 导入写库自检：经 arp_db_sqlite 在临时库上写入。驱动或 arp_db 不存在时不注册。
