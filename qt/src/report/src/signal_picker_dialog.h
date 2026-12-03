@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_SIGNAL_PICKER_DIALOG_H
 #define ARP_REPORT_SIGNAL_PICKER_DIALOG_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_constants.h"
 #include "arp/report/report_schema.h"
 
@@ -29,7 +30,7 @@ namespace report {
  * 往后依次取（signalsFrom）。
  * 下面按报表周期与信号类型联动列出 NS3000-S 统计码、起始偏移、合格率上下限（仅合格率/越限率启用）与小数位。
  */
-class SignalPickerDialog : public QDialog {
+class ARP_REPORT_EXPORT SignalPickerDialog : public QDialog {
     Q_OBJECT
 
 public:

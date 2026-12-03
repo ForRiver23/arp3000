@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_GRID_MODEL_H
 #define ARP_REPORT_REPORT_GRID_MODEL_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_document.h"
 
 #include <QAbstractTableModel>
@@ -17,7 +18,7 @@ namespace report {
  * 色调的淡底；设计时时间、信号、公式格各一种淡底色（kindColor），时间、信号格另带小图标。
  * 设计时查询时段格（ISQUERYSHOW 打开时运行写起止时间的那一格）空着时用浅色字写「查询时段」。
  */
-class ReportGridModel : public QAbstractTableModel {
+class ARP_REPORT_EXPORT ReportGridModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:

@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_IEC104_PORT_CHANNEL_H
 #define ARP_FRONT_IEC104_PORT_CHANNEL_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_channel.h"
 
 #include <QtCore/QSet>
@@ -26,7 +27,7 @@ class Iec104FrontDriver;
 // 归一化、标度化、短浮点、步位置（带不带时标）写遥测。累计量与位串没有实时库出口，暂不写。
 // 遥控按选择-执行（SBO）下发：选择为 S/E=1，激活（COT 6）；执行为 S/E=0；撤销为 S/E=0、COT 8。
 // 选择在 controlTimeoutMs 内有效，超时后执行被拒绝，选择清除。等待确认超过同样的时间判超时。
-class Iec104PortChannel : public PortChannel {
+class ARP_FRONT_IO_EXPORT Iec104PortChannel : public PortChannel {
     Q_OBJECT
 public:
     Iec104PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);

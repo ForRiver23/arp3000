@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_IEC104_FORWARD_CHANNEL_H
 #define ARP_FRONT_IEC104_FORWARD_CHANNEL_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_config.h"
 #include "arp/protocol/iec104_slave_session.h"
 #include "arp/rtdb/rtdb_mng.h"
@@ -60,7 +61,7 @@ class ControlAuditLog;
 // 正向隔离（ISOLATION=FORWARD）时本端是只发的发送方：不监听，作为客户端连 PARANETADDR:PARANETPORT
 // （隔离装置内侧映射地址），断开后按间隔重连；连上立即送一轮总召数据（激活确认、COT 20、激活终止），
 // 之后每 GIPERIOD 一轮，变化和 SOE 照常上送；不等 STARTDT 和确认，收到的字节丢弃。
-class Iec104ForwardChannel : public QObject {
+class ARP_FRONT_IO_EXPORT Iec104ForwardChannel : public QObject {
     Q_OBJECT
 public:
     Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbMng* db, QObject* parent = nullptr);

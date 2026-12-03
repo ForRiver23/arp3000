@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_DOCUMENT_H
 #define ARP_REPORT_REPORT_DOCUMENT_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_cell.h"
 #include "arp/report/report_schema.h"
 
@@ -50,7 +51,7 @@ struct CellSpan {
  * 一张报表：REPORTINFOU 一行加上它的单元格网格与版面工作簿（合并格、样式、列宽行高、统计口径）。
  * 网格大小对应 ROWDATA、COLDATA；完整版面（含超过 50 字符的公式和文本）随报表存进 REPORTFILEINFOU。
  */
-class ReportDocument {
+class ARP_REPORT_EXPORT ReportDocument {
 public:
     /* 网格上限。库里的 ROW1、COL 超出时不建出巨大的网格。 */
     static const int kMaxRows = 2000;

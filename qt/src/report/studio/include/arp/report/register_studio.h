@@ -1,6 +1,8 @@
 #ifndef ARP_REPORT_REGISTER_STUDIO_H
 #define ARP_REPORT_REGISTER_STUDIO_H
 
+#include "arp/report/studio_export.h"
+
 namespace arp {
 
 namespace studio {
@@ -15,7 +17,7 @@ namespace report {
  * 内置模板是 report:builtin:<REPORTTYPE>（没有接库时也能打开来看）。由 arp_studio 调用；运行程序
  * arp_client 不链这个库，运行态和编辑态分在两个程序里。
  */
-void registerStudio(arp::studio::StudioRegistry *registry);
+ARP_REPORT_STUDIO_EXPORT void registerStudio(arp::studio::StudioRegistry *registry);
 
 } // namespace report
 } // namespace arp

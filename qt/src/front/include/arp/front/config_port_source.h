@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_CONFIG_PORT_SOURCE_H
 #define ARP_FRONT_CONFIG_PORT_SOURCE_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_config_source.h"
 
 namespace arp {
@@ -18,7 +19,7 @@ namespace front {
 // IEC 104 的点号用 POINTID，控制点用 CLOSEPOINTID；Modbus 的点号用 SEQINNODE，控制通道用 CLOSESEQINNODE。
 // 调度转发通道按 CFGDIAODU、CFGDIAODUSIG 装配，见 dispatch_forward_config.h。
 // 设置 nodeAliaId > 0 时仅装载归属该通讯逻辑节点（NODEALIAID）的采集口、直连 61850 装置与调度转发通道。
-class ConfigPortSource : public PortConfigSource {
+class ARP_FRONT_IO_EXPORT ConfigPortSource : public PortConfigSource {
 public:
     // dbIniPath 是 arp_db 的配置文件（驱动、库名，不写口令；口令走环境变量）。
     explicit ConfigPortSource(const QString& dbIniPath, qint64 nodeAliaId = 0);

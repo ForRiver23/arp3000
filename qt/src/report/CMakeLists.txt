@@ -18,7 +18,8 @@ function(arp_report_use_cxx11 target_name)
 endfunction()
 
 # 报表编辑与运行库。外观用 arp_ui 的共享调色板，零 QSS。
-add_library(arp_report STATIC
+add_library(arp_report SHARED
+    include/arp/report/export.h
     src/paged_render.cpp
     src/paged_render.h
     src/report_archive.cpp
@@ -76,11 +77,12 @@ target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 target_link_libraries(arp_report PUBLIC arp_ui arp_db arp_operate_hmi arp_hisstore_query arp_calc
     Qt5::Core Qt5::Widgets Qt5::PrintSupport)
 arp_report_use_cxx11(arp_report)
+arp_shared_export(arp_report ARP_REPORT)
 
 # 组态工具的「报表组态」分区：导航树和编辑页（编辑态）。由 arp_studio 链接，运行程序 arp_client 不带它，
-# 运行态和编辑态分在两个程序里（同原报表工具的 run-view、run-edit）。arp_studio_core 在顶层排在 report
-# 之后，这里按目标名链接，生成时才解析。
-add_library(arp_report_studio STATIC
+# 运行态和编辑态分在两个程序里（同原报表工具的 run-view、run-edit）。
+add_library(arp_report_studio SHARED
+    studio/include/arp/report/studio_export.h
     studio/include/arp/report/register_studio.h
     studio/src/new_report_dialog.cpp
     studio/src/new_report_dialog.h
@@ -94,6 +96,7 @@ target_include_directories(arp_report_studio
 target_link_libraries(arp_report_studio PUBLIC arp_report arp_studio_core arp_ui arp_db
     Qt5::Core Qt5::Widgets)
 arp_report_use_cxx11(arp_report_studio)
+arp_shared_export(arp_report_studio ARP_REPORT_STUDIO)
 
 # 演示程序只在 ARP_BUILD_DEMOS 下编。
 if(ARP_BUILD_DEMOS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

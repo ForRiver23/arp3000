@@ -8,6 +8,7 @@
 #include <QtCore/QString>
 #include <QtCore/QVector>
 
+#include "arp/front/export.h"
 #include "arp/front/control_scheduler.h"
 #include "arp/front/port_config.h"
 #include "arp/protocol/modbus_types.h"
@@ -59,7 +60,7 @@ inline uint qHash(const PointAddrKey& key, uint seed = 0)
 
 // Modbus 连续地址块读计划：同从站、同功能码且严格连续的点合并为一次读请求；
 // 当装置配置了保留参数模型（YC/YX/YM）时，按模型拆分后的段生成 ModelYc/ModelYx/ModelYm 块。
-struct ModbusReadBlock {
+struct ARP_FRONT_IO_EXPORT ModbusReadBlock {
     enum SegmentMode {
         LegacyBlock = 0,
         ModelYc = 1,
@@ -96,7 +97,7 @@ struct ModbusReadBlock {
 };
 
 // Modbus 下行控制/遥调计划（支持单步直接写 FC05/FC06/FC16，以及 YKB/YTB 两步 FC03 读-改-写）。
-struct ModbusControlPlan {
+struct ARP_FRONT_IO_EXPORT ModbusControlPlan {
     enum Stage {
         StageNone = 0,
         StageWrite = 1,
@@ -141,7 +142,7 @@ const qint64 kModbusTimeSyncSignalId = -1;
 // 子类负责具体规约：建会话和驱动（buildSession），释放会话（destroySession），链路建立后的动作（onLinkUp）。
 // 通讯中断（会话超时或重试耗尽、所有侧断开、正向接收方太久收不到帧）时，本端口全部点的品质置 IV、值保持，
 // 一次中断只置一次；链路恢复后由总召唤、轮询写回有效值。界面的「通讯中断」显示靠这个品质。
-class PortChannel : public QObject {
+class ARP_FRONT_IO_EXPORT PortChannel : public QObject {
     Q_OBJECT
 public:
     PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);

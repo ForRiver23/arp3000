@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_FORMULA_SHEET_H
 #define ARP_REPORT_REPORT_FORMULA_SHEET_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_formula_engine.h"
 
 #include <QVector>
@@ -18,7 +19,7 @@ class ReportDocument;
  * 文本和数值单元格的内容能解析成数字就是数字，否则是空白；时间单元格是空白；
  * 表格以外的单元格是空白。直接引用空白得到缺数，区域里的空白被统计函数跳过。
  */
-class ReportFormulaSheet : public FormulaCellSource {
+class ARP_REPORT_EXPORT ReportFormulaSheet : public FormulaCellSource {
 public:
     explicit ReportFormulaSheet(ReportDocument *document);
 

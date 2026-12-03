@@ -50,7 +50,8 @@ target_compile_definitions(arp_front_transport
         QT_NO_CAST_TO_ASCII
 )
 
-add_library(arp_front_io STATIC
+add_library(arp_front_io SHARED
+    include/arp/front/export.h
     include/arp/front/session_driver.h
     include/arp/front/iec104_front_driver.h
     include/arp/front/modbus_tcp_front_driver.h
@@ -146,6 +147,7 @@ target_link_libraries(arp_front_io
 )
 
 arp_target_defaults(arp_front_io EXTRA_WARNINGS -Werror)
+arp_shared_export(arp_front_io ARP_FRONT_IO)
 
 target_compile_definitions(arp_front_io
     PRIVATE

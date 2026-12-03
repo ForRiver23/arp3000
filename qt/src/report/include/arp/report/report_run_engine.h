@@ -1,6 +1,8 @@
 #ifndef ARP_REPORT_REPORT_RUN_ENGINE_H
 #define ARP_REPORT_REPORT_RUN_ENGINE_H
 
+#include "arp/report/export.h"
+
 #include <QDate>
 #include <QString>
 #include <QtGlobal>
@@ -21,7 +23,7 @@ class ReportPeriod;
 struct ReportCell;
 
 /* 一次运行的取数诊断，便于在界面提示「关联了 N 个信号但所选时段内没有数据」等情况。 */
-struct RunDiagnostics {
+struct ARP_REPORT_EXPORT RunDiagnostics {
     int linkedSignalCells;
     int resolvedSignalCells;
     int valueCells;
@@ -49,7 +51,7 @@ struct RunDiagnostics {
  *  2. 旧版 VALUETYPE（cell.statType == 0）：按对齐的时间单元格偏移 + 附加偏移取时刻值/极值/均值/累计。
  * 晚于「现在」的时段不取数，显示为空；包含「现在」的时段只统计到现在。
  */
-class ReportRunEngine {
+class ARP_REPORT_EXPORT ReportRunEngine {
 public:
     ReportRunEngine(ReportDocument *document, arp::db::Database *db);
     ~ReportRunEngine();

@@ -1,6 +1,8 @@
 #ifndef ARP_REPORT_REPORT_PERIOD_H
 #define ARP_REPORT_REPORT_PERIOD_H
 
+#include "arp/report/export.h"
+
 #include <QDate>
 #include <QDateTime>
 #include <QString>
@@ -17,7 +19,7 @@ namespace report {
  *  - 年报（19）：默认 date 所在年 1 月 1 日 00:00 起整年，支持自定义起始月与跨度（1～12 月）；单位是月。
  * 本部署不跨夏令时（与 hisstore 一致），小时按 3600 秒累加。
  */
-class ReportPeriod {
+class ARP_REPORT_EXPORT ReportPeriod {
 public:
     ReportPeriod(int reportType, const QDate &date);
     ReportPeriod(int reportType, const QDateTime &baseStart, int span, int minutesOffset = 0);

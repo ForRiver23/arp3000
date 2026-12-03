@@ -6,6 +6,7 @@
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 
+#include "arp/front/export.h"
 #include "arp/front/port_status_tracker.h"
 
 namespace arp {
@@ -27,7 +28,7 @@ struct PortConfig;
 // 另推各端口的状态（proto_debug::PortStatus）：通断、断开起始时刻和前置启动以来的累计收发帧数。
 // 订阅方连上时先收到全部端口的；之后某个端口通断一变就推这个端口的，收发计数变了的每秒推一次
 // （见 PortStatusTracker）。收发帧数没有订阅方时也数，只数帧不拼记录。
-class FrontMonitor : public QObject {
+class ARP_FRONT_IO_EXPORT FrontMonitor : public QObject {
     Q_OBJECT
 public:
     explicit FrontMonitor(QObject* parent = nullptr);

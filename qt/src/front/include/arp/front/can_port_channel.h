@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_CAN_PORT_CHANNEL_H
 #define ARP_FRONT_CAN_PORT_CHANNEL_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_channel.h"
 
 #include <QtCore/QTimer>
@@ -21,7 +22,7 @@ class CanFrontDriver;
 //   - 遥测（RoleAnalog）：4 字节及以上按大端 IEEE 754 浮点，2 字节按大端有符号 16 位整数，1 字节按无符号 8 位；
 //   - 遥脉（RolePower）：4 字节及以上按大端无符号 32 位整数，2 字节按大端无符号 16 位，1 字节按无符号 8 位。
 // 遥控/设点（执行一步）按绑定的 CAN 标识下发数据帧并等同标识应答帧；选择、撤销直接回报成功。
-class CanPortChannel : public PortChannel {
+class ARP_FRONT_IO_EXPORT CanPortChannel : public PortChannel {
     Q_OBJECT
 public:
     CanPortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);

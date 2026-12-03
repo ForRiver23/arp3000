@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_IEC61850_PORT_CHANNEL_H
 #define ARP_FRONT_IEC61850_PORT_CHANNEL_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_channel.h"
 #include "arp/protocol/ber_codec.h"
 #include "arp/protocol/iec61850_session.h"
@@ -23,7 +24,7 @@ class Iec61850FrontDriver;
 // - 通过 QSaveFile 原子持久化每装置 BRCB EntryID 并在重连时断点续传；
 // - 支持 Direct($Oper) / SBOw($SBOw->$Oper/$Cancel) 控制与 LastApplError 否定确认；
 // - 双网全断时由基类 PortChannel 将全部点置 IV 无效。
-class Iec61850PortChannel : public PortChannel {
+class ARP_FRONT_IO_EXPORT Iec61850PortChannel : public PortChannel {
     Q_OBJECT
 public:
     Iec61850PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);

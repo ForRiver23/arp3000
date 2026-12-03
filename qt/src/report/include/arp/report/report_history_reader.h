@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_HISTORY_READER_H
 #define ARP_REPORT_REPORT_HISTORY_READER_H
 
+#include "arp/report/export.h"
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/registration_list.h"
@@ -33,7 +34,7 @@ class PrefetchBackend;
  * 读 HTDAYSTORE_DATA（CURVEVALUE 用 hisstore 的 CurveCodec 解码），查询用 HistoryQuery
  * 的阶梯保持语义，所以报表与画面、hisstore 的查询结果一致。本类只读，不写历史。
  */
-class ReportHistoryReader {
+class ARP_REPORT_EXPORT ReportHistoryReader {
 public:
     explicit ReportHistoryReader(arp::db::Database *db);
     ~ReportHistoryReader();

@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_MODBUS_TCP_PORT_CHANNEL_H
 #define ARP_FRONT_MODBUS_TCP_PORT_CHANNEL_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_channel.h"
 #include "arp/protocol/modbus_rtu_session.h"
 
@@ -21,7 +22,7 @@ class ModbusTcpFrontDriver;
 // 应答由 PortChannel::applyModbusRead 写库：遥信只在变了时入队；异常应答、格式不对的应答只置该点无效、
 // 接着轮询下一个点；应答超时与重发次数取 PortConfig.timeout（用户 2026-11-23「修modebus」）。
 // 遥控只有执行一步：写单线圈或写单寄存器。选择和撤销在 Modbus 上没有对应动作，直接回报成功。
-class ModbusTcpPortChannel : public PortChannel {
+class ARP_FRONT_IO_EXPORT ModbusTcpPortChannel : public PortChannel {
     Q_OBJECT
 public:
     ModbusTcpPortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);

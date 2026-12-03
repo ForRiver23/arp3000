@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_CELL_H
 #define ARP_REPORT_REPORT_CELL_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_constants.h"
 
 #include <QList>
@@ -14,7 +15,7 @@ namespace report {
  * 报表的一个单元格。信号绑定对应 CELLINFOU 一行，时间单元格对应 RPTTIMECELLU 一行，
  * 完整版面（长公式、长文本、样式、合并格）一并存在 REPORTFILEINFOU。运行结果只在内存里。
  */
-struct ReportCell {
+struct ARP_REPORT_EXPORT ReportCell {
     int row;              // CELLINFOU.ROW1 / RPTTIMECELLU.CELLROW，从 0 起
     int col;              // CELLINFOU.COL / RPTTIMECELLU.CELLCOL，从 0 起
     qint64 cellId;        // CELLINFOU.CELLID，0 表示还没写进库
@@ -152,52 +153,52 @@ struct ReportCell {
  * 按 Excel 的 ROUND 舍入：半数远离零。先按 15 位有效数字规整，
  * 所以 2.675 保留两位得 2.68。用于 Excel 公式 ROUND，不用于报表显示截断。
  */
-double roundReportNumber(double value, int digits);
+ARP_REPORT_EXPORT double roundReportNumber(double value, int digits);
 
 /*
  * 按 NS3000-S 原行为截断到 digits 位小数（向零截断）。先按 15 位有效数字消除
  * IEEE-754 二进制误差，避免 45.8 被截成 45.79，同时保证 45.96 截断 1 位得 45.9。
  */
-double truncateReportNumber(double value, int digits);
+ARP_REPORT_EXPORT double truncateReportNumber(double value, int digits);
 
 /* REPORTTYPE 在界面上的名称：日报、月报、年报，以及事件报表名称。 */
-QString reportTypeTitle(int reportType);
+ARP_REPORT_EXPORT QString reportTypeTitle(int reportType);
 
 /* 旧 VALUETYPE 在界面上的名称：时刻值、最大、最小、平均、累计、曲线点。 */
-QString valueTypeTitle(int valueType);
+ARP_REPORT_EXPORT QString valueTypeTitle(int valueType);
 
 /* NS3000-S 47 种 16 位统计码在界面上的名称。 */
-QString statTypeTitle(int statType);
+ARP_REPORT_EXPORT QString statTypeTitle(int statType);
 
 /* 给定周期（17/18/19）和信号类（遥测/遥脉），返回可选的 NS3000-S 统计码列表（按界面顺序）。 */
-QList<int> statTypesFor(int reportType, int sigType);
+ARP_REPORT_EXPORT QList<int> statTypesFor(int reportType, int sigType);
 
 /* 该统计码是否需要时段偏移（小时、15 分钟、日、月）；全周期极值/均值/合格率等返回 false。 */
-bool statTypeNeedsOffset(int statType);
+ARP_REPORT_EXPORT bool statTypeNeedsOffset(int statType);
 
 /* 该统计码是否按 15 分钟偏移编码（4361 遥测 15 分钟值、8456 电度 15 分钟表计数）。 */
-bool statTypeIs15Min(int statType);
+ARP_REPORT_EXPORT bool statTypeIs15Min(int statType);
 
 /* 该统计码是否按分钟偏移编码（4361 / 8456 / 8459）。 */
-bool statTypeUsesMinutesOffset(int statType);
+ARP_REPORT_EXPORT bool statTypeUsesMinutesOffset(int statType);
 
 /* 该统计码的输出结果是否为时刻/日期字符串而非数值。 */
-bool statTypeIsTimestamp(int statType);
+ARP_REPORT_EXPORT bool statTypeIsTimestamp(int statType);
 
 /* 该统计码是否使用 CELLINFOU.UP / LOW 限值（合格率、越上限率、越下限率）。 */
-bool statTypeUsesUpLow(int statType);
+ARP_REPORT_EXPORT bool statTypeUsesUpLow(int statType);
 
 /* 将 NS3000-S 统计码映射到最接近的旧 VALUETYPE（0～5），用于同步写 CELLINFOU.VALUETYPE。 */
-int legacyValueTypeFromStat(int statType);
+ARP_REPORT_EXPORT int legacyValueTypeFromStat(int statType);
 
 /* 将旧 VALUETYPE 映射到对应的 NS3000-S 统计码。 */
-int statTypeFromLegacy(int reportType, int sigType, int valueType, bool hasTimeSlot);
+ARP_REPORT_EXPORT int statTypeFromLegacy(int reportType, int sigType, int valueType, bool hasTimeSlot);
 
 /* 设计态信号单元格的显示名称：优先展示 NS3000-S 统计码名称，否则沿用旧 valueTypeTitle。 */
-QString signalCellLabel(const ReportCell &cell);
+ARP_REPORT_EXPORT QString signalCellLabel(const ReportCell &cell);
 
 /* 运行显示的数字格式：按 NS3000-S 规则截断到 XIAOSHUWEI 位（0～10），去掉 -0.00 的负号。 */
-QString formatReportNumber(double value, int decimals);
+ARP_REPORT_EXPORT QString formatReportNumber(double value, int decimals);
 
 } // namespace report
 } // namespace arp

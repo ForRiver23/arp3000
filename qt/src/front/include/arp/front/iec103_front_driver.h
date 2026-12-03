@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_IEC103_FRONT_DRIVER_H
 #define ARP_FRONT_IEC103_FRONT_DRIVER_H
 
+#include "arp/front/export.h"
 #include "arp/front/session_driver.h"
 
 #include <QtCore/QDateTime>
@@ -15,7 +16,7 @@ namespace front {
 
 // IEC 60870-5-103 主站驱动（串口）。字节交给会话解帧，每解出一帧发 frameReceived。
 // 复位链路、总召唤、一级数据召唤由通道按轮询节奏调用。
-class Iec103FrontDriver : public SessionDriver {
+class ARP_FRONT_IO_EXPORT Iec103FrontDriver : public SessionDriver {
     Q_OBJECT
 public:
     Iec103FrontDriver(protocol::Iec103Session* session, ByteTransport* transportA,

@@ -5,6 +5,7 @@
 #include <QtCore/QTimer>
 #include <QtCore/QVector>
 
+#include "arp/front/export.h"
 #include "arp/front/byte_transport.h"
 #include "arp/protocol/types.h"
 
@@ -24,7 +25,7 @@ namespace front {
 // 会话与传输都不归驱动所有，由调用方保证它们在驱动存活期间有效。所有调用都在主线程。
 //
 // 派生类按规约实现 feedSession，并可在 afterFeed 里取走应用层数据（APDU、Modbus 报文）。
-class SessionDriver : public QObject {
+class ARP_FRONT_IO_EXPORT SessionDriver : public QObject {
     Q_OBJECT
 public:
     static const int kDefaultTickMs = 20;

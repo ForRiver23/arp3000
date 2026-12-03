@@ -5,6 +5,7 @@
 #include <QtCore/QStringList>
 #include <QtCore/QVector>
 
+#include "arp/front/export.h"
 #include "arp/front/port_config.h"
 
 namespace arp {
@@ -15,7 +16,7 @@ struct WfTables;
 namespace front {
 
 // 端口配置的来源：内存实现、读 front.ini 的实现、经 arp_config 读库的实现。
-class PortConfigSource {
+class ARP_FRONT_IO_EXPORT PortConfigSource {
 public:
     virtual ~PortConfigSource() {}
 

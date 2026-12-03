@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_FEP_BUNDLE_H
 #define ARP_FRONT_FEP_BUNDLE_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_config.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/wf/wf_config.h"
@@ -220,7 +221,7 @@ struct FepCatalog {
 };
 
 // 前置完整离线/下发配置包（纯二进制认证加密格式 ARPFEP2\0）。
-struct FepBundle {
+struct ARP_FRONT_IO_EXPORT FepBundle {
     FepBundleMeta meta;
     rtdb::Capacity capacity;
     QVector<FepNodeEndpoint> nodes;
@@ -269,7 +270,7 @@ struct FepBundle {
 };
 
 // 前置机本地配置包原子存储：维护 active.arpfep 与 previous.arpfep，支持验签后原子替换与一键回滚。
-class FepBundleStore {
+class ARP_FRONT_IO_EXPORT FepBundleStore {
 public:
     explicit FepBundleStore(const QString& directory);
 

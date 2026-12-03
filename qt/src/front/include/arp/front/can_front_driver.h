@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_CAN_FRONT_DRIVER_H
 #define ARP_FRONT_CAN_FRONT_DRIVER_H
 
+#include "arp/front/export.h"
 #include "arp/front/session_driver.h"
 
 namespace arp {
@@ -12,7 +13,7 @@ struct CanFrame;
 namespace front {
 
 // CAN 会话驱动：把字节传输收到的字节喂给 CanSession，取出的 CAN 帧以信号发给端口通道。
-class CanFrontDriver : public SessionDriver {
+class ARP_FRONT_IO_EXPORT CanFrontDriver : public SessionDriver {
     Q_OBJECT
 public:
     CanFrontDriver(protocol::CanSession* session, ByteTransport* transportA,

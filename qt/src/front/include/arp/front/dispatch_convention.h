@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_DISPATCH_CONVENTION_H
 #define ARP_FRONT_DISPATCH_CONVENTION_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_config.h"
 
 #include <QtCore/QString>
@@ -45,28 +46,28 @@ struct HostNetParam {
 };
 
 // 解析 CFGHOST.NETPORTPARAM，提取合法的上位机 IP 白名单与可选监听端口。空串或格式非法返回 false。
-bool parseHostNetPortParam(const QString& text, HostNetParam* out);
+ARP_FRONT_IO_EXPORT bool parseHostNetPortParam(const QString& text, HostNetParam* out);
 
-AnalogForm dispatchAnalogFormOf(qint64 sigSubType);
+ARP_FRONT_IO_EXPORT AnalogForm dispatchAnalogFormOf(qint64 sigSubType);
 
 // 归一化的满度值：转发表 YCSCOPE 大于 0 时取它；否则取遥测属性名（RTANALOG.YCPROPERTYNAME）在
 // YCDDSCOPEMODEL 里同名行的 DDSCOPE（modelScope，没有同名行时传 0）；都没有返回 0。
-double dispatchFullScaleOf(qint64 ycScope, double modelScope);
+ARP_FRONT_IO_EXPORT double dispatchFullScaleOf(qint64 ycScope, double modelScope);
 
 // 标度化的系数：转发表 SCALE 不为 0 时取它，否则 1。上送值 = 工程值 × 系数。
-double dispatchScaleFactorOf(double scale);
+ARP_FRONT_IO_EXPORT double dispatchScaleFactorOf(double scale);
 
 // 转发值的编码。工程值取实时库断面（scada 处理后的值）：本前置总是从后台断面取数，
 // 转发表的 YCPTORCT、YCOFF 不再换算。overflow 为真表示超出范围、已截到边界（品质置 OV）；
 // 工程值不是有限数时调用方按无效上送。
 
 // 归一化：码值 = 工程值 / 满度值 × 满码值，四舍五入。满度值不大于 0 时按 1；fullCode 不大于 0 时按 32767。
-qint16 dispatchNormalizedOf(double value, double fullScale, bool* overflow,
+ARP_FRONT_IO_EXPORT qint16 dispatchNormalizedOf(double value, double fullScale, bool* overflow,
                             int fullCode = kDispatchFullCode);
 // 标度化：码值 = 工程值 × 系数，四舍五入。
-qint16 dispatchScaledOf(double value, double factor, bool* overflow);
+ARP_FRONT_IO_EXPORT qint16 dispatchScaledOf(double value, double factor, bool* overflow);
 // 短浮点：超出 float 范围的截到 float 的最大值。
-float dispatchShortFloatOf(double value, bool* overflow);
+ARP_FRONT_IO_EXPORT float dispatchShortFloatOf(double value, bool* overflow);
 
 // IEC 104 品质位，与实时库 STATUS 的低字节一致（scada 的 quality.h）。
 const quint8 kForwardQualityOverflow = 0x01;
@@ -77,7 +78,7 @@ const quint8 kForwardQualityInvalid = 0x80;
 
 // 断面品质（STATUS）到上送品质：IV、NT、SB、BL、OV 原样转出，其余位不上送。
 // keepSubstituted 为假时去掉 SB：人工置数的点按正常值上送（调度通道的 SBFLAG=0）。
-quint8 dispatchQualityOf(qint64 status, bool keepSubstituted);
+ARP_FRONT_IO_EXPORT quint8 dispatchQualityOf(qint64 status, bool keepSubstituted);
 
 }  // namespace front
 }  // namespace arp

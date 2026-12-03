@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_CONTROL_SCHEDULER_H
 #define ARP_FRONT_CONTROL_SCHEDULER_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_config.h"
 #include "arp/rtdb/rtdb_mng.h"
 
@@ -71,7 +72,7 @@ struct AutoAckNotice {
 //   - 人工让权窗口：同目标最近 manualHoldMs 内被人工操作过，自动遥调直接回 AutoHeldByManual；
 //   - 轮询公平：连续发满 ctrlBurst 条或距上次轮询超 pollGuardMs 时让出 1 轮遥测/遥信轮询；
 //   - RMW 寄存器区间锁：保护 Modbus YKB/YTB 读-改-写事务，防止同寄存器并发覆盖。
-class ControlScheduler {
+class ARP_FRONT_IO_EXPORT ControlScheduler {
 public:
     explicit ControlScheduler(const ControlSchedulerConfig& config = ControlSchedulerConfig());
 

@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_IEC104_FRONT_DRIVER_H
 #define ARP_FRONT_IEC104_FRONT_DRIVER_H
 
+#include "arp/front/export.h"
 #include "arp/front/session_driver.h"
 
 #include <QtCore/QDateTime>
@@ -16,7 +17,7 @@ namespace front {
 
 // IEC 60870-5-104 主站驱动。传输打开后自动发 STARTDT；收到的 APDU 逐个以 apduReceived 发出。
 // 动作函数编码后写到传输；编码失败时报告会话错误并返回 false。
-class Iec104FrontDriver : public SessionDriver {
+class ARP_FRONT_IO_EXPORT Iec104FrontDriver : public SessionDriver {
     Q_OBJECT
 public:
     Iec104FrontDriver(protocol::Iec104Session* session, ByteTransport* transportA,

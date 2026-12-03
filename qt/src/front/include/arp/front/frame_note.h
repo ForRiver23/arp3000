@@ -5,6 +5,7 @@
 #include <QtCore/QString>
 #include <QtCore/QVector>
 
+#include "arp/front/export.h"
 #include "arp/front/port_config.h"
 #include "arp/proto_debug/monitor_types.h"
 
@@ -24,12 +25,12 @@ struct FrameNote {
 
 // 把传输一次交来的字节按规约切成帧：IEC 104、Modbus TCP、IEC 103 按帧头和长度切；
 // Modbus RTU 没有长度字段，整段算一帧。切不开的尾部单独成一段，不丢字节。
-QVector<QByteArray> splitFrames(PortKind kind, const QByteArray& bytes);
+ARP_FRONT_IO_EXPORT QVector<QByteArray> splitFrames(PortKind kind, const QByteArray& bytes);
 // splitFrames 切出的段数，不拷贝字节：没有订阅方时照样累计收发帧数用。
-int countFrames(PortKind kind, const QByteArray& bytes);
+ARP_FRONT_IO_EXPORT int countFrames(PortKind kind, const QByteArray& bytes);
 
 // sent 为真表示本端（主站）发出，Modbus 用它区分请求和应答。
-FrameNote describeFrame(PortKind kind, const QByteArray& frame, bool sent);
+ARP_FRONT_IO_EXPORT FrameNote describeFrame(PortKind kind, const QByteArray& frame, bool sent);
 
 }  // namespace front
 }  // namespace arp

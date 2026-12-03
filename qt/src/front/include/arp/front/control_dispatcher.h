@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_CONTROL_DISPATCHER_H
 #define ARP_FRONT_CONTROL_DISPATCHER_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_config.h"
 #include "arp/rtdb/rtdb_mng.h"
 
@@ -21,7 +22,7 @@ class PortChannel;
 //     按 (targetKind, id) 派发至绑定端口通道的 ControlScheduler；
 //   - Lane A（布局 18 自动遥调邮箱，每 20ms 看门铃 autoSetpointSeq 无锁泵送）：仅在门铃推进时扫描
 //     本前置可自动调目标的缓存槽号，投递给目标端口通道的 Lane A 覆写通道，回执只写邮箱响应半区。
-class ControlDispatcher : public QObject {
+class ARP_FRONT_IO_EXPORT ControlDispatcher : public QObject {
     Q_OBJECT
 public:
     static const int kDefaultPollMs = 50;

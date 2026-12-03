@@ -64,6 +64,7 @@ set(ARP_SHARED_LIB_TARGETS
     arp_hisstore_query
     arp_protocol
     arp_front_transport
+    arp_front_io
     arp_proto_debug
     arp_wf
     arp_launcher_engine
@@ -73,8 +74,10 @@ set(ARP_SHARED_LIB_TARGETS
     arp_symbols
     arp_realtime
     arp_canvas
+    arp_report
     arp_studio_core
     arp_canvas_studio
+    arp_report_studio
     arp_commcfg_studio
     arp_agvc_studio
     arp_dbmaint_studio)

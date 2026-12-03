@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_IEC103_PORT_CHANNEL_H
 #define ARP_FRONT_IEC103_PORT_CHANNEL_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_channel.h"
 
 #include <QtCore/QTimer>
@@ -24,7 +25,7 @@ class Iec103FrontDriver;
 // 总召唤周期取端口的 GIPERIOD（与 IEC 104 同一套键，库里端口保留信息或本机 front.ini），缺省 15 分钟，0 不再周期召唤；
 // 显式配置了 CSPERIOD > 0 时按周期下发 ASDU 6 对时。
 // 遥控支持单点/双点一般命令（ASDU 20），按 FUN/INF 下发并等待子站 COT 20（肯定）或 COT 21（否定）回执。
-class Iec103PortChannel : public PortChannel {
+class ARP_FRONT_IO_EXPORT Iec103PortChannel : public PortChannel {
     Q_OBJECT
 public:
     Iec103PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);

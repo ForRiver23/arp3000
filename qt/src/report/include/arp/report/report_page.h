@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_PAGE_H
 #define ARP_REPORT_REPORT_PAGE_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_document.h"
 #include "arp/report/report_grid_model.h"
 #include "arp/report/report_period.h"
@@ -68,7 +69,7 @@ namespace report {
  * 调用同样的方法。isModified、modifiedChanged、pageTitle、titleChanged、undoStack 与
  * docs/ui/studio-frame.md 第 3 节 ConfigPage 的同名接口一致，挂进组态工具时直接转接。
  */
-class ReportPage : public QWidget {
+class ARP_REPORT_EXPORT ReportPage : public QWidget {
     Q_OBJECT
 
 public:
@@ -378,7 +379,7 @@ private:
     QToolButton *m_alignRightButton;
 };
 
-ReportPage *createReportPage(ReportPage::Role role, QWidget *parent, arp::db::Database *db);
+ARP_REPORT_EXPORT ReportPage *createReportPage(ReportPage::Role role, QWidget *parent, arp::db::Database *db);
 
 } // namespace report
 } // namespace arp

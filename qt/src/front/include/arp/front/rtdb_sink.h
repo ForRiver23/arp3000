@@ -8,6 +8,7 @@
 #include <deque>
 #include <vector>
 
+#include "arp/front/export.h"
 #include "arp/protocol/types.h"
 #include "arp/rtdb/capacity_warning.h"
 #include "arp/rtdb/rtdb_mng.h"
@@ -19,7 +20,7 @@ namespace front {
 // SOE 压 SOE 队列，队列满时暂存有界重试缓冲并在后续写入或周期心跳中补刷，避免保护突发 SOE 丢失。
 // 品质对应 STATUS 列，0 表示有效；时间对应 CURRENTTIMETAG，按 Unix 纪元毫秒。
 // 因容量被拒（点数到上限、队列满）时写错误日志，说明是实时库容量不够、上限多大（同一种问题每分钟最多一条）。
-class RtdbSink {
+class ARP_FRONT_IO_EXPORT RtdbSink {
 public:
     explicit RtdbSink(rtdb::RtdbMng* db);
 

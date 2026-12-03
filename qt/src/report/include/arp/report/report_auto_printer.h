@@ -1,6 +1,8 @@
 #ifndef ARP_REPORT_REPORT_AUTO_PRINTER_H
 #define ARP_REPORT_REPORT_AUTO_PRINTER_H
 
+#include "arp/report/export.h"
+
 #include <QDateTime>
 #include <QObject>
 #include <QSet>
@@ -31,7 +33,7 @@ namespace report {
  * 不重打：同一进程里打过的不再打；重启后看报表存档，本周期已有打印时刻之后的存档就算打过。
  * 打印失败不记为打过，下次检查（缺省每分钟）再试。
  */
-class ReportAutoPrinter : public QObject {
+class ARP_REPORT_EXPORT ReportAutoPrinter : public QObject {
     Q_OBJECT
 
 public:

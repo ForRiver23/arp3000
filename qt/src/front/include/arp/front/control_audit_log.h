@@ -1,6 +1,8 @@
 #ifndef ARP_FRONT_CONTROL_AUDIT_LOG_H
 #define ARP_FRONT_CONTROL_AUDIT_LOG_H
 
+#include "arp/front/export.h"
+
 #include <QtCore/QByteArray>
 #include <QtCore/QMutex>
 #include <QtCore/QString>
@@ -61,17 +63,17 @@ struct ControlAuditRecord {
 };
 
 // 规范化对端地址：IPv4 映射的 IPv6（::ffff:a.b.c.d）还原为纯 IPv4，拼成 ip:port。
-QString formatPeerEndpoint(const QHostAddress& address, quint16 port);
+ARP_FRONT_IO_EXPORT QString formatPeerEndpoint(const QHostAddress& address, quint16 port);
 // 大写空格分隔十六进制报文字符串（如 "68 0E 00 00"）。
-QString formatAuditHex(const QByteArray& bytes);
+ARP_FRONT_IO_EXPORT QString formatAuditHex(const QByteArray& bytes);
 // 从大写/小写十六进制文本解析原始字节。
-QByteArray parseAuditHex(const QString& hexText);
+ARP_FRONT_IO_EXPORT QByteArray parseAuditHex(const QString& hexText);
 
 // 控制类原始报文不可变落盘审计器：
 //   - 按日分文件：<dir>/control_audit_YYYYMMDD.jsonl（UTF-8 无 BOM，LF 换行）；
 //   - 单文件超 10 MB 自动顺延编号轮换（control_audit_YYYYMMDD.1.jsonl ...）；
 //   - 目录为空时停用，不写磁盘（供默认无目录单测静默运行）。
-class ControlAuditLog {
+class ARP_FRONT_IO_EXPORT ControlAuditLog {
 public:
     static const qint64 kDefaultMaxFileBytes = 10 * 1024 * 1024;
 

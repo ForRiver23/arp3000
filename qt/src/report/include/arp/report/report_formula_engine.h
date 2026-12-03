@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_FORMULA_ENGINE_H
 #define ARP_REPORT_REPORT_FORMULA_ENGINE_H
 
+#include "arp/report/export.h"
 #include "arp/calc/value.h"
 
 #include <QHash>
@@ -25,7 +26,7 @@ namespace report {
 typedef calc::Value FormulaValue;
 
 /* 公式取单元格值的来源。行列从 0 起。 */
-class FormulaCellSource {
+class ARP_REPORT_EXPORT FormulaCellSource {
 public:
     virtual ~FormulaCellSource();
     /* 单元格的值：数、缺数、错误，或空白（空单元格、非数字文字）。 */
@@ -39,7 +40,7 @@ public:
  * 所以引用其他公式单元格时的递归发生在取值一侧（ReportFormulaSheet 负责缓存和循环引用检测），
  * Lua 执行不会嵌套。
  */
-class ReportFormulaEngine {
+class ARP_REPORT_EXPORT ReportFormulaEngine {
 public:
     explicit ReportFormulaEngine(FormulaCellSource *cells);
     ~ReportFormulaEngine();

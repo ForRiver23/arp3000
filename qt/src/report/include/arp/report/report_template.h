@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_TEMPLATE_H
 #define ARP_REPORT_REPORT_TEMPLATE_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_document.h"
 
 #include <QList>
@@ -33,7 +34,7 @@ struct ReportTemplateSummary {
  *    RPTTIMECELLU。REPORTMODEL 里原有的行（旧系统只存了缺省参数）没有版面，用同周期的内置版面。
  * 模板文档的 meta().REPORTID 总是 0（编号另给），免得被当成报表存进 REPORTINFOU。
  */
-class ReportTemplateStore {
+class ARP_REPORT_EXPORT ReportTemplateStore {
 public:
     explicit ReportTemplateStore(arp::db::Database *db);
 

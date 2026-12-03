@@ -6,6 +6,7 @@
 #include <QtCore/QSet>
 #include <QtCore/QVector>
 
+#include "arp/front/export.h"
 #include "arp/proto_debug/monitor_types.h"
 
 namespace arp {
@@ -19,7 +20,7 @@ namespace front {
 // 断开起始：端口接进来时还没通，从接进来的时刻算；通了以后再断，从断的时刻算。
 // 累计收发帧数：从端口接进来（前置启动）起累计，按报文监视的切帧数（一帧一条报文记录），
 // 不管有没有订阅方都数。
-class PortStatusTracker
+class ARP_FRONT_IO_EXPORT PortStatusTracker
 {
 public:
     PortStatusTracker();

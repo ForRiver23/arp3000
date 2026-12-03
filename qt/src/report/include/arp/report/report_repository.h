@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_REPOSITORY_H
 #define ARP_REPORT_REPORT_REPOSITORY_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_schema.h"
 
 #include <QDateTime>
@@ -47,7 +48,7 @@ struct ReportSiteGroup {
  * 次序都列出来（没有报表的也列，好在下面新建）；SITEID 对不上的报表归到「未指定厂站」（编号 0）；
  * 没有厂站时只有一组「报表」。
  */
-QList<ReportSiteGroup> groupReportsBySite(const QList<ReportSite> &sites,
+ARP_REPORT_EXPORT QList<ReportSiteGroup> groupReportsBySite(const QList<ReportSite> &sites,
                                           const QList<ReportSummary> &reports);
 
 /*
@@ -61,7 +62,7 @@ QList<ReportSiteGroup> groupReportsBySite(const QList<ReportSite> &sites,
  * 编号：U 表导出均无主键约束。新报表 REPORTID 取 REPORTINFOU、REPORTINFO 的最大值加一；
  * 新单元格 CELLID、新时间单元格 TIMECELLID 取各自表最大值加一，全表唯一。
  */
-class ReportRepository {
+class ARP_REPORT_EXPORT ReportRepository {
 public:
     explicit ReportRepository(arp::db::Database *db);
 

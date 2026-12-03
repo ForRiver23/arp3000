@@ -1,6 +1,8 @@
 #ifndef ARP_REPORT_REPORT_EXPORTER_H
 #define ARP_REPORT_REPORT_EXPORTER_H
 
+#include "arp/report/export.h"
+
 #include <QByteArray>
 #include <QString>
 
@@ -18,7 +20,7 @@ class ReportDocument;
  *  - PDF：同一份 HTML 经 QTextDocument 画到 QPdfWriter（Qt Gui），A4 纵向。
  * 打印：Qt 的打印模块（PrintSupport）不在本项目允许的模块里，所以打印用导出的 PDF。
  */
-class ReportExporter {
+class ARP_REPORT_EXPORT ReportExporter {
 public:
     static QByteArray toCsv(const ReportDocument &document, bool runValues);
     static QString toHtml(const ReportDocument &document, bool runValues, const QString &title);

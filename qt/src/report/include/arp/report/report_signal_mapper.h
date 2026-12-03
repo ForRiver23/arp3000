@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_SIGNAL_MAPPER_H
 #define ARP_REPORT_REPORT_SIGNAL_MAPPER_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_schema.h"
 
 #include <QList>
@@ -21,7 +22,7 @@ class ReportDocument;
  *  - fillTimeAxis：设置时间轴单元格，支持自定义起始偏移和日报 15 分钟编码（offset + 100）。
  *  - clearBindings：批量清除选区内的信号绑定、时间格、文字与公式。
  */
-class ReportSignalMapper {
+class ARP_REPORT_EXPORT ReportSignalMapper {
 public:
     static int applyBindings(ReportDocument *document, const QRect &area,
                              const QList<HTDAYSTORE> &registrations, int valueType);

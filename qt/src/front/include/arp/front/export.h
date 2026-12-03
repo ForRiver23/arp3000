@@ -11,4 +11,12 @@
 #  define ARP_FRONT_TRANSPORT_EXPORT
 #endif
 
+#if defined(ARP_FRONT_IO_BUILD)
+#  define ARP_FRONT_IO_EXPORT Q_DECL_EXPORT
+#elif defined(ARP_FRONT_IO_SHARED)
+#  define ARP_FRONT_IO_EXPORT Q_DECL_IMPORT
+#else
+#  define ARP_FRONT_IO_EXPORT
+#endif
+
 #endif  // ARP_FRONT_EXPORT_H

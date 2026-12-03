@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_MODBUS_TCP_FRONT_DRIVER_H
 #define ARP_FRONT_MODBUS_TCP_FRONT_DRIVER_H
 
+#include "arp/front/export.h"
 #include "arp/front/session_driver.h"
 
 namespace arp {
@@ -13,7 +14,7 @@ struct ModbusMessage;
 namespace front {
 
 // Modbus TCP 主站驱动。sendRequest 编码并写出一条请求；响应以 messageReceived 发出。
-class ModbusTcpFrontDriver : public SessionDriver {
+class ARP_FRONT_IO_EXPORT ModbusTcpFrontDriver : public SessionDriver {
     Q_OBJECT
 public:
     ModbusTcpFrontDriver(protocol::ModbusTcpSession* session, ByteTransport* transportA,

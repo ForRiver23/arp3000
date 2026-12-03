@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_ARCHIVE_H
 #define ARP_REPORT_REPORT_ARCHIVE_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_schema.h"
 
 #include <QList>
@@ -22,7 +23,7 @@ class ReportPeriod;
  * 报表运行结果存档，写 WEBREPORT（见 report_schema.h 里对各列用法的说明）。
  * 经 arp::db::Database，全部用绑定参数；日期占位符在 oracle、dameng 下是 TO_DATE。
  */
-class ReportArchive {
+class ARP_REPORT_EXPORT ReportArchive {
 public:
     explicit ReportArchive(arp::db::Database *db);
 

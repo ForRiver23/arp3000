@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_MODBUS_RTU_PORT_CHANNEL_H
 #define ARP_FRONT_MODBUS_RTU_PORT_CHANNEL_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_channel.h"
 #include "arp/protocol/modbus_types.h"
 
@@ -23,7 +24,7 @@ class ModbusRtuFrontDriver;
 // 遥控只有执行一步：写单线圈或写单寄存器。选择和撤销在 Modbus 上没有对应动作，直接回报成功。
 // 写命令到达时若有轮询请求在等应答，先排队，不打断这次应答；应答收完、线路静默满 3.5 个字符后先发写命令，
 // 轮询让路。轮询请求同样等静默满了才发。
-class ModbusRtuPortChannel : public PortChannel {
+class ARP_FRONT_IO_EXPORT ModbusRtuPortChannel : public PortChannel {
     Q_OBJECT
 public:
     ModbusRtuPortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);

@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_SOURCE_PANEL_H
 #define ARP_REPORT_REPORT_SOURCE_PANEL_H
 
+#include "arp/report/export.h"
 #include "arp/report/report_schema.h"
 
 #include <QList>
@@ -45,12 +46,12 @@ struct ReportDropPayload {
     int decimals = 2;
 };
 
-QMimeData *encodeDropPayload(const ReportDropPayload &payload);
-bool decodeDropPayload(const QMimeData *mime, ReportDropPayload *payload);
+ARP_REPORT_EXPORT QMimeData *encodeDropPayload(const ReportDropPayload &payload);
+ARP_REPORT_EXPORT bool decodeDropPayload(const QMimeData *mime, ReportDropPayload *payload);
 /* 时间项的名字（「日报整点 00:00～23:00」）、时段个数、对应的报表周期（查询时段为 0）。 */
-QString sourceTimeTitle(int timeKind);
-int sourceTimeSlots(int timeKind);
-int sourceTimeReportType(int timeKind);
+ARP_REPORT_EXPORT QString sourceTimeTitle(int timeKind);
+ARP_REPORT_EXPORT int sourceTimeSlots(int timeKind);
+ARP_REPORT_EXPORT int sourceTimeReportType(int timeKind);
 
 /*
  * 报表组态的数据源面板（docs/ui/rpt-window.md 第 4 节，用户 2026-11-30「报表组态改为列拖动关联时间与
@@ -59,7 +60,7 @@ int sourceTimeReportType(int timeKind);
  * 它下面的全部信号。底部是拖入时的统计类别（缺省按周期和遥测、遥脉自动）与小数位。
  * 拖到报表编辑页网格的列头或该列任意格上（ReportPage::dropPayload）。
  */
-class ReportSourcePanel : public QWidget {
+class ARP_REPORT_EXPORT ReportSourcePanel : public QWidget {
     Q_OBJECT
 
 public:

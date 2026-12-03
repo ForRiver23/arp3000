@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_DISPATCH_FORWARD_CONFIG_H
 #define ARP_FRONT_DISPATCH_FORWARD_CONFIG_H
 
+#include "arp/front/export.h"
 #include "arp/front/port_config.h"
 
 #include <QtCore/QSet>
@@ -28,7 +29,7 @@ namespace front {
 //     VALIDFLAG 为 0 的不转发；信息体地址取 DDSEQID；遥测死区取 YCRANGE。
 // dispatchPortIds 收集对上转发通道占用的 CFGCOMMPORT.PORTID：这些端口不再按采集端口启动。
 // 装配中发现的问题（点找不到、类型不明、序号重复、归一化没有满度值）写日志，不中断装载。
-QVector<PortConfig> dispatchForwardsOf(const config::ConfigSnapshot& snapshot, int controlTimeoutMs,
+ARP_FRONT_IO_EXPORT QVector<PortConfig> dispatchForwardsOf(const config::ConfigSnapshot& snapshot, int controlTimeoutMs,
                                        QSet<qint64>* dispatchPortIds);
 
 }  // namespace front
