@@ -73,7 +73,7 @@ arp3000/
 | | `ui` `symbols` | 公共样式（零 QSS，主接线图黑底、窗口浅色纸面）、图标、「关于」，矢量图元库 |
 | | `canvas` `realtime` `report` `history` `trend` | 接线画布与画面读取、实时数据与对点、报表、历史数据查询、曲线查询 |
 | | `soundplay` | 告警声音进程 `arp_soundplay` |
-| 维护工具 | `studio` `maint` `dbcfg` `dbmaint` `import` | 组态工具外框、系统维护、数据库组态、数据库维护与备份、外部工程导入 |
+| 维护工具 | `studio` `maint` `dbmaint` `commcfg` | 组态工具外框、系统维护、数据库维护与备份、通讯组态分区 |
 
 ## 构建与测试
 

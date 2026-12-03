@@ -1,15 +1,12 @@
 # 通讯组态（commcfg）
 
-本目录放组态工具 `arp_studio` 的「通讯组态」分区（库 `arp_commcfg_studio`，`studio/`），以及早期的独立通讯组态页
-（库 `arp_commcfg`，演示用的合成数据，只在 `ARP_BUILD_DEMOS` 下编演示程序）。命名空间 `arp::commcfg`。
+本目录放组态工具 `arp_studio` 的「通讯组态」分区（库 `arp_commcfg_studio`，`studio/`）。命名空间 `arp::commcfg`。
 
 ## 目标
 
 | 目标 | 类别 | 说明 |
 | --- | --- | --- |
 | `arp_commcfg_studio` | 库 | 组态工具的通讯组态分区：导航树、通讯节点页、通讯口页、主机转发页、调度转发页（转发表可从「信号」拖入）。链 `arp_studio_core`。 |
-| `arp_commcfg` | 库 | 早期的独立通讯组态页（节点面板、端口表、装置表），数据是合成的。 |
-| `arp_commcfg_demo` | 演示 | 独立页的演示程序，只在 `ARP_BUILD_DEMOS` 下编。 |
 | `arp_commcfg_tree_check` | 自检 | ctest `commcfg_tree`：临时 SQLite 库上新建板卡生成缺省端口、增删端口、挂装置（单台与批量，批量一次撤销，监控口与不存在的端口拒绝）、挂调度通道、RESINFO 往返且保留未知内容、超长拒绝、全部撤销，每步从库里重读核对写回列。转发表批量加信号在 `arp_studio --check`（`appendForwardSignals`）。 |
 
 ## 对应的表

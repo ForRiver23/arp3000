@@ -1,7 +1,0 @@
-<!DOCTYPE RCC>
-<RCC version="1.0">
-    <qresource prefix="/import">
-        <file alias="samples/demo_points.csv">../samples/demo_points.csv</file>
-        <file alias="samples/demo.icd">../samples/demo.icd</file>
-    </qresource>
-</RCC>

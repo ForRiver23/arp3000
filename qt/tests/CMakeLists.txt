@@ -52,12 +52,13 @@ if(ARP_BUILD_TESTS)
         )
         target_include_directories(arp_mysql_flow_check PRIVATE
             ${ARP_SYSTEM_ROOT}/src/scada/src
+            ${ARP_SYSTEM_ROOT}/src/studio/src
         )
         target_link_libraries(arp_mysql_flow_check PRIVATE
             arp_studio_core
             arp_canvas_studio
             arp_canvas
-            arp_import
+            arp_dbmaint_archive
             arp_scada_run
             arp_hisstore_query
             arp_report

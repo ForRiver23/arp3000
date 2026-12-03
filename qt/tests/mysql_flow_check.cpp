@@ -12,7 +12,7 @@
  * 五条流程：
  *   1. 组态保存（StudioStore 增/改/重读/批量回滚 + OnlineModifyLog + ConfigLoader）；
  *   2. 画面保存（PictureRepository 新建/保存 QTCONTENT 与 SYMBOLGRPPOLICYINFO/读回/改名）；
- *   3. 数据导入（ImportSession 导入点表 CSV 与 61850 ICD，校验 ICDFILE BLOB 与版本记录）；
+ *   3. 数据导入（dbmaint_archive 单表 CSV 导入五张点表 + studio importUnitModel 导入 61850 ICD，校验 ICDFILE BLOB 与版本记录）；
  *   4. SCADA 事件入库（ScadaEventStore 写入 HTCOSLOG/HTSOELOG/HTBREAKLIMITLOG/HTOPERATIONLOG、
  *      变位确认与 HTLOCALID 推进，核对 DATETIME 与 DECIMAL(38,10) 读回）；
  *   5. 报表（RelationalBackend 写/读/流式读 HTDAYSTORE_DATA、ReportRepository 保存/更新、
@@ -25,6 +25,7 @@
 #include "arp/config/config_loader.h"
 #include "arp/db/database.h"
 #include "arp/db/sql_dialect.h"
+#include "arp/dbmaint/package_service.h"
 #include "arp/hisstore/curve_codec.h"
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/relational_backend.h"
@@ -41,11 +42,8 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
 #include "arp/symbols/symbol_kind.h"
-#include "csv_parser.h"
-#include "import_document.h"
-#include "import_session.h"
+#include "database_pages.h"
 #include "scada_event_store.h"
-#include "scl_parser.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -337,44 +335,64 @@ void checkPictureFlow(arp::db::Database *db, const QString &label) {
            label + QStringLiteral(" [画面] 改名后清单一致"));
 }
 
-/* 流程 3：数据导入（CSV 五张点表 + 61850 ICD 重编主键与 ICDFILE BLOB + 版本记录）。 */
+/* 流程 3：数据导入（dbmaint_archive 单表 CSV 导入五张点表 + studio importUnitModel 导入 61850 ICD）。 */
 void checkImportFlow(arp::db::Database *db, const QString &dirPath, const QString &label) {
     QString error;
-    arp::import::ImportSession session;
-    expectStep(session.connectDb(db, &error), label + QStringLiteral(" [导入] 接数据库"), error);
-    session.setOperatorName(QStringLiteral("合成维护"));
-
-    const QString csvPath = QDir(dirPath).filePath(QStringLiteral("flow_points.csv"));
-    {
+    struct CsvCase {
+        const char *table;
+        const char *fileName;
+        const char *content;
+    };
+    const CsvCase kCsvCases[] = {
+        {"RTANALOG", "flow_rtanalog.csv",
+         "YCSIGNALID,YCSIGNALNAME,SITEID,BAYID,EQUIPID,PROPERTY,SIGNALGRADE,TYPE,NODEALIAID,"
+         "UNITID,UNITMODELID,POINTID,ALARMAVAILBLE,ALARMTOP,ALARMTOPDEATH,ALARMBOTTOM,"
+         "ALARMBOTTOMDEATH,ALARMGRADE,ALARMHITOP,ALARMHITOPDEATH,ALARMLOWBOTTOM,"
+         "ALARMLOWBOTTOMDEATH,ALARMCHANGEVALUE,PTORCT,TIMESPARA,ADDPARA,SIGUNITNAMEID,SENSITY,"
+         "CALCID,STOREMODE,LINKCTRLID,SCALE,SCOPE,YCMAXVALUE,UNITLOGICID,FUN,INF,CPUADR,"
+         "LINKYSID\n"
+         "90001,测试电流,1,1,1,0,0,0,1,1,1,1,1,600,0,0,0,1,800,0,0,0,0,1,1,0,0,0,0,1,0,1,1000,"
+         "1000,0,0,0,0,0\n"},
+        {"RTDIGITAL", "flow_rtdigital.csv",
+         "YXSIGNALID,YXSIGNALNAME,SITEID,BAYID,EQUIPID,PROPERTY,TYPE,NODEALIAID,UNITID,"
+         "UNITMODELID,POINTTYPE,POINTID,ALARMFLAGOPEN,ALARMFLAGCLOSE,CALCID,ALWAYSONOFF,"
+         "OPENALWAYSONOFF,CLOSEALWAYSONOFF,SPECCOMPSIGID,UNITLOGICID,FUN,INF,CLOSEFUN,CLOSEINF,"
+         "OPENFUN,OPENINF,CPUADR,CLOSECPUADR,OPENCPUADR\n"
+         "90101,测试位置,1,1,1,0,0,1,1,1,0,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n"},
+        {"RTCONTROL", "flow_rtcontrol.csv",
+         "CTRLSIGNALID,CTRLSIGNALNAME,SITEID,BAYID,EQUIPID,NODEALIAID,UNITID,UNITMODELID,"
+         "CLOSEPOINTID,TRIPPOINTID,STOPPOINTID,CONTROLTYPE,CONDITIONEXPID,CLOSESEQINNODE,"
+         "TRIPSEQINNODE,NEEDCHECKSTATE,NEEDWFCHECK,YKALLOWSTOP,CHANNELTYPE,UNITLOGICID,CLOSEFUN,"
+         "CLOSEINF,TRIPFUN,TRIPINF,STOPFUN,STOPINF,CLOSECPUADR,TRIPCPUADR,STOPCPUADR,CLOSERULEID,"
+         "TRIPRULEID\n"
+         "90201,测试遥控,1,1,1,1,1,1,1,2,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n"},
+        {"RTPOWER", "flow_rtpower.csv",
+         "YMSIGNALID,YMSIGNALNAME,SITEID,BAYID,EQUIPID,NODEALIAID,UNITID,UNITMODELID,POINTID,"
+         "PROPERTY,TYPE,INITVALUE,MAXVALUE,PTORCT,TIMESPARA,ADDPARA,SIGUNITNAMEID,SENSITY,"
+         "STOREMODE,SCALE,UNITLOGICID\n"
+         "90301,测试电度,1,1,1,1,1,1,1,0,0,0,99999999,1,1,0,0,0,1,1,0\n"},
+        {"ARPSET", "flow_arpset.csv",
+         "YSSIGNALID,YSSIGNALNAME,SITEID,BAYID,EQUIPID,NODEALIAID,UNITID,UNITMODELID,POINTID,"
+         "CHANNELTYPE,UNITLOGICID,CPUADR,SEQINNODE\n"
+         "90401,测试设点,1,1,1,1,1,1,1,0,0,0,0\n"},
+    };
+    const int kCsvCount = static_cast<int>(sizeof(kCsvCases) / sizeof(kCsvCases[0]));
+    for (int i = 0; i < kCsvCount; ++i) {
+        const QString table = QString::fromLatin1(kCsvCases[i].table);
+        const QString csvPath = QDir(dirPath).filePath(QString::fromLatin1(kCsvCases[i].fileName));
         QFile f(csvPath);
-        expect(f.open(QIODevice::WriteOnly | QIODevice::Truncate),
-               label + QStringLiteral(" [导入] 创建临时 CSV"));
-        const char kCsv[] =
-            "SIGNAL_TYPE,YCSIGNALID,YXSIGNALID,CTRLSIGNALID,YMSIGNALID,YSSIGNALID,"
-            "YCSIGNALNAME,YXSIGNALNAME,CTRLSIGNALNAME,YMSIGNALNAME,YSSIGNALNAME,"
-            "SITEID,BAYID,EQUIPID,NODEALIAID,UNITID,UNITMODELID,POINTID,PROPERTY,TYPE,"
-            "SIGNALGRADE,ALARMAVAILBLE,ALARMTOP,ALARMTOPDEATH,ALARMBOTTOM,ALARMBOTTOMDEATH,"
-            "ALARMGRADE,ALARMHITOP,ALARMHITOPDEATH,ALARMLOWBOTTOM,ALARMLOWBOTTOMDEATH,"
-            "ALARMCHANGEVALUE,PTORCT,TIMESPARA,ADDPARA,SIGUNITNAMEID,SENSITY,CALCID,"
-            "STOREMODE,LINKCTRLID,SCALE,SCOPE,YCMAXVALUE,POINTTYPE,ALARMFLAGOPEN,"
-            "ALARMFLAGCLOSE,ALWAYSONOFF,OPENALWAYSONOFF,CLOSEALWAYSONOFF,CLOSEPOINTID,"
-            "TRIPPOINTID,STOPPOINTID,CONTROLTYPE,CONDITIONEXPID,CLOSESEQINNODE,"
-            "TRIPSEQINNODE,NEEDCHECKSTATE,NEEDWFCHECK,YKALLOWSTOP,INITVALUE,MAXVALUE,"
-            "CHANNELTYPE,UNITLOGICID,CPUADR,SEQINNODE\n"
-            "YC,90001,,,,,测试电流,,,,,1,1,1,1,1,1,1,0,0,0,1,600,0,0,0,1,800,0,0,0,0,1,1,0,0,0,0,1,0,1,1000,1000,,,,,,,,,,,,,,,,,,,,,,\n"
-            "YX,,90101,,,,,测试位置,,,,1,1,1,1,1,1,1,0,0,,,,,,,,,,,,,,,,,,0,,,,,,0,1,1,0,0,0,,,,,,,,,,,,,,,,\n"
-            "YK,,,90201,,,,,测试遥控,,,1,1,1,1,1,1,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,1,2,0,0,0,0,0,1,0,0,,,,,,\n"
-            "YM,,,,90301,,,,,测试电度,,1,1,1,1,1,1,1,0,0,,,,,,,,,,,,,1,1,0,0,0,,1,,1,,,,,,,,,,,,,,,,,,,0,99999999,,,,\n"
-            "YS,,,,,90401,,,,,测试设点,1,1,1,1,1,1,1,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,0,0,0,0\n";
-        f.write(kCsv);
+        expect(f.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                   && f.write(kCsvCases[i].content) > 0,
+               label + QStringLiteral(" [导入] 创建临时 CSV %1").arg(table));
         f.close();
-    }
 
-    arp::import::ImportDocument csvDoc;
-    const bool parsedCsv = arp::import::CsvParser::parseFile(csvPath, &csvDoc, &error);
-    expectStep(parsedCsv && csvDoc.rows().size() == 5, label + QStringLiteral(" [导入] 解析 CSV"), error);
-    const bool appliedCsv = session.applyDocument(csvDoc, &error);
-    expectStep(appliedCsv, label + QStringLiteral(" [导入] 写入五张点表"), error);
+        arp::dbmaint::ArchiveSummary summary;
+        error.clear();
+        const bool imported = arp::dbmaint::importTableCsv(
+            db, table, csvPath, arp::dbmaint::ConflictPolicy::Stop, nullptr, &summary, &error);
+        expectStep(imported && summary.inserted == 1,
+                   label + QStringLiteral(" [导入] 写入点表 %1").arg(table), error);
+    }
     expect(queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"RTANALOG\"")) == 1
                && queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"RTDIGITAL\"")) == 1
                && queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"RTCONTROL\"")) == 1
@@ -385,6 +403,7 @@ void checkImportFlow(arp::db::Database *db, const QString &dirPath, const QStrin
     // 导入后 ConfigLoader 再装一次，核对导入行能被运行配置正常装载。
     arp::config::ConfigLoader loader;
     arp::config::ConfigSnapshot snapshot;
+    error.clear();
     const bool loadedCfg = loader.load(*db, &snapshot, &error);
     expectStep(loadedCfg && snapshot.analogs.size() == 1
                    && snapshot.analogs.first().row.YCSIGNALID == 90001
@@ -393,51 +412,87 @@ void checkImportFlow(arp::db::Database *db, const QString &dirPath, const QStrin
                    && snapshot.powers.size() == 1,
                label + QStringLiteral(" [导入] 导入点表可被 ConfigLoader 装入"), error);
 
-    const char kIcd[] =
+    // 经组态工具真实 ICD 导入入口导入两份 61850 模板，核对 61850 表、ICDFILE BLOB 与版本记账。
+    const QByteArray icdBytes1(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
-        "  <IED name=\"PRS7\" manufacturer=\"合成厂家\" desc=\"合成保护装置\">\n"
+        "  <IED name=\"PRS7\" type=\"FLOW_ICD_MODEL_1\" manufacturer=\"合成厂家\" desc=\"合成保护装置一\">\n"
         "    <AccessPoint name=\"S1\"><Server>\n"
         "      <LDevice inst=\"PROT\" desc=\"保护\">\n"
-        "        <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T0\"><DOI name=\"Mod\" desc=\"模式\"/></LN0>\n"
-        "        <LN prefix=\"I\" lnClass=\"PTOC\" inst=\"1\" lnType=\"T1\">\n"
+        "        <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
+        "          <DataSet name=\"dsTrip\">\n"
+        "            <FCDA ldInst=\"PROT\" lnClass=\"PTOC\" lnInst=\"1\" doName=\"Op\" fc=\"ST\"/>\n"
+        "          </DataSet>\n"
+        "          <ReportControl name=\"brcbTrip\" datSet=\"dsTrip\" buffered=\"true\"/>\n"
+        "          <SettingControl numOfSGs=\"4\" actSG=\"1\"/>\n"
+        "        </LN0>\n"
+        "        <LN prefix=\"I\" lnClass=\"PTOC\" inst=\"1\" lnType=\"T_PTOC\">\n"
         "          <DOI name=\"Op\"><DAI name=\"dU\"><Val>过流一段动作</Val></DAI></DOI>\n"
         "        </LN>\n"
         "      </LDevice>\n"
         "    </Server></AccessPoint>\n"
         "  </IED>\n"
-        "</SCL>\n";
-    const QString icdPath = QDir(dirPath).filePath(QStringLiteral("flow_device.icd"));
+        "  <DataTypeTemplates>\n"
+        "    <LNodeType id=\"T_LLN0\" lnClass=\"LLN0\"/>\n"
+        "    <LNodeType id=\"T_PTOC\" lnClass=\"PTOC\"><DO name=\"Op\" type=\"D_ACT\"/></LNodeType>\n"
+        "    <DOType id=\"D_ACT\" cdc=\"ACT\"><DA name=\"general\" fc=\"ST\" bType=\"BOOLEAN\"/></DOType>\n"
+        "  </DataTypeTemplates>\n"
+        "</SCL>\n");
+    const QByteArray icdBytes2 =
+        QByteArray(icdBytes1).replace("FLOW_ICD_MODEL_1", "FLOW_ICD_MODEL_2").replace("PRS7", "PRS8");
+
+    const QString icdPath1 = QDir(dirPath).filePath(QStringLiteral("flow_device_1.icd"));
+    const QString icdPath2 = QDir(dirPath).filePath(QStringLiteral("flow_device_2.icd"));
     {
-        QFile f(icdPath);
-        expect(f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(kIcd) > 0,
-               label + QStringLiteral(" [导入] 创建临时 ICD"));
-        f.close();
+        QFile f1(icdPath1);
+        expect(f1.open(QIODevice::WriteOnly | QIODevice::Truncate) && f1.write(icdBytes1) > 0,
+               label + QStringLiteral(" [导入] 创建临时 ICD 一"));
+        f1.close();
+        QFile f2(icdPath2);
+        expect(f2.open(QIODevice::WriteOnly | QIODevice::Truncate) && f2.write(icdBytes2) > 0,
+               label + QStringLiteral(" [导入] 创建临时 ICD 二"));
+        f2.close();
     }
-    arp::import::ImportDocument icdDoc;
-    expect(arp::import::SclParser::parseFile(icdPath, &icdDoc, &error),
-           label + QStringLiteral(" [导入] 解析 ICD：") + error);
+
+    arp::studio::StudioStore store;
+    arp::studio::MessageLog log;
+    error.clear();
+    expectStep(store.attach(db, &error), label + QStringLiteral(" [导入] StudioStore 附着数据库"), error);
+    store.setOperatorName(QStringLiteral("合成维护"));
+    arp::studio::StudioContext context(&store, &log);
+    arp::ui::Session session;
+    session.begin(QStringLiteral("合成维护"), arp::ui::Role::Maintenance);
+    context.setSession(session, arp::studio::SessionOrigin::Local);
 
     const qint64 versionsBefore =
         queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"CFGMODIFYINDEXLOG\""));
-    expect(session.applyDocument(icdDoc, &error),
-           label + QStringLiteral(" [导入] 第一次导入 ICD：") + error);
-    expect(session.applyDocument(icdDoc, &error),
-           label + QStringLiteral(" [导入] 第二次导入 ICD（主键往后重编）：") + error);
+    QString modelId1;
+    error.clear();
+    expectStep(arp::studio::importUnitModel(&context, icdPath1, &modelId1, &error)
+                   && modelId1 == QLatin1String("1"),
+               label + QStringLiteral(" [导入] 导入第一份 ICD 模板"), error);
+    QString dupErr;
+    expect(!arp::studio::importUnitModel(&context, icdPath1, nullptr, &dupErr),
+           label + QStringLiteral(" [导入] 同名 ICD 模板重复导入被拒"));
+    QString modelId2;
+    error.clear();
+    expectStep(arp::studio::importUnitModel(&context, icdPath2, &modelId2, &error)
+                   && modelId2 == QLatin1String("2"),
+               label + QStringLiteral(" [导入] 导入第二份 ICD 模板（主键递增）"), error);
 
     expect(queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"CFGUNITMODEL\"")) == 2
                && queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"LDTABLE61850\"")) == 2
-               && queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"VARASSOCTABLE61850\"")) == 4,
-           label + QStringLiteral(" [导入] 两次 ICD 的模板/逻辑设备/变量都入库"));
+               && queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"RCBTABLE61850\"")) == 2
+               && queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"SGCBTABLE61850\"")) == 2,
+           label + QStringLiteral(" [导入] 两份 ICD 模板与 61850 表均落库"));
     expect(queryInt(db, QStringLiteral("SELECT COUNT(*) FROM \"CFGMODIFYINDEXLOG\""))
                == versionsBefore + 2,
-           label + QStringLiteral(" [导入] 每次 ICD 导入记一个版本"));
+           label + QStringLiteral(" [导入] 每次 ICD 导入记一个在线修改版本"));
 
-    QList<arp::DbRow> blobRows;
-    expect(db->queryRows(QStringLiteral("SELECT \"ICDFILE\" FROM \"CFGUNITMODEL\" WHERE \"UNITMODELID\" = 1"),
-                         QList<arp::DbParam>(), &blobRows, &error)
-               && !blobRows.isEmpty() && blobRows.first().first().bytes() == QByteArray(kIcd),
-           label + QStringLiteral(" [导入] ICDFILE BLOB 原样读回：") + error);
+    QByteArray loadedIcd;
+    error.clear();
+    expectStep(store.loadModelIcd(modelId1, &loadedIcd, &error) && loadedIcd == icdBytes1,
+               label + QStringLiteral(" [导入] ICDFILE BLOB 原样读回"), error);
 }
 
 /* 流程 4：SCADA 事件入库（COS/SOE/越限开与恢复/遥控操作/确认/HTLOCALID 推进）。 */

@@ -238,16 +238,8 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/report/CMakeLists.txt)
     add_subdirectory(src/report)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbcfg/CMakeLists.txt)
-    add_subdirectory(src/dbcfg)
-endif()
-
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbmaint/CMakeLists.txt)
     add_subdirectory(src/dbmaint)
-endif()
-
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/import/CMakeLists.txt)
-    add_subdirectory(src/import)
 endif()
 
 # 场站 AGVC 自动闭环控制独立服务插件与组态分区（按需启用，缺省关闭）。

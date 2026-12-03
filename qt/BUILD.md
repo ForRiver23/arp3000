@@ -68,7 +68,7 @@ arp3000
 C++11
 ```
 
-顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio_core`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_dbmaint`、`arp_realtime`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
+顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio_core`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_canvas`、`arp_commcfg_studio`、`arp_report`、`arp_dbmaint`、`arp_realtime` 等。
 
 ## Windows（MSVC）
 
@@ -285,20 +285,17 @@ python qt\tools\gcc-check.py --build qt\build-msvc core
 
 ## Widgets 演示目标
 
-这些目标链接 `Qt5::Widgets`。`arp_studio`、`arp_dbmaint_demo` 和 `arp_realtime_demo` 在 `qt/` 顶层配置时就会生成。其余只在该目录自己作为 CMake 源码根时生成（`CMAKE_SOURCE_DIR` 等于该目录）。
+这些目标链接 `Qt5::Widgets`。产品程序 `arp_studio` 在 `qt/` 顶层配置时就会生成；其余演示程序在打开 `-DARP_BUILD_DEMOS=ON` 时生成到 `bin/demos/`。
 
 | 目标 | 配置目录 | 说明 |
 | --- | --- | --- |
 | `arp_studio` | `qt/` | 组态工具（统一框架见 docs/ui/studio-frame.md）。顶层构建即生成 |
-| `arp_proto_page_demo` | `qt/src/proto_page` | 报文监视页。单独配置时默认打开；也可在顶层加 `-DARP_PROTO_PAGE_DEMO=ON` |
-| `arp_import_demo` | `qt/src/import` | 外部工程导入向导 |
+| `arp_proto_page_demo` | `qt/src/proto_page` | 报文监视页（`ARP_BUILD_DEMOS` 下编） |
 | `arp_canvas_demo` | `qt/src/canvas` | 接线画布 |
-| `arp_commcfg_demo` | `qt/src/commcfg` | 通讯配置页 |
-| `arp_dbcfg_app` | `qt/src/dbcfg` | 数据库配置与表浏览 |
-| `arp_report_demo` | `qt/src/report` | 报表编辑和运行 |
-| `arp_dbmaint_demo` | `qt/src/dbmaint` | 数据库维护演示（`ARP_BUILD_DEMOS` 下编）|
+| `arp_report_demo` | `qt/src/report` | 报表编辑和运行（`ARP_BUILD_DEMOS` 下编） |
+| `arp_dbmaint_demo` | `qt/src/dbmaint` | 数据库维护演示（`ARP_BUILD_DEMOS` 下编） |
 | `arp_dbmaint_flow_check` | `qt/src/dbmaint` | 数据库维护自检：`--self-test`、`--self-test-sqlite`，对应 ctest `dbmaint_selfcheck`、`dbmaint_sqlite` |
-| `arp_realtime_demo` | `qt/src/realtime` | 实时数据六页签。顶层构建也会生成。壳先不挂这页 |
+| `arp_realtime_demo` | `qt/src/realtime` | 实时数据页演示（`ARP_BUILD_DEMOS` 下编） |
 
 单独配置一个演示（以报表为例）：
 
@@ -380,7 +377,7 @@ python3 qt/tools/check-conventions.py --strict-new    # 只查相对 product/int
 
 连接口令只放在环境变量 `ARP_DB_PASSWORD`。不要把口令写进仓库、ini、命令行示例或界面默认值。
 
-`qt/src/operate/db/database.ini.example` 和 `qt/src/dbcfg/database.ini.example` 只写：
+`qt/src/operate/db/database.ini.example` 只写：
 
 ```ini
 password_env=ARP_DB_PASSWORD
