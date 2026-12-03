@@ -331,8 +331,37 @@ bool AgvcRuntime::reloadSigns(qint64 nowMonoMs)
 void AgvcRuntime::drainVirtualCommands(int effectiveRole, qint64 nowUtcMs, qint64 nowMonoMs,
                                        QVector<VqcLogEntry>* pendingLogs)
 {
+    std::vector<rtdb::ControlTargetKey> ownedTargets;
+    auto addTarget = [&](qint64 kind, qint64 id) {
+        if (id > 0) {
+            rtdb::ControlTargetKey k;
+            k.targetKind = kind;
+            k.targetId = id;
+            ownedTargets.push_back(k);
+        }
+    };
+    for (std::size_t i = 0; i < m_engines.size(); ++i) {
+        const VirtualPointMap& vp = m_engines[i]->package().virtualPoints;
+        addTarget(vp.agcTargetKind, vp.agcTargetCmdId);
+        addTarget(vp.avcTargetKind, vp.avcTargetCmdId);
+        addTarget(rtdb::SetpointTargetControl, vp.agcEnableCmdId);
+        addTarget(rtdb::SetpointTargetControl, vp.avcEnableCmdId);
+        addTarget(rtdb::SetpointTargetControl, vp.debugModeCmdId);
+        addTarget(rtdb::SetpointTargetControl, vp.remoteModeCmdId);
+    }
+    if (ownedTargets.empty()) {
+        return;
+    }
+    std::sort(ownedTargets.begin(), ownedTargets.end(),
+              [](const rtdb::ControlTargetKey& a, const rtdb::ControlTargetKey& b) {
+                  if (a.targetKind != b.targetKind) {
+                      return a.targetKind < b.targetKind;
+                  }
+                  return a.targetId < b.targetId;
+              });
+
     rtdb::CommandValue cmd = rtdb::CommandValue::empty();
-    while (m_rtdb->popVirtualDown(&cmd)) {
+    while (m_rtdb->popVirtualDownForTargets(&ownedTargets[0], ownedTargets.size(), &cmd)) {
         m_stats.virtualCommandsHandled += 1;
 
         VirtualCmdDecision decision;

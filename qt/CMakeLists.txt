@@ -284,3 +284,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/agvc/CMakeLists.txt)
     add_subdirectory(src/agvc)
 endif()
+
+# 独立顺控与 IEC 61850 保护定值区切换服务插件 arp_seqctrl（按需启用，缺省关闭）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/seqctrl/CMakeLists.txt)
+    add_subdirectory(src/seqctrl)
+endif()

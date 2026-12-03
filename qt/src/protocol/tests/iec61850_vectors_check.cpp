@@ -447,6 +447,97 @@ void testDualNetRcbAndControlStateMachine()
     session.feed(encodeTpkt(encodeCotpDt(encodeOsiData(ovflRpt), true)), 8600, NetSideA);
     session.takeOutgoing(&out, &outSides);
     check(out.isEmpty(), "BRCB BufOvfl 连续到达在冷却期内防重复 GI 风暴");
+
+    // 6. IEC 61850 定值区控制块（SGCB）选择校验 NumOfSG、写 ActSG 与读回返校（含返校不一致与越界拒绝）。
+    {
+        const QString sgRef = QStringLiteral("IED1PROT/LLN0$SP$SGCB$ActSG");
+        // 6a. 选择目标区 3 -> 发出 Read NumOfSG -> 返回 8 -> 选择通过。
+        check(session.requestControl(301, sgRef, 1 /* Selected */, true, 1, 3.0, 0, 8700),
+              "SGCB 选择发送 Read NumOfSG");
+        session.takeOutgoing(&out, &outSides);
+        MmsConfirmedReqInfo sgReq;
+        check(out.size() == 1 && decodeCotp(out.at(0).mid(4), &cotp)
+                  && decodeOsiData(cotp.payload, &mms) && decodeMmsConfirmedRequest(mms, &sgReq)
+                  && sgReq.serviceTag == MmsServiceRead
+                  && sgReq.domainId == QStringLiteral("IED1PROT")
+                  && sgReq.itemId == QStringLiteral("LLN0$SP$SGCB$NumOfSG"),
+              "SGCB 选择请求报文为 Read IED1PROT/LLN0$SP$SGCB$NumOfSG");
+        QVector<QByteArray> numVals;
+        numVals.append(encodeMmsUnsigned(8));
+        session.feed(encodeTpkt(encodeCotpDt(
+                         encodeOsiData(encodeMmsReadResponse(sgReq.invokeId, numVals)), true)),
+                     8710, NetSideA);
+        check(session.takeControlEvent(&ctrlEv) && ctrlEv.success && ctrlEv.ctrlSignalId == 301
+                  && ctrlEv.controlStep == 1,
+              "SGCB 选择在目标区<=NumOfSG 时通过");
+
+        // 6b. 执行切换到 3 区 -> Write ActSG=3 -> WriteResponse(ok) -> 自动 Read ActSG 返校=3 -> 成功。
+        check(session.requestControl(301, sgRef, 2 /* Executing */, true, 1, 3.0, 0, 8720),
+              "SGCB 执行发送 Write ActSG=3");
+        session.takeOutgoing(&out, &outSides);
+        quint64 writtenSg = 0;
+        check(out.size() == 1 && decodeCotp(out.at(0).mid(4), &cotp)
+                  && decodeOsiData(cotp.payload, &mms) && decodeMmsConfirmedRequest(mms, &sgReq)
+                  && sgReq.serviceTag == MmsServiceWrite
+                  && sgReq.itemId == QStringLiteral("LLN0$SP$SGCB$ActSG")
+                  && sgReq.writeData.asUint64(&writtenSg) && writtenSg == 3u,
+              "SGCB 执行报文写入 Unsigned(3) 到 LLN0$SP$SGCB$ActSG");
+        session.feed(encodeTpkt(encodeCotpDt(
+                         encodeOsiData(encodeMmsWriteResponse(sgReq.invokeId, true)), true)),
+                     8730, NetSideA);
+        session.takeOutgoing(&out, &outSides);
+        MmsConfirmedReqInfo verifyReq;
+        check(out.size() == 1 && decodeCotp(out.at(0).mid(4), &cotp)
+                  && decodeOsiData(cotp.payload, &mms) && decodeMmsConfirmedRequest(mms, &verifyReq)
+                  && verifyReq.serviceTag == MmsServiceRead
+                  && verifyReq.itemId == QStringLiteral("LLN0$SP$SGCB$ActSG"),
+              "SGCB 写确认后自动发 Read ActSG 返校");
+        QVector<QByteArray> actVals;
+        actVals.append(encodeMmsUnsigned(3));
+        session.feed(encodeTpkt(encodeCotpDt(
+                         encodeOsiData(encodeMmsReadResponse(verifyReq.invokeId, actVals)), true)),
+                     8740, NetSideA);
+        Iec61850SgEvent sgEv;
+        check(session.takeControlEvent(&ctrlEv) && ctrlEv.success && ctrlEv.ctrlSignalId == 301
+                  && session.takeSgEvent(&sgEv) && sgEv.success && sgEv.activeSg == 3u,
+              "SGCB 返校一致确认切换成功并输出 Iec61850SgEvent");
+
+        // 6c. 越界区号 12 > NumOfSG(8) 在选择阶段即拒绝。
+        check(session.requestControl(302, sgRef, 1 /* Selected */, true, 1, 12.0, 0, 8750),
+              "SGCB 越界选择发 Read NumOfSG");
+        session.takeOutgoing(&out, &outSides);
+        check(out.size() == 1 && decodeCotp(out.at(0).mid(4), &cotp)
+                  && decodeOsiData(cotp.payload, &mms) && decodeMmsConfirmedRequest(mms, &sgReq),
+              "SGCB 越界选择请求解码");
+        session.feed(encodeTpkt(encodeCotpDt(
+                         encodeOsiData(encodeMmsReadResponse(sgReq.invokeId, numVals)), true)),
+                     8760, NetSideA);
+        check(session.takeControlEvent(&ctrlEv) && !ctrlEv.success && ctrlEv.ctrlSignalId == 302,
+              "SGCB 目标区号超过 NumOfSG 时选择拒绝");
+
+        // 6d. 写成功后返校读回旧区号(1 != 4) 必须判失败。
+        check(session.requestSelectActiveSg(303, QStringLiteral("IED1PROT"),
+                                            QStringLiteral("LLN0$SP$SGCB"), 4u, 8770),
+              "requestSelectActiveSg 直接发 Write ActSG=4");
+        session.takeOutgoing(&out, &outSides);
+        check(out.size() == 1 && decodeCotp(out.at(0).mid(4), &cotp)
+                  && decodeOsiData(cotp.payload, &mms) && decodeMmsConfirmedRequest(mms, &sgReq),
+              "requestSelectActiveSg 写请求解码");
+        session.feed(encodeTpkt(encodeCotpDt(
+                         encodeOsiData(encodeMmsWriteResponse(sgReq.invokeId, true)), true)),
+                     8780, NetSideA);
+        session.takeOutgoing(&out, &outSides);
+        check(out.size() == 1 && decodeCotp(out.at(0).mid(4), &cotp)
+                  && decodeOsiData(cotp.payload, &mms) && decodeMmsConfirmedRequest(mms, &verifyReq),
+              "requestSelectActiveSg 返校读请求解码");
+        QVector<QByteArray> badAct;
+        badAct.append(encodeMmsUnsigned(1));
+        session.feed(encodeTpkt(encodeCotpDt(
+                         encodeOsiData(encodeMmsReadResponse(verifyReq.invokeId, badAct)), true)),
+                     8790, NetSideA);
+        check(session.takeSgEvent(&sgEv) && !sgEv.success && sgEv.activeSg == 1u,
+              "SGCB 返校不一致(期望4 实读1) 严格判失败");
+    }
 }
 
 }  // namespace

@@ -680,6 +680,10 @@ public:
                                   CommandValue *out);
     // 虚装置下行出队（布局 18）：控制引擎消费。
     bool popVirtualDown(CommandValue *out);
+    // 按已升序排列的 (targetKind, targetId) 归属集合过滤虚装置下行队列，支持 arp_mod_agvc 与 arp_mod_seqctrl 共存。
+    bool popVirtualDownForTargets(const ControlTargetKey *sortedTargets,
+                                  std::size_t targetCount,
+                                  CommandValue *out);
     bool popAck(AckValue *out);
     // 一次加锁最多取出 maxCount 条，按先进先出追加到 out 末尾，返回取出的条数。
     // 成批消费时比逐条 popYc / popYx 少加锁。队列空返回 0（*status 为 kOk）；出错返回 0，原因见 *status。

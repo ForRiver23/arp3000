@@ -107,6 +107,17 @@ optional=true
 restart_limit=5
 ready_ms=3000
 
+; 独立顺控与 IEC 61850 保护定值区切换服务（对应 NS3000-S seqctrlserver）：按需启用，缺省不自启。
+; 启用时将 autostart 改为 true；双机部署时在 args 末尾追加 --redundant 并在 depends 加入 arp_standby。
+[arp_seqctrl]
+module=arp_mod_seqctrl
+args=--instance main --db-config conf/database.ini
+depends=arp_rtdbmng,arp_front,arp_scada
+autostart=false
+optional=true
+restart_limit=5
+ready_ms=3000
+
 ; 运行主程序：主接线图读配置库里的画面（--picture <画面号> 可指定起始画面），告警窗读事件表。
 [arp_client]
 program=arp_client

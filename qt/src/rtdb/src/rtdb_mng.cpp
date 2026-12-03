@@ -3176,6 +3176,59 @@ bool RtdbMng::popVirtualDown(CommandValue *out)
     return queuePop<CommandValue>(m_impl->block, shmHeader(m_impl->block)->virtualDownOffset, out);
 }
 
+bool RtdbMng::popVirtualDownForTargets(const ControlTargetKey *sortedTargets,
+                                       std::size_t targetCount,
+                                       CommandValue *out)
+{
+    if (out == nullptr || targetCount == 0 || sortedTargets == nullptr) {
+        return false;
+    }
+    Impl::Access access(m_impl);
+    if (!access.held() || !usable()) {
+        return false;
+    }
+    const std::uint32_t offset = shmHeader(m_impl->block)->virtualDownOffset;
+    QueueHeader *queue = queueAt(m_impl->block, offset);
+    if (queue->count == 0) {
+        return false;
+    }
+    CommandValue *records = recordsAt<CommandValue>(m_impl->block, offset);
+    const std::uint32_t cap = queue->capacity;
+    const std::uint32_t count = queue->count;
+    const std::uint32_t head = queue->head;
+
+    std::uint32_t matchPos = count;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t slot = (head + i) % cap;
+        ControlTargetKey key;
+        key.targetKind = records[slot].targetKind;
+        key.targetId = records[slot].CTRLSIGNALID;
+        if (std::binary_search(sortedTargets, sortedTargets + targetCount, key, &targetKeyLess)) {
+            matchPos = i;
+            break;
+        }
+    }
+    if (matchPos == count) {
+        return false;
+    }
+
+    *out = records[(head + matchPos) % cap];
+    // 若命中非队首项，将前方不属于本模块的项顺移一位并推进队首，消除 AGVC 与顺控间队头阻塞。
+    for (std::uint32_t k = matchPos; k > 0; --k) {
+        const std::uint32_t dst = (head + k) % cap;
+        const std::uint32_t src = (head + k - 1) % cap;
+        records[dst] = records[src];
+    }
+    std::uint32_t nextHead = head + 1;
+    if (nextHead == cap) {
+        nextHead = 0;
+    }
+    orderedWriteU32(&queue->head, nextHead);
+    orderedWriteU32(&queue->count, count - 1);
+    std::atomic_thread_fence(std::memory_order_release);
+    return true;
+}
+
 int RtdbMng::virtualDownCount() const
 {
     return queueCount(kQueueVirtualDown);
