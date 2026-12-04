@@ -8,7 +8,6 @@
 class QLabel;
 class QSpinBox;
 class QTableWidget;
-class QToolButton;
 
 namespace arp {
 namespace studio {
@@ -19,6 +18,7 @@ class StudioStore;
 namespace arp {
 namespace canvas {
 
+class ColorButton;
 class StorePointCatalog;
 
 /*
@@ -63,7 +63,6 @@ private:
     void collectColumns(TableStyle *style) const;
     void collectRows(TableStyle *style) const;
     void showColors();
-    void pickColor(int which);
     void moveColumn(int from, int to);
     void pickSignal();
     QString signalText(qint64 signalId) const;
@@ -76,7 +75,7 @@ private:
     QLabel *m_type;
     QSpinBox *m_rowCount;
     QSpinBox *m_font;
-    QToolButton *m_colors[2];
+    ColorButton *m_colors[2];
     QTableWidget *m_columns;
     QTableWidget *m_rows;
 };

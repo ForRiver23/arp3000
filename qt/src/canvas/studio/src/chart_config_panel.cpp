@@ -1,6 +1,7 @@
 #include "chart_config_panel.h"
 
 #include "arp/ui/metrics.h"
+#include "color_button.h"
 #include "color_swatch.h"
 #include "signal_picker.h"
 #include "store_point_catalog.h"
@@ -148,19 +149,25 @@ void ChartConfigPanel::buildChartGroup(QWidget *page) {
     m_legend->setObjectName(QStringLiteral("chart.legend"));
     m_legend->addItems(QStringList()
                        << trChart("顶部") << trChart("底部") << trChart("左侧") << trChart("右侧"));
-    grid->addWidget(new QLabel(trChart("标题"), group), 0, 0);
+    // 行名带冒号，同属性窗「基本属性」页的表单。
+    grid->addWidget(new QLabel(trChart("标题："), group), 0, 0);
     grid->addWidget(m_title, 0, 1, 1, 3);
-    grid->addWidget(new QLabel(trChart("曲线类型"), group), 1, 0);
+    grid->addWidget(new QLabel(trChart("曲线类型："), group), 1, 0);
     grid->addWidget(m_curveType, 1, 1);
-    grid->addWidget(new QLabel(trChart("图例位置"), group), 1, 2);
+    grid->addWidget(new QLabel(trChart("图例位置："), group), 1, 2);
     grid->addWidget(m_legend, 1, 3);
     for (int i = 0; i < 4; ++i) {
-        m_colors[i] = new QToolButton(group);
-        m_colors[i]->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        // 没设颜色时按图表的缺省色画（chart_painter.h），空值叫「缺省」，同别处的颜色按钮。
+        m_colors[i] = new ColorButton(trChart("缺省"), chartColorTitle(i), group);
         m_colors[i]->setObjectName(QStringLiteral("chart.color%1").arg(i));
-        grid->addWidget(new QLabel(chartColorTitle(i), group), 2 + i / 2, (i % 2) * 2);
+        grid->addWidget(new QLabel(trChart("%1：").arg(chartColorTitle(i)), group), 2 + i / 2,
+                        (i % 2) * 2);
         grid->addWidget(m_colors[i], 2 + i / 2, (i % 2) * 2 + 1);
-        connect(m_colors[i], &QToolButton::clicked, this, [this, i]() { pickChartColor(i); });
+        connect(m_colors[i], &ColorButton::colorChanged, this, [this, i](const QColor &color) {
+            m_style = chartStyle();
+            *chartColor(&m_style, i) = color;
+            emit edited();
+        });
     }
     QHBoxLayout *shows = new QHBoxLayout;
     m_showTitle = new QCheckBox(trChart("显示标题"), group);
@@ -224,7 +231,7 @@ void ChartConfigPanel::buildCurveGroup(QWidget *page) {
     QGroupBox *group = new QGroupBox(trChart("曲线"), page);
     QVBoxLayout *box = new QVBoxLayout(group);
     QHBoxLayout *countRow = new QHBoxLayout;
-    countRow->addWidget(new QLabel(trChart("曲线数量"), group));
+    countRow->addWidget(new QLabel(trChart("曲线数量："), group));
     m_count = new QSpinBox(group);
     m_count->setObjectName(QStringLiteral("chart.count"));
     m_count->setRange(1, kMaxCurves);
@@ -328,7 +335,7 @@ void ChartConfigPanel::setCurveColor(int row, const QColor &color) {
     m_style.curves[row].color = color;
     QToolButton *button = qobject_cast<QToolButton *>(m_curves->cellWidget(row, ColColor));
     if (button != nullptr) {
-        paintSwatch(button, color, trChart("无"));
+        paintSwatch(button, color.isValid() ? color : defaultCurveColor(row), QString());
     }
     emit edited();
 }
@@ -368,11 +375,11 @@ void ChartConfigPanel::fillCurves() {
         const ChartCurve &curve = m_style.curves.at(row);
         m_curves->setItem(row, ColName, new QTableWidgetItem(curve.name));
 
+        // 样子同颜色按钮（色样加颜色值；曲线总有颜色，没设时按第几条取缺省色，不给空值）。取色由
+        // 面板做、不由格子里的按钮做：改曲线数量时表格重建，旧按钮要等事件循环才删。
         QToolButton *color = new QToolButton(m_curves);
         color->setObjectName(QStringLiteral("chart.curveColor%1").arg(row));
-        color->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        paintSwatch(color, curve.color.isValid() ? curve.color : defaultCurveColor(row),
-                    trChart("无"));
+        paintSwatch(color, curve.color.isValid() ? curve.color : defaultCurveColor(row), QString());
         connect(color, &QToolButton::clicked, this, [this, row]() { pickCurveColor(row); });
         m_curves->setCellWidget(row, ColColor, color);
 
@@ -471,7 +478,7 @@ void ChartConfigPanel::fitCurveTable() {
 
 void ChartConfigPanel::showColors() {
     for (int i = 0; i < 4; ++i) {
-        paintSwatch(m_colors[i], *chartColor(&m_style, i), trChart("无"));
+        m_colors[i]->setColor(*chartColor(&m_style, i));
     }
 }
 
@@ -490,19 +497,6 @@ void ChartConfigPanel::curveTypeChanged() {
     m_xTick->setValue(axis.tick);
     m_filling = false;
     showAxisUnits();
-    emit edited();
-}
-
-void ChartConfigPanel::pickChartColor(int which) {
-    m_style = chartStyle();
-    QColor *target = chartColor(&m_style, which);
-    const QColor color = QColorDialog::getColor(target->isValid() ? *target : QColor(Qt::white),
-                                                this, chartColorTitle(which));
-    if (!color.isValid()) {
-        return;
-    }
-    *target = color;
-    showColors();
     emit edited();
 }
 

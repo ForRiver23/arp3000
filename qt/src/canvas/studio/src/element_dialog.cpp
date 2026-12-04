@@ -17,7 +17,9 @@
 #include "arp/ui/text_role.h"
 #include "arp/ui/widgets.h"
 #include "chart_config_panel.h"
+#include "color_button.h"
 #include "color_swatch.h"
+#include "style_fields.h"
 #include "editor_scene.h"
 #include "equip_picker.h"
 #include "picture_panels.h"
@@ -26,7 +28,6 @@
 #include "table_config_panel.h"
 
 #include <QCheckBox>
-#include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
@@ -41,8 +42,6 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMenu>
-#include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
 #include <QPlainTextEdit>
@@ -54,7 +53,6 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <cmath>
@@ -804,8 +802,8 @@ QString ElementDialog::digitalText(qint64 signalId) const {
 }
 
 /* 新能源动态元件（用户 2026-11-17）：辅助遥测（储能的充放电功率、风向的风速）用「选择…」从遥测里
- * 选、「清除」清掉；量程（光伏、风机的额定容量，日照的辐照度上限）填 0 不画比例条。
- * 没有的项不列。 */
+ * 选、「清除」清掉；量程（光伏、风机的额定容量，日照的辐照度上限）填 0 不画比例条；储能、潮流方向
+ * 的额定功率定动画的快慢（用户 2026-12-04），填 0 按固定速度走。没有的项不列。 */
 QGroupBox *ElementDialog::buildGaugeGroup(QWidget *parent) {
     const QString auxTitle = gaugeAuxTitle(m_element.graId);
     const QString scaleTitle = gaugeScaleTitle(m_element.graId);
@@ -861,7 +859,11 @@ QGroupBox *ElementDialog::buildGaugeGroup(QWidget *parent) {
         m_fullScale->setKeyboardTracking(false);
         m_fullScale->setValue(m_element.fullScale);
         m_fullScale->setEnabled(m_editable);
-        m_fullScale->setToolTip(trDialog("填 0 不画比例条。"));
+        const bool rated = m_element.graId == arp::symbols::SymbolKindStorageSoc ||
+                           m_element.graId == arp::symbols::SymbolKindPowerFlow;
+        m_fullScale->setToolTip(
+            rated ? trDialog("按功率占额定功率定动画的快慢，填 0 按固定速度走。")
+                  : trDialog("填 0 不画比例条。"));
         form->addRow(trDialog("%1：").arg(scaleTitle), m_fullScale);
     }
     return group;
@@ -942,25 +944,23 @@ QGroupBox *ElementDialog::buildStrokeGroup(QWidget *parent) {
     QGroupBox *group = new QGroupBox(trDialog("样式"), parent);
     group->setObjectName(QStringLiteral("group.stroke"));
     QFormLayout *form = new QFormLayout(group);
-    m_lineColor = new QToolButton(group);
-    paintSwatch(m_lineColor, style.lineColor, trDialog("缺省"));
+    m_lineColor = new ColorButton(trDialog("缺省"), trDialog("线条颜色"), group);
+    m_lineColor->setColor(style.lineColor);
     m_lineWidth = new QDoubleSpinBox(group);
     m_lineWidth->setRange(0.0, 20.0);
     m_lineWidth->setDecimals(1);
     m_lineWidth->setValue(style.lineWidth);
-    m_lineStyle = new QComboBox(group);
-    m_lineStyle->addItems(QStringList()
-                          << trDialog("实线") << trDialog("虚线") << trDialog("点线"));
-    m_lineStyle->setCurrentIndex(qBound(0, style.lineStyle - 1, 2));
+    m_lineStyle = createLineStyleCombo(group);
+    setLineStyle(m_lineStyle, style.lineStyle);
     m_filled = new QCheckBox(trDialog("填充"), group);
     m_filled->setChecked(style.filled);
-    m_fillColor = new QToolButton(group);
-    paintSwatch(m_fillColor, style.fillColor, trDialog("缺省"));
+    m_fillColor = new ColorButton(trDialog("缺省"), trDialog("填充颜色"), group);
+    m_fillColor->setColor(style.fillColor);
     QHBoxLayout *fill = new QHBoxLayout;
     fill->addWidget(m_filled);
     fill->addWidget(m_fillColor);
     fill->addStretch(1);
-    form->addRow(trDialog("线色："), m_lineColor);
+    form->addRow(trDialog("线条颜色："), m_lineColor);
     form->addRow(trDialog("线宽："), m_lineWidth);
     form->addRow(trDialog("线型："), m_lineStyle);
     form->addRow(trDialog("填充："), fill);
@@ -974,19 +974,12 @@ QGroupBox *ElementDialog::buildStrokeGroup(QWidget *parent) {
         form->addRow(trDialog("起始角："), m_startAngle);
         form->addRow(trDialog("张角："), m_spanAngle);
     }
-    connect(m_lineColor, &QToolButton::clicked, this, [this]() {
-        const QColor color = QColorDialog::getColor(Qt::white, this, trDialog("线色"));
+    connect(m_lineColor, &ColorButton::colorChanged, this,
+            [this](const QColor &color) { m_element.style.lineColor = color; });
+    connect(m_fillColor, &ColorButton::colorChanged, this, [this](const QColor &color) {
+        m_element.style.fillColor = color;
         if (color.isValid()) {
-            m_element.style.lineColor = color;
-            paintSwatch(m_lineColor, color, trDialog("缺省"));
-        }
-    });
-    connect(m_fillColor, &QToolButton::clicked, this, [this]() {
-        const QColor color = QColorDialog::getColor(Qt::white, this, trDialog("填充色"));
-        if (color.isValid()) {
-            m_element.style.fillColor = color;
             m_filled->setChecked(true);
-            paintSwatch(m_fillColor, color, trDialog("缺省"));
         }
     });
     return group;
@@ -1012,7 +1005,8 @@ QGroupBox *ElementDialog::buildImageGroup(QWidget *parent) {
             return;
         }
         if (!readPictureFile(path, &bytes, nullptr)) {
-            QMessageBox::warning(this, trDialog("选择图片"), trDialog("读不出这个文件里的图片。"));
+            arp::ui::Notice::warning(this, trDialog("选择图片"),
+                                     trDialog("读不出这个文件里的图片。"));
             return;
         }
         m_imageData = bytes;
@@ -1187,31 +1181,17 @@ QWidget *ElementDialog::buildDecisionTab(PropertyTab tab) {
         }
         if (tab == PropertyTab::ColorDecision || tab == PropertyTab::BackgroundDecision) {
             const bool stroke = tab == PropertyTab::ColorDecision;
-            QToolButton *button = new QToolButton(table);
-            button->setPopupMode(QToolButton::InstantPopup);
-            QMenu *menu = new QMenu(button);
-            QAction *pick = menu->addAction(trDialog("选择颜色…"));
-            QAction *none = menu->addAction(stroke ? trDialog("不改颜色") : trDialog("无底色"));
-            button->setMenu(menu);
+            ColorButton *button =
+                new ColorButton(stroke ? trDialog("不改颜色") : trDialog("无底色"),
+                                stroke ? trDialog("图形颜色") : trDialog("底色"), table);
             button->setEnabled(!(stroke && m_profile.switchKind));
             table->setCellWidget(s, 0, button);
-            connect(pick, &QAction::triggered, this, [this, stroke, s]() {
-                const QColor current =
-                    stroke ? m_states.at(s).strokeColor : m_states.at(s).fillColor;
-                const QColor color = QColorDialog::getColor(
-                    current.isValid() ? current : Qt::white, this,
-                    stroke ? trDialog("图形颜色") : trDialog("底色"));
-                if (color.isValid()) {
-                    (stroke ? m_states[s].strokeColor : m_states[s].fillColor) = color;
-                    m_statesTouched = true;
-                    refreshStates();
-                }
-            });
-            connect(none, &QAction::triggered, this, [this, stroke, s]() {
-                (stroke ? m_states[s].strokeColor : m_states[s].fillColor) = QColor();
-                m_statesTouched = true;
-                refreshStates();
-            });
+            connect(button, &ColorButton::colorChanged, this,
+                    [this, stroke, s](const QColor &color) {
+                        (stroke ? m_states[s].strokeColor : m_states[s].fillColor) = color;
+                        m_statesTouched = true;
+                        refreshStates();
+                    });
         }
         // 勾选框放在格子正中。
         QWidget *cell = new QWidget(table);
@@ -1274,11 +1254,10 @@ void ElementDialog::refreshStates() {
                 continue;
             }
             if (tab == PropertyTab::ColorDecision || tab == PropertyTab::BackgroundDecision) {
-                QToolButton *button = qobject_cast<QToolButton *>(table->cellWidget(s, 0));
+                ColorButton *button = qobject_cast<ColorButton *>(table->cellWidget(s, 0));
                 const bool stroke = tab == PropertyTab::ColorDecision;
                 if (button != nullptr) {
-                    paintSwatch(button, stroke ? effect.strokeColor : effect.fillColor,
-                                stroke ? trDialog("不改颜色") : trDialog("无底色"));
+                    button->setColor(stroke ? effect.strokeColor : effect.fillColor);
                 }
             }
             QWidget *cell = table->cellWidget(s, table->columnCount() - 1);
@@ -1290,7 +1269,7 @@ void ElementDialog::refreshStates() {
                                                                          : effect.visible);
             }
         }
-        // 色块按钮的字（「不改颜色」「#808099」）是上面 paintSwatch 才填的：填完按按钮的实际
+        // 色块按钮的字（「不改颜色」「#808099」）是上面 setColor 才填的：填完按按钮的实际
         // 大小重定列宽，不截成「不...色」。
         fitStateColumns(table);
     }
@@ -1301,42 +1280,32 @@ void ElementDialog::editStroke() {
     QDialog sub(this);
     sub.setWindowTitle(trDialog("设置图形"));
     QFormLayout *form = new QFormLayout;
-    QToolButton *line = new QToolButton(&sub);
-    QToolButton *fill = new QToolButton(&sub);
+    ColorButton *line = new ColorButton(trDialog("缺省"), trDialog("线条颜色"), &sub);
+    line->setColor(m_element.style.lineColor);
+    ColorButton *fill = new ColorButton(trDialog("缺省"), trDialog("填充颜色"), &sub);
+    fill->setColor(m_element.style.fillColor);
     QDoubleSpinBox *width = new QDoubleSpinBox(&sub);
     width->setRange(0.0, 20.0);
     width->setDecimals(1);
     width->setValue(m_element.style.lineWidth);
-    QComboBox *style = new QComboBox(&sub);
-    style->addItems(QStringList() << trDialog("实线") << trDialog("虚线") << trDialog("点线"));
-    style->setCurrentIndex(qBound(0, m_element.style.lineStyle - 1, 2));
+    QComboBox *style = createLineStyleCombo(&sub);
+    setLineStyle(style, m_element.style.lineStyle);
     QCheckBox *filled = new QCheckBox(trDialog("填充"), &sub);
     filled->setChecked(m_element.style.filled);
-    QColor lineColor = m_element.style.lineColor;
-    QColor fillColor = m_element.style.fillColor;
-    paintSwatch(line, lineColor, trDialog("缺省"));
-    paintSwatch(fill, fillColor, trDialog("缺省"));
-    connect(line, &QToolButton::clicked, &sub, [&]() {
-        const QColor color = QColorDialog::getColor(
-            lineColor.isValid() ? lineColor : Qt::white, &sub, trDialog("外框颜色"));
+    connect(fill, &ColorButton::colorChanged, &sub, [filled](const QColor &color) {
         if (color.isValid()) {
-            lineColor = color;
-            paintSwatch(line, color, trDialog("缺省"));
-        }
-    });
-    connect(fill, &QToolButton::clicked, &sub, [&]() {
-        const QColor color = QColorDialog::getColor(
-            fillColor.isValid() ? fillColor : Qt::white, &sub, trDialog("填充色"));
-        if (color.isValid()) {
-            fillColor = color;
             filled->setChecked(true);
-            paintSwatch(fill, color, trDialog("缺省"));
         }
     });
-    form->addRow(trDialog("外框颜色："), line);
+    // 行名、控件同属性窗「样式」一组（线条颜色、线宽、线型、填充）。
+    QHBoxLayout *fillRow = new QHBoxLayout;
+    fillRow->addWidget(filled);
+    fillRow->addWidget(fill);
+    fillRow->addStretch(1);
+    form->addRow(trDialog("线条颜色："), line);
     form->addRow(trDialog("线宽："), width);
     form->addRow(trDialog("线型："), style);
-    form->addRow(filled, fill);
+    form->addRow(trDialog("填充："), fillRow);
     QDialogButtonBox *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &sub);
     buttons->button(QDialogButtonBox::Ok)->setText(trDialog("确定"));
@@ -1347,10 +1316,10 @@ void ElementDialog::editStroke() {
     root->addLayout(form);
     root->addWidget(buttons);
     if (sub.exec() == QDialog::Accepted) {
-        m_element.style.lineColor = lineColor;
-        m_element.style.fillColor = fillColor;
+        m_element.style.lineColor = line->color();
+        m_element.style.fillColor = fill->color();
         m_element.style.lineWidth = width->value();
-        m_element.style.lineStyle = style->currentIndex() + 1;
+        m_element.style.lineStyle = lineStyleOf(style);
         m_element.style.filled = filled->isChecked();
     }
 }
@@ -1359,40 +1328,18 @@ void ElementDialog::editText() {
     QDialog sub(this);
     sub.setWindowTitle(trDialog("设置文字"));
     QFormLayout *form = new QFormLayout;
-    QFontComboBox *family = new QFontComboBox(&sub);
+    TextStyleOptions options;
+    options.defaultSize = true;
+    options.noColor = trDialog("缺省");
+    const TextStyleFields fields = addTextStyleRows(form, &sub, options);
     if (!m_element.style.fontFamily.isEmpty()) {
-        family->setCurrentFont(QFont(m_element.style.fontFamily));
+        fields.family->setCurrentFont(QFont(m_element.style.fontFamily));
     }
-    QSpinBox *size = new QSpinBox(&sub);
-    size->setRange(0, 200);
-    size->setSpecialValueText(trDialog("缺省"));
-    size->setValue(m_element.style.fontPointSize);
-    QCheckBox *bold = new QCheckBox(trDialog("粗体"), &sub);
-    bold->setChecked(m_element.style.bold);
-    QCheckBox *italic = new QCheckBox(trDialog("斜体"), &sub);
-    italic->setChecked(m_element.style.italic);
-    QCheckBox *underline = new QCheckBox(trDialog("下划线"), &sub);
-    underline->setChecked(m_element.style.underline);
-    QToolButton *color = new QToolButton(&sub);
-    QColor textColor = m_element.style.textColor;
-    paintSwatch(color, textColor, trDialog("缺省"));
-    connect(color, &QToolButton::clicked, &sub, [&]() {
-        const QColor picked = QColorDialog::getColor(
-            textColor.isValid() ? textColor : Qt::white, &sub, trDialog("文字颜色"));
-        if (picked.isValid()) {
-            textColor = picked;
-            paintSwatch(color, picked, trDialog("缺省"));
-        }
-    });
-    QHBoxLayout *styles = new QHBoxLayout;
-    styles->addWidget(bold);
-    styles->addWidget(italic);
-    styles->addWidget(underline);
-    styles->addStretch(1);
-    form->addRow(trDialog("字体："), family);
-    form->addRow(trDialog("字号："), size);
-    form->addRow(QString(), styles);
-    form->addRow(trDialog("颜色："), color);
+    fields.size->setValue(m_element.style.fontPointSize);
+    fields.bold->setChecked(m_element.style.bold);
+    fields.italic->setChecked(m_element.style.italic);
+    fields.underline->setChecked(m_element.style.underline);
+    fields.color->setColor(m_element.style.textColor);
     QDialogButtonBox *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &sub);
     buttons->button(QDialogButtonBox::Ok)->setText(trDialog("确定"));
@@ -1403,12 +1350,12 @@ void ElementDialog::editText() {
     root->addLayout(form);
     root->addWidget(buttons);
     if (sub.exec() == QDialog::Accepted) {
-        m_element.style.fontFamily = family->currentFont().family();
-        m_element.style.fontPointSize = size->value();
-        m_element.style.bold = bold->isChecked();
-        m_element.style.italic = italic->isChecked();
-        m_element.style.underline = underline->isChecked();
-        m_element.style.textColor = textColor;
+        m_element.style.fontFamily = fields.family->currentFont().family();
+        m_element.style.fontPointSize = fields.size->value();
+        m_element.style.bold = fields.bold->isChecked();
+        m_element.style.italic = fields.italic->isChecked();
+        m_element.style.underline = fields.underline->isChecked();
+        m_element.style.textColor = fields.color->color();
     }
 }
 
@@ -1769,7 +1716,7 @@ void ElementDialog::collect() {
     }
     if (m_lineWidth != nullptr) {
         m_element.style.lineWidth = m_lineWidth->value();
-        m_element.style.lineStyle = m_lineStyle->currentIndex() + 1;
+        m_element.style.lineStyle = lineStyleOf(m_lineStyle);
         m_element.style.filled = m_filled->isChecked();
     }
     if (m_startAngle != nullptr) {

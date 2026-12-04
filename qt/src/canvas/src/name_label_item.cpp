@@ -420,7 +420,9 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         paintValue(painter);
     } else if (isSelected() && nameShown()) {
         painter->setOpacity(1.0);
-        painter->setPen(QPen(arp::ui::Palette::highlight().lighter(150), 1.0, Qt::DashLine));
+        painter->setPen(
+            QPen(arp::ui::SymbolColors::editSelection(m_node == nullptr || m_node->look().onDark),
+                 1.0, Qt::DashLine));
         painter->setBrush(Qt::NoBrush);
         painter->drawRect(nameRect().adjusted(-kSelectPad, -kSelectPad, kSelectPad, kSelectPad));
     }

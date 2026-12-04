@@ -21,6 +21,7 @@
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QFontComboBox>
 #include <QFontMetrics>
 #include <QImage>
 #include <QKeySequence>
@@ -223,7 +224,7 @@ void checkIcons()
     using arp::ui::IconKind;
     using arp::ui::Icons;
     const QList<IconKind> kinds = Icons::all();
-    expect(kinds.size() == int(IconKind::ShapeValue) + 1, "每种图标都有画法");
+    expect(kinds.size() == int(IconKind::TextUnderline) + 1, "每种图标都有画法");
     QList<QImage> normals;
     for (int i = 0; i < kinds.size(); ++i) {
         const QIcon icon = Icons::icon(kinds.at(i));
@@ -620,6 +621,19 @@ void checkTreeFilter()
     expect(!hit->isHidden() && !miss->isHidden() && !otherSite->isHidden(), "清空搜索字全部显示");
 }
 
+/* 字体下拉框（FontBox::create）的弹出列表同普通下拉框，不画 Qt 自带的彩色「TT」字体图标
+ * 和示例字。 */
+void checkFontBox()
+{
+    QWidget host;
+    QFontComboBox *fonts = arp::ui::FontBox::create(&host);
+    fonts->ensurePolished();
+    const QAbstractItemDelegate *delegate = fonts->view()->itemDelegate();
+    expect(delegate != nullptr && fonts->itemDelegate() == delegate &&
+               qstrcmp(delegate->metaObject()->className(), "QItemDelegate") == 0,
+           "字体下拉框的条目同普通下拉框（QItemDelegate），不用 Qt 自带的字体条目画法");
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -633,6 +647,7 @@ int main(int argc, char **argv)
     arp::ui::Palette::applyPaper(&app);
     checkStyle();
     checkComboPopup();
+    checkFontBox();
     checkLineControls();
     checkTreeFilter();
     checkCsvText();

@@ -161,7 +161,8 @@ QString gaugeScaleTitle(qint64 graId) {
         graId == arp::symbols::SymbolKindBarGauge) {
         return canvasTr("量程");
     }
-    if (graId == arp::symbols::SymbolKindPowerFlow) {
+    // 储能的额定功率只定充放电箭头的快慢；潮流方向的还定待机门槛和流动的快慢。
+    if (graId == arp::symbols::SymbolKindStorageSoc || graId == arp::symbols::SymbolKindPowerFlow) {
         return canvasTr("额定功率");
     }
     if (graId == arp::symbols::SymbolKindTapChanger) {

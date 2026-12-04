@@ -1192,8 +1192,8 @@ void bindMonitorYx(SampleBuilder *b, const QString &key, const char *name)
     b->bind(key, PointTableKind::RtDigital, monitorYx(name), canvasTr(name), 0);
 }
 
-/* 监视画面上排：储能 SOC（带充放电功率）、风机出力（量程 3 MW）、风向（带风速）、日照（量程
- * 1200 W/m²），右边今日逐时出力统计图（844 P、503 P 的小时平均值）。 */
+/* 监视画面上排：储能 SOC（带充放电功率，额定功率 2 MW）、风机出力（量程 3 MW）、风向（带风速）、
+ * 日照（量程 1200 W/m²），右边今日逐时出力统计图（844 P、503 P 的小时平均值）。 */
 void placeMonitorNewEnergy(SampleBuilder *b)
 {
     const qreal scale = 1.6;
@@ -1203,6 +1203,7 @@ void placeMonitorNewEnergy(SampleBuilder *b)
                                      canvasTr("#1 储能"), 40.0, y, scale, labelY);
     soc->style.valueFormat = QStringLiteral("##.#");
     soc->auxYcId = monitorYc("#1 储能 充放电功率");
+    soc->fullScale = 2.0;
     bindMonitorYc(b, QStringLiteral("NE_SOC"), "#1 储能 SOC");
     CanvasElement *wind = placeScaled(b, QStringLiteral("NE_WIND"), sym::SymbolKindWindOutput,
                                       canvasTr("#1 风机出力"), 253.0, y, scale, labelY);

@@ -204,9 +204,9 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
     }
 }
 
-/* 网络（通讯）状态（GRAID 5002，默认 88×36）：高对比工业网卡状态牌。
- * 左侧带针脚的 RJ45 网口图标（按当前链路状态填色：连通绿、断开红加白叉、不定品红），
- * 右侧带状态圆灯与粗体中文状态字（「正常」/「中断」/「不定」）；窄/正方形尺寸自动仅画高亮网口。 */
+/* 网络（通讯）状态（GRAID 5002，默认 88×36）：状态牌，外框按状态着色。左边一个 RJ45 网口
+ * （paintRjPort：连通绿、断开红加白叉、不定品红、检修黄、通讯中断只描白边），右边粗体中文状态字
+ * （「正常」/「中断」/「不定」/「检修」）；窄、近正方形时只画网口。 */
 void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, SymbolState state)
 {
     const bool broken = state == SymbolState::Open;
@@ -218,11 +218,11 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
                                                  : (broken ? ui::SymbolColors::mark(ui::MarkTone::AlarmBright)
                                                            : (indet ? ui::SymbolColors::indeterminate()
                                                                     : ui::SymbolColors::mark(ui::MarkTone::NetOk))));
-    const QColor baseJack = commBreak ? ui::SymbolColors::mark(ui::MarkTone::JackCommBreak)
-                                      : (maint ? ui::SymbolColors::maintenanceTag()
-                                               : (broken ? ui::SymbolColors::mark(ui::MarkTone::JackBroken)
-                                                         : (indet ? ui::SymbolColors::indeterminate()
-                                                                  : ui::SymbolColors::mark(ui::MarkTone::JackOk))));
+    const PortState port = commBreak ? PortState::Invalid
+                                     : (maint ? PortState::Maintenance
+                                              : (broken ? PortState::Down
+                                                        : (indet ? PortState::Indeterminate
+                                                                 : PortState::Up)));
     const QString statusText = commBreak ? QString::fromUtf8("中断")
                                          : (maint ? QString::fromUtf8("检修")
                                                   : (broken ? QString::fromUtf8("中断")
@@ -245,50 +245,17 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
                              ? QRectF(inner.left(), inner.center().y() - iconSide * 0.5, iconSide, iconSide)
                              : square(inner.center(), iconSide);
 
-    // 左侧 RJ45 发光网口壳体与卡口插槽
-    const auto at = [&shell](qreal fx, qreal fy) {
-        return QPointF(shell.left() + shell.width() * fx, shell.top() + shell.height() * fy);
-    };
-    painter->setPen(QPen(stateColor, qMax<qreal>(1.1, iconSide * 0.05)));
-    painter->setBrush(c.onDark ? ui::SymbolColors::mark(ui::MarkTone::ShellDark) : ui::SymbolColors::mark(ui::MarkTone::LightText));
-    painter->drawRoundedRect(shell, iconSide * 0.14, iconSide * 0.14);
-
-    QPolygonF jack;
-    jack << at(0.16, 0.24) << at(0.84, 0.24) << at(0.84, 0.72) << at(0.68, 0.72) << at(0.68, 0.88)
-         << at(0.32, 0.88) << at(0.32, 0.72) << at(0.16, 0.72);
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(baseJack);
-    painter->drawPolygon(jack);
-
-    // 顶部铜针脚
-    painter->setPen(QPen(ui::SymbolColors::brass(), qMax<qreal>(1.0, iconSide * 0.05),
-                         Qt::SolidLine, Qt::FlatCap));
-    for (int i = 0; i < 6; ++i) {
-        const qreal fx = 0.27 + 0.46 * i / 5.0;
-        painter->drawLine(at(fx, 0.28), at(fx, 0.44));
-    }
-    if (broken) {
-        // 断线时插孔中央画醒目白色斜叉
-        painter->setPen(QPen(ui::SymbolColors::mark(ui::MarkTone::LightText), qMax<qreal>(1.4, iconSide * 0.09), Qt::SolidLine,
-                             Qt::RoundCap));
-        painter->drawLine(at(0.34, 0.50), at(0.66, 0.78));
-        painter->drawLine(at(0.66, 0.50), at(0.34, 0.78));
-    }
+    // 左边网口，颜色和记号由 paintRjPort 按状态定（同双网元件的网口）。
+    paintRjPort(painter, shell, port);
 
     if (!showText) {
         return;
     }
 
-    // 右侧状态圆灯 + 粗体中文状态字
+    // 右边粗体状态字。网口和外框已经是状态色，不另画状态圆灯（同一个状态不重复画四遍）。
     const qreal rightLeft = shell.right() + qMax<qreal>(4.0, pad * 1.1);
-    const qreal dotD = qBound<qreal>(5.0, inner.height() * 0.30, 9.0);
-    const QRectF dotRect(rightLeft, inner.center().y() - dotD * 0.5, dotD, dotD);
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(stateColor);
-    painter->drawEllipse(dotRect);
-
-    const QRectF textBox(dotRect.right() + 3.0, inner.top(),
-                         qMax<qreal>(0.0, inner.right() - dotRect.right() - 3.0), inner.height());
+    const QRectF textBox(rightLeft, inner.top(), qMax<qreal>(0.0, inner.right() - rightLeft),
+                         inner.height());
     painter->save();
     QFont font = painter->font();
     font.setBold(true);
@@ -383,20 +350,14 @@ void paintLedReading(QPainter *painter, const QRectF &window, const QRectF &digi
     }
 
     QColor onColor = ui::SymbolColors::ledOn();
-    QColor offColor = ui::SymbolColors::ledOff();
-    if (alarm) {
+    if (alarm || interrupted) {
         onColor = ui::SymbolColors::mark(ui::MarkTone::LightText);
-        offColor = ui::SymbolColors::mark(ui::MarkTone::LedAlarmOff);
-    } else if (interrupted) {
-        onColor = ui::SymbolColors::mark(ui::MarkTone::LightText);
-        offColor = ui::SymbolColors::mark(ui::MarkTone::LedInterruptedOff);
     } else if (noData) {
         onColor = ui::SymbolColors::mark(ui::MarkTone::LedNoDataOn);
-        offColor = ui::SymbolColors::mark(ui::MarkTone::LedNoDataOff);
     }
 
     if (canDrawSevenSegment(shown)) {
-        drawSevenSegment(painter, digits, shown, onColor, offColor);
+        drawSevenSegment(painter, digits, shown, onColor);
     } else {
         painter->save();
         QFont font = painter->font();

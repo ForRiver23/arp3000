@@ -46,6 +46,9 @@
         <file>16/shape_image.png</file>
         <file>16/shape_button.png</file>
         <file>16/shape_value.png</file>
+        <file>16/text_bold.png</file>
+        <file>16/text_italic.png</file>
+        <file>16/text_underline.png</file>
         <file>16/preview.png</file>
         <file>16/print.png</file>
         <file>16/record_detail.png</file>
@@ -111,6 +114,9 @@
         <file>24/shape_image.png</file>
         <file>24/shape_button.png</file>
         <file>24/shape_value.png</file>
+        <file>24/text_bold.png</file>
+        <file>24/text_italic.png</file>
+        <file>24/text_underline.png</file>
         <file>24/preview.png</file>
         <file>24/print.png</file>
         <file>24/record_detail.png</file>
@@ -176,6 +182,9 @@
         <file>32/shape_image.png</file>
         <file>32/shape_button.png</file>
         <file>32/shape_value.png</file>
+        <file>32/text_bold.png</file>
+        <file>32/text_italic.png</file>
+        <file>32/text_underline.png</file>
         <file>32/preview.png</file>
         <file>32/print.png</file>
         <file>32/record_detail.png</file>
@@ -241,6 +250,9 @@
         <file>36/shape_image.png</file>
         <file>36/shape_button.png</file>
         <file>36/shape_value.png</file>
+        <file>36/text_bold.png</file>
+        <file>36/text_italic.png</file>
+        <file>36/text_underline.png</file>
         <file>36/preview.png</file>
         <file>36/print.png</file>
         <file>36/record_detail.png</file>
@@ -306,6 +318,9 @@
         <file>48/shape_image.png</file>
         <file>48/shape_button.png</file>
         <file>48/shape_value.png</file>
+        <file>48/text_bold.png</file>
+        <file>48/text_italic.png</file>
+        <file>48/text_underline.png</file>
         <file>48/preview.png</file>
         <file>48/print.png</file>
         <file>48/record_detail.png</file>

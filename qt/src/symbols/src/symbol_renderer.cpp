@@ -225,6 +225,17 @@ bool SymbolRenderer::isGauge(SymbolKind kind)
            kind == SymbolKindTapChanger;
 }
 
+bool SymbolRenderer::isAnimatedGauge(SymbolKind kind)
+{
+    return kind == SymbolKindWindOutput || kind == SymbolKindStorageSoc ||
+           kind == SymbolKindPvOutput || kind == SymbolKindPowerFlow;
+}
+
+qreal SymbolRenderer::gaugeAnimationRate(SymbolKind kind, const SymbolLook &look)
+{
+    return detail::gaugeAnimationRate(kind, look);
+}
+
 SymbolLook SymbolRenderer::gaugeSample(SymbolKind kind, const SymbolLook &base)
 {
     SymbolLook look = base;
@@ -238,6 +249,7 @@ SymbolLook SymbolRenderer::gaugeSample(SymbolKind kind, const SymbolLook &base)
     case SymbolKindPvOutput:
         look.gaugeValue = 6.2;
         look.gaugeMax = 10.0;
+        look.animAngle = 150.0;
         break;
     case SymbolKindWindOutput:
         look.gaugeValue = 1.8;

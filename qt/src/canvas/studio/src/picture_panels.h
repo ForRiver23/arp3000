@@ -23,11 +23,13 @@ class QPushButton;
 class QSpinBox;
 class QTableView;
 class QTableWidget;
-class QToolButton;
 
 namespace arp {
 namespace studio {
 class StudioContext;
+}
+namespace ui {
+class StatusLabel;
 }
 }  // namespace arp
 
@@ -41,6 +43,7 @@ bool readPictureFile(const QString &path, QByteArray *bytes, QSize *size);
 QString pictureFileFilter();
 
 class CanvasDocument;
+class ColorButton;
 class EditorScene;
 class RemapPreviewModel;
 class SceneEditor;
@@ -90,7 +93,7 @@ private:
     QList<CanvasLayer> m_layers;
     QDoubleSpinBox *m_width;
     QDoubleSpinBox *m_height;
-    QToolButton *m_background;
+    ColorButton *m_background;
     QLineEdit *m_imageName;
     QRadioButton *m_fit;
     QComboBox *m_fitMode;
@@ -153,7 +156,6 @@ private:
     bool m_filling;
 };
 
-/* 按间隔复制：把一个间隔的图元和关联复制到同型号的另一个间隔，点号按装置重映射；复制前预览，缺的映射列出来。 */
 /* 按间隔复制，或原位替换装置关联（rebind 为真，右键「替换装置关联…」）：同型号的设备按点号对上，
  * 先预览缺点，没缺点才能确认。onlyIds 非空时只处理这些图元（右键时是选中的图元）。 */
 class SameModelCopyDialog : public QDialog {
@@ -175,7 +177,8 @@ private:
     QComboBox *m_target;
     QTableView *m_rows;
     RemapPreviewModel *m_model;
-    QLabel *m_status;
+    // 状态行按状态色写：出错、缺点红，还不能做的黄，全部对上照常（studio-frame 第 2 节）。
+    arp::ui::StatusLabel *m_status;
     QPushButton *m_apply;
     SameModelTemplate *m_template;
     QStringList m_onlyIds;

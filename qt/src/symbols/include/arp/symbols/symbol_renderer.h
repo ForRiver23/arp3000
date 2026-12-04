@@ -94,7 +94,8 @@ struct SymbolLook
     // 双网元件 A网、B网的状态（NetState）。缺省都是正常：编辑画面和图元库里画绿色。
     int netStates[2];
     // 新能源动态元件（isGauge）：主测点的值（SOC 百分数、出力、风向角度、辐照度）、辅助测点的值
-    // （储能充放电功率、风速）和量程（额定容量、辐照度上限，0 表示不画比例）；没有值时按没数据画。
+    // （储能充放电功率、风速）和量程（额定容量、辐照度上限，0 表示不画比例；储能是额定功率，只定
+    // 充放电箭头的快慢）；没有值时按没数据画。
     // 写在元件上的字取 text（主值）和 subText（辅助值），已按显示格式和单位排好。
     double gaugeValue;
     double gaugeAux;
@@ -104,7 +105,9 @@ struct SymbolLook
     double gaugeMin;
     bool gaugeHasValue;
     bool gaugeHasAux;
-    // 风机叶片的转角（度），运行画面按出力转动。
+    // 动画的相位（度，一圈 360）：风机叶片的转角，储能充放电箭头、光伏板光带、潮流方向箭杆里的
+    // 人字走一格是一圈。
+    // 运行画面按 gaugeAnimationRate 推，编辑画面和图元库里是示意值（gaugeSample）。
     qreal animAngle;
     // 遥测越限标记：遥测显示（6001）、遥调（6003）的数码管窗换告警红底白字；表盘、棒图、潮流方向
     // （6006～6008）的值弧、柱、箭头和读数换告警红；主变档位（6009）越限或档位不在 1～最高档时
@@ -124,6 +127,13 @@ public:
     static bool isGauge(SymbolKind kind);
     // 图元库和编辑画面上画新能源动态元件用的示意值（SOC 65%、出力过半、西南风……），在 base 上改。
     static SymbolLook gaugeSample(SymbolKind kind, const SymbolLook &base);
+    // 运行画面上会动的动态元件：风机出力（叶片转）、储能 SOC（充放电箭头走）、光伏出力（板上
+    // 光带扫过）、潮流方向（箭杆里的人字往箭头那头走）。
+    static bool isAnimatedGauge(SymbolKind kind);
+    // 按功率定的动画速度：每秒走几圈 animAngle，不动时 0。风机按出力、光伏按出力、储能按充放电
+    // 功率的绝对值、潮流方向按功率的绝对值，各自占量程 gaugeMax（额定容量、额定功率）的比例；没填
+    // 量程时取固定的中间速度（用户 2026-12-04「是否考虑按时间功率改变动画」）。
+    static qreal gaugeAnimationRate(SymbolKind kind, const SymbolLook &look);
     // 把种类 kind 在状态 state 下画进 rect。rect 的宽高按设计坐标 0 到 100 拉伸，端子坐标与之对应。
     // 目录型图元（远方就地、遥测显示等）只画其中的标注图形，外框与名称由调用方画。
     static void paint(QPainter *painter,

@@ -14,8 +14,7 @@ namespace canvas {
 PanelDialog::PanelDialog(QWidget *content, int columns, int lines, QWidget *parent)
     : QDialog(parent) {
     setModal(false);
-    // 标题栏不要「?」帮助按钮；按钮写中文「关闭」，不依赖 Qt 的译文是否装上。
-    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
+    // 按钮写中文「关闭」，不依赖 Qt 的译文是否装上。
     QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     buttons->button(QDialogButtonBox::Close)->setText(tr("关闭"));
     QVBoxLayout *root = new QVBoxLayout(this);

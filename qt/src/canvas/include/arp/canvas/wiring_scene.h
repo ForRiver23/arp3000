@@ -185,7 +185,8 @@ private:
     // 安全标示牌角标（运行画面），按图元号。
     QHash<QString, SignBadgeItem *> signBadges_;
     qreal signBadgeViewScale_;
-    // 运行画面上转叶片的风机出力元件，animTimer_ 每 100 ms 推一次。
+    // 运行画面上会动的动态元件（风机叶片、储能充放电箭头、光伏板光带、潮流方向的人字），
+    // animTimer_ 每 100 ms 推一次。
     QList<NodeGraphicsItem *> animated_;
     QHash<int, QHash<qint64, QString> > pointNames_;
     QHash<qint64, QString> analogUnits_;
@@ -260,7 +261,8 @@ public:
     bool isTable() const { return table_; }
     // 画的表格配置（描述、单位留空的行已按点表补上）；自检用。
     const TableStyle &tableStyle() const { return tableStyle_; }
-    // 风机出力元件：运行时按出力转动叶片，seconds 是距上次的时间；不转时返回 false。
+    // 会动的动态元件：按功率推动画相位（风机叶片、储能充放电箭头、光伏板光带、潮流方向的人字），
+    // seconds 是距上次的时间；不动时返回 false。
     bool advanceAnimation(qreal seconds);
 
     // 图形在图元坐标里的矩形，左上角为原点。

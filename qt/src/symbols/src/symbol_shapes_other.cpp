@@ -509,7 +509,7 @@ void paintInterlock(ShapeContext &ctx)
     p->drawPolygon(slot);
 }
 
-/* 时间：黑底数码管，亮段绿、暗段深绿，显示 yy-MM-dd HH:mm:ss。look.text 空时画当前时间。 */
+/* 时间：黑底数码管，只画亮段（绿），显示 yy-MM-dd HH:mm:ss。look.text 空时画当前时间。 */
 void paintClock(ShapeContext &ctx, const SymbolLook &look)
 {
     QPainter *p = ctx.painter();
@@ -522,8 +522,7 @@ void paintClock(ShapeContext &ctx, const SymbolLook &look)
                              ? QDateTime::currentDateTime().toString(QStringLiteral("yy-MM-dd HH:mm:ss"))
                              : look.text;
     const qreal pad = r.height() * 0.18;
-    drawSevenSegment(p, r.adjusted(pad, pad, -pad, -pad), text, ui::SymbolColors::ledOn(),
-                     ui::SymbolColors::ledOff());
+    drawSevenSegment(p, r.adjusted(pad, pad, -pad, -pad), text, ui::SymbolColors::ledOn());
 }
 
 }  // namespace

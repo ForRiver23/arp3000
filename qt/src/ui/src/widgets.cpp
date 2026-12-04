@@ -10,7 +10,9 @@
 #include <QBoxLayout>
 #include <QColor>
 #include <QFont>
+#include <QFontComboBox>
 #include <QHeaderView>
+#include <QItemDelegate>
 #include <QMessageBox>
 #include <QPalette>
 #include <QResizeEvent>
@@ -247,6 +249,15 @@ bool TreeFilter::filterItem(QTreeWidgetItem *item, const QString &needle)
                        && (needle.isEmpty() || item->text(0).contains(needle, Qt::CaseInsensitive));
     item->setHidden(!(match || any));
     return match || any;
+}
+
+QFontComboBox *FontBox::create(QWidget *parent)
+{
+    QFontComboBox *box = new QFontComboBox(parent);
+    // 普通下拉框的条目也是 QItemDelegate 画的。直接换视图的条目画法，不经
+    // QComboBox::setItemDelegate：那个会删掉 Qt 装的字体条目画法，QFontComboBox 还用着它。
+    box->view()->setItemDelegate(new QItemDelegate(box));
+    return box;
 }
 
 void TreeFilter::apply(QTreeWidget *tree, const QString &needle)

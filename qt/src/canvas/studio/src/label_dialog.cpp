@@ -4,19 +4,17 @@
 #include "arp/canvas/scene_editor.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/ui/metrics.h"
-#include "color_swatch.h"
+#include "color_button.h"
+#include "style_fields.h"
 
 #include <QCheckBox>
-#include <QColorDialog>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QFontComboBox>
 #include <QFormLayout>
-#include <QHBoxLayout>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -56,56 +54,40 @@ LabelDialog::LabelDialog(SceneEditor *editor, const QString &elementId,
         m_graId = element->graId;
         m_bus = isBusKind(element->graId);
     }
-    m_color = m_label.color;
     const QFont font = nameLabelFont(m_label, m_bus);
 
     m_textEdit = new QLineEdit(m_text, this);
     m_textEdit->setObjectName(QStringLiteral("label.text"));
-    m_family = new QFontComboBox(this);
+    QFormLayout *form = new QFormLayout;
+    form->addRow(trLabel("文字："), m_textEdit);
+    // 字体、字号、字形、颜色同「设置文字」「文字样式」（style_fields.h）；名称标注没有下划线。
+    // 颜色的「缺省」就是名称的缺省色（黑底白字，sld-style 第 6 节）。
+    TextStyleOptions options;
+    options.underline = false;
+    options.noColor = trLabel("缺省");
+    const TextStyleFields fields = addTextStyleRows(form, this, options);
+    m_family = fields.family;
     m_family->setObjectName(QStringLiteral("label.family"));
     m_family->setCurrentFont(QFont(font.family()));
     m_shownFamily = m_family->currentFont().family();
-    m_size = new QSpinBox(this);
+    m_size = fields.size;
     m_size->setObjectName(QStringLiteral("label.size"));
-    m_size->setRange(6, 96);
-    m_size->setSuffix(trLabel(" 磅"));
     m_size->setValue(pointsOf(font));
-    m_bold = new QCheckBox(trLabel("粗体"), this);
+    m_bold = fields.bold;
     m_bold->setObjectName(QStringLiteral("label.bold"));
     m_bold->setChecked(font.bold());
-    m_italic = new QCheckBox(trLabel("斜体"), this);
+    m_italic = fields.italic;
     m_italic->setObjectName(QStringLiteral("label.italic"));
     m_italic->setChecked(font.italic());
-    m_colorButton = new QToolButton(this);
+    m_colorButton = fields.color;
     m_colorButton->setObjectName(QStringLiteral("label.color"));
-    paintSwatch(m_colorButton, m_color, trLabel("缺省（白色）"));
-    QPushButton *resetColor = new QPushButton(trLabel("用缺省颜色"), this);
+    m_colorButton->setColor(m_label.color);
     m_hidden = new QCheckBox(trLabel("运行画面上不显示"), this);
     m_hidden->setObjectName(QStringLiteral("label.hidden"));
     m_hidden->setChecked(nameLabelHidden(m_label, m_graId));
     m_autoPlace = new QCheckBox(trLabel("放回图形旁边的缺省位置"), this);
     m_autoPlace->setObjectName(QStringLiteral("label.autoPlace"));
     m_autoPlace->setEnabled(m_label.placed);
-    connect(m_colorButton, &QToolButton::clicked, this, &LabelDialog::pickColor);
-    connect(resetColor, &QPushButton::clicked, this, [this]() {
-        m_color = QColor();
-        paintSwatch(m_colorButton, m_color, trLabel("缺省（白色）"));
-    });
-
-    QHBoxLayout *styles = new QHBoxLayout;
-    styles->addWidget(m_bold);
-    styles->addWidget(m_italic);
-    styles->addStretch(1);
-    QHBoxLayout *colors = new QHBoxLayout;
-    colors->addWidget(m_colorButton);
-    colors->addWidget(resetColor);
-    colors->addStretch(1);
-    QFormLayout *form = new QFormLayout;
-    form->addRow(trLabel("文字："), m_textEdit);
-    form->addRow(trLabel("字体："), m_family);
-    form->addRow(trLabel("字号："), m_size);
-    form->addRow(QString(), styles);
-    form->addRow(trLabel("颜色："), colors);
     form->addRow(QString(), m_hidden);
     form->addRow(QString(), m_autoPlace);
 
@@ -122,7 +104,7 @@ LabelDialog::LabelDialog(SceneEditor *editor, const QString &elementId,
     if (!editable) {
         const QList<QWidget *> inputs = QList<QWidget *>()
                                         << m_textEdit << m_family << m_size << m_bold << m_italic
-                                        << m_colorButton << resetColor << m_hidden << m_autoPlace;
+                                        << m_colorButton << m_hidden << m_autoPlace;
         for (int i = 0; i < inputs.size(); ++i) {
             inputs.at(i)->setEnabled(false);
         }
@@ -134,15 +116,6 @@ LabelDialog::LabelDialog(SceneEditor *editor, const QString &elementId,
     root->setSpacing(gap * 2);
     root->addLayout(form);
     root->addWidget(buttons);
-}
-
-void LabelDialog::pickColor() {
-    const QColor picked = QColorDialog::getColor(
-        m_color.isValid() ? m_color : QColor(255, 255, 255), this, trLabel("文字颜色"));
-    if (picked.isValid()) {
-        m_color = picked;
-        paintSwatch(m_colorButton, m_color, trLabel("缺省（白色）"));
-    }
 }
 
 QString LabelDialog::text() const { return m_textEdit->text(); }
@@ -164,7 +137,7 @@ NameLabel LabelDialog::nameLabel() const {
     label.fontPointSize = label.styled ? m_size->value() : 0;
     label.bold = label.styled && m_bold->isChecked();
     label.italic = label.styled && m_italic->isChecked();
-    label.color = m_color;
+    label.color = m_colorButton->color();
     label.hidden = m_hidden->isChecked();
     if (m_autoPlace->isChecked()) {
         label.placed = false;

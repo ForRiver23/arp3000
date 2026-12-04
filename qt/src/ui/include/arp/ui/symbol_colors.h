@@ -36,7 +36,6 @@ enum class MarkTone {
     PlateMaintenance,
     PlateDark,
     PlatePaper,
-    JackCommBreak,
     JackBroken,
     JackOk,
     NetPlateDark,
@@ -46,10 +45,7 @@ enum class MarkTone {
     LedBezel,
     LedShadow,
     LedGlint,
-    LedAlarmOff,
-    LedInterruptedOff,
     LedNoDataOn,
-    LedNoDataOff,
     LedDotNoData,
     IndeterminateEdge,
     CommBreakEdge,
@@ -85,6 +81,9 @@ public:
     static QColor interruptedBlock();
     // 画面上「定位」框出图元的框（白色，围在白底块外一圈）。
     static QColor locateFrame();
+    // 编辑画面上的选中色：图元、基本图形、名称标注的虚线框和连线下的光晕都用它，
+    // 选中什么都是同一种蓝。深底取选中色提亮一档（黑底上看得清），浅底取选中色。
+    static QColor editSelection(bool onDark);
     // 人工操作的标记（sld-style 第 11 节）：置数蓝底、封锁橙底，上面白字「置」「封」。
     static QColor manualSet();
     static QColor manualBlocked();
@@ -112,7 +111,7 @@ public:
     // 曲线、统计图的图面：白底、浅灰网格，与运行时的曲线窗一致（深浅底一样）。
     static QColor chartFace();
     static QColor chartGrid();
-    // 数码管（时间图元、遥测读数）：黑底，亮段绿，暗段深绿（看得出是数码管，又不抢亮段）。
+    // 数码管（时间图元、遥测读数、主变档位）：黑底，亮段绿；灭段不画（sld-style 第 12 节）。
     static QColor ledFace();
     // 双网元件的藏青面板（上沿 netPanelTop 往下渐深到 netPanel，压暗后状态色更显眼，
     // 用户 2026-11-19）、边框、名称字色和型号等次要字色（用户 2026-11-17 截图）。
@@ -133,8 +132,10 @@ public:
     static QColor navCurrent();
     // 新能源动态元件的强调色：风向箭头。
     static QColor gaugeAccent();
+    // 新能源动态元件的太阳（光伏出力、日照共用一种画法）：琥珀色，不用检修黄，检修黄边框里的
+    // 太阳不会被看成检修。
+    static QColor sun();
     static QColor ledOn();
-    static QColor ledOff();
     // 网口针脚、压板接线柱的铜色。
     static QColor brass();
     // 组态画布的网格点：深底白色（用户 2026-11-17），浅底深灰。

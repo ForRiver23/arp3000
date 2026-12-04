@@ -803,7 +803,8 @@ void testWindingsAndPassive() {
                !bindingAllowed(soc, PointTableKind::RtDigital, nullptr) &&
                gaugeMainTitle(soc.graId) == QStringLiteral("SOC") &&
                gaugeAuxTitle(soc.graId) == QStringLiteral("充放电功率") &&
-               gaugeScaleTitle(soc.graId).isEmpty() &&
+               gaugeScaleTitle(soc.graId) == QStringLiteral("额定功率") &&
+               gaugeScaleTitle(arp::symbols::SymbolKindWindDirection).isEmpty() &&
                gaugeScaleTitle(arp::symbols::SymbolKindPvOutput) == QStringLiteral("额定容量"),
            QStringLiteral("新能源动态元件只接遥测；测点和量程的叫法按种类"));
     QString reason;

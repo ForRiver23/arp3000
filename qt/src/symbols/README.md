@@ -36,7 +36,7 @@
 
 ## 颜色
 
-图元颜色从 `arp_ui` 取：墨色、合红、分绿、不定品红在 `SymbolColors`；检修与通讯中断取 `StatusColors`。仪表面板和边框、曲线图面和网格、数码管的亮段和暗段、压板的铜色也在 `SymbolColors`。电压等级配色见 `qt/src/ui/README.md`。
+图元颜色从 `arp_ui` 取：墨色、合红、分绿、不定品红在 `SymbolColors`；检修与通讯中断取 `StatusColors`。仪表面板和边框、曲线图面和网格、数码管的亮段（只画亮段）、压板的铜色也在 `SymbolColors`。电压等级配色见 `qt/src/ui/README.md`。
 
 ## 源码
 

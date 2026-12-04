@@ -18,6 +18,7 @@
 #include "arp/canvas/wiring_canvas_view.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/realtime/live_data_source.h"
+#include "arp/ui/metrics.h"
 #include "arp/ui/symbol_colors.h"
 
 #include <QApplication>
@@ -644,6 +645,129 @@ bool checkDualNet(int *failures)
     return *failures == before;
 }
 
+/* 图里颜色正好是 color 的像素的外包，只看 x < limitX。 */
+QRect colorBounds(const QImage &image, const QColor &color, int limitX)
+{
+    QRect box;
+    const QRgb want = color.rgb();
+    const int right = qMin(limitX, image.width());
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < right; ++x) {
+            if (image.pixel(x, y) == want) {
+                box |= QRect(x, y, 1, 1);
+            }
+        }
+    }
+    return box;
+}
+
+qreal aspectOf(const QRect &box)
+{
+    return box.height() > 0 ? qreal(box.width()) / box.height() : 0.0;
+}
+
+/* 各处网口一个样（用户 2026-12-04「各网口样式不一致」「网口外宽过宽」）：网络状态牌和双网元件的
+ * 网口，同一状态下插孔（深色）的宽高比一样、壳同色，壳只留一圈窄边（插孔至少占壳宽的 0.78）；
+ * 数据无效两处都不填壳、深色占满方壳。原来网络状态的网口是方的、双网的宽 1.15 倍，两套颜色，
+ * 插孔只占壳宽的七成，通讯中断一处填灰白、一处描白边。 */
+bool checkPortsAlike(int *failures)
+{
+    const int before = *failures;
+    namespace sym = arp::symbols;
+    using arp::ui::MarkTone;
+    using arp::ui::SymbolColors;
+    struct Case {
+        SymbolState plate;
+        int net;
+        QColor shell;
+        const char *name;
+    };
+    const Case cases[] = {
+        {SymbolState::Normal, sym::NetNormal, SymbolColors::mark(MarkTone::JackOk), "连通"},
+        {SymbolState::Open, sym::NetFault, SymbolColors::mark(MarkTone::JackBroken), "断开"},
+        {SymbolState::CommBreak, sym::NetInvalid, QColor(), "数据无效"},
+    };
+    const QColor cavity = SymbolColors::mark(MarkTone::ShellDark);
+    for (const Case &c : cases) {
+        QImage plate(240, 96, QImage::Format_ARGB32);
+        plate.fill(Qt::black);
+        {
+            QPainter painter(&plate);
+            SymbolLook look;
+            look.onDark = true;
+            SymbolRenderer::paint(&painter, sym::SymbolKindNetStatus, c.plate,
+                                  QRectF(QPointF(0, 0), QSizeF(plate.size())), look);
+        }
+        SymbolLook look;
+        look.netStates[0] = c.net;
+        look.netStates[1] = c.net;
+        const QImage card = renderDualNet(sym::SymbolKindDualNetDevice, look);
+        // 双网元件只看左半边的 A网网口。
+        const int cardLimit = card.width() / 2 - 4;
+        const QRect plateJack = colorBounds(plate, cavity, plate.width());
+        const QRect cardJack = colorBounds(card, cavity, cardLimit);
+        bool ok = plateJack.width() > 8 && cardJack.width() > 8 &&
+                  std::fabs(aspectOf(plateJack) - aspectOf(cardJack)) < 0.08;
+        QString detail = QString::fromUtf8("深色宽高比 %1 / %2")
+                             .arg(aspectOf(plateJack), 0, 'f', 2)
+                             .arg(aspectOf(cardJack), 0, 'f', 2);
+        if (c.shell.isValid()) {
+            const QRect plateShell = colorBounds(plate, c.shell, plate.width());
+            const QRect cardShell = colorBounds(card, c.shell, cardLimit);
+            const qreal plateFill =
+                plateShell.width() > 0 ? qreal(plateJack.width()) / plateShell.width() : 0.0;
+            const qreal cardFill =
+                cardShell.width() > 0 ? qreal(cardJack.width()) / cardShell.width() : 0.0;
+            ok = ok && plateFill >= 0.78 && cardFill >= 0.78;
+            detail += QString::fromUtf8("，插孔占壳宽 %1 / %2")
+                          .arg(plateFill, 0, 'f', 2)
+                          .arg(cardFill, 0, 'f', 2);
+        } else {
+            ok = ok && std::fabs(aspectOf(plateJack) - 1.0) < 0.08;
+        }
+        if (!ok) {
+            fail(failures, QString::fromUtf8("%1时网络状态和双网元件的网口不一样（%2）")
+                               .arg(QString::fromUtf8(c.name), detail));
+        }
+    }
+    return *failures == before;
+}
+
+/* 数码管只画亮段（用户 2026-12-04「背景存在与数字跳动颜色一致的数值导致显示不清晰」）：
+ * 时间图元写一个「1」，亮的只有右边两竖，数字格的左半边（a、d、g 三横和 e、f 两竖的位置）
+ * 不该有一点绿色。原来灭段画深绿，左半边整片是暗绿的「8」。 */
+bool checkSevenSegment(int *failures)
+{
+    const int before = *failures;
+    namespace sym = arp::symbols;
+    QImage image(360, 56, QImage::Format_ARGB32);
+    image.fill(Qt::black);
+    {
+        QPainter painter(&image);
+        SymbolLook look;
+        look.onDark = true;
+        look.text = QString::fromLatin1("1");
+        SymbolRenderer::paint(&painter, sym::SymbolKindClock, SymbolState::Normal,
+                              QRectF(QPointF(0, 0), QSizeF(image.size())), look);
+    }
+    int greenLeft = 0;
+    int greenRight = 0;
+    for (int y = 4; y < image.height() - 4; ++y) {
+        for (int x = 4; x < image.width() - 4; ++x) {
+            const QColor c = image.pixelColor(x, y);
+            if (c.green() > 24 && c.green() > c.red() + 16 && c.green() > c.blue()) {
+                ++(x < image.width() / 2 - 1 ? greenLeft : greenRight);
+            }
+        }
+    }
+    if (greenLeft != 0 || greenRight == 0) {
+        fail(failures, QString::fromUtf8("数码管灭段还画着（左半边绿像素 %1，右半边亮段 %2）")
+                           .arg(greenLeft)
+                           .arg(greenRight));
+    }
+    return *failures == before;
+}
+
 QImage renderGauge(SymbolKind kind, const SymbolLook &look)
 {
     const SymbolKindInfo info = SymbolKindTable::info(kind);
@@ -682,6 +806,187 @@ bool checkGauges(int *failures)
     }
     if (SymbolRenderer::isGauge(sym::SymbolKindStorage)) {
         fail(failures, QString::fromUtf8("储能一次设备不该算动态元件"));
+    }
+    return *failures == before;
+}
+
+bool nearColor(const QColor &a, const QColor &b);
+int redPixels(const QImage &image);
+
+int countNear(const QImage &image, const QColor &color)
+{
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            count += nearColor(image.pixelColor(x, y), color) ? 1 : 0;
+        }
+    }
+    return count;
+}
+
+/* 新能源动态元件的观感（用户 2026-12-04「储能风机测风塔光伏日照组件是否有迭代空间」「是否考虑
+ * 按时间功率改变动画」）：
+ *   - 并排的储能、风机、风向、日照缺省一样高，读数落在同一条线上；
+ *   - 不出现检修黄（原来储能低电量画黄、太阳用检修黄），储能低于 20% 画告警红；
+ *   - 风向箭头压不到方位字和外圈（原来正北、正东这些风向的箭头穿过字）；
+ *   - 风机、光伏按出力，储能按充放电功率动：没出力、待机不动，功率越大越快；储能充电、放电
+ *     箭头方向不同，相位变了画面跟着变。 */
+bool checkGaugeLooks(int *failures)
+{
+    const int before = *failures;
+    namespace sym = arp::symbols;
+    const SymbolKind row[] = {sym::SymbolKindStorageSoc, sym::SymbolKindWindOutput,
+                              sym::SymbolKindWindDirection, sym::SymbolKindIrradiance};
+    for (size_t k = 1; k < sizeof(row) / sizeof(row[0]); ++k) {
+        if (SymbolKindTable::info(row[k]).size.height() !=
+            SymbolKindTable::info(row[0]).size.height()) {
+            fail(failures, QString::fromUtf8("新能源动态元件 %1 的缺省高度和储能不一样，并排时读数"
+                                             "不在一条线上")
+                               .arg(row[k]));
+        }
+    }
+    const SymbolKind all[] = {sym::SymbolKindStorageSoc, sym::SymbolKindPvOutput,
+                              sym::SymbolKindWindOutput, sym::SymbolKindWindDirection,
+                              sym::SymbolKindIrradiance};
+    for (size_t k = 0; k < sizeof(all) / sizeof(all[0]); ++k) {
+        SymbolLook look;
+        look.onDark = true;
+        look = SymbolRenderer::gaugeSample(all[k], look);
+        const int yellow =
+            countNear(renderGauge(all[k], look), arp::ui::SymbolColors::maintenanceTag());
+        if (yellow > 0) {
+            fail(failures, QString::fromUtf8("新能源动态元件 %1 没挂检修也画了检修黄（%2 像素）")
+                               .arg(all[k])
+                               .arg(yellow));
+        }
+    }
+    SymbolLook soc = SymbolRenderer::gaugeSample(sym::SymbolKindStorageSoc, SymbolLook());
+    soc.onDark = true;
+    soc.gaugeValue = 15.0;
+    if (redPixels(renderGauge(sym::SymbolKindStorageSoc, soc)) < 20) {
+        fail(failures, QString::fromUtf8("储能 SOC 低于 20% 没有画告警红"));
+    }
+
+    // 风向箭头（强调色）的像素不落在没箭头时已经画了东西（方位字、刻度、外圈）的地方。
+    SymbolLook plain;
+    plain.onDark = true;
+    plain.text = QStringLiteral("x");
+    const QImage dial = renderGauge(sym::SymbolKindWindDirection, plain);
+    const double headings[] = {0.0, 90.0, 180.0, 270.0, 225.0};
+    for (size_t k = 0; k < sizeof(headings) / sizeof(headings[0]); ++k) {
+        SymbolLook look = plain;
+        look.gaugeHasValue = true;
+        look.gaugeValue = headings[k];
+        const QImage image = renderGauge(sym::SymbolKindWindDirection, look);
+        int clash = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                const QColor c = image.pixelColor(x, y);
+                const bool accent = c.blue() > 200 && c.red() < 150;
+                clash += accent && qGray(dial.pixel(x, y)) > 40 ? 1 : 0;
+            }
+        }
+        if (clash > 2) {
+            fail(failures, QString::fromUtf8("风向 %1° 的箭头压在方位字或刻度上（%2 像素）")
+                               .arg(headings[k])
+                               .arg(clash));
+        }
+    }
+
+    // 动画速度按功率。
+    SymbolLook wind = SymbolRenderer::gaugeSample(sym::SymbolKindWindOutput, SymbolLook());
+    const qreal windFast = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindWindOutput, wind);
+    wind.gaugeValue = 0.3;
+    const qreal windSlow = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindWindOutput, wind);
+    wind.gaugeValue = 0.0;
+    const qreal windStill = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindWindOutput, wind);
+    SymbolLook store = SymbolRenderer::gaugeSample(sym::SymbolKindStorageSoc, SymbolLook());
+    store.gaugeMax = 2.0;
+    const qreal storeSlow = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindStorageSoc, store);
+    store.gaugeAux = 1.8;
+    const qreal storeFast = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindStorageSoc, store);
+    store.gaugeAux = 0.0;
+    const qreal storeIdle = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindStorageSoc, store);
+    SymbolLook pv = SymbolRenderer::gaugeSample(sym::SymbolKindPvOutput, SymbolLook());
+    const qreal pvRate = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindPvOutput, pv);
+    pv.gaugeValue = 0.0;
+    const qreal pvStill = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindPvOutput, pv);
+    const qreal dirRate = SymbolRenderer::gaugeAnimationRate(
+        sym::SymbolKindWindDirection,
+        SymbolRenderer::gaugeSample(sym::SymbolKindWindDirection, SymbolLook()));
+    if (!(windFast > windSlow && windSlow > 0.0 && windStill == 0.0 && storeFast > storeSlow &&
+          storeSlow > 0.0 && storeIdle == 0.0 && pvRate > 0.0 && pvStill == 0.0 &&
+          dirRate == 0.0) ||
+        !SymbolRenderer::isAnimatedGauge(sym::SymbolKindStorageSoc) ||
+        !SymbolRenderer::isAnimatedGauge(sym::SymbolKindPvOutput) ||
+        SymbolRenderer::isAnimatedGauge(sym::SymbolKindIrradiance)) {
+        fail(failures, QString::fromUtf8("动画速度没按功率：风机 %1/%2/%3，储能 %4/%5/%6，"
+                                         "光伏 %7/%8，风向 %9")
+                           .arg(windFast)
+                           .arg(windSlow)
+                           .arg(windStill)
+                           .arg(storeFast)
+                           .arg(storeSlow)
+                           .arg(storeIdle)
+                           .arg(pvRate)
+                           .arg(pvStill)
+                           .arg(dirRate));
+    }
+
+    // 潮流方向按功率的绝对值走，反向同样快，待机、没数据不动。
+    SymbolLook flow = SymbolRenderer::gaugeSample(sym::SymbolKindPowerFlow, SymbolLook());
+    const qreal flowSlow = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindPowerFlow, flow);
+    flow.gaugeValue = -flow.gaugeValue;
+    const qreal flowBack = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindPowerFlow, flow);
+    flow.gaugeValue = 45.0;
+    const qreal flowFast = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindPowerFlow, flow);
+    flow.gaugeValue = 0.1;
+    const qreal flowIdle = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindPowerFlow, flow);
+    flow.gaugeValue = 45.0;
+    flow.gaugeHasValue = false;
+    const qreal flowNone = SymbolRenderer::gaugeAnimationRate(sym::SymbolKindPowerFlow, flow);
+    if (!(flowFast > flowSlow && flowSlow > 0.0 && flowBack == flowSlow && flowIdle == 0.0 &&
+          flowNone == 0.0) ||
+        !SymbolRenderer::isAnimatedGauge(sym::SymbolKindPowerFlow) ||
+        SymbolRenderer::isAnimatedGauge(sym::SymbolKindDialGauge)) {
+        fail(failures, QString::fromUtf8("潮流方向的动画速度没按功率：%1/%2/%3/%4/%5")
+                           .arg(flowFast)
+                           .arg(flowSlow)
+                           .arg(flowBack)
+                           .arg(flowIdle)
+                           .arg(flowNone));
+    }
+
+    // 画面跟着相位和方向变。
+    SymbolLook charge = SymbolRenderer::gaugeSample(sym::SymbolKindStorageSoc, SymbolLook());
+    charge.onDark = true;
+    const QImage charge0 = renderGauge(sym::SymbolKindStorageSoc, charge);
+    charge.animAngle = 120.0;
+    const QImage charge1 = renderGauge(sym::SymbolKindStorageSoc, charge);
+    charge.animAngle = 0.0;
+    charge.gaugeAux = 0.8;
+    const QImage discharge = renderGauge(sym::SymbolKindStorageSoc, charge);
+    charge.gaugeAux = 0.0;
+    const QImage idle0 = renderGauge(sym::SymbolKindStorageSoc, charge);
+    charge.animAngle = 120.0;
+    const QImage idle1 = renderGauge(sym::SymbolKindStorageSoc, charge);
+    SymbolLook panel = SymbolRenderer::gaugeSample(sym::SymbolKindPvOutput, SymbolLook());
+    panel.onDark = true;
+    const QImage sweep0 = renderGauge(sym::SymbolKindPvOutput, panel);
+    panel.animAngle += 90.0;
+    const QImage sweep1 = renderGauge(sym::SymbolKindPvOutput, panel);
+    SymbolLook arrow = SymbolRenderer::gaugeSample(sym::SymbolKindPowerFlow, SymbolLook());
+    arrow.onDark = true;
+    const QImage flow0 = renderGauge(sym::SymbolKindPowerFlow, arrow);
+    arrow.animAngle = 120.0;
+    const QImage flow1 = renderGauge(sym::SymbolKindPowerFlow, arrow);
+    arrow.gaugeValue = 0.0;
+    const QImage still0 = renderGauge(sym::SymbolKindPowerFlow, arrow);
+    arrow.animAngle = 0.0;
+    const QImage still1 = renderGauge(sym::SymbolKindPowerFlow, arrow);
+    if (charge0 == charge1 || charge0 == discharge || discharge == idle0 || idle0 != idle1 ||
+        sweep0 == sweep1 || flow0 == flow1 || still0 != still1) {
+        fail(failures, QString::fromUtf8("储能充放电箭头、光伏光带、潮流人字没有按相位和方向画"));
     }
     return *failures == before;
 }
@@ -1510,7 +1815,10 @@ int main(int argc, char **argv)
     checkWindings(&failures);
     checkDualNet(&failures);
     checkGauges(&failures);
+    checkGaugeLooks(&failures);
     checkMonitorGauges(&failures);
+    checkSevenSegment(&failures);
+    checkPortsAlike(&failures);
     checkAnnunciator(&failures);
     checkHandcart(&failures);
     checkStatusBackdrop(&failures);
@@ -1532,6 +1840,9 @@ int main(int argc, char **argv)
     out().flush();
 
     if (snap) {
+        // 截图按产品的界面字体画（arp_client、arp_studio 启动时都设），不然图元里的字是 Qt 的缺省
+        // 字体（中文 Windows 上是宋体），和实机不一样。只在检查之后设，不影响上面的检查。
+        arp::ui::Metrics::applyFont(&app);
         QDir dir(snapDir);
         if (!dir.mkpath(QStringLiteral("."))) {
             err() << kProgram << QString::fromUtf8(": 无法创建目录 ") << snapDir << "\n";

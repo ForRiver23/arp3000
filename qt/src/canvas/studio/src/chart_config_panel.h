@@ -13,7 +13,6 @@ class QLabel;
 class QLineEdit;
 class QSpinBox;
 class QTableWidget;
-class QToolButton;
 
 namespace arp {
 namespace studio {
@@ -24,6 +23,7 @@ class StudioStore;
 namespace arp {
 namespace canvas {
 
+class ColorButton;
 class StorePointCatalog;
 
 /*
@@ -63,7 +63,6 @@ private:
     void showColors();
     void showAxisUnits();
     void curveTypeChanged();
-    void pickChartColor(int which);
     void pickCurveColor(int row);
     void pickCurveSignal(int row);
     QString signalText(qint64 signalId) const;
@@ -75,7 +74,7 @@ private:
     QLineEdit *m_title;
     QComboBox *m_curveType;
     QComboBox *m_legend;
-    QToolButton *m_colors[4];
+    ColorButton *m_colors[4];
     QCheckBox *m_showTitle;
     QCheckBox *m_showLegend;
     QCheckBox *m_showRuler;

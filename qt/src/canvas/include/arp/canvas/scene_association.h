@@ -51,8 +51,8 @@ ARP_CANVAS_EXPORT bool bindingAllowed(const CanvasElement &element, PointTableKi
 ARP_CANVAS_EXPORT bool isPassiveEquipment(qint64 graId);
 
 /* 新能源动态元件的两路遥测叫什么：主测点（SOC、出力、风向、辐照度）和辅助测点（储能的充放电功率、
- * 风向的风速；别的种类没有辅助测点，返回空串）。量程叫什么（光伏、风机是额定容量，日照是量程；
- * 储能 SOC 和风向不用量程，返回空串）。 */
+ * 风向的风速；别的种类没有辅助测点，返回空串）。量程叫什么（光伏、风机是额定容量，日照是量程，
+ * 储能 SOC 是额定功率；风向不用量程，返回空串）。 */
 ARP_CANVAS_EXPORT QString gaugeMainTitle(qint64 graId);
 ARP_CANVAS_EXPORT QString gaugeAuxTitle(qint64 graId);
 ARP_CANVAS_EXPORT QString gaugeScaleTitle(qint64 graId);

@@ -17,7 +17,9 @@
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/tool_bar.h"
-#include "color_swatch.h"
+#include "arp/ui/widgets.h"
+#include "color_button.h"
+#include "style_fields.h"
 #include "editor_scene.h"
 #include "format_bar.h"
 #include "editor_view.h"
@@ -30,7 +32,6 @@
 
 #include <QAction>
 #include <QCheckBox>
-#include <QColorDialog>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -39,13 +40,11 @@
 #include <QFontComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
-#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QKeySequence>
 #include <QLineEdit>
 #include <QMenu>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QScreen>
 #include <QSet>
@@ -53,7 +52,6 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <QToolBar>
-#include <QToolButton>
 #include <QUndoStack>
 #include <QVBoxLayout>
 
@@ -187,35 +185,12 @@ bool pickTextStyle(QWidget *parent, QFont *font, QColor *color) {
     QDialog dialog(parent);
     dialog.setObjectName(QStringLiteral("picture.textStyleDialog"));
     dialog.setWindowTitle(trPage("文字样式"));
-    dialog.setWindowFlags(dialog.windowFlags() & ~Qt::WindowContextHelpButtonHint);
-    QFontComboBox *family = new QFontComboBox(&dialog);
-    QSpinBox *size = new QSpinBox(&dialog);
-    size->setRange(6, 96);
-    size->setValue(10);
-    QCheckBox *bold = new QCheckBox(trPage("粗体"), &dialog);
-    QCheckBox *italic = new QCheckBox(trPage("斜体"), &dialog);
-    QCheckBox *underline = new QCheckBox(trPage("下划线"), &dialog);
-    QToolButton *colorButton = new QToolButton(&dialog);
-    QColor picked;
-    paintSwatch(colorButton, picked, trPage("不改"));
-    QObject::connect(colorButton, &QToolButton::clicked, &dialog, [&]() {
-        const QColor c = QColorDialog::getColor(picked.isValid() ? picked : QColor(255, 255, 255), &dialog,
-                                                trPage("文字颜色"));
-        if (c.isValid()) {
-            picked = c;
-            paintSwatch(colorButton, picked, trPage("不改"));
-        }
-    });
-    QHBoxLayout *styles = new QHBoxLayout;
-    styles->addWidget(bold);
-    styles->addWidget(italic);
-    styles->addWidget(underline);
-    styles->addStretch(1);
+    // 行名、控件同「设置文字」「文字属性」（style_fields.h）；颜色不选就不改选中图元原来的颜色。
     QFormLayout *form = new QFormLayout;
-    form->addRow(trPage("字体："), family);
-    form->addRow(trPage("字号："), size);
-    form->addRow(trPage("字形："), styles);
-    form->addRow(trPage("颜色："), colorButton);
+    TextStyleOptions options;
+    options.noColor = trPage("不改颜色");
+    const TextStyleFields fields = addTextStyleRows(form, &dialog, options);
+    fields.size->setValue(10);
     QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(trPage("确定"));
     buttons->button(QDialogButtonBox::Cancel)->setText(trPage("取消"));
@@ -227,12 +202,12 @@ bool pickTextStyle(QWidget *parent, QFont *font, QColor *color) {
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
-    *font = family->currentFont();
-    font->setPointSize(size->value());
-    font->setBold(bold->isChecked());
-    font->setItalic(italic->isChecked());
-    font->setUnderline(underline->isChecked());
-    *color = picked;
+    *font = fields.family->currentFont();
+    font->setPointSize(fields.size->value());
+    font->setBold(fields.bold->isChecked());
+    font->setItalic(fields.italic->isChecked());
+    font->setUnderline(fields.underline->isChecked());
+    *color = fields.color->color();
     return true;
 }
 
@@ -964,7 +939,7 @@ QString PicturePage::insertImage(const QString &path, const QPointF &scenePos) {
         return QString();
     }
     if (!readPictureFile(path, &bytes, &size)) {
-        QMessageBox::warning(this, trPage("插入图片"), trPage("读不出这个文件里的图片。"));
+        arp::ui::Notice::warning(this, trPage("插入图片"), trPage("读不出这个文件里的图片。"));
         return QString();
     }
     CanvasElement element;

@@ -138,9 +138,9 @@ QList<SymbolKindInfo> buildTable()
     // 新能源动态元件：按关联的遥测画，没有端子，GRATYPE 为 0。
     t.append(makeInfo(SymbolKindStorageSoc, 0, kGrpNewEnergy, "储能SOC", "荷电状态;绑:RTANALOG.YCSIGNALID", "", 110, 150, 1, none));
     t.append(makeInfo(SymbolKindPvOutput, 0, kGrpNewEnergy, "光伏出力", "有功出力;绑:RTANALOG.YCSIGNALID", "", 170, 110, 1, none));
-    t.append(makeInfo(SymbolKindWindOutput, 0, kGrpNewEnergy, "风机出力", "有功出力;绑:RTANALOG.YCSIGNALID", "", 130, 160, 1, none));
-    t.append(makeInfo(SymbolKindWindDirection, 0, kGrpNewEnergy, "风向", "风向角度;绑:RTANALOG.YCSIGNALID", "", 140, 170, 1, none));
-    t.append(makeInfo(SymbolKindIrradiance, 0, kGrpNewEnergy, "日照", "辐照度;绑:RTANALOG.YCSIGNALID", "", 150, 120, 1, none));
+    t.append(makeInfo(SymbolKindWindOutput, 0, kGrpNewEnergy, "风机出力", "有功出力;绑:RTANALOG.YCSIGNALID", "", 130, 150, 1, none));
+    t.append(makeInfo(SymbolKindWindDirection, 0, kGrpNewEnergy, "风向", "风向角度;绑:RTANALOG.YCSIGNALID", "", 140, 150, 1, none));
+    t.append(makeInfo(SymbolKindIrradiance, 0, kGrpNewEnergy, "日照", "辐照度;绑:RTANALOG.YCSIGNALID", "", 150, 150, 1, none));
 
     // 一次设备补充。
     t.append(makeInfo(SymbolKindDcPanel, 27, kGrpPrimary, "直流屏", "一次设备", "DC", 64, 64, 1, bothEnds));

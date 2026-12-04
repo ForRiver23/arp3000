@@ -3,7 +3,6 @@
 
 #include "arp/canvas/canvas_scene_data.h"
 
-#include <QColor>
 #include <QDialog>
 #include <QPointF>
 #include <QString>
@@ -12,11 +11,11 @@ class QCheckBox;
 class QFontComboBox;
 class QLineEdit;
 class QSpinBox;
-class QToolButton;
 
 namespace arp {
 namespace canvas {
 
+class ColorButton;
 class SceneEditor;
 
 /*
@@ -39,8 +38,6 @@ public:
     bool apply();
 
 private:
-    void pickColor();
-
     SceneEditor *m_editor;
     QString m_id;
     QString m_text;
@@ -48,7 +45,6 @@ private:
     qint64 m_graId;
     QPointF m_offset;
     bool m_bus;
-    QColor m_color;
     // 字体框打开时显示的字体：机器上没有缺省字体时字体框显示的是替代字体，没改过就不算改。
     QString m_shownFamily;
     QLineEdit *m_textEdit;
@@ -56,7 +52,7 @@ private:
     QSpinBox *m_size;
     QCheckBox *m_bold;
     QCheckBox *m_italic;
-    QToolButton *m_colorButton;
+    ColorButton *m_colorButton;
     QCheckBox *m_hidden;
     QCheckBox *m_autoPlace;
 };

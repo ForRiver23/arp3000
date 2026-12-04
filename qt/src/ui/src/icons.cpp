@@ -86,6 +86,9 @@ const IconFile kIconFiles[] = {
     {IconKind::ShapeImage, "shape_image"},
     {IconKind::ShapeButton, "shape_button"},
     {IconKind::ShapeValue, "shape_value"},
+    {IconKind::TextBold, "text_bold"},
+    {IconKind::TextItalic, "text_italic"},
+    {IconKind::TextUnderline, "text_underline"},
 };
 
 const int kIconCount = int(sizeof(kIconFiles) / sizeof(kIconFiles[0]));

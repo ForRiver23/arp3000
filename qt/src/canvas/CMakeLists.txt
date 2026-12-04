@@ -25,14 +25,11 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/canvas_document.h
     include/arp/canvas/mock_canvas_data.h
     include/arp/canvas/layer_list_model.h
-    include/arp/canvas/point_bind_panel.h
     include/arp/canvas/wiring_scene.h
     include/arp/canvas/name_label_item.h
     include/arp/canvas/element_info.h
     include/arp/canvas/sign_badge_item.h
     include/arp/canvas/wiring_canvas_view.h
-    include/arp/canvas/wiring_canvas_widget.h
-    include/arp/canvas/canvas_window.h
     include/arp/canvas/canvas_db_session.h
     include/arp/canvas/canvas_save_service.h
     include/arp/canvas/canvas_i18n.h
@@ -50,14 +47,12 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/measure_color.h
     include/arp/canvas/unit_text.h
     include/arp/canvas/line_attach.h
-    include/arp/canvas/chart_bind_panel.h
     include/arp/canvas/equip_point_catalog.h
     include/arp/canvas/same_model_copy_service.h
-    include/arp/canvas/same_model_copy_panel.h
+    include/arp/canvas/remap_preview_model.h
     include/arp/canvas/symbol_policy_records.h
     include/arp/canvas/element_decision.h
     include/arp/canvas/decision_policy_codec.h
-    include/arp/canvas/decision_signal_panel.h
     include/arp/canvas/decision_appearance.h
     include/arp/canvas/symbol_canvas_display_link.h
     include/arp/canvas/sld_decision.h
@@ -79,15 +74,12 @@ set(ARP_CANVAS_SOURCES
     src/mock_canvas_data.cpp
     src/sample_layout.cpp
     src/layer_list_model.cpp
-    src/point_bind_panel.cpp
     src/wiring_scene.cpp
     src/name_label_item.cpp
     src/element_info.cpp
     src/sign_badge_item.cpp
     src/wiring_route.cpp
     src/wiring_canvas_view.cpp
-    src/wiring_canvas_widget.cpp
-    src/canvas_window.cpp
     src/canvas_db_session.cpp
     src/canvas_save_service.cpp
     src/equip_point_catalog.cpp
@@ -103,11 +95,9 @@ set(ARP_CANVAS_SOURCES
     src/measure_color.cpp
     src/unit_text.cpp
     src/line_attach.cpp
-    src/chart_bind_panel.cpp
     src/same_model_copy_service.cpp
-    src/same_model_copy_panel.cpp
+    src/remap_preview_model.cpp
     src/decision_policy_codec.cpp
-    src/decision_signal_panel.cpp
     src/decision_appearance.cpp
     src/sld_decision.cpp
     src/sld_binding.cpp
@@ -140,12 +130,6 @@ target_link_libraries(arp_canvas
 
 arp_target_defaults(arp_canvas)
 arp_shared_export(arp_canvas ARP_CANVAS)
-
-if(ARP_BUILD_DEMOS)
-    add_executable(arp_canvas_demo demo/main.cpp)
-    target_link_libraries(arp_canvas_demo PRIVATE arp_canvas)
-    arp_target_defaults(arp_canvas_demo)
-endif()
 
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 运行画面自检：决策真值表、REMARK 往返、刷新器（含子进程 arp_rtdbmng 写值）、2000 点耗时、
@@ -207,6 +191,10 @@ add_library(arp_canvas_studio SHARED
     studio/src/table_config_panel.cpp
     studio/src/color_swatch.h
     studio/src/color_swatch.cpp
+    studio/src/color_button.h
+    studio/src/color_button.cpp
+    studio/src/style_fields.h
+    studio/src/style_fields.cpp
     studio/src/format_bar.cpp
     studio/src/label_dialog.h
     studio/src/label_dialog.cpp
@@ -247,6 +235,15 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(arp_canvas_palette_check PRIVATE arp_canvas_studio arp_canvas arp_core Qt5::Widgets Qt5::Core)
     add_test(NAME canvas_palette COMMAND arp_canvas_palette_check)
     set_tests_properties(canvas_palette PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 图形组态的公共小部件：颜色按钮、线型下拉框、文字样式的几行、模板预览的设备像素比。
+    add_executable(arp_canvas_widgets_check tests/widgets_check.cpp)
+    target_include_directories(arp_canvas_widgets_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
+    arp_target_defaults(arp_canvas_widgets_check)
+    target_link_libraries(arp_canvas_widgets_check PRIVATE arp_canvas_studio arp_canvas arp_core
+        Qt5::Widgets Qt5::Core)
+    add_test(NAME canvas_widgets COMMAND arp_canvas_widgets_check)
+    set_tests_properties(canvas_widgets PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # 图元电压等级自动识别：名称解析、按接线传播（遇变压器为止）、按位置、手工优先、冲突、撤销；组态工具里
     # 从临时 SQLite 库取设备电压、属性窗的「自动（按接线）」、关联检查、库里改了电压后重新识别。

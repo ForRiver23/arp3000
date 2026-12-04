@@ -69,6 +69,12 @@ int overRange(const SymbolLook &look, double low, double high)
     return look.gaugeValue > high ? 1 : (look.gaugeValue < low ? -1 : 0);
 }
 
+/* 潮流方向的待机门槛：绝对值小于它不画方向、不动。 */
+double flowIdle(const SymbolLook &look)
+{
+    return look.gaugeMax > 0.0 ? look.gaugeMax * kFlowIdleRatio : kFlowIdleAbs;
+}
+
 /* 读数和值的高亮色：越限或超量程时告警红。 */
 bool alarming(const SymbolLook &look, int range)
 {
@@ -110,17 +116,47 @@ void drawText(QPainter *painter, const QRectF &box, const QString &text, int pix
     painter->restore();
 }
 
-/* 潮流方向：一支粗箭头。正值（受进、送出按现场约定，发电为正）箭头朝右，负值自动朝左，都用强调色；
- * 绝对值很小时画一支两头的空心箭头写「待机」；没数据、数据不可信只画暗色空心箭头。值写在箭头
- * 下面。横放在线路上用；竖着的母线、线路在画面上把图元转 90°。 */
+/* 潮流方向箭杆 shaft 里的一串深色人字（尖朝 reverse 定的方向），按相位 phase（0～1，一圈走一格）
+ * 往箭头那头走，出了箭杆就裁掉，箭头本身留实心。人字的间隔按箭杆粗细定，图元拉长时人字变多、
+ * 不拉开。 */
+void drawFlowChevrons(QPainter *painter, const QRectF &shaft, bool reverse, qreal phase,
+                      const SymbolLook &look)
+{
+    const qreal half = shaft.height() * 0.3;
+    const qreal depth = half * 0.9;
+    const int count = qMax(2, qRound(shaft.width() / (shaft.height() * 2.0)));
+    const qreal step = shaft.width() / count;
+    const qreal mid = shaft.center().y();
+    QPainterPath path;
+    for (int i = -1; i <= count; ++i) {
+        const qreal along = step * (i + phase);
+        const qreal x = reverse ? shaft.right() - along : shaft.left() + along;
+        const qreal back = reverse ? x + depth : x - depth;
+        path.moveTo(back, mid - half);
+        path.lineTo(x, mid);
+        path.lineTo(back, mid + half);
+    }
+    painter->save();
+    painter->setClipRect(shaft, Qt::IntersectClip);
+    painter->setBrush(Qt::NoBrush);
+    painter->setPen(QPen(ui::SymbolColors::panel(look.onDark),
+                         qMax<qreal>(1.0, shaft.height() * 0.16), Qt::SolidLine, Qt::FlatCap,
+                         Qt::MiterJoin));
+    painter->drawPath(path);
+    painter->restore();
+}
+
+/* 潮流方向：一支粗箭头。正值（受进、送出按现场约定，发电为正）箭头朝右，负值自动朝左，都用强调色，
+ * 箭杆里一串深色人字往箭头那头走（运行画面按功率走，animAngle）；绝对值很小时画一支两头的空心
+ * 箭头写「待机」；没数据、数据不可信只画暗色空心箭头，这两种都不画人字。值写在箭头下面。横放在
+ * 线路上用；竖着的母线、线路在画面上把图元转 90°。 */
 void paintPowerFlow(QPainter *painter, const QRectF &rect, const SymbolLook &look)
 {
     const qreal w = rect.width();
     const qreal h = rect.height();
     const QColor ink = ui::SymbolColors::ink(look.onDark);
-    const double idle = look.gaugeMax > 0.0 ? look.gaugeMax * kFlowIdleRatio : kFlowIdleAbs;
     const bool known = look.gaugeHasValue;
-    const bool standby = known && std::fabs(look.gaugeValue) < idle;
+    const bool standby = known && std::fabs(look.gaugeValue) < flowIdle(look);
     const bool reverse = known && !standby && look.gaugeValue < 0.0;
     const qreal mid = rect.top() + h * 0.32;
     const qreal shaft = h * 0.13;
@@ -167,6 +203,11 @@ void paintPowerFlow(QPainter *painter, const QRectF &rect, const SymbolLook &loo
         painter->setBrush(Qt::NoBrush);
     }
     painter->drawPath(arrow);
+    if (known && !standby) {
+        const QRectF body(reverse ? left + headLen : left, mid - shaft, right - left - headLen,
+                          shaft * 2.0);
+        drawFlowChevrons(painter, body, reverse, look.animAngle / 360.0, look);
+    }
     QString text = valueText(look);
     if (standby && look.text.isEmpty()) {
         text = trMonitor("待机");
@@ -329,15 +370,14 @@ void paintBarGauge(QPainter *painter, const QRectF &rect, const SymbolLook &look
 
 /* 档位窗里的读数：纯数字和 -- 用七段数码管（同遥测显示，字形不靠字库）；*** 这类别的字用粗体，
  * 字号按窗宽收，放得下为止。 */
-void drawTapReading(QPainter *painter, const QRectF &digits, const QString &text, const QColor &on,
-                    const QColor &off)
+void drawTapReading(QPainter *painter, const QRectF &digits, const QString &text, const QColor &on)
 {
     bool segments = !text.isEmpty();
     for (int i = 0; i < text.size() && segments; ++i) {
         segments = text.at(i).isDigit() || text.at(i) == QLatin1Char('-');
     }
     if (segments) {
-        drawSevenSegment(painter, digits, text, on, off);
+        drawSevenSegment(painter, digits, text, on);
         return;
     }
     QFont font = painter->font();
@@ -394,19 +434,16 @@ void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &lo
     }
     const bool trusted = text != QLatin1String("***");
     QColor on = ui::SymbolColors::ledOn();
-    QColor off = ui::SymbolColors::ledOff();
     if (!look.gaugeHasValue && trusted) {
         on = ui::SymbolColors::mark(ui::MarkTone::LedNoDataOn);
-        off = ui::SymbolColors::mark(ui::MarkTone::LedNoDataOff);
     } else if (!trusted) {
         on = ui::SymbolColors::mark(ui::MarkTone::LightText);
-        off = ui::SymbolColors::mark(ui::MarkTone::LedInterruptedOff);
     } else if (abnormal) {
         on = ui::SymbolColors::closed();
     }
     const qreal padY = window.height() * 0.16;
     drawTapReading(painter, window.adjusted(window.width() * 0.1, padY, -window.width() * 0.1, -padY),
-                   text, on, off);
+                   text, on);
     const bool rising = look.gaugeHasAux && look.gaugeAux > 0.0;
     const bool lowering = look.gaugeHasAux && look.gaugeAux < 0.0;
     // 两个三角在窗的右边，上下各占窗高的一半，中间隔开一点。
@@ -428,6 +465,20 @@ void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &lo
 }
 
 }  // namespace
+
+qreal monitorAnimationRate(SymbolKind kind, const SymbolLook &look)
+{
+    // 只有潮流方向会动：人字每秒走 0.3～1.5 格，按功率的绝对值占额定功率；没填额定功率 0.8 格
+    // （同储能）。待机、没数据、数据不可信不动。
+    if (kind != SymbolKindPowerFlow || !look.gaugeHasValue) {
+        return 0.0;
+    }
+    const double power = std::fabs(look.gaugeValue);
+    if (power < flowIdle(look)) {
+        return 0.0;
+    }
+    return look.gaugeMax > 0.0 ? 0.3 + 1.2 * qMin(power / look.gaugeMax, 1.0) : 0.8;
+}
 
 void paintMonitorGauge(QPainter *painter, SymbolKind kind, const QRectF &rect,
                        const SymbolLook &look)

@@ -27,7 +27,6 @@ class QPushButton;
 class QSpinBox;
 class QTabWidget;
 class QTableWidget;
-class QToolButton;
 
 namespace arp {
 namespace studio {
@@ -38,6 +37,7 @@ namespace canvas {
 
 class CanvasDocument;
 class ChartConfigPanel;
+class ColorButton;
 class EditorScene;
 class SceneEditor;
 class StorePointCatalog;
@@ -179,11 +179,11 @@ private:
     QSpinBox *m_opacity;
     QLineEdit *m_text;
     QComboBox *m_textAlign;
-    QToolButton *m_lineColor;
+    ColorButton *m_lineColor;
     QDoubleSpinBox *m_lineWidth;
     QComboBox *m_lineStyle;
     QCheckBox *m_filled;
-    QToolButton *m_fillColor;
+    ColorButton *m_fillColor;
     QDoubleSpinBox *m_startAngle;
     QDoubleSpinBox *m_spanAngle;
     QLineEdit *m_image;

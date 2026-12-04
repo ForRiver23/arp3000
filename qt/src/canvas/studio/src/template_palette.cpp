@@ -6,6 +6,7 @@
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/studio_context.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/widgets.h"
 
 #include <QCoreApplication>
 #include <QFontMetrics>
@@ -13,7 +14,6 @@
 #include <QInputDialog>
 #include <QListWidget>
 #include <QMenu>
-#include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
 #include <QVBoxLayout>
@@ -61,6 +61,8 @@ TemplatePalette::TemplatePalette(arp::studio::StudioContext *context, QWidget *p
     const QFontMetrics metrics(font());
     const int gap = arp::ui::Metrics::gap();
     const int side = metrics.height() * 4;
+    // 格子大小一样（同「设备」页签的图元格：预览图下面一行名称，长名称截断），排得整齐。
+    m_tile = QSize(side + gap * 6, side + metrics.height() + gap * 3);
     m_list->setObjectName(QStringLiteral("templates.list"));
     m_list->setViewMode(QListView::IconMode);
     m_list->setMovement(QListView::Static);
@@ -76,8 +78,9 @@ TemplatePalette::TemplatePalette(arp::studio::StudioContext *context, QWidget *p
     m_list->setDragDropMode(QAbstractItemView::DragOnly);
     m_list->setDefaultDropAction(Qt::CopyAction);
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
+    // 贴边，同「设备」页签：切页签时内容的边不跳。
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(gap, gap, gap, gap);
+    root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(gap);
     root->addWidget(m_list, 1);
     connect(m_repository, &TemplateRepository::changed, this, [this]() { refill(); });
@@ -87,8 +90,11 @@ TemplatePalette::TemplatePalette(arp::studio::StudioContext *context, QWidget *p
 
 QListWidget *TemplatePalette::list() const { return m_list; }
 
-QPixmap TemplatePalette::preview(const TemplateEntry &entry, const QSize &size) {
-    QPixmap pixmap(size);
+QPixmap TemplatePalette::preview(const TemplateEntry &entry, const QSize &size,
+                                 qreal devicePixelRatio) {
+    const qreal ratio = qMax<qreal>(1.0, devicePixelRatio);
+    QPixmap pixmap(size * ratio);
+    pixmap.setDevicePixelRatio(ratio);
     pixmap.fill(Qt::black);
     CanvasDocument document;
     QString error;
@@ -118,9 +124,11 @@ QPixmap TemplatePalette::preview(const TemplateEntry &entry, const QSize &size) 
 void TemplatePalette::refill() {
     m_list->clear();
     const QList<TemplateEntry> entries = m_repository->templates();
+    const qreal ratio = m_list->devicePixelRatioF();
     for (int i = 0; i < entries.size(); ++i) {
         QListWidgetItem *item = new QListWidgetItem(
-            QIcon(preview(entries.at(i), m_list->iconSize())), entries.at(i).name, m_list);
+            QIcon(preview(entries.at(i), m_list->iconSize(), ratio)), entries.at(i).name, m_list);
+        item->setSizeHint(m_tile);
         item->setData(kGraIdRole, entries.at(i).graId);
         item->setToolTip(entries.at(i).name);
     }
@@ -164,13 +172,15 @@ void TemplatePalette::removeAt(int row) {
     if (item == nullptr) {
         return;
     }
-    const QMessageBox::StandardButton answer = QMessageBox::question(
-        this, trTemplates("删除模板"),
-        trTemplates("删除模板「%1」？已经放到画面上的图形不受影响。").arg(item->text()),
-        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    // 改了就收不回：警告框写模板名和后果，动作按钮写「删除」，缺省是取消（studio-frame 2.1）。
+    if (!arp::ui::Notice::confirmAction(
+            this, trTemplates("删除模板"),
+            trTemplates("删除模板「%1」？已经放到画面上的图形不受影响。").arg(item->text()),
+            trTemplates("删除"))) {
+        return;
+    }
     QString error;
-    if (answer == QMessageBox::Yes &&
-        !m_repository->remove(item->data(kGraIdRole).toLongLong(), &error)) {
+    if (!m_repository->remove(item->data(kGraIdRole).toLongLong(), &error)) {
         m_context->report(arp::studio::MessageLevel::Warning, trTemplates("图形组态"), error);
     }
 }

@@ -58,8 +58,7 @@ QPolygonF verticalSegment(qreal x, qreal top, qreal bottom, qreal t)
     return poly;
 }
 
-void drawDigit(QPainter *painter, const QRectF &cell, unsigned lit, const QColor &on,
-               const QColor &off)
+void drawDigit(QPainter *painter, const QRectF &cell, unsigned lit, const QColor &on)
 {
     const qreal t = cell.width() * 0.2;
     const qreal gap = t * 0.18;
@@ -76,9 +75,11 @@ void drawDigit(QPainter *painter, const QRectF &cell, unsigned lit, const QColor
         verticalSegment(left, middle + gap, bottom - gap, t),
         verticalSegment(left, top + gap, middle - gap, t),
         horizontalSegment(left + gap, right - gap, middle, t)};
+    painter->setBrush(on);
     for (int i = 0; i < 7; ++i) {
-        painter->setBrush((lit & (1u << i)) != 0 ? on : off);
-        painter->drawPolygon(segments[i]);
+        if ((lit & (1u << i)) != 0) {
+            painter->drawPolygon(segments[i]);
+        }
     }
 }
 
@@ -97,8 +98,7 @@ void drawDots(QPainter *painter, const QRectF &cell, bool colon, const QColor &o
 
 }  // namespace
 
-void drawSevenSegment(QPainter *painter, const QRectF &rect, const QString &text, const QColor &on,
-                      const QColor &off)
+void drawSevenSegment(QPainter *painter, const QRectF &rect, const QString &text, const QColor &on)
 {
     if (painter == nullptr || text.isEmpty() || rect.width() < 2.0 || rect.height() < 2.0) {
         return;
@@ -126,9 +126,9 @@ void drawSevenSegment(QPainter *painter, const QRectF &rect, const QString &text
         const QRectF cell(x, y, digit * cellRatio(c), height);
         if (c.isDigit()) {
             const QRectF digitCell(x, y, digit, height);
-            drawDigit(painter, digitCell, segmentsOf(c), on, off);
+            drawDigit(painter, digitCell, segmentsOf(c), on);
         } else if (c == QLatin1Char('-')) {
-            // 连字符只画中间一横，不在窄格里铺整组 7 段暗底，避免压到左右数字。
+            // 连字符只画中间一横，窄格里放不下整组七段。
             const qreal t = digit * 0.2;
             const qreal inset = cell.width() * 0.14;
             painter->setBrush(on);

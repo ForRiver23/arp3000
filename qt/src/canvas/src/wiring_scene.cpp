@@ -8,7 +8,6 @@
 #include "arp/canvas/shape_item.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
-#include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
 #include "arp/canvas/analog_text.h"
@@ -79,7 +78,8 @@ public:
         plain.state &= ~QStyle::State_Selected;
         if (isSelected()) {
             painter->save();
-            QColor glow = arp::ui::Palette::highlight();
+            const WiringScene *ws = qobject_cast<const WiringScene *>(scene());
+            QColor glow = arp::ui::SymbolColors::editSelection(ws == nullptr || ws->darkCanvas());
             glow.setAlpha(150);
             painter->setPen(QPen(glow, pen().widthF() + 6.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             painter->drawPath(path());
@@ -337,13 +337,20 @@ void NodeGraphicsItem::setChartSeries(const QList<ChartSeries> &series, qint64 e
 }
 
 bool NodeGraphicsItem::advanceAnimation(qreal seconds) {
-    if (info_.kind != symbols::SymbolKindWindOutput || !hasDisplay_ || !display_.hasValue ||
-        display_.value <= 0.0) {
+    if (!hasDisplay_ || !symbols::SymbolRenderer::isAnimatedGauge(info_.kind)) {
         return false;
     }
-    // 每秒转的圈数：有额定容量时按出力比例从 0.15 到 0.75 圈，没有时 0.4 圈。
-    const double max = look_.gaugeMax;
-    const double turns = max > 0.0 ? 0.15 + 0.6 * qMin(display_.value / max, 1.0) : 0.4;
+    // 速度按功率由 symbols 定（风机、光伏按出力，储能按充放电功率，潮流方向按功率），这里只按
+    // 时间推相位。
+    symbols::SymbolLook look = look_;
+    look.gaugeHasValue = display_.hasValue;
+    look.gaugeValue = display_.value;
+    look.gaugeHasAux = display_.hasAux;
+    look.gaugeAux = display_.auxValue;
+    const qreal turns = symbols::SymbolRenderer::gaugeAnimationRate(info_.kind, look);
+    if (turns <= 0.0) {
+        return false;
+    }
     animAngle_ = std::fmod(animAngle_ + 360.0 * turns * seconds, 360.0);
     update();
     return true;
@@ -697,7 +704,8 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
     }
 
     if (isSelected()) {
-        painter->setPen(QPen(arp::ui::Palette::highlight(), 1.0, Qt::DashLine));
+        painter->setPen(
+            QPen(arp::ui::SymbolColors::editSelection(look_.onDark), 1.0, Qt::DashLine));
         painter->setBrush(Qt::NoBrush);
         painter->drawRect(body.adjusted(-3.0, -3.0, 3.0, 3.0));
     }
@@ -774,7 +782,7 @@ WiringScene::WiringScene(QObject *parent)
       animTimer_(new QTimer(this)),
       previewFlashTimer_(new QTimer(this)) {
     setSceneRect(-520.0, -80.0, 1040.0, 1000.0);
-    // 风机出力元件的叶片每 100 ms 转一点，只在运行画面上有风机时走。
+    // 会动的动态元件（风机、储能、光伏）每 100 ms 推一点，只在运行画面上有这几种时走。
     animTimer_->setInterval(kAnimationMs);
     connect(animTimer_, &QTimer::timeout, this, [this]() {
         for (int i = 0; i < animated_.size(); ++i) {
@@ -1038,7 +1046,7 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element, const Point
     }
     node->setNameVisible(symbolNamesVisible_);
     node->setRuntime(runtimeLook_);
-    if (runtimeLook_ && symbolKind == symbols::SymbolKindWindOutput) {
+    if (runtimeLook_ && symbols::SymbolRenderer::isAnimatedGauge(symbolKind)) {
         animated_.append(node);
         animTimer_->start();
     }

@@ -1,11 +1,10 @@
 #include "table_config_panel.h"
 
 #include "arp/ui/metrics.h"
-#include "color_swatch.h"
+#include "color_button.h"
 #include "signal_picker.h"
 #include "store_point_catalog.h"
 
-#include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QGridLayout>
@@ -16,7 +15,6 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTableWidget>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -83,19 +81,23 @@ void TableConfigPanel::buildTableGroup(QWidget *page) {
     m_font->setRange(0, 48);
     m_font->setSpecialValueText(trTable("缺省"));
     m_font->setKeyboardTracking(false);
-    grid->addWidget(new QLabel(trTable("表格类型"), group), 0, 0);
+    // 行名带冒号，同属性窗「基本属性」页的表单。
+    grid->addWidget(new QLabel(trTable("表格类型："), group), 0, 0);
     grid->addWidget(m_type, 0, 1);
-    grid->addWidget(new QLabel(trTable("行数"), group), 0, 2);
+    grid->addWidget(new QLabel(trTable("行数："), group), 0, 2);
     grid->addWidget(m_rowCount, 0, 3);
-    grid->addWidget(new QLabel(trTable("字号"), group), 1, 0);
+    grid->addWidget(new QLabel(trTable("字号："), group), 1, 0);
     grid->addWidget(m_font, 1, 1);
     for (int i = 0; i < 2; ++i) {
-        m_colors[i] = new QToolButton(group);
-        m_colors[i]->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        m_colors[i] = new ColorButton(trTable("缺省"), tableColorTitle(i), group);
         m_colors[i]->setObjectName(QStringLiteral("table.color%1").arg(i));
-        grid->addWidget(new QLabel(tableColorTitle(i), group), 2, i * 2);
+        grid->addWidget(new QLabel(trTable("%1：").arg(tableColorTitle(i)), group), 2, i * 2);
         grid->addWidget(m_colors[i], 2, i * 2 + 1);
-        connect(m_colors[i], &QToolButton::clicked, this, [this, i]() { pickColor(i); });
+        connect(m_colors[i], &ColorButton::colorChanged, this, [this, i](const QColor &color) {
+            m_style = tableStyle();
+            *tableColor(&m_style, i) = color;
+            emit edited();
+        });
     }
     QPushButton *reset = new QPushButton(trTable("恢复缺省颜色"), group);
     reset->setObjectName(QStringLiteral("table.resetColors"));
@@ -361,21 +363,8 @@ void TableConfigPanel::fillRows() {
 
 void TableConfigPanel::showColors() {
     for (int i = 0; i < 2; ++i) {
-        paintSwatch(m_colors[i], *tableColor(&m_style, i), trTable("缺省"));
+        m_colors[i]->setColor(*tableColor(&m_style, i));
     }
-}
-
-void TableConfigPanel::pickColor(int which) {
-    m_style = tableStyle();
-    QColor *target = tableColor(&m_style, which);
-    const QColor color = QColorDialog::getColor(target->isValid() ? *target : QColor(Qt::white),
-                                                this, tableColorTitle(which));
-    if (!color.isValid()) {
-        return;
-    }
-    *target = color;
-    showColors();
-    emit edited();
 }
 
 QSpinBox *TableConfigPanel::rowCountBox() const { return m_rowCount; }

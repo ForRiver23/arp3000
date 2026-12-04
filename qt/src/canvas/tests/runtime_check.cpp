@@ -1349,6 +1349,25 @@ void checkGauges() {
            QStringLiteral("新能源动态元件自绘数值，NameLabelItem 不再额外叠加重复数值框"));
     expect(turbine != nullptr && turbine->advanceAnimation(0.1),
            QStringLiteral("风机有出力时叶片转动"));
+    // 储能：充放电功率有效、不为 0 时人字箭头走；功率无效（上面已置无效）时不走。
+    NodeGraphicsItem *storage = nullptr;
+    for (int k = 0; k < items.size(); ++k) {
+        NodeGraphicsItem *candidate = dynamic_cast<NodeGraphicsItem *>(items.at(k));
+        if (candidate != nullptr && candidate->elementId() == QStringLiteral("soc")) {
+            storage = candidate;
+        }
+    }
+    expect(storage != nullptr && !storage->advanceAnimation(0.1),
+           QStringLiteral("储能充放电功率无效时箭头不走"));
+    source.setAnalog(401, 76.54, 0, now);
+    source.setAnalog(402, -1.25, 0, now);
+    refresher.refreshAt(now);
+    expect(storage != nullptr && storage->advanceAnimation(0.1),
+           QStringLiteral("储能充电时箭头走"));
+    source.setAnalog(402, 0.0, 0, now);
+    refresher.refreshAt(now);
+    expect(storage != nullptr && !storage->advanceAnimation(0.1),
+           QStringLiteral("储能待机时箭头不走"));
     source.setAnalog(403, 0.0, 0, now);
     refresher.refreshAt(now);
     expect(turbine != nullptr && !turbine->advanceAnimation(0.1),
@@ -1429,6 +1448,30 @@ void checkStationKinds() {
     expect(refresher.stateOf(flow).hasValue && refresher.stateOf(flow).value == -12.5 &&
                !refresher.stateOf(flow).overLimit,
            QStringLiteral("潮流方向带负值（反向），没配限值不越限"));
+    // 潮流方向箭杆里的人字按功率走（用户 2026-12-04）：反向也走，待机、数据不可信不走。
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    QObject::connect(&refresher, &SldRefresher::stateChanged, &scene,
+                     &WiringScene::applyDisplayState);
+    source.setAnalog(713, -20.0, 0, now);
+    refresher.refreshAt(now);
+    NodeGraphicsItem *arrow = nullptr;
+    const QList<QGraphicsItem *> items = scene.items();
+    for (int k = 0; k < items.size(); ++k) {
+        NodeGraphicsItem *candidate = dynamic_cast<NodeGraphicsItem *>(items.at(k));
+        if (candidate != nullptr && candidate->elementId() == flow) {
+            arrow = candidate;
+        }
+    }
+    expect(arrow != nullptr && arrow->advanceAnimation(0.1), QStringLiteral("潮流反向时人字走"));
+    source.setAnalog(713, 0.0, 0, now);
+    refresher.refreshAt(now);
+    expect(arrow != nullptr && !arrow->advanceAnimation(0.1), QStringLiteral("潮流待机时人字不走"));
+    source.setAnalog(713, 30.0, arp::realtime::kLiveQualityInvalid, now);
+    refresher.refreshAt(now);
+    expect(arrow != nullptr && !arrow->advanceAnimation(0.1),
+           QStringLiteral("潮流数据不可信时人字不走"));
     source.setAnalog(711, 60.0, 0, now);
     refresher.refreshAt(now);
     expect(!refresher.stateOf(dial).overLimit, QStringLiteral("表盘回到限内越限消失"));

@@ -291,7 +291,6 @@ python qt\tools\gcc-check.py --build qt\build-msvc core
 | --- | --- | --- |
 | `arp_studio` | `qt/` | 组态工具（统一框架见 docs/ui/studio-frame.md）。顶层构建即生成 |
 | `arp_proto_page_demo` | `qt/src/proto_page` | 报文监视页（`ARP_BUILD_DEMOS` 下编） |
-| `arp_canvas_demo` | `qt/src/canvas` | 接线画布 |
 | `arp_report_demo` | `qt/src/report` | 报表编辑和运行（`ARP_BUILD_DEMOS` 下编） |
 | `arp_dbmaint_demo` | `qt/src/dbmaint` | 数据库维护演示（`ARP_BUILD_DEMOS` 下编） |
 | `arp_dbmaint_flow_check` | `qt/src/dbmaint` | 数据库维护自检：`--self-test`、`--self-test-sqlite`，对应 ctest `dbmaint_selfcheck`、`dbmaint_sqlite` |

@@ -30,8 +30,9 @@ public:
      * 字边发蓝发橙。 */
     static void applyTextRendering(QFont *font);
 
-    /* 高 DPI：按系统缩放原样缩放（125% 就是 1.25 倍，150% 就是 1.5 倍），字和控件一起放大。
-     * 必须在建 QApplication 之前调用；各界面程序的 main 都用它，不再各自设属性。 */
+    /* 高 DPI：按系统缩放原样缩放（125% 就是 1.25 倍，150% 就是 1.5 倍），字和控件一起放大；
+     * 另外去掉对话框标题栏上没用的「?」。必须在建 QApplication 之前调用；各界面程序的 main 都用它，
+     * 不再各自设属性。 */
     static void prepareHighDpi();
 };
 

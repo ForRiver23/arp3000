@@ -20,35 +20,62 @@ QString trNet(const char *text)
     return QCoreApplication::translate("arp::symbols::SymbolRenderer", text);
 }
 
-/* 一路网络的颜色：正常绿、中断红、数据无效白，没关联暗色（红绿黄白，用户 2026-11-17）。 */
-QColor netColor(int state)
+/* 没关联的暗色：网口的壳、双网元件「未关联」的状态灯和字。 */
+QColor unlinkedColor()
 {
-    switch (state) {
-    case NetNormal:
-        return ui::SymbolColors::open();
-    case NetFault:
-        return ui::SymbolColors::closed();
-    case NetInvalid:
-        return ui::SymbolColors::interruptedBlock();
-    default:
-        break;
-    }
     return ui::SymbolColors::netSubText().darker(170);
 }
 
+/* 网口壳的颜色，各处网口只从这里取。 */
+QColor portColor(PortState state)
+{
+    switch (state) {
+    case PortState::Up:
+        return ui::SymbolColors::mark(ui::MarkTone::JackOk);
+    case PortState::Down:
+        return ui::SymbolColors::mark(ui::MarkTone::JackBroken);
+    case PortState::Invalid:
+        return ui::SymbolColors::mark(ui::MarkTone::CommBreakAccent);
+    case PortState::Indeterminate:
+        return ui::SymbolColors::indeterminate();
+    case PortState::Maintenance:
+        return ui::SymbolColors::maintenanceTag();
+    case PortState::Unlinked:
+        break;
+    }
+    return unlinkedColor();
+}
+
+/* 双网元件一路网络的状态（look.netStates）对应的网口状态。 */
+PortState portStateOf(int netState)
+{
+    switch (netState) {
+    case NetNormal:
+        return PortState::Up;
+    case NetFault:
+        return PortState::Down;
+    case NetInvalid:
+        return PortState::Invalid;
+    default:
+        break;
+    }
+    return PortState::Unlinked;
+}
+
 /* 通讯状态：两网都好为正常（绿）；一网断为单网（黄）；两网都断为中断（红）；有一路数据无效为
- * 无效（白）；都没关联为未关联（暗色）。 */
+ * 无效（白）；都没关联为未关联（暗色）（红绿黄白，用户 2026-11-17）。绿、红、白与网络状态牌的
+ * 边和字同色。 */
 void communication(int a, int b, QString *text, QColor *color)
 {
     if (a == NetInvalid || b == NetInvalid) {
         *text = trNet("数据无效");
-        *color = ui::SymbolColors::interruptedBlock();
+        *color = ui::SymbolColors::mark(ui::MarkTone::CommBreakAccent);
     } else if (a == NetUnknown && b == NetUnknown) {
         *text = trNet("未关联");
-        *color = netColor(NetUnknown);
+        *color = unlinkedColor();
     } else if ((a == NetFault || a == NetUnknown) && (b == NetFault || b == NetUnknown)) {
         *text = trNet("通讯中断");
-        *color = ui::SymbolColors::closed();
+        *color = ui::SymbolColors::mark(ui::MarkTone::AlarmBright);
     } else if (a == NetFault) {
         *text = trNet("A网中断");
         *color = ui::SymbolColors::maintenanceTag();
@@ -57,7 +84,7 @@ void communication(int a, int b, QString *text, QColor *color)
         *color = ui::SymbolColors::maintenanceTag();
     } else {
         *text = trNet("正常");
-        *color = ui::SymbolColors::open();
+        *color = ui::SymbolColors::mark(ui::MarkTone::NetOk);
     }
 }
 
@@ -115,7 +142,19 @@ void deviceIcon(QPainter *painter, const QRectF &box, const QColor &ink, qreal p
     }
 }
 
-/* 交换机：扁平的机箱，下沿一排网口，右上两个指示灯。 */
+/* 网口插孔的轮廓：上宽下窄，下沿中间是卡口；占满 box 的大半，四周只留一圈窄边。 */
+QPolygonF jackShape(const QRectF &box)
+{
+    const auto at = [&box](qreal fx, qreal fy) {
+        return QPointF(box.left() + box.width() * fx, box.top() + box.height() * fy);
+    };
+    QPolygonF jack;
+    jack << at(0.1, 0.12) << at(0.9, 0.12) << at(0.9, 0.62) << at(0.7, 0.62) << at(0.7, 0.88)
+         << at(0.3, 0.88) << at(0.3, 0.62) << at(0.1, 0.62);
+    return jack;
+}
+
+/* 交换机：扁平的机箱，下沿一排网口（插孔同 paintRjPort 的形状），右上两个指示灯。 */
 void switchIcon(QPainter *painter, const QRectF &box, const QColor &ink, qreal pen)
 {
     const QRectF body(box.left(), box.center().y() - box.height() * 0.24, box.width(),
@@ -123,10 +162,11 @@ void switchIcon(QPainter *painter, const QRectF &box, const QColor &ink, qreal p
     painter->setPen(QPen(ink, pen));
     painter->setBrush(Qt::NoBrush);
     painter->drawRoundedRect(body, pen * 1.5, pen * 1.5);
-    const qreal port = body.width() * 0.1;
+    const qreal port = body.width() * 0.12;
+    painter->setPen(QPen(ink, qMax<qreal>(1.0, pen * 0.6)));
     for (int i = 0; i < 6; ++i) {
-        painter->drawRect(QRectF(body.left() + body.width() * (0.1 + 0.135 * i),
-                                 body.bottom() - body.height() * 0.42, port, port * 0.8));
+        painter->drawPolygon(jackShape(QRectF(body.left() + body.width() * (0.08 + 0.135 * i),
+                                              body.bottom() - body.height() * 0.46, port, port)));
     }
     painter->setPen(Qt::NoPen);
     painter->setBrush(ui::SymbolColors::open());
@@ -157,30 +197,53 @@ void computerIcon(QPainter *painter, const QRectF &box, const QColor &ink, qreal
                       QPointF(cx + box.width() * 0.26, box.bottom() - box.height() * 0.06));
 }
 
-/* 一个网口：上宽下窄的插孔，下沿中间一块卡口，插孔按网络状态着色，里面八根针脚；
- * hollow 时（数据无效）只描边不填色。 */
-void portIcon(QPainter *painter, const QRectF &box, const QColor &fill, const QColor &ink,
-              qreal pen, bool hollow)
-{
-    const auto at = [&box](qreal fx, qreal fy) {
-        return QPointF(box.left() + box.width() * fx, box.top() + box.height() * fy);
-    };
-    QPolygonF jack;
-    jack << at(0.0, 0.0) << at(1.0, 0.0) << at(1.0, 0.72) << at(0.72, 0.72) << at(0.72, 1.0)
-         << at(0.28, 1.0) << at(0.28, 0.72) << at(0.0, 0.72);
-    // 数据无效：插孔不填色，只描白边、白针脚，白色面积小，不在深蓝面板上刺眼（用户 2026-11-19）。
-    painter->setPen(QPen(hollow ? fill : ink, hollow ? pen * 1.6 : pen));
-    painter->setBrush(hollow ? ui::SymbolColors::netPanel() : fill);
-    painter->drawPolygon(jack);
-    painter->setPen(QPen(hollow ? fill : ui::SymbolColors::netPanel(), qMax<qreal>(1.0, pen * 0.7),
-                         Qt::SolidLine, Qt::FlatCap));
-    for (int i = 0; i < 8; ++i) {
-        const qreal fx = 0.14 + 0.72 * i / 7.0;
-        painter->drawLine(at(fx, 0.1), at(fx, 0.34));
-    }
-}
-
 }  // namespace
+
+void paintRjPort(QPainter *painter, const QRectF &box, PortState state)
+{
+    const qreal side = qMin(box.width(), box.height());
+    if (side < 3.0) {
+        return;
+    }
+    const bool hollow = state == PortState::Invalid;
+    const QColor color = portColor(state);
+    const QColor cavity = ui::SymbolColors::mark(ui::MarkTone::ShellDark);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    // 壳：正方形的状态色圆角块，边压暗一档，深色面板和白底上都分得出轮廓。
+    const qreal edge = qMax<qreal>(1.0, side * 0.05);
+    QRectF shell(0.0, 0.0, side - edge, side - edge);
+    shell.moveCenter(box.center());
+    const auto at = [&shell](qreal fx, qreal fy) {
+        return QPointF(shell.left() + shell.width() * fx, shell.top() + shell.height() * fy);
+    };
+    painter->setPen(QPen(hollow ? color : color.darker(150), edge));
+    painter->setBrush(hollow ? cavity : color);
+    painter->drawRoundedRect(shell, side * 0.12, side * 0.12);
+    // 插孔占满壳的大半，壳只留一圈窄边。
+    if (hollow) {
+        painter->setPen(QPen(color, edge));
+    } else {
+        painter->setPen(Qt::NoPen);
+    }
+    painter->setBrush(cavity);
+    painter->drawPolygon(jackShape(shell));
+    // 针脚 6 根；只有缩到 14 像素以下才画 4 根，挤不成一片灰。
+    const int pins = side >= 14.0 ? 6 : 4;
+    painter->setPen(
+        QPen(hollow ? color : ui::SymbolColors::brass(), edge, Qt::SolidLine, Qt::FlatCap));
+    for (int i = 0; i < pins; ++i) {
+        const qreal fx = 0.22 + 0.56 * i / (pins - 1);
+        painter->drawLine(at(fx, 0.18), at(fx, 0.38));
+    }
+    if (state == PortState::Down) {
+        painter->setPen(QPen(ui::SymbolColors::mark(ui::MarkTone::LightText),
+                             qMax<qreal>(1.4, side * 0.1), Qt::SolidLine, Qt::RoundCap));
+        painter->drawLine(at(0.3, 0.26), at(0.7, 0.76));
+        painter->drawLine(at(0.7, 0.26), at(0.3, 0.76));
+    }
+    painter->restore();
+}
 
 void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const SymbolLook &look)
 {
@@ -257,18 +320,18 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
                       statusRow.right() - lamp.right() - pad * 0.7, statusRow.height()),
                stateText, statusFont, stateColor, Qt::AlignLeft);
 
-    // A网、B网两个网口，各带标签。
-    const qreal portH = h * 0.20;
-    const qreal portW = portH * 1.15;
-    const qreal rowTop = rect.bottom() - pad * 1.1 - portH;
+    // A网、B网两个网口（同网络状态的网口画法），各带标签。
+    const qreal portSide = h * 0.22;
+    const qreal rowTop = rect.bottom() - pad * 1.1 - portSide;
     const qreal half = (w - pad * 2.4) / 2.0;
     const QString names[2] = {trNet("A网"), trNet("B网")};
     const int states[2] = {a, b};
     for (int i = 0; i < 2; ++i) {
         const qreal left = rect.left() + pad * 1.2 + half * i;
-        const QRectF port(left, rowTop, portW, portH);
-        portIcon(painter, port, netColor(states[i]), text, pen * 0.8, states[i] == NetInvalid);
-        drawElided(painter, QRectF(port.right() + pad * 0.7, rowTop, half - portW - pad, portH),
+        const QRectF port(left, rowTop, portSide, portSide);
+        paintRjPort(painter, port, portStateOf(states[i]));
+        drawElided(painter,
+                   QRectF(port.right() + pad * 0.7, rowTop, half - portSide - pad, portSide),
                    names[i], bodyFont, text, Qt::AlignLeft);
     }
 }

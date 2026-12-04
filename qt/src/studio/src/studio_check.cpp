@@ -3985,9 +3985,9 @@ void checkSignalTable(StudioApp *app, arp::canvas::PicturePage *page) {
     expect(elementById(page, id) == nullptr, QStringLiteral("撤销后表格从画面上去掉"));
 }
 
-/* 新能源动态元件（用户 2026-11-17）：储能 SOC 新放时显示格式一位小数，属性窗有 SOC 关联（遥测）和
- * 充放电功率，选好后写进画面；风向新放时一位小数（风速同格式，5.6 m/s 不写成 6）；日照新放时量程
- * 1200，属性窗只有量程；遥信拖上去拒绝。 */
+/* 新能源动态元件（用户 2026-11-17）：储能 SOC 新放时显示格式一位小数，属性窗有 SOC 关联（遥测）、
+ * 充放电功率和额定功率（用户 2026-12-04，定充放电箭头的快慢），选好后写进画面；风向新放时一位
+ * 小数（风速同格式，5.6 m/s 不写成 6）；日照新放时量程 1200，属性窗只有量程；遥信拖上去拒绝。 */
 void checkGauges(arp::canvas::PicturePage *page) {
     const QString soc =
         page->insertSymbol(arp::symbols::SymbolKindStorageSoc, QString(), QPointF(800.0, 1100.0));
@@ -4008,8 +4008,8 @@ void checkGauges(arp::canvas::PicturePage *page) {
     expect(dialog != nullptr && dialog->windowTitle() == QStringLiteral("储能SOC") &&
                groupTitle(dialog, "group.link") == QStringLiteral("SOC关联") &&
                dialog->findChild<QLineEdit *>(QStringLiteral("gauge.aux")) != nullptr &&
-               dialog->findChild<QDoubleSpinBox *>(QStringLiteral("gauge.fullScale")) == nullptr,
-           QStringLiteral("储能 SOC 的属性窗有 SOC 关联和充放电功率，没有量程"));
+               dialog->findChild<QDoubleSpinBox *>(QStringLiteral("gauge.fullScale")) != nullptr,
+           QStringLiteral("储能 SOC 的属性窗有 SOC 关联、充放电功率和额定功率"));
     if (dialog != nullptr) {
         pickInDialog(dialog, "link.connect", QStringLiteral("遥测"), 1);
         // 上一个选点窗关掉后要等事件循环删掉，才找得到新开的那个。

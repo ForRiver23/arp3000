@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QTableView>
 
+class QFontComboBox;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QVBoxLayout;
@@ -103,6 +104,14 @@ public:
      * 缺省按钮是取消，回车不会误执行。按了动作按钮返回 true。 */
     static bool confirmAction(QWidget *parent, const QString &title, const QString &text,
                               const QString &action);
+};
+
+/* 字体下拉框：弹出列表和别的下拉框一样只写字体名。Qt 自带的条目画法在每个字体前画一个彩色「TT」
+ * 小图标、后面一段示例字，和单色细线的界面图标割裂（用户 2026-11-26「图标统一风格」）；它在
+ * QFontComboBox 自己的构造里装上，样式的 polish 赶不上，所以界面上的字体下拉框都从这里建。 */
+class ARP_UI_EXPORT FontBox {
+public:
+    static QFontComboBox *create(QWidget *parent);
 };
 
 /* 选择窗里的树按搜索框筛选：只看叶子的文字（不分大小写），找到的叶子连同上层留着，其余藏起来；

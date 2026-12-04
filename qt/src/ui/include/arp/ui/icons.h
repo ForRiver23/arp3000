@@ -82,6 +82,10 @@ enum class IconKind {
     ShapeImage,
     ShapeButton,
     ShapeValue,
+    // 画面编辑格式工具栏的粗体、斜体、下划线。
+    TextBold,
+    TextItalic,
+    TextUnderline,
 };
 
 /* 产品程序的启动图标：可执行文件（Windows 资源 IDI_ICON1）、窗口和任务栏都用它。

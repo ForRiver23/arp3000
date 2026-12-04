@@ -76,6 +76,16 @@ QSizeF shapeSize(const CanvasElement &element, const QString &shape) {
                   element.height > 0.0 ? element.height : fallback.height());
 }
 
+namespace {
+
+/* 选中框的颜色随画布深浅，同设备图元、名称标注、连线（SymbolColors::editSelection）。 */
+QColor selectionColor(const QGraphicsItem *item) {
+    const WiringScene *ws = qobject_cast<const WiringScene *>(item->scene());
+    return arp::ui::SymbolColors::editSelection(ws == nullptr || ws->darkCanvas());
+}
+
+}  // namespace
+
 ShapeItem::ShapeItem(const CanvasElement &element)
     : m_element(element),
       m_shape(shapeKindOf(element)),
@@ -286,7 +296,7 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
             painter->restore();
         }
         if (isSelected()) {
-            painter->setPen(QPen(arp::ui::Palette::highlight().lighter(150), 1.0, Qt::DashLine));
+            painter->setPen(QPen(selectionColor(this), 1.0, Qt::DashLine));
             painter->setBrush(Qt::NoBrush);
             painter->drawRect(body().adjusted(-3.0, -3.0, 3.0, 3.0));
         }
@@ -301,7 +311,7 @@ void ShapeItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
         painter->drawText(textRect, align, text);
     }
     if (isSelected()) {
-        painter->setPen(QPen(arp::ui::Palette::highlight().lighter(150), 1.0, Qt::DashLine));
+        painter->setPen(QPen(selectionColor(this), 1.0, Qt::DashLine));
         painter->setBrush(Qt::NoBrush);
         painter->drawRect(body().adjusted(-3.0, -3.0, 3.0, 3.0));
     }

@@ -1,5 +1,7 @@
 #include "arp/ui/symbol_colors.h"
 
+#include "arp/ui/palette.h"
+
 #include <cmath>
 
 namespace arp {
@@ -62,20 +64,16 @@ const QColor kMarkTones[] = {
     QColor(59, 50, 8, 255),  // PlateMaintenance：检修的面板底
     QColor(20, 27, 38, 255),  // PlateDark：远方就地面板：黑底
     QColor(236, 240, 245, 255),  // PlatePaper：远方就地面板：白底
-    QColor(200, 210, 220, 255),  // JackCommBreak：网口：通讯中断
     QColor(184, 26, 26, 255),  // JackBroken：网口：中断
     QColor(0, 184, 74, 255),  // JackOk：网口：正常
     QColor(19, 27, 38, 255),  // NetPlateDark：网络状态牌：黑底
     QColor(236, 241, 246, 255),  // NetPlatePaper：网络状态牌：白底
-    QColor(11, 16, 23, 255),  // ShellDark：网口壳：黑底
+    QColor(11, 16, 23, 255),  // ShellDark：网口插孔的深色
     QColor(255, 255, 255, 255),  // LightText：白：深色块上的字、白底的壳、断线叉
     QColor(106, 114, 126, 255),  // LedBezel：数码管窗的灰边
     QColor(0, 0, 0, 160),  // LedShadow：数码管窗上沿的暗线
     QColor(255, 255, 255, 70),  // LedGlint：数码管窗下沿的亮线
-    QColor(164, 24, 24, 255),  // LedAlarmOff：越限时数码管的暗段
-    QColor(56, 56, 56, 255),  // LedInterruptedOff：通讯中断时数码管的暗段
     QColor(144, 156, 170, 255),  // LedNoDataOn：没数据时数码管的亮段
-    QColor(34, 40, 48, 255),  // LedNoDataOff：没数据时数码管的暗段
     QColor(120, 132, 146, 255),  // LedDotNoData：没数据时的状态点
     QColor(255, 102, 255, 255),  // IndeterminateEdge：不定的边
     QColor(208, 214, 222, 255),  // CommBreakEdge：通讯中断键的边
@@ -165,6 +163,11 @@ QColor SymbolColors::mark(MarkTone tone)
 
 QColor SymbolColors::runtimeBackground() { return QColor(0, 0, 0); }
 
+QColor SymbolColors::editSelection(bool onDark)
+{
+    return onDark ? Palette::highlight().lighter(150) : Palette::highlight();
+}
+
 QColor SymbolColors::runtimeNoticeText() { return QColor(220, 220, 220); }
 
 QColor SymbolColors::linkLost() { return QColor(200, 0, 0); }
@@ -208,9 +211,9 @@ QColor SymbolColors::navCurrent() { return QColor(22, 78, 140); }
 
 QColor SymbolColors::gaugeAccent() { return QColor(90, 196, 255); }
 
-QColor SymbolColors::ledOn() { return QColor(40, 255, 90); }
+QColor SymbolColors::sun() { return QColor(255, 160, 40); }
 
-QColor SymbolColors::ledOff() { return QColor(0, 46, 18); }
+QColor SymbolColors::ledOn() { return QColor(40, 255, 90); }
 
 QColor SymbolColors::brass() { return QColor(201, 162, 72); }
 

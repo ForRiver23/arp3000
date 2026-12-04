@@ -3,7 +3,7 @@
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/table_style.h"
-#include "arp/canvas/same_model_copy_panel.h"
+#include "arp/canvas/remap_preview_model.h"
 #include "arp/canvas/same_model_copy_service.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
@@ -13,20 +13,21 @@
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/symbol_colors.h"
+#include "arp/ui/widgets.h"
+#include "color_button.h"
 #include "editor_scene.h"
 #include "arp/canvas/picture_repository.h"
 #include "store_point_catalog.h"
 
 #include <QCheckBox>
 #include <QRadioButton>
-#include <QMessageBox>
 #include <QImage>
 #include <QPair>
 #include <QGridLayout>
 #include <QFileInfo>
 #include <QFileDialog>
 #include <QFile>
-#include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -40,15 +41,12 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QPainter>
-#include <QPixmap>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QTableView>
 #include <QTableWidget>
-#include <QToolButton>
 #include <QUndoStack>
 #include <QVBoxLayout>
 
@@ -67,20 +65,6 @@ QDoubleSpinBox *spin(QWidget *parent, double low, double high, int decimals) {
     box->setDecimals(decimals);
     box->setKeyboardTracking(false);
     return box;
-}
-
-void paintSwatch(QToolButton *button, const QColor &color, const QString &none = QString()) {
-    const int side = button->fontMetrics().height();
-    QPixmap swatch(side * 2, side);
-    swatch.fill(color.isValid() ? color : QColor(0, 0, 0, 0));
-    if (!color.isValid()) {
-        QPainter painter(&swatch);
-        painter.drawRect(0, 0, swatch.width() - 1, swatch.height() - 1);
-        painter.drawLine(0, swatch.height() - 1, swatch.width() - 1, 0);
-    }
-    button->setIcon(QIcon(swatch));
-    button->setIconSize(swatch.size());
-    button->setToolTip(color.isValid() ? color.name() : (none.isEmpty() ? trPanel("缺省") : none));
 }
 
 }  // namespace
@@ -200,7 +184,10 @@ PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QW
     m_height->setSpecialValueText(trPanel("按图元范围"));
     m_width->setSuffix(trPanel(" 像素"));
     m_height->setSuffix(trPanel(" 像素"));
-    m_background = new QToolButton(this);
+    // 背景颜色按钮同属性窗里的颜色按钮（color_button.h）：「缺省」是运行画面的纯黑底。
+    m_background = new ColorButton(trPanel("缺省"), trPanel("背景颜色"), this);
+    m_background->setFallback(arp::ui::SymbolColors::runtimeBackground());
+    m_background->setToolTip(trPanel("没设背景颜色时是纯黑底"));
     m_imageName = new QLineEdit(this);
     m_imageName->setReadOnly(true);
     m_imageName->setObjectName(QStringLiteral("picture.backgroundImage"));
@@ -226,9 +213,9 @@ PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QW
     scaleGrid->addWidget(m_fit, 0, 0);
     scaleGrid->addWidget(m_fitMode, 0, 1, 1, 4);
     scaleGrid->addWidget(m_custom, 1, 0);
-    scaleGrid->addWidget(new QLabel(trPanel("长"), scale), 1, 1);
+    scaleGrid->addWidget(new QLabel(trPanel("长："), scale), 1, 1);
     scaleGrid->addWidget(m_scaleX, 1, 2);
-    scaleGrid->addWidget(new QLabel(trPanel("宽"), scale), 1, 3);
+    scaleGrid->addWidget(new QLabel(trPanel("宽："), scale), 1, 3);
     scaleGrid->addWidget(m_scaleY, 1, 4);
     connect(m_fit, &QRadioButton::toggled, this, [this](bool on) {
         m_fitMode->setEnabled(on);
@@ -291,19 +278,14 @@ PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QW
     m_width->setObjectName(QStringLiteral("picture.width"));
     m_height->setObjectName(QStringLiteral("picture.height"));
     m_grid->setObjectName(QStringLiteral("picture.grid"));
-    connect(m_background, &QToolButton::clicked, this, [this]() {
-        const QColor start = m_props.background.isValid() ? m_props.background : QColor(0, 0, 0);
-        const QColor color = QColorDialog::getColor(start, this, trPanel("背景颜色"));
-        if (color.isValid()) {
-            m_props.background = color;
-            paintSwatch(m_background, color);
-        }
-    });
+    connect(m_background, &ColorButton::colorChanged, this,
+            [this](const QColor &color) { m_props.background = color; });
     connect(importImage, &QPushButton::clicked, this, [this]() {
         const QString path =
             QFileDialog::getOpenFileName(this, trPanel("背景图片"), QString(), pictureFileFilter());
         if (!path.isEmpty() && !importBackground(path)) {
-            QMessageBox::warning(this, trPanel("背景图片"), trPanel("读不出这个文件里的图片。"));
+            arp::ui::Notice::warning(this, trPanel("背景图片"),
+                                     trPanel("读不出这个文件里的图片。"));
         }
     });
     connect(clearImage, &QPushButton::clicked, this, [this]() {
@@ -416,8 +398,7 @@ void PicturePropsPanel::refresh() {
     m_layers = data.layers();
     m_width->setValue(m_props.width);
     m_height->setValue(m_props.height);
-    // 没设背景色时就是运行画面的纯黑底，色样画黑色。
-    paintSwatch(m_background, m_props.background.isValid() ? m_props.background : QColor(0, 0, 0));
+    m_background->setColor(m_props.background);
     showImageName();
     m_fit->setChecked(!m_props.customScale);
     m_custom->setChecked(m_props.customScale);
@@ -701,7 +682,7 @@ SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *do
       m_target(new QComboBox(this)),
       m_rows(new QTableView(this)),
       m_model(new RemapPreviewModel(this)),
-      m_status(new QLabel(this)),
+      m_status(new arp::ui::StatusLabel(QString(), this)),
       m_apply(nullptr),
       m_template(new SameModelTemplate),
       m_onlyIds(onlyIds),
@@ -734,8 +715,9 @@ SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *do
     m_rows->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_status->setWordWrap(true);
     QFormLayout *form = new QFormLayout;
-    form->addRow(rebind ? trPanel("原设备") : trPanel("从（画面上已有的设备）"), m_source);
-    form->addRow(rebind ? trPanel("换成（同型号的设备）") : trPanel("复制到（同型号的设备）"), m_target);
+    form->addRow(rebind ? trPanel("原设备：") : trPanel("从（画面上已有的设备）："), m_source);
+    form->addRow(rebind ? trPanel("换成（同型号的设备）：") : trPanel("复制到（同型号的设备）："),
+                 m_target);
     QPushButton *previewButton = new QPushButton(trPanel("预览"), this);
     QDialogButtonBox *buttons = new QDialogButtonBox(this);
     m_apply = buttons->addButton(rebind ? trPanel("替换") : trPanel("复制"), QDialogButtonBox::AcceptRole);
@@ -767,6 +749,15 @@ SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *do
     resize(size);
 }
 
+namespace {
+
+void showStatus(arp::ui::StatusLabel *label, const QString &text, arp::ui::StatusTone tone) {
+    label->setText(text);
+    label->setTone(text.isEmpty() ? arp::ui::StatusTone::Normal : tone);
+}
+
+}  // namespace
+
 SameModelCopyDialog::~SameModelCopyDialog() {
     delete m_template;
 }
@@ -776,13 +767,15 @@ void SameModelCopyDialog::refillTargets() {
     m_apply->setEnabled(false);
     const qint64 source = m_source->currentData().toLongLong();
     if (source <= 0) {
-        m_status->setText(trPanel("画面上还没有关联了设备的图元，先把「设备」页签里的设备拖到画面上。"));
+        showStatus(m_status,
+                   trPanel("画面上还没有关联了设备的图元，先把「设备」页签里的设备拖到画面上。"),
+                   arp::ui::StatusTone::LowAlarm);
         return;
     }
     const SameModelCopyService service(m_catalog);
     QString error;
     if (!service.buildTemplate(*m_document, source, m_onlyIds, m_template, &error)) {
-        m_status->setText(error);
+        showStatus(m_status, error, arp::ui::StatusTone::Alarm);
         return;
     }
     const QList<CfgEquipRow> equips = m_catalog->equipRows();
@@ -795,7 +788,8 @@ void SameModelCopyDialog::refillTargets() {
                               equips.at(i).EQUIPID);
         }
     }
-    m_status->setText(m_target->count() == 0 ? trPanel("没有同型号的其他设备。") : QString());
+    showStatus(m_status, m_target->count() == 0 ? trPanel("没有同型号的其他设备。") : QString(),
+               arp::ui::StatusTone::LowAlarm);
 }
 
 void SameModelCopyDialog::preview() {
@@ -804,17 +798,23 @@ void SameModelCopyDialog::preview() {
     QString error;
     const SameModelCopyService service(m_catalog);
     if (target <= 0 || !service.previewRemap(*m_document, *m_template, target, &rows, &error)) {
-        m_status->setText(error.isEmpty() ? trPanel("先选要复制到的设备。") : error);
+        if (error.isEmpty()) {
+            showStatus(m_status, trPanel("先选要复制到的设备。"), arp::ui::StatusTone::LowAlarm);
+        } else {
+            showStatus(m_status, error, arp::ui::StatusTone::Alarm);
+        }
         m_apply->setEnabled(false);
         return;
     }
     m_model->setRows(rows);
     const int missing = countMissingRemapRows(rows);
-    m_status->setText(missing > 0
-                          ? (m_rebind ? trPanel("%1 个点在目标设备上找不到对应的点，不能替换。")
-                                      : trPanel("%1 个点在目标设备上找不到对应的点，不能复制。"))
-                                .arg(missing)
-                          : trPanel("%1 个点全部能对上。").arg(rows.size()));
+    showStatus(m_status,
+               missing > 0
+                   ? (m_rebind ? trPanel("%1 个点在目标设备上找不到对应的点，不能替换。")
+                               : trPanel("%1 个点在目标设备上找不到对应的点，不能复制。"))
+                         .arg(missing)
+                   : trPanel("%1 个点全部能对上。").arg(rows.size()),
+               missing > 0 ? arp::ui::StatusTone::Alarm : arp::ui::StatusTone::Normal);
     m_apply->setEnabled(missing == 0);
 }
 
@@ -825,7 +825,7 @@ void SameModelCopyDialog::confirm() {
     const SameModelCopyService service(m_catalog);
     if (m_rebind) {
         if (!service.applyRebind(m_document, *m_template, target, m_model->rows(), &error)) {
-            m_status->setText(error);
+            showStatus(m_status, error, arp::ui::StatusTone::Alarm);
             return;
         }
         m_editor->commitLiveEdit(trPanel("替换装置关联"), before);
@@ -834,7 +834,7 @@ void SameModelCopyDialog::confirm() {
     }
     const qreal offset = m_editor->gridStep() * 4.0;
     if (!service.applyCopy(m_document, *m_template, target, m_model->rows(), QPointF(offset, offset), &error)) {
-        m_status->setText(error);
+        showStatus(m_status, error, arp::ui::StatusTone::Alarm);
         return;
     }
     m_editor->commitLiveEdit(trPanel("按间隔复制"), before);

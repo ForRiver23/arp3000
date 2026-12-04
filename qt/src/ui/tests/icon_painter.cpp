@@ -349,6 +349,38 @@ void draw(Sketch &s, IconKind kind) {
             s.rect(13.5, 9.0, 4.2, 6.0, 0.3);
             s.dot(11.85, 14.6, 0.8);
             break;
+        case IconKind::TextBold:
+            // 字母 B：一竖加上小下大两个半圆弧。
+            s.path([]() -> QPainterPath {
+                QPainterPath p(QPointF(7.0, 11.75));
+                p.lineTo(7.0, 4.5);
+                p.lineTo(12.5, 4.5);
+                p.arcTo(QRectF(8.875, 4.5, 7.25, 7.25), 90.0, -180.0);
+                p.lineTo(7.0, 11.75);
+                p.lineTo(13.5, 11.75);
+                p.arcTo(QRectF(9.625, 11.75, 7.75, 7.75), 90.0, -180.0);
+                p.lineTo(7.0, 19.5);
+                p.closeSubpath();
+                return p;
+            }());
+            break;
+        case IconKind::TextItalic:
+            // 斜体 I：上下两道短横，中间一道斜线。
+            s.line(10.0, 4.5, 18.0, 4.5);
+            s.line(6.0, 19.5, 14.0, 19.5);
+            s.line(14.5, 4.5, 9.5, 19.5);
+            break;
+        case IconKind::TextUnderline:
+            // 字母 U 加底下一道横线。
+            s.path([]() -> QPainterPath {
+                QPainterPath p(QPointF(7.0, 4.0));
+                p.lineTo(7.0, 10.5);
+                p.arcTo(QRectF(7.0, 5.5, 10.0, 10.0), 180.0, 180.0);
+                p.lineTo(17.0, 4.0);
+                return p;
+            }());
+            s.line(5.0, 20.0, 19.0, 20.0);
+            break;
         case IconKind::Grid:
             s.rect(3.5, 3.5, 17.0, 17.0, 1.5);
             s.line(9.2, 3.5, 9.2, 20.5);

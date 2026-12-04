@@ -53,8 +53,6 @@ LoginDialog::LoginDialog(QWidget *parent)
 {
     setObjectName(QStringLiteral("login.dialog"));
     setWindowTitle(trLogin("用户登录窗口"));
-    // 标题栏不要「?」：这个窗口没有上下文帮助。
-    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     const int gap = Metrics::gap();
 
     m_user->setObjectName(QStringLiteral("login.user"));

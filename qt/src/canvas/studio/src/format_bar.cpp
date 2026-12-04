@@ -1,10 +1,13 @@
 #include "format_bar.h"
 
 #include "arp/canvas/scene_editor.h"
+#include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/symbol_colors.h"
+#include "arp/ui/widgets.h"
 #include "editor_scene.h"
+#include "style_fields.h"
 
 #include <QAction>
 #include <QColorDialog>
@@ -97,17 +100,6 @@ QIcon colorIcon(int target, const QColor &color, int side) {
     return QIcon(pixmap);
 }
 
-/* 线型、线宽下拉框里的样例：一段横线。 */
-QIcon lineIcon(Qt::PenStyle style, qreal width, const QSize &size) {
-    QPixmap pixmap(size);
-    pixmap.fill(Qt::transparent);
-    QPainter p(&pixmap);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setPen(QPen(arp::ui::Palette::iconInk(), width, style, Qt::FlatCap));
-    p.drawLine(QPointF(2.0, size.height() / 2.0), QPointF(size.width() - 2.0, size.height() / 2.0));
-    return QIcon(pixmap);
-}
-
 const qreal kWidths[] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0};
 const int kPointSizes[] = {8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48};
 
@@ -118,7 +110,7 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
       m_editor(editor),
       m_scene(scene),
       m_layer(new QComboBox(this)),
-      m_font(new QFontComboBox(this)),
+      m_font(arp::ui::FontBox::create(this)),
       m_size(new QComboBox(this)),
       m_bold(nullptr),
       m_italic(nullptr),
@@ -126,11 +118,12 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
       m_textColor(new QToolButton(this)),
       m_lineColor(new QToolButton(this)),
       m_fillColor(new QToolButton(this)),
-      m_lineStyle(new QComboBox(this)),
+      m_lineStyle(createLineStyleCombo(this)),
       m_lineWidth(new QComboBox(this)),
       m_syncing(false) {
-    m_colors[ColorText] = QColor(255, 255, 255);
-    m_colors[ColorLine] = QColor(255, 255, 255);
+    // 起始颜色同没设颜色的基本图形在黑底画布上画出来的墨色（ShapeItem 的缺省），不是纯白。
+    m_colors[ColorText] = arp::ui::SymbolColors::ink(true);
+    m_colors[ColorLine] = arp::ui::SymbolColors::ink(true);
     m_colors[ColorFill] = QColor();
 
     m_layer->setObjectName(QStringLiteral("format.layer"));
@@ -159,24 +152,20 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     m_size->setCurrentIndex(m_size->findData(10));
     addWidget(m_size);
 
+    // 粗体、斜体、下划线同别的工具条按钮，只显示单色线框图标（studio-frame 第 2 节）。
     const struct {
         const char *text;
-        const char *tip;
         const char *name;
+        arp::ui::IconKind icon;
         QAction **slot;
-    } styles[] = {{"B", "粗体", "format.bold", &m_bold},
-                  {"I", "斜体", "format.italic", &m_italic},
-                  {"U", "下划线", "format.underline", &m_underline}};
+    } styles[] = {{"粗体", "format.bold", arp::ui::IconKind::TextBold, &m_bold},
+                  {"斜体", "format.italic", arp::ui::IconKind::TextItalic, &m_italic},
+                  {"下划线", "format.underline", arp::ui::IconKind::TextUnderline, &m_underline}};
     for (size_t i = 0; i < sizeof(styles) / sizeof(styles[0]); ++i) {
-        QAction *action = addAction(QLatin1String(styles[i].text));
+        QAction *action = addAction(trFormat(styles[i].text));
         action->setObjectName(QLatin1String(styles[i].name));
-        action->setToolTip(trFormat(styles[i].tip));
         action->setCheckable(true);
-        QFont font = action->font();
-        font.setBold(i == 0);
-        font.setItalic(i == 1);
-        font.setUnderline(i == 2);
-        action->setFont(font);
+        arp::ui::Icons::attach(action, styles[i].icon);
         *styles[i].slot = action;
     }
     addSeparator();
@@ -215,26 +204,13 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     const QSize sample(fontMetrics().averageCharWidth() * 6, fontMetrics().height());
     m_lineStyle->setObjectName(QStringLiteral("format.lineStyle"));
     m_lineStyle->setToolTip(trFormat("线型"));
-    m_lineStyle->setIconSize(sample);
-    const struct {
-        const char *text;
-        Qt::PenStyle style;
-    } lineStyles[] = {{"实线", Qt::SolidLine},
-                      {"虚线", Qt::DashLine},
-                      {"点线", Qt::DotLine},
-                      {"点划线", Qt::DashDotLine}};
-    for (size_t i = 0; i < sizeof(lineStyles) / sizeof(lineStyles[0]); ++i) {
-        m_lineStyle->addItem(lineIcon(lineStyles[i].style, 1.5, sample), trFormat(lineStyles[i].text),
-                             static_cast<int>(lineStyles[i].style));
-    }
-    m_lineStyle->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     addWidget(m_lineStyle);
     m_lineWidth->setObjectName(QStringLiteral("format.lineWidth"));
     m_lineWidth->setToolTip(trFormat("线宽（设备图元是线条粗细的倍数）"));
     m_lineWidth->setIconSize(sample);
     for (size_t i = 0; i < sizeof(kWidths) / sizeof(kWidths[0]); ++i) {
-        m_lineWidth->addItem(lineIcon(Qt::SolidLine, kWidths[i], sample), QString::number(kWidths[i]),
-                             kWidths[i]);
+        m_lineWidth->addItem(lineSampleIcon(Qt::SolidLine, kWidths[i], sample),
+                             QString::number(kWidths[i]), kWidths[i]);
     }
     m_lineWidth->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_lineWidth->setCurrentIndex(m_lineWidth->findData(1.0));
