@@ -167,8 +167,12 @@ const char* const kModbusTimeoutKeys[] = {
     "MODBUS_FRAME_INTV",
     "CSPERIOD",        "MODBUSCSPERIOD"
 };
-const char* const kIec61850Keys[] = {"ARCBNO", "BRCBNO", "ENTRYIDDIR",
-                                     "KEEPALIVEMS", "REQUESTTIMEOUTMS", "RCBSILENTMS"};
+const char* const kIec61850Keys[] = {
+    "ARCBNO",         "BRCBNO",          "ENTRYIDDIR",   "KEEPALIVEMS",  "REQUESTTIMEOUTMS",
+    "RCBSILENTMS",    "OSITSEL",         "OSISSEL",      "OSIPSEL",      "OSIAPTITLE",
+    "OSIAEQUAL",      "LOCALOSITSEL",    "LOCALOSISSEL", "LOCALOSIPSEL", "CALLINGAPTITLE",
+    "CALLINGAEQUAL"
+};
 const char* const kControlSchedulerKeys[] = {
     "CTRLBURST", "POLLGUARDMS", "MANUALHOLDMS", "CTRLQUEUE", "SETPOINTTYPE", "SETPOINTSBO"
 };
@@ -696,6 +700,64 @@ void applyIec61850Keys(const QHash<QString, QString>& keys, Iec61850UnitConfig* 
     if (config == nullptr || keys.isEmpty()) {
         return;
     }
+    const auto parseHexSelector = [](const QString& raw, QByteArray* out) -> bool {
+        QString cleaned;
+        const QString trimmed = raw.trimmed();
+        int start = 0;
+        if (trimmed.startsWith(QStringLiteral("0x")) || trimmed.startsWith(QStringLiteral("0X"))) {
+            start = 2;
+        }
+        for (int i = start; i < trimmed.size(); ++i) {
+            const QChar ch = trimmed.at(i);
+            if (ch.isSpace() || ch == QLatin1Char('-') || ch == QLatin1Char(':')) {
+                continue;
+            }
+            const ushort u = ch.unicode();
+            const bool isHex = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f')
+                               || (u >= 'A' && u <= 'F');
+            if (!isHex) {
+                return false;
+            }
+            cleaned.append(ch);
+        }
+        if (cleaned.isEmpty() || (cleaned.size() % 2) != 0 || cleaned.size() > 64) {
+            return false;
+        }
+        *out = QByteArray::fromHex(cleaned.toLatin1());
+        return !out->isEmpty();
+    };
+    const auto parseOidArcs = [](const QString& raw, QVector<quint32>* out) -> bool {
+        QString norm = raw.trimmed();
+        if (norm.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < norm.size(); ++i) {
+            const QChar ch = norm.at(i);
+            if (ch == QLatin1Char('.') || ch.isSpace()) {
+                norm[i] = QLatin1Char(',');
+            }
+        }
+        const QStringList parts = norm.split(QLatin1Char(','));
+        QVector<quint32> arcs;
+        for (int i = 0; i < parts.size(); ++i) {
+            const QString tok = parts.at(i).trimmed();
+            if (tok.isEmpty()) {
+                continue;
+            }
+            bool arcOk = false;
+            const quint32 v = tok.toUInt(&arcOk);
+            if (!arcOk) {
+                return false;
+            }
+            arcs.append(v);
+        }
+        if (arcs.size() < 2 || arcs.at(0) > 2 || (arcs.at(0) < 2 && arcs.at(1) >= 40)) {
+            return false;
+        }
+        *out = arcs;
+        return true;
+    };
+
     bool ok = false;
     const int aRcb = keys.value(QStringLiteral("ARCBNO")).trimmed().toInt(&ok);
     if (ok && aRcb > 0) {
@@ -720,6 +782,41 @@ void applyIec61850Keys(const QHash<QString, QString>& keys, Iec61850UnitConfig* 
     const int silent = keys.value(QStringLiteral("RCBSILENTMS")).trimmed().toInt(&ok);
     if (ok && silent >= 0) {
         config->rcbSilentTimeoutMs = silent;
+    }
+
+    QByteArray sel;
+    if (parseHexSelector(keys.value(QStringLiteral("OSITSEL")), &sel)) {
+        config->osi.remoteTsel = sel;
+    }
+    if (parseHexSelector(keys.value(QStringLiteral("OSISSEL")), &sel)) {
+        config->osi.remoteSsel = sel;
+    }
+    if (parseHexSelector(keys.value(QStringLiteral("OSIPSEL")), &sel)) {
+        config->osi.remotePsel = sel;
+    }
+    if (parseHexSelector(keys.value(QStringLiteral("LOCALOSITSEL")), &sel)) {
+        config->osi.localTsel = sel;
+    }
+    if (parseHexSelector(keys.value(QStringLiteral("LOCALOSISSEL")), &sel)) {
+        config->osi.localSsel = sel;
+    }
+    if (parseHexSelector(keys.value(QStringLiteral("LOCALOSIPSEL")), &sel)) {
+        config->osi.localPsel = sel;
+    }
+    QVector<quint32> arcs;
+    if (parseOidArcs(keys.value(QStringLiteral("OSIAPTITLE")), &arcs)) {
+        config->osi.calledApTitle = arcs;
+    }
+    if (parseOidArcs(keys.value(QStringLiteral("CALLINGAPTITLE")), &arcs)) {
+        config->osi.callingApTitle = arcs;
+    }
+    const int aeQual = keys.value(QStringLiteral("OSIAEQUAL")).trimmed().toInt(&ok);
+    if (ok && aeQual >= 0) {
+        config->osi.calledAeQualifier = aeQual;
+    }
+    const int callingAe = keys.value(QStringLiteral("CALLINGAEQUAL")).trimmed().toInt(&ok);
+    if (ok && callingAe >= 0) {
+        config->osi.callingAeQualifier = callingAe;
     }
 }
 

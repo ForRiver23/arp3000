@@ -728,12 +728,12 @@ void checkTemplates(StudioApp *app) {
                 findTable(QStringLiteral("RTPOWER"))->indexOf(QStringLiteral("MMSVARNAME")));
         }
     }
-    expect(icdYc == 3 && icdYx == 2 && icdYk == 1 && icdYm == 1 && analogScaleDbMapped &&
+    expect(icdYc == 4 && icdYx == 3 && icdYk == 1 && icdYm == 1 && analogScaleDbMapped &&
                firstYxName.contains(QStringLiteral("断路器合位")) &&
                firstYkName.contains(QStringLiteral("复归")) &&
                firstYmMms == QLatin1String("TEMPLATEMEAS/MMTR1$ST$TotWh$actVal"),
            QStringLiteral(
-               "ICD 模板生成 3 分相遥测 2 遥信(含软压板) 1 遥控 1 遥脉(含 BCR actVal MMSVARNAME)"));
+               "ICD 模板生成 4 遥测(3 分相+1 保护测量) 3 遥信(合位+跳闸事件+软压板) 1 遥控 1 遥脉"));
     if (icdRow >= 0) {
         app->store()->removeRow(QStringLiteral("CFGUNITMODEL"), icdRow, &error);
     }
@@ -828,7 +828,10 @@ QString icdCell(const IcdUnitModel &model, const QString &mmsVar, const char *co
     for (int i = 0; i < model.points.size(); ++i) {
         const RecordRow &r = model.points.at(i);
         for (int c = 0; kVarCols[c] != nullptr; ++c) {
-            if (r.value(def.indexOf(QLatin1String(kVarCols[c]))) == mmsVar) {
+            const QString val = r.value(def.indexOf(QLatin1String(kVarCols[c])));
+            if (val == mmsVar ||
+                (QLatin1String(kVarCols[c]) == QLatin1String("YMEXTINFO") &&
+                 val.section(QLatin1Char(';'), 0, 0).trimmed() == mmsVar)) {
                 return r.value(def.indexOf(QLatin1String(column)));
             }
         }

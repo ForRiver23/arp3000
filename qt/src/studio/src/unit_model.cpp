@@ -345,6 +345,7 @@ struct SclConnectedAp {
 struct SclFcda {
     int accessPoint = -1;
     int fcdaIndex0 = 0;
+    int ix = -1;
     QString ownerLd;
     QString ownerLn;
     QString dataSet;
@@ -424,6 +425,7 @@ struct SclLnTypeDef {
 
 struct SclTypeMember {
     bool isSdo = false;
+    int count = 0;
     QString name;
     QString fc;
     QString bType;
@@ -628,36 +630,57 @@ bool isHarmonicPhaseName(const QString &name) {
            name == QLatin1String("phsBCHar") || name == QLatin1String("phsCAHar");
 }
 
+void stripArraySubscript(const QString &seg, QString *baseName, QString *ixOut = nullptr) {
+    const int lb = seg.indexOf(QLatin1Char('['));
+    const int rb = lb > 0 ? seg.indexOf(QLatin1Char(']'), lb + 1) : -1;
+    if (lb > 0 && rb > lb + 1) {
+        *baseName = seg.left(lb);
+        if (ixOut != nullptr) {
+            *ixOut = seg.mid(lb + 1, rb - lb - 1);
+        }
+        return;
+    }
+    *baseName = seg;
+    if (ixOut != nullptr) {
+        ixOut->clear();
+    }
+}
+
 QString phaseLabel(const QString &subDo) {
-    if (subDo == QLatin1String("phsA") || subDo == QLatin1String("phsAHar")) {
-        return StudioUi::tr("A相");
+    QString base;
+    QString ix;
+    stripArraySubscript(subDo, &base, &ix);
+    const QString suffix =
+        ix.isEmpty() ? QString() : (QLatin1Char('[') + ix + QLatin1Char(']'));
+    if (base == QLatin1String("phsA") || base == QLatin1String("phsAHar")) {
+        return StudioUi::tr("A相") + suffix;
     }
-    if (subDo == QLatin1String("phsB") || subDo == QLatin1String("phsBHar")) {
-        return StudioUi::tr("B相");
+    if (base == QLatin1String("phsB") || base == QLatin1String("phsBHar")) {
+        return StudioUi::tr("B相") + suffix;
     }
-    if (subDo == QLatin1String("phsC") || subDo == QLatin1String("phsCHar")) {
-        return StudioUi::tr("C相");
+    if (base == QLatin1String("phsC") || base == QLatin1String("phsCHar")) {
+        return StudioUi::tr("C相") + suffix;
     }
-    if (subDo == QLatin1String("neut")) {
-        return StudioUi::tr("零序/中性点");
+    if (base == QLatin1String("neut")) {
+        return StudioUi::tr("零序/中性点") + suffix;
     }
-    if (subDo == QLatin1String("phsAB") || subDo == QLatin1String("phsABHar")) {
-        return StudioUi::tr("AB相");
+    if (base == QLatin1String("phsAB") || base == QLatin1String("phsABHar")) {
+        return StudioUi::tr("AB相") + suffix;
     }
-    if (subDo == QLatin1String("phsBC") || subDo == QLatin1String("phsBCHar")) {
-        return StudioUi::tr("BC相");
+    if (base == QLatin1String("phsBC") || base == QLatin1String("phsBCHar")) {
+        return StudioUi::tr("BC相") + suffix;
     }
-    if (subDo == QLatin1String("phsCA") || subDo == QLatin1String("phsCAHar")) {
-        return StudioUi::tr("CA相");
+    if (base == QLatin1String("phsCA") || base == QLatin1String("phsCAHar")) {
+        return StudioUi::tr("CA相") + suffix;
     }
-    if (subDo == QLatin1String("c1")) {
-        return StudioUi::tr("正序");
+    if (base == QLatin1String("c1")) {
+        return StudioUi::tr("正序") + suffix;
     }
-    if (subDo == QLatin1String("c2")) {
-        return StudioUi::tr("负序");
+    if (base == QLatin1String("c2")) {
+        return StudioUi::tr("负序") + suffix;
     }
-    if (subDo == QLatin1String("c3")) {
-        return StudioUi::tr("零序");
+    if (base == QLatin1String("c3")) {
+        return StudioUi::tr("零序") + suffix;
     }
     return subDo;
 }
@@ -702,7 +725,7 @@ int findDirectChild(const QVector<SclNode> &nodes, int nodeIdx, const QString &t
     return -1;
 }
 
-/* 按点分路径（如 "phsA" 或 "phsAHar.h1"）逐层查找嵌套 SDI。 */
+/* 按点分路径（如 "phsA"、"phsAHar.h1" 或 "phsAHar[3]"）逐层查找嵌套 SDI。 */
 int findNestedSdi(const QVector<SclNode> &nodes, const QString &sdoPath) {
     if (nodes.isEmpty()) {
         return -1;
@@ -713,10 +736,37 @@ int findNestedSdi(const QVector<SclNode> &nodes, const QString &sdoPath) {
     const QStringList segs = sdoPath.split(QLatin1Char('.'), kSkipEmptyParts);
     int cur = 0;
     for (int i = 0; i < segs.size(); ++i) {
-        cur = findDirectChild(nodes, cur, QStringLiteral("SDI"), segs.at(i));
-        if (cur < 0) {
+        QString segName;
+        QString segIx;
+        stripArraySubscript(segs.at(i), &segName, &segIx);
+        int matched = -1;
+        const QVector<int> &kids = nodes.at(cur).children;
+        if (!segIx.isEmpty()) {
+            for (int k = 0; k < kids.size(); ++k) {
+                const SclNode &child = nodes.at(kids.at(k));
+                if (child.tag == QLatin1String("SDI") && child.name == segName &&
+                    child.ix == segIx) {
+                    matched = kids.at(k);
+                    break;
+                }
+            }
+            if (matched < 0) {
+                for (int k = 0; k < kids.size(); ++k) {
+                    const SclNode &child = nodes.at(kids.at(k));
+                    if (child.tag == QLatin1String("SDI") && child.name == segName &&
+                        child.ix.isEmpty()) {
+                        matched = kids.at(k);
+                        break;
+                    }
+                }
+            }
+        } else {
+            matched = findDirectChild(nodes, cur, QStringLiteral("SDI"), segName);
+        }
+        if (matched < 0) {
             return -1;
         }
+        cur = matched;
     }
     return cur;
 }
@@ -1351,6 +1401,11 @@ bool parseSclDocument(const QByteArray &rawBytes, const QString &fallbackName,
                        !curDoTypeId.isEmpty()) {
                 SclTypeMember m;
                 m.isSdo = (tag == QLatin1String("SDO"));
+                bool cntOk = false;
+                const int cnt = xmlAttr(xml, "count").toInt(&cntOk);
+                if (cntOk && cnt > 0) {
+                    m.count = qMin(cnt, 64);
+                }
                 m.name = xmlAttr(xml, "name");
                 m.fc = xmlAttr(xml, "fc");
                 m.bType = xmlAttr(xml, "bType");
@@ -1365,6 +1420,11 @@ bool parseSclDocument(const QByteArray &rawBytes, const QString &fallbackName,
             } else if (tag == QLatin1String("BDA") && !curDaTypeId.isEmpty()) {
                 SclTypeMember m;
                 m.isSdo = false;
+                bool cntOk = false;
+                const int cnt = xmlAttr(xml, "count").toInt(&cntOk);
+                if (cntOk && cnt > 0) {
+                    m.count = qMin(cnt, 64);
+                }
                 m.name = xmlAttr(xml, "name");
                 m.bType = xmlAttr(xml, "bType");
                 m.type = xmlAttr(xml, "type");
@@ -1522,6 +1582,19 @@ bool parseSclDocument(const QByteArray &rawBytes, const QString &fallbackName,
                 fcda.subDo = fullDo.section(QLatin1Char('.'), 1);
             }
             fcda.daName = xmlAttr(xml, "daName");
+            const QString ixText = xmlAttr(xml, "ix");
+            bool ixOk = false;
+            const int parsedIx = ixText.toInt(&ixOk);
+            if (ixOk && parsedIx >= 0) {
+                fcda.ix = parsedIx;
+                const QString ixSuffix =
+                    QLatin1Char('[') + QString::number(parsedIx) + QLatin1Char(']');
+                if (!fcda.daName.isEmpty()) {
+                    fcda.daName += ixSuffix;
+                } else if (!fcda.subDo.isEmpty()) {
+                    fcda.subDo += ixSuffix;
+                }
+            }
             if (!fcda.ldInst.isEmpty() && !fcda.lnName.isEmpty() && !fcda.baseDo.isEmpty()) {
                 doc->allFcdas.append(fcda);
             }
@@ -1705,8 +1778,19 @@ void expandDaMember(const SclDocument &doc, const QString &doTypeId, const QStri
         nextIdx.append(i + 1);
         const QString nextPath =
             daPath.isEmpty() ? bda.name : (daPath + QLatin1Char('$') + bda.name);
-        expandDaMember(doc, doTypeId, cdc, bda, fc, sdoPath, sdoDesc, nextPath, effSAddr, nextIdx,
-                       out, depth + 1);
+        if (bda.count > 0) {
+            for (int elem = 0; elem < bda.count; ++elem) {
+                QVector<int> elemIdx = nextIdx;
+                elemIdx.append(elem + 1);
+                const QString elemPath =
+                    nextPath + QLatin1Char('[') + QString::number(elem) + QLatin1Char(']');
+                expandDaMember(doc, doTypeId, cdc, bda, fc, sdoPath, sdoDesc, elemPath, effSAddr,
+                               elemIdx, out, depth + 1);
+            }
+        } else {
+            expandDaMember(doc, doTypeId, cdc, bda, fc, sdoPath, sdoDesc, nextPath, effSAddr,
+                           nextIdx, out, depth + 1);
+        }
     }
 }
 
@@ -1730,18 +1814,39 @@ void expandDoTypeLeaves(const SclDocument &doc, const QString &doTypeId, const Q
             const QString nextSdo =
                 curSdoPath.isEmpty() ? m.name : (curSdoPath + QLatin1Char('.') + m.name);
             const QString nextDesc = m.desc.isEmpty() ? curSdoDesc : m.desc;
-            expandDoTypeLeaves(doc, m.type, fc, nextSdo, nextDesc, nextIdx, out, depth + 1);
+            if (m.count > 0) {
+                for (int elem = 0; elem < m.count; ++elem) {
+                    QVector<int> elemIdx = nextIdx;
+                    elemIdx.append(elem + 1);
+                    const QString elemSdo =
+                        nextSdo + QLatin1Char('[') + QString::number(elem) + QLatin1Char(']');
+                    expandDoTypeLeaves(doc, m.type, fc, elemSdo, nextDesc, elemIdx, out, depth + 1);
+                }
+            } else {
+                expandDoTypeLeaves(doc, m.type, fc, nextSdo, nextDesc, nextIdx, out, depth + 1);
+            }
         } else if (m.fc == fc) {
             ++fcMemberOrd;
             QVector<int> nextIdx = curIdx;
             nextIdx.append(fcMemberOrd);
-            expandDaMember(doc, doTypeId, dt.cdc, m, fc, curSdoPath, curSdoDesc, m.name, QString(),
-                           nextIdx, out, depth + 1);
+            if (m.count > 0) {
+                for (int elem = 0; elem < m.count; ++elem) {
+                    QVector<int> elemIdx = nextIdx;
+                    elemIdx.append(elem + 1);
+                    const QString elemDa =
+                        m.name + QLatin1Char('[') + QString::number(elem) + QLatin1Char(']');
+                    expandDaMember(doc, doTypeId, dt.cdc, m, fc, curSdoPath, curSdoDesc, elemDa,
+                                   QString(), elemIdx, out, depth + 1);
+                }
+            } else {
+                expandDaMember(doc, doTypeId, dt.cdc, m, fc, curSdoPath, curSdoDesc, m.name,
+                               QString(), nextIdx, out, depth + 1);
+            }
         }
     }
 }
 
-/* 按点分 SDO 路径解析目标 DOType（任意层嵌套）。 */
+/* 按点分 SDO 路径解析目标 DOType（任意层嵌套，兼容数组下标 [ix]）。 */
 QString resolveSdoDoType(const SclDocument &doc, const QString &rootDoTypeId,
                          const QString &sdoPath, QString *outDesc = nullptr) {
     QString cur = rootDoTypeId;
@@ -1753,10 +1858,12 @@ QString resolveSdoDoType(const SclDocument &doc, const QString &rootDoTypeId,
         if (!doc.doTypes.contains(cur)) {
             return QString();
         }
+        QString segName;
+        stripArraySubscript(segs.at(i), &segName);
         const SclDoType &dt = doc.doTypes.value(cur);
         QString next;
         for (int m = 0; m < dt.members.size(); ++m) {
-            if (dt.members.at(m).isSdo && dt.members.at(m).name == segs.at(i)) {
+            if (dt.members.at(m).isSdo && dt.members.at(m).name == segName) {
                 next = dt.members.at(m).type;
                 if (outDesc != nullptr && !dt.members.at(m).desc.isEmpty()) {
                     *outDesc = dt.members.at(m).desc;
@@ -1780,15 +1887,54 @@ QVector<SclLeafRef> expandFcdaLeaves(const SclDocument &doc, const SclFcda &fcda
     const int doIdx = lnDef.byName.value(fcda.baseDo, -1);
     const QString rootDoTypeId = doIdx >= 0 ? lnDef.dos.at(doIdx).type : QString();
     QString sdoDesc;
-    const QString targetDoTypeId = resolveSdoDoType(doc, rootDoTypeId, fcda.subDo, &sdoDesc);
+    QString effectiveSubDo = fcda.subDo;
+    QString targetDoTypeId = resolveSdoDoType(doc, rootDoTypeId, effectiveSubDo, &sdoDesc);
+    QString effectiveDaName = fcda.daName;
+    if (!targetDoTypeId.isEmpty() && doc.doTypes.contains(targetDoTypeId) &&
+        !effectiveDaName.isEmpty()) {
+        // 兼容厂商 ICD 把 SDO 子对象误写进 FCDA.daName（如 doName="PhV" daName="phsA"）：
+        // 若当前 DOType 中首段是 SDO 而非 DA，则将其归入 effectiveSubDo 再继续解析。
+        QStringList daSegs = effectiveDaName.split(QLatin1Char('.'), kSkipEmptyParts);
+        while (!daSegs.isEmpty() && doc.doTypes.contains(targetDoTypeId)) {
+            QString candBase;
+            stripArraySubscript(daSegs.first(), &candBase);
+            const SclDoType &candDt = doc.doTypes.value(targetDoTypeId);
+            bool hasDa = false;
+            QString matchedSdoType;
+            QString matchedSdoDesc;
+            for (int m = 0; m < candDt.members.size(); ++m) {
+                const SclTypeMember &mem = candDt.members.at(m);
+                if (!mem.isSdo && mem.name == candBase &&
+                    (fcda.fc.isEmpty() || mem.fc == fcda.fc)) {
+                    hasDa = true;
+                    break;
+                }
+                if (mem.isSdo && mem.name == candBase && matchedSdoType.isEmpty()) {
+                    matchedSdoType = mem.type;
+                    matchedSdoDesc = mem.desc;
+                }
+            }
+            if (hasDa || matchedSdoType.isEmpty()) {
+                break;
+            }
+            const QString shifted = daSegs.takeFirst();
+            effectiveSubDo =
+                effectiveSubDo.isEmpty() ? shifted : (effectiveSubDo + QLatin1Char('.') + shifted);
+            targetDoTypeId = matchedSdoType;
+            if (!matchedSdoDesc.isEmpty()) {
+                sdoDesc = matchedSdoDesc;
+            }
+        }
+        effectiveDaName = daSegs.join(QLatin1Char('.'));
+    }
 
     if (targetDoTypeId.isEmpty() || !doc.doTypes.contains(targetDoTypeId)) {
         // 极简文件无 DataTypeTemplates 时：生成兜底叶子（relIdx 为空，层级为 L0,L1）。
         SclLeafRef leaf;
-        leaf.sdoPath = fcda.subDo;
+        leaf.sdoPath = effectiveSubDo;
         leaf.fc = fcda.fc;
-        if (!fcda.daName.isEmpty()) {
-            leaf.daPath = fcda.daName;
+        if (!effectiveDaName.isEmpty()) {
+            leaf.daPath = effectiveDaName;
             leaf.daPath.replace(QLatin1Char('.'), QLatin1Char('$'));
         } else if (fcda.fc == QLatin1String("MX")) {
             leaf.daPath = QStringLiteral("mag$f");
@@ -1813,9 +1959,9 @@ QVector<SclLeafRef> expandFcdaLeaves(const SclDocument &doc, const SclFcda &fcda
         return out;
     }
 
-    if (fcda.daName.isEmpty()) {
-        expandDoTypeLeaves(doc, targetDoTypeId, fcda.fc, fcda.subDo, sdoDesc, QVector<int>(), &out,
-                           0);
+    if (effectiveDaName.isEmpty()) {
+        expandDoTypeLeaves(doc, targetDoTypeId, fcda.fc, effectiveSubDo, sdoDesc, QVector<int>(),
+                           &out, 0);
         if (out.isEmpty()) {
             // 兼容厂商 FCDA.fc 与 DOType.DA.fc 轻微不一致（如 Ed1/Ed2 的 SG/SE 互写、SPG 在
             // dsRelayEna 中标 fc="ST"）。
@@ -1824,32 +1970,34 @@ QVector<SclLeafRef> expandFcdaLeaves(const SclDocument &doc, const SclFcda &fcda
                                   : (fcda.fc == QLatin1String("ST")) ? QStringLiteral("SP")
                                                                      : QString();
             if (!altFc.isEmpty()) {
-                expandDoTypeLeaves(doc, targetDoTypeId, altFc, fcda.subDo, sdoDesc, QVector<int>(),
-                                   &out, 0);
+                expandDoTypeLeaves(doc, targetDoTypeId, altFc, effectiveSubDo, sdoDesc,
+                                   QVector<int>(), &out, 0);
             }
         }
         return out;
     }
 
     // 带 daName：先沿 DA/BDA 定位到 FCDA 所指成员，再以该成员为起点（relIdx=[]）展开。
-    const QStringList segs = fcda.daName.split(QLatin1Char('.'), kSkipEmptyParts);
+    const QStringList segs = effectiveDaName.split(QLatin1Char('.'), kSkipEmptyParts);
+    QString firstDaName;
+    stripArraySubscript(segs.first(), &firstDaName);
     const SclDoType &dt = doc.doTypes.value(targetDoTypeId);
     const SclTypeMember *curMember = nullptr;
     for (int i = 0; i < dt.members.size(); ++i) {
         const SclTypeMember &m = dt.members.at(i);
-        if (!m.isSdo && m.name == segs.first() && (fcda.fc.isEmpty() || m.fc == fcda.fc)) {
+        if (!m.isSdo && m.name == firstDaName && (fcda.fc.isEmpty() || m.fc == fcda.fc)) {
             curMember = &m;
             break;
         }
     }
     if (curMember == nullptr) {
         SclLeafRef leaf;
-        leaf.sdoPath = fcda.subDo;
+        leaf.sdoPath = effectiveSubDo;
         leaf.sdoDesc = sdoDesc;
         leaf.doTypeId = targetDoTypeId;
         leaf.cdc = dt.cdc;
         leaf.fc = fcda.fc;
-        leaf.daPath = fcda.daName;
+        leaf.daPath = effectiveDaName;
         leaf.daPath.replace(QLatin1Char('.'), QLatin1Char('$'));
         leaf.bType =
             fcda.fc == QLatin1String("MX") ? QStringLiteral("FLOAT32") : QStringLiteral("BOOLEAN");
@@ -1857,19 +2005,21 @@ QVector<SclLeafRef> expandFcdaLeaves(const SclDocument &doc, const SclFcda &fcda
         return out;
     }
     QString inheritedSAddr = curMember->sAddr;
-    QString daPath = curMember->name;
+    QString daPath = segs.first();
     for (int s = 1; s < segs.size(); ++s) {
+        QString bdaName;
+        stripArraySubscript(segs.at(s), &bdaName);
         if (curMember->type.isEmpty() || !doc.daTypes.contains(curMember->type)) {
             SclLeafRef leaf;
-            leaf.sdoPath = fcda.subDo;
+            leaf.sdoPath = effectiveSubDo;
             leaf.sdoDesc = sdoDesc;
             leaf.doTypeId = targetDoTypeId;
             leaf.cdc = dt.cdc;
             leaf.fc = fcda.fc;
-            leaf.daPath = fcda.daName;
+            leaf.daPath = effectiveDaName;
             leaf.daPath.replace(QLatin1Char('.'), QLatin1Char('$'));
-            leaf.bType = segs.last() == QLatin1String("f") ? QStringLiteral("FLOAT32")
-                                                           : QStringLiteral("INT32");
+            leaf.bType = bdaName == QLatin1String("f") ? QStringLiteral("FLOAT32")
+                                                       : QStringLiteral("INT32");
             leaf.sAddr = inheritedSAddr;
             out.append(leaf);
             return out;
@@ -1877,22 +2027,22 @@ QVector<SclLeafRef> expandFcdaLeaves(const SclDocument &doc, const SclFcda &fcda
         const QVector<SclTypeMember> &bdas = doc.daTypes.value(curMember->type);
         const SclTypeMember *next = nullptr;
         for (int b = 0; b < bdas.size(); ++b) {
-            if (bdas.at(b).name == segs.at(s)) {
+            if (bdas.at(b).name == bdaName) {
                 next = &bdas.at(b);
                 break;
             }
         }
         if (next == nullptr) {
             SclLeafRef leaf;
-            leaf.sdoPath = fcda.subDo;
+            leaf.sdoPath = effectiveSubDo;
             leaf.sdoDesc = sdoDesc;
             leaf.doTypeId = targetDoTypeId;
             leaf.cdc = dt.cdc;
             leaf.fc = fcda.fc;
-            leaf.daPath = fcda.daName;
+            leaf.daPath = effectiveDaName;
             leaf.daPath.replace(QLatin1Char('.'), QLatin1Char('$'));
-            leaf.bType = segs.last() == QLatin1String("f") ? QStringLiteral("FLOAT32")
-                                                           : QStringLiteral("INT32");
+            leaf.bType = bdaName == QLatin1String("f") ? QStringLiteral("FLOAT32")
+                                                       : QStringLiteral("INT32");
             leaf.sAddr = inheritedSAddr;
             out.append(leaf);
             return out;
@@ -1901,10 +2051,10 @@ QVector<SclLeafRef> expandFcdaLeaves(const SclDocument &doc, const SclFcda &fcda
         if (!curMember->sAddr.isEmpty()) {
             inheritedSAddr = curMember->sAddr;
         }
-        daPath += QLatin1Char('$') + curMember->name;
+        daPath += QLatin1Char('$') + segs.at(s);
     }
-    expandDaMember(doc, targetDoTypeId, dt.cdc, *curMember, fcda.fc, fcda.subDo, sdoDesc, daPath,
-                   inheritedSAddr, QVector<int>(), &out, 0);
+    expandDaMember(doc, targetDoTypeId, dt.cdc, *curMember, fcda.fc, effectiveSubDo, sdoDesc,
+                   daPath, inheritedSAddr, QVector<int>(), &out, 0);
     return out;
 }
 
@@ -2011,6 +2161,9 @@ void extractAnalogConfig(const QVector<SclNode> &nodes, int nodeIdx, IcdSignalIt
         if (sig->offset.isEmpty()) {
             sig->offset = directDaiValue(nodes, svcIdx, QStringLiteral("offset"));
         }
+    }
+    if (sig->scaleFactor.isEmpty()) {
+        sig->scaleFactor = directDaiValue(nodes, nodeIdx, QStringLiteral("pulsQty"));
     }
     if (sig->deadband.isEmpty()) {
         sig->deadband = directDaiValue(nodes, nodeIdx, QStringLiteral("db"));
@@ -2501,6 +2654,28 @@ RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
         }
         break;
     case IcdPointCategory::Measure:
+        // 保护测量值同时写入 YC*（标记 YCISRLYYC=1）与 MEASURE*，既在「保护测量值」页签可见，又可生成
+        // RTANALOG + VARASSOCTABLE61850(APPDATATYPE=1) 供运行态实时采集。
+        setCell(pointDef, &row, "YCTYPE", QStringLiteral("1"));
+        setCell(pointDef, &row, "YCPROPERTYNAME", clipUtf8Bytes(desc, 80));
+        setCell(pointDef, &row, "YCPROPERTY", QStringLiteral("0"));
+        setCell(pointDef, &row, "YCISRLYYC", QStringLiteral("1"));
+        if (isValidNumber(sig.scaleFactor)) {
+            setCell(pointDef, &row, "YCSCALE", sig.scaleFactor);
+        }
+        if (!maxVal.isEmpty()) {
+            setCell(pointDef, &row, "YCMAXVALUE", maxVal);
+        }
+        setCell(pointDef, &row, "YCMMSVARNAME61850", mmsVar);
+        setCell(pointDef, &row, "YCMMSDATATYPE61850", typeCode);
+        setCell(pointDef, &row, "YCDATASETNAME61850", dataSet);
+        setCell(pointDef, &row, "YCLEVEL61850", level);
+        setCell(pointDef, &row, "YCGOOSEDATASETNAME", gooseDs);
+        setCell(pointDef, &row, "YCGOOSELEVEL61850", gooseLevel);
+        setCell(pointDef, &row, "YCSADDR61850", sAddr);
+        if (!extInfo.isEmpty()) {
+            setCell(pointDef, &row, "YCEXTINFO", extInfo);
+        }
         setCell(pointDef, &row, "MEASURETYPENAME", clipUtf8Bytes(desc, 120));
         if (isValidNumber(sig.scaleFactor)) {
             setCell(pointDef, &row, "MEASURESCALE", sig.scaleFactor);
@@ -2536,14 +2711,20 @@ RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
             setCell(pointDef, &row, "SOFTSWITCHSADDR61850", sAddr);
         }
         break;
-    case IcdPointCategory::Control:
+    case IcdPointCategory::Control: {
         setCell(pointDef, &row, "YKTYPE", clipUtf8Bytes(desc, 120));
-        setCell(pointDef, &row, "YKPROPERTY",
-                sig.ykProperty.isEmpty() ? ykPropertyOfSignal(sig) : sig.ykProperty);
+        const QString ykProp = sig.ykProperty.isEmpty() ? ykPropertyOfSignal(sig) : sig.ykProperty;
+        setCell(pointDef, &row, "YKPROPERTY", ykProp);
         setCell(pointDef, &row, "YKMMSVARNAME61850", mmsVar);
-        setCell(pointDef, &row, "YKMMSDATATYPE61850", typeCode);
+        const QString ctrlMmsType =
+            (sig.cdc.compare(QLatin1String("DPC"), Qt::CaseInsensitive) == 0 ||
+             sig.cdc.compare(QLatin1String("BSC"), Qt::CaseInsensitive) == 0)
+                ? QStringLiteral("16")
+                : typeCode;
+        setCell(pointDef, &row, "YKMMSDATATYPE61850", ctrlMmsType);
         setCell(pointDef, &row, "YKSADDR61850", sAddr);
         break;
+    }
     case IcdPointCategory::Setpoint:
         setCell(pointDef, &row, "YSTYPE", QStringLiteral("1"));
         setCell(pointDef, &row, "YSNAME", clipUtf8Bytes(desc, 120));
@@ -2551,12 +2732,44 @@ RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
         setCell(pointDef, &row, "YSMMSDATATYPE61850", typeCode);
         setCell(pointDef, &row, "YSSADDR61850", sAddr);
         break;
-    case IcdPointCategory::Power:
+    case IcdPointCategory::Power: {
         setCell(pointDef, &row, "YMTYPE", clipUtf8Bytes(desc, 120));
+        if (isValidNumber(sig.scaleFactor)) {
+            setCell(pointDef, &row, "YMSCALE", sig.scaleFactor);
+        }
         setCell(pointDef, &row, "YMSADDR61850", sAddr);
-        setCell(pointDef, &row, "YMEXTINFO", mmsVar);
+        QString ymExt = mmsVar;
+        if (!dataSet.isEmpty() && !level.isEmpty()) {
+            ymExt += QStringLiteral("; 数据集=") + dataSet + QStringLiteral("; 层级=") + level +
+                     QStringLiteral("; 类型=") + typeCode;
+        }
+        setCell(pointDef, &row, "YMEXTINFO", clipUtf8Bytes(ymExt, 1200));
         break;
-    case IcdPointCategory::Event:
+    }
+    case IcdPointCategory::Event: {
+        // 保护事件（ACT/ACD/dsTripInfo）同时写入 EVENT* 与 YX*（标记 YX61850SHOWASEVENT=1），
+        // 确保实例化装置时生成 RTDIGITAL + VARASSOCTABLE61850(2) + SOEASSOCTABLE61850，跳闸报告不丢失。
+        const QString genRaw = sig.eventLevels.value(QStringLiteral("general"), level).trimmed();
+        const QString genLvl =
+            (genRaw.isEmpty() || genRaw == QLatin1String("-1")) ? level : clipUtf8Bytes(genRaw, 80);
+        const QString evQLvl = levelOrMissing(
+            sig.eventLevels.value(QStringLiteral("q"), sig.soeQLevel));
+        const QString evTLvl = levelOrMissing(
+            sig.eventLevels.value(QStringLiteral("t"), sig.soeTLevel));
+        setCell(pointDef, &row, "YXTYPE", clipUtf8Bytes(desc, 120));
+        setCell(pointDef, &row, "YXPROPERTY", QStringLiteral("0"));
+        setCell(pointDef, &row, "YX61850SHOWASEVENT", QStringLiteral("1"));
+        setCell(pointDef, &row, "YXMMSVARNAME61850", mmsVar);
+        setCell(pointDef, &row, "YXMMSDATATYPE61850", typeCode);
+        setCell(pointDef, &row, "YXDATASETNAME61850", dataSet);
+        setCell(pointDef, &row, "YXLEVEL61850", genLvl);
+        setCell(pointDef, &row, "YXSOESTVALLEVEL61850",
+                genLvl.isEmpty() ? QStringLiteral("-1") : genLvl);
+        setCell(pointDef, &row, "YXSOEQLEVEL61850", evQLvl);
+        setCell(pointDef, &row, "YXSOETLEVEL61850", evTLvl);
+        setCell(pointDef, &row, "YXGOOSEDATASETNAME", gooseDs);
+        setCell(pointDef, &row, "YXGOOSELEVEL61850", gooseLevel);
+        setCell(pointDef, &row, "YXSADDR61850", sAddr);
         setCell(pointDef, &row, "EVENTTYPENAME", clipUtf8Bytes(desc, 120));
         setCell(pointDef, &row, "EVENTKIND", eventKindOfDataSet(sig.rawDataSet));
         setCell(pointDef, &row, "EVENTISDIRECTION61850",
@@ -2585,12 +2798,11 @@ RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
                 levelOrMissing(sig.eventLevels.value(QStringLiteral("dirPhsC"))));
         setCell(pointDef, &row, "EVENTDIRNEUTLEVEL61850",
                 levelOrMissing(sig.eventLevels.value(QStringLiteral("dirNeut"))));
-        setCell(pointDef, &row, "EVENTTLEVEL61850",
-                levelOrMissing(sig.eventLevels.value(QStringLiteral("t"))));
-        setCell(pointDef, &row, "EVENTQLEVEL61850",
-                levelOrMissing(sig.eventLevels.value(QStringLiteral("q"))));
+        setCell(pointDef, &row, "EVENTTLEVEL61850", evTLvl);
+        setCell(pointDef, &row, "EVENTQLEVEL61850", evQLvl);
         setCell(pointDef, &row, "EVENTSADDR61850", sAddr);
         break;
+    }
     case IcdPointCategory::Setting:
         setCell(pointDef, &row, "DEFTYPENAME", clipUtf8Bytes(desc, 120));
         setCell(pointDef, &row, "DEFTYPE", defTypeOfCdc(sig.cdc));
@@ -3638,6 +3850,52 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
     const TableDef &pointDef = unitModelPointTable();
     const int idColumn = pointDef.indexOf(QStringLiteral("ID"));
     const int yxPropColumn = pointDef.indexOf(QStringLiteral("YXPROPERTY"));
+    const int ykPropColumn = pointDef.indexOf(QStringLiteral("YKPROPERTY"));
+    const int ykVarColumn = pointDef.indexOf(QStringLiteral("YKMMSVARNAME61850"));
+    const int ykMmsTypeColumn = pointDef.indexOf(QStringLiteral("YKMMSDATATYPE61850"));
+
+    // 预扫描有载调压步调节（YKPROPERTY=3）与配套虚拟急停（YKPROPERTY=4），合并为单条 RTCONTROL 的 YTSTOPMMSVARNAME。
+    const auto ctrlDoStem = [](const QString &ref) -> QString {
+        static const char *const kTokens[3] = {"$SBOw", "$Oper", "$Cancel"};
+        const QString trimmed = ref.trimmed();
+        const int coIdx = trimmed.indexOf(QStringLiteral("$CO$"));
+        const int from = coIdx >= 0 ? (coIdx + 3) : 0;
+        for (int t = 0; t < 3; ++t) {
+            const QString tok = QLatin1String(kTokens[t]);
+            const int pos = trimmed.indexOf(tok, from);
+            if (pos >= 0 &&
+                (pos + tok.size() == trimmed.size() || trimmed.at(pos + tok.size()) == QLatin1Char('$'))) {
+                return trimmed.left(pos);
+            }
+        }
+        return trimmed;
+    };
+    QSet<QString> stepCtrlStems;
+    QHash<QString, QString> virtualStopByStem;
+    int maxTemplatePointId = 0;
+    for (int r = 0; r < templatePoints.size(); ++r) {
+        const RecordRow &src = templatePoints.at(r);
+        bool pidOk = false;
+        const int pid = src.value(idColumn).trimmed().toInt(&pidOk);
+        if (pidOk && pid > maxTemplatePointId) {
+            maxTemplatePointId = pid;
+        }
+        if (ykPropColumn < 0 || ykVarColumn < 0) {
+            continue;
+        }
+        const QString prop = src.value(ykPropColumn).trimmed();
+        const QString v = src.value(ykVarColumn).trimmed();
+        if (v.isEmpty()) {
+            continue;
+        }
+        const QString stem = ctrlDoStem(v);
+        if (prop == QLatin1String("3")) {
+            stepCtrlStems.insert(stem);
+        } else if (prop == QLatin1String("4")) {
+            virtualStopByStem.insert(stem, v);
+        }
+    }
+
     QList<GeneratedPoints> result;
     for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
         GeneratedPoints generated;
@@ -3654,6 +3912,13 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
             const RecordRow &source = templatePoints.at(r);
             if (source.value(typeColumn).trimmed().isEmpty()) {
                 continue;
+            }
+            if (generated.table == QLatin1String("RTCONTROL") && ykPropColumn >= 0 &&
+                ykVarColumn >= 0 && source.value(ykPropColumn).trimmed() == QLatin1String("4")) {
+                const QString stem = ctrlDoStem(source.value(ykVarColumn));
+                if (!stem.isEmpty() && stepCtrlStems.contains(stem)) {
+                    continue;
+                }
             }
             RecordRow row = store->blankRow(generated.table);
             const QString id = store->suggestId(generated.table, used);
@@ -3677,6 +3942,10 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
                 if (from >= 0 && to >= 0 && !source.value(from).isEmpty()) {
                     const int maxLen = def->columns.at(to).length;
                     QString val = source.value(from);
+                    if (generated.table == QLatin1String("RTPOWER") &&
+                        QLatin1String(kinds[k].copies[c]) == QLatin1String("YMEXTINFO")) {
+                        val = val.section(QLatin1Char(';'), 0, 0).trimmed();
+                    }
                     if (maxLen > 0) {
                         val = clipUtf8Bytes(val, maxLen);
                     }
@@ -3687,11 +3956,14 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
             // IEDNAME。
             QString finalMms;
             if (dstMmsCol >= 0) {
-                const QString rawMms =
+                QString rawMms =
                     !row.at(dstMmsCol).trimmed().isEmpty()
                         ? row.at(dstMmsCol).trimmed()
                         : (mmsColumn >= 0 ? source.value(mmsColumn).trimmed() : QString());
-                finalMms = replaceMmsIedPrefix(rawMms, templateIed, unitIed);
+                if (generated.table == QLatin1String("RTPOWER")) {
+                    rawMms = rawMms.section(QLatin1Char(';'), 0, 0).trimmed();
+                }
+                finalMms = clipUtf8Bytes(replaceMmsIedPrefix(rawMms, templateIed, unitIed), 80);
                 row[dstMmsCol] = finalMms;
             } else if (mmsColumn >= 0) {
                 finalMms =
@@ -3701,6 +3973,32 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
                 const QString yxProp = source.value(yxPropColumn).trimmed();
                 if (yxProp == QLatin1String("1") || yxProp == QLatin1String("2")) {
                     setCell(*def, &row, "TYPE", yxProp);
+                }
+            }
+            if (generated.table == QLatin1String("RTCONTROL")) {
+                const QString ykProp = ykPropColumn >= 0 ? source.value(ykPropColumn).trimmed() : QString();
+                const QString ykMmsType =
+                    ykMmsTypeColumn >= 0 ? source.value(ykMmsTypeColumn).trimmed() : QString();
+                if (ykProp == QLatin1String("3")) {
+                    // 7 = arp::scada::control_type::RegulatingStep（IEC 61850 Tcmd 升降档步调节）
+                    setCell(*def, &row, "CONTROLTYPE", QStringLiteral("7"));
+                    setCell(*def, &row, "YKALLOWSTOP", QStringLiteral("1"));
+                    const QString stem = ykVarColumn >= 0 ? ctrlDoStem(source.value(ykVarColumn)) : QString();
+                    const QString stopTpl = virtualStopByStem.value(stem);
+                    if (!stopTpl.isEmpty()) {
+                        setCell(*def, &row, "YTSTOPMMSVARNAME",
+                                clipUtf8Bytes(replaceMmsIedPrefix(stopTpl, templateIed, unitIed), 80));
+                    }
+                } else if (ykMmsType == QLatin1String("16")) {
+                    // 1 = arp::scada::control_type::DoublePoint（DPC 双点开关控制）
+                    setCell(*def, &row, "CONTROLTYPE", QStringLiteral("1"));
+                }
+            }
+            if (generated.table == QLatin1String("RTPOWER")) {
+                const QString ymScale =
+                    source.value(pointDef.indexOf(QStringLiteral("YMSCALE"))).trimmed();
+                if (isValidNumber(ymScale)) {
+                    setCell(*def, &row, "TIMESPARA", ymScale);
                 }
             }
             if (generated.table == QLatin1String("RTANALOG")) {
@@ -3773,6 +4071,78 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
             generated.pointNos.append(pointNo);
             generated.mmsNames.append(finalMms);
             generated.rows.append(row);
+        }
+        // 若模板登记了 SGCBTABLE61850（<SettingControl>），为 ARPSET 自动补齐 $SP$SGCB$ActSG 定值区切换点。
+        if (generated.table == QLatin1String("ARPSET") && store != nullptr && !modelId.isEmpty()) {
+            const QString sgTable = QStringLiteral("SGCBTABLE61850");
+            const int sgCount = store->rowCount(sgTable);
+            QSet<QString> existingMms;
+            for (int e = 0; e < generated.mmsNames.size(); ++e) {
+                existingMms.insert(generated.mmsNames.at(e));
+            }
+            int sgIdx = 0;
+            for (int sr = 0; sr < sgCount; ++sr) {
+                if (!sameKey(store->cell(sgTable, sr, QStringLiteral("MODELID")), modelId)) {
+                    continue;
+                }
+                const QString devId = store->cell(sgTable, sr, QStringLiteral("DEVICEID")).trimmed();
+                if (!devId.isEmpty() && devId != QLatin1String("0") &&
+                    !sameKey(devId, unit.value(QStringLiteral("UNITID")))) {
+                    continue;
+                }
+                const QString rawLd = store->cell(sgTable, sr, QStringLiteral("LDNAME")).trimmed();
+                QString rawSg = store->cell(sgTable, sr, QStringLiteral("SGCBNAME")).trimmed();
+                const int slash = rawSg.lastIndexOf(QLatin1Char('/'));
+                if (slash >= 0) {
+                    rawSg = rawSg.mid(slash + 1).trimmed();
+                }
+                if (rawLd.isEmpty() || rawSg.isEmpty()) {
+                    continue;
+                }
+                const QString ld = replaceMmsIedPrefix(rawLd, templateIed, unitIed);
+                const QString actRef = clipUtf8Bytes(
+                    ld + QLatin1Char('/') + rawSg +
+                        (rawSg.endsWith(QLatin1String("$ActSG")) ? QString()
+                                                                 : QStringLiteral("$ActSG")),
+                    80);
+                if (existingMms.contains(actRef)) {
+                    continue;
+                }
+                existingMms.insert(actRef);
+                ++sgIdx;
+                RecordRow sgRow = store->blankRow(generated.table);
+                const QString sgId = store->suggestId(generated.table, used);
+                used.append(sgId);
+                sgRow[def->indexOf(def->primaryKey)] = sgId;
+                for (QHash<QString, QString>::const_iterator it = unit.constBegin();
+                     it != unit.constEnd(); ++it) {
+                    const int col = def->indexOf(it.key());
+                    if (col >= 0 && it.key() != def->primaryKey && !it.value().trimmed().isEmpty()) {
+                        sgRow[col] = it.value();
+                    }
+                }
+                const QString ptNo = QString::number(maxTemplatePointId + sgIdx);
+                const int ptCol = def->indexOf(QStringLiteral("POINTID"));
+                if (ptCol >= 0) {
+                    sgRow[ptCol] = ptNo;
+                }
+                if (dstMmsCol >= 0) {
+                    sgRow[dstMmsCol] = actRef;
+                }
+                const QString baseName = sgIdx == 1 ? StudioUi::tr("定值区切换")
+                                                    : StudioUi::tr("定值区切换%1").arg(sgIdx);
+                const int nameColumn = def->indexOf(QLatin1String(kinds[k].nameColumn));
+                if (nameColumn >= 0) {
+                    const int maxNameBytes = def->columns.at(nameColumn).length;
+                    const QString fullName = prefixedPointName(head, baseName);
+                    sgRow[nameColumn] =
+                        maxNameBytes > 0 ? clipUtf8Bytes(fullName, maxNameBytes) : fullName;
+                }
+                generated.baseNames.append(baseName);
+                generated.pointNos.append(ptNo);
+                generated.mmsNames.append(actRef);
+                generated.rows.append(sgRow);
+            }
         }
         if (!generated.rows.isEmpty()) {
             result.append(generated);

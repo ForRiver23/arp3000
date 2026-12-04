@@ -99,7 +99,11 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out << u61850.unitId << u61850.modelId << u61850.iedName << u61850.serverName
         << qint32(u61850.aRcbNo) << qint32(u61850.bRcbNo) << qint32(u61850.keepaliveIntervalMs)
         << qint32(u61850.requestTimeoutMs) << qint32(u61850.rcbSilentTimeoutMs)
-        << u61850.entryIdDir << qint32(u61850.rcbs.size());
+        << u61850.entryIdDir << u61850.osi.localTsel << u61850.osi.remoteTsel
+        << u61850.osi.localSsel << u61850.osi.remoteSsel << u61850.osi.localPsel
+        << u61850.osi.remotePsel << u61850.osi.calledApTitle << qint32(u61850.osi.calledAeQualifier)
+        << u61850.osi.callingApTitle << qint32(u61850.osi.callingAeQualifier)
+        << qint32(u61850.rcbs.size());
     for (int i = 0; i < u61850.rcbs.size(); ++i) {
         const protocol::Iec61850RcbConfig& r = u61850.rcbs.at(i);
         out << r.ldName << r.rcbName << r.dataSetName << r.buffered << qint32(r.intgPdMs);

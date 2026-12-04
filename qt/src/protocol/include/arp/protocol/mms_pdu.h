@@ -143,6 +143,8 @@ struct MmsReport {
     bool bufOvfl;
     QByteArray entryId;
     quint32 confRev;
+    int subSeqNum;
+    bool moreSegmentsFollow;
     QByteArray inclusionBits;
     int inclusionBitCount;
     QVector<int> includedIndices0;
@@ -157,6 +159,8 @@ struct MmsReport {
         , timeOfEntryMs(0)
         , bufOvfl(false)
         , confRev(0)
+        , subSeqNum(0)
+        , moreSegmentsFollow(false)
         , inclusionBitCount(0)
     {
     }

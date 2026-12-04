@@ -83,13 +83,17 @@ ARP_STUDIO_CORE_EXPORT QString recordCaption(const StudioStore *store, const QSt
 /* 标准电压等级表（STDVOLTAGETYPE）下拉项，按解析出的千伏数值从高到低排序。 */
 ARP_STUDIO_CORE_EXPORT QVector<ParamChoice> voltageTypeChoices(const StudioStore *store);
 
-/* 新建装置时按模板生成点表；导入、导出及替换模板点表（支持 .txt 与 .icd/.cid）。页面和导航树的右键菜单共用。 */
+/* 新建装置时按模板生成点表；导入、导出及替换模板点表（支持 .txt 与 .icd/.cid/.scd）。页面和导航树的右键菜单共用。 */
+ARP_STUDIO_CORE_EXPORT bool chooseSclTargetIed(QWidget *parent, const QString &path,
+                                               QString *targetIedName, bool *canceled,
+                                               QString *error);
 ARP_STUDIO_CORE_EXPORT bool exportUnitModel(StudioContext *context, const QString &modelId, const QString &path,
                      QString *error);
 ARP_STUDIO_CORE_EXPORT bool importUnitModel(StudioContext *context, const QString &path, QString *newModelId,
-                     QString *error);
+                     QString *error, const QString &targetIedName = QString());
 ARP_STUDIO_CORE_EXPORT bool replaceUnitModelPointsFromFile(StudioContext *context, const QString &modelId,
-                                    const QString &path, int *pointCount, QString *error);
+                                    const QString &path, int *pointCount, QString *error,
+                                    const QString &targetIedName = QString());
 
 }  // namespace studio
 }  // namespace arp

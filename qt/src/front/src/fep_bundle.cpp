@@ -365,6 +365,23 @@ void writeIec61850(core::BinaryWriter& w, const Iec61850UnitConfig& u)
     w.writeI32(u.rcbSilentTimeoutMs);
     w.writeString(u.entryIdDir);
 
+    w.writeBytes(u.osi.localTsel);
+    w.writeBytes(u.osi.remoteTsel);
+    w.writeBytes(u.osi.localSsel);
+    w.writeBytes(u.osi.remoteSsel);
+    w.writeBytes(u.osi.localPsel);
+    w.writeBytes(u.osi.remotePsel);
+    w.writeU32(static_cast<quint32>(u.osi.calledApTitle.size()));
+    for (int i = 0; i < u.osi.calledApTitle.size(); ++i) {
+        w.writeU32(u.osi.calledApTitle.at(i));
+    }
+    w.writeU32(u.osi.calledAeQualifier);
+    w.writeU32(static_cast<quint32>(u.osi.callingApTitle.size()));
+    for (int i = 0; i < u.osi.callingApTitle.size(); ++i) {
+        w.writeU32(u.osi.callingApTitle.at(i));
+    }
+    w.writeU32(u.osi.callingAeQualifier);
+
     w.writeU32(static_cast<quint32>(u.rcbs.size()));
     for (int i = 0; i < u.rcbs.size(); ++i) {
         const protocol::Iec61850RcbConfig& rcb = u.rcbs.at(i);
@@ -421,6 +438,39 @@ bool readIec61850(core::BinaryReader& r, Iec61850UnitConfig* out)
     r.readI32(&u.requestTimeoutMs);
     r.readI32(&u.rcbSilentTimeoutMs);
     r.readString(&u.entryIdDir);
+
+    r.readBytes(256u, &u.osi.localTsel);
+    r.readBytes(256u, &u.osi.remoteTsel);
+    r.readBytes(256u, &u.osi.localSsel);
+    r.readBytes(256u, &u.osi.remoteSsel);
+    r.readBytes(256u, &u.osi.localPsel);
+    r.readBytes(256u, &u.osi.remotePsel);
+    quint32 oidCount = 0;
+    if (!r.readCount(64u, 4, &oidCount)) {
+        return false;
+    }
+    u.osi.calledApTitle.clear();
+    u.osi.calledApTitle.reserve(static_cast<int>(oidCount));
+    for (quint32 i = 0; i < oidCount; ++i) {
+        quint32 arc = 0;
+        r.readU32(&arc);
+        u.osi.calledApTitle.append(arc);
+    }
+    r.readU32(&u.osi.calledAeQualifier);
+    if (!r.readCount(64u, 4, &oidCount)) {
+        return false;
+    }
+    u.osi.callingApTitle.clear();
+    u.osi.callingApTitle.reserve(static_cast<int>(oidCount));
+    for (quint32 i = 0; i < oidCount; ++i) {
+        quint32 arc = 0;
+        r.readU32(&arc);
+        u.osi.callingApTitle.append(arc);
+    }
+    r.readU32(&u.osi.callingAeQualifier);
+    if (!r.ok()) {
+        return false;
+    }
 
     quint32 count = 0;
     if (!r.readCount(kMaxVectorItems, 17, &count)) {

@@ -684,8 +684,7 @@ bool checkIcdImport(const QString &iniPath, QString *failure) {
         return false;
     }
     arp::db::Database *rdb = reopened.database();
-    // 每台装置 1 YC + 2 YX = 3 条 VARASSOC（仅 APPDATATYPE 1/2），其中仅 Ind1 有 TLEVEL → 1 条
-    // SOEASSOC。
+    // 每台装置 1 YC + 3 YX(含保护动作 dsTrip) = 4 条 VARASSOC，其中仅 Ind1 有 TLEVEL → 1 条 SOEASSOC。
     if (countIn(rdb, QStringLiteral(
                          "SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1 AND "
                          "APPDATATYPE = 1 AND MMSVARNAME = 'IED_AMEAS/MMXU1$MX$PhV$mag$f' AND "
@@ -696,10 +695,15 @@ bool checkIcdImport(const QString &iniPath, QString *failure) {
                          "APPDATATYPE = 2 AND MMSVARNAME = 'IED_BMEAS/GGIO1$ST$Ind1$stVal' AND "
                          "DATASETNAME = 'IED_BMEAS/LLN0$dsDin' AND MMSLEVEL = '1,0,1'")
                          .arg(unitB)) != 1 ||
+        countIn(rdb, QStringLiteral(
+                         "SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1 AND "
+                         "APPDATATYPE = 2 AND MMSVARNAME = 'IED_APROT/PTRC1$ST$Tr$general' AND "
+                         "DATASETNAME = 'IED_APROT/LLN0$dsTrip' AND MMSLEVEL = '1,0,1'")
+                         .arg(unitA)) != 1 ||
         countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1")
-                         .arg(unitA)) != 3 ||
+                         .arg(unitA)) != 4 ||
         countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1")
-                         .arg(unitB)) != 3 ||
+                         .arg(unitB)) != 4 ||
         countIn(rdb,
                 QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE DEVICEID = %1 AND "
                                "STATEIDX = 0 AND STVALLEVEL = '1,0,1' AND QLEVEL = '1,0,2' AND "
@@ -742,7 +746,7 @@ bool checkIcdImport(const QString &iniPath, QString *failure) {
         countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE DEVICEID = %1")
                          .arg(unitA)) != 0 ||
         countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE DEVICEID = %1")
-                         .arg(unitB)) != 3 ||
+                         .arg(unitB)) != 4 ||
         countIn(rdb, QStringLiteral("SELECT COUNT(*) FROM SOEASSOCTABLE61850 WHERE DEVICEID = %1")
                          .arg(unitB)) != 1) {
         *failure = QStringLiteral("删除装置 A 后未正确清理 A 或误伤装置 B 的 61850 关联表");

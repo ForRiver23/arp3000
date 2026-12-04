@@ -37,14 +37,33 @@ QString shortDataSetName(const QString& ref)
     return dollar >= 0 ? ref.mid(dollar + 1) : ref;
 }
 
+QString normalizeDataSetRef(const QString& ref)
+{
+    QString out = ref.trimmed();
+    const int slash = out.indexOf(QLatin1Char('/'));
+    if (slash >= 0) {
+        const int dot = out.indexOf(QLatin1Char('.'), slash + 1);
+        if (dot >= 0 && out.indexOf(QLatin1Char('$'), slash + 1) < 0) {
+            out[dot] = QLatin1Char('$');
+        }
+    }
+    return out;
+}
+
 bool dataSetMatches(const QString& cfgFull, const QString& cfgShort, const QString& rptRef,
                     const QString& rptShort)
 {
     if (cfgFull.isEmpty() || rptRef.isEmpty()) {
         return false;
     }
-    if (cfgFull == rptRef) {
+    const QString cfgNorm = normalizeDataSetRef(cfgFull);
+    const QString rptNorm = normalizeDataSetRef(rptRef);
+    if (cfgNorm == rptNorm) {
         return true;
+    }
+    // 两侧均携带逻辑设备域名前缀（含 '/'）但完整引用不同：属于跨 LD 同名数据集，严禁按短名误匹配串点。
+    if (cfgNorm.contains(QLatin1Char('/')) && rptNorm.contains(QLatin1Char('/'))) {
+        return false;
     }
     return !cfgShort.isEmpty() && cfgShort == rptShort;
 }
@@ -351,6 +370,7 @@ bool Iec61850PortChannel::buildSession()
     const Iec61850UnitConfig& u = portConfig().iec61850;
     protocol::Iec61850SessionConfig scfg;
     scfg.iedName = u.iedName;
+    scfg.osi = u.osi;
     scfg.aRcbNo = u.aRcbNo > 0 ? u.aRcbNo : 1;
     scfg.bRcbNo = u.bRcbNo > 0 ? u.bRcbNo : 2;
     scfg.keepaliveIntervalMs = u.keepaliveIntervalMs > 0 ? u.keepaliveIntervalMs : 20000;
@@ -477,29 +497,42 @@ bool Iec61850PortChannel::startScheduledCommand(const ScheduledCommand& item)
     }
 
     QString varRef = cb->mmsVarName;
+    const bool useDedicatedStopDo =
+        command.OPERTYPE == arp::scada::oper_type::Stop && !cb->stopMmsVarName.isEmpty()
+        && !cb->stopMmsVarName.contains(QStringLiteral("$cStopVal_Ex"));
     if (command.OPERTYPE == arp::scada::oper_type::Stop && !cb->stopMmsVarName.isEmpty()) {
         varRef = cb->stopMmsVarName;
     }
+    const int effControlType =
+        (targetKind == rtdb::SetpointTargetArpSet && cb->controlType != 0)
+            ? cb->controlType
+            : static_cast<int>(command.CONTROLTYPE);
     int ctlValMode = 0;
-    const bool isSp = arp::scada::control_type::isSetpoint(command.CONTROLTYPE);
+    const bool isSp = arp::scada::control_type::isSetpoint(effControlType);
     double numVal = (isSp && hasControlEngineering(binding))
                         ? reverseControlEngineering(binding, command.SETTINGVALUE)
                         : command.SETTINGVALUE;
-    const bool boolVal = command.OPERTYPE == arp::scada::oper_type::Close;
-    if (command.CONTROLTYPE == arp::scada::control_type::SetpointFloat
-        || command.CONTROLTYPE == arp::scada::control_type::SetpointNormalized) {
+    bool boolVal = command.OPERTYPE == arp::scada::oper_type::Close;
+    if (effControlType == arp::scada::control_type::SetpointFloat
+        || effControlType == arp::scada::control_type::SetpointNormalized) {
         ctlValMode = 2;
-    } else if (command.CONTROLTYPE == arp::scada::control_type::SetpointScaled) {
+    } else if (effControlType == arp::scada::control_type::SetpointScaled) {
         ctlValMode = 1;
-    } else if (command.CONTROLTYPE == arp::scada::control_type::RegulatingStep) {
-        // IEC 61850 Tcmd 2-bit BitString：0=stop, 1=lower(Trip), 2=higher(Close)。
-        ctlValMode = 3;
-        if (command.OPERTYPE == arp::scada::oper_type::Stop) {
-            numVal = 0.0;
-        } else if (command.OPERTYPE == arp::scada::oper_type::Trip) {
-            numVal = 1.0;
+    } else if (effControlType == arp::scada::control_type::RegulatingStep) {
+        if (useDedicatedStopDo) {
+            // 独立 SPC 急停 DO：写布尔 true。
+            ctlValMode = 0;
+            boolVal = true;
         } else {
-            numVal = 2.0;
+            // IEC 61850 Tcmd 2-bit BitString：0=stop, 1=lower(Trip), 2=higher(Close)。
+            ctlValMode = 3;
+            if (command.OPERTYPE == arp::scada::oper_type::Stop) {
+                numVal = 0.0;
+            } else if (command.OPERTYPE == arp::scada::oper_type::Trip) {
+                numVal = 1.0;
+            } else {
+                numVal = 2.0;
+            }
         }
     }
 

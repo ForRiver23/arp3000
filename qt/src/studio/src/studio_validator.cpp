@@ -569,11 +569,14 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
         const QString mTable = QStringLiteral("CFGUNITMODEL");
         const TableDef &ptDef = unitModelPointTable();
         const int ptIdCol = ptDef.indexOf(QStringLiteral("ID"));
+        const int ycVarCol = ptDef.indexOf(QStringLiteral("YCMMSVARNAME61850"));
         const int ycDsCol = ptDef.indexOf(QStringLiteral("YCDATASETNAME61850"));
         const int ycLvlCol = ptDef.indexOf(QStringLiteral("YCLEVEL61850"));
+        const int yxVarCol = ptDef.indexOf(QStringLiteral("YXMMSVARNAME61850"));
         const int yxDsCol = ptDef.indexOf(QStringLiteral("YXDATASETNAME61850"));
         const int yxLvlCol = ptDef.indexOf(QStringLiteral("YXLEVEL61850"));
         const int yxSoeTCol = ptDef.indexOf(QStringLiteral("YXSOETLEVEL61850"));
+        const int ymExtCol = ptDef.indexOf(QStringLiteral("YMEXTINFO"));
 
         for (int r = 0; r < store->rowCount(uTable); ++r) {
             const QString modelId = store->cell(uTable, r, QStringLiteral("UNITMODELID")).trimmed();
@@ -607,21 +610,41 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
             QVector<RecordRow> tplPoints;
             QString ignoredErr;
             QHash<QString, int> tplByPtId;
+            QHash<QString, int> tplByMms[3];
             if (!modelName.isEmpty() && store->loadModelPoints(modelName, &tplPoints, &ignoredErr)) {
                 for (int t = 0; t < tplPoints.size(); ++t) {
-                    const QString pid = normKey(tplPoints.at(t).value(ptIdCol));
+                    const RecordRow &tpl = tplPoints.at(t);
+                    const QString pid = normKey(tpl.value(ptIdCol));
                     if (!pid.isEmpty()) {
                         tplByPtId.insert(pid, t);
+                    }
+                    const QString ycV = tpl.value(ycVarCol).trimmed();
+                    if (!ycV.isEmpty()) {
+                        tplByMms[0].insert(ycV, t);
+                        tplByMms[0].insert(replaceMmsIedPrefix(ycV, templateIed, iedName), t);
+                    }
+                    const QString yxV = tpl.value(yxVarCol).trimmed();
+                    if (!yxV.isEmpty()) {
+                        tplByMms[1].insert(yxV, t);
+                        tplByMms[1].insert(replaceMmsIedPrefix(yxV, templateIed, iedName), t);
+                    }
+                    const QString ymV = ymExtCol >= 0
+                                            ? tpl.value(ymExtCol).section(QLatin1Char(';'), 0, 0).trimmed()
+                                            : QString();
+                    if (!ymV.isEmpty()) {
+                        tplByMms[2].insert(ymV, t);
+                        tplByMms[2].insert(replaceMmsIedPrefix(ymV, templateIed, iedName), t);
                     }
                 }
             }
 
             const QString effectivePrefix = iedName.isEmpty() ? templateIed : iedName;
 
-            // 检查 RTANALOG / RTDIGITAL 的 MMSVARNAME 前缀与 VARASSOC/SOEASSOC 完备性。
-            const char *const k61850Tables[] = {"RTANALOG", "RTDIGITAL"};
-            const char *const kAppTypes[] = {"1", "2"};
-            for (int kind = 0; kind < 2; ++kind) {
+            // 检查 RTANALOG / RTDIGITAL / RTPOWER 的 MMSVARNAME 前缀与 VARASSOC/SOEASSOC 完备性。
+            const char *const k61850Tables[] = {"RTANALOG", "RTDIGITAL", "RTPOWER"};
+            const char *const kAppTypes[] = {"1", "2", "3"};
+            const int varCols[3] = {ycVarCol, yxVarCol, ymExtCol};
+            for (int kind = 0; kind < 3; ++kind) {
                 const QString ptTable = QLatin1String(k61850Tables[kind]);
                 const QString appType = QLatin1String(kAppTypes[kind]);
                 for (int pr = 0; pr < store->rowCount(ptTable); ++pr) {
@@ -649,14 +672,36 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
                                       .arg(unitId, tableLabel(ptTable), sigId, mms, effectivePrefix),
                                   ptPage, ptObj);
                     }
-                    const int tIdx = tplByPtId.value(
+                    int tIdx = tplByPtId.value(
                         normKey(store->cell(ptTable, pr, QStringLiteral("POINTID"))), -1);
+                    if (tIdx >= 0 && varCols[kind] >= 0 &&
+                        tplPoints.at(tIdx).value(varCols[kind]).trimmed().isEmpty()) {
+                        tIdx = -1;
+                    }
+                    if (tIdx < 0 && !mms.isEmpty()) {
+                        tIdx = tplByMms[kind].value(mms, -1);
+                    }
                     if (tIdx >= 0) {
                         const RecordRow &tpl = tplPoints.at(tIdx);
-                        const QString ds =
-                            tpl.value(kind == 0 ? ycDsCol : yxDsCol).trimmed();
-                        const QString lvl =
-                            tpl.value(kind == 0 ? ycLvlCol : yxLvlCol).trimmed();
+                        QString ds;
+                        QString lvl;
+                        if (kind == 0) {
+                            ds = tpl.value(ycDsCol).trimmed();
+                            lvl = tpl.value(ycLvlCol).trimmed();
+                        } else if (kind == 1) {
+                            ds = tpl.value(yxDsCol).trimmed();
+                            lvl = tpl.value(yxLvlCol).trimmed();
+                        } else if (ymExtCol >= 0) {
+                            const QStringList parts = tpl.value(ymExtCol).split(QLatin1Char(';'));
+                            for (int p = 1; p < parts.size(); ++p) {
+                                const QString item = parts.at(p).trimmed();
+                                if (item.startsWith(QStringLiteral("数据集="))) {
+                                    ds = item.mid(4).trimmed();
+                                } else if (item.startsWith(QStringLiteral("层级="))) {
+                                    lvl = item.mid(3).trimmed();
+                                }
+                            }
+                        }
                         if (!ds.isEmpty() && !lvl.isEmpty()) {
                             const QString vk = unitKey + QLatin1Char(':') + appType +
                                                QLatin1Char(':') + normKey(sigId);

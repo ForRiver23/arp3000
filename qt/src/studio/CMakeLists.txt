@@ -164,5 +164,24 @@ if(ARP_BUILD_TESTS)
     add_test(NAME studio_sqlite
       COMMAND arp_studio --check-db $<TARGET_FILE:arp_db_sqlite> ${ARP_STUDIO_SQLITE_SCHEMA})
     set_tests_properties(studio_sqlite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    if(TARGET arp_front_io AND TARGET arp_seqctrl_io)
+      add_executable(arp_studio_iec61850_e2e_check
+        tests/iec61850_e2e_check.cpp
+      )
+      target_include_directories(arp_studio_iec61850_e2e_check
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+      target_link_libraries(arp_studio_iec61850_e2e_check
+        PRIVATE arp_studio_core arp_front_io arp_seqctrl_io arp_protocol arp_rtdb arp_config
+                arp_db arp_core Qt5::Widgets Qt5::Core)
+      target_compile_definitions(arp_studio_iec61850_e2e_check PRIVATE
+        ARP_E2E_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
+        ARP_E2E_DB_SCHEMA="${ARP_STUDIO_SQLITE_SCHEMA}"
+      )
+      arp_target_defaults(arp_studio_iec61850_e2e_check)
+      add_dependencies(arp_studio_iec61850_e2e_check arp_db_sqlite)
+      add_test(NAME studio_iec61850_e2e COMMAND arp_studio_iec61850_e2e_check)
+      set_tests_properties(studio_iec61850_e2e PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
   endif()
 endif()

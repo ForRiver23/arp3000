@@ -1,6 +1,7 @@
 #include "arp/protocol/iec61850_session.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QSet>
 
 #include <cmath>
 
@@ -36,19 +37,20 @@ const qint64 kOvflGiCooldownMs = 1000;
 
 QString stripControlLeaf(const QString& ref)
 {
-    const QString sbow = QStringLiteral("$SBOw");
-    const QString oper = QStringLiteral("$Oper");
-    const QString cancel = QStringLiteral("$Cancel");
-    if (ref.endsWith(sbow)) {
-        return ref.left(ref.size() - sbow.size());
+    static const char* const kServices[3] = {"$SBOw", "$Oper", "$Cancel"};
+    const QString trimmed = ref.trimmed();
+    const int coIdx = trimmed.indexOf(QStringLiteral("$CO$"));
+    const int searchFrom = coIdx >= 0 ? (coIdx + 3) : 0;
+    for (int i = 0; i < 3; ++i) {
+        const QString token = QLatin1String(kServices[i]);
+        const int pos = trimmed.indexOf(token, searchFrom);
+        if (pos >= 0
+            && (pos + token.size() == trimmed.size()
+                || trimmed.at(pos + token.size()) == QLatin1Char('$'))) {
+            return trimmed.left(pos);
+        }
     }
-    if (ref.endsWith(oper)) {
-        return ref.left(ref.size() - oper.size());
-    }
-    if (ref.endsWith(cancel)) {
-        return ref.left(ref.size() - cancel.size());
-    }
-    return ref;
+    return trimmed;
 }
 
 bool controlObjectMatches(const QString& targetRef, const QString& reportedObj)
@@ -77,6 +79,10 @@ bool normalizeSgcbTarget(const QString& ref, QString* domOut, QString* baseItemO
     QString item;
     if (!splitMmsObjectRef(ref.trimmed(), &dom, &item)) {
         return false;
+    }
+    const int innerSlash = item.lastIndexOf(QLatin1Char('/'));
+    if (innerSlash >= 0) {
+        item = item.mid(innerSlash + 1);
     }
     const QString suffixes[4] = {QStringLiteral("$ActSG"), QStringLiteral("$NumOfSG"),
                                  QStringLiteral("$EditSG"), QStringLiteral("$CnfEdit")};
@@ -178,12 +184,29 @@ void Iec61850ClientSession::buildSideRcbs(SideState* side)
     side->rcbs.clear();
     side->rptIdToRcb.clear();
     const int rcbNo = side->netSide == NetSideB ? m_config.bRcbNo : m_config.aRcbNo;
+    QSet<QString> seenRcbKeys;
     for (int i = 0; i < m_config.rcbs.size(); ++i) {
         const Iec61850RcbConfig& src = m_config.rcbs.at(i);
+        QString ldName = src.ldName.trimmed();
+        QString rawRcb = src.rcbName.trimmed();
+        const int slash = rawRcb.lastIndexOf(QLatin1Char('/'));
+        if (slash >= 0) {
+            if (ldName.isEmpty()) {
+                ldName = rawRcb.left(slash).trimmed();
+            }
+            rawRcb = rawRcb.mid(slash + 1).trimmed();
+        }
+        if (ldName.isEmpty() || rawRcb.isEmpty()) {
+            continue;
+        }
         RcbRuntime rt;
-        rt.ldName = src.ldName;
-        rt.rcbName = rewriteRcbInstanceName(src.rcbName, rcbNo);
+        rt.ldName = ldName;
+        rt.rcbName = rewriteRcbInstanceName(rawRcb, rcbNo);
         rt.rcbKey = rt.ldName + QLatin1Char('/') + rt.rcbName;
+        if (seenRcbKeys.contains(rt.rcbKey)) {
+            continue;
+        }
+        seenRcbKeys.insert(rt.rcbKey);
         rt.dataSetName = src.dataSetName;
         rt.rptId = buildRcbRptId(rt.rcbName, rcbNo);
         rt.buffered = src.buffered;
@@ -475,7 +498,7 @@ void Iec61850ClientSession::handleMmsPdu(SideState* side, const QByteArray& mmsP
                     report.dataSetRef = rt.dataSetName;
                 }
             }
-            if (!rcbKey.isEmpty() && !report.entryId.isEmpty()) {
+            if (!rcbKey.isEmpty() && !report.entryId.isEmpty() && !report.moreSegmentsFollow) {
                 if (m_entryIds.value(rcbKey) != report.entryId) {
                     m_entryIds.insert(rcbKey, report.entryId);
                     Iec61850EntryIdUpdate upd;
@@ -713,6 +736,11 @@ void Iec61850ClientSession::handleConfirmedError(SideState* side, const MmsConfi
     if (req.kind == ReqRcbStep) {
         if (req.rcbStep == StepEntryId && req.rcbIndex >= 0 && req.rcbIndex < side->rcbs.size()) {
             m_entryIds.remove(side->rcbs.at(req.rcbIndex).rcbKey);
+        } else if (req.rcbStep == StepEnable) {
+            ++side->currentRcbIndex;
+            side->currentRcbStep = StepDisable;
+            startNextRcbStep(side, nowMs);
+            return;
         }
         advanceRcbStep(side, nowMs);
         return;

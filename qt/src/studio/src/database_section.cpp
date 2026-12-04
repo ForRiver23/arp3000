@@ -291,18 +291,26 @@ private:
     }
 
     void importModel(bool icdOnly) {
-        const QString title = icdOnly ? StudioUi::tr("导入 ICD/CID 模板") : StudioUi::tr("导入模板");
+        const QString title = icdOnly ? StudioUi::tr("导入 ICD/CID/SCD 模板") : StudioUi::tr("导入模板");
         const QString filter =
             icdOnly
-                ? StudioUi::tr("IEC 61850 文件 (*.icd *.cid);;全部文件 (*)")
-                : StudioUi::tr("模板与 ICD 文件 (*.txt *.icd *.cid);;IEC 61850 文件 (*.icd *.cid);;模板文件 (*.txt)");
+                ? StudioUi::tr("IEC 61850 文件 (*.icd *.cid *.scd);;全部文件 (*)")
+                : StudioUi::tr("模板与 ICD 文件 (*.txt *.icd *.cid *.scd);;IEC 61850 文件 (*.icd *.cid *.scd);;模板文件 (*.txt)");
         const QString path = QFileDialog::getOpenFileName(this, title, QString(), filter);
         if (path.isEmpty()) {
             return;
         }
-        QString id;
+        QString targetIed;
+        bool canceled = false;
         QString error;
-        if (!importUnitModel(m_context, path, &id, &error)) {
+        if (!chooseSclTargetIed(this, path, &targetIed, &canceled, &error)) {
+            if (!canceled) {
+                m_context->report(MessageLevel::Error, moduleName(), error);
+            }
+            return;
+        }
+        QString id;
+        if (!importUnitModel(m_context, path, &id, &error, targetIed)) {
             m_context->report(MessageLevel::Error, moduleName(), error);
             return;
         }

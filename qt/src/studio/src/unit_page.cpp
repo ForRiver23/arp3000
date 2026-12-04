@@ -395,20 +395,23 @@ void UnitPage::renameMmsPrefix() {
         return;
     }
     const QList<RecordGrid *> all = m_pointGrids.values();
+    static const char *const kMmsCols[2] = {"MMSVARNAME", "YTSTOPMMSVARNAME"};
     for (int g = 0; g < all.size(); ++g) {
         RecordBuffer *buffer = all.at(g)->buffer();
-        const int mmsCol = buffer->definition()->indexOf(QStringLiteral("MMSVARNAME"));
-        for (int i = 0; mmsCol >= 0 && i < buffer->count(); ++i) {
-            const QString cur = buffer->value(i, mmsCol).trimmed();
-            if (cur.isEmpty()) {
-                continue;
-            }
-            QString next = replaceMmsIedPrefix(cur, oldPrefix, m_newIedName);
-            if (next == cur && !templateIed.isEmpty() && templateIed != oldPrefix) {
-                next = replaceMmsIedPrefix(cur, templateIed, m_newIedName);
-            }
-            if (next != cur) {
-                buffer->setValue(i, mmsCol, next);
+        for (int c = 0; c < 2; ++c) {
+            const int mmsCol = buffer->definition()->indexOf(QLatin1String(kMmsCols[c]));
+            for (int i = 0; mmsCol >= 0 && i < buffer->count(); ++i) {
+                const QString cur = buffer->value(i, mmsCol).trimmed();
+                if (cur.isEmpty()) {
+                    continue;
+                }
+                QString next = replaceMmsIedPrefix(cur, oldPrefix, m_newIedName);
+                if (next == cur && !templateIed.isEmpty() && templateIed != oldPrefix) {
+                    next = replaceMmsIedPrefix(cur, templateIed, m_newIedName);
+                }
+                if (next != cur) {
+                    buffer->setValue(i, mmsCol, next);
+                }
             }
         }
     }

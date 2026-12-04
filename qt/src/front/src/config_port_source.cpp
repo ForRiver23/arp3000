@@ -10,6 +10,7 @@
 #include "arp/front/front_log.h"
 #include "arp/front/ini_port_config_source.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/records.h"
 #include "arp/wf/wf_config_loader.h"
 
 #include <QHash>
@@ -382,6 +383,19 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
         config->controls.append(cb);
     }
     // ARPSET（遥设表）：按协议取 POINTID(104) 或 SEQINNODE(Modbus/其余)，并通过 RTANALOG.LINKYSID 关联反工程换算系数。
+    const auto inferIec61850SpType = [](const QString &mmsVar, int fallbackType) -> int {
+        const QString trimmed = mmsVar.trimmed();
+        if (trimmed.endsWith(QStringLiteral("$f"), Qt::CaseInsensitive)) {
+            return scada::control_type::SetpointFloat;
+        }
+        if (trimmed.endsWith(QStringLiteral("$ctlVal"), Qt::CaseInsensitive)
+            || trimmed.endsWith(QStringLiteral("$i"), Qt::CaseInsensitive)
+            || trimmed.endsWith(QStringLiteral("$ActSG"), Qt::CaseInsensitive)
+            || trimmed.endsWith(QStringLiteral("$SGCB"), Qt::CaseInsensitive)) {
+            return scada::control_type::SetpointScaled;
+        }
+        return fallbackType;
+    };
     const QVector<const config::ConfigRow<ARPSET> *> setpoints =
         index.setpointsByUnit.value(unitId);
     for (int i = 0; i < setpoints.size(); ++i) {
@@ -394,8 +408,11 @@ void appendUnitPointsAndControls(const SnapshotIndex &index, const RTUNITINFO &u
         cb.unitPointNo = static_cast<int>(sp.POINTID);
         cb.pointId = (kind == PortKind::Iec104) ? static_cast<int>(sp.POINTID)
                                                 : static_cast<int>(sp.SEQINNODE);
-        cb.controlType = config->defaultSetpointType;
-        cb.setpointType = config->defaultSetpointType;
+        const int spType = (kind == PortKind::Iec61850)
+                               ? inferIec61850SpType(sp.MMSVARNAME, config->defaultSetpointType)
+                               : config->defaultSetpointType;
+        cb.controlType = spType;
+        cb.setpointType = spType;
         cb.setpointSbo = config->defaultSetpointSbo;
         cb.needCheckValue = (sp.NEEDCHECKVALUE != 0);
         cb.virtualDevice = isVirtual;
@@ -483,13 +500,21 @@ void populateIec61850Unit(const SnapshotIndex &index, const RTUNITINFO &unit,
         applyIec61850Keys(portResInfo, &u);
     }
 
-    // RCBTABLE61850：按 MODELID 装载并应用 SERVERNAME61850 -> IEDNAME 替换。
+    // RCBTABLE61850：按 MODELID 装载并应用 SERVERNAME61850 -> IEDNAME 替换，剥离域名前缀保持域内项名。
     const QVector<const acquire::RCBTABLE61850 *> rcbs = index.rcbsByModel.value(unit.UNITMODELID);
     for (int i = 0; i < rcbs.size(); ++i) {
         const acquire::RCBTABLE61850 &rcbRow = *rcbs.at(i);
         protocol::Iec61850RcbConfig rcb;
         rcb.ldName = replaceIedPrefix(rcbRow.LDNAME.trimmed(), serverName, iedName);
-        rcb.rcbName = rcbRow.RCBNAME.trimmed();
+        QString rawRcb = replaceIedPrefix(rcbRow.RCBNAME.trimmed(), serverName, iedName);
+        const int slash = rawRcb.lastIndexOf(QLatin1Char('/'));
+        if (slash >= 0) {
+            if (rcb.ldName.isEmpty()) {
+                rcb.ldName = rawRcb.left(slash).trimmed();
+            }
+            rawRcb = rawRcb.mid(slash + 1).trimmed();
+        }
+        rcb.rcbName = rawRcb;
         rcb.dataSetName = replaceIedPrefix(rcbRow.DATASETNAME.trimmed(), serverName, iedName);
         rcb.buffered = rcb.rcbName.contains(QStringLiteral("$BR$"));
         rcb.intgPdMs = rcb.buffered ? 180000 : 120000;
@@ -540,7 +565,7 @@ void populateIec61850Unit(const SnapshotIndex &index, const RTUNITINFO &unit,
         cb.controlType = static_cast<int>(ctrl.CONTROLTYPE);
         u.controls.append(cb);
     }
-    // ARPSET：带 MMSVARNAME 的 61850 遥设点。
+    // ARPSET：带 MMSVARNAME 的 61850 遥设点（按 MMS 叶子区分浮点 APC 与整型 INC/SGCB）。
     const QVector<const config::ConfigRow<ARPSET> *> setpoints =
         index.setpointsByUnit.value(unit.UNITID);
     for (int i = 0; i < setpoints.size(); ++i) {
@@ -552,7 +577,16 @@ void populateIec61850Unit(const SnapshotIndex &index, const RTUNITINFO &unit,
         cb.ctrlSignalId = sp.YSSIGNALID;
         cb.targetKind = rtdb::SetpointTargetArpSet;
         cb.mmsVarName = replaceIedPrefix(sp.MMSVARNAME.trimmed(), serverName, iedName);
-        cb.controlType = config->defaultSetpointType;
+        if (cb.mmsVarName.endsWith(QStringLiteral("$f"), Qt::CaseInsensitive)) {
+            cb.controlType = scada::control_type::SetpointFloat;
+        } else if (cb.mmsVarName.endsWith(QStringLiteral("$ctlVal"), Qt::CaseInsensitive)
+                   || cb.mmsVarName.endsWith(QStringLiteral("$i"), Qt::CaseInsensitive)
+                   || cb.mmsVarName.endsWith(QStringLiteral("$ActSG"), Qt::CaseInsensitive)
+                   || cb.mmsVarName.endsWith(QStringLiteral("$SGCB"), Qt::CaseInsensitive)) {
+            cb.controlType = scada::control_type::SetpointScaled;
+        } else {
+            cb.controlType = config->defaultSetpointType;
+        }
         u.controls.append(cb);
     }
 }
@@ -639,23 +673,22 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
                 const qint64 synthId = syntheticIec61850PortId(unit.UNITID);
                 cfg.port.PORTID = synthId;
                 cfg.port.PORTLOGICID = synthId;
-                if (!unitItem.isNull(QStringLiteral("POWERON")) && unit.POWERON == 0) {
-                    cfg.port.IFOPENED = 0;
-                }
+            }
+            if (!unitItem.isNull(QStringLiteral("POWERON")) && unit.POWERON == 0) {
+                cfg.port.IFOPENED = 0;
             }
             cfg.binding = bindingOf(unit, nodeInfo);
             cfg.commonAddress = static_cast<int>(unit.COMMADDR);
             cfg.slaveAddress = static_cast<int>(unit.COMMADDR);
-            if (u > 0 || cfg.port.net.PARANETPORT <= 0) {
-                cfg.port.net.PARANETPORT =
-                    unit.PORTA > 0 ? static_cast<int>(unit.PORTA)
-                                   : (base.port.net.PARANETPORT > 0 ? base.port.net.PARANETPORT
-                                                                    : 102);
+            if (unit.PORTA > 0) {
+                cfg.port.net.PARANETPORT = static_cast<int>(unit.PORTA);
+            } else if (cfg.port.net.PARANETPORT <= 0) {
+                cfg.port.net.PARANETPORT = 102;
             }
-            if (!unit.IPA.trimmed().isEmpty() && (u > 0 || cfg.port.net.PARANETADDR.isEmpty())) {
+            if (!unit.IPA.trimmed().isEmpty()) {
                 cfg.port.net.PARANETADDR = unit.IPA.trimmed();
             }
-            if (!unit.IPB.trimmed().isEmpty() && (u > 0 || cfg.port.net.PARANETADDRB.isEmpty())) {
+            if (!unit.IPB.trimmed().isEmpty()) {
                 cfg.port.net.PARANETADDRB = unit.IPB.trimmed();
             }
             if (cfg.binding.portA <= 0) {

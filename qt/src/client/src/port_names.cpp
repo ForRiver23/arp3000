@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <QStringList>
 #include <QVector>
 
@@ -122,7 +123,8 @@ QString nodeCaption(const QHash<qint64, QString> &captions, qint64 node) {
  */
 void addCommPorts(const QList<DbRow> &ports, const QHash<qint64, QString> &protocolNames,
                   const QHash<qint64, QString> &captions, const QHash<qint64, Board> &boards,
-                  QVector<config::PortMount> *mounts, proto_page::PortTable *table) {
+                  QVector<config::PortMount> *mounts, QVector<qint64> *portProtos,
+                  proto_page::PortTable *table) {
     for (int i = 0; i < ports.size(); ++i) {
         const DbRow &row = ports.at(i);
         if (row.size() < 10 || row.at(0).isNull()) {
@@ -134,6 +136,7 @@ void addCommPorts(const QList<DbRow> &ports, const QHash<qint64, QString> &proto
         mount.PORTINSECTID = row.at(5).toInteger(0);
         mount.PORTLOGICID = row.at(9).toInteger(0);
         mounts->append(mount);
+        portProtos->append(row.at(2).toInteger(0));
         const int portType = static_cast<int>(row.at(6).toInteger(-1));
         if (portType == config::kCommPortTypePhysicalNet) {
             continue;
@@ -175,8 +178,10 @@ void addCommPorts(const QList<DbRow> &ports, const QHash<qint64, QString> &proto
  */
 void addIec61850Units(const QList<DbRow> &units, const QHash<qint64, qint64> &unitTypes,
                       const QVector<config::PortMount> &mounts,
+                      const QVector<qint64> &portProtos,
                       const QHash<qint64, QString> &protocolNames,
                       const QHash<qint64, QString> &captions, proto_page::PortTable *table) {
+    QSet<int> primaryUnitPortIndices;
     for (int i = 0; i < units.size(); ++i) {
         const DbRow &row = units.at(i);
         if (row.size() < 9 || row.at(0).isNull()) {
@@ -193,8 +198,18 @@ void addIec61850Units(const QList<DbRow> &units, const QHash<qint64, qint64> &un
         mount.MAINPORTINSECTID = row.at(5).toInteger(0);
         const bool is61850 = unitTypes.value(row.at(6).toInteger(0), -1) == kUnitType61850 ||
                              row.at(7).toInteger(0) == proto_debug::kProtocolIdIec61850;
-        if (unitId <= 0 || !is61850 || config::portIndexOfUnit(mount, mounts) >= 0) {
+        if (unitId <= 0 || !is61850) {
             continue;
+        }
+        const int portIdx = config::portIndexOfUnit(mount, mounts);
+        if (portIdx >= 0) {
+            // 同一 61850 端口挂多台装置时：第 1 台沿用原端口号，第 2 台起前置拆为 -(UNITID + 1)。
+            if (portIdx >= portProtos.size() ||
+                portProtos.at(portIdx) != proto_debug::kProtocolIdIec61850 ||
+                !primaryUnitPortIndices.contains(portIdx)) {
+                primaryUnitPortIndices.insert(portIdx);
+                continue;
+            }
         }
         proto_page::PortInfo info;
         const QString name = row.at(1).text().trimmed();
@@ -259,9 +274,10 @@ bool loadPortNames(db::Database *db, proto_page::PortTable *table, QString *erro
     const QHash<qint64, QString> protocolNames = textById(protocols);
     const QHash<qint64, QString> captions = nodeCaptions(nodes);
     QVector<config::PortMount> mounts;
+    QVector<qint64> portProtos;
     table->clear();
-    addCommPorts(ports, protocolNames, captions, boardsOf(sections), &mounts, table);
-    addIec61850Units(units, integerById(models), mounts, protocolNames, captions, table);
+    addCommPorts(ports, protocolNames, captions, boardsOf(sections), &mounts, &portProtos, table);
+    addIec61850Units(units, integerById(models), mounts, portProtos, protocolNames, captions, table);
     return true;
 }
 

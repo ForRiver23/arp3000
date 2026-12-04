@@ -226,7 +226,10 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
     if ((report->optFlds & kOptFldSegmentation) != 0) {
         // SubSeqNum + MoreSegmentsFollow
         if (idx + 2 <= items.size()) {
-            idx += 2;
+            quint64 subSeq = 0;
+            items.at(idx++).asUint64(&subSeq);
+            report->subSeqNum = static_cast<int>(subSeq);
+            items.at(idx++).asBool(&report->moreSegmentsFollow);
         }
     }
     if (idx >= items.size()) {
@@ -335,12 +338,12 @@ QString rewriteRcbInstanceName(const QString& rcbName, int rcbNo)
     if (rcbNo <= 0 || rcbName.isEmpty()) {
         return rcbName;
     }
-    const QString suffix = QStringLiteral("%1").arg(rcbNo, 2, 10, QLatin1Char('0'));
     if (rcbName.size() >= 2 && rcbName.at(rcbName.size() - 1).isDigit()
         && rcbName.at(rcbName.size() - 2).isDigit()) {
+        const QString suffix = QStringLiteral("%1").arg(rcbNo, 2, 10, QLatin1Char('0'));
         return rcbName.left(rcbName.size() - 2) + suffix;
     }
-    return rcbName + suffix;
+    return rcbName;
 }
 
 QString buildRcbRptId(const QString& rcbName, int rcbNo)
@@ -371,16 +374,19 @@ bool splitMmsObjectRef(const QString& fullRef, QString* domainId, QString* itemI
 
 QString rewriteControlVarName(const QString& mmsVarName, const QString& targetLeaf)
 {
-    const QString sbow = QStringLiteral("$SBOw");
-    const QString oper = QStringLiteral("$Oper");
-    const QString cancel = QStringLiteral("$Cancel");
-    QString base = mmsVarName;
-    if (base.endsWith(sbow)) {
-        base.chop(sbow.size());
-    } else if (base.endsWith(oper)) {
-        base.chop(oper.size());
-    } else if (base.endsWith(cancel)) {
-        base.chop(cancel.size());
+    static const char* const kServices[3] = {"$SBOw", "$Oper", "$Cancel"};
+    QString base = mmsVarName.trimmed();
+    const int coIdx = base.indexOf(QStringLiteral("$CO$"));
+    const int searchFrom = coIdx >= 0 ? (coIdx + 3) : 0;
+    for (int i = 0; i < 3; ++i) {
+        const QString token = QLatin1String(kServices[i]);
+        const int pos = base.indexOf(token, searchFrom);
+        if (pos >= 0
+            && (pos + token.size() == base.size()
+                || base.at(pos + token.size()) == QLatin1Char('$'))) {
+            base = base.left(pos);
+            break;
+        }
     }
     return base + QLatin1Char('$') + targetLeaf;
 }

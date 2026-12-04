@@ -202,27 +202,76 @@ bool loadSgcbAndControlTargets(db::Database *db, const UnitLookup &lookup, SeqCa
             QList<DbParam>(), &rows, error)) {
         return false;
     }
+    struct RawModelSgcb {
+        qint64 id;
+        qint64 modelId;
+        QString ldName;
+        QString sgcbName;
+    };
+    QHash<qint64, RawModelSgcb> modelSgcbs;
     for (int i = 0; i < rows.size(); ++i) {
         if (rows.at(i).size() < 5) {
             continue;
         }
-        SgcbMeta sg;
-        sg.id = rows.at(i).at(0).toInteger(0);
-        sg.deviceId = rows.at(i).at(1).toInteger(0);
-        sg.modelId = rows.at(i).at(4).toInteger(0);
-        const UnitInfo ui = lookup.units.value(sg.deviceId);
-        const ModelInfo mi = lookup.models.value(ui.modelId > 0 ? ui.modelId : sg.modelId);
+        const qint64 rowId = rows.at(i).at(0).toInteger(0);
+        const qint64 devId = rows.at(i).at(1).toInteger(0);
+        const QString rawLd = rows.at(i).at(2).text().trimmed();
+        QString rawSg = rows.at(i).at(3).text().trimmed();
+        const int slash = rawSg.lastIndexOf(QLatin1Char('/'));
+        if (slash >= 0) {
+            rawSg = rawSg.mid(slash + 1).trimmed();
+        }
+        const qint64 mdlId = rows.at(i).at(4).toInteger(0);
+        if (devId > 0) {
+            if (out->sgcbsByUnit.contains(devId)) {
+                continue;
+            }
+            SgcbMeta sg;
+            sg.id = rowId;
+            sg.deviceId = devId;
+            sg.modelId = mdlId;
+            const UnitInfo ui = lookup.units.value(devId);
+            const ModelInfo mi = lookup.models.value(ui.modelId > 0 ? ui.modelId : mdlId);
+            const QString ied = ui.iedName.isEmpty() ? mi.serverName61850 : ui.iedName;
+            sg.ldName = replaceIedPrefix(rawLd, mi.serverName61850, ied);
+            sg.sgcbName = rawSg;
+            sg.unitName = ui.name;
+            sg.modelName = mi.name;
+            sg.bayId = ui.bayId;
+            sg.bayName = out->bayNames.value(ui.bayId);
+            sg.siteName = out->siteNames.value(ui.siteId);
+            out->sgcbsByUnit.insert(devId, sg);
+        } else if (mdlId > 0 && !modelSgcbs.contains(mdlId)) {
+            RawModelSgcb ms;
+            ms.id = rowId;
+            ms.modelId = mdlId;
+            ms.ldName = rawLd;
+            ms.sgcbName = rawSg;
+            modelSgcbs.insert(mdlId, ms);
+        }
+    }
+    for (QHash<qint64, UnitInfo>::const_iterator uit = lookup.units.constBegin();
+         uit != lookup.units.constEnd(); ++uit) {
+        const qint64 unitId = uit.key();
+        const UnitInfo &ui = uit.value();
+        if (unitId <= 0 || out->sgcbsByUnit.contains(unitId) || !modelSgcbs.contains(ui.modelId)) {
+            continue;
+        }
+        const RawModelSgcb &ms = modelSgcbs.value(ui.modelId);
+        const ModelInfo mi = lookup.models.value(ui.modelId);
         const QString ied = ui.iedName.isEmpty() ? mi.serverName61850 : ui.iedName;
-        sg.ldName = replaceIedPrefix(rows.at(i).at(2).text().trimmed(), mi.serverName61850, ied);
-        sg.sgcbName = rows.at(i).at(3).text().trimmed();
+        SgcbMeta sg;
+        sg.id = ms.id;
+        sg.deviceId = unitId;
+        sg.modelId = ui.modelId;
+        sg.ldName = replaceIedPrefix(ms.ldName, mi.serverName61850, ied);
+        sg.sgcbName = ms.sgcbName;
         sg.unitName = ui.name;
         sg.modelName = mi.name;
         sg.bayId = ui.bayId;
         sg.bayName = out->bayNames.value(ui.bayId);
         sg.siteName = out->siteNames.value(ui.siteId);
-        if (sg.deviceId > 0 && !out->sgcbsByUnit.contains(sg.deviceId)) {
-            out->sgcbsByUnit.insert(sg.deviceId, sg);
-        }
+        out->sgcbsByUnit.insert(unitId, sg);
     }
 
     rows.clear();

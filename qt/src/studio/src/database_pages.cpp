@@ -31,12 +31,14 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
@@ -334,13 +336,21 @@ private:
     void onReplacePoints() {
         const QString path = QFileDialog::getOpenFileName(
             this, StudioUi::tr("从文件替换点表"), QString(),
-            StudioUi::tr("模板与 ICD 文件 (*.txt *.icd *.cid);;IEC 61850 文件 (*.icd *.cid);;模板文件 (*.txt)"));
+            StudioUi::tr("模板与 ICD 文件 (*.txt *.icd *.cid *.scd);;IEC 61850 文件 (*.icd *.cid *.scd);;模板文件 (*.txt)"));
         if (path.isEmpty()) {
             return;
         }
-        int pointCount = 0;
+        QString targetIed;
+        bool canceled = false;
         QString error;
-        if (!replaceUnitModelPointsFromFile(context(), m_modelId, path, &pointCount, &error)) {
+        if (!chooseSclTargetIed(this, path, &targetIed, &canceled, &error)) {
+            if (!canceled) {
+                context()->report(MessageLevel::Error, moduleName(), error, pageKey());
+            }
+            return;
+        }
+        int pointCount = 0;
+        if (!replaceUnitModelPointsFromFile(context(), m_modelId, path, &pointCount, &error, targetIed)) {
             context()->report(MessageLevel::Error, moduleName(), error, pageKey());
             return;
         }
@@ -1172,14 +1182,23 @@ private:
     void importModel() {
         const QString path = QFileDialog::getOpenFileName(
             this, StudioUi::tr("导入模型文件/点表"), QString(),
-            StudioUi::tr("模板与 ICD 文件 (*.txt *.icd *.cid);;IEC 61850 文件 (*.icd "
-                         "*.cid);;模板文件 (*.txt)"));
+            StudioUi::tr("模板与 ICD 文件 (*.txt *.icd *.cid *.scd);;IEC 61850 文件 (*.icd "
+                         "*.cid *.scd);;模板文件 (*.txt)"));
         if (path.isEmpty()) {
             return;
         }
-        QString id;
+        QString targetIed;
+        bool canceled = false;
         QString error;
-        if (!importUnitModel(m_context, path, &id, &error)) {
+        if (!chooseSclTargetIed(this, path, &targetIed, &canceled, &error)) {
+            if (!canceled) {
+                m_error->setText(error);
+                m_error->show();
+            }
+            return;
+        }
+        QString id;
+        if (!importUnitModel(m_context, path, &id, &error, targetIed)) {
             m_error->setText(error);
             m_error->show();
             return;
@@ -2345,14 +2364,60 @@ bool exportUnitModel(StudioContext *context, const QString &modelId, const QStri
     return writeUnitModelFile(path, store->row(QStringLiteral("CFGUNITMODEL"), row), points, error);
 }
 
+bool chooseSclTargetIed(QWidget *parent, const QString &path, QString *targetIedName,
+                        bool *canceled, QString *error) {
+    if (canceled != nullptr) {
+        *canceled = false;
+    }
+    if (targetIedName != nullptr) {
+        targetIedName->clear();
+    }
+    if (!isIcdFilePath(path)) {
+        return true;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error != nullptr) {
+            *error = StudioUi::tr("无法读取 %1：%2").arg(path, file.errorString());
+        }
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    QStringList ieds;
+    if (!listSclIeds(bytes, &ieds, error)) {
+        return false;
+    }
+    if (ieds.size() <= 1) {
+        if (targetIedName != nullptr && !ieds.isEmpty()) {
+            *targetIedName = ieds.first();
+        }
+        return true;
+    }
+    bool ok = false;
+    const QString picked = QInputDialog::getItem(
+        parent, StudioUi::tr("选择 SCD 目标装置"),
+        StudioUi::tr("文件包含 %1 台 IED，请选择要导入的装置：").arg(ieds.size()), ieds, 0, false,
+        &ok);
+    if (!ok || picked.trimmed().isEmpty()) {
+        if (canceled != nullptr) {
+            *canceled = true;
+        }
+        return false;
+    }
+    if (targetIedName != nullptr) {
+        *targetIedName = picked.trimmed();
+    }
+    return true;
+}
+
 bool importUnitModel(StudioContext *context, const QString &path, QString *newModelId,
-                     QString *error) {
+                     QString *error, const QString &targetIedName) {
     StudioStore *store = context->store();
     const TableDef *def = findTable(QStringLiteral("CFGUNITMODEL"));
     const int nameColumn = def->indexOf(QStringLiteral("UNITMODELNAME"));
     if (isIcdFilePath(path)) {
         IcdUnitModel icd;
-        if (!readIcdUnitModelFile(path, &icd, error)) {
+        if (!readIcdUnitModelFile(path, &icd, error, targetIedName)) {
             return false;
         }
         const QString name = icd.model.value(nameColumn).trimmed();
@@ -2402,7 +2467,8 @@ bool importUnitModel(StudioContext *context, const QString &path, QString *newMo
 }
 
 bool replaceUnitModelPointsFromFile(StudioContext *context, const QString &modelId,
-                                    const QString &path, int *pointCount, QString *error) {
+                                    const QString &path, int *pointCount, QString *error,
+                                    const QString &targetIedName) {
     StudioStore *store = context->store();
     const int row = store->findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELID"), modelId);
     if (row < 0) {
@@ -2412,9 +2478,22 @@ bool replaceUnitModelPointsFromFile(StudioContext *context, const QString &model
     const QString name =
         store->cell(QStringLiteral("CFGUNITMODEL"), row, QStringLiteral("UNITMODELNAME")).trimmed();
     if (isIcdFilePath(path)) {
+        QString wantedIed = targetIedName.trimmed();
+        if (wantedIed.isEmpty()) {
+            wantedIed = store->cell(QStringLiteral("CFGUNITMODEL"), row,
+                                    QStringLiteral("SERVERNAME61850"))
+                            .trimmed();
+        }
         IcdUnitModel icd;
-        if (!readIcdUnitModelFile(path, &icd, error)) {
-            return false;
+        if (!readIcdUnitModelFile(path, &icd, error, wantedIed)) {
+            if (targetIedName.trimmed().isEmpty() && !wantedIed.isEmpty()) {
+                // 允许用户用新 IED 名的通用 ICD 替换旧模板，目标名未命中时回退首台 IED。
+                if (!readIcdUnitModelFile(path, &icd, error)) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
         }
         const StudioStore::IcdModelData icdData = toStoreIcdModelData(icd);
         if (!store->saveModelIcd(modelId, name, icdData, error)) {
@@ -2556,6 +2635,35 @@ void applyTemplateIcdDefaults(StudioContext *context, const QString &modelId,
         const int c = unitDef->indexOf(QStringLiteral("DOUBLENET"));
         if (c >= 0) {
             (*row)[c] = QStringLiteral("1");
+        }
+    }
+    // 将 CID/SCD <Communication> 中的非空 OSI 选择子写入装置 RESINFO，供前置与会话层建链使用。
+    const int resCol = unitDef->indexOf(QStringLiteral("RESINFO"));
+    if (resCol >= 0) {
+        QStringList osiPairs;
+        if (!net.tsel.trimmed().isEmpty()) {
+            osiPairs.append(QStringLiteral("OSITSEL=") + net.tsel.trimmed());
+        }
+        if (!net.ssel.trimmed().isEmpty()) {
+            osiPairs.append(QStringLiteral("OSISSEL=") + net.ssel.trimmed());
+        }
+        if (!net.psel.trimmed().isEmpty()) {
+            osiPairs.append(QStringLiteral("OSIPSEL=") + net.psel.trimmed());
+        }
+        if (!net.apTitle.trimmed().isEmpty()) {
+            osiPairs.append(QStringLiteral("OSIAPTITLE=") + net.apTitle.trimmed());
+        }
+        if (!net.aeQualifier.trimmed().isEmpty()) {
+            osiPairs.append(QStringLiteral("OSIAEQUAL=") + net.aeQualifier.trimmed());
+        }
+        if (!osiPairs.isEmpty()) {
+            QString existing = row->at(resCol).trimmed();
+            const QString joined = osiPairs.join(QStringLiteral("; "));
+            existing = existing.isEmpty() ? joined : (existing + QStringLiteral("; ") + joined);
+            (*row)[resCol] = clipUtf8Bytes(existing, 255);
+            if (values != nullptr) {
+                values->insert(QStringLiteral("RESINFO"), row->at(resCol));
+            }
         }
     }
 }

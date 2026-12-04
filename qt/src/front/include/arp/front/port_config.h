@@ -463,6 +463,7 @@ struct Iec61850UnitConfig {
     int requestTimeoutMs;
     int rcbSilentTimeoutMs;
     QString entryIdDir;
+    protocol::OsiAddressParams osi;
     QVector<protocol::Iec61850RcbConfig> rcbs;
     QVector<Iec61850VarBinding> vars;
     QVector<Iec61850SoeBinding> soes;

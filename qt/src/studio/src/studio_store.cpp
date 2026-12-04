@@ -811,7 +811,11 @@ bool StudioStore::loadModelPoints(const QString &modelName, QVector<RecordRow> *
                 const QByteArray raw = blob.isBytes() ? blob.bytes() : blob.text().toUtf8();
                 IcdUnitModel parsed;
                 QString parseErr;
-                if (!raw.isEmpty() && readIcdUnitModelBytes(raw, modelName, &parsed, &parseErr)) {
+                const QString targetIed =
+                    cell(QStringLiteral("CFGUNITMODEL"), modelRow, QStringLiteral("SERVERNAME61850"))
+                        .trimmed();
+                if (!raw.isEmpty() &&
+                    readIcdUnitModelBytes(raw, modelName, &parsed, &parseErr, targetIed)) {
                     *rows = parsed.points;
                     return true;
                 }
@@ -1064,10 +1068,12 @@ bool StudioStore::doSyncUnit61850Assoc(const QString &unitId, QString *error) {
     const int yxSoeValCol = ptDef.indexOf(QStringLiteral("YXSOESTVALLEVEL61850"));
     const int yxSoeQCol = ptDef.indexOf(QStringLiteral("YXSOEQLEVEL61850"));
     const int yxSoeTCol = ptDef.indexOf(QStringLiteral("YXSOETLEVEL61850"));
+    const int ymExtCol = ptDef.indexOf(QStringLiteral("YMEXTINFO"));
 
     QHash<QString, int> byPointId;
     QHash<QString, int> ycByMms;
     QHash<QString, int> yxByMms;
+    QHash<QString, int> ymByMms;
     for (int i = 0; i < templatePoints.size(); ++i) {
         const RecordRow &tpl = templatePoints.at(i);
         bool ok = false;
@@ -1085,7 +1091,27 @@ bool StudioStore::doSyncUnit61850Assoc(const QString &unitId, QString *error) {
             yxByMms.insert(yxVar, i);
             yxByMms.insert(replaceMmsIedPrefix(yxVar, templateIed, unitIed), i);
         }
+        const QString ymVar = ymExtCol >= 0
+                                  ? tpl.value(ymExtCol).section(QLatin1Char(';'), 0, 0).trimmed()
+                                  : QString();
+        if (!ymVar.isEmpty()) {
+            ymByMms.insert(ymVar, i);
+            ymByMms.insert(replaceMmsIedPrefix(ymVar, templateIed, unitIed), i);
+        }
     }
+
+    const auto parseKvMap = [](const QString &text) -> QHash<QString, QString> {
+        QHash<QString, QString> map;
+        const QStringList parts = text.split(QLatin1Char(';'));
+        for (int p = 0; p < parts.size(); ++p) {
+            const QString item = parts.at(p).trimmed();
+            const int eq = item.indexOf(QLatin1Char('='));
+            if (eq > 0) {
+                map.insert(item.left(eq).trimmed(), item.mid(eq + 1).trimmed());
+            }
+        }
+        return map;
+    };
 
     const QString varTable = QStringLiteral("VARASSOCTABLE61850");
     const QString soeTable = QStringLiteral("SOEASSOCTABLE61850");
@@ -1106,6 +1132,9 @@ bool StudioStore::doSyncUnit61850Assoc(const QString &unitId, QString *error) {
         bool ptOk = false;
         const QString ptKey = canonicalInteger(pointId, &ptOk);
         int tplIdx = ptOk ? byPointId.value(ptKey, -1) : -1;
+        if (tplIdx >= 0 && templatePoints.at(tplIdx).value(ycVarCol).trimmed().isEmpty()) {
+            tplIdx = -1;
+        }
         if (tplIdx < 0 && !rawMms.isEmpty()) {
             tplIdx = ycByMms.value(rawMms, -1);
         }
@@ -1154,6 +1183,9 @@ bool StudioStore::doSyncUnit61850Assoc(const QString &unitId, QString *error) {
         bool ptOk = false;
         const QString ptKey = canonicalInteger(pointId, &ptOk);
         int tplIdx = ptOk ? byPointId.value(ptKey, -1) : -1;
+        if (tplIdx >= 0 && templatePoints.at(tplIdx).value(yxVarCol).trimmed().isEmpty()) {
+            tplIdx = -1;
+        }
         if (tplIdx < 0 && !rawMms.isEmpty()) {
             tplIdx = yxByMms.value(rawMms, -1);
         }
@@ -1209,6 +1241,57 @@ bool StudioStore::doSyncUnit61850Assoc(const QString &unitId, QString *error) {
             if (!doInsert(soeTable, srow, why)) {
                 return false;
             }
+        }
+    }
+
+    // 3) RTPOWER → VARASSOCTABLE61850 (APPDATATYPE = 3)
+    const QString ymTable = QStringLiteral("RTPOWER");
+    for (int r = 0; varDef != nullptr && ymExtCol >= 0 && r < rowCount(ymTable); ++r) {
+        if (!sameKey(cell(ymTable, r, QStringLiteral("UNITID")), trimmedUnit)) {
+            continue;
+        }
+        const QString sigId = primaryKeyOf(ymTable, r);
+        const QString pointId = cell(ymTable, r, QStringLiteral("POINTID")).trimmed();
+        const QString rawMms = cell(ymTable, r, QStringLiteral("MMSVARNAME")).trimmed();
+        bool ptOk = false;
+        const QString ptKey = canonicalInteger(pointId, &ptOk);
+        int tplIdx = ptOk ? byPointId.value(ptKey, -1) : -1;
+        if (tplIdx >= 0 && templatePoints.at(tplIdx).value(ymExtCol).trimmed().isEmpty()) {
+            tplIdx = -1;
+        }
+        if (tplIdx < 0 && !rawMms.isEmpty()) {
+            tplIdx = ymByMms.value(rawMms, -1);
+        }
+        if (tplIdx < 0) {
+            continue;
+        }
+        const QString ymExt = templatePoints.at(tplIdx).value(ymExtCol).trimmed();
+        const QString tplVar = ymExt.section(QLatin1Char(';'), 0, 0).trimmed();
+        const QHash<QString, QString> kv = parseKvMap(ymExt);
+        const QString tplDs = kv.value(QStringLiteral("数据集")).trimmed();
+        const QString tplLvl = kv.value(QStringLiteral("层级")).trimmed();
+        if (tplVar.isEmpty() || tplDs.isEmpty() || tplLvl.isEmpty()) {
+            continue;
+        }
+        const QString mmsVar = clipUtf8Bytes(
+            replaceMmsIedPrefix(rawMms.isEmpty() ? tplVar : rawMms, templateIed, unitIed), 80);
+        const QString dsName = clipUtf8Bytes(replaceMmsIedPrefix(tplDs, templateIed, unitIed), 80);
+        const QString mmsLvl = clipUtf8Bytes(tplLvl, 80);
+        const QString rawType = kv.value(QStringLiteral("类型")).trimmed();
+        const QString mmsType = rawType.isEmpty() ? QStringLiteral("1") : rawType;
+        ++nextVarId;
+        RecordRow prow = blankRow(varTable);
+        setRowCell(*varDef, &prow, "ID", QString::number(nextVarId));
+        setRowCell(*varDef, &prow, "SCADALINKID", sigId);
+        setRowCell(*varDef, &prow, "DEVICEID", trimmedUnit);
+        setRowCell(*varDef, &prow, "MODELID", modelId);
+        setRowCell(*varDef, &prow, "APPDATATYPE", QStringLiteral("3"));
+        setRowCell(*varDef, &prow, "MMSVARNAME", mmsVar);
+        setRowCell(*varDef, &prow, "MMSDATATYPE", mmsType);
+        setRowCell(*varDef, &prow, "DATASETNAME", dsName);
+        setRowCell(*varDef, &prow, "MMSLEVEL", mmsLvl);
+        if (!doInsert(varTable, prow, why)) {
+            return false;
         }
     }
     notifyChanged();
