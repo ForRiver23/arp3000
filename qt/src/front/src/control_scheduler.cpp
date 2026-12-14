@@ -121,7 +121,16 @@ void ControlScheduler::enqueueUnitKey(std::deque<qint64>* unitRing,
         unitKeys.push_back(key);
     }
     if (wasEmpty) {
-        unitRing->push_back(unitId);
+        bool inRing = false;
+        for (std::size_t i = 0; i < unitRing->size(); ++i) {
+            if ((*unitRing)[i] == unitId) {
+                inRing = true;
+                break;
+            }
+        }
+        if (!inRing) {
+            unitRing->push_back(unitId);
+        }
     }
 }
 

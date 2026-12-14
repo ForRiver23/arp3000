@@ -72,9 +72,13 @@ bool parseLastApplErrorNode(const BerNode& st, MmsLastApplError* applError)
         return false;
     }
     applError->error = static_cast<int>(errVal);
+    quint64 ctlNumU = 0;
     qint64 ctlNum = 0;
-    st.children.at(3).asInt64(&ctlNum);
-    applError->ctlNum = static_cast<int>(ctlNum);
+    if (st.children.at(3).asUint64(&ctlNumU)) {
+        applError->ctlNum = static_cast<int>(ctlNumU);
+    } else if (st.children.at(3).asInt64(&ctlNum)) {
+        applError->ctlNum = static_cast<int>(ctlNum);
+    }
     qint64 causeVal = 0;
     st.children.at(4).asInt64(&causeVal);
     applError->addCause = static_cast<int>(causeVal);
@@ -327,8 +331,11 @@ int iec61850QualityToScada(const QByteArray& bits, int unusedBits)
     if (bitCount >= 11 && (b1 & 0x20) != 0) {
         status |= 0x20;  // SB
     }
-    if (bitCount >= 12 && (b1 & 0x18) != 0) {
-        status |= 0x10;  // BL (Test / OperatorBlocked)
+    if (bitCount >= 12 && (b1 & 0x10) != 0) {
+        status |= 0x100;  // Test (scada::quality::Test，站内标检修而不封锁刷新)
+    }
+    if (bitCount >= 13 && (b1 & 0x08) != 0) {
+        status |= 0x10;  // BL (OperatorBlocked)
     }
     return status;
 }
@@ -374,11 +381,11 @@ bool splitMmsObjectRef(const QString& fullRef, QString* domainId, QString* itemI
 
 QString rewriteControlVarName(const QString& mmsVarName, const QString& targetLeaf)
 {
-    static const char* const kServices[3] = {"$SBOw", "$Oper", "$Cancel"};
+    static const char* const kServices[4] = {"$SBOw", "$SBO", "$Oper", "$Cancel"};
     QString base = mmsVarName.trimmed();
     const int coIdx = base.indexOf(QStringLiteral("$CO$"));
     const int searchFrom = coIdx >= 0 ? (coIdx + 3) : 0;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         const QString token = QLatin1String(kServices[i]);
         const int pos = base.indexOf(token, searchFrom);
         if (pos >= 0
@@ -517,7 +524,8 @@ QByteArray encodeMmsInitiateResponse(qint32 maxPduSize)
     return BerWriter::encodeContextConstructed(9, body);  // 0xA9
 }
 
-bool decodeMmsInitiateResponse(const QByteArray& mmsPdu, qint32* maxPduSize)
+bool decodeMmsInitiateResponse(const QByteArray& mmsPdu, qint32* maxPduSize,
+                               qint32* maxServOutstandingCalling)
 {
     BerNode root;
     if (!BerReader::decode(mmsPdu, &root) || !root.isContext(9)) {
@@ -530,6 +538,14 @@ bool decodeMmsInitiateResponse(const QByteArray& mmsPdu, qint32* maxPduSize)
             sz->asInt64(&val);
         }
         *maxPduSize = static_cast<qint32>(val);
+    }
+    if (maxServOutstandingCalling != nullptr) {
+        qint64 val = 10;
+        const BerNode* maxOut = root.findContext(1);
+        if (maxOut != nullptr) {
+            maxOut->asInt64(&val);
+        }
+        *maxServOutstandingCalling = static_cast<qint32>(qBound<qint64>(1, val, 64));
     }
     return true;
 }
@@ -774,6 +790,10 @@ bool decodeMmsPdu(const QByteArray& mmsPdu, MmsPduKind* kind, MmsConfirmedRespIn
                     for (int i = 0; i < list->children.size(); ++i) {
                         resp->nameList.append(list->children.at(i).asVisibleString());
                     }
+                }
+                const BerNode* mf = svc.findContext(1);
+                if (mf != nullptr) {
+                    mf->asBool(&resp->moreFollows);
                 }
             } else if (svc.tagNumber == MmsServiceRead) {
                 const BerNode* list = svc.findContext(1);

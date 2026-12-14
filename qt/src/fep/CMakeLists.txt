@@ -23,10 +23,12 @@ add_library(arp_fep_core STATIC
     include/arp/fep/wire_protocol.h
     include/arp/fep/hub_control.h
     include/arp/fep/hub_service.h
+    include/arp/fep/link_status.h
     include/arp/fep/link_service.h
     src/wire_protocol.cpp
     src/hub_control.cpp
     src/hub_service.cpp
+    src/link_status.cpp
     src/link_service.cpp
 )
 
@@ -90,6 +92,7 @@ add_executable(arp_fep_view
 target_include_directories(arp_fep_view PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(arp_fep_view
     PRIVATE
+        arp_fep_core
         arp_front_io
         arp_realtime
         arp_proto_page
@@ -98,6 +101,7 @@ target_link_libraries(arp_fep_view
         arp_ui
         arp_core
         Qt5::Widgets
+        Qt5::Network
         Qt5::Core
 )
 arp_target_defaults(arp_fep_view EXTRA_WARNINGS -Werror)

@@ -81,7 +81,7 @@ bool extractSessionUserData(const QByteArray& spdu, quint8 expectedSpduId, QByte
         if (pos + len > end) {
             return false;
         }
-        if (code == 0xC1) {
+        if (code == 0xC1 || code == 0xC2) {
             *out = spdu.mid(pos, len);
             return true;
         }
@@ -212,34 +212,46 @@ bool OsiTpktFramer::feed(const QByteArray& bytes)
     if (bytes.isEmpty()) {
         return true;
     }
-    if (m_buffer.size() + bytes.size() > kMaxBufferBytes) {
-        m_buffer.clear();
-        return false;
-    }
-    m_buffer.append(bytes);
-    const int total = m_buffer.size();
-    int offset = 0;
-    while (total - offset >= kTpktHeaderSize) {
-        if (static_cast<quint8>(m_buffer.at(offset)) != kTpktVersion) {
+    int inOffset = 0;
+    while (inOffset < bytes.size()) {
+        const int room = kMaxBufferBytes - m_buffer.size();
+        if (room <= 0) {
             m_buffer.clear();
             return false;
         }
-        const int frameLen = (static_cast<quint8>(m_buffer.at(offset + 2)) << 8)
-                             | static_cast<quint8>(m_buffer.at(offset + 3));
-        if (frameLen < kTpktHeaderSize + 2 || frameLen > kMaxBufferBytes) {
+        const int chunk = qMin(room, bytes.size() - inOffset);
+        m_buffer.append(bytes.constData() + inOffset, chunk);
+        inOffset += chunk;
+
+        const int total = m_buffer.size();
+        int offset = 0;
+        while (total - offset >= kTpktHeaderSize) {
+            if (static_cast<quint8>(m_buffer.at(offset)) != kTpktVersion) {
+                m_buffer.clear();
+                return false;
+            }
+            const int frameLen = (static_cast<quint8>(m_buffer.at(offset + 2)) << 8)
+                                 | static_cast<quint8>(m_buffer.at(offset + 3));
+            if (frameLen < kTpktHeaderSize + 2 || frameLen > 65535
+                || frameLen > kMaxBufferBytes) {
+                m_buffer.clear();
+                return false;
+            }
+            if (total - offset < frameLen) {
+                break;
+            }
+            if (m_frames.size() >= 4096u) {
+                m_buffer.clear();
+                return false;
+            }
+            m_frames.push_back(m_buffer.mid(offset, frameLen));
+            offset += frameLen;
+        }
+        if (offset >= total) {
             m_buffer.clear();
-            return false;
+        } else if (offset > 0) {
+            m_buffer.remove(0, offset);
         }
-        if (total - offset < frameLen) {
-            break;
-        }
-        m_frames.push_back(m_buffer.mid(offset, frameLen));
-        offset += frameLen;
-    }
-    if (offset >= total) {
-        m_buffer.clear();
-    } else if (offset > 0) {
-        m_buffer.remove(0, offset);
     }
     return true;
 }

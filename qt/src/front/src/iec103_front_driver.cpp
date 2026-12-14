@@ -51,6 +51,32 @@ bool Iec103FrontDriver::sendGeneralCommand(int fun, int inf, quint8 dco, quint8 
     return writeEncoded(error, frame);
 }
 
+bool Iec103FrontDriver::sendGenericRead(int inf, quint8 rii,
+                                        const QVector<protocol::Iec103GenericQuery>& queries)
+{
+    QByteArray frame;
+    const protocol::SessionError error =
+        iec103()->encodeGenericRead(inf, rii, queries, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
+bool Iec103FrontDriver::sendGenericReadSingle(quint8 group, quint8 entry, quint8 kod, quint8 rii)
+{
+    QByteArray frame;
+    const protocol::SessionError error =
+        iec103()->encodeGenericReadSingle(group, entry, kod, rii, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
+bool Iec103FrontDriver::sendGenericWrite(int inf, quint8 rii,
+                                         const QVector<protocol::Iec103GenericItem>& items)
+{
+    QByteArray frame;
+    const protocol::SessionError error =
+        iec103()->encodeGenericWrite(inf, rii, items, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
 protocol::SessionError Iec103FrontDriver::feedSession(const QByteArray& bytes, qint64, int netSide)
 {
     return iec103()->feed(bytes, netSide);

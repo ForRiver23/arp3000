@@ -318,6 +318,10 @@ SessionError decodeIec104Asdu(const quint8* data, int size, Qt::TimeSpec timeSpe
     if (header->count < 1) {
         return SessionBadLength;
     }
+    if (header->sequence && header->count > 1
+        && (iec104HasCp56(header->typeId) || iec104IsCommand(header->typeId))) {
+        return SessionBadFrame;
+    }
     // SQ=1：一个地址加 N 个信息元素；SQ=0：N 个（地址+信息元素）。
     // 长度必须正好相等，多一字节少一字节都不用。
     const int expected = header->sequence ? kHeaderSize + kAddressSize + header->count * element

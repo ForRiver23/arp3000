@@ -28,6 +28,30 @@
 namespace arp {
 namespace fep {
 
+namespace {
+
+QString serverRoleText(int role)
+{
+    switch (role) {
+    case rtdb::NodeRoleMaster:
+        return ViewWindow::tr("主机");
+    case rtdb::NodeRoleStandby:
+        return ViewWindow::tr("备机");
+    default:
+        return ViewWindow::tr("单机");
+    }
+}
+
+QString formatHostPort(const QString& host, quint16 port)
+{
+    if (host.isEmpty() || port == 0) {
+        return QStringLiteral("—");
+    }
+    return QStringLiteral("%1:%2").arg(host).arg(port);
+}
+
+}  // namespace
+
 realtime::PointCatalogData catalogDataFromBundle(const front::FepBundle& bundle)
 {
     realtime::PointCatalogData out;
@@ -102,6 +126,10 @@ ViewWindow::ViewWindow(QWidget* parent, QSettings* settings)
     , m_bundle()
     , m_hasBundle(false)
     , m_lastConfigGen(0)
+    , m_linkStatus()
+    , m_hasLinkStatus(false)
+    , m_linkUnavailableReason()
+    , m_linkWatcher(new LinkStatusWatcher(this))
     , m_rtdbLive()
     , m_activeLive(nullptr)
     , m_tabs(new QTabWidget(this))
@@ -110,10 +138,12 @@ ViewWindow::ViewWindow(QWidget* parent, QSettings* settings)
     , m_nodeLabel(nullptr)
     , m_bundleLabel(nullptr)
     , m_rtdbLabel(nullptr)
+    , m_linkSummaryLabel(nullptr)
     , m_countsLabel(nullptr)
     , m_auditDirLabel(nullptr)
     , m_refreshBtn(nullptr)
     , m_reloadBtn(nullptr)
+    , m_linkTable(nullptr)
     , m_auditTable(nullptr)
     , m_statusSummary(new QLabel(this))
     , m_pollTimer(new QTimer(this))
@@ -131,6 +161,10 @@ ViewWindow::ViewWindow(QWidget* parent, QSettings* settings)
 
     statusBar()->addWidget(m_statusSummary, 1);
 
+    connect(m_linkWatcher, &LinkStatusWatcher::statusUpdated, this,
+            &ViewWindow::onLinkStatusUpdated);
+    connect(m_linkWatcher, &LinkStatusWatcher::statusUnavailable, this,
+            &ViewWindow::onLinkStatusUnavailable);
     connect(m_pollTimer, &QTimer::timeout, this, &ViewWindow::onPollTick);
     m_pollTimer->start(1000);
     updateStatusLabels();
@@ -151,20 +185,39 @@ QWidget* ViewWindow::buildStatusTab()
     m_nodeLabel = new QLabel(tr("未装入配置包"), infoBox);
     m_bundleLabel = new QLabel(tr("—"), infoBox);
     m_rtdbLabel = new QLabel(tr("未附着本机实时库"), infoBox);
+    m_linkSummaryLabel = new QLabel(tr("未接入前置桥接服务"), infoBox);
     m_countsLabel = new QLabel(tr("—"), infoBox);
     m_auditDirLabel = new QLabel(tr("未配置控制审计目录"), infoBox);
     m_nodeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_bundleLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_rtdbLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_linkSummaryLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_countsLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_auditDirLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     form->addRow(tr("逻辑节点："), m_nodeLabel);
     form->addRow(tr("生效配置包："), m_bundleLabel);
     form->addRow(tr("本机实时库："), m_rtdbLabel);
+    form->addRow(tr("中心双网桥接："), m_linkSummaryLabel);
     form->addRow(tr("管辖规模："), m_countsLabel);
     form->addRow(tr("控制审计目录："), m_auditDirLabel);
     root->addWidget(infoBox);
+
+    QGroupBox* linkBox = new QGroupBox(tr("中心服务器 A/B 双网链路状态"), page);
+    QVBoxLayout* linkLayout = new QVBoxLayout(linkBox);
+    m_linkTable = new QTableWidget(0, 8, linkBox);
+    m_linkTable->setHorizontalHeaderLabels(
+        QStringList() << tr("链路角色") << tr("A网端点") << tr("A网状态") << tr("B网端点")
+                      << tr("B网状态") << tr("中心角色/任期") << tr("收/发/去重帧")
+                      << tr("最近收帧"));
+    m_linkTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_linkTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_linkTable->setAlternatingRowColors(true);
+    m_linkTable->verticalHeader()->setVisible(false);
+    m_linkTable->horizontalHeader()->setStretchLastSection(true);
+    m_linkTable->setMaximumHeight(130);
+    linkLayout->addWidget(m_linkTable);
+    root->addWidget(linkBox);
 
     QHBoxLayout* actions = new QHBoxLayout;
     m_refreshBtn = new QPushButton(tr("刷新状态与审计"), page);
@@ -260,6 +313,8 @@ bool ViewWindow::attachInstance(const QString& instanceName, QString* error)
     }
     setLiveSource(&m_rtdbLive);
     m_protoPage->attachLive(proto_debug::monitorChannelName(instanceName));
+    m_linkWatcher->setSocketName(linkStatusName(instanceName));
+    m_linkWatcher->requestRefresh();
     if (rtdb::RtdbMng::instance().isOpen()) {
         m_lastConfigGen = rtdb::RtdbMng::instance().configStamp().generation;
     }
@@ -284,6 +339,15 @@ void ViewWindow::setAuditLogDir(const QString& dir)
     updateStatusLabels();
 }
 
+void ViewWindow::setLinkStatusSnapshot(const LinkStatusSnapshot& snapshot)
+{
+    m_linkStatus = snapshot;
+    m_hasLinkStatus = true;
+    m_linkUnavailableReason.clear();
+    updateLinkTable();
+    updateStatusLabels();
+}
+
 RealtimePage* ViewWindow::realtimePage() const
 {
     return m_realtimePage;
@@ -304,6 +368,11 @@ QTableWidget* ViewWindow::auditTable() const
     return m_auditTable;
 }
 
+QTableWidget* ViewWindow::linkTable() const
+{
+    return m_linkTable;
+}
+
 const front::FepBundle& ViewWindow::bundle() const
 {
     return m_bundle;
@@ -312,6 +381,11 @@ const front::FepBundle& ViewWindow::bundle() const
 int ViewWindow::auditRowCount() const
 {
     return m_auditTable != nullptr ? m_auditTable->rowCount() : 0;
+}
+
+int ViewWindow::linkRowCount() const
+{
+    return m_linkTable != nullptr ? m_linkTable->rowCount() : 0;
 }
 
 void ViewWindow::reloadBundle()
@@ -333,18 +407,25 @@ void ViewWindow::refreshStatusAndAudit()
     if (m_activeLive != nullptr) {
         m_realtimePage->refreshLive();
     }
+    if (!m_instanceName.isEmpty()) {
+        m_linkWatcher->requestRefresh();
+    }
     updateStatusLabels();
+    updateLinkTable();
     updateAuditTable();
 }
 
 void ViewWindow::onPollTick()
 {
-    if (!m_instanceName.isEmpty() && rtdb::RtdbMng::instance().isOpen()) {
-        const quint32 gen = rtdb::RtdbMng::instance().configStamp().generation;
-        if (gen != 0u && gen != m_lastConfigGen) {
-            m_lastConfigGen = gen;
-            if (!m_bundlePath.isEmpty()) {
-                reloadBundle();
+    if (!m_instanceName.isEmpty()) {
+        m_linkWatcher->requestRefresh();
+        if (rtdb::RtdbMng::instance().isOpen()) {
+            const quint32 gen = rtdb::RtdbMng::instance().configStamp().generation;
+            if (gen != 0u && gen != m_lastConfigGen) {
+                m_lastConfigGen = gen;
+                if (!m_bundlePath.isEmpty()) {
+                    reloadBundle();
+                }
             }
         }
     }
@@ -352,6 +433,19 @@ void ViewWindow::onPollTick()
     if (m_tabs->currentIndex() == 2) {
         updateAuditTable();
     }
+}
+
+void ViewWindow::onLinkStatusUpdated(const LinkStatusSnapshot& snapshot)
+{
+    setLinkStatusSnapshot(snapshot);
+}
+
+void ViewWindow::onLinkStatusUnavailable(const QString& reason)
+{
+    m_hasLinkStatus = false;
+    m_linkUnavailableReason = reason;
+    updateLinkTable();
+    updateStatusLabels();
 }
 
 void ViewWindow::updateStatusLabels()
@@ -401,15 +495,97 @@ void ViewWindow::updateStatusLabels()
 
     m_auditDirLabel->setText(m_auditDir.isEmpty() ? tr("未配置控制审计目录") : m_auditDir);
 
+    QString linkBarText = tr("未连桥接");
+    if (m_hasLinkStatus) {
+        int activeIdx = -1;
+        for (int i = 0; i < m_linkStatus.hubs.size(); ++i) {
+            if (m_linkStatus.hubs.at(i).isActive) {
+                activeIdx = i;
+                break;
+            }
+        }
+        if (activeIdx >= 0) {
+            const LinkHubStatus& ah = m_linkStatus.hubs.at(activeIdx);
+            const QString stateA = ah.planeAUp ? tr("通") : tr("断");
+            const QString stateB =
+                ah.hostB.isEmpty() ? tr("未配") : (ah.planeBUp ? tr("通") : tr("断"));
+            linkBarText = tr("A:%1/B:%2").arg(stateA, stateB);
+            QString summaryLine =
+                tr("主用中心 %1（A网%2 / B网%3，%4 任期%5） | 待上送SOE=%6 | 回滚备份=%7")
+                    .arg(formatHostPort(ah.hostA, ah.portA), stateA, stateB,
+                         serverRoleText(ah.serverRole))
+                    .arg(ah.roleEpoch)
+                    .arg(m_linkStatus.pendingSoeCount)
+                    .arg(m_linkStatus.hasPreviousBundle ? tr("有") : tr("无"));
+            if (!m_linkStatus.lastDeploySummary.isEmpty()) {
+                summaryLine += tr(" | 最近下发=%1").arg(m_linkStatus.lastDeploySummary);
+            }
+            m_linkSummaryLabel->setText(summaryLine);
+        } else {
+            linkBarText = tr("双网均断");
+            m_linkSummaryLabel->setText(
+                tr("与中心服务器均未建立有效链路（配置中心 %1 台，本机缓冲SOE=%2，回滚备份=%3）")
+                    .arg(m_linkStatus.hubs.size())
+                    .arg(m_linkStatus.pendingSoeCount)
+                    .arg(m_linkStatus.hasPreviousBundle ? tr("有") : tr("无")));
+        }
+    } else if (!m_instanceName.isEmpty()) {
+        m_linkSummaryLabel->setText(
+            m_linkUnavailableReason.isEmpty()
+                ? tr("正在查询本机桥接服务（%1）…").arg(linkStatusName(m_instanceName))
+                : tr("未连接本机桥接服务（%1）").arg(m_linkUnavailableReason));
+    } else {
+        m_linkSummaryLabel->setText(tr("离线查看模式（未指定 --instance）"));
+    }
+
     const QString summary =
         m_hasBundle
-            ? tr("无库前置模式 | 节点 %1 | 配置版本 %2 | 端口 %3 | 报文通道 %4")
+            ? tr("无库前置模式 | 节点 %1 | 配置版本 %2 | 端口 %3 | 报文通道 %4 | 中心双网 %5")
                   .arg(m_bundle.meta.nodeAliaId)
                   .arg(m_bundle.meta.dbConfigVersion)
                   .arg(m_bundle.catalog.ports.size())
-                  .arg(m_protoPage->liveConnected() ? tr("已连") : tr("未连"))
+                  .arg(m_protoPage->liveConnected() ? tr("已连") : tr("未连"), linkBarText)
             : tr("无库前置模式 | 未装入配置包");
     m_statusSummary->setText(summary);
+}
+
+void ViewWindow::updateLinkTable()
+{
+    if (m_linkTable == nullptr) {
+        return;
+    }
+    m_linkTable->setRowCount(0);
+    if (!m_hasLinkStatus) {
+        return;
+    }
+    m_linkTable->setRowCount(m_linkStatus.hubs.size());
+    for (int i = 0; i < m_linkStatus.hubs.size(); ++i) {
+        const LinkHubStatus& h = m_linkStatus.hubs.at(i);
+        const QString linkRole = h.isActive ? tr("当前主用") : tr("备用监听");
+        const QString stA = h.planeAUp ? tr("在线") : tr("断开");
+        const QString stB =
+            h.hostB.isEmpty() ? tr("未配置") : (h.planeBUp ? tr("在线") : tr("断开"));
+        const QString srvRole =
+            tr("%1 / 任期 %2").arg(serverRoleText(h.serverRole)).arg(h.roleEpoch);
+        const QString counters =
+            QStringLiteral("%1 / %2 / %3").arg(h.rxFrames).arg(h.txFrames).arg(h.dedupDrops);
+        const QString rxTs =
+            h.lastRxUtcMs > 0
+                ? QDateTime::fromMSecsSinceEpoch(h.lastRxUtcMs)
+                      .toString(QStringLiteral("HH:mm:ss.zzz"))
+                : QStringLiteral("—");
+
+        const QStringList cols = QStringList()
+                                 << linkRole << formatHostPort(h.hostA, h.portA) << stA
+                                 << formatHostPort(h.hostB, h.portB) << stB << srvRole << counters
+                                 << rxTs;
+        for (int c = 0; c < cols.size(); ++c) {
+            QTableWidgetItem* item = new QTableWidgetItem(cols.at(c));
+            item->setToolTip(cols.at(c));
+            m_linkTable->setItem(i, c, item);
+        }
+    }
+    m_linkTable->resizeColumnsToContents();
 }
 
 void ViewWindow::updateAuditTable()

@@ -169,6 +169,7 @@ void Iec61850ClientSession::resetSide(SideState* side)
     side->framer.reset();
     side->cotpReassembly.clear();
     side->maxTpduSize = 1024;
+    side->maxOutstandingReqs = kMaxOutstandingRequests;
     side->nextInvokeId = 1;
     side->phaseStartedMs = 0;
     side->lastKeepaliveMs = 0;
@@ -261,8 +262,8 @@ bool Iec61850ClientSession::hasPendingControl(const SideState& side) const
     for (QHash<quint32, PendingReq>::const_iterator it = side.pendingReqs.constBegin();
          it != side.pendingReqs.constEnd(); ++it) {
         const PendingReqKind k = it.value().kind;
-        if (k == ReqControlAttr || k == ReqControlWrite || k == ReqSgcbReadNum
-            || k == ReqSgcbWriteAct || k == ReqSgcbVerifyAct) {
+        if (k == ReqControlAttr || k == ReqControlWrite || k == ReqSboRead
+            || k == ReqSgcbReadNum || k == ReqSgcbWriteAct || k == ReqSgcbVerifyAct) {
             return true;
         }
     }
@@ -305,7 +306,7 @@ void Iec61850ClientSession::tryTriggerOverflowGi(SideState* side, int rcbIndex, 
         return;
     }
     if (hasPendingSilentGi(*side, rcbIndex)
-        || side->pendingReqs.size() >= kMaxOutstandingRequests) {
+        || side->pendingReqs.size() >= side->maxOutstandingReqs) {
         return;
     }
     if (rt.lastOvflGiMs != 0 && !deadlineReached(nowMs, rt.lastOvflGiMs, kOvflGiCooldownMs)) {
@@ -371,12 +372,13 @@ void Iec61850ClientSession::startNextRcbStep(SideState* side, qint64 nowMs)
                 break;
             case StepOptFlds:
                 attr = QStringLiteral("$OptFlds");
-                // 补齐 10 位 OptFlds：SeqNum|TimeOfEntry|ReasonCode|DataSet|BufOvfl|EntryID|ConfRev|Segmentation
-                // （0x7BC0，6 个未用位），确保双网报告均携带时标与数据集名，避免慢网旧包倒灌。
+                // BRCB 写完整 10 位掩码 0x7BC0；URCB 按 IEC 61850-8-1 省略 BufOvfl 与 EntryID 位（0x78C0）。
                 {
-                    const quint16 optMask = kOptFldSeqNum | kOptFldTimeOfEntry | kOptFldReasonCode
-                                            | kOptFldDataSet | kOptFldBufOvfl | kOptFldEntryId
-                                            | kOptFldConfRev | kOptFldSegmentation;
+                    quint16 optMask = kOptFldSeqNum | kOptFldTimeOfEntry | kOptFldReasonCode
+                                      | kOptFldDataSet | kOptFldConfRev | kOptFldSegmentation;
+                    if (rcb.buffered) {
+                        optMask |= (kOptFldBufOvfl | kOptFldEntryId);
+                    }
                     QByteArray optBytes(2, '\0');
                     optBytes[0] = static_cast<char>((optMask >> 8) & 0xFF);
                     optBytes[1] = static_cast<char>(optMask & 0xFF);
@@ -385,8 +387,8 @@ void Iec61850ClientSession::startNextRcbStep(SideState* side, qint64 nowMs)
                 break;
             case StepTrgOps:
                 attr = QStringLiteral("$TrgOps");
-                // NS3000-S 约定：0x44（dchg | gi，6 位）。
-                value = encodeMmsBitString(QByteArray::fromHex("44"), 2);
+                // 启用 dchg(0x40) | qchg(0x20) | integrity(0x08) | gi(0x04) = 0x6C，确保品质变化与周期完整性均上送。
+                value = encodeMmsBitString(QByteArray::fromHex("6C"), 2);
                 break;
             case StepIntgPd:
                 attr = QStringLiteral("$IntgPd");
@@ -437,12 +439,14 @@ void Iec61850ClientSession::handleSpdu(SideState* side, const QByteArray& spdu, 
         bool accepted = false;
         QByteArray mmsInitResp;
         qint32 maxPdu = 0;
+        qint32 maxOut = kMaxOutstandingRequests;
         if (!decodeOsiAssociateResponse(spdu, &accepted, &mmsInitResp) || !accepted
-            || !decodeMmsInitiateResponse(mmsInitResp, &maxPdu)) {
+            || !decodeMmsInitiateResponse(mmsInitResp, &maxPdu, &maxOut)) {
             setLastError(SessionRejected);
             failSide(side, nowMs);
             return;
         }
+        side->maxOutstandingReqs = qBound(1, static_cast<int>(maxOut), 64);
         side->phase = AssocEnablingRcb;
         side->currentRcbIndex = 0;
         side->currentRcbStep = StepDisable;
@@ -523,9 +527,18 @@ void Iec61850ClientSession::handleMmsPdu(SideState* side, const QByteArray& mmsP
             if (cmdTerm.hasApplError) {
                 handleApplError(side, cmdTerm.applError, nowMs);
             } else if (m_recentControl.active && m_recentControl.netSide == side->netSide
-                       && controlObjectMatches(m_recentControl.controlFullRef, cmdTerm.cntrlObj)) {
-                // 正向 CommandTermination 到达，增强安全控制闭环结束。
-                m_recentControl.active = false;
+                       && controlObjectMatches(m_recentControl.controlFullRef, cmdTerm.cntrlObj)
+                       && (cmdTerm.ctlNum == 0 || m_recentControl.ctlNum == 0
+                           || cmdTerm.ctlNum == m_recentControl.ctlNum)) {
+                // 正向 CommandTermination+ 到达，增强安全控制闭环结束。
+                if (m_recentControl.awaitingTermination) {
+                    Iec61850ControlEvent ev;
+                    ev.ctrlSignalId = m_recentControl.ctrlSignalId;
+                    ev.controlStep = m_recentControl.controlStep;
+                    ev.success = true;
+                    m_controlEvents.push_back(ev);
+                }
+                m_recentControl = RecentControl();
             }
         }
     }
@@ -539,15 +552,23 @@ void Iec61850ClientSession::handleApplError(SideState* side, const MmsLastApplEr
                                   .arg(applErr.addCause);
     quint32 ctrlInvokeId = 0;
     if (findPendingControlWrite(*side, &ctrlInvokeId)) {
-        const PendingReq req = side->pendingReqs.take(ctrlInvokeId);
-        m_recentControl.active = false;
-        emitControlFailure(req, applErr.addCause, errDetail);
-        return;
+        const PendingReq& pending = side->pendingReqs.value(ctrlInvokeId);
+        if ((applErr.cntrlObj.isEmpty()
+             || controlObjectMatches(pending.controlFullRef, applErr.cntrlObj))
+            && (applErr.ctlNum == 0 || pending.ctlNum == 0
+                || applErr.ctlNum == pending.ctlNum)) {
+            const PendingReq req = side->pendingReqs.take(ctrlInvokeId);
+            m_recentControl.active = false;
+            emitControlFailure(req, applErr.addCause, errDetail);
+            return;
+        }
     }
     const int reqTimeout = m_config.requestTimeoutMs > 0 ? m_config.requestTimeoutMs : 5000;
     if (m_recentControl.active && m_recentControl.netSide == side->netSide
         && !deadlineReached(nowMs, m_recentControl.writtenAtMs, reqTimeout)
-        && controlObjectMatches(m_recentControl.controlFullRef, applErr.cntrlObj)) {
+        && controlObjectMatches(m_recentControl.controlFullRef, applErr.cntrlObj)
+        && (applErr.ctlNum == 0 || m_recentControl.ctlNum == 0
+            || applErr.ctlNum == m_recentControl.ctlNum)) {
         // 增强安全控制下 WriteResponse(ok) 之后到达的 LastApplError：补发否定事件并清除选择态。
         Iec61850ControlEvent ev;
         ev.ctrlSignalId = m_recentControl.ctrlSignalId;
@@ -555,7 +576,7 @@ void Iec61850ClientSession::handleApplError(SideState* side, const MmsLastApplEr
         ev.success = false;
         ev.addCause = applErr.addCause;
         ev.detail = errDetail;
-        m_recentControl.active = false;
+        m_recentControl = RecentControl();
         m_selection.active = false;
         m_controlEvents.push_back(ev);
     } else if (m_selection.active && m_selection.netSide == side->netSide
@@ -603,6 +624,31 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
         return;
     }
 
+    if (req.kind == ReqSboRead) {
+        Iec61850ControlEvent ev;
+        ev.ctrlSignalId = req.ctrlSignalId;
+        ev.controlStep = req.controlStep;
+        QString sboText;
+        if (!resp.readResults.isEmpty() && !resp.readResults.at(0).isContext(0)) {
+            sboText = resp.readResults.at(0).asVisibleString().trimmed();
+        }
+        if (!sboText.isEmpty()) {
+            ev.success = true;
+            m_selection.active = true;
+            m_selection.ctrlSignalId = req.ctrlSignalId;
+            m_selection.baseVarRef = req.controlFullRef;
+            m_selection.netSide = side->netSide;
+            m_selection.selectedAtMs = nowMs;
+        } else {
+            m_selection.active = false;
+            ev.success = false;
+            ev.addCause = -1;
+            ev.detail = QStringLiteral("常规 SBO 读取 $SBO 返回空引用，选择被装置拒绝");
+        }
+        m_controlEvents.push_back(ev);
+        return;
+    }
+
     if (req.kind == ReqControlAttr) {
         const quint8 ctlNum = ++m_ctlNumSeq == 0 ? (m_ctlNumSeq = 1) : m_ctlNumSeq;
         if (req.controlStep == kControlStepSelected) {
@@ -619,8 +665,13 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
         ev.ctrlSignalId = req.ctrlSignalId;
         ev.controlStep = req.controlStep;
         if (resp.writeOk) {
+            const bool isOperExec =
+                (req.controlStep == kControlStepExecuting || req.controlStep == kControlStepIdle)
+                && req.controlFullRef.endsWith(QStringLiteral("$Oper"));
+            const bool deferForTerm = m_config.awaitCommandTermination && isOperExec;
             ev.success = true;
             m_recentControl.active = true;
+            m_recentControl.awaitingTermination = deferForTerm;
             m_recentControl.ctrlSignalId = req.ctrlSignalId;
             m_recentControl.controlStep = req.controlStep;
             m_recentControl.netSide = side->netSide;
@@ -636,14 +687,17 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
             } else {
                 m_selection.active = false;
             }
+            if (!deferForTerm) {
+                m_controlEvents.push_back(ev);
+            }
         } else {
             ev.success = false;
             ev.addCause = resp.dataAccessError;
             ev.detail = QStringLiteral("MMS Write DataAccessError=%1").arg(resp.dataAccessError);
             m_selection.active = false;
-            m_recentControl.active = false;
+            m_recentControl = RecentControl();
+            m_controlEvents.push_back(ev);
         }
-        m_controlEvents.push_back(ev);
         return;
     }
 
@@ -745,8 +799,9 @@ void Iec61850ClientSession::handleConfirmedError(SideState* side, const MmsConfi
         advanceRcbStep(side, nowMs);
         return;
     }
-    if (req.kind == ReqControlAttr || req.kind == ReqControlWrite || req.kind == ReqSgcbReadNum
-        || req.kind == ReqSgcbWriteAct || req.kind == ReqSgcbVerifyAct) {
+    if (req.kind == ReqControlAttr || req.kind == ReqControlWrite || req.kind == ReqSboRead
+        || req.kind == ReqSgcbReadNum || req.kind == ReqSgcbWriteAct
+        || req.kind == ReqSgcbVerifyAct) {
         const QString errText = QStringLiteral("MMS ConfirmedError class=%1 code=%2")
                                     .arg(err.errorClass)
                                     .arg(err.errorCode);
@@ -800,8 +855,8 @@ void Iec61850ClientSession::failSideControlRequests(SideState* side, int addCaus
     for (QHash<quint32, PendingReq>::const_iterator it = side->pendingReqs.constBegin();
          it != side->pendingReqs.constEnd(); ++it) {
         const PendingReqKind k = it.value().kind;
-        if (k == ReqControlAttr || k == ReqControlWrite || k == ReqSgcbReadNum
-            || k == ReqSgcbWriteAct || k == ReqSgcbVerifyAct) {
+        if (k == ReqControlAttr || k == ReqControlWrite || k == ReqSboRead
+            || k == ReqSgcbReadNum || k == ReqSgcbWriteAct || k == ReqSgcbVerifyAct) {
             failControlOrSgcbReq(it.value(), addCause, detail);
         }
     }
@@ -815,6 +870,18 @@ void Iec61850ClientSession::failSide(SideState* side, qint64 nowMs)
     if (m_selection.active && m_selection.netSide == netSide) {
         // 清理已断网侧上的 SBOw 选择态，防止后续执行被错误转发到从未选择过的另一网。
         m_selection = ControlSelection();
+    }
+    if (m_recentControl.active && m_recentControl.netSide == netSide) {
+        if (m_recentControl.awaitingTermination) {
+            Iec61850ControlEvent ev;
+            ev.ctrlSignalId = m_recentControl.ctrlSignalId;
+            ev.controlStep = m_recentControl.controlStep;
+            ev.success = false;
+            ev.addCause = -1;
+            ev.detail = QStringLiteral("等待 CommandTermination 期间关联中断");
+            m_controlEvents.push_back(ev);
+        }
+        m_recentControl = RecentControl();
     }
     resetSide(side);
     if (dualNet().enabled()) {
@@ -916,7 +983,7 @@ bool Iec61850ClientSession::requestSgcbControl(qint64 ctrlSignalId, const QStrin
         return false;
     }
     SideState* side = &m_sides[sideIndexOf(sideId)];
-    if (hasPendingControl(*side) || side->pendingReqs.size() >= kMaxOutstandingRequests) {
+    if (hasPendingControl(*side) || side->pendingReqs.size() >= side->maxOutstandingReqs) {
         return false;
     }
     if (controlStep == kControlStepCancel) {
@@ -988,8 +1055,12 @@ bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& m
     }
 
     const bool isSbow = mmsVarName.contains(QStringLiteral("$SBOw"));
+    const bool isNormalSbo = !isSbow
+                             && (mmsVarName.endsWith(QStringLiteral("$SBO"))
+                                 || mmsVarName.contains(QStringLiteral("$SBO$")));
+    const bool isAnySbo = isSbow || isNormalSbo;
     int sideId = NetSideNone;
-    if (isSbow && (controlStep == kControlStepExecuting || controlStep == kControlStepCancel)) {
+    if (isAnySbo && (controlStep == kControlStepExecuting || controlStep == kControlStepCancel)) {
         if (!m_selection.active || m_selection.ctrlSignalId != ctrlSignalId
             || !sideReady(m_selection.netSide)) {
             if (m_selection.active && !sideReady(m_selection.netSide)) {
@@ -1003,7 +1074,7 @@ bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& m
             } else {
                 ev.success = false;
                 ev.addCause = -3;
-                ev.detail = QStringLiteral("SBOw 原选择侧关联已断开或未选择，请重新选择");
+                ev.detail = QStringLiteral("SBO 原选择侧关联已断开或未选择，请重新选择");
             }
             m_controlEvents.push_back(ev);
             return true;
@@ -1019,8 +1090,44 @@ bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& m
         return false;
     }
     SideState* side = &m_sides[sideIndexOf(sideId)];
-    if (hasPendingControl(*side) || side->pendingReqs.size() >= kMaxOutstandingRequests) {
+    if (hasPendingControl(*side) || side->pendingReqs.size() >= side->maxOutstandingReqs) {
         return false;
+    }
+    if (isNormalSbo) {
+        // 常规安全 SBO（ctlModel=2，$SBO）：选择发 MMS Read($SBO) 校验非空引用，执行写 $Oper，撤销释放选择。
+        if (controlStep == kControlStepSelected) {
+            const QString sboRef = rewriteControlVarName(mmsVarName, QStringLiteral("SBO"));
+            QString dom;
+            QString item;
+            if (!splitMmsObjectRef(sboRef, &dom, &item)) {
+                return false;
+            }
+            const quint32 inv = allocInvokeId(side);
+            PendingReq req;
+            req.kind = ReqSboRead;
+            req.invokeId = inv;
+            req.sentAtMs = nowMs;
+            req.ctrlSignalId = ctrlSignalId;
+            req.controlStep = controlStep;
+            req.controlFullRef = sboRef;
+            side->pendingReqs.insert(inv, req);
+            sendOsiMms(side, encodeMmsReadRequest(inv, dom, item));
+            return true;
+        }
+        if (controlStep == kControlStepCancel) {
+            m_selection.active = false;
+            Iec61850ControlEvent ev;
+            ev.ctrlSignalId = ctrlSignalId;
+            ev.controlStep = controlStep;
+            ev.success = true;
+            m_controlEvents.push_back(ev);
+            return true;
+        }
+        const QString operRef = rewriteControlVarName(mmsVarName, QStringLiteral("Oper"));
+        const quint8 ctlNum = ++m_ctlNumSeq == 0 ? (m_ctlNumSeq = 1) : m_ctlNumSeq;
+        sendControlWrite(side, ctrlSignalId, controlStep, operRef, ctlBoolVal, ctlValMode,
+                         numericVal, ctlNum, checkBits, false, nowMs);
+        return true;
     }
     if (!isSbow) {
         // 直控模式（$Oper）：选择/撤销本地立即确认，执行/直控写 $Oper。
@@ -1129,7 +1236,7 @@ bool Iec61850ClientSession::requestSelectActiveSg(qint64 ctrlSignalId, const QSt
         return false;
     }
     SideState* side = &m_sides[sideIndexOf(sideId)];
-    if (hasPendingControl(*side) || side->pendingReqs.size() >= kMaxOutstandingRequests) {
+    if (hasPendingControl(*side) || side->pendingReqs.size() >= side->maxOutstandingReqs) {
         return false;
     }
     QString dom;
@@ -1267,6 +1374,20 @@ SessionTick Iec61850ClientSession::onTick(qint64 nowMs)
     const int kaInterval = m_config.keepaliveIntervalMs > 0 ? m_config.keepaliveIntervalMs : 20000;
     const int kaLimit = m_config.keepaliveFailLimit > 0 ? m_config.keepaliveFailLimit : 3;
 
+    if (m_recentControl.active
+        && deadlineReached(nowMs, m_recentControl.writtenAtMs, reqTimeout)) {
+        if (m_recentControl.awaitingTermination) {
+            Iec61850ControlEvent ev;
+            ev.ctrlSignalId = m_recentControl.ctrlSignalId;
+            ev.controlStep = m_recentControl.controlStep;
+            ev.success = false;
+            ev.addCause = -2;
+            ev.detail = QStringLiteral("等待 CommandTermination 超时");
+            m_controlEvents.push_back(ev);
+        }
+        m_recentControl = RecentControl();
+    }
+
     for (int i = 0; i < 2; ++i) {
         SideState* side = &m_sides[i];
         if (side->phase == AssocDown) {
@@ -1307,7 +1428,8 @@ SessionTick Iec61850ClientSession::onTick(qint64 nowMs)
                     failSide(side, nowMs);
                     break;
                 } else if (expired.kind == ReqControlAttr || expired.kind == ReqControlWrite
-                           || expired.kind == ReqSgcbReadNum || expired.kind == ReqSgcbWriteAct
+                           || expired.kind == ReqSboRead || expired.kind == ReqSgcbReadNum
+                           || expired.kind == ReqSgcbWriteAct
                            || expired.kind == ReqSgcbVerifyAct) {
                     const bool isSg = (expired.kind == ReqSgcbWriteAct
                                        || expired.kind == ReqSgcbVerifyAct);
@@ -1323,7 +1445,7 @@ SessionTick Iec61850ClientSession::onTick(qint64 nowMs)
         }
         // 1. VMD 级 GetNameList 周期保活（默认 20 秒），允许与遥控并发在途。
         if (!hasPendingKind(*side, ReqKeepalive)
-            && side->pendingReqs.size() < kMaxOutstandingRequests
+            && side->pendingReqs.size() < side->maxOutstandingReqs
             && deadlineReached(nowMs, side->lastKeepaliveMs, kaInterval)) {
             const quint32 inv = allocInvokeId(side);
             PendingReq req;
@@ -1342,7 +1464,7 @@ SessionTick Iec61850ClientSession::onTick(qint64 nowMs)
         }
         // 3. 静默 RCB 补发 $GI=1（最多 4 次，超限重新 8 步使能；有在途遥控时不打断关联切回使能态）。
         if (m_config.rcbSilentTimeoutMs > 0 && !hasPendingSilentGi(*side, -1)
-            && side->pendingReqs.size() < kMaxOutstandingRequests) {
+            && side->pendingReqs.size() < side->maxOutstandingReqs) {
             for (int r = 0; r < side->rcbs.size(); ++r) {
                 RcbRuntime& rt = side->rcbs[r];
                 if (!rt.enabled

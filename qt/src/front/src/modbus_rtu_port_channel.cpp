@@ -44,6 +44,7 @@ ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* s
     , m_timeSyncUnits()
     , m_pendingTimeSync()
     , m_timeSyncInFlight(false)
+    , m_activeTimeSyncSlave(-1)
     , m_lastTimeSyncMs(0)
     , m_distinctSlaveCount(0)
     , m_failedSlaves()
@@ -76,7 +77,23 @@ ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* s
     }
     QSet<int> slaves;
     for (int i = 0; i < m_blocks.size(); ++i) {
-        slaves.insert(static_cast<int>(m_blocks.at(i).slaveAddress));
+        if (m_blocks.at(i).slaveAddress > 0) {
+            slaves.insert(static_cast<int>(m_blocks.at(i).slaveAddress));
+        }
+    }
+    for (int i = 0; i < m_timeSyncUnits.size(); ++i) {
+        const ModbusUnitRuntime& mu = m_timeSyncUnits.at(i);
+        const int s = mu.slaveAddress >= 0 ? mu.slaveAddress : portConfig().slaveAddress;
+        if (s > 0) {
+            slaves.insert(s);
+        }
+    }
+    for (int i = 0; i < portConfig().controls.size(); ++i) {
+        const ControlBinding& cb = portConfig().controls.at(i);
+        const int s = cb.deviceAddress >= 0 ? cb.deviceAddress : portConfig().slaveAddress;
+        if (s > 0) {
+            slaves.insert(s);
+        }
     }
     m_distinctSlaveCount = slaves.size();
 }
@@ -163,6 +180,7 @@ bool ModbusRtuPortChannel::buildSession()
     m_roundRemaining = 0;
     m_pendingTimeSync.clear();
     m_timeSyncInFlight = false;
+    m_activeTimeSyncSlave = -1;
     m_failedSlaves.clear();
     m_slaveBackoff.clear();
     m_activeBlockIndex = -1;
@@ -176,11 +194,20 @@ bool ModbusRtuPortChannel::handleLinkTimeout()
     if (m_distinctSlaveCount <= 1 || m_modbus == nullptr || m_modbusDriver == nullptr) {
         return false;
     }
-    if (m_activeBlockIndex < 0 || m_activeBlock.points.isEmpty()) {
+    int slave = -1;
+    if (m_activeBlockIndex >= 0 && !m_activeBlock.points.isEmpty()) {
+        slave = static_cast<int>(m_activeBlock.slaveAddress);
+        m_activeBlockIndex = -1;
+    } else if (m_timeSyncInFlight && m_activeTimeSyncSlave > 0) {
+        slave = m_activeTimeSyncSlave;
+        m_timeSyncInFlight = false;
+        m_activeTimeSyncSlave = -1;
+    } else if (m_pending.active && m_pending.sent && m_pending.plan.slaveAddress > 0) {
+        slave = static_cast<int>(m_pending.plan.slaveAddress);
+        finishControl(arp::scada::control_result::Timeout);
+    } else {
         return false;
     }
-    const int slave = static_cast<int>(m_activeBlock.slaveAddress);
-    m_activeBlockIndex = -1;
     m_failedSlaves.insert(slave);
     SlaveBackoff& backoff = m_slaveBackoff[slave];
     backoff.failCount += 1;
@@ -189,7 +216,9 @@ bool ModbusRtuPortChannel::handleLinkTimeout()
     if (m_failedSlaves.size() < m_distinctSlaveCount) {
         invalidateDevicePoints(slave, QStringLiteral("装置无应答"));
         m_modbus->clearSlaveTimeout();
-        if (m_roundRemaining > 0) {
+        if (!m_pending.active && controlScheduler().totalQueuedCount() > 0) {
+            scheduleControlPump();
+        } else if (m_roundRemaining > 0 || !m_pendingTimeSync.isEmpty()) {
             const qint64 left = silenceLeftMs();
             m_chainTimer.start(static_cast<int>(left > 0 ? left : 1));
         }
@@ -198,7 +227,7 @@ bool ModbusRtuPortChannel::handleLinkTimeout()
     m_failedSlaves.clear();
     m_slaveBackoff.clear();
     if (m_modbusDriver->failoverOnBusTimeout()) {
-        if (m_roundRemaining > 0) {
+        if (m_roundRemaining > 0 || !m_pendingTimeSync.isEmpty()) {
             const qint64 left = silenceLeftMs();
             m_chainTimer.start(static_cast<int>(left > 0 ? left : 1));
         }
@@ -259,7 +288,16 @@ bool ModbusRtuPortChannel::trySendTimeSync()
         return false;
     }
     if (m_modbusDriver->sendRequest(req)) {
-        m_timeSyncInFlight = true;
+        if (slave != 0) {
+            m_timeSyncInFlight = true;
+            m_activeTimeSyncSlave = static_cast<int>(slave);
+        } else {
+            // 广播写无应答：等待帧间静默后继续推进，不挂死在等待回帧上。
+            m_timeSyncInFlight = false;
+            m_activeTimeSyncSlave = -1;
+            const qint64 left = silenceLeftMs();
+            m_chainTimer.start(static_cast<int>(left > 0 ? left : 1));
+        }
         return true;
     }
     return false;
@@ -373,7 +411,9 @@ bool ModbusRtuPortChannel::supportsCommand(const ControlBinding& binding,
                            || ctype == arp::scada::control_type::RegulatingStep);
     if (binding.modbusKind == ModbusControlKind::Legacy) {
         const bool isArpSetReg = (binding.targetKind == rtdb::SetpointTargetArpSet) && isRegCmd;
-        return isArpSetReg || ctype == arp::scada::control_type::ModbusCoil
+        const bool isCtrlReg =
+            (binding.controlType == arp::scada::control_type::ModbusRegister) && isRegCmd;
+        return isArpSetReg || isCtrlReg || ctype == arp::scada::control_type::ModbusCoil
                || ctype == arp::scada::control_type::ModbusRegister;
     }
     if (binding.modbusKind == ModbusControlKind::Yk) {
@@ -458,7 +498,14 @@ void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
         message.role == protocol::RoleCommand || message.role == protocol::RoleSetpoint;
     if (isControl) {
         if (message.signalId == kModbusTimeSyncSignalId) {
+            if (m_activeTimeSyncSlave > 0 && message.error == protocol::SessionOk
+                && !message.exception) {
+                m_failedSlaves.remove(m_activeTimeSyncSlave);
+                m_slaveBackoff.remove(m_activeTimeSyncSlave);
+                markDeviceOnline(m_activeTimeSyncSlave);
+            }
             m_timeSyncInFlight = false;
+            m_activeTimeSyncSlave = -1;
             if (!m_pending.active && controlScheduler().totalQueuedCount() > 0) {
                 scheduleControlPump();
             } else if ((m_roundRemaining > 0 || !m_pendingTimeSync.isEmpty())

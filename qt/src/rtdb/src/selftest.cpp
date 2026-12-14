@@ -1152,6 +1152,27 @@ void testOverflowFallback()
     expectTrue(db.readYx(11, &outYx) && outYx.REALVALUE == 0.0 && outYx.STATUS == 0x10,
                "overflow fallback: blocked yx11 protected");
 
+    // 2b. 队列旧样本回写（clearOverflow=false）不得反向覆盖溢出兜底新值；对账回写（clearOverflow=true）可收口。
+    std::vector<AnalogValue> staleYc;
+    staleYc.push_back(makeYc(1, 10.0, 0, 200));  // 同时标旧队列样本
+    staleYc.back().BREAKLIMIT = 3;
+    db.updateYcImages(staleYc, nullptr, false);
+    expectTrue(db.readYc(1, &outYc) && outYc.REALVALUE == 15.5 && outYc.STATUS == 0x80
+                   && outYc.BREAKLIMIT == 3,
+               "overflow fallback: stale queued yc writeback cannot roll back overflow image");
+    std::vector<DigitalValue> staleYx;
+    staleYx.push_back(makeYx(10, 1.0, 0, 150));
+    db.updateYxImages(staleYx, nullptr, false);
+    expectTrue(db.readYx(10, &outYx) && outYx.REALVALUE == 0.0 && outYx.STATUS == 0x80,
+               "overflow fallback: stale queued yx writeback cannot roll back overflow image");
+    staleYx[0] = makeYx(10, 0.0, 0x80, 200);
+    staleYx[0].unacked = 1;
+    db.updateYxImages(staleYx, nullptr, true);
+    staleYx[0] = makeYx(10, 1.0, 0, 200);
+    db.updateYxImages(staleYx, nullptr, false);
+    expectTrue(db.readYx(10, &outYx) && outYx.REALVALUE == 1.0 && outYx.STATUS == 0,
+               "overflow fallback: clearOverflow=true clears guard for subsequent normal writebacks");
+
     // 3. 遥脉与显式 recordQueueOverflow。
     PowerValue ym1 = PowerValue::empty();
     ym1.YMSIGNALID = 50;

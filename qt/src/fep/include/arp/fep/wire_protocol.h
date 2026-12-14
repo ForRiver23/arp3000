@@ -68,6 +68,9 @@ struct HelloInfo {
     int ownedAnalogCount;
     int ownedDigitalCount;
     int ownedPowerCount;
+    std::vector<std::int64_t> ownedAnalogIds;
+    std::vector<std::int64_t> ownedDigitalIds;
+    std::vector<std::int64_t> ownedPowerIds;
     std::vector<rtdb::ControlTargetKey> ownedTargets;
 
     HelloInfo()
@@ -85,6 +88,9 @@ struct HelloInfo {
         , ownedAnalogCount(0)
         , ownedDigitalCount(0)
         , ownedPowerCount(0)
+        , ownedAnalogIds()
+        , ownedDigitalIds()
+        , ownedPowerIds()
         , ownedTargets()
     {
     }

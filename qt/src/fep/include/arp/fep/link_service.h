@@ -1,11 +1,13 @@
 #ifndef ARP_FEP_LINK_SERVICE_H
 #define ARP_FEP_LINK_SERVICE_H
 
+#include "arp/fep/link_status.h"
 #include "arp/fep/wire_protocol.h"
 #include "arp/front/fep_bundle.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QtCore/QByteArray>
+#include <QtCore/QHash>
 #include <QtCore/QMap>
 #include <QtCore/QObject>
 #include <QtCore/QPair>
@@ -13,6 +15,8 @@
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtCore/QVector>
+#include <QtNetwork/QLocalServer>
+#include <QtNetwork/QLocalSocket>
 #include <QtNetwork/QTcpSocket>
 
 #include <deque>
@@ -38,6 +42,7 @@ struct LinkConfig {
     QString bundleDir;
     QString initialBundlePath;
     QVector<HubEndpoint> hubs;
+    QString statusSocketName;
     QByteArray authSecret;
     int scanIntervalMs;
     int reconcileIntervalMs;
@@ -50,6 +55,7 @@ struct LinkConfig {
         , bundleDir()
         , initialBundlePath()
         , hubs()
+        , statusSocketName()
         , authSecret()
         , scanIntervalMs(kDefaultScanMs)
         , reconcileIntervalMs(kDefaultReconcileMs)
@@ -81,6 +87,8 @@ public:
 
     const front::FepBundle& activeBundle() const;
     QString activeBundlePath() const;
+    QString statusSocketName() const;
+    LinkStatusSnapshot statusSnapshot() const;
     int connectedPlaneCount() const;
     bool hasActiveHub() const;
 
@@ -92,6 +100,7 @@ private slots:
     void onReconcileTick();
     void onHeartbeatTick();
     void onReconnectTick();
+    void onNewStatusConnection();
 
 private:
     typedef QPair<qint64, qint64> TargetKeyPair;
@@ -125,6 +134,10 @@ private:
         PlaneConn planeB;
         int serverRole;
         quint32 roleEpoch;
+        qint64 lastRxUtcMs;
+        quint64 rxFrames;
+        quint64 txFrames;
+        quint64 dedupDrops;
         QSet<quint64> seenSeqs;
         std::deque<quint64> seenOrder;
 
@@ -134,10 +147,21 @@ private:
             , planeB()
             , serverRole(rtdb::NodeRoleUnknown)
             , roleEpoch(0)
+            , lastRxUtcMs(0)
+            , rxFrames(0)
+            , txFrames(0)
+            , dedupDrops(0)
             , seenSeqs()
             , seenOrder()
         {
         }
+    };
+
+    struct StatusConn {
+        QLocalSocket* socket;
+        QByteArray rxBuffer;
+
+        StatusConn() : socket(nullptr), rxBuffer() {}
     };
 
     struct AutoTrackEntry {
@@ -176,6 +200,8 @@ private:
     void handleDeployBundle(HubPeer* hub, const QByteArray& payload);
     void handleRollbackBundle(HubPeer* hub, const QByteArray& payload);
     void publishLocalConfigStamp(qint64 dbConfigVersion);
+    void onStatusReadyRead(QLocalSocket* socket);
+    void onStatusDisconnected(QLocalSocket* socket);
 
     LinkConfig m_config;
     rtdb::RtdbMng* m_rtdb;
@@ -189,8 +215,13 @@ private:
     std::vector<rtdb::ControlTargetKey> m_ownedTargets;
     QVector<HubPeer*> m_hubs;
     QMap<TargetKeyPair, AutoTrackEntry> m_autoTracked;
+    QLocalServer m_statusServer;
+    QHash<QLocalSocket*, StatusConn*> m_statusConns;
+    qint64 m_lastDeployUtcMs;
+    QString m_lastDeploySummary;
     quint64 m_nextTxSeq;
     quint32 m_lastLocalRoleEpoch;
+    std::uint64_t m_lastOverflowGen;
     bool m_forceReconcile;
     QTimer m_scanTimer;
     QTimer m_reconcileTimer;

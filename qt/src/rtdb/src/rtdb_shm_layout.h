@@ -185,7 +185,8 @@ struct AnalogSlot {
     QBasicAtomicInteger<quint32> occupied;
     QBasicAtomicInteger<quint32> seq;
     QBasicAtomicInteger<quint32> manual;
-    std::uint32_t reserved;
+    // 队列溢出兜底写保护标志（原 4 字节 reserved，不改槽大小）：为 1 时阻止 scada 消费旧队列样本反向覆盖断面最新值。
+    QBasicAtomicInteger<quint32> overflowPending;
     std::int64_t YCSIGNALID;
     QBasicAtomicInteger<qint64> REALVALUE;
     QBasicAtomicInteger<qint64> STATUS;
@@ -227,7 +228,8 @@ struct DigitalSlot {
     QBasicAtomicInteger<quint32> occupied;
     QBasicAtomicInteger<quint32> seq;
     QBasicAtomicInteger<quint32> manual;
-    std::uint32_t reserved;
+    // 队列溢出兜底写保护标志（原 4 字节 reserved，不改槽大小）：为 1 时阻止 scada 消费旧队列样本反向覆盖断面最新值。
+    QBasicAtomicInteger<quint32> overflowPending;
     std::int64_t YXSIGNALID;
     QBasicAtomicInteger<qint64> REALVALUE;
     QBasicAtomicInteger<qint64> STATUS;

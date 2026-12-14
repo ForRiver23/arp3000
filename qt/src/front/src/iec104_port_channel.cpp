@@ -22,8 +22,9 @@ const int kStationGiQualifier = 20;
 // 品质为 0 表示有效，与 RTDIGITAL、RTANALOG 的 STATUS 列约定一致。
 const int kSiqQualityMask = 0xF0;
 const int kQdsQualityMask = 0xF1;
-// BCR 的品质位：IV、CA、CY。
-const int kBcrQualityMask = 0xE0;
+// BCR 的品质位：仅映射 IV(0x80) 至 RTPOWER.STATUS；BCR 的 CA(0x40)/CY(0x20) 是脉冲表调整/进位标志，
+// 不能混入 STATUS（否则与 quality::NonTopical(0x40) / quality::Substituted(0x20) 人工置数位撞车）。
+const int kBcrQualityMask = 0x80;
 // SIQ 的 SPI 位是遥信值。
 const int kSpiMask = 0x01;
 // DIQ 的 DPI：1 分，2 合，0 中间状态，3 不定状态。
@@ -252,7 +253,7 @@ bool Iec104PortChannel::supportsCommand(const ControlBinding& binding,
 {
     Q_UNUSED(binding);
     Q_UNUSED(command);
-    return m_iecDriver != nullptr;
+    return m_iecDriver != nullptr && !forwardReceiver();
 }
 
 bool Iec104PortChannel::isControlBusy() const
@@ -320,17 +321,25 @@ bool Iec104PortChannel::buildCommand(const ControlBinding& binding,
     namespace ct = arp::scada::control_type;
     const bool close = command.OPERTYPE == arp::scada::oper_type::Close;
     const quint8 selectBit = select ? 0x80 : 0x00;
-    const int wireType =
-        (binding.targetKind == rtdb::SetpointTargetArpSet && ct::isSetpoint(binding.setpointType))
-            ? binding.setpointType
-            : static_cast<int>(command.CONTROLTYPE);
+    int wireType = static_cast<int>(command.CONTROLTYPE);
+    if (binding.targetKind == rtdb::SetpointTargetArpSet && ct::isSetpoint(binding.setpointType)) {
+        wireType = binding.setpointType;
+    } else if (binding.targetKind == rtdb::SetpointTargetControl
+               && ct::isSetpoint(binding.controlType)
+               && ct::isSetpoint(command.CONTROLTYPE)) {
+        wireType = binding.controlType;
+    }
     const bool hasEng = ct::isSetpoint(wireType) && hasControlEngineering(binding);
+    const bool floatConvertedToScaled =
+        (wireType == ct::SetpointScaled
+         && static_cast<int>(command.CONTROLTYPE) == ct::SetpointFloat);
     const double rawSetting =
         hasEng ? reverseControlEngineering(binding, command.SETTINGVALUE) : command.SETTINGVALUE;
-    if (!hasEng && ct::isSetpoint(wireType) && !ct::settingInRange(wireType, rawSetting)) {
+    if (!hasEng && !floatConvertedToScaled && ct::isSetpoint(wireType)
+        && !ct::settingInRange(wireType, rawSetting)) {
         return false;
     }
-    if (hasEng && !std::isfinite(rawSetting)) {
+    if ((hasEng || floatConvertedToScaled) && !std::isfinite(rawSetting)) {
         return false;
     }
     switch (wireType) {
@@ -356,15 +365,17 @@ bool Iec104PortChannel::buildCommand(const ControlBinding& binding,
             object->infoByte = selectBit;
             *infoMask = 0x80;
             return true;
-        case ct::SetpointScaled:
-            if (hasEng && (rawSetting < -32768.0 || rawSetting > 32767.0)) {
+        case ct::SetpointScaled: {
+            const double rounded = std::round(rawSetting);
+            if (rounded < -32768.0 || rounded > 32767.0) {
                 return false;
             }
             *typeId = protocol::C_SE_NB_1;
-            object->integerValue = static_cast<qint16>(qRound(rawSetting));
+            object->integerValue = static_cast<qint16>(rounded);
             object->infoByte = selectBit;
             *infoMask = 0x80;
             return true;
+        }
         case ct::SetpointFloat:
             if (hasEng && !ct::settingInRange(ct::SetpointFloat, rawSetting)) {
                 return false;
@@ -611,7 +622,7 @@ void Iec104PortChannel::collectCounter(quint16 commonAddress, const protocol::Ie
     if (point == nullptr) {
         return;
     }
-    // BCR 第 5 字节：IV 0x80、CA 0x40（计数器调整过）、CY 0x20（溢出）作品质，低 5 位是顺序号。
+    // BCR 第 5 字节：仅提取 IV 0x80 作品质，CA(0x40)/CY(0x20) 为计度器调整/进位标志，低 5 位是顺序号。
     const std::int64_t status = object.infoByte & kBcrQualityMask;
     const double eng = applyPointEngineering(*point, static_cast<double>(object.counterValue));
     rtdb::PowerValue power = rtdb::PowerValue::empty();

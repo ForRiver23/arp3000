@@ -69,14 +69,24 @@ private:
     };
 
     void stamp(ModbusMessage* message) const;
-    void finishPending();
+    void finishPending(int netSide);
     bool echoMatches(const ModbusMessage& message) const;
+    QByteArray* rxBufferForSide(int netSide);
 
     Pending m_pending;
     // 等重发那一次的迟到应答过去：m_drain 为真时不发新请求，到 m_drainUntilMs（最后一次发出 + 应答超时）为止。
     bool m_drain;
     qint64 m_drainUntilMs;
+    qint64 m_lastNowMs;
+    // 撤销在途读请求后保留单从站同形状读防撞窗口，不阻塞其它从站与写操作，防迟到应答串点。
+    quint8 m_staleSlave;
+    int m_staleFunction;
+    int m_staleReadBytes;
+    qint64 m_staleUntilMs;
+    // 双主并行（DualRunParallel）下先结案一侧后，另一侧在途旧应答窗口内拒收模糊读回包。
+    qint64 m_sideStaleUntilMs[2];
     QByteArray m_rx;
+    QByteArray m_rxB;
     QVector<ModbusMessage> m_messages;
     int m_messageHead;  // takeMessage 已取到的位置，不逐个从队首删除
 };

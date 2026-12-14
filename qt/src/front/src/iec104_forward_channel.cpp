@@ -472,8 +472,15 @@ void Iec104ForwardChannel::formatPowerPoint(const PointBinding& binding,
     point->pointId = static_cast<quint32>(binding.pointId);
     // BCR 没有 SB、BL 位，STATUS 的 0x20 在遥脉上是置数而不是进位（CY），只转出 IV。
     point->kind = protocol::Iec104PointIntegrated;
-    point->counter = static_cast<qint32>(power.REALVALUE);
-    point->invalid = (power.STATUS & kForwardQualityInvalid) != 0;
+    if (!std::isfinite(power.REALVALUE) || power.REALVALUE < -2147483648.0
+        || power.REALVALUE > 2147483647.0) {
+        point->counter = power.REALVALUE > 0.0 ? 2147483647
+                                               : (power.REALVALUE < 0.0 ? (-2147483647 - 1) : 0);
+        point->invalid = true;
+    } else {
+        point->counter = static_cast<qint32>(std::llround(power.REALVALUE));
+        point->invalid = (power.STATUS & kForwardQualityInvalid) != 0;
+    }
     point->quality = 0;
     if (engValue != nullptr) {
         *engValue = power.REALVALUE;
@@ -482,10 +489,13 @@ void Iec104ForwardChannel::formatPowerPoint(const PointBinding& binding,
 
 bool Iec104ForwardChannel::decodePointFromSnapshot(int pointIndex,
                                                    protocol::Iec104SlavePoint* point,
-                                                   double* engValue) const
+                                                   double* engValue, qint64* rawStatus) const
 {
     if (engValue != nullptr) {
         *engValue = 0.0;
+    }
+    if (rawStatus != nullptr) {
+        *rawStatus = 0;
     }
     if (pointIndex < 0 || pointIndex >= m_config.points.size()
         || pointIndex >= m_batchSlots.size()) {
@@ -501,6 +511,9 @@ bool Iec104ForwardChannel::decodePointFromSnapshot(int pointIndex,
         if (idx >= m_yxFound.size() || !m_yxFound[idx]) {
             return false;
         }
+        if (rawStatus != nullptr) {
+            *rawStatus = m_yxSnap[idx].STATUS;
+        }
         formatDigitalPoint(binding, m_yxSnap[idx], point, engValue);
         return true;
     }
@@ -508,12 +521,18 @@ bool Iec104ForwardChannel::decodePointFromSnapshot(int pointIndex,
         if (idx >= m_ycFound.size() || !m_ycFound[idx]) {
             return false;
         }
+        if (rawStatus != nullptr) {
+            *rawStatus = m_ycSnap[idx].STATUS;
+        }
         formatAnalogPoint(binding, m_ycSnap[idx], point, engValue);
         return true;
     }
     if (binding.role == protocol::RolePower) {
         if (idx >= m_ymFound.size() || !m_ymFound[idx]) {
             return false;
+        }
+        if (rawStatus != nullptr) {
+            *rawStatus = m_ymSnap[idx].STATUS;
         }
         formatPowerPoint(binding, m_ymSnap[idx], point, engValue);
         return true;
@@ -1058,14 +1077,33 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
         writeFrames(socket, frames);
         return;
     }
-    // 选择、执行、撤销与直控阶段：未在本连接先经选择的执行命令（S/E=0，含设点/步调节/单双点直控）
-    // 走直接执行阶段（Idle），由 scada 核验远方/就地与五防后直接下发，不误拒「未选择」。
+    // 选择、执行、撤销与直控阶段：核对本主站连接内的 SBO 选择有效窗口，禁止跨连接借用选择或超时陈旧选择；
+    // 当通道配置 forwardRequireSwitchSbo 为真时，单点/双点开关类未先选择直接发 S/E=0 一律拒绝。
+    const QHash<ControlKey, qint64>::const_iterator selIt =
+        m_links.at(index).selectedControls.constFind(binding->key());
+    const bool hasValidSelection =
+        (selIt != m_links.at(index).selectedControls.constEnd() && selIt.value() > now);
+    if (!hasValidSelection && selIt != m_links.at(index).selectedControls.constEnd()) {
+        m_links[index].selectedControls.remove(binding->key());
+    }
+    const bool isSwitchCommand = (value.CONTROLTYPE == scada::control_type::SinglePoint
+                                  || value.CONTROLTYPE == scada::control_type::DoublePoint);
     int controlStep = scada::control_phase::Executing;
     if (command.deactivate) {
         controlStep = scada::control_phase::Cancel;
     } else if (command.select) {
         controlStep = scada::control_phase::Selected;
-    } else if (!m_links.at(index).selectedControls.contains(binding->key())) {
+    } else if (!hasValidSelection) {
+        if (m_config.forwardRequireSwitchSbo && isSwitchCommand) {
+            recordDispatchAudit(QStringLiteral("dispatch_rx"), socket, &command, &value,
+                                scada::control_result::Rejected,
+                                QStringLiteral("通道要求开关类遥控先选择后执行（SBO）"));
+            logError(QStringLiteral("调度开关遥控未经选择直接执行被拒绝（信号 %1）")
+                         .arg(static_cast<qlonglong>(binding->ctrlSignalId)));
+            session->confirmCommand(command, false, now, &frames);
+            writeFrames(socket, frames);
+            return;
+        }
         controlStep = scada::control_phase::Idle;
     }
     value.CTRLSIGNALID = binding->ctrlSignalId;
@@ -1249,7 +1287,12 @@ void Iec104ForwardChannel::onScanTimer()
             if (binding.soeTransfer && binding.role == protocol::RoleDigital) {
                 protocol::Iec104SlavePoint point;
                 double engValue = 0.0;
-                if (!decodePointFromSnapshot(i, &point, &engValue)) {
+                qint64 rawStatus = 0;
+                if (!decodePointFromSnapshot(i, &point, &engValue, &rawStatus)) {
+                    continue;
+                }
+                // 检修态（scada::quality::Test = 0x100）：站内刷新并标检修，对上抑制突发上送，且保留检修前转发基线。
+                if ((rawStatus & 0x100) != 0) {
                     continue;
                 }
                 const PointState current = stateOf(point, engValue);
@@ -1270,7 +1313,11 @@ void Iec104ForwardChannel::onScanTimer()
             }
             protocol::Iec104SlavePoint point;
             double engValue = 0.0;
-            if (!decodePointFromSnapshot(i, &point, &engValue)) {
+            qint64 rawStatus = 0;
+            if (!decodePointFromSnapshot(i, &point, &engValue, &rawStatus)) {
+                continue;
+            }
+            if ((rawStatus & 0x100) != 0) {
                 continue;
             }
             const PointState current = stateOf(point, engValue);
@@ -1316,6 +1363,10 @@ void Iec104ForwardChannel::forwardSoe(qint64 now)
             resynced = true;
         }
         for (std::size_t i = 0; i < records.size(); ++i) {
+            // 检修态（scada::quality::Test = 0x100）抑制突发 SOE 上送调度，防检修试验误报跳闸。
+            if ((records[i].STATUS & 0x100) != 0) {
+                continue;
+            }
             const PointBinding* point = findSoePoint(records[i].YXSIGNALID);
             if (point == 0) {
                 continue;
@@ -1440,6 +1491,17 @@ void Iec104ForwardChannel::applyScadaConclusions(qint64 now)
 
 void Iec104ForwardChannel::expireControls(qint64 now)
 {
+    for (int l = 0; l < m_links.size(); ++l) {
+        QHash<ControlKey, qint64>& selected = m_links[l].selectedControls;
+        QHash<ControlKey, qint64>::iterator it = selected.begin();
+        while (it != selected.end()) {
+            if (it.value() <= now) {
+                it = selected.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     for (int i = m_pending.size() - 1; i >= 0; --i) {
         if (m_pending.at(i).deadlineMs > now) {
             continue;
@@ -1465,7 +1527,7 @@ void Iec104ForwardChannel::finishControl(const PendingControl& pending, bool suc
     const ControlKey ctrlKey(pending.targetKind, pending.ctrlSignalId);
     if (pending.command.select) {
         if (success) {
-            link.selectedControls.insert(ctrlKey);
+            link.selectedControls.insert(ctrlKey, now + m_config.controlTimeoutMs);
         } else {
             link.selectedControls.remove(ctrlKey);
         }

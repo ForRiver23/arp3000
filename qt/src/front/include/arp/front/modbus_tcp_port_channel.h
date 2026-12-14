@@ -79,6 +79,7 @@ private:
     QVector<ModbusUnitRuntime> m_timeSyncUnits;
     QVector<int> m_pendingTimeSync;
     bool m_timeSyncInFlight;
+    int m_activeTimeSyncSlave;
     qint64 m_lastTimeSyncMs;
     int m_distinctSlaveCount;
     QSet<int> m_failedSlaves;

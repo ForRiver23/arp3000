@@ -59,6 +59,7 @@ struct ARP_PROTOCOL_EXPORT Iec104Apdu {
     qint32 counterValue;
     bool hasCounter;
     bool hasTime;
+    bool timeInvalid;
     QDateTime absoluteTime;
     QByteArray asdu;
     bool sequence;    // VSQ 的 SQ 位
@@ -179,6 +180,8 @@ public:
     SessionError queueHighPriorityAsdu(const QByteArray& asdu, qint64 nowMs);
     // 尝试将排队中的 ASDU 按高优先于低顺序填入当前可用的 k 窗口空位。
     void flushQueued(qint64 nowMs);
+    // 按传送原因区间清理低优先级队列中尚未发出的召唤余段（供撤销总召/电能召唤使用）。
+    void dropLowHeldByCotRange(quint8 cotFirst, quint8 cotLast);
     int queuedAsduCount() const;
     int highPriorityQueuedCount() const;
     int lowPriorityQueuedCount() const;

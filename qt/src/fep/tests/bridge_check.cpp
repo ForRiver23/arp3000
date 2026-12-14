@@ -7,6 +7,7 @@
 #include "arp/core/text.h"
 #include "arp/db/database.h"
 #include "arp/fep/hub_control.h"
+#include "arp/fep/link_status.h"
 #include "arp/front/control_audit_log.h"
 #include "arp/front/fep_bundle.h"
 #include "arp/proto_debug/monitor_types.h"
@@ -869,6 +870,18 @@ int main(int argc, char* argv[])
     expectEq(rollbackRes.dbConfigVersion, 10, "rollback_res_version_10");
     expectTrue(rollbackRes.bundleSha256 == shaV10, "rollback_res_sha_v10");
 
+    // 6.5 核对前置侧本机只读状态通道（供 arp_fep_view 展示 A/B 双网、回滚备份与最近下发记录）。
+    arp::fep::LinkStatusClient linkCtl(arp::fep::linkStatusName(fepInst));
+    arp::fep::LinkStatusSnapshot linkSnap;
+    expectTrue(linkCtl.requestStatus(&linkSnap, &err, 3000), "fep_link_local_status_ok");
+    expectEq(linkSnap.nodeAliaId, 101, "fep_link_status_node_101");
+    expectTrue(linkSnap.hasPreviousBundle, "fep_link_status_has_previous_bundle");
+    expectTrue(!linkSnap.lastDeploySummary.isEmpty(), "fep_link_status_has_deploy_summary");
+    expectTrue(linkSnap.hubs.size() == 1 && linkSnap.hubs.first().isActive &&
+                   linkSnap.hubs.first().planeAUp && linkSnap.hubs.first().planeBUp &&
+                   linkSnap.rxTotalFrames > 0 && linkSnap.txTotalFrames > 0,
+               "fep_link_status_dual_plane_ab_up");
+
     // 7. 双网 A/B 故障切换：运行中直接切断 A 网代理，验证 B 网无缝继续承载新遥测 88.8 MW！
     planeAProxy.cutPlane();
     const bool planeADown = pumpUntil(
@@ -879,6 +892,16 @@ int main(int argc, char* argv[])
         },
         4000);
     expectTrue(planeADown, "plane_a_cut_plane_b_still_up");
+
+    // 同步核对前置侧本机状态通道准确反映 A 网断开、B 网在线。
+    const bool linkReflectsCut = pumpUntil(
+        [&]() {
+            QString e;
+            return linkCtl.requestStatus(&linkSnap, &e, 1000) && !linkSnap.hubs.isEmpty() &&
+                   !linkSnap.hubs.first().planeAUp && linkSnap.hubs.first().planeBUp;
+        },
+        4000);
+    expectTrue(linkReflectsCut, "fep_link_status_reflects_plane_a_cut");
 
     modbusSlave.setYcReg(888);  // 88.8 MW
     const bool failoverTele = pumpUntil(

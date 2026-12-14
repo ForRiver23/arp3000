@@ -81,6 +81,8 @@ CanPortChannel::CanPortChannel(const PortConfig& config, RtdbSink* sink, QObject
     , m_pollTimer()
     , m_controlTimer()
     , m_nextPoint(0)
+    , m_activePollPoint(-1)
+    , m_failedPoints()
     , m_pending()
 {
     m_pollTimer.setInterval(kDefaultPollMs);
@@ -112,6 +114,9 @@ bool CanPortChannel::buildSession()
     if (dualRequested()) {
         m_can->setSerialDualNet(portConfig().binding);
     }
+    if (portConfig().points.size() > 1) {
+        m_can->setMultiSlaveBus(true);
+    }
     if (!protocol::commPortOpen(portConfig().port)
         || !protocol::canLinkUsable(portConfig().port.can)) {
         logError(QStringLiteral("端口 %1 CAN 参数未就绪（需打开端口且 PARACANSPEED > 0）")
@@ -131,8 +136,42 @@ bool CanPortChannel::buildSession()
     m_pollTimer.setInterval(pollMs > 0 ? pollMs : kDefaultPollMs);
     m_pollTimer.start();
     m_controlTimer.start();
+    m_activePollPoint = -1;
+    m_failedPoints.clear();
     m_pending = PendingControl();
     return true;
+}
+
+bool CanPortChannel::handleLinkTimeout()
+{
+    if (m_pending.active) {
+        finishControl(arp::scada::control_result::Timeout);
+        if (m_can != nullptr && portConfig().points.size() > 1) {
+            m_can->clearSlaveTimeout();
+            QTimer::singleShot(0, this, SLOT(onPollTimer()));
+            return true;
+        }
+        return false;
+    }
+    const QVector<PointBinding>& points = portConfig().points;
+    if (points.size() <= 1 || m_can == nullptr || m_canDriver == nullptr) {
+        return false;
+    }
+    if (m_activePollPoint >= 0 && m_activePollPoint < points.size()) {
+        markPointInvalid(points.at(m_activePollPoint));
+        m_failedPoints.insert(m_activePollPoint);
+    }
+    if (m_failedPoints.size() < points.size()) {
+        m_can->clearSlaveTimeout();
+        QTimer::singleShot(0, this, SLOT(onPollTimer()));
+        return true;
+    }
+    m_failedPoints.clear();
+    if (m_canDriver->failoverOnBusTimeout()) {
+        QTimer::singleShot(0, this, SLOT(onPollTimer()));
+        return true;
+    }
+    return false;
 }
 
 void CanPortChannel::destroySession()
@@ -153,7 +192,9 @@ void CanPortChannel::onPollTimer()
     if (!m_canDriver->sideOpen(protocol::NetSideA) && !m_canDriver->sideOpen(protocol::NetSideB)) {
         return;
     }
-    const PointBinding& point = points.at(m_nextPoint % points.size());
+    const int pointIdx = m_nextPoint % points.size();
+    const PointBinding& point = points.at(pointIdx);
+    m_activePollPoint = pointIdx;
     ++m_nextPoint;
 
     protocol::CanFrame request;
@@ -303,6 +344,12 @@ void CanPortChannel::onFrame(const protocol::CanFrame& frame)
         return;
     }
     const int id = static_cast<int>(frame.identifier);
+    const QVector<PointBinding>& points = portConfig().points;
+    for (int i = 0; i < points.size(); ++i) {
+        if (points.at(i).pointId == id) {
+            m_failedPoints.remove(i);
+        }
+    }
     if (m_pending.active && id == m_pending.pointId && frame.dlc == m_pending.expectedDlc
         && std::memcmp(frame.data, m_pending.expectedData, m_pending.expectedDlc) == 0) {
         finishControl(arp::scada::control_result::Success);

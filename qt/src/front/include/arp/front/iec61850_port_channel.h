@@ -117,7 +117,8 @@ private:
     QHash<QString, QByteArray> loadEntryIds() const;
     void saveEntryIds() const;
     void flushEntryIds();
-    bool acceptReportTime(int appType, qint64 signalId, bool hasExplicitTime, qint64 timeMs);
+    bool acceptReportTime(int appType, qint64 signalId, bool hasExplicitTime, qint64 timeMs,
+                          bool isGiOrIntegrity = false);
     bool isDuplicateSoe(qint64 yxSignalId, int value, qint64 timeMs, qint64 nowMs);
     const Iec61850ControlBinding* findIec61850Control(int targetKind, qint64 ctrlSignalId) const;
 
@@ -128,11 +129,16 @@ private:
     // 按 (短数据集名 -> FCDA 索引 -> 绑定下标列表) 预建哈希索引，消除 onReport 线性全扫。
     QHash<QString, QHash<int, QVector<int> > > m_varsByDsFcda;
     QHash<QString, QHash<int, QVector<int> > > m_soesByDsFcda;
+    // DA 级 FCDA 数据集下单独按 qPath.fcdaIndex0 建索引，以便纯品质变化（qchg）仅带 q FCDA 时也能刷新遥信品质。
+    QHash<QString, QHash<int, QVector<int> > > m_soesByQDsFcda;
     QHash<ControlKey, int> m_iecControlIndex;
     QHash<QString, QByteArray> m_entryIds;
     bool m_entryIdsDirty;
     QTimer m_entryIdSaveTimer;
     QHash<qint64, qint64> m_lastPointTimeMs;
+    QHash<qint64, int> m_lastDigital61850Quality;
+    QHash<qint64, double> m_lastDigital61850Val;
+    QHash<qint64, int> m_lastControlTargetKind;
     std::deque<SoeDedupeEntry> m_recentSoeOrder;
     QHash<SoeDedupeKey, qint64> m_recentSoeMap;
     PendingControl m_pending;

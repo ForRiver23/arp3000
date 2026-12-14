@@ -33,7 +33,8 @@ bool RtdbPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValu
         }
         out->value = v.REALVALUE;
         out->quality = v.STATUS;
-        out->usable = !scada::quality::suppressesAlarm(v.STATUS);
+        out->usable = !scada::quality::suppressesAlarm(v.STATUS)
+            && (v.REALVALUE == 0.0 || v.REALVALUE == 1.0);
         return true;
     }
     if (type == calc::PointType::Accumulator) {

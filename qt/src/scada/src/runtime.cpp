@@ -1299,14 +1299,26 @@ QString ScadaRuntime::Private::remoteLocalVerdict(const ControlCommand& command)
     }
 }
 
-// 同一来源：来源一类（没填的按本站人机）；调度的还要同一调度通道。本站不区分工作站。
+// 同一来源：来源一类（没填的按本站人机）；调度的还要同一调度通道，且同一通道多主站连接时核对 TCP 对端 IP:Port。本站不区分工作站。
 bool ScadaRuntime::Private::sameSource(const Session& session, const ControlCommand& command)
 {
     const qint64 source = normalizedSource(command.source);
     if (source != session.source) {
         return false;
     }
-    return source != command_source::Dispatch || command.sourceChannel == session.sourceChannel;
+    if (source != command_source::Dispatch) {
+        return true;
+    }
+    if (command.sourceChannel != session.sourceChannel) {
+        return false;
+    }
+    const QString sSock = session.peerEndpoint.section(QLatin1Char(' '), 0, 0).trimmed();
+    const QString cSock = command.peerEndpoint.section(QLatin1Char(' '), 0, 0).trimmed();
+    if (!sSock.isEmpty() && !cSock.isEmpty() && !sSock.startsWith(QStringLiteral("OA="))
+        && !cSock.startsWith(QStringLiteral("OA="))) {
+        return sSock == cSock;
+    }
+    return true;
 }
 
 QString ScadaRuntime::Private::signVerdict(const RtControl& row, const ControlCommand& command,
@@ -1492,9 +1504,16 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
     } else if ((control_type::isRegulating(row.CONTROLTYPE)
                 || control_type::isRegulating(command.CONTROLTYPE))
                && command.CONTROLTYPE >= 0 && command.CONTROLTYPE != row.CONTROLTYPE) {
-        // 虚装置设点允许调度换算为工程量 SetpointFloat 下发（避免 C_SE_NA_1/NB_1 换算后类型失配）。
-        if (isVirtual && control_type::isSetpoint(row.CONTROLTYPE)
-            && control_type::isSetpoint(command.CONTROLTYPE)) {
+        // 虚装置或远方调度转发换算为工程量的设点：允许 C_SE_NA_1/NB_1/NC_1 换算后下发至设点或写寄存器型物理 RTCONTROL，
+        // 由前置通道按装置侧控制类型与反工程量系数编码；本站直接请求仍要求类型严格一致。
+        const bool dispatchSetpointToPhysical =
+            (normalizedSource(command.source) == command_source::Dispatch)
+            && control_type::isSetpoint(command.CONTROLTYPE)
+            && (control_type::isSetpoint(row.CONTROLTYPE)
+                || row.CONTROLTYPE == control_type::ModbusRegister);
+        if ((isVirtual && control_type::isSetpoint(row.CONTROLTYPE)
+             && control_type::isSetpoint(command.CONTROLTYPE))
+            || dispatchSetpointToPhysical) {
             effectiveType = command.CONTROLTYPE;
         } else {
             return ctrlText("控制类型不一致");
@@ -1723,8 +1742,9 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
         return makeOper(&row, command, isArpSet, false, ctrlText("操作类型不一致"), when);
     }
     // 设点：执行的值必须与选择时相同，不能在选择后换值。
-    if (control_type::isSetpoint(sessionIt.value().rawControlType) && command.hasOperValue
-        && command.OPERVALUE != sessionIt.value().OPERVALUE) {
+    if ((control_type::isSetpoint(sessionIt.value().rawControlType)
+         || control_type::isSetpoint(command.CONTROLTYPE))
+        && command.hasOperValue && command.OPERVALUE != sessionIt.value().OPERVALUE) {
         return makeOper(&row, command, isArpSet, false, ctrlText("设定值与选择时不一致"), when);
     }
     QString detail;

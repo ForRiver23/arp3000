@@ -242,8 +242,14 @@ void setAnalogForm(const PointIndex& index, const acquire::CFGDIAODUSIG& row,
 
 // 转发表一行加进通道。monitorIds、controlIds 是已用的信息体地址，同类里重复的跳过。
 void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64 hostId,
+               const QHash<qint64, const acquire::CFGDIAODUSIG*>& analogFwdByYcId,
                QSet<qint64>* monitorIds, QSet<qint64>* controlIds, PortConfig* config)
 {
+    if (row.DDSEQID < 0 || row.DDSEQID > 0xFFFFFF) {
+        logError(QStringLiteral("%1：信息体地址超出 24 位范围（0..16777215），不转发")
+                     .arg(rowText(hostId, row)));
+        return;
+    }
     bool ambiguous = false;
     const Target target = resolveTarget(index, row, &ambiguous);
     if (target.kind == TargetKind::None) {
@@ -265,12 +271,24 @@ void addSignal(const PointIndex& index, const acquire::CFGDIAODUSIG& row, qint64
                                  ? rtdb::SetpointTargetArpSet
                                  : rtdb::SetpointTargetControl;
         control.pointId = static_cast<int>(row.DDSEQID);
+        const acquire::CFGDIAODUSIG* linkedAnalogFwd =
+            target.analog != nullptr ? analogFwdByYcId.value(target.analog->YCSIGNALID, nullptr)
+                                     : nullptr;
         const double modelScope =
             target.analog != nullptr
                 ? index.scopeModels.value(target.analog->YCPROPERTYNAME.trimmed(), 0.0)
                 : 0.0;
-        control.dispatchFullScale = dispatchFullScaleOf(row.YCSCOPE, modelScope);
-        control.dispatchScaleFactor = row.SCALE;
+        double rowScope = row.YCSCOPE;
+        if (rowScope <= 0.0 && linkedAnalogFwd != nullptr && linkedAnalogFwd->YCSCOPE > 0.0) {
+            rowScope = linkedAnalogFwd->YCSCOPE;
+        }
+        double fullScale = dispatchFullScaleOf(rowScope, modelScope);
+        if (fullScale <= 0.0 && target.analog != nullptr && target.analog->SCOPE > 0.0) {
+            fullScale = target.analog->SCOPE;
+        }
+        control.dispatchFullScale = fullScale;
+        control.dispatchScaleFactor =
+            (row.SCALE != 0.0 || linkedAnalogFwd == nullptr) ? row.SCALE : linkedAnalogFwd->SCALE;
         config->controls.append(control);
         return;
     }
@@ -303,6 +321,23 @@ void addSignals(const config::ConfigSnapshot& snapshot, const PointIndex& index,
         return;
     }
     const bool anyNode = host.isNull(QStringLiteral("NODEALIAID"));
+    QHash<qint64, const acquire::CFGDIAODUSIG*> analogFwdByYcId;
+    for (int i = 0; i < snapshot.dispatchSignals.size(); ++i) {
+        const config::ConfigRow<acquire::CFGDIAODUSIG>& item = snapshot.dispatchSignals.at(i);
+        if (item.row.DDNO != host.row.DDNO
+            || (!anyNode && item.row.NODEALIAID != host.row.NODEALIAID)) {
+            continue;
+        }
+        if (!item.isNull(QStringLiteral("VALIDFLAG")) && item.row.VALIDFLAG == 0) {
+            continue;
+        }
+        bool ambiguous = false;
+        const Target target = resolveTarget(index, item.row, &ambiguous);
+        if (target.kind == TargetKind::Analog && target.signalId > 0
+            && !analogFwdByYcId.contains(target.signalId)) {
+            analogFwdByYcId.insert(target.signalId, &item.row);
+        }
+    }
     QSet<qint64> monitorIds;
     QSet<qint64> controlIds;
     for (int i = 0; i < snapshot.dispatchSignals.size(); ++i) {
@@ -314,7 +349,7 @@ void addSignals(const config::ConfigSnapshot& snapshot, const PointIndex& index,
         if (!item.isNull(QStringLiteral("VALIDFLAG")) && item.row.VALIDFLAG == 0) {
             continue;
         }
-        addSignal(index, item.row, host.row.ID, &monitorIds, &controlIds, config);
+        addSignal(index, item.row, host.row.ID, analogFwdByYcId, &monitorIds, &controlIds, config);
     }
 }
 

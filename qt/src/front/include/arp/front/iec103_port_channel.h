@@ -3,15 +3,11 @@
 
 #include "arp/front/export.h"
 #include "arp/front/port_channel.h"
+#include "arp/protocol/iec103_session.h"
 
 #include <QtCore/QTimer>
 
 namespace arp {
-namespace protocol {
-class Iec103Session;
-struct Iec103Frame;
-}  // namespace protocol
-
 namespace front {
 
 class Iec103FrontDriver;
@@ -57,6 +53,7 @@ private:
         bool class1Pending;
         qint64 nextGiMs;
         qint64 nextCsMs;
+        qint64 backoffUntilMs;
 
         UnitState()
             : addr(0)
@@ -66,6 +63,7 @@ private:
             , class1Pending(false)
             , nextGiMs(0)
             , nextCsMs(0)
+            , backoffUntilMs(0)
         {
         }
     };
@@ -73,6 +71,7 @@ private:
     struct PendingControl {
         bool active;
         bool sent;
+        bool isGeneric;
         qint64 ctrlSignalId;
         int controlStep;
         quint8 unitAddress;
@@ -80,11 +79,13 @@ private:
         int inf;
         quint8 dco;
         quint8 rii;
+        protocol::Iec103GenericItem genericItem;
         qint64 deadlineMs;
 
         PendingControl()
             : active(false)
             , sent(false)
+            , isGeneric(false)
             , ctrlSignalId(0)
             , controlStep(0)
             , unitAddress(0)
@@ -92,6 +93,7 @@ private:
             , inf(0)
             , dco(0)
             , rii(0)
+            , genericItem()
             , deadlineMs(0)
         {
         }
@@ -102,6 +104,7 @@ private:
     void writeDigitalFrame(const protocol::Iec103Frame& frame, qint64 nowMs);
     void writeMeasurands(const protocol::Iec103Frame& frame, qint64 nowMs);
     void writeMeasurandRelative(const protocol::Iec103Frame& frame, qint64 nowMs);
+    void writeGenericData(const protocol::Iec103Frame& frame, qint64 nowMs);
     void finishControl(int result);
 
     protocol::Iec103Session* m_iec103;

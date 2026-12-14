@@ -228,16 +228,26 @@ inline bool isModbusKind(PortKind kind)
     return kind == PortKind::ModbusTcp || kind == PortKind::ModbusRtu;
 }
 
-// Modbus 端口的缺省应答超时与重发次数；其他规约返回会话缺省（不改原来的行为）。
+// 轮询型端口（Modbus / IEC 103 / CAN）的缺省应答超时与重发次数；IEC 104 / 61850 返回会话缺省。
 inline protocol::TimeoutConfig modbusTimeoutConfig(PortKind kind, int baud)
 {
     protocol::TimeoutConfig timeout;
-    if (!isModbusKind(kind)) {
+    if (isModbusKind(kind)) {
+        timeout.ackTimeoutMs = kind == PortKind::ModbusRtu ? modbusRtuResponseTimeoutMs(baud)
+                                                           : kModbusTcpResponseTimeoutMs;
+        timeout.retryLimit = kModbusRetryLimit;
         return timeout;
     }
-    timeout.ackTimeoutMs = kind == PortKind::ModbusRtu ? modbusRtuResponseTimeoutMs(baud)
-                                                       : kModbusTcpResponseTimeoutMs;
-    timeout.retryLimit = kModbusRetryLimit;
+    if (kind == PortKind::Iec103) {
+        timeout.ackTimeoutMs = modbusRtuResponseTimeoutMs(baud);
+        timeout.retryLimit = kModbusRetryLimit;
+        return timeout;
+    }
+    if (kind == PortKind::Can) {
+        timeout.ackTimeoutMs = kModbusTcpResponseTimeoutMs;
+        timeout.retryLimit = kModbusRetryLimit;
+        return timeout;
+    }
     return timeout;
 }
 
@@ -462,6 +472,7 @@ struct Iec61850UnitConfig {
     int keepaliveIntervalMs;
     int requestTimeoutMs;
     int rcbSilentTimeoutMs;
+    bool awaitCommandTermination;
     QString entryIdDir;
     protocol::OsiAddressParams osi;
     QVector<protocol::Iec61850RcbConfig> rcbs;
@@ -476,7 +487,8 @@ struct Iec61850UnitConfig {
           bRcbNo(2),
           keepaliveIntervalMs(20000),
           requestTimeoutMs(5000),
-          rcbSilentTimeoutMs(120000)
+          rcbSilentTimeoutMs(120000),
+          awaitCommandTermination(false)
     {
     }
 };
@@ -521,6 +533,8 @@ struct PortConfig {
     int ykAddrBase;
     // 对上转发：人工置数的点上送时是否带置数标识（品质描述的 SB 位）。RESINFO 或本机键 SBFLAG，缺省带。
     bool forwardSubstituted;
+    // 对上转发：单点/双点开关类遥控是否强制先选择后执行（SBO），禁止直接发 S/E=0 直控。键 REQUIRESWITCHSBO / SWITCHSBO，缺省 false。
+    bool forwardRequireSwitchSbo;
     // 对上转发：通道名称，优先取 CFGHOST.HOSTPORTDESCRIPTION，为空时取挂接端口 CFGCOMMPORT.PORTNAME。
     // 调度遥控的操作人写成「调度：名字」。
     QString channelName;
@@ -558,6 +572,7 @@ struct PortConfig {
           ymAddrBase(0),
           ykAddrBase(0),
           forwardSubstituted(true),
+          forwardRequireSwitchSbo(false),
           modbusDigitalFunction(0),
           modbusAnalogFunction(0),
           modbusAnalogType(ModbusDataType::Uint16),

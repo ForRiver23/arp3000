@@ -107,8 +107,8 @@ private:
     struct Link {
         QTcpSocket* socket;
         protocol::Iec104SlaveSession* session;
-        // 本主站连接已通过 SBO 选择的遥控/遥设集合（按 (targetKind, id) 区分）；未在集合内的 S/E=0 执行按直控（Idle）下发。
-        QSet<ControlKey> selectedControls;
+        // 本主站连接已通过 SBO 选择的遥控/遥设表（键为 (targetKind, id)，值为选择有效截止毫秒时标）。
+        QHash<ControlKey, qint64> selectedControls;
     };
     // 一次扫描里要上送的变化。
     typedef QVector<protocol::Iec104SlavePoint> PointList;
@@ -141,7 +141,7 @@ private:
     void buildIndexes();
     void refreshSnapshot(bool includeMonitor, bool includePower);
     bool decodePointFromSnapshot(int pointIndex, protocol::Iec104SlavePoint* point,
-                                 double* engValue = nullptr) const;
+                                 double* engValue = nullptr, qint64* rawStatus = nullptr) const;
     void formatDigitalPoint(const PointBinding& binding, const rtdb::DigitalValue& digital,
                             protocol::Iec104SlavePoint* point, double* engValue) const;
     void formatAnalogPoint(const PointBinding& binding, const rtdb::AnalogValue& analog,

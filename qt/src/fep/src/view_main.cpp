@@ -197,14 +197,42 @@ int runSelfCheck(bool layoutMode, const QSize& screenSize)
     live.setDigital(3001, yxVal);
     window.setLiveSource(&live);
     window.setAuditLogDir(auditDir);
+
+    arp::fep::LinkStatusSnapshot linkSnap;
+    linkSnap.instanceName = QStringLiteral("fep_check");
+    linkSnap.nodeAliaId = 101;
+    linkSnap.nodeName = QStringLiteral("前置机1号");
+    linkSnap.dbConfigVersion = 12;
+    linkSnap.hasPreviousBundle = true;
+    linkSnap.pendingSoeCount = 0;
+    linkSnap.lastDeploySummary = QStringLiteral("显式下发成功（v12）");
+    arp::fep::LinkHubStatus hubItem;
+    hubItem.hostA = QStringLiteral("127.0.0.1");
+    hubItem.portA = 29100;
+    hubItem.planeAUp = true;
+    hubItem.hostB = QStringLiteral("127.0.0.1");
+    hubItem.portB = 29101;
+    hubItem.planeBUp = true;
+    hubItem.serverRole = arp::rtdb::NodeRoleMaster;
+    hubItem.roleEpoch = 1;
+    hubItem.isActive = true;
+    hubItem.lastRxUtcMs = ycVal.timeTag;
+    hubItem.rxFrames = 12;
+    hubItem.txFrames = 24;
+    hubItem.dedupDrops = 5;
+    linkSnap.hubs.append(hubItem);
+    window.setLinkStatusSnapshot(linkSnap);
     window.refreshStatusAndAudit();
 
     if (window.realtimePage()->sourceRowCount(0) != 1 ||
-        window.realtimePage()->sourceRowCount(1) != 1 || window.auditRowCount() != 1) {
-        printError(QStringLiteral("自检断言失败：无库点表或审计记录条数不符（yc=%1 yx=%2 audit=%3）")
-                       .arg(window.realtimePage()->sourceRowCount(0))
-                       .arg(window.realtimePage()->sourceRowCount(1))
-                       .arg(window.auditRowCount()));
+        window.realtimePage()->sourceRowCount(1) != 1 || window.auditRowCount() != 1 ||
+        window.linkRowCount() != 1) {
+        printError(
+            QStringLiteral("自检断言失败：无库点表、链路表或审计记录条数不符（yc=%1 yx=%2 link=%3 audit=%4）")
+                .arg(window.realtimePage()->sourceRowCount(0))
+                .arg(window.realtimePage()->sourceRowCount(1))
+                .arg(window.linkRowCount())
+                .arg(window.auditRowCount()));
         return 1;
     }
 
@@ -244,7 +272,7 @@ int main(int argc, char** argv)
     arp::ui::Metrics::prepareHighDpi();
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("arp_fep_view"));
-    QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::Client));
+    QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::FepView));
     arp::ui::Palette::applyPaper(&app);
     arp::ui::QtTranslation::install(&app);
 

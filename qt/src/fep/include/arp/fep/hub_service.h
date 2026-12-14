@@ -98,9 +98,20 @@ private:
         quint8 plane;
         qint64 nodeAliaId;
         bool helloDone;
+        qint64 connectedMonoMs;
+        qint64 lastRxMonoMs;
         QByteArray rxBuffer;
 
-        TcpConn() : socket(nullptr), plane(0), nodeAliaId(0), helloDone(false), rxBuffer() {}
+        TcpConn()
+            : socket(nullptr)
+            , plane(0)
+            , nodeAliaId(0)
+            , helloDone(false)
+            , connectedMonoMs(0)
+            , lastRxMonoMs(0)
+            , rxBuffer()
+        {
+        }
     };
 
     struct PeerSession {
@@ -116,6 +127,10 @@ private:
         quint64 dedupDrops;
         quint64 nextTxSeq;
         bool needsAutoResync;
+        bool pointsInvalidated;
+        QSet<std::int64_t> ownedAnalogIds;
+        QSet<std::int64_t> ownedDigitalIds;
+        QSet<std::int64_t> ownedPowerIds;
         std::vector<rtdb::ControlTargetKey> sortedTargets;
         QSet<TargetKeyPair> targetSet;
         QMap<TargetKeyPair, quint64> lastSentAutoReqSeq;
@@ -135,6 +150,10 @@ private:
             , dedupDrops(0)
             , nextTxSeq(1)
             , needsAutoResync(true)
+            , pointsInvalidated(false)
+            , ownedAnalogIds()
+            , ownedDigitalIds()
+            , ownedPowerIds()
             , sortedTargets()
             , targetSet()
             , lastSentAutoReqSeq()
@@ -179,6 +198,7 @@ private:
     void pumpControlDown();
     void pumpScadaResults();
     void pumpAutoSetpoints();
+    void invalidatePeerPoints(PeerSession* peer);
     void pruneCommandOrigins(qint64 nowMs);
 
     void onControlReadyRead(QLocalSocket* socket);

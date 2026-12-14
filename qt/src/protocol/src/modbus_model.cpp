@@ -1173,7 +1173,10 @@ bool parseTimeRule(const QStringList& values, ModbusUnitModel* model, QString* e
 
 bool roundYtInt64(double value, double minInclusive, double maxExclusive, qint64* out)
 {
-    const double rounded = std::floor(value + (value >= 0.0 ? 0.5 : -0.5));
+    if (!std::isfinite(value)) {
+        return false;
+    }
+    const double rounded = std::round(value);
     if (!(rounded >= minInclusive && rounded < maxExclusive)) {
         return false;
     }
@@ -1927,19 +1930,28 @@ QVector<double> decodeModbusYxRegisters(const quint16* rawRegs, int rawCount,
     case ModbusYxType::Word:
         result.reserve(regLimit);
         for (int r = 0; r < regLimit; ++r) {
-            result.append(static_cast<double>(rawRegs[r]));
+            const quint16 word = rawRegs[r];
+            result.append(segment.onValue != 0
+                              ? (word == segment.onValue ? 1.0 : 0.0)
+                              : static_cast<double>(word));
         }
         break;
     case ModbusYxType::HighByte:
         result.reserve(regLimit);
         for (int r = 0; r < regLimit; ++r) {
-            result.append(static_cast<double>((rawRegs[r] >> 8) & 0xFFu));
+            const quint16 hb = static_cast<quint16>((rawRegs[r] >> 8) & 0xFFu);
+            result.append(segment.onValue != 0
+                              ? (hb == segment.onValue ? 1.0 : 0.0)
+                              : static_cast<double>(hb));
         }
         break;
     case ModbusYxType::LowByte:
         result.reserve(regLimit);
         for (int r = 0; r < regLimit; ++r) {
-            result.append(static_cast<double>(rawRegs[r] & 0xFFu));
+            const quint16 lb = static_cast<quint16>(rawRegs[r] & 0xFFu);
+            result.append(segment.onValue != 0
+                              ? (lb == segment.onValue ? 1.0 : 0.0)
+                              : static_cast<double>(lb));
         }
         break;
     }

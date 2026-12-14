@@ -83,6 +83,8 @@ void testBerAndLevelPath()
           "Quality OldData -> 0x40");
     check((iec61850QualityToScada(QByteArray::fromHex("0020"), 3) & 0x20) != 0,
           "Quality Substituted -> 0x20");
+    check(iec61850QualityToScada(QByteArray::fromHex("0010"), 3) == 0x100,
+          "Quality Test(bit11) -> 0x100(scada::quality::Test，不混入 BL 0x10)");
     check((iec61850QualityToScada(QByteArray::fromHex("0008"), 3) & 0x10) != 0,
           "Quality OperatorBlocked -> 0x10");
 
@@ -400,11 +402,26 @@ void testDualNetRcbAndControlStateMachine()
                  8420, NetSideA);
     check(!session.takeControlEvent(&ctrlEv), "无关对象的 LastApplError 不误伤当前控制");
 
+    QVector<QByteArray> wrongCtlNumLae;
+    wrongCtlNumLae.append(encodeMmsVisibleString(QStringLiteral("IED1CTRL/CSWI1$CO$Pos")));
+    wrongCtlNumLae.append(encodeMmsInt(3));
+    wrongCtlNumLae.append(encodeMmsStructure(orig));
+    wrongCtlNumLae.append(encodeMmsUnsigned(99));
+    wrongCtlNumLae.append(encodeMmsInt(12));
+    QVector<QByteArray> wrongCtlNumList;
+    wrongCtlNumList.append(encodeMmsStructure(wrongCtlNumLae));
+    session.feed(encodeTpkt(encodeCotpDt(
+                     encodeOsiData(
+                         encodeMmsInformationReport(QStringLiteral("LastApplError"), wrongCtlNumList)),
+                     true)),
+                 8425, NetSideA);
+    check(!session.takeControlEvent(&ctrlEv), "ctlNum 不匹配的旧 LastApplError 不误伤当前控制");
+
     QVector<QByteArray> negLae;
     negLae.append(encodeMmsVisibleString(QStringLiteral("IED1CTRL/CSWI1$CO$Pos")));
     negLae.append(encodeMmsInt(3));
     negLae.append(encodeMmsStructure(orig));
-    negLae.append(encodeMmsUnsigned(4));
+    negLae.append(encodeMmsUnsigned(3));
     negLae.append(encodeMmsInt(11));
     const QByteArray ctNegPdu = encodeMmsCommandTermination(
         QStringLiteral("IED1CTRL"), QStringLiteral("CSWI1$CO$Pos$Oper"), operStruct,

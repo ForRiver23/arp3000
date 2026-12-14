@@ -141,9 +141,15 @@ void packType(const QVector<Iec104SlavePoint>& points, const QVector<int>& order
         }
         for (; at < runEnd; ++at) {
             const Iec104Object object = objectOf(points.at(order.at(at)), timeSpec, nowMs);
+            if (object.pointId > 0xFFFFFFu) {
+                continue;
+            }
             if (!singles.fits(object)) {
-                asdus->append(singles.asdu());
-                singles = Iec104AsduBuilder(typeId, cot, commonAddress, false, timeSpec, originator);
+                if (singles.count() > 0) {
+                    asdus->append(singles.asdu());
+                    singles =
+                        Iec104AsduBuilder(typeId, cot, commonAddress, false, timeSpec, originator);
+                }
             }
             singles.append(object);
         }
@@ -425,8 +431,9 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
                 return;
             }
             if (deactivation) {
-                // 撤销总召唤：取消尚未灌入的流式总召余段并回撤销确认。
+                // 撤销总召唤：取消尚未灌入的流式总召余段与已排入低优队列的余帧，并回撤销确认。
                 cancelStreamsOfType(C_IC_NA_1);
+                m_session.dropLowHeldByCotRange(20, 36);
                 mirror(apdu.asdu, Iec104CotDeactivationCon, false, nowMs);
                 return;
             }
@@ -440,6 +447,12 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
         case C_CI_NA_1:
             if (apdu.pointId != 0) {
                 mirror(apdu.asdu, Iec104CotUnknownObjectAddress, true, nowMs);
+                return;
+            }
+            if (deactivation) {
+                cancelStreamsOfType(C_CI_NA_1);
+                m_session.dropLowHeldByCotRange(37, 41);
+                mirror(apdu.asdu, Iec104CotDeactivationCon, false, nowMs);
                 return;
             }
             if (!activation) {
@@ -500,6 +513,16 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
                     return;
                 }
                 event.command.on = dcs == kDcsOn;
+            } else if (apdu.typeId == C_RC_NA_1 || apdu.typeId == C_RC_TA_1) {
+                // 步调节命令 RCS 仅允许 1（降）与 2（升）；0 和 3 为禁止值，协议层直接回否定确认。
+                const quint8 rcs = static_cast<quint8>(apdu.infoByte & kDcsMask);
+                if (rcs != 1 && rcs != kDcsOn) {
+                    mirror(apdu.asdu,
+                           deactivation ? Iec104CotDeactivationCon : Iec104CotActivationCon, true,
+                           nowMs);
+                    return;
+                }
+                event.command.on = rcs == kDcsOn;
             }
             m_events.append(event);
             return;

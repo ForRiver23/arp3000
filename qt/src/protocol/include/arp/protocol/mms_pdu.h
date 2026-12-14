@@ -109,7 +109,8 @@ ARP_PROTOCOL_EXPORT QByteArray encodeMmsControlStruct(bool ctlBoolVal, int ctlVa
 // MMS PDU 编码。
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsInitiateRequest(qint32 maxPduSize = 65000);
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsInitiateResponse(qint32 maxPduSize = 65000);
-ARP_PROTOCOL_EXPORT bool decodeMmsInitiateResponse(const QByteArray& mmsPdu, qint32* maxPduSize);
+ARP_PROTOCOL_EXPORT bool decodeMmsInitiateResponse(const QByteArray& mmsPdu, qint32* maxPduSize,
+                                                   qint32* maxServOutstandingCalling = nullptr);
 
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsGetNameListRequest(quint32 invokeId, int objectClass = 9,
                                        const QString& domainScope = QString(),
@@ -199,6 +200,7 @@ struct MmsConfirmedRespInfo {
     int serviceTag;
     bool writeOk;
     int dataAccessError;
+    bool moreFollows;
     QStringList nameList;
     QVector<BerNode> readResults;
     BerNode typeSpec;
@@ -208,6 +210,7 @@ struct MmsConfirmedRespInfo {
         , serviceTag(0)
         , writeOk(false)
         , dataAccessError(-1)
+        , moreFollows(false)
     {
     }
 };

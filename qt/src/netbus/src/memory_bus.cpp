@@ -223,11 +223,23 @@ bool MemoryBus::receive(const QString& processName, Message* message) {
     // 接收只看逻辑平面状态：套接字暂时断开时，收件箱里已有的报文仍要能取出。
     const bool useA = dual_->busPlaneUp(kind_, kNetA);
     const bool useB = dual_->busPlaneUp(kind_, kNetB);
-    if (useA && dequeue(0, processName, message)) {
+    const bool hasA = useA && depth(0, processName) > 0;
+    const bool hasB = useB && depth(1, processName) > 0;
+    if (hasA && hasB) {
+        const unsigned long long seqA = queue_[0].value(processName).head().sequence;
+        const unsigned long long seqB = queue_[1].value(processName).head().sequence;
+        const int first = (seqB < seqA) ? 1 : 0;
+        const int second = 1 - first;
+        if (dequeue(first, processName, message)) {
+            dropSeq(second, processName, message->sequence);
+            return true;
+        }
+    }
+    if (hasA && dequeue(0, processName, message)) {
         dropSeq(1, processName, message->sequence);
         return true;
     }
-    if (useB && dequeue(1, processName, message)) {
+    if (hasB && dequeue(1, processName, message)) {
         dropSeq(0, processName, message->sequence);
         return true;
     }

@@ -138,6 +138,10 @@ SessionError encodeRequestAdu(const ModbusRequest& request, QByteArray* adu,
     case ModbusReadDiscreteInputs:
     case ModbusReadHoldingRegisters:
     case ModbusReadInputRegisters:
+        if (!allowExtendedUnitId && request.slaveAddress == 0) {
+            // Modbus RTU 广播地址 0 仅支持写命令，严禁读请求（从站不回复任何字节，否则必陷超时黑洞）。
+            return SessionRejected;
+        }
         if (checkQuantity(request.function, request.quantity) != SessionOk || !spanOk(request.channel, request.quantity)) {
             return SessionRejected;
         }
@@ -574,7 +578,7 @@ SessionError modbusDecodeRtu(const QByteArray& frame, bool asResponse, int expec
 
 SessionError modbusEncodeTcpRequest(const ModbusRequest& request, quint16 transactionId, QByteArray* out)
 {
-    if (out == 0 || transactionId == 0) {
+    if (out == 0) {
         return SessionRejected;
     }
     QByteArray adu;
@@ -588,7 +592,7 @@ SessionError modbusEncodeTcpRequest(const ModbusRequest& request, quint16 transa
 
 SessionError modbusEncodeTcpResponse(const ModbusMessage& message, quint16 transactionId, QByteArray* out)
 {
-    if (out == 0 || transactionId == 0) {
+    if (out == 0) {
         return SessionRejected;
     }
     QByteArray adu;

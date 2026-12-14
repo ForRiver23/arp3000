@@ -31,6 +31,7 @@ public:
 protected:
     bool buildSession() override;
     void destroySession() override;
+    bool handleLinkTimeout() override;
     bool supportsCommand(const ControlBinding& binding,
                          const rtdb::CommandValue& command) const override;
     bool isControlBusy() const override;
@@ -72,6 +73,8 @@ private:
     QTimer m_pollTimer;
     QTimer m_controlTimer;
     int m_nextPoint;
+    int m_activePollPoint;
+    QSet<int> m_failedPoints;
     PendingControl m_pending;
 };
 

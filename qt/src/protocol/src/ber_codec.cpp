@@ -19,12 +19,15 @@ bool decodeAt(const char* data, int size, int offset, int depth, BerNode* out, i
     out->constructed = (first & 0x20) != 0;
     quint32 tagNum = static_cast<quint32>(first & 0x1F);
     if (tagNum == 0x1F) {
-        tagNum = 0;
+        quint64 accTag = 0;
         int octets = 0;
         bool finished = false;
         while (pos < size && octets < 5) {
             const quint8 b = static_cast<quint8>(data[pos++]);
-            tagNum = (tagNum << 7) | static_cast<quint32>(b & 0x7F);
+            accTag = (accTag << 7) | static_cast<quint64>(b & 0x7F);
+            if (accTag > 0xFFFFFFFFULL) {
+                return false;
+            }
             ++octets;
             if ((b & 0x80) == 0) {
                 finished = true;
@@ -34,6 +37,7 @@ bool decodeAt(const char* data, int size, int offset, int depth, BerNode* out, i
         if (!finished || octets == 0) {
             return false;
         }
+        tagNum = static_cast<quint32>(accTag);
     }
     out->tagNumber = tagNum;
     if (pos >= size) {
@@ -213,6 +217,9 @@ bool BerNode::bitAt(int bitIndex) const
         return false;
     }
     const int unused = static_cast<quint8>(rawValue.at(0));
+    if (unused > 7) {
+        return false;
+    }
     const int totalBits = (rawValue.size() - 1) * 8 - unused;
     if (bitIndex >= totalBits) {
         return false;
@@ -225,6 +232,10 @@ bool BerNode::bitAt(int bitIndex) const
 bool BerNode::asUtcTimeMs(qint64* outMs) const
 {
     if (outMs == nullptr || rawValue.size() != 8) {
+        return false;
+    }
+    // IEC 61850-8-1 TimeQuality 字节（第 8 字节）：bit 1（0x40）ClockFailure 表示装置硬件时钟故障不可信。
+    if ((static_cast<quint8>(rawValue.at(7)) & 0x40) != 0) {
         return false;
     }
     const quint32 sec = (static_cast<quint32>(static_cast<quint8>(rawValue.at(0))) << 24)
@@ -451,9 +462,8 @@ QByteArray BerWriter::encodeOidBytes(const QVector<quint32>& arcs)
     if (arcs.size() < 2) {
         return out;
     }
-    out.append(static_cast<char>(arcs.at(0) * 40 + arcs.at(1)));
-    for (int i = 2; i < arcs.size(); ++i) {
-        quint32 v = arcs.at(i);
+    for (int i = 1; i < arcs.size(); ++i) {
+        quint32 v = (i == 1) ? (arcs.at(0) * 40u + arcs.at(1)) : arcs.at(i);
         quint8 buf[5];
         int count = 0;
         do {

@@ -363,6 +363,7 @@ void writeIec61850(core::BinaryWriter& w, const Iec61850UnitConfig& u)
     w.writeI32(u.keepaliveIntervalMs);
     w.writeI32(u.requestTimeoutMs);
     w.writeI32(u.rcbSilentTimeoutMs);
+    w.writeBool(u.awaitCommandTermination);
     w.writeString(u.entryIdDir);
 
     w.writeBytes(u.osi.localTsel);
@@ -437,6 +438,7 @@ bool readIec61850(core::BinaryReader& r, Iec61850UnitConfig* out)
     r.readI32(&u.keepaliveIntervalMs);
     r.readI32(&u.requestTimeoutMs);
     r.readI32(&u.rcbSilentTimeoutMs);
+    r.readBool(&u.awaitCommandTermination);
     r.readString(&u.entryIdDir);
 
     r.readBytes(256u, &u.osi.localTsel);
@@ -592,6 +594,7 @@ void writePortConfig(core::BinaryWriter& w, const PortConfig& cfg)
     w.writeI32(cfg.ymAddrBase);
     w.writeI32(cfg.ykAddrBase);
     w.writeBool(cfg.forwardSubstituted);
+    w.writeBool(cfg.forwardRequireSwitchSbo);
     w.writeString(cfg.channelName);
 
     w.writeI32(cfg.modbusDigitalFunction);
@@ -691,6 +694,7 @@ bool readPortConfig(core::BinaryReader& r, PortConfig* out)
     r.readI32(&cfg.ymAddrBase);
     r.readI32(&cfg.ykAddrBase);
     r.readBool(&cfg.forwardSubstituted);
+    r.readBool(&cfg.forwardRequireSwitchSbo);
     r.readString(&cfg.channelName);
 
     qint32 mbAnaType = 0;

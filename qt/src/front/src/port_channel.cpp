@@ -140,12 +140,13 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
     m_hotGraceTimer->setSingleShot(true);
     m_hotGraceTimer->setInterval(kHotStandbyGraceMs);
     connect(m_hotGraceTimer, SIGNAL(timeout()), this, SLOT(onHotGraceTimeout()));
+    const int defaultAddr = (m_config.kind == PortKind::Iec104) ? m_config.commonAddress
+                                                                : m_config.slaveAddress;
     // 同一角色同一点号配了多次时取第一条，与原来的线性查找一致。
     for (int i = m_config.points.size() - 1; i >= 0; --i) {
         const PointBinding& point = m_config.points.at(i);
         m_pointIndex.insert(pointKey(point.role, point.pointId), i);
-        const int effAddr =
-            point.deviceAddress >= 0 ? point.deviceAddress : m_config.commonAddress;
+        const int effAddr = point.deviceAddress >= 0 ? point.deviceAddress : defaultAddr;
         m_addrPointIndex.insert(
             PointAddrKey(effAddr, static_cast<int>(point.role), point.pointId), i);
         if (point.deviceAddress < 0) {
@@ -256,6 +257,10 @@ void PortChannel::stop(bool invalidateOnStop)
         m_driver->stop();
     }
     onStopping();
+    if (m_hasActiveControl) {
+        completeActiveControl(invalidateOnStop ? arp::scada::control_result::Timeout
+                                               : arp::scada::control_result::Rejected);
+    }
     if (invalidateOnStop) {
         // 前置停了就没人刷新这些点：置无效，不让人机、历史、转发把停住的值当成现场值。
         invalidatePoints(QStringLiteral("端口停止"));
@@ -907,10 +912,11 @@ void PortChannel::invalidateDevicePoints(int deviceAddress, const QString& why)
     std::vector<std::int64_t> analogIds;
     std::vector<std::int64_t> digitalIds;
     std::vector<std::int64_t> powerIds;
+    const int defaultAddr = (m_config.kind == PortKind::Iec104) ? m_config.commonAddress
+                                                                : m_config.slaveAddress;
     for (int i = 0; i < m_config.points.size(); ++i) {
         const PointBinding& point = m_config.points.at(i);
-        const int effAddr =
-            point.deviceAddress >= 0 ? point.deviceAddress : m_config.slaveAddress;
+        const int effAddr = point.deviceAddress >= 0 ? point.deviceAddress : defaultAddr;
         if (effAddr != deviceAddress) {
             continue;
         }
@@ -1542,15 +1548,18 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
                 pointReadFailed(pt, QStringLiteral("寄存器段应答点数不足"));
                 continue;
             }
-            const bool valid =
+            const bool rawValid =
                 (i < validFlags.size() ? validFlags.at(i) : true) && std::isfinite(values.at(i));
-            const std::int64_t status = valid ? 0 : kModbusQualityInvalid;
-            const double safeVal = valid ? applyPointEngineering(pt, values.at(i)) : 0.0;
+            const double engVal = rawValid ? applyPointEngineering(pt, values.at(i)) : 0.0;
+            if (!rawValid || !std::isfinite(engVal)) {
+                pointReadFailed(pt, QStringLiteral("寄存器数值解码无效"));
+                continue;
+            }
             pointReadOk(pt);
             rtdb::AnalogValue a = rtdb::AnalogValue::empty();
             a.YCSIGNALID = pt.signalId;
-            a.REALVALUE = safeVal;
-            a.STATUS = status;
+            a.REALVALUE = engVal;
+            a.STATUS = 0;
             a.CURRENTTIMETAG = now;
             analogBatch.push_back(a);
         }
@@ -1567,15 +1576,18 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
                 pointReadFailed(pt, QStringLiteral("遥脉段应答点数不足"));
                 continue;
             }
-            const bool valid =
+            const bool rawValid =
                 (i < validFlags.size() ? validFlags.at(i) : true) && std::isfinite(values.at(i));
-            const std::int64_t status = valid ? 0 : kModbusQualityInvalid;
-            const double safeVal = valid ? applyPointEngineering(pt, values.at(i)) : 0.0;
+            const double engVal = rawValid ? applyPointEngineering(pt, values.at(i)) : 0.0;
+            if (!rawValid || !std::isfinite(engVal)) {
+                pointReadFailed(pt, QStringLiteral("遥脉数值解码无效"));
+                continue;
+            }
             pointReadOk(pt);
             rtdb::PowerValue p = rtdb::PowerValue::empty();
             p.YMSIGNALID = pt.signalId;
-            p.REALVALUE = safeVal;
-            p.STATUS = status;
+            p.REALVALUE = engVal;
+            p.STATUS = 0;
             p.CURRENTTIMETAG = now;
             powerBatch.push_back(p);
         }
@@ -1644,22 +1656,25 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
             const double value = protocol::decodeModbusYcValue(
                 message.registers.constData() + offset, width, toModbusYcType(dtype),
                 effectiveModbusByteOrder(m_config, pt), pt.modbusSignParam, 0, &valid);
-            const bool okVal = valid && std::isfinite(value);
-            const std::int64_t status = okVal ? 0 : kModbusQualityInvalid;
-            const double safeVal = okVal ? applyPointEngineering(pt, value) : 0.0;
+            const bool rawValid = valid && std::isfinite(value);
+            const double engVal = rawValid ? applyPointEngineering(pt, value) : 0.0;
+            if (!rawValid || !std::isfinite(engVal)) {
+                pointReadFailed(pt, QStringLiteral("寄存器数值解码无效"));
+                continue;
+            }
             pointReadOk(pt);
             if (pt.role == protocol::RolePower) {
                 rtdb::PowerValue p = rtdb::PowerValue::empty();
                 p.YMSIGNALID = pt.signalId;
-                p.REALVALUE = safeVal;
-                p.STATUS = status;
+                p.REALVALUE = engVal;
+                p.STATUS = 0;
                 p.CURRENTTIMETAG = now;
                 powerBatch.push_back(p);
             } else {
                 rtdb::AnalogValue a = rtdb::AnalogValue::empty();
                 a.YCSIGNALID = pt.signalId;
-                a.REALVALUE = safeVal;
-                a.STATUS = status;
+                a.REALVALUE = engVal;
+                a.STATUS = 0;
                 a.CURRENTTIMETAG = now;
                 analogBatch.push_back(a);
             }
@@ -1703,7 +1718,9 @@ bool PortChannel::prepareModbusControl(const ControlBinding& binding,
 
     if (binding.modbusKind == ModbusControlKind::Legacy) {
         const bool isArpSetReg = (binding.targetKind == rtdb::SetpointTargetArpSet) && isRegCmd;
-        if (!isArpSetReg && ctype != arp::scada::control_type::ModbusCoil
+        const bool isCtrlReg =
+            (binding.controlType == arp::scada::control_type::ModbusRegister) && isRegCmd;
+        if (!isArpSetReg && !isCtrlReg && ctype != arp::scada::control_type::ModbusCoil
             && ctype != arp::scada::control_type::ModbusRegister) {
             return false;
         }

@@ -109,13 +109,16 @@ void Iec103PortChannel::initUnits()
         u.addr = uAddr;
         m_units.append(u);
     };
-    addUnit(portConfig().slaveAddress);
-    addUnit(portConfig().commonAddress);
     for (int i = 0; i < portConfig().points.size(); ++i) {
         addUnit(portConfig().points.at(i).deviceAddress);
     }
     for (int i = 0; i < portConfig().controls.size(); ++i) {
         addUnit(portConfig().controls.at(i).deviceAddress);
+    }
+    if (portConfig().slaveAddress > 0) {
+        addUnit(portConfig().slaveAddress);
+    } else if (m_units.isEmpty() && portConfig().commonAddress > 0) {
+        addUnit(portConfig().commonAddress);
     }
     if (m_units.isEmpty()) {
         UnitState fallback;
@@ -169,6 +172,9 @@ bool Iec103PortChannel::buildSession()
 
 bool Iec103PortChannel::handleLinkTimeout()
 {
+    if (m_pending.active && m_pending.sent) {
+        finishControl(arp::scada::control_result::Timeout);
+    }
     if (m_units.size() <= 1 || m_iec103 == nullptr || m_iec103Driver == nullptr) {
         return false;
     }
@@ -177,9 +183,13 @@ bool Iec103PortChannel::handleLinkTimeout()
     }
     UnitState& u = m_units[m_activeUnitIndex];
     const int addr = static_cast<int>(u.addr);
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    const int pollMs = portConfig().port.POLLINGINTV > 0 ? portConfig().port.POLLINGINTV
+                                                         : kDefaultPollMs;
     u.resetSent = false;
     u.giSent = false;
     u.class1Pending = false;
+    u.backoffUntilMs = nowMono + qMax(1500, pollMs * 3);
     m_failedUnits.insert(addr);
     if (m_failedUnits.size() < m_units.size()) {
         invalidateDevicePoints(addr, QStringLiteral("装置无应答"));
@@ -207,12 +217,16 @@ void Iec103PortChannel::destroySession()
 bool Iec103PortChannel::supportsCommand(const ControlBinding& binding,
                                         const rtdb::CommandValue& command) const
 {
-    Q_UNUSED(binding);
     if (m_iec103Driver == nullptr) {
         return false;
     }
+    if (binding.targetKind == rtdb::SetpointTargetArpSet) {
+        return true;
+    }
     return command.CONTROLTYPE == arp::scada::control_type::SinglePoint
-           || command.CONTROLTYPE == arp::scada::control_type::DoublePoint;
+           || command.CONTROLTYPE == arp::scada::control_type::DoublePoint
+           || command.CONTROLTYPE == arp::scada::control_type::ModbusRegister
+           || arp::scada::control_type::isSetpoint(command.CONTROLTYPE);
 }
 
 bool Iec103PortChannel::isControlBusy() const
@@ -229,33 +243,121 @@ bool Iec103PortChannel::startScheduledCommand(const ScheduledCommand& item)
     const rtdb::CommandValue& command = item.command;
     const qint64 ctrlSignalId = command.CTRLSIGNALID;
     const int controlStep = static_cast<int>(command.controlStep);
-    if (controlStep != arp::scada::control_phase::Executing
-        && controlStep != arp::scada::control_phase::Idle) {
-        // IEC 103 一般命令（ASDU 20）直接执行，选择与撤销直接回报成功。
-        completeActiveControl(arp::scada::control_result::Success);
-        return true;
-    }
     const quint8 targetAddr = static_cast<quint8>(
         binding.deviceAddress >= 0 ? binding.deviceAddress : portConfig().slaveAddress);
     const int unitIdx = findUnitIndex(targetAddr);
-    if (unitIdx < 0 || !m_units.at(unitIdx).resetSent) {
-        return false;
-    }
     const int pointKey = binding.pointIdForOper(command.OPERTYPE);
     const int fun = (pointKey >> 8) & 0xFF;
     const int inf = pointKey & 0xFF;
     if (pointKey < 0 || fun > 255 || inf > 255) {
         return false;
     }
+
+    int wireType = static_cast<int>(command.CONTROLTYPE);
+    if (binding.targetKind == rtdb::SetpointTargetArpSet
+        && arp::scada::control_type::isSetpoint(binding.setpointType)) {
+        wireType = binding.setpointType;
+    }
+    const bool isSetpointCmd = (binding.targetKind == rtdb::SetpointTargetArpSet)
+                               || wireType == arp::scada::control_type::ModbusRegister
+                               || arp::scada::control_type::isSetpoint(wireType);
+    const bool useGeneric = isSetpointCmd || (fun == protocol::kIec103FunGeneric);
+
+    if (!useGeneric) {
+        if (controlStep != arp::scada::control_phase::Executing
+            && controlStep != arp::scada::control_phase::Idle) {
+            // IEC 103 一般命令（ASDU 20）无预置报文，选择与撤销直接回报成功。
+            completeActiveControl(arp::scada::control_result::Success);
+            return true;
+        }
+        if (unitIdx < 0 || !m_units.at(unitIdx).resetSent) {
+            return false;
+        }
+        m_pending = PendingControl();
+        m_pending.active = true;
+        m_pending.sent = false;
+        m_pending.isGeneric = false;
+        m_pending.ctrlSignalId = ctrlSignalId;
+        m_pending.controlStep = controlStep;
+        m_pending.unitAddress = targetAddr;
+        m_pending.fun = fun;
+        m_pending.inf = inf;
+        m_pending.dco = command.OPERTYPE == arp::scada::oper_type::Close ? 2 : 1;
+        m_pending.rii = m_nextRii;
+        m_nextRii = static_cast<quint8>(m_nextRii == 255 ? 1 : m_nextRii + 1);
+        m_pending.deadlineMs =
+            static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) + portConfig().controlTimeoutMs;
+        QTimer::singleShot(0, this, SLOT(onPollTimer()));
+        return true;
+    }
+
+    if (unitIdx < 0 || !m_units.at(unitIdx).resetSent) {
+        return false;
+    }
+    // ASDU 10 通用分类写：GIN 组号优先取 FUN（非 254 且 > 0 时），FUN=254 时从 unitPointNo 高低字节或默认组 1 取。
+    quint8 ginGroup = (fun > 0 && fun != protocol::kIec103FunGeneric) ? static_cast<quint8>(fun) : 1;
+    quint8 ginEntry = static_cast<quint8>(inf);
+    if (fun == protocol::kIec103FunGeneric && binding.unitPointNo > 255) {
+        ginGroup = static_cast<quint8>((binding.unitPointNo >> 8) & 0xFF);
+        ginEntry = static_cast<quint8>(binding.unitPointNo & 0xFF);
+    }
+    int genericInf = protocol::Iec103InfWriteEntry;
+    if (controlStep == arp::scada::control_phase::Selected) {
+        genericInf = protocol::Iec103InfWriteWithConfirm;
+    } else if (controlStep == arp::scada::control_phase::Executing) {
+        genericInf = protocol::Iec103InfWriteWithExec;
+    } else if (controlStep == arp::scada::control_phase::Cancel) {
+        genericInf = protocol::Iec103InfWriteAbort;
+    }
+
+    protocol::Iec103GenericItem gItem;
+    if (!isSetpointCmd) {
+        const quint8 dpiVal = command.OPERTYPE == arp::scada::oper_type::Close ? 2 : 1;
+        gItem = protocol::Iec103GenericItem::makeDpi(ginGroup, ginEntry, dpiVal);
+    } else {
+        const double rawVal = hasControlEngineering(binding)
+                                  ? reverseControlEngineering(binding, command.SETTINGVALUE)
+                                  : command.SETTINGVALUE;
+        if (!std::isfinite(rawVal)) {
+            return false;
+        }
+        if (wireType == arp::scada::control_type::SetpointScaled
+            || wireType == arp::scada::control_type::ModbusRegister) {
+            const double rounded = std::round(rawVal);
+            if (rounded < -32768.0 || rounded > 32767.0) {
+                return false;
+            }
+            gItem = protocol::Iec103GenericItem::makeInt16(ginGroup, ginEntry,
+                                                           static_cast<qint16>(rounded));
+        } else if (wireType == arp::scada::control_type::SetpointNormalized) {
+            double code = hasControlEngineering(binding) ? std::round(rawVal)
+                                                         : std::round(rawVal * 32768.0);
+            if (code < -32768.0 || code > 32767.0) {
+                return false;
+            }
+            gItem = protocol::Iec103GenericItem::makeInt16(ginGroup, ginEntry,
+                                                           static_cast<qint16>(code));
+            gItem.dataType = protocol::Iec103GddFixed;
+        } else {
+            if (std::fabs(rawVal) > 3.4028234663852886e38) {
+                return false;
+            }
+            gItem = protocol::Iec103GenericItem::makeFloat32(ginGroup, ginEntry,
+                                                             static_cast<float>(rawVal));
+        }
+    }
+
+    m_pending = PendingControl();
     m_pending.active = true;
     m_pending.sent = false;
+    m_pending.isGeneric = true;
     m_pending.ctrlSignalId = ctrlSignalId;
     m_pending.controlStep = controlStep;
     m_pending.unitAddress = targetAddr;
-    m_pending.fun = fun;
-    m_pending.inf = inf;
-    m_pending.dco = command.OPERTYPE == arp::scada::oper_type::Close ? 2 : 1;
+    m_pending.fun = protocol::kIec103FunGeneric;
+    m_pending.inf = genericInf;
     m_pending.rii = m_nextRii;
+    m_pending.genericItem = gItem;
     m_nextRii = static_cast<quint8>(m_nextRii == 255 ? 1 : m_nextRii + 1);
     m_pending.deadlineMs =
         static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()) + portConfig().controlTimeoutMs;
@@ -310,9 +412,20 @@ void Iec103PortChannel::onPollTimer()
             }
         }
     }
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     if (chosen < 0) {
-        chosen = m_nextUnitCursor % m_units.size();
-        m_nextUnitCursor = (chosen + 1) % m_units.size();
+        for (int attempt = 0; attempt < m_units.size(); ++attempt) {
+            const int candidate = (m_nextUnitCursor + attempt) % m_units.size();
+            if (m_units.at(candidate).backoffUntilMs <= nowMono) {
+                chosen = candidate;
+                m_nextUnitCursor = (candidate + 1) % m_units.size();
+                break;
+            }
+        }
+        if (chosen < 0) {
+            chosen = m_nextUnitCursor % m_units.size();
+            m_nextUnitCursor = (chosen + 1) % m_units.size();
+        }
     }
 
     UnitState& u = m_units[chosen];
@@ -328,8 +441,16 @@ void Iec103PortChannel::onPollTimer()
         return;
     }
     if (m_pending.active && !m_pending.sent && m_pending.unitAddress == u.addr) {
-        if (!m_iec103Driver->sendGeneralCommand(m_pending.fun, m_pending.inf, m_pending.dco,
-                                                m_pending.rii)) {
+        bool sentOk = false;
+        if (m_pending.isGeneric) {
+            QVector<protocol::Iec103GenericItem> items;
+            items.append(m_pending.genericItem);
+            sentOk = m_iec103Driver->sendGenericWrite(m_pending.inf, m_pending.rii, items);
+        } else {
+            sentOk = m_iec103Driver->sendGeneralCommand(m_pending.fun, m_pending.inf, m_pending.dco,
+                                                        m_pending.rii);
+        }
+        if (!sentOk) {
             finishControl(arp::scada::control_result::Rejected);
             return;
         }
@@ -337,7 +458,6 @@ void Iec103PortChannel::onPollTimer()
         u.fcb = m_iec103->fcb();
         return;
     }
-    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     if (!u.giSent || (u.nextGiMs > 0 && nowMono >= u.nextGiMs && !u.class1Pending)) {
         u.giSent = m_iec103Driver->sendGeneralInterrogation(kGiScn);
         if (u.giSent) {
@@ -387,6 +507,7 @@ void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
     }
     if (!frame.prm && unitIdx >= 0) {
         const int addr = static_cast<int>(m_units.at(unitIdx).addr);
+        m_units[unitIdx].backoffUntilMs = 0;
         m_failedUnits.remove(addr);
         markDeviceOnline(addr);
         // 子站的应答：ACD 在固定帧、可变帧的控制域里；单字符 E5 表示没有一级数据。
@@ -399,12 +520,21 @@ void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
     }
     if (m_pending.active && m_pending.sent && frame.kind == protocol::Iec103FrameVariable
         && (frame.commonAddress == m_pending.unitAddress
-            || frame.linkAddress == m_pending.unitAddress)
-        && frame.fun == m_pending.fun && frame.inf == m_pending.inf
-        && (frame.cot == kCotCommandPositive || frame.cot == kCotCommandNegative)
-        && (frame.sinOrRii == 0 || frame.sinOrRii == m_pending.rii)) {
-        finishControl(frame.cot == kCotCommandPositive ? arp::scada::control_result::Success
-                                                       : arp::scada::control_result::Rejected);
+            || frame.linkAddress == m_pending.unitAddress)) {
+        if (m_pending.isGeneric && frame.typeId == protocol::Iec103GenericData
+            && (frame.cot == protocol::Iec103CotGenericWrite
+                || frame.cot == protocol::Iec103CotGenericWriteCon
+                || frame.cot == protocol::Iec103CotGenericWriteNeg)
+            && (frame.sinOrRii == 0 || frame.sinOrRii == m_pending.rii)) {
+            finishControl(frame.cot == protocol::Iec103CotGenericWriteNeg
+                              ? arp::scada::control_result::Rejected
+                              : arp::scada::control_result::Success);
+        } else if (!m_pending.isGeneric && frame.fun == m_pending.fun && frame.inf == m_pending.inf
+                   && (frame.cot == kCotCommandPositive || frame.cot == kCotCommandNegative)
+                   && (frame.sinOrRii == 0 || frame.sinOrRii == m_pending.rii)) {
+            finishControl(frame.cot == kCotCommandPositive ? arp::scada::control_result::Success
+                                                           : arp::scada::control_result::Rejected);
+        }
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (frame.typeId == protocol::Iec103TimeTagged || frame.typeId == protocol::Iec103TimeTaggedRelative) {
@@ -414,6 +544,8 @@ void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
         writeMeasurands(frame, now);
     } else if (frame.typeId == protocol::Iec103MeasurandRelative) {
         writeMeasurandRelative(frame, now);
+    } else if (frame.typeId == protocol::Iec103GenericData) {
+        writeGenericData(frame, now);
     }
 }
 
@@ -425,12 +557,13 @@ void Iec103PortChannel::writeMeasurandRelative(const protocol::Iec103Frame& fram
     if (point == nullptr) {
         return;
     }
-    const std::int64_t status = frame.measurandValid ? 0 : kQualityInvalid;
-    const double value = frame.measurandValid
-                             ? applyPointEngineering(*point,
-                                                     static_cast<double>(frame.shortCircuitLocation))
-                             : 0.0;
-    sink()->writeAnalog(point->signalId, value, status, eventTimeOf(frame, nowMs));
+    if (!frame.measurandValid) {
+        markPointInvalid(*point);
+        return;
+    }
+    const double value =
+        applyPointEngineering(*point, static_cast<double>(frame.shortCircuitLocation));
+    sink()->writeAnalog(point->signalId, value, 0, eventTimeOf(frame, nowMs));
 }
 
 void Iec103PortChannel::writeDigitalFrame(const protocol::Iec103Frame& frame, qint64 nowMs)
@@ -475,6 +608,116 @@ void Iec103PortChannel::writeMeasurands(const protocol::Iec103Frame& frame, qint
     }
     if (!batch.empty()) {
         sink()->writeAnalogBatch(batch);
+    }
+}
+
+void Iec103PortChannel::writeGenericData(const protocol::Iec103Frame& frame, qint64 nowMs)
+{
+    if (frame.prm || frame.cot == protocol::Iec103CotGenericWriteNeg
+        || frame.cot == protocol::Iec103CotGenericReadNeg) {
+        return;
+    }
+    const int devAddr = frame.commonAddress > 0 ? frame.commonAddress : frame.linkAddress;
+    std::vector<rtdb::AnalogValue> analogBatch;
+    std::vector<rtdb::DigitalValue> digitalBatch;
+    std::vector<rtdb::SoeValue> soeBatch;
+    std::vector<rtdb::PowerValue> powerBatch;
+
+    for (int i = 0; i < frame.genericItems.size(); ++i) {
+        const protocol::Iec103GenericItem& item = frame.genericItems.at(i);
+        if (item.kod != protocol::Iec103KodActualValue && item.kod != protocol::Iec103KodNone) {
+            continue;
+        }
+        const int keyByGroup = iec103PointKey(item.group, item.entry);
+        const int keyByGenFun = iec103PointKey(protocol::kIec103FunGeneric, item.entry);
+
+        const PointBinding* digPt = findPoint(devAddr, protocol::RoleDigital, keyByGroup);
+        if (digPt == nullptr) {
+            digPt = findPoint(devAddr, protocol::RoleDigital, keyByGenFun);
+        }
+        if (digPt != nullptr && (item.hasDigital || item.hasNumeric)) {
+            int dpiVal = item.dpi;
+            if (!item.hasDigital) {
+                dpiVal = (item.numericValue != 0.0) ? 2 : 1;
+            }
+            const bool valid = (dpiVal == 1 || dpiVal == 2) && !item.numericError;
+            const double val = (dpiVal == 2) ? 1.0 : 0.0;
+            const std::int64_t status = valid ? 0 : kQualityInvalid;
+            qint64 itemTimeMs = nowMs;
+            if (item.hasCp32 && !item.timeInvalid) {
+                protocol::Iec103Frame tmp = frame;
+                tmp.hasCp32 = true;
+                tmp.timeInvalid = false;
+                tmp.hour = item.hour;
+                tmp.minute = item.minute;
+                tmp.millisecond = item.millisecond;
+                itemTimeMs = eventTimeOf(tmp, nowMs);
+            }
+            rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
+            dig.YXSIGNALID = digPt->signalId;
+            dig.REALVALUE = val;
+            dig.STATUS = status;
+            dig.CURRENTTIMETAG = nowMs;
+            digitalBatch.push_back(dig);
+            if (item.hasCp32 || isEventCot(frame.cot)) {
+                rtdb::SoeValue soe = rtdb::SoeValue::empty();
+                soe.YXSIGNALID = digPt->signalId;
+                soe.REALVALUE = val;
+                soe.STATUS = status;
+                soe.CURRENTTIMETAG = itemTimeMs;
+                soeBatch.push_back(soe);
+            }
+            continue;
+        }
+
+        const PointBinding* ycPt = findPoint(devAddr, protocol::RoleAnalog, keyByGroup);
+        if (ycPt == nullptr) {
+            ycPt = findPoint(devAddr, protocol::RoleAnalog, keyByGenFun);
+        }
+        if (ycPt != nullptr) {
+            if (item.numericError || !item.hasNumeric) {
+                markPointInvalid(*ycPt);
+                continue;
+            }
+            const std::int64_t status = item.numericOverflow ? kQualityOverflow : 0;
+            rtdb::AnalogValue analog = rtdb::AnalogValue::empty();
+            analog.YCSIGNALID = ycPt->signalId;
+            analog.REALVALUE = applyPointEngineering(*ycPt, item.numericValue);
+            analog.STATUS = status;
+            analog.CURRENTTIMETAG = nowMs;
+            analogBatch.push_back(analog);
+            continue;
+        }
+
+        const PointBinding* ymPt = findPoint(devAddr, protocol::RolePower, keyByGroup);
+        if (ymPt == nullptr) {
+            ymPt = findPoint(devAddr, protocol::RolePower, keyByGenFun);
+        }
+        if (ymPt != nullptr) {
+            if (item.numericError || !item.hasNumeric) {
+                markPointInvalid(*ymPt);
+                continue;
+            }
+            rtdb::PowerValue power = rtdb::PowerValue::empty();
+            power.YMSIGNALID = ymPt->signalId;
+            power.REALVALUE = applyPointEngineering(*ymPt, item.numericValue);
+            power.STATUS = 0;
+            power.CURRENTTIMETAG = nowMs;
+            powerBatch.push_back(power);
+        }
+    }
+
+    if (!digitalBatch.empty()) {
+        sink()->writeDigitalBatch(digitalBatch);
+    }
+    if (!soeBatch.empty()) {
+        sink()->writeSoeBatch(soeBatch);
+    }
+    if (!analogBatch.empty()) {
+        sink()->writeAnalogBatch(analogBatch);
+    }
+    if (!powerBatch.empty()) {
+        sink()->writePowerBatch(powerBatch);
     }
 }
 

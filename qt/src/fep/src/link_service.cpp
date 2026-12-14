@@ -1,5 +1,7 @@
 #include "arp/fep/link_service.h"
 
+#include "arp/fep/hub_control.h"
+
 #include <QtCore/QDateTime>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -31,8 +33,13 @@ LinkService::LinkService(QObject* parent)
     , m_ownedTargets()
     , m_hubs()
     , m_autoTracked()
+    , m_statusServer(this)
+    , m_statusConns()
+    , m_lastDeployUtcMs(0)
+    , m_lastDeploySummary()
     , m_nextTxSeq(1)
     , m_lastLocalRoleEpoch(0)
+    , m_lastOverflowGen(0)
     , m_forceReconcile(false)
     , m_scanTimer(this)
     , m_reconcileTimer(this)
@@ -43,6 +50,8 @@ LinkService::LinkService(QObject* parent)
     connect(&m_reconcileTimer, &QTimer::timeout, this, &LinkService::onReconcileTick);
     connect(&m_heartbeatTimer, &QTimer::timeout, this, &LinkService::onHeartbeatTick);
     connect(&m_reconnectTimer, &QTimer::timeout, this, &LinkService::onReconnectTick);
+    connect(&m_statusServer, &QLocalServer::newConnection, this,
+            &LinkService::onNewStatusConnection);
 }
 
 LinkService::~LinkService()
@@ -58,6 +67,9 @@ bool LinkService::start(const LinkConfig& config, QString* error, rtdb::RtdbMng*
     m_config = config;
     if (m_config.authSecret.isEmpty()) {
         m_config.authSecret = envAuthSecret();
+    }
+    if (m_config.statusSocketName.isEmpty() && !m_config.instanceName.isEmpty()) {
+        m_config.statusSocketName = linkStatusName(m_config.instanceName);
     }
 
     QString storeDir = m_config.bundleDir;
@@ -134,9 +146,23 @@ bool LinkService::start(const LinkConfig& config, QString* error, rtdb::RtdbMng*
 
     m_nextTxSeq = (static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) << 20) | 1u;
     m_lastLocalRoleEpoch = static_cast<quint32>(m_rtdb->roleEpoch());
+    m_lastDeployUtcMs = 0;
+    m_lastDeploySummary.clear();
     m_forceReconcile = true;
     rebuildOwnedSets();
     initHubPeers();
+
+    if (!m_config.statusSocketName.isEmpty()) {
+        QLocalServer::removeServer(m_config.statusSocketName);
+        if (!m_statusServer.listen(m_config.statusSocketName)) {
+            if (error != nullptr) {
+                *error = QStringLiteral("监听本机前置状态通道 %1 失败：%2")
+                             .arg(m_config.statusSocketName, m_statusServer.errorString());
+            }
+            stop();
+            return false;
+        }
+    }
 
     m_running = true;
     onReconnectTick();
@@ -156,6 +182,21 @@ void LinkService::stop()
     m_heartbeatTimer.stop();
     m_reconnectTimer.stop();
     m_running = false;
+
+    const QList<QLocalSocket*> stSockets = m_statusConns.keys();
+    for (int i = 0; i < stSockets.size(); ++i) {
+        QLocalSocket* s = stSockets.at(i);
+        StatusConn* c = m_statusConns.take(s);
+        delete c;
+        if (s != nullptr) {
+            s->disconnect(this);
+            s->abort();
+            s->deleteLater();
+        }
+    }
+    if (m_statusServer.isListening()) {
+        m_statusServer.close();
+    }
 
     for (int i = 0; i < m_hubs.size(); ++i) {
         HubPeer* hub = m_hubs.at(i);
@@ -196,6 +237,55 @@ const front::FepBundle& LinkService::activeBundle() const
 QString LinkService::activeBundlePath() const
 {
     return m_store ? m_store->activePath() : QString();
+}
+
+QString LinkService::statusSocketName() const
+{
+    return m_statusServer.isListening() ? m_config.statusSocketName : QString();
+}
+
+LinkStatusSnapshot LinkService::statusSnapshot() const
+{
+    LinkStatusSnapshot snap;
+    snap.instanceName = m_config.instanceName;
+    snap.nodeAliaId = m_bundle.meta.nodeAliaId;
+    snap.nodeName = m_bundle.meta.nodeName;
+    snap.bundleId = m_bundle.meta.bundleId;
+    snap.bundleSha256 = m_bundle.meta.sha256;
+    snap.dbConfigVersion = m_bundle.meta.dbConfigVersion;
+    snap.hasPreviousBundle = m_store ? m_store->hasPrevious() : false;
+    snap.pendingSoeCount =
+        (m_rtdb != nullptr && m_rtdb->isOpen()) ? m_rtdb->soeCount() : 0;
+    snap.lastDeployUtcMs = m_lastDeployUtcMs;
+    snap.lastDeploySummary = m_lastDeploySummary;
+
+    const HubPeer* active = const_cast<LinkService*>(this)->pickActiveHub();
+    for (int i = 0; i < m_hubs.size(); ++i) {
+        const HubPeer* hub = m_hubs.at(i);
+        LinkHubStatus hs;
+        hs.hostA = hub->endpoint.hostA;
+        hs.portA = hub->endpoint.portA;
+        hs.planeAUp = (hub->planeA.socket != nullptr &&
+                       hub->planeA.socket->state() == QAbstractSocket::ConnectedState &&
+                       hub->planeA.helloAcked);
+        hs.hostB = hub->endpoint.hostB;
+        hs.portB = hub->endpoint.portB;
+        hs.planeBUp = (hub->planeB.socket != nullptr &&
+                       hub->planeB.socket->state() == QAbstractSocket::ConnectedState &&
+                       hub->planeB.helloAcked);
+        hs.serverRole = hub->serverRole;
+        hs.roleEpoch = hub->roleEpoch;
+        hs.isActive = (hub == active);
+        hs.lastRxUtcMs = hub->lastRxUtcMs;
+        hs.rxFrames = hub->rxFrames;
+        hs.txFrames = hub->txFrames;
+        hs.dedupDrops = hub->dedupDrops;
+        snap.rxTotalFrames += hs.rxFrames;
+        snap.txTotalFrames += hs.txFrames;
+        snap.dedupTotalDrops += hs.dedupDrops;
+        snap.hubs.append(hs);
+    }
+    return snap;
 }
 
 int LinkService::connectedPlaneCount() const
@@ -304,7 +394,7 @@ void LinkService::connectPlane(PlaneConn* planeConn)
             [this, planeConn]() { onPlaneDisconnected(planeConn); });
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     connect(sock, &QAbstractSocket::errorOccurred, this,
-            [this, planeConn](QAbstractSocket::SocketError) {
+            [planeConn](QAbstractSocket::SocketError) {
                 if (planeConn->socket != nullptr &&
                     planeConn->socket->state() != QAbstractSocket::ConnectedState) {
                     planeConn->helloAcked = false;
@@ -314,7 +404,7 @@ void LinkService::connectPlane(PlaneConn* planeConn)
     connect(sock,
             static_cast<void (QTcpSocket::*)(QAbstractSocket::SocketError)>(
                 &QAbstractSocket::error),
-            this, [this, planeConn](QAbstractSocket::SocketError) {
+            this, [planeConn](QAbstractSocket::SocketError) {
                 if (planeConn->socket != nullptr &&
                     planeConn->socket->state() != QAbstractSocket::ConnectedState) {
                     planeConn->helloAcked = false;
@@ -354,6 +444,9 @@ void LinkService::sendHelloOnPlane(PlaneConn* planeConn)
     info.ownedAnalogCount = static_cast<int>(m_ownedAnalogIds.size());
     info.ownedDigitalCount = static_cast<int>(m_ownedDigitalIds.size());
     info.ownedPowerCount = static_cast<int>(m_ownedPowerIds.size());
+    info.ownedAnalogIds = m_ownedAnalogIds;
+    info.ownedDigitalIds = m_ownedDigitalIds;
+    info.ownedPowerIds = m_ownedPowerIds;
     info.ownedTargets = m_ownedTargets;
 
     WireFrame frame;
@@ -413,6 +506,7 @@ bool LinkService::recordAndCheckDuplicate(HubPeer* hub, quint64 seq)
         return false;
     }
     if (hub->seenSeqs.contains(seq)) {
+        ++hub->dedupDrops;
         return true;
     }
     hub->seenSeqs.insert(seq);
@@ -443,6 +537,9 @@ void LinkService::syncServerRoleEpoch(int serverRole, quint32 roleEpoch)
 
 void LinkService::handleFrame(HubPeer* hub, PlaneConn* planeConn, const WireFrame& frame)
 {
+    hub->lastRxUtcMs = QDateTime::currentMSecsSinceEpoch();
+    ++hub->rxFrames;
+
     if (frame.msgType == MsgHelloAck) {
         HelloAckInfo ack;
         if (decodeHelloAck(frame.payload, &ack)) {
@@ -536,10 +633,12 @@ bool LinkService::sendToHub(HubPeer* hub, quint8 msgType, const QByteArray& payl
         return false;
     }
     const quint64 seq = ++m_nextTxSeq;
+    const qint64 kMaxOutboundBytes = 16LL * 1024LL * 1024LL;
     const qint64 nodeId = m_bundle.meta.nodeAliaId > 0 ? m_bundle.meta.nodeAliaId : 1;
     bool sentAny = false;
     if (hub->planeA.socket != nullptr &&
-        hub->planeA.socket->state() == QAbstractSocket::ConnectedState && hub->planeA.helloAcked) {
+        hub->planeA.socket->state() == QAbstractSocket::ConnectedState && hub->planeA.helloAcked
+        && hub->planeA.socket->bytesToWrite() <= kMaxOutboundBytes) {
         WireFrame f;
         f.msgType = msgType;
         f.plane = 0;
@@ -547,10 +646,12 @@ bool LinkService::sendToHub(HubPeer* hub, quint8 msgType, const QByteArray& payl
         f.nodeAliaId = nodeId;
         f.payload = payload;
         hub->planeA.socket->write(encodeFrame(f, m_config.authSecret));
+        ++hub->txFrames;
         sentAny = true;
     }
     if (hub->planeB.socket != nullptr &&
-        hub->planeB.socket->state() == QAbstractSocket::ConnectedState && hub->planeB.helloAcked) {
+        hub->planeB.socket->state() == QAbstractSocket::ConnectedState && hub->planeB.helloAcked
+        && hub->planeB.socket->bytesToWrite() <= kMaxOutboundBytes) {
         WireFrame f;
         f.msgType = msgType;
         f.plane = 1;
@@ -558,6 +659,7 @@ bool LinkService::sendToHub(HubPeer* hub, quint8 msgType, const QByteArray& payl
         f.nodeAliaId = nodeId;
         f.payload = payload;
         hub->planeB.socket->write(encodeFrame(f, m_config.authSecret));
+        ++hub->txFrames;
         sentAny = true;
     }
     return sentAny;
@@ -567,6 +669,11 @@ void LinkService::onScanTick()
 {
     if (!m_running || m_rtdb == nullptr || !m_rtdb->isOpen()) {
         return;
+    }
+    const std::uint64_t curOverflowGen = m_rtdb->overflowGeneration();
+    if (curOverflowGen != m_lastOverflowGen) {
+        m_lastOverflowGen = curOverflowGen;
+        m_forceReconcile = true;
     }
     HubPeer* activeHub = pickActiveHub();
     pumpTelemetry(activeHub);
@@ -872,6 +979,8 @@ void LinkService::handleDeployBundle(HubPeer* hub, const QByteArray& payload)
     rebuildOwnedSets();
     publishLocalConfigStamp(m_bundle.meta.dbConfigVersion);
     m_forceReconcile = true;
+    m_lastDeployUtcMs = QDateTime::currentMSecsSinceEpoch();
+    m_lastDeploySummary = QStringLiteral("显式下发成功（v%1）").arg(m_bundle.meta.dbConfigVersion);
 
     ack.ok = true;
     ack.bundleId = m_bundle.meta.bundleId;
@@ -904,6 +1013,8 @@ void LinkService::handleRollbackBundle(HubPeer* hub, const QByteArray& payload)
     rebuildOwnedSets();
     publishLocalConfigStamp(m_bundle.meta.dbConfigVersion);
     m_forceReconcile = true;
+    m_lastDeployUtcMs = QDateTime::currentMSecsSinceEpoch();
+    m_lastDeploySummary = QStringLiteral("一键回滚成功（v%1）").arg(m_bundle.meta.dbConfigVersion);
 
     ack.ok = true;
     ack.bundleId = m_bundle.meta.bundleId;
@@ -918,6 +1029,11 @@ void LinkService::onReconcileTick()
 {
     if (!m_running) {
         return;
+    }
+    const std::uint64_t curOverflowGen = m_rtdb->overflowGeneration();
+    if (curOverflowGen != m_lastOverflowGen) {
+        m_lastOverflowGen = curOverflowGen;
+        m_forceReconcile = true;
     }
     HubPeer* activeHub = pickActiveHub();
     if (activeHub != nullptr) {
@@ -950,6 +1066,64 @@ void LinkService::onReconnectTick()
         HubPeer* hub = m_hubs.at(i);
         connectPlane(&hub->planeA);
         connectPlane(&hub->planeB);
+    }
+}
+
+void LinkService::onNewStatusConnection()
+{
+    while (m_statusServer.hasPendingConnections()) {
+        QLocalSocket* socket = m_statusServer.nextPendingConnection();
+        if (socket == nullptr) {
+            continue;
+        }
+        StatusConn* conn = new StatusConn;
+        conn->socket = socket;
+        m_statusConns.insert(socket, conn);
+        connect(socket, &QLocalSocket::readyRead, this,
+                [this, socket]() { onStatusReadyRead(socket); });
+        connect(socket, &QLocalSocket::disconnected, this,
+                [this, socket]() { onStatusDisconnected(socket); });
+    }
+}
+
+void LinkService::onStatusReadyRead(QLocalSocket* socket)
+{
+    StatusConn* conn = m_statusConns.value(socket, nullptr);
+    if (conn == nullptr) {
+        return;
+    }
+    conn->rxBuffer.append(socket->readAll());
+    QVector<QJsonObject> packets;
+    QString err;
+    if (!extractLocalPackets(&conn->rxBuffer, &packets, &err)) {
+        QJsonObject fail;
+        fail.insert(QStringLiteral("ok"), false);
+        fail.insert(QStringLiteral("error"), err);
+        socket->write(encodeLocalPacket(fail));
+        socket->disconnectFromServer();
+        return;
+    }
+    for (int i = 0; i < packets.size(); ++i) {
+        const QString op = packets.at(i).value(QStringLiteral("op")).toString();
+        if (op == QStringLiteral("status")) {
+            socket->write(encodeLocalPacket(linkStatusToJson(statusSnapshot())));
+        } else {
+            QJsonObject fail;
+            fail.insert(QStringLiteral("ok"), false);
+            fail.insert(QStringLiteral("error"),
+                        QStringLiteral("本机状态通道仅支持只读 status 查询：%1").arg(op));
+            socket->write(encodeLocalPacket(fail));
+        }
+        socket->flush();
+    }
+}
+
+void LinkService::onStatusDisconnected(QLocalSocket* socket)
+{
+    StatusConn* conn = m_statusConns.take(socket);
+    delete conn;
+    if (socket != nullptr) {
+        socket->deleteLater();
     }
 }
 

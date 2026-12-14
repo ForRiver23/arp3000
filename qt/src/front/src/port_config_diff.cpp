@@ -82,7 +82,7 @@ QByteArray portConfigFingerprint(const PortConfig& config)
         << config.allowedMasterIps << config.controlEnableYxId
         << qint32(config.controlEnableYxState) << qint32(config.yxAddrBase)
         << qint32(config.ycAddrBase) << qint32(config.ymAddrBase) << qint32(config.ykAddrBase)
-        << config.forwardSubstituted << config.channelName
+        << config.forwardSubstituted << config.forwardRequireSwitchSbo << config.channelName
         << qint32(config.modbusDigitalFunction) << qint32(config.modbusAnalogFunction)
         << qint32(config.modbusAnalogType) << config.modbusWordSwap
         << qint32(config.modbusByteOrder) << config.modbusBlockRead
@@ -99,7 +99,7 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out << u61850.unitId << u61850.modelId << u61850.iedName << u61850.serverName
         << qint32(u61850.aRcbNo) << qint32(u61850.bRcbNo) << qint32(u61850.keepaliveIntervalMs)
         << qint32(u61850.requestTimeoutMs) << qint32(u61850.rcbSilentTimeoutMs)
-        << u61850.entryIdDir << u61850.osi.localTsel << u61850.osi.remoteTsel
+        << u61850.awaitCommandTermination << u61850.entryIdDir << u61850.osi.localTsel << u61850.osi.remoteTsel
         << u61850.osi.localSsel << u61850.osi.remoteSsel << u61850.osi.localPsel
         << u61850.osi.remotePsel << u61850.osi.calledApTitle << qint32(u61850.osi.calledAeQualifier)
         << u61850.osi.callingApTitle << qint32(u61850.osi.callingAeQualifier)

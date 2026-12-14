@@ -337,13 +337,53 @@ void testIec103Fixes()
     CHECK(encoded
           == hex("68 14 14 68 08 01 04 81 01 01 A0 0A 00 00 48 41 0C 00 03 00 8E 13 04 08 7F 16"));
 
-    // 广播链路地址 0xFF 不挂重发；普通地址 0x01 收到子站 NACK（功能码 1）时不翻转 FCB。
+    // 广播链路地址 0xFF 采用 FC=4（SEND/NO REPLY，控制域 0x44）且不挂重发；普通地址 0x01 收到子站 NACK（功能码 1）时不翻转 FCB。
     Iec103Session broadcast(nameOf("IEC 60870-5-103"));
     broadcast.setCommPort(serialPort());
     broadcast.setLinkAddress(0xFF);
     broadcast.setCommonAddress(0xFF);
     CHECK(broadcast.encodeTimeSync(ts, 0, &encoded) == SessionOk);
     CHECK(!broadcast.hasOutstanding());
+    CHECK(byteAt(encoded, 4) == 0x44);
+
+    // 通用分类服务：ASDU 21 读整组（INF=241, GIN(3,0), KOD=1）与 ASDU 10 写/上送（R32.23 浮点 + DPI）。
+    Iec103Session generic(nameOf("IEC 60870-5-103"));
+    generic.setCommPort(serialPort());
+    generic.setLinkAddress(1);
+    generic.setCommonAddress(1);
+    QByteArray genReadFrame;
+    CHECK(generic.encodeGenericReadSingle(3, 0, Iec103KodActualValue, 0x2A, 0, &genReadFrame)
+          == SessionOk);
+    CHECK(generic.hasOutstanding());
+    generic.cancelOutstanding();
+    Iec103Session subPeer(nameOf("IEC 60870-5-103"));
+    subPeer.setCommPort(serialPort());
+    subPeer.setLinkAddress(1);
+    subPeer.setCommonAddress(1);
+    CHECK(subPeer.feed(genReadFrame) == SessionOk);
+    CHECK(subPeer.takeFrame(&frame) && frame.error == SessionOk);
+    CHECK(frame.typeId == Iec103GenericCommand && frame.cot == Iec103CotGenericRead
+          && frame.fun == kIec103FunGeneric && frame.inf == Iec103InfReadGroupValues
+          && frame.sinOrRii == 0x2A && frame.genericQueries.size() == 1
+          && frame.genericQueries.at(0).group == 3 && frame.genericQueries.at(0).entry == 0);
+
+    QVector<Iec103GenericItem> genItems;
+    genItems.append(Iec103GenericItem::makeFloat32(3, 1, 50.25f));
+    genItems.append(Iec103GenericItem::makeInt16(3, 2, -125));
+    genItems.append(Iec103GenericItem::makeDpi(4, 1, 2));
+    QByteArray genDataFrame;
+    CHECK(subPeer.encodeGenericData(Iec103InfReadGroupValues, Iec103CotGenericRead, 0x2A, genItems,
+                                    &genDataFrame)
+          == SessionOk);
+    CHECK(generic.feed(genDataFrame) == SessionOk);
+    CHECK(generic.takeFrame(&frame) && frame.error == SessionOk);
+    CHECK(frame.typeId == Iec103GenericData && frame.cot == Iec103CotGenericRead
+          && frame.sinOrRii == 0x2A && frame.genericItems.size() == 3);
+    CHECK(frame.genericItems.at(0).hasNumeric
+          && std::fabs(frame.genericItems.at(0).numericValue - 50.25) < 1e-4);
+    CHECK(frame.genericItems.at(1).hasNumeric
+          && frame.genericItems.at(1).numericValue == -125.0);
+    CHECK(frame.genericItems.at(2).hasDigital && frame.genericItems.at(2).dpi == 2);
 
     QByteArray poll1;
     CHECK(session.encodeResetLink(0, &poll1) == SessionOk);
@@ -417,11 +457,28 @@ void testModbusAndCanFixes()
     CHECK(rtu->sendRequest(readOne(0, 520), 0, &frame) == SessionOk);
     rtu->feed(hex("01 03 C8 01 03 02 00 0A 38 43"));
     CHECK(takeValue(rtu, 520) == 10);
-    // RTU cancelOutstanding 停止后续重发。
+    // RTU cancelOutstanding 停止后续重发，且在旧应答窗口内仅拦同从站同形状读、放行异从站读。
     CHECK(rtu->sendRequest(readOne(1, 521), 100, &frame) == SessionOk);
     rtu->cancelOutstanding();
     CHECK(!rtu->hasOutstanding());
-    CHECK(rtu->onTick(500).sendFrames.isEmpty());
+    CHECK(rtu->sendRequest(readOne(2, 522), 110, &frame) == SessionBusy);
+    ModbusRequest otherSlave;
+    CHECK(ModbusRtuSession::bindRead(ModbusRtuSession::analogPoint(2, 523),
+                                     ModbusReadHoldingRegisters, 2, 1, &otherSlave)
+          == SessionOk);
+    CHECK(rtu->sendRequest(otherSlave, 110, &frame) == SessionOk);
+    rtu->cancelOutstanding();
+    CHECK(rtu->onTick(1000).sendFrames.isEmpty());
+    CHECK(rtu->sendRequest(readOne(2, 522), 1000, &frame) == SessionOk);
+    rtu->cancelOutstanding();
+    // RTU 广播地址 0 严禁读请求（FC01..04），仅支持写广播；TCP Unit ID 0 与事务号 0 均合法。
+    ModbusRequest rtuBroadcastRead;
+    CHECK(ModbusRtuSession::bindRead(ModbusRtuSession::analogPoint(0, 524),
+                                     ModbusReadHoldingRegisters, 0, 1, &rtuBroadcastRead)
+          == SessionOk);
+    CHECK(rtu->sendRequest(rtuBroadcastRead, 1100, &frame) == SessionRejected);
+    QByteArray tcpTx0;
+    CHECK(ModbusTcpSession::encodeRequest(req0, 0, &tcpTx0) == SessionOk);
     delete rtu;
 
     // CAN cancelOutstanding 停止后续重发。

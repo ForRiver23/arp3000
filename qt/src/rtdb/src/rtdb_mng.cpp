@@ -1442,7 +1442,8 @@ bool readSlotLocked(Slot *table, std::uint32_t slotCount, std::int64_t id, std::
 // 只改断面，不进队列（updateYcImage、成批回写与 setManualYc 共用）。调用方须已持有锁。
 // manualOverride >= 0 时一并设置人工状态；< 0 时保留已有状态（新槽清 0）。
 // 建新槽时先写全主键与值，最后置占用，避免中途崩溃留下主键为 0 的幻影槽。
-WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value, int manualOverride = -1)
+WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value, int manualOverride = -1,
+                         bool clearOverflow = false)
 {
     bool found = false;
     AnalogSlot *slot = probe(analogSlots(header),
@@ -1456,6 +1457,7 @@ WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value, int manual
     if (!found) {
         slot->manual.storeRelaxed(
             manualOverride >= 0 ? static_cast<quint32>(manualOverride) : 0u);
+        slot->overflowPending.storeRelaxed(0u);
         slot->YCSIGNALID = value.YCSIGNALID;
         slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
         slot->STATUS.storeRelaxed(value.STATUS);
@@ -1469,6 +1471,14 @@ WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value, int manual
     SlotWrite<AnalogSlot> write(slot);
     if (manualOverride >= 0) {
         slot->manual.storeRelaxed(static_cast<quint32>(manualOverride));
+        slot->overflowPending.storeRelaxed(0u);
+    } else if (!clearOverflow && slot->overflowPending.loadRelaxed() != 0u
+               && value.CURRENTTIMETAG <= slot->CURRENTTIMETAG.loadRelaxed()) {
+        // 队列溢出兜底新值尚待 reconcileOverflowImages 对账：阻止旧队列样本反向覆盖断面值与品质。
+        slot->BREAKLIMIT.storeRelaxed(value.BREAKLIMIT);
+        return kOk;
+    } else {
+        slot->overflowPending.storeRelaxed(0u);
     }
     slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
     slot->STATUS.storeRelaxed(value.STATUS);
@@ -1477,7 +1487,8 @@ WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value, int manual
     return kOk;
 }
 
-WriteStatus storeYxImage(ShmHeader *header, const DigitalValue &value, int manualOverride = -1)
+WriteStatus storeYxImage(ShmHeader *header, const DigitalValue &value, int manualOverride = -1,
+                         bool clearOverflow = false)
 {
     bool found = false;
     DigitalSlot *slot = probe(digitalSlots(header),
@@ -1491,6 +1502,7 @@ WriteStatus storeYxImage(ShmHeader *header, const DigitalValue &value, int manua
     if (!found) {
         slot->manual.storeRelaxed(
             manualOverride >= 0 ? static_cast<quint32>(manualOverride) : 0u);
+        slot->overflowPending.storeRelaxed(0u);
         slot->YXSIGNALID = value.YXSIGNALID;
         slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
         slot->STATUS.storeRelaxed(value.STATUS);
@@ -1502,6 +1514,14 @@ WriteStatus storeYxImage(ShmHeader *header, const DigitalValue &value, int manua
     SlotWrite<DigitalSlot> write(slot);
     if (manualOverride >= 0) {
         slot->manual.storeRelaxed(static_cast<quint32>(manualOverride));
+        slot->overflowPending.storeRelaxed(0u);
+    } else if (!clearOverflow && slot->overflowPending.loadRelaxed() != 0u
+               && value.CURRENTTIMETAG <= slot->CURRENTTIMETAG.loadRelaxed()) {
+        // 队列溢出兜底新值尚待 reconcileOverflowImages 对账：阻止旧队列样本反向覆盖断面值与品质。
+        slot->unacked.storeRelaxed(value.unacked);
+        return kOk;
+    } else {
+        slot->overflowPending.storeRelaxed(0u);
     }
     slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
     slot->STATUS.storeRelaxed(value.STATUS);
@@ -1566,6 +1586,7 @@ WriteStatus storeYc(unsigned char *block, const AnalogValue &value)
     const std::int64_t fieldMonoMs = systemMonotonicMs();
     if (!found) {
         slot->manual.storeRelaxed(0u);
+        slot->overflowPending.storeRelaxed(0u);
         slot->YCSIGNALID = value.YCSIGNALID;
         slot->REALVALUE.storeRelaxed(rawBits);
         slot->STATUS.storeRelaxed(value.STATUS);
@@ -1576,6 +1597,7 @@ WriteStatus storeYc(unsigned char *block, const AnalogValue &value)
         publishSlot(slot, &header->analogCount);
     } else {
         SlotWrite<AnalogSlot> write(slot);
+        slot->overflowPending.storeRelaxed(0u);
         slot->rawFieldValue.storeRelaxed(rawBits);
         slot->rawFieldMonoMs.storeRelaxed(fieldMonoMs);
         if (slot->manual.loadRelaxed() == ManualStateNone) {
@@ -1608,17 +1630,21 @@ WriteStatus storeYx(unsigned char *block, const DigitalValue &value)
     }
     if (!found) {
         slot->manual.storeRelaxed(0u);
+        slot->overflowPending.storeRelaxed(0u);
         slot->YXSIGNALID = value.YXSIGNALID;
         slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
         slot->unacked.storeRelaxed(0);
         publishSlot(slot, &header->digitalCount);
-    } else if (slot->manual.loadRelaxed() == ManualStateNone) {
+    } else {
         SlotWrite<DigitalSlot> write(slot);
-        slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
-        slot->STATUS.storeRelaxed(value.STATUS);
-        slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        slot->overflowPending.storeRelaxed(0u);
+        if (slot->manual.loadRelaxed() == ManualStateNone) {
+            slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
+            slot->STATUS.storeRelaxed(value.STATUS);
+            slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
+        }
     }
     DigitalValue queued = value;
     queued.unacked = 0;
@@ -1643,6 +1669,7 @@ WriteStatus storeYcImageFromField(ShmHeader *header, const AnalogValue &value,
     const std::int64_t fieldMonoMs = systemMonotonicMs();
     if (!found) {
         slot->manual.storeRelaxed(0u);
+        slot->overflowPending.storeRelaxed(1u);
         slot->YCSIGNALID = value.YCSIGNALID;
         slot->REALVALUE.storeRelaxed(rawBits);
         slot->STATUS.storeRelaxed(value.STATUS);
@@ -1656,6 +1683,7 @@ WriteStatus storeYcImageFromField(ShmHeader *header, const AnalogValue &value,
         slot->rawFieldValue.storeRelaxed(rawBits);
         slot->rawFieldMonoMs.storeRelaxed(fieldMonoMs);
         if (slot->manual.loadRelaxed() == ManualStateNone) {
+            slot->overflowPending.storeRelaxed(1u);
             slot->REALVALUE.storeRelaxed(rawBits);
             slot->STATUS.storeRelaxed(value.STATUS);
             slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
@@ -1681,6 +1709,7 @@ WriteStatus storeYxImageFromField(ShmHeader *header, const DigitalValue &value,
     }
     if (!found) {
         slot->manual.storeRelaxed(0u);
+        slot->overflowPending.storeRelaxed(1u);
         slot->YXSIGNALID = value.YXSIGNALID;
         slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
         slot->STATUS.storeRelaxed(value.STATUS);
@@ -1689,6 +1718,7 @@ WriteStatus storeYxImageFromField(ShmHeader *header, const DigitalValue &value,
         publishSlot(slot, &header->digitalCount);
     } else if (slot->manual.loadRelaxed() == ManualStateNone) {
         SlotWrite<DigitalSlot> write(slot);
+        slot->overflowPending.storeRelaxed(1u);
         slot->REALVALUE.storeRelaxed(doubleToBits(value.REALVALUE));
         slot->STATUS.storeRelaxed(value.STATUS);
         slot->CURRENTTIMETAG.storeRelaxed(value.CURRENTTIMETAG);
@@ -3025,22 +3055,24 @@ void RtdbMng::recordQueueOverflow()
     shmHeader(m_impl->block)->overflowGen.fetchAndAddRelease(1u);
 }
 
-int RtdbMng::updateYcImages(const std::vector<AnalogValue> &values, WriteStatus *status)
+int RtdbMng::updateYcImages(const std::vector<AnalogValue> &values, WriteStatus *status,
+                            bool clearOverflow)
 {
     return m_impl->writeChunked(
         values, false,
-        [](unsigned char *block, const AnalogValue &value) {
-            return storeYcImage(shmHeader(block), value);
+        [clearOverflow](unsigned char *block, const AnalogValue &value) {
+            return storeYcImage(shmHeader(block), value, -1, clearOverflow);
         },
         status);
 }
 
-int RtdbMng::updateYxImages(const std::vector<DigitalValue> &values, WriteStatus *status)
+int RtdbMng::updateYxImages(const std::vector<DigitalValue> &values, WriteStatus *status,
+                            bool clearOverflow)
 {
     return m_impl->writeChunked(
         values, false,
-        [](unsigned char *block, const DigitalValue &value) {
-            return storeYxImage(shmHeader(block), value);
+        [clearOverflow](unsigned char *block, const DigitalValue &value) {
+            return storeYxImage(shmHeader(block), value, -1, clearOverflow);
         },
         status);
 }

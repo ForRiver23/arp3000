@@ -38,7 +38,14 @@ ModbusRtuSession::ModbusRtuSession(const ProtocolName& name)
     , m_pending()
     , m_drain(false)
     , m_drainUntilMs(0)
+    , m_lastNowMs(0)
+    , m_staleSlave(0)
+    , m_staleFunction(0)
+    , m_staleReadBytes(-1)
+    , m_staleUntilMs(0)
+    , m_sideStaleUntilMs{0, 0}
     , m_rx()
+    , m_rxB()
     , m_messages()
     , m_messageHead(0)
 {
@@ -119,15 +126,29 @@ void ModbusRtuSession::stamp(ModbusMessage* message) const
 // 本请求有了应答（正确的、异常应答或格式不对的）：结束等待，链路算通。
 // 重发过的请求，重发那一次的应答可能还在路上，最晚在最后一次发出后一个应答超时内到：等到那时再发下一个请求。
 // 以前从下一次 onTick 起再等一整个应答超时（缺省 15 秒），恢复太慢（用户 2026-11-23「修modebus」）。
-void ModbusRtuSession::finishPending()
+void ModbusRtuSession::finishPending(int netSide)
 {
+    const bool wasRead = m_pending.function <= ModbusReadInputRegisters;
     m_pending.active = false;
     if (sendAttempts() > 1) {
         m_drain = true;
         m_drainUntilMs = lastSendMs() + timeoutConfig().ackTimeoutMs;
+    } else if (wasRead && timeoutConfig().ackTimeoutMs > 0
+               && dualNet().enabled() && dualNet().mode() == DualRunParallel
+               && (netSide == NetSideA || netSide == NetSideB)) {
+        const int other = DualNetPath::other(netSide);
+        if (dualNet().sideUp(other)) {
+            const int otherIdx = (other == NetSideB) ? 1 : 0;
+            m_sideStaleUntilMs[otherIdx] = lastSendMs() + timeoutConfig().ackTimeoutMs;
+        }
     }
     clearRetransmit();
     setLinkState(LinkStateUp);
+}
+
+QByteArray* ModbusRtuSession::rxBufferForSide(int netSide)
+{
+    return netSide == NetSideB ? &m_rxB : &m_rx;
 }
 
 bool ModbusRtuSession::hasOutstanding() const
@@ -159,7 +180,27 @@ SessionError ModbusRtuSession::sendRequest(const ModbusRequest& request, qint64 
         setLastError(SessionNotConfigured);
         return SessionNotConfigured;
     }
+    m_lastNowMs = nowMs;
+    if (m_drain && nowMs >= m_drainUntilMs) {
+        m_drain = false;
+    }
+    if (m_staleReadBytes >= 0 && nowMs >= m_staleUntilMs) {
+        m_staleReadBytes = -1;
+    }
+    for (int s = 0; s < 2; ++s) {
+        if (m_sideStaleUntilMs[s] > 0 && nowMs >= m_sideStaleUntilMs[s]) {
+            m_sideStaleUntilMs[s] = 0;
+        }
+    }
     if (hasOutstanding()) {
+        setLastError(SessionBusy);
+        return SessionBusy;
+    }
+    if (m_staleReadBytes >= 0 && nowMs < m_staleUntilMs
+        && request.slaveAddress == m_staleSlave
+        && static_cast<int>(request.function) == m_staleFunction
+        && request.function <= ModbusReadInputRegisters
+        && expectedReadByteCount(request.function, request.quantity) == m_staleReadBytes) {
         setLastError(SessionBusy);
         return SessionBusy;
     }
@@ -172,6 +213,7 @@ SessionError ModbusRtuSession::sendRequest(const ModbusRequest& request, qint64 
     *out = frame;
     // 上一个请求留下的半截字节不能拼到这次的应答前面。
     m_rx.clear();
+    m_rxB.clear();
     if (request.slaveAddress != 0) {
         armRetransmit(frame, nowMs);
         m_pending.active = true;
@@ -201,14 +243,24 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes, int netSide)
         setLastError(SessionUnexpected);
         return SessionUnexpected;
     }
+    QByteArray* rxBuf = rxBufferForSide(netSide);
     if (!m_pending.active) {
         // 没有在等应答时收到的字节（迟到的旧应答、线路噪声）都不用。
-        m_rx.clear();
+        rxBuf->clear();
         return SessionOk;
     }
-    m_rx.append(bytes);
-    const quint8* data = reinterpret_cast<const quint8*>(m_rx.constData());
-    const int size = m_rx.size();
+    if ((netSide == NetSideA || netSide == NetSideB)
+        && m_pending.function <= ModbusReadInputRegisters) {
+        const int sideIdx = (netSide == NetSideB) ? 1 : 0;
+        if (m_sideStaleUntilMs[sideIdx] > 0 && m_lastNowMs < m_sideStaleUntilMs[sideIdx]) {
+            // 双主并行下另一侧已先完成上一笔请求，本侧旧应答窗口未过前丢弃模糊读字节防串点。
+            rxBuf->clear();
+            return SessionOk;
+        }
+    }
+    rxBuf->append(bytes);
+    const quint8* data = reinterpret_cast<const quint8*>(rxBuf->constData());
+    const int size = rxBuf->size();
     int pos = 0;
     SessionError status = SessionNeedMore;
     while (size - pos >= 2) {
@@ -263,7 +315,7 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes, int netSide)
                     }
                     if (kNeed >= 5 && kNeed <= 256 && size - k >= kNeed) {
                         ModbusMessage probe;
-                        if (decodeFrame(m_rx.mid(k, kNeed), true, m_pending.quantity, &probe)
+                        if (decodeFrame(rxBuf->mid(k, kNeed), true, m_pending.quantity, &probe)
                             != SessionBadChecksum) {
                             foundLater = true;
                             break;
@@ -279,7 +331,7 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes, int netSide)
         }
         ModbusMessage message;
         const SessionError error
-            = decodeFrame(m_rx.mid(pos, need), true, m_pending.quantity, &message);
+            = decodeFrame(rxBuf->mid(pos, need), true, m_pending.quantity, &message);
         if (error == SessionBadChecksum) {
             // 地址字节碰巧出现在噪声里：校验不对就从下一个字节接着找。
             ++pos;
@@ -298,13 +350,13 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes, int netSide)
         // 不重发、不拖到判链路超时（用户 2026-11-23「修modebus」）。
         stamp(&message);
         m_messages.append(message);
-        finishPending();
+        finishPending(netSide);
         status = SessionOk;
         break;
     }
-    consumeFront(&m_rx, pos);
-    if (m_rx.size() > kMaxRtuRxBytes) {
-        m_rx.remove(0, m_rx.size() - 256);
+    consumeFront(rxBuf, pos);
+    if (rxBuf->size() > kMaxRtuRxBytes) {
+        rxBuf->remove(0, rxBuf->size() - 256);
     }
     setLastError(status);
     return status;
@@ -317,8 +369,17 @@ bool ModbusRtuSession::takeMessage(ModbusMessage* out)
 
 SessionTick ModbusRtuSession::onTick(qint64 nowMs)
 {
+    m_lastNowMs = nowMs;
     if (m_drain && nowMs >= m_drainUntilMs) {
         m_drain = false;
+    }
+    if (m_staleReadBytes >= 0 && nowMs >= m_staleUntilMs) {
+        m_staleReadBytes = -1;
+    }
+    for (int s = 0; s < 2; ++s) {
+        if (m_sideStaleUntilMs[s] > 0 && nowMs >= m_sideStaleUntilMs[s]) {
+            m_sideStaleUntilMs[s] = 0;
+        }
     }
     SessionTick tick = tickRetransmit(nowMs);
     if (tick.error == SessionRetryExceeded) {
@@ -329,10 +390,18 @@ SessionTick ModbusRtuSession::onTick(qint64 nowMs)
 
 void ModbusRtuSession::cancelOutstanding()
 {
+    if (m_pending.active && Session::hasOutstanding() && timeoutConfig().ackTimeoutMs > 0
+        && m_pending.function <= ModbusReadInputRegisters) {
+        m_staleSlave = m_pending.slave;
+        m_staleFunction = m_pending.function;
+        m_staleReadBytes = expectedReadByteCount(m_pending.function, m_pending.quantity);
+        m_staleUntilMs = lastSendMs() + timeoutConfig().ackTimeoutMs;
+    }
     m_pending.active = false;
     m_drain = false;
     m_drainUntilMs = 0;
     m_rx.clear();
+    m_rxB.clear();
     clearRetransmit();
 }
 

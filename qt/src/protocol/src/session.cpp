@@ -66,8 +66,8 @@ const TimeoutConfig& Session::timeoutConfig() const
 void Session::setTimeoutConfig(const TimeoutConfig& config)
 {
     m_timeout = config;
-    if (m_timeout.ackTimeoutMs < 0) {
-        m_timeout.ackTimeoutMs = 0;
+    if (m_timeout.ackTimeoutMs <= 0) {
+        m_timeout.ackTimeoutMs = 100;
     }
     if (m_timeout.retryLimit < 0) {
         m_timeout.retryLimit = 0;

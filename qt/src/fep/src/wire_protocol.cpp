@@ -9,6 +9,7 @@
 #include <QtCore/QtEndian>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace arp {
@@ -34,7 +35,29 @@ qint64 readJsonI64(const QJsonObject& obj, const char* k, qint64 def = 0)
         return ok ? n : def;
     }
     if (v.isDouble()) {
-        return static_cast<qint64>(v.toDouble());
+        const double d = v.toDouble();
+        if (!std::isfinite(d) || d < -9223372036854774784.0 || d > 9223372036854774784.0) {
+            return def;
+        }
+        return static_cast<qint64>(d);
+    }
+    return def;
+}
+
+quint64 readJsonU64(const QJsonObject& obj, const char* k, quint64 def = 0)
+{
+    const QJsonValue v = obj.value(keyOf(k));
+    if (v.isString()) {
+        bool ok = false;
+        const quint64 n = v.toString().toULongLong(&ok);
+        return ok ? n : def;
+    }
+    if (v.isDouble()) {
+        const double d = v.toDouble();
+        if (!std::isfinite(d) || d < 0.0 || d > 18446744073709549568.0) {
+            return def;
+        }
+        return static_cast<quint64>(d);
     }
     return def;
 }
@@ -106,8 +129,10 @@ bool extractFrames(QByteArray* rxBuffer, const QByteArray& authSecret,
         return false;
     }
     const bool requireMac = !authSecret.isEmpty();
-    while (rxBuffer->size() >= kWireHeaderBytes) {
-        const char* p = rxBuffer->constData();
+    const int bufSize = rxBuffer->size();
+    int offset = 0;
+    while (bufSize - offset >= kWireHeaderBytes) {
+        const char* p = rxBuffer->constData() + offset;
         if (std::memcmp(p, kWireMagic, 4) != 0) {
             if (error != nullptr) {
                 *error = QStringLiteral("前置桥接帧魔数无效");
@@ -136,7 +161,7 @@ bool extractFrames(QByteArray* rxBuffer, const QByteArray& authSecret,
         }
         const int totalLen = kWireHeaderBytes + static_cast<int>(payloadLen)
                              + (version == 2 ? kHmacBytes : 0);
-        if (rxBuffer->size() < totalLen) {
+        if (bufSize - offset < totalLen) {
             break;
         }
         if (version == 2 && !authSecret.isEmpty()) {
@@ -158,7 +183,12 @@ bool extractFrames(QByteArray* rxBuffer, const QByteArray& authSecret,
         frame.nodeAliaId = qFromBigEndian<qint64>(reinterpret_cast<const uchar*>(p + 16));
         frame.payload = QByteArray(p + kWireHeaderBytes, static_cast<int>(payloadLen));
         outFrames->append(frame);
-        rxBuffer->remove(0, totalLen);
+        offset += totalLen;
+    }
+    if (offset >= bufSize) {
+        rxBuffer->clear();
+    } else if (offset > 0) {
+        rxBuffer->remove(0, offset);
     }
     return true;
 }
@@ -180,6 +210,21 @@ QByteArray encodeHello(const HelloInfo& info)
     o.insert(keyOf("ownedAnalogCount"), info.ownedAnalogCount);
     o.insert(keyOf("ownedDigitalCount"), info.ownedDigitalCount);
     o.insert(keyOf("ownedPowerCount"), info.ownedPowerCount);
+    QJsonArray aIds;
+    for (std::size_t i = 0; i < info.ownedAnalogIds.size(); ++i) {
+        aIds.append(QString::number(info.ownedAnalogIds[i]));
+    }
+    o.insert(keyOf("ownedAnalogIds"), aIds);
+    QJsonArray dIds;
+    for (std::size_t i = 0; i < info.ownedDigitalIds.size(); ++i) {
+        dIds.append(QString::number(info.ownedDigitalIds[i]));
+    }
+    o.insert(keyOf("ownedDigitalIds"), dIds);
+    QJsonArray pIds;
+    for (std::size_t i = 0; i < info.ownedPowerIds.size(); ++i) {
+        pIds.append(QString::number(info.ownedPowerIds[i]));
+    }
+    o.insert(keyOf("ownedPowerIds"), pIds);
     QJsonArray targets;
     for (std::size_t i = 0; i < info.ownedTargets.size(); ++i) {
         QJsonArray pair;
@@ -216,6 +261,30 @@ bool decodeHello(const QByteArray& payload, HelloInfo* out)
     h.ownedAnalogCount = o.value(keyOf("ownedAnalogCount")).toInt(0);
     h.ownedDigitalCount = o.value(keyOf("ownedDigitalCount")).toInt(0);
     h.ownedPowerCount = o.value(keyOf("ownedPowerCount")).toInt(0);
+    const QJsonArray aIds = o.value(keyOf("ownedAnalogIds")).toArray();
+    h.ownedAnalogIds.reserve(static_cast<std::size_t>(aIds.size()));
+    for (int i = 0; i < aIds.size(); ++i) {
+        const std::int64_t id = aIds.at(i).toString().toLongLong();
+        if (id > 0) {
+            h.ownedAnalogIds.push_back(id);
+        }
+    }
+    const QJsonArray dIds = o.value(keyOf("ownedDigitalIds")).toArray();
+    h.ownedDigitalIds.reserve(static_cast<std::size_t>(dIds.size()));
+    for (int i = 0; i < dIds.size(); ++i) {
+        const std::int64_t id = dIds.at(i).toString().toLongLong();
+        if (id > 0) {
+            h.ownedDigitalIds.push_back(id);
+        }
+    }
+    const QJsonArray pIds = o.value(keyOf("ownedPowerIds")).toArray();
+    h.ownedPowerIds.reserve(static_cast<std::size_t>(pIds.size()));
+    for (int i = 0; i < pIds.size(); ++i) {
+        const std::int64_t id = pIds.at(i).toString().toLongLong();
+        if (id > 0) {
+            h.ownedPowerIds.push_back(id);
+        }
+    }
     const QJsonArray targets = o.value(keyOf("ownedTargets")).toArray();
     h.ownedTargets.reserve(static_cast<std::size_t>(targets.size()));
     for (int i = 0; i < targets.size(); ++i) {
@@ -335,6 +404,10 @@ bool decodeTelemetryBatch(const QByteArray& payload, TelemetryBatch* out)
     ds >> nYc >> nYx >> nYm >> nSoe;
     if (ds.status() != QDataStream::Ok || nYc > 500000u || nYx > 500000u || nYm > 500000u
         || nSoe > 500000u) {
+        return false;
+    }
+    const quint64 totalItems = static_cast<quint64>(nYc) + nYx + nYm + nSoe;
+    if (payload.size() < 16 || static_cast<quint64>(payload.size() - 16) < totalItems * 32ULL) {
         return false;
     }
     TelemetryBatch b;
@@ -542,7 +615,8 @@ bool decodeAutoSetpoints(const QByteArray& payload, std::vector<rtdb::AutoSetpoi
     ds.setFloatingPointPrecision(QDataStream::DoublePrecision);
     quint32 count = 0;
     ds >> count;
-    if (ds.status() != QDataStream::Ok || count > 100000u) {
+    if (ds.status() != QDataStream::Ok || count > 100000u || payload.size() < 4
+        || static_cast<quint64>(payload.size() - 4) < static_cast<quint64>(count) * 52ULL) {
         return false;
     }
     std::vector<rtdb::AutoSetpointRequest> list;
@@ -599,7 +673,8 @@ bool decodeAutoSetpointAcks(const QByteArray& payload, std::vector<AutoSetpointA
     ds.setFloatingPointPrecision(QDataStream::DoublePrecision);
     quint32 count = 0;
     ds >> count;
-    if (ds.status() != QDataStream::Ok || count > 100000u) {
+    if (ds.status() != QDataStream::Ok || count > 100000u || payload.size() < 4
+        || static_cast<quint64>(payload.size() - 4) < static_cast<quint64>(count) * 52ULL) {
         return false;
     }
     std::vector<AutoSetpointAckItem> list;
@@ -666,7 +741,7 @@ bool decodeRollbackBundle(const QByteArray& payload, quint64* opIdOut)
     if (!doc.isObject()) {
         return false;
     }
-    *opIdOut = static_cast<quint64>(readJsonI64(doc.object(), "opId", 0));
+    *opIdOut = readJsonU64(doc.object(), "opId", 0);
     return true;
 }
 
@@ -693,7 +768,7 @@ bool decodeDeployAck(const QByteArray& payload, DeployAckInfo* out)
         return false;
     }
     const QJsonObject o = doc.object();
-    out->opId = static_cast<quint64>(readJsonI64(o, "opId", 0));
+    out->opId = readJsonU64(o, "opId", 0);
     out->ok = o.value(keyOf("ok")).toBool(false);
     out->error = o.value(keyOf("error")).toString();
     out->bundleId = o.value(keyOf("bundleId")).toString();

@@ -141,7 +141,11 @@ private:
                     writtenRawValues.insert(full, req.writeData.rawValue);
                     if (m_rejectNextOper && req.itemId.endsWith(QStringLiteral("$Oper"))) {
                         m_rejectNextOper = false;
-                        // 先发 LastApplError 拒绝确认
+                        quint64 reqCtlNum = 1;
+                        if (req.writeData.children.size() > 2) {
+                            req.writeData.children.at(2).asUint64(&reqCtlNum);
+                        }
+                        // 先发 LastApplError 拒绝确认（回显本次请求 ctlNum）
                         QVector<QByteArray> lae;
                         lae.append(encodeMmsVisibleString(full));
                         lae.append(encodeMmsInt(3));
@@ -149,7 +153,7 @@ private:
                         orig.append(encodeMmsInt(2));
                         orig.append(encodeMmsOctetString(QByteArray("arp3000")));
                         lae.append(encodeMmsStructure(orig));
-                        lae.append(encodeMmsUnsigned(1));
+                        lae.append(encodeMmsUnsigned(reqCtlNum));
                         lae.append(encodeMmsInt(10));
                         QVector<QByteArray> list;
                         list.append(encodeMmsStructure(lae));

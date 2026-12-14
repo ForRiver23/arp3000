@@ -43,6 +43,8 @@ struct Iec61850SessionConfig {
     int rcbSilentTimeoutMs;
     int rcbGiMaxRetries;
     bool queryAttrBeforeControl;
+    // 严格增强安全控制（ctlModel=3/4）：$Oper 收到 WriteResponse(ok) 后需等待 CommandTermination+ 才报成功。
+    bool awaitCommandTermination;
     OsiAddressParams osi;
     QVector<Iec61850RcbConfig> rcbs;
 
@@ -55,6 +57,7 @@ struct Iec61850SessionConfig {
         , rcbSilentTimeoutMs(120000)
         , rcbGiMaxRetries(4)
         , queryAttrBeforeControl(false)
+        , awaitCommandTermination(false)
     {
     }
 };
@@ -174,7 +177,8 @@ private:
         ReqControlWrite = 5,
         ReqSgcbReadNum = 6,
         ReqSgcbWriteAct = 7,
-        ReqSgcbVerifyAct = 8
+        ReqSgcbVerifyAct = 8,
+        ReqSboRead = 9
     };
 
     struct RcbRuntime {
@@ -247,6 +251,7 @@ private:
         OsiTpktFramer framer;
         QByteArray cotpReassembly;
         int maxTpduSize;
+        int maxOutstandingReqs;
         quint32 nextInvokeId;
         qint64 phaseStartedMs;
         qint64 lastKeepaliveMs;
@@ -262,6 +267,7 @@ private:
             : netSide(NetSideA)
             , phase(AssocDown)
             , maxTpduSize(1024)
+            , maxOutstandingReqs(10)
             , nextInvokeId(1)
             , phaseStartedMs(0)
             , lastKeepaliveMs(0)
@@ -294,6 +300,7 @@ private:
     // 留短窗口并核对对象前缀后承接。
     struct RecentControl {
         bool active;
+        bool awaitingTermination;
         qint64 ctrlSignalId;
         int controlStep;
         int netSide;
@@ -303,6 +310,7 @@ private:
 
         RecentControl()
             : active(false)
+            , awaitingTermination(false)
             , ctrlSignalId(0)
             , controlStep(0)
             , netSide(NetSideA)

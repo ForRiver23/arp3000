@@ -97,13 +97,27 @@ bool Iec104FrontDriver::counterInterrogation(quint8 qcc, int commonAddress)
 bool Iec104FrontDriver::command(int typeId, const protocol::Iec104Object& object, quint8 cot,
                                 int commonAddress)
 {
-    QByteArray frame;
+    if (iec104()->linkState() != protocol::LinkStateUp
+        || iec104()->direction() == protocol::Iec104ReceiveOnly || object.pointId > 0xFFFFFFu) {
+        reportSessionError(protocol::SessionRejected);
+        return false;
+    }
+    const quint16 ca =
+        commonAddress >= 0 ? static_cast<quint16>(commonAddress) : iec104()->commonAddress();
+    protocol::Iec104AsduBuilder builder(typeId, cot, ca, false, iec104()->timeSpec());
+    if (!builder.append(object)) {
+        reportSessionError(protocol::SessionRejected);
+        return false;
+    }
+    // 遥控/遥调走会话高优先级队列：多 CA 总召或数据帧占满 k(12) 窗口时插队等待确认后发出，不直接报忙失败。
     const protocol::SessionError error =
-        commonAddress >= 0
-            ? iec104()->encodeObjectAt(static_cast<quint16>(commonAddress), typeId, cot, object,
-                                       nowMs(), &frame)
-            : iec104()->encodeObject(typeId, cot, object, nowMs(), &frame);
-    return writeEncoded(error, frame);
+        iec104()->queueHighPriorityAsdu(builder.asdu(), nowMs());
+    if (error != protocol::SessionOk) {
+        reportSessionError(error);
+        return false;
+    }
+    flushQueued();
+    return true;
 }
 
 bool Iec104FrontDriver::clockSync(const QDateTime& time, int commonAddress)

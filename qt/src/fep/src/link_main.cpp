@@ -94,6 +94,7 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char* argv[])
     cli.addOption("fep-bundle", true, "初始配置包路径（.arpfep）。");
     cli.addOption("hub-a", true, "中心汇聚服务 A 网地址，格式 host:port（多台用逗号分隔）。");
     cli.addOption("hub-b", true, "中心汇聚服务 B 网地址，格式 host:port（多台用逗号分隔）。");
+    cli.addOption("status-name", true, "本机只读状态通道名，缺省 arp3000.<实例名>.fep_link。");
     cli.addOption("scan-ms", true, "本机实时库队列扫描周期（毫秒），缺省 50。");
     cli.addOption("reconcile-ms", true, "全量断面周期对账间隔（毫秒），缺省 5000。");
     cli.addOption("run-for-ms", true, "运行指定毫秒后退出，0 为常驻，缺省 0。");
@@ -138,6 +139,10 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char* argv[])
         if (!ep.hostA.isEmpty() || !ep.hostB.isEmpty()) {
             cfg.hubs.append(ep);
         }
+    }
+
+    if (cli.has("status-name")) {
+        cfg.statusSocketName = QString::fromStdString(cli.value("status-name"));
     }
 
     if (cli.has("scan-ms")) {

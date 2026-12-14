@@ -890,6 +890,12 @@ void testSetpointAndStep()
     command.OPERTYPE = oper_type::Close;
     command.CONTROLTYPE = control_type::SetpointFloat;
     CHECK(runtime.select(command).OPERATIONRESULT == zh("控制类型不一致"));
+    // 远方调度转发经工程量换算为 SetpointFloat 下发至物理设点 RTCONTROL 时必须放行。
+    ControlCommand dispSetpoint = command;
+    dispSetpoint.source = command_source::Dispatch;
+    dispSetpoint.OPERVALUE = 125.5;
+    CHECK(runtime.directExecute(dispSetpoint).ok);
+    CHECK(runtime.confirm(50, true).ok);
     command.CONTROLTYPE = control_type::SetpointScaled;
     // NEEDCHECKSTATE 只管开关，设点不要位置遥信。
     const HtOperationLog selected = runtime.select(command);

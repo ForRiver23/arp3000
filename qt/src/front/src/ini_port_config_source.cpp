@@ -169,9 +169,9 @@ const char* const kModbusTimeoutKeys[] = {
 };
 const char* const kIec61850Keys[] = {
     "ARCBNO",         "BRCBNO",          "ENTRYIDDIR",   "KEEPALIVEMS",  "REQUESTTIMEOUTMS",
-    "RCBSILENTMS",    "OSITSEL",         "OSISSEL",      "OSIPSEL",      "OSIAPTITLE",
-    "OSIAEQUAL",      "LOCALOSITSEL",    "LOCALOSISSEL", "LOCALOSIPSEL", "CALLINGAPTITLE",
-    "CALLINGAEQUAL"
+    "RCBSILENTMS",    "AWAITCMDTERM",    "OSITSEL",      "OSISSEL",      "OSIPSEL",
+    "OSIAPTITLE",     "OSIAEQUAL",       "LOCALOSITSEL", "LOCALOSISSEL", "LOCALOSIPSEL",
+    "CALLINGAPTITLE", "CALLINGAEQUAL"
 };
 const char* const kControlSchedulerKeys[] = {
     "CTRLBURST", "POLLGUARDMS", "MANUALHOLDMS", "CTRLQUEUE", "SETPOINTTYPE", "SETPOINTSBO"
@@ -494,7 +494,9 @@ void applyIec104Keys(const QHash<QString, QString>& keys, Iec104Options* options
 
 void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* config)
 {
-    if (!isModbusKind(config->kind)) {
+    const bool isPolledBus = isModbusKind(config->kind) || config->kind == PortKind::Iec103
+                             || config->kind == PortKind::Can;
+    if (!isPolledBus) {
         return;
     }
     bool ok = false;
@@ -505,6 +507,9 @@ void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* con
     const int retries = keys.value(QStringLiteral("RETRYCOUNT")).trimmed().toInt(&ok);
     if (ok && retries >= 0) {
         config->timeout.retryLimit = retries;
+    }
+    if (!isModbusKind(config->kind)) {
+        return;
     }
     const QString diFcText = firstPresentKey(keys, "MODBUSDIFC", "MODBUS_DI_FC");
     if (!diFcText.isEmpty()) {
@@ -818,6 +823,17 @@ void applyIec61850Keys(const QHash<QString, QString>& keys, Iec61850UnitConfig* 
     if (ok && callingAe >= 0) {
         config->osi.callingAeQualifier = callingAe;
     }
+    const QString awaitTermText = keys.value(QStringLiteral("AWAITCMDTERM")).trimmed().toUpper();
+    if (!awaitTermText.isEmpty()) {
+        const int v = awaitTermText.toInt(&ok);
+        if (ok) {
+            config->awaitCommandTermination = (v != 0);
+        } else {
+            config->awaitCommandTermination = (awaitTermText == QStringLiteral("TRUE")
+                                               || awaitTermText == QStringLiteral("YES")
+                                               || awaitTermText == QStringLiteral("ON"));
+        }
+    }
 }
 
 void applyForwardKeys(const QHash<QString, QString>& keys, PortConfig* config)
@@ -831,6 +847,18 @@ void applyForwardKeys(const QHash<QString, QString>& keys, PortConfig* config)
         const qint64 sb = keys.value(QStringLiteral("SBFLAG")).trimmed().toLongLong(&ok);
         if (ok) {
             config->forwardSubstituted = sb != 0;
+        }
+    }
+    const QString reqSboText =
+        firstPresentKey(keys, "REQUIRESWITCHSBO", "SWITCHSBO").toUpper();
+    if (!reqSboText.isEmpty()) {
+        const int v = reqSboText.toInt(&ok);
+        if (ok) {
+            config->forwardRequireSwitchSbo = (v != 0);
+        } else {
+            config->forwardRequireSwitchSbo = (reqSboText == QStringLiteral("TRUE")
+                                               || reqSboText == QStringLiteral("YES")
+                                               || reqSboText == QStringLiteral("ON"));
         }
     }
     if (keys.contains(QStringLiteral("COMMONADDRESS"))) {
@@ -976,18 +1004,31 @@ bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<Por
     const QStringList groups = settings.childGroups();
     for (int i = 0; i < ports->size(); ++i) {
         PortConfig& config = (*ports)[i];
-        const QString group = QString::fromLatin1(kSectionPrefix)
-                              + QString::number(static_cast<qlonglong>(config.port.PORTID));
-        if (!groups.contains(group)) {
-            continue;
+        QStringList candidateGroups;
+        if (config.port.PORTID < 0 && config.port.PORTLOGICID > 0) {
+            // 同物理口第 2..N 台 61850 装置合成负 PORTID：先继承所属物理口段，再叠加装置专属段。
+            candidateGroups.append(QString::fromLatin1(kSectionPrefix)
+                                   + QString::number(static_cast<qlonglong>(config.port.PORTLOGICID)));
         }
-        settings.beginGroup(group);
-        readIec104Options(settings, &config.iec104);
-        readModbusTimeout(settings, &config);
-        readControlSchedulerOptions(settings, &config);
-        readModbusIniRules(settings, &config, nullptr);
-        readIec61850Options(settings, &config.iec61850);
-        settings.endGroup();
+        candidateGroups.append(QString::fromLatin1(kSectionPrefix)
+                               + QString::number(static_cast<qlonglong>(config.port.PORTID)));
+        if (config.kind == PortKind::Iec61850 && config.iec61850.unitId > 0) {
+            candidateGroups.append(QStringLiteral("UNIT61850.")
+                                   + QString::number(static_cast<qlonglong>(config.iec61850.unitId)));
+        }
+        for (int g = 0; g < candidateGroups.size(); ++g) {
+            const QString& group = candidateGroups.at(g);
+            if (!groups.contains(group)) {
+                continue;
+            }
+            settings.beginGroup(group);
+            readIec104Options(settings, &config.iec104);
+            readModbusTimeout(settings, &config);
+            readControlSchedulerOptions(settings, &config);
+            readModbusIniRules(settings, &config, nullptr);
+            readIec61850Options(settings, &config.iec61850);
+            settings.endGroup();
+        }
     }
     for (int i = 0; i < forwards->size(); ++i) {
         PortConfig& config = (*forwards)[i];

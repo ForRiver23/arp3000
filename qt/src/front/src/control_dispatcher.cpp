@@ -79,6 +79,11 @@ bool ControlDispatcher::filterOwnedTargets() const
 
 void ControlDispatcher::rebuildControlIndex()
 {
+    QHash<ControlKey, AutoTargetEntry> previousAuto;
+    previousAuto.reserve(m_autoTargets.size());
+    for (int i = 0; i < m_autoTargets.size(); ++i) {
+        previousAuto.insert(m_autoTargets.at(i).key, m_autoTargets.at(i));
+    }
     m_controlChannels.clear();
     m_sortedTargets.clear();
     m_autoTargets.clear();
@@ -100,6 +105,12 @@ void ControlDispatcher::rebuildControlIndex()
                     entry.channel = channel;
                     entry.slotIndex = -1;
                     entry.lastOfferedReqSeq = 0;
+                    const QHash<ControlKey, AutoTargetEntry>::const_iterator prev =
+                        previousAuto.constFind(key);
+                    if (prev != previousAuto.constEnd() && prev.value().channel == channel) {
+                        entry.slotIndex = prev.value().slotIndex;
+                        entry.lastOfferedReqSeq = prev.value().lastOfferedReqSeq;
+                    }
                     m_autoTargets.append(entry);
                 }
             }

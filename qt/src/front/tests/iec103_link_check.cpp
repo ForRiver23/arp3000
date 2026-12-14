@@ -39,7 +39,11 @@ const qint64 kDigitalUnsure = 4302;
 const qint64 kDigitalEvent = 4303;
 const qint64 kAnalogBase = 5301;
 const qint64 kSclAnalog = 5310;
+const qint64 kGenericAnalog = 5311;
+const qint64 kGenericDigital = 4304;
 const qint64 kControlSignal = 7301;
+const qint64 kGenericSetpointSignal = 7302;
+const int kGenericGroup = 3;
 const int kControlInf = 20;
 const int kSclInf = 10;
 const int kMeasurandInf = 148;
@@ -179,6 +183,21 @@ private:
             m_class1.append(asdu);
             return fixed(arp::protocol::Iec103SecAck);
         }
+        if (frame.functionCode == arp::protocol::Iec103FcUserData
+            && frame.typeId == arp::protocol::Iec103GenericData) {
+            // 通用分类写（ASDU 10）：INF=249 预置回 COT=44，INF=250 执行回 COT=40 并同步刷新条目值。
+            const quint8 replyCot =
+                (frame.inf == arp::protocol::Iec103InfWriteWithConfirm)
+                    ? static_cast<quint8>(arp::protocol::Iec103CotGenericWriteCon)
+                    : static_cast<quint8>(arp::protocol::Iec103CotGenericWrite);
+            QByteArray replyFrame;
+            if (m_session.encodeGenericData(frame.inf, replyCot, frame.sinOrRii, frame.genericItems,
+                                            &replyFrame)
+                == arp::protocol::SessionOk) {
+                m_class1.append(replyFrame.mid(6, replyFrame.size() - 8));
+            }
+            return fixed(arp::protocol::Iec103SecAck);
+        }
         if (frame.functionCode == arp::protocol::Iec103FcClass1) {
             if (m_class1.isEmpty()) {
                 return fixed(arp::protocol::Iec103SecNoData);
@@ -250,10 +269,25 @@ arp::front::PortConfig portConfig()
     config.points.append(arp::front::pointBindingOf(arp::protocol::RoleAnalog,
                                                     arp::front::PortKind::Iec103, 0, 0, kFun,
                                                     kSclInf, kSclAnalog));
+    config.points.append(arp::front::pointBindingOf(arp::protocol::RoleAnalog,
+                                                    arp::front::PortKind::Iec103, 0, 0,
+                                                    kGenericGroup, 1, kGenericAnalog));
+    config.points.append(arp::front::pointBindingOf(arp::protocol::RoleDigital,
+                                                    arp::front::PortKind::Iec103, 0, 0,
+                                                    kGenericGroup, 2, kGenericDigital));
     arp::front::ControlBinding ctrl;
     ctrl.ctrlSignalId = kControlSignal;
     ctrl.pointId = arp::front::iec103PointKey(kFun, kControlInf);
     config.controls.append(ctrl);
+
+    arp::front::ControlBinding genSet;
+    genSet.ctrlSignalId = kGenericSetpointSignal;
+    genSet.targetKind = 1;  // ARPSET
+    genSet.pointId = arp::front::iec103PointKey(kGenericGroup, 1);
+    genSet.controlType = arp::scada::control_type::SetpointFloat;
+    genSet.setpointType = arp::scada::control_type::SetpointFloat;
+    genSet.setpointSbo = true;
+    config.controls.append(genSet);
     return config;
 }
 
@@ -359,8 +393,69 @@ bool checkCommandAndScl(StrictSecondary* peer, arp::front::Iec103PortChannel* ch
     if (!sclOk) {
         return fail(QStringLiteral("IEC 103 ASDU 4 短浮点 SCL 未正确写入遥测"));
     }
-    arp::front::writeStdout(
-        QStringLiteral("iec103 link: general command (COT 20/21) and ASDU 4 float SCL ok\n"));
+
+    // 通用分类服务（ASDU 10）：SBO 带确认预置（INF=249 -> COT=44）+ 执行写入（INF=250 -> COT=40），
+    // 并验证监视方向 ASDU 10 数据集同步刷新通用分类遥测与遥信。
+    int genResult = -1;
+    const QMetaObject::Connection genConn = QObject::connect(
+        channel, &arp::front::PortChannel::controlFinished,
+        [&genResult](qint64, int, int value) { genResult = value; });
+    const arp::front::ControlBinding* genBinding =
+        channel->findControl(1 /* ARPSET */, kGenericSetpointSignal);
+    if (genBinding == nullptr) {
+        QObject::disconnect(genConn);
+        return fail(QStringLiteral("找不到 IEC 103 通用分类遥设绑定"));
+    }
+    arp::rtdb::CommandValue genCmd = arp::rtdb::CommandValue();
+    genCmd.CTRLSIGNALID = kGenericSetpointSignal;
+    genCmd.targetKind = 1;
+    genCmd.CONTROLTYPE = arp::scada::control_type::SetpointFloat;
+    genCmd.OPERTYPE = arp::scada::oper_type::Close;
+    genCmd.SETTINGVALUE = 48.75;
+    genCmd.controlStep = arp::scada::control_phase::Selected;
+    if (!channel->handleCommand(*genBinding, genCmd)
+        || !pumpUntil([&genResult]() { return genResult >= 0; }, kWaitMs)
+        || genResult != arp::scada::control_result::Success) {
+        QObject::disconnect(genConn);
+        return fail(
+            QStringLiteral("IEC 103 ASDU 10 带确认写预置（INF=249）未成功，结果 %1").arg(genResult));
+    }
+    genResult = -1;
+    genCmd.controlStep = arp::scada::control_phase::Executing;
+    if (!channel->handleCommand(*genBinding, genCmd)
+        || !pumpUntil([&genResult]() { return genResult >= 0; }, kWaitMs)
+        || genResult != arp::scada::control_result::Success) {
+        QObject::disconnect(genConn);
+        return fail(
+            QStringLiteral("IEC 103 ASDU 10 带执行写（INF=250）未成功，结果 %1").arg(genResult));
+    }
+    QObject::disconnect(genConn);
+
+    arp::protocol::ProtocolName helperName;
+    arp::protocol::Iec103Session helper(helperName);
+    arp::protocol::CommPortLink helperPort = portConfig().port;
+    helper.setCommPort(helperPort);
+    helper.setLinkAddress(kAddress);
+    helper.setCommonAddress(kAddress);
+    QVector<arp::protocol::Iec103GenericItem> monItems;
+    monItems.append(arp::protocol::Iec103GenericItem::makeDpi(kGenericGroup, 2, 2));
+    QByteArray monFrame;
+    if (helper.encodeGenericData(arp::protocol::Iec103InfReadGroupValues,
+                                 arp::protocol::Iec103CotGenericRead, 1, monItems, &monFrame)
+        == arp::protocol::SessionOk) {
+        peer->queueEvent(monFrame.mid(6, monFrame.size() - 8));
+    }
+    const bool genDataOk = pumpUntil([]() {
+        arp::rtdb::AnalogValue ga = arp::rtdb::AnalogValue();
+        return arp::rtdb::RtdbMng::instance().readYc(kGenericAnalog, &ga)
+               && std::fabs(ga.REALVALUE - 48.75) < 1e-3 && ga.STATUS == 0
+               && digitalIs(kGenericDigital, 1.0, 0);
+    }, kWaitMs);
+    if (!genDataOk) {
+        return fail(QStringLiteral("IEC 103 ASDU 10 通用分类遥测/遥信未正确更新实时库"));
+    }
+    arp::front::writeStdout(QStringLiteral(
+        "iec103 link: general command (COT 20/21), ASDU 4 SCL, and ASDU 10 generic SBO/telemetry ok\n"));
     return true;
 }
 

@@ -1,6 +1,7 @@
 #ifndef ARP_FEP_VIEW_WINDOW_H
 #define ARP_FEP_VIEW_WINDOW_H
 
+#include "arp/fep/link_status.h"
 #include "arp/front/fep_bundle.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/realtime/point_catalog_data.h"
@@ -47,13 +48,17 @@ public:
     bool attachInstance(const QString& instanceName, QString* error);
     void setLiveSource(realtime::LiveDataSource* live);
     void setAuditLogDir(const QString& dir);
+    // 手动注入或覆盖中心双网桥接快照（自检使用；联机时由 LinkStatusWatcher 异步自动刷新）。
+    void setLinkStatusSnapshot(const LinkStatusSnapshot& snapshot);
 
     RealtimePage* realtimePage() const;
     proto_page::ProtoMonitorPage* protoPage() const;
     QTabWidget* tabs() const;
     QTableWidget* auditTable() const;
+    QTableWidget* linkTable() const;
     const front::FepBundle& bundle() const;
     int auditRowCount() const;
+    int linkRowCount() const;
 
 public slots:
     void reloadBundle();
@@ -61,10 +66,13 @@ public slots:
 
 private slots:
     void onPollTick();
+    void onLinkStatusUpdated(const arp::fep::LinkStatusSnapshot& snapshot);
+    void onLinkStatusUnavailable(const QString& reason);
 
 private:
     QWidget* buildStatusTab();
     void updateStatusLabels();
+    void updateLinkTable();
     void updateAuditTable();
 
     QString m_bundlePath;
@@ -73,6 +81,10 @@ private:
     front::FepBundle m_bundle;
     bool m_hasBundle;
     quint32 m_lastConfigGen;
+    LinkStatusSnapshot m_linkStatus;
+    bool m_hasLinkStatus;
+    QString m_linkUnavailableReason;
+    LinkStatusWatcher* m_linkWatcher;
 
     realtime::RtdbLiveDataSource m_rtdbLive;
     realtime::LiveDataSource* m_activeLive;
@@ -84,10 +96,12 @@ private:
     QLabel* m_nodeLabel;
     QLabel* m_bundleLabel;
     QLabel* m_rtdbLabel;
+    QLabel* m_linkSummaryLabel;
     QLabel* m_countsLabel;
     QLabel* m_auditDirLabel;
     QPushButton* m_refreshBtn;
     QPushButton* m_reloadBtn;
+    QTableWidget* m_linkTable;
     QTableWidget* m_auditTable;
     QLabel* m_statusSummary;
     QTimer* m_pollTimer;

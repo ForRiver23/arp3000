@@ -577,8 +577,10 @@ public:
     // 成批按顺序回写多条断面，每条的语义同 updateYcImage / updateYxImage。
     // 返回写成的条数；槽满写不进的那条跳过（*status 为 kNoSlot）。每 kBatchChunk 条放一次段锁，
     // 大批量不一直占着锁。加锁超时时停下，返回已写成的条数，*status 为 kSystemError；未打开为 kNotOpen。
-    int updateYcImages(const std::vector<AnalogValue> &values, WriteStatus *status = nullptr);
-    int updateYxImages(const std::vector<DigitalValue> &values, WriteStatus *status = nullptr);
+    int updateYcImages(const std::vector<AnalogValue> &values, WriteStatus *status = nullptr,
+                       bool clearOverflow = false);
+    int updateYxImages(const std::vector<DigitalValue> &values, WriteStatus *status = nullptr,
+                       bool clearOverflow = false);
     // 遥脉断面成批写，每条语义同 writePower（只写断面，不进队列）。双机同步的备机用。
     int writePowers(const std::vector<PowerValue> &values, WriteStatus *status = nullptr);
     // 前置成批写现场数据，每条的语义与背压同 writeYc / writeYx / writeYm / writeSoe：

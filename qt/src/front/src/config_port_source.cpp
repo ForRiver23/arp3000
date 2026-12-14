@@ -672,7 +672,7 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
             if (u > 0) {
                 const qint64 synthId = syntheticIec61850PortId(unit.UNITID);
                 cfg.port.PORTID = synthId;
-                cfg.port.PORTLOGICID = synthId;
+                cfg.port.PORTLOGICID = base.port.PORTID;
             }
             if (!unitItem.isNull(QStringLiteral("POWERON")) && unit.POWERON == 0) {
                 cfg.port.IFOPENED = 0;

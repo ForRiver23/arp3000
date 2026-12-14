@@ -94,7 +94,324 @@ SessionError unpackMeasurandList(const QByteArray& asdu, quint8 vsq, QVector<Iec
     return SessionOk;
 }
 
+double readDoubleLe(const quint8* data)
+{
+    quint64 bits = 0;
+    for (int i = 0; i < 8; ++i) {
+        bits |= (static_cast<quint64>(data[i]) << (8 * i));
+    }
+    double value = 0.0;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+bool buildGenericDataAsdu(quint8 commonAddress, int inf, quint8 cot, quint8 rii,
+                          const QVector<Iec103GenericItem>& items, bool countBit, bool contBit,
+                          QByteArray* asduOut)
+{
+    if (asduOut == 0 || !fitsOctet(inf) || items.size() > 63) {
+        return false;
+    }
+    QByteArray asdu;
+    appendByte(&asdu, static_cast<quint8>(Iec103GenericData));
+    appendByte(&asdu, 0x81);
+    appendByte(&asdu, cot);
+    appendByte(&asdu, commonAddress);
+    appendByte(&asdu, static_cast<quint8>(kIec103FunGeneric));
+    appendByte(&asdu, static_cast<quint8>(inf));
+    appendByte(&asdu, rii);
+    quint8 ngd = static_cast<quint8>(items.size() & 0x3F);
+    if (countBit) {
+        ngd = static_cast<quint8>(ngd | 0x40);
+    }
+    if (contBit) {
+        ngd = static_cast<quint8>(ngd | 0x80);
+    }
+    appendByte(&asdu, ngd);
+    for (int i = 0; i < items.size(); ++i) {
+        const Iec103GenericItem& it = items.at(i);
+        if (it.number > 127) {
+            return false;
+        }
+        const int expectedBytes = (it.dataType == Iec103GddNoData)
+                                      ? 0
+                                      : (static_cast<int>(it.dataSize) * static_cast<int>(it.number));
+        if (it.rawData.size() != expectedBytes) {
+            return false;
+        }
+        appendByte(&asdu, it.group);
+        appendByte(&asdu, it.entry);
+        appendByte(&asdu, it.kod);
+        appendByte(&asdu, it.dataType);
+        appendByte(&asdu, it.dataType == Iec103GddNoData ? 0 : it.dataSize);
+        const quint8 numByte =
+            static_cast<quint8>((it.number & 0x7F) | (it.moreFollows ? 0x80 : 0));
+        appendByte(&asdu, numByte);
+        if (expectedBytes > 0) {
+            asdu.append(it.rawData);
+        }
+    }
+    if (asdu.size() > 253) {
+        return false;
+    }
+    *asduOut = asdu;
+    return true;
+}
+
+void decodeGenericItemValue(Iec103GenericItem* item)
+{
+    if (item == 0 || item->dataType == Iec103GddNoData || item->number == 0
+        || item->dataSize == 0 || item->rawData.size() < static_cast<int>(item->dataSize)) {
+        return;
+    }
+    const quint8* p = reinterpret_cast<const quint8*>(item->rawData.constData());
+    const int sz = static_cast<int>(item->dataSize);
+    switch (item->dataType) {
+    case Iec103GddAscii:
+        item->hasText = true;
+        item->textValue = QString::fromLatin1(item->rawData.constData(), item->rawData.size()).trimmed();
+        break;
+    case Iec103GddBitString:
+        if (sz >= 1) {
+            item->hasNumeric = true;
+            quint64 v = 0;
+            for (int i = 0; i < sz && i < 8; ++i) {
+                v |= (static_cast<quint64>(p[i]) << (8 * i));
+            }
+            item->numericValue = static_cast<double>(v);
+        }
+        break;
+    case Iec103GddUint:
+    case Iec103GddReplyCode:
+        if (sz >= 1 && sz <= 8) {
+            quint64 v = 0;
+            for (int i = 0; i < sz; ++i) {
+                v |= (static_cast<quint64>(p[i]) << (8 * i));
+            }
+            item->hasNumeric = true;
+            item->numericValue = static_cast<double>(v);
+        }
+        break;
+    case Iec103GddInt:
+        if (sz >= 1 && sz <= 8) {
+            quint64 u = 0;
+            for (int i = 0; i < sz; ++i) {
+                u |= (static_cast<quint64>(p[i]) << (8 * i));
+            }
+            qint64 v = 0;
+            if (sz < 8 && (p[sz - 1] & 0x80) != 0) {
+                u |= (~0ULL << (8 * sz));
+            }
+            std::memcpy(&v, &u, sizeof(v));
+            item->hasNumeric = true;
+            item->numericValue = static_cast<double>(v);
+        }
+        break;
+    case Iec103GddUFixed:
+        if (sz == 2) {
+            const quint16 raw = readU16le(p);
+            item->hasNumeric = true;
+            item->numericValue = static_cast<double>(raw) / 32768.0;
+        }
+        break;
+    case Iec103GddFixed:
+        if (sz == 2) {
+            const qint16 raw = static_cast<qint16>(readU16le(p));
+            item->hasNumeric = true;
+            item->numericValue = static_cast<double>(raw) / 32768.0;
+        }
+        break;
+    case Iec103GddFloat32:
+        if (sz == 4) {
+            const float f = readFloatLe(p);
+            item->hasNumeric = std::isfinite(f);
+            item->numericError = !item->hasNumeric;
+            item->numericValue = item->hasNumeric ? static_cast<double>(f) : 0.0;
+        }
+        break;
+    case Iec103GddFloat64:
+        if (sz == 8) {
+            const double d = readDoubleLe(p);
+            item->hasNumeric = std::isfinite(d);
+            item->numericError = !item->hasNumeric;
+            item->numericValue = item->hasNumeric ? d : 0.0;
+        }
+        break;
+    case Iec103GddDpi:
+    case Iec103GddTeDpi:
+        if (sz >= 1) {
+            item->hasDigital = true;
+            item->dpi = p[0] & 0x03;
+        }
+        break;
+    case Iec103GddSpi:
+        if (sz >= 1) {
+            item->hasDigital = true;
+            item->dpi = (p[0] & 0x01) != 0 ? 2 : 1;
+        }
+        break;
+    case Iec103GddMea:
+        if (sz == 2) {
+            const int meaVal = unpackMeasurand(readU16le(p), &item->numericOverflow,
+                                               &item->numericError);
+            item->hasNumeric = true;
+            item->numericValue = static_cast<double>(meaVal);
+        }
+        break;
+    case Iec103GddDpiTime:
+        if (sz == 6) {
+            item->hasDigital = true;
+            item->dpi = p[0] & 0x03;
+            const quint8 cp32[4] = {p[1], p[2], p[3], p[4]};
+            item->sin = p[5];
+            if (decodeCp32(cp32, &item->millisecond, &item->minute, &item->hour,
+                           &item->timeInvalid) == SessionOk) {
+                item->hasCp32 = true;
+            } else {
+                item->timeInvalid = true;
+            }
+        }
+        break;
+    case Iec103GddDpiRetTime:
+        if (sz == 10) {
+            item->hasDigital = true;
+            item->dpi = p[0] & 0x03;
+            item->relativeTime = readU16le(p + 1);
+            item->faultNumber = readU16le(p + 3);
+            const quint8 cp32[4] = {p[5], p[6], p[7], p[8]};
+            item->sin = p[9];
+            if (decodeCp32(cp32, &item->millisecond, &item->minute, &item->hour,
+                           &item->timeInvalid) == SessionOk) {
+                item->hasCp32 = true;
+            } else {
+                item->timeInvalid = true;
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 }  // namespace
+
+Iec103GenericItem::Iec103GenericItem()
+    : group(0)
+    , entry(0)
+    , kod(Iec103KodActualValue)
+    , dataType(Iec103GddNoData)
+    , dataSize(0)
+    , number(0)
+    , moreFollows(false)
+    , rawData()
+    , hasNumeric(false)
+    , numericValue(0.0)
+    , numericOverflow(false)
+    , numericError(false)
+    , hasDigital(false)
+    , dpi(0)
+    , hasText(false)
+    , textValue()
+    , hasCp32(false)
+    , hour(0)
+    , minute(0)
+    , millisecond(0)
+    , timeInvalid(false)
+    , relativeTime(0)
+    , faultNumber(0)
+    , sin(0)
+{
+}
+
+Iec103GenericItem Iec103GenericItem::makeFloat32(quint8 group, quint8 entry, float value,
+                                                 quint8 kod)
+{
+    Iec103GenericItem item;
+    item.group = group;
+    item.entry = entry;
+    item.kod = kod;
+    item.dataType = Iec103GddFloat32;
+    item.dataSize = 4;
+    item.number = 1;
+    appendFloatLe(&item.rawData, value);
+    item.hasNumeric = std::isfinite(value);
+    item.numericError = !item.hasNumeric;
+    item.numericValue = item.hasNumeric ? static_cast<double>(value) : 0.0;
+    return item;
+}
+
+Iec103GenericItem Iec103GenericItem::makeInt16(quint8 group, quint8 entry, qint16 value,
+                                               quint8 kod)
+{
+    Iec103GenericItem item;
+    item.group = group;
+    item.entry = entry;
+    item.kod = kod;
+    item.dataType = Iec103GddInt;
+    item.dataSize = 2;
+    item.number = 1;
+    appendU16le(&item.rawData, static_cast<quint16>(value));
+    item.hasNumeric = true;
+    item.numericValue = static_cast<double>(value);
+    return item;
+}
+
+Iec103GenericItem Iec103GenericItem::makeUint(quint8 group, quint8 entry, quint32 value,
+                                              quint8 byteWidth, quint8 kod)
+{
+    if (byteWidth < 1) {
+        byteWidth = 1;
+    } else if (byteWidth > 4) {
+        byteWidth = 4;
+    }
+    Iec103GenericItem item;
+    item.group = group;
+    item.entry = entry;
+    item.kod = kod;
+    item.dataType = Iec103GddUint;
+    item.dataSize = byteWidth;
+    item.number = 1;
+    for (quint8 i = 0; i < byteWidth; ++i) {
+        appendByte(&item.rawData, static_cast<quint8>((value >> (8 * i)) & 0xFF));
+    }
+    item.hasNumeric = true;
+    item.numericValue = static_cast<double>(value);
+    return item;
+}
+
+Iec103GenericItem Iec103GenericItem::makeDpi(quint8 group, quint8 entry, quint8 dpiValue,
+                                             quint8 kod)
+{
+    Iec103GenericItem item;
+    item.group = group;
+    item.entry = entry;
+    item.kod = kod;
+    item.dataType = Iec103GddDpi;
+    item.dataSize = 1;
+    item.number = 1;
+    appendByte(&item.rawData, static_cast<quint8>(dpiValue & 0x03));
+    item.hasDigital = true;
+    item.dpi = dpiValue & 0x03;
+    return item;
+}
+
+Iec103GenericItem Iec103GenericItem::makeAscii(quint8 group, quint8 entry, const QByteArray& text,
+                                               quint8 kod)
+{
+    const QByteArray clamped = text.left(240);
+    Iec103GenericItem item;
+    item.group = group;
+    item.entry = entry;
+    item.kod = kod;
+    item.dataType = clamped.isEmpty() ? static_cast<quint8>(Iec103GddNoData)
+                                      : static_cast<quint8>(Iec103GddAscii);
+    item.dataSize = static_cast<quint8>(clamped.size());
+    item.number = clamped.isEmpty() ? 0 : 1;
+    item.rawData = clamped;
+    item.hasText = true;
+    item.textValue = QString::fromLatin1(clamped.constData(), clamped.size()).trimmed();
+    return item;
+}
 
 Iec103Frame::Iec103Frame()
     : error(SessionOk)
@@ -130,6 +447,11 @@ Iec103Frame::Iec103Frame()
     , millisecond(0)
     , timeInvalid(false)
     , absoluteTime()
+    , ngdCount(0)
+    , ngdCounter(false)
+    , ngdMoreFollows(false)
+    , genericItems()
+    , genericQueries()
 {
 }
 
@@ -301,6 +623,13 @@ SessionError Iec103Session::sendPrimary(quint8 functionCode, bool fcv, const QBy
         setLastError(SessionBusy);
         return SessionBusy;
     }
+    // IEC 60870-5-103 6.2：广播地址 0xFF 必须采用功能码 4（发送/无回答，FCV=0、FCB=0）。
+    if (m_linkAddress == 0xFF && functionCode == Iec103FcUserData) {
+        functionCode = Iec103FcUserDataNoReply;
+        fcv = false;
+    } else if (m_linkAddress == 0xFF) {
+        fcv = false;
+    }
     quint8 control = static_cast<quint8>(0x40 | (functionCode & 0x0F));
     if (fcv) {
         control = static_cast<quint8>(control | 0x10);
@@ -317,6 +646,7 @@ SessionError Iec103Session::sendPrimary(quint8 functionCode, bool fcv, const QBy
         return error;
     }
     *out = frame;
+    m_rx.clear();
     // IEC 60870-5-103 广播链路地址为 0xFF，且功能码 4（传送数据不要求回答）无应答，不挂重发。
     const bool expectReply = m_linkAddress != 0xFF && functionCode != Iec103FcUserDataNoReply;
     if (expectReply) {
@@ -439,6 +769,79 @@ SessionError Iec103Session::encodeGeneralCommand(int fun, int inf, quint8 dco, q
     return sendPrimary(Iec103FcUserData, true, asdu, nowMs, out);
 }
 
+SessionError Iec103Session::encodeGenericRead(int inf, quint8 rii,
+                                              const QVector<Iec103GenericQuery>& queries,
+                                              qint64 nowMs, QByteArray* out)
+{
+    if (!fitsOctet(inf) || queries.size() > 63) {
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
+    if (requireAsdu() != SessionOk) {
+        setLastError(SessionNotConfigured);
+        return SessionNotConfigured;
+    }
+    QByteArray asdu;
+    appendByte(&asdu, static_cast<quint8>(Iec103GenericCommand));
+    appendByte(&asdu, 0x81);
+    appendByte(&asdu, static_cast<quint8>(Iec103CotGenericRead));
+    appendByte(&asdu, m_commonAddress);
+    appendByte(&asdu, static_cast<quint8>(kIec103FunGeneric));
+    appendByte(&asdu, static_cast<quint8>(inf));
+    appendByte(&asdu, rii);
+    appendByte(&asdu, static_cast<quint8>(queries.size() & 0x3F));
+    for (int i = 0; i < queries.size(); ++i) {
+        appendByte(&asdu, queries.at(i).group);
+        appendByte(&asdu, queries.at(i).entry);
+        appendByte(&asdu, queries.at(i).kod);
+    }
+    return sendPrimary(Iec103FcUserData, true, asdu, nowMs, out);
+}
+
+SessionError Iec103Session::encodeGenericReadSingle(quint8 group, quint8 entry, quint8 kod,
+                                                    quint8 rii, qint64 nowMs, QByteArray* out)
+{
+    QVector<Iec103GenericQuery> queries;
+    queries.append(Iec103GenericQuery(group, entry, kod));
+    const int inf = (entry == 0) ? static_cast<int>(Iec103InfReadGroupValues)
+                                 : static_cast<int>(Iec103InfReadEntryValue);
+    return encodeGenericRead(inf, rii, queries, nowMs, out);
+}
+
+SessionError Iec103Session::encodeGenericWrite(int inf, quint8 rii,
+                                               const QVector<Iec103GenericItem>& items,
+                                               qint64 nowMs, QByteArray* out, bool countBit,
+                                               bool contBit)
+{
+    if (requireAsdu() != SessionOk) {
+        setLastError(SessionNotConfigured);
+        return SessionNotConfigured;
+    }
+    QByteArray asdu;
+    if (!buildGenericDataAsdu(m_commonAddress, inf, static_cast<quint8>(Iec103CotGenericWrite),
+                              rii, items, countBit, contBit, &asdu)) {
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
+    return sendPrimary(Iec103FcUserData, true, asdu, nowMs, out);
+}
+
+SessionError Iec103Session::encodeGenericData(int inf, quint8 cot, quint8 rii,
+                                              const QVector<Iec103GenericItem>& items,
+                                              QByteArray* out, bool countBit, bool contBit)
+{
+    if (requireAsdu() != SessionOk) {
+        setLastError(SessionNotConfigured);
+        return SessionNotConfigured;
+    }
+    QByteArray asdu;
+    if (!buildGenericDataAsdu(m_commonAddress, inf, cot, rii, items, countBit, contBit, &asdu)) {
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
+    return sendSecondary(static_cast<quint8>(Iec103SecUserData), asdu, out);
+}
+
 SessionError Iec103Session::encodeSecondaryFixed(quint8 functionCode, bool acd, bool dfc, QByteArray* out)
 {
     if (!knownSecondaryFc(functionCode)) {
@@ -521,7 +924,7 @@ SessionError Iec103Session::encodeAnalog(int fun, int inf, int measurand, bool e
     const quint16 mea = packMeasurandChecked(measurand, errorBit, 0);
     QByteArray asdu;
     appendByte(&asdu, static_cast<quint8>(Iec103Measurand));
-    appendByte(&asdu, 0x81);
+    appendByte(&asdu, 0x01);
     appendByte(&asdu, cot);
     appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, static_cast<quint8>(fun));
@@ -539,7 +942,7 @@ SessionError Iec103Session::encodeMeasurandI(int fun, int inf, int measurand, bo
     const quint16 mea = packMeasurandChecked(measurand, errorBit, 0);
     QByteArray asdu;
     appendByte(&asdu, static_cast<quint8>(Iec103MeasurandI));
-    appendByte(&asdu, 0x81);
+    appendByte(&asdu, 0x01);
     appendByte(&asdu, cot);
     appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, static_cast<quint8>(fun));
@@ -632,22 +1035,23 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
             return;
         }
         frame->role = RoleDigital;
-        frame->dpi = at8(asdu, 6);
+        frame->dpi = at8(asdu, 6) & 0x03;
         const quint8 cp32[4] = {at8(asdu, 7), at8(asdu, 8), at8(asdu, 9), at8(asdu, 10)};
         frame->sinOrRii = at8(asdu, 11);
         const SessionError timeError = decodeCp32(cp32, &frame->millisecond, &frame->minute, &frame->hour, &frame->timeInvalid);
         if (timeError != SessionOk) {
-            frame->error = timeError;
-            return;
+            frame->timeInvalid = true;
+            frame->hasCp32 = false;
+        } else {
+            frame->hasCp32 = true;
         }
-        frame->hasCp32 = true;
     } else if (frame->typeId == Iec103TimeTaggedRelative) {
         if (asdu.size() != 16) {
             frame->error = SessionBadLength;
             return;
         }
         frame->role = RoleProtection;
-        frame->dpi = at8(asdu, 6);
+        frame->dpi = at8(asdu, 6) & 0x03;
         const quint8 ret[2] = {at8(asdu, 7), at8(asdu, 8)};
         const quint8 fan[2] = {at8(asdu, 9), at8(asdu, 10)};
         frame->relativeTime = readU16le(ret);
@@ -656,10 +1060,11 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         frame->sinOrRii = at8(asdu, 15);
         const SessionError timeError = decodeCp32(cp32, &frame->millisecond, &frame->minute, &frame->hour, &frame->timeInvalid);
         if (timeError != SessionOk) {
-            frame->error = timeError;
-            return;
+            frame->timeInvalid = true;
+            frame->hasCp32 = false;
+        } else {
+            frame->hasCp32 = true;
         }
-        frame->hasCp32 = true;
     } else if (frame->typeId == Iec103MeasurandI || frame->typeId == Iec103Measurand) {
         const SessionError listError = unpackMeasurandList(asdu, frame->vsq, &frame->measurands);
         if (listError != SessionOk) {
@@ -690,10 +1095,11 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         const quint8 cp32[4] = {at8(asdu, 14), at8(asdu, 15), at8(asdu, 16), at8(asdu, 17)};
         const SessionError timeError = decodeCp32(cp32, &frame->millisecond, &frame->minute, &frame->hour, &frame->timeInvalid);
         if (timeError != SessionOk) {
-            frame->error = timeError;
-            return;
+            frame->timeInvalid = true;
+            frame->hasCp32 = false;
+        } else {
+            frame->hasCp32 = true;
         }
-        frame->hasCp32 = true;
     } else if (frame->typeId == Iec103GeneralCommand) {
         if (asdu.size() != 8) {
             frame->error = SessionBadLength;
@@ -726,6 +1132,80 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
             return;
         }
         frame->scn = at8(asdu, 6);
+    } else if (frame->typeId == Iec103GenericData) {
+        if (asdu.size() < 8) {
+            frame->error = SessionBadLength;
+            return;
+        }
+        frame->sinOrRii = at8(asdu, 6);
+        const quint8 ngd = at8(asdu, 7);
+        frame->ngdCount = static_cast<quint8>(ngd & 0x3F);
+        frame->ngdCounter = (ngd & 0x40) != 0;
+        frame->ngdMoreFollows = (ngd & 0x80) != 0;
+        int offset = 8;
+        frame->genericItems.clear();
+        frame->genericItems.reserve(frame->ngdCount);
+        for (int i = 0; i < static_cast<int>(frame->ngdCount); ++i) {
+            if (offset + 6 > asdu.size()) {
+                frame->error = SessionBadLength;
+                return;
+            }
+            Iec103GenericItem item;
+            item.group = at8(asdu, offset);
+            item.entry = at8(asdu, offset + 1);
+            item.kod = at8(asdu, offset + 2);
+            item.dataType = at8(asdu, offset + 3);
+            item.dataSize = at8(asdu, offset + 4);
+            const quint8 numByte = at8(asdu, offset + 5);
+            item.number = static_cast<quint8>(numByte & 0x7F);
+            item.moreFollows = (numByte & 0x80) != 0;
+            offset += 6;
+            const int gidBytes = (item.dataType == Iec103GddNoData)
+                                     ? 0
+                                     : (static_cast<int>(item.dataSize)
+                                        * static_cast<int>(item.number));
+            if (gidBytes < 0 || offset + gidBytes > asdu.size()) {
+                frame->error = SessionBadLength;
+                return;
+            }
+            if (gidBytes > 0) {
+                item.rawData = asdu.mid(offset, gidBytes);
+                offset += gidBytes;
+            }
+            decodeGenericItemValue(&item);
+            frame->genericItems.append(item);
+        }
+        if (offset != asdu.size()) {
+            frame->error = SessionBadLength;
+            return;
+        }
+        if (!frame->genericItems.isEmpty()) {
+            if (frame->genericItems.at(0).hasDigital) {
+                frame->role = RoleDigital;
+            } else if (frame->genericItems.at(0).hasNumeric) {
+                frame->role = RoleAnalog;
+            }
+        }
+    } else if (frame->typeId == Iec103GenericCommand) {
+        if (asdu.size() < 8) {
+            frame->error = SessionBadLength;
+            return;
+        }
+        frame->sinOrRii = at8(asdu, 6);
+        const quint8 nog = static_cast<quint8>(at8(asdu, 7) & 0x3F);
+        frame->ngdCount = nog;
+        if (asdu.size() != 8 + 3 * static_cast<int>(nog)) {
+            frame->error = SessionBadLength;
+            return;
+        }
+        frame->genericQueries.clear();
+        frame->genericQueries.reserve(nog);
+        int offset = 8;
+        for (int i = 0; i < static_cast<int>(nog); ++i) {
+            frame->genericQueries.append(
+                Iec103GenericQuery(at8(asdu, offset), at8(asdu, offset + 1), at8(asdu, offset + 2)));
+            offset += 3;
+        }
     }
 }
 

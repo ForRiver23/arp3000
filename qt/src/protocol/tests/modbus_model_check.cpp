@@ -232,6 +232,31 @@ void testFrameSplitAndControlRules()
                                    ModbusByteOrder::LowFirst, 0),
                -12.75));
 
+    // YT I16 负整数与负满量程边界（防 floor(-1.0 - 0.5) 偏 -1）。
+    ModbusYtRule ytI16;
+    ytI16.functionCode = 6;
+    ytI16.regAddr = 0x0500;
+    ytI16.count = 1;
+    ytI16.deviceIndex = 510;
+    ytI16.dataType = ModbusYtType::Int16;
+    ytI16.byteOrder = ModbusByteOrder::Normal;
+    CHECK(encodeModbusYtRegisters(ytI16, -1.0, &ytRegs, &err) && ytRegs.size() == 1
+          && ytRegs[0] == 0xFFFFu);
+    CHECK(encodeModbusYtRegisters(ytI16, -1.5, &ytRegs, &err) && ytRegs.size() == 1
+          && ytRegs[0] == 0xFFFEu);
+    CHECK(encodeModbusYtRegisters(ytI16, -32768.0, &ytRegs, &err) && ytRegs.size() == 1
+          && ytRegs[0] == 0x8000u);
+
+    // YX Word/HighByte/LowByte 配置非零 onValue 时按合位匹配码输出 1/0。
+    const quint16 yxMatchWords[2] = {0x00AA, 0x0055};
+    ModbusYxSegment matchSeg;
+    matchSeg.functionCode = 3;
+    matchSeg.count = 2;
+    matchSeg.dataType = ModbusYxType::Word;
+    matchSeg.onValue = 0x00AA;
+    const QVector<double> yxMatched = decodeModbusYxRegisters(yxMatchWords, 2, matchSeg);
+    CHECK(yxMatched.size() == 2 && yxMatched[0] == 1.0 && yxMatched[1] == 0.0);
+
     // YTB 校验。
     quint16 ytbField = 0;
     CHECK(convertModbusYtbValue(full.ytbRules[0], 5.0, &ytbField, &err) && ytbField == 5);

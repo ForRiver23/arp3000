@@ -225,7 +225,8 @@ bool CalcRunner::readDirect(calc::PointType type, qint64 id, calc::PointValue *o
         }
         out->value = value.REALVALUE;
         out->quality = value.STATUS;
-        out->usable = !quality::blocksValue(value.STATUS);
+        out->usable = !quality::blocksValue(value.STATUS)
+            && (value.REALVALUE == 0.0 || value.REALVALUE == 1.0);
         return true;
     }
     case calc::PointType::Accumulator: {

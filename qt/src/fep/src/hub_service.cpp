@@ -301,9 +301,12 @@ void HubService::acceptTcpClient(QTcpServer* server, quint8 plane)
             continue;
         }
         socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        const qint64 monoNow = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
         TcpConn* conn = new TcpConn;
         conn->socket = socket;
         conn->plane = plane;
+        conn->connectedMonoMs = monoNow;
+        conn->lastRxMonoMs = monoNow;
         m_tcpConns.insert(socket, conn);
         connect(socket, &QTcpSocket::readyRead, this,
                 [this, socket]() { onTcpReadyRead(socket); });
@@ -318,6 +321,7 @@ void HubService::onTcpReadyRead(QTcpSocket* socket)
     if (conn == nullptr) {
         return;
     }
+    conn->lastRxMonoMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     conn->rxBuffer.append(socket->readAll());
     QVector<WireFrame> frames;
     QString err;
@@ -361,6 +365,7 @@ void HubService::onTcpDisconnected(QTcpSocket* socket)
                             finishPendingDeploy(pd->opId, failed);
                         }
                     }
+                    invalidatePeerPoints(peer);
                 }
             }
         }
@@ -446,9 +451,27 @@ void HubService::handleHello(TcpConn* conn, const WireFrame& frame)
 
     conn->nodeAliaId = info.nodeAliaId;
     conn->helloDone = true;
+    conn->lastRxMonoMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     peer->info = info;
+    peer->pointsInvalidated = false;
     peer->lastRxUtcMs = QDateTime::currentMSecsSinceEpoch();
     ++peer->rxFrames;
+
+    if (!info.ownedAnalogIds.empty() || !info.ownedDigitalIds.empty()
+        || !info.ownedPowerIds.empty()) {
+        peer->ownedAnalogIds.clear();
+        peer->ownedDigitalIds.clear();
+        peer->ownedPowerIds.clear();
+        for (std::size_t i = 0; i < info.ownedAnalogIds.size(); ++i) {
+            peer->ownedAnalogIds.insert(info.ownedAnalogIds[i]);
+        }
+        for (std::size_t i = 0; i < info.ownedDigitalIds.size(); ++i) {
+            peer->ownedDigitalIds.insert(info.ownedDigitalIds[i]);
+        }
+        for (std::size_t i = 0; i < info.ownedPowerIds.size(); ++i) {
+            peer->ownedPowerIds.insert(info.ownedPowerIds[i]);
+        }
+    }
 
     peer->sortedTargets = info.ownedTargets;
     std::sort(peer->sortedTargets.begin(), peer->sortedTargets.end(), targetKeyLess);
@@ -540,16 +563,37 @@ void HubService::handleFrame(TcpConn* conn, const WireFrame& frame)
     case MsgTelemetryBatch: {
         TelemetryBatch batch;
         if (decodeTelemetryBatch(frame.payload, &batch)) {
+            peer->pointsInvalidated = false;
             if (!batch.analogs.empty()) {
+                for (std::size_t i = 0; i < batch.analogs.size(); ++i) {
+                    if (batch.analogs[i].YCSIGNALID > 0) {
+                        peer->ownedAnalogIds.insert(batch.analogs[i].YCSIGNALID);
+                    }
+                }
                 m_sink->writeAnalogBatch(batch.analogs);
             }
             if (!batch.digitals.empty()) {
+                for (std::size_t i = 0; i < batch.digitals.size(); ++i) {
+                    if (batch.digitals[i].YXSIGNALID > 0) {
+                        peer->ownedDigitalIds.insert(batch.digitals[i].YXSIGNALID);
+                    }
+                }
                 m_sink->writeDigitalBatch(batch.digitals);
             }
             if (!batch.powers.empty()) {
+                for (std::size_t i = 0; i < batch.powers.size(); ++i) {
+                    if (batch.powers[i].YMSIGNALID > 0) {
+                        peer->ownedPowerIds.insert(batch.powers[i].YMSIGNALID);
+                    }
+                }
                 m_sink->writePowerBatch(batch.powers);
             }
             if (!batch.soes.empty()) {
+                for (std::size_t i = 0; i < batch.soes.size(); ++i) {
+                    if (batch.soes[i].YXSIGNALID > 0) {
+                        peer->ownedDigitalIds.insert(batch.soes[i].YXSIGNALID);
+                    }
+                }
                 m_sink->writeSoeBatch(batch.soes);
             }
             m_rtdb->beatData(nowMs);
@@ -658,6 +702,13 @@ void HubService::onPumpTick()
     }
     if (!isServerActive()) {
         return;
+    }
+    for (QMap<qint64, PeerSession*>::iterator it = m_peers.begin(); it != m_peers.end(); ++it) {
+        PeerSession* peer = it.value();
+        if (peer != nullptr && peer->socketA == nullptr && peer->socketB == nullptr
+            && !peer->pointsInvalidated) {
+            invalidatePeerPoints(peer);
+        }
     }
     if (m_sink) {
         m_sink->flushPendingSoe();
@@ -792,6 +843,39 @@ void HubService::pumpAutoSetpoints()
     }
 }
 
+void HubService::invalidatePeerPoints(PeerSession* peer)
+{
+    if (peer == nullptr || peer->pointsInvalidated) {
+        return;
+    }
+    if (!isServerActive() || m_rtdb == nullptr || !m_rtdb->isOpen() || !m_sink) {
+        return;
+    }
+    peer->pointsInvalidated = true;
+    std::vector<std::int64_t> analogIds;
+    analogIds.reserve(static_cast<std::size_t>(peer->ownedAnalogIds.size()));
+    for (QSet<std::int64_t>::const_iterator it = peer->ownedAnalogIds.constBegin();
+         it != peer->ownedAnalogIds.constEnd(); ++it) {
+        analogIds.push_back(*it);
+    }
+    std::vector<std::int64_t> digitalIds;
+    digitalIds.reserve(static_cast<std::size_t>(peer->ownedDigitalIds.size()));
+    for (QSet<std::int64_t>::const_iterator it = peer->ownedDigitalIds.constBegin();
+         it != peer->ownedDigitalIds.constEnd(); ++it) {
+        digitalIds.push_back(*it);
+    }
+    std::vector<std::int64_t> powerIds;
+    powerIds.reserve(static_cast<std::size_t>(peer->ownedPowerIds.size()));
+    for (QSet<std::int64_t>::const_iterator it = peer->ownedPowerIds.constBegin();
+         it != peer->ownedPowerIds.constEnd(); ++it) {
+        powerIds.push_back(*it);
+    }
+    if (!analogIds.empty() || !digitalIds.empty() || !powerIds.empty()) {
+        m_sink->markInvalidBatch(analogIds, digitalIds, powerIds,
+                                 QDateTime::currentMSecsSinceEpoch());
+    }
+}
+
 void HubService::pruneCommandOrigins(qint64 nowMs)
 {
     if (m_commandOrigins.size() < kMaxCommandOrigins / 2) {
@@ -812,6 +896,30 @@ void HubService::onHeartbeatTick()
     if (!m_running || m_rtdb == nullptr || !m_rtdb->isOpen()) {
         return;
     }
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    const int hbMs = m_config.heartbeatIntervalMs > 0 ? m_config.heartbeatIntervalMs
+                                                      : kDefaultHeartbeatMs;
+    const qint64 helloTimeoutMs = qMax<qint64>(static_cast<qint64>(hbMs) * 6, 3000);
+    const qint64 peerTimeoutMs = qMax<qint64>(static_cast<qint64>(hbMs) * 6, 1500);
+    QVector<QTcpSocket*> staleSockets;
+    for (QHash<QTcpSocket*, TcpConn*>::const_iterator it = m_tcpConns.constBegin();
+         it != m_tcpConns.constEnd(); ++it) {
+        TcpConn* conn = it.value();
+        if (conn == nullptr || conn->socket == nullptr) {
+            continue;
+        }
+        if (!conn->helloDone && nowMono - conn->connectedMonoMs > helloTimeoutMs) {
+            staleSockets.append(conn->socket);
+        } else if (conn->helloDone && nowMono - conn->lastRxMonoMs > peerTimeoutMs) {
+            staleSockets.append(conn->socket);
+        }
+    }
+    for (int i = 0; i < staleSockets.size(); ++i) {
+        if (m_tcpConns.contains(staleSockets.at(i))) {
+            staleSockets.at(i)->abort();
+        }
+    }
+
     HeartbeatInfo hb;
     hb.utcMs = QDateTime::currentMSecsSinceEpoch();
     hb.role = m_rtdb->effectiveNodeRole();

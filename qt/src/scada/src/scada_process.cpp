@@ -1028,7 +1028,7 @@ void ScadaProcess::reconcileOverflowImages()
         }
     }
     if (!updatedDigitals.empty()) {
-        realtime.updateYxImages(updatedDigitals);
+        realtime.updateYxImages(updatedDigitals, nullptr, true);
     }
 
     // 2. 遥测溢出补对账：对变化点重新判越限与恢复，补写 BREAKLIMIT 与越限记录。
@@ -1091,7 +1091,7 @@ void ScadaProcess::reconcileOverflowImages()
         }
     }
     if (!updatedAnalogs.empty()) {
-        realtime.updateYcImages(updatedAnalogs);
+        realtime.updateYcImages(updatedAnalogs, nullptr, true);
     }
 }
 
@@ -1813,12 +1813,23 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     if (log.ok) {
         // 通过状态机的阶段交给前置（物理装置）或虚装置控制进程（VIRTUALFLAG=1）下发。
         rtdb::CommandValue down = command;
+        if (!isVirtual && command.targetKind == control_target::Control
+            && m_runtime.hasControl(command.CTRLSIGNALID)) {
+            const qint64 rowType = m_runtime.control(command.CTRLSIGNALID).CONTROLTYPE;
+            if (control_type::isSetpoint(command.CONTROLTYPE)
+                && (control_type::isSetpoint(rowType)
+                    || rowType == control_type::ModbusRegister)) {
+                down.CONTROLTYPE = rowType;
+            }
+        }
         sentDown = isVirtual
             ? (rtdb::RtdbMng::instance().writeVirtualDown(down) == rtdb::kOk)
             : (rtdb::RtdbMng::instance().writeControlDown(down) == rtdb::kOk);
         if (!sentDown) {
             std::fprintf(stderr, "arp_scada: %s downlink queue is full\n",
                          isVirtual ? "virtual device" : "control");
+            // 立即释放本次刚建立或推进的控制会话，避免因下行队列满锁死该控制点 15s。
+            m_runtime.confirm(command.targetKind, command.CTRLSIGNALID, false);
         }
     }
     bool suppressAudit = false;

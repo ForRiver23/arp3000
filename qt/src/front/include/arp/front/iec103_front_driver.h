@@ -3,15 +3,11 @@
 
 #include "arp/front/export.h"
 #include "arp/front/session_driver.h"
+#include "arp/protocol/iec103_session.h"
 
 #include <QtCore/QDateTime>
 
 namespace arp {
-namespace protocol {
-class Iec103Session;
-struct Iec103Frame;
-}  // namespace protocol
-
 namespace front {
 
 // IEC 60870-5-103 主站驱动（串口）。字节交给会话解帧，每解出一帧发 frameReceived。
@@ -30,6 +26,11 @@ public:
     bool sendClassPoll(int dataClass);
     bool sendTimeSync(const QDateTime& time);
     bool sendGeneralCommand(int fun, int inf, quint8 dco, quint8 rii);
+    bool sendGenericRead(int inf, quint8 rii,
+                         const QVector<protocol::Iec103GenericQuery>& queries);
+    bool sendGenericReadSingle(quint8 group, quint8 entry, quint8 kod, quint8 rii);
+    bool sendGenericWrite(int inf, quint8 rii,
+                          const QVector<protocol::Iec103GenericItem>& items);
 
 signals:
     void frameReceived(const arp::protocol::Iec103Frame& frame);

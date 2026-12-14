@@ -102,6 +102,7 @@ void copyFirstObject(Iec104Apdu* apdu)
     apdu->counterValue = first.counterValue;
     apdu->hasCounter = first.hasCounter;
     apdu->hasTime = first.hasTime;
+    apdu->timeInvalid = first.timeInvalid;
     apdu->absoluteTime = first.absoluteTime;
 }
 
@@ -131,6 +132,7 @@ Iec104Apdu::Iec104Apdu()
     , counterValue(0)
     , hasCounter(false)
     , hasTime(false)
+    , timeInvalid(false)
     , absoluteTime()
     , asdu()
     , sequence(false)
@@ -399,8 +401,14 @@ SessionError Iec104Session::encodeU(quint8 control, bool activation, qint64 nowM
     }
     if (activation) {
         if (m_uWait) {
-            setLastError(SessionBusy);
-            return SessionBusy;
+            // 显式 STARTDT / STOPDT 允许抢占后台 T3 TESTFR 保活等待槽，不被周期保活误拒。
+            const bool preemptTestFr =
+                m_uControl == Iec104TestFrAct
+                && (control == Iec104StartDtAct || control == Iec104StopDtAct);
+            if (!preemptTestFr) {
+                setLastError(SessionBusy);
+                return SessionBusy;
+            }
         }
         // STOPDT 只在已启动时有意义；TESTFR 在启动、停止状态下都可以发；连接已判断开时都不发。
         const bool allowed = control == Iec104StartDtAct
@@ -448,7 +456,8 @@ SessionError Iec104Session::encodeInformation(const QByteArray& asdu, qint64 now
         setLastError(SessionNotConfigured);
         return SessionNotConfigured;
     }
-    if (linkState() != LinkStateUp || m_direction == Iec104ReceiveOnly) {
+    if (linkState() != LinkStateUp || m_direction == Iec104ReceiveOnly
+        || (m_uWait && m_uControl == Iec104StopDtAct)) {
         setLastError(SessionRejected);
         return SessionRejected;
     }
@@ -744,6 +753,25 @@ void Iec104Session::flushQueued(qint64 nowMs)
     flushHeld(nowMs);
 }
 
+void Iec104Session::dropLowHeldByCotRange(quint8 cotFirst, quint8 cotLast)
+{
+    if (m_lowHeldAsdu.empty()) {
+        return;
+    }
+    std::deque<QByteArray> kept;
+    for (std::size_t i = 0; i < m_lowHeldAsdu.size(); ++i) {
+        const QByteArray& asdu = m_lowHeldAsdu[i];
+        if (asdu.size() >= 3) {
+            const quint8 cot = static_cast<quint8>(asdu.at(2)) & 0x3F;
+            if (cot >= cotFirst && cot <= cotLast) {
+                continue;
+            }
+        }
+        kept.push_back(asdu);
+    }
+    m_lowHeldAsdu.swap(kept);
+}
+
 void Iec104Session::dropLink(SessionError reason)
 {
     m_stopDtPending = false;
@@ -856,8 +884,8 @@ void Iec104Session::decodeAsdu(const quint8* frame, int size, Iec104Apdu* apdu)
     apdu->objectCount = header.count;
     apdu->knownType = decoded != SessionUnexpected && header.typeId != 0;
     apdu->role = roleOf(header.typeId);
-    if (decoded == SessionBadLength) {
-        apdu->error = SessionBadLength;
+    if (decoded == SessionBadLength || decoded == SessionBadFrame) {
+        apdu->error = decoded;
     }
     copyFirstObject(apdu);
 }
@@ -951,15 +979,15 @@ void Iec104Session::parseApdu(const quint8* frame, int size, qint64 nowMs)
     const quint8 c2 = frame[4];
     const quint8 c3 = frame[5];
     if ((c0 & 0x01) == 0) {
-        if (size < kApciSize + 1) {
+        if (size < kApciSize + 1 || (c2 & 0x01) != 0) {
             apdu.format = Iec104FormatI;
-            apdu.error = SessionBadLength;
+            apdu.error = size < kApciSize + 1 ? SessionBadLength : SessionBadFrame;
         } else {
             parseI(frame, size, nowMs, &apdu);
         }
     } else if ((c0 & 0x03) == 0x01) {
         apdu.format = Iec104FormatS;
-        if (size != kApciSize || c0 != 0x01 || c1 != 0x00) {
+        if (size != kApciSize || c0 != 0x01 || c1 != 0x00 || (c2 & 0x01) != 0) {
             apdu.error = SessionBadFrame;
         } else {
             apdu.recvSeq = readSequence(c2, c3);
@@ -1186,7 +1214,7 @@ void Iec104Session::drainOutgoing(QVector<QByteArray>* frames, QVector<int>* sid
 void Iec104Session::flushHeld(qint64 nowMs)
 {
     if ((m_highHeldAsdu.empty() && m_lowHeldAsdu.empty()) || linkState() != LinkStateUp
-        || m_stopDtPending) {
+        || m_stopDtPending || (m_uWait && m_uControl == Iec104StopDtAct)) {
         return;
     }
     // 严格先排空高优先级队列（遥控回执、镜像否定、读命令应答、召唤激活确认），再排低优先级数据队列。
@@ -1224,19 +1252,37 @@ bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
     if (standbyUp) {
         for (int i = 0; i < m_pendingI.size(); ++i) {
             const QByteArray& asdu = m_pendingI.at(i).asdu;
-            if (!asdu.isEmpty() && !iec104IsCommand(static_cast<quint8>(asdu.at(0)))) {
+            if (asdu.isEmpty()) {
+                continue;
+            }
+            const quint8 typeId = static_cast<quint8>(asdu.at(0));
+            // 切网已经历 t1 超时，滞留的旧对时帧（C_CS_NA_1）时间戳已过期，绝不重发以免改偏装置时钟。
+            if (typeId == C_CS_NA_1) {
+                continue;
+            }
+            if (iec104IsCommand(typeId)) {
+                if (m_controlled) {
+                    highHeld.push_back(asdu);
+                }
+            } else {
                 lowHeld.push_back(asdu);
             }
         }
         for (std::size_t i = 0; i < m_highHeldAsdu.size(); ++i) {
             const QByteArray& asdu = m_highHeldAsdu[i];
-            if (!asdu.isEmpty()
-                && (m_controlled || !iec104IsCommand(static_cast<quint8>(asdu.at(0))))) {
+            if (asdu.isEmpty()) {
+                continue;
+            }
+            const quint8 typeId = static_cast<quint8>(asdu.at(0));
+            if (typeId != C_CS_NA_1 && (m_controlled || !iec104IsCommand(typeId))) {
                 highHeld.push_back(asdu);
             }
         }
         for (std::size_t i = 0; i < m_lowHeldAsdu.size(); ++i) {
-            lowHeld.push_back(m_lowHeldAsdu[i]);
+            const QByteArray& asdu = m_lowHeldAsdu[i];
+            if (!asdu.isEmpty() && static_cast<quint8>(asdu.at(0)) != C_CS_NA_1) {
+                lowHeld.push_back(asdu);
+            }
         }
     }
     dualNetPath().markDown(failed);
@@ -1346,7 +1392,10 @@ SessionTick Iec104Session::onTick(qint64 nowMs)
             queueS(nowMs);
         }
         flushHeld(nowMs);
-        // t3：长时间没收到任何帧就发 TESTFR，启动和停止状态都发。
+        // t3：长时间没收到任何帧就发 TESTFR，启动和停止状态都发；子站新连接初始未收帧时也登记首拍时基防静默死连。
+        if (m_controlled && state == LinkStateDown && !m_activityKnown) {
+            touch(nowMs);
+        }
         const bool testable = state == LinkStateUp || state == LinkStateStopped
                               || (m_controlled && state == LinkStateDown);
         if (testable && !m_uWait && m_activityKnown

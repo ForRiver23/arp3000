@@ -178,9 +178,11 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         const quint16 transactionId = static_cast<quint16>((static_cast<int>(head[0]) << 8) | head[1]);
         message.error = error;
         if (transactionId != m_pending.transactionId) {
-            // 别的请求（迟到的旧应答）：交出去记一笔，接着等本请求的应答。
+            // 别的请求（迟到的旧应答）：交出去记一笔，接着等本请求的应答；限制未消费积压防止失配洪泛耗尽内存。
             message.error = SessionTransactionMismatch;
-            m_messages.append(message);
+            if (m_messages.size() - m_messageHead < 256) {
+                m_messages.append(message);
+            }
             continue;
         }
         if (error == SessionOk && message.slaveAddress != m_pending.slave) {
