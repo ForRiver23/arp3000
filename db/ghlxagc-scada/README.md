@@ -2,7 +2,7 @@
 
 NS3000-S V2.01beta（源码 r6278，运行目录 `arp3000`）的库结构参考。源库是 Oracle，模式名 `GHLXAGC`，导出名 `GHLXAGC_202312292141`。
 
-事实来源是 [`source/oracle_structure.sql`](source/oracle_structure.sql)：143 张表（原库导出 140 张 + 经豁免新增的 3 张 AGVC 关系配置表 `CFGAGVCPARAM`/`CFGAGVCUNIT`/`CFGAGVCVIRTUAL`）、106 个主键、165 个列缺省、2 个视图。没有行数据、库链接和口令。安装目录 `NS3000-S_V2.01beta/` 被 gitignore，二进制、节点 IP 和现场站名数据不进入仓库。
+事实来源是 [`source/oracle_structure.sql`](source/oracle_structure.sql)：143 张表（原库导出 140 张 + 经豁免新增的 3 张 AGVC 关系配置表 `CFGAGVCPARAM`/`CFGAGVCUNIT`/`CFGAGVCVIRTUAL`）、106 个主键、165 个列缺省、2 个视图。全量 142 张业务表与 2 个视图的逐列类型、约束、默认值及中文业务备注见 [`docs/data/db-schema.md`](../../docs/data/db-schema.md)。没有行数据、库链接和口令。安装目录 `NS3000-S_V2.01beta/` 被 gitignore，二进制、节点 IP 和现场站名数据不进入仓库。
 
 四套脚本只做类型和语法翻译。表名、列名、列顺序、空值属性和主键与导出一致。源库没有外键，脚本里也不建外键。
 
