@@ -337,6 +337,22 @@ PointIndex StorePointCatalog::pointIndex() const {
                            num(m_store, table, r, "BAYID"));
         }
     }
+    const QString nodeTable = QStringLiteral("RTNODEINFO");
+    for (int r = 0; r < m_store->rowCount(nodeTable); ++r) {
+        index.addPoint(PointTableKind::NodeStatus, num(m_store, nodeTable, r, "NODEID"), 0);
+    }
+    const QString unitTable = QStringLiteral("RTUNITINFO");
+    for (int r = 0; r < m_store->rowCount(unitTable); ++r) {
+        index.addPoint(PointTableKind::UnitStatus, num(m_store, unitTable, r, "UNITID"),
+                       num(m_store, unitTable, r, "BAYID"));
+    }
+    const QString sysTable = QStringLiteral("SYSINFOTABLE");
+    for (int r = 0; r < m_store->rowCount(sysTable); ++r) {
+        index.addPoint(PointTableKind::SysInfo, num(m_store, sysTable, r, "ID"), 0);
+    }
+    for (qint64 code = 1; code <= 16; ++code) {
+        index.addPoint(PointTableKind::SysInfo, code, 0);
+    }
     return index;
 }
 

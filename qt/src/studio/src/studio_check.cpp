@@ -6077,6 +6077,82 @@ void checkSeqInNodeAndValidators(StudioApp *app, StudioWindow *window) {
             QStringLiteral(
                 "P0-6：StudioValidator "
                 "命中悬空外键/同级重名/通道重占/非法IP/双机逻辑名冲突/跨表SN唯一/计算量引用规则"));
+
+        // 同一 IEC 104 采集口下不同 COMMADDR 的多台通管机逻辑装置共用端口级 IP:PORT 不误报 DB.UNIT_NET，
+        // 而不同采集口争抢同一 IP:PORT 时准确命中 DB.UNIT_NET。
+        StudioStore gwStore;
+        QString gwErr;
+        const auto addGw = [&gwStore, &gwErr](const char *table,
+                                              const QHash<QString, QString> &vals) {
+            const QString t = QLatin1String(table);
+            const TableDef *def = findTable(t);
+            RecordRow row = gwStore.blankRow(t);
+            for (QHash<QString, QString>::const_iterator it = vals.constBegin();
+                 it != vals.constEnd(); ++it) {
+                row[def->indexOf(it.key())] = it.value();
+            }
+            return gwStore.appendFixture(t, row, &gwErr);
+        };
+        addGw("CFGSITE", {{QStringLiteral("SITEID"), QStringLiteral("1")},
+                          {QStringLiteral("SITENAME"), QStringLiteral("通管站")}});
+        addGw("CFGBAY", {{QStringLiteral("BAYID"), QStringLiteral("1")},
+                         {QStringLiteral("BAYNAME"), QStringLiteral("间隔1")},
+                         {QStringLiteral("SITEID"), QStringLiteral("1")}});
+        addGw("CFGUNITMODEL", {{QStringLiteral("UNITMODELID"), QStringLiteral("1")},
+                               {QStringLiteral("UNITMODELNAME"), QStringLiteral("M104")},
+                               {QStringLiteral("UNITTYPE"), QStringLiteral("1")}});
+        addGw("RTUNITINFO", {{QStringLiteral("UNITID"), QStringLiteral("1")},
+                             {QStringLiteral("UNITNAME"), QStringLiteral("测控1")},
+                             {QStringLiteral("SITEID"), QStringLiteral("1")},
+                             {QStringLiteral("BAYID"), QStringLiteral("1")},
+                             {QStringLiteral("UNITMODELID"), QStringLiteral("1")},
+                             {QStringLiteral("NODEALIAID"), QStringLiteral("10")},
+                             {QStringLiteral("PORTLOGICID"), QStringLiteral("1")},
+                             {QStringLiteral("PROTOCOL"), QStringLiteral("104")},
+                             {QStringLiteral("COMMADDR"), QStringLiteral("1")},
+                             {QStringLiteral("IPA"), QStringLiteral("127.0.0.1")},
+                             {QStringLiteral("PORTA"), QStringLiteral("2404")}});
+        addGw("RTUNITINFO", {{QStringLiteral("UNITID"), QStringLiteral("2")},
+                             {QStringLiteral("UNITNAME"), QStringLiteral("测控2")},
+                             {QStringLiteral("SITEID"), QStringLiteral("1")},
+                             {QStringLiteral("BAYID"), QStringLiteral("1")},
+                             {QStringLiteral("UNITMODELID"), QStringLiteral("1")},
+                             {QStringLiteral("NODEALIAID"), QStringLiteral("10")},
+                             {QStringLiteral("PORTLOGICID"), QStringLiteral("1")},
+                             {QStringLiteral("PROTOCOL"), QStringLiteral("104")},
+                             {QStringLiteral("COMMADDR"), QStringLiteral("2")},
+                             {QStringLiteral("IPA"), QStringLiteral("127.0.0.1")},
+                             {QStringLiteral("PORTA"), QStringLiteral("2404")}});
+        const QVector<ValidationIssue> gwOkIssues = validateDatabaseConfig(&gwStore);
+        bool gwFalseNetErr = false;
+        for (int i = 0; i < gwOkIssues.size(); ++i) {
+            if (gwOkIssues.at(i).ruleId == QLatin1String("DB.UNIT_NET")) {
+                gwFalseNetErr = true;
+            }
+        }
+        expect(!gwFalseNetErr,
+               QStringLiteral("同采集口不同通讯地址的多台 IEC 104 装置共用通管机 IP:PORT 不误报地址冲突"));
+
+        addGw("RTUNITINFO", {{QStringLiteral("UNITID"), QStringLiteral("3")},
+                             {QStringLiteral("UNITNAME"), QStringLiteral("跨口冲突测控")},
+                             {QStringLiteral("SITEID"), QStringLiteral("1")},
+                             {QStringLiteral("BAYID"), QStringLiteral("1")},
+                             {QStringLiteral("UNITMODELID"), QStringLiteral("1")},
+                             {QStringLiteral("NODEALIAID"), QStringLiteral("10")},
+                             {QStringLiteral("PORTLOGICID"), QStringLiteral("2")},
+                             {QStringLiteral("PROTOCOL"), QStringLiteral("104")},
+                             {QStringLiteral("COMMADDR"), QStringLiteral("1")},
+                             {QStringLiteral("IPA"), QStringLiteral("127.0.0.1")},
+                             {QStringLiteral("PORTA"), QStringLiteral("2404")}});
+        const QVector<ValidationIssue> gwConflictIssues = validateDatabaseConfig(&gwStore);
+        bool gwCaughtCrossPort = false;
+        for (int i = 0; i < gwConflictIssues.size(); ++i) {
+            if (gwConflictIssues.at(i).ruleId == QLatin1String("DB.UNIT_NET")) {
+                gwCaughtCrossPort = true;
+            }
+        }
+        expect(gwCaughtCrossPort,
+               QStringLiteral("不同采集口争抢同一对端 IP:PORT 时命中 DB.UNIT_NET 冲突"));
     }
 
     // 4) 外框检查全覆盖：单页检查（总览页/二次设备页/通讯节点页/报表页）、未保存业务规则实时检出、

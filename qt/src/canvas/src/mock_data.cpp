@@ -1325,6 +1325,8 @@ void placeMonitorStatus(SampleBuilder *b)
                     middle - size.height() / 2.0, scale, 770.0);
         if (items[i].point[0] != '\0') {
             bindMonitorYx(b, key, items[i].point);
+        } else if (items[i].kind == sym::SymbolKindNetStatus) {
+            b->bind(key, PointTableKind::NodeStatus, 1, canvasTr("#1 监控主机"), 0);
         }
     }
 }

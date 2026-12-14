@@ -382,16 +382,55 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
     }
     {
         const QString uTable = QStringLiteral("RTUNITINFO");
+        const QString mTable = QStringLiteral("CFGUNITMODEL");
+        const QString pTable = QStringLiteral("CFGCOMMPORT");
+
+        QSet<QString> iec61850Models;
+        for (int r = 0; r < store->rowCount(mTable); ++r) {
+            if (intCell(store, mTable, r, QStringLiteral("UNITTYPE"), 0) == 6) {
+                iec61850Models.insert(normKey(store->primaryKeyOf(mTable, r)));
+            }
+        }
+        QHash<QString, QString> portByNodeLogic;
+        QHash<QString, QString> portByNodeSectIn;
+        QSet<QString> iec61850Ports;
+        for (int r = 0; r < store->rowCount(pTable); ++r) {
+            const QString pid = normKey(store->primaryKeyOf(pTable, r));
+            const qint64 pNode = intCell(store, pTable, r, QStringLiteral("NODEALIAID"), 0);
+            const qint64 pLogic = intCell(store, pTable, r, QStringLiteral("PORTLOGICID"), 0);
+            const qint64 pSect = intCell(store, pTable, r, QStringLiteral("SECTID"), 0);
+            const qint64 pInSect = intCell(store, pTable, r, QStringLiteral("PORTINSECTID"), 0);
+            if (pLogic > 0) {
+                portByNodeLogic.insert(
+                    QString::number(pNode) + QLatin1Char(':') + QString::number(pLogic), pid);
+            }
+            if (pSect > 0 && pInSect > 0) {
+                portByNodeSectIn.insert(QString::number(pNode) + QLatin1Char(':') +
+                                            QString::number(pSect) + QLatin1Char(':') +
+                                            QString::number(pInSect),
+                                        pid);
+            }
+            if (intCell(store, pTable, r, QStringLiteral("PORTPROTOCOLID"), 0) == 61850) {
+                iec61850Ports.insert(pid);
+            }
+        }
+
         struct TwinRef {
             QString unitId;
             QString modelId;
             QString logicName;
             qint64 logicId = -1;
         };
+        struct EndpointOwner {
+            QString unitId;
+            qint64 logicId = -1;
+            QString mountKey;
+            QString commAddr;
+            bool is61850 = false;
+        };
         QHash<QString, TwinRef> byNodeLogicId;
         QHash<QString, TwinRef> byNodeLogicName;
-        QHash<QString, QString> byEndpoint;  // "IP:PORT" -> first unitId
-        QHash<QString, qint64> endpointLogicId;
+        QHash<QString, EndpointOwner> byEndpoint;  // "IP:PORT" -> first EndpointOwner
         static const char *const kUnitIps[][2] = {
             {"IPA", "PORTA"}, {"IPB", "PORTB"}, {"IPC", "PORTC"}};
 
@@ -403,6 +442,30 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
             const QString modelId = normKey(store->cell(uTable, r, QStringLiteral("UNITMODELID")));
             const QString logicName =
                 store->cell(uTable, r, QStringLiteral("UNITLOGICNAME")).trimmed();
+            const qint64 portLogicId = intCell(store, uTable, r, QStringLiteral("PORTLOGICID"), 0);
+            const qint64 sectId = intCell(store, uTable, r, QStringLiteral("SECTID"), 0);
+            const qint64 mainPortInSect =
+                intCell(store, uTable, r, QStringLiteral("MAINPORTINSECTID"), 0);
+            const QString commAddr = normKey(store->cell(uTable, r, QStringLiteral("COMMADDR")));
+
+            QString mountKey;
+            if (portLogicId > 0) {
+                const QString lk =
+                    QString::number(nodeAlias) + QLatin1Char(':') + QString::number(portLogicId);
+                mountKey = portByNodeLogic.contains(lk) ? (QStringLiteral("P:") + portByNodeLogic.value(lk))
+                                                        : (QStringLiteral("L:") + lk);
+            } else if (sectId > 0 && mainPortInSect > 0) {
+                const QString sk = QString::number(nodeAlias) + QLatin1Char(':') +
+                                   QString::number(sectId) + QLatin1Char(':') +
+                                   QString::number(mainPortInSect);
+                mountKey = portByNodeSectIn.contains(sk) ? (QStringLiteral("P:") + portByNodeSectIn.value(sk))
+                                                         : (QStringLiteral("S:") + sk);
+            }
+
+            const qint64 unitProto = intCell(store, uTable, r, QStringLiteral("PROTOCOL"), 0);
+            const QString resolvedPid = mountKey.startsWith(QLatin1String("P:")) ? mountKey.mid(2) : QString();
+            const bool is61850 = (unitProto == 61850) || iec61850Models.contains(modelId) ||
+                                 (!resolvedPid.isEmpty() && iec61850Ports.contains(resolvedPid));
 
             for (size_t c = 0; c < sizeof(kUnitIps) / sizeof(kUnitIps[0]); ++c) {
                 const QString ipCol = QLatin1String(kUnitIps[c][0]);
@@ -418,19 +481,34 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
                               pageKey, QStringLiteral("RTUNITINFO#") + ipCol);
                     continue;
                 }
-                const qint64 port = intCell(store, uTable, r, portCol, 0);
+                qint64 port = intCell(store, uTable, r, portCol, 0);
+                if (is61850 && port <= 0) {
+                    port = 102;
+                }
                 const QString ep = ip + QLatin1Char(':') + QString::number(port);
                 if (byEndpoint.contains(ep)) {
-                    const qint64 otherLogic = endpointLogicId.value(ep, -1);
-                    if (logicId <= 0 || otherLogic != logicId) {
+                    const EndpointOwner &prev = byEndpoint.value(ep);
+                    const bool sameTwin = (logicId > 0 && prev.logicId == logicId);
+                    // 非 61850 规约（IEC 104 / Modbus TCP 等通管机或网关汇集）：同一采集口下不同通讯地址的多台装置
+                    // 共用该端口级对端 IP:PORT 属于正常组态，不判为网络地址冲突。
+                    const bool sharedGatewayPort =
+                        (!is61850 && !prev.is61850 && !mountKey.isEmpty() &&
+                         mountKey == prev.mountKey && !commAddr.isEmpty() &&
+                         commAddr != prev.commAddr);
+                    if (!sameTwin && !sharedGatewayPort) {
                         pushIssue(&issues, MessageLevel::Error, "DB.UNIT_NET",
                                   StudioUi::tr("装置 %1 与装置 %2 的网络地址 %3 冲突")
-                                      .arg(id, byEndpoint.value(ep), ep),
+                                      .arg(id, prev.unitId, ep),
                                   pageKey, QStringLiteral("RTUNITINFO#") + ipCol);
                     }
                 } else {
-                    byEndpoint.insert(ep, id);
-                    endpointLogicId.insert(ep, logicId);
+                    EndpointOwner owner;
+                    owner.unitId = id;
+                    owner.logicId = logicId;
+                    owner.mountKey = mountKey;
+                    owner.commAddr = commAddr;
+                    owner.is61850 = is61850;
+                    byEndpoint.insert(ep, owner);
                 }
             }
 
