@@ -25,6 +25,7 @@
 #include <QComboBox>
 #include <QHash>
 #include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QMenu>
 #include <QLabel>
 #include <QLayout>
@@ -1215,8 +1216,8 @@ void checkMemoryLive(QStringList *errors)
 }
 
 /*
- * 对点页：按装置列遥测、遥信、遥脉点（类别、点号顺序），值和品质与监视页同一份显示；
- * 「已对」和备注存本机设置，重开页面还在；按装置导出 UTF-8 的 CSV；筛选词也作用于对点页。
+ * 对点页：支持按装置与按调度转发双视角，完整覆盖遥测、遥信、遥脉、遥控、遥调全四遥；
+ * 支持多选批量标记/取消「已对」、按类别与状态筛选、遥控/遥调预置→执行闭环试发令与导出 CSV。
  */
 void checkPointCheck(QStringList *errors)
 {
@@ -1229,6 +1230,10 @@ void checkPointCheck(QStringList *errors)
     RealtimePage page(0, &settings);
     page.setPumpEnabled(false);
     page.setPointCheckVisible(true);
+    page.setManualSetEnabled(true);
+    realtime::MemoryDebugControlPort debugPort;
+    page.setDebugControlPort(&debugPort);
+
     PointCheckModel *check = page.pointCheck();
     const QList<qint64> devices = check->devices();
     if (devices != (QList<qint64>() << 21 << 22 << 23 << 24)) {
@@ -1241,9 +1246,10 @@ void checkPointCheck(QStringList *errors)
         return;
     }
     box->setCurrentIndex(1);
-    const int analog = page.tableTabCount();
-    if (check->device() != 22 || page.sourceRowCount(analog) != 5) {
-        fail(errors, QStringLiteral("2 号测控应有 5 个点，实际 %1").arg(page.sourceRowCount(analog)));
+    const int checkTab = page.tableTabCount();
+    if (check->device() != 22 || page.sourceRowCount(checkTab) != 7) {
+        fail(errors, QStringLiteral("2 号测控含遥控应有 7 个点，实际 %1")
+                         .arg(page.sourceRowCount(checkTab)));
         return;
     }
     QStringList order;
@@ -1253,8 +1259,9 @@ void checkPointCheck(QStringList *errors)
     }
     if (order != (QStringList() << QStringLiteral("遥测2") << QStringLiteral("遥测3")
                                 << QStringLiteral("遥信1") << QStringLiteral("遥信2")
-                                << QStringLiteral("遥信4"))) {
-        fail(errors, QStringLiteral("对点的顺序不对：") + order.join(QLatin1Char(' ')));
+                                << QStringLiteral("遥信4") << QStringLiteral("遥控1/2")
+                                << QStringLiteral("遥控4/5"))) {
+        fail(errors, QStringLiteral("对点的四遥顺序不对：") + order.join(QLatin1Char(' ')));
     }
     QTableView *monitor = page.tableView(0);
     const int monitorRow =
@@ -1265,6 +1272,11 @@ void checkPointCheck(QStringList *errors)
                != cellText(monitor, monitorRow, columnOf(&page, 0, "STATUS"))) {
         fail(errors, QStringLiteral("对点的值或品质与遥测页不一致"));
     }
+    // 遥控行自动关联位置遥信状态
+    if (!check->data(check->index(5, PointCheckModel::ColumnValue)).toString()
+             .contains(QStringLiteral("位置：合"))) {
+        fail(errors, QStringLiteral("对点的遥控行未关联显示断路器位置遥信"));
+    }
 
     const QModelIndex done = check->index(0, PointCheckModel::ColumnDone);
     const QModelIndex note = check->index(0, PointCheckModel::ColumnNote);
@@ -1272,11 +1284,35 @@ void checkPointCheck(QStringList *errors)
         || (check->flags(check->index(0, PointCheckModel::ColumnValue)) & Qt::ItemIsEditable)) {
         fail(errors, QStringLiteral("对点只有「已对」能勾、备注能填"));
     }
-    check->setData(done, Qt::Checked, Qt::CheckStateRole);
+
+    // 多选批量标记已对：表格支持 ExtendedSelection，一次选中 3 行批量标记并持久化。
+    QTableView *checkView = page.tableView(checkTab);
+    if (checkView == 0 || checkView->selectionMode() != QAbstractItemView::ExtendedSelection
+        || !checkView->horizontalHeader()->stretchLastSection()) {
+        fail(errors, QStringLiteral("对点表未启用多选或备注列自适应"));
+    } else {
+        QItemSelection sel(checkView->model()->index(0, 0),
+                           checkView->model()->index(2, PointCheckModel::ColumnCount - 1));
+        checkView->selectionModel()->select(sel,
+                                            QItemSelectionModel::ClearAndSelect
+                                                | QItemSelectionModel::Rows);
+        if (page.markSelectedPointsChecked(true) != 3) {
+            fail(errors, QStringLiteral("多选批量标记 3 项已对返回变更数不符"));
+        }
+        checkView->selectionModel()->select(
+            QItemSelection(checkView->model()->index(1, 0),
+                           checkView->model()->index(2, PointCheckModel::ColumnCount - 1)),
+            QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        if (page.markSelectedPointsChecked(false) != 2) {
+            fail(errors, QStringLiteral("多选批量取消 2 项已对返回变更数不符"));
+        }
+    }
+
     check->setData(note, QStringLiteral("与调度核对, 一致"), Qt::EditRole);
     QLabel *progress = page.findChild<QLabel *>(QStringLiteral("checkProgress"));
-    if (check->checkedCount() != 1 || progress == 0 || progress->text() != QStringLiteral("已对 1 / 5")) {
-        fail(errors, QStringLiteral("勾了已对后进度不是 1 / 5"));
+    if (check->checkedCount() != 1 || progress == 0
+        || progress->text() != QStringLiteral("已对 1 / 7")) {
+        fail(errors, QStringLiteral("勾了已对后进度不是 1 / 7"));
     }
     {
         RealtimePage reopened(0, &settings);
@@ -1288,6 +1324,20 @@ void checkPointCheck(QStringList *errors)
             || again->data(again->index(0, PointCheckModel::ColumnNote)).toString()
                    != QStringLiteral("与调度核对, 一致")) {
             fail(errors, QStringLiteral("已对和备注没有存进本机设置"));
+        }
+    }
+
+    // 遥控试合（预置→自动执行）闭环与结果回显验证
+    if (!page.runDebugControl(5, 1 /* 合闸 */, 0.0, 0 /* 预置→执行 */)) {
+        fail(errors, QStringLiteral("对点遥控试合下发失败"));
+    } else {
+        page.pollDebugControlResults();
+        if (debugPort.requests().size() != 2
+            || debugPort.requests().at(0).controlStep != 1
+            || debugPort.requests().at(1).controlStep != 2
+            || !check->data(check->index(5, PointCheckModel::ColumnValue)).toString()
+                    .contains(QStringLiteral("合闸执行成功"))) {
+            fail(errors, QStringLiteral("对点遥控预置→执行闭环或结果回显不正确"));
         }
     }
 
@@ -1305,7 +1355,7 @@ void checkPointCheck(QStringList *errors)
     if (!lines.isEmpty() && lines.last().isEmpty()) {
         lines.removeLast();
     }
-    if (!bytes.startsWith("\xEF\xBB\xBF") || lines.size() != 6
+    if (!bytes.startsWith("\xEF\xBB\xBF") || lines.size() != 8
         || lines.at(0) != QStringLiteral("装置,类别,点号,信号名称,最近值,品质,最近时标,已对,备注")
         || !lines.at(1).startsWith(QStringLiteral("示例 2 号测控,遥测,2,线路电流,"))
         || !lines.at(1).endsWith(QStringLiteral(",是,\"与调度核对, 一致\""))
@@ -1313,11 +1363,33 @@ void checkPointCheck(QStringList *errors)
         fail(errors, QStringLiteral("导出的对点表不对：") + lines.join(QStringLiteral(" | ")));
     }
 
-    page.setFilter(analog, QStringLiteral("断路器"));
-    if (page.visibleRowCount(analog) != 1) {
-        fail(errors, QStringLiteral("筛选词没有作用到对点页"));
+    // 切换至「按调度转发」视角：完整列出遥测、遥信、遥脉、遥控、遥调五类转发信号，并试发遥调设点。
+    QComboBox *scopeBox = page.findChild<QComboBox *>(QStringLiteral("checkScope"));
+    if (scopeBox == 0) {
+        fail(errors, QStringLiteral("缺少对点视角下拉框"));
+    } else {
+        scopeBox->setCurrentIndex(1);  // ScopeDispatch
+        if (check->rowCount() != 5) {
+            fail(errors, QStringLiteral("调度转发视角应有 5 类样例转发点，实际 %1")
+                             .arg(check->rowCount()));
+        } else if (!page.runDebugControl(4 /* 遥调 25089 -> ARPSET 601 */, 1, 112.5, 0)) {
+            fail(errors, QStringLiteral("调度转发视角遥调设点下发失败"));
+        } else {
+            page.pollDebugControlResults();
+            if (!check->data(check->index(4, PointCheckModel::ColumnValue)).toString()
+                     .contains(QStringLiteral("设点 112.5执行成功"))) {
+                fail(errors, QStringLiteral("调度转发视角遥调设点回显不正确"));
+            }
+        }
+        scopeBox->setCurrentIndex(0);
+        box->setCurrentIndex(1);
     }
-    page.setFilter(analog, QString());
+
+    page.setFilter(checkTab, QStringLiteral("断路器"));
+    if (page.visibleRowCount(checkTab) != 2) {
+        fail(errors, QStringLiteral("筛选词没有作用到对点页（断路器位置+断路器遥控应为2行）"));
+    }
+    page.setFilter(checkTab, QString());
 
     // 越限记录整表重置不应触发信号绑定表重建，避免越限刷新重扫大点表。
     MemoryStore *s = page.store();

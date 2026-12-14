@@ -383,14 +383,19 @@ void checkManualFollows(arp::RealtimePage *page)
            QStringLiteral("取消置数后没有恢复"));
 }
 
-// 对点：装置来自配置库，一个装置的遥测、遥信、遥脉点都在，值与断面一致。
+// 对点：装置来自配置库，一个装置的遥测、遥信、遥脉、遥控点都在，值与断面一致。
 void checkPointCheck(arp::RealtimePage *page)
 {
     arp::PointCheckModel *check = page->pointCheck();
     expect(check->devices() == (QList<qint64>() << 1) && check->deviceTitle(1) == QStringLiteral("测试装置1"),
            QStringLiteral("对点的装置不是配置库里的"));
     check->setDevice(1);
-    expect(check->rowCount() == 6, QStringLiteral("测试装置1 应有 3 个遥测、2 个遥信、1 个遥脉"));
+    expect(check->rowCount() == 7
+               && check->data(check->index(6, arp::PointCheckModel::ColumnKind)).toString()
+                      == QStringLiteral("遥控")
+               && check->data(check->index(6, arp::PointCheckModel::ColumnName)).toString()
+                      == QStringLiteral("测试遥控1"),
+           QStringLiteral("测试装置1 应有 3 个遥测、2 个遥信、1 个遥脉、1 个遥控"));
     const int analog = rowWithId(page, kAnalogTab, "YCSIGNALID", 1);
     const QString time = check->data(check->index(0, arp::PointCheckModel::ColumnTime)).toString();
     expect(check->data(check->index(0, arp::PointCheckModel::ColumnValue)).toString()

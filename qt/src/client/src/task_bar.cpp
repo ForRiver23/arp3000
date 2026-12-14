@@ -245,6 +245,8 @@ QStringList configTables()
     return QStringList() << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
                          << QStringLiteral("RTPOWER") << QStringLiteral("RTCONTROL")
                          << QStringLiteral("ARPSET") << QStringLiteral("STDVALUNIT")
+                         << QStringLiteral("CFGDIAODU") << QStringLiteral("CFGDIAODUSIG")
+                         << QStringLiteral("CFGHOST")
                          << QStringLiteral("SIGNDATA") << QStringLiteral("CFGSIGNMODEL")
                          << QStringLiteral("HISSIGNDATA") << QStringLiteral("SYMBOLGRPPOLICYINFO")
                          << QStringLiteral("CFGSITE") << QStringLiteral("CFGBAY")
@@ -420,6 +422,7 @@ TaskBar::TaskBar(QWidget *parent)
 {
     setObjectName(QStringLiteral("taskbar"));
     m_manualPort.reset(new RtdbManualPort(&m_session, &m_live));
+    m_debugControlPort.reset(new RtdbDebugControlPort(&m_session, &m_live, m_wf));
     m_wf->setPeople(&m_session, m_directory.get());
     setWindowTitle(tr("任务栏"));
     // 贴在屏幕底部的一条：无边框、置顶，主接线图和弹窗都盖不住它。
@@ -2402,6 +2405,7 @@ bool TaskBar::openPointCheck()
         m_pointCheckWindow->page()->setPointCheckVisible(true);
         m_pointCheckWindow->page()->setManualSetEnabled(true);
         m_pointCheckWindow->page()->setManualPort(m_manualPort.get());
+        m_pointCheckWindow->page()->setDebugControlPort(m_debugControlPort.get());
         if (m_db != nullptr && m_db->isOpen()) {
             m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
             m_pointCheckWindow->page()->setLiveSource(m_instance.isEmpty() ? nullptr : &m_live);

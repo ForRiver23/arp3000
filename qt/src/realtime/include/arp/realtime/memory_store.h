@@ -4,6 +4,7 @@
 #include "arp/realtime/export.h"
 
 #include "arp/realtime/column_spec.h"
+#include "arp/realtime/point_catalog_data.h"
 
 #include <QDateTime>
 #include <QHash>
@@ -62,15 +63,6 @@ typedef QVector<QVector<QVariant> > TableRows;
 // 一行里要换的列：列号（显示顺序）和新值。
 typedef QVector<QPair<int, QVariant> > CellChanges;
 
-// 按标识查名称的字典。实时库只有标识，名称来自配置库（或样例）。
-struct StoreNames {
-    QMap<qint64, QString> sites;       // 厂站：CFGSITE.SITEID -> SITENAME
-    QMap<qint64, QString> bays;        // 间隔：CFGBAY.BAYID -> BAYNAME
-    QMap<qint64, QString> units;       // 量纲：STDVALUNIT.VALUNITID -> VALUNITNAME
-    QMap<qint64, QString> devices;     // 装置：RTUNITINFO.UNITID -> UNITNAME
-    QMap<qint64, qint64> deviceSites;  // 装置所属厂站：RTUNITINFO.UNITID -> SITEID
-};
-
 struct SignalBinding {
     QString tableName;
     QString idColumn;
@@ -107,6 +99,9 @@ public:
 
     // 换掉名称字典。不发信号：随后换表时的整表重置会让界面重读名称，所以先调它再调 replaceTable。
     void setNames(const StoreNames &names);
+    // 调试对点用的遥设（ARPSET）与调度转发表（CFGDIAODU / CFGDIAODUSIG）目录。
+    void setCommissioningCatalog(const realtime::CommissioningCatalog &catalog);
+    const realtime::CommissioningCatalog &commissioningCatalog() const;
     // 整表换掉（配置库装入的点表、越限记录换掉样例行）。换之前发 tableAboutToReset，换完发 tableReset。
     void replaceTable(TableKind kind, const TableRows &rows);
     const TableRows &table(TableKind kind) const;
@@ -126,6 +121,7 @@ signals:
     void queuesChanged();
     void tableAboutToReset(int tableKind);
     void tableReset(int tableKind);
+    void commissioningReset();
 
 private:
     void put(QVector<QVariant> &row, TableKind kind, const char *name, const QVariant &value);
@@ -143,6 +139,7 @@ private:
     int idColumn_[6];
     QHash<qint64, int> rowIndex_[6];
     StoreNames names_;
+    realtime::CommissioningCatalog commissioning_;
     QHash<qint64, bool> unacked_;
     QVector<YcQueueItem> yc_;
     QVector<YxQueueItem> yx_;

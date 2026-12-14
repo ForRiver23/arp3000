@@ -5,12 +5,12 @@
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/realtime/point_catalog_data.h"
+#include "arp/realtime/point_check_model.h"
+#include "arp/realtime/realtime_table_model.h"
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
 #include "live_refresh.h"
 #include "point_catalog.h"
-#include "arp/realtime/point_check_model.h"
-#include "arp/realtime/realtime_table_model.h"
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -21,36 +21,65 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QHBoxLayout>
-#include <QLocale>
-#include <QStatusBar>
-#include <QToolBar>
 #include <QFrame>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHideEvent>
 #include <QInputDialog>
+#include <QItemSelectionModel>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
-#include <QSettings>
+#include <QMouseEvent>
+#include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
+#include <QSettings>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
+#include <QStatusBar>
 #include <QStyle>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTimer>
+#include <QToolBar>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
 
 namespace arp {
 
 namespace {
 
 const int kMargin = 4;
-// 人工操作结果最多等这么久（毫秒）；超过了提示到操作记录里查。
-const qint64 kResultWaitMs = 10000;
+// 人工操作与调试遥控结果最多等这么久（毫秒）；超过了提示到操作记录里查。
+const qint64 kResultWaitMs = 12000;
+
+enum CheckMenuActionCode {
+    kMenuManualSet = 1,
+    kMenuManualClear = 2,
+    kMenuBlock = 3,
+    kMenuUnblock = 4,
+    kMenuMarkDone = 101,
+    kMenuUnmarkDone = 102,
+    kMenuQuickClose = 111,
+    kMenuQuickOpen = 112,
+    kMenuQuickToggle = 113,
+    kMenuCtrlExecClose = 201,
+    kMenuCtrlExecTrip = 202,
+    kMenuCtrlSelectClose = 203,
+    kMenuCtrlSelectTrip = 204,
+    kMenuCtrlCancel = 205,
+    kMenuCtrlStop = 206,
+    kMenuRegStepUp = 211,
+    kMenuRegStepDown = 212,
+    kMenuRegSetpoint = 213
+};
 
 // 人工操作的点表类型：遥测 1、遥信 2、遥脉 3；其余页不能人工操作，返回 0。
 int manualTypeOf(TableKind kind)
@@ -104,6 +133,45 @@ QString actionTitle(int action)
     return QObject::tr("解除封锁");
 }
 
+QString debugOperLabel(bool isRegulate, qint64 controlType, qint64 operType, double settingValue)
+{
+    if (operType == 2) {
+        return QObject::tr("急停");
+    }
+    if (isRegulate) {
+        if (controlType == 7) {
+            return operType == 1 ? QObject::tr("升档") : QObject::tr("降档");
+        }
+        return QObject::tr("设点 %1").arg(settingValue);
+    }
+    return operType == 1 ? QObject::tr("合闸") : QObject::tr("分闸");
+}
+
+QString formatDebugOutcomeText(const QString &actionLabel, const realtime::DebugControlOutcome &out)
+{
+    QString phase;
+    if (out.controlStep == 1) {
+        phase = QObject::tr("选择");
+    } else if (out.controlStep == 3) {
+        phase = QObject::tr("撤销");
+    } else {
+        phase = QObject::tr("执行");
+    }
+    if (out.resultCode == 0) {
+        return QObject::tr("%1%2成功").arg(actionLabel, phase);
+    }
+    if (!out.reason.isEmpty()) {
+        return QObject::tr("%1%2失败：%3").arg(actionLabel, phase, out.reason);
+    }
+    if (out.resultCode == 2) {
+        return QObject::tr("%1%2超时").arg(actionLabel, phase);
+    }
+    if (out.resultCode == 3) {
+        return QObject::tr("%1%2失败：未选择").arg(actionLabel, phase);
+    }
+    return QObject::tr("%1%2被拒绝").arg(actionLabel, phase);
+}
+
 // 按人工状态过滤：正常运行态（includeSet_=false）只保留已封锁行；调试对点态同时保留置数与封锁行。
 class ManualFilterProxy : public QSortFilterProxyModel {
 public:
@@ -150,7 +218,8 @@ protected:
     {
         if (manualOnly_ && states_ != 0 && idColumn_ >= 0) {
             const QModelIndex id = sourceModel()->index(sourceRow, idColumn_, sourceParent);
-            const int state = states_->value(sourceModel()->data(id, Qt::DisplayRole).toLongLong(), 0);
+            const int state =
+                states_->value(sourceModel()->data(id, Qt::DisplayRole).toLongLong(), 0);
             if (includeSet_ ? (state == 0) : (state != 2)) {
                 return false;
             }
@@ -186,7 +255,7 @@ void configureTable(QTableView *view)
         proxy->sort(-1, Qt::AscendingOrder);
     }
     view->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
-    // 列宽按内容，最后一列不拉满，列少时表格右边留空（用户 2026-11-17）；列多时横向滚动。
+    // 监视页列宽按内容，最后一列不拉满，列少时表格右边留空（用户 2026-11-17）；列多时横向滚动。
     view->horizontalHeader()->setStretchLastSection(false);
     view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     view->horizontalHeader()->setTextElideMode(Qt::ElideNone);
@@ -196,20 +265,112 @@ void configureTable(QTableView *view)
     view->verticalHeader()->setDefaultSectionSize(view->fontMetrics().height() + 6);
 }
 
-void fitColumns(QTableView *view)
+int lastVisibleColumnOf(QTableView *view)
+{
+    if (view == 0 || view->horizontalHeader() == 0) {
+        return -1;
+    }
+    QHeaderView *header = view->horizontalHeader();
+    for (int visual = header->count() - 1; visual >= 0; --visual) {
+        const int logical = header->logicalIndex(visual);
+        if (!view->isColumnHidden(logical)) {
+            return logical;
+        }
+    }
+    return -1;
+}
+
+// 监视表列宽自适应：对中间动态列（时标、实时值、品质、名称等）预留合理下限，防止未接实时数据前被压成窄缝；
+// 同时保持最后一个可见列严格按当前内容与表头定宽（满足 lastColumnFitsContent 约定）。
+void fitMonitorColumns(QTableView *view)
 {
     if (view == 0 || view->model() == 0) {
         return;
     }
     view->resizeColumnsToContents();
-    const QFontMetrics metrics(view->horizontalHeader()->font());
+    const QFontMetrics headerMetrics(view->horizontalHeader()->font());
+    const QFontMetrics cellMetrics(view->font());
+    const int lastVisible = lastVisibleColumnOf(view);
+    const int timeFloor =
+        cellMetrics.horizontalAdvance(QStringLiteral("2026-12-14 00:00:00")) + 24;
+    const int statusFloor =
+        cellMetrics.horizontalAdvance(QStringLiteral("无效, 人工置数")) + 22;
+    const int valueFloor =
+        cellMetrics.horizontalAdvance(QStringLiteral("00000.000 千瓦时")) + 20;
+    const int nameFloor =
+        cellMetrics.horizontalAdvance(QStringLiteral("示例厂站一号间隔断路器信号")) + 24;
+
     for (int column = 0; column < view->model()->columnCount(); ++column) {
-        const QString text = view->model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
-        const int width = metrics.horizontalAdvance(text) + 28;
-        if (view->columnWidth(column) < width) {
-            view->setColumnWidth(column, width);
+        if (view->isColumnHidden(column)) {
+            continue;
         }
+        const QString headerText =
+            view->model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+        const int headerFloor = headerMetrics.horizontalAdvance(headerText) + 28;
+        int width = qMax(view->columnWidth(column), headerFloor);
+        if (column != lastVisible) {
+            const QString colName =
+                view->model()->headerData(column, Qt::Horizontal, Qt::UserRole).toString();
+            if (colName == QLatin1String("CURRENTTIMETAG") || colName == QLatin1String("STARTTIME")
+                || colName == QLatin1String("ENDTIME")) {
+                width = qMax(width, timeFloor);
+            } else if (colName == QLatin1String("STATUS")
+                       || colName == QLatin1String("BREAKLIMIT")) {
+                width = qMax(width, statusFloor);
+            } else if (colName == QLatin1String("REALVALUE")
+                       || colName == QLatin1String("SETTINGVALUE")
+                       || colName == QLatin1String("CUMULATEVALUE")) {
+                width = qMax(width, valueFloor);
+            } else if (colName == QLatin1String("YCSIGNALNAME")
+                       || colName == QLatin1String("YXSIGNALNAME")
+                       || colName == QLatin1String("YMSIGNALNAME")
+                       || colName == QLatin1String("CTRLSIGNALNAME")
+                       || colName == QLatin1String("SIGNALNAME")
+                       || colName == QLatin1String("EVENTNAME")) {
+                width = qMax(nameFloor, width + 12);
+            }
+        }
+        view->setColumnWidth(column, width);
     }
+}
+
+// 调试对点表列宽自适应：各功能列按典型工程宽度保底，信号名称随当前装置/通道自适应，备注列自动铺满右侧余量。
+void fitCheckTableColumns(QTableView *view)
+{
+    if (view == 0 || view->model() == 0) {
+        return;
+    }
+    QHeaderView *header = view->horizontalHeader();
+    const bool wasStretch = header->stretchLastSection();
+    header->setStretchLastSection(false);
+    view->resizeColumnsToContents();
+
+    const QFontMetrics headerMetrics(header->font());
+    const QFontMetrics cellMetrics(view->font());
+    const int floors[PointCheckModel::ColumnCount] = {
+        qMax(headerMetrics.horizontalAdvance(QObject::tr("类别")) + 28,
+             cellMetrics.horizontalAdvance(QStringLiteral("遥测")) + 28),
+        qMax(headerMetrics.horizontalAdvance(QObject::tr("转发点号")) + 28,
+             cellMetrics.horizontalAdvance(QStringLiteral("24577/24578")) + 22),
+        cellMetrics.horizontalAdvance(QString(16, QChar(0x6D4B))) + 28,
+        cellMetrics.horizontalAdvance(QStringLiteral("合闸执行成功（位置：合）")) + 24,
+        cellMetrics.horizontalAdvance(QStringLiteral("无效, 人工置数")) + 24,
+        cellMetrics.horizontalAdvance(QStringLiteral("2026-12-14 00:00:00")) + 24,
+        qMax(headerMetrics.horizontalAdvance(QObject::tr("已对")) + 36,
+             cellMetrics.horizontalAdvance(QStringLiteral("未对")) + 44),
+        cellMetrics.horizontalAdvance(QString(12, QChar(0x6D4B))) + 28
+    };
+
+    for (int col = 0; col < PointCheckModel::ColumnCount && col < view->model()->columnCount();
+         ++col) {
+        const QString title =
+            view->model()->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
+        const int headerNeed = headerMetrics.horizontalAdvance(title) + 28;
+        const int w = qMax(qMax(view->columnWidth(col) + 12, headerNeed), floors[col]);
+        view->setColumnWidth(col, w);
+    }
+    header->setMinimumSectionSize(headerMetrics.horizontalAdvance(QObject::tr("已对")) + 24);
+    header->setStretchLastSection(wasStretch);
 }
 
 QVBoxLayout *pageLayout(QWidget *page)
@@ -231,9 +392,13 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
       bindingProxy_(0),
       pumpEnabled_(true),
       columnsFitted_(false),
+      liveColumnsFitted_(false),
       fitTries_(0),
       settings_(settings),
       manualPort_(0),
+      debugControlPort_(0),
+      debugControlMark_(0),
+      debugMarkInitialized_(false),
       manualSetEnabled_(false),
       pollTimer_(new QTimer(this)),
       db_(0),
@@ -248,14 +413,21 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
       check_(0),
       checkProxy_(0),
       checkView_(0),
+      scopeBox_(0),
+      targetLabel_(0),
       deviceBox_(0),
+      categoryBox_(0),
+      doneFilterBox_(0),
       checkProgress_(0)
 {
     if (settings_ == 0) {
         settings_ = new QSettings(QStringLiteral("arp3000"), QStringLiteral("realtime"), this);
     }
-    pollTimer_->setInterval(300);
-    connect(pollTimer_, &QTimer::timeout, this, &RealtimePage::pollManualResults);
+    pollTimer_->setInterval(200);
+    connect(pollTimer_, &QTimer::timeout, this, [this]() {
+        this->pollManualResults();
+        this->pollDebugControlResults();
+    });
     setObjectName(QStringLiteral("realtimePage"));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     tabs_->setObjectName(QStringLiteral("realtimeTabs"));
@@ -284,7 +456,8 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
         tab.proxy->setDynamicSortFilter(false);
         tab.view = new QTableView(this);
         tab.view->setModel(tab.proxy);
-        tab.view->setObjectName(QStringLiteral("table_%1").arg(QString::fromLatin1(tableSpecAt(index).tableName)));
+        tab.view->setObjectName(
+            QStringLiteral("table_%1").arg(QString::fromLatin1(tableSpecAt(index).tableName)));
         configureTable(tab.view);
         connect(store_, &MemoryStore::rowUpdated, tab.model, &RealtimeTableModel::onRowUpdated);
         if (isMonitorTable(tab.kind)) {
@@ -296,10 +469,15 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
         const int type = manualTypeOf(tab.kind);
         if (type != 0) {
             tab.model->setManualStates(&manual_[type]);
-            proxy->setManualSource(&manual_[type], columnIndex(tab.kind, manualIdColumn(tab.kind)));
+            proxy->setManualSource(&manual_[type],
+                                   columnIndex(tab.kind, manualIdColumn(tab.kind)));
             tab.view->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(tab.view, &QTableView::customContextMenuRequested, this,
                     [this, index](const QPoint &pos) { this->showRowMenu(index, pos); });
+        } else if (tab.kind == TableKind::Control) {
+            tab.view->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(tab.view, &QTableView::customContextMenuRequested, this,
+                    [this](const QPoint &pos) { this->showControlTabMenu(pos); });
         }
     }
 
@@ -319,6 +497,9 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
     layout->addWidget(tabs_, 1);
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int index) {
         resortTab(index);
+        if (index == tab_.size()) {
+            this->fitPointCheckColumns();
+        }
         QTimer::singleShot(0, this, [this]() { this->tightenStrip(this->bindingView_, 5, 1); });
     });
 
@@ -363,9 +544,11 @@ bool RealtimePage::loadCatalog(db::Database *db, QString *error)
     for (int row = 0; row < breaks.size(); ++row) {
         lastBreakLimitId_ = qMax(lastBreakLimitId_, breaks.at(row).at(localId).toLongLong());
     }
+    liveColumnsFitted_ = false;
     if (ok) {
         refreshLive();
     }
+    fitAllTableColumns();
     updateSource();
     if (!ok && error != 0) {
         *error = reason;
@@ -376,7 +559,8 @@ bool RealtimePage::loadCatalog(db::Database *db, QString *error)
 bool RealtimePage::loadCatalogData(const realtime::PointCatalogData &data,
                                    const QString &sourceLabel)
 {
-    auto setCell = [](TableKind kind, QVector<QVariant> *row, const char *col, const QVariant &val) {
+    auto setCell = [](TableKind kind, QVector<QVariant> *row, const char *col,
+                      const QVariant &val) {
         const int idx = columnIndex(kind, col);
         if (idx >= 0 && idx < row->size()) {
             (*row)[idx] = val;
@@ -391,6 +575,10 @@ bool RealtimePage::loadCatalogData(const realtime::PointCatalogData &data,
 
     realtime::PointCatalog catalog;
     catalog.names = data.names;
+    catalog.commissioning.setpoints = data.setpoints;
+    catalog.commissioning.dispatchChannels = data.dispatchChannels;
+    catalog.commissioning.dispatchPoints = data.dispatchPoints;
+
     TableRows analogs;
     analogs.reserve(data.analogs.size());
     for (int i = 0; i < data.analogs.size(); ++i) {
@@ -446,7 +634,13 @@ bool RealtimePage::loadCatalogData(const realtime::PointCatalogData &data,
         setCell(TableKind::Control, &row, "BAYID", static_cast<qlonglong>(c.bayId));
         setCell(TableKind::Control, &row, "UNITID", static_cast<qlonglong>(c.unitId));
         setCell(TableKind::Control, &row, "CLOSEPOINTID", static_cast<qlonglong>(c.closePointId));
+        setCell(TableKind::Control, &row, "TRIPPOINTID", static_cast<qlonglong>(c.tripPointId));
+        setCell(TableKind::Control, &row, "STOPPOINTID", static_cast<qlonglong>(c.stopPointId));
         setCell(TableKind::Control, &row, "CONTROLTYPE", static_cast<qlonglong>(c.controlType));
+        setCell(TableKind::Control, &row, "YKALLOWSTOP", static_cast<qlonglong>(c.ykAllowStop));
+        setCell(TableKind::Control, &row, "SETTINGVALUE", c.settingValue);
+        setCell(TableKind::Control, &row, "CLOSEDESCRIPTION", c.closeDescription);
+        setCell(TableKind::Control, &row, "TRIPDESCRIPTION", c.tripDescription);
         controls.append(row);
     }
     catalog.tables[static_cast<int>(TableKind::Analog)] = analogs;
@@ -456,7 +650,9 @@ bool RealtimePage::loadCatalogData(const realtime::PointCatalogData &data,
     realtime::applyPointCatalog(catalog, store_);
     store_->replaceTable(TableKind::BreakLimit, TableRows());
     lastBreakLimitId_ = realtime::kNoBreakLimit;
+    liveColumnsFitted_ = false;
     refreshLive();
+    fitAllTableColumns();
     updateSource();
     return true;
 }
@@ -464,6 +660,7 @@ bool RealtimePage::loadCatalogData(const realtime::PointCatalogData &data,
 void RealtimePage::setLiveSource(realtime::LiveDataSource *live)
 {
     live_ = live;
+    liveColumnsFitted_ = false;
     refreshLive();
 }
 
@@ -471,6 +668,10 @@ void RealtimePage::refreshLive()
 {
     if (live_ != 0) {
         realtime::refreshLiveValues(*live_, store_);
+        if (!liveColumnsFitted_ && live_->connected() && isVisible()) {
+            liveColumnsFitted_ = true;
+            fitAllTableColumns();
+        }
     }
     pollBreakLimits();
     updateSource();
@@ -514,6 +715,7 @@ void RealtimePage::reload()
         store_->pump();
     }
     refreshManual();
+    fitAllTableColumns();
 }
 
 QString RealtimePage::sourceText() const
@@ -570,7 +772,7 @@ void RealtimePage::setPointCheckVisible(bool visible)
     if (visible && idx < 0) {
         tabs_->addTab(checkPage_, tr("对点"));
         checkPage_->show();
-        fitColumns(checkView_);
+        fitPointCheckColumns();
     } else if (!visible && idx >= 0) {
         tabs_->removeTab(idx);
         checkPage_->hide();
@@ -585,6 +787,12 @@ PointCheckModel *RealtimePage::pointCheck() const
 /* 按当前的排序列和次序把这一页重排一次（代理不随值自动重排，见构造函数）；没按列排序时不动。 */
 void RealtimePage::resortTab(int index)
 {
+    if (index == tab_.size() && checkProxy_ != 0) {
+        if (checkProxy_->sortColumn() >= 0) {
+            checkProxy_->sort(checkProxy_->sortColumn(), checkProxy_->sortOrder());
+        }
+        return;
+    }
     if (index < 0 || index >= tab_.size()) {
         return;
     }
@@ -664,6 +872,7 @@ void RealtimePage::setColumnVisible(int index, int column, bool visible)
             .arg(QString::fromLatin1(tableSpecAt(index).tableName), QString::fromLatin1(name));
     settings_->setValue(key, visible);
     tab_.at(index).view->setColumnHidden(column, !visible);
+    fitMonitorColumns(tab_.at(index).view);
 }
 
 void RealtimePage::applyColumnVisibility(int index)
@@ -709,6 +918,16 @@ void RealtimePage::setManualPort(realtime::ManualPort *port)
     refreshManual();
 }
 
+void RealtimePage::setDebugControlPort(realtime::DebugControlPort *port)
+{
+    debugControlPort_ = port;
+    debugMarkInitialized_ = false;
+    if (debugControlPort_ != 0) {
+        debugControlMark_ = debugControlPort_->mark();
+        debugMarkInitialized_ = true;
+    }
+}
+
 bool RealtimePage::manualSetEnabled() const
 {
     return manualSetEnabled_;
@@ -722,6 +941,10 @@ void RealtimePage::setManualSetEnabled(bool enabled)
     manualSetEnabled_ = enabled;
     for (int index = 0; index < tab_.size(); ++index) {
         static_cast<ManualFilterProxy *>(tab_.at(index).proxy)->setIncludeSet(enabled);
+        if (manualTypeOf(tab_.at(index).kind) != 0) {
+            tab_.at(index).view->setSelectionMode(enabled ? QAbstractItemView::ExtendedSelection
+                                                          : QAbstractItemView::SingleSelection);
+        }
     }
     emit manualSetEnabledChanged(enabled);
 }
@@ -790,13 +1013,31 @@ QMenu *RealtimePage::makeRowMenu(int index, int row)
     }
     const qint64 id = store_->cellByName(kind, row, manualIdColumn(kind)).toLongLong();
     const int state = manual_[type].value(id, 0);
-    // 正常运行态仅保留封锁/解除封锁；调试对点窗口开启 manualSetEnabled_ 后再展示人工置数与取消置数。
+    // 正常运行态仅保留封锁/解除封锁；调试对点窗口开启 manualSetEnabled_ 后展示快捷置数与人工置数。
     if (manualSetEnabled_) {
+        if (kind == TableKind::Digital) {
+            QAction *quickClose = menu->addAction(tr("置合 (1)"));
+            quickClose->setData(kMenuQuickClose);
+            quickClose->setEnabled(can);
+            quickClose->setObjectName(QStringLiteral("manual.quickClose"));
+
+            QAction *quickOpen = menu->addAction(tr("置分 (0)"));
+            quickOpen->setData(kMenuQuickOpen);
+            quickOpen->setEnabled(can);
+            quickOpen->setObjectName(QStringLiteral("manual.quickOpen"));
+
+            QAction *quickToggle = menu->addAction(tr("翻转遥信（合↔分）"));
+            quickToggle->setData(kMenuQuickToggle);
+            quickToggle->setEnabled(can);
+            quickToggle->setObjectName(QStringLiteral("manual.quickToggle"));
+            menu->addSeparator();
+        }
         const int setActions[] = {1, 2};
         const bool setEnabled[] = {can, can && state != 0};
         for (int i = 0; i < 2; ++i) {
-            const QString title =
-                setActions[i] == 1 ? actionTitle(1) + QStringLiteral("…") : actionTitle(setActions[i]);
+            const QString title = setActions[i] == 1
+                                      ? actionTitle(1) + QStringLiteral("…")
+                                      : actionTitle(setActions[i]);
             QAction *item = menu->addAction(title);
             item->setData(setActions[i]);
             item->setEnabled(setEnabled[i]);
@@ -817,16 +1058,138 @@ QMenu *RealtimePage::makeRowMenu(int index, int row)
 
 QMenu *RealtimePage::makeCheckRowMenu(int checkRow)
 {
-    TableKind kind = TableKind::Analog;
+    QMenu *menu = new QMenu(this);
+    if (check_ == 0 || checkRow < 0 || checkRow >= check_->rowCount()) {
+        return menu;
+    }
+
+    QList<int> selRows = selectedCheckSourceRows();
+    if (!selRows.contains(checkRow)) {
+        selRows.clear();
+        selRows.append(checkRow);
+    }
+    const int selCount = selRows.size();
+
+    QAction *markDone =
+        menu->addAction(selCount > 1 ? tr("标记选中项已对（%1 项）").arg(selCount)
+                                     : tr("标记已对"));
+    markDone->setData(kMenuMarkDone);
+    markDone->setObjectName(QStringLiteral("check.markDone"));
+
+    QAction *unmarkDone =
+        menu->addAction(selCount > 1 ? tr("取消选中项已对（%1 项）").arg(selCount)
+                                     : tr("取消已对"));
+    unmarkDone->setData(kMenuUnmarkDone);
+    unmarkDone->setObjectName(QStringLiteral("check.unmarkDone"));
+
+    TableKind monKind = TableKind::Analog;
     int sourceRow = -1;
-    if (check_ == 0 || !check_->rowTarget(checkRow, &kind, &sourceRow)) {
-        return new QMenu(this);
+    if (check_->rowTarget(checkRow, &monKind, &sourceRow)) {
+        const int tabIndex = tabIndexOf(monKind);
+        if (tabIndex >= 0) {
+            menu->addSeparator();
+            QMenu *sub = makeRowMenu(tabIndex, sourceRow);
+            const QList<QAction *> subActions = sub->actions();
+            for (int i = 0; i < subActions.size(); ++i) {
+                QAction *src = subActions.at(i);
+                if (src->isSeparator()) {
+                    menu->addSeparator();
+                    continue;
+                }
+                QAction *cloned = menu->addAction(src->text());
+                cloned->setData(src->data());
+                cloned->setEnabled(src->isEnabled());
+                cloned->setObjectName(src->objectName());
+            }
+            delete sub;
+        }
+        return menu;
     }
-    const int tabIndex = tabIndexOf(kind);
-    if (tabIndex < 0) {
-        return new QMenu(this);
+
+    PointCheckModel::ControlEntryInfo ctrl;
+    if (check_->rowControlInfo(checkRow, &ctrl)) {
+        menu->addSeparator();
+        QString why;
+        const bool can = manualSetEnabled_ && debugControlPort_ != 0
+                         && debugControlPort_->canControl(&why);
+        if (!manualSetEnabled_) {
+            why = tr("正常运行态不支持调试发令");
+        } else if (debugControlPort_ == 0) {
+            why = tr("未接入实时库控制通道");
+        }
+        if (!can && !why.isEmpty()) {
+            QAction *reason = menu->addAction(why);
+            reason->setEnabled(false);
+            reason->setObjectName(QStringLiteral("ctrl.reason"));
+        }
+
+        if (!ctrl.isRegulate) {
+            const QString closeTitle =
+                ctrl.closeDesc.isEmpty() ? tr("遥控试合（预置→执行）")
+                                         : tr("遥控%1（预置→执行）").arg(ctrl.closeDesc);
+            const QString tripTitle =
+                ctrl.tripDesc.isEmpty() ? tr("遥控试分（预置→执行）")
+                                        : tr("遥控%1（预置→执行）").arg(ctrl.tripDesc);
+
+            QAction *execClose = menu->addAction(closeTitle);
+            execClose->setData(kMenuCtrlExecClose);
+            execClose->setEnabled(can);
+            execClose->setObjectName(QStringLiteral("ctrl.execClose"));
+
+            QAction *execTrip = menu->addAction(tripTitle);
+            execTrip->setData(kMenuCtrlExecTrip);
+            execTrip->setEnabled(can);
+            execTrip->setObjectName(QStringLiteral("ctrl.execTrip"));
+
+            menu->addSeparator();
+            QAction *selClose = menu->addAction(tr("仅预置选择（合）"));
+            selClose->setData(kMenuCtrlSelectClose);
+            selClose->setEnabled(can);
+            selClose->setObjectName(QStringLiteral("ctrl.selectClose"));
+
+            QAction *selTrip = menu->addAction(tr("仅预置选择（分）"));
+            selTrip->setData(kMenuCtrlSelectTrip);
+            selTrip->setEnabled(can);
+            selTrip->setObjectName(QStringLiteral("ctrl.selectTrip"));
+
+            QAction *cancelAct = menu->addAction(tr("撤销选择"));
+            cancelAct->setData(kMenuCtrlCancel);
+            cancelAct->setEnabled(can);
+            cancelAct->setObjectName(QStringLiteral("ctrl.cancel"));
+
+            if (ctrl.allowStop) {
+                menu->addSeparator();
+                QAction *stopAct = menu->addAction(tr("遥控急停"));
+                stopAct->setData(kMenuCtrlStop);
+                stopAct->setEnabled(can);
+                stopAct->setObjectName(QStringLiteral("ctrl.stop"));
+            }
+        } else if (ctrl.controlType == 7) {
+            QAction *stepUp = menu->addAction(tr("遥调升档（预置→执行）"));
+            stepUp->setData(kMenuRegStepUp);
+            stepUp->setEnabled(can);
+            stepUp->setObjectName(QStringLiteral("ctrl.stepUp"));
+
+            QAction *stepDown = menu->addAction(tr("遥调降档（预置→执行）"));
+            stepDown->setData(kMenuRegStepDown);
+            stepDown->setEnabled(can);
+            stepDown->setObjectName(QStringLiteral("ctrl.stepDown"));
+
+            if (ctrl.allowStop) {
+                menu->addSeparator();
+                QAction *stopAct = menu->addAction(tr("遥调急停"));
+                stopAct->setData(kMenuCtrlStop);
+                stopAct->setEnabled(can);
+                stopAct->setObjectName(QStringLiteral("ctrl.stop"));
+            }
+        } else {
+            QAction *setAct = menu->addAction(tr("遥调设点下发…"));
+            setAct->setData(kMenuRegSetpoint);
+            setAct->setEnabled(can);
+            setAct->setObjectName(QStringLiteral("ctrl.setpoint"));
+        }
     }
-    return makeRowMenu(tabIndex, sourceRow);
+    return menu;
 }
 
 void RealtimePage::showRowMenu(int index, const QPoint &pos)
@@ -841,9 +1204,164 @@ void RealtimePage::showRowMenu(int index, const QPoint &pos)
     QAction *picked = menu->exec(view->viewport()->mapToGlobal(pos));
     const int action = picked != 0 ? picked->data().toInt() : 0;
     delete menu;
-    if (action != 0) {
-        performManual(index, row, action);
+    if (action == 0) {
+        return;
     }
+    if (action == kMenuQuickClose) {
+        runManual(index, row, 1, 1.0);
+        return;
+    }
+    if (action == kMenuQuickOpen) {
+        runManual(index, row, 1, 0.0);
+        return;
+    }
+    if (action == kMenuQuickToggle) {
+        const qint64 cur = store_->cellByName(TableKind::Digital, row, "REALVALUE").toLongLong();
+        runManual(index, row, 1, cur == 1 ? 0.0 : 1.0);
+        return;
+    }
+    if (manualSetEnabled_ && (action == 2 || action == 3 || action == 4)
+        && view->selectionModel() != 0) {
+        const QModelIndexList selected = view->selectionModel()->selectedRows();
+        if (selected.size() > 1) {
+            QList<QPair<int, int> > targets;
+            for (int i = 0; i < selected.size(); ++i) {
+                targets.append(qMakePair(index, tab_.at(index).proxy->mapToSource(selected.at(i)).row()));
+            }
+            performBatchManual(targets, action);
+            return;
+        }
+    }
+    performManual(index, row, action);
+}
+
+void RealtimePage::showControlTabMenu(const QPoint &pos)
+{
+    if (!manualSetEnabled_) {
+        return;
+    }
+    const int ctrlTabIdx = tabIndexOf(TableKind::Control);
+    if (ctrlTabIdx < 0) {
+        return;
+    }
+    QTableView *view = tab_.at(ctrlTabIdx).view;
+    const QModelIndex at = view->indexAt(pos);
+    if (!at.isValid()) {
+        return;
+    }
+    const int sourceRow = tab_.at(ctrlTabIdx).proxy->mapToSource(at).row();
+    const qint64 ctrlType =
+        store_->cellByName(TableKind::Control, sourceRow, "CONTROLTYPE").toLongLong();
+    const bool isReg = (ctrlType >= 4 && ctrlType <= 7);
+    const bool allowStop =
+        store_->cellByName(TableKind::Control, sourceRow, "YKALLOWSTOP").toLongLong() != 0
+        || store_->cellByName(TableKind::Control, sourceRow, "STOPPOINTID").toLongLong() > 0;
+    const QString name =
+        store_->cellByName(TableKind::Control, sourceRow, "CTRLSIGNALNAME").toString();
+
+    QMenu menu(this);
+    QString why;
+    const bool can = debugControlPort_ != 0 && debugControlPort_->canControl(&why);
+    if (debugControlPort_ == 0) {
+        why = tr("未接入实时库控制通道");
+    }
+    if (!can && !why.isEmpty()) {
+        QAction *reason = menu.addAction(why);
+        reason->setEnabled(false);
+    }
+    if (!isReg) {
+        QAction *c = menu.addAction(tr("遥控试合（预置→执行）"));
+        c->setData(kMenuCtrlExecClose);
+        c->setEnabled(can);
+        QAction *t = menu.addAction(tr("遥控试分（预置→执行）"));
+        t->setData(kMenuCtrlExecTrip);
+        t->setEnabled(can);
+        if (allowStop) {
+            QAction *s = menu.addAction(tr("遥控急停"));
+            s->setData(kMenuCtrlStop);
+            s->setEnabled(can);
+        }
+    } else if (ctrlType == 7) {
+        QAction *u = menu.addAction(tr("遥调升档（预置→执行）"));
+        u->setData(kMenuRegStepUp);
+        u->setEnabled(can);
+        QAction *d = menu.addAction(tr("遥调降档（预置→执行）"));
+        d->setData(kMenuRegStepDown);
+        d->setEnabled(can);
+    } else {
+        QAction *sp = menu.addAction(tr("遥调设点下发…"));
+        sp->setData(kMenuRegSetpoint);
+        sp->setEnabled(can);
+    }
+
+    QAction *picked = menu.exec(view->viewport()->mapToGlobal(pos));
+    const int code = picked != 0 ? picked->data().toInt() : 0;
+    if (code == kMenuCtrlExecClose || code == kMenuRegStepUp) {
+        sendControlTableRowCommand(sourceRow, 1, 0.0, 0);
+    } else if (code == kMenuCtrlExecTrip || code == kMenuRegStepDown) {
+        sendControlTableRowCommand(sourceRow, 0, 0.0, 0);
+    } else if (code == kMenuCtrlStop) {
+        sendControlTableRowCommand(sourceRow, 2, 0.0, 0);
+    } else if (code == kMenuRegSetpoint) {
+        const double defVal =
+            store_->cellByName(TableKind::Control, sourceRow, "SETTINGVALUE").toDouble();
+        double minVal = -1.0e12;
+        double maxVal = 1.0e12;
+        int decimals = 3;
+        if (ctrlType == 4) {
+            minVal = -1.0;
+            maxVal = 0.999969;
+            decimals = 5;
+        } else if (ctrlType == 5) {
+            minVal = -32768.0;
+            maxVal = 32767.0;
+            decimals = 0;
+        }
+        bool ok = false;
+        const double val = QInputDialog::getDouble(
+            this, tr("遥调设点下发"), tr("%1 的目标设定值：").arg(name), defVal, minVal, maxVal,
+            decimals, &ok);
+        if (ok) {
+            sendControlTableRowCommand(sourceRow, 1, ctrlType == 5 ? std::floor(val + 0.5) : val,
+                                       0);
+        }
+    }
+}
+
+QList<int> RealtimePage::selectedCheckSourceRows() const
+{
+    QList<int> out;
+    if (checkView_ == 0 || checkProxy_ == 0 || checkView_->selectionModel() == 0) {
+        return out;
+    }
+    QSet<int> seen;
+    const QModelIndexList indexes = checkView_->selectionModel()->selectedIndexes();
+    for (int i = 0; i < indexes.size(); ++i) {
+        const QModelIndex src = checkProxy_->mapToSource(indexes.at(i));
+        if (src.isValid() && !seen.contains(src.row())) {
+            seen.insert(src.row());
+            out.append(src.row());
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+int RealtimePage::markSelectedPointsChecked(bool checked)
+{
+    if (check_ == 0) {
+        return 0;
+    }
+    const QList<int> rows = selectedCheckSourceRows();
+    if (rows.isEmpty()) {
+        emit operationFinished(tr("请先在表格中选择需要标记的信号（支持 Ctrl / Shift 多选）"));
+        return 0;
+    }
+    const int changed = check_->setRowsChecked(rows, checked);
+    emit operationFinished(
+        checked ? tr("已将选中的 %1 项标记为「已对」").arg(rows.size())
+                : tr("已取消选中 %1 项的「已对」标记").arg(rows.size()));
+    return changed;
 }
 
 void RealtimePage::showCheckRowMenu(const QPoint &pos)
@@ -856,22 +1374,216 @@ void RealtimePage::showCheckRowMenu(const QPoint &pos)
         return;
     }
     const int checkRow = checkProxy_->mapToSource(at).row();
-    TableKind kind = TableKind::Analog;
-    int sourceRow = -1;
-    if (!check_->rowTarget(checkRow, &kind, &sourceRow)) {
-        return;
+    QList<int> selRows = selectedCheckSourceRows();
+    if (!selRows.contains(checkRow)) {
+        selRows.clear();
+        selRows.append(checkRow);
     }
-    const int tabIndex = tabIndexOf(kind);
-    if (tabIndex < 0) {
-        return;
-    }
-    QMenu *menu = makeRowMenu(tabIndex, sourceRow);
+
+    QMenu *menu = makeCheckRowMenu(checkRow);
     QAction *picked = menu->exec(checkView_->viewport()->mapToGlobal(pos));
     const int action = picked != 0 ? picked->data().toInt() : 0;
     delete menu;
-    if (action != 0) {
-        performManual(tabIndex, sourceRow, action);
+    if (action == 0) {
+        return;
     }
+
+    if (action == kMenuMarkDone) {
+        check_->setRowsChecked(selRows, true);
+        emit operationFinished(tr("已标记 %1 项为「已对」").arg(selRows.size()));
+        return;
+    }
+    if (action == kMenuUnmarkDone) {
+        check_->setRowsChecked(selRows, false);
+        emit operationFinished(tr("已取消 %1 项的「已对」标记").arg(selRows.size()));
+        return;
+    }
+
+    TableKind monKind = TableKind::Analog;
+    int sourceRow = -1;
+    if (check_->rowTarget(checkRow, &monKind, &sourceRow)) {
+        const int tabIndex = tabIndexOf(monKind);
+        if (tabIndex < 0) {
+            return;
+        }
+        if (action == kMenuQuickClose) {
+            runManual(tabIndex, sourceRow, 1, 1.0);
+            return;
+        }
+        if (action == kMenuQuickOpen) {
+            runManual(tabIndex, sourceRow, 1, 0.0);
+            return;
+        }
+        if (action == kMenuQuickToggle) {
+            const qint64 cur =
+                store_->cellByName(TableKind::Digital, sourceRow, "REALVALUE").toLongLong();
+            runManual(tabIndex, sourceRow, 1, cur == 1 ? 0.0 : 1.0);
+            return;
+        }
+        if ((action == 2 || action == 3 || action == 4) && selRows.size() > 1) {
+            QList<QPair<int, int> > targets;
+            for (int i = 0; i < selRows.size(); ++i) {
+                TableKind k = TableKind::Analog;
+                int sRow = -1;
+                if (check_->rowTarget(selRows.at(i), &k, &sRow)) {
+                    const int tIdx = tabIndexOf(k);
+                    if (tIdx >= 0) {
+                        targets.append(qMakePair(tIdx, sRow));
+                    }
+                }
+            }
+            if (targets.size() > 1) {
+                performBatchManual(targets, action);
+                return;
+            }
+        }
+        performManual(tabIndex, sourceRow, action);
+        return;
+    }
+
+    if (action == kMenuCtrlExecClose || action == kMenuRegStepUp) {
+        runDebugControl(checkRow, 1, 0.0, 0);
+    } else if (action == kMenuCtrlExecTrip || action == kMenuRegStepDown) {
+        runDebugControl(checkRow, 0, 0.0, 0);
+    } else if (action == kMenuCtrlSelectClose) {
+        runDebugControl(checkRow, 1, 0.0, 1);
+    } else if (action == kMenuCtrlSelectTrip) {
+        runDebugControl(checkRow, 0, 0.0, 1);
+    } else if (action == kMenuCtrlCancel) {
+        runDebugControl(checkRow, 1, 0.0, 3);
+    } else if (action == kMenuCtrlStop) {
+        runDebugControl(checkRow, 2, 0.0, 0);
+    } else if (action == kMenuRegSetpoint) {
+        promptSetpointAndSend(checkRow);
+    }
+}
+
+void RealtimePage::promptSetpointAndSend(int checkRow)
+{
+    PointCheckModel::ControlEntryInfo ctrl;
+    if (check_ == 0 || !check_->rowControlInfo(checkRow, &ctrl)) {
+        return;
+    }
+    double minVal = -1.0e12;
+    double maxVal = 1.0e12;
+    int decimals = 3;
+    if (ctrl.controlType == 4) {
+        minVal = -1.0;
+        maxVal = 0.999969;
+        decimals = 5;
+    } else if (ctrl.controlType == 5) {
+        minVal = -32768.0;
+        maxVal = 32767.0;
+        decimals = 0;
+    }
+    bool ok = false;
+    const double raw = QInputDialog::getDouble(
+        this, tr("遥调设点下发"), tr("%1 的目标设定值：").arg(ctrl.signalName), ctrl.defaultValue,
+        minVal, maxVal, decimals, &ok);
+    if (!ok) {
+        return;
+    }
+    const double val = ctrl.controlType == 5 ? std::floor(raw + 0.5) : raw;
+    runDebugControl(checkRow, 1, val, 0);
+}
+
+bool RealtimePage::runDebugControl(int checkRow, qint64 operType, double settingValue, int stepMode)
+{
+    PointCheckModel::ControlEntryInfo ctrl;
+    if (check_ == 0 || !check_->rowControlInfo(checkRow, &ctrl)) {
+        return false;
+    }
+    return dispatchDebugControlRequest(ctrl.targetKind, ctrl.signalId, ctrl.controlType,
+                                       ctrl.signalName, operType, settingValue, stepMode);
+}
+
+bool RealtimePage::sendControlTableRowCommand(int controlSourceRow, qint64 operType,
+                                              double settingValue, int stepMode)
+{
+    if (controlSourceRow < 0 || controlSourceRow >= store_->rowCount(TableKind::Control)) {
+        return false;
+    }
+    const qint64 signalId =
+        store_->cellByName(TableKind::Control, controlSourceRow, "CTRLSIGNALID").toLongLong();
+    const qint64 controlType =
+        store_->cellByName(TableKind::Control, controlSourceRow, "CONTROLTYPE").toLongLong();
+    const QString signalName =
+        store_->cellByName(TableKind::Control, controlSourceRow, "CTRLSIGNALNAME").toString();
+    return dispatchDebugControlRequest(0, signalId, controlType, signalName, operType,
+                                       settingValue, stepMode);
+}
+
+bool RealtimePage::dispatchDebugControlRequest(int targetKind, qint64 signalId, qint64 controlType,
+                                               const QString &signalName, qint64 operType,
+                                               double settingValue, int stepMode)
+{
+    if (!manualSetEnabled_) {
+        emit operationFinished(
+            tr("%1：正常运行态不支持调试遥控/遥调，请在「调试工具 → 调试对点」中操作")
+                .arg(signalName));
+        return false;
+    }
+    if (debugControlPort_ == 0) {
+        emit operationFinished(tr("%1：未接入实时库控制通道").arg(signalName));
+        return false;
+    }
+    QString why;
+    if (!debugControlPort_->canControl(&why)) {
+        emit operationFinished(tr("%1：%2").arg(signalName, why));
+        return false;
+    }
+    if (!debugMarkInitialized_) {
+        debugControlMark_ = debugControlPort_->mark();
+        debugMarkInitialized_ = true;
+    }
+
+    const bool isRegulate = (targetKind == 1) || (controlType >= 4 && controlType <= 7);
+    const QString actionLabel =
+        debugOperLabel(isRegulate, controlType, operType, settingValue);
+
+    realtime::DebugControlRequest req;
+    req.targetKind = targetKind;
+    req.signalId = signalId;
+    req.controlType = targetKind == 1 ? 6 : controlType;
+    req.operType = operType;
+    req.settingValue = settingValue;
+    // stepMode: 0 预置并自动执行，1 仅预置选择，2 仅执行，3 撤销选择
+    req.controlStep = (stepMode == 0) ? 1 : stepMode;
+
+    qint64 requestId = 0;
+    QString error;
+    if (!debugControlPort_->send(req, &requestId, &error)) {
+        const QString failMsg = tr("%1下发失败：%2").arg(actionLabel, error);
+        if (check_ != 0) {
+            check_->setControlFeedback(targetKind, signalId, failMsg);
+        }
+        emit operationFinished(tr("%1：%2").arg(signalName, failMsg));
+        return false;
+    }
+
+    PendingDebugControl pending;
+    pending.requestId = requestId;
+    pending.targetKind = targetKind;
+    pending.signalId = signalId;
+    pending.controlType = req.controlType;
+    pending.operType = operType;
+    pending.settingValue = settingValue;
+    pending.controlStep = req.controlStep;
+    pending.autoExecute = (stepMode == 0);
+    pending.name = signalName;
+    pending.actionLabel = actionLabel;
+    pending.started = QDateTime::currentMSecsSinceEpoch();
+    pendingControls_.append(pending);
+
+    if (check_ != 0) {
+        const QString progressText =
+            req.controlStep == 1 ? tr("正在%1选择…").arg(actionLabel)
+                                 : (req.controlStep == 3 ? tr("正在撤销…")
+                                                         : tr("正在%1执行…").arg(actionLabel));
+        check_->setControlFeedback(targetKind, signalId, progressText);
+    }
+    pollTimer_->start();
+    return true;
 }
 
 // 置数要输入值：遥测、遥脉输入数值，遥信选合、分、不定；取消、封锁、解除封锁先确认。
@@ -912,6 +1624,26 @@ void RealtimePage::performManual(int index, int row, int action)
         }
     }
     runManual(index, row, action, value);
+}
+
+void RealtimePage::performBatchManual(const QList<QPair<int, int> > &targets, int action)
+{
+    if (targets.isEmpty()) {
+        return;
+    }
+    if (!manualSetEnabled_ && (action == 1 || action == 2)) {
+        return;
+    }
+    const QString question =
+        tr("确认对选中的 %1 个信号批量执行「%2」？").arg(targets.size()).arg(actionTitle(action));
+    if (QMessageBox::question(this, actionTitle(action), question,
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes) {
+        return;
+    }
+    for (int i = 0; i < targets.size(); ++i) {
+        runManual(targets.at(i).first, targets.at(i).second, action, 0.0);
+    }
 }
 
 void RealtimePage::runManual(int index, int row, int action, double value)
@@ -974,7 +1706,104 @@ void RealtimePage::pollManualResults()
             pending_.removeAt(i);
         }
     }
-    if (pending_.isEmpty()) {
+    if (pending_.isEmpty() && pendingControls_.isEmpty()) {
+        pollTimer_->stop();
+    }
+}
+
+void RealtimePage::pollDebugControlResults()
+{
+    if (debugControlPort_ == 0 || pendingControls_.isEmpty()) {
+        if (pending_.isEmpty() && pendingControls_.isEmpty()) {
+            pollTimer_->stop();
+        }
+        return;
+    }
+    bool lost = false;
+    for (int pass = 0; pass < 2 && !pendingControls_.isEmpty(); ++pass) {
+        bool passLost = false;
+        const QList<realtime::DebugControlOutcome> outcomes =
+            debugControlPort_->resultsSince(&debugControlMark_, &passLost);
+        lost = lost || passLost;
+        if (outcomes.isEmpty()) {
+            break;
+        }
+        bool chainedExecute = false;
+        for (int o = 0; o < outcomes.size(); ++o) {
+            const realtime::DebugControlOutcome &out = outcomes.at(o);
+            int matchedIdx = -1;
+            for (int i = 0; i < pendingControls_.size(); ++i) {
+                const PendingDebugControl &p = pendingControls_.at(i);
+                if ((out.requestId > 0 && p.requestId == out.requestId)
+                    || (out.requestId == 0 && p.targetKind == out.targetKind
+                        && p.signalId == out.signalId)) {
+                    matchedIdx = i;
+                    break;
+                }
+            }
+            if (matchedIdx < 0) {
+                continue;
+            }
+            PendingDebugControl matched = pendingControls_.takeAt(matchedIdx);
+            const QString statusText = formatDebugOutcomeText(matched.actionLabel, out);
+            if (out.resultCode == 0 && out.controlStep == 1 && matched.autoExecute) {
+                // 预置选择通过后自动衔接发送执行阶段
+                realtime::DebugControlRequest execReq;
+                execReq.targetKind = matched.targetKind;
+                execReq.signalId = matched.signalId;
+                execReq.controlType = matched.controlType;
+                execReq.operType = matched.operType;
+                execReq.settingValue = matched.settingValue;
+                execReq.controlStep = 2;
+                qint64 execId = 0;
+                QString execErr;
+                if (debugControlPort_->send(execReq, &execId, &execErr)) {
+                    matched.requestId = execId;
+                    matched.controlStep = 2;
+                    matched.autoExecute = false;
+                    matched.started = QDateTime::currentMSecsSinceEpoch();
+                    pendingControls_.append(matched);
+                    chainedExecute = true;
+                    if (check_ != 0) {
+                        check_->setControlFeedback(
+                            matched.targetKind, matched.signalId,
+                            tr("%1选择通过，正在执行…").arg(matched.actionLabel));
+                    }
+                    continue;
+                }
+                const QString sendFail =
+                    tr("%1执行下发失败：%2").arg(matched.actionLabel, execErr);
+                if (check_ != 0) {
+                    check_->setControlFeedback(matched.targetKind, matched.signalId, sendFail);
+                }
+                emit operationFinished(tr("%1：%2").arg(matched.name, sendFail));
+                continue;
+            }
+
+            if (check_ != 0) {
+                check_->setControlFeedback(matched.targetKind, matched.signalId, statusText);
+            }
+            emit operationFinished(tr("%1：%2").arg(matched.name, statusText));
+            refreshLive();
+        }
+        if (!chainedExecute) {
+            break;
+        }
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (int i = pendingControls_.size() - 1; i >= 0; --i) {
+        const PendingDebugControl &p = pendingControls_.at(i);
+        if (lost || (now - p.started > kResultWaitMs)) {
+            const QString timeoutText = tr("%1等待返校结果超时").arg(p.actionLabel);
+            if (check_ != 0) {
+                check_->setControlFeedback(p.targetKind, p.signalId, timeoutText);
+            }
+            emit operationFinished(tr("%1：%2").arg(p.name, timeoutText));
+            pendingControls_.removeAt(i);
+        }
+    }
+    if (pending_.isEmpty() && pendingControls_.isEmpty()) {
         pollTimer_->stop();
     }
 }
@@ -983,6 +1812,7 @@ void RealtimePage::setFilter(int index, const QString &text)
 {
     if (index >= tab_.size()) {
         checkProxy_->setFilterFixedString(text);
+        resortTab(index);
         return;
     }
     tab_.at(index).proxy->setFilterFixedString(text);
@@ -1049,6 +1879,80 @@ void RealtimePage::hideEvent(QHideEvent *event)
     timer_->stop();
 }
 
+bool RealtimePage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (checkView_ != 0 && watched == checkView_->viewport()) {
+        if (event->type() == QEvent::MouseButtonDblClick) {
+            QMouseEvent *me = static_cast<QMouseEvent *>(event);
+            const QModelIndex idx = checkView_->indexAt(me->pos());
+            if (idx.isValid() && idx.column() == PointCheckModel::ColumnDone) {
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            QMouseEvent *me = static_cast<QMouseEvent *>(event);
+            if (me->button() == Qt::LeftButton && checkProxy_ != 0 && check_ != 0) {
+                const QModelIndex proxyIndex = checkView_->indexAt(me->pos());
+                if (proxyIndex.isValid() && proxyIndex.column() == PointCheckModel::ColumnDone) {
+                    const QModelIndex src = checkProxy_->mapToSource(proxyIndex);
+                    if (src.isValid()) {
+                        const QList<int> selRows = selectedCheckSourceRows();
+                        const bool targetState = !check_->isRowChecked(src.row());
+                        if (selRows.size() > 1 && selRows.contains(src.row())) {
+                            check_->setRowsChecked(selRows, targetState);
+                        } else {
+                            QList<int> single;
+                            single.append(src.row());
+                            check_->setRowsChecked(single, targetState);
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    if (watched == checkView_ && event->type() == QEvent::KeyPress) {
+        QKeyEvent *ke = static_cast<QKeyEvent *>(event);
+        if (ke->key() == Qt::Key_Space && check_ != 0) {
+            const QList<int> rows = selectedCheckSourceRows();
+            if (!rows.isEmpty()) {
+                bool allDone = true;
+                for (int i = 0; i < rows.size(); ++i) {
+                    if (!check_->isRowChecked(rows.at(i))) {
+                        allDone = false;
+                        break;
+                    }
+                }
+                check_->setRowsChecked(rows, !allDone);
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void RealtimePage::fitAllTableColumns()
+{
+    for (int i = 0; i < tab_.size(); ++i) {
+        applyRowHeight(tab_.at(i).view);
+        fitMonitorColumns(tab_.at(i).view);
+    }
+    if (bindingView_ != 0) {
+        applyRowHeight(bindingView_);
+        fitMonitorColumns(bindingView_);
+        tightenStrip(bindingView_, 5, 1);
+    }
+    fitPointCheckColumns();
+}
+
+void RealtimePage::fitPointCheckColumns()
+{
+    if (checkView_ == 0) {
+        return;
+    }
+    applyRowHeight(checkView_);
+    fitCheckTableColumns(checkView_);
+}
+
 void RealtimePage::fitAfterShow()
 {
     if (width() < 50 || height() < 50) {
@@ -1062,12 +1966,7 @@ void RealtimePage::fitAfterShow()
         return;
     }
     columnsFitted_ = true;
-    const QList<QTableView *> views = findChildren<QTableView *>();
-    for (int i = 0; i < views.size(); ++i) {
-        applyRowHeight(views.at(i));
-        fitColumns(views.at(i));
-    }
-    tightenStrip(bindingView_, 5, 1);
+    fitAllTableColumns();
 }
 
 void RealtimePage::applyRowHeight(QTableView *view)
@@ -1124,7 +2023,8 @@ QWidget *RealtimePage::makeCalculationTab(int index)
     return page;
 }
 
-// 对点页：上面一行是装置、进度和导出，下面是这个装置的点。「已对」点格子里的勾，备注双击填写。
+// 对点页：上方工具栏支持按装置/按调度转发通道切换、按四遥类别与已对状态筛选、批量标记/取消已对与导出 CSV；
+// 表格支持 Ctrl/Shift 多选、空格键与整格点击勾选「已对」、右键快捷置数翻转及遥控/遥调试发令。
 QWidget *RealtimePage::makeCheckTab()
 {
     QList<RealtimeTableModel *> tables;
@@ -1136,21 +2036,67 @@ QWidget *RealtimePage::makeCheckTab()
     checkProxy_->setFilterCaseSensitivity(Qt::CaseInsensitive);
     checkProxy_->setFilterKeyColumn(-1);
     checkProxy_->setSortRole(Qt::UserRole);
+    checkProxy_->setDynamicSortFilter(false);
 
     QWidget *page = new QWidget(tabs_);
     QVBoxLayout *layout = pageLayout(page);
     QHBoxLayout *bar = new QHBoxLayout;
     bar->setContentsMargins(0, 0, 0, 0);
-    bar->setSpacing(kMargin);
-    bar->addWidget(new QLabel(tr("装置"), page));
+    bar->setSpacing(kMargin * 2);
+
+    bar->addWidget(new QLabel(tr("视角"), page));
+    scopeBox_ = new QComboBox(page);
+    scopeBox_->setObjectName(QStringLiteral("checkScope"));
+    scopeBox_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    scopeBox_->addItem(tr("按装置"), static_cast<int>(PointCheckModel::ScopeDevice));
+    scopeBox_->addItem(tr("按调度转发"), static_cast<int>(PointCheckModel::ScopeDispatch));
+    scopeBox_->addItem(tr("全站汇总"), static_cast<int>(PointCheckModel::ScopeAllDevices));
+    bar->addWidget(scopeBox_);
+
+    targetLabel_ = new QLabel(tr("装置"), page);
+    targetLabel_->setObjectName(QStringLiteral("checkTargetLabel"));
+    bar->addWidget(targetLabel_);
     deviceBox_ = new QComboBox(page);
     deviceBox_->setObjectName(QStringLiteral("checkDevice"));
     deviceBox_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     bar->addWidget(deviceBox_);
+
+    bar->addWidget(new QLabel(tr("类别"), page));
+    categoryBox_ = new QComboBox(page);
+    categoryBox_->setObjectName(QStringLiteral("checkCategory"));
+    categoryBox_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    categoryBox_->addItem(tr("全部四遥"), static_cast<int>(PointCheckModel::CategoryAll));
+    categoryBox_->addItem(tr("遥测"), static_cast<int>(PointCheckModel::CategoryAnalog));
+    categoryBox_->addItem(tr("遥信"), static_cast<int>(PointCheckModel::CategoryDigital));
+    categoryBox_->addItem(tr("遥脉"), static_cast<int>(PointCheckModel::CategoryPower));
+    categoryBox_->addItem(tr("遥控"), static_cast<int>(PointCheckModel::CategoryControl));
+    categoryBox_->addItem(tr("遥调"), static_cast<int>(PointCheckModel::CategoryRegulate));
+    bar->addWidget(categoryBox_);
+
+    bar->addWidget(new QLabel(tr("状态"), page));
+    doneFilterBox_ = new QComboBox(page);
+    doneFilterBox_->setObjectName(QStringLiteral("checkDoneFilter"));
+    doneFilterBox_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    doneFilterBox_->addItem(tr("全部"), static_cast<int>(PointCheckModel::DoneAll));
+    doneFilterBox_->addItem(tr("未对"), static_cast<int>(PointCheckModel::DoneUnchecked));
+    doneFilterBox_->addItem(tr("已对"), static_cast<int>(PointCheckModel::DoneChecked));
+    bar->addWidget(doneFilterBox_);
+
     checkProgress_ = new QLabel(page);
     checkProgress_->setObjectName(QStringLiteral("checkProgress"));
     bar->addWidget(checkProgress_);
     bar->addStretch(1);
+
+    ui::CommandButton *markDoneBtn =
+        new ui::CommandButton(tr("标记已对"), ui::CommandRole::Secondary, page);
+    markDoneBtn->setObjectName(QStringLiteral("checkMarkDone"));
+    bar->addWidget(markDoneBtn);
+
+    ui::CommandButton *unmarkDoneBtn =
+        new ui::CommandButton(tr("取消已对"), ui::CommandRole::Secondary, page);
+    unmarkDoneBtn->setObjectName(QStringLiteral("checkUnmarkDone"));
+    bar->addWidget(unmarkDoneBtn);
+
     ui::CommandButton *exportButton =
         new ui::CommandButton(tr("导出…"), ui::CommandRole::Secondary, page);
     exportButton->setObjectName(QStringLiteral("checkExport"));
@@ -1161,18 +2107,58 @@ QWidget *RealtimePage::makeCheckTab()
     checkView_->setObjectName(QStringLiteral("table_pointCheck"));
     checkView_->setModel(checkProxy_);
     configureTable(checkView_);
-    checkView_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    checkView_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    checkView_->horizontalHeader()->setStretchLastSection(true);
+    checkView_->setEditTriggers(QAbstractItemView::DoubleClicked
+                                | QAbstractItemView::EditKeyPressed);
     checkView_->setContextMenuPolicy(Qt::CustomContextMenu);
+    checkView_->installEventFilter(this);
+    checkView_->viewport()->installEventFilter(this);
     connect(checkView_, &QTableView::customContextMenuRequested, this,
             [this](const QPoint &pos) { this->showCheckRowMenu(pos); });
     layout->addWidget(checkView_, 1);
 
-    connect(deviceBox_, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
-            [this](int at) {
+    connect(scopeBox_, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+            this, [this](int at) {
                 if (at >= 0) {
-                    check_->setDevice(deviceBox_->itemData(at).toLongLong());
+                    check_->setScopeMode(
+                        static_cast<PointCheckModel::ScopeMode>(scopeBox_->itemData(at).toInt()));
+                    fillDevices();
+                    fitPointCheckColumns();
                 }
             });
+    connect(deviceBox_, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+            this, [this](int at) {
+                if (at < 0) {
+                    return;
+                }
+                const qint64 id = deviceBox_->itemData(at).toLongLong();
+                if (check_->scopeMode() == PointCheckModel::ScopeDispatch) {
+                    check_->setDispatchChannel(id);
+                } else if (check_->scopeMode() == PointCheckModel::ScopeDevice) {
+                    check_->setDevice(id);
+                }
+                fitPointCheckColumns();
+            });
+    connect(categoryBox_, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+            this, [this](int at) {
+                if (at >= 0) {
+                    check_->setCategoryFilter(static_cast<PointCheckModel::CategoryFilter>(
+                        categoryBox_->itemData(at).toInt()));
+                    fitPointCheckColumns();
+                }
+            });
+    connect(doneFilterBox_, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+            this, [this](int at) {
+                if (at >= 0) {
+                    check_->setDoneFilter(static_cast<PointCheckModel::DoneFilter>(
+                        doneFilterBox_->itemData(at).toInt()));
+                }
+            });
+    connect(markDoneBtn, &QPushButton::clicked, this,
+            [this]() { this->markSelectedPointsChecked(true); });
+    connect(unmarkDoneBtn, &QPushButton::clicked, this,
+            [this]() { this->markSelectedPointsChecked(false); });
     connect(check_, &PointCheckModel::devicesChanged, this, &RealtimePage::fillDevices);
     connect(check_, &PointCheckModel::progressChanged, this, &RealtimePage::showCheckProgress);
     connect(exportButton, &QPushButton::clicked, this, &RealtimePage::exportPointCheck);
@@ -1181,16 +2167,40 @@ QWidget *RealtimePage::makeCheckTab()
     return page;
 }
 
-// 装置下拉框跟点表走：换表后重新列，选中项跟着对点模型当前的装置。
+// 装置/通道下拉框随视角与点表同步。
 void RealtimePage::fillDevices()
 {
     const QSignalBlocker block(deviceBox_);
     deviceBox_->clear();
-    const QList<qint64> units = check_->devices();
-    for (int i = 0; i < units.size(); ++i) {
-        deviceBox_->addItem(check_->deviceTitle(units.at(i)), units.at(i));
+    if (check_->scopeMode() == PointCheckModel::ScopeDispatch) {
+        if (targetLabel_ != 0) {
+            targetLabel_->setText(tr("通道"));
+        }
+        deviceBox_->setEnabled(true);
+        const QList<qint64> channels = check_->dispatchChannels();
+        for (int i = 0; i < channels.size(); ++i) {
+            deviceBox_->addItem(check_->dispatchChannelTitle(channels.at(i)), channels.at(i));
+        }
+        deviceBox_->setCurrentIndex(deviceBox_->findData(check_->dispatchChannel()));
+    } else if (check_->scopeMode() == PointCheckModel::ScopeAllDevices) {
+        if (targetLabel_ != 0) {
+            targetLabel_->setText(tr("范围"));
+        }
+        deviceBox_->addItem(tr("全部装置"), static_cast<qlonglong>(-1));
+        deviceBox_->setCurrentIndex(0);
+        deviceBox_->setEnabled(false);
+    } else {
+        if (targetLabel_ != 0) {
+            targetLabel_->setText(tr("装置"));
+        }
+        deviceBox_->setEnabled(true);
+        const QList<qint64> units = check_->devices();
+        for (int i = 0; i < units.size(); ++i) {
+            deviceBox_->addItem(check_->deviceTitle(units.at(i)), units.at(i));
+        }
+        deviceBox_->setCurrentIndex(deviceBox_->findData(check_->device()));
     }
-    deviceBox_->setCurrentIndex(deviceBox_->findData(check_->device()));
+    deviceBox_->updateGeometry();
 }
 
 void RealtimePage::showCheckProgress()
@@ -1199,21 +2209,28 @@ void RealtimePage::showCheckProgress()
         tr("已对 %1 / %2").arg(check_->checkedCount()).arg(check_->rowCount()));
 }
 
-// 导出当前装置的对点表。上次导出的目录记在本机设置里。
+// 导出当前视图的对点表。上次导出的目录记在本机设置里。
 void RealtimePage::exportPointCheck()
 {
     if (check_->rowCount() == 0) {
-        ui::Notice::information(this, tr("导出对点表"), tr("这个装置没有点"));
+        ui::Notice::information(this, tr("导出对点表"), tr("当前视图没有可导出的信号"));
         return;
     }
     const QString key = QStringLiteral("pointCheck/exportDir");
+    QString scopeTitle;
+    if (check_->scopeMode() == PointCheckModel::ScopeDispatch) {
+        scopeTitle = check_->dispatchChannelTitle(check_->dispatchChannel());
+    } else if (check_->scopeMode() == PointCheckModel::ScopeAllDevices) {
+        scopeTitle = tr("全站四遥");
+    } else {
+        scopeTitle = check_->deviceTitle(check_->device());
+    }
     const QString name = tr("%1-对点-%2.csv")
-                             .arg(check_->deviceTitle(check_->device()),
+                             .arg(scopeTitle,
                                   QDate::currentDate().toString(QStringLiteral("yyyyMMdd")));
     const QString dir = settings_->value(key, QDir::homePath()).toString();
-    const QString path = QFileDialog::getSaveFileName(this, tr("导出对点表"),
-                                                      QDir(dir).filePath(name),
-                                                      tr("逗号分隔文件 (*.csv)"));
+    const QString path = QFileDialog::getSaveFileName(
+        this, tr("导出对点表"), QDir(dir).filePath(name), tr("逗号分隔文件 (*.csv)"));
     if (path.isEmpty()) {
         return;
     }
@@ -1303,8 +2320,10 @@ RealtimeWindow::RealtimeWindow(QWidget *parent, QSettings *settings)
     statusBar()->addWidget(source, 1);
     statusBar()->addPermanentWidget(clock);
     const auto showTime = [clock]() {
-        clock->setText(QLocale(QLocale::Chinese, QLocale::China)
-                           .toString(QDateTime::currentDateTime(), QStringLiteral("yyyy-MM-dd HH:mm:ss dddd")));
+        clock->setText(
+            QLocale(QLocale::Chinese, QLocale::China)
+                .toString(QDateTime::currentDateTime(),
+                          QStringLiteral("yyyy-MM-dd HH:mm:ss dddd")));
     };
     QTimer *tick = new QTimer(this);
     tick->setInterval(1000);
@@ -1312,7 +2331,7 @@ RealtimeWindow::RealtimeWindow(QWidget *parent, QSettings *settings)
     tick->start();
     showTime();
 
-    // 人工操作的结果留在状态栏十秒。
+    // 人工操作与调试遥控结果留在状态栏十秒。
     connect(page_, &RealtimePage::operationFinished, this,
             [this](const QString &text) { statusBar()->showMessage(text, 10000); });
 

@@ -24,6 +24,7 @@ const int kBreakLimitKeep = 500;
 struct PointCatalog {
     StoreNames names;
     TableRows tables[6];
+    CommissioningCatalog commissioning;
 };
 
 // 从配置库装入点表目录。点表经 arp_config 装载（RTANALOG、RTDIGITAL、RTPOWER、RTCONTROL、

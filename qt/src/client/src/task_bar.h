@@ -401,6 +401,7 @@ private:
     QSettings *m_reportSettings;
     arp::report::ReportAutoPrinter *m_reportPrinter;
     std::unique_ptr<RtdbManualPort> m_manualPort;
+    std::unique_ptr<RtdbDebugControlPort> m_debugControlPort;
     WfService *m_wf;
     std::unique_ptr<RtdbControlWriter> m_controlWriter;
     std::unique_ptr<RtdbControlResultSource> m_controlResults;

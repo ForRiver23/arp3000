@@ -4,9 +4,9 @@
 #include "arp/realtime/export.h"
 
 #include "arp/realtime/column_spec.h"
-#include "arp/realtime/memory_store.h"
-
+#include "arp/realtime/debug_control_port.h"
 #include "arp/realtime/manual_port.h"
+#include "arp/realtime/memory_store.h"
 
 #include <QHash>
 #include <QList>
@@ -14,9 +14,11 @@
 #include <QWidget>
 
 class QComboBox;
+class QEvent;
 class QHideEvent;
 class QLabel;
 class QMenu;
+class QModelIndex;
 class QSettings;
 class QShowEvent;
 class QSortFilterProxyModel;
@@ -38,12 +40,10 @@ struct PointCatalogData;
 class PointCheckModel;
 class RealtimeTableModel;
 
-// 实时数据只看不控：前六页都是表，遥控页也只列 RTCONTROL 的点，遥控从主接线图下发。
-// 第七页「对点」按装置列遥测、遥信、遥脉点，勾「已对」、写备注（存本机设置），按装置导出。
-// 监视页（遥测、遥信、遥脉）默认保留封锁、解除封锁；调试对点开启 setManualSetEnabled(true) 后
-// 才开放人工置数与取消置数，经 ManualPort 下发。
-// 数据：没接配置库时是内存样例（定时推进样例队列）；loadCatalog 后点表目录来自配置库，
-// setLiveSource 后实时值、品质、时标、越限、未确认每秒从数据源批量读，越限记录按新的序号增量读。
+// 实时数据与调试对点页：前六页为运行监视表（遥测、遥信、遥脉、遥控、计算量、越限告警），
+// 正常运行态下只保留封锁与解除封锁；调试工具入口启用 setPointCheckVisible(true) 与
+// setManualSetEnabled(true) 后开放第七页「对点」（支持按装置/按调度转发通道双视角、
+// 遥测/遥信/遥脉/遥控/遥调全四遥筛选、多选批量标记已对、遥测遥信快捷置数翻转与遥控遥调试发令）。
 class ARP_REALTIME_EXPORT RealtimePage : public QWidget {
     Q_OBJECT
 
@@ -90,22 +90,32 @@ public:
 
     // 人工操作出口，由宿主设置，页面不拥有。为空时右键菜单只说明未接入实时库。
     void setManualPort(realtime::ManualPort *port);
-    // 人工置数入口：默认关闭（正常运行态仅保留封锁/解除封锁）；调试对点窗口开启后显示置数/取消置数。
+    // 调试控制出口（遥控/遥调试发令），由调试对点宿主设置，页面不拥有。
+    void setDebugControlPort(realtime::DebugControlPort *port);
+    // 人工置数与调试试控入口：默认关闭（正常运行态仅保留封锁/解除封锁）；调试对点窗口开启。
     bool manualSetEnabled() const;
     void setManualSetEnabled(bool enabled);
     // 仅看已封锁的点（开启人工置数入口时同时包含已置数的点）：监视页的其余行不显示。
     void setManualOnly(bool on);
     // 一行的右键菜单，调用方负责删除。菜单项的 data 是 ManualAction 的取值，无操作时为 0。
     QMenu *makeRowMenu(int index, int row);
-    // 对点页一行的右键菜单（映射到对应监视表，调用方负责删除）；无效行返回空菜单。
+    // 对点页一行的右键菜单（覆盖批量标记已对、遥测遥信快捷置数/封锁、遥控遥调试发令，调用方负责删除）。
     QMenu *makeCheckRowMenu(int checkRow);
     // 下发一条人工操作，不弹对话框。结果由 pollManualResults 读回。
     void runManual(int index, int row, int action, double value);
-    // 读回未完成的人工操作结果，发出 operationFinished。定时器调用，自检也直接调。
+    // 对点页指定源行下发一条调试遥控/遥调命令（stepMode: 0 预置并自动执行、1 仅预置选择、2 仅执行、3 撤销）。
+    bool runDebugControl(int checkRow, qint64 operType, double settingValue, int stepMode = 0);
+    // 将对点页当前选中的多行批量设为「已对」或「未对」，返回变更行数。
+    int markSelectedPointsChecked(bool checked);
+    // 读回未完成的人工操作与调试遥控结果，发出 operationFinished。定时器调用，自检也直接调。
     void pollManualResults();
+    void pollDebugControlResults();
+    // 重新自适应当前全部表格或对点表的列宽。
+    void fitAllTableColumns();
+    void fitPointCheckColumns();
 
 signals:
-    // 操作结果（人工操作成功或拒绝原因、对点表导出到哪里），给状态栏显示。
+    // 操作结果（人工操作、调试遥控/遥调结论或对点表导出路径），给状态栏显示。
     void operationFinished(const QString &text);
     // 数据来源说明变了（接库、实时库连上或中断）。
     void sourceChanged(const QString &text);
@@ -115,6 +125,7 @@ signals:
 protected:
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void fitAfterShow();
@@ -141,6 +152,20 @@ private:
         qint64 started;
     };
 
+    struct PendingDebugControl {
+        qint64 requestId;
+        int targetKind;
+        qint64 signalId;
+        qint64 controlType;
+        qint64 operType;
+        double settingValue;
+        int controlStep;
+        bool autoExecute;
+        QString name;
+        QString actionLabel;
+        qint64 started;
+    };
+
     QWidget *makePlainTab(int index);
     QWidget *makeCalculationTab(int index);
     QWidget *makeCheckTab();
@@ -148,9 +173,18 @@ private:
     void applyColumnVisibility(int index);
     void showColumnMenu(int index, const QPoint &pos);
     void showRowMenu(int index, const QPoint &pos);
+    void showControlTabMenu(const QPoint &pos);
     void showCheckRowMenu(const QPoint &pos);
     int tabIndexOf(TableKind kind) const;
+    QList<int> selectedCheckSourceRows() const;
     void performManual(int index, int row, int action);
+    void performBatchManual(const QList<QPair<int, int> > &targets, int action);
+    void promptSetpointAndSend(int checkRow);
+    bool sendControlTableRowCommand(int controlSourceRow, qint64 operType, double settingValue,
+                                    int stepMode);
+    bool dispatchDebugControlRequest(int targetKind, qint64 signalId, qint64 controlType,
+                                     const QString &signalName, qint64 operType,
+                                     double settingValue, int stepMode);
     void tightenStrip(QTableView *view, int maxRows, int minRows);
     void resortTab(int index);
     void pollBreakLimits();
@@ -164,13 +198,18 @@ private:
     QSortFilterProxyModel *bindingProxy_;
     bool pumpEnabled_;
     bool columnsFitted_;
+    bool liveColumnsFitted_;
     int fitTries_;
     QSettings *settings_;
     realtime::ManualPort *manualPort_;
+    realtime::DebugControlPort *debugControlPort_;
+    quint64 debugControlMark_;
+    bool debugMarkInitialized_;
     bool manualSetEnabled_;
     QHash<qint64, int> manual_[4];
     QTimer *pollTimer_;
     QList<PendingOperation> pending_;
+    QList<PendingDebugControl> pendingControls_;
     db::Database *db_;
     realtime::LiveDataSource *live_;
     // 点表来自配置库（不再推进样例队列）；装入失败时为真且 catalogFailed_ 也为真。
@@ -186,7 +225,11 @@ private:
     PointCheckModel *check_;
     QSortFilterProxyModel *checkProxy_;
     QTableView *checkView_;
+    QComboBox *scopeBox_;
+    QLabel *targetLabel_;
     QComboBox *deviceBox_;
+    QComboBox *categoryBox_;
+    QComboBox *doneFilterBox_;
     QLabel *checkProgress_;
 };
 

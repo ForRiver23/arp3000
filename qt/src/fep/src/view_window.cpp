@@ -115,6 +115,76 @@ realtime::PointCatalogData catalogDataFromBundle(const front::FepBundle& bundle)
         dst.controlType = src.controlType;
         out.controls.append(dst);
     }
+    QHash<qint64, QString> portNames;
+    for (int i = 0; i < bundle.catalog.ports.size(); ++i) {
+        portNames.insert(bundle.catalog.ports.at(i).portId, bundle.catalog.ports.at(i).name.trimmed());
+    }
+    QSet<qint64> seenSetpoints;
+    for (int i = 0; i < bundle.ports.size(); ++i) {
+        const front::PortConfig& pcfg = bundle.ports.at(i);
+        for (int c = 0; c < pcfg.controls.size(); ++c) {
+            const front::ControlBinding& cb = pcfg.controls.at(c);
+            if (cb.targetKind == 1 && cb.ctrlSignalId > 0
+                && !seenSetpoints.contains(cb.ctrlSignalId)) {
+                seenSetpoints.insert(cb.ctrlSignalId);
+                realtime::CatalogSetpoint sp;
+                sp.signalId = cb.ctrlSignalId;
+                sp.signalName = ViewWindow::tr("遥设 %1").arg(cb.ctrlSignalId);
+                sp.unitId = cb.unitId;
+                sp.pointId = cb.pointId;
+                sp.linkedYcId = cb.linkAnalogId;
+                out.setpoints.append(sp);
+            }
+        }
+    }
+    for (int i = 0; i < bundle.forwards.size(); ++i) {
+        const front::PortConfig& fwd = bundle.forwards.at(i);
+        const qint64 ddNo = fwd.hostId > 0 ? fwd.hostId : static_cast<qint64>(i + 1);
+        const QString portDesc = portNames.value(fwd.port.PORTID);
+        realtime::CatalogDispatchChannel ch;
+        ch.ddNo = ddNo;
+        ch.title = portDesc.isEmpty()
+                       ? ViewWindow::tr("调度通道 %1").arg(ddNo)
+                       : ViewWindow::tr("调度 %1 - %2").arg(ddNo).arg(portDesc);
+        out.dispatchChannels.append(ch);
+        for (int p = 0; p < fwd.points.size(); ++p) {
+            const front::PointBinding& pb = fwd.points.at(p);
+            realtime::CatalogDispatchPoint dp;
+            dp.ddNo = ddNo;
+            dp.ddSeqId = pb.pointId;
+            if (pb.role == protocol::RoleAnalog) {
+                dp.targetKind = 1;
+            } else if (pb.role == protocol::RoleDigital) {
+                dp.targetKind = 2;
+            } else if (pb.role == protocol::RolePower) {
+                dp.targetKind = 3;
+            } else {
+                continue;
+            }
+            dp.targetSignalId = pb.signalId;
+            out.dispatchPoints.append(dp);
+        }
+        for (int c = 0; c < fwd.controls.size(); ++c) {
+            const front::ControlBinding& cb = fwd.controls.at(c);
+            if (cb.targetKind == 1 && cb.ctrlSignalId > 0
+                && !seenSetpoints.contains(cb.ctrlSignalId)) {
+                seenSetpoints.insert(cb.ctrlSignalId);
+                realtime::CatalogSetpoint sp;
+                sp.signalId = cb.ctrlSignalId;
+                sp.signalName = ViewWindow::tr("遥设 %1").arg(cb.ctrlSignalId);
+                sp.unitId = cb.unitId;
+                sp.pointId = cb.pointId;
+                sp.linkedYcId = cb.linkAnalogId;
+                out.setpoints.append(sp);
+            }
+            realtime::CatalogDispatchPoint dp;
+            dp.ddNo = ddNo;
+            dp.ddSeqId = cb.pointId;
+            dp.targetKind = (cb.targetKind == 1) ? 5 : 4;
+            dp.targetSignalId = cb.ctrlSignalId;
+            out.dispatchPoints.append(dp);
+        }
+    }
     return out;
 }
 

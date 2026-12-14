@@ -133,6 +133,17 @@ void MemoryStore::setNames(const StoreNames &names)
     names_ = names;
 }
 
+void MemoryStore::setCommissioningCatalog(const realtime::CommissioningCatalog &catalog)
+{
+    commissioning_ = catalog;
+    emit commissioningReset();
+}
+
+const realtime::CommissioningCatalog &MemoryStore::commissioningCatalog() const
+{
+    return commissioning_;
+}
+
 void MemoryStore::rebuildRowIndex(TableKind kind)
 {
     const int k = static_cast<int>(kind);
@@ -713,6 +724,64 @@ void MemoryStore::loadSamples()
         put(row, TableKind::BreakLimit, "BAYID", i64(11));
         put(row, TableKind::BreakLimit, "EQUIPID", i64(1001));
         rows_[static_cast<int>(TableKind::BreakLimit)].append(row);
+    }
+
+    {
+        realtime::CatalogSetpoint sp;
+        sp.signalId = 601;
+        sp.signalName = QStringLiteral("母线电压目标设定");
+        sp.siteId = 1;
+        sp.bayId = 11;
+        sp.unitId = 21;
+        sp.pointId = 10;
+        sp.seqInNode = 1;
+        sp.linkedYcId = 101;
+        commissioning_.setpoints.append(sp);
+
+        realtime::CatalogDispatchChannel ch;
+        ch.ddNo = 1;
+        ch.title = QStringLiteral("示例调度转发");
+        commissioning_.dispatchChannels.append(ch);
+
+        realtime::CatalogDispatchPoint p1;
+        p1.ddNo = 1;
+        p1.ddSeqId = 16385;
+        p1.channelName = QStringLiteral("调度上送母线电压");
+        p1.targetKind = 1;
+        p1.targetSignalId = 101;
+        commissioning_.dispatchPoints.append(p1);
+
+        realtime::CatalogDispatchPoint p2;
+        p2.ddNo = 1;
+        p2.ddSeqId = 1;
+        p2.channelName = QStringLiteral("调度上送断路器位置");
+        p2.targetKind = 2;
+        p2.targetSignalId = 301;
+        commissioning_.dispatchPoints.append(p2);
+
+        realtime::CatalogDispatchPoint p3;
+        p3.ddNo = 1;
+        p3.ddSeqId = 25601;
+        p3.channelName = QStringLiteral("调度上送正向有功电量");
+        p3.targetKind = 3;
+        p3.targetSignalId = 401;
+        commissioning_.dispatchPoints.append(p3);
+
+        realtime::CatalogDispatchPoint p4;
+        p4.ddNo = 1;
+        p4.ddSeqId = 24577;
+        p4.channelName = QStringLiteral("调度下行断路器遥控");
+        p4.targetKind = 4;
+        p4.targetSignalId = 201;
+        commissioning_.dispatchPoints.append(p4);
+
+        realtime::CatalogDispatchPoint p5;
+        p5.ddNo = 1;
+        p5.ddSeqId = 25089;
+        p5.channelName = QStringLiteral("调度下行母线电压设定");
+        p5.targetKind = 5;
+        p5.targetSignalId = 601;
+        commissioning_.dispatchPoints.append(p5);
     }
 }
 

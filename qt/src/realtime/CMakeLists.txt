@@ -11,6 +11,7 @@ find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 add_library(arp_realtime SHARED
     include/arp/realtime/export.h
     include/arp/realtime/column_spec.h
+    include/arp/realtime/debug_control_port.h
     include/arp/realtime/live_data_source.h
     include/arp/realtime/manual_port.h
     include/arp/realtime/memory_manual_port.h
@@ -24,6 +25,7 @@ add_library(arp_realtime SHARED
     src/binding_model.h
     src/binding_model.cpp
     src/column_spec.cpp
+    src/memory_debug_control_port.cpp
     src/memory_store.cpp
     src/realtime_table_model.cpp
     src/point_check_model.cpp

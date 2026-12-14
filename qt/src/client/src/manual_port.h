@@ -1,6 +1,7 @@
 #ifndef ARP_CLIENT_MANUAL_PORT_H
 #define ARP_CLIENT_MANUAL_PORT_H
 
+#include "arp/realtime/debug_control_port.h"
 #include "arp/realtime/manual_port.h"
 #include "arp/rtdb/rtdb_mng.h"
 
@@ -59,6 +60,26 @@ private:
     // 现状），断开后重来。
     mutable bool m_cursorReady;
     mutable QHash<qint64, int> m_cachedStates[4];
+};
+
+class WfService;
+
+// 调试对点窗口专属的遥控与遥调试发令出口（仅维护角色可用，命令走实时库 writeCommand 与 scada 闭环）。
+class RtdbDebugControlPort : public realtime::DebugControlPort {
+public:
+    RtdbDebugControlPort(const ui::Session *session, const realtime::RtdbLiveDataSource *live,
+                         WfService *wf);
+
+    bool canControl(QString *why) const override;
+    bool send(const realtime::DebugControlRequest &request, qint64 *requestId,
+              QString *error) override;
+    quint64 mark() const override;
+    QList<realtime::DebugControlOutcome> resultsSince(quint64 *mark, bool *lost) override;
+
+private:
+    const ui::Session *m_session;
+    const realtime::RtdbLiveDataSource *m_live;
+    WfService *m_wf;
 };
 
 } // namespace client

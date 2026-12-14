@@ -8,7 +8,11 @@
 
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QHash>
 #include <QList>
+#include <QMap>
+#include <QPair>
+#include <QSet>
 #include <QStringList>
 
 namespace arp {
@@ -183,6 +187,10 @@ bool loadPointCatalog(db::Database &db, PointCatalog *out, QString *error)
     QList<config::ConfigRow<arp::RTPOWER> > powers;
     QList<config::ConfigRow<arp::RTCONTROL> > controls;
     QList<config::ConfigRow<arp::RTCALCULATION> > calculations;
+    QList<config::ConfigRow<arp::ARPSET> > setpoints;
+    QList<config::ConfigRow<arp::acquire::CFGHOST> > hosts;
+    QList<config::ConfigRow<arp::acquire::CFGDIAODU> > dispatches;
+    QList<config::ConfigRow<arp::acquire::CFGDIAODUSIG> > dispatchSignals;
     QString reason;
     if (!loader.loadAnalogs(db, &analogs, &reason)) {
         return failed(QT_TRANSLATE_NOOP("arp::realtime::PointCatalog", "遥测点表"), reason, error);
@@ -199,6 +207,13 @@ bool loadPointCatalog(db::Database &db, PointCatalog *out, QString *error)
     if (!loader.loadCalculations(db, &calculations, &reason)) {
         return failed(QT_TRANSLATE_NOOP("arp::realtime::PointCatalog", "计算量"), reason, error);
     }
+    // 遥设（ARPSET）与调度转发表（CFGHOST / CFGDIAODU / CFGDIAODUSIG）用于调试对点的双视角全四遥核对；
+    // 旧最小测试夹具若未建其中某张表，只跳过该部分而不阻断基础点表监视。
+    loader.loadSetpoints(db, &setpoints, &reason);
+    loader.loadHosts(db, &hosts, &reason);
+    loader.loadDispatches(db, &dispatches, &reason);
+    loader.loadDispatchSignals(db, &dispatchSignals, &reason);
+
     PointCatalog catalog;
     if (!loadNames(db, &catalog.names, error)) {
         return false;
@@ -209,6 +224,177 @@ bool loadPointCatalog(db::Database &db, PointCatalog *out, QString *error)
     catalog.tables[static_cast<int>(TableKind::Control)] = rowsOf(TableKind::Control, controls);
     catalog.tables[static_cast<int>(TableKind::Calculation)] =
         rowsOf(TableKind::Calculation, calculations);
+
+    typedef QPair<qint64, qint64> UnitSeqKey;
+    QHash<UnitSeqKey, qint64> ycBySeq;
+    QHash<UnitSeqKey, qint64> yxBySeq;
+    QHash<UnitSeqKey, qint64> ymBySeq;
+    QHash<UnitSeqKey, qint64> ykBySeq;
+    QHash<UnitSeqKey, qint64> ysBySeq;
+    QHash<qint64, qint64> ycByYsId;
+    for (int i = 0; i < analogs.size(); ++i) {
+        const config::ConfigRow<arp::RTANALOG> &item = analogs.at(i);
+        if (!item.isNull(QStringLiteral("SEQINNODE"))) {
+            const UnitSeqKey key(item.row.UNITID, item.row.SEQINNODE);
+            if (!ycBySeq.contains(key)) {
+                ycBySeq.insert(key, item.row.YCSIGNALID);
+            }
+        }
+        if (item.row.LINKYSID > 0 && !ycByYsId.contains(item.row.LINKYSID)) {
+            ycByYsId.insert(item.row.LINKYSID, item.row.YCSIGNALID);
+        }
+    }
+    for (int i = 0; i < digitals.size(); ++i) {
+        const config::ConfigRow<arp::RTDIGITAL> &item = digitals.at(i);
+        if (!item.isNull(QStringLiteral("SEQINNODE"))) {
+            const UnitSeqKey key(item.row.UNITID, item.row.SEQINNODE);
+            if (!yxBySeq.contains(key)) {
+                yxBySeq.insert(key, item.row.YXSIGNALID);
+            }
+        }
+    }
+    for (int i = 0; i < powers.size(); ++i) {
+        const config::ConfigRow<arp::RTPOWER> &item = powers.at(i);
+        if (!item.isNull(QStringLiteral("SEQINNODE"))) {
+            const UnitSeqKey key(item.row.UNITID, item.row.SEQINNODE);
+            if (!ymBySeq.contains(key)) {
+                ymBySeq.insert(key, item.row.YMSIGNALID);
+            }
+        }
+    }
+    for (int i = 0; i < controls.size(); ++i) {
+        const config::ConfigRow<arp::RTCONTROL> &item = controls.at(i);
+        if (!item.isNull(QStringLiteral("CLOSESEQINNODE"))) {
+            const UnitSeqKey key(item.row.UNITID, item.row.CLOSESEQINNODE);
+            if (!ykBySeq.contains(key)) {
+                ykBySeq.insert(key, item.row.CTRLSIGNALID);
+            }
+        }
+    }
+    for (int i = 0; i < setpoints.size(); ++i) {
+        const config::ConfigRow<arp::ARPSET> &item = setpoints.at(i);
+        CatalogSetpoint sp;
+        sp.signalId = item.row.YSSIGNALID;
+        sp.signalName = item.row.YSSIGNALNAME;
+        sp.siteId = item.row.SITEID;
+        sp.bayId = item.row.BAYID;
+        sp.unitId = item.row.UNITID;
+        sp.pointId = item.row.POINTID;
+        sp.seqInNode = item.row.SEQINNODE;
+        sp.linkedYcId = ycByYsId.value(item.row.YSSIGNALID, 0);
+        catalog.commissioning.setpoints.append(sp);
+        if (!item.isNull(QStringLiteral("SEQINNODE"))) {
+            const UnitSeqKey key(item.row.UNITID, item.row.SEQINNODE);
+            if (!ysBySeq.contains(key)) {
+                ysBySeq.insert(key, item.row.YSSIGNALID);
+            }
+        }
+    }
+
+    QMap<qint64, QString> channelTitles;
+    for (int i = 0; i < dispatches.size(); ++i) {
+        const arp::acquire::CFGDIAODU &d = dispatches.at(i).row;
+        if (d.DDNO <= 0) {
+            continue;
+        }
+        const QString desc = d.RES.trimmed();
+        if (!desc.isEmpty()) {
+            channelTitles.insert(d.DDNO, desc);
+        } else if (!channelTitles.contains(d.DDNO)) {
+            channelTitles.insert(d.DDNO, QString());
+        }
+    }
+    for (int i = 0; i < hosts.size(); ++i) {
+        const arp::acquire::CFGHOST &h = hosts.at(i).row;
+        if (h.DDNO <= 0) {
+            continue;
+        }
+        const QString desc = h.HOSTPORTDESCRIPTION.trimmed();
+        if (!desc.isEmpty()) {
+            channelTitles.insert(h.DDNO, desc);
+        } else if (!channelTitles.contains(h.DDNO)) {
+            channelTitles.insert(h.DDNO, QString());
+        }
+    }
+    for (int i = 0; i < dispatchSignals.size(); ++i) {
+        const arp::acquire::CFGDIAODUSIG &row = dispatchSignals.at(i).row;
+        if (row.DDNO > 0 && !channelTitles.contains(row.DDNO)) {
+            channelTitles.insert(row.DDNO, QString());
+        }
+        const UnitSeqKey key(row.UNITID, row.CHANNELID);
+        int targetKind = 0;
+        qint64 targetId = 0;
+        if (row.SIGTYPE == 1 && ycBySeq.contains(key)) {
+            targetKind = 1;
+            targetId = ycBySeq.value(key);
+        } else if (row.SIGTYPE == 2 && yxBySeq.contains(key)) {
+            targetKind = 2;
+            targetId = yxBySeq.value(key);
+        } else if (row.SIGTYPE == 3 && ymBySeq.contains(key)) {
+            targetKind = 3;
+            targetId = ymBySeq.value(key);
+        } else if (row.SIGTYPE == 4 && ykBySeq.contains(key)) {
+            targetKind = 4;
+            targetId = ykBySeq.value(key);
+        } else if (row.SIGTYPE == 5 && ysBySeq.contains(key)) {
+            targetKind = 5;
+            targetId = ysBySeq.value(key);
+        } else if (row.SIGTYPE <= 0 || row.SIGTYPE > 5) {
+            int matches = 0;
+            if (ycBySeq.contains(key)) {
+                targetKind = 1;
+                targetId = ycBySeq.value(key);
+                ++matches;
+            }
+            if (yxBySeq.contains(key)) {
+                targetKind = 2;
+                targetId = yxBySeq.value(key);
+                ++matches;
+            }
+            if (ymBySeq.contains(key)) {
+                targetKind = 3;
+                targetId = ymBySeq.value(key);
+                ++matches;
+            }
+            if (ykBySeq.contains(key)) {
+                targetKind = 4;
+                targetId = ykBySeq.value(key);
+                ++matches;
+            }
+            if (ysBySeq.contains(key)) {
+                targetKind = 5;
+                targetId = ysBySeq.value(key);
+                ++matches;
+            }
+            if (matches != 1) {
+                targetKind = 0;
+                targetId = 0;
+            }
+        }
+        if (targetKind == 0 || targetId <= 0) {
+            continue;
+        }
+        CatalogDispatchPoint dp;
+        dp.ddNo = row.DDNO;
+        dp.ddSeqId = row.DDSEQID;
+        dp.channelName = row.CHANNELNAME.trimmed();
+        dp.targetKind = targetKind;
+        dp.targetSignalId = targetId;
+        catalog.commissioning.dispatchPoints.append(dp);
+    }
+    for (QMap<qint64, QString>::const_iterator it = channelTitles.constBegin();
+         it != channelTitles.constEnd(); ++it) {
+        CatalogDispatchChannel ch;
+        ch.ddNo = it.key();
+        ch.title = it.value().isEmpty()
+                       ? QCoreApplication::translate("arp::realtime::PointCatalog", "调度通道 %1")
+                             .arg(it.key())
+                       : QCoreApplication::translate("arp::realtime::PointCatalog", "调度 %1 - %2")
+                             .arg(it.key())
+                             .arg(it.value());
+        catalog.commissioning.dispatchChannels.append(ch);
+    }
+
     *out = catalog;
     return true;
 }
@@ -246,6 +432,7 @@ bool loadBreakLimits(db::Database &db, qint64 afterLocalId, int limit, TableRows
 void applyPointCatalog(const PointCatalog &catalog, MemoryStore *store)
 {
     store->setNames(catalog.names);
+    store->setCommissioningCatalog(catalog.commissioning);
     const TableKind kinds[] = {TableKind::Analog, TableKind::Digital, TableKind::Power,
                                TableKind::Control, TableKind::Calculation};
     for (int i = 0; i < int(sizeof(kinds) / sizeof(kinds[0])); ++i) {

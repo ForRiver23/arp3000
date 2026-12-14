@@ -1,14 +1,18 @@
 #include "manual_port.h"
 
+#include "wf_service.h"
+
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/ui/role.h"
 #include "arp/ui/session.h"
+#include "arp/wf/operation.h"
 
 #include <QByteArray>
 #include <QDateTime>
 #include <QList>
+#include <QSysInfo>
 
 #include <cstddef>
 #include <cstdint>
@@ -237,6 +241,148 @@ void RtdbManualPort::manualStates(int pointType, QHash<qint64, int> *states) con
     }
     refreshCacheIfNeeded();
     *states = m_cachedStates[pointType];
+}
+
+RtdbDebugControlPort::RtdbDebugControlPort(const ui::Session *session,
+                                           const realtime::RtdbLiveDataSource *live,
+                                           WfService *wf)
+    : m_session(session),
+      m_live(live),
+      m_wf(wf)
+{
+}
+
+bool RtdbDebugControlPort::canControl(QString *why) const
+{
+    QString reason;
+    if (m_session == 0 || !m_session->isLoggedIn()) {
+        reason = QObject::tr("请先使用维护账户登录");
+    } else if (!m_session->allows(ui::Role::Maintenance)) {
+        reason = QObject::tr("调试发令仅维护账户可用");
+    } else if (m_live == 0 || !m_live->isAttached()) {
+        reason = QObject::tr("实时库未连接");
+    }
+    if (why != 0) {
+        *why = reason;
+    }
+    return reason.isEmpty();
+}
+
+bool RtdbDebugControlPort::send(const realtime::DebugControlRequest &request, qint64 *requestId,
+                                QString *error)
+{
+    if (!canControl(error)) {
+        return false;
+    }
+    rtdb::CommandValue command = rtdb::CommandValue::empty();
+    command.requestId = rtdb::newRequestId();
+    if (requestId != 0) {
+        *requestId = command.requestId;
+    }
+    command.targetKind = request.targetKind;
+    command.CTRLSIGNALID = request.signalId;
+    command.CONTROLTYPE = request.targetKind == 1 ? 6 : request.controlType;
+    command.OPERTYPE = request.operType;
+    command.SETTINGVALUE = request.settingValue;
+    command.controlStep = request.controlStep;
+
+    // 开关遥控遵循五防与挂牌安全校验；遥调/遥设无开关五防规则，置 Passed 交由 SCADA 复核挂牌硬闭锁。
+    qint64 wfResult = 1;  // Passed
+    qint64 wfRuleId = 0;
+    const bool isSwitchCtrl =
+        (request.targetKind == 0) && (request.controlType < 4 || request.controlType > 7);
+    if (isSwitchCtrl && m_wf != 0) {
+        const arp::RTCONTROL *ctrlRow = m_wf->config().findControl(request.signalId);
+        if (ctrlRow != 0 && ctrlRow->NEEDWFCHECK == 0) {
+            wfResult = 0;  // Unchecked
+        } else if (!m_wf->hasWf()) {
+            wfResult = 0;  // Unchecked
+        } else if (m_wf->gate() != 0 && request.controlStep != 3 && request.operType != 2) {
+            wf::OperationRequest wfReq;
+            wfReq.CTRLSIGNALID = request.signalId;
+            wfReq.OPERTYPE = request.operType;
+            bool gotReply = false;
+            wf::CheckResult wfCheck;
+            m_wf->gate()->check(wfReq, m_wf->liveView(),
+                                [&gotReply, &wfCheck](const wf::CheckResult &res) {
+                                    gotReply = true;
+                                    wfCheck = res;
+                                });
+            if (gotReply) {
+                wfResult = wfCheck.wfResult;
+                wfRuleId = wfCheck.RULEID;
+            }
+        }
+    }
+    command.wfResult = wfResult;
+    command.wfRuleId = wfRuleId;
+
+    const std::string userUtf8 = m_session->userName().toUtf8().toStdString();
+    rtdb::copyUtf8Field(userUtf8, command.operatorName, sizeof(command.operatorName));
+    rtdb::copyUtf8Field(userUtf8, command.supervisorName, sizeof(command.supervisorName));
+    command.source = rtdb::CommandSourceLocalHmi;
+    rtdb::copyUtf8Field(QSysInfo::machineHostName().toUtf8().toStdString(), command.sourceName,
+                        sizeof(command.sourceName));
+    command.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+
+    const rtdb::WriteStatus status = rtdb::RtdbMng::instance().writeCommand(command);
+    if (status == rtdb::kOk) {
+        return true;
+    }
+    if (error != 0) {
+        if (status == rtdb::kQueueFull) {
+            *error = QObject::tr("命令队列满，稍后再试");
+        } else if (status == rtdb::kNotOpen) {
+            *error = QObject::tr("实时库未连接");
+        } else {
+            *error = QObject::tr("实时库拒收");
+        }
+    }
+    return false;
+}
+
+quint64 RtdbDebugControlPort::mark() const
+{
+    return rtdb::RtdbMng::instance().cursorAtEnd(rtdb::kQueueControlResult).next;
+}
+
+QList<realtime::DebugControlOutcome> RtdbDebugControlPort::resultsSince(quint64 *mark, bool *lost)
+{
+    const int kBatch = 64;
+    QList<realtime::DebugControlOutcome> out;
+    if (lost != 0) {
+        *lost = false;
+    }
+    rtdb::QueueCursor cursor;
+    cursor.next = mark != 0 ? *mark : 0;
+    std::vector<rtdb::ControlResult> rows;
+    int got = kBatch;
+    while (got == kBatch) {
+        rows.clear();
+        std::uint64_t skipped = 0;
+        got = rtdb::RtdbMng::instance().readControlResultSince(&cursor, &rows, kBatch, &skipped);
+        if (lost != 0 && skipped != 0) {
+            *lost = true;
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const rtdb::ControlResult &row = rows[i];
+            if (row.source != rtdb::ControlResultSourceScada) {
+                continue;
+            }
+            realtime::DebugControlOutcome item;
+            item.requestId = row.requestId;
+            item.targetKind = static_cast<int>(row.targetKind);
+            item.signalId = row.CTRLSIGNALID;
+            item.controlStep = static_cast<int>(row.controlStep);
+            item.resultCode = static_cast<int>(row.resultCode);
+            item.reason = QString::fromStdString(rtdb::utf8Field(row.reason, sizeof(row.reason)));
+            out.append(item);
+        }
+    }
+    if (mark != 0) {
+        *mark = cursor.next;
+    }
+    return out;
 }
 
 } // namespace client
