@@ -611,10 +611,11 @@ QAction *menuAction(QMenu *menu, const QString &objectName)
 }
 
 /*
- * 人工操作：右键菜单按状态给项；下发经出口，结果从状态栏文字读回；品质带「人工置数」；只看置数、封锁的过滤；
- * 没有权限或没接实时库时，菜单说明原因，下发也被拒绝。
+ * 人工操作：正常运行态（manualSetEnabled=false）只提供封锁/解除封锁，不提供人工置数入口，工具栏写
+ * 「只看封锁点」，直接调置数也被拒；调试对点态（manualSetEnabled=true）开放人工置数/取消置数与对点页
+ * 右键菜单，工具栏切为「只看置数/封锁点」；品质带「人工置数」、过滤与拒绝/权限/断链提示均核对。
  */
-void checkManualOperations(RealtimePage *page, QStringList *errors)
+void checkManualOperations(RealtimeWindow *window, RealtimePage *page, QStringList *errors)
 {
     realtime::MemoryManualPort port;
     QString lastText;
@@ -629,15 +630,75 @@ void checkManualOperations(RealtimePage *page, QStringList *errors)
     const int d301 = page->store()->rowOf(TableKind::Digital, "YXSIGNALID", 301);
     QHash<qint64, int> states;
 
+    QAction *manualOnly = window->findChild<QAction *>(QStringLiteral("realtimeManualOnly"));
+    if (page->manualSetEnabled() || manualOnly == 0
+        || manualOnly->text() != QStringLiteral("只看封锁点")) {
+        fail(errors, QStringLiteral("正常运行态默认不应开启人工置数或工具栏文案不对"));
+    }
+
     QMenu *menu = page->makeRowMenu(analog, a101);
+    if (menuAction(menu, QStringLiteral("manual.1")) != 0
+        || menuAction(menu, QStringLiteral("manual.2")) != 0
+        || menuAction(menu, QStringLiteral("manual.3")) == 0
+        || !menuAction(menu, QStringLiteral("manual.3"))->isEnabled()
+        || menuAction(menu, QStringLiteral("manual.4")) == 0
+        || menuAction(menu, QStringLiteral("manual.4"))->isEnabled()) {
+        fail(errors, QStringLiteral("正常运行态右键菜单应只显示封锁/解除封锁，不应显示人工置数"));
+    }
+    delete menu;
+
+    const int beforeDenied = port.commandCount();
+    page->runManual(analog, a101, 1, 123.5);
+    if (port.commandCount() != beforeDenied
+        || !lastText.contains(QStringLiteral("正常运行态不支持人工置数"))) {
+        fail(errors, QStringLiteral("正常运行态仍允许下发人工置数：") + lastText);
+    }
+
+    // 正常运行态保留封锁、解除封锁及「只看封锁点」过滤。
+    page->runManual(analog, a101, 3, 0);
+    page->pollManualResults();
+    port.manualStates(1, &states);
+    if (lastText != QStringLiteral("母线电压：封锁成功") || states.value(101, 0) != 2) {
+        fail(errors, QStringLiteral("正常运行态封锁未生效：") + lastText);
+    }
+    page->setManualOnly(true);
+    if (page->visibleRowCount(analog) != 1) {
+        fail(errors, QStringLiteral("正常运行态只看封锁点：遥测只该剩 1 行"));
+    }
+    page->setManualOnly(false);
+    page->runManual(analog, a101, 4, 0);
+    page->pollManualResults();
+    port.manualStates(1, &states);
+    if (lastText != QStringLiteral("母线电压：解除封锁成功") || states.contains(101)) {
+        fail(errors, QStringLiteral("正常运行态解除封锁未恢复：") + lastText);
+    }
+
+    // 切换到调试对点态：开放人工置数、取消置数及对点页右键菜单。
+    page->setPointCheckVisible(true);
+    page->setManualSetEnabled(true);
+    if (manualOnly == 0 || manualOnly->text() != QStringLiteral("只看置数/封锁点")) {
+        fail(errors, QStringLiteral("调试对点态工具栏未切为「只看置数/封锁点」"));
+    }
+
+    menu = page->makeRowMenu(analog, a101);
     if (menuAction(menu, QStringLiteral("manual.1")) == 0
         || !menuAction(menu, QStringLiteral("manual.1"))->isEnabled()
+        || menuAction(menu, QStringLiteral("manual.2")) == 0
         || menuAction(menu, QStringLiteral("manual.2"))->isEnabled()
         || !menuAction(menu, QStringLiteral("manual.3"))->isEnabled()
         || menuAction(menu, QStringLiteral("manual.4"))->isEnabled()) {
-        fail(errors, QStringLiteral("未置数的遥测点：只能置数、封锁"));
+        fail(errors, QStringLiteral("调试对点态未置数的遥测点：应能置数、封锁"));
     }
     delete menu;
+
+    QMenu *checkMenu = page->makeCheckRowMenu(0);
+    if (menuAction(checkMenu, QStringLiteral("manual.1")) == 0
+        || !menuAction(checkMenu, QStringLiteral("manual.1"))->isEnabled()
+        || menuAction(checkMenu, QStringLiteral("manual.3")) == 0) {
+        fail(errors, QStringLiteral("对点页右键菜单缺少人工置数或封锁项"));
+    }
+    delete checkMenu;
+
     menu = page->makeRowMenu(control, 0);
     if (!menu->actions().isEmpty()) {
         fail(errors, QStringLiteral("遥控页不给人工操作菜单"));
@@ -657,6 +718,14 @@ void checkManualOperations(RealtimePage *page, QStringList *errors)
         || cellText(page->tableView(analog), analogRow, columnOf(page, analog, "STATUS"))
                != QStringLiteral("人工置数")) {
         fail(errors, QStringLiteral("置数后品质没有显示「人工置数」"));
+    }
+    if (page->pointCheck() != 0 && page->pointCheck()->rowCount() > 0) {
+        const QString checkQuality =
+            page->pointCheck()->data(page->pointCheck()->index(0, PointCheckModel::ColumnQuality))
+                .toString();
+        if (checkQuality != QStringLiteral("人工置数")) {
+            fail(errors, QStringLiteral("置数后对点页品质没有显示「人工置数」：") + checkQuality);
+        }
     }
 
     page->setManualOnly(true);
@@ -717,6 +786,11 @@ void checkManualOperations(RealtimePage *page, QStringList *errors)
         fail(errors, QStringLiteral("没有接入实时库时菜单没有说明"));
     }
     delete menu;
+    page->setManualSetEnabled(false);
+    page->setPointCheckVisible(false);
+    if (manualOnly == 0 || manualOnly->text() != QStringLiteral("只看封锁点")) {
+        fail(errors, QStringLiteral("退出调试对点态后工具栏文案未恢复「只看封锁点」"));
+    }
     QObject::disconnect(link);
 }
 
@@ -1039,7 +1113,7 @@ void checkWindow(QStringList *errors)
         }
     }
 
-    checkManualOperations(page, errors);
+    checkManualOperations(&window, page, errors);
 }
 
 /*

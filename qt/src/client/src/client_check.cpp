@@ -241,8 +241,19 @@ bool checkRealtime(TaskBar *bar, QString *error)
     }
     const arp::RealtimeWindow *pc =
         bar->findChild<arp::RealtimeWindow *>(QStringLiteral("pointcheck.window"));
-    if (pc == nullptr || !pc->page()->pointCheckVisible() || pc->page()->tabCount() != 7) {
-        return failWith(error, QObject::tr("调试对点窗口未启用对点页签"));
+    if (pc == nullptr || !pc->page()->pointCheckVisible() || pc->page()->tabCount() != 7
+        || !pc->page()->manualSetEnabled() || rt->page()->manualSetEnabled()) {
+        return failWith(error, QObject::tr("调试对点窗口未启用对点与人工置数，或普通实时数据误开启置数"));
+    }
+    const QAction *rtFilter = rt->findChild<QAction *>(QStringLiteral("realtimeManualOnly"));
+    const QAction *pcFilter = pc->findChild<QAction *>(QStringLiteral("realtimeManualOnly"));
+    if (rtFilter == nullptr || rtFilter->text() != QObject::tr("只看封锁点") || pcFilter == nullptr
+        || pcFilter->text() != QObject::tr("只看置数/封锁点")) {
+        return failWith(error, QObject::tr("实时数据与调试对点窗口的筛选按钮文案不符合运行态/调试态隔离"));
+    }
+    bar->logout();
+    if (pc->isVisible()) {
+        return failWith(error, QObject::tr("注销后调试对点窗口未自动关闭"));
     }
     if (bar->sldView()->windowTitle() != QObject::tr("主接线图")) {
         return failWith(error, QObject::tr("主接线图标题被实时页替换"));
@@ -358,8 +369,8 @@ bool checkReportDatabase(TaskBar *bar, QString *error) {
     return problem.isEmpty() ? true : failWith(error, problem);
 }
 
-/* 人工操作出口：没有登录时，右键菜单说明「请先登录」，置数、封锁项不可用；实时库没接时也不能操作。
- * 自检先退出登录，再看菜单。 */
+/* 人工操作出口：正常运行态「实时数据」右键只留封锁/解除封锁（无人工置数），未登录说明「请先登录」；
+ * 维护用户打开「调试工具 → 调试对点」后，监视表与对点页才提供人工置数/取消置数/封锁/解除封锁。 */
 bool checkManualPort(TaskBar *bar, QString *error)
 {
     bar->logout();
@@ -372,20 +383,48 @@ bool checkManualPort(TaskBar *bar, QString *error)
     }
     QMenu *menu = rt->page()->makeRowMenu(0, 0);
     QString reason;
-    bool setEnabled = true;
+    bool hasSet = false;
+    bool hasCancel = false;
+    bool blockEnabled = true;
     const QList<QAction *> actions = menu->actions();
     for (int i = 0; i < actions.size(); ++i) {
-        if (actions.at(i)->objectName() == QLatin1String("manual.reason")) {
+        const QString name = actions.at(i)->objectName();
+        if (name == QLatin1String("manual.reason")) {
             reason = actions.at(i)->text();
-        }
-        if (actions.at(i)->objectName() == QLatin1String("manual.1")) {
-            setEnabled = actions.at(i)->isEnabled();
+        } else if (name == QLatin1String("manual.1")) {
+            hasSet = true;
+        } else if (name == QLatin1String("manual.2")) {
+            hasCancel = true;
+        } else if (name == QLatin1String("manual.3")) {
+            blockEnabled = actions.at(i)->isEnabled();
         }
     }
     delete menu;
-    if (reason != QObject::tr("请先登录") || setEnabled) {
-        return failWith(error, QObject::tr("未登录时人工操作菜单没有说明原因：") + reason);
+    if (reason != QObject::tr("请先登录") || hasSet || hasCancel || blockEnabled) {
+        return failWith(error,
+                        QObject::tr("正常运行态实时数据菜单不符合预期（应无人工置数且封锁置灰）：")
+                            + reason);
     }
+
+    QString loginError;
+    if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError) || !bar->openPointCheck()) {
+        return failWith(error, QObject::tr("维护用户无法打开调试对点以核对人工置数入口"));
+    }
+    arp::RealtimeWindow *pc =
+        bar->findChild<arp::RealtimeWindow *>(QStringLiteral("pointcheck.window"));
+    if (pc == nullptr || pc->page() == nullptr) {
+        return failWith(error, QObject::tr("调试对点窗口不存在"));
+    }
+    std::unique_ptr<QMenu> pcMenu(pc->page()->makeRowMenu(0, 0));
+    std::unique_ptr<QMenu> checkMenu(pc->page()->makeCheckRowMenu(0));
+    const auto hasAction = [](QMenu *m, const char *name) {
+        return m != nullptr && m->findChild<QAction *>(QLatin1String(name)) != nullptr;
+    };
+    if (!hasAction(pcMenu.get(), "manual.1") || !hasAction(pcMenu.get(), "manual.2")
+        || !hasAction(pcMenu.get(), "manual.3") || !hasAction(checkMenu.get(), "manual.1")) {
+        return failWith(error, QObject::tr("调试对点窗口缺少人工置数右键入口"));
+    }
+    bar->logout();
     return true;
 }
 
@@ -1114,10 +1153,10 @@ bool menuItemEnabled(QMenu *menu, const char *name) {
     return action != nullptr && action->isEnabled();
 }
 
-/* 人工置数、封锁（sld-runtime 第 7 节）：没登录时菜单项不能点、下发被拒；维护用户登录后右键菜单有
- * 「置合」「置分」「人工置数…」「取消置数」「封锁」「解除封锁」，按人工状态决定哪几项能点；置合后
- * 图元上有置数标记、信息卡写「置数」；置数中封锁被拒并写出原因；scada 拒绝时（断面没变）信息区写出
- * 操作记录里的原因；取消后标记消失。 */
+/* 主接线图封锁与运行态隔离（sld-runtime 第 7 节）：正常运行态主接线图右键仅保留「封锁」「解除封锁」，
+ * 不显示「置合」「置分」「人工置数…」「取消置数」，直接下发置数/取消置数也被拒绝；封锁/解除封锁可正常
+ * 切换「封」标记与信息卡品质；若点在调试对点中被置数，主接线图与信息卡仍如实显示「置」标记与「置数」，
+ * 置数中封锁被拒且 scada 拒绝原因写进信息区。 */
 bool checkManual(TaskBar *bar, QString *error) {
     SldView *sld = bar->sldView();
     RecordingLiveSource &source = liveSource();
@@ -1129,6 +1168,9 @@ bool checkManual(TaskBar *bar, QString *error) {
             switchId = scene.bindings().at(i).elementId;
         }
     }
+    const auto hasItem = [](QMenu *m, const char *name) {
+        return m != nullptr && m->findChild<QAction *>(QLatin1String(name)) != nullptr;
+    };
     arp::realtime::LivePoint point;
     point.value = 0.0;
     point.status = 0;
@@ -1137,32 +1179,67 @@ bool checkManual(TaskBar *bar, QString *error) {
     bar->logout();
     QString reason;
     std::unique_ptr<QMenu> locked(sld->buildManualMenu(switchId, nullptr));
-    if (locked == nullptr || menuItemEnabled(locked.get(), "manual.block") ||
+    if (locked == nullptr || hasItem(locked.get(), "manual.close") ||
+        hasItem(locked.get(), "manual.open") || hasItem(locked.get(), "manual.set") ||
+        hasItem(locked.get(), "manual.cancel") || menuItemEnabled(locked.get(), "manual.block") ||
         bar->requestManual(switchId, 3, 0.0, &reason)) {
-        return failWith(error, QObject::tr("没登录也能人工置数、封锁"));
+        return failWith(error, QObject::tr("未登录时主接线图右键菜单含人工置数或仍允许封锁"));
     }
     QString loginError;
     bar->loginWith(QObject::tr("维护"), QString(), &loginError);
     std::unique_ptr<QMenu> menu(sld->buildManualMenu(switchId, nullptr));
-    if (menu == nullptr || !menuItemEnabled(menu.get(), "manual.close") ||
-        !menuItemEnabled(menu.get(), "manual.open") || !menuItemEnabled(menu.get(), "manual.set") ||
-        menuItemEnabled(menu.get(), "manual.cancel") ||
-        !menuItemEnabled(menu.get(), "manual.block") ||
+    if (menu == nullptr || hasItem(menu.get(), "manual.close") ||
+        hasItem(menu.get(), "manual.open") || hasItem(menu.get(), "manual.set") ||
+        hasItem(menu.get(), "manual.cancel") || !menuItemEnabled(menu.get(), "manual.block") ||
         menuItemEnabled(menu.get(), "manual.unblock")) {
-        return failWith(error, QObject::tr("开关的右键菜单不对"));
+        return failWith(error, QObject::tr("正常运行态开关右键菜单不应含人工置数且应保留封锁/解除封锁"));
     }
-    if (!bar->requestManual(switchId, 1, 1.0, &reason) || source.manualState(2, 4) != 1 ||
+    if (bar->requestManual(switchId, 1, 1.0, &reason) ||
+        !reason.contains(QObject::tr("正常运行态不支持人工置数"))) {
+        return failWith(error, QObject::tr("正常运行态主接线图仍允许人工置数：%1").arg(reason));
+    }
+    if (bar->requestManual(switchId, 2, 0.0, &reason) ||
+        !reason.contains(QObject::tr("正常运行态不支持人工置数"))) {
+        return failWith(error, QObject::tr("正常运行态主接线图仍允许取消置数：%1").arg(reason));
+    }
+    // 正常运行态封锁、解除封锁正常工作。
+    if (!bar->requestManual(switchId, 3, 0.0, &reason) || source.manualState(2, 4) != 2 ||
+        !waitUntil([sld, switchId]() { return sld->manualStateOf(switchId) == 2; }, 3000)) {
+        return failWith(error, QObject::tr("封锁后图元上没有封锁标记：%1").arg(reason));
+    }
+    if (!sld->describe(switchId).lines.isEmpty() &&
+        arp::canvas::qualityText(sld->describe(switchId).lines.first()) != QObject::tr("封锁")) {
+        return failWith(error, QObject::tr("信息卡上没有写封锁"));
+    }
+    std::unique_ptr<QMenu> blockedMenu(sld->buildManualMenu(switchId, nullptr));
+    if (menuItemEnabled(blockedMenu.get(), "manual.block") ||
+        !menuItemEnabled(blockedMenu.get(), "manual.unblock")) {
+        return failWith(error, QObject::tr("封锁后菜单的封锁/解除封锁状态不对"));
+    }
+    if (!bar->requestManual(switchId, 4, 0.0, &reason) ||
+        !waitUntil([sld, switchId]() { return sld->manualStateOf(switchId) == 0; }, 3000)) {
+        return failWith(error, QObject::tr("解除封锁后标记没有消失：%1").arg(reason));
+    }
+
+    // 模拟调试对点侧对该点置数：运行画面与信息卡仍如实提示「置」标记与「置数」，且封锁被拒并写出原因。
+    arp::realtime::ManualRequest setReq;
+    setReq.action = 1;
+    setReq.pointType = 2;
+    setReq.pointId = 4;
+    setReq.value = 1.0;
+    setReq.person = QObject::tr("维护");
+    if (!source.requestManual(setReq, &reason) || source.manualState(2, 4) != 1 ||
         !waitUntil([sld, switchId]() { return sld->manualStateOf(switchId) == 1; }, 3000)) {
-        return failWith(error, QObject::tr("置合后图元上没有置数标记：%1").arg(reason));
+        return failWith(error, QObject::tr("调试侧置数后图元上没有置数标记：%1").arg(reason));
     }
     if (!sld->describe(switchId).lines.isEmpty() &&
         arp::canvas::qualityText(sld->describe(switchId).lines.first()) != QObject::tr("置数")) {
         return failWith(error, QObject::tr("信息卡上没有写置数"));
     }
     std::unique_ptr<QMenu> setMenu(sld->buildManualMenu(switchId, nullptr));
-    if (!menuItemEnabled(setMenu.get(), "manual.cancel") ||
+    if (hasItem(setMenu.get(), "manual.cancel") ||
         menuItemEnabled(setMenu.get(), "manual.block")) {
-        return failWith(error, QObject::tr("置数后菜单的取消置数、封锁不对"));
+        return failWith(error, QObject::tr("置数态下主接线图菜单的封锁状态不对或误现取消置数"));
     }
     if (bar->requestManual(switchId, 3, 0.0, &reason) ||
         !bar->messageText().contains(QObject::tr("点已置数，先取消置数"))) {
@@ -1178,7 +1255,13 @@ bool checkManual(TaskBar *bar, QString *error) {
             error, QObject::tr("scada 拒绝时信息区没写操作记录的原因：%1").arg(bar->messageText()));
     }
     source.m_dropManual = false;
-    if (!bar->requestManual(switchId, 2, 0.0, &reason) ||
+    arp::realtime::ManualRequest cancelReq;
+    cancelReq.action = 2;
+    cancelReq.pointType = 2;
+    cancelReq.pointId = 4;
+    cancelReq.value = 0.0;
+    cancelReq.person = QObject::tr("维护");
+    if (!source.requestManual(cancelReq, &reason) ||
         !waitUntil([sld, switchId]() { return sld->manualStateOf(switchId) == 0; }, 3000)) {
         return failWith(error, QObject::tr("取消置数后标记没有消失：%1").arg(reason));
     }

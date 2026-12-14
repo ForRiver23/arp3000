@@ -157,10 +157,13 @@ void checkInterfaceStyle() {
     }
 }
 
-/* 启动图标：各边长都有图片；四角透明（圆角底板），中心不透明，16 像素也有内容。 */
+/* 启动图标：各边长都有图片；四角透明（圆角底板），中心不透明，16 像素也有内容，且两两不同。 */
 void checkAppIcons() {
     const QList<AppIcon> kinds = Icons::allApps();
     const QList<int> sides = Icons::appSides();
+    expect(kinds.size() == int(AppIcon::Archive) + 1,
+           QStringLiteral("每种启动图标都登记了文件名"));
+    QList<QImage> seen32;
     for (int i = 0; i < kinds.size(); ++i) {
         const QString name = Icons::fileName(kinds.at(i));
         for (int k = 0; k < sides.size(); ++k) {
@@ -168,7 +171,9 @@ void checkAppIcons() {
         }
         const int big = sides.last();
         const QImage image = loaded(Icons::resource(kinds.at(i), big));
-        expect(qAlpha(image.pixel(0, 0)) == 0 && qAlpha(image.pixel(big - 1, big - 1)) == 0,
+        expect(qAlpha(image.pixel(0, 0)) == 0 && qAlpha(image.pixel(big - 1, 0)) == 0 &&
+                   qAlpha(image.pixel(0, big - 1)) == 0 &&
+                   qAlpha(image.pixel(big - 1, big - 1)) == 0,
                name + QStringLiteral(" 启动图标四角透明"));
         expect(qAlpha(image.pixel(big / 2, big / 2)) == 255,
                name + QStringLiteral(" 启动图标中心不透明"));
@@ -176,8 +181,15 @@ void checkAppIcons() {
                name + QStringLiteral(" 启动图标 16 像素有内容"));
         expect(Icons::appIcon(kinds.at(i)).availableSizes().size() == sides.size(),
                name + QStringLiteral(" 启动图标登记了全部边长"));
-        // 提交的 PNG 就是原稿（tests/app_icon_painter.cpp）画出来的；渐变和抗锯齿在不同 CPU 上可能差一点，
-        // 每个通道差不超过 2 算一样。
+        const QImage img32 = premultiplied(loaded(Icons::resource(kinds.at(i), 32)));
+        for (int k = 0; k < seen32.size(); ++k) {
+            expect(seen32.at(k) != img32, name + QStringLiteral(" 启动图标与别的程序完全一样"));
+        }
+        seen32.append(img32);
+        if (arp::ui::isDesignedAppIcon(kinds.at(i))) {
+            continue;
+        }
+        // 后台服务类代码绘制图标：提交的 PNG 与原稿（tests/app_icon_painter.cpp）逐像素一致（容差 <= 2）。
         for (int k = 0; k < sides.size(); ++k) {
             const QImage stored =
                 loaded(Icons::resource(kinds.at(i), sides.at(k))).convertToFormat(QImage::Format_ARGB32);
@@ -325,7 +337,9 @@ int exportPng(const QString &fileName) {
     const int rows = (kinds.size() + blocks - 1) / blocks;
     const int blockWidth = label + cell * columns + 12;
     const int appTop = rows * cell + 8;
-    QImage sheet(blockWidth * blocks, appTop + 160, QImage::Format_ARGB32);
+    const QList<AppIcon> apps = Icons::allApps();
+    const int sheetWidth = qMax(blockWidth * blocks, apps.size() * 256 + 16);
+    QImage sheet(sheetWidth, appTop + 160, QImage::Format_ARGB32);
     sheet.fill(QColor(255, 255, 255));
     QPainter painter(&sheet);
     painter.setPen(QColor(0, 0, 0));
@@ -343,7 +357,6 @@ int exportPng(const QString &fileName) {
         painter.drawText(QRect(origin.x() - label + 4, origin.y(), label - 8, cell),
                          Qt::AlignVCenter, Icons::fileName(kinds.at(i)));
     }
-    const QList<AppIcon> apps = Icons::allApps();
     const int appShown[] = {16, 32, 48, 128};
     int x = 8;
     for (int i = 0; i < apps.size(); ++i) {

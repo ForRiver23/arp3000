@@ -1148,7 +1148,8 @@ bool AgvcStore::loadObjects(db::Database *db, QVector<LoadedObject> *out, QStrin
             loaded.package.objectId = objectId;
             loaded.package.objectName =
                 dbName.isEmpty() ? QStringLiteral("AGVC_%1").arg(objectId) : dbName;
-            loaded.package.objectType = objType > 0 ? objType : AdjustObjRenewableAgvc;
+            loaded.package.objectType =
+                objType > 0 ? objType : static_cast<qint64>(AdjustObjRenewableAgvc);
             loaded.package.siteId = siteId;
             loaded.package.agc.enabled = agcOn;
             loaded.package.avc.enabled = avcOn;

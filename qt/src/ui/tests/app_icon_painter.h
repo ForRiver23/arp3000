@@ -19,10 +19,13 @@ namespace ui {
  * 再用 --export-ico 生成 .ico。
  */
 
+/* 是否为独立美术设计稿产出的界面产品启动图标（PNG 资产即权威原稿，不由代码重画覆盖）。 */
+bool isDesignedAppIcon(AppIcon kind);
+
 /* 画一种启动图标，side 是边长（像素）。 */
 QImage paintAppIcon(AppIcon kind, int side);
 
-/* 按 Icons::appSides() 把全部启动图标写到 <appsDir>/<边长>/<名字>.png。 */
+/* 按 Icons::appSides() 把代码绘制类的启动图标写到 <appsDir>/<边长>/<名字>.png（跳过独立设计图标）。 */
 bool generateAppIcons(const QString &appsDir, QString *error);
 
 }  // namespace ui

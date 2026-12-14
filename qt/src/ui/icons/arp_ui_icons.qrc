@@ -346,6 +346,7 @@
         <file>apps/16/launcher.png</file>
         <file>apps/16/studio.png</file>
         <file>apps/16/maint.png</file>
+        <file>apps/16/fep_view.png</file>
         <file>apps/16/rtdb.png</file>
         <file>apps/16/front.png</file>
         <file>apps/16/scada.png</file>
@@ -359,6 +360,7 @@
         <file>apps/24/launcher.png</file>
         <file>apps/24/studio.png</file>
         <file>apps/24/maint.png</file>
+        <file>apps/24/fep_view.png</file>
         <file>apps/24/rtdb.png</file>
         <file>apps/24/front.png</file>
         <file>apps/24/scada.png</file>
@@ -372,6 +374,7 @@
         <file>apps/32/launcher.png</file>
         <file>apps/32/studio.png</file>
         <file>apps/32/maint.png</file>
+        <file>apps/32/fep_view.png</file>
         <file>apps/32/rtdb.png</file>
         <file>apps/32/front.png</file>
         <file>apps/32/scada.png</file>
@@ -385,6 +388,7 @@
         <file>apps/48/launcher.png</file>
         <file>apps/48/studio.png</file>
         <file>apps/48/maint.png</file>
+        <file>apps/48/fep_view.png</file>
         <file>apps/48/rtdb.png</file>
         <file>apps/48/front.png</file>
         <file>apps/48/scada.png</file>
@@ -398,6 +402,7 @@
         <file>apps/64/launcher.png</file>
         <file>apps/64/studio.png</file>
         <file>apps/64/maint.png</file>
+        <file>apps/64/fep_view.png</file>
         <file>apps/64/rtdb.png</file>
         <file>apps/64/front.png</file>
         <file>apps/64/scada.png</file>
@@ -411,6 +416,7 @@
         <file>apps/128/launcher.png</file>
         <file>apps/128/studio.png</file>
         <file>apps/128/maint.png</file>
+        <file>apps/128/fep_view.png</file>
         <file>apps/128/rtdb.png</file>
         <file>apps/128/front.png</file>
         <file>apps/128/scada.png</file>
@@ -424,6 +430,7 @@
         <file>apps/256/launcher.png</file>
         <file>apps/256/studio.png</file>
         <file>apps/256/maint.png</file>
+        <file>apps/256/fep_view.png</file>
         <file>apps/256/rtdb.png</file>
         <file>apps/256/front.png</file>
         <file>apps/256/scada.png</file>

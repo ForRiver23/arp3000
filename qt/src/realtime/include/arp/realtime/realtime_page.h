@@ -40,7 +40,8 @@ class RealtimeTableModel;
 
 // 实时数据只看不控：前六页都是表，遥控页也只列 RTCONTROL 的点，遥控从主接线图下发。
 // 第七页「对点」按装置列遥测、遥信、遥脉点，勾「已对」、写备注（存本机设置），按装置导出。
-// 监视页（遥测、遥信、遥脉）的点可以右键做人工置数、取消置数、封锁、解除封锁，经 ManualPort 下发。
+// 监视页（遥测、遥信、遥脉）默认保留封锁、解除封锁；调试对点开启 setManualSetEnabled(true) 后
+// 才开放人工置数与取消置数，经 ManualPort 下发。
 // 数据：没接配置库时是内存样例（定时推进样例队列）；loadCatalog 后点表目录来自配置库，
 // setLiveSource 后实时值、品质、时标、越限、未确认每秒从数据源批量读，越限记录按新的序号增量读。
 class ARP_REALTIME_EXPORT RealtimePage : public QWidget {
@@ -89,10 +90,15 @@ public:
 
     // 人工操作出口，由宿主设置，页面不拥有。为空时右键菜单只说明未接入实时库。
     void setManualPort(realtime::ManualPort *port);
-    // 只看置数、封锁的点：监视页的其余行不显示。
+    // 人工置数入口：默认关闭（正常运行态仅保留封锁/解除封锁）；调试对点窗口开启后显示置数/取消置数。
+    bool manualSetEnabled() const;
+    void setManualSetEnabled(bool enabled);
+    // 仅看已封锁的点（开启人工置数入口时同时包含已置数的点）：监视页的其余行不显示。
     void setManualOnly(bool on);
     // 一行的右键菜单，调用方负责删除。菜单项的 data 是 ManualAction 的取值，无操作时为 0。
     QMenu *makeRowMenu(int index, int row);
+    // 对点页一行的右键菜单（映射到对应监视表，调用方负责删除）；无效行返回空菜单。
+    QMenu *makeCheckRowMenu(int checkRow);
     // 下发一条人工操作，不弹对话框。结果由 pollManualResults 读回。
     void runManual(int index, int row, int action, double value);
     // 读回未完成的人工操作结果，发出 operationFinished。定时器调用，自检也直接调。
@@ -103,6 +109,8 @@ signals:
     void operationFinished(const QString &text);
     // 数据来源说明变了（接库、实时库连上或中断）。
     void sourceChanged(const QString &text);
+    // 人工置数入口开关变化（供宿主窗口同步工具栏筛选文案）。
+    void manualSetEnabledChanged(bool enabled);
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -140,6 +148,8 @@ private:
     void applyColumnVisibility(int index);
     void showColumnMenu(int index, const QPoint &pos);
     void showRowMenu(int index, const QPoint &pos);
+    void showCheckRowMenu(const QPoint &pos);
+    int tabIndexOf(TableKind kind) const;
     void performManual(int index, int row, int action);
     void tightenStrip(QTableView *view, int maxRows, int minRows);
     void resortTab(int index);
@@ -157,6 +167,7 @@ private:
     int fitTries_;
     QSettings *settings_;
     realtime::ManualPort *manualPort_;
+    bool manualSetEnabled_;
     QHash<qint64, int> manual_[4];
     QTimer *pollTimer_;
     QList<PendingOperation> pending_;

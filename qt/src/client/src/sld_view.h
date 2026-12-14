@@ -96,16 +96,17 @@ public:
     /* 图元图形中心在视口里的位置（自检模拟鼠标用）；没有这个图元时为 (-1, -1)。 */
     QPoint viewPosOf(const QString &elementId) const;
     QWidget *canvasViewport() const;
-    /* 人工置数、封锁（sld-runtime 第 7 节）：能不能操作（值班员、维护登录后）。 */
+    /* 封锁操作（sld-runtime 第 7 节）：能不能操作（值班员、维护登录后）。正常运行态主接线图只保留
+     * 封锁与解除封锁，人工置数收敛到「调试工具 → 调试对点」。 */
     void setManualAllowed(bool allowed);
-    /* 右键菜单：有关联的图元「人工置数…」「取消置数」「封锁」「解除封锁」，开关类另有「置合」「置分」；
+    /* 右键菜单：有关联的图元提供「封锁」「解除封锁」（不显示人工置数）；
      * 没有关联时返回 nullptr。菜单归调用方。按当前的人工状态决定哪几项能点。 */
     QMenu *buildManualMenu(const QString &elementId, QWidget *parent);
-    /* 右键菜单里人工操作之外的项（遥控、加入操作票）：弹出前由调用方往菜单里加。 */
+    /* 右键菜单里封锁操作之外的项（遥控、加入操作票）：弹出前由调用方往菜单里加。 */
     void setExtraMenu(const std::function<void(QMenu *, const QString &)> &extra);
     /* 画面空白处的右键菜单项（返回上一幅画面）：弹出前由调用方往菜单里加。 */
     void setBlankMenu(const std::function<void(QMenu *)> &blank);
-    /* 图元的右键菜单：人工操作的项加上 setExtraMenu 给的项；空白处是 setBlankMenu 给的项；
+    /* 图元的右键菜单：封锁操作的项加上 setExtraMenu 给的项；空白处是 setBlankMenu 给的项；
      * 都没有时返回 nullptr。菜单归调用方。 */
     QMenu *buildContextMenu(const QString &elementId, QWidget *parent);
     /* 图元关联的点现在的人工状态：0 没有、1 置数、2 封锁。 */
@@ -113,8 +114,6 @@ public:
     /* 人工操作的说明（谁、什么时候起），信息卡上用；运行程序按 scada 的本机记录给。 */
     void setManualNoteLookup(
         const std::function<QString(const arp::canvas::ElementInfo &)> &lookup);
-    /* 「人工置数…」输入框的缺省值：图元关联的点现在的值（遥测的实测值、遥信的状态），读不到时返回假。 */
-    void setCurrentValueLookup(const std::function<bool(const QString &, double *)> &lookup);
     /* 图元在画面上的图元项，自检用；没有时为 nullptr。 */
     arp::canvas::NodeGraphicsItem *nodeOf(const QString &elementId) const;
     bool offlineNoticeVisible() const;
@@ -150,7 +149,7 @@ public:
      * （叠在画面上，进出预演时整图不跳），条上有倒计时和「恢复实时断面」按钮；关联了 YXSIGNALID 的
      * 开关按 setSimulatedPosition 给的位置画（不闪、不画通讯中断），实时刷新照收不画；
      * endSimulation 后按收到的最新实时状态恢复。换画面时模拟位置照样套到新画面。
-     * 模拟预演态下右键菜单的遥控、人工置数、挂牌、摘牌都不能点。 */
+     * 模拟预演态下右键菜单的遥控、封锁、挂牌、摘牌都不能点。 */
     void beginSimulation(const QString &title);
     void setSimulatedPosition(qint64 YXSIGNALID, bool closed);
     /* 预演跑完了：holdMs 大于 0 时提示条倒数「N 秒后恢复实时断面」，小于 0 时一直留到值班员点
@@ -187,8 +186,7 @@ signals:
     /* 单击连了系统量的控件（全站总复归、试音、清音、清闪）：function 是 arp::canvas::SystemFunction
      * 的值。只显示的两项（系统时间、遥控性质）不发。 */
     void systemFunctionRequested(int function);
-    /* 右键菜单选了人工操作：action 1 置数（value 是值）、2 取消置数、3 封锁、4 解除封锁。
-     * 「置合」「置分」是置数 1、0。 */
+    /* 右键菜单选了封锁操作：action 3 封锁、4 解除封锁。 */
     void manualRequested(const QString &elementId, int action, double value);
     /* 值班员点了提示条上的「恢复实时断面」：操作票窗口结束模拟预演。没人接时视图自己恢复。 */
     void simulationExitRequested();
@@ -245,7 +243,6 @@ private:
     QPoint m_hoverPos;
     bool m_manualAllowed;
     std::function<QString(const arp::canvas::ElementInfo &)> m_manualNoteLookup;
-    std::function<bool(const QString &, double *)> m_currentValue;
     std::function<void(QMenu *, const QString &)> m_extraMenu;
     std::function<void(QMenu *)> m_blankMenu;
     // 没有画面可显示时盖在画面区上的提示（库里没有画面、画面没存过）。

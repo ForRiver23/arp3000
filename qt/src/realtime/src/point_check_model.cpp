@@ -141,6 +141,27 @@ int PointCheckModel::checkedCount() const
     return count;
 }
 
+bool PointCheckModel::rowTarget(int row, TableKind *kind, int *sourceRow) const
+{
+    if (row < 0 || row >= m_entries.size()) {
+        return false;
+    }
+    if (kind != 0) {
+        *kind = m_entries.at(row).kind;
+    }
+    if (sourceRow != 0) {
+        *sourceRow = m_entries.at(row).row;
+    }
+    return true;
+}
+
+void PointCheckModel::refreshQuality()
+{
+    if (!m_entries.isEmpty()) {
+        emit dataChanged(index(0, ColumnQuality), index(m_entries.size() - 1, ColumnQuality));
+    }
+}
+
 // 一个装置的点：遥测、遥信、遥脉依次排，每类里按点号。
 void PointCheckModel::rebuild()
 {

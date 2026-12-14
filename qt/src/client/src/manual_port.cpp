@@ -81,6 +81,12 @@ bool RtdbManualPort::send(int action, int pointType, qint64 pointId, double valu
         }
         return false;
     }
+    if ((action == 1 || action == 2) && !m_session->allows(ui::Role::Maintenance)) {
+        if (error != 0) {
+            *error = QObject::tr("人工置数仅维护账户可在调试对点中操作");
+        }
+        return false;
+    }
     rtdb::ManualCommand command;
     std::memset(&command, 0, sizeof(command));
     command.action = action;

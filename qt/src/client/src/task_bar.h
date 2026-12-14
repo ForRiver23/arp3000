@@ -205,9 +205,8 @@ public:
     void setSoundSink(SoundSink *sink);
     /* 任务栏告警灯和告警窗页签的灯正在闪（会闪的分类有未确认告警）。 */
     bool alarmFlashing() const;
-    /* 人工置数、封锁（sld-runtime 第 7 节）：对图元关联的点下发。action 1 置数、2 取消置数、3
-     * 封锁、 4 解除封锁；开关「置合」「置分」是置数
-     * 1、0（双点开关合位、分位两个点一起置）。要值班员或维护 登录。下发失败返回 false
+    /* 主接线图封锁操作（sld-runtime 第 7 节）：对图元关联的点下发。正常运行态仅允许 action 3
+     * 封锁、4 解除封锁（人工置数收敛到「调试工具 → 调试对点」），要值班员或维护登录。下发失败返回 false
      * 并给出原因；下发后约 3 s 核对断面，没有执行时把原因写进信息区。 */
     bool requestManual(const QString &elementId, int action, double value, QString *error);
     /* 人工操作没有执行时的原因：缺省从操作记录（HTOPERATIONLOG.OPERATIONRESULT）取，自检换掉。 */
@@ -305,18 +304,17 @@ private:
     bool ackAllowed(QString *why);
     QList<qint64> acknowledgeAlarms(const QList<qint64> &ids, QString *error);
     void acknowledgeAll(bool signalsOnly);
-    /* 人工操作要下发的点：遥测一个；遥信是合位点，双点开关再加分位点（置合时合位 1、分位 0）。 */
+    /* 封锁操作要下发的点：遥测一个；遥信是合位点，双点开关再加分位点。 */
     struct ManualTarget {
         int type;
         qint64 id;
         double value;
     };
-    bool manualTargetsOf(const QString &elementId, int action, double value,
+    bool manualTargetsOf(const QString &elementId, double value,
                          QList<ManualTarget> *targets, QString *error) const;
-    QString manualActionText(const QString &elementId, int action, double value) const;
+    QString manualActionText(int action) const;
     QString manualConfirmText(const QString &elementId, int action,
                               const QList<ManualTarget> &targets) const;
-    bool currentManualValue(const QString &elementId, double *value) const;
     void verifyManual(int pointType, qint64 pointId, int expected, const QString &what);
     QString manualReasonFromLog(int pointType, qint64 pointId) const;
     QString manualNoteOf(const arp::canvas::ElementInfo &info) const;

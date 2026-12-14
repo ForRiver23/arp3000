@@ -104,6 +104,7 @@ const AppFile kAppFiles[] = {
     {AppIcon::Launcher, "launcher"},
     {AppIcon::DbConfig, "dbcfg"},
     {AppIcon::Maint, "maint"},
+    {AppIcon::FepView, "fep_view"},
     {AppIcon::RealtimeDb, "rtdb"},
     {AppIcon::Front, "front"},
     {AppIcon::Scada, "scada"},

@@ -53,6 +53,10 @@ public:
     void setDevice(qint64 unitId);
     qint64 device() const;
     int checkedCount() const;
+    // 取对点页指定行对应的监视表类型与源行号；行无效时返回假。
+    bool rowTarget(int row, TableKind *kind, int *sourceRow) const;
+    // 人工状态变化后刷新品质列显示。
+    void refreshQuality();
 
     // 当前装置的对点表写成 CSV：UTF-8 带 BOM（Excel 认得中文），CRLF 换行，第一行是表头。
     bool exportCsv(const QString &path, QString *error) const;

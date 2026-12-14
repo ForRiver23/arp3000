@@ -1,6 +1,6 @@
 # 实时数据监视与对点（realtime）
 
-本模块提供运行监视与前置监视共用的实时数据页 `RealtimePage`（六张运行监视表：遥测、遥信、遥脉、遥控、计算量、越限记录，以及调试期可开启的第七页「对点」）、人工置数/封锁命令通道 `ManualPort` 与人机数据源抽象 `LiveDataSource`（支持共享内存实时库批量刷新、无库配置包目录与内存样例模式），供 `arp_client`、`arp_canvas`、`arp_fep_view`、`arp_trend` 共用。命名空间 `arp` / `arp::realtime`。
+本模块提供运行监视与前置监视共用的实时数据页 `RealtimePage`（六张运行监视表：遥测、遥信、遥脉、遥控、计算量、越限记录，以及调试期可开启的第七页「对点」；正常运行态仅保留封锁/解除封锁与「只看封锁点」，调试对点开启 `setManualSetEnabled(true)` 后才开放人工置数/取消置数与「只看置数/封锁点」）、人工置数/封锁命令通道 `ManualPort` 与人机数据源抽象 `LiveDataSource`（支持共享内存实时库批量刷新、无库配置包目录与内存样例模式），供 `arp_client`、`arp_canvas`、`arp_fep_view`、`arp_trend` 共用。命名空间 `arp` / `arp::realtime`。
 
 ## 目录
 

@@ -509,8 +509,6 @@ TaskBar::TaskBar(QWidget *parent)
     });
     m_sld->setManualNoteLookup(
         [this](const arp::canvas::ElementInfo &info) { return manualNoteOf(info); });
-    m_sld->setCurrentValueLookup(
-        [this](const QString &elementId, double *value) { return currentManualValue(elementId, value); });
     m_manualReason = [this](int pointType, qint64 pointId) {
         return manualReasonFromLog(pointType, pointId);
     };
@@ -922,6 +920,10 @@ void TaskBar::refreshSessionUi()
     m_loginAction->setText(loggedIn ? tr("用户注销") : tr("用户登录"));
     m_sld->setManualAllowed(manualAllowed());
     m_exitAction->setEnabled(true);
+    // 调试对点窗口（含人工置数）仅维护角色可用；注销或切换为非维护账户时关闭。
+    if (m_pointCheckWindow != nullptr && m_session.role() != arp::ui::Role::Maintenance) {
+        m_pointCheckWindow->close();
+    }
 }
 
 void TaskBar::publishSession()
@@ -1954,7 +1956,7 @@ void TaskBar::addWfActions(QMenu *menu, const QString &elementId)
     if (control <= 0 && !ticketable) {
         return;
     }
-    // 模拟预演态：图上是模拟位置，遥控、挂牌、摘牌都不能点，菜单顶上写明原因（人工置数那一段
+    // 模拟预演态：图上是模拟位置，遥控、挂牌、摘牌都不能点，菜单顶上写明原因（封锁那一段
     // 已经写过的不再重复）。
     const bool simulating = m_sld->simulating();
     if (simulating && menu->findChild<QAction *>(QStringLiteral("sld.simulationHint")) == nullptr) {
@@ -2361,6 +2363,7 @@ bool TaskBar::openRealtime()
         m_realtime = new arp::RealtimeWindow(this);
         m_realtime->setObjectName(QStringLiteral("realtime.window"));
         m_realtime->page()->setPointCheckVisible(false);
+        m_realtime->page()->setManualSetEnabled(false);
         m_realtime->page()->setManualPort(m_manualPort.get());
         /* 有配置库时点表目录从库里装，实时值读本机实时库断面（与主接线图同一个附着）；
          * 没有配置库时窗口里是样例数据。装不进来时窗口状态栏写明；库给的原文带表名，不上界面。 */
@@ -2397,6 +2400,7 @@ bool TaskBar::openPointCheck()
         m_pointCheckWindow->setObjectName(QStringLiteral("pointcheck.window"));
         m_pointCheckWindow->setWindowTitle(tr("调试对点"));
         m_pointCheckWindow->page()->setPointCheckVisible(true);
+        m_pointCheckWindow->page()->setManualSetEnabled(true);
         m_pointCheckWindow->page()->setManualPort(m_manualPort.get());
         if (m_db != nullptr && m_db->isOpen()) {
             m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
@@ -2688,47 +2692,47 @@ void TaskBar::setManualReasonLookup(
     m_manualReason = lookup;
 }
 
-/* 右键菜单选的人工操作：先问一声再下发（自检不弹框）；人工置数的值已在输入框里确认过。 */
-/* 置合、置分、人工置数、取消置数、封锁、解除封锁一律先确认：写设备名、点名、点号、当前值和要置的值，
- * 缺省按钮是取消。置数改的是断面上的位置，五防也按它判断，误点一下的后果和遥控一样重。 */
+/* 右键菜单选的封锁操作：先问一声再下发（自检不弹框）；写设备名、点名、点号、当前值，缺省按钮是取消。 */
 void TaskBar::onManualRequested(const QString &elementId, int action, double value) {
-    if (!inCheck()) {
+    if (!inCheck() && action != 1 && action != 2) {
         QList<ManualTarget> targets;
         QString why;
-        if (manualAllowed() && manualTargetsOf(elementId, action, value, &targets, &why) &&
-            !ui::Notice::confirmAction(m_sld, tr("人工操作"),
+        if (manualAllowed() && manualTargetsOf(elementId, value, &targets, &why) &&
+            !ui::Notice::confirmAction(m_sld, tr("封锁操作"),
                                        manualConfirmText(elementId, action, targets),
-                                       manualActionText(elementId, action, value))) {
+                                       manualActionText(action))) {
             return;
         }
     }
     QString error;
     if (!requestManual(elementId, action, value, &error) && !inCheck()) {
-        ui::Notice::warning(m_sld, tr("人工操作"), error);
+        ui::Notice::warning(m_sld, tr("封锁操作"), error);
     }
 }
 
 bool TaskBar::requestManual(const QString &elementId, int action, double value, QString *error) {
+    if (action == 1 || action == 2) {
+        *error = tr("正常运行态不支持人工置数，请在「调试工具 → 调试对点」中操作");
+        m_messageLabel->setText(*error);
+        return false;
+    }
     if (m_sld->simulating()) {
         *error = SldView::simulationBlockedText();
         m_messageLabel->setText(*error);
         return false;
     }
     if (!manualAllowed()) {
-        *error = tr("人工置数、封锁要先用值班员或维护用户登录");
+        *error = tr("封锁要先用值班员或维护用户登录");
         m_messageLabel->setText(*error);
         return false;
     }
     QList<ManualTarget> targets;
-    if (!manualTargetsOf(elementId, action, value, &targets, error)) {
+    if (!manualTargetsOf(elementId, value, &targets, error)) {
         return false;
     }
     const QString person = m_session.userName();
-    const int expected = action == 1 ? 1 : (action == 3 ? 2 : 0);
-    const QString what = action == 1   ? tr("人工置数")
-                         : action == 2 ? tr("取消置数")
-                         : action == 3 ? tr("封锁")
-                                       : tr("解除封锁");
+    const int expected = action == 3 ? 2 : 0;
+    const QString what = manualActionText(action);
     for (int i = 0; i < targets.size(); ++i) {
         arp::realtime::ManualRequest request;
         request.action = action;
@@ -2749,7 +2753,7 @@ bool TaskBar::requestManual(const QString &elementId, int action, double value, 
     return true;
 }
 
-bool TaskBar::manualTargetsOf(const QString &elementId, int action, double value,
+bool TaskBar::manualTargetsOf(const QString &elementId, double value,
                               QList<ManualTarget> *targets, QString *error) const {
     arp::canvas::ElementBinding binding;
     if (m_refresher == nullptr || m_source == nullptr ||
@@ -2764,8 +2768,7 @@ bool TaskBar::manualTargetsOf(const QString &elementId, int action, double value
                binding.kind == arp::canvas::RuntimeKind::Indicator) {
         targets->append(ManualTarget{2, binding.closedPointId, value});
         if (binding.doublePoint && binding.openPointId > 0) {
-            const double open = action == 1 && (value == 0.0 || value == 1.0) ? 1.0 - value : value;
-            targets->append(ManualTarget{2, binding.openPointId, open});
+            targets->append(ManualTarget{2, binding.openPointId, value});
         }
     }
     if (targets->isEmpty()) {
@@ -2775,18 +2778,8 @@ bool TaskBar::manualTargetsOf(const QString &elementId, int action, double value
     return true;
 }
 
-/* 确认框按钮上的动作：开关的置数 1、0 就是右键菜单里的「置合」「置分」。 */
-QString TaskBar::manualActionText(const QString &elementId, int action, double value) const {
-    if (action == 1) {
-        arp::canvas::ElementBinding binding;
-        const bool isSwitch = m_refresher != nullptr && m_refresher->bindingOf(elementId, &binding) &&
-                              binding.kind == arp::canvas::RuntimeKind::Switch;
-        if (isSwitch && (value == 0.0 || value == 1.0)) {
-            return value == 1.0 ? tr("置合") : tr("置分");
-        }
-        return tr("人工置数");
-    }
-    return action == 2 ? tr("取消置数") : (action == 3 ? tr("封锁") : tr("解除封锁"));
+QString TaskBar::manualActionText(int action) const {
+    return action == 3 ? tr("封锁") : tr("解除封锁");
 }
 
 QString TaskBar::manualConfirmText(const QString &elementId, int action,
@@ -2804,33 +2797,12 @@ QString TaskBar::manualConfirmText(const QString &elementId, int action,
         const bool read = m_source != nullptr && (target.type == 1 ? m_source->analog(target.id, &point)
                                                                   : m_source->digital(target.id, &point));
         const QString now = read ? number(point.value) : tr("读不到");
-        if (action == 1) {
-            lines << tr("%1（点号 %2）：当前 %3 → 置为 %4").arg(name).arg(target.id).arg(now, number(target.value));
-        } else {
-            lines << tr("%1（点号 %2）：当前 %3").arg(name).arg(target.id).arg(now);
-        }
+        lines << tr("%1（点号 %2）：当前 %3").arg(name).arg(target.id).arg(now);
     }
-    if (action == 1 && targets.first().type == 2) {
-        lines << tr("置数后的位置画在主接线图上，五防校验也按它判断。");
-    } else if (action == 3) {
+    if (action == 3) {
         lines << tr("封锁后这个点的值不再随现场刷新，直到解除封锁。");
     }
     return lines.join(QLatin1Char('\n'));
-}
-
-bool TaskBar::currentManualValue(const QString &elementId, double *value) const {
-    QList<ManualTarget> targets;
-    QString error;
-    arp::realtime::LivePoint point;
-    if (!manualTargetsOf(elementId, 1, 0.0, &targets, &error)) {
-        return false;
-    }
-    const ManualTarget &first = targets.first();
-    const bool read = first.type == 1 ? m_source->analog(first.id, &point) : m_source->digital(first.id, &point);
-    if (read) {
-        *value = point.value;
-    }
-    return read;
 }
 
 /* 下发后等 scada 执行（约 3 s，自检里立即核对）：断面的人工状态不是预期的，就把原因写进信息区。 */

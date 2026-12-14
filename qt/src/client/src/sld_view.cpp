@@ -21,7 +21,6 @@
 #include <QGuiApplication>
 #include <QHideEvent>
 #include <QContextMenuEvent>
-#include <QInputDialog>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QScreen>
@@ -595,10 +594,6 @@ QPoint SldView::viewPosOf(const QString &elementId) const {
 
 void SldView::setManualAllowed(bool allowed) { m_manualAllowed = allowed; }
 
-void SldView::setCurrentValueLookup(const std::function<bool(const QString &, double *)> &lookup) {
-    m_currentValue = lookup;
-}
-
 void SldView::setManualNoteLookup(
     const std::function<QString(const arp::canvas::ElementInfo &)> &lookup) {
     m_manualNoteLookup = lookup;
@@ -622,15 +617,14 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
         binding.kind == arp::canvas::RuntimeKind::DualNet ||
         binding.kind == arp::canvas::RuntimeKind::Gauge ||
         binding.kind == arp::canvas::RuntimeKind::Table) {
-        // 信号表格（用户 2026-11-23）一个图元多个点，人工置数、封锁到点表里对单个点做。
+        // 信号表格（用户 2026-11-23）一个图元多个点，封锁到点表里对单个点做。
         return nullptr;
     }
-    const bool isSwitch = binding.kind == arp::canvas::RuntimeKind::Switch;
-    const bool analog = binding.kind == arp::canvas::RuntimeKind::Telemetry;
     const int state = manualStateOf(elementId);
     QMenu *menu = new QMenu(parent);
     menu->setObjectName(QStringLiteral("sld.manualMenu"));
-    // 模拟预演态：图上画的是模拟位置，不许按它人工置数、封锁（菜单项全部置灰，写明原因）。
+    // 正常运行态主接线图仅保留封锁/解除封锁，人工置数收敛到「调试工具 → 调试对点」。
+    // 模拟预演态：图上画的是模拟位置，不许按它封锁（菜单项全部置灰，写明原因）。
     const bool usable = m_manualAllowed && !m_simulating;
     if (m_simulating) {
         QAction *hint = menu->addAction(simulationBlockedText());
@@ -638,7 +632,7 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
         hint->setEnabled(false);
         menu->addSeparator();
     } else if (!m_manualAllowed) {
-        QAction *hint = menu->addAction(tr("人工置数、封锁要先用值班员或维护用户登录"));
+        QAction *hint = menu->addAction(tr("封锁要先用值班员或维护用户登录"));
         hint->setEnabled(false);
         menu->addSeparator();
     }
@@ -653,40 +647,10 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
         });
         return item;
     };
-    if (isSwitch) {
-        add(tr("置合"), "manual.close", 1, 1.0, state != 2);
-        add(tr("置分"), "manual.open", 1, 0.0, state != 2);
+    QAction *block = add(tr("封锁"), "manual.block", 3, 0.0, state == 0);
+    if (state == 1 && usable) {
+        block->setToolTip(tr("该点当前处于置数态，请先在「调试工具 → 调试对点」取消置数"));
     }
-    QAction *set = menu->addAction(tr("人工置数…"));
-    set->setObjectName(QStringLiteral("manual.set"));
-    set->setEnabled(state != 2 && usable);
-    connect(set, &QAction::triggered, this, [this, elementId, analog]() {
-        bool ok = false;
-        double value = 0.0;
-        const QString title = tr("人工置数");
-        // 缺省填现在的值（与点表页的人工置数一致）：直接回车不会把点置成 0 或「合」。
-        double current = 0.0;
-        const bool known = m_currentValue && m_currentValue(elementId, &current);
-        if (analog) {
-            value = QInputDialog::getDouble(this, title, tr("置数值："), known ? current : 0.0, -1.0e9,
-                                            1.0e9, 3, &ok);
-        } else {
-            const QStringList choices = QStringList()
-                                        << tr("0（分 / 复归）") << tr("1（合 / 动作）")
-                                        << tr("2（不定）") << tr("3（无效）");
-            const int now = known ? qRound(current) : 0;
-            const QString picked = QInputDialog::getItem(this, title, tr("置数值："), choices,
-                                                         now >= 0 && now < choices.size() ? now : 0,
-                                                         false, &ok);
-            value = choices.indexOf(picked);
-        }
-        if (ok) {
-            emit manualRequested(elementId, 1, value);
-        }
-    });
-    add(tr("取消置数"), "manual.cancel", 2, 0.0, state == 1);
-    menu->addSeparator();
-    add(tr("封锁"), "manual.block", 3, 0.0, state == 0);
     add(tr("解除封锁"), "manual.unblock", 4, 0.0, state == 2);
     return menu;
 }

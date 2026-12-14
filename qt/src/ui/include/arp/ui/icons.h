@@ -92,12 +92,13 @@ enum class IconKind {
  * 图片是 src/ui/icons/apps/<边长>/<名字>.png（见 Icons::appSides()）；icons/apps/<名字>.ico 由
  * arp_ui_icon_check --export-ico 从这些 PNG 生成。 */
 enum class AppIcon {
-    // 有界面的程序：亮色色块、白色图形。
+    // 界面与配置程序：珠光白双层高光圆角瓷片底座 + 简洁高辨识度几何色块。
     Client,
     Studio,
     Launcher,
     DbConfig,
     Maint,
+    FepView,
     // 后台程序：深石墨色色块，图形各一种颜色。
     RealtimeDb,
     Front,

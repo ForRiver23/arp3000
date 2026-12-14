@@ -118,6 +118,19 @@ optional=true
 restart_limit=5
 ready_ms=3000
 
+; 分离前置机汇聚服务（中心服务器侧）：采用独立前置机部署时启用，缺省不自启。
+; 启用时将 autostart 改为 true；若中心服务器不再直接运行本机采集前置，可将 [arp_front] 设为 autostart=false，
+; 并将 [arp_scada]、[arp_agvc]、[arp_seqctrl] 的 depends 中的 arp_front 替换为 arp_fep_hub。
+; 双网帧认证与配置包签名密钥通过环境变量 ARP_NETBUS_SECRET / ARP_FEP_KEY 提供，不写入本文件。
+[arp_fep_hub]
+module=arp_mod_fep_hub
+args=--instance main --port-a 29100 --port-b 29101
+depends=arp_rtdbmng
+autostart=false
+optional=true
+restart_limit=5
+ready_ms=3000
+
 ; 运行主程序：主接线图读配置库里的画面（--picture <画面号> 可指定起始画面），告警窗读事件表。
 [arp_client]
 program=arp_client

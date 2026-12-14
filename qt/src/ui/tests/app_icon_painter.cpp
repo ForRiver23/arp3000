@@ -340,23 +340,17 @@ void drawArchive(Pen &pen)
 
 QColor tileOf(AppIcon kind)
 {
-    switch (kind) {
-    case AppIcon::Client:
-        return QColor(31, 58, 95);
-    case AppIcon::Studio:
-        return QColor(30, 91, 184);
-    case AppIcon::Launcher:
-        return QColor(21, 128, 61);
-    case AppIcon::DbConfig:
-        return QColor(71, 85, 105);
-    case AppIcon::Maint:
-        return QColor(107, 63, 160);
-    default:
-        return kServiceTile;
-    }
+    Q_UNUSED(kind);
+    return QColor(26, 55, 92);
 }
 
 }  // namespace
+
+bool isDesignedAppIcon(AppIcon kind)
+{
+    Q_UNUSED(kind);
+    return true;
+}
 
 QImage paintAppIcon(AppIcon kind, int side)
 {
@@ -383,6 +377,9 @@ QImage paintAppIcon(AppIcon kind, int side)
         break;
     case AppIcon::Maint:
         drawMaint(&painter, pen, base);
+        break;
+    case AppIcon::FepView:
+        drawFront(pen);
         break;
     case AppIcon::RealtimeDb:
         drawRealtimeDb(pen);
@@ -424,6 +421,9 @@ bool generateAppIcons(const QString &appsDir, QString *error)
             return false;
         }
         for (int i = 0; i < kinds.size(); ++i) {
+            if (isDesignedAppIcon(kinds.at(i))) {
+                continue;
+            }
             const QString file = dir.filePath(Icons::fileName(kinds.at(i)) + QStringLiteral(".png"));
             if (!paintAppIcon(kinds.at(i), sides.at(k)).save(file, "PNG")) {
                 *error = QStringLiteral("写不进 ") + file;

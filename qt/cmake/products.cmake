@@ -82,6 +82,37 @@ set(ARP_SHARED_LIB_TARGETS
     arp_agvc_studio
     arp_dbmaint_studio)
 
+# 独立前置机专用精简安装组件（cmake --install <构建目录> --component fep --prefix <目录>）：
+# 只包含前置通讯、双网桥接与无库实时显示，不含任何数据库驱动（arp_db_*）、建库脚本、SCADA/历史存储/计算/组态程序。
+set(ARP_FEP_PRODUCT_TARGETS
+    arp_launcher
+    arp_service
+    arp_fep_view)
+
+set(ARP_FEP_SERVICE_MODULE_TARGETS
+    arp_mod_rtdbmng
+    arp_mod_front
+    arp_mod_fep_link)
+
+set(ARP_FEP_SHARED_LIB_TARGETS
+    arp_core
+    arp_core_runtime
+    arp_db
+    arp_operate_modify
+    arp_model
+    arp_rtdb
+    arp_config
+    arp_scada_run
+    arp_calc
+    arp_protocol
+    arp_front_transport
+    arp_front_io
+    arp_proto_debug
+    arp_wf
+    arp_launcher_engine
+    arp_ui
+    arp_realtime)
+
 # 数据库驱动。MODULE 库，运行时由 QLibrary 按名字加载，与产品程序同装到 bin/。
 set(ARP_DRIVER_TARGETS
     arp_db_mysql
@@ -113,7 +144,8 @@ set(ARP_PRODUCT_ICONS
     arp_launcher launcher
     arp_service scada
     arp_dbarchive archive
-    arp_fep_view client)
+    arp_fep_deploy front
+    arp_fep_view fep_view)
 
 function(arp_products_icons)
     if(NOT COMMAND arp_ui_app_icon)
@@ -361,6 +393,85 @@ function(arp_products_install)
             install(CODE "set(ARP_WD_TOOL \"${ARP_WINDEPLOYQT}\")")
             install(CODE "set(ARP_WD_NAMES \"${_wd_names}\")")
             install(SCRIPT "${ARP_QT_ROOT}/cmake/windeployqt_install.cmake")
+        endif()
+    endif()
+
+    # 独立前置机精简安装组件（EXCLUDE_FROM_ALL，仅通过 --component fep 显式导出）：
+    # 零数据库驱动、零历史存储、零 SCADA/组态/运行主程序，仅交付前置通讯 + 双网桥接 + 无库轻量实时监视。
+    set(_fep_products)
+    foreach(_t IN LISTS ARP_FEP_PRODUCT_TARGETS)
+        if(TARGET ${_t})
+            list(APPEND _fep_products ${_t})
+        endif()
+    endforeach()
+    set(_fep_modules)
+    foreach(_t IN LISTS ARP_FEP_SERVICE_MODULE_TARGETS)
+        if(TARGET ${_t})
+            list(APPEND _fep_modules ${_t})
+        endif()
+    endforeach()
+    set(_fep_libs)
+    foreach(_t IN LISTS ARP_FEP_SHARED_LIB_TARGETS)
+        if(TARGET ${_t})
+            list(APPEND _fep_libs ${_t})
+        endif()
+    endforeach()
+
+    if(_fep_products)
+        install(TARGETS ${_fep_products}
+                RUNTIME DESTINATION bin COMPONENT fep EXCLUDE_FROM_ALL)
+    endif()
+    if(_fep_libs)
+        install(TARGETS ${_fep_libs}
+                RUNTIME DESTINATION bin COMPONENT fep EXCLUDE_FROM_ALL
+                LIBRARY DESTINATION lib COMPONENT fep EXCLUDE_FROM_ALL)
+    endif()
+    if(_fep_modules)
+        install(TARGETS ${_fep_modules}
+                RUNTIME DESTINATION bin/modules COMPONENT fep EXCLUDE_FROM_ALL
+                LIBRARY DESTINATION bin/modules COMPONENT fep EXCLUDE_FROM_ALL)
+    endif()
+    if(_qm)
+        install(FILES ${_qm} DESTINATION bin/i18n COMPONENT fep EXCLUDE_FROM_ALL)
+    endif()
+    if(_qt_tr_dir AND EXISTS "${_qt_tr_dir}/qtbase_zh_CN.qm")
+        install(FILES "${_qt_tr_dir}/qtbase_zh_CN.qm" DESTINATION bin/translations
+                COMPONENT fep EXCLUDE_FROM_ALL)
+    endif()
+    if(EXISTS "${_launcher_fep_ini}")
+        install(FILES "${_launcher_fep_ini}" DESTINATION conf
+                COMPONENT fep EXCLUDE_FROM_ALL)
+    endif()
+    if(EXISTS "${_front_ini}")
+        install(FILES "${_front_ini}" DESTINATION conf
+                COMPONENT fep EXCLUDE_FROM_ALL)
+    endif()
+    if(EXISTS "${_systemd_unit}")
+        install(FILES "${_systemd_unit}" DESTINATION share/arp3000/systemd
+                COMPONENT fep EXCLUDE_FROM_ALL)
+    endif()
+    if(WIN32)
+        if(EXISTS "${_offscreen}")
+            install(FILES "${_offscreen}" DESTINATION bin/platforms
+                    COMPONENT fep EXCLUDE_FROM_ALL)
+        endif()
+        set(_fep_wd_names)
+        foreach(_t IN LISTS _fep_products)
+            list(APPEND _fep_wd_names "${_t}.exe")
+        endforeach()
+        foreach(_t IN LISTS _fep_libs)
+            list(APPEND _fep_wd_names "${_t}.dll")
+        endforeach()
+        foreach(_t IN LISTS _fep_modules)
+            list(APPEND _fep_wd_names "modules/${_t}.dll")
+        endforeach()
+        if(ARP_WINDEPLOYQT AND _fep_wd_names)
+            install(CODE "set(ARP_WD_TOOL \"${ARP_WINDEPLOYQT}\")"
+                    COMPONENT fep EXCLUDE_FROM_ALL)
+            install(CODE "set(ARP_WD_NAMES \"${_fep_wd_names}\")"
+                    COMPONENT fep EXCLUDE_FROM_ALL)
+            install(SCRIPT "${ARP_QT_ROOT}/cmake/windeployqt_install.cmake"
+                    COMPONENT fep EXCLUDE_FROM_ALL)
         endif()
     endif()
 endfunction()
