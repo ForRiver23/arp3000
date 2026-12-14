@@ -5,11 +5,11 @@
  */
 
 #include "arp/core/cli.h"
-#include "arp/report/report_cell.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_document.h"
-#include "arp/report/report_formula_engine.h"
-#include "arp/report/report_formula_sheet.h"
+#include "arp/report/cell.h"
+#include "arp/report/constants.h"
+#include "arp/report/document.h"
+#include "arp/report/formula_engine.h"
+#include "arp/report/formula_sheet.h"
 
 #include <QCoreApplication>
 #include <QHash>
@@ -22,10 +22,10 @@
 namespace {
 
 using arp::report::FormulaValue;
-using arp::report::ReportCell;
-using arp::report::ReportDocument;
-using arp::report::ReportFormulaEngine;
-using arp::report::ReportFormulaSheet;
+using arp::report::Cell;
+using arp::report::Document;
+using arp::report::FormulaEngine;
+using arp::report::FormulaSheet;
 
 const char kProgram[] = "arp_report_formula_check";
 
@@ -56,12 +56,12 @@ public:
 
     FormulaValue cellValue(int row, int col) override
     {
-        const QString key = ReportCell::colLetter(col) + QString::number(row + 1);
+        const QString key = Cell::colLetter(col) + QString::number(row + 1);
         return values.contains(key) ? values.value(key) : FormulaValue::makeBlank();
     }
 };
 
-void expectNumber(ReportFormulaEngine *engine, const QString &formula, double expected)
+void expectNumber(FormulaEngine *engine, const QString &formula, double expected)
 {
     const FormulaValue value = engine->evaluate(formula);
     expect(value.isNumber() && std::fabs(value.number - expected) < 1e-9,
@@ -72,7 +72,7 @@ void expectNumber(ReportFormulaEngine *engine, const QString &formula, double ex
                .arg(value.message));
 }
 
-void expectKind(ReportFormulaEngine *engine, const QString &formula, FormulaValue::Kind kind)
+void expectKind(FormulaEngine *engine, const QString &formula, FormulaValue::Kind kind)
 {
     const FormulaValue value = engine->evaluate(formula);
     expect(value.kind == kind, QStringLiteral("%1 的结果类别不对：%2 %3")
@@ -84,7 +84,7 @@ void expectKind(ReportFormulaEngine *engine, const QString &formula, FormulaValu
 void checkOperators()
 {
     MapSource source;
-    ReportFormulaEngine engine(&source);
+    FormulaEngine engine(&source);
     expectNumber(&engine, QStringLiteral("=1+2*3"), 7.0);
     expectNumber(&engine, QStringLiteral("=(1+2)*3"), 9.0);
     expectNumber(&engine, QStringLiteral("=10/4"), 2.5);
@@ -111,7 +111,7 @@ void checkFunctions()
     source.values.insert(QStringLiteral("A3"), FormulaValue::makeNumber(3.0));
     source.values.insert(QStringLiteral("B1"), FormulaValue::makeMissing());
     source.values.insert(QStringLiteral("C1"), FormulaValue::makeNumber(150.0));
-    ReportFormulaEngine engine(&source);
+    FormulaEngine engine(&source);
 
     expectNumber(&engine, QStringLiteral("=SUM(A1:A3)"), 6.0);
     expectNumber(&engine, QStringLiteral("=SUM(A3:A1)"), 6.0);
@@ -165,16 +165,16 @@ void checkReferences()
 {
     int row = -1;
     int col = -1;
-    expect(ReportCell::parseCellRef(QStringLiteral("AB12"), &row, &col) && row == 11 && col == 27,
+    expect(Cell::parseCellRef(QStringLiteral("AB12"), &row, &col) && row == 11 && col == 27,
            QStringLiteral("AB12 是第 12 行第 28 列"));
-    expect(ReportCell::parseCellRef(QStringLiteral("a1"), &row, &col) && row == 0 && col == 0,
+    expect(Cell::parseCellRef(QStringLiteral("a1"), &row, &col) && row == 0 && col == 0,
            QStringLiteral("小写 a1 可用"));
-    expect(!ReportCell::parseCellRef(QStringLiteral("1A"), &row, &col), QStringLiteral("1A 不是引用"));
-    expect(!ReportCell::parseCellRef(QStringLiteral("A1B2"), &row, &col), QStringLiteral("A1B2 不是引用"));
-    expect(!ReportCell::parseCellRef(QStringLiteral("A0"), &row, &col), QStringLiteral("A0 不是引用"));
-    expect(!ReportCell::parseCellRef(QStringLiteral("ABCD1"), &row, &col),
+    expect(!Cell::parseCellRef(QStringLiteral("1A"), &row, &col), QStringLiteral("1A 不是引用"));
+    expect(!Cell::parseCellRef(QStringLiteral("A1B2"), &row, &col), QStringLiteral("A1B2 不是引用"));
+    expect(!Cell::parseCellRef(QStringLiteral("A0"), &row, &col), QStringLiteral("A0 不是引用"));
+    expect(!Cell::parseCellRef(QStringLiteral("ABCD1"), &row, &col),
            QStringLiteral("四个字母的列不是引用"));
-    expect(!ReportCell::parseCellRef(QStringLiteral("A12345678"), &row, &col),
+    expect(!Cell::parseCellRef(QStringLiteral("A12345678"), &row, &col),
            QStringLiteral("八位行号不是引用"));
     expect(arp::report::formatReportNumber(2.5, 0) == QStringLiteral("2"),
            QStringLiteral("NS3000-S 截断显示：2.5 保留 0 位显示 2"));
@@ -191,17 +191,17 @@ void checkReferences()
            QStringLiteral("Excel 舍入工具 roundReportNumber 保持半数远离零"));
 }
 
-ReportCell &setText(ReportDocument *doc, int row, int col, const QString &text)
+Cell &setText(Document *doc, int row, int col, const QString &text)
 {
-    ReportCell &cell = doc->cellAt(row, col);
+    Cell &cell = doc->cellAt(row, col);
     cell.cellType = arp::report::kCellTypeText;
     cell.text = text;
     return cell;
 }
 
-ReportCell &setFormula(ReportDocument *doc, int row, int col, const QString &formula)
+Cell &setFormula(Document *doc, int row, int col, const QString &formula)
 {
-    ReportCell &cell = doc->cellAt(row, col);
+    Cell &cell = doc->cellAt(row, col);
     cell.cellType = arp::report::kCellTypeFormula;
     cell.formula = formula;
     return cell;
@@ -209,7 +209,7 @@ ReportCell &setFormula(ReportDocument *doc, int row, int col, const QString &for
 
 void checkSheet()
 {
-    ReportDocument doc;
+    Document doc;
     doc.setRowCount(10);
     doc.setColCount(6);
     /* 旧实现把 "5" 读成 0、把 "0" 读成缺数（toDouble 的结果赋给了 bool）。 */
@@ -222,13 +222,13 @@ void checkSheet()
     setFormula(&doc, 3, 1, QStringLiteral("=SUM(B1:B3)"));
     setFormula(&doc, 4, 1, QStringLiteral("=A3+1"));
     /* 信号单元格用运行结果的原值，不用舍入后的显示文字。 */
-    ReportCell &signal = doc.cellAt(5, 0);
+    Cell &signal = doc.cellAt(5, 0);
     signal.cellType = arp::report::kCellTypeSignal;
     signal.hasRunValue = true;
     signal.runValue = 1.25;
     signal.displayText = QStringLiteral("1.3");
     setFormula(&doc, 5, 1, QStringLiteral("=A6*4")).decimalPlaces = 0;
-    ReportCell &missingSignal = doc.cellAt(6, 0);
+    Cell &missingSignal = doc.cellAt(6, 0);
     missingSignal.cellType = arp::report::kCellTypeSignal;
     missingSignal.missing = true;
     setFormula(&doc, 6, 1, QStringLiteral("=A7+1"));
@@ -242,7 +242,7 @@ void checkSheet()
     setFormula(&doc, 1, 3, QStringLiteral("=D2+1"));
     setFormula(&doc, 2, 3, QStringLiteral("=D1+1"));
 
-    ReportFormulaSheet sheet(&doc);
+    FormulaSheet sheet(&doc);
     sheet.evaluateAll();
 
     expect(doc.cellAt(0, 1).hasRunValue && doc.cellAt(0, 1).runValue == 6.0,
@@ -263,7 +263,7 @@ void checkSheet()
     expect(doc.cellAt(9, 1).hasRunValue && doc.cellAt(9, 1).runValue == 5.0,
            QStringLiteral("COUNTIF(1)+COUNTA(3)+ISTEXT(1)=5"));
     for (int row = 0; row < 3; ++row) {
-        const ReportCell &cell = doc.cellAt(row, 3);
+        const Cell &cell = doc.cellAt(row, 3);
         expect(cell.hasError && cell.runMessage.contains(QStringLiteral("循环引用"))
                    && cell.runDisplay() == QStringLiteral("*"),
                QStringLiteral("%1 是循环引用").arg(cell.cellKey()));
@@ -274,38 +274,38 @@ void checkSheet()
 void checkChains()
 {
     /* 正向长链（每行引用上一行）：按行求值时上一行已缓存，不受层数上限影响。 */
-    ReportDocument forward;
+    Document forward;
     forward.setRowCount(400);
     forward.setColCount(1);
     setText(&forward, 0, 0, QStringLiteral("1"));
     for (int row = 1; row < 400; ++row) {
         setFormula(&forward, row, 0, QStringLiteral("=A%1+1").arg(row));
     }
-    ReportFormulaSheet forwardSheet(&forward);
+    FormulaSheet forwardSheet(&forward);
     forwardSheet.evaluateAll();
     expect(forward.cellAt(399, 0).runValue == 400.0, QStringLiteral("400 行的正向链得 400"));
 
     /* 反向链（每行引用下一行）100 层以内正常算出。 */
-    ReportDocument backward;
+    Document backward;
     backward.setRowCount(100);
     backward.setColCount(1);
     for (int row = 0; row < 99; ++row) {
         setFormula(&backward, row, 0, QStringLiteral("=A%1+1").arg(row + 2));
     }
     setText(&backward, 99, 0, QStringLiteral("0"));
-    ReportFormulaSheet backwardSheet(&backward);
+    FormulaSheet backwardSheet(&backward);
     backwardSheet.evaluateAll();
     expect(backward.cellAt(0, 0).runValue == 99.0, QStringLiteral("100 行的反向链得 99"));
 
     /* 超过层数上限的反向链得到错误而不是栈溢出。 */
-    ReportDocument deep;
+    Document deep;
     deep.setRowCount(600);
     deep.setColCount(1);
     for (int row = 0; row < 599; ++row) {
         setFormula(&deep, row, 0, QStringLiteral("=A%1+1").arg(row + 2));
     }
     setText(&deep, 599, 0, QStringLiteral("0"));
-    ReportFormulaSheet deepSheet(&deep);
+    FormulaSheet deepSheet(&deep);
     deepSheet.evaluateAll();
     expect(deep.cellAt(0, 0).hasError && deep.cellAt(0, 0).runMessage.contains(QStringLiteral("层次")),
            QStringLiteral("600 层的反向链报引用层次过深"));

@@ -12,11 +12,11 @@
 #include "arp/core/cli.h"
 #include "arp/db/database.h"
 #include "arp/report/register_studio.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_page.h"
-#include "arp/report/report_repository.h"
-#include "arp/report/report_source_panel.h"
-#include "arp/report/report_template.h"
+#include "arp/report/constants.h"
+#include "arp/report/page.h"
+#include "arp/report/repository.h"
+#include "arp/report/source_panel.h"
+#include "arp/report/template_store.h"
 #include "arp/studio/config_page.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/navigator_section.h"
@@ -43,7 +43,7 @@
 
 namespace {
 
-using arp::report::ReportPage;
+using arp::report::Page;
 using arp::studio::ConfigPage;
 using arp::studio::NavigatorTree;
 using arp::studio::StudioContext;
@@ -161,8 +161,8 @@ void runChecks(arp::db::Database *db, const QString &snapFile)
     std::unique_ptr<QWidget> navigator(section->createWidget(&context, nullptr));
     NavigatorTree *tree = navigator->findChild<NavigatorTree *>();
     QTabWidget *tabs = qobject_cast<QTabWidget *>(navigator.get());
-    arp::report::ReportSourcePanel *source =
-        navigator->findChild<arp::report::ReportSourcePanel *>();
+    arp::report::SourcePanel *source =
+        navigator->findChild<arp::report::SourcePanel *>();
     expect(tabs != nullptr && tabs->count() == 2 && tabs->tabText(0) == QStringLiteral("报表")
                && tabs->tabText(1) == QStringLiteral("数据") && source != nullptr,
            QStringLiteral("报表组态导航是「报表 | 数据」两个页签"));
@@ -174,7 +174,7 @@ void runChecks(arp::db::Database *db, const QString &snapFile)
     // 内置模板改一处再存，成了库里的模板，页的键跟着变，导航里出现它。
     std::unique_ptr<ConfigPage> builtin(
         openPage(registry, QStringLiteral("report:builtin:17"), &context));
-    ReportPage *builtinPage = builtin ? builtin->findChild<ReportPage *>() : nullptr;
+    Page *builtinPage = builtin ? builtin->findChild<Page *>() : nullptr;
     expect(builtin && builtinPage != nullptr
                && builtin->pageTitle() == QStringLiteral("日报（模板）")
                && builtinPage->cellBar() != nullptr && builtin->undoStack() != nullptr,
@@ -193,12 +193,12 @@ void runChecks(arp::db::Database *db, const QString &snapFile)
            QStringLiteral("存了以后导航的模板下有它：") + where);
 
     // 按模板建报表（同右键「新建报表…」确定以后做的），导航刷新后列在日报下。
-    ReportDocument layout;
-    expect(ReportTemplateStore(db).load(1, 0, &layout, &error),
+    Document layout;
+    expect(TemplateStore(db).load(1, 0, &layout, &error),
            QStringLiteral("读模板 1：") + error);
-    ReportDocument report =
-        ReportTemplateStore::createReport(layout, QStringLiteral("测试站日报"), 0);
-    expect(ReportRepository(db).saveReport(&report, &error) && report.meta().REPORTID == 1,
+    Document report =
+        TemplateStore::createReport(layout, QStringLiteral("测试站日报"), 0);
+    expect(Repository(db).saveReport(&report, &error) && report.meta().REPORTID == 1,
            QStringLiteral("按模板建报表 1：") + error);
     context.notifyPagesChanged(QStringLiteral("report"));
     expect(hasNode(tree, QStringLiteral("report:1"), &where)
@@ -206,10 +206,10 @@ void runChecks(arp::db::Database *db, const QString &snapFile)
            QStringLiteral("导航刷新后报表列在日报下：") + where);
 
     std::unique_ptr<ConfigPage> page(openPage(registry, QStringLiteral("report:1"), &context));
-    ReportPage *reportPage = page ? page->findChild<ReportPage *>() : nullptr;
+    Page *reportPage = page ? page->findChild<Page *>() : nullptr;
     expect(page && reportPage != nullptr && page->pageKey() == QStringLiteral("report:1")
                && page->pageTitle() == QStringLiteral("测试站日报")
-               && reportPage->role() == ReportPage::Role::Designer
+               && reportPage->role() == Page::Role::Designer
                && reportPage->document()->cellAt(0, 0).text == QStringLiteral("测试站日报"),
            QStringLiteral("打开报表的编辑页：标题格是报表名"));
     if (reportPage == nullptr) {

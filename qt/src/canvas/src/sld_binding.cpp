@@ -86,7 +86,7 @@ ElementBinding::ElementBinding()
 namespace {
 
 /* 曲线元件：各条曲线的遥测点；只有实时曲线（曲线类型 0）在画面上取样，留横轴那么长的样。 */
-void compileChart(const CanvasElement &element, qint64 analogId, ElementBinding *binding) {
+void compileChart(const Element &element, qint64 analogId, ElementBinding *binding) {
     binding->kind = RuntimeKind::Chart;
     const ChartStyle style = chartStyleOf(element);
     for (int c = 0; c < style.curves.size(); ++c) {
@@ -103,7 +103,7 @@ void compileChart(const CanvasElement &element, qint64 analogId, ElementBinding 
 }
 
 /* 信号表格：各行关联的点按行的次序排，遥信表格读遥信、遥测表格读遥测。 */
-void compileTable(const CanvasElement &element, ElementBinding *binding) {
+void compileTable(const Element &element, ElementBinding *binding) {
     binding->kind = RuntimeKind::Table;
     const TableStyle style = tableStyleOf(element);
     binding->tableDigital = style.type == SignalTableType::Digital;
@@ -114,12 +114,12 @@ void compileTable(const CanvasElement &element, ElementBinding *binding) {
 
 }  // namespace
 
-QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const RuntimeCatalog &catalog)
+QList<ElementBinding> compileBindings(const SceneData &scene, const RuntimeCatalog &catalog)
 {
     QList<ElementBinding> bindings;
-    const QList<CanvasElement> &elements = scene.elements();
+    const QList<Element> &elements = scene.elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         ElementBinding binding;
         binding.elementId = element.id;
 

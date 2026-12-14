@@ -58,8 +58,8 @@ add_library(arp_front_io SHARED
     include/arp/front/modbus_rtu_front_driver.h
     include/arp/front/port_config.h
     include/arp/front/port_config_source.h
-    include/arp/front/memory_port_config_source.h
-    include/arp/front/ini_port_config_source.h
+    include/arp/front/memory_port_source.h
+    include/arp/front/ini_port_source.h
     include/arp/front/rtdb_sink.h
     include/arp/front/front_log.h
     include/arp/front/port_channel.h
@@ -91,8 +91,8 @@ add_library(arp_front_io SHARED
     src/iec104_front_driver.cpp
     src/modbus_tcp_front_driver.cpp
     src/modbus_rtu_front_driver.cpp
-    src/memory_port_config_source.cpp
-    src/ini_port_config_source.cpp
+    src/memory_port_source.cpp
+    src/ini_port_source.cpp
     src/rtdb_sink.cpp
     src/front_log.cpp
     src/port_channel.cpp

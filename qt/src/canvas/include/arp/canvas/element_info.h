@@ -13,7 +13,7 @@
 namespace arp {
 namespace canvas {
 
-class CanvasSceneData;
+class SceneData;
 class SldRefresher;
 struct RuntimeCatalog;
 
@@ -74,7 +74,7 @@ struct ElementInfo {
     QList<qint64> analogIds;
     // 人工置数、封锁的说明（谁、什么时候起），由运行程序按 scada 的本机记录填；没有时为空。
     QString manualNote;
-    // 图元关联的一次设备（CanvasElement.equipId，没有时取绑定点的设备）；没有时为 0。
+    // 图元关联的一次设备（Element.equipId，没有时取绑定点的设备）；没有时为 0。
     qint64 equipId = 0;
     // 这个设备上全部在挂的安全标示牌，按 HISSIGNDATA.ID 升序；由运行程序填。
     QList<ElementSignInfo> signs;
@@ -87,7 +87,7 @@ ARP_CANVAS_EXPORT QString qualityText(const ElementSignalInfo &line);
 
 /* 按画面、运行目录和刷新器最近一次读数拼出图元的信息卡内容。refresher 为空时只有名称、没有读数。
  * 图元不存在时返回的 lines 为空。 */
-ARP_CANVAS_EXPORT ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &catalog,
+ARP_CANVAS_EXPORT ElementInfo describeElement(const SceneData &scene, const RuntimeCatalog &catalog,
                             const SldRefresher *refresher, const QString &elementId);
 
 }  // namespace canvas

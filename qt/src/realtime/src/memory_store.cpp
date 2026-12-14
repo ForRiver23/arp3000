@@ -4,6 +4,7 @@
 #include <QTime>
 
 namespace arp {
+namespace realtime {
 
 namespace {
 
@@ -982,4 +983,5 @@ QVector<SignalBinding> signalBindings(const MemoryStore *store)
     return bindings;
 }
 
+} // namespace realtime
 } // namespace arp

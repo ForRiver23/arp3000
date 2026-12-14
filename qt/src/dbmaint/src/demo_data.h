@@ -1,7 +1,7 @@
 #ifndef ARP_DBMAINT_DEMO_DATA_H
 #define ARP_DBMAINT_DEMO_DATA_H
 
-#include "dbmaint_session.h"
+#include "session.h"
 
 namespace arp {
 namespace dbmaint {

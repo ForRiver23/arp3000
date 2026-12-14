@@ -17,13 +17,13 @@ function(arp_use_cxx11 target_name)
 endfunction()
 
 # Sql 只进四个驱动。下面三个库只链接 Core。
-add_library(arp_operate_control STATIC control/type_anchor.cpp)
-target_include_directories(arp_operate_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/control)
+add_library(arp_operate_control STATIC control/src/type_anchor.cpp)
+target_include_directories(arp_operate_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/control/include)
 target_link_libraries(arp_operate_control PUBLIC Qt5::Core)
 arp_use_cxx11(arp_operate_control)
 
-add_library(arp_operate_hmi STATIC hmi/type_anchor.cpp)
-target_include_directories(arp_operate_hmi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/hmi)
+add_library(arp_operate_hmi STATIC hmi/src/type_anchor.cpp)
+target_include_directories(arp_operate_hmi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/hmi/include)
 target_link_libraries(arp_operate_hmi PUBLIC Qt5::Core)
 arp_use_cxx11(arp_operate_hmi)
 

@@ -6,6 +6,7 @@
 #include <QtGlobal>
 
 namespace arp {
+namespace realtime {
 
 enum class TableKind {
     Analog = 0,
@@ -54,6 +55,7 @@ ARP_REALTIME_EXPORT bool defaultVisibleColumn(TableKind kind, const char *name);
 // 限值列：遥测的告警限值和死区。不作为默认列，鼠标放在实时值或越限单元格上悬浮列出。
 ARP_REALTIME_EXPORT bool isLimitColumn(TableKind kind, const char *name);
 
+} // namespace realtime
 } // namespace arp
 
 #endif

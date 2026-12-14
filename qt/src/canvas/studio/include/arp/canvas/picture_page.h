@@ -3,7 +3,7 @@
 
 #include "arp/canvas/studio_export.h"
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/element_decision.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/voltage_inference.h"
@@ -42,7 +42,7 @@ class StorePointCatalog;
 
 /*
  * 画面编辑页（pageKey「picture:<PICID>」），docs/ui/studio-frame.md 第 4.2 节。
- * 只用 arp_canvas 一套：数据是 CanvasDocument，修改经 SceneEditor 入撤销栈，画在 EditorScene 上。
+ * 只用 arp_canvas 一套：数据是 Document，修改经 SceneEditor 入撤销栈，画在 EditorScene 上。
  * 不占右侧属性栏，画布占满文档区。单击只选中，拖动只移动；双击图元弹出它的属性窗（按种类，模态），
  * 双击空白处弹出画面属性（模态）；「画面」菜单里有图层，打开运行预览时弹出预览点表。
  * 关联可以从左侧「信号」页签把点拖到图元上，也可以在属性窗里「数据库链接」。
@@ -55,7 +55,7 @@ public:
     ~PicturePage() override;
 
     bool isLoaded() const;
-    CanvasDocument *document();
+    Document *document();
     SceneEditor *editor() const;
     EditorScene *scene() const;
     EditorView *view() const;
@@ -149,7 +149,7 @@ private:
     qint64 m_picId;
     arp::studio::StudioContext *m_context;
     PictureRepository *m_repository;
-    CanvasDocument m_document;
+    Document m_document;
     bool m_loaded;
     SceneEditor *m_editor;
     StorePointCatalog *m_catalog;

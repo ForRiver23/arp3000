@@ -1,7 +1,7 @@
 #ifndef ARP_CANVAS_LABEL_DIALOG_H
 #define ARP_CANVAS_LABEL_DIALOG_H
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 
 #include <QDialog>
 #include <QPointF>

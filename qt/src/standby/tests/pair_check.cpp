@@ -25,7 +25,7 @@
 #include "standby_pair_node.h"
 
 #include "arp/db/database.h"
-#include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/dbmodify/modify_server.h"
 #include "arp/dbsync/sync_engine.h"
 #include "arp/operate/online_modify.h"
 
@@ -467,9 +467,9 @@ bool toolCommit(const QString &iniPath, const QString &summary, qint64 *version)
 // 按上限分段后逐段应用，与整段应用的结果相同。
 void checkModifyCodec()
 {
-    using arp::dbmodify::DbModifyServer;
+    using arp::dbmodify::ModifyServer;
     using arp::standby::ModifySync;
-    DbModifyServer master;
+    ModifyServer master;
     for (int batchNo = 0; batchNo < 6; ++batchNo) {
         arp::dbmodify::OnlineModifyBatch batch;
         batch.modifyUser = QStringLiteral("selftest");
@@ -498,7 +498,7 @@ void checkModifyCodec()
     expectTrue(!ModifySync::decodeSnapshot(bytes.left(bytes.size() - 3), &decoded),
                "codec: truncated snapshot is rejected");
     // 每个版本约 80 KB，上限 200 KB：每段两个版本，三段追平。
-    DbModifyServer standby;
+    ModifyServer standby;
     int parts = 0;
     while (standby.currentVersion() < master.currentVersion() && parts < 10) {
         const arp::dbmodify::VersionSyncSnapshot part = ModifySync::limitSnapshot(
@@ -518,7 +518,7 @@ void checkModifyCodec()
     // 重叠分块防御（ModifySync::collect）：重叠片被拒，不破坏进行中的拼装；随后补齐正确片正常应用。
     {
         const QByteArray encoded = ModifySync::encodeSnapshot(all);
-        arp::dbmodify::DbModifyServer targetServer;
+        arp::dbmodify::ModifyServer targetServer;
         ModifySync targetSync(&targetServer);
         QVector<arp::dbsync::NodeRoleRecord> roleRows(2);
         roleRows[0].nodeId = 1;

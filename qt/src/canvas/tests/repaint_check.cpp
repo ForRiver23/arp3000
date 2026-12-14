@@ -10,8 +10,8 @@
  * 系统缩放由环境变量 QT_SCALE_FACTOR 给（ctest 注册 100%、125%、150%、175%
  * 四种），小数缩放下重画区的 边落在设备像素中间，是残影的高发处。
  */
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_editor.h"
 #include "arp/canvas/wiring_scene.h"
@@ -74,8 +74,8 @@ void settle() {
     }
 }
 
-CanvasDocument *sampleDocument(CanvasDocument *document) {
-    MockCanvasData::fillSampleDocument(document);
+Document *sampleDocument(Document *document) {
+    MockData::fillSampleDocument(document);
     return document;
 }
 
@@ -97,7 +97,7 @@ public:
         m_top.resize(1000, 700);
     }
 
-    CanvasDocument *document() { return &m_document; }
+    Document *document() { return &m_document; }
     SceneEditor *editor() { return &m_editor; }
     EditorScene *scene() { return &m_scene; }
     EditorView *view() const { return m_view; }
@@ -202,7 +202,7 @@ public:
     }
 
     QString firstOfKind(qint64 graId) const {
-        const QList<CanvasElement> &elements = m_document.sceneData().elements();
+        const QList<Element> &elements = m_document.sceneData().elements();
         for (int i = 0; i < elements.size(); ++i) {
             if (elements.at(i).graId == graId) {
                 return elements.at(i).id;
@@ -219,7 +219,7 @@ public:
     }
 
 private:
-    CanvasDocument m_document;
+    Document m_document;
     SceneEditor m_editor;
     EditorScene m_scene;
     QWidget m_top;
@@ -264,13 +264,13 @@ void checkLabelDrags(Bench *bench) {
 
 void checkShapeDrags(Bench *bench) {
     const QPointF anchor = bench->view()->mapToScene(bench->viewport()->rect().center());
-    CanvasElement rect;
+    Element rect;
     rect.kind = QStringLiteral("@shape:rect");
     rect.x = anchor.x() - 160.0;
     rect.y = anchor.y() - 60.0;
     rect.width = 90.0;
     rect.height = 50.0;
-    CanvasElement text;
+    Element text;
     text.kind = QStringLiteral("@shape:text");
     text.label = QStringLiteral("合成文字标注");
     text.x = anchor.x() + 40.0;
@@ -371,10 +371,10 @@ void checkNudgeAndScroll(Bench *bench) {
 /* 大画面上拖动一步的耗时：编辑画布用的局部重画，和同样拖动时整幅重画的耗时对照（只打出来，不判）。
  */
 void reportTiming(Bench *bench) {
-    QList<CanvasElement> &elements = bench->document()->sceneData().elements();
+    QList<Element> &elements = bench->document()->sceneData().elements();
     const QString layer = elements.isEmpty() ? QString() : elements.first().layerId;
     for (int i = 0; i < 2000; ++i) {
-        CanvasElement e;
+        Element e;
         e.id = QStringLiteral("timing-%1").arg(i);
         e.layerId = layer;
         e.graId =

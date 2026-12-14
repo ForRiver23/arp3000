@@ -12,9 +12,9 @@
 namespace arp {
 namespace canvas {
 
-class ARP_CANVAS_EXPORT IEquipPointCatalog {
+class ARP_CANVAS_EXPORT EquipPointCatalog {
 public:
-    virtual ~IEquipPointCatalog();
+    virtual ~EquipPointCatalog();
 
     virtual QList<CfgEquipRow> equipRows() const = 0;
     virtual QList<StdEquipTypeRow> equipTypes() const = 0;

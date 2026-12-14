@@ -13,14 +13,14 @@
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/store_units.h"
-#include "arp/report/report_archive.h"
-#include "arp/report/report_auto_printer.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_document.h"
-#include "arp/report/report_page.h"
-#include "arp/report/report_printer.h"
-#include "arp/report/report_repository.h"
-#include "arp/report/report_signal_mapper.h"
+#include "arp/report/archive.h"
+#include "arp/report/auto_printer.h"
+#include "arp/report/constants.h"
+#include "arp/report/document.h"
+#include "arp/report/page.h"
+#include "arp/report/printer.h"
+#include "arp/report/repository.h"
+#include "arp/report/signal_mapper.h"
 
 #include <QApplication>
 #include <QDateTime>
@@ -40,10 +40,10 @@
 
 namespace {
 
-using arp::report::ReportAutoPrinter;
-using arp::report::ReportDocument;
-using arp::report::ReportPrinter;
-using arp::report::ReportRepository;
+using arp::report::AutoPrinter;
+using arp::report::Document;
+using arp::report::Printer;
+using arp::report::Repository;
 
 const char kProgram[] = "arp_report_print_check";
 
@@ -122,15 +122,15 @@ bool buildDatabase(const QString &driver, const QString &schema, const QString &
 }
 
 /* 一张铺了信号的报表：B 列是测试遥测的小时平均。 */
-ReportDocument reportOf(int type, const QString &name, bool automatic, const QTime &time, int copies)
+Document reportOf(int type, const QString &name, bool automatic, const QTime &time, int copies)
 {
-    ReportDocument doc = ReportDocument::startingLayout(type, name);
+    Document doc = Document::startingLayout(type, name);
     arp::report::HTDAYSTORE registration;
     registration.ID = 1;
     registration.SIGID = 11;
     registration.SIGTYPE = 1;
     registration.SIGNAME = QStringLiteral("测试遥测");
-    arp::report::ReportSignalMapper::applyBindings(&doc, QRect(1, 1, 1, doc.rowCount() - 2),
+    arp::report::SignalMapper::applyBindings(&doc, QRect(1, 1, 1, doc.rowCount() - 2),
                                                    QList<arp::report::HTDAYSTORE>() << registration,
                                                    arp::report::kValueTypeAvg);
     doc.setPrintCopies(copies);
@@ -157,13 +157,13 @@ int pdfPages(const QString &path)
     return pages;
 }
 
-int printToPdf(const ReportDocument &doc, const QString &path, QSettings *settings, QString *error)
+int printToPdf(const Document &doc, const QString &path, QSettings *settings, QString *error)
 {
     QPrinter printer(QPrinter::HighResolution);
     printer.setOutputFormat(QPrinter::PdfFormat);
     printer.setOutputFileName(path);
-    ReportPrinter::prepare(&printer, doc, doc.meta().REPORTNAME, settings);
-    if (!ReportPrinter::print(doc, false, doc.meta().REPORTNAME, &printer, error)) {
+    Printer::prepare(&printer, doc, doc.meta().REPORTNAME, settings);
+    if (!Printer::print(doc, false, doc.meta().REPORTNAME, &printer, error)) {
         return -1;
     }
     return pdfPages(path);
@@ -171,15 +171,15 @@ int printToPdf(const ReportDocument &doc, const QString &path, QSettings *settin
 
 void checkSettings(arp::db::Database *db, QSettings *settings, const QString &dir)
 {
-    ReportRepository repo(db);
+    Repository repo(db);
     QString error;
-    ReportDocument daily = reportOf(arp::report::kReportTypeDaily, QStringLiteral("自动日报"), true, QTime(8, 0), 2);
-    ReportDocument plain = reportOf(arp::report::kReportTypeDaily, QStringLiteral("手动日报"), false, QTime(8, 0), 1);
-    ReportDocument monthly = reportOf(arp::report::kReportTypeMonthly, QStringLiteral("自动月报"), true,
+    Document daily = reportOf(arp::report::kReportTypeDaily, QStringLiteral("自动日报"), true, QTime(8, 0), 2);
+    Document plain = reportOf(arp::report::kReportTypeDaily, QStringLiteral("手动日报"), false, QTime(8, 0), 1);
+    Document monthly = reportOf(arp::report::kReportTypeMonthly, QStringLiteral("自动月报"), true,
                                       QTime(8, 30), 1);
     expect(repo.saveReport(&daily, &error) && repo.saveReport(&plain, &error) && repo.saveReport(&monthly, &error),
            QStringLiteral("保存三张报表：") + error);
-    ReportDocument loaded;
+    Document loaded;
     expect(repo.loadReport(daily.meta().REPORTID, &loaded, &error) && loaded.printCopies() == 2 && loaded.autoPrint()
                && loaded.printTime() == QTime(8, 0),
            QStringLiteral("份数、自动打印、打印时间存进去再读出来"));
@@ -192,7 +192,7 @@ void checkSettings(arp::db::Database *db, QSettings *settings, const QString &di
     expect(repo.autoPrintReportIds(&ids, &error) && ids == (QList<qint64>() << 1 << 3),
            QStringLiteral("打开自动打印的报表是 1 和 3"));
 
-    ReportDocument olePart;
+    Document olePart;
     olePart.keptMetaColumns().insert(QStringLiteral("PRINTTIME"), QStringLiteral("45000.25"));
     expect(olePart.printTime() == QTime(6, 0), QStringLiteral("45000.25 是 6 点"));
     olePart.setPrintTime(QTime(7, 0));
@@ -200,20 +200,20 @@ void checkSettings(arp::db::Database *db, QSettings *settings, const QString &di
                      - (45000.0 + 7.0 / 24.0))
                < 1e-9,
            QStringLiteral("改打印时间保留整数部分"));
-    expect(ReportDocument().printCopies() == 1 && !ReportDocument().autoPrint(),
+    expect(Document().printCopies() == 1 && !Document().autoPrint(),
            QStringLiteral("没有设置时 1 份、不自动打印"));
 
     QPageLayout landscape(QPageSize(QPageSize::A3), QPageLayout::Landscape, QMarginsF(10, 12, 10, 12),
                           QPageLayout::Millimeter);
-    ReportPrinter::savePageLayout(1, landscape, settings);
-    const QPageLayout back = ReportPrinter::loadPageLayout(1, settings);
+    Printer::savePageLayout(1, landscape, settings);
+    const QPageLayout back = Printer::loadPageLayout(1, settings);
     expect(back.pageSize().id() == QPageSize::A3 && back.orientation() == QPageLayout::Landscape
                && std::fabs(back.margins(QPageLayout::Millimeter).top() - 12.0) < 0.01,
            QStringLiteral("本机记住的页面设置"));
-    expect(ReportPrinter::loadPageLayout(99, settings).pageSize().id() == QPageSize::A4,
+    expect(Printer::loadPageLayout(99, settings).pageSize().id() == QPageSize::A4,
            QStringLiteral("没设过的报表用 A4"));
 
-    ReportDocument once = loaded;
+    Document once = loaded;
     once.setPrintCopies(1);
     const int onePage = printToPdf(once, dir + QStringLiteral("/one.pdf"), settings, &error);
     const int twoPages = printToPdf(loaded, dir + QStringLiteral("/two.pdf"), settings, &error);
@@ -226,7 +226,7 @@ void checkAutoPrint(arp::db::Database *db, QSettings *settings, const QString &d
     const QString output = dir + QStringLiteral("/auto");
     QDir().mkpath(output);
     QStringList messages;
-    ReportAutoPrinter printer(db);
+    AutoPrinter printer(db);
     printer.setSettings(settings);
     printer.setPdfDirectory(output);
     /* 月报的打印时刻是 1 月 1 日 8:30，早就过了：第一次检查就补打上个月。日报要等到 8 点。 */
@@ -241,14 +241,14 @@ void checkAutoPrint(arp::db::Database *db, QSettings *settings, const QString &d
     expect(pdfPages(output + QStringLiteral("/report-1-20260110.pdf")) > 0, QStringLiteral("打出来的 PDF 有页"));
     expect(printer.checkNow(at(2026, 1, 11, 9, 0), &messages) == 0, QStringLiteral("同一进程不重打"));
 
-    ReportAutoPrinter restarted(db);
+    AutoPrinter restarted(db);
     restarted.setSettings(settings);
     restarted.setPdfDirectory(output);
     expect(restarted.checkNow(at(2026, 1, 11, 10, 0), &messages) == 0, QStringLiteral("重启后看存档不重打"));
     expect(restarted.checkNow(at(2026, 1, 12, 8, 1), &messages) == 1
                && QFile::exists(output + QStringLiteral("/report-1-20260111.pdf")),
            QStringLiteral("第二天 8 点打 1 月 11 日"));
-    arp::report::ReportArchive archive(db);
+    arp::report::Archive archive(db);
     QList<arp::report::WEBREPORT> archives;
     QString error;
     expect(archive.listArchives(1, &archives, &error) && archives.size() == 2
@@ -256,7 +256,7 @@ void checkAutoPrint(arp::db::Database *db, QSettings *settings, const QString &d
            QStringLiteral("每次自动打印都存一份完整的运行结果"));
 
     /* 打印失败：给操作员的只有业务说法，底层原文只进日志。PDF 写进不存在的目录，打印必然失败。 */
-    ReportAutoPrinter broken(db);
+    AutoPrinter broken(db);
     broken.setSettings(settings);
     broken.setPdfDirectory(dir + QStringLiteral("/no-such-dir"));
     QStringList failures;
@@ -268,11 +268,11 @@ void checkAutoPrint(arp::db::Database *db, QSettings *settings, const QString &d
 
     /* 计算出错：登记表读不出来，报表算不下去。不打、不存档，界面只给业务说法，底层原文只进日志。
      * 临时把登记表改名，核对完改回来。 */
-    ReportAutoPrinter calc(db);
+    AutoPrinter calc(db);
     calc.setSettings(settings);
     calc.setPdfDirectory(output);
     QStringList calcShown;
-    QObject::connect(&calc, &ReportAutoPrinter::reportFailed,
+    QObject::connect(&calc, &AutoPrinter::reportFailed,
                      [&calcShown](qint64, const QString &message) { calcShown.append(message); });
     QStringList calcMessages;
     g_warnings.clear();
@@ -292,9 +292,9 @@ void checkAutoPrint(arp::db::Database *db, QSettings *settings, const QString &d
                && !calcShown.join(QLatin1Char(';')).contains(QStringLiteral("HTDAYSTORE")),
            QStringLiteral("计算的底层原文只进日志，界面没有"));
 
-    expect(!ReportAutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("本机缺省不承担自动打印"));
-    ReportAutoPrinter::setEnabledOnThisMachine(true, settings);
-    expect(ReportAutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("打开本机的自动打印"));
+    expect(!AutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("本机缺省不承担自动打印"));
+    AutoPrinter::setEnabledOnThisMachine(true, settings);
+    expect(AutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("打开本机的自动打印"));
 }
 
 /* 报表清单读不出来：界面只提示一次，连续失败不重发，读成功后复位，恢复后再失败再提示。
@@ -305,12 +305,12 @@ void checkListFailure(const QString &ini, QSettings *settings, const QString &di
     QString error;
     expect(spare.loadFromIni(ini, &error) && spare.open(&error), QStringLiteral("另开一个库连接：") + error);
     QDir().mkpath(dir + QStringLiteral("/list"));
-    ReportAutoPrinter flaky(&spare);
+    AutoPrinter flaky(&spare);
     flaky.setSettings(settings);
     flaky.setPdfDirectory(dir + QStringLiteral("/list"));
     QList<qint64> shownIds;
     QStringList shown;
-    QObject::connect(&flaky, &ReportAutoPrinter::reportFailed, [&shownIds, &shown](qint64 id, const QString &message) {
+    QObject::connect(&flaky, &AutoPrinter::reportFailed, [&shownIds, &shown](qint64 id, const QString &message) {
         shownIds.append(id);
         shown.append(message);
     });
@@ -338,7 +338,7 @@ void checkListFailure(const QString &ini, QSettings *settings, const QString &di
 
 void checkPage(arp::db::Database *db, QSettings *settings, const QString &dir)
 {
-    arp::report::ReportPage page(arp::report::ReportPage::Role::Viewer);
+    arp::report::Page page(arp::report::Page::Role::Viewer);
     page.setDatabase(db);
     page.setSettings(settings);
     QString error;

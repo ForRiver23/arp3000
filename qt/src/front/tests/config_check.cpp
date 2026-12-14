@@ -7,7 +7,7 @@
 // 用法：arp_front_config_check（路径由构建系统给）。全部通过返回 0。
 
 #include "arp/front/config_port_source.h"
-#include "arp/front/ini_port_config_source.h"
+#include "arp/front/ini_port_source.h"
 #include "arp/front/port_config.h"
 
 #include "arp/config/config_loader.h"
@@ -150,7 +150,7 @@ bool checkIniModbusTimeout(const QString &dir)
                              .arg(rtuId);
     file.write(body.toUtf8());
     file.close();
-    arp::front::IniPortConfigSource source(path);
+    arp::front::IniPortSource source(path);
     QString error;
     QVector<arp::front::PortConfig> ports;
     if (!source.load(&ports, &error) || ports.size() != 3) {
@@ -196,7 +196,7 @@ bool checkIniCase(const QString &dir)
     out << lines.join(nl) << nl;
     file.close();
 
-    arp::front::IniPortConfigSource source(path);
+    arp::front::IniPortSource source(path);
     QString error;
     QVector<arp::front::PortConfig> ports;
     if (!source.load(&ports, &error) || ports.size() != 1) {

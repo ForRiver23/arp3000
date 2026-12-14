@@ -6,13 +6,13 @@
  *
  * 在临时目录建 SQLite 库，经入口提交三个版本（带数据改动、只记版本、一次多条改动），核对五张表
  * 各列的填法；数据改动失败时数据和记录一起回滚；请求不对时什么也不写。最后把库里的日志按主备节点的
- * 读法读出来，交给 DbModifyServer::applySync 从版本 0 起装，核对节点装得进。表号表对照结构文件核对。
+ * 读法读出来，交给 ModifyServer::applySync 从版本 0 起装，核对节点装得进。表号表对照结构文件核对。
  * 返回 0 表示通过。
  */
 
 #include "arp/db/database.h"
 #include "arp/db/transaction.h"
-#include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/dbmodify/modify_server.h"
 #include "arp/operate/config_watch.h"
 #include "arp/operate/online_modify.h"
 
@@ -407,7 +407,7 @@ void checkNodeLoads(arp::db::Database &db)
         row.modifyResult = arp::dbmodify::Nullable<qint64>::from(integerOf(versions.first().at(3)));
         snapshot.dbModifyVersion = arp::dbmodify::Nullable<arp::dbmodify::DbModifyVersionRow>::from(row);
     }
-    arp::dbmodify::DbModifyServer server;
+    arp::dbmodify::ModifyServer server;
     const arp::dbmodify::ApplyResult result = server.applySync(snapshot);
     expect(result.ok && result.version == 3 && server.currentVersion() == 3,
            QStringLiteral("主备节点装不进入口写的日志：") + result.message);

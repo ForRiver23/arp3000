@@ -11,7 +11,7 @@
 #include "equip_picker.h"
 #include "store_point_catalog.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/picture_page.h"
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/scene_editor.h"
@@ -72,8 +72,8 @@ void expect(bool condition, const QString &what) {
 
 bool same(double a, double b) { return std::fabs(a - b) < 1e-6; }
 
-CanvasElement symbol(const QString &id, const QString &label, qint64 graId, qreal x, qreal y) {
-    CanvasElement e;
+Element symbol(const QString &id, const QString &label, qint64 graId, qreal x, qreal y) {
+    Element e;
     e.id = id;
     e.layerId = QStringLiteral("layer-default");
     e.graId = graId;
@@ -84,9 +84,9 @@ CanvasElement symbol(const QString &id, const QString &label, qint64 graId, qrea
     return e;
 }
 
-CanvasWire wire(const QString &from, int fromPort, const QString &to, int toPort) {
+Wire wire(const QString &from, int fromPort, const QString &to, int toPort) {
     static int next = 0;
-    CanvasWire w;
+    Wire w;
     w.id = QStringLiteral("w%1").arg(++next);
     w.layerId = QStringLiteral("layer-default");
     w.fromElementId = from;
@@ -96,7 +96,7 @@ CanvasWire wire(const QString &from, int fromPort, const QString &to, int toPort
     return w;
 }
 
-CanvasElement *find(CanvasSceneData &data, const QString &id) {
+Element *find(SceneData &data, const QString &id) {
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == id) {
             return &data.elements()[i];
@@ -113,38 +113,38 @@ CanvasElement *find(CanvasSceneData &data, const QString &id) {
  *   B3（断路器）上端子落在 BUS35 下沿（没连线），D1（隔离开关）上端子与 B3 下端子重合；
  *   LA1（避雷器）、PT1（电压互感器）都没接线，分别在 T1 的上方和下方。
  */
-CanvasSceneData station() {
-    CanvasSceneData d;
+SceneData station() {
+    SceneData d;
     d.ensureDefaultLayers();
-    CanvasElement bus110 = symbol(QStringLiteral("BUS110"), QStringLiteral("110kV母线"),
+    Element bus110 = symbol(QStringLiteral("BUS110"), QStringLiteral("110kV母线"),
                                   sym::SymbolKindBusbar, 0.0, 0.0);
     bus110.equipId = 1;
     bus110.length = 480.0;
-    CanvasElement line = symbol(QStringLiteral("LINE1"), QStringLiteral("1011"),
+    Element line = symbol(QStringLiteral("LINE1"), QStringLiteral("1011"),
                                 sym::SymbolKindDisconnector, 400.0, -60.0);
     line.equipId = 3;
-    CanvasElement b1 =
+    Element b1 =
         symbol(QStringLiteral("B1"), QStringLiteral("101"), sym::SymbolKindBreaker, 24.0, 100.0);
     b1.voltageKv = 35.0;
-    CanvasElement t1 = symbol(QStringLiteral("T1"), QStringLiteral("1#主变"),
+    Element t1 = symbol(QStringLiteral("T1"), QStringLiteral("1#主变"),
                               sym::SymbolKindTransformer2, 24.0, 200.0);
-    CanvasElement b2 =
+    Element b2 =
         symbol(QStringLiteral("B2"), QStringLiteral("301"), sym::SymbolKindBreaker, 24.0, 300.0);
-    CanvasElement bus35 = symbol(QStringLiteral("BUS35"), QStringLiteral("35kV母线"),
+    Element bus35 = symbol(QStringLiteral("BUS35"), QStringLiteral("35kV母线"),
                                  sym::SymbolKindBusbar, 0.0, 400.0);
     bus35.equipId = 2;
     bus35.length = 480.0;
-    CanvasElement b3 =
+    Element b3 =
         symbol(QStringLiteral("B3"), QStringLiteral("311"), sym::SymbolKindBreaker, 120.0, 406.0);
     // 母线厚 6、断路器高 56：B3 的上端子落在母线下沿上，D1 的上端子与 B3 的下端子重合。
-    CanvasElement d1 = symbol(QStringLiteral("D1"), QStringLiteral("3111"),
+    Element d1 = symbol(QStringLiteral("D1"), QStringLiteral("3111"),
                               sym::SymbolKindDisconnector, 120.0, 462.0);
-    CanvasElement la1 = symbol(QStringLiteral("LA1"), QStringLiteral("避雷器"),
+    Element la1 = symbol(QStringLiteral("LA1"), QStringLiteral("避雷器"),
                                sym::SymbolKindArrester, 300.0, 150.0);
-    CanvasElement pt1 = symbol(QStringLiteral("PT1"), QStringLiteral("PT"),
+    Element pt1 = symbol(QStringLiteral("PT1"), QStringLiteral("PT"),
                                sym::SymbolKindVoltageTransformer, 300.0, 250.0);
     // 信号灯没有端子，不参与识别。
-    CanvasElement lamp = symbol(QStringLiteral("LAMP"), QStringLiteral("信号灯"),
+    Element lamp = symbol(QStringLiteral("LAMP"), QStringLiteral("信号灯"),
                                 sym::SymbolKindSignalLamp, 300.0, 600.0);
     d.elements() << bus110 << line << b1 << t1 << b2 << bus35 << b3 << d1 << la1 << pt1 << lamp;
     d.wires() << wire(QStringLiteral("LINE1"), 1, QStringLiteral("BUS110"), 6)
@@ -185,7 +185,7 @@ void checkParse() {
 }
 
 void checkInference() {
-    const CanvasSceneData d = station();
+    const SceneData d = station();
     const VoltageReport report = inferVoltages(d, stationVoltages());
     const QHash<QString, VoltageResult> &r = report.results;
     expect(side(r.value("BUS110").high, 110.0, VoltageSource::Equipment),
@@ -220,7 +220,7 @@ void checkInference() {
            QStringLiteral("低压侧没有来源时不取高压侧的电压"));
 
     // 主变低压侧手工指定：低压侧各段以它为来源。
-    CanvasSceneData manualLow = d;
+    SceneData manualLow = d;
     find(manualLow, "T1")->lowVoltageAuto = false;
     find(manualLow, "T1")->lowVoltageKv = 35.0;
     const VoltageReport low = inferVoltages(manualLow, highOnly);
@@ -232,7 +232,7 @@ void checkInference() {
         QStringLiteral("主变属性里手填的低压侧电压传给低压侧"));
 
     // 写回：自动的改成识别结果，再识别一遍没有改动。
-    CanvasSceneData applied = d;
+    SceneData applied = d;
     const int changed = applyInferredVoltages(applied, stationVoltages());
     expect(changed == 10 && same(find(applied, "B1")->voltageKv, 110.0) &&
                same(find(applied, "T1")->voltageKv, 110.0) &&
@@ -242,7 +242,7 @@ void checkInference() {
     expect(applyInferredVoltages(applied, stationVoltages()) == 0,
            QStringLiteral("再识别一遍没有改动"));
     // 没识别出来的保持原值（图元库里选的 35kV）。
-    CanvasSceneData kept = d;
+    SceneData kept = d;
     find(kept, "BUS110")->equipId = 0;
     find(kept, "LINE1")->equipId = 0;
     applyInferredVoltages(kept, stationVoltages());
@@ -256,33 +256,33 @@ void checkInference() {
  *   BUS10A 下侧分接 → FU（熔断器）→ LD（负荷）；BUS220（库里 220kV）→ AT（自耦）上端，
  *   AT 下端 → B（断路器）→ BUS110。 */
 void checkStationTransformers() {
-    CanvasSceneData d;
+    SceneData d;
     d.ensureDefaultLayers();
-    CanvasElement bus220 = symbol(QStringLiteral("BUS220"), QStringLiteral("220kV母线"),
+    Element bus220 = symbol(QStringLiteral("BUS220"), QStringLiteral("220kV母线"),
                                   sym::SymbolKindBusbar, 3000.0, 0.0);
     bus220.equipId = 6;
     bus220.length = 480.0;
-    CanvasElement at = symbol(QStringLiteral("AT"), QStringLiteral("联变"),
+    Element at = symbol(QStringLiteral("AT"), QStringLiteral("联变"),
                               sym::SymbolKindAutoTransformer, 3100.0, 100.0);
-    CanvasElement b =
+    Element b =
         symbol(QStringLiteral("B"), QStringLiteral("1101"), sym::SymbolKindBreaker, 3100.0, 200.0);
-    CanvasElement bus110 = symbol(QStringLiteral("BUS110"), QStringLiteral("110kV母线"),
+    Element bus110 = symbol(QStringLiteral("BUS110"), QStringLiteral("110kV母线"),
                                   sym::SymbolKindBusbar, 3000.0, 300.0);
     bus110.equipId = 1;
     bus110.length = 480.0;
-    CanvasElement st = symbol(QStringLiteral("ST"), QStringLiteral("分裂变"),
+    Element st = symbol(QStringLiteral("ST"), QStringLiteral("分裂变"),
                               sym::SymbolKindSplitTransformer, 3100.0, 400.0);
-    CanvasElement bus10a = symbol(QStringLiteral("BUS10A"), QStringLiteral("10kV I 段"),
+    Element bus10a = symbol(QStringLiteral("BUS10A"), QStringLiteral("10kV I 段"),
                                   sym::SymbolKindBusbar, 2600.0, 600.0);
     bus10a.equipId = 4;
     bus10a.length = 480.0;
-    CanvasElement bus10b = symbol(QStringLiteral("BUS10B"), QStringLiteral("10kV II 段"),
+    Element bus10b = symbol(QStringLiteral("BUS10B"), QStringLiteral("10kV II 段"),
                                   sym::SymbolKindBusbar, 3400.0, 600.0);
     bus10b.equipId = 5;
     bus10b.length = 480.0;
-    CanvasElement fu =
+    Element fu =
         symbol(QStringLiteral("FU"), QStringLiteral("熔断器"), sym::SymbolKindFuse, 2700.0, 700.0);
-    CanvasElement ld =
+    Element ld =
         symbol(QStringLiteral("LD"), QStringLiteral("负荷"), sym::SymbolKindLoad, 2700.0, 800.0);
     d.elements() << bus220 << at << b << bus110 << st << bus10a << bus10b << fu << ld;
     d.wires() << wire(QStringLiteral("BUS220"), 9, QStringLiteral("AT"), 0)
@@ -315,8 +315,8 @@ void checkStationTransformers() {
 }
 
 void checkManual() {
-    CanvasSceneData d = station();
-    CanvasElement *b1 = find(d, "B1");
+    SceneData d = station();
+    Element *b1 = find(d, "B1");
     b1->voltageAuto = false;
     b1->voltageKv = 10.0;
     const VoltageReport report = inferVoltages(d, stationVoltages());
@@ -337,7 +337,7 @@ void checkManual() {
     expect(same(find(d, "B1")->voltageKv, 10.0), QStringLiteral("手工指定的不被识别结果改写"));
 
     // 只有手工、没有库里的：手工的值传给整段。
-    CanvasSceneData plain = station();
+    SceneData plain = station();
     find(plain, "BUS110")->voltageAuto = false;
     find(plain, "BUS110")->voltageKv = 220.0;
     find(plain, "BUS110")->equipId = 0;
@@ -349,7 +349,7 @@ void checkManual() {
            QStringLiteral("手工指定的母线电压沿接线传开"));
 
     // 手工指定与所关联设备在库里的电压不同。
-    CanvasSceneData own = station();
+    SceneData own = station();
     find(own, "BUS35")->voltageAuto = false;
     find(own, "BUS35")->voltageKv = 20.0;
     const VoltageReport ownReport = inferVoltages(own, stationVoltages());
@@ -362,7 +362,7 @@ void checkManual() {
 }
 
 void checkConflict() {
-    CanvasSceneData d = station();
+    SceneData d = station();
     find(d, "B3")->equipId = 4;
     EquipVoltageMap map = stationVoltages();
     map.insert(4, 10.0);
@@ -382,19 +382,19 @@ void checkConflict() {
 }
 
 void checkEditor() {
-    CanvasSceneData d;
+    SceneData d;
     d.ensureDefaultLayers();
-    CanvasElement bus =
+    Element bus =
         symbol(QStringLiteral("BUS"), QStringLiteral("母线"), sym::SymbolKindBusbar, 0.0, 0.0);
     bus.equipId = 1;
-    CanvasElement breaker =
+    Element breaker =
         symbol(QStringLiteral("CB"), QStringLiteral("101"), sym::SymbolKindBreaker, 300.0, 200.0);
     breaker.voltageKv = 35.0;
     d.elements() << bus << breaker;
     const EquipVoltageMap map = stationVoltages();
     SceneEditor editor(&d);
-    editor.setAfterEdit([map](CanvasSceneData &data) { return applyInferredVoltages(data, map); });
-    const bool added = editor.edit(QStringLiteral("连线"), [](CanvasSceneData &data) -> int {
+    editor.setAfterEdit([map](SceneData &data) { return applyInferredVoltages(data, map); });
+    const bool added = editor.edit(QStringLiteral("连线"), [](SceneData &data) -> int {
         data.wires() << wire(QStringLiteral("BUS"), 7, QStringLiteral("CB"), 0);
         return 1;
     });
@@ -413,11 +413,11 @@ void checkEditor() {
  * 第 19 版双网两个 64 位遥信号和一个空的型号字符串、第 20 版辅助遥测号和量程各 8 字节、
  * 第 21 版线条两端吸附的图元（空字符串）和端子号各 4 字节、第 23 版图片（空的，4 字节）），版本号
  * 改成 12。以后再加字段时这里跟着加。 */
-QByteArray asVersion12(const CanvasElement &element) {
-    CanvasSceneData empty;
+QByteArray asVersion12(const Element &element) {
+    SceneData empty;
     const int tail = empty.toQtContent().size() - 16;  // 魔数、版本、图层数、图元数之后的部分
     const int after13 = 1 + 4 + 4 + 4 * 3 + 8 + 8 + 4 + 8 + 8 + 4 * 4 + 4;
-    CanvasSceneData one;
+    SceneData one;
     one.elements() << element;
     QByteArray bytes = one.toQtContent();
     bytes.remove(bytes.size() - tail - after13 - 2, after13 + 2);
@@ -429,28 +429,28 @@ QByteArray asVersion12(const CanvasElement &element) {
 }
 
 void checkFormat() {
-    CanvasSceneData d;
-    CanvasElement t =
+    SceneData d;
+    Element t =
         symbol(QStringLiteral("T"), QStringLiteral("主变"), sym::SymbolKindTransformer2, 0.0, 0.0);
     t.voltageKv = 110.0;
     t.voltageAuto = false;
     t.lowVoltageKv = 35.0;
     t.lowVoltageAuto = true;
     d.elements() << t;
-    CanvasSceneData back;
+    SceneData back;
     QString error;
     expect(back.loadFromQtContent(d.toQtContent(), &error) && back.elements().size() == 1 &&
                !back.elements().first().voltageAuto && back.elements().first().lowVoltageAuto,
            QStringLiteral("第 13 版的自动、手工标志读回：") + error);
 
-    CanvasElement set = t;
+    Element set = t;
     set.lowVoltageKv = 0.0;
-    CanvasSceneData old;
+    SceneData old;
     expect(old.loadFromQtContent(asVersion12(set), &error) && old.elements().size() == 1 &&
                !old.elements().first().voltageAuto && old.elements().first().lowVoltageAuto &&
                same(old.elements().first().voltageKv, 110.0),
            QStringLiteral("第 12 版：设过电压的按手工，没设的按自动：") + error);
-    CanvasElement unset =
+    Element unset =
         symbol(QStringLiteral("CB"), QStringLiteral("101"), sym::SymbolKindBreaker, 0.0, 0.0);
     unset.voltageAuto = false;
     expect(old.loadFromQtContent(asVersion12(unset), &error) && old.elements().first().voltageAuto,
@@ -498,7 +498,7 @@ bool buildDatabase(const QString &driver, const QString &schema, const QString &
     return true;
 }
 
-const CanvasElement *element(PicturePage *page, const QString &id) {
+const Element *element(PicturePage *page, const QString &id) {
     return find(page->document()->sceneData(), id);
 }
 
@@ -541,8 +541,8 @@ void checkStudio(const QString &driver, const QString &schema) {
     // 再连到母线下侧分接。
     const QString busId =
         page.insertSymbol(sym::SymbolKindBusbar, QStringLiteral("110kV母线"), QPointF(0.0, 0.0));
-    const auto linkBus = [busId](CanvasSceneData &d) -> int {
-        CanvasElement *bus = find(d, busId);
+    const auto linkBus = [busId](SceneData &d) -> int {
+        Element *bus = find(d, busId);
         if (bus == nullptr) {
             return 0;
         }
@@ -559,7 +559,7 @@ void checkStudio(const QString &driver, const QString &schema) {
            QStringLiteral("图元库拖来的断路器先按选的 35kV"));
     const int before = page.undoStack()->count();
     expect(page.editor()->edit(QStringLiteral("连线"),
-                               [busId, breakerId](CanvasSceneData &d) -> int {
+                               [busId, breakerId](SceneData &d) -> int {
                                    d.wires() << wire(busId, 7, breakerId, 0);
                                    return 1;
                                }),

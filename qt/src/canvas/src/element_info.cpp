@@ -1,8 +1,8 @@
 #include "arp/canvas/element_info.h"
 
 #include "arp/canvas/analog_text.h"
-#include "arp/canvas/canvas_i18n.h"
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/i18n.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
@@ -44,7 +44,7 @@ QString signalName(const RuntimeCatalog &catalog, PointTableKind kind, qint64 id
 }
 
 /* 画面里给这个点记下的名称（主关联或隐藏关联），用作后备。 */
-QString boundName(const CanvasSceneData &scene, const CanvasElement &element, qint64 id) {
+QString boundName(const SceneData &scene, const Element &element, qint64 id) {
     const PointBinding *binding = scene.bindingForElement(element.id);
     if (binding != nullptr && binding->signalId == id) {
         return binding->signalName;
@@ -107,7 +107,7 @@ ElementSignalInfo analogLine(const QString &role, qint64 id, const QString &name
 }
 
 /* 设备所在的厂站、间隔：关联了设备时取设备的间隔，否则取第一个关联点的厂站、间隔。 */
-void placeOf(const RuntimeCatalog &catalog, const CanvasElement &element,
+void placeOf(const RuntimeCatalog &catalog, const Element &element,
              const ElementBinding &binding, ElementInfo *info) {
     qint64 bayId = 0;
     qint64 siteId = 0;
@@ -172,11 +172,11 @@ QString qualityText(const ElementSignalInfo &line) {
     return credibilityText(line.credibility);
 }
 
-ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &catalog,
+ElementInfo describeElement(const SceneData &scene, const RuntimeCatalog &catalog,
                             const SldRefresher *refresher, const QString &elementId) {
     ElementInfo info;
     info.elementId = elementId;
-    const CanvasElement *element = scene.findElement(elementId);
+    const Element *element = scene.findElement(elementId);
     if (element == nullptr) {
         return info;
     }

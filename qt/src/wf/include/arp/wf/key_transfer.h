@@ -5,7 +5,7 @@
 
 #include "arp/wf/ticket.h"
 #include "arp/wf/wf_host_protocol.h"
-#include "wf_types.h"
+#include "arp/operate/wf_types.h"
 
 #include <QByteArray>
 #include <QDateTime>

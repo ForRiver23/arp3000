@@ -2,8 +2,8 @@
 
 #include "arp/hisstore/registration_list.h"
 #include "arp/hisstore/store_units.h"
-#include "arp/report/report_cell.h"
-#include "arp/report/report_constants.h"
+#include "arp/report/cell.h"
+#include "arp/report/constants.h"
 #include "arp/ui/metrics.h"
 
 #include <QButtonGroup>
@@ -27,7 +27,7 @@ namespace report {
 namespace {
 
 const int kIndexRole = Qt::UserRole + 1;
-// 缺省小数位同报表数据面板（ReportSourcePanel）拖出的信号：2 位。
+// 缺省小数位同报表数据面板（SourcePanel）拖出的信号：2 位。
 const int kDefaultDecimals = 2;
 
 QTreeWidgetItem *groupItem(QTreeWidget *tree, QTreeWidgetItem *parent, const QString &name)

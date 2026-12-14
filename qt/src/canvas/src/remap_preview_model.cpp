@@ -15,7 +15,7 @@ const int kColumnCount = 6;
 
 RemapPreviewModel::RemapPreviewModel(QObject *parent) : QAbstractTableModel(parent) {}
 
-void RemapPreviewModel::setRows(const QList<SameModelRemapRow> &rows) {
+void RemapPreviewModel::setRows(const QList<ModelRemapRow> &rows) {
     beginResetModel();
     m_rows = rows;
     endResetModel();
@@ -33,7 +33,7 @@ QVariant RemapPreviewModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid()) {
         return QVariant();
     }
-    const SameModelRemapRow &row = m_rows.at(index.row());
+    const ModelRemapRow &row = m_rows.at(index.row());
     if (role == Qt::ForegroundRole && !row.ok) {
         // 对不上的点用状态色里的告警红（白底上的字色），同状态行。
         return QBrush(arp::ui::StatusColors::paperForeground(arp::ui::StatusTone::Alarm, true));

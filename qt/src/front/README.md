@@ -17,7 +17,7 @@
 | `iec104_front_driver.h` | IEC 104 主站驱动：传输打开即 STARTDT，APDU 逐个发出，总召唤。 |
 | `modbus_tcp_front_driver.h`、`modbus_rtu_front_driver.h` | Modbus 主站驱动，`sendRequest` 发请求，响应以 `messageReceived` 发出。 |
 | `port_config.h` | 端口配置结构：`PortConfig`（CFGCOMMPORT 一行、RTUNITINFO 双网列、点绑定、本机参数）。 |
-| `port_config_source.h` | 端口配置来源接口。`memory_port_config_source.h` 是内存实现，`ini_port_config_source.h` 读 `front.ini`。 |
+| `port_config_source.h` | 端口配置来源接口。`memory_port_source.h` 是内存实现，`ini_port_source.h` 读 `front.ini`。 |
 | `port_channel.h` | 端口通道基类：A/B 两侧 TCP 传输，驱动，YX 回写入库，日志，会话重建。 |
 | `iec104_port_channel.h` | IEC 104 端口：链路建立后总召唤；遥信、遥测入库，带时标的遥信变位同时进 SOE 队列。 |
 | `modbus_tcp_port_channel.h` | Modbus TCP 端口：按 POLLINGINTV 逐点轮询，遥信读离散输入，遥测读保持寄存器。应答处理见「Modbus 应答超时与重发」。 |

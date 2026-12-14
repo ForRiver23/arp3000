@@ -1,6 +1,6 @@
 #include "arp/canvas/control_action.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 
 #include <QCoreApplication>
 
@@ -57,7 +57,7 @@ QString controlLinkTitle(ControlLink link) {
     return QString();
 }
 
-ControlLink controlLinkOf(const CanvasElement &element) {
+ControlLink controlLinkOf(const Element &element) {
     if (shapeKindOf(element) != QLatin1String("button")) {
         return ControlLink::None;
     }
@@ -73,7 +73,7 @@ ControlLink controlLinkOf(const CanvasElement &element) {
     return element.style.targetPicId > 0 ? ControlLink::Picture : ControlLink::None;
 }
 
-SystemFunction systemFunctionOf(const CanvasElement &element) {
+SystemFunction systemFunctionOf(const Element &element) {
     const int value = element.style.systemFunction;
     if (value < 0 || value > static_cast<int>(SystemFunction::StationClearFlash)) {
         return SystemFunction::SystemTime;

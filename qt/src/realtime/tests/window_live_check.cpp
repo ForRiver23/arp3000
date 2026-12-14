@@ -18,7 +18,7 @@
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/realtime/point_check_model.h"
-#include "arp/realtime/realtime_page.h"
+#include "arp/realtime/page.h"
 
 #include <QAbstractItemModel>
 #include <QApplication>
@@ -183,7 +183,7 @@ bool attach(arp::realtime::RtdbLiveDataSource *live, const QString &instance)
     return true;
 }
 
-int columnOf(arp::RealtimePage *page, int tab, const char *name)
+int columnOf(arp::realtime::Page *page, int tab, const char *name)
 {
     for (int column = 0; column < page->columnCount(tab); ++column) {
         if (page->columnName(tab, column) == QLatin1String(name)) {
@@ -193,19 +193,19 @@ int columnOf(arp::RealtimePage *page, int tab, const char *name)
     return -1;
 }
 
-QString cell(arp::RealtimePage *page, int tab, int row, const char *name)
+QString cell(arp::realtime::Page *page, int tab, int row, const char *name)
 {
     const QAbstractItemModel *model = page->tableView(tab)->model();
     return model->data(model->index(row, columnOf(page, tab, name)), Qt::DisplayRole).toString();
 }
 
-QVariant raw(arp::RealtimePage *page, int tab, int row, const char *name)
+QVariant raw(arp::realtime::Page *page, int tab, int row, const char *name)
 {
     const QAbstractItemModel *model = page->tableView(tab)->model();
     return model->data(model->index(row, columnOf(page, tab, name)), Qt::UserRole);
 }
 
-int rowWithId(arp::RealtimePage *page, int tab, const char *idName, qint64 id)
+int rowWithId(arp::realtime::Page *page, int tab, const char *idName, qint64 id)
 {
     for (int row = 0; row < page->visibleRowCount(tab); ++row) {
         if (raw(page, tab, row, idName).toLongLong() == id) {
@@ -230,7 +230,7 @@ void writeAnalog(qint64 id, double value, qint64 status, qint64 breakLimit, qint
 }
 
 // 目录：五张点表来自配置库，名称、量纲、间隔取配置库里的；越限记录最新的在前。
-void checkCatalog(arp::RealtimePage *page, const QString &before)
+void checkCatalog(arp::realtime::Page *page, const QString &before)
 {
     expect(before == QStringLiteral("数据来源：示例数据"), QStringLiteral("装库前应是示例数据：") + before);
     expect(page->sourceRowCount(kAnalogTab) == 3 && page->sourceRowCount(kDigitalTab) == 2
@@ -257,7 +257,7 @@ void checkCatalog(arp::RealtimePage *page, const QString &before)
 }
 
 // 断面写进去的值、品质、时标、越限、未确认，读一次就到窗口里。
-void checkLiveValues(arp::RealtimePage *page)
+void checkLiveValues(arp::realtime::Page *page)
 {
     const qint64 when = QDateTime(QDate(2026, 11, 14), QTime(9, 30, 15)).toMSecsSinceEpoch();
     writeAnalog(1, 220.5, 0, 1, when);
@@ -326,7 +326,7 @@ void checkLiveValues(arp::RealtimePage *page)
 }
 
 // 按「当前值」排序后，每秒的实时刷新不挪行（不跳行，右键置数不点错行）；切页签回来时按新值重排一次。
-void checkSortStable(arp::RealtimePage *page)
+void checkSortStable(arp::realtime::Page *page)
 {
     const qint64 when = QDateTime(QDate(2026, 11, 14), QTime(9, 31, 0)).toMSecsSinceEpoch();
     QTableView *view = page->tableView(kAnalogTab);
@@ -357,7 +357,7 @@ void checkSortStable(arp::RealtimePage *page)
 }
 
 // 人工置数：scada 执行时一次写断面并设人工状态，品质带置数位。窗口里的值和品质跟着变；取消后恢复。
-void checkManualFollows(arp::RealtimePage *page)
+void checkManualFollows(arp::realtime::Page *page)
 {
     arp::rtdb::AnalogValue manual = arp::rtdb::AnalogValue();
     manual.YCSIGNALID = 1;
@@ -384,29 +384,29 @@ void checkManualFollows(arp::RealtimePage *page)
 }
 
 // 对点：装置来自配置库，一个装置的遥测、遥信、遥脉、遥控点都在，值与断面一致。
-void checkPointCheck(arp::RealtimePage *page)
+void checkPointCheck(arp::realtime::Page *page)
 {
-    arp::PointCheckModel *check = page->pointCheck();
+    arp::realtime::PointCheckModel *check = page->pointCheck();
     expect(check->devices() == (QList<qint64>() << 1) && check->deviceTitle(1) == QStringLiteral("测试装置1"),
            QStringLiteral("对点的装置不是配置库里的"));
     check->setDevice(1);
     expect(check->rowCount() == 7
-               && check->data(check->index(6, arp::PointCheckModel::ColumnKind)).toString()
+               && check->data(check->index(6, arp::realtime::PointCheckModel::ColumnKind)).toString()
                       == QStringLiteral("遥控")
-               && check->data(check->index(6, arp::PointCheckModel::ColumnName)).toString()
+               && check->data(check->index(6, arp::realtime::PointCheckModel::ColumnName)).toString()
                       == QStringLiteral("测试遥控1"),
            QStringLiteral("测试装置1 应有 3 个遥测、2 个遥信、1 个遥脉、1 个遥控"));
     const int analog = rowWithId(page, kAnalogTab, "YCSIGNALID", 1);
-    const QString time = check->data(check->index(0, arp::PointCheckModel::ColumnTime)).toString();
-    expect(check->data(check->index(0, arp::PointCheckModel::ColumnValue)).toString()
+    const QString time = check->data(check->index(0, arp::realtime::PointCheckModel::ColumnTime)).toString();
+    expect(check->data(check->index(0, arp::realtime::PointCheckModel::ColumnValue)).toString()
                    == QStringLiteral("220.5 千伏")
                && !time.isEmpty() && time == cell(page, kAnalogTab, analog, "CURRENTTIMETAG"),
            QStringLiteral("对点的值或时标与断面不一致：")
-               + check->data(check->index(0, arp::PointCheckModel::ColumnValue)).toString());
+               + check->data(check->index(0, arp::realtime::PointCheckModel::ColumnValue)).toString());
 }
 
 // 新的越限记录按序号增量读到，放在最前；改了点名「重载」后读到新名字，断面值仍在。
-void checkIncrementAndReload(arp::RealtimePage *page, arp::db::Database &db)
+void checkIncrementAndReload(arp::realtime::Page *page, arp::db::Database &db)
 {
     exec(db, QStringLiteral("INSERT INTO HTBREAKLIMITLOG (LOCALID, REMOTEID, SIGTYPE, SIGNALID, "
                             "SIGNALNAME, BREAKLIMITTYPE, EVENTNAME, STARTTIME, LIMITVALUE, BREAKVALUE, "
@@ -449,8 +449,8 @@ int run(const QStringList &args)
     {
         QSettings settings(QDir(dir.path()).filePath(QStringLiteral("realtime.conf")),
                            QSettings::IniFormat);
-        arp::RealtimeWindow window(nullptr, &settings);
-        arp::RealtimePage *page = window.page();
+        arp::realtime::Window window(nullptr, &settings);
+        arp::realtime::Page *page = window.page();
         page->setPumpEnabled(false);
         const QString before = page->sourceText();
         QString error;

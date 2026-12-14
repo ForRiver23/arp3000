@@ -389,7 +389,7 @@ protected:
         arp::db::Database signDb;
         NodeInfoWriter nodeInfo;
         ModifyLogStore modifyStore;
-        dbmodify::DbModifyServer workerModifyServer;
+        dbmodify::ModifyServer workerModifyServer;
         EventSync events;
         SignSync signs;
 

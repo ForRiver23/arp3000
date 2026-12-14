@@ -4,7 +4,7 @@
 #include "arp/db/database.h"
 #include "arp/dbmaint/package_service.h"
 #include "arp/dbmaint/table_titles.h"
-#include "dbmaint_style.h"
+#include "style.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -22,19 +22,19 @@ namespace dbmaint {
 
 ExportPanel::ExportPanel(QWidget *parent)
     : QWidget(parent), m_database(nullptr), m_busy(false) {
-    QVBoxLayout *layout = DbMaintStyle::page(this);
-    layout->addWidget(DbMaintStyle::title(tr("配置库导出"), this));
-    layout->addWidget(DbMaintStyle::hint(
+    QVBoxLayout *layout = Style::page(this);
+    layout->addWidget(Style::title(tr("配置库导出"), this));
+    layout->addWidget(Style::hint(
         tr("数据包带上所选范围的全部内容（含画面、模板等文件内容），用来在系统之间搬配置；"
            "单表表格文件可以在表格软件里编辑后再导入。"),
         this));
-    m_state = DbMaintStyle::hint(QString(), this);
+    m_state = Style::hint(QString(), this);
     layout->addWidget(m_state);
 
     // 网格而不用 QFormLayout：Qt 5 的 QFormLayout 里藏起来的行还占着行距，换方式时会留下空当。
     QGridLayout *form = new QGridLayout();
-    DbMaintStyle::polish(form);
-    form->setHorizontalSpacing(DbMaintStyle::gap() * 3);
+    Style::polish(form);
+    form->setHorizontalSpacing(Style::gap() * 3);
     form->setColumnStretch(1, 1);
     const auto addRow = [form](QLabel *caption, QWidget *field, bool grow) {
         const int row = form->rowCount();
@@ -57,7 +57,7 @@ ExportPanel::ExportPanel(QWidget *parent)
     // 类别排成三列勾选框，一眼看全，不放进要滚动的列表。
     m_categoryBox = new QWidget(this);
     QGridLayout *grid = new QGridLayout(m_categoryBox);
-    DbMaintStyle::polish(grid);
+    Style::polish(grid);
     const int columns = 3;
     for (const TableCategory &category : tableCategories()) {
         if (category.history) {
@@ -77,17 +77,17 @@ ExportPanel::ExportPanel(QWidget *parent)
     m_common = new QCheckBox(tr("同时带上设备类型、规约、图元等公共内容"), this);
     m_siteBox = new QWidget(this);
     QVBoxLayout *siteRows = new QVBoxLayout(m_siteBox);
-    DbMaintStyle::polish(siteRows);
+    Style::polish(siteRows);
     siteRows->addWidget(m_site, 0, Qt::AlignLeft);
     siteRows->addWidget(m_common);
     m_siteCaption = new QLabel(tr("厂站"), this);
     addRow(m_siteCaption, m_siteBox, true);
     QWidget *fileBox = new QWidget(this);
     QHBoxLayout *fileRow = new QHBoxLayout(fileBox);
-    DbMaintStyle::polish(fileRow);
+    Style::polish(fileRow);
     m_path = new QLineEdit(this);
     m_path->setPlaceholderText(tr("导出到的文件"));
-    m_browse = DbMaintStyle::button(tr("浏览…"), false, this);
+    m_browse = Style::button(tr("浏览…"), false, this);
     fileRow->addWidget(m_path, 1);
     fileRow->addWidget(m_browse);
     addRow(new QLabel(tr("文件"), this), fileBox, true);
@@ -95,16 +95,16 @@ ExportPanel::ExportPanel(QWidget *parent)
     m_note->setPlaceholderText(tr("说明这份数据包的用途，不填写地址或口令"));
     m_noteCaption = new QLabel(tr("备注"), this);
     addRow(m_noteCaption, m_note, true);
-    layout->addWidget(DbMaintStyle::column(form, this));
+    layout->addWidget(Style::column(form, this));
 
     QHBoxLayout *buttons = new QHBoxLayout();
-    DbMaintStyle::polish(buttons);
-    m_export = DbMaintStyle::button(tr("导出"), true, this);
+    Style::polish(buttons);
+    m_export = Style::button(tr("导出"), true, this);
     m_export->setObjectName(QStringLiteral("export.run"));
     buttons->addWidget(m_export);
     buttons->addStretch(1);
     layout->addLayout(buttons);
-    m_result = DbMaintStyle::result(this);
+    m_result = Style::result(this);
     layout->addWidget(m_result);
     layout->addStretch(1);
 
@@ -157,7 +157,7 @@ void ExportPanel::loadSites() {
     QList<SiteEntry> sites;
     QString error;
     if (!arp::dbmaint::loadSites(m_database, &sites, &error)) {
-        DbMaintStyle::showResult(m_result, false, error);
+        Style::showResult(m_result, false, error);
         return;
     }
     for (const SiteEntry &site : sites) {
@@ -180,7 +180,7 @@ void ExportPanel::runExport() {
     }
     const QString path = m_path->text().trimmed();
     if (path.isEmpty()) {
-        DbMaintStyle::showResult(m_result, false, tr("先选择导出到的文件"));
+        Style::showResult(m_result, false, tr("先选择导出到的文件"));
         return;
     }
     const int mode = m_mode->currentData().toInt();
@@ -198,12 +198,12 @@ void ExportPanel::runExport() {
                 }
             }
             if (scope.tables.isEmpty()) {
-                DbMaintStyle::showResult(m_result, false, tr("至少勾选一个类别"));
+                Style::showResult(m_result, false, tr("至少勾选一个类别"));
                 return;
             }
         } else if (mode == ModeSite) {
             if (m_site->currentIndex() < 0) {
-                DbMaintStyle::showResult(m_result, false, tr("库里没有厂站"));
+                Style::showResult(m_result, false, tr("库里没有厂站"));
                 return;
             }
             scope.kind = PackageScopeKind::Site;
@@ -215,7 +215,7 @@ void ExportPanel::runExport() {
         ArchiveRunner runner(this, tr("正在导出"));
         ok = exportPackage(m_database, path, scope, m_note->text().trimmed(), &runner, &summary, &error);
     }
-    DbMaintStyle::showResult(m_result, ok,
+    Style::showResult(m_result, ok,
                              ok ? tr("已导出 %1 项内容、%2 行到 %3").arg(summary.tables).arg(summary.rows).arg(path)
                                 : tr("导出失败：%1").arg(error));
 }

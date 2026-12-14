@@ -146,22 +146,22 @@ bool RtdbControlWriter::write(const wf::ControlOrder &order, qint64 controlStep,
 
 ControlResultSource::~ControlResultSource() {}
 
-void MemoryControlResultSource::push(const ControlOutcome &outcome) { m_all.append(outcome); }
+void MemoryResultSource::push(const ControlOutcome &outcome) { m_all.append(outcome); }
 
-quint64 MemoryControlResultSource::mark() const { return quint64(m_all.size()); }
+quint64 MemoryResultSource::mark() const { return quint64(m_all.size()); }
 
-QList<ControlOutcome> MemoryControlResultSource::since(quint64 *mark, bool *lost) {
+QList<ControlOutcome> MemoryResultSource::since(quint64 *mark, bool *lost) {
     *lost = false;
     const int from = int(qMin<quint64>(*mark, quint64(m_all.size())));
     *mark = quint64(m_all.size());
     return m_all.mid(from);
 }
 
-quint64 RtdbControlResultSource::mark() const {
+quint64 RtdbResultSource::mark() const {
     return rtdb::RtdbMng::instance().cursorAtEnd(rtdb::kQueueControlResult).next;
 }
 
-QList<ControlOutcome> RtdbControlResultSource::since(quint64 *mark, bool *lost) {
+QList<ControlOutcome> RtdbResultSource::since(quint64 *mark, bool *lost) {
     const int kBatch = 64;
     QList<ControlOutcome> out;
     *lost = false;

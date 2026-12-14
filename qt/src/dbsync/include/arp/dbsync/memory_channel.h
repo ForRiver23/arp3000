@@ -7,7 +7,7 @@ namespace arp {
 namespace dbsync {
 
 // 无库时的版本通道。内容只在内存里，字段仍对应已有列。
-class MemoryVersionChannel : public IDbModifyVersionChannel {
+class MemoryVersionChannel : public VersionChannel {
 public:
     MemoryVersionChannel();
 

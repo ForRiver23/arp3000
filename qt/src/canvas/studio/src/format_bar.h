@@ -1,7 +1,7 @@
 #ifndef ARP_CANVAS_FORMAT_BAR_H
 #define ARP_CANVAS_FORMAT_BAR_H
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/ui/tool_bar.h"
 
 #include <QColor>
@@ -41,8 +41,8 @@ public:
     bool applyTextStyle(const QFont &font, const QColor &color);
 
 private:
-    typedef std::function<bool(CanvasElement &)> ElementChange;
-    typedef std::function<bool(CanvasWire &)> WireChange;
+    typedef std::function<bool(Element &)> ElementChange;
+    typedef std::function<bool(Wire &)> WireChange;
 
     /* 对选中的图元和连线做一次改动；没有选中、或什么也没改时不入撤销栈，返回 false。 */
     bool apply(const QString &text, const ElementChange &element, const WireChange &wire);

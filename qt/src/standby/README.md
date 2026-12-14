@@ -76,7 +76,7 @@ arp_standby --instance <实时库实例> --name <本机节点名> --db-config <i
 
 ## 改库同步
 
-在线改库日志（`arp_dbmodify` 的 `DbModifyServer`：CFGMODIFYINDEXLOG、CFGMODIFYLOG、RTMODIFYONLINE 按
+在线改库日志（`arp_dbmodify` 的 `ModifyServer`：CFGMODIFYINDEXLOG、CFGMODIFYLOG、RTMODIFYONLINE 按
 UPDATEDBVERSION 连续编号，DBMODIFYVERSION、TABLEMODIFYTIME 是当前值）在两个节点之间经同一条 netbus 追平
 （`src/modify_sync.h`），追平后用 `arp_dbsync` 的版本通道核对。
 

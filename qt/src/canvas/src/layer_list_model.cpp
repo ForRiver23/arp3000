@@ -1,6 +1,6 @@
 #include "arp/canvas/layer_list_model.h"
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 
 #include <QUuid>
 
@@ -9,7 +9,7 @@ namespace canvas {
 
 LayerListModel::LayerListModel(QObject *parent) : QAbstractListModel(parent), document_(0) {}
 
-void LayerListModel::setDocument(CanvasDocument *document)
+void LayerListModel::setDocument(Document *document)
 {
     beginResetModel();
     document_ = document;
@@ -29,11 +29,11 @@ QVariant LayerListModel::data(const QModelIndex &index, int role) const
     if (!index.isValid() || document_ == 0) {
         return QVariant();
     }
-    const QList<CanvasLayer> &layers = document_->sceneData().layers();
+    const QList<Layer> &layers = document_->sceneData().layers();
     if (index.row() < 0 || index.row() >= layers.size()) {
         return QVariant();
     }
-    const CanvasLayer &layer = layers.at(index.row());
+    const Layer &layer = layers.at(index.row());
     switch (role) {
     case Qt::DisplayRole:
     case LayerNameRole:
@@ -57,11 +57,11 @@ bool LayerListModel::setData(const QModelIndex &index, const QVariant &value, in
     if (!index.isValid() || document_ == 0) {
         return false;
     }
-    QList<CanvasLayer> &layers = document_->sceneData().layers();
+    QList<Layer> &layers = document_->sceneData().layers();
     if (index.row() < 0 || index.row() >= layers.size()) {
         return false;
     }
-    CanvasLayer &layer = layers[index.row()];
+    Layer &layer = layers[index.row()];
     if (role == LayerVisibleRole) {
         layer.visible = value.toBool();
         emit dataChanged(index, index);
@@ -95,7 +95,7 @@ void LayerListModel::addLayer()
     if (document_ == 0) {
         return;
     }
-    CanvasLayer layer;
+    Layer layer;
     layer.id = QUuid::createUuid().toString();
     layer.name = tr("新建图层");
     layer.visible = true;
@@ -112,7 +112,7 @@ void LayerListModel::removeSelectedLayer(int row)
     if (document_ == 0) {
         return;
     }
-    QList<CanvasLayer> &layers = document_->sceneData().layers();
+    QList<Layer> &layers = document_->sceneData().layers();
     if (row < 0 || row >= layers.size() || layers.size() <= 1) {
         return;
     }

@@ -1,6 +1,6 @@
 #include "template_palette.h"
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/template_repository.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/studio/drag_mime.h"
@@ -96,7 +96,7 @@ QPixmap TemplatePalette::preview(const TemplateEntry &entry, const QSize &size,
     QPixmap pixmap(size * ratio);
     pixmap.setDevicePixelRatio(ratio);
     pixmap.fill(Qt::black);
-    CanvasDocument document;
+    Document document;
     QString error;
     if (entry.content.isEmpty() || !document.sceneData().loadFromQtContent(entry.content, &error)) {
         return pixmap;

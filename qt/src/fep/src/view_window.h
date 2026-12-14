@@ -18,7 +18,9 @@ class QTimer;
 
 namespace arp {
 
-class RealtimePage;
+namespace realtime {
+class Page;
+}
 
 namespace proto_page {
 class ProtoMonitorPage;
@@ -26,12 +28,12 @@ class ProtoMonitorPage;
 
 namespace fep {
 
-// 将 .arpfep 配置包中的点表目录转换为 RealtimePage 无数据库目录结构。
+// 将 .arpfep 配置包中的点表目录转换为 realtime::Page 无数据库目录结构。
 realtime::PointCatalogData catalogDataFromBundle(const front::FepBundle& bundle);
 
 // 分离前置机本地轻量监视窗口（arp_fep_view）：
 //   - 完全无数据库、无 SQLite，仅凭本机 .arpfep 配置包 + 本机实时库 + 本机报文监视通道 + 控制审计 JSONL 运行；
-//   - 包含三个页签：实时数据（RealtimePage）、报文监视（ProtoMonitorPage）、前置状态与审计；
+//   - 包含三个页签：实时数据（realtime::Page）、报文监视（ProtoMonitorPage）、前置状态与审计；
 //   - 监听本机实时库 configStamp().generation，中心显式下发或回滚配置包后自动无重启热重载目录。
 class ViewWindow : public QMainWindow {
     Q_OBJECT
@@ -51,7 +53,7 @@ public:
     // 手动注入或覆盖中心双网桥接快照（自检使用；联机时由 LinkStatusWatcher 异步自动刷新）。
     void setLinkStatusSnapshot(const LinkStatusSnapshot& snapshot);
 
-    RealtimePage* realtimePage() const;
+    realtime::Page* realtimePage() const;
     proto_page::ProtoMonitorPage* protoPage() const;
     QTabWidget* tabs() const;
     QTableWidget* auditTable() const;
@@ -90,7 +92,7 @@ private:
     realtime::LiveDataSource* m_activeLive;
 
     QTabWidget* m_tabs;
-    RealtimePage* m_realtimePage;
+    realtime::Page* m_realtimePage;
     proto_page::ProtoMonitorPage* m_protoPage;
 
     QLabel* m_nodeLabel;

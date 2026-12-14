@@ -1,8 +1,8 @@
 // arp_agvc_engine_check：纯内存 AGVC 控制引擎自检（AGC 分配、AVC 两层无功、P/Q 功率圆、
 // 一次调频双模、四级安全闭锁、品质/挂牌/人工保持拦截、虚装置命令裁决与主备 CRC 联锁）。
 
-#include "arp/agvc/agvc_engine.h"
-#include "arp/agvc/agvc_package.h"
+#include "arp/agvc/engine.h"
+#include "arp/agvc/package.h"
 #include "arp/agvc/plant_simulator.h"
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
@@ -159,7 +159,7 @@ arp::agvc::ObjectPackage makeBasePackage()
 
     pkg.units.append(u1);
     pkg.units.append(u2);
-    pkg.crc32 = AgvcPackageCodec::computePackageCrc32(pkg, &pkg.sha256);
+    pkg.crc32 = PackageCodec::computePackageCrc32(pkg, &pkg.sha256);
     return pkg;
 }
 
@@ -233,7 +233,7 @@ void testAgcAllocations()
         ObjectPackage pkg = makeBasePackage();
         pkg.agc.allocPolicy = AgcAllocPolicy::EqualMargin;
         pkg.agc.scheduleTargetMw = 15.0;
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 6.0, 4.0, 0.0, 0.0, 1000);
         const TickOutput out = eng.step(in);
         bool f1 = false, f2 = false;
@@ -250,7 +250,7 @@ void testAgcAllocations()
         ObjectPackage pkg = makeBasePackage();
         pkg.agc.allocPolicy = AgcAllocPolicy::Proportional;
         pkg.agc.scheduleTargetMw = 25.0;
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 9.0, 10.0, 0.0, 0.0, 1000);
         const TickOutput out = eng.step(in);
         bool f1 = false, f2 = false;
@@ -266,7 +266,7 @@ void testAgcAllocations()
         ObjectPackage pkg = makeBasePackage();
         pkg.agc.allocPolicy = AgcAllocPolicy::Priority;
         pkg.agc.scheduleTargetMw = 16.0;
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         const TickOutput out = eng.step(in);
         bool f1 = false, f2 = false;
@@ -313,7 +313,7 @@ void testAvcTwoLayerAndPqCircle()
         svg.qDeadband = 0.02;
         pkg.units.append(svg);
 
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.units[2].qMeas.present = true;
         in.units[2].qMeas.value = 0.0;
@@ -330,7 +330,7 @@ void testAvcTwoLayerAndPqCircle()
 
         // SVG 已出力 9.0 Mvar（>7.0 保留区），目标维持 9.0 Mvar -> 触发向逆变器平滑置换
         pkg.avc.targetReactiveMvar = 9.0;
-        AgvcEngine eng2(pkg);
+        Engine eng2(pkg);
         TickInput in2 = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 2000);
         in2.gridQ.value = 9.0;
         in2.units[2].qMeas.present = true;
@@ -364,7 +364,7 @@ void testAvcTwoLayerAndPqCircle()
         pkg.avc.kp = 0.6;
         pkg.avc.pqPolicy = PqConflictPolicy::ActivePriority;
 
-        AgvcEngine engActive(pkg);
+        Engine engActive(pkg);
         TickInput in = makeHealthyInput(pkg, 9.5, 0.0, 0.0, 0.0, 1000);
         in.gridP.value = 9.5;
         in.gridV.value = 32.5;  // 严重低电压，需要大无功支撑
@@ -376,7 +376,7 @@ void testAvcTwoLayerAndPqCircle()
               "PQ ActivePriority preserves active power and caps reactive inside S_N circle");
 
         pkg.avc.pqPolicy = PqConflictPolicy::VoltageEmergencyYield;
-        AgvcEngine engYield(pkg);
+        Engine engYield(pkg);
         const TickOutput outY = engYield.step(in);
         const double pY = outY.trials.at(0).targetP;
         const double qY = outY.trials.at(0).targetQ;
@@ -394,7 +394,7 @@ void testPfrDualMode()
         ObjectPackage pkg = makeBasePackage();
         pkg.pfr.mode = PfrMode::External;
         pkg.agc.scheduleTargetMw = 10.0;  // 想要降出力（当前 16 MW）
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 8.0, 8.0, 0.0, 0.0, 1000);
         in.gridFreq.value = 49.85;
         in.externalPfrActive.value = 1;
@@ -415,7 +415,7 @@ void testPfrDualMode()
         pkg.units[0].kind = UnitKind::Pcs;
         pkg.units[0].fastEthernetPcs = true;
         pkg.agc.scheduleTargetMw = 10.0;
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 50);
         in.gridFreq.value = 49.80;  // df = -0.20 Hz -> 应增发有功
         const TickOutput out = eng.step(in);
@@ -441,7 +441,7 @@ void testSafetyLocksAndVirtualCommands()
 
     // 1. 四级安全闭锁逐项核验
     {
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.effectiveRole = arp::rtdb::NodeRoleStandby;
         const TickOutput out = eng.step(in);
@@ -450,7 +450,7 @@ void testSafetyLocksAndVirtualCommands()
               "Standby role locks output and suppresses virtual writes");
     }
     {
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.frontDataBeatUtcMs = in.nowUtcMs - 5000;
         const TickOutput out = eng.step(in);
@@ -458,7 +458,7 @@ void testSafetyLocksAndVirtualCommands()
               "Stale front heartbeat triggers LockDataStale and zero setpoints");
     }
     {
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.gridBreaker.value = 0;
         const TickOutput out = eng.step(in);
@@ -466,7 +466,7 @@ void testSafetyLocksAndVirtualCommands()
               "Open grid breaker triggers LockBreakerOpen and zero setpoints");
     }
     {
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.emergencyStop.value = 1;
         const TickOutput out = eng.step(in);
@@ -476,7 +476,7 @@ void testSafetyLocksAndVirtualCommands()
     {
         ObjectPackage dbgPkg = pkg;
         dbgPkg.debugMode = true;
-        AgvcEngine eng(dbgPkg);
+        Engine eng(dbgPkg);
         TickInput in = makeHealthyInput(dbgPkg, 5.0, 5.0, 0.0, 0.0, 1000);
         const TickOutput out = eng.step(in);
         check((out.lockMask & LockDebugMode) != 0u && out.setpoints.isEmpty() &&
@@ -484,7 +484,7 @@ void testSafetyLocksAndVirtualCommands()
               "AGVCISDEBUG=1 produces trial targets with strictly zero physical setpoints");
     }
     {
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.gridP.status = arp::scada::quality::Invalid;
         const TickOutput out = eng.step(in);
@@ -492,7 +492,7 @@ void testSafetyLocksAndVirtualCommands()
               "Invalid quality on gridP triggers LockGridMeasureBad");
     }
     {
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.gridP.manualState = arp::rtdb::ManualStateSet;
         const TickOutput out = eng.step(in);
@@ -500,7 +500,7 @@ void testSafetyLocksAndVirtualCommands()
               "Manual substituted gridP triggers LockGridMeasureBad");
     }
     {
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.gridP.monoMs = in.nowMonoMs - 8000;  // 超过 sampleMaxAgeMs=5000
         const TickOutput out = eng.step(in);
@@ -509,7 +509,7 @@ void testSafetyLocksAndVirtualCommands()
     }
     {
         // 单机挂牌闭锁 + 人工保持剔除：u1 挂牌后 0 发令，u2 兜底吸收增量
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
         in.units[0].signBlocked = true;
         const TickOutput out = eng.step(in);
@@ -522,7 +522,7 @@ void testSafetyLocksAndVirtualCommands()
 
     // 2. 虚装置命令裁决（ACTCON+ / ACTCON-）
     {
-        AgvcEngine eng(pkg);
+        Engine eng(pkg);
         arp::rtdb::CommandValue cmd = arp::rtdb::CommandValue::empty();
         cmd.CTRLSIGNALID = 8001;
         cmd.targetKind = arp::rtdb::SetpointTargetArpSet;
@@ -577,7 +577,7 @@ void testStandbyTrackingAndCrcInterlock()
 
     // 1. CRC 一致时备机跟踪并平滑升主
     {
-        AgvcEngine standby(pkg);
+        Engine standby(pkg);
         TickInput in = makeHealthyInput(pkg, 10.0, 10.0, 0.0, 0.0, 1000);
         in.effectiveRole = arp::rtdb::NodeRoleStandby;
         in.hasPeerMirror = true;
@@ -600,7 +600,7 @@ void testStandbyTrackingAndCrcInterlock()
 
     // 2. CRC 不一致时升主强制退开环并落 HTVQCLOG
     {
-        AgvcEngine standby(pkg);
+        Engine standby(pkg);
         TickInput in = makeHealthyInput(pkg, 10.0, 10.0, 0.0, 0.0, 1000);
         in.effectiveRole = arp::rtdb::NodeRoleStandby;
         in.hasPeerMirror = true;

@@ -18,7 +18,7 @@ namespace symbols {
 // 绘制环境。缺省是浅色底（draw 的白纸）；运行画面（主接线图）是黑底，传 onDark。
 // 颜色规则见 docs/ui/sld-style.md。
 // 变压器绕组的接线方式（用户 2026-11-17「缺失接线方式选择导致无法显示 Y 还是三角接线」）。
-// 按整数存在画面内容里（CanvasElement::windingHigh 等，格式版本 18）。
+// 按整数存在画面内容里（Element::windingHigh 等，格式版本 18）。
 enum WindingConnection { WindingNone = 0, WindingY = 1, WindingYn = 2, WindingDelta = 3 };
 
 // 双网元件一路网络的状态：正常绿、中断红、数据无效白，没关联的画暗色（用户 2026-11-17）。

@@ -8,6 +8,7 @@
 #include <QAbstractTableModel>
 
 namespace arp {
+namespace realtime {
 
 class ARP_REALTIME_EXPORT BindingModel : public QAbstractTableModel {
     Q_OBJECT
@@ -34,6 +35,7 @@ private:
     QVector<SignalBinding> rows_;
 };
 
+} // namespace realtime
 } // namespace arp
 
 #endif

@@ -75,10 +75,10 @@ const int kSlotCount = 3;
 const double kAutoVoltage = -1.0;
 
 /* 电压等级的来源，写在下拉框下面那一行。 */
-QString voltageSourceText(const VoltageSide &side, const CanvasSceneData &data) {
+QString voltageSourceText(const VoltageSide &side, const SceneData &data) {
     QString from;
     for (int i = 0; i < data.elements().size(); ++i) {
-        const CanvasElement &element = data.elements().at(i);
+        const Element &element = data.elements().at(i);
         if (element.id == side.fromElementId) {
             from = element.label.isEmpty() ? element.id : element.label;
         }
@@ -178,7 +178,7 @@ QComboBox *alignCombo(int align, QWidget *parent) {
     return combo;
 }
 
-bool usesPoints(const CanvasElement &element) {
+bool usesPoints(const Element &element) {
     const QString shape = shapeKindOf(element);
     return shape == QLatin1String("line") || shape == QLatin1String("polyline") ||
            shape == QLatin1String("polygon");
@@ -186,7 +186,7 @@ bool usesPoints(const CanvasElement &element) {
 
 /* 「长」「宽」改了：母线改长度（宽不等于设计高度时另记高度），带顶点的图形按比例缩放顶点，其余改宽高。
  * 位置不动，(x, y) 仍是左上角。 */
-void resizeElement(CanvasElement *e, const QSizeF &base, const QSizeF &from, const QSizeF &to) {
+void resizeElement(Element *e, const QSizeF &base, const QSizeF &from, const QSizeF &to) {
     if (!shapeKindOf(*e).isEmpty()) {
         if (usesPoints(*e) && !e->points.isEmpty()) {
             for (int i = 0; i < e->points.size(); ++i) {
@@ -210,14 +210,14 @@ void resizeElement(CanvasElement *e, const QSizeF &base, const QSizeF &from, con
     e->height = to.height();
 }
 
-bool sameContent(const CanvasElement &a, const PointBinding *ab, const CanvasElement &b,
+bool sameContent(const Element &a, const PointBinding *ab, const Element &b,
                  const PointBinding *bb) {
-    CanvasSceneData left;
+    SceneData left;
     left.elements().append(a);
     if (ab != nullptr) {
         left.bindings().append(*ab);
     }
-    CanvasSceneData right;
+    SceneData right;
     right.elements().append(b);
     if (bb != nullptr) {
         right.bindings().append(*bb);
@@ -314,9 +314,9 @@ ChartConfigPanel *ElementDialog::chartPanel() const { return m_chart; }
 TableConfigPanel *ElementDialog::tablePanel() const { return m_table; }
 
 void ElementDialog::load() {
-    CanvasSceneData &data = m_scene->document()->sceneData();
-    const CanvasElement *element = data.findElement(m_id);
-    m_element = element != nullptr ? *element : CanvasElement();
+    SceneData &data = m_scene->document()->sceneData();
+    const Element *element = data.findElement(m_id);
+    m_element = element != nullptr ? *element : Element();
     const PointBinding *binding = data.bindingForElement(m_id);
     m_hasBinding = binding != nullptr && binding->signalId > 0;
     m_binding = m_hasBinding ? *binding : PointBinding();
@@ -1597,10 +1597,10 @@ void ElementDialog::refreshVoltage() {
     if (m_voltage == nullptr || m_loading) {
         return;
     }
-    const CanvasSceneData &data = m_scene->document()->sceneData();
+    const SceneData &data = m_scene->document()->sceneData();
     const EquipVoltageMap equipKv = m_catalog->equipVoltages();
-    CanvasSceneData asAuto = data;
-    CanvasElement *self = asAuto.findElement(m_id);
+    SceneData asAuto = data;
+    Element *self = asAuto.findElement(m_id);
     if (self == nullptr) {
         return;
     }
@@ -1748,11 +1748,11 @@ bool ElementDialog::apply() {
         return false;
     }
     collect();
-    CanvasElement after = m_element;
+    Element after = m_element;
     if (m_width != nullptr) {
         QSizeF size(m_width->value(), m_height->value());
         // 信号表格改了行数、没改高度时，按原来的行高跟着加高或减矮（用户 2026-11-23），字不缩放。
-        const CanvasElement *before = m_scene->document()->sceneData().findElement(m_id);
+        const Element *before = m_scene->document()->sceneData().findElement(m_id);
         if (m_table != nullptr && before != nullptr &&
             std::fabs(size.height() - m_size.height()) <= 0.005) {
             const int oldRows = tableStyleOf(*before).rowCount;
@@ -1789,12 +1789,12 @@ bool ElementDialog::apply() {
     const QString name = after.label.isEmpty() ? m_profile.title : after.label;
     const bool changed = m_editor->edit(
         trDialog("修改「%1」的属性").arg(name),
-        [id, after, binding, hasBinding, catalog](CanvasSceneData &d) -> int {
-            CanvasElement *element = d.findElement(id);
+        [id, after, binding, hasBinding, catalog](SceneData &d) -> int {
+            Element *element = d.findElement(id);
             if (element == nullptr) {
                 return 0;
             }
-            const CanvasElement before = *element;
+            const Element before = *element;
             const PointBinding *old = d.bindingForElement(id);
             const bool hadBinding = old != nullptr;
             const PointBinding oldBinding = hadBinding ? *old : PointBinding();

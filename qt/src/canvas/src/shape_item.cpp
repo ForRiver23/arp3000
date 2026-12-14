@@ -44,7 +44,7 @@ bool shapeUsesPoints(const QString &shape) {
 }
 
 /* 折线类图形的顶点：没存顶点时按缺省尺寸给一组。 */
-QVector<QPointF> shapePoints(const CanvasElement &element, const QString &shape) {
+QVector<QPointF> shapePoints(const Element &element, const QString &shape) {
     if (!element.points.isEmpty()) {
         return element.points;
     }
@@ -62,7 +62,7 @@ QVector<QPointF> shapePoints(const CanvasElement &element, const QString &shape)
     return points;
 }
 
-QSizeF shapeSize(const CanvasElement &element, const QString &shape) {
+QSizeF shapeSize(const Element &element, const QString &shape) {
     if (shapeUsesPoints(shape)) {
         QRectF box;
         const QVector<QPointF> points = shapePoints(element, shape);
@@ -86,7 +86,7 @@ QColor selectionColor(const QGraphicsItem *item) {
 
 }  // namespace
 
-ShapeItem::ShapeItem(const CanvasElement &element)
+ShapeItem::ShapeItem(const Element &element)
     : m_element(element),
       m_shape(shapeKindOf(element)),
       m_display(),
@@ -117,7 +117,7 @@ QRectF ShapeItem::boundingRect() const {
     return r;
 }
 
-void ShapeItem::setElement(const CanvasElement &element) {
+void ShapeItem::setElement(const Element &element) {
     prepareGeometryChange();
     m_element = element;
     // 图片换了（或从文件名换成导入的图）下次画时重新解。

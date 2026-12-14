@@ -3,7 +3,7 @@
 #include "element_card.h"
 
 #include "arp/canvas/control_action.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/shape_item.h"
@@ -300,10 +300,10 @@ void SldView::updateSimulationCountdown() {
 
 void SldView::loadSampleStation()
 {
-    arp::canvas::MockCanvasData::fillSampleDocument(&m_document);
+    arp::canvas::MockData::fillSampleDocument(&m_document);
     m_scene->setDocument(&m_document);
     const QMap<QString, arp::symbols::SymbolState> states =
-        arp::canvas::MockCanvasData::sampleElementStates(m_document.sceneData());
+        arp::canvas::MockData::sampleElementStates(m_document.sceneData());
     for (QMap<QString, arp::symbols::SymbolState>::const_iterator it = states.constBegin();
          it != states.constEnd(); ++it) {
         m_scene->setElementState(it.key(), it.value());
@@ -311,7 +311,7 @@ void SldView::loadSampleStation()
     applySignBadges();
 }
 
-void SldView::showDocument(const arp::canvas::CanvasDocument &document)
+void SldView::showDocument(const arp::canvas::Document &document)
 {
     m_document = document;
     m_scene->setDocument(&m_document);
@@ -324,7 +324,7 @@ void SldView::showDocument(const arp::canvas::CanvasDocument &document)
 
 void SldView::showEmpty(const QString &message)
 {
-    m_document = arp::canvas::CanvasDocument();
+    m_document = arp::canvas::Document();
     m_scene->setDocument(&m_document);
     m_view->hide();
     m_emptyNotice->setText(message);
@@ -366,9 +366,9 @@ void SldView::resetForNewPicture()
 
 void SldView::onElementSelected(const QString &elementId)
 {
-    const QList<arp::canvas::CanvasElement> &elements = m_document.sceneData().elements();
+    const QList<arp::canvas::Element> &elements = m_document.sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const arp::canvas::CanvasElement &element = elements.at(i);
+        const arp::canvas::Element &element = elements.at(i);
         if (element.id != elementId) {
             continue;
         }
@@ -395,7 +395,7 @@ int SldView::itemCount() const
     return m_scene != nullptr ? m_scene->items().size() : 0;
 }
 
-const arp::canvas::CanvasDocument &SldView::document() const
+const arp::canvas::Document &SldView::document() const
 {
     return m_document;
 }
@@ -447,7 +447,7 @@ QString SldView::locatePoint(bool digital, qint64 pointId) {
     // 没接刷新器（自检、刚换画面）时按画面的绑定找。
     const arp::canvas::PointTableKind kind =
         digital ? arp::canvas::PointTableKind::RtDigital : arp::canvas::PointTableKind::RtAnalog;
-    const QList<arp::canvas::CanvasElement> &all = m_document.sceneData().elements();
+    const QList<arp::canvas::Element> &all = m_document.sceneData().elements();
     for (int i = 0; elements.isEmpty() && i < all.size(); ++i) {
         const arp::canvas::PointBinding *binding =
             m_document.sceneData().bindingForElement(all.at(i).id);
@@ -459,7 +459,7 @@ QString SldView::locatePoint(bool digital, qint64 pointId) {
 }
 
 QString SldView::locateControl(qint64 ctrlId) {
-    const QList<arp::canvas::CanvasElement> &all = m_document.sceneData().elements();
+    const QList<arp::canvas::Element> &all = m_document.sceneData().elements();
     for (int i = 0; ctrlId > 0 && i < all.size(); ++i) {
         const arp::canvas::PointBinding *binding =
             m_document.sceneData().bindingForElement(all.at(i).id);
@@ -472,7 +472,7 @@ QString SldView::locateControl(qint64 ctrlId) {
 }
 
 QString SldView::locateEquip(qint64 EQUIPID) {
-    const QList<arp::canvas::CanvasElement> &all = m_document.sceneData().elements();
+    const QList<arp::canvas::Element> &all = m_document.sceneData().elements();
     for (int i = 0; EQUIPID > 0 && i < all.size(); ++i) {
         if (equipOfElement(all.at(i).id) == EQUIPID) {
             return frameElement(all.at(i).id);
@@ -916,7 +916,7 @@ void SldView::fitDiagram()
     // 按画面属性的比例显示（格式版本 15）：自适应时长与宽都铺满且不变形（居中留黑边，sld-style 第 1 节）、
     // 只按长铺满或只按宽铺满；自定义时按设的百分比。画面设了长宽就按长宽，没设按图元范围。
     m_zoomed = false;
-    const arp::canvas::CanvasPictureProps &props = m_document.sceneData().props();
+    const arp::canvas::PictureProps &props = m_document.sceneData().props();
     // 画面边界不算挂牌角标：角标按视图缩放比放缩，视口没展开时会很大（连库时整幅图被挤到左下角）。
     const QRectF bounds = props.width > 0.0 && props.height > 0.0
                               ? QRectF(0.0, 0.0, props.width, props.height)
@@ -1039,7 +1039,7 @@ void SldView::setEquipSigns(const QHash<qint64, QList<arp::canvas::ElementSignIn
 }
 
 void SldView::applySignBadges() {
-    const QList<arp::canvas::CanvasElement> &elements = m_document.sceneData().elements();
+    const QList<arp::canvas::Element> &elements = m_document.sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         const qint64 equip = equipOfElement(elements.at(i).id);
         m_scene->setElementSigns(elements.at(i).id,
@@ -1080,7 +1080,7 @@ QList<arp::canvas::SignBadge> SldView::signBadgesOf(const QString &elementId) co
 }
 
 qint64 SldView::equipOfElement(const QString &elementId) const {
-    const arp::canvas::CanvasElement *element = m_document.sceneData().findElement(elementId);
+    const arp::canvas::Element *element = m_document.sceneData().findElement(elementId);
     if (element == nullptr) {
         return 0;
     }
@@ -1092,7 +1092,7 @@ qint64 SldView::equipOfElement(const QString &elementId) const {
 }
 
 QPointF SldView::elementPos(const QString &elementId) const {
-    const arp::canvas::CanvasElement *element = m_document.sceneData().findElement(elementId);
+    const arp::canvas::Element *element = m_document.sceneData().findElement(elementId);
     return element != nullptr ? QPointF(element->x, element->y) : QPointF();
 }
 
@@ -1139,7 +1139,7 @@ void SldView::setSimulatedPosition(qint64 YXSIGNALID, bool closed) {
 }
 
 void SldView::applySimulatedPosition(qint64 YXSIGNALID, bool closed) {
-    const QList<arp::canvas::CanvasElement> &elements = m_document.sceneData().elements();
+    const QList<arp::canvas::Element> &elements = m_document.sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         const QString &id = elements.at(i).id;
         const arp::canvas::PointBinding *binding = m_document.sceneData().bindingForElement(id);

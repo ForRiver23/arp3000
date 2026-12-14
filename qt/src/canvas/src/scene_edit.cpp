@@ -14,9 +14,9 @@ namespace canvas {
 
 namespace {
 
-int findElementIndex(const CanvasSceneData &data, const QString &id)
+int findElementIndex(const SceneData &data, const QString &id)
 {
-    const QList<CanvasElement> &elements = data.elements();
+    const QList<Element> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).id == id) {
             return i;
@@ -25,9 +25,9 @@ int findElementIndex(const CanvasSceneData &data, const QString &id)
     return -1;
 }
 
-int findLayerIndex(const CanvasSceneData &data, const QString &layerId)
+int findLayerIndex(const SceneData &data, const QString &layerId)
 {
-    const QList<CanvasLayer> &layers = data.layers();
+    const QList<Layer> &layers = data.layers();
     for (int i = 0; i < layers.size(); ++i) {
         if (layers.at(i).id == layerId) {
             return i;
@@ -37,7 +37,7 @@ int findLayerIndex(const CanvasSceneData &data, const QString &layerId)
 }
 
 /* 按图元列表顺序取出 ids 中可编辑图元的下标。 */
-QList<int> editableIndexes(const CanvasSceneData &data, const QStringList &ids)
+QList<int> editableIndexes(const SceneData &data, const QStringList &ids)
 {
     // 选中几千个图元时逐个在 ids 里找是平方级的，先放进集合。
     QSet<QString> wanted;
@@ -46,17 +46,17 @@ QList<int> editableIndexes(const CanvasSceneData &data, const QStringList &ids)
         wanted.insert(ids.at(i));
     }
     QSet<QString> lockedLayers;
-    const QList<CanvasLayer> &layers = data.layers();
+    const QList<Layer> &layers = data.layers();
     for (int i = 0; i < layers.size(); ++i) {
         if (layers.at(i).locked) {
             lockedLayers.insert(layers.at(i).id);
         }
     }
     QList<int> result;
-    const QList<CanvasElement> &elements = data.elements();
+    const QList<Element> &elements = data.elements();
     result.reserve(qMin(ids.size(), elements.size()));
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         if (wanted.contains(element.id) && !element.locked &&
             !lockedLayers.contains(element.layerId)) {
             result.append(i);
@@ -89,7 +89,7 @@ QString nextIdWithPrefix(const QString &prefix, const QStringList &existing)
     return prefix + QString::number(highestIdWithPrefix(prefix, existing) + 1);
 }
 
-QStringList elementIdList(const CanvasSceneData &data)
+QStringList elementIdList(const SceneData &data)
 {
     QStringList ids;
     ids.reserve(data.elements().size());
@@ -99,7 +99,7 @@ QStringList elementIdList(const CanvasSceneData &data)
     return ids;
 }
 
-QStringList wireIdList(const CanvasSceneData &data)
+QStringList wireIdList(const SceneData &data)
 {
     QStringList ids;
     ids.reserve(data.wires().size());
@@ -109,7 +109,7 @@ QStringList wireIdList(const CanvasSceneData &data)
     return ids;
 }
 
-QStringList layerIdList(const CanvasSceneData &data)
+QStringList layerIdList(const SceneData &data)
 {
     QStringList ids;
     ids.reserve(data.layers().size());
@@ -119,7 +119,7 @@ QStringList layerIdList(const CanvasSceneData &data)
     return ids;
 }
 
-QStringList groupIdList(const CanvasSceneData &data)
+QStringList groupIdList(const SceneData &data)
 {
     QSet<QString> seen;
     QStringList ids;
@@ -133,12 +133,12 @@ QStringList groupIdList(const CanvasSceneData &data)
     return ids;
 }
 
-qreal axisPosition(const CanvasElement &element, bool horizontal)
+qreal axisPosition(const Element &element, bool horizontal)
 {
     return horizontal ? element.x : element.y;
 }
 
-void setAxisPosition(CanvasElement &element, bool horizontal, qreal value)
+void setAxisPosition(Element &element, bool horizontal, qreal value)
 {
     if (horizontal) {
         element.x = value;
@@ -147,14 +147,14 @@ void setAxisPosition(CanvasElement &element, bool horizontal, qreal value)
     }
 }
 
-qreal axisLength(const CanvasElement &element, bool horizontal)
+qreal axisLength(const Element &element, bool horizontal)
 {
     const QSizeF size = elementSize(element);
     return horizontal ? size.width() : size.height();
 }
 
 /* 不考虑旋转的原始宽高，等宽、等高时按它比较和设置。 */
-qreal rawWidth(const CanvasElement &element)
+qreal rawWidth(const Element &element)
 {
     if (element.width > 0.0) {
         return element.width;
@@ -165,19 +165,19 @@ qreal rawWidth(const CanvasElement &element)
     return kDefaultElementSize;
 }
 
-qreal rawHeight(const CanvasElement &element)
+qreal rawHeight(const Element &element)
 {
     return element.height > 0.0 ? element.height : kDefaultElementSize;
 }
 
-bool isBusElement(const CanvasElement &element)
+bool isBusElement(const Element &element)
 {
     return element.graId == arp::symbols::SymbolKindBusbar;
 }
 
 } // namespace
 
-QSizeF elementSize(const CanvasElement &element)
+QSizeF elementSize(const Element &element)
 {
     const qreal w = rawWidth(element);
     const qreal h = rawHeight(element);
@@ -195,7 +195,7 @@ QPointF snapToGrid(const QPointF &point, qreal step)
     return QPointF(std::floor(point.x() / step + 0.5) * step, std::floor(point.y() / step + 0.5) * step);
 }
 
-bool isEditable(const CanvasSceneData &data, const CanvasElement &element)
+bool isEditable(const SceneData &data, const Element &element)
 {
     if (element.locked) {
         return false;
@@ -207,13 +207,13 @@ bool isEditable(const CanvasSceneData &data, const CanvasElement &element)
     return !data.layers().at(layer).locked;
 }
 
-int moveElements(CanvasSceneData &data, const QStringList &ids, qreal dx, qreal dy)
+int moveElements(SceneData &data, const QStringList &ids, qreal dx, qreal dy)
 {
     if (dx == 0.0 && dy == 0.0) {
         return 0;
     }
     const QList<int> indexes = editableIndexes(data, ids);
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     for (int i = 0; i < indexes.size(); ++i) {
         elements[indexes.at(i)].x += dx;
         elements[indexes.at(i)].y += dy;
@@ -221,23 +221,23 @@ int moveElements(CanvasSceneData &data, const QStringList &ids, qreal dx, qreal 
     return indexes.size();
 }
 
-int rotateElements90(CanvasSceneData &data, const QStringList &ids)
+int rotateElements90(SceneData &data, const QStringList &ids)
 {
     const QList<int> indexes = editableIndexes(data, ids);
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     for (int i = 0; i < indexes.size(); ++i) {
-        CanvasElement &element = elements[indexes.at(i)];
+        Element &element = elements[indexes.at(i)];
         element.rotation = (element.rotation + 90) % 360;
     }
     return indexes.size();
 }
 
-int flipElements(CanvasSceneData &data, const QStringList &ids, bool horizontal)
+int flipElements(SceneData &data, const QStringList &ids, bool horizontal)
 {
     const QList<int> indexes = editableIndexes(data, ids);
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     for (int i = 0; i < indexes.size(); ++i) {
-        CanvasElement &element = elements[indexes.at(i)];
+        Element &element = elements[indexes.at(i)];
         if (horizontal) {
             element.flipX = !element.flipX;
         } else {
@@ -247,7 +247,7 @@ int flipElements(CanvasSceneData &data, const QStringList &ids, bool horizontal)
     return indexes.size();
 }
 
-bool scaleElement(CanvasSceneData &data, const QString &id, const QSizeF &size)
+bool scaleElement(SceneData &data, const QString &id, const QSizeF &size)
 {
     if (size.width() <= 0.0 || size.height() <= 0.0) {
         return false;
@@ -256,7 +256,7 @@ bool scaleElement(CanvasSceneData &data, const QString &id, const QSizeF &size)
     if (index < 0 || !isEditable(data, data.elements().at(index))) {
         return false;
     }
-    CanvasElement &element = data.elements()[index];
+    Element &element = data.elements()[index];
     if (element.width == size.width() && element.height == size.height()) {
         return false;
     }
@@ -265,7 +265,7 @@ bool scaleElement(CanvasSceneData &data, const QString &id, const QSizeF &size)
     return true;
 }
 
-bool stretchBusElement(CanvasSceneData &data, const QString &id, qreal length)
+bool stretchBusElement(SceneData &data, const QString &id, qreal length)
 {
     if (length <= 0.0) {
         return false;
@@ -274,7 +274,7 @@ bool stretchBusElement(CanvasSceneData &data, const QString &id, qreal length)
     if (index < 0 || !isEditable(data, data.elements().at(index))) {
         return false;
     }
-    CanvasElement &element = data.elements()[index];
+    Element &element = data.elements()[index];
     if (!isBusElement(element) || element.length == length) {
         return false;
     }
@@ -282,13 +282,13 @@ bool stretchBusElement(CanvasSceneData &data, const QString &id, qreal length)
     return true;
 }
 
-bool setElementStyle(CanvasSceneData &data, const QString &id, const ElementStyle &style)
+bool setElementStyle(SceneData &data, const QString &id, const ElementStyle &style)
 {
     const int index = findElementIndex(data, id);
     if (index < 0 || !isEditable(data, data.elements().at(index))) {
         return false;
     }
-    CanvasElement &element = data.elements()[index];
+    Element &element = data.elements()[index];
     const bool changed = element.label != style.label || element.voltageKv != style.voltageKv
                          || element.lowVoltageKv != style.lowVoltageKv || element.handcart != style.handcart;
     if (!changed) {
@@ -301,19 +301,19 @@ bool setElementStyle(CanvasSceneData &data, const QString &id, const ElementStyl
     return true;
 }
 
-int alignElements(CanvasSceneData &data, const QStringList &ids, AlignMode mode)
+int alignElements(SceneData &data, const QStringList &ids, AlignMode mode)
 {
     const QList<int> indexes = editableIndexes(data, ids);
     if (indexes.size() < 2) {
         return 0;
     }
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     qreal minLeft = 0.0;
     qreal maxRight = 0.0;
     qreal minTop = 0.0;
     qreal maxBottom = 0.0;
     for (int k = 0; k < indexes.size(); ++k) {
-        const CanvasElement &element = elements.at(indexes.at(k));
+        const Element &element = elements.at(indexes.at(k));
         const QSizeF size = elementSize(element);
         if (k == 0) {
             minLeft = element.x;
@@ -330,7 +330,7 @@ int alignElements(CanvasSceneData &data, const QStringList &ids, AlignMode mode)
 
     int changed = 0;
     for (int k = 0; k < indexes.size(); ++k) {
-        CanvasElement &element = elements[indexes.at(k)];
+        Element &element = elements[indexes.at(k)];
         const QSizeF size = elementSize(element);
         qreal nx = element.x;
         qreal ny = element.y;
@@ -363,13 +363,13 @@ int alignElements(CanvasSceneData &data, const QStringList &ids, AlignMode mode)
     return changed;
 }
 
-int distributeElements(CanvasSceneData &data, const QStringList &ids, bool horizontal)
+int distributeElements(SceneData &data, const QStringList &ids, bool horizontal)
 {
     QList<int> indexes = editableIndexes(data, ids);
     if (indexes.size() < 3) {
         return 0;
     }
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     // 按位置稳定排序，保证首尾是最靠边的两个。
     std::stable_sort(indexes.begin(), indexes.end(),
                      [&elements, horizontal](int a, int b) {
@@ -391,7 +391,7 @@ int distributeElements(CanvasSceneData &data, const QStringList &ids, bool horiz
     int changed = 0;
     qreal cursor = firstEnd;
     for (int k = 1; k < last; ++k) {
-        CanvasElement &element = elements[indexes.at(k)];
+        Element &element = elements[indexes.at(k)];
         const qreal position = cursor + gap;
         if (position != axisPosition(element, horizontal)) {
             setAxisPosition(element, horizontal, position);
@@ -402,21 +402,21 @@ int distributeElements(CanvasSceneData &data, const QStringList &ids, bool horiz
     return changed;
 }
 
-int equalSizeElements(CanvasSceneData &data, const QStringList &ids, bool width)
+int equalSizeElements(SceneData &data, const QStringList &ids, bool width)
 {
     const QList<int> indexes = editableIndexes(data, ids);
     if (indexes.size() < 2) {
         return 0;
     }
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     qreal target = 0.0;
     for (int k = 0; k < indexes.size(); ++k) {
-        const CanvasElement &element = elements.at(indexes.at(k));
+        const Element &element = elements.at(indexes.at(k));
         target = qMax(target, width ? rawWidth(element) : rawHeight(element));
     }
     int changed = 0;
     for (int k = 0; k < indexes.size(); ++k) {
-        CanvasElement &element = elements[indexes.at(k)];
+        Element &element = elements[indexes.at(k)];
         // 比较的是实际外形尺寸：缺省尺寸已经等于目标时不写入，不产生改动。
         if (width && isBusElement(element)) {
             if (rawWidth(element) != target) {
@@ -436,9 +436,9 @@ int equalSizeElements(CanvasSceneData &data, const QStringList &ids, bool width)
     return changed;
 }
 
-int restackElements(CanvasSceneData &data, const QStringList &ids, RestackMode mode)
+int restackElements(SceneData &data, const QStringList &ids, RestackMode mode)
 {
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     const int count = elements.size();
     QVector<bool> selected(count, false);
     const QList<int> chosenIndexes = editableIndexes(data, ids);
@@ -453,8 +453,8 @@ int restackElements(CanvasSceneData &data, const QStringList &ids, RestackMode m
     case RestackMode::ToFront:
     case RestackMode::ToBack: {
         // 稳定划分：未选中的与选中的各自保持相对顺序。
-        QList<CanvasElement> unselected;
-        QList<CanvasElement> chosen;
+        QList<Element> unselected;
+        QList<Element> chosen;
         for (int i = 0; i < count; ++i) {
             (selected[i] ? chosen : unselected).append(elements.at(i));
         }
@@ -489,16 +489,16 @@ int restackElements(CanvasSceneData &data, const QStringList &ids, RestackMode m
     return moved;
 }
 
-int groupElements(CanvasSceneData &data, const QStringList &ids, const QString &groupId)
+int groupElements(SceneData &data, const QStringList &ids, const QString &groupId)
 {
     if (groupId.isEmpty()) {
         return 0;
     }
     const QList<int> indexes = editableIndexes(data, ids);
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     int changed = 0;
     for (int k = 0; k < indexes.size(); ++k) {
-        CanvasElement &element = elements[indexes.at(k)];
+        Element &element = elements[indexes.at(k)];
         if (element.groupId != groupId) {
             element.groupId = groupId;
             ++changed;
@@ -507,7 +507,7 @@ int groupElements(CanvasSceneData &data, const QStringList &ids, const QString &
     return changed;
 }
 
-int ungroupElements(CanvasSceneData &data, const QStringList &ids)
+int ungroupElements(SceneData &data, const QStringList &ids)
 {
     QSet<QString> groups;
     const QList<int> chosen = editableIndexes(data, ids);
@@ -526,10 +526,10 @@ int ungroupElements(CanvasSceneData &data, const QStringList &ids)
             lockedLayers.insert(data.layers().at(i).id);
         }
     }
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     int changed = 0;
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         if (groups.contains(element.groupId) && !element.locked &&
             !lockedLayers.contains(element.layerId)) {
             elements[i].groupId.clear();
@@ -539,14 +539,14 @@ int ungroupElements(CanvasSceneData &data, const QStringList &ids)
     return changed;
 }
 
-int setElementsLocked(CanvasSceneData &data, const QStringList &ids, bool locked)
+int setElementsLocked(SceneData &data, const QStringList &ids, bool locked)
 {
     QSet<QString> wanted;
     wanted.reserve(ids.size());
     for (int i = 0; i < ids.size(); ++i) {
         wanted.insert(ids.at(i));
     }
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     int changed = 0;
     for (int i = 0; i < elements.size(); ++i) {
         if (wanted.contains(elements.at(i).id) && elements.at(i).locked != locked) {
@@ -557,14 +557,14 @@ int setElementsLocked(CanvasSceneData &data, const QStringList &ids, bool locked
     return changed;
 }
 
-int removeElements(CanvasSceneData &data, const QStringList &ids)
+int removeElements(SceneData &data, const QStringList &ids)
 {
     const QList<int> indexes = editableIndexes(data, ids);
     if (indexes.isEmpty()) {
         return 0;
     }
     // 批量删除上千图元时逐个 QList::removeAt 会反复搬移尾部元素（平方级），改为单趟线性过滤。
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     QVector<bool> drop(elements.size(), false);
     QSet<QString> removed;
     removed.reserve(indexes.size());
@@ -573,7 +573,7 @@ int removeElements(CanvasSceneData &data, const QStringList &ids)
         drop[idx] = true;
         removed.insert(elements.at(idx).id);
     }
-    QList<CanvasElement> keptElements;
+    QList<Element> keptElements;
     keptElements.reserve(elements.size() - indexes.size());
     for (int i = 0; i < elements.size(); ++i) {
         if (!drop.at(i)) {
@@ -582,11 +582,11 @@ int removeElements(CanvasSceneData &data, const QStringList &ids)
     }
     elements = keptElements;
 
-    QList<CanvasWire> &wires = data.wires();
-    QList<CanvasWire> keptWires;
+    QList<Wire> &wires = data.wires();
+    QList<Wire> keptWires;
     keptWires.reserve(wires.size());
     for (int i = 0; i < wires.size(); ++i) {
-        const CanvasWire &wire = wires.at(i);
+        const Wire &wire = wires.at(i);
         if (!removed.contains(wire.fromElementId) && !removed.contains(wire.toElementId)) {
             keptWires.append(wire);
         }
@@ -605,10 +605,10 @@ int removeElements(CanvasSceneData &data, const QStringList &ids)
     return removed.size();
 }
 
-QString insertElement(CanvasSceneData &data, const CanvasElement &element)
+QString insertElement(SceneData &data, const Element &element)
 {
     data.ensureDefaultLayers();
-    CanvasElement copy = element;
+    Element copy = element;
     if (copy.id.isEmpty()) {
         copy.id = freshElementId(data);
     }
@@ -622,13 +622,13 @@ QString insertElement(CanvasSceneData &data, const CanvasElement &element)
     return copy.id;
 }
 
-QString insertLayer(CanvasSceneData &data, const QString &name)
+QString insertLayer(SceneData &data, const QString &name)
 {
     if (name.trimmed().isEmpty()) {
         return QString();
     }
     data.ensureDefaultLayers();
-    CanvasLayer layer;
+    Layer layer;
     layer.id = nextIdWithPrefix(QStringLiteral("layer-"), layerIdList(data));
     layer.name = name;
     layer.visible = true;
@@ -642,7 +642,7 @@ QString insertLayer(CanvasSceneData &data, const QString &name)
     return layer.id;
 }
 
-bool renameLayerById(CanvasSceneData &data, const QString &layerId, const QString &name)
+bool renameLayerById(SceneData &data, const QString &layerId, const QString &name)
 {
     const int index = findLayerIndex(data, layerId);
     if (index < 0 || name.trimmed().isEmpty() || data.layers().at(index).name == name) {
@@ -652,20 +652,20 @@ bool renameLayerById(CanvasSceneData &data, const QString &layerId, const QStrin
     return true;
 }
 
-bool removeLayerById(CanvasSceneData &data, const QString &layerId)
+bool removeLayerById(SceneData &data, const QString &layerId)
 {
     const int index = findLayerIndex(data, layerId);
     if (index < 0 || data.layers().size() <= 1) {
         return false;
     }
     const QString target = data.layers().at(index == 0 ? 1 : 0).id;
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).layerId == layerId) {
             elements[i].layerId = target;
         }
     }
-    QList<CanvasWire> &wires = data.wires();
+    QList<Wire> &wires = data.wires();
     for (int i = 0; i < wires.size(); ++i) {
         if (wires.at(i).layerId == layerId) {
             wires[i].layerId = target;
@@ -675,7 +675,7 @@ bool removeLayerById(CanvasSceneData &data, const QString &layerId)
     return true;
 }
 
-bool setLayerVisibility(CanvasSceneData &data, const QString &layerId, bool visible)
+bool setLayerVisibility(SceneData &data, const QString &layerId, bool visible)
 {
     const int index = findLayerIndex(data, layerId);
     if (index < 0 || data.layers().at(index).visible == visible) {
@@ -685,7 +685,7 @@ bool setLayerVisibility(CanvasSceneData &data, const QString &layerId, bool visi
     return true;
 }
 
-bool setLayerLock(CanvasSceneData &data, const QString &layerId, bool locked)
+bool setLayerLock(SceneData &data, const QString &layerId, bool locked)
 {
     const int index = findLayerIndex(data, layerId);
     if (index < 0 || data.layers().at(index).locked == locked) {
@@ -695,16 +695,16 @@ bool setLayerLock(CanvasSceneData &data, const QString &layerId, bool locked)
     return true;
 }
 
-int moveElementsToLayer(CanvasSceneData &data, const QStringList &ids, const QString &layerId)
+int moveElementsToLayer(SceneData &data, const QStringList &ids, const QString &layerId)
 {
     if (findLayerIndex(data, layerId) < 0) {
         return 0;
     }
     const QList<int> indexes = editableIndexes(data, ids);
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     int changed = 0;
     for (int k = 0; k < indexes.size(); ++k) {
-        CanvasElement &element = elements[indexes.at(k)];
+        Element &element = elements[indexes.at(k)];
         if (element.layerId != layerId) {
             element.layerId = layerId;
             ++changed;
@@ -713,17 +713,17 @@ int moveElementsToLayer(CanvasSceneData &data, const QStringList &ids, const QSt
     return changed;
 }
 
-QString freshElementId(const CanvasSceneData &data)
+QString freshElementId(const SceneData &data)
 {
     return nextIdWithPrefix(QStringLiteral("el-"), elementIdList(data));
 }
 
-QString freshGroupId(const CanvasSceneData &data)
+QString freshGroupId(const SceneData &data)
 {
     return nextIdWithPrefix(QStringLiteral("grp-"), groupIdList(data));
 }
 
-SceneClip copyElements(const CanvasSceneData &data, const QStringList &ids)
+SceneClip copyElements(const SceneData &data, const QStringList &ids)
 {
     SceneClip clip;
     QSet<QString> wanted;
@@ -734,14 +734,14 @@ SceneClip copyElements(const CanvasSceneData &data, const QStringList &ids)
     QSet<QString> copied;
     copied.reserve(ids.size());
     for (int i = 0; i < data.elements().size(); ++i) {
-        const CanvasElement &element = data.elements().at(i);
+        const Element &element = data.elements().at(i);
         if (wanted.contains(element.id)) {
             clip.elements.append(element);
             copied.insert(element.id);
         }
     }
     for (int i = 0; i < data.wires().size(); ++i) {
-        const CanvasWire &wire = data.wires().at(i);
+        const Wire &wire = data.wires().at(i);
         if (copied.contains(wire.fromElementId) && copied.contains(wire.toElementId)) {
             clip.wires.append(wire);
         }
@@ -754,7 +754,7 @@ SceneClip copyElements(const CanvasSceneData &data, const QStringList &ids)
     return clip;
 }
 
-QStringList pasteClip(CanvasSceneData &data, const SceneClip &clip, qreal dx, qreal dy)
+QStringList pasteClip(SceneData &data, const SceneClip &clip, qreal dx, qreal dy)
 {
     data.ensureDefaultLayers();
     const QString fallbackLayer = data.layers().first().id;
@@ -772,7 +772,7 @@ QStringList pasteClip(CanvasSceneData &data, const SceneClip &clip, qreal dx, qr
     created.reserve(clip.elements.size());
 
     for (int i = 0; i < clip.elements.size(); ++i) {
-        CanvasElement element = clip.elements.at(i);
+        Element element = clip.elements.at(i);
         const QString newId = elPrefix + QString::number(++nextEl);
         elementMap.insert(element.id, newId);
         element.id = newId;
@@ -793,17 +793,17 @@ QStringList pasteClip(CanvasSceneData &data, const SceneClip &clip, qreal dx, qr
     }
     // 吸附在端子上的直线、折线：跟着一起贴的图元换成新号，没一起贴的去掉这一端的吸附。
     for (int i = data.elements().size() - created.size(); i < data.elements().size(); ++i) {
-        CanvasElement &pasted = data.elements()[i];
+        Element &pasted = data.elements()[i];
         pasted.startElementId = elementMap.value(pasted.startElementId);
         pasted.endElementId = elementMap.value(pasted.endElementId);
     }
 
     for (int i = 0; i < clip.wires.size(); ++i) {
-        const CanvasWire &wire = clip.wires.at(i);
+        const Wire &wire = clip.wires.at(i);
         if (!elementMap.contains(wire.fromElementId) || !elementMap.contains(wire.toElementId)) {
             continue;
         }
-        CanvasWire copy = wire;
+        Wire copy = wire;
         copy.id = wirePrefix + QString::number(++nextWire);
         copy.fromElementId = elementMap.value(wire.fromElementId);
         copy.toElementId = elementMap.value(wire.toElementId);
@@ -825,7 +825,7 @@ QStringList pasteClip(CanvasSceneData &data, const SceneClip &clip, qreal dx, qr
     return created;
 }
 
-QStringList findElementsByName(const CanvasSceneData &data, const QString &text)
+QStringList findElementsByName(const SceneData &data, const QString &text)
 {
     QStringList found;
     const QString needle = text.trimmed();
@@ -833,7 +833,7 @@ QStringList findElementsByName(const CanvasSceneData &data, const QString &text)
         return found;
     }
     for (int i = 0; i < data.elements().size(); ++i) {
-        const CanvasElement &element = data.elements().at(i);
+        const Element &element = data.elements().at(i);
         bool hit = element.label.contains(needle, Qt::CaseInsensitive);
         const PointBinding *binding = data.bindingForElement(element.id);
         if (!hit && binding != 0) {
@@ -846,7 +846,7 @@ QStringList findElementsByName(const CanvasSceneData &data, const QString &text)
     return found;
 }
 
-QStringList findElementsByPoint(const CanvasSceneData &data, PointTableKind kind, qint64 signalId)
+QStringList findElementsByPoint(const SceneData &data, PointTableKind kind, qint64 signalId)
 {
     QStringList found;
     for (int i = 0; i < data.bindings().size(); ++i) {

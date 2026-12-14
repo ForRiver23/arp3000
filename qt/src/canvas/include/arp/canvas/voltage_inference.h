@@ -3,7 +3,7 @@
 
 #include "arp/canvas/export.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/scene_association.h"
 
 #include <QHash>
@@ -58,7 +58,7 @@ struct VoltageReport {
 
 /*
  * 按接线识别一次设备的电压等级（docs/ui/studio-frame.md 4.2「电压等级」）。
- * 连在一起的判断：画布连线（CanvasWire）、两个图元的端子重合、端子落在母线上。变压器的每个端子各自
+ * 连在一起的判断：画布连线（Wire）、两个图元的端子重合、端子落在母线上。变压器的每个端子各自
  * 成段，电压不穿过变压器；其余图元的端子都算同一段。
  * 一段里的电压来源：手工指定的图元（变压器低压侧手工指定的也算）和关联设备在库里有电压等级的图元。
  * 来源里出现最多的值作为这一段的电压，一样多时有手工指定的值优先。与它不同的来源记为冲突（一样
@@ -67,12 +67,12 @@ struct VoltageReport {
  * 一段里没有来源、也不接变压器的：取离它最近的、电压已知的变压器，段在变压器上方取高压侧，下方取
  * 低压侧。
  */
-ARP_CANVAS_EXPORT VoltageReport inferVoltages(const CanvasSceneData &data, const EquipVoltageMap &equipKv);
+ARP_CANVAS_EXPORT VoltageReport inferVoltages(const SceneData &data, const EquipVoltageMap &equipKv);
 
 /* 把识别结果写进「自动」图元的 voltageKv、lowVoltageKv；没识别出来的保持原值。返回改动的图元
  * 个数。组态工具每次修改画面后调用（SceneEditor::setAfterEdit），结果随画面保存，运行画面直接按
  * 它着色。 */
-ARP_CANVAS_EXPORT int applyInferredVoltages(CanvasSceneData &data, const EquipVoltageMap &equipKv);
+ARP_CANVAS_EXPORT int applyInferredVoltages(SceneData &data, const EquipVoltageMap &equipKv);
 
 /* 变压器类图元（双绕组、三绕组、箱变、站用变、有载调压）：电压在这里分成高、低压两侧。 */
 ARP_CANVAS_EXPORT bool isTransformerKind(qint64 graId);

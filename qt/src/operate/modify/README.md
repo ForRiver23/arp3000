@@ -49,5 +49,5 @@ arp_operate_modify_check <arp_db_sqlite 驱动> <sqlite/01_schema.sql> <source/o
 ```
 
 在临时 SQLite 库上提交几个版本，核对五张表各列、数据改动失败时整体回滚、调用方自己开事务时随之回滚、
-不对的请求什么也不写，再把库里的日志交给 `DbModifyServer::applySync` 从版本 0 起装（主备节点装得进），
+不对的请求什么也不写，再把库里的日志交给 `ModifyServer::applySync` 从版本 0 起装（主备节点装得进），
 装入后节点的下一个版本接在后面。表号表对照结构文件核对。

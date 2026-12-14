@@ -1,10 +1,10 @@
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/element_geometry.h"
 #include "arp/canvas/line_attach.h"
-#include "arp/canvas/same_model_copy_service.h"
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/canvas_db_session.h"
+#include "arp/canvas/model_copy_service.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/db_session.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
@@ -58,7 +58,7 @@ QStringList idList(const QString &a, const QString &b = QString(), const QString
     return out;
 }
 
-bool sameElement(const CanvasElement &a, const CanvasElement &b)
+bool sameElement(const Element &a, const Element &b)
 {
     return a.id == b.id && a.layerId == b.layerId && a.kind == b.kind && a.label == b.label &&
            a.x == b.x && a.y == b.y && a.equipId == b.equipId && a.graId == b.graId &&
@@ -81,15 +81,15 @@ bool sameElement(const CanvasElement &a, const CanvasElement &b)
 }
 
 /* 逐项比较：图层、图元、连线、绑点。不一致时 diff 写出第一处差异。 */
-bool sameScene(const CanvasSceneData &a, const CanvasSceneData &b, QString *diff)
+bool sameScene(const SceneData &a, const SceneData &b, QString *diff)
 {
     if (a.layers().size() != b.layers().size()) {
         *diff = QStringLiteral("图层数量");
         return false;
     }
     for (int i = 0; i < a.layers().size(); ++i) {
-        const CanvasLayer &x = a.layers().at(i);
-        const CanvasLayer &y = b.layers().at(i);
+        const Layer &x = a.layers().at(i);
+        const Layer &y = b.layers().at(i);
         if (x.id != y.id || x.name != y.name || x.visible != y.visible || x.locked != y.locked
             || x.zOrder != y.zOrder) {
             *diff = QStringLiteral("图层 ") + x.id;
@@ -111,8 +111,8 @@ bool sameScene(const CanvasSceneData &a, const CanvasSceneData &b, QString *diff
         return false;
     }
     for (int i = 0; i < a.wires().size(); ++i) {
-        const CanvasWire &x = a.wires().at(i);
-        const CanvasWire &y = b.wires().at(i);
+        const Wire &x = a.wires().at(i);
+        const Wire &y = b.wires().at(i);
         if (x.id != y.id || x.layerId != y.layerId || x.fromElementId != y.fromElementId
             || x.fromPort != y.fromPort || x.toElementId != y.toElementId || x.toPort != y.toPort) {
             *diff = QStringLiteral("连线 ") + x.id;
@@ -136,7 +136,7 @@ bool sameScene(const CanvasSceneData &a, const CanvasSceneData &b, QString *diff
     return true;
 }
 
-CanvasElement makeElement(const QString &id,
+Element makeElement(const QString &id,
                           const QString &layerId,
                           qint64 graId,
                           const QString &label,
@@ -144,7 +144,7 @@ CanvasElement makeElement(const QString &id,
                           qreal y,
                           qint64 equipId)
 {
-    CanvasElement element;
+    Element element;
     element.id = id;
     element.layerId = layerId;
     element.kind = QStringLiteral("sym");
@@ -174,11 +174,11 @@ PointBinding makeBinding(const QString &elementId,
 
 /* 测试画面：两个图层，六个图元（开关、遥控、遥测、母线），五条绑点，一条连线。
  * 部分图元带有宽高、旋转、翻转、组号，使往返检查覆盖新增字段。 */
-CanvasSceneData buildScene()
+SceneData buildScene()
 {
-    CanvasSceneData doc;
+    SceneData doc;
     doc.ensureDefaultLayers();
-    CanvasLayer upper;
+    Layer upper;
     upper.id = QStringLiteral("layer-b");
     upper.name = QStringLiteral("设备层");
     upper.zOrder = 1;
@@ -198,7 +198,7 @@ CanvasSceneData buildScene()
     doc.elements()[2].rotation = 270;
     doc.elements()[3].groupId = QStringLiteral("grp-1");
 
-    CanvasWire wire;
+    Wire wire;
     wire.id = QStringLiteral("wire-1");
     wire.layerId = base;
     wire.fromElementId = QStringLiteral("el-1");
@@ -230,14 +230,14 @@ PointIndex buildIndex()
 void checkCommand(SceneEditor &editor, const QString &name, const std::function<bool()> &operation)
 {
     QUndoStack *stack = editor.undoStack();
-    const CanvasSceneData before = *editor.data();
+    const SceneData before = *editor.data();
     const int position = stack->index();
     const bool ok = operation();
     expect(ok, name + QStringLiteral("：执行应当改动画面"));
     if (!ok) {
         return;
     }
-    const CanvasSceneData after = *editor.data();
+    const SceneData after = *editor.data();
     QString diff;
     expect(stack->index() == position + 1, name + QStringLiteral("：入栈一次"));
     expect(!sameScene(before, after, &diff), name + QStringLiteral("：确有改动"));
@@ -254,7 +254,7 @@ void checkCommand(SceneEditor &editor, const QString &name, const std::function<
 void checkRejected(SceneEditor &editor, const QString &name, const std::function<bool()> &operation)
 {
     QUndoStack *stack = editor.undoStack();
-    const CanvasSceneData before = *editor.data();
+    const SceneData before = *editor.data();
     const int position = stack->index();
     expect(!operation(), name + QStringLiteral("：应当拒绝或无改动"));
     expect(stack->index() == position, name + QStringLiteral("：不入栈"));
@@ -272,7 +272,7 @@ void testGrid()
 
 void testCommands()
 {
-    CanvasSceneData doc = buildScene();
+    SceneData doc = buildScene();
     SceneEditor editor(&doc);
 
     checkCommand(editor, QStringLiteral("移动"),
@@ -324,7 +324,7 @@ void testCommands()
     checkRejected(editor, QStringLiteral("无组时取消组合"), [&]() { return editor.ungroup(idList("el-1")); });
 
     checkCommand(editor, QStringLiteral("添加图元"), [&]() -> bool {
-        CanvasElement element = makeElement(QString(), QStringLiteral("layer-default"), 1,
+        Element element = makeElement(QString(), QStringLiteral("layer-default"), 1,
                                             QStringLiteral("新断路器"), 400, 0, 0);
         return editor.addElement(element) == QStringLiteral("el-7");
     });
@@ -380,12 +380,12 @@ void testCommands()
 
 void testClipboard()
 {
-    CanvasSceneData source = buildScene();
+    SceneData source = buildScene();
     SceneEditor sourceEditor(&source);
     const SceneClip clip = sourceEditor.copy(idList("el-1", "el-2"));
 
     /* 粘贴到另一个画面：绑点随图元带过去，连线端点改为新 id。 */
-    CanvasSceneData target;
+    SceneData target;
     target.ensureDefaultLayers();
     SceneEditor targetEditor(&target);
     expect(targetEditor.paste(clip), QStringLiteral("跨画面粘贴"));
@@ -409,7 +409,7 @@ void testClipboard()
     expect(source.elements().size() == 8, QStringLiteral("同画面粘贴后共 8 个图元"));
     expect(source.elements().at(0).id == originalFirst && source.elements().at(0).x == originalX,
            QStringLiteral("粘贴不改动原图元"));
-    const CanvasElement &pasted = source.elements().at(6);
+    const Element &pasted = source.elements().at(6);
     expect(pasted.id != originalFirst && pasted.x == originalX + sourceEditor.gridStep(),
            QStringLiteral("粘贴偏移一格且换新 id"));
 
@@ -424,7 +424,7 @@ void testClipboard()
 
 void testFindAndBind()
 {
-    CanvasSceneData doc = buildScene();
+    SceneData doc = buildScene();
     SceneEditor editor(&doc);
 
     const QStringList byLabel = findElementsByName(doc, QStringLiteral("断路器"));
@@ -454,7 +454,7 @@ void testFindAndBind()
 
 void testAssociation()
 {
-    CanvasSceneData doc = buildScene();
+    SceneData doc = buildScene();
     SceneEditor editor(&doc);
     const PointIndex index = buildIndex();
 
@@ -509,17 +509,17 @@ void testAssociation()
 
 void testRoundTrip()
 {
-    CanvasSceneData doc = buildScene();
+    SceneData doc = buildScene();
     const QByteArray bytes = doc.toQtContent();
-    CanvasSceneData loaded;
+    SceneData loaded;
     QString error;
     expect(loaded.loadFromQtContent(bytes, &error), QStringLiteral("格式版本 9 读回：") + error);
     QString diff;
     expect(sameScene(doc, loaded, &diff), QStringLiteral("读回后逐项一致 ") + diff);
 
     // 第 11 版：数值量的前后缀与符号、文字颜色、透明度、隐藏关联、画面里改过的策略。
-    CanvasSceneData v11;
-    CanvasElement analog;
+    SceneData v11;
+    Element analog;
     analog.id = QStringLiteral("a1");
     analog.kind = QStringLiteral("@shape:analog");
     analog.style.valueFormat = QStringLiteral("d+.dd");
@@ -535,10 +535,10 @@ void testRoundTrip()
     analog.hideLink.signalName = QStringLiteral("合成遥信");
     analog.decision.remark = QStringLiteral("v2;0|v=1,c=none,b=0,l=0,f=0");
     v11.elements().append(analog);
-    CanvasSceneData back;
+    SceneData back;
     expect(back.loadFromQtContent(v11.toQtContent(), &error) && back.elements().size() == 1,
            QStringLiteral("格式版本 11 读回：") + error);
-    const CanvasElement &a = back.elements().first();
+    const Element &a = back.elements().first();
     expect(a.style.prefix == QStringLiteral("P=") && a.style.suffix == QStringLiteral("MW") &&
                a.style.showPlus && !a.style.showMinus && !a.style.showValue &&
                a.style.textColor == QColor(1, 2, 3) && a.opacity == 40 &&
@@ -547,8 +547,8 @@ void testRoundTrip()
            QStringLiteral("第 11 版的字段逐项读回"));
 
     // 第 12 版：名称标注的偏移、显隐和字体。
-    CanvasSceneData v12;
-    CanvasElement breaker;
+    SceneData v12;
+    Element breaker;
     breaker.id = QStringLiteral("cb");
     breaker.graId = 1;
     breaker.label = QStringLiteral("844");
@@ -563,7 +563,7 @@ void testRoundTrip()
     breaker.nameLabel.italic = true;
     breaker.nameLabel.color = QColor(10, 20, 30);
     v12.elements().append(breaker);
-    CanvasSceneData back12;
+    SceneData back12;
     expect(back12.loadFromQtContent(v12.toQtContent(), &error) && back12.elements().size() == 1,
            QStringLiteral("格式版本 12 读回：") + error);
     expect(back12.elements().size() == 1 && sameElement(breaker, back12.elements().first()),
@@ -577,7 +577,7 @@ void testRoundTrip()
     legacy << QStringLiteral("old") << QStringLiteral("layer-default") << QStringLiteral("断路器")
            << QStringLiteral("501") << qreal(10.0) << qreal(20.0);
     legacy << qint32(0) << qint32(0);
-    CanvasSceneData old;
+    SceneData old;
     expect(old.loadFromQtContent(v1, &error) && old.elements().size() == 1,
            QStringLiteral("格式版本 1 读回：") + error);
     expect(old.elements().size() == 1 && !old.elements().first().nameLabel.placed &&
@@ -593,7 +593,7 @@ void testRoundTrip()
  * 绑点换成目标设备同一点号的点，设备号和设备名跟着换。 */
 void testRebind()
 {
-    MockCanvasDbSession catalog;
+    MockDbSession catalog;
     QString error;
     catalog.open(&error);
     catalog.seedDefaults();
@@ -615,10 +615,10 @@ void testRebind()
     if (sourceSignal == 0) {
         return;
     }
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    CanvasElement lamp;
+    Element lamp;
     lamp.id = QStringLiteral("lamp");
     lamp.layerId = data.layers().first().id;
     lamp.kind = QStringLiteral("symbol");
@@ -640,15 +640,15 @@ void testRebind()
     }
     data.bindings().append(binding);
 
-    const SameModelCopyService service(&catalog);
-    SameModelTemplate tpl;
+    const ModelCopyService service(&catalog);
+    ModelTemplate tpl;
     expect(service.buildTemplate(document, 100, QStringList() << lamp.id, &tpl, &error),
            QStringLiteral("按选中的图元建模板：") + error);
-    QList<SameModelRemapRow> rows;
+    QList<ModelRemapRow> rows;
     expect(service.previewRemap(document, tpl, 101, &rows, &error) && countMissingRemapRows(rows) == 0,
            QStringLiteral("预览到同型号的设备没有缺点：") + error);
     expect(service.applyRebind(&document, tpl, 101, rows, &error), QStringLiteral("原位替换：") + error);
-    const CanvasElement &after = data.elements().first();
+    const Element &after = data.elements().first();
     const PointBinding *rebound = data.bindingForElement(lamp.id);
     expect(data.elements().size() == 1 && after.x == 40.0 && after.y == 60.0,
            QStringLiteral("原位替换不复制、不挪图元"));
@@ -661,17 +661,17 @@ void testRebind()
  * 图层的监控、五防。 */
 void testPictureFormat15()
 {
-    CanvasSceneData doc;
+    SceneData doc;
     doc.ensureDefaultLayers();
     doc.layers()[0].monitor = false;
     doc.layers()[0].interlock = true;
-    CanvasWire wire;
+    Wire wire;
     wire.id = QStringLiteral("w1");
     wire.lineWidth = 3.0;
     wire.lineStyle = 2;
     wire.color = QColor(10, 20, 30);
     doc.wires().append(wire);
-    CanvasPictureProps &props = doc.props();
+    PictureProps &props = doc.props();
     props.backgroundImage = QByteArray("\x89PNG-bytes", 10);
     props.backgroundImageName = QStringLiteral("背景.png");
     props.customScale = true;
@@ -683,10 +683,10 @@ void testPictureFormat15()
     props.allowControl = false;
     props.allowSetpoint = false;
     props.allowGroundTest = true;
-    CanvasSceneData loaded;
+    SceneData loaded;
     QString error;
     expect(loaded.loadFromQtContent(doc.toQtContent(), &error), QStringLiteral("第 15 版读回：") + error);
-    const CanvasPictureProps &p2 = loaded.props();
+    const PictureProps &p2 = loaded.props();
     expect(p2.backgroundImage == props.backgroundImage && p2.backgroundImageName == props.backgroundImageName &&
                p2.customScale && p2.fitMode == 2 && p2.scaleX == 80.0 && p2.scaleY == 120.0 &&
                p2.refreshMs == 1500 && p2.realtimeCurve && !p2.allowControl && !p2.allowSetpoint &&
@@ -702,9 +702,9 @@ void testPictureFormat15()
 /* 画面内容第 16 版读回：曲线元件的图表配置（标题、类型、图例、颜色、显示开关、坐标轴、各条曲线）；
  * 没配过的曲线元件按种类取缺省，图元库拖出来的只有 GRAID 也认得是曲线元件。 */
 void testChartFormat16() {
-    CanvasSceneData doc;
+    SceneData doc;
     doc.ensureDefaultLayers();
-    CanvasElement chart;
+    Element chart;
     chart.id = QStringLiteral("chart");
     chart.layerId = doc.layers().first().id;
     chart.graId = 3003;
@@ -724,12 +724,12 @@ void testChartFormat16() {
     style.curves[2].yScale = 0.5;
     chart.chart.style = style;
     doc.elements().append(chart);
-    CanvasElement plain;
+    Element plain;
     plain.id = QStringLiteral("plain");
     plain.layerId = doc.layers().first().id;
     plain.graId = 3001;
     doc.elements().append(plain);
-    CanvasSceneData loaded;
+    SceneData loaded;
     QString error;
     expect(loaded.loadFromQtContent(doc.toQtContent(), &error),
            QStringLiteral("第 16 版读回：") + error);
@@ -751,9 +751,9 @@ void testChartFormat16() {
 
 /* 第 18 版：变压器绕组接线方式读回；无源一次设备（变压器、母线、互感器……）不接任何点，开关照常。 */
 void testWindingsAndPassive() {
-    CanvasSceneData doc;
+    SceneData doc;
     doc.ensureDefaultLayers();
-    CanvasElement t;
+    Element t;
     t.id = QStringLiteral("T3");
     t.layerId = doc.layers().first().id;
     t.graId = arp::symbols::SymbolKindTransformer3;
@@ -761,16 +761,16 @@ void testWindingsAndPassive() {
     t.windingMiddle = 1;
     t.windingLow = 3;
     doc.elements().append(t);
-    CanvasSceneData loaded;
+    SceneData loaded;
     QString error;
     expect(loaded.loadFromQtContent(doc.toQtContent(), &error) && loaded.elements().size() == 1 &&
                loaded.elements().first().windingHigh == 2 &&
                loaded.elements().first().windingMiddle == 1 &&
                loaded.elements().first().windingLow == 3,
            QStringLiteral("第 18 版：三绕组变压器各侧接线方式读回"));
-    CanvasSceneData net;
+    SceneData net;
     net.ensureDefaultLayers();
-    CanvasElement panel;
+    Element panel;
     panel.id = QStringLiteral("NET");
     panel.layerId = net.layers().first().id;
     panel.graId = arp::symbols::SymbolKindDualNetComputer;
@@ -778,22 +778,22 @@ void testWindingsAndPassive() {
     panel.netBYxId = 12;
     panel.netModel = QStringLiteral("型号乙");
     net.elements().append(panel);
-    CanvasSceneData netLoaded;
+    SceneData netLoaded;
     expect(netLoaded.loadFromQtContent(net.toQtContent(), &error) &&
                netLoaded.elements().size() == 1 && netLoaded.elements().first().netAYxId == 11 &&
                netLoaded.elements().first().netBYxId == 12 &&
                netLoaded.elements().first().netModel == QStringLiteral("型号乙"),
            QStringLiteral("第 19 版：双网元件的 A网、B网遥信和型号读回"));
-    CanvasSceneData gauges;
+    SceneData gauges;
     gauges.ensureDefaultLayers();
-    CanvasElement soc;
+    Element soc;
     soc.id = QStringLiteral("SOC");
     soc.layerId = gauges.layers().first().id;
     soc.graId = arp::symbols::SymbolKindStorageSoc;
     soc.auxYcId = 21;
     soc.fullScale = 12.5;
     gauges.elements().append(soc);
-    CanvasSceneData gaugesLoaded;
+    SceneData gaugesLoaded;
     expect(gaugesLoaded.loadFromQtContent(gauges.toQtContent(), &error) &&
                gaugesLoaded.elements().size() == 1 &&
                gaugesLoaded.elements().first().auxYcId == 21 &&
@@ -811,9 +811,9 @@ void testWindingsAndPassive() {
     expect(!bindingAllowed(t, PointTableKind::RtDigital, &reason) && !reason.isEmpty() &&
                !bindingAllowed(t, PointTableKind::RtAnalog, nullptr),
            QStringLiteral("变压器不接遥信、遥测，并说明原因"));
-    CanvasElement bus;
+    Element bus;
     bus.graId = arp::symbols::SymbolKindBusbar;
-    CanvasElement breaker;
+    Element breaker;
     breaker.graId = arp::symbols::SymbolKindBreaker;
     expect(isPassiveEquipment(arp::symbols::SymbolKindBusbar) &&
                isPassiveEquipment(arp::symbols::SymbolKindCurrentTransformer) &&
@@ -846,16 +846,16 @@ void testControlChannels()
  * 一起复制粘贴时吸附换成新图元，只贴线时去掉吸附。 */
 void testLineAttach()
 {
-    CanvasSceneData d;
+    SceneData d;
     d.ensureDefaultLayers();
-    CanvasElement breaker;
+    Element breaker;
     breaker.id = QStringLiteral("CB");
     breaker.layerId = d.layers().first().id;
     breaker.graId = arp::symbols::SymbolKindBreaker;
     breaker.x = 200.0;
     breaker.y = 100.0;
     d.elements().append(breaker);
-    CanvasElement line;
+    Element line;
     line.id = QStringLiteral("L");
     line.layerId = d.layers().first().id;
     line.kind = QString::fromLatin1(kShapeKindPrefix) + QStringLiteral("line");
@@ -867,7 +867,7 @@ void testLineAttach()
     d.elements().append(line);
 
     QString error;
-    CanvasSceneData loaded;
+    SceneData loaded;
     expect(loaded.loadFromQtContent(d.toQtContent(), &error) &&
                loaded.elements().at(1).endElementId == QStringLiteral("CB") &&
                loaded.elements().at(1).endPort == 0 &&
@@ -892,7 +892,7 @@ void testLineAttach()
 
     SceneClip both = copyElements(d, QStringList() << QStringLiteral("CB") << QStringLiteral("L"));
     const QStringList pasted = pasteClip(d, both, 20.0, 20.0);
-    const CanvasElement *pastedLine = nullptr;
+    const Element *pastedLine = nullptr;
     for (int i = 0; i < d.elements().size(); ++i) {
         if (pasted.contains(d.elements().at(i).id) && !d.elements().at(i).kind.isEmpty() &&
             shapeKindOf(d.elements().at(i)) == QLatin1String("line")) {
@@ -912,7 +912,7 @@ void testLineAttach()
     // 原来那根线还在第 1 个（断路器删掉后排第 0 个）。
     const QVector<QPointF> before = lineVertices(d.elements().at(0));
     followLineAttachments(d);
-    const CanvasElement &kept = d.elements().at(0);
+    const Element &kept = d.elements().at(0);
     expect(kept.id == QStringLiteral("L") && kept.endElementId.isEmpty() &&
                lineVertices(kept) == before,
            QStringLiteral("断路器删掉后线留着、去掉吸附，位置不变"));
@@ -920,13 +920,13 @@ void testLineAttach()
 
 void testBulkPaste()
 {
-    CanvasSceneData data;
+    SceneData data;
     data.ensureDefaultLayers();
     const int kCount = 2000;
     QStringList ids;
     ids.reserve(kCount);
     for (int i = 1; i <= kCount; ++i) {
-        CanvasElement e;
+        Element e;
         e.id = QStringLiteral("el-%1").arg(i);
         e.kind = QStringLiteral("breaker");
         e.groupId = QStringLiteral("grp-%1").arg((i + 1) / 2);
@@ -934,7 +934,7 @@ void testBulkPaste()
         data.elements().append(e);
         ids << e.id;
         if (i % 2 == 0) {
-            CanvasWire w;
+            Wire w;
             w.id = QStringLiteral("wire-%1").arg(i / 2);
             w.fromElementId = QStringLiteral("el-%1").arg(i - 1);
             w.toElementId = QStringLiteral("el-%1").arg(i);
@@ -958,7 +958,7 @@ void testBulkPaste()
 
 void testBulkDelete()
 {
-    CanvasSceneData data;
+    SceneData data;
     data.ensureDefaultLayers();
     const QString layer = data.layers().first().id;
     const int kTotal = 3000;
@@ -966,7 +966,7 @@ void testBulkDelete()
     QStringList toDelete;
     toDelete.reserve(kDelete);
     for (int i = 1; i <= kTotal; ++i) {
-        CanvasElement e;
+        Element e;
         e.id = QStringLiteral("del-%1").arg(i);
         e.layerId = layer;
         if (i % 3 == 0) {
@@ -985,7 +985,7 @@ void testBulkDelete()
             toDelete << e.id;
         }
         if (i % 2 == 0) {
-            CanvasWire w;
+            Wire w;
             w.id = QStringLiteral("wdel-%1").arg(i / 2);
             w.layerId = layer;
             w.fromElementId = QStringLiteral("del-%1").arg(i - 1);
@@ -999,7 +999,7 @@ void testBulkDelete()
         data.bindings().append(b);
     }
     SceneEditor editor(&data);
-    editor.setAfterEdit([](CanvasSceneData &d) -> int {
+    editor.setAfterEdit([](SceneData &d) -> int {
         return followLineAttachments(d).size() + applyInferredVoltages(d, EquipVoltageMap());
     });
     QElapsedTimer timer;
@@ -1024,9 +1024,9 @@ void testBulkDelete()
 /* 第 22 版：信号表格（用户 2026-11-23）的列、行数、各行信号读回；第 21 版的画面照读，表格取缺省；
  * 信号按拖的次序排到下一个空行，种类不对、重复、行满了都不改并给出原因。 */
 void testTableFormat22() {
-    CanvasSceneData doc;
+    SceneData doc;
     doc.ensureDefaultLayers();
-    CanvasElement table;
+    Element table;
     table.id = QStringLiteral("table");
     table.layerId = doc.layers().first().id;
     table.graId = arp::symbols::SymbolKindTelemetryTable;
@@ -1086,12 +1086,12 @@ void testTableFormat22() {
     style.fontPixelSize = 14;
     table.table = style;
     doc.elements().append(table);
-    CanvasElement plain;
+    Element plain;
     plain.id = QStringLiteral("plain");
     plain.layerId = table.layerId;
     plain.graId = arp::symbols::SymbolKindDigitalTable;
     doc.elements().append(plain);
-    CanvasSceneData loaded;
+    SceneData loaded;
     QString error;
     expect(loaded.loadFromQtContent(doc.toQtContent(), &error),
            QStringLiteral("第 22 版读回：") + error);
@@ -1106,10 +1106,10 @@ void testTableFormat22() {
 
     // 第 21 版的画面：元素末尾没有表格这一段。用一个没配表格的元素造出来：去掉它末尾的
     // 「有没有表格」标志和第 23 版的图片（空的，4 字节），版本号改成 21。
-    CanvasSceneData empty;
+    SceneData empty;
     empty.ensureDefaultLayers();
-    CanvasSceneData one = empty;
-    CanvasElement breaker;
+    SceneData one = empty;
+    Element breaker;
     breaker.id = QStringLiteral("cb");
     breaker.layerId = empty.layers().first().id;
     breaker.graId = 1;
@@ -1124,7 +1124,7 @@ void testTableFormat22() {
     const int tail = none.size() - diff - 1;
     bytes.remove(bytes.size() - tail - 5, 5);
     bytes[7] = 21;
-    CanvasSceneData v21;
+    SceneData v21;
     expect(v21.loadFromQtContent(bytes, &error) && v21.elements().size() == 1 &&
                v21.elements().first().label == QStringLiteral("101") &&
                v21.elements().first().table.columns.isEmpty(),

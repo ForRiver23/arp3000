@@ -3,9 +3,9 @@
 namespace arp {
 namespace canvas {
 
-IEquipPointCatalog::~IEquipPointCatalog() {}
+EquipPointCatalog::~EquipPointCatalog() {}
 
-bool IEquipPointCatalog::hasBindingOnEquipPoint(qint64 equipId, PointTableKind kind, qint64 pointId) const
+bool EquipPointCatalog::hasBindingOnEquipPoint(qint64 equipId, PointTableKind kind, qint64 pointId) const
 {
     (void)equipId;
     (void)kind;

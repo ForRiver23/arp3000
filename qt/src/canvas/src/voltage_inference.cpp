@@ -1,6 +1,6 @@
 #include "arp/canvas/voltage_inference.h"
 
-#include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/i18n.h"
 #include "arp/canvas/element_geometry.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
@@ -85,11 +85,11 @@ struct SegmentValue {
 
 bool sameKv(double a, double b) { return std::fabs(a - b) < 1e-6; }
 
-QList<Primary> collectPrimaries(const CanvasSceneData &data, Segments *segments) {
+QList<Primary> collectPrimaries(const SceneData &data, Segments *segments) {
     QList<Primary> primaries;
-    const QList<CanvasElement> &elements = data.elements();
+    const QList<Element> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         const symbols::SymbolKind kind = static_cast<symbols::SymbolKind>(element.graId);
         if (!shapeKindOf(element).isEmpty() || !symbols::SymbolKindTable::contains(kind)) {
             continue;
@@ -119,14 +119,14 @@ QList<Primary> collectPrimaries(const CanvasSceneData &data, Segments *segments)
 }
 
 /* 连线、端子重合、端子落在母线上，三种连接都并进同一段。 */
-void joinConnections(const CanvasSceneData &data, const QList<Primary> &primaries,
+void joinConnections(const SceneData &data, const QList<Primary> &primaries,
                      Segments *segments) {
     QHash<QString, int> byId;
     for (int p = 0; p < primaries.size(); ++p) {
         byId.insert(data.elements().at(primaries.at(p).index).id, p);
     }
     for (int w = 0; w < data.wires().size(); ++w) {
-        const CanvasWire &wire = data.wires().at(w);
+        const Wire &wire = data.wires().at(w);
         const int from = byId.value(wire.fromElementId, -1);
         const int to = byId.value(wire.toElementId, -1);
         if (from < 0 || to < 0) {
@@ -226,7 +226,7 @@ void joinConnections(const CanvasSceneData &data, const QList<Primary> &primarie
     }
 }
 
-double equipmentKv(const CanvasElement &element, const EquipVoltageMap &equipKv) {
+double equipmentKv(const Element &element, const EquipVoltageMap &equipKv) {
     return element.equipId > 0 ? equipKv.value(element.equipId, 0.0) : 0.0;
 }
 
@@ -286,14 +286,14 @@ SegmentValue chooseValue(const QList<Seed> &seeds) {
     return value;
 }
 
-QString elementName(const CanvasElement &element, bool lowSide) {
+QString elementName(const Element &element, bool lowSide) {
     const QString name = element.label.isEmpty() ? element.id : element.label;
     return lowSide ? canvasTr("%1低压侧").arg(name) : name;
 }
 
 QString kvText(double kv) { return arp::ui::SymbolColors::voltageName(kv); }
 
-AssociationIssue conflict(const CanvasElement &element, const QString &detail) {
+AssociationIssue conflict(const Element &element, const QString &detail) {
     AssociationIssue issue;
     issue.problem = AssociationProblem::VoltageConflict;
     issue.elementId = element.id;
@@ -302,12 +302,12 @@ AssociationIssue conflict(const CanvasElement &element, const QString &detail) {
 }
 
 /* 手工指定的、库里有的，各自成为所在段的来源。 */
-QHash<int, QList<Seed> > collectSeeds(const CanvasSceneData &data, const QList<Primary> &primaries,
+QHash<int, QList<Seed> > collectSeeds(const SceneData &data, const QList<Primary> &primaries,
                                       const EquipVoltageMap &equipKv, Segments *segments) {
     QHash<int, QList<Seed> > seeds;
     for (int p = 0; p < primaries.size(); ++p) {
         const Primary &primary = primaries.at(p);
-        const CanvasElement &element = data.elements().at(primary.index);
+        const Element &element = data.elements().at(primary.index);
         Seed seed;
         seed.element = p;
         if (!element.voltageAuto && element.voltageKv > 0.0) {
@@ -335,13 +335,13 @@ QHash<int, QList<Seed> > collectSeeds(const CanvasSceneData &data, const QList<P
 }
 
 /* 段里与段的电压不同的来源记为冲突；手工指定与库里不同也记为冲突。 */
-QList<AssociationIssue> findConflicts(const CanvasSceneData &data, const QList<Primary> &primaries,
+QList<AssociationIssue> findConflicts(const SceneData &data, const QList<Primary> &primaries,
                                       const QHash<int, QList<Seed> > &seeds,
                                       const QHash<int, SegmentValue> &values,
                                       const EquipVoltageMap &equipKv) {
     QList<AssociationIssue> issues;
     for (int p = 0; p < primaries.size(); ++p) {
-        const CanvasElement &element = data.elements().at(primaries.at(p).index);
+        const Element &element = data.elements().at(primaries.at(p).index);
         const double stored = equipmentKv(element, equipKv);
         if (!element.voltageAuto && element.voltageKv > 0.0 && stored > 0.0 &&
             !sameKv(stored, element.voltageKv)) {
@@ -372,8 +372,8 @@ QList<AssociationIssue> findConflicts(const CanvasSceneData &data, const QList<P
             const Seed &other = list.at(firstOther);
             const int fromIndex = agrees ? other.element : value.fromElement;
             const bool fromLow = agrees ? other.lowSide : value.fromLowSide;
-            const CanvasElement &element = data.elements().at(primaries.at(seed.element).index);
-            const CanvasElement &from = data.elements().at(primaries.at(fromIndex).index);
+            const Element &element = data.elements().at(primaries.at(seed.element).index);
+            const Element &from = data.elements().at(primaries.at(fromIndex).index);
             const QString own = seed.manual ? (seed.lowSide ? canvasTr("低压侧手工指定 %1")
                                                             : canvasTr("手工指定 %1"))
                                             : canvasTr("所关联设备在库里是 %1");
@@ -387,7 +387,7 @@ QList<AssociationIssue> findConflicts(const CanvasSceneData &data, const QList<P
 }
 
 /* 一次设备的识别结果：手工 > 库里 > 所在段 > 按位置（后者在 placeByPosition 里补）。 */
-VoltageSide sideResult(const CanvasSceneData &data, const QList<Primary> &primaries, int p,
+VoltageSide sideResult(const SceneData &data, const QList<Primary> &primaries, int p,
                        bool manual, double manualKv, double stored, const SegmentValue &segment) {
     VoltageSide side;
     if (manual) {
@@ -406,7 +406,7 @@ VoltageSide sideResult(const CanvasSceneData &data, const QList<Primary> &primar
 }
 
 /* 没有来源、也不接变压器的段：按位于最近一台电压已知的变压器上方还是下方。 */
-void placeByPosition(const CanvasSceneData &data, const QList<Primary> &primaries,
+void placeByPosition(const SceneData &data, const QList<Primary> &primaries,
                      Segments *segments, const QHash<int, SegmentValue> &values,
                      VoltageReport *report) {
     QList<int> transformers;
@@ -448,7 +448,7 @@ void placeByPosition(const CanvasSceneData &data, const QList<Primary> &primarie
                 distance = d;
             }
         }
-        const CanvasElement &transformer = data.elements().at(primaries.at(nearest).index);
+        const Element &transformer = data.elements().at(primaries.at(nearest).index);
         const VoltageResult known = report->results.value(transformer.id);
         const bool above = center.y() < primaries.at(nearest).rect.center().y();
         const double kv = above ? known.high.kv : known.low.kv;
@@ -491,7 +491,7 @@ bool isTransformerKind(qint64 graId) {
            graId == symbols::SymbolKindAutoTransformer;
 }
 
-VoltageReport inferVoltages(const CanvasSceneData &data, const EquipVoltageMap &equipKv) {
+VoltageReport inferVoltages(const SceneData &data, const EquipVoltageMap &equipKv) {
     VoltageReport report;
     Segments segments;
     const QList<Primary> primaries = collectPrimaries(data, &segments);
@@ -506,7 +506,7 @@ VoltageReport inferVoltages(const CanvasSceneData &data, const EquipVoltageMap &
 
     for (int p = 0; p < primaries.size(); ++p) {
         const Primary &primary = primaries.at(p);
-        const CanvasElement &element = data.elements().at(primary.index);
+        const Element &element = data.elements().at(primary.index);
         VoltageResult result;
         result.high = sideResult(data, primaries, p, !element.voltageAuto, element.voltageKv,
                                  equipmentKv(element, equipKv),
@@ -526,13 +526,13 @@ VoltageReport inferVoltages(const CanvasSceneData &data, const EquipVoltageMap &
     return report;
 }
 
-int applyInferredVoltages(CanvasSceneData &data, const EquipVoltageMap &equipKv) {
+int applyInferredVoltages(SceneData &data, const EquipVoltageMap &equipKv) {
     const VoltageReport report = inferVoltages(data, equipKv);
     int changed = 0;
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     // 锁定的图元也跟着改：电压等级是按接线算出来的，不是对图元的编辑。
     for (int i = 0; i < elements.size(); ++i) {
-        CanvasElement &element = elements[i];
+        Element &element = elements[i];
         if (!report.results.contains(element.id)) {
             continue;
         }

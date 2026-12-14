@@ -2,7 +2,7 @@
 #error "arp_dbmodify must be compiled as C++11"
 #endif
 
-#include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/dbmodify/modify_server.h"
 #include "arp/core/cli.h"
 
 #include <QDate>
@@ -26,7 +26,7 @@ using arp::dbmodify::ApplyResult;
 using arp::dbmodify::CfgModifyIndexLogRow;
 using arp::dbmodify::CfgModifyLogRow;
 using arp::dbmodify::CommitResult;
-using arp::dbmodify::DbModifyServer;
+using arp::dbmodify::ModifyServer;
 using arp::dbmodify::Nullable;
 using arp::dbmodify::OnlineModifyBatch;
 using arp::dbmodify::OnlineModifyItem;
@@ -95,7 +95,7 @@ int main(int argc, char *argv[]) {
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
     }
-    DbModifyServer server;
+    ModifyServer server;
     expect(server.currentVersion() == 0, "empty version is 0");
 
     OnlineModifyBatch emptyBatch = batchWith(at(12, 0, 0, 0), true);
@@ -219,7 +219,7 @@ int main(int argc, char *argv[]) {
     expect(!server.syncAfter(-1).ok, "negative version is rejected");
     expect(!server.syncAfter(3).ok, "future version is rejected");
 
-    DbModifyServer replica;
+    ModifyServer replica;
     ApplyResult applied = replica.applySync(all.snapshot);
     expect(applied.ok && applied.version == 1, "replica applies the first snapshot");
     expect(replica.currentVersion() == 1, "replica version is 1");
@@ -236,7 +236,7 @@ int main(int argc, char *argv[]) {
     ApplyResult refresh = replica.applySync(caughtUp.snapshot);
     expect(refresh.ok && replica.currentVersion() == 2, "caught-up snapshot refreshes in place");
 
-    DbModifyServer untouched;
+    ModifyServer untouched;
     VersionSyncSnapshot gap = server.syncAfter(0).snapshot;
     QVector<RtModifyOnlineRow> keptOnline;
     for (int i = 0; i < gap.onlineRows.size(); ++i) {
@@ -253,7 +253,7 @@ int main(int argc, char *argv[]) {
     expect(untouched.currentVersion() == 0, "skipped apply stays at version 0");
 
     // 全量重建 resetToSnapshot：分叉的副本可用主库全量快照原子重置，非零起点快照被拒绝且不动原状态。
-    DbModifyServer diverged;
+    ModifyServer diverged;
     OnlineModifyBatch localOnly = batchWith(at(12, 35, 0, 0), true);
     localOnly.items.push_back(item(9, 300, "RTPOWER", 99));
     expect(diverged.commit(localOnly).ok && diverged.currentVersion() == 1,
@@ -278,13 +278,13 @@ int main(int argc, char *argv[]) {
            "commit after resetToSnapshot allocates next version cleanly");
 
     // 较大批量（O(1) ID 索引去重与重复 ID 拒绝）：提交 200 个版本并整批同步到新副本。
-    DbModifyServer bulkMaster;
+    ModifyServer bulkMaster;
     for (int i = 0; i < 200; ++i) {
         OnlineModifyBatch b = batchWith(at(13, i / 60, i % 60, 0), true);
         b.items.push_back(item(8, 200, "RTANALOG", 1000 + i));
         expect(bulkMaster.commit(b).ok, "bulk commit succeeds");
     }
-    DbModifyServer bulkReplica;
+    ModifyServer bulkReplica;
     SyncResult bulkSnap = bulkMaster.syncAfter(0);
     expect(bulkSnap.ok && bulkReplica.applySync(bulkSnap.snapshot).ok
                && bulkReplica.currentVersion() == 200,

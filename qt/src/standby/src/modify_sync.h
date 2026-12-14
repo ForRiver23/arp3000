@@ -32,7 +32,7 @@
 
 namespace arp {
 namespace dbmodify {
-class DbModifyServer;
+class ModifyServer;
 }
 namespace netbus {
 class NetBus;
@@ -66,7 +66,7 @@ class ModifySync {
 public:
     static const char kPrefix = 'M';
 
-    explicit ModifySync(dbmodify::DbModifyServer *server);
+    explicit ModifySync(dbmodify::ModifyServer *server);
 
     ModifySync(const ModifySync &) = delete;
     ModifySync &operator=(const ModifySync &) = delete;
@@ -125,7 +125,7 @@ private:
     void checkChannel(const QByteArray &bytes);
     void maybeRequestCheck(qint64 nowMs, netbus::NetBus *bus, const QString &process);
 
-    dbmodify::DbModifyServer *m_server;
+    dbmodify::ModifyServer *m_server;
     ModifySyncStats m_stats;
     // 角色判得清（一主一备）、本机是判定出的主、本机的运行状态是主（提交用，对端不在时也成立）。
     bool m_rolesResolved;

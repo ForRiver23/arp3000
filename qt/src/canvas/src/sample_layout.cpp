@@ -161,7 +161,7 @@ QList<Spot> spots()
 }
 
 /* 图元在画面上的宽：设成手车的断路器按手车开关的缺省尺寸（同 NodeGraphicsItem::symbolRect）。 */
-qreal widthOf(const CanvasElement &e)
+qreal widthOf(const Element &e)
 {
     symbols::SymbolKind kind = static_cast<symbols::SymbolKind>(e.graId);
     if (e.handcart && symbols::SymbolKindTable::baseKind(e.graId) == symbols::SymbolKindBreaker) {
@@ -177,13 +177,13 @@ qreal sampleBayCenterX(int tap)
     return tapCenterX(tap);
 }
 
-void applySampleLayout(CanvasSceneData *data, const std::function<QString(const QString &)> &idOf)
+void applySampleLayout(SceneData *data, const std::function<QString(const QString &)> &idOf)
 {
     if (data == nullptr) {
         return;
     }
     QMap<QString, QString> keyOfId;
-    QList<CanvasElement> &elements = data->elements();
+    QList<Element> &elements = data->elements();
     const QList<Spot> placed = spots();
     for (int i = 0; i < placed.size(); ++i) {
         const QString key = QString::fromLatin1(placed.at(i).key);
@@ -193,7 +193,7 @@ void applySampleLayout(CanvasSceneData *data, const std::function<QString(const 
     keyOfId.insert(busId, QStringLiteral("BUS35"));
 
     for (int i = 0; i < elements.size(); ++i) {
-        CanvasElement &e = elements[i];
+        Element &e = elements[i];
         if (!keyOfId.contains(e.id)) {
             continue;
         }
@@ -243,9 +243,9 @@ void applySampleLayout(CanvasSceneData *data, const std::function<QString(const 
         tapOfFirst.insert(idOf(QString::fromLatin1(kBottomBays[i].firstKey)), bottomTapPort(kBottomBays[i].tap));
     }
     tapOfFirst.insert(idOf(QStringLiteral("501")), topTapPort(kIncomingTap));
-    QList<CanvasWire> &wires = data->wires();
+    QList<Wire> &wires = data->wires();
     for (int i = 0; i < wires.size(); ++i) {
-        CanvasWire &w = wires[i];
+        Wire &w = wires[i];
         if (w.fromElementId == busId && tapOfFirst.contains(w.toElementId)) {
             w.fromPort = tapOfFirst.value(w.toElementId);
         } else if (w.toElementId == busId && tapOfFirst.contains(w.fromElementId)) {

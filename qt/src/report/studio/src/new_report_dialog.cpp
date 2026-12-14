@@ -1,7 +1,7 @@
 #include "new_report_dialog.h"
 
-#include "arp/report/report_cell.h"
-#include "arp/report/report_constants.h"
+#include "arp/report/cell.h"
+#include "arp/report/constants.h"
 
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -13,7 +13,7 @@ namespace arp {
 namespace report {
 
 NewReportDialog::NewReportDialog(const QList<SiteChoice> &sites,
-                                 const QList<ReportTemplateSummary> &templates, int reportType,
+                                 const QList<TemplateSummary> &templates, int reportType,
                                  qint64 templateId, qint64 siteId, QWidget *parent)
     : QDialog(parent)
     , m_templates(templates)

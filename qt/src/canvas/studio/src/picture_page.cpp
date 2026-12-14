@@ -70,12 +70,12 @@ QString trPage(const char *text) {
     return QCoreApplication::translate("arp::canvas::PicturePage", text);
 }
 
-bool isTableElement(const CanvasSceneData &data, const QString &id) {
-    const CanvasElement *element = data.findElement(id);
+bool isTableElement(const SceneData &data, const QString &id) {
+    const Element *element = data.findElement(id);
     return element != nullptr && isSignalTable(element->graId);
 }
 
-bool isDualNetElement(const CanvasSceneData &data, const QString &id) {
+bool isDualNetElement(const SceneData &data, const QString &id) {
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == id) {
             return symbols::SymbolRenderer::isDualNet(
@@ -87,7 +87,7 @@ bool isDualNetElement(const CanvasSceneData &data, const QString &id) {
 
 /* 新放图元的缺省。变压器各侧的接线方式按 SymbolRenderer::defaultWindings（样例画面同一份），
  * 属性窗里可改。 */
-void applyKindDefaults(CanvasElement *element) {
+void applyKindDefaults(Element *element) {
     int windings[3];
     symbols::SymbolRenderer::defaultWindings(static_cast<symbols::SymbolKind>(element->graId),
                                              windings);
@@ -135,7 +135,7 @@ void applyKindDefaults(CanvasElement *element) {
  * 1920×1080 的画面同样是 1 倍）。画面属性里配了长、宽时，新放的图元按画面相对这个基准的
  * 比例放大或缩小（取长、宽两个比例里小的那个，图元不变形）；只配了一边按那一边；都没配为 1。
  * 按 0.05 取整，限在 0.5～4 倍（用户 2026-11-23「元件要按背景配置尺寸自动优化显示尺寸」）。 */
-qreal pictureSymbolScale(const CanvasPictureProps &props) {
+qreal pictureSymbolScale(const PictureProps &props) {
     const qreal kBaseWidth = 1920.0;
     const qreal kBaseHeight = 1000.0;
     qreal factor = 1.0;
@@ -151,7 +151,7 @@ qreal pictureSymbolScale(const CanvasPictureProps &props) {
 }
 
 /* 按画面比例给新放的图元定宽高（宽高为 0 时运行画面和编辑画面都取图元库尺寸，不缩放）。 */
-void applyPictureScale(CanvasElement *element, const symbols::SymbolKindInfo &info, qreal factor) {
+void applyPictureScale(Element *element, const symbols::SymbolKindInfo &info, qreal factor) {
     if (qFuzzyCompare(factor, 1.0) || info.kind == symbols::SymbolKindNone) {
         return;
     }
@@ -175,8 +175,8 @@ bool carriesDefaultName(qint64 graId) {
 }
 
 /* 拖信号上去时描述跟着写成信号名的图元（scene_association.h 的 takesSignalDescription）。 */
-bool elementTakesDescription(const CanvasSceneData &data, const QString &elementId) {
-    const CanvasElement *element = data.findElement(elementId);
+bool elementTakesDescription(const SceneData &data, const QString &elementId) {
+    const Element *element = data.findElement(elementId);
     return element != nullptr && takesSignalDescription(element->graId);
 }
 
@@ -279,7 +279,7 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     // 每次修改后吸附在端子上的线跟到端子上，再按接线重新识别「自动」图元的电压等级，结果与修改
     // 同在一条撤销记录里。
     m_equipVoltages = m_catalog->equipVoltages();
-    m_editor->setAfterEdit([this](CanvasSceneData &d) -> int {
+    m_editor->setAfterEdit([this](SceneData &d) -> int {
         const int followed = followLineAttachments(d).size();
         return followed + applyInferredVoltages(d, m_equipVoltages);
     });
@@ -755,7 +755,7 @@ QStringList PicturePage::duplicateSelection() {
                            ? m_document.sceneData().props().gridStep
                            : 10.0;
     QStringList created;
-    m_editor->edit(trPage("复制一份"), [clip, step, &created](CanvasSceneData &d) -> int {
+    m_editor->edit(trPage("复制一份"), [clip, step, &created](SceneData &d) -> int {
         created = pasteClip(d, clip, step, step);
         return created.size();
     });
@@ -769,7 +769,7 @@ bool PicturePage::isLoaded() const {
     return m_loaded;
 }
 
-CanvasDocument *PicturePage::document() {
+Document *PicturePage::document() {
     return &m_document;
 }
 
@@ -911,7 +911,7 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos) 
             QFileDialog::getOpenFileName(this, trPage("插入图片"), QString(), pictureFileFilter());
         return path.isEmpty() ? QString() : insertImage(path, scenePos);
     }
-    CanvasElement element;
+    Element element;
     element.kind = QLatin1String(kShapeKindPrefix) + shape;
     element.layerId = m_scene->currentLayer();
     const QPointF at = m_scene->snap(scenePos);
@@ -942,7 +942,7 @@ QString PicturePage::insertImage(const QString &path, const QPointF &scenePos) {
         arp::ui::Notice::warning(this, trPage("插入图片"), trPage("读不出这个文件里的图片。"));
         return QString();
     }
-    CanvasElement element;
+    Element element;
     element.kind = QLatin1String(kShapeKindPrefix) + QStringLiteral("image");
     element.layerId = m_scene->currentLayer();
     const QPointF at = m_scene->snap(scenePos);
@@ -970,7 +970,7 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
         return QString();
     }
     const symbols::SymbolKindInfo info = symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId));
-    CanvasElement element;
+    Element element;
     element.graId = graId;
     // 不给名称时只有母线、断路器、隔离开关（含手车、横向）和新能源带上图元名，其余空着，
     // 拖信号上去再写信号描述（用户 2026-11-17）。
@@ -1039,7 +1039,7 @@ QString PicturePage::insertTemplate(qint64 graId, const QPointF &scenePos) {
     const QPointF at = m_scene->snap(scenePos);
     QStringList created;
     m_editor->edit(trPage("放入模板「%1」").arg(entry.name),
-                   [clip, at, &created](CanvasSceneData &d) -> int {
+                   [clip, at, &created](SceneData &d) -> int {
                        created = pasteClip(d, clip, at.x(), at.y());
                        if (created.size() > 1) {
                            groupElements(d, created, freshGroupId(d));
@@ -1094,7 +1094,7 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     // 遥测拖到不接遥测的设备上（开关、变压器、母线……）：在落点放一个遥测显示元件，叠在设备上显示，
     // 不改设备的关联（用户 2026-11-25「图形组态的遥测显示元件可以放置在设备内」）。
     if (!element.isEmpty() && kind == PointTableKind::RtAnalog) {
-        const CanvasElement *target = m_document.sceneData().findElement(element);
+        const Element *target = m_document.sceneData().findElement(element);
         if (target != nullptr && !bindingAllowed(*target, kind, nullptr)) {
             element.clear();
         }
@@ -1128,7 +1128,7 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     // 拖到光字牌、信号灯、压板、投入退出上：关联的同时把描述写成信号名，合成一条撤销记录。
     const bool describe = !targetId.isEmpty() && elementTakesDescription(m_document.sceneData(), targetId);
     // 遥测拖到遥测文本框上：按测点名给相别色（sld-style 第 7 节），同关联合成一条撤销记录。
-    const CanvasElement *bound = m_document.sceneData().findElement(element);
+    const Element *bound = m_document.sceneData().findElement(element);
     const bool tint = kind == PointTableKind::RtAnalog && bound != nullptr &&
                       shapeKindOf(*bound) == QLatin1String("analog");
     if (describe || tint) {
@@ -1147,9 +1147,9 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
         const QString name = binding.signalName;
         // 光字牌的字合进牌子（用户 2026-11-25「…将文字与元件合并避免后期移动导致的错位」）：以前单独挪开过
         // 的字，偏移清掉，回到牌面里。
-        m_editor->edit(trPage("信号描述"), [element, name](CanvasSceneData &d) -> int {
+        m_editor->edit(trPage("信号描述"), [element, name](SceneData &d) -> int {
             for (int i = 0; i < d.elements().size(); ++i) {
-                CanvasElement &target = d.elements()[i];
+                Element &target = d.elements()[i];
                 if (target.id != element) {
                     continue;
                 }
@@ -1171,8 +1171,8 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     if (tint) {
         // 只改自动给的颜色（没设过、相别色、量测白），属性窗、格式栏里另设过的保留。
         const QColor color = measureTextColor(binding.signalName);
-        m_editor->edit(trPage("相别色"), [element, color](CanvasSceneData &d) -> int {
-            CanvasElement *target = d.findElement(element);
+        m_editor->edit(trPage("相别色"), [element, color](SceneData &d) -> int {
+            Element *target = d.findElement(element);
             if (target == nullptr || !isAutoMeasureColor(target->style.textColor) ||
                 target->style.textColor == color) {
                 return 0;
@@ -1197,7 +1197,7 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
  * （不自动加行，行数在属性窗里改）。 */
 bool PicturePage::dropOnTable(const QString &elementId, PointTableKind kind, qint64 signalId,
                               const QString &signalName) {
-    const CanvasElement *target = m_document.sceneData().findElement(elementId);
+    const Element *target = m_document.sceneData().findElement(elementId);
     if (target == nullptr) {
         return false;
     }
@@ -1213,8 +1213,8 @@ bool PicturePage::dropOnTable(const QString &elementId, PointTableKind kind, qin
         return false;
     }
     const bool changed =
-        m_editor->edit(trPage("表格加入信号"), [elementId, style](CanvasSceneData &d) -> int {
-            CanvasElement *element = d.findElement(elementId);
+        m_editor->edit(trPage("表格加入信号"), [elementId, style](SceneData &d) -> int {
+            Element *element = d.findElement(elementId);
             if (element == nullptr) {
                 return 0;
             }
@@ -1242,9 +1242,9 @@ bool PicturePage::dropOnDualNet(const QString &elementId, PointTableKind kind, q
             pageKey(), elementId);
         return false;
     }
-    return m_editor->edit(trPage("关联双网信号"), [elementId, signalId](CanvasSceneData &d) -> int {
+    return m_editor->edit(trPage("关联双网信号"), [elementId, signalId](SceneData &d) -> int {
         for (int i = 0; i < d.elements().size(); ++i) {
-            CanvasElement &e = d.elements()[i];
+            Element &e = d.elements()[i];
             if (e.id != elementId) {
                 continue;
             }
@@ -1267,9 +1267,9 @@ void PicturePage::bindChartToAnalog(const QString &elementId) {
     }
     const PointBinding binding = *found;
     const StorePointCatalog *catalog = m_catalog;
-    m_editor->edit(trPage("关联曲线"), [elementId, binding, catalog](CanvasSceneData &d) -> int {
+    m_editor->edit(trPage("关联曲线"), [elementId, binding, catalog](SceneData &d) -> int {
         for (int i = 0; i < d.elements().size(); ++i) {
-            CanvasElement &e = d.elements()[i];
+            Element &e = d.elements()[i];
             if (e.id != elementId || chartKindOf(e) == ChartElementKind::None) {
                 continue;
             }
@@ -1356,7 +1356,7 @@ int PicturePage::refreshVoltages() {
     const EquipVoltageMap voltages = m_equipVoltages;
     int count = 0;
     if (!m_editor->edit(trPage("按接线识别电压等级"),
-                        [voltages, &count](CanvasSceneData &d) -> int {
+                        [voltages, &count](SceneData &d) -> int {
                             count = applyInferredVoltages(d, voltages);
                             return count;
                         })) {
@@ -1452,8 +1452,8 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
         m_scene->selectIds(QStringList() << elementId);
     }
     const QStringList ids = m_scene->selectedIds();
-    const CanvasSceneData &data = m_document.sceneData();
-    const CanvasElement *clicked = nullptr;
+    const SceneData &data = m_document.sceneData();
+    const Element *clicked = nullptr;
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == elementId) {
             clicked = &data.elements().at(i);
@@ -1496,7 +1496,7 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
     connect(pasteDecision, &QAction::triggered, this, [this, ids]() {
         const ElementDecisionConfig clip = m_decisionClip;
         // 只给同一符号组的图元：策略按符号组定义；关联的信号不动。
-        m_editor->edit(trPage("粘贴决策样式"), [ids, clip](CanvasSceneData &d) {
+        m_editor->edit(trPage("粘贴决策样式"), [ids, clip](SceneData &d) {
             QSet<QString> idSet;
             idSet.reserve(ids.size());
             for (int i = 0; i < ids.size(); ++i) {
@@ -1504,7 +1504,7 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
             }
             int changed = 0;
             for (int i = 0; i < d.elements().size(); ++i) {
-                CanvasElement &e = d.elements()[i];
+                Element &e = d.elements()[i];
                 const qint64 grp =
                     symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(e.graId)).grpId;
                 if (!idSet.contains(e.id) || e.locked || grp != clip.GRPID) {

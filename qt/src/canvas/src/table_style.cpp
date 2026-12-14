@@ -1,6 +1,6 @@
 #include "arp/canvas/table_style.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 
 #include <QCoreApplication>
 #include <QDataStream>
@@ -83,7 +83,7 @@ TableStyle defaultTableStyle(qint64 graId) {
     return style;
 }
 
-TableStyle tableStyleOf(const CanvasElement &element) {
+TableStyle tableStyleOf(const Element &element) {
     TableStyle style = element.table.columns.isEmpty() ? defaultTableStyle(element.graId)
                                                        : element.table;
     style.type = tableTypeOf(element.graId);

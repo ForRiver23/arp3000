@@ -3,8 +3,8 @@
 #include "arp/canvas/analog_text.h"
 #include "arp/commcfg/register_studio.h"
 #include "arp/ui/symbol_colors.h"
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/element_geometry.h"
 #include "arp/canvas/line_attach.h"
 #include "arp/canvas/measure_color.h"
@@ -2410,7 +2410,7 @@ int elementCount(arp::canvas::PicturePage *page) {
 }
 
 QString firstOfKind(arp::canvas::PicturePage *page, qint64 graId) {
-    const QList<arp::canvas::CanvasElement> &elements = page->document()->sceneData().elements();
+    const QList<arp::canvas::Element> &elements = page->document()->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).graId == graId) {
             return elements.at(i).id;
@@ -2451,7 +2451,7 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
                           QPointF(300.0, 300.0), QString()),
            QStringLiteral("遥信拖到空白处生成状态灯并关联"));
     settle();
-    const arp::canvas::CanvasElement lamp = page->document()->sceneData().elements().last();
+    const arp::canvas::Element lamp = page->document()->sceneData().elements().last();
     const arp::canvas::PointBinding *binding = page->document()->sceneData().bindingForElement(lamp.id);
     expect(lamp.graId == arp::symbols::SymbolKindSignalLamp && binding != nullptr && binding->signalId == 1 &&
                binding->tableKind == arp::canvas::PointTableKind::RtDigital,
@@ -2472,7 +2472,7 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
                           QPointF(300.0, 300.0), breaker),
            QStringLiteral("遥测拖到断路器上"));
     settle();
-    const arp::canvas::CanvasElement &shown = page->document()->sceneData().elements().last();
+    const arp::canvas::Element &shown = page->document()->sceneData().elements().last();
     const arp::canvas::PointBinding *shownBinding =
         page->document()->sceneData().bindingForElement(shown.id);
     breakerBinding = page->document()->sceneData().bindingForElement(breaker);
@@ -2528,7 +2528,7 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
     expect(!page->isPreviewing(), QStringLiteral("关掉运行预览"));
 
     const QByteArray content = page->document()->sceneData().toQtContent();
-    arp::canvas::CanvasSceneData reread;
+    arp::canvas::SceneData reread;
     QString error;
     expect(reread.loadFromQtContent(content, &error) && reread.elements().size() == elementCount(page),
            QStringLiteral("画面内容（格式 10）读回：") + error);
@@ -2621,7 +2621,7 @@ void checkPicturePopups(StudioWindow *window) {
         layerTable->item(0, 2)->setCheckState(Qt::Checked);
         apply->click();
         settle();
-        const arp::canvas::CanvasSceneData &d = page->document()->sceneData();
+        const arp::canvas::SceneData &d = page->document()->sceneData();
         expect(!d.props().backgroundImage.isEmpty() && d.props().backgroundImageName == QStringLiteral("bg.png") &&
                    d.props().refreshMs == 1500 && !d.props().allowControl && d.layers().first().interlock,
                QStringLiteral("画面属性的背景图片、刷新间隔、遥控允许、五防图层写进画面"));
@@ -2645,13 +2645,13 @@ void checkPicturePopups(StudioWindow *window) {
     settle();
     // 图片元件把本机的图片原样存进画面（用户 2026-11-25「图片现有为虚假元件并非从本机导入图片到界面」）。
     const QString picture = page->insertImage(imagePath, QPointF(520.0, 520.0));
-    const arp::canvas::CanvasElement *inserted =
+    const arp::canvas::Element *inserted =
         page->document()->sceneData().findElement(picture);
-    arp::canvas::CanvasSceneData reloaded;
+    arp::canvas::SceneData reloaded;
     QString loadError;
     const bool roundTrip =
         reloaded.loadFromQtContent(page->document()->sceneData().toQtContent(), &loadError);
-    const arp::canvas::CanvasElement *kept = reloaded.findElement(picture);
+    const arp::canvas::Element *kept = reloaded.findElement(picture);
     expect(inserted != nullptr && !inserted->style.imageData.isEmpty() &&
                inserted->style.imagePath == QStringLiteral("bg.png") && inserted->width == 8.0 &&
                inserted->height == 6.0 && roundTrip && kept != nullptr &&
@@ -2996,7 +2996,7 @@ void checkDeviceDialog(StudioApp *app, StudioWindow *window, arp::canvas::Pictur
             blink->setChecked(!blink->isChecked());
         }
         click(dialog, "element.apply");
-        const arp::canvas::CanvasElement *element = nullptr;
+        const arp::canvas::Element *element = nullptr;
         for (int i = 0; i < page->document()->sceneData().elements().size(); ++i) {
             if (page->document()->sceneData().elements().at(i).id == breaker) {
                 element = &page->document()->sceneData().elements().at(i);
@@ -3073,7 +3073,7 @@ void checkAnalogDialog(StudioApp *app, StudioWindow *window, arp::canvas::Pictur
                QStringLiteral(" / ") + wanted);
     click(dialog, "element.ok");
     const arp::canvas::PointBinding *binding = page->document()->sceneData().bindingForElement(id);
-    const arp::canvas::CanvasElement *element = nullptr;
+    const arp::canvas::Element *element = nullptr;
     for (int i = 0; i < page->document()->sceneData().elements().size(); ++i) {
         if (page->document()->sceneData().elements().at(i).id == id) {
             element = &page->document()->sceneData().elements().at(i);
@@ -3093,7 +3093,7 @@ void checkAnalogDialog(StudioApp *app, StudioWindow *window, arp::canvas::Pictur
  * 有属性、文字样式、复制 / 粘贴决策样式、替换装置关联、按间隔复制；右键点在端子上是连线，不弹菜单。 */
 void checkCanvasMenu(arp::canvas::PicturePage *page) {
     QGraphicsView *view = page->findChild<QGraphicsView *>();
-    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    const arp::canvas::SceneData &data = page->document()->sceneData();
     QString device;
     for (int i = 0; i < data.elements().size() && device.isEmpty(); ++i) {
         if (arp::canvas::shapeKindOf(data.elements().at(i)).isEmpty()) {
@@ -3137,10 +3137,10 @@ const int kBulkElements = 12000;
 void checkBulkDelete(arp::canvas::PicturePage *page) {
     const int count = kBulkElements;
     QStringList ids;
-    page->editor()->edit(QStringLiteral("批量图元"), [&ids](arp::canvas::CanvasSceneData &d) -> int {
+    page->editor()->edit(QStringLiteral("批量图元"), [&ids](arp::canvas::SceneData &d) -> int {
         const QString layer = d.layers().first().id;
         for (int i = 0; i < kBulkElements; ++i) {
-            arp::canvas::CanvasElement e;
+            arp::canvas::Element e;
             e.id = QStringLiteral("bulk-%1").arg(i);
             e.layerId = layer;
             e.x = 3000.0 + (i % 120) * 60.0;
@@ -3162,7 +3162,7 @@ void checkBulkDelete(arp::canvas::PicturePage *page) {
             binding.signalId = i + 1;
             d.bindings().append(binding);
             if (i % 2 == 1) {
-                arp::canvas::CanvasWire wire;
+                arp::canvas::Wire wire;
                 wire.id = QStringLiteral("bulk-wire-%1").arg(i);
                 wire.layerId = layer;
                 wire.fromElementId = ids.at(i - 1);
@@ -3185,7 +3185,7 @@ void checkBulkDelete(arp::canvas::PicturePage *page) {
     page->triggerEdit(arp::studio::EditAction::Delete);
     settle();
     const qint64 elapsed = timer.elapsed();
-    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    const arp::canvas::SceneData &data = page->document()->sceneData();
     int bulkWires = 0;
     for (int i = 0; i < data.wires().size(); ++i) {
         bulkWires += data.wires().at(i).id.startsWith(QLatin1String("bulk-wire-")) ? 1 : 0;
@@ -3216,7 +3216,7 @@ void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
         expect(bar->findChild<QWidget *>(QLatin1String(names[i])) != nullptr,
                QStringLiteral("格式工具栏有 ") + QLatin1String(names[i]));
     }
-    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    const arp::canvas::SceneData &data = page->document()->sceneData();
     QString device;
     for (int i = 0; i < data.elements().size() && device.isEmpty(); ++i) {
         if (arp::canvas::shapeKindOf(data.elements().at(i)).isEmpty() && !data.elements().at(i).locked) {
@@ -3262,13 +3262,13 @@ void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
     style->setCurrentIndex(styleIndex);
     emit style->activated(styleIndex);
     settle();
-    const arp::canvas::CanvasElement *element = nullptr;
+    const arp::canvas::Element *element = nullptr;
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == device) {
             element = &data.elements().at(i);
         }
     }
-    const arp::canvas::CanvasWire *wire = nullptr;
+    const arp::canvas::Wire *wire = nullptr;
     for (int i = 0; i < data.wires().size(); ++i) {
         if (data.wires().at(i).id == wireId) {
             wire = &data.wires().at(i);
@@ -3344,7 +3344,7 @@ void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
     const QImage plain = shot(gaugeRect);
     bold->trigger();
     settle();
-    const arp::canvas::CanvasElement *styled = nullptr;
+    const arp::canvas::Element *styled = nullptr;
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == gauge) {
             styled = &data.elements().at(i);
@@ -3437,8 +3437,8 @@ void checkChartConfig(arp::canvas::PicturePage *page) {
     xMax->setValue(30.0);
     yMax->setValue(200.0);
     click(dialog, "element.ok");
-    const arp::canvas::CanvasElement *element = nullptr;
-    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    const arp::canvas::Element *element = nullptr;
+    const arp::canvas::SceneData &data = page->document()->sceneData();
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == id) {
             element = &data.elements().at(i);
@@ -3511,8 +3511,8 @@ void checkControlLink(arp::canvas::PicturePage *page) {
            QStringLiteral("系统量的参数是八项：") + functions.join(QLatin1Char(' ')));
     parameter->setCurrentIndex(parameter->findText(QStringLiteral("全站清闪")));
     click(dialog, "element.ok");
-    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
-    const arp::canvas::CanvasElement *element = nullptr;
+    const arp::canvas::SceneData &data = page->document()->sceneData();
+    const arp::canvas::Element *element = nullptr;
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == id) {
             element = &data.elements().at(i);
@@ -3553,8 +3553,8 @@ void checkWindings(arp::canvas::PicturePage *page) {
     const QString three =
         page->insertSymbol(arp::symbols::SymbolKindTransformer3, QString(), QPointF(600.0, 700.0));
     settle();
-    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
-    const arp::canvas::CanvasElement *element = nullptr;
+    const arp::canvas::SceneData &data = page->document()->sceneData();
+    const arp::canvas::Element *element = nullptr;
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == id) {
             element = &data.elements().at(i);
@@ -3671,8 +3671,8 @@ void checkDialogKinds(arp::canvas::PicturePage *page) {
     settle();
 }
 
-const arp::canvas::CanvasElement *elementById(arp::canvas::PicturePage *page, const QString &id) {
-    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+const arp::canvas::Element *elementById(arp::canvas::PicturePage *page, const QString &id) {
+    const arp::canvas::SceneData &data = page->document()->sceneData();
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == id) {
             return &data.elements().at(i);
@@ -3730,7 +3730,7 @@ void checkDualNet(StudioApp *app, arp::canvas::PicturePage *page) {
         pickInDialog(dialog, "dualNet.b.pick", QStringLiteral("遥信"), 4);
         click(dialog, "element.ok");
     }
-    const arp::canvas::CanvasElement *element = elementById(page, id);
+    const arp::canvas::Element *element = elementById(page, id);
     expect(element != nullptr && element->netAYxId == 2 && element->netBYxId == 4 &&
                !element->netModel.isEmpty() && !element->label.isEmpty(),
            QStringLiteral("A网、B网遥信、型号和名称写进画面"));
@@ -3804,7 +3804,7 @@ void checkAnalogPhaseColor(StudioApp *app, arp::canvas::PicturePage *page) {
     expect(dropSignal(page, "RTANALOG", phasedKey.constData(), id),
            QStringLiteral("遥测拖到遥测文本框上关联"));
     settle();
-    const arp::canvas::CanvasElement *element = elementById(page, id);
+    const arp::canvas::Element *element = elementById(page, id);
     const QColor phaseColor = arp::canvas::measureTextColor(phasedName);
     expect(element != nullptr && element->style.textColor == phaseColor,
            QStringLiteral("%1 关联后字色是相别色 %2").arg(phasedName, phaseColor.name()));
@@ -3815,9 +3815,9 @@ void checkAnalogPhaseColor(StudioApp *app, arp::canvas::PicturePage *page) {
                element->style.textColor == arp::ui::SymbolColors::measureText(),
            QStringLiteral("换成 %1 后字色换成量测白").arg(plainName));
     const QColor custom(0, 160, 255);
-    const std::function<int(arp::canvas::CanvasSceneData &)> recolor =
-        [id, custom](arp::canvas::CanvasSceneData &d) -> int {
-        arp::canvas::CanvasElement *target = d.findElement(id);
+    const std::function<int(arp::canvas::SceneData &)> recolor =
+        [id, custom](arp::canvas::SceneData &d) -> int {
+        arp::canvas::Element *target = d.findElement(id);
         if (target == nullptr) {
             return 0;
         }
@@ -3870,7 +3870,7 @@ void checkTableAutoFill(StudioApp *app, arp::canvas::PicturePage *page, const QS
     StudioStore *store = app->store();
     expect(store->rowCount(QStringLiteral("STDVALUNIT")) > 0 && !analogUnitOf(store, 2).isEmpty(),
            QStringLiteral("量纲表在缓存里，示例遥测带量纲"));
-    const arp::canvas::CanvasElement *element = elementById(page, id);
+    const arp::canvas::Element *element = elementById(page, id);
     bool filled = element != nullptr && element->table.rows.size() == 3;
     QString seen;
     for (int r = 0; filled && r < 3; ++r) {
@@ -3882,8 +3882,8 @@ void checkTableAutoFill(StudioApp *app, arp::canvas::PicturePage *page, const QS
     expect(filled, QStringLiteral("拖进表格的遥测带出点表的描述和单位：") + seen);
 
     // 描述、单位清空的行（老画面）：画面上按点表显示，属性窗里按点表填上。
-    page->editor()->edit(QStringLiteral("清空第一行"), [id](arp::canvas::CanvasSceneData &d) -> int {
-        arp::canvas::CanvasElement *target = d.findElement(id);
+    page->editor()->edit(QStringLiteral("清空第一行"), [id](arp::canvas::SceneData &d) -> int {
+        arp::canvas::Element *target = d.findElement(id);
         if (target == nullptr || target->table.rows.isEmpty()) {
             return 0;
         }
@@ -3935,7 +3935,7 @@ void checkSignalTable(StudioApp *app, arp::canvas::PicturePage *page) {
     const bool digitalRefused = !dropSignal(page, "RTDIGITAL", "1", id);
     const bool duplicateRefused = !dropSignal(page, "RTANALOG", "2", id);
     settle();
-    const arp::canvas::CanvasElement *element = elementById(page, id);
+    const arp::canvas::Element *element = elementById(page, id);
     expect(element != nullptr && added == 3 && digitalRefused && duplicateRefused &&
                element->table.rows.size() == 3 && element->table.rows.at(0).signalId == 2 &&
                element->table.rows.at(1).signalId == 1 && element->table.rows.at(2).signalId == 3,
@@ -3996,11 +3996,11 @@ void checkGauges(arp::canvas::PicturePage *page) {
     const QString wind = page->insertSymbol(arp::symbols::SymbolKindWindDirection, QString(),
                                             QPointF(1200.0, 1100.0));
     settle();
-    const arp::canvas::CanvasElement *direction = elementById(page, wind);
+    const arp::canvas::Element *direction = elementById(page, wind);
     expect(direction != nullptr && direction->style.valueFormat == QStringLiteral("###.#"),
            QStringLiteral("新放的风向一位小数（风速同格式）"));
-    const arp::canvas::CanvasElement *element = elementById(page, soc);
-    const arp::canvas::CanvasElement *irradiance = elementById(page, sun);
+    const arp::canvas::Element *element = elementById(page, soc);
+    const arp::canvas::Element *irradiance = elementById(page, sun);
     expect(element != nullptr && element->style.valueFormat == QStringLiteral("##.#") &&
                irradiance != nullptr && irradiance->fullScale == 1200.0,
            QStringLiteral("新放的储能 SOC 一位小数，日照量程 1200"));
@@ -4104,7 +4104,7 @@ void checkComposedTemplates(StudioApp *app, StudioWindow *window, arp::canvas::P
                           QPointF(600.0, 620.0), QString()),
            QStringLiteral("模板拖到画面上放得下"));
     settle();
-    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    const arp::canvas::SceneData &data = page->document()->sceneData();
     QSet<QString> groups;
     qreal placedLeft = 1e9;
     qreal placedTop = 1e9;
@@ -4199,7 +4199,7 @@ void checkShortcuts(StudioWindow *window, arp::canvas::PicturePage *page) {
                          << rect << page->document()->sceneData().elements().last().id);
     press(Qt::Key_G, Qt::ControlModifier);
     settle();
-    const arp::canvas::CanvasElement *first = elementById(page, rect);
+    const arp::canvas::Element *first = elementById(page, rect);
     expect(first != nullptr && !first->groupId.isEmpty(), QStringLiteral("Ctrl+G 组合"));
     page->selectElements(QStringList() << rect);
     const qreal x = first != nullptr ? first->x : 0.0;
@@ -4366,8 +4366,8 @@ void checkLineAttach(arp::canvas::PicturePage *page) {
     settle();
     view->centerOn(QPointF(1380.0, 1380.0));
     settle();
-    const auto element = [page](const QString &id) -> const arp::canvas::CanvasElement * {
-        const QList<arp::canvas::CanvasElement> &all = page->document()->sceneData().elements();
+    const auto element = [page](const QString &id) -> const arp::canvas::Element * {
+        const QList<arp::canvas::Element> &all = page->document()->sceneData().elements();
         for (int i = 0; i < all.size(); ++i) {
             if (all.at(i).id == id) {
                 return &all.at(i);
@@ -4383,8 +4383,8 @@ void checkLineAttach(arp::canvas::PicturePage *page) {
             ends << items.at(i);
         }
     }
-    const arp::canvas::CanvasElement *cb = element(breaker);
-    const arp::canvas::CanvasElement *ln = element(line);
+    const arp::canvas::Element *cb = element(breaker);
+    const arp::canvas::Element *ln = element(line);
     expect(cb != nullptr && ln != nullptr && ends.size() == 2,
            QStringLiteral("选中直线有两个端点圆点：%1 个").arg(ends.size()));
     if (cb == nullptr || ln == nullptr || ends.size() != 2) {
@@ -4492,7 +4492,7 @@ void checkPointerEditing(StudioWindow *window) {
     expect(page->selectedElements() == QStringList() << text, QStringLiteral("点文字图元选中它"));
 
     // 字比框大：缺省框 100x24，换成长文字、大字号后，出框的字也点得中，外框跟着变大。
-    page->editor()->edit(QStringLiteral("改文字"), [text](arp::canvas::CanvasSceneData &d) -> int {
+    page->editor()->edit(QStringLiteral("改文字"), [text](arp::canvas::SceneData &d) -> int {
         for (int i = 0; i < d.elements().size(); ++i) {
             if (d.elements().at(i).id == text) {
                 d.elements()[i].label = QStringLiteral("一段比文字框长得多的说明文字");
@@ -4552,8 +4552,8 @@ void checkPointerEditing(StudioWindow *window) {
     settle();
 }
 
-const arp::canvas::CanvasElement *elementOf(arp::canvas::PicturePage *page, const QString &id) {
-    const QList<arp::canvas::CanvasElement> &elements = page->document()->sceneData().elements();
+const arp::canvas::Element *elementOf(arp::canvas::PicturePage *page, const QString &id) {
+    const QList<arp::canvas::Element> &elements = page->document()->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).id == id) {
             return &elements.at(i);
@@ -4596,7 +4596,7 @@ void checkNameLabels(StudioWindow *window) {
     const QPointF nodeAt = label->node()->pos();
     const QPointF grip = label->mapToScene(label->nameRect().center());
     dragTo(view, grip, grip + QPointF(37.0, -23.0));
-    const arp::canvas::CanvasElement *element = elementOf(page, breaker);
+    const arp::canvas::Element *element = elementOf(page, breaker);
     const QPointF offset =
         element == nullptr ? QPointF() : QPointF(element->nameLabel.dx, element->nameLabel.dy);
     label = scene->nameLabelOf(breaker);
@@ -4668,7 +4668,7 @@ void checkNameLabels(StudioWindow *window) {
            QStringLiteral("隐藏的名称在编辑画面上淡淡地画"));
 
     // 运行画面按保存的位置画，隐藏的不画。
-    arp::canvas::CanvasDocument runtimeDoc;
+    arp::canvas::Document runtimeDoc;
     runtimeDoc.sceneData() = page->document()->sceneData();
     arp::canvas::WiringScene runtime;
     runtime.setRuntimeLook(true);
@@ -4811,7 +4811,7 @@ void checkSymbolPalette(StudioApp *app, StudioWindow *window) {
         expect(page->dropData(QLatin1String(kSignalMimeType),
                               signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("1")), QPointF(), tileId),
                QStringLiteral("遥信拖到光字牌上关联"));
-        const arp::canvas::CanvasSceneData &scene = page->document()->sceneData();
+        const arp::canvas::SceneData &scene = page->document()->sceneData();
         QString label;
         for (int i = 0; i < scene.elements().size(); ++i) {
             if (scene.elements().at(i).id == tileId) {
@@ -4845,7 +4845,7 @@ void checkAnnunciatorRelink(StudioApp *app, arp::canvas::PicturePage *page,
     // 光字牌的字和牌子一体（用户 2026-11-25「光字牌元件拖动信号关联应该将文字与元件合并避免后期移动
     // 导致的错位」）：字不能单独选中、拖开；以前单独挪开过的字，拖遥信关联时收回牌面。
     page->editor()->edit(QStringLiteral("自检挪开光字牌的字"),
-                         [tileId](arp::canvas::CanvasSceneData &d) -> int {
+                         [tileId](arp::canvas::SceneData &d) -> int {
                              for (int i = 0; i < d.elements().size(); ++i) {
                                  if (d.elements().at(i).id == tileId) {
                                      d.elements()[i].nameLabel.placed = true;
@@ -4861,7 +4861,7 @@ void checkAnnunciatorRelink(StudioApp *app, arp::canvas::PicturePage *page,
                    tileId);
     settle();
     {
-        const arp::canvas::CanvasElement *merged = elementById(page, tileId);
+        const arp::canvas::Element *merged = elementById(page, tileId);
         arp::canvas::WiringScene *scene = page->findChild<arp::canvas::WiringScene *>();
         arp::canvas::NameLabelItem *name = scene != nullptr ? scene->nameLabelOf(tileId) : nullptr;
         expect(merged != nullptr && !merged->nameLabel.placed && name != nullptr &&
@@ -4879,7 +4879,7 @@ void checkAnnunciatorRelink(StudioApp *app, arp::canvas::PicturePage *page,
                           QPointF(), tileId),
            QStringLiteral("已关联的光字牌再拖一个遥信上去"));
     settle();
-    const arp::canvas::CanvasElement *tile = elementById(page, tileId);
+    const arp::canvas::Element *tile = elementById(page, tileId);
     const arp::canvas::PointBinding *bound = page->document()->sceneData().bindingForElement(tileId);
     expect(tile != nullptr && bound != nullptr && bound->signalId == 2 &&
                tile->label == bound->signalName && tile->label != firstLabel,
@@ -4937,8 +4937,8 @@ void checkPictureFiles(StudioApp *app) {
     expect(repository->pictures().size() == before + 1 &&
                repository->entry(imported).name == repository->entry(1).name,
            QStringLiteral("导入后多一幅同名画面"));
-    arp::canvas::CanvasDocument original;
-    arp::canvas::CanvasDocument copy;
+    arp::canvas::Document original;
+    arp::canvas::Document copy;
     expect(repository->load(1, &original, &error) && repository->load(imported, &copy, &error) &&
                copy.sceneData().elements().size() == original.sceneData().elements().size() &&
                copy.sceneData().wires().size() == original.sceneData().wires().size(),
@@ -5058,11 +5058,11 @@ void checkBulkDelete(StudioWindow *window) {
     QStringList deleteIds;
     deleteIds.reserve(kDelete);
     page->editor()->edit(QStringLiteral("批量生成图元"),
-                         [kAdd, kDelete, &addedIds, &deleteIds](arp::canvas::CanvasSceneData &d) -> int {
+                         [kAdd, kDelete, &addedIds, &deleteIds](arp::canvas::SceneData &d) -> int {
         d.ensureDefaultLayers();
         const QString layer = d.layers().first().id;
         for (int i = 1; i <= kAdd; ++i) {
-            arp::canvas::CanvasElement e;
+            arp::canvas::Element e;
             e.id = QStringLiteral("bulk-del-%1").arg(i);
             e.layerId = layer;
             if (i % 2 == 0) {

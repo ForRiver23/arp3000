@@ -42,7 +42,7 @@
 | `rule_translator.h`、`ns3000_rule_translator.h`、`rule_evaluator.h`、`integrated_checker.h` | 规则写法转换挂接点、NS3000 经典布尔公式翻译器、Lua 求值（`arp_calc`）、一体化校验器 |
 | `topology_graph.h`、`topology_checker.h` | 一次电气接线图带电/接地岛分析、拓扑防误校验器（防误五项、临时地线牌联动、双母线等电位倒母线、品质故障安全）与组合校验器 `CompositeChecker` |
 | `sign_store.h` | 安全挂牌库（`CFGSIGNMODEL` / `HISSIGNDATA` / `SIGNDATA`），含原子事务、监护摘牌权限、改库版本广播 |
-| `device_driver.h`、`device_checker.h`、`device_link.h` | 五防装置驱动接口、独立装置校验器、链路参数（含 `RedundantDeviceTransport` A/B 双网口切换与 `KeyLink`） |
+| `device_driver.h`、`device_checker.h`、`device_link.h` | 五防装置驱动接口、独立装置校验器、链路参数（含 `DualDeviceTransport` A/B 双网口切换与 `KeyLink`） |
 | `wf_host_protocol.h`、`key_transfer.h` | 独立五防主机 CRC-16 标准规约（`WFSIGMAP` 全遥信/COS 对位、解锁问询、心跳）与电脑钥匙传票/清票/回传归档（`CFGWFEQUIPLOCK` / `STDWFLOCKTYPE` / `CFGWFKEYCOMMPARAM`） |
 | `simulated_device_driver.h`、`simulated_host.h` | 模拟五防机的驱动与模拟五防机（模拟专用） |
 | `control_sink.h` | `ControlOrder`（命令要带的字段）、`ControlSink`（遥控出口，调用方实现） |

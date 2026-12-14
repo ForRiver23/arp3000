@@ -2,7 +2,7 @@
 #define ARP_CANVAS_REMAP_PREVIEW_MODEL_H
 
 #include "arp/canvas/export.h"
-#include "arp/canvas/same_model_copy_service.h"
+#include "arp/canvas/model_copy_service.h"
 
 #include <QAbstractTableModel>
 #include <QList>
@@ -20,8 +20,8 @@ class ARP_CANVAS_EXPORT RemapPreviewModel : public QAbstractTableModel {
 public:
     explicit RemapPreviewModel(QObject *parent = nullptr);
 
-    void setRows(const QList<SameModelRemapRow> &rows);
-    const QList<SameModelRemapRow> &rows() const { return m_rows; }
+    void setRows(const QList<ModelRemapRow> &rows);
+    const QList<ModelRemapRow> &rows() const { return m_rows; }
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     int columnCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -29,7 +29,7 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
 
 private:
-    QList<SameModelRemapRow> m_rows;
+    QList<ModelRemapRow> m_rows;
 };
 
 }  // namespace canvas

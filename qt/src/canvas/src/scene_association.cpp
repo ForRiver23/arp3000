@@ -1,6 +1,6 @@
 #include "arp/canvas/scene_association.h"
 
-#include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/i18n.h"
 #include "arp/canvas/signal_point_records.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
@@ -31,7 +31,7 @@ bool isStatusKind(PointTableKind kind)
            || kind == PointTableKind::SysInfo;
 }
 
-int findElementIndex(const CanvasSceneData &data, const QString &id)
+int findElementIndex(const SceneData &data, const QString &id)
 {
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == id) {
@@ -171,7 +171,7 @@ QString gaugeScaleTitle(qint64 graId) {
     return QString();
 }
 
-bool bindingAllowed(const CanvasElement &element, PointTableKind kind, QString *reason)
+bool bindingAllowed(const Element &element, PointTableKind kind, QString *reason)
 {
     const qint64 graId = element.graId;
     if (shapeKindOf(element).isEmpty() && isPassiveEquipment(graId)) {
@@ -253,7 +253,7 @@ bool controlChannelAllowed(qint64 graId, qint64 controlType, QString *reason)
     return true;
 }
 
-bool requiresBinding(const CanvasElement &element)
+bool requiresBinding(const Element &element)
 {
     const qint64 graId = element.graId;
     return isSwitchKind(graId) || graId == arp::symbols::SymbolKindRemoteLocal
@@ -268,7 +268,7 @@ bool takesSignalDescription(qint64 graId)
            || graId == arp::symbols::SymbolKindInOut;
 }
 
-bool applyPointBinding(CanvasSceneData &data, const PointBinding &binding)
+bool applyPointBinding(SceneData &data, const PointBinding &binding)
 {
     const int index = findElementIndex(data, binding.elementId);
     if (index < 0) {
@@ -279,7 +279,7 @@ bool applyPointBinding(CanvasSceneData &data, const PointBinding &binding)
     data.setBinding(binding);
 
     const qint64 equipId = isStatusKind(binding.tableKind) ? 0 : binding.equipId;
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     if (elements.at(index).equipId != equipId) {
         elements[index].equipId = equipId;
         changed = true;
@@ -287,7 +287,7 @@ bool applyPointBinding(CanvasSceneData &data, const PointBinding &binding)
     return changed;
 }
 
-bool applyDecisionSignal(CanvasSceneData &data,
+bool applyDecisionSignal(SceneData &data,
                          const QString &elementId,
                          const ElementDecisionConfig &decision,
                          const PointBinding &binding)
@@ -296,7 +296,7 @@ bool applyDecisionSignal(CanvasSceneData &data,
     if (index < 0) {
         return false;
     }
-    QList<CanvasElement> &elements = data.elements();
+    QList<Element> &elements = data.elements();
     bool changed = !sameDecision(elements.at(index).decision, decision);
     elements[index].decision = decision;
 
@@ -306,13 +306,13 @@ bool applyDecisionSignal(CanvasSceneData &data,
     return changed;
 }
 
-QList<AssociationIssue> checkAssociations(const CanvasSceneData &data, const PointIndex &index)
+QList<AssociationIssue> checkAssociations(const SceneData &data, const PointIndex &index)
 {
     QList<AssociationIssue> issues;
-    const QList<CanvasElement> &elements = data.elements();
+    const QList<Element> &elements = data.elements();
 
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         if (requiresBinding(element) && data.bindingForElement(element.id) == 0) {
             issues.append(makeIssue(AssociationProblem::Unbound, element.id, canvasTr("图元未关联点")));
         }
@@ -331,7 +331,7 @@ QList<AssociationIssue> checkAssociations(const CanvasSceneData &data, const Poi
     // 同一点只能由一个开关图元关联；按「类别:点号」分组，凡多于一个的全部记下。
     QMap<QString, QStringList> switchesByPoint;
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         const PointBinding *binding = data.bindingForElement(element.id);
         if (!isSwitchKind(element.graId) || binding == 0) {
             continue;

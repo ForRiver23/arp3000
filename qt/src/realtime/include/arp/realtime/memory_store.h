@@ -16,6 +16,7 @@
 #include <QVector>
 
 namespace arp {
+namespace realtime {
 
 // 内存队列，不是库表。字段沿用实时点上已有列，语义对应遥测、遥信、SOE 三个队列。
 // 实时数据只看不控，这里没有命令队列。队列有上限。满了就丢掉新项，不无限增长。
@@ -159,6 +160,7 @@ private:
 
 ARP_REALTIME_EXPORT QVector<SignalBinding> signalBindings(const MemoryStore *store);
 
+} // namespace realtime
 } // namespace arp
 
 #endif

@@ -1,10 +1,10 @@
 # 在线改库内存日志（dbmodify）
 
-本模块实现主备配置同步使用的在线改库内存日志引擎 `DbModifyServer`：按递增的 `UPDATEDBVERSION` 登记改库索引与明细，支持备机按版本号增量拉取（`syncAfter`）、连续版本号应用（`applySync`）以及双主版本分叉后的全量快照原子重建（`resetToSnapshot`）。本模块不直接连接数据库，供 `arp_standby_pair` 与 `arp_operate_modify` 自检使用。命名空间 `arp::dbmodify`。
+本模块实现主备配置同步使用的在线改库内存日志引擎 `ModifyServer`：按递增的 `UPDATEDBVERSION` 登记改库索引与明细，支持备机按版本号增量拉取（`syncAfter`）、连续版本号应用（`applySync`）以及双主版本分叉后的全量快照原子重建（`resetToSnapshot`）。本模块不直接连接数据库，供 `arp_standby_pair` 与 `arp_operate_modify` 自检使用。命名空间 `arp::dbmodify`。
 
 ## 目录
 
-- `include/arp/dbmodify/`：对外头文件（`dbmodifyserver.h`、`rows.h`）。
+- `include/arp/dbmodify/`：对外头文件（`modify_server.h`、`rows.h`）。
 - `src/`：实现与自检入口（`dbmodifyserver.cpp`、`sync_check.cpp`）。
 
 ## 对应的表

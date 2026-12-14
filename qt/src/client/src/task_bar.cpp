@@ -19,7 +19,7 @@
 #include "ticket_window.h"
 #include "wf_service.h"
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/chart_history_loader.h"
 #include "arp/canvas/control_action.h"
 #include "arp/canvas/picture_store.h"
@@ -49,9 +49,9 @@
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
-#include "arp/realtime/realtime_page.h"
-#include "arp/report/report_auto_printer.h"
-#include "arp/report/report_page.h"
+#include "arp/realtime/page.h"
+#include "arp/report/auto_printer.h"
+#include "arp/report/page.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/soundplay/sound_channel.h"
 #include "arp/wf/rtdb_state_view.h"
@@ -271,7 +271,7 @@ qint64 linkedDigitalOf(const arp::canvas::RuntimeCatalog &catalog, qint64 ctrlId
 
 /* 画面内容用没用到这个点：遥控看图元的直接关联，再看它关联的位置遥信；遥信、遥测按运行时的绑定
  * （图元关联、决策信号、挂牌、隐藏关联、表格行，同 SldRefresher::elementsOfPoint）。 */
-bool sceneUsesPoint(const arp::canvas::CanvasSceneData &scene,
+bool sceneUsesPoint(const arp::canvas::SceneData &scene,
                     const arp::canvas::RuntimeCatalog &catalog, int pointKind, qint64 pointId)
 {
     bool digital = pointKind == static_cast<int>(arp::history::PointKind::Digital);
@@ -321,9 +321,9 @@ bool needsPictureReload(const QStringList &changed)
 }
 
 // 后台线程预装画面清单与运行目录，避免大库全量重装卡顿 GUI 主线程。
-class ClientConfigReloadThread : public QThread {
+class ConfigReloadThread : public QThread {
 public:
-    ClientConfigReloadThread(const arp::db::DatabaseConfig &config, const QString &pictureName,
+    ConfigReloadThread(const arp::db::DatabaseConfig &config, const QString &pictureName,
                              bool pictures)
         : m_config(config)
         , m_pictureName(pictureName)
@@ -364,7 +364,7 @@ private:
 } // namespace
 
 struct TaskBar::AsyncConfigReload {
-    std::unique_ptr<ClientConfigReloadThread> worker;
+    std::unique_ptr<ConfigReloadThread> worker;
 };
 
 TaskBar::TaskBar(QWidget *parent)
@@ -828,7 +828,7 @@ bool TaskBar::saveSnap(const QString &file, QString *alarmFile, QString *error)
 
 /* 截图时另存一张悬停信息卡：画面里第一个有关联的图元，存为 <文件>-card.png。 */
 bool TaskBar::saveCardSnap(const QString &file, QString *error) {
-    const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+    const QList<arp::canvas::Element> &elements = m_sld->document().sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (!m_sld->showCardFor(elements.at(i).id, m_sld->mapToGlobal(QPoint(0, 0)))) {
             continue;
@@ -1378,8 +1378,8 @@ bool TaskBar::pollConfigurationAsync()
     }
     qInfo("arp_client: configuration changed (%s), loading in background",
           why.toUtf8().constData());
-    std::unique_ptr<ClientConfigReloadThread> worker(
-        new ClientConfigReloadThread(databaseConfigOf(*nav.db), currentName, pictures));
+    std::unique_ptr<ConfigReloadThread> worker(
+        new ConfigReloadThread(databaseConfigOf(*nav.db), currentName, pictures));
     connect(worker.get(), &QThread::finished, this, &TaskBar::onAsyncConfigReloadFinished,
             Qt::QueuedConnection);
     m_asyncConfigReload->worker = std::move(worker);
@@ -1392,7 +1392,7 @@ void TaskBar::onAsyncConfigReloadFinished()
     if (!m_asyncConfigReload || m_asyncConfigReload->worker == nullptr) {
         return;
     }
-    std::unique_ptr<ClientConfigReloadThread> worker = std::move(m_asyncConfigReload->worker);
+    std::unique_ptr<ConfigReloadThread> worker = std::move(m_asyncConfigReload->worker);
     worker->wait();
     if (!worker->ok()) {
         qWarning("arp_client: background configuration reload failed: %s",
@@ -1562,7 +1562,7 @@ bool TaskBar::switchPicture(qint64 picId, bool pushBack, QString *error)
         *error = tr("没有接配置库");
         return false;
     }
-    arp::canvas::CanvasDocument document;
+    arp::canvas::Document document;
     arp::canvas::PictureEntry entry;
     QList<arp::canvas::TagMark> marks;
     if (!arp::canvas::loadPicture(*nav.db, picId, &document, &entry, error)
@@ -1608,7 +1608,7 @@ void TaskBar::refreshHistoryCharts(const QDateTime &now)
     if (nav.db == nullptr || !nav.db->isOpen()) {
         return;
     }
-    const arp::canvas::CanvasSceneData &scene = m_sld->document().sceneData();
+    const arp::canvas::SceneData &scene = m_sld->document().sceneData();
     if (!arp::canvas::sceneHasHistoryCharts(scene)) {
         return;
     }
@@ -1867,8 +1867,8 @@ QWidget *TaskBar::toolWindow(QWidget **slot, const QString &title, const std::fu
 void TaskBar::onOpenReport()
 {
     toolWindow(&m_reportWindow, tr("报表"), [this]() -> QWidget * {
-        arp::report::ReportPage *page =
-            new arp::report::ReportPage(arp::report::ReportPage::Role::Viewer);
+        arp::report::Page *page =
+            new arp::report::Page(arp::report::Page::Role::Viewer);
         page->setSettings(m_reportSettings);
         // 没有配置库连接（纯监视站）时报表页只提示没有连接，不去查库。
         if (m_reportDb != nullptr) {
@@ -1885,17 +1885,17 @@ void TaskBar::attachReportDatabase(arp::db::Database *db, QSettings *settings)
     m_reportDb = db;
     m_reportSettings = settings;
     // 报表窗已经打开时，它也要换上新的连接和页面设置，免得一直拿着旧的（收尾时清成空）。
-    arp::report::ReportPage *page = qobject_cast<arp::report::ReportPage *>(m_reportWindow);
+    arp::report::Page *page = qobject_cast<arp::report::Page *>(m_reportWindow);
     if (page != nullptr) {
         page->setSettings(settings);
         page->setDatabase(db);
     }
-    if (db == nullptr || !arp::report::ReportAutoPrinter::isEnabledOnThisMachine(settings)) {
+    if (db == nullptr || !arp::report::AutoPrinter::isEnabledOnThisMachine(settings)) {
         return;
     }
-    m_reportPrinter = new arp::report::ReportAutoPrinter(db, this);
+    m_reportPrinter = new arp::report::AutoPrinter(db, this);
     m_reportPrinter->setSettings(settings);
-    connect(m_reportPrinter, &arp::report::ReportAutoPrinter::reportFailed, this,
+    connect(m_reportPrinter, &arp::report::AutoPrinter::reportFailed, this,
             [this](qint64, const QString &message) { m_messageLabel->setText(message); });
     m_reportPrinter->start();
 }
@@ -1939,7 +1939,7 @@ qint64 TaskBar::controlOfElement(const QString &elementId, qint64 *yxId) const
 
 qint64 TaskBar::equipOfElement(const QString &elementId) const
 {
-    const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+    const QList<arp::canvas::Element> &elements = m_sld->document().sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).id == elementId && elements.at(i).equipId > 0) {
             return elements.at(i).equipId;
@@ -2292,7 +2292,7 @@ qint64 TaskBar::pictureUsingPoint(int pointKind, qint64 pointId) const
         if (!entry.hasContent || entry.picId == nav.current) {
             continue;
         }
-        arp::canvas::CanvasDocument document;
+        arp::canvas::Document document;
         arp::canvas::PictureEntry loaded;
         QString error;
         if (arp::canvas::loadPicture(*nav.db, entry.picId, &document, &loaded, &error) &&
@@ -2363,7 +2363,7 @@ void TaskBar::onOpenPointCheck()
 bool TaskBar::openRealtime()
 {
     if (m_realtime == nullptr) {
-        m_realtime = new arp::RealtimeWindow(this);
+        m_realtime = new arp::realtime::Window(this);
         m_realtime->setObjectName(QStringLiteral("realtime.window"));
         m_realtime->page()->setPointCheckVisible(false);
         m_realtime->page()->setManualSetEnabled(false);
@@ -2399,7 +2399,7 @@ bool TaskBar::openPointCheck()
         return false;
     }
     if (m_pointCheckWindow == nullptr) {
-        m_pointCheckWindow = new arp::RealtimeWindow(this);
+        m_pointCheckWindow = new arp::realtime::Window(this);
         m_pointCheckWindow->setObjectName(QStringLiteral("pointcheck.window"));
         m_pointCheckWindow->setWindowTitle(tr("调试对点"));
         m_pointCheckWindow->page()->setPointCheckVisible(true);
@@ -2437,7 +2437,7 @@ void TaskBar::attachLive(const QString &instanceName, const arp::canvas::Runtime
     m_wfLive.reset(new arp::wf::RtdbStateView(&arp::rtdb::RtdbMng::instance()));
     m_wf->setLiveView(m_wfLive.get());
     // 遥控结论读 scada 写进实时库结果队列的（只读游标，不影响 scada 出队）。
-    m_controlResults.reset(new RtdbControlResultSource());
+    m_controlResults.reset(new RtdbResultSource());
     m_wf->setResults(m_controlResults.get());
     m_refresher->setReattach([this]() {
         QString retryError;
@@ -2610,7 +2610,7 @@ int TaskBar::clearPictureFlash() {
         return 0;
     }
     int confirmed = 0;
-    const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+    const QList<arp::canvas::Element> &elements = m_sld->document().sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (m_refresher->stateOf(elements.at(i).id).unconfirmed &&
             confirmSwitch(elements.at(i).id)) {
@@ -2670,7 +2670,7 @@ void TaskBar::onSwitchClicked(const QString &elementId)
     /* 自检时不弹框，直接确认（与其它弹框的处理一致）。 */
     if (!inCheck()) {
         QString label = elementId;
-        const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+        const QList<arp::canvas::Element> &elements = m_sld->document().sceneData().elements();
         for (int i = 0; i < elements.size(); ++i) {
             if (elements.at(i).id == elementId && !elements.at(i).label.isEmpty()) {
                 label = elements.at(i).label;

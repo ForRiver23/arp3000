@@ -138,7 +138,7 @@ ElementProfile shapeProfile(const QString &shape) {
 
 }  // namespace
 
-ElementProfile elementProfile(const CanvasElement &element) {
+ElementProfile elementProfile(const Element &element) {
     const QString shape = shapeKindOf(element);
     if (!shape.isEmpty()) {
         return shapeProfile(shape);

@@ -1,6 +1,7 @@
 #include "binding_model.h"
 
 namespace arp {
+namespace realtime {
 
 namespace {
 
@@ -158,4 +159,5 @@ QString BindingModel::tableTitle(const QString &tableName) const
     return tableName;
 }
 
+} // namespace realtime
 } // namespace arp

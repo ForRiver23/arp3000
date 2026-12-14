@@ -3,10 +3,10 @@
 #include "sld_view.h"
 #include "task_bar.h"
 
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/chart_style.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/picture_store.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/wiring_scene.h"
@@ -66,10 +66,10 @@ bool openDatabase(const QString &driver, const QString &schema, const QString &d
 }
 
 /* 画面上加一个跳转按钮（基本图形 button），指向 target。 */
-QString addJumpButton(arp::canvas::CanvasDocument *document, const QString &id, qint64 target,
+QString addJumpButton(arp::canvas::Document *document, const QString &id, qint64 target,
                       qreal x, qreal y)
 {
-    arp::canvas::CanvasElement button;
+    arp::canvas::Element button;
     button.id = id;
     button.kind = QLatin1String(arp::canvas::kShapeKindPrefix) + QStringLiteral("button");
     button.label = QStringLiteral("跳转");
@@ -83,13 +83,13 @@ QString addJumpButton(arp::canvas::CanvasDocument *document, const QString &id, 
 }
 
 bool insertPicture(arp::db::Database *db, qint64 picId, const QString &fileName,
-                   const QString &name, const arp::canvas::CanvasDocument *document, QString *error)
+                   const QString &name, const arp::canvas::Document *document, QString *error)
 {
     QList<DbParam> params;
     params << DbParam::integerParam(picId) << DbParam::text(fileName)
            << DbParam::text(QStringLiteral("2026-11-17 00:00:00"));
     if (document != nullptr) {
-        arp::canvas::CanvasDocument copy = *document;
+        arp::canvas::Document copy = *document;
         copy.syncQtContentFromScene();
         params << DbParam::bytes(copy.picFile().qtContent);
     } else {
@@ -139,10 +139,10 @@ QAction *menuAction(TaskBar *bar, const QString &name) { return bar->findChild<Q
  * 3 号只有清单行，没有在组态工具里存过。 */
 bool fillPictures(arp::db::Database *db, QString *error)
 {
-    arp::canvas::CanvasDocument first;
-    arp::canvas::MockCanvasData::fillSampleDocument(&first);
+    arp::canvas::Document first;
+    arp::canvas::MockData::fillSampleDocument(&first);
     addJumpButton(&first, QStringLiteral("jump.to2"), 2, 40.0, 40.0);
-    arp::canvas::CanvasDocument second;
+    arp::canvas::Document second;
     addJumpButton(&second, QStringLiteral("jump.to1"), 1, 200.0, 200.0);
     addJumpButton(&second, QStringLiteral("jump.none"), 0, 400.0, 200.0);
     return insertPicture(db, 1, QStringLiteral("main.pic"), QStringLiteral("主接线图"), &first,
@@ -318,8 +318,8 @@ void checkReload(arp::db::Database *db)
     expect(!bar.pollConfiguration() && bar.configReloads() == 0,
            QStringLiteral("改的表人机不用，也重装了"));
 
-    arp::canvas::CanvasDocument changed;
-    arp::canvas::MockCanvasData::fillSampleDocument(&changed);
+    arp::canvas::Document changed;
+    arp::canvas::MockData::fillSampleDocument(&changed);
     addJumpButton(&changed, QStringLiteral("jump.to2"), 2, 40.0, 40.0);
     addJumpButton(&changed, QStringLiteral("jump.extra"), 2, 120.0, 40.0);
     changed.syncQtContentFromScene();
@@ -413,10 +413,10 @@ void checkReload(arp::db::Database *db)
 /* 历史查询双击操作记录（遥控号）：当前画面没有关联这个遥控的图元时，到别的画面里找，切过去再框出来。 */
 void checkLocateOtherPicture(arp::db::Database *db)
 {
-    arp::canvas::CanvasDocument far;
-    arp::canvas::CanvasSceneData &scene = far.sceneData();
+    arp::canvas::Document far;
+    arp::canvas::SceneData &scene = far.sceneData();
     scene.ensureDefaultLayers();
-    arp::canvas::CanvasElement button;
+    arp::canvas::Element button;
     button.id = QStringLiteral("far.control");
     button.layerId = scene.layers().first().id;
     button.graId = arp::symbols::SymbolKindRemoteControl;
@@ -479,11 +479,11 @@ void checkHistoryCharts(arp::db::Database *db)
     seg.points << p1 << p2;
     expect(backend.writeSegment(seg, &error), QStringLiteral("写 HTDAYSTORE_DATA 失败：") + error);
 
-    arp::canvas::CanvasDocument chartDoc;
+    arp::canvas::Document chartDoc;
     chartDoc.sceneData().ensureDefaultLayers();
     const QString layer = chartDoc.sceneData().layers().first().id;
 
-    arp::canvas::CanvasElement historyLine;
+    arp::canvas::Element historyLine;
     historyLine.id = QStringLiteral("hist.line");
     historyLine.layerId = layer;
     historyLine.graId = arp::symbols::SymbolKindHistCurve;
@@ -499,7 +499,7 @@ void checkHistoryCharts(arp::db::Database *db)
     historyLine.chart.style.curves[0].signalId = 6001;
     chartDoc.sceneData().elements().append(historyLine);
 
-    arp::canvas::CanvasElement statBar;
+    arp::canvas::Element statBar;
     statBar.id = QStringLiteral("stat.bar");
     statBar.layerId = layer;
     statBar.graId = arp::symbols::SymbolKindStatChart;

@@ -1,5 +1,5 @@
-#include "arp/realtime/realtime_page.h"
-#include "arp/realtime/realtime_self_check.h"
+#include "arp/realtime/page.h"
+#include "arp/realtime/self_check.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 
@@ -14,7 +14,7 @@ static_assert(__cplusplus >= 201103L && __cplusplus < 201402L,
 
 namespace {
 
-int saveShots(arp::RealtimeWindow *window, const QString &directory)
+int saveShots(arp::realtime::Window *window, const QString &directory)
 {
     QDir().mkpath(directory);
     window->page()->setPumpEnabled(false);
@@ -85,13 +85,13 @@ int main(int argc, char **argv)
     }
 
     if (selfCheck) {
-        const int rc = arp::runRealtimeSelfCheck();
+        const int rc = arp::realtime::runSelfCheck();
         if (rc != 0 || shotDir.isEmpty()) {
             return rc;
         }
     }
 
-    arp::RealtimeWindow window;
+    arp::realtime::Window window;
     if (!shotDir.isEmpty()) {
         return saveShots(&window, shotDir);
     }

@@ -21,7 +21,7 @@ namespace operate {
 /*
  * 在线修改的统一提交入口：组态工具改了配置，经这里在同一个事务里写版本记录
  * （CFGMODIFYINDEXLOG、CFGMODIFYLOG、RTMODIFYONLINE、TABLEMODIFYTIME、DBMODIFYVERSION）。
- * 一次提交一个版本，写法满足主备节点装库日志的规则（DbModifyServer::applySync）。
+ * 一次提交一个版本，写法满足主备节点装库日志的规则（ModifyServer::applySync）。
  * 各列的填法和暂定取值见 docs/data/online-modify.md。
  */
 

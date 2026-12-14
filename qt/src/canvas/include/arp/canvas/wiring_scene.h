@@ -10,7 +10,7 @@
 #include "arp/canvas/sign_badge_item.h"
 #include "arp/canvas/sld_decision.h"
 #include "arp/canvas/table_painter.h"
-#include "canvas_document.h"
+#include "document.h"
 #include "decision_appearance.h"
 #include "signal_point_records.h"
 
@@ -39,8 +39,8 @@ class ARP_CANVAS_EXPORT WiringScene : public QGraphicsScene {
 public:
     explicit WiringScene(QObject *parent = 0);
 
-    void setDocument(CanvasDocument *document);
-    CanvasDocument *document() const { return document_; }
+    void setDocument(Document *document);
+    Document *document() const { return document_; }
 
     void rebuildFromDocument();
     void syncElementPosition(const QString &elementId, qreal x, qreal y);
@@ -150,26 +150,26 @@ private:
 
     void clearSceneItems();
     // 按图元数据建一个图元和它的名称标注（基本图形没有名称标注），加进场景。
-    NodeGraphicsItem *addNode(const CanvasElement &element, const PointBinding *binding = 0);
-    void addRuntimeShape(const CanvasElement &element);
-    void addEditShape(const CanvasElement &element);
+    NodeGraphicsItem *addNode(const Element &element, const PointBinding *binding = 0);
+    void addRuntimeShape(const Element &element);
+    void addEditShape(const Element &element);
     // 编辑画面上单独拖动了名称标注：把偏移写回画面数据。
     void syncNameLabel(const QString &elementId, const NameLabel &label);
     // 图元进出场景时由 NodeGraphicsItem 维护按图元号的索引。
     void indexNode(NodeGraphicsItem *node);
     void unindexNode(NodeGraphicsItem *node);
     QString pointName(PointTableKind kind, qint64 signalId, const QString &fallback) const;
-    QString toolTipFor(const CanvasElement &element, const PointBinding *binding) const;
+    QString toolTipFor(const Element &element, const PointBinding *binding) const;
     void refreshToolTips();
     // 信号表格按点表补上留空的描述、单位后的配置。
-    TableStyle tableStyleFor(const CanvasElement &element) const;
+    TableStyle tableStyleFor(const Element &element) const;
     void refreshTables();
-    QGraphicsPathItem *addWireItem(const CanvasWire &wire);
+    QGraphicsPathItem *addWireItem(const Wire &wire);
     QString nextElementId();
     QString nextWireId();
     QString layerIdForNewItems() const;
 
-    CanvasDocument *document_;
+    Document *document_;
     QString selectedElementId_;
     NodeGraphicsItem *wireStartNode_;
     int wireStartPort_;
@@ -226,7 +226,7 @@ public:
     // 名称标注要写的字：名称，编辑时加上决策预览的标记（ON、替换图元号）。
     QString labelText() const;
 
-    // 显示属性：电压等级、手车等（来自 CanvasElement）。length 大于 0 时横向图元（母线）按它伸长。
+    // 显示属性：电压等级、手车等（来自 Element）。length 大于 0 时横向图元（母线）按它伸长。
     void setLook(const symbols::SymbolLook &look, qreal length);
     // 伸长的母线按长度均匀分接：端口 0 左端、1 右端、2..2+n-1 上侧、2+n..2+2n-1 下侧，n = busTapCount(length)。
     static int busTapCount(qreal length);

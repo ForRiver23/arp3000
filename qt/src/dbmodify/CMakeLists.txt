@@ -9,7 +9,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(arp_dbmodify STATIC
-    src/dbmodifyserver.cpp
+    src/modify_server.cpp
 )
 
 # MODIFYFLAG、MODIFYRESULT 的取值只在 standby 的 arp/standby/column_values.h 定义一次（只是头文件）。

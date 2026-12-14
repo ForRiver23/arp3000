@@ -313,9 +313,9 @@ QString publishProblem(const VersionChannelSnapshot& snapshot)
 struct BoundChannels {
     bool ok;
     QString reason;
-    IDbModifyVersionChannel* primary;
+    VersionChannel* primary;
     QVector<qint64> standbyIds;
-    QVector<IDbModifyVersionChannel*> standbyChannels;
+    QVector<VersionChannel*> standbyChannels;
 
     BoundChannels()
         : ok(false)
@@ -361,7 +361,7 @@ BoundChannels bindChannels(const RoleDecision& roles, const QVector<ChannelEndpo
 
     for (int r = 0; r < roleIds.size(); ++r) {
         const qint64 nodeId = roleIds.at(r);
-        IDbModifyVersionChannel* found = nullptr;
+        VersionChannel* found = nullptr;
         int count = 0;
         for (int i = 0; i < endpoints.size(); ++i) {
             if (endpoints.at(i).nodeId == nodeId) {
@@ -516,7 +516,7 @@ SyncReport SyncEngine::run(const QVector<NodeRoleRecord>& nodes,
     bool anyRefused = false;
     QStringList reasons;
     for (int i = 0; i < bound.standbyChannels.size(); ++i) {
-        IDbModifyVersionChannel* standby = bound.standbyChannels.at(i);
+        VersionChannel* standby = bound.standbyChannels.at(i);
         StandbySyncResult one;
         one.nodeId = bound.standbyIds.at(i);
         const VersionChannelSnapshot standbySnap = standby->read();

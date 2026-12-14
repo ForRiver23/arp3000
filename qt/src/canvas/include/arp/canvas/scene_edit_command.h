@@ -3,7 +3,7 @@
 
 #include "arp/canvas/export.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 
 #include <QUndoCommand>
 
@@ -14,18 +14,18 @@ namespace canvas {
  * 撤销和重做都整体替换，因此每个图元、连线、绑点、图层都逐项回到修改前或修改后的值。 */
 class ARP_CANVAS_EXPORT SceneEditCommand : public QUndoCommand {
 public:
-    SceneEditCommand(CanvasSceneData *data,
+    SceneEditCommand(SceneData *data,
                      const QString &text,
-                     const CanvasSceneData &before,
-                     const CanvasSceneData &after);
+                     const SceneData &before,
+                     const SceneData &after);
 
     void undo() override;
     void redo() override;
 
 private:
-    CanvasSceneData *m_data;
-    CanvasSceneData m_before;
-    CanvasSceneData m_after;
+    SceneData *m_data;
+    SceneData m_before;
+    SceneData m_after;
 };
 
 } // namespace canvas

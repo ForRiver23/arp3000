@@ -1,6 +1,6 @@
 #include "arp/canvas/chart_data_service.h"
 
-#include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/i18n.h"
 
 #include "arp/hisstore/curve_codec.h"
 
@@ -11,7 +11,7 @@ namespace canvas {
 
 ChartDataService::ChartDataService() : catalog_(0) {}
 
-ChartDataService::ChartDataService(const IEquipPointCatalog *catalog) : catalog_(catalog) {}
+ChartDataService::ChartDataService(const EquipPointCatalog *catalog) : catalog_(catalog) {}
 
 ChartPreviewSeries ChartDataService::placeholderSeries(const QString &title)
 {
@@ -24,7 +24,7 @@ ChartPreviewSeries ChartDataService::placeholderSeries(const QString &title)
     return series;
 }
 
-bool ChartDataService::bindRealtimeFromAnalog(CanvasElement *element, const PointBinding &binding) const
+bool ChartDataService::bindRealtimeFromAnalog(Element *element, const PointBinding &binding) const
 {
     if (element == 0 || catalog_ == 0 || binding.tableKind != PointTableKind::RtAnalog) {
         return false;

@@ -55,16 +55,16 @@ ARP_WF_EXPORT bool keyLinkFromConfig(const arp::CFGWFKEYCOMMPARAM &row, KeyLink 
 ARP_WF_EXPORT front::ByteTransport *createKeyTransport(const KeyLink &link, QObject *parent);
 
 // 按链路参数建传输（arp_front_transport 的串口或 TCP 客户端）。返回的对象归 parent。
-// 当网口同时配了 IP_A 与 IP_B 时，自动返回支持 A/B 双通道故障切换的 RedundantDeviceTransport。
+// 当网口同时配了 IP_A 与 IP_B 时，自动返回支持 A/B 双通道故障切换的 DualDeviceTransport。
 ARP_WF_EXPORT front::ByteTransport *createDeviceTransport(const DeviceLink &link, QObject *parent);
 
 // 独立五防主机 A/B 双网口自动切换传输：先连主通道 A，若建链超时或断线则自动切至备用通道 B 并交替重试。
-class ARP_WF_EXPORT RedundantDeviceTransport : public front::ByteTransport {
+class ARP_WF_EXPORT DualDeviceTransport : public front::ByteTransport {
     Q_OBJECT
 public:
-    RedundantDeviceTransport(const QString &hostA, int portA, const QString &hostB, int portB,
+    DualDeviceTransport(const QString &hostA, int portA, const QString &hostB, int portB,
                              QObject *parent = nullptr);
-    ~RedundantDeviceTransport() override;
+    ~DualDeviceTransport() override;
 
     void setConnectTimeoutMs(int ms);
     int activeChannel() const { return m_activeChannel; }  // 0 = A, 1 = B

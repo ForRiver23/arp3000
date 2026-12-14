@@ -12,7 +12,7 @@ namespace {
 using arp::dbsync::CfgModifyIndexRow;
 using arp::dbsync::ChannelEndpoint;
 using arp::dbsync::DbModifyVersionRow;
-using arp::dbsync::IDbModifyVersionChannel;
+using arp::dbsync::VersionChannel;
 using arp::dbsync::MemoryVersionChannel;
 using arp::dbsync::NodeRoleRecord;
 using arp::dbsync::OptInt;
@@ -105,7 +105,7 @@ NodeRoleRecord makeRole(qint64 id, int prop, bool hasStatus, int status)
     return row;
 }
 
-ChannelEndpoint endpoint(qint64 id, IDbModifyVersionChannel* channel)
+ChannelEndpoint endpoint(qint64 id, VersionChannel* channel)
 {
     ChannelEndpoint out;
     out.nodeId = id;
@@ -438,7 +438,7 @@ void sharedChannel(Check* check)
     check->expect(only.revision() == rev, zh("共用通道时发生写入"));
 }
 
-class ScriptedChannel : public IDbModifyVersionChannel {
+class ScriptedChannel : public VersionChannel {
 public:
     VersionChannelSnapshot snapshot;
     int writes;

@@ -1,13 +1,13 @@
 #include "self_check.h"
 
 #include "demo_data.h"
-#include "dbmaint_schema.h"
-#include "dbmaint_service.h"
-#include "dbmaint_sql.h"
-#include "dbmaint_text.h"
-#include "dbmaint_style.h"
-#include "dbmaint_window.h"
-#include "dbmaint_worker.h"
+#include "schema.h"
+#include "service.h"
+#include "sql_util.h"
+#include "maint_text.h"
+#include "style.h"
+#include "maint_window.h"
+#include "worker.h"
 #include "arp/db/database.h"
 
 #include <QAtomicInt>
@@ -291,7 +291,7 @@ int runSelfCheck()
     thread.wait();
     expect(workerOk, "工作线程读到配置版本");
 
-    DbMaintWindow window;
+    MaintWindow window;
     window.resize(1280, 800);
     window.show();
     QApplication::processEvents();
@@ -311,7 +311,7 @@ int runSelfCheck()
         }
     }
     expect(!connectionBar, "没有连接栏和折叠导航");
-    expect(DbMaintWindow::pageKeys().size() == 6 && DbMaintWindow::pageTitles().size() == 6 &&
+    expect(MaintWindow::pageKeys().size() == 6 && MaintWindow::pageTitles().size() == 6 &&
                stack != 0 && stack->count() == 6,
            "六项的键、名称和页对得上");
     expect(window.selectPage(QStringLiteral("export")) && window.currentPage() == 1 &&
@@ -330,7 +330,7 @@ int runSelfCheck()
             widest = edits.at(i);
         }
     }
-    expect(widest != 0 && widest->width() < DbMaintStyle::columnWidth(),
+    expect(widest != 0 && widest->width() < Style::columnWidth(),
            "表单限在一栏里，不拉满整页");
     /* 进度条只在后台任务进行时显示。 */
     bool idleProgress = false;
@@ -488,7 +488,7 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
     {
         arp::db::Database database;
         step(database.loadFromIni(ini, &error) && database.open(&error), "SQLite 另开一个连接给导出页", error);
-        DbMaintWindow window;
+        MaintWindow window;
         window.setDatabase(&database);
         QComboBox *sites = window.findChild<QComboBox *>(QStringLiteral("export.site"));
         QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));

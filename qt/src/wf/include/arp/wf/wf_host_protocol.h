@@ -82,7 +82,7 @@ private:
     quint64 m_badCrcCount;
 };
 
-// 面向生产的标准独立五防主机驱动（支持串口、TCP 与 A/B 双网口 RedundantDeviceTransport）：
+// 面向生产的标准独立五防主机驱动（支持串口、TCP 与 A/B 双网口 DualDeviceTransport）：
 //  - 实现 DeviceDriver 接入 DeviceChecker；
 //  - 额外提供按 WFSIGMAP 全遥信对位推送与 COS 变位实时推送；
 //  - 内置周期心跳与 CRC-16 帧校验。

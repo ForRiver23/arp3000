@@ -1,7 +1,7 @@
 #include "db_self_check.h"
 
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/runtime_catalog_loader.h"
 #include "arp/canvas/sld_binding.h"
@@ -11,9 +11,9 @@
 #include "arp/db/database.h"
 #include "arp/hisstore/curve_codec.h"
 #include "arp/realtime/live_data_source.h"
-#include "arp/report/report_document.h"
-#include "arp/report/report_repository.h"
-#include "arp/report/report_run_engine.h"
+#include "arp/report/document.h"
+#include "arp/report/repository.h"
+#include "arp/report/run_engine.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
@@ -258,7 +258,7 @@ bool checkOfflineBay(const QString &iniPath, QString *failure) {
     StudioStore store;
     arp::canvas::RuntimeCatalog catalog;
     if (!store.connectDb(iniPath, &error) ||
-        !arp::canvas::loadRuntimeCatalog(*store.database(), arp::canvas::MockCanvasData::pictureFileName(),
+        !arp::canvas::loadRuntimeCatalog(*store.database(), arp::canvas::MockData::pictureFileName(),
                                          &catalog, &error)) {
         *failure = QStringLiteral("装运行目录失败: ") + error;
         return false;
@@ -288,8 +288,8 @@ bool checkOfflineBay(const QString &iniPath, QString *failure) {
             }
         }
     }
-    arp::canvas::CanvasDocument document;
-    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    arp::canvas::Document document;
+    arp::canvas::MockData::fillSampleDocument(&document);
     const QList<arp::canvas::ElementBinding> bindings =
         arp::canvas::compileBindings(document.sceneData(), catalog);
     arp::canvas::SldRefresher refresher;
@@ -392,9 +392,9 @@ bool checkTemplateStore(const QString &iniPath, QString *failure) {
     };
     const qint64 versions =
         count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE INDEXTYPE = 2"));
-    arp::canvas::CanvasSceneData source;
+    arp::canvas::SceneData source;
     source.ensureDefaultLayers();
-    arp::canvas::CanvasElement rect;
+    arp::canvas::Element rect;
     rect.id = QStringLiteral("r");
     rect.layerId = source.layers().first().id;
     rect.kind = QLatin1String(arp::canvas::kShapeKindPrefix) + QStringLiteral("rect");
@@ -891,13 +891,13 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             *failure = QStringLiteral("示例配置库遥信极性（0分/1合）或遥脉量纲（MWh）不符合预期");
             return false;
         }
-        arp::report::ReportRepository rptRepo(sampleDb);
-        arp::report::ReportDocument rptDoc;
+        arp::report::Repository rptRepo(sampleDb);
+        arp::report::Document rptDoc;
         if (!rptRepo.loadReport(1, &rptDoc, &error)) {
             *failure = QStringLiteral("加载示例日报失败: ") + error;
             return false;
         }
-        arp::report::ReportRunEngine rptEngine(&rptDoc, sampleDb);
+        arp::report::RunEngine rptEngine(&rptDoc, sampleDb);
         if (!rptEngine.run(QDate::currentDate().addDays(-1), &error)) {
             *failure = QStringLiteral("运行示例日报失败: ") + error;
             return false;
@@ -932,9 +932,9 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
         }
         arp::canvas::PictureRepository *pictures =
             arp::canvas::PictureRepository::of(first.context());
-        arp::canvas::CanvasDocument sampleDoc;
-        arp::canvas::CanvasDocument overviewDoc;
-        arp::canvas::CanvasDocument monitorDoc;
+        arp::canvas::Document sampleDoc;
+        arp::canvas::Document overviewDoc;
+        arp::canvas::Document monitorDoc;
         if (pictures->pictures().size() != 3 || !pictures->load(1, &sampleDoc, &error) ||
             sampleDoc.sceneData().elements().isEmpty() ||
             !pictures->load(2, &overviewDoc, &error) ||

@@ -3,7 +3,7 @@
 #include "arp/ui/csv_text.h"
 
 #include "arp/realtime/memory_store.h"
-#include "arp/realtime/realtime_table_model.h"
+#include "arp/realtime/table_model.h"
 
 #include <QBrush>
 #include <QFile>
@@ -14,6 +14,7 @@
 #include <algorithm>
 
 namespace arp {
+namespace realtime {
 
 namespace {
 
@@ -69,7 +70,7 @@ QList<qint64> sortDevicesPhysicalFirst(const QSet<qint64> &units)
 
 } // namespace
 
-PointCheckModel::PointCheckModel(MemoryStore *store, const QList<RealtimeTableModel *> &tables,
+PointCheckModel::PointCheckModel(MemoryStore *store, const QList<TableModel *> &tables,
                                  QSettings *settings, QObject *parent)
     : QAbstractTableModel(parent),
       m_store(store),
@@ -810,7 +811,7 @@ QVariant PointCheckModel::data(const QModelIndex &index, int role) const
         TableKind monKind = TableKind::Analog;
         int srcRow = -1;
         if (rowTarget(index.row(), &monKind, &srcRow)) {
-            RealtimeTableModel *table = tableOf(monKind);
+            TableModel *table = tableOf(monKind);
             const char *colName = index.column() == ColumnValue ? "REALVALUE" : "STATUS";
             return table->data(table->index(srcRow, columnIndex(monKind, colName)), role);
         }
@@ -870,7 +871,7 @@ QString PointCheckModel::text(int row, int column) const
         TableKind monKind = TableKind::Analog;
         int srcRow = -1;
         if (rowTarget(row, &monKind, &srcRow)) {
-            RealtimeTableModel *table = tableOf(monKind);
+            TableModel *table = tableOf(monKind);
             return table->data(table->index(srcRow, columnIndex(monKind, "REALVALUE")),
                                Qt::DisplayRole)
                 .toString();
@@ -881,7 +882,7 @@ QString PointCheckModel::text(int row, int column) const
         TableKind monKind = TableKind::Analog;
         int srcRow = -1;
         if (rowTarget(row, &monKind, &srcRow)) {
-            RealtimeTableModel *table = tableOf(monKind);
+            TableModel *table = tableOf(monKind);
             return table->data(table->index(srcRow, columnIndex(monKind, "STATUS")),
                                Qt::DisplayRole)
                 .toString();
@@ -892,7 +893,7 @@ QString PointCheckModel::text(int row, int column) const
         TableKind monKind = TableKind::Analog;
         int srcRow = -1;
         if (rowTarget(row, &monKind, &srcRow)) {
-            RealtimeTableModel *table = tableOf(monKind);
+            TableModel *table = tableOf(monKind);
             return table->data(table->index(srcRow, columnIndex(monKind, "CURRENTTIMETAG")),
                                Qt::DisplayRole)
                 .toString();
@@ -944,7 +945,7 @@ QString PointCheckModel::controlValueText(const Entry &entry) const
 
     QString liveRef;
     if (entry.linkedKind == 2 && entry.linkedRow >= 0) {
-        RealtimeTableModel *yxTable = tableOf(TableKind::Digital);
+        TableModel *yxTable = tableOf(TableKind::Digital);
         const QString pos =
             yxTable->data(yxTable->index(entry.linkedRow, columnIndex(TableKind::Digital, "REALVALUE")),
                           Qt::DisplayRole)
@@ -953,7 +954,7 @@ QString PointCheckModel::controlValueText(const Entry &entry) const
             liveRef = tr("位置：%1").arg(pos);
         }
     } else if (entry.linkedKind == 1 && entry.linkedRow >= 0) {
-        RealtimeTableModel *ycTable = tableOf(TableKind::Analog);
+        TableModel *ycTable = tableOf(TableKind::Analog);
         const QString val =
             ycTable->data(ycTable->index(entry.linkedRow, columnIndex(TableKind::Analog, "REALVALUE")),
                           Qt::DisplayRole)
@@ -989,7 +990,7 @@ QString PointCheckModel::controlTimeText(const Entry &entry) const
         return fb.when.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     }
     if (entry.linkedKind == 2 && entry.linkedRow >= 0) {
-        RealtimeTableModel *yxTable = tableOf(TableKind::Digital);
+        TableModel *yxTable = tableOf(TableKind::Digital);
         return yxTable
             ->data(yxTable->index(entry.linkedRow,
                                   columnIndex(TableKind::Digital, "CURRENTTIMETAG")),
@@ -997,7 +998,7 @@ QString PointCheckModel::controlTimeText(const Entry &entry) const
             .toString();
     }
     if (entry.linkedKind == 1 && entry.linkedRow >= 0) {
-        RealtimeTableModel *ycTable = tableOf(TableKind::Analog);
+        TableModel *ycTable = tableOf(TableKind::Analog);
         return ycTable
             ->data(ycTable->index(entry.linkedRow,
                                   columnIndex(TableKind::Analog, "CURRENTTIMETAG")),
@@ -1236,9 +1237,10 @@ bool PointCheckModel::isDone(const Entry &entry) const
     return m_settings->value(settingsKey(entry, "done"), false).toBool();
 }
 
-RealtimeTableModel *PointCheckModel::tableOf(TableKind kind) const
+TableModel *PointCheckModel::tableOf(TableKind kind) const
 {
     return m_tables.at(kind == TableKind::Analog ? 0 : (kind == TableKind::Digital ? 1 : 2));
 }
 
+} // namespace realtime
 } // namespace arp

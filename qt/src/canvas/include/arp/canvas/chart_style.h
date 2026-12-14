@@ -14,7 +14,7 @@ namespace arp {
 namespace canvas {
 
 enum class ChartElementKind;
-struct CanvasElement;
+struct Element;
 
 /*
  * 曲线、统计图元件的图表配置（用户 2026-11-17 给的 NS3000「历史曲线配置」截图，「曲线统计图要能
@@ -70,9 +70,9 @@ ARP_CANVAS_EXPORT void resizeCurves(ChartStyle *style, int count);
 
 /* 曲线元件的种类：图表配置里记的；没有时按 GRAID（图元库拖出来的只有 GRAID）。
  * 不是曲线元件返回 None。 */
-ARP_CANVAS_EXPORT ChartElementKind chartKindOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT ChartElementKind chartKindOf(const Element &element);
 /* 画图用的配置：配过的照用，没配过的按种类取缺省。 */
-ARP_CANVAS_EXPORT ChartStyle chartStyleOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT ChartStyle chartStyleOf(const Element &element);
 
 ARP_CANVAS_EXPORT void writeChartStyle(QDataStream &stream, const ChartStyle &style);
 ARP_CANVAS_EXPORT void readChartStyle(QDataStream &stream, ChartStyle *style);

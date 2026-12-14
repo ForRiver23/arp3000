@@ -123,14 +123,14 @@ front::ByteTransport *createDeviceTransport(const DeviceLink &link, QObject *par
     }
     if (!link.addressB.trimmed().isEmpty()) {
         const int portB = link.portB > 0 ? link.portB : link.port;
-        return new RedundantDeviceTransport(link.addressA, link.port, link.addressB, portB, parent);
+        return new DualDeviceTransport(link.addressA, link.port, link.addressB, portB, parent);
     }
     front::TcpClientTransport *tcp = new front::TcpClientTransport(parent);
     tcp->setEndpoint(link.addressA, link.port);
     return tcp;
 }
 
-RedundantDeviceTransport::RedundantDeviceTransport(const QString &hostA, int portA,
+DualDeviceTransport::DualDeviceTransport(const QString &hostA, int portA,
                                                    const QString &hostB, int portB,
                                                    QObject *parent)
     : front::ByteTransport(parent),
@@ -143,10 +143,10 @@ RedundantDeviceTransport::RedundantDeviceTransport(const QString &hostA, int por
     m_hosts[1] = hostB.trimmed();
     m_ports[1] = portB > 0 ? portB : portA;
     m_connectTimer.setSingleShot(true);
-    connect(&m_connectTimer, &QTimer::timeout, this, &RedundantDeviceTransport::failoverToOther);
+    connect(&m_connectTimer, &QTimer::timeout, this, &DualDeviceTransport::failoverToOther);
 }
 
-RedundantDeviceTransport::~RedundantDeviceTransport() {
+DualDeviceTransport::~DualDeviceTransport() {
     m_wantOpen = false;
     m_connectTimer.stop();
     if (m_current != nullptr) {
@@ -156,17 +156,17 @@ RedundantDeviceTransport::~RedundantDeviceTransport() {
     }
 }
 
-void RedundantDeviceTransport::setConnectTimeoutMs(int ms) {
+void DualDeviceTransport::setConnectTimeoutMs(int ms) {
     m_connectTimeoutMs = ms > 0 ? ms : 1500;
 }
 
-void RedundantDeviceTransport::open() {
+void DualDeviceTransport::open() {
     m_wantOpen = true;
     m_activeChannel = 0;
     connectActive();
 }
 
-void RedundantDeviceTransport::close() {
+void DualDeviceTransport::close() {
     const bool wasOpen = isOpen();
     m_wantOpen = false;
     m_connectTimer.stop();
@@ -181,11 +181,11 @@ void RedundantDeviceTransport::close() {
     }
 }
 
-bool RedundantDeviceTransport::isOpen() const {
+bool DualDeviceTransport::isOpen() const {
     return m_current != nullptr && m_current->isOpen();
 }
 
-qint64 RedundantDeviceTransport::write(const QByteArray &data) {
+qint64 DualDeviceTransport::write(const QByteArray &data) {
     if (m_current == nullptr || !m_current->isOpen()) {
         setErrorText(tr("独立五防双网口链路尚未建立"));
         return -1;
@@ -197,7 +197,7 @@ qint64 RedundantDeviceTransport::write(const QByteArray &data) {
     return n;
 }
 
-void RedundantDeviceTransport::connectActive() {
+void DualDeviceTransport::connectActive() {
     m_connectTimer.stop();
     if (m_current != nullptr) {
         m_current->disconnect(this);
@@ -236,7 +236,7 @@ void RedundantDeviceTransport::connectActive() {
     tcp->open();
 }
 
-void RedundantDeviceTransport::failoverToOther() {
+void DualDeviceTransport::failoverToOther() {
     if (!m_wantOpen) {
         return;
     }
@@ -249,7 +249,7 @@ void RedundantDeviceTransport::failoverToOther() {
     }
     m_activeChannel = (m_activeChannel == 0 && !m_hosts[1].isEmpty()) ? 1 : 0;
     emit channelSwitched(m_activeChannel);
-    QPointer<RedundantDeviceTransport> self(this);
+    QPointer<DualDeviceTransport> self(this);
     QTimer::singleShot(50, this, [self]() {
         if (!self.isNull() && self->m_wantOpen) {
             self->connectActive();

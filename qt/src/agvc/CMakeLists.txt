@@ -1,6 +1,6 @@
 # 场站 AGVC（AGC / AVC / 一次调频）自动闭环控制独立服务插件模块：
 #   - arp_agvc_core：纯内存控制算法引擎、加密二进制策略包（ARPCTL2\0）编解码、静态校验与仿真模型；
-#   - arp_agvc_io：数据库持久化（AgvcStore）与实时库运行时协调器（AgvcRuntime）；
+#   - arp_agvc_io：数据库持久化（Store）与实时库运行时协调器（Runtime）；
 #   - arp_mod_agvc：按需启用的后台服务插件（bin/modules/arp_mod_agvc）。
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -18,12 +18,12 @@ set(CMAKE_AUTORCC OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
 
 add_library(arp_agvc_core STATIC
-    include/arp/agvc/agvc_types.h
-    include/arp/agvc/agvc_package.h
-    include/arp/agvc/agvc_engine.h
+    include/arp/agvc/types.h
+    include/arp/agvc/package.h
+    include/arp/agvc/engine.h
     include/arp/agvc/plant_simulator.h
-    src/agvc_package.cpp
-    src/agvc_engine.cpp
+    src/package.cpp
+    src/engine.cpp
     src/plant_simulator.cpp
 )
 
@@ -48,10 +48,10 @@ target_compile_definitions(arp_agvc_core
 )
 
 add_library(arp_agvc_io STATIC
-    include/arp/agvc/agvc_store.h
-    include/arp/agvc/agvc_runtime.h
-    src/agvc_store.cpp
-    src/agvc_runtime.cpp
+    include/arp/agvc/store.h
+    include/arp/agvc/runtime.h
+    src/store.cpp
+    src/runtime.cpp
 )
 
 target_include_directories(arp_agvc_io
@@ -77,7 +77,7 @@ target_compile_definitions(arp_agvc_io
         QT_NO_CAST_TO_ASCII
 )
 
-arp_add_service_plugin(arp_mod_agvc src/agvc_main.cpp)
+arp_add_service_plugin(arp_mod_agvc src/plugin_main.cpp)
 target_link_libraries(arp_mod_agvc
     PRIVATE
         arp_agvc_io
@@ -181,7 +181,7 @@ if(TARGET arp_studio_core)
     add_library(arp_agvc_studio SHARED
         studio/include/arp/agvc/studio_export.h
         studio/include/arp/agvc/register_studio.h
-        studio/src/agvc_section.cpp
+        studio/src/section.cpp
     )
     target_include_directories(arp_agvc_studio
         PUBLIC

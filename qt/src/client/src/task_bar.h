@@ -30,14 +30,16 @@ class StateView;
 
 namespace arp {
 
-class RealtimeWindow;
+namespace realtime {
+class Window;
+}
 
 namespace db {
 class Database;
 }
 
 namespace report {
-class ReportAutoPrinter;
+class AutoPrinter;
 }
 
 namespace history {
@@ -80,7 +82,7 @@ struct PictureNavigator;
 class ProcessGuard;
 class SldView;
 class SoundSink;
-class RtdbControlResultSource;
+class RtdbResultSource;
 class RtdbControlWriter;
 class PlaceSignDialog;
 class RemoveSignDialog;
@@ -348,8 +350,8 @@ private:
     SldView *m_sld;
     AlarmWindow *m_alarms;
     arp::ui::LoginDialog *m_login;
-    arp::RealtimeWindow *m_realtime;
-    arp::RealtimeWindow *m_pointCheckWindow;
+    arp::realtime::Window *m_realtime;
+    arp::realtime::Window *m_pointCheckWindow;
     QWidget *m_reportWindow;
     QWidget *m_protocolWindow;
     QWidget *m_historyWindow;
@@ -399,12 +401,12 @@ private:
     Tool m_pendingTool;
     arp::db::Database *m_reportDb;
     QSettings *m_reportSettings;
-    arp::report::ReportAutoPrinter *m_reportPrinter;
+    arp::report::AutoPrinter *m_reportPrinter;
     std::unique_ptr<RtdbManualPort> m_manualPort;
     std::unique_ptr<RtdbDebugControlPort> m_debugControlPort;
     WfService *m_wf;
     std::unique_ptr<RtdbControlWriter> m_controlWriter;
-    std::unique_ptr<RtdbControlResultSource> m_controlResults;
+    std::unique_ptr<RtdbResultSource> m_controlResults;
     std::unique_ptr<arp::wf::StateView> m_wfLive;
     QWidget *m_ticketWindow;
     /* 在线改了配置时判断要不要重装（arp/operate/config_watch.h）；接了配置库才有。 */

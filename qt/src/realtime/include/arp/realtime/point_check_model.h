@@ -16,9 +16,10 @@
 class QSettings;
 
 namespace arp {
+namespace realtime {
 
 class MemoryStore;
-class RealtimeTableModel;
+class TableModel;
 
 /*
  * 调试对点模型：支持「按装置」「按调度转发通道」「全站汇总」三种视角，
@@ -89,7 +90,7 @@ public:
     };
 
     // tables 是遥测、遥信、遥脉三个监视页的模型（按这个顺序），用来取显示文字；都不归本模型所有。
-    PointCheckModel(MemoryStore *store, const QList<RealtimeTableModel *> &tables,
+    PointCheckModel(MemoryStore *store, const QList<TableModel *> &tables,
                     QSettings *settings, QObject *parent = 0);
 
     // 设置里的分组：样例和现场库分开记，免得样例里勾过的点在现场库里显示成已对。
@@ -191,10 +192,10 @@ private:
     QString controlTimeText(const Entry &entry) const;
     QString settingsKey(const Entry &entry, const char *name) const;
     bool isDone(const Entry &entry) const;
-    RealtimeTableModel *tableOf(TableKind kind) const;
+    TableModel *tableOf(TableKind kind) const;
 
     MemoryStore *m_store;
-    QList<RealtimeTableModel *> m_tables;
+    QList<TableModel *> m_tables;
     QSettings *m_settings;
     QString m_group;
     ScopeMode m_scopeMode;
@@ -209,6 +210,7 @@ private:
     int m_resetting;
 };
 
+} // namespace realtime
 } // namespace arp
 
 #endif // ARP_REALTIME_POINT_CHECK_MODEL_H

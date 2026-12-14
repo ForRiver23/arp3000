@@ -6,11 +6,11 @@
 
 #include "arp/core/cli.h"
 #include "arp/db/database.h"
-#include "arp/report/report_archive.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_document.h"
-#include "arp/report/report_exporter.h"
-#include "arp/report/report_period.h"
+#include "arp/report/archive.h"
+#include "arp/report/constants.h"
+#include "arp/report/document.h"
+#include "arp/report/exporter.h"
+#include "arp/report/period.h"
 
 #include <QByteArray>
 #include <QFile>
@@ -26,10 +26,10 @@
 
 namespace {
 
-using arp::report::ReportArchive;
-using arp::report::ReportCell;
-using arp::report::ReportDocument;
-using arp::report::ReportExporter;
+using arp::report::Archive;
+using arp::report::Cell;
+using arp::report::Document;
+using arp::report::Exporter;
 
 const char kProgram[] = "arp_report_export_check";
 
@@ -54,32 +54,32 @@ void expect(bool condition, const QString &what)
 }
 
 /* 已经「运行过」的小报表：第一行是要转义的文字，第二行是时间、有值和缺数的信号。 */
-ReportDocument sampleDocument()
+Document sampleDocument()
 {
     using namespace arp::report;
-    ReportDocument doc;
+    Document doc;
     doc.meta().REPORTID = 7;
     doc.meta().REPORTNAME = QStringLiteral("导出<测试>");
     doc.resize(2, 4);
     doc.cellAt(0, 0).text = QStringLiteral("a,\"b\"");
     doc.cellAt(0, 1).text = QStringLiteral("第一行\n第二行");
     doc.cellAt(0, 2).text = QStringLiteral("<x&y>");
-    ReportCell &time = doc.cellAt(1, 0);
+    Cell &time = doc.cellAt(1, 0);
     time.cellType = kCellTypeTimeLabel;
     time.offsetTime = 1;
     time.displayText = QStringLiteral("01:00");
-    ReportCell &value = doc.cellAt(1, 1);
+    Cell &value = doc.cellAt(1, 1);
     value.cellType = kCellTypeSignal;
     value.signalName = QStringLiteral("测试遥测");
     value.valueType = kValueTypeAvg;
     value.hasRunValue = true;
     value.runValue = 12.345;
     value.displayText = QStringLiteral("12.35");
-    ReportCell &missing = doc.cellAt(1, 2);
+    Cell &missing = doc.cellAt(1, 2);
     missing.cellType = kCellTypeSignal;
     missing.missing = true;
     missing.displayText = QStringLiteral("*");
-    ReportCell &formula = doc.cellAt(1, 3);
+    Cell &formula = doc.cellAt(1, 3);
     formula.cellType = kCellTypeFormula;
     formula.formula = QStringLiteral("=B2*2");
     formula.hasRunValue = true;
@@ -89,30 +89,30 @@ ReportDocument sampleDocument()
 
 void checkFiles(const QString &dir)
 {
-    const ReportDocument doc = sampleDocument();
-    const QByteArray csv = ReportExporter::toCsv(doc, true);
+    const Document doc = sampleDocument();
+    const QByteArray csv = Exporter::toCsv(doc, true);
     expect(csv.startsWith("\xEF\xBB\xBF"), QStringLiteral("CSV 以 UTF-8 BOM 开头"));
     const QStringList lines = QString::fromUtf8(csv.mid(3)).split(QStringLiteral("\r\n"));
     expect(lines.size() == 3 && lines.at(2).isEmpty(), QStringLiteral("CSV 两行，行尾 CRLF"));
     expect(lines.value(0) == QStringLiteral("\"a,\"\"b\"\"\",\"第一行\n第二行\",<x&y>,"),
            QStringLiteral("含逗号、引号、换行的字段加引号：") + lines.value(0));
     expect(lines.value(1) == QStringLiteral("01:00,12.35,*,24.7"), QStringLiteral("运行结果与缺数：") + lines.value(1));
-    const QStringList design = QString::fromUtf8(ReportExporter::toCsv(doc, false).mid(3)).split(QStringLiteral("\r\n"));
+    const QStringList design = QString::fromUtf8(Exporter::toCsv(doc, false).mid(3)).split(QStringLiteral("\r\n"));
     expect(design.value(1) == QStringLiteral("时段 1,测试遥测·平均,0·时刻值,=B2*2"),
            QStringLiteral("设计内容导出公式原文和信号名：") + design.value(1));
 
-    const QString html = ReportExporter::toHtml(doc, true, QStringLiteral("导出<测试> 2026-01-10"));
+    const QString html = Exporter::toHtml(doc, true, QStringLiteral("导出<测试> 2026-01-10"));
     expect(html.contains(QStringLiteral("<meta charset=\"utf-8\">"))
                && html.contains(QStringLiteral("<title>导出&lt;测试&gt; 2026-01-10</title>"))
                && html.contains(QStringLiteral("&lt;x&amp;y&gt;")) && html.contains(QStringLiteral(">*</td>"))
                && html.contains(QStringLiteral("<td align=\"right\">12.35</td>")),
            QStringLiteral("HTML 带编码、转义的标题和内容、缺数与右对齐的数"));
 
-    ReportDocument merged = doc;
+    Document merged = doc;
     merged.mergeCells(QRect(0, 0, 2, 1));
     merged.cellAt(0, 0).bold = true;
     merged.cellAt(0, 0).hAlign = 2;
-    const QString mergedHtml = ReportExporter::toHtml(merged, true, QStringLiteral("合并测试"));
+    const QString mergedHtml = Exporter::toHtml(merged, true, QStringLiteral("合并测试"));
     expect(mergedHtml.contains(QStringLiteral("colspan=\"2\""))
                && mergedHtml.contains(QStringLiteral("align=\"center\""))
                && mergedHtml.contains(QStringLiteral("font-weight:bold")),
@@ -120,18 +120,18 @@ void checkFiles(const QString &dir)
 
     QString error;
     const QString csvPath = dir + QStringLiteral("/out.csv");
-    expect(ReportExporter::exportCsv(doc, true, csvPath, &error), QStringLiteral("写 CSV：") + error);
+    expect(Exporter::exportCsv(doc, true, csvPath, &error), QStringLiteral("写 CSV：") + error);
     QFile csvFile(csvPath);
     expect(csvFile.open(QIODevice::ReadOnly) && csvFile.readAll() == csv, QStringLiteral("CSV 文件内容一致"));
     const QString htmlPath = dir + QStringLiteral("/out.html");
-    expect(ReportExporter::exportHtml(doc, true, QStringLiteral("t"), htmlPath, &error), QStringLiteral("写 HTML：") + error);
+    expect(Exporter::exportHtml(doc, true, QStringLiteral("t"), htmlPath, &error), QStringLiteral("写 HTML：") + error);
     const QString pdfPath = dir + QStringLiteral("/out.pdf");
-    expect(ReportExporter::exportPdf(doc, true, QStringLiteral("导出测试"), pdfPath, &error),
+    expect(Exporter::exportPdf(doc, true, QStringLiteral("导出测试"), pdfPath, &error),
            QStringLiteral("写 PDF：") + error);
     QFile pdf(pdfPath);
     expect(pdf.open(QIODevice::ReadOnly) && pdf.read(5) == "%PDF-" && pdf.size() > 500,
            QStringLiteral("PDF 文件头与大小"));
-    expect(!ReportExporter::exportCsv(doc, true, dir + QStringLiteral("/没有这个目录/out.csv"), &error)
+    expect(!Exporter::exportCsv(doc, true, dir + QStringLiteral("/没有这个目录/out.csv"), &error)
                && !error.isEmpty(),
            QStringLiteral("写不了的路径报错"));
 }
@@ -152,9 +152,9 @@ void checkArchive(const QString &driver, const QString &schema, const QString &d
         expect(false, QStringLiteral("建临时库：") + error);
         return;
     }
-    const ReportDocument doc = sampleDocument();
-    const arp::report::ReportPeriod period(arp::report::kReportTypeDaily, QDate(2026, 1, 10));
-    ReportArchive archive(&db);
+    const Document doc = sampleDocument();
+    const arp::report::Period period(arp::report::kReportTypeDaily, QDate(2026, 1, 10));
+    Archive archive(&db);
     qint64 first = 0;
     qint64 second = 0;
     expect(archive.archiveRun(doc, period, &first, &error) && first == 1, QStringLiteral("第一次存档：") + error);
@@ -170,10 +170,10 @@ void checkArchive(const QString &driver, const QString &schema, const QString &d
     }
     arp::report::WEBREPORT loaded;
     expect(archive.loadArchive(1, &loaded, &error)
-               && loaded.WEBFILE == ReportExporter::toHtml(doc, true, QStringLiteral("导出<测试> 2026-01-10")).toUtf8(),
+               && loaded.WEBFILE == Exporter::toHtml(doc, true, QStringLiteral("导出<测试> 2026-01-10")).toUtf8(),
            QStringLiteral("读回的 WEBFILE 是运行结果的 HTML：") + error);
     expect(!archive.loadArchive(99, &loaded, &error), QStringLiteral("读不存在的存档报错"));
-    ReportArchive offline(nullptr);
+    Archive offline(nullptr);
     expect(!offline.archiveRun(doc, period, &first, &error), QStringLiteral("没有配置库时存档报错不崩"));
     db.close();
 }

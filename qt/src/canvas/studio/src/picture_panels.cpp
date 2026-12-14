@@ -1,10 +1,10 @@
 #include "picture_panels.h"
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/table_style.h"
 #include "arp/canvas/remap_preview_model.h"
-#include "arp/canvas/same_model_copy_service.h"
+#include "arp/canvas/model_copy_service.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
 #include "arp/canvas/sld_binding.h"
@@ -145,7 +145,7 @@ QString LayerPanel::currentLayerId() const {
 
 void LayerPanel::refresh() {
     m_updating = true;
-    const QList<CanvasLayer> &layers = m_scene->document()->sceneData().layers();
+    const QList<Layer> &layers = m_scene->document()->sceneData().layers();
     const QString current = m_scene->currentLayer();
     m_table->setRowCount(layers.size());
     for (int i = 0; i < layers.size(); ++i) {
@@ -355,7 +355,7 @@ void PicturePropsPanel::collect() {
 
 namespace {
 
-bool sameProps(const CanvasPictureProps &a, const CanvasPictureProps &b) {
+bool sameProps(const PictureProps &a, const PictureProps &b) {
     return a.width == b.width && a.height == b.height && a.background == b.background &&
            a.gridStep == b.gridStep && a.gridVisible == b.gridVisible && a.snapToGrid == b.snapToGrid &&
            a.backgroundImage == b.backgroundImage && a.backgroundImageName == b.backgroundImageName &&
@@ -372,9 +372,9 @@ bool PicturePropsPanel::commit() {
         return false;
     }
     collect();
-    const CanvasPictureProps props = m_props;
-    const QList<CanvasLayer> flags = m_layers;
-    return m_editor->edit(trPanel("修改画面属性"), [props, flags](CanvasSceneData &d) -> int {
+    const PictureProps props = m_props;
+    const QList<Layer> flags = m_layers;
+    return m_editor->edit(trPanel("修改画面属性"), [props, flags](SceneData &d) -> int {
         int changed = sameProps(d.props(), props) ? 0 : 1;
         d.props() = props;
         for (int i = 0; i < d.layers().size(); ++i) {
@@ -393,7 +393,7 @@ bool PicturePropsPanel::commit() {
 }
 
 void PicturePropsPanel::refresh() {
-    const CanvasSceneData &data = m_scene->document()->sceneData();
+    const SceneData &data = m_scene->document()->sceneData();
     m_props = data.props();
     m_layers = data.layers();
     m_width->setValue(m_props.width);
@@ -485,7 +485,7 @@ void PicturePropsPanel::setEditable(bool editable) {
     setEnabled(editable);
 }
 
-PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePointCatalog *catalog,
+PreviewPanel::PreviewPanel(Document *document, EditorScene *scene, StorePointCatalog *catalog,
                            QWidget *parent)
     : QWidget(parent),
       m_document(document),
@@ -533,9 +533,9 @@ bool PreviewPanel::isActive() const {
  * 曲线第二条以后的遥测和信号表格各行的点，这些点改值也能看到画面变化。 */
 QList<PointBinding> PreviewPanel::previewPoints() const {
     QList<PointBinding> points = m_document->sceneData().bindings();
-    const QList<CanvasElement> &elements = m_document->sceneData().elements();
+    const QList<Element> &elements = m_document->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &e = elements.at(i);
+        const Element &e = elements.at(i);
         QList<QPair<PointTableKind, qint64> > extra;
         if (symbols::SymbolRenderer::isDualNet(static_cast<symbols::SymbolKind>(e.graId))) {
             extra << qMakePair(PointTableKind::RtDigital, e.netAYxId)
@@ -603,9 +603,9 @@ void PreviewPanel::fillTable() {
 }
 
 QString PreviewPanel::elementTitle(const QString &elementId) const {
-    const QList<CanvasElement> &elements = m_document->sceneData().elements();
+    const QList<Element> &elements = m_document->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &e = elements.at(i);
+        const Element &e = elements.at(i);
         if (e.id != elementId) {
             continue;
         }
@@ -672,7 +672,7 @@ void PreviewPanel::setPointValue(bool digital, qint64 signalId, double value) {
     }
 }
 
-SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *document, StorePointCatalog *catalog,
+SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, Document *document, StorePointCatalog *catalog,
                                          QWidget *parent, const QStringList &onlyIds, bool rebind)
     : QDialog(parent),
       m_editor(editor),
@@ -684,16 +684,16 @@ SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *do
       m_model(new RemapPreviewModel(this)),
       m_status(new arp::ui::StatusLabel(QString(), this)),
       m_apply(nullptr),
-      m_template(new SameModelTemplate),
+      m_template(new ModelTemplate),
       m_onlyIds(onlyIds),
       m_rebind(rebind) {
     setWindowTitle(rebind ? trPanel("替换装置关联") : trPanel("按间隔复制"));
-    const SameModelCopyService service(catalog);
+    const ModelCopyService service(catalog);
     const QList<qint64> sources = service.sourceEquipIdsOnDiagram(*document);
     // 只处理选中的图元时，源设备只列选中的图元关联的设备。
     QSet<qint64> selected;
     for (int i = 0; i < document->sceneData().elements().size(); ++i) {
-        const CanvasElement &e = document->sceneData().elements().at(i);
+        const Element &e = document->sceneData().elements().at(i);
         if (onlyIds.contains(e.id)) {
             const PointBinding *b = document->sceneData().bindingForElement(e.id);
             selected.insert(e.equipId);
@@ -772,7 +772,7 @@ void SameModelCopyDialog::refillTargets() {
                    arp::ui::StatusTone::LowAlarm);
         return;
     }
-    const SameModelCopyService service(m_catalog);
+    const ModelCopyService service(m_catalog);
     QString error;
     if (!service.buildTemplate(*m_document, source, m_onlyIds, m_template, &error)) {
         showStatus(m_status, error, arp::ui::StatusTone::Alarm);
@@ -794,9 +794,9 @@ void SameModelCopyDialog::refillTargets() {
 
 void SameModelCopyDialog::preview() {
     const qint64 target = m_target->currentData().toLongLong();
-    QList<SameModelRemapRow> rows;
+    QList<ModelRemapRow> rows;
     QString error;
-    const SameModelCopyService service(m_catalog);
+    const ModelCopyService service(m_catalog);
     if (target <= 0 || !service.previewRemap(*m_document, *m_template, target, &rows, &error)) {
         if (error.isEmpty()) {
             showStatus(m_status, trPanel("先选要复制到的设备。"), arp::ui::StatusTone::LowAlarm);
@@ -820,9 +820,9 @@ void SameModelCopyDialog::preview() {
 
 void SameModelCopyDialog::confirm() {
     const qint64 target = m_target->currentData().toLongLong();
-    const CanvasSceneData before = m_document->sceneData();
+    const SceneData before = m_document->sceneData();
     QString error;
-    const SameModelCopyService service(m_catalog);
+    const ModelCopyService service(m_catalog);
     if (m_rebind) {
         if (!service.applyRebind(m_document, *m_template, target, m_model->rows(), &error)) {
             showStatus(m_status, error, arp::ui::StatusTone::Alarm);

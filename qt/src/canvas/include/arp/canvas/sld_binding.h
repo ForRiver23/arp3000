@@ -4,7 +4,7 @@
 #include "arp/canvas/export.h"
 
 #include "arp/canvas/analog_text.h"
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/decision_policy_codec.h"
 
 #include <QHash>
@@ -146,7 +146,7 @@ struct ARP_CANVAS_EXPORT ElementBinding {
 };
 
 /* 把画面内容编译成绑定表。图形种类 1、2、3（断路器、隔离开关、接地刀闸）为开关类。 */
-ARP_CANVAS_EXPORT QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const RuntimeCatalog &catalog);
+ARP_CANVAS_EXPORT QList<ElementBinding> compileBindings(const SceneData &scene, const RuntimeCatalog &catalog);
 
 } // namespace canvas
 } // namespace arp

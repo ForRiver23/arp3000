@@ -3,7 +3,7 @@
 
 #include "arp/canvas/studio_export.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/decision_policy_codec.h"
 #include "arp/canvas/voltage_inference.h"
 #include "element_profile.h"
@@ -35,7 +35,7 @@ class StudioContext;
 
 namespace canvas {
 
-class CanvasDocument;
+class Document;
 class ChartConfigPanel;
 class ColorButton;
 class EditorScene;
@@ -138,7 +138,7 @@ private:
     ElementProfile m_profile;
 
     // 副本：图元、它的测点绑定、四状态策略。
-    CanvasElement m_element;
+    Element m_element;
     PointBinding m_binding;
     bool m_hasBinding;
     QList<DecisionStateEffect> m_states;

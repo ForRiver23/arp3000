@@ -19,18 +19,18 @@ add_library(arp_realtime SHARED
     include/arp/realtime/point_catalog_data.h
     include/arp/realtime/point_check_model.h
     include/arp/realtime/realtime.h
-    include/arp/realtime/realtime_page.h
-    include/arp/realtime/realtime_self_check.h
-    include/arp/realtime/realtime_table_model.h
+    include/arp/realtime/page.h
+    include/arp/realtime/self_check.h
+    include/arp/realtime/table_model.h
     src/binding_model.h
     src/binding_model.cpp
     src/column_spec.cpp
     src/memory_debug_control_port.cpp
     src/memory_store.cpp
-    src/realtime_table_model.cpp
+    src/table_model.cpp
     src/point_check_model.cpp
-    src/realtime_page.cpp
-    src/realtime_self_check.cpp
+    src/page.cpp
+    src/self_check.cpp
     src/live_data_source.cpp
     src/memory_manual_port.cpp
     src/live_refresh.h

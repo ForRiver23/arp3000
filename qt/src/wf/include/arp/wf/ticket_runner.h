@@ -6,8 +6,8 @@
 #include "arp/wf/operation.h"
 #include "arp/wf/state_view.h"
 #include "arp/wf/ticket.h"
-#include "sign_types.h"
-#include "wf_types.h"
+#include "arp/operate/sign_types.h"
+#include "arp/operate/wf_types.h"
 
 #include <QElapsedTimer>
 #include <QList>

@@ -3,7 +3,7 @@
 
 #include "arp/canvas/export.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 
 #include <QColor>
 #include <QFont>

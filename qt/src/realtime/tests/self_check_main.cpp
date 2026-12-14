@@ -1,4 +1,4 @@
-#include "arp/realtime/realtime_self_check.h"
+#include "arp/realtime/self_check.h"
 
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
@@ -39,5 +39,5 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    return arp::runRealtimeSelfCheck();
+    return arp::realtime::runSelfCheck();
 }

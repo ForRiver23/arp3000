@@ -3,7 +3,7 @@
 
 #include "arp/agvc/studio_export.h"
 
-#include "arp/agvc/agvc_types.h"
+#include "arp/agvc/types.h"
 #include "arp/studio/studio_validator.h"
 
 #include <QString>

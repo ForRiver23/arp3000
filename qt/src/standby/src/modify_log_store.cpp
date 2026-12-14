@@ -1,7 +1,7 @@
 #include "modify_log_store.h"
 
 #include "arp/db/transaction.h"
-#include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/dbmodify/modify_server.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -285,7 +285,7 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     return true;
 }
 
-bool ModifyLogStore::load(dbmodify::DbModifyServer *server, qint64 nowMs)
+bool ModifyLogStore::load(dbmodify::ModifyServer *server, qint64 nowMs)
 {
     if (!m_enabled || m_loaded) {
         return true;
@@ -325,7 +325,7 @@ bool ModifyLogStore::load(dbmodify::DbModifyServer *server, qint64 nowMs)
     return true;
 }
 
-bool ModifyLogStore::poll(dbmodify::DbModifyServer *server, qint64 nowMs)
+bool ModifyLogStore::poll(dbmodify::ModifyServer *server, qint64 nowMs)
 {
     if (!m_enabled || m_disabled || !m_loaded || nowMs < m_nextPollMs || nowMs < m_retryAfterMs) {
         return true;
@@ -375,7 +375,7 @@ bool ModifyLogStore::currentMaxVersion(qint64 *maxVersion, QString *error)
     return true;
 }
 
-bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint64 target,
+bool ModifyLogStore::writeVersions(const dbmodify::ModifyServer &server, qint64 target,
                                    QString *error)
 {
     const bool transactional = m_db->supportsTransactions();
@@ -495,7 +495,7 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
     return !transactional || transaction.commit(error);
 }
 
-bool ModifyLogStore::flush(const dbmodify::DbModifyServer &server, qint64 nowMs)
+bool ModifyLogStore::flush(const dbmodify::ModifyServer &server, qint64 nowMs)
 {
     if (!m_enabled || m_disabled || !m_loaded) {
         return true;

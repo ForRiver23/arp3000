@@ -1,6 +1,6 @@
 #include "arp/canvas/picture_store.h"
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/picture_records.h"
 #include "arp/db/database.h"
 
@@ -68,7 +68,7 @@ bool listPictures(arp::db::Database &db, QList<PictureEntry> *out, QString *erro
     return true;
 }
 
-bool loadPicture(arp::db::Database &db, qint64 picId, CanvasDocument *document, PictureEntry *entry,
+bool loadPicture(arp::db::Database &db, qint64 picId, Document *document, PictureEntry *entry,
                  QString *error)
 {
     QList<DbParam> params;

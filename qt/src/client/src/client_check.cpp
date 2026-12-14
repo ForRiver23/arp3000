@@ -14,12 +14,12 @@
 #include "arp/wf/wf_config.h"
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
-#include "arp/report/report_auto_printer.h"
+#include "arp/report/auto_printer.h"
 #include "arp/history/event_page.h"
 #include "arp/history/history_window.h"
 #include "arp/history/sample_page.h"
 #include "arp/trend/trend_window.h"
-#include "arp/report/report_page.h"
+#include "arp/report/page.h"
 #include "arp/ui/layout_audit.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
@@ -33,7 +33,7 @@
 #include "sld_view.h"
 #include "task_bar.h"
 
-#include "arp/realtime/realtime_page.h"
+#include "arp/realtime/page.h"
 #include "arp/ui/session_subscriber.h"
 
 #include <QAction>
@@ -213,7 +213,7 @@ bool checkRealtime(TaskBar *bar, QString *error)
         return failWith(error, QObject::tr("无法打开实时数据"));
     }
     QApplication::processEvents();
-    const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>(QStringLiteral("realtime.window"));
+    const arp::realtime::Window *rt = bar->findChild<arp::realtime::Window *>(QStringLiteral("realtime.window"));
     if (rt == nullptr || rt->page() == nullptr || rt->page()->tabCount() != 6
         || rt->page()->tableTabCount() != 6 || rt->page()->pointCheckVisible()) {
         return failWith(error, QObject::tr("面向用户的实时数据页应只含六张运行表，不开放对点页"));
@@ -239,8 +239,8 @@ bool checkRealtime(TaskBar *bar, QString *error)
     if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError) || !bar->openPointCheck()) {
         return failWith(error, QObject::tr("维护用户无法打开调试对点"));
     }
-    const arp::RealtimeWindow *pc =
-        bar->findChild<arp::RealtimeWindow *>(QStringLiteral("pointcheck.window"));
+    const arp::realtime::Window *pc =
+        bar->findChild<arp::realtime::Window *>(QStringLiteral("pointcheck.window"));
     if (pc == nullptr || !pc->page()->pointCheckVisible() || pc->page()->tabCount() != 7
         || !pc->page()->manualSetEnabled() || rt->page()->manualSetEnabled()) {
         return failWith(error, QObject::tr("调试对点窗口未启用对点与人工置数，或普通实时数据误开启置数"));
@@ -327,17 +327,17 @@ bool checkReportDatabase(TaskBar *bar, QString *error) {
     }
     QSettings off(dir.filePath(QStringLiteral("off.ini")), QSettings::IniFormat);
     QSettings on(dir.filePath(QStringLiteral("on.ini")), QSettings::IniFormat);
-    arp::report::ReportAutoPrinter::setEnabledOnThisMachine(false, &off);
-    arp::report::ReportAutoPrinter::setEnabledOnThisMachine(true, &on);
+    arp::report::AutoPrinter::setEnabledOnThisMachine(false, &off);
+    arp::report::AutoPrinter::setEnabledOnThisMachine(true, &on);
     arp::db::Database db;
 
     QString problem;
     bar->attachReportDatabase(&db, &off);
-    if (bar->findChild<arp::report::ReportAutoPrinter *>() != nullptr) {
+    if (bar->findChild<arp::report::AutoPrinter *>() != nullptr) {
         problem = QObject::tr("设置关闭时自动打印也启动了");
     }
     bar->attachReportDatabase(&db, &on);
-    if (problem.isEmpty() && bar->findChild<arp::report::ReportAutoPrinter *>() == nullptr) {
+    if (problem.isEmpty() && bar->findChild<arp::report::AutoPrinter *>() == nullptr) {
         problem = QObject::tr("设置打开时没有启动自动打印");
     }
     if (problem.isEmpty()) {
@@ -345,7 +345,7 @@ bool checkReportDatabase(TaskBar *bar, QString *error) {
         if (open != nullptr) {
             open->trigger();
         }
-        arp::report::ReportPage *page = bar->findChild<arp::report::ReportPage *>();
+        arp::report::Page *page = bar->findChild<arp::report::Page *>();
         QString listError;
         if (page == nullptr) {
             problem = QObject::tr("报表页没有打开");
@@ -357,7 +357,7 @@ bool checkReportDatabase(TaskBar *bar, QString *error) {
             QString loginError;
             const bool maintOk = bar->loginWith(QObject::tr("维护"), QString(), &loginError);
             const bool viewer =
-                page->role() == arp::report::ReportPage::Role::Viewer &&
+                page->role() == arp::report::Page::Role::Viewer &&
                 page->findChild<QWidget *>(QStringLiteral("report.save")) == nullptr;
             bar->logout();
             if (!maintOk || !viewer) {
@@ -377,7 +377,7 @@ bool checkManualPort(TaskBar *bar, QString *error)
     if (!bar->openRealtime()) {
         return failWith(error, QObject::tr("无法打开实时数据"));
     }
-    arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>(QStringLiteral("realtime.window"));
+    arp::realtime::Window *rt = bar->findChild<arp::realtime::Window *>(QStringLiteral("realtime.window"));
     if (rt == nullptr || rt->page() == nullptr) {
         return failWith(error, QObject::tr("实时页不存在"));
     }
@@ -410,8 +410,8 @@ bool checkManualPort(TaskBar *bar, QString *error)
     if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError) || !bar->openPointCheck()) {
         return failWith(error, QObject::tr("维护用户无法打开调试对点以核对人工置数入口"));
     }
-    arp::RealtimeWindow *pc =
-        bar->findChild<arp::RealtimeWindow *>(QStringLiteral("pointcheck.window"));
+    arp::realtime::Window *pc =
+        bar->findChild<arp::realtime::Window *>(QStringLiteral("pointcheck.window"));
     if (pc == nullptr || pc->page() == nullptr) {
         return failWith(error, QObject::tr("调试对点窗口不存在"));
     }
@@ -1063,7 +1063,7 @@ bool checkHoverCard(TaskBar *bar, QString *error) {
     SldView *sld = bar->sldView();
     QString elementId;
     QString plainId;
-    const arp::canvas::CanvasSceneData &scene = sld->document().sceneData();
+    const arp::canvas::SceneData &scene = sld->document().sceneData();
     for (int i = 0; i < scene.bindings().size(); ++i) {
         if (scene.bindings().at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
             scene.bindings().at(i).signalId == 4) {
@@ -1161,7 +1161,7 @@ bool checkManual(TaskBar *bar, QString *error) {
     SldView *sld = bar->sldView();
     RecordingLiveSource &source = liveSource();
     QString switchId;
-    const arp::canvas::CanvasSceneData &scene = sld->document().sceneData();
+    const arp::canvas::SceneData &scene = sld->document().sceneData();
     for (int i = 0; i < scene.bindings().size(); ++i) {
         if (scene.bindings().at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
             scene.bindings().at(i).signalId == 4) {
@@ -1275,7 +1275,7 @@ bool checkWfMenu(TaskBar *bar, QString *error) {
     SldView *sld = bar->sldView();
     QString switchId;
     qint64 equipId = 0;
-    const arp::canvas::CanvasSceneData &scene = sld->document().sceneData();
+    const arp::canvas::SceneData &scene = sld->document().sceneData();
     for (int i = 0; i < scene.bindings().size(); ++i) {
         if (scene.bindings().at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
             scene.bindings().at(i).signalId == 4) {
@@ -1471,10 +1471,10 @@ bool checkHistoryLink(TaskBar *bar, QString *error) {
             QObject::tr("没有图元用到的点没有说明：%1").arg(window->eventPage()->statusText()));
     }
     // 操作记录（遥控号）：框出关联这个遥控的遥控按钮；没有图元关联的遥控照样说明。
-    const arp::canvas::CanvasDocument original = bar->sldView()->document();
-    arp::canvas::CanvasDocument withControl = original;
-    arp::canvas::CanvasSceneData &scene = withControl.sceneData();
-    arp::canvas::CanvasElement button;
+    const arp::canvas::Document original = bar->sldView()->document();
+    arp::canvas::Document withControl = original;
+    arp::canvas::SceneData &scene = withControl.sceneData();
+    arp::canvas::Element button;
     button.id = QStringLiteral("check.control");
     button.layerId = scene.layers().isEmpty() ? QString() : scene.layers().first().id;
     button.graId = arp::symbols::SymbolKindRemoteControl;
@@ -1560,7 +1560,7 @@ bool checkUnifiedUi(TaskBar *bar, QString *error) {
     }
     bar->openTrend();
     QApplication::processEvents();
-    if (bar->findChild<arp::RealtimeWindow *>() == nullptr || !qApp->styleSheet().isEmpty()) {
+    if (bar->findChild<arp::realtime::Window *>() == nullptr || !qApp->styleSheet().isEmpty()) {
         return failWith(error, QObject::tr("界面使用了样式表"));
     }
     const QWidgetList widgets = QApplication::allWidgets();
@@ -1641,7 +1641,7 @@ int runClientLayoutCheck(const QSize &screen) {
         }
     }
     /* 悬停信息卡：画面里第一个有关联的图元的卡摆出来一起查。 */
-    const QList<arp::canvas::CanvasElement> &elements =
+    const QList<arp::canvas::Element> &elements =
         bar.sldView()->document().sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (bar.sldView()->showCardFor(elements.at(i).id, QPoint(0, 0))) {

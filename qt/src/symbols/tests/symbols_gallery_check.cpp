@@ -11,11 +11,11 @@
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
-#include "arp/canvas/wiring_canvas_view.h"
+#include "arp/canvas/wiring_view.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/ui/metrics.h"
@@ -171,7 +171,7 @@ PixelCounts countPixels(const QImage &image, const QRectF &box)
     return counts;
 }
 
-int terminalCountOf(const arp::canvas::CanvasElement &element, const SymbolKindInfo &info)
+int terminalCountOf(const arp::canvas::Element &element, const SymbolKindInfo &info)
 {
     const bool horizontal = info.size.width() >= 2.0 * info.size.height();
     if (element.length > 0.0 && horizontal && info.terminals.size() >= 2) {
@@ -305,7 +305,7 @@ bool checkGallery(int *failures)
     return *failures == before;
 }
 
-int indexOfElement(const QList<arp::canvas::CanvasElement> &elements, const QString &id)
+int indexOfElement(const QList<arp::canvas::Element> &elements, const QString &id)
 {
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).id == id) {
@@ -338,7 +338,7 @@ bool checkSamplePoints(int *failures)
     QList<arp::canvas::RtControlRow> control;
     QList<arp::canvas::RtPowerRow> power;
     QList<arp::canvas::ArpSetRow> set;
-    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, &control, &power, &set);
+    arp::canvas::MockData::fillSamplePointTables(&analog, &digital, &control, &power, &set);
     if (analog.size() != kSampleAnalogCount || digital.size() != kSampleDigitalCount ||
         control.size() != kSampleControlCount) {
         fail(failures, QString::fromUtf8("样例点表行数不符：遥测 ") + QString::number(analog.size()) +
@@ -346,7 +346,7 @@ bool checkSamplePoints(int *failures)
                            QString::fromUtf8(" 遥控 ") + QString::number(control.size()));
     }
 
-    const QList<arp::canvas::SampleJumpButton> jumps = arp::canvas::MockCanvasData::sampleJumpButtons();
+    const QList<arp::canvas::SampleJumpButton> jumps = arp::canvas::MockData::sampleJumpButtons();
     if (jumps.size() != kSampleJumpCount) {
         fail(failures, QString::fromUtf8("样例跳转按钮数量不符：") + QString::number(jumps.size()));
     }
@@ -362,10 +362,10 @@ bool checkSamplePoints(int *failures)
 bool checkSampleStates(int *failures)
 {
     const int before = *failures;
-    arp::canvas::CanvasDocument document;
-    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    arp::canvas::Document document;
+    arp::canvas::MockData::fillSampleDocument(&document);
     const QMap<QString, SymbolState> states =
-        arp::canvas::MockCanvasData::sampleElementStates(document.sceneData());
+        arp::canvas::MockData::sampleElementStates(document.sceneData());
     int open = 0;
     int closed = 0;
     int indeterminate = 0;
@@ -408,9 +408,9 @@ bool checkSampleStates(int *failures)
 bool checkSample(int *failures)
 {
     const int before = *failures;
-    arp::canvas::CanvasDocument document;
-    arp::canvas::MockCanvasData::fillSampleDocument(&document);
-    const arp::canvas::CanvasSceneData &data = document.sceneData();
+    arp::canvas::Document document;
+    arp::canvas::MockData::fillSampleDocument(&document);
+    const arp::canvas::SceneData &data = document.sceneData();
     int symbolCount = 0;
     int shapeCount = 0;
     for (int i = 0; i < data.elements().size(); ++i) {
@@ -430,11 +430,11 @@ bool checkSample(int *failures)
     // 画面 1920 × 1000，画面号 1；全部图元都在画面里。
     const QRectF page(0.0, 0.0, 1920.0, 1000.0);
     if (data.props().width != 1920.0 || data.props().height != 1000.0 ||
-        document.picFile().picId != arp::canvas::MockCanvasData::kMainPictureId) {
+        document.picFile().picId != arp::canvas::MockData::kMainPictureId) {
         fail(failures, QString::fromUtf8("样例主接线图应是画面 1、1920 × 1000"));
     }
     for (int i = 0; i < data.elements().size(); ++i) {
-        const arp::canvas::CanvasElement &e = data.elements().at(i);
+        const arp::canvas::Element &e = data.elements().at(i);
         if (!page.contains(QPointF(e.x, e.y))) {
             fail(failures, QString::fromUtf8("样例图元 %1 在画面外：(%2, %3)")
                                .arg(e.label)
@@ -447,7 +447,7 @@ bool checkSample(int *failures)
                            QString::fromUtf8("，实际 ") + QString::number(data.wires().size()));
     }
 
-    const QList<arp::canvas::CanvasElement> &elements = data.elements();
+    const QList<arp::canvas::Element> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (!arp::canvas::shapeKindOf(elements.at(i)).isEmpty()) {
             continue;
@@ -458,9 +458,9 @@ bool checkSample(int *failures)
         }
     }
 
-    const QList<arp::canvas::CanvasWire> &wires = data.wires();
+    const QList<arp::canvas::Wire> &wires = data.wires();
     for (int w = 0; w < wires.size(); ++w) {
-        const arp::canvas::CanvasWire &wire = wires.at(w);
+        const arp::canvas::Wire &wire = wires.at(w);
         const int fromIndex = indexOfElement(elements, wire.fromElementId);
         const int toIndex = indexOfElement(elements, wire.toElementId);
         if (fromIndex < 0 || toIndex < 0) {
@@ -1480,7 +1480,7 @@ bool writeGallery(const QString &path, bool onDark)
 
 /* 示例画面上一个元件实际占的框：基本图形和表格、曲线按存的宽高画；图元按缺省尺寸的中心缩放到存的
  * 宽高（element_geometry.cpp），存的 x、y 是缺省尺寸框的左上角。 */
-QRectF shownBox(const arp::canvas::CanvasElement &e)
+QRectF shownBox(const arp::canvas::Element &e)
 {
     const SymbolKind kind = static_cast<SymbolKind>(e.graId);
     const bool framed = !arp::canvas::shapeKindOf(e).isEmpty() ||
@@ -1518,18 +1518,18 @@ bool bindingKnown(const arp::canvas::PointBinding &binding, int analog, int digi
 
 /* 示例画面（总览、监视）的公共检查：画面号、1920 × 1000、三个跳转按钮跳画面 1、2、3（当前那个
  * 铺底色），元件都在画面里、互不重叠，关联、表格行、曲线、双网和辅助遥测的点都查得到。 */
-void checkMonitorPicture(const arp::canvas::CanvasDocument &document, qint64 picId,
+void checkMonitorPicture(const arp::canvas::Document &document, qint64 picId,
                          const QString &what, int *failures)
 {
     QList<arp::canvas::RtAnalogRow> analog;
     QList<arp::canvas::RtDigitalRow> digital;
     QList<arp::canvas::RtControlRow> control;
     QList<arp::canvas::ArpSetRow> set;
-    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, &control, nullptr,
+    arp::canvas::MockData::fillSamplePointTables(&analog, &digital, &control, nullptr,
                                                        &set);
     QList<arp::canvas::RtAnalogRow> extraAnalog;
     QList<arp::canvas::RtDigitalRow> extraDigital;
-    arp::canvas::MockCanvasData::fillMonitorPointTables(&extraAnalog, &extraDigital);
+    arp::canvas::MockData::fillMonitorPointTables(&extraAnalog, &extraDigital);
     const int analogCount = analog.size() + extraAnalog.size();
     const int digitalCount = digital.size() + extraDigital.size();
     if (extraAnalog.isEmpty() || extraAnalog.first().YCSIGNALID != analog.size() + 1 ||
@@ -1537,7 +1537,7 @@ void checkMonitorPicture(const arp::canvas::CanvasDocument &document, qint64 pic
         fail(failures, QString::fromUtf8("第 3 张画面的测试点应接在样例点表之后编号"));
     }
 
-    const arp::canvas::CanvasSceneData &data = document.sceneData();
+    const arp::canvas::SceneData &data = document.sceneData();
     if (document.picFile().picId != picId || data.props().width != 1920.0 ||
         data.props().height != 1000.0) {
         fail(failures, what + QString::fromUtf8(" 应是画面 %1、1920 × 1000").arg(picId));
@@ -1545,9 +1545,9 @@ void checkMonitorPicture(const arp::canvas::CanvasDocument &document, qint64 pic
     QList<qint64> targets;
     int current = 0;
     const QRectF page(0.0, 0.0, 1920.0, 1000.0);
-    const QList<arp::canvas::CanvasElement> &elements = data.elements();
+    const QList<arp::canvas::Element> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const arp::canvas::CanvasElement &e = elements.at(i);
+        const arp::canvas::Element &e = elements.at(i);
         if (e.style.linkType == 1) {
             targets << e.style.targetPicId;
             current += (e.style.targetPicId == picId && e.style.filled) ? 1 : 0;
@@ -1589,9 +1589,9 @@ void checkMonitorPicture(const arp::canvas::CanvasDocument &document, qint64 pic
     }
     std::sort(targets.begin(), targets.end());
     const QList<qint64> pictures = QList<qint64>()
-                                   << arp::canvas::MockCanvasData::kMainPictureId
-                                   << arp::canvas::MockCanvasData::kOverviewPictureId
-                                   << arp::canvas::MockCanvasData::kMonitorPictureId;
+                                   << arp::canvas::MockData::kMainPictureId
+                                   << arp::canvas::MockData::kOverviewPictureId
+                                   << arp::canvas::MockData::kMonitorPictureId;
     if (targets != pictures || current != 1) {
         fail(failures, what + QString::fromUtf8(" 顶部应有跳到画面 1、2、3 的三个按钮，当前画面那个"
                                                 "铺底色：按钮 %1 个，当前 %2 个")
@@ -1614,18 +1614,18 @@ void checkMonitorPicture(const arp::canvas::CanvasDocument &document, qint64 pic
 bool checkSamplePictures(int *failures)
 {
     const int before = *failures;
-    arp::canvas::CanvasDocument overview;
-    arp::canvas::MockCanvasData::fillSampleOverviewDocument(&overview);
-    checkMonitorPicture(overview, arp::canvas::MockCanvasData::kOverviewPictureId,
+    arp::canvas::Document overview;
+    arp::canvas::MockData::fillSampleOverviewDocument(&overview);
+    checkMonitorPicture(overview, arp::canvas::MockData::kOverviewPictureId,
                         QString::fromUtf8("总览画面"), failures);
-    arp::canvas::CanvasDocument monitor;
-    arp::canvas::MockCanvasData::fillSampleMonitorDocument(&monitor);
-    checkMonitorPicture(monitor, arp::canvas::MockCanvasData::kMonitorPictureId,
+    arp::canvas::Document monitor;
+    arp::canvas::MockData::fillSampleMonitorDocument(&monitor);
+    checkMonitorPicture(monitor, arp::canvas::MockData::kMonitorPictureId,
                         QString::fromUtf8("监视画面"), failures);
 
     QList<arp::canvas::RtAnalogRow> analog;
     QList<arp::canvas::RtDigitalRow> digital;
-    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, nullptr, nullptr,
+    arp::canvas::MockData::fillSamplePointTables(&analog, &digital, nullptr, nullptr,
                                                        nullptr);
     const QList<arp::canvas::PointBinding> &bindings = overview.sceneData().bindings();
     for (int i = 0; i < bindings.size(); ++i) {
@@ -1638,12 +1638,12 @@ bool checkSamplePictures(int *failures)
         }
     }
 
-    arp::canvas::CanvasDocument main;
-    arp::canvas::MockCanvasData::fillSampleDocument(&main);
+    arp::canvas::Document main;
+    arp::canvas::MockData::fillSampleDocument(&main);
     QList<qint64> shown;
-    const arp::canvas::CanvasDocument *documents[] = {&main, &overview, &monitor};
+    const arp::canvas::Document *documents[] = {&main, &overview, &monitor};
     for (int d = 0; d < 3; ++d) {
-        const QList<arp::canvas::CanvasElement> &elements = documents[d]->sceneData().elements();
+        const QList<arp::canvas::Element> &elements = documents[d]->sceneData().elements();
         for (int i = 0; i < elements.size(); ++i) {
             shown << elements.at(i).graId;
         }
@@ -1674,11 +1674,11 @@ void fillSampleLive(arp::realtime::MemoryLiveDataSource *source,
     QList<arp::canvas::RtAnalogRow> analog;
     QList<arp::canvas::RtDigitalRow> digital;
     QList<arp::canvas::RtControlRow> control;
-    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, &control, nullptr,
+    arp::canvas::MockData::fillSamplePointTables(&analog, &digital, &control, nullptr,
                                                        nullptr);
     QList<arp::canvas::RtAnalogRow> extraAnalog;
     QList<arp::canvas::RtDigitalRow> extraDigital;
-    arp::canvas::MockCanvasData::fillMonitorPointTables(&extraAnalog, &extraDigital);
+    arp::canvas::MockData::fillMonitorPointTables(&extraAnalog, &extraDigital);
     analog << extraAnalog;
     digital << extraDigital;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -1714,27 +1714,27 @@ void fillSampleLive(arp::realtime::MemoryLiveDataSource *source,
  * 初值走一遍刷新器（fillSampleLive），表格、表盘、棒图、数码管、光字牌、压板、双网都带值。 */
 bool writePicture(const QString &path, qint64 picture)
 {
-    arp::canvas::CanvasDocument document;
-    if (picture == arp::canvas::MockCanvasData::kOverviewPictureId) {
-        arp::canvas::MockCanvasData::fillSampleOverviewDocument(&document);
-    } else if (picture == arp::canvas::MockCanvasData::kMonitorPictureId) {
-        arp::canvas::MockCanvasData::fillSampleMonitorDocument(&document);
+    arp::canvas::Document document;
+    if (picture == arp::canvas::MockData::kOverviewPictureId) {
+        arp::canvas::MockData::fillSampleOverviewDocument(&document);
+    } else if (picture == arp::canvas::MockData::kMonitorPictureId) {
+        arp::canvas::MockData::fillSampleMonitorDocument(&document);
     } else {
-        arp::canvas::MockCanvasData::fillSampleDocument(&document);
+        arp::canvas::MockData::fillSampleDocument(&document);
     }
     arp::canvas::WiringScene scene;
     scene.setRuntimeLook(true);
     scene.setDocument(&document);
 
     const QMap<QString, SymbolState> states =
-        arp::canvas::MockCanvasData::sampleElementStates(document.sceneData());
+        arp::canvas::MockData::sampleElementStates(document.sceneData());
     for (QMap<QString, SymbolState>::const_iterator it = states.constBegin();
          it != states.constEnd(); ++it) {
         scene.setElementState(it.key(), it.value());
     }
     arp::realtime::MemoryLiveDataSource source;
     arp::canvas::SldRefresher refresher;
-    if (picture != arp::canvas::MockCanvasData::kMainPictureId) {
+    if (picture != arp::canvas::MockData::kMainPictureId) {
         arp::canvas::RuntimeCatalog catalog;
         fillSampleLive(&source, &catalog);
         scene.setAnalogUnits(catalog.analogUnits);
@@ -1750,7 +1750,7 @@ bool writePicture(const QString &path, qint64 picture)
         }
     }
 
-    arp::canvas::WiringCanvasView view;
+    arp::canvas::WiringView view;
     view.setWiringScene(&scene);
     view.resize(1920, 1000);
     view.show();
@@ -1829,8 +1829,8 @@ int main(int argc, char **argv)
         out().flush();
         return 1;
     }
-    arp::canvas::CanvasDocument sample;
-    arp::canvas::MockCanvasData::fillSampleDocument(&sample);
+    arp::canvas::Document sample;
+    arp::canvas::MockData::fillSampleDocument(&sample);
     out() << QString::fromUtf8("图元种类 %1 个，每个种类 %2 个状态均已画出，合红分绿与端子检查通过；"
                                "样例图元 %3 个（含基本图形），连线 %4 条；总览、监视画面检查通过。\n")
                  .arg(SymbolKindTable::all().size())
@@ -1859,9 +1859,9 @@ int main(int argc, char **argv)
         }
         const QString overview = dir.filePath(QStringLiteral("overview.png"));
         const QString monitor = dir.filePath(QStringLiteral("monitor.png"));
-        if (!writePicture(wiring, arp::canvas::MockCanvasData::kMainPictureId) ||
-            !writePicture(overview, arp::canvas::MockCanvasData::kOverviewPictureId) ||
-            !writePicture(monitor, arp::canvas::MockCanvasData::kMonitorPictureId)) {
+        if (!writePicture(wiring, arp::canvas::MockData::kMainPictureId) ||
+            !writePicture(overview, arp::canvas::MockData::kOverviewPictureId) ||
+            !writePicture(monitor, arp::canvas::MockData::kMonitorPictureId)) {
             err() << kProgram << QString::fromUtf8(": 写入失败 ") << wiring << "\n";
             err().flush();
             return 1;

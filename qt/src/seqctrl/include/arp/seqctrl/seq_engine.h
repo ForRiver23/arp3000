@@ -87,7 +87,7 @@ public:
                      qint64 nowMonoMs, const SeqCallbacks &cb, QString *error);
 
     // 独立启动单次 IEC 61850 保护定值区切换（经同一五防/SCADA/SGCB 返校与审计流水线）。
-    bool startSettingGroupSwitch(const SettingGroupSwitchRequest &req, qint64 nowUtcMs,
+    bool startSettingGroupSwitch(const SettingGroupRequest &req, qint64 nowUtcMs,
                                  qint64 nowMonoMs, const SeqCallbacks &cb, QString *error);
 
     // 单拍驱动状态机（须按固定节拍调用，每拍复核 ERROREXPID 与超时）。

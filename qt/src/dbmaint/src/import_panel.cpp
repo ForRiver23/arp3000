@@ -5,7 +5,7 @@
 #include "arp/dbmaint/package_service.h"
 #include "arp/dbmaint/table_titles.h"
 #include "arp/ui/widgets.h"
-#include "dbmaint_style.h"
+#include "style.h"
 
 #include <QComboBox>
 #include <QFileDialog>
@@ -37,22 +37,22 @@ QTableWidgetItem *cell(const QString &text, bool number) {
 
 ImportPanel::ImportPanel(QWidget *parent)
     : QWidget(parent), m_database(nullptr), m_busy(false), m_previewRows(0), m_previewConflicts(0) {
-    QVBoxLayout *layout = DbMaintStyle::page(this);
-    layout->addWidget(DbMaintStyle::title(tr("配置库导入"), this));
-    layout->addWidget(DbMaintStyle::hint(
+    QVBoxLayout *layout = Style::page(this);
+    layout->addWidget(Style::title(tr("配置库导入"), this));
+    layout->addWidget(Style::hint(
         tr("先预览：核对文件内容并与库里已有的数据比对，没有问题才能导入。导入一次做完，中途出错时库保持原样。"
            "导入前建议先备份。"),
         this));
-    m_state = DbMaintStyle::hint(QString(), this);
+    m_state = Style::hint(QString(), this);
     layout->addWidget(m_state);
 
     QFormLayout *form = new QFormLayout();
-    DbMaintStyle::polish(form);
+    Style::polish(form);
     QHBoxLayout *fileRow = new QHBoxLayout();
-    DbMaintStyle::polish(fileRow);
+    Style::polish(fileRow);
     m_path = new QLineEdit(this);
     m_path->setPlaceholderText(tr("数据包或表格文件"));
-    m_browse = DbMaintStyle::button(tr("浏览…"), false, this);
+    m_browse = Style::button(tr("浏览…"), false, this);
     fileRow->addWidget(m_path, 1);
     fileRow->addWidget(m_browse);
     form->addRow(tr("文件"), fileRow);
@@ -68,14 +68,14 @@ ImportPanel::ImportPanel(QWidget *parent)
     m_policy->addItem(tr("用文件内容覆盖库里同编号的数据"), static_cast<int>(ConflictPolicy::Overwrite));
     m_policy->addItem(tr("先清除范围内原有的数据再导入"), static_cast<int>(ConflictPolicy::Replace));
     form->addRow(tr("冲突处理"), m_policy);
-    layout->addWidget(DbMaintStyle::column(form, this));
+    layout->addWidget(Style::column(form, this));
 
     // 按钮紧跟表单（先预览、再导入），下面是预览结果，不用滚到页底才找得到按钮。
     QHBoxLayout *buttons = new QHBoxLayout();
-    DbMaintStyle::polish(buttons);
-    m_preview = DbMaintStyle::button(tr("预览"), false, this);
+    Style::polish(buttons);
+    m_preview = Style::button(tr("预览"), false, this);
     m_preview->setObjectName(QStringLiteral("import.preview"));
-    m_commit = DbMaintStyle::button(tr("导入"), true, this);
+    m_commit = Style::button(tr("导入"), true, this);
     m_commit->setObjectName(QStringLiteral("import.run"));
     buttons->addWidget(m_preview);
     buttons->addWidget(m_commit);
@@ -86,14 +86,14 @@ ImportPanel::ImportPanel(QWidget *parent)
     m_grid->setHorizontalHeaderLabels(QStringList() << tr("内容") << tr("文件行数") << tr("新增") << tr("相同")
                                                     << tr("不同") << tr("问题"));
     m_grid->verticalHeader()->setVisible(false);
-    DbMaintStyle::prepareView(m_grid);
+    Style::prepareView(m_grid);
     layout->addWidget(m_grid, 1);
     m_problems = new QPlainTextEdit(this);
     m_problems->setReadOnly(true);
     m_problems->setPlaceholderText(tr("预览发现的问题列在这里"));
     m_problems->setMaximumHeight(fontMetrics().height() * 6);
     layout->addWidget(m_problems);
-    m_result = DbMaintStyle::result(this);
+    m_result = Style::result(this);
     layout->addWidget(m_result);
 
     connect(m_browse, &QPushButton::clicked, this, [this]() { browse(); });
@@ -157,7 +157,7 @@ void ImportPanel::runPreview() {
     m_problems->clear();
     const QString path = m_path->text().trimmed();
     if (path.isEmpty()) {
-        DbMaintStyle::showResult(m_result, false, tr("先选择要导入的文件"));
+        Style::showResult(m_result, false, tr("先选择要导入的文件"));
         updateInputs();
         return;
     }
@@ -171,7 +171,7 @@ void ImportPanel::runPreview() {
         ok = previewPackage(m_database, path, &preview, &runner, &error);
     }
     if (!ok) {
-        DbMaintStyle::showResult(m_result, false, tr("预览失败：%1").arg(error));
+        Style::showResult(m_result, false, tr("预览失败：%1").arg(error));
         updateInputs();
         return;
     }
@@ -194,10 +194,10 @@ void ImportPanel::runPreview() {
     }
     m_problems->setPlainText(problems.join(QLatin1Char('\n')));
     if (!preview.valid()) {
-        DbMaintStyle::showResult(m_result, false, tr("文件有问题（见上），修正后重新预览"));
+        Style::showResult(m_result, false, tr("文件有问题（见上），修正后重新预览"));
     } else {
         m_previewed = previewKey();
-        DbMaintStyle::showResult(m_result, true,
+        Style::showResult(m_result, true,
                                  tr("预览通过：共 %1 行，其中 %2 行与库里同编号的数据内容不同").arg(m_previewRows).arg(m_previewConflicts));
     }
     updateInputs();
@@ -228,7 +228,7 @@ void ImportPanel::runImport() {
     }
     m_previewed.clear();
     updateInputs();
-    DbMaintStyle::showResult(m_result, ok,
+    Style::showResult(m_result, ok,
                              ok ? tr("已导入：新增 %1 行，覆盖 %2 行，保留 %3 行，清除 %4 行")
                                       .arg(summary.inserted)
                                       .arg(summary.updated)

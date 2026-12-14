@@ -30,7 +30,7 @@
 #include "arp/front/config_port_source.h"
 #include "arp/front/front_runtime.h"
 #include "arp/front/iec104_forward_channel.h"
-#include "arp/front/ini_port_config_source.h"
+#include "arp/front/ini_port_source.h"
 #include "arp/front/port_config.h"
 #include "arp/protocol/iec104_session.h"
 #include "arp/rtdb/rtdb_mng.h"

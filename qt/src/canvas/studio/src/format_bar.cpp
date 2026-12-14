@@ -31,19 +31,19 @@ QString trFormat(const char *text) {
 
 enum ColorTarget { ColorText = 0, ColorLine = 1, ColorFill = 2 };
 
-bool isShape(const CanvasElement &element) {
+bool isShape(const Element &element) {
     return !shapeKindOf(element).isEmpty();
 }
 
 /* 有字的基本图形：文字、控件、遥测文本框。 */
-bool hasText(const CanvasElement &element) {
+bool hasText(const Element &element) {
     const QString shape = shapeKindOf(element);
     return shape == QLatin1String("text") || shape == QLatin1String("button") ||
            shape == QLatin1String("analog");
 }
 
 /* 能填充的基本图形。 */
-bool fillable(const CanvasElement &element) {
+bool fillable(const Element &element) {
     const QString shape = shapeKindOf(element);
     return shape == QLatin1String("rect") || shape == QLatin1String("roundrect") ||
            shape == QLatin1String("ellipse") || shape == QLatin1String("polygon") ||
@@ -194,7 +194,7 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
         m_colors[ColorFill] = QColor();
         updateColorIcons();
         apply(trFormat("无填充"),
-              [](CanvasElement &e) { return fillable(e) && assign(&e.style.filled, false); },
+              [](Element &e) { return fillable(e) && assign(&e.style.filled, false); },
               WireChange());
     });
     m_fillColor->setMenu(fillMenu);
@@ -230,7 +230,7 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     connect(m_font, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
         const QString family = m_font->currentFont().family();
         apply(trFormat("设置字体"),
-              [family](CanvasElement &e) {
+              [family](Element &e) {
                   if (hasText(e)) {
                       return assign(&e.style.fontFamily, family);
                   }
@@ -247,7 +247,7 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     connect(m_size, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
         const int size = m_size->itemData(index).toInt();
         apply(trFormat("设置字号"),
-              [size](CanvasElement &e) {
+              [size](Element &e) {
                   if (hasText(e)) {
                       return assign(&e.style.fontPointSize, size);
                   }
@@ -261,7 +261,7 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     });
     connect(m_bold, &QAction::triggered, this, [this](bool on) {
         apply(trFormat("粗体"),
-              [on](CanvasElement &e) {
+              [on](Element &e) {
                   if (hasText(e)) {
                       return assign(&e.style.bold, on);
                   }
@@ -276,7 +276,7 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     });
     connect(m_italic, &QAction::triggered, this, [this](bool on) {
         apply(trFormat("斜体"),
-              [on](CanvasElement &e) {
+              [on](Element &e) {
                   if (hasText(e)) {
                       return assign(&e.style.italic, on);
                   }
@@ -291,17 +291,17 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     });
     connect(m_underline, &QAction::triggered, this, [this](bool on) {
         apply(trFormat("下划线"),
-              [on](CanvasElement &e) { return hasText(e) && assign(&e.style.underline, on); }, WireChange());
+              [on](Element &e) { return hasText(e) && assign(&e.style.underline, on); }, WireChange());
     });
     connect(m_lineStyle, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
         const int style = m_lineStyle->itemData(index).toInt();
-        apply(trFormat("设置线型"), [style](CanvasElement &e) { return assign(&e.style.lineStyle, style); },
-              [style](CanvasWire &w) { return assign(&w.lineStyle, style); });
+        apply(trFormat("设置线型"), [style](Element &e) { return assign(&e.style.lineStyle, style); },
+              [style](Wire &w) { return assign(&w.lineStyle, style); });
     });
     connect(m_lineWidth, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
         const qreal width = m_lineWidth->itemData(index).toDouble();
-        apply(trFormat("设置线宽"), [width](CanvasElement &e) { return assign(&e.style.lineWidth, width); },
-              [width](CanvasWire &w) { return assign(&w.lineWidth, width); });
+        apply(trFormat("设置线宽"), [width](Element &e) { return assign(&e.style.lineWidth, width); },
+              [width](Wire &w) { return assign(&w.lineWidth, width); });
     });
     refresh();
 }
@@ -315,7 +315,7 @@ bool FormatBar::apply(const QString &text, const ElementChange &element, const W
     if (ids.isEmpty() && wires.isEmpty()) {
         return false;
     }
-    return m_editor->edit(text, [ids, wires, element, wire](CanvasSceneData &data) {
+    return m_editor->edit(text, [ids, wires, element, wire](SceneData &data) {
         QSet<QString> idSet;
         idSet.reserve(ids.size());
         for (int i = 0; i < ids.size(); ++i) {
@@ -327,13 +327,13 @@ bool FormatBar::apply(const QString &text, const ElementChange &element, const W
             wireSet.insert(wires.at(i));
         }
         int changed = 0;
-        QList<CanvasElement> &elements = data.elements();
+        QList<Element> &elements = data.elements();
         for (int i = 0; element && i < elements.size(); ++i) {
             if (idSet.contains(elements.at(i).id) && !elements.at(i).locked && element(elements[i])) {
                 ++changed;
             }
         }
-        QList<CanvasWire> &links = data.wires();
+        QList<Wire> &links = data.wires();
         for (int i = 0; wire && i < links.size(); ++i) {
             if (wireSet.contains(links.at(i).id) && wire(links[i])) {
                 ++changed;
@@ -350,7 +350,7 @@ bool FormatBar::applyTextStyle(const QFont &font, const QColor &color) {
     const bool italic = font.italic();
     const bool underline = font.underline();
     return apply(trFormat("设置文字样式"),
-                 [=](CanvasElement &e) {
+                 [=](Element &e) {
                      bool changed = false;
                      if (hasText(e)) {
                          changed = assign(&e.style.fontFamily, family) || changed;
@@ -394,7 +394,7 @@ void FormatBar::pickColor(int which) {
     updateColorIcons();
     if (which == ColorText) {
         apply(trFormat("设置文字颜色"),
-              [color](CanvasElement &e) {
+              [color](Element &e) {
                   if (hasText(e)) {
                       return assign(&e.style.textColor, color);
                   }
@@ -402,11 +402,11 @@ void FormatBar::pickColor(int which) {
               },
               WireChange());
     } else if (which == ColorLine) {
-        apply(trFormat("设置线条颜色"), [color](CanvasElement &e) { return isShape(e) && assign(&e.style.lineColor, color); },
-              [color](CanvasWire &w) { return assign(&w.color, color); });
+        apply(trFormat("设置线条颜色"), [color](Element &e) { return isShape(e) && assign(&e.style.lineColor, color); },
+              [color](Wire &w) { return assign(&w.color, color); });
     } else {
         apply(trFormat("设置填充颜色"),
-              [color](CanvasElement &e) {
+              [color](Element &e) {
                   if (!fillable(e)) {
                       return false;
                   }
@@ -426,7 +426,7 @@ void FormatBar::updateColorIcons() {
 
 void FormatBar::refresh() {
     m_syncing = true;
-    const CanvasSceneData &data = *m_editor->data();
+    const SceneData &data = *m_editor->data();
     // 图层。
     const QString current = m_scene->currentLayer();
     m_layer->clear();
@@ -435,7 +435,7 @@ void FormatBar::refresh() {
     }
     // 按第一个选中的对象显示各项。
     const QString firstId = m_scene->firstSelectedId();
-    const CanvasElement *first = firstId.isEmpty() ? nullptr : data.findElement(firstId);
+    const Element *first = firstId.isEmpty() ? nullptr : data.findElement(firstId);
     const QString layerId = first != nullptr ? first->layerId : current;
     const int layerIndex = m_layer->findData(layerId);
     m_layer->setCurrentIndex(layerIndex >= 0 ? layerIndex : 0);

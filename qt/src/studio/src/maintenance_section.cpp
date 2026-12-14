@@ -42,7 +42,7 @@ QString moduleName() {
 const char kPasswordEnv[] = "ARP_DB_PASSWORD";
 
 /* 数据库维护页的六项：节点文字和交给页的 focusObject 的键
- * （arp_dbmaint 的 DbMaintPage 认这几个键）。 */
+ * （arp_dbmaint 的 MaintPage 认这几个键）。 */
 const struct {
     const char *text;
     const char *objectKey;

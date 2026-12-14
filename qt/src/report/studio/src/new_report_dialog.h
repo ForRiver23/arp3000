@@ -1,7 +1,7 @@
 #ifndef ARP_REPORT_NEW_REPORT_DIALOG_H
 #define ARP_REPORT_NEW_REPORT_DIALOG_H
 
-#include "arp/report/report_template.h"
+#include "arp/report/template_store.h"
 
 #include <QDialog>
 #include <QList>
@@ -30,7 +30,7 @@ class NewReportDialog : public QDialog {
 
 public:
     /* sites 为空时只有一项「不分厂站」。templateId 为 0 时选内置模板，siteId 是缺省选的厂站。 */
-    NewReportDialog(const QList<SiteChoice> &sites, const QList<ReportTemplateSummary> &templates,
+    NewReportDialog(const QList<SiteChoice> &sites, const QList<TemplateSummary> &templates,
                     int reportType, qint64 templateId, qint64 siteId, QWidget *parent = nullptr);
 
     qint64 siteId() const;
@@ -47,7 +47,7 @@ private slots:
 private:
     void suggestName();
 
-    QList<ReportTemplateSummary> m_templates;
+    QList<TemplateSummary> m_templates;
     QComboBox *m_site;
     QComboBox *m_type;
     QComboBox *m_template;

@@ -31,7 +31,7 @@ struct RoleDecision {
 
 struct ChannelEndpoint {
     qint64 nodeId;
-    IDbModifyVersionChannel* channel;
+    VersionChannel* channel;
 
     ChannelEndpoint()
         : nodeId(0)

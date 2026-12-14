@@ -35,8 +35,8 @@
 #include "ticket_window.h"
 #include "wf_service.h"
 
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/sign_badge_item.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/symbols/symbol_kind.h"
@@ -167,7 +167,7 @@ private:
 /* 记录下发的命令；自动回结果时下一轮事件循环把成功的结果推进结果源，执行成功时把位置改到目标。 */
 class RecordingWriter : public ControlCommandWriter {
 public:
-    RecordingWriter(MemoryControlResultSource *results, wf::SimulatedStateView *live,
+    RecordingWriter(MemoryResultSource *results, wf::SimulatedStateView *live,
                     const wf::WfConfig *config)
         : autoRespond(false), m_results(results), m_live(live), m_config(config) {}
 
@@ -180,7 +180,7 @@ public:
         if (!autoRespond) {
             return true;
         }
-        MemoryControlResultSource *results = m_results;
+        MemoryResultSource *results = m_results;
         wf::SimulatedStateView *live = m_live;
         const wf::WfConfig *config = m_config;
         const qint64 id = *requestId;
@@ -209,7 +209,7 @@ public:
     QList<qint64> requestIds;  // 与 orders 一一对应
 
 private:
-    MemoryControlResultSource *m_results;
+    MemoryResultSource *m_results;
     wf::SimulatedStateView *m_live;
     const wf::WfConfig *m_config;
 };
@@ -219,7 +219,7 @@ struct Rig {
     wf::WfTables tables;
     WfService service;
     wf::SimulatedStateView live;
-    MemoryControlResultSource results;
+    MemoryResultSource results;
     std::unique_ptr<RecordingWriter> writer;
     arp::ui::Session session;
     TestDirectory directory;
@@ -793,7 +793,7 @@ void checkRtdb(Rig *rig, const QString &rtdbmng) {
         return;
     }
     RtdbControlWriter writer(&rig->service.config());
-    RtdbControlResultSource results;
+    RtdbResultSource results;
     rig->service.setWriter(&writer);
     rig->service.setResults(&results);
     ScadaStandIn scada(&rig->live, &rig->service.config());
@@ -915,14 +915,14 @@ void checkRtdb(Rig *rig, const QString &rtdbmng) {
 /* 主接线图：样例站里的第一个断路器、第一个隔离刀闸改绑到夹具的甲断路器（201，遥信 3001）、
  * 甲母线刀闸（202，遥信 3002），挂牌角标和模拟预演都按它们核对。 */
 struct SldRig {
-    arp::canvas::CanvasDocument document;
+    arp::canvas::Document document;
     QString breaker;
     QString disconnector;
 };
 
-QString bindSwitch(arp::canvas::CanvasDocument *document, qint64 graId, qint64 EQUIPID,
+QString bindSwitch(arp::canvas::Document *document, qint64 graId, qint64 EQUIPID,
                    qint64 YXID) {
-    QList<arp::canvas::CanvasElement> &elements = document->sceneData().elements();
+    QList<arp::canvas::Element> &elements = document->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).graId != graId) {
             continue;
@@ -941,7 +941,7 @@ QString bindSwitch(arp::canvas::CanvasDocument *document, qint64 graId, qint64 E
 }
 
 void buildSld(SldRig *rig) {
-    arp::canvas::MockCanvasData::fillSampleDocument(&rig->document);
+    arp::canvas::MockData::fillSampleDocument(&rig->document);
     rig->breaker = bindSwitch(&rig->document, arp::symbols::SymbolKindBreaker, 201, 3001);
     rig->disconnector = bindSwitch(&rig->document, arp::symbols::SymbolKindDisconnector, 202, 3002);
 }

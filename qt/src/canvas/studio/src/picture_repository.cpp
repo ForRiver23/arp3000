@@ -1,7 +1,7 @@
 #include "arp/canvas/picture_repository.h"
 
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/db/database.h"
 #include "arp/operate/online_modify.h"
 #include "arp/studio/studio_context.h"
@@ -77,8 +77,8 @@ void PictureRepository::seedMemory() {
     if (!m_memory.isEmpty()) {
         return;
     }
-    CanvasDocument sample;
-    MockCanvasData::fillSampleDocument(&sample);
+    Document sample;
+    MockData::fillSampleDocument(&sample);
     sample.syncQtContentFromScene();
     PictureEntry entry;
     entry.picId = 1;
@@ -117,7 +117,7 @@ PictureEntry PictureRepository::entry(qint64 picId) const {
     return PictureEntry();
 }
 
-bool PictureRepository::load(qint64 picId, CanvasDocument *document, QString *error) const {
+bool PictureRepository::load(qint64 picId, Document *document, QString *error) const {
     PicFileInfo pic;
     SceneFileInfo scene;
     PicEngineerInfo engineer;
@@ -139,7 +139,7 @@ bool PictureRepository::load(qint64 picId, CanvasDocument *document, QString *er
     return loadPicture(*db, picId, document, nullptr, error);
 }
 
-bool PictureRepository::save(CanvasDocument *document, QString *error) {
+bool PictureRepository::save(Document *document, QString *error) {
     document->syncQtContentFromScene();
     const qint64 picId = document->picFile().picId;
     arp::db::Database *db = database();
@@ -177,11 +177,11 @@ bool PictureRepository::save(CanvasDocument *document, QString *error) {
 }
 
 /* 画面里改过的策略：每个 policyRowId 一条，查这一行在不在（在就改 REMARK，不在就新加）。 */
-bool PictureRepository::collectPolicies(const CanvasSceneData &scene, QList<PolicyWrite> *writes,
+bool PictureRepository::collectPolicies(const SceneData &scene, QList<PolicyWrite> *writes,
                                         QString *error) const {
     arp::db::Database *db = database();
     QSet<qint64> seen;
-    const QList<CanvasElement> &elements = scene.elements();
+    const QList<Element> &elements = scene.elements();
     for (int i = 0; i < elements.size(); ++i) {
         const ElementDecisionConfig &decision = elements.at(i).decision;
         if (decision.remark.isEmpty() || decision.policyRowId <= 0 ||
@@ -254,9 +254,9 @@ bool PictureRepository::commitChange(const QString &summary,
     return log.commit(request, apply, nullptr, error);
 }
 
-qint64 PictureRepository::nextPolicyRowId(const CanvasSceneData &scene) const {
+qint64 PictureRepository::nextPolicyRowId(const SceneData &scene) const {
     qint64 best = m_lastPolicyRowId;
-    const QList<CanvasElement> &elements = scene.elements();
+    const QList<Element> &elements = scene.elements();
     for (int i = 0; i < elements.size(); ++i) {
         best = qMax(best, elements.at(i).decision.policyRowId);
     }
@@ -324,7 +324,7 @@ bool PictureRepository::create(const QString &name, qint64 siteId, qint64 *picId
         setError(error, trRepo("画面名称不能为空"));
         return false;
     }
-    CanvasDocument blank;
+    Document blank;
     blank.sceneData().ensureDefaultLayers();
     blank.syncQtContentFromScene();
     const qint64 id = nextId();
@@ -402,7 +402,7 @@ bool PictureRepository::remove(qint64 picId, QString *error) {
 }
 
 bool PictureRepository::duplicate(qint64 picId, const QString &name, qint64 *newId, QString *error) {
-    CanvasDocument source;
+    Document source;
     if (!load(picId, &source, error)) {
         return false;
     }
@@ -418,7 +418,7 @@ bool PictureRepository::duplicate(qint64 picId, const QString &name, qint64 *new
 }
 
 bool PictureRepository::exportToFile(qint64 picId, const QString &path, QString *error) const {
-    CanvasDocument source;
+    Document source;
     if (!load(picId, &source, error)) {
         return false;
     }
@@ -455,7 +455,7 @@ bool PictureRepository::importFromFile(const QString &path, qint64 siteId, qint6
         setError(error, trRepo("%1 不是接线图文件").arg(QDir::toNativeSeparators(path)));
         return false;
     }
-    CanvasSceneData scene;
+    SceneData scene;
     QString why;
     if (!scene.loadFromQtContent(content, &why)) {
         setError(error, trRepo("%1 的画面内容解不开：%2").arg(QDir::toNativeSeparators(path), why));

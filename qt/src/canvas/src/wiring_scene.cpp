@@ -103,7 +103,7 @@ QString systemTimeText() {
 }
 
 // 没有 GRAID 的曲线元素，按图表类型补 GRAID，与曲线统计目录对齐。
-qint64 graIdForElement(const CanvasElement &element)
+qint64 graIdForElement(const Element &element)
 {
     if (element.graId != 0) {
         return element.graId;
@@ -821,7 +821,7 @@ void WiringScene::drawBackground(QPainter *painter, const QRectF &rect) {
     painter->fillRect(rect.adjusted(-pad, -pad, pad, pad), brush);
     // 画面属性里导入的背景图片：铺在画面范围（设了长宽按长宽，没设按图片原大）里，画在图元下面。
     if (document_ != 0 && !document_->sceneData().props().backgroundImage.isEmpty()) {
-        const CanvasPictureProps &props = document_->sceneData().props();
+        const PictureProps &props = document_->sceneData().props();
         if (backgroundBytes_ != props.backgroundImage) {
             backgroundBytes_ = props.backgroundImage;
             backgroundImage_ = QImage::fromData(backgroundBytes_);
@@ -837,7 +837,7 @@ void WiringScene::drawBackground(QPainter *painter, const QRectF &rect) {
     painter->restore();
 }
 
-void WiringScene::setDocument(CanvasDocument *document)
+void WiringScene::setDocument(Document *document)
 {
     document_ = document;
     rebuildFromDocument();
@@ -879,7 +879,7 @@ void WiringScene::rebuildItems()
     if (document_ == 0) {
         return;
     }
-    const QList<CanvasElement> &elements = document_->sceneData().elements();
+    const QList<Element> &elements = document_->sceneData().elements();
     const QList<PointBinding> &bindings = document_->sceneData().bindings();
     QHash<QString, const PointBinding *> bindingByElement;
     bindingByElement.reserve(bindings.size());
@@ -891,7 +891,7 @@ void WiringScene::rebuildItems()
     // 运行外观只画「监控」的图层（画面属性的图层表，格式版本 15）；连到没画的图元的连线跟着不画。
     QSet<QString> unmonitored;
     if (runtimeLook_) {
-        const QList<CanvasLayer> &layers = document_->sceneData().layers();
+        const QList<Layer> &layers = document_->sceneData().layers();
         for (int i = 0; i < layers.size(); ++i) {
             if (!layers.at(i).monitor) {
                 unmonitored.insert(layers.at(i).id);
@@ -899,7 +899,7 @@ void WiringScene::rebuildItems()
         }
     }
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         if (unmonitored.contains(element.layerId)) {
             continue;
         }
@@ -914,7 +914,7 @@ void WiringScene::rebuildItems()
             addNode(element, bindingByElement.value(element.id, 0));
         }
     }
-    const QList<CanvasWire> &wires = document_->sceneData().wires();
+    const QList<Wire> &wires = document_->sceneData().wires();
     for (int i = 0; i < wires.size(); ++i) {
         addWireItem(wires.at(i));
     }
@@ -939,7 +939,7 @@ void WiringScene::rebuildFromDocument()
 
 /* 运行画面上的基本图形：不能拖、不能选；控件的系统量里只显示的两项（系统时间、遥控性质）
  * 把字换成当前的值。 */
-void WiringScene::addRuntimeShape(const CanvasElement &element) {
+void WiringScene::addRuntimeShape(const Element &element) {
     ShapeItem *item = new ShapeItem(element);
     item->setRuntime(true);
     item->setTransform(elementTransform(element, item->body(), false));
@@ -959,7 +959,7 @@ void WiringScene::addRuntimeShape(const CanvasElement &element) {
     }
 }
 
-void WiringScene::addEditShape(const CanvasElement &element) {
+void WiringScene::addEditShape(const Element &element) {
     ShapeItem *item = new ShapeItem(element);
     item->setTransform(elementTransform(element, item->body(), false));
     item->setOpacity(qBound(0, element.opacity, 100) / 100.0);
@@ -979,7 +979,7 @@ QGraphicsPathItem *WiringScene::findWireItem(const QString &wireId) const {
     return wireItems_.value(wireId, 0);
 }
 
-NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element, const PointBinding *binding) {
+NodeGraphicsItem *WiringScene::addNode(const Element &element, const PointBinding *binding) {
     NodeGraphicsItem *node =
         new NodeGraphicsItem(element.id, element.label, graIdForElement(element));
     node->setPos(element.x, element.y);
@@ -1057,7 +1057,7 @@ void WiringScene::syncNameLabel(const QString &elementId, const NameLabel &label
     if (document_ == 0) {
         return;
     }
-    QList<CanvasElement> &elements = document_->sceneData().elements();
+    QList<Element> &elements = document_->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).id == elementId) {
             elements[i].nameLabel = label;
@@ -1072,7 +1072,7 @@ QString WiringScene::wireIdOf(const QGraphicsItem *item)
     return item == 0 ? QString() : item->data(kWireIdKey).toString();
 }
 
-QGraphicsPathItem *WiringScene::addWireItem(const CanvasWire &wire)
+QGraphicsPathItem *WiringScene::addWireItem(const Wire &wire)
 {
     QGraphicsPathItem *item = new WireItem(wire.id);
     item->setPen(QPen(arp::ui::SymbolColors::wire(darkCanvas_), kWireDefaultWidth));
@@ -1087,9 +1087,9 @@ void WiringScene::refreshWires()
     if (document_ == 0) {
         return;
     }
-    const QList<CanvasWire> &wires = document_->sceneData().wires();
+    const QList<Wire> &wires = document_->sceneData().wires();
     for (int i = 0; i < wires.size(); ++i) {
-        const CanvasWire &wire = wires.at(i);
+        const Wire &wire = wires.at(i);
         QGraphicsPathItem *item = wireItems_.value(wire.id, 0);
         if (item == 0) {
             continue;
@@ -1162,7 +1162,7 @@ void WiringScene::setAnalogUnits(const QHash<qint64, QString> &units) {
     refreshTables();
 }
 
-TableStyle WiringScene::tableStyleFor(const CanvasElement &element) const {
+TableStyle WiringScene::tableStyleFor(const Element &element) const {
     TableStyle style = tableStyleOf(element);
     fillTableBlanks(&style, pointNames_.value(static_cast<int>(tablePointKind(style.type))),
                     analogUnits_);
@@ -1173,7 +1173,7 @@ void WiringScene::refreshTables() {
     if (document_ == 0) {
         return;
     }
-    const QList<CanvasElement> &elements = document_->sceneData().elements();
+    const QList<Element> &elements = document_->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (!isSignalTable(elements.at(i).graId)) {
             continue;
@@ -1200,7 +1200,7 @@ QString WiringScene::pointName(PointTableKind kind, qint64 signalId,
 
 /* 编辑画面的悬停提示只写图元名和关联信号的描述，不显示实时值；运行画面由悬停信息卡显示
  * （sld-runtime 第 6 节），这里不给提示，免得两个一起弹。 */
-QString WiringScene::toolTipFor(const CanvasElement &element, const PointBinding *binding) const {
+QString WiringScene::toolTipFor(const Element &element, const PointBinding *binding) const {
     if (runtimeLook_) {
         return QString();
     }
@@ -1230,7 +1230,7 @@ void WiringScene::refreshToolTips() {
             bindingByElement.insert(bindings.at(i).elementId, &bindings.at(i));
         }
     }
-    const QList<CanvasElement> &elements = document_->sceneData().elements();
+    const QList<Element> &elements = document_->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         NodeGraphicsItem *node = findNode(elements.at(i).id);
         if (node != 0) {
@@ -1244,7 +1244,7 @@ void WiringScene::syncElementPosition(const QString &elementId, qreal x, qreal y
     if (document_ == 0) {
         return;
     }
-    QList<CanvasElement> &elements = document_->sceneData().elements();
+    QList<Element> &elements = document_->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements[i].id == elementId) {
             elements[i].x = x;
@@ -1279,7 +1279,7 @@ void WiringScene::addElementFromPalette(const QString &kind, const QPointF &scen
     if (document_ == 0) {
         return;
     }
-    CanvasElement element;
+    Element element;
     element.id = nextElementId();
     element.layerId = layerIdForNewItems();
     element.kind = kind;
@@ -1354,7 +1354,7 @@ void WiringScene::completeWireTo(NodeGraphicsItem *node, int portIndex)
         wireRubberBand_ = 0;
     }
 
-    CanvasWire wire;
+    Wire wire;
     wire.id = nextWireId();
     wire.layerId = layerIdForNewItems();
     wire.fromElementId = wireStartNode_->elementId();
@@ -1597,7 +1597,7 @@ void WiringScene::setFlashPhase(bool on)
     for (QHash<QString, ShapeItem *>::const_iterator it = shapes_.constBegin();
          it != shapes_.constEnd(); ++it) {
         it.value()->setFlashPhase(on);
-        const CanvasElement &element = it.value()->element();
+        const Element &element = it.value()->element();
         if (controlLinkOf(element) == ControlLink::System &&
             systemFunctionOf(element) == SystemFunction::SystemTime) {
             it.value()->setDisplayText(systemTimeText());
@@ -1622,8 +1622,8 @@ void WiringScene::deleteSelectedItems()
     if (removed.isEmpty()) {
         return;
     }
-    QList<CanvasElement> &elements = document_->sceneData().elements();
-    QList<CanvasElement> keptElements;
+    QList<Element> &elements = document_->sceneData().elements();
+    QList<Element> keptElements;
     keptElements.reserve(elements.size());
     for (int i = 0; i < elements.size(); ++i) {
         if (!removed.contains(elements.at(i).id)) {
@@ -1632,8 +1632,8 @@ void WiringScene::deleteSelectedItems()
     }
     elements = keptElements;
 
-    QList<CanvasWire> &wires = document_->sceneData().wires();
-    QList<CanvasWire> keptWires;
+    QList<Wire> &wires = document_->sceneData().wires();
+    QList<Wire> keptWires;
     keptWires.reserve(wires.size());
     for (int i = 0; i < wires.size(); ++i) {
         if (!removed.contains(wires.at(i).fromElementId) &&

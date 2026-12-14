@@ -272,15 +272,15 @@ void checkStandardHostAndDualIpFailover(test::Checks &checks, const WfConfig &co
     link.addressB = QStringLiteral("127.0.0.1");
     link.portB = serverB.port();
     front::ByteTransport *rawTransport = createDeviceTransport(link, nullptr);
-    RedundantDeviceTransport *redundant = qobject_cast<RedundantDeviceTransport *>(rawTransport);
-    checks.expect(redundant != nullptr, QStringLiteral("双 IP 配置自动构建 RedundantDeviceTransport"));
+    DualDeviceTransport *redundant = qobject_cast<DualDeviceTransport *>(rawTransport);
+    checks.expect(redundant != nullptr, QStringLiteral("双 IP 配置自动构建 DualDeviceTransport"));
     if (redundant != nullptr) {
         redundant->setConnectTimeoutMs(300);
     }
 
     bool switchedToB = false;
     if (redundant != nullptr) {
-        QObject::connect(redundant, &RedundantDeviceTransport::channelSwitched,
+        QObject::connect(redundant, &DualDeviceTransport::channelSwitched,
                          [&switchedToB](int ch) {
                              if (ch == 1) {
                                  switchedToB = true;

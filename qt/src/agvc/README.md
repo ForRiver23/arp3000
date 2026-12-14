@@ -15,8 +15,8 @@
 
 ## 目标清单
 
-- `arp_agvc_core`（静态库）：纯内存闭环控制算法引擎（`AgvcEngine`）、加密二进制策略包编解码与静态校验器（`AgvcPackageCodec` / `PackageValidator`）、一阶惯性仿真模型（`PlantSimulator`）。
-- `arp_agvc_io`（静态库）：数据库持久化（`AgvcStore`）与实时库闭环运行时协调器（`AgvcRuntime`）。
+- `arp_agvc_core`（静态库）：纯内存闭环控制算法引擎（`Engine`）、加密二进制策略包编解码与静态校验器（`PackageCodec` / `PackageValidator`）、一阶惯性仿真模型（`PlantSimulator`）。
+- `arp_agvc_io`（静态库）：数据库持久化（`Store`）与实时库闭环运行时协调器（`Runtime`）。
 - `arp_mod_agvc`（服务插件，安装至 `bin/modules/`）：通过 `arp_service --module arp_mod_agvc -- ...` 运行，同时提供 `--validate-package` / `--import-package` / `--export-package` 离线工具模式。
 - 自检目标：
   - `arp_agvc_package_check`（ctest: `agvc_package`）

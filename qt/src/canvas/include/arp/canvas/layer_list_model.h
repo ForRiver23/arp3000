@@ -3,14 +3,14 @@
 
 #include "arp/canvas/export.h"
 
-#include "canvas_scene_data.h"
+#include "scene_data.h"
 
 #include <QAbstractListModel>
 
 namespace arp {
 namespace canvas {
 
-class CanvasDocument;
+class Document;
 
 class ARP_CANVAS_EXPORT LayerListModel : public QAbstractListModel {
     Q_OBJECT
@@ -26,8 +26,8 @@ public:
 
     explicit LayerListModel(QObject *parent = 0);
 
-    void setDocument(CanvasDocument *document);
-    CanvasDocument *document() const { return document_; }
+    void setDocument(Document *document);
+    Document *document() const { return document_; }
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
@@ -41,7 +41,7 @@ public slots:
     void removeSelectedLayer(int row);
 
 private:
-    CanvasDocument *document_;
+    Document *document_;
 };
 
 } // namespace canvas

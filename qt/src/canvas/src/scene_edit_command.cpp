@@ -3,10 +3,10 @@
 namespace arp {
 namespace canvas {
 
-SceneEditCommand::SceneEditCommand(CanvasSceneData *data,
+SceneEditCommand::SceneEditCommand(SceneData *data,
                                    const QString &text,
-                                   const CanvasSceneData &before,
-                                   const CanvasSceneData &after)
+                                   const SceneData &before,
+                                   const SceneData &after)
     : QUndoCommand(text), m_data(data), m_before(before), m_after(after)
 {
 }

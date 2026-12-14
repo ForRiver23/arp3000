@@ -14,10 +14,10 @@
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/store_units.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_document.h"
-#include "arp/report/report_period.h"
-#include "arp/report/report_run_engine.h"
+#include "arp/report/constants.h"
+#include "arp/report/document.h"
+#include "arp/report/period.h"
+#include "arp/report/run_engine.h"
 #include "arp/scada/quality.h"
 
 #include <QCoreApplication>
@@ -38,9 +38,9 @@ namespace {
 
 using arp::hisstore::HistoryPoint;
 using arp::hisstore::Segment;
-using arp::report::ReportCell;
-using arp::report::ReportDocument;
-using arp::report::ReportRunEngine;
+using arp::report::Cell;
+using arp::report::Document;
+using arp::report::RunEngine;
 
 const char kProgram[] = "arp_report_run_check";
 const qint64 kMsPerHour = 3600000;
@@ -173,9 +173,9 @@ bool writeHistory(arp::hisstore::HistoryBackend *backend, QString *error)
     return backend->writeSegment(hour0, error) && backend->writeSegment(hour1, error);
 }
 
-ReportCell &signal(ReportDocument *doc, int row, int col, qint64 linkId, int valueType, int decimals)
+Cell &signal(Document *doc, int row, int col, qint64 linkId, int valueType, int decimals)
 {
-    ReportCell &cell = doc->cellAt(row, col);
+    Cell &cell = doc->cellAt(row, col);
     cell.cellType = arp::report::kCellTypeSignal;
     cell.linkId = linkId;
     cell.valueType = valueType;
@@ -183,12 +183,12 @@ ReportCell &signal(ReportDocument *doc, int row, int col, qint64 linkId, int val
     return cell;
 }
 
-QString shown(const ReportDocument &doc, int row, int col)
+QString shown(const Document &doc, int row, int col)
 {
     return doc.cellAt(row, col).runDisplay();
 }
 
-void expectShown(const ReportDocument &doc, int row, int col, const QString &expected, const QString &what)
+void expectShown(const Document &doc, int row, int col, const QString &expected, const QString &what)
 {
     const QString actual = shown(doc, row, col);
     expect(actual == expected, QStringLiteral("%1：%2 应为 %3，实际 %4 %5")
@@ -197,22 +197,22 @@ void expectShown(const ReportDocument &doc, int row, int col, const QString &exp
 }
 
 /* 日报，时间轴纵向：A2..A26 是 0～24 时，第 27 行是整天的汇总。 */
-ReportDocument dailyDocument()
+Document dailyDocument()
 {
     using namespace arp::report;
-    ReportDocument doc;
+    Document doc;
     doc.meta().REPORTNAME = QStringLiteral("运行日报");
     doc.meta().REPORTTYPE = kReportTypeDaily;
     doc.setTimeAxisOrientation(kTimeAxisVertical);
     doc.resize(28, 8);
     doc.cellAt(0, 0).text = QStringLiteral("时间");
     for (int hour = 0; hour <= 24; ++hour) {
-        ReportCell &time = doc.cellAt(1 + hour, 0);
+        Cell &time = doc.cellAt(1 + hour, 0);
         time.cellType = kCellTypeTimeLabel;
         time.offsetTime = hour;
         signal(&doc, 1 + hour, 1, kLinkMinute, kValueTypeRealtime, 0);
         signal(&doc, 1 + hour, 2, kLinkEnergy, kValueTypeSum, 0);
-        ReportCell &bySignal = signal(&doc, 1 + hour, 3, 0, kValueTypeAvg, 1);
+        Cell &bySignal = signal(&doc, 1 + hour, 3, 0, kValueTypeAvg, 1);
         bySignal.signalId = 11;
         bySignal.sigType = kSigTypeAnalog;
     }
@@ -227,11 +227,11 @@ ReportDocument dailyDocument()
     signal(&doc, 26, 3, kLinkMinute, kValueTypeAvg, 2);
     signal(&doc, 26, 4, kLinkMinute, kValueTypeMin, 0);
     signal(&doc, 26, 5, kLinkMinute, kValueTypeSum, 0);
-    ReportCell &total = doc.cellAt(26, 6);
+    Cell &total = doc.cellAt(26, 6);
     total.cellType = kCellTypeFormula;
     total.formula = QStringLiteral("=SUM(C2:C25)");
     total.decimalPlaces = 0;
-    ReportCell &broken = doc.cellAt(26, 7);
+    Cell &broken = doc.cellAt(26, 7);
     broken.cellType = kCellTypeFormula;
     broken.formula = QStringLiteral("=B7+1");
     return doc;
@@ -239,8 +239,8 @@ ReportDocument dailyDocument()
 
 void checkDaily(arp::db::Database *db)
 {
-    ReportDocument doc = dailyDocument();
-    ReportRunEngine engine(&doc, db);
+    Document doc = dailyDocument();
+    RunEngine engine(&doc, db);
     engine.setNow(msAt(13, 0));
     QString error;
     expect(engine.run(QDate(2026, 1, 11), &error), QStringLiteral("日报运行：") + error);
@@ -280,8 +280,8 @@ void checkDaily(arp::db::Database *db)
     expectShown(doc, 26, 7, QStringLiteral("*"), QStringLiteral("公式引用缺数的信号单元格"));
 
     /* 「现在」是 11 日 10:30：11 时以后为空，全天平均只算到现在。 */
-    ReportDocument partial = dailyDocument();
-    ReportRunEngine partialEngine(&partial, db);
+    Document partial = dailyDocument();
+    RunEngine partialEngine(&partial, db);
     partialEngine.setNow(msAt(11, 10, 30));
     expect(partialEngine.run(QDate(2026, 1, 11), &error), QStringLiteral("当天运行：") + error);
     expectShown(partial, 11, 1, QStringLiteral("1110"), QStringLiteral("当前小时有值"));
@@ -297,19 +297,19 @@ void checkDaily(arp::db::Database *db)
 void checkMeterReplacement(arp::db::Database *db)
 {
     using namespace arp::report;
-    ReportDocument doc;
+    Document doc;
     doc.meta().REPORTNAME = QStringLiteral("换表日报");
     doc.meta().REPORTTYPE = kReportTypeDaily;
     doc.setTimeAxisOrientation(kTimeAxisVertical);
     doc.resize(27, 2);
     for (int hour = 0; hour <= 24; ++hour) {
-        ReportCell &time = doc.cellAt(1 + hour, 0);
+        Cell &time = doc.cellAt(1 + hour, 0);
         time.cellType = kCellTypeTimeLabel;
         time.offsetTime = hour;
         signal(&doc, 1 + hour, 1, kLinkReplaced, kValueTypeSum, 0);
     }
     signal(&doc, 26, 1, kLinkReplaced, kValueTypeSum, 0);
-    ReportRunEngine engine(&doc, db);
+    RunEngine engine(&doc, db);
     engine.setNow(msAt(13, 0));
     QString error;
     expect(engine.run(QDate(2026, 1, 11), &error), QStringLiteral("换表日报运行：") + error);
@@ -328,18 +328,18 @@ void checkMeterReplacement(arp::db::Database *db)
 void checkMonthlyAndYearly(arp::db::Database *db)
 {
     using namespace arp::report;
-    ReportDocument month;
+    Document month;
     month.meta().REPORTNAME = QStringLiteral("运行月报");
     month.meta().REPORTTYPE = kReportTypeMonthly;
     month.setTimeAxisOrientation(kTimeAxisVertical);
     month.resize(32, 2);
     for (int day = 0; day < 31; ++day) {
-        ReportCell &time = month.cellAt(1 + day, 0);
+        Cell &time = month.cellAt(1 + day, 0);
         time.cellType = kCellTypeTimeLabel;
         time.offsetTime = day;
         signal(&month, 1 + day, 1, kLinkMinute, kValueTypeMax, 0);
     }
-    ReportRunEngine engine(&month, db);
+    RunEngine engine(&month, db);
     engine.setNow(QDateTime(QDate(2026, 3, 1), QTime(0, 0)).toMSecsSinceEpoch());
     QString error;
     expect(engine.run(QDate(2026, 1, 20), &error), QStringLiteral("一月月报：") + error);
@@ -354,18 +354,18 @@ void checkMonthlyAndYearly(arp::db::Database *db)
            QStringLiteral("二月没有 29～31 日，时间和数据都为空"));
     expectShown(month, 28, 0, QStringLiteral("28日"), QStringLiteral("二月 28 日"));
 
-    ReportDocument year;
+    Document year;
     year.meta().REPORTNAME = QStringLiteral("运行年报");
     year.meta().REPORTTYPE = kReportTypeYearly;
     year.setTimeAxisOrientation(kTimeAxisHorizontal);
     year.resize(2, 13);
     for (int m = 0; m < 12; ++m) {
-        ReportCell &time = year.cellAt(0, 1 + m);
+        Cell &time = year.cellAt(0, 1 + m);
         time.cellType = kCellTypeTimeLabel;
         time.offsetTime = m;
         signal(&year, 1, 1 + m, kLinkMinute, kValueTypeMax, 0);
     }
-    ReportRunEngine yearEngine(&year, db);
+    RunEngine yearEngine(&year, db);
     yearEngine.setNow(QDateTime(QDate(2026, 3, 15), QTime(0, 0)).toMSecsSinceEpoch());
     expect(yearEngine.run(QDate(2026, 6, 1), &error), QStringLiteral("年报：") + error);
     expectShown(year, 0, 1, QStringLiteral("1月"), QStringLiteral("年报的时间单元格"));
@@ -414,16 +414,16 @@ bool writeBenchHistory(arp::db::Database *db, int count, const QDate &first, int
 }
 
 /* 性能用的报表：rows×count 个信号格，第一列是时间单元格，每格取 valueType。 */
-ReportDocument benchReport(int reportType, int rows, int count, int valueType)
+Document benchReport(int reportType, int rows, int count, int valueType)
 {
     using namespace arp::report;
-    ReportDocument doc;
+    Document doc;
     doc.meta().REPORTNAME = QStringLiteral("性能报表");
     doc.meta().REPORTTYPE = reportType;
     doc.setTimeAxisOrientation(kTimeAxisVertical);
     doc.resize(rows + 1, count + 1);
     for (int r = 0; r < rows; ++r) {
-        ReportCell &time = doc.cellAt(1 + r, 0);
+        Cell &time = doc.cellAt(1 + r, 0);
         time.cellType = kCellTypeTimeLabel;
         time.offsetTime = r;
         for (int i = 0; i < count; ++i) {
@@ -463,8 +463,8 @@ int runBench(const QString &driver, const QString &schema)
                           {"年报 12 行 平均", kReportTypeYearly, 12, kValueTypeAvg}};
     std::printf("情形\t信号格\t运行 ms\n");
     for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); ++k) {
-        ReportDocument doc = benchReport(cases[k].type, cases[k].rows, 20, cases[k].valueType);
-        ReportRunEngine engine(&doc, &db);
+        Document doc = benchReport(cases[k].type, cases[k].rows, 20, cases[k].valueType);
+        RunEngine engine(&doc, &db);
         engine.setNow(QDateTime(QDate(2026, 6, 1), QTime(0, 0)).toMSecsSinceEpoch());
         timer.restart();
         const bool ok = engine.run(QDate(2025, 6, 15), &error);
@@ -477,8 +477,8 @@ int runBench(const QString &driver, const QString &schema)
 
 void checkWithoutDatabase()
 {
-    ReportDocument doc = dailyDocument();
-    ReportRunEngine engine(&doc, nullptr);
+    Document doc = dailyDocument();
+    RunEngine engine(&doc, nullptr);
     engine.setNow(msAt(13, 0));
     QString error;
     expect(!engine.run(QDate(2026, 1, 11), &error) && error.contains(QStringLiteral("配置库")),
@@ -491,9 +491,9 @@ void checkWithoutDatabase()
 void checkStatCodes(arp::db::Database *db)
 {
     using namespace arp::report;
-    auto setStat = [](ReportDocument *doc, int r, int c, qint64 linkId, int statCode, qint64 offset,
-                      int decimals) -> ReportCell & {
-        ReportCell &cell = doc->cellAt(r, c);
+    auto setStat = [](Document *doc, int r, int c, qint64 linkId, int statCode, qint64 offset,
+                      int decimals) -> Cell & {
+        Cell &cell = doc->cellAt(r, c);
         cell.cellType = kCellTypeSignal;
         cell.linkId = linkId;
         cell.statType = statCode;
@@ -503,7 +503,7 @@ void checkStatCodes(arp::db::Database *db)
     };
 
     /* 1) 日报遥测与电度统计码（Mode 0 全采样 vs Mode 1 24 整点） */
-    ReportDocument day;
+    Document day;
     day.meta().REPORTTYPE = kReportTypeDaily;
     day.resize(14, 4);
     day.setShowQueryRange(true);
@@ -514,13 +514,13 @@ void checkStatCodes(arp::db::Database *db)
     setStat(&day, 4, 0, kLinkSecond, kStatDayAnalogMaxTime, 0, 0);     // Mode0: 00:30:00
     setStat(&day, 5, 0, kLinkMinute, kStatDayAnalogMin, 0, 0);         // 1100
     setStat(&day, 6, 0, kLinkMinute, kStatDayAnalogMinTime, 0, 0);     // 00:00:00
-    ReportCell &okRatio = setStat(&day, 7, 0, kLinkMinute, kStatDayAnalogOkRatio, 0, 2);
+    Cell &okRatio = setStat(&day, 7, 0, kLinkMinute, kStatDayAnalogOkRatio, 0, 2);
     okRatio.hasLowLimit = true; okRatio.lowLimit = 1105.0;
     okRatio.hasUpLimit = true; okRatio.upLimit = 1115.0;
-    ReportCell &upRatio = setStat(&day, 8, 0, kLinkMinute, kStatDayAnalogUpRatio, 0, 2);
+    Cell &upRatio = setStat(&day, 8, 0, kLinkMinute, kStatDayAnalogUpRatio, 0, 2);
     upRatio.hasLowLimit = true; upRatio.lowLimit = 1105.0;
     upRatio.hasUpLimit = true; upRatio.upLimit = 1115.0;
-    ReportCell &lowRatio = setStat(&day, 9, 0, kLinkMinute, kStatDayAnalogLowRatio, 0, 2);
+    Cell &lowRatio = setStat(&day, 9, 0, kLinkMinute, kStatDayAnalogLowRatio, 0, 2);
     lowRatio.hasLowLimit = true; lowRatio.lowLimit = 1105.0;
     lowRatio.hasUpLimit = true; lowRatio.upLimit = 1115.0;
     setStat(&day, 1, 1, kLinkEnergy, kStatDayPowerHourMeter, 0, 0);     // 11日00:00表底 = 5240
@@ -533,7 +533,7 @@ void checkStatCodes(arp::db::Database *db)
     day.cellAt(10, 0).cellType = kCellTypeTimeLabel;
     day.cellAt(10, 0).offsetTime = kTimeOffset15MinBase + 2;
 
-    ReportRunEngine dayEngine(&day, db);
+    RunEngine dayEngine(&day, db);
     dayEngine.setNow(msAt(13, 0));
     QString error;
     expect(dayEngine.run(QDate(2026, 1, 11), &error), QStringLiteral("NS3000-S 日报统计运行：") + error);
@@ -563,7 +563,7 @@ void checkStatCodes(arp::db::Database *db)
     expectShown(day, 4, 0, QStringLiteral("01:00:00"), QStringLiteral("Mode 1 最大值时刻落在整点 01:00:00"));
 
     /* 2) 月报与年报统计码（含最大/最小日期与 4870/4871 顺序核对） */
-    ReportDocument month;
+    Document month;
     month.meta().REPORTTYPE = kReportTypeMonthly;
     month.resize(6, 2);
     setStat(&month, 0, 0, kLinkMinute, kStatMonthAnalogDayMax, 10, 0);     // 11日最大 1123
@@ -572,7 +572,7 @@ void checkStatCodes(arp::db::Database *db)
     setStat(&month, 0, 1, kLinkEnergy, kStatMonthPowerDaySum, 10, 0);      // 11日累计 240
     setStat(&month, 1, 1, kLinkEnergy, kStatMonthPowerMaxDayDate, 0, 0);   // 2026-01-10
     setStat(&month, 2, 1, kLinkEnergy, kStatMonthPowerSum, 0, 0);          // 10+11日有完整起止表底=480
-    ReportRunEngine monthEngine(&month, db);
+    RunEngine monthEngine(&month, db);
     monthEngine.setNow(QDateTime(QDate(2026, 2, 1), QTime(0, 0)).toMSecsSinceEpoch());
     expect(monthEngine.run(QDate(2026, 1, 1), &error), QStringLiteral("月报统计运行：") + error);
     expectShown(month, 0, 0, QStringLiteral("1123"), QStringLiteral("4608 月报日最大值"));
@@ -581,14 +581,14 @@ void checkStatCodes(arp::db::Database *db)
     expectShown(month, 0, 1, QStringLiteral("240"), QStringLiteral("8709 月报日累计电度量"));
     expectShown(month, 1, 1, QStringLiteral("2026-01-10"), QStringLiteral("8712 最大日电度日期"));
 
-    ReportDocument year;
+    Document year;
     year.meta().REPORTTYPE = kReportTypeYearly;
     year.resize(5, 2);
     setStat(&year, 0, 0, kLinkMinute, kStatYearAnalogMax, 0, 0);           // 4869: 1223
     setStat(&year, 1, 0, kLinkMinute, kStatYearAnalogMaxTime, 0, 0);       // 4870: 2026-01-12 23:00:00
     setStat(&year, 2, 0, kLinkMinute, kStatYearAnalogMin, 0, 0);           // 4871: 1000
     setStat(&year, 0, 1, kLinkEnergy, kStatYearPowerMaxMonthDate, 0, 0);   // 8963: 2026-01
-    ReportRunEngine yearEngine(&year, db);
+    RunEngine yearEngine(&year, db);
     yearEngine.setNow(QDateTime(QDate(2026, 3, 1), QTime(0, 0)).toMSecsSinceEpoch());
     expect(yearEngine.run(QDate(2026, 1, 1), &error), QStringLiteral("年报统计运行：") + error);
     expectShown(year, 0, 0, QStringLiteral("1223"), QStringLiteral("4869 年最大值"));
@@ -597,14 +597,14 @@ void checkStatCodes(arp::db::Database *db)
     expectShown(year, 0, 1, QStringLiteral("2026-01"), QStringLiteral("8963 最大月电度月"));
 
     /* 3) 自定义查询跨度（11日 08:00 起 6 小时）与空数据诊断 */
-    ReportDocument custom;
+    Document custom;
     custom.meta().REPORTTYPE = kReportTypeDaily;
     custom.resize(2, 1);
     setStat(&custom, 0, 0, kLinkMinute, kStatDayAnalogHour, 0, 0);  // 08:00 -> 1108
     setStat(&custom, 1, 0, kLinkMinute, kStatDayAnalogHour, 5, 0);  // 13:00 -> 1113
-    ReportRunEngine customEngine(&custom, db);
+    RunEngine customEngine(&custom, db);
     customEngine.setNow(msAt(13, 0));
-    const ReportPeriod subDay(kReportTypeDaily, QDateTime(QDate(2026, 1, 11), QTime(8, 0)), 6);
+    const Period subDay(kReportTypeDaily, QDateTime(QDate(2026, 1, 11), QTime(8, 0)), 6);
     expect(customEngine.run(subDay, &error), QStringLiteral("自定义跨度运行：") + error);
     expectShown(custom, 0, 0, QStringLiteral("1108"), QStringLiteral("08:00 起点偏移 0"));
     expectShown(custom, 1, 0, QStringLiteral("1113"), QStringLiteral("08:00 起点偏移 5"));

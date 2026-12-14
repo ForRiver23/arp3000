@@ -485,7 +485,7 @@ bool SeqEngine::startTicket(const StartTicketRequest &req, calc::PointSource *li
     return true;
 }
 
-bool SeqEngine::startSettingGroupSwitch(const SettingGroupSwitchRequest &req, qint64 nowUtcMs,
+bool SeqEngine::startSettingGroupSwitch(const SettingGroupRequest &req, qint64 nowUtcMs,
                                         qint64 nowMonoMs, const SeqCallbacks &cb, QString *error) {
     if (busy()) {
         if (error != nullptr) {

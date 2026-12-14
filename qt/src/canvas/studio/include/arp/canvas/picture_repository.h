@@ -29,15 +29,15 @@ class StudioContext;
 namespace arp {
 namespace canvas {
 
-class CanvasDocument;
-class CanvasSceneData;
+class Document;
+class SceneData;
 
 /*
  * 组态工具里的画面读写。接库时经 arp::db::Database 用绑定参数读写 PICFILEINFO 与 SCENEFILEINFO；
  * 每次改库经在线修改统一入口（arp::operate::OnlineModifyLog）提交：画面行的改动与版本记录在一个事务里，
  * 主备节点照版本同步（docs/data/online-modify.md）。
  * 画面内容写 QTCONTENT（arp_canvas 的格式），PICCONTENT 是 NS3000 原格式，不改写。
- * 没接库时用内存里的合成画面（MockCanvasData 的样例），修改不写库。
+ * 没接库时用内存里的合成画面（MockData 的样例），修改不写库。
  * 每个 StudioContext 一份（of()），画面清单变化时发出 changed()。
  */
 class ARP_CANVAS_STUDIO_EXPORT PictureRepository : public QObject {
@@ -49,12 +49,12 @@ public:
     PictureEntry entry(qint64 picId) const;
     bool refresh(QString *error);
 
-    bool load(qint64 picId, CanvasDocument *document, QString *error) const;
+    bool load(qint64 picId, Document *document, QString *error) const;
     /* 保存画面内容；画面里改过的显示策略（ElementDecisionConfig::remark）一并写回
      * SYMBOLGRPPOLICYINFO 的 policyRowId 那一行（ID、GRPID、POLID、REMARK），没有这一行就新加。 */
-    bool save(CanvasDocument *document, QString *error);
+    bool save(Document *document, QString *error);
     /* 新策略行的 ID：库里 SYMBOLGRPPOLICYINFO.ID 和这幅画面里用到的都不重。 */
-    qint64 nextPolicyRowId(const CanvasSceneData &scene) const;
+    qint64 nextPolicyRowId(const SceneData &scene) const;
     bool create(const QString &name, qint64 siteId, qint64 *picId, QString *error);
     bool rename(qint64 picId, const QString &name, QString *error);
     bool remove(qint64 picId, QString *error);
@@ -83,7 +83,7 @@ private:
         QString remark;
         bool exists;
     };
-    bool collectPolicies(const CanvasSceneData &scene, QList<PolicyWrite> *writes, QString *error) const;
+    bool collectPolicies(const SceneData &scene, QList<PolicyWrite> *writes, QString *error) const;
     bool writePolicies(const QList<PolicyWrite> &writes, QString *error);
     bool commitChange(const QString &summary,
                       const QVector<arp::operate::OnlineModifyChange> &changes,

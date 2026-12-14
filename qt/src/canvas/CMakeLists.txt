@@ -21,18 +21,18 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/picture_records.h
     include/arp/canvas/signal_point_records.h
     include/arp/canvas/point_binding.h
-    include/arp/canvas/canvas_scene_data.h
-    include/arp/canvas/canvas_document.h
-    include/arp/canvas/mock_canvas_data.h
+    include/arp/canvas/scene_data.h
+    include/arp/canvas/document.h
+    include/arp/canvas/mock_data.h
     include/arp/canvas/layer_list_model.h
     include/arp/canvas/wiring_scene.h
     include/arp/canvas/name_label_item.h
     include/arp/canvas/element_info.h
     include/arp/canvas/sign_badge_item.h
-    include/arp/canvas/wiring_canvas_view.h
-    include/arp/canvas/canvas_db_session.h
-    include/arp/canvas/canvas_save_service.h
-    include/arp/canvas/canvas_i18n.h
+    include/arp/canvas/wiring_view.h
+    include/arp/canvas/db_session.h
+    include/arp/canvas/save_service.h
+    include/arp/canvas/i18n.h
     include/arp/canvas/cfg_equip_records.h
     include/arp/canvas/chart_schema_records.h
     include/arp/canvas/chart_data_service.h
@@ -48,13 +48,13 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/unit_text.h
     include/arp/canvas/line_attach.h
     include/arp/canvas/equip_point_catalog.h
-    include/arp/canvas/same_model_copy_service.h
+    include/arp/canvas/model_copy_service.h
     include/arp/canvas/remap_preview_model.h
     include/arp/canvas/symbol_policy_records.h
     include/arp/canvas/element_decision.h
     include/arp/canvas/decision_policy_codec.h
     include/arp/canvas/decision_appearance.h
-    include/arp/canvas/symbol_canvas_display_link.h
+    include/arp/canvas/symbol_display_link.h
     include/arp/canvas/sld_decision.h
     include/arp/canvas/sld_binding.h
     include/arp/canvas/sld_refresher.h
@@ -68,10 +68,10 @@ set(ARP_CANVAS_HEADERS
 )
 
 set(ARP_CANVAS_SOURCES
-    src/canvas_scene_data.cpp
-    src/canvas_document.cpp
+    src/scene_data.cpp
+    src/document.cpp
     src/signal_point_records.cpp
-    src/mock_canvas_data.cpp
+    src/mock_data.cpp
     src/sample_layout.cpp
     src/layer_list_model.cpp
     src/wiring_scene.cpp
@@ -79,9 +79,9 @@ set(ARP_CANVAS_SOURCES
     src/element_info.cpp
     src/sign_badge_item.cpp
     src/wiring_route.cpp
-    src/wiring_canvas_view.cpp
-    src/canvas_db_session.cpp
-    src/canvas_save_service.cpp
+    src/wiring_view.cpp
+    src/db_session.cpp
+    src/save_service.cpp
     src/equip_point_catalog.cpp
     src/chart_data_service.cpp
     src/chart_history_loader.cpp
@@ -95,7 +95,7 @@ set(ARP_CANVAS_SOURCES
     src/measure_color.cpp
     src/unit_text.cpp
     src/line_attach.cpp
-    src/same_model_copy_service.cpp
+    src/model_copy_service.cpp
     src/remap_preview_model.cpp
     src/decision_policy_codec.cpp
     src/decision_appearance.cpp

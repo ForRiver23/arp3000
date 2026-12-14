@@ -8,7 +8,7 @@
 #include "arp/db/database.h"
 #include "arp/front/dispatch_forward_config.h"
 #include "arp/front/front_log.h"
-#include "arp/front/ini_port_config_source.h"
+#include "arp/front/ini_port_source.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/records.h"
 #include "arp/wf/wf_config_loader.h"

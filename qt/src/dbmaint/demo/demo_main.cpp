@@ -1,4 +1,4 @@
-#include "dbmaint_window.h"
+#include "maint_window.h"
 #include "demo_data.h"
 #include "arp/ui/palette.h"
 
@@ -18,7 +18,7 @@
 
 namespace {
 
-int capturePages(arp::dbmaint::DbMaintWindow *window, const QString &directory)
+int capturePages(arp::dbmaint::MaintWindow *window, const QString &directory)
 {
     QDir dir(directory);
     if (!dir.mkpath(QString::fromLatin1("."))) {
@@ -33,7 +33,7 @@ int capturePages(arp::dbmaint::DbMaintWindow *window, const QString &directory)
         QTimer timer;
         timer.setSingleShot(true);
         QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-        QObject::connect(window, &arp::dbmaint::DbMaintWindow::settled, &loop, &QEventLoop::quit);
+        QObject::connect(window, &arp::dbmaint::MaintWindow::settled, &loop, &QEventLoop::quit);
         timer.start(4000);
         if (i == 5) {
             const QList<QComboBox *> boxes = window->findChildren<QComboBox *>();
@@ -90,7 +90,7 @@ int main(int argc, char **argv)
     }
     // 演示框先于窗口建：窗口嵌进去后先析构，从框的子对象里摘掉自己，不会被删两次。
     QWidget frame;
-    arp::dbmaint::DbMaintWindow window;
+    arp::dbmaint::MaintWindow window;
     window.setSession(&session);
     window.start();
     if (!shotDir.isEmpty()) {
@@ -99,7 +99,7 @@ int main(int argc, char **argv)
     // 单独演示时没有系统维护的配置导航，左边放一列项目名代替。
     QHBoxLayout *layout = new QHBoxLayout(&frame);
     QListWidget *pages = new QListWidget(&frame);
-    pages->addItems(arp::dbmaint::DbMaintWindow::pageTitles());
+    pages->addItems(arp::dbmaint::MaintWindow::pageTitles());
     pages->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Expanding);
     layout->addWidget(pages);
     layout->addWidget(&window, 1);

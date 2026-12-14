@@ -6,7 +6,7 @@
 #include "arp/config/config_snapshot.h"
 #include "arp/front/dispatch_convention.h"
 #include "arp/front/front_log.h"
-#include "arp/front/ini_port_config_source.h"
+#include "arp/front/ini_port_source.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QtCore/QHash>

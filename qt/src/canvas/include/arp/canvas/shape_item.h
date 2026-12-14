@@ -3,7 +3,7 @@
 
 #include "arp/canvas/export.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/sld_decision.h"
 
 #include <QByteArray>
@@ -24,8 +24,8 @@ ARP_CANVAS_EXPORT QSizeF defaultShapeSize(const QString &shape);
 /* 直线、折线、多边形按顶点画，不按宽高。 */
 ARP_CANVAS_EXPORT bool shapeUsesPoints(const QString &shape);
 /* 折线类图形的顶点：没存顶点时按缺省尺寸给一组。 */
-ARP_CANVAS_EXPORT QVector<QPointF> shapePoints(const CanvasElement &element, const QString &shape);
-ARP_CANVAS_EXPORT QSizeF shapeSize(const CanvasElement &element, const QString &shape);
+ARP_CANVAS_EXPORT QVector<QPointF> shapePoints(const Element &element, const QString &shape);
+ARP_CANVAS_EXPORT QSizeF shapeSize(const Element &element, const QString &shape);
 
 /*
  * 基本图形：直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、控件（按钮）、遥测数值框。
@@ -34,10 +34,10 @@ ARP_CANVAS_EXPORT QSizeF shapeSize(const CanvasElement &element, const QString &
  */
 class ARP_CANVAS_EXPORT ShapeItem : public QGraphicsItem {
 public:
-    explicit ShapeItem(const CanvasElement &element);
+    explicit ShapeItem(const Element &element);
 
     QString elementId() const { return m_element.id; }
-    const CanvasElement &element() const { return m_element; }
+    const Element &element() const { return m_element; }
 
     /* 图元占的范围：存的外框；文字比外框大时连字一起算，选中框、控制点、鼠标命中都按它，
      * 看得见的字都点得中，拖动时也不会把出框的字留在原处。 */
@@ -47,7 +47,7 @@ public:
 
     void setRuntime(bool runtime);
     /* 换成新的图形数据（编辑时拖端点、线跟着端子走时就地更新，不整幅重建）。 */
-    void setElement(const CanvasElement &element);
+    void setElement(const Element &element);
     bool isRuntime() const { return m_runtime; }
     /* 运行时代替图元文字显示的字（「系统时间」控件的当前时刻）；空串表示照图元文字。 */
     void setDisplayText(const QString &text);
@@ -76,7 +76,7 @@ private:
     /* 图片元件要画的图：画面内容里存的图片（解一次，字节变了再解），老画面按文件名读。 */
     const QImage &image();
 
-    CanvasElement m_element;
+    Element m_element;
     QString m_shape;
     QByteArray m_imageBytes;
     QImage m_image;

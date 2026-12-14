@@ -1,6 +1,6 @@
 #include "modify_sync.h"
 
-#include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/dbmodify/modify_server.h"
 #include "arp/dbsync/sync_engine.h"
 #include "arp/netbus/net_bus.h"
 
@@ -213,7 +213,7 @@ int textBytes(const dbmodify::Nullable<QString> &text)
 
 }  // namespace
 
-ModifySync::ModifySync(dbmodify::DbModifyServer *server)
+ModifySync::ModifySync(dbmodify::ModifyServer *server)
     : m_server(server)
     , m_stats()
     , m_rolesResolved(false)

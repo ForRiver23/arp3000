@@ -20,54 +20,54 @@ add_library(arp_report SHARED
     include/arp/report/export.h
     src/paged_render.cpp
     src/paged_render.h
-    src/report_archive.cpp
-    src/report_auto_printer.cpp
-    src/report_cell.cpp
+    src/archive.cpp
+    src/auto_printer.cpp
+    src/cell.cpp
     src/db_values.cpp
     src/db_values.h
-    src/report_document.cpp
-    src/report_exporter.cpp
-    src/report_formula_engine.cpp
-    src/report_formula_sheet.cpp
-    src/report_grid_model.cpp
+    src/document.cpp
+    src/exporter.cpp
+    src/formula_engine.cpp
+    src/formula_sheet.cpp
+    src/grid_model.cpp
     src/prefetch_backend.cpp
     src/prefetch_backend.h
-    src/report_history_reader.cpp
-    src/report_period.cpp
-    src/report_printer.cpp
-    src/report_page.cpp
-    src/report_public.cpp
-    src/report_repository.cpp
-    src/report_run_engine.cpp
-    src/report_signal_mapper.cpp
-    src/report_source_panel.cpp
-    src/report_stat_engine.cpp
-    src/report_stat_engine.h
-    src/report_template.cpp
-    src/report_workbook_codec.cpp
-    src/report_workbook_codec.h
+    src/history_reader.cpp
+    src/period.cpp
+    src/printer.cpp
+    src/page.cpp
+    src/public_api.cpp
+    src/repository.cpp
+    src/run_engine.cpp
+    src/signal_mapper.cpp
+    src/source_panel.cpp
+    src/stat_engine.cpp
+    src/stat_engine.h
+    src/template_store.cpp
+    src/workbook_codec.cpp
+    src/workbook_codec.h
     src/signal_picker_dialog.cpp
     src/signal_picker_dialog.h
-    include/arp/report/report_archive.h
-    include/arp/report/report_auto_printer.h
-    include/arp/report/report_cell.h
-    include/arp/report/report_constants.h
-    include/arp/report/report_document.h
-    include/arp/report/report_exporter.h
-    include/arp/report/report_formula_engine.h
-    include/arp/report/report_formula_sheet.h
-    include/arp/report/report_grid_model.h
-    include/arp/report/report_history_reader.h
-    include/arp/report/report_period.h
-    include/arp/report/report_printer.h
-    include/arp/report/report_page.h
-    include/arp/report/report_public.h
-    include/arp/report/report_repository.h
-    include/arp/report/report_run_engine.h
-    include/arp/report/report_schema.h
-    include/arp/report/report_signal_mapper.h
-    include/arp/report/report_source_panel.h
-    include/arp/report/report_template.h)
+    include/arp/report/archive.h
+    include/arp/report/auto_printer.h
+    include/arp/report/cell.h
+    include/arp/report/constants.h
+    include/arp/report/document.h
+    include/arp/report/exporter.h
+    include/arp/report/formula_engine.h
+    include/arp/report/formula_sheet.h
+    include/arp/report/grid_model.h
+    include/arp/report/history_reader.h
+    include/arp/report/period.h
+    include/arp/report/printer.h
+    include/arp/report/page.h
+    include/arp/report/public_api.h
+    include/arp/report/repository.h
+    include/arp/report/run_engine.h
+    include/arp/report/schema.h
+    include/arp/report/signal_mapper.h
+    include/arp/report/source_panel.h
+    include/arp/report/template_store.h)
 target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # report_schema.h 用 operate/hmi 的 report_types.h，所以 arp_operate_hmi 是公开依赖。
 # 读历史用 hisstore 的查询层与关系库后端（只读），report_history_reader.h 用到它的聚合结构。
@@ -84,10 +84,10 @@ add_library(arp_report_studio SHARED
     studio/include/arp/report/register_studio.h
     studio/src/new_report_dialog.cpp
     studio/src/new_report_dialog.h
-    studio/src/report_design_page.cpp
-    studio/src/report_design_page.h
-    studio/src/report_page_key.h
-    studio/src/report_section.cpp)
+    studio/src/design_page.cpp
+    studio/src/design_page.h
+    studio/src/page_key.h
+    studio/src/section.cpp)
 target_include_directories(arp_report_studio
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
@@ -98,7 +98,7 @@ arp_shared_export(arp_report_studio ARP_REPORT_STUDIO)
 
 # 演示程序只在 ARP_BUILD_DEMOS 下编。
 if(ARP_BUILD_DEMOS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    add_executable(arp_report_demo demo/report_demo_main.cpp)
+    add_executable(arp_report_demo demo/demo_main.cpp)
     target_link_libraries(arp_report_demo PRIVATE arp_report arp_core arp_db Qt5::Core Qt5::Widgets)
     arp_report_use_cxx11(arp_report_demo)
 endif()

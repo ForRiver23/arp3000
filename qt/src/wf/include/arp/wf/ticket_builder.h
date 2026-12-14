@@ -3,7 +3,7 @@
 
 #include "arp/wf/export.h"
 
-#include "wf_types.h"
+#include "arp/operate/wf_types.h"
 
 #include <QCoreApplication>
 #include <QList>

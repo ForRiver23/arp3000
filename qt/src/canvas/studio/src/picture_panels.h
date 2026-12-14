@@ -1,7 +1,7 @@
 #ifndef ARP_CANVAS_PICTURE_PANELS_H
 #define ARP_CANVAS_PICTURE_PANELS_H
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/realtime/live_data_source.h"
 
 #include <QByteArray>
@@ -42,15 +42,15 @@ bool readPictureFile(const QString &path, QByteArray *bytes, QSize *size);
 /* 图片文件的过滤条件（打开文件框用）。 */
 QString pictureFileFilter();
 
-class CanvasDocument;
+class Document;
 class ColorButton;
 class EditorScene;
 class RemapPreviewModel;
 class SceneEditor;
 class SldRefresher;
 class StorePointCatalog;
-struct SameModelTemplate;
-struct SameModelRemapRow;
+struct ModelTemplate;
+struct ModelRemapRow;
 
 /* 图层窗（「画面」菜单的「图层…」）：新建、重命名、删除，显示或隐藏，锁定，把选中图元移到某层，选新图元放哪一层。 */
 class LayerPanel : public QWidget {
@@ -89,8 +89,8 @@ private:
 
     SceneEditor *m_editor;
     EditorScene *m_scene;
-    CanvasPictureProps m_props;
-    QList<CanvasLayer> m_layers;
+    PictureProps m_props;
+    QList<Layer> m_layers;
     QDoubleSpinBox *m_width;
     QDoubleSpinBox *m_height;
     ColorButton *m_background;
@@ -130,7 +130,7 @@ private:
  */
 class PreviewPanel : public QWidget {
 public:
-    PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePointCatalog *catalog,
+    PreviewPanel(Document *document, EditorScene *scene, StorePointCatalog *catalog,
                  QWidget *parent = nullptr);
     ~PreviewPanel() override;
     void setActive(bool active);
@@ -146,7 +146,7 @@ private:
     /* 点的完整描述：厂站 / 间隔 / 装置 / 信号名。 */
     QString signalDescription(const PointBinding &binding) const;
 
-    CanvasDocument *m_document;
+    Document *m_document;
     EditorScene *m_scene;
     StorePointCatalog *m_catalog;
     arp::realtime::MemoryLiveDataSource m_source;
@@ -160,7 +160,7 @@ private:
  * 先预览缺点，没缺点才能确认。onlyIds 非空时只处理这些图元（右键时是选中的图元）。 */
 class SameModelCopyDialog : public QDialog {
 public:
-    SameModelCopyDialog(SceneEditor *editor, CanvasDocument *document, StorePointCatalog *catalog,
+    SameModelCopyDialog(SceneEditor *editor, Document *document, StorePointCatalog *catalog,
                         QWidget *parent = nullptr, const QStringList &onlyIds = QStringList(),
                         bool rebind = false);
     ~SameModelCopyDialog() override;
@@ -171,7 +171,7 @@ private:
     void confirm();
 
     SceneEditor *m_editor;
-    CanvasDocument *m_document;
+    Document *m_document;
     StorePointCatalog *m_catalog;
     QComboBox *m_source;
     QComboBox *m_target;
@@ -180,7 +180,7 @@ private:
     // 状态行按状态色写：出错、缺点红，还不能做的黄，全部对上照常（studio-frame 第 2 节）。
     arp::ui::StatusLabel *m_status;
     QPushButton *m_apply;
-    SameModelTemplate *m_template;
+    ModelTemplate *m_template;
     QStringList m_onlyIds;
     bool m_rebind;
 };

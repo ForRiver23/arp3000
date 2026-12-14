@@ -4,7 +4,7 @@
 
 ## 对应的表
 
-- `PICFILEINFO`、`SCENEFILEINFO`、`PICENGINEERINFO`：画面内容与文件信息（`CanvasDocument`）。
+- `PICFILEINFO`、`SCENEFILEINFO`、`PICENGINEERINFO`：画面内容与文件信息（`Document`）。
 - `RTANALOG`：遥测点，限值列 `ALARMTOP`、`ALARMBOTTOM`，告警允许 `ALARMAVAILBLE`（运行目录，`loadRuntimeCatalog`）。
 - `RTDIGITAL`：遥信点，点类型 `POINTTYPE`，合位点 `CLOSEPOINTID`、分位点 `OPENPOINTID`（运行目录）；描述 `YXSIGNALNAME`、厂站 `SITEID`、间隔 `BAYID`、关联遥控 `LINKCTRLID`（悬停信息卡）。
 - 悬停信息卡另读（`loadRuntimeCatalog`）：`RTCONTROL.CTRLSIGNALNAME`、`RTPOWER.YMSIGNALNAME`、`ARPSET.YSSIGNALNAME`（描述），`RTANALOG.SIGUNITNAMEID` → `STDVALUNIT.VALUNITNAME`（单位），`CFGSITE.SITENAME`、`CFGBAY.BAYNAME`/`SITEID`、`CFGEQUIP.EQUIPNAME`/`BAYID`。`ARPSET`、`STDVALUNIT` 不在配置快照里，直接读表，读不到时卡上只少这几个名称。
@@ -33,7 +33,7 @@
 
 ## QTCONTENT 格式
 
-当前版本 13，1 到 12 版照读。版本 13 在每个元素末尾加电压等级是自动还是手工（`voltageAuto`、`lowVoltageAuto`），之前的版本读进来电压为 0 的按自动、非 0 的按手工。版本 12 在每个元素末尾加名称标注（`NameLabel`：是否挪过、相对图元原点的偏移、隐藏、字体、字号、粗斜体、颜色），之前的版本读进来是自动摆放。版本 11 在每个元素末尾加数值量的前缀、后缀、显示「+」「-」、显示数值和文字颜色（`ShapeStyle`），透明度（`opacity`），隐藏关联（`hideLink`，遥信为 1 时运行画面不显示该图元），以及组态工具属性窗里改过的显示策略（`ElementDecisionConfig::remark`，第 2 版 REMARK 编码，保存画面时写回 `SYMBOLGRPPOLICYINFO`）。版本 10 在每个元素末尾加基本图形的顶点（`points`）和样式（`ShapeStyle`：线色、线宽、线型、填充、字体、字号、粗斜下划线、文字对齐、遥测显示格式、按钮跳转画面、图片文件、圆弧角度），在画面末尾加画面属性（`CanvasPictureProps`：宽高、背景色、网格间距、网格显示、吸附）。`kind` 以 `@shape:` 开头的元素是基本图形（直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、按钮、遥测数值框），由编辑器画，不走图符库。
+当前版本 13，1 到 12 版照读。版本 13 在每个元素末尾加电压等级是自动还是手工（`voltageAuto`、`lowVoltageAuto`），之前的版本读进来电压为 0 的按自动、非 0 的按手工。版本 12 在每个元素末尾加名称标注（`NameLabel`：是否挪过、相对图元原点的偏移、隐藏、字体、字号、粗斜体、颜色），之前的版本读进来是自动摆放。版本 11 在每个元素末尾加数值量的前缀、后缀、显示「+」「-」、显示数值和文字颜色（`ShapeStyle`），透明度（`opacity`），隐藏关联（`hideLink`，遥信为 1 时运行画面不显示该图元），以及组态工具属性窗里改过的显示策略（`ElementDecisionConfig::remark`，第 2 版 REMARK 编码，保存画面时写回 `SYMBOLGRPPOLICYINFO`）。版本 10 在每个元素末尾加基本图形的顶点（`points`）和样式（`ShapeStyle`：线色、线宽、线型、填充、字体、字号、粗斜下划线、文字对齐、遥测显示格式、按钮跳转画面、图片文件、圆弧角度），在画面末尾加画面属性（`PictureProps`：宽高、背景色、网格间距、网格显示、吸附）。`kind` 以 `@shape:` 开头的元素是基本图形（直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、按钮、遥测数值框），由编辑器画，不走图符库。
 
 数值量的显示格式（`analog_text.h`）：`d+.dd` 整数位不限、两位小数；`ddd.d` 整数位至少三位补 0；`##.##`（旧写法）同 `d`。运行时遥测文字按图元上的格式、前后缀和符号拼（`TelemetryReading::textFormat`）。
 
@@ -49,7 +49,7 @@
 
 ## 编辑命令层
 
-- `scene_edit`：不带撤销的纯修改函数，作用于 `CanvasSceneData`。包括移动、旋转 90 度、翻转、缩放、母线拉长、样式、对齐（6 种）、等距分布、等宽等高、层次（4 种）、组合、锁定、删除、图层、剪贴板、查找。尺寸语义：`(x, y)` 为未旋转外框左上角，宽取 `width`、其次母线 `length`、最后缺省 40。
+- `scene_edit`：不带撤销的纯修改函数，作用于 `SceneData`。包括移动、旋转 90 度、翻转、缩放、母线拉长、样式、对齐（6 种）、等距分布、等宽等高、层次（4 种）、组合、锁定、删除、图层、剪贴板、查找。尺寸语义：`(x, y)` 为未旋转外框左上角，宽取 `width`、其次母线 `length`、最后缺省 40。
 - `scene_editor`：`SceneEditor` 持有 `QUndoStack`，每次修改入一条 `SceneEditCommand`。命令保存修改前后的整份画面（数据隐式共享，入栈开销小），撤销和重做整体替换。没有改动时不入栈。
 - `scene_association`：绑点的类型检查（`bindingAllowed`）、绑点与决策信号的写入（`applyPointBinding`、`applyDecisionSignal`，由 `SceneEditor::bindPoint`、`setDecisionSignal` 调用）、关联检查（`checkAssociations`）。点表索引 `PointIndex` 由调用方装入，检查时不访问数据库。
 - 关联检查只报四类：未关联、点不存在、同一点被多个开关关联、遥控与同装置遥信不在同一间隔（同一装置号下，间隔号不同即为问题，记在遥控图元上）。组态工具另把电压等级冲突（`AssociationProblem::VoltageConflict`，由 `inferVoltages` 给出）并进同一份结果。
@@ -58,16 +58,16 @@
 - QTCONTENT 格式版本 9：图元增加 `width`、`height`、`rotation`、`flipX`、`flipY`、`groupId`、`locked`，版本 8 及以下仍可读。
 - QTCONTENT 格式版本 16：曲线元件的图表配置 `ChartElementConfig::style`（`chart_style.h` 的 `ChartStyle`：标题、曲线类型、图例位置、四种颜色、五个显示开关、横轴纵轴的最小值最大值刻度、各条曲线的名称颜色样式值类型刷新周期纵轴比例和关联遥测 `RTANALOG.YCSIGNALID`），不对应数据库列；没配过的按种类取缺省（`chartStyleOf`），图元库拖出来只有 GRAID 的也认得（`chartKindOf`）。
 - QTCONTENT 格式版本 17：控件（按钮）的动态数据连接 `ShapeStyle::linkType`、`systemFunction`（`control_action.h`：不连接、画面跳转、系统量；系统量八项），不对应数据库列；之前只设了 `targetPicId` 的按钮按画面跳转。
-- QTCONTENT 格式版本 18：变压器各侧绕组的接线方式 `CanvasElement::windingHigh`、`windingMiddle`、`windingLow`（`symbols::WindingConnection`），不对应数据库列。`scene_association` 的 `isPassiveEquipment`：变压器、母线、互感器、避雷器、电容器、电抗器、馈线、地线不关联数据点（`bindingAllowed` 拒绝并说明），颜色按接线识别的电压等级。
-- QTCONTENT 格式版本 19：A/B 双网元件的 `CanvasElement::netAYxId`、`netBYxId`（RTDIGITAL.YXSIGNALID）和型号 `netModel`，不对应库列。运行时编成 `RuntimeKind::DualNet`（A网放 `closedPointId`、B网放 `openPointId`），`DisplayState::netA`、`netB` 给出两路状态（docs/ui/sld-runtime.md 5.2）。
-- QTCONTENT 格式版本 20：新能源动态元件的辅助遥测 `CanvasElement::auxYcId`（RTANALOG.YCSIGNALID）和量程 `fullScale`，不对应库列。运行时编成 `RuntimeKind::Gauge`（`analogPointId`、`auxPointId`、两路单位），`DisplayState` 的 `hasValue`、`value`、`text` 和 `hasAux`、`auxValue`、`auxText` 给出两路值；风机出力的叶片、储能的充放电箭头、光伏板的光带、潮流方向箭杆里的人字由 `WiringScene` 的 100 ms 定时器按时间推，速度按功率由 `SymbolRenderer::gaugeAnimationRate` 定（docs/ui/sld-runtime.md 5.3）。
-- QTCONTENT 格式版本 22：信号表格元件（GRAID 6004 遥测表格、6005 遥信表格，用户 2026-11-23）的配置 `CanvasElement::table`（`table_style.h` 的 `TableStyle`：表格类型、行数、各列的显示内容 / 表头文字 / 宽度比例、各行关联的信号号 / 描述 / 单位、表头颜色、字号），不对应数据库列；每个元素末尾一个「有没有表格」标志，第 21 版及以前的画面照读，没配过的按 GRAID 取缺省（`tableStyleOf`：遥测三列信号点描述 / 实时值 / 单位，遥信两列信号点描述 / 信号灯，8 行）。表格类型跟着 GRAID。信号拖到表格上由 `appendTableSignal` 排到下一个空行：遥测表格只接遥测、遥信表格只接遥信，已在表里的不重复排，行排满了拒绝（不自动加行，组态工具在状态栏说明，行数在属性窗「表格配置」里改；改行数不改高度时高度按原行高跟着变）。运行时编成 `RuntimeKind::Table`，每行的值放在 `DisplayState::rowTexts`、`rowLamps`（docs/ui/sld-runtime.md 5.4）。拖入时描述取 `StorePointCatalog::signalName`、单位取 `analogUnit`（RTANALOG.SIGUNITNAMEID → STDVALUNIT.VALUNITNAME，量纲表在组态工具的缓存里）；描述或单位留空的行由 `fillTableBlanks` 按点表补上显示，`WiringScene::setPointNames`、`setAnalogUnits` 给点表（运行程序取运行目录，组态工具取 `StorePointCatalog::runtimeCatalog`），画面内容不改（用户 2026-11-23）。
+- QTCONTENT 格式版本 18：变压器各侧绕组的接线方式 `Element::windingHigh`、`windingMiddle`、`windingLow`（`symbols::WindingConnection`），不对应数据库列。`scene_association` 的 `isPassiveEquipment`：变压器、母线、互感器、避雷器、电容器、电抗器、馈线、地线不关联数据点（`bindingAllowed` 拒绝并说明），颜色按接线识别的电压等级。
+- QTCONTENT 格式版本 19：A/B 双网元件的 `Element::netAYxId`、`netBYxId`（RTDIGITAL.YXSIGNALID）和型号 `netModel`，不对应库列。运行时编成 `RuntimeKind::DualNet`（A网放 `closedPointId`、B网放 `openPointId`），`DisplayState::netA`、`netB` 给出两路状态（docs/ui/sld-runtime.md 5.2）。
+- QTCONTENT 格式版本 20：新能源动态元件的辅助遥测 `Element::auxYcId`（RTANALOG.YCSIGNALID）和量程 `fullScale`，不对应库列。运行时编成 `RuntimeKind::Gauge`（`analogPointId`、`auxPointId`、两路单位），`DisplayState` 的 `hasValue`、`value`、`text` 和 `hasAux`、`auxValue`、`auxText` 给出两路值；风机出力的叶片、储能的充放电箭头、光伏板的光带、潮流方向箭杆里的人字由 `WiringScene` 的 100 ms 定时器按时间推，速度按功率由 `SymbolRenderer::gaugeAnimationRate` 定（docs/ui/sld-runtime.md 5.3）。
+- QTCONTENT 格式版本 22：信号表格元件（GRAID 6004 遥测表格、6005 遥信表格，用户 2026-11-23）的配置 `Element::table`（`table_style.h` 的 `TableStyle`：表格类型、行数、各列的显示内容 / 表头文字 / 宽度比例、各行关联的信号号 / 描述 / 单位、表头颜色、字号），不对应数据库列；每个元素末尾一个「有没有表格」标志，第 21 版及以前的画面照读，没配过的按 GRAID 取缺省（`tableStyleOf`：遥测三列信号点描述 / 实时值 / 单位，遥信两列信号点描述 / 信号灯，8 行）。表格类型跟着 GRAID。信号拖到表格上由 `appendTableSignal` 排到下一个空行：遥测表格只接遥测、遥信表格只接遥信，已在表里的不重复排，行排满了拒绝（不自动加行，组态工具在状态栏说明，行数在属性窗「表格配置」里改；改行数不改高度时高度按原行高跟着变）。运行时编成 `RuntimeKind::Table`，每行的值放在 `DisplayState::rowTexts`、`rowLamps`（docs/ui/sld-runtime.md 5.4）。拖入时描述取 `StorePointCatalog::signalName`、单位取 `analogUnit`（RTANALOG.SIGUNITNAMEID → STDVALUNIT.VALUNITNAME，量纲表在组态工具的缓存里）；描述或单位留空的行由 `fillTableBlanks` 按点表补上显示，`WiringScene::setPointNames`、`setAnalogUnits` 给点表（运行程序取运行目录，组态工具取 `StorePointCatalog::runtimeCatalog`），画面内容不改（用户 2026-11-23）。
 - `table_painter`：信号表格按图元宽高画（`paintSignalTable`），编辑时画示意值（`sampleTableValues`）；`table_config_panel`（组态工具一侧）是属性窗的「表格配置」页（docs/ui/sld-style.md 第 12 节）。
 - `template_repository`（组态工具一侧）：模板图元的存取。画面上选中的图元去掉现场关联、挪到原点后存成一段画面内容，写进 SYMBOLFILEINFO（GRPID 7，GRAID 90001 起）和 FILECONF（FILETYPE 7，FILECONTENT），新建、改名、删除经在线修改记版本；没接库时放内存。`template_palette` 是导航「模板」页签，`PicturePage::insertTemplate` 用 `pasteClip` 换新号后编成一组放下（docs/ui/studio-frame.md 4.2「模板」）。
 - `element_geometry`：图元的摆放几何（`elementOrientation`、`elementTransform`、`symbolBodyRect`、`elementTerminals`）。编辑画面、运行画面摆图元和按数据算端子位置（电压识别、线条吸附）共用这一份，原先三处各写一份。
 - `unit_text`：画在运行画面、表格、悬停卡上的单位，℃、℉ 换成 °C、°F（有的 Linux 字体没有 ℃ 的字形，画成空白）。运行目录装单位、表格画单位列、遥测文本框画前后缀都走这里。
 - `measure_color`：量测的相别（`measurePhaseOf`）和字色（`measureTextColor`：A 黄、B 绿、C 红，其他白，色值在 `SymbolColors`）。样例主接线图和组态拖遥测到遥测文本框上共用这一份（docs/ui/sld-style.md 第 7 节）。
-- `line_attach`：直线、折线的端点吸附在图元端子上（`CanvasElement` 的 `startElementId`、`startPort`、`endElementId`、`endPort`，画面内容第 21 版）。`followLineAttachments` 在每次修改后把吸附的端点挪回端子上（组态工具接在 `SceneEditor::setAfterEdit`），拖动图元时编辑场景就地跟上；复制粘贴、按间隔复制时吸附换成新图元的号，没一起复制的去掉吸附。运行画面照存下的顶点画。
+- `line_attach`：直线、折线的端点吸附在图元端子上（`Element` 的 `startElementId`、`startPort`、`endElementId`、`endPort`，画面内容第 21 版）。`followLineAttachments` 在每次修改后把吸附的端点挪回端子上（组态工具接在 `SceneEditor::setAfterEdit`），拖动图元时编辑场景就地跟上；复制粘贴、按间隔复制时吸附换成新图元的号，没一起复制的去掉吸附。运行画面照存下的顶点画。
 - `shape_item`：基本图形的画法 `ShapeItem`（原在组态工具的编辑场景里），编辑画面和运行画面共用；运行画面（`WiringScene` 运行外观）用它画文字、控件等，数值框仍是图元（docs/ui/sld-runtime.md 8.2）。
 - `chart_painter`：曲线元件按图元宽高画整张图（`paintChart`），编辑时画示意数据（`sampleChartSeries`）。运行时 `compileBindings` 把曲线元件编成 `RuntimeKind::Chart`，`SldRefresher` 给实时曲线取样，经 `chartSampled` 交给 `WiringScene::applyChartSeries`；历史曲线与统计图由 `chart_history_loader`（`sceneHasHistoryCharts`、`loadChartHistoryElement`、`loadChartHistoryScene`）经 `arp_hisstore_query` 从 `HTDAYSTORE` / `HTDAYSTORE_DATA` 取数（docs/ui/sld-runtime.md 5.1）。
 

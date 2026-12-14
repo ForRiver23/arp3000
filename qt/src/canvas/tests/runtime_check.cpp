@@ -1,4 +1,4 @@
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/chart_history_loader.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/control_action.h"
@@ -7,7 +7,7 @@
 #include "arp/canvas/element_info.h"
 #include "arp/canvas/measure_color.h"
 #include "arp/canvas/unit_text.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/shape_item.h"
 #include "arp/canvas/sld_binding.h"
@@ -372,8 +372,8 @@ void checkAnalogText() {
 
 /* 隐藏关联：遥信为 1 时图元不显示，为 0 时照常；画面里改过的策略在库里没有时用画面里的副本。 */
 void checkHideLink() {
-    CanvasSceneData scene;
-    CanvasElement lamp;
+    SceneData scene;
+    Element lamp;
     lamp.id = QStringLiteral("lamp");
     lamp.graId = 4002;
     lamp.hideLink.tableKind = PointTableKind::RtDigital;
@@ -527,12 +527,12 @@ QString toolTipOf(const WiringScene &scene, const QString &elementId) {
  * 场景按图元号找图元、重走连线都不能随图元数平方增长，否则这一下把界面线程卡住。 */
 void checkScenePerformance() {
     const int count = 3000;
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const QString layer = data.layers().first().id;
     for (int i = 0; i < count; ++i) {
-        CanvasElement element;
+        Element element;
         element.id = QStringLiteral("e%1").arg(i);
         element.layerId = layer;
         element.label = element.id;
@@ -541,7 +541,7 @@ void checkScenePerformance() {
         element.y = (i / 60) * 60.0;
         data.elements().append(element);
         if (i > 0) {
-            CanvasWire wire;
+            Wire wire;
             wire.id = QStringLiteral("w%1").arg(i);
             wire.layerId = layer;
             wire.fromElementId = QStringLiteral("e%1").arg(i - 1);
@@ -600,12 +600,12 @@ void checkScenePerformance() {
 /* 编辑画面上鼠标停在图元上显示图元名和信号描述：库里的描述优先，其次是绑点时记下的名称，都没有才给
  * 表和信号号。运行画面不给提示（由悬停信息卡显示）。图元移出场景后，按图元号找不到它。 */
 void checkToolTips() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const QStringList ids = QStringList() << QStringLiteral("cb") << QStringLiteral("pt");
     for (int i = 0; i < ids.size(); ++i) {
-        CanvasElement element;
+        Element element;
         element.id = ids.at(i);
         element.layerId = data.layers().first().id;
         element.label = ids.at(i);
@@ -746,8 +746,8 @@ void checkSharedRoundTrip(const QString &hostExe)
  * 原点加保存的偏移处，图元动了跟着走；隐藏的、没挪过的避雷器不画名称；遥测值在名称下方一行；
  * 点名称等于点图元。 */
 void checkNameLabels() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const struct {
         const char *id;
@@ -763,7 +763,7 @@ void checkNameLabels() {
         {"arrester2", arp::symbols::SymbolKindArrester, 800.0, true, false},
     };
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
-        CanvasElement element;
+        Element element;
         element.id = QString::fromLatin1(rows[i].id);
         element.layerId = data.layers().first().id;
         element.label = QStringLiteral("名称%1").arg(i);
@@ -825,8 +825,8 @@ void checkNameLabels() {
  * 遥控、隐藏关联各一行，带当前值、品质、时标；遥测带单位；遥控图元只有描述；没有关联的不弹；
  * 品质变了下一次刷新后卡上跟着变。 */
 void checkElementInfo() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const QString layer = data.layers().first().id;
     const struct {
@@ -837,7 +837,7 @@ void checkElementInfo() {
                 {"plain", arp::symbols::SymbolKindBreaker},
                 {"yk", arp::symbols::SymbolKindBreaker}};
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
-        CanvasElement element;
+        Element element;
         element.id = QString::fromLatin1(rows[i].id);
         element.layerId = layer;
         element.label = element.id;
@@ -947,10 +947,10 @@ void checkElementInfo() {
  * 两位不算品质无效，封锁的点时标不动也不算 过期；图元的 manual 是 1 置数、2
  * 封锁；信息卡的品质写「置数」「封锁」；别的品质位照样算无效。 */
 void checkManualMarks() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    CanvasElement element;
+    Element element;
     element.id = QStringLiteral("cb");
     element.layerId = data.layers().first().id;
     element.label = element.id;
@@ -998,10 +998,10 @@ void checkManualMarks() {
  * 横坐标是横轴刻度值，右端是最新的样；品质无效的样是缺数；超出横轴范围的旧样丢掉；
  * 运行画面上曲线元件按缺省 440×240 画整张图，收到样点。 */
 void checkChartSamples() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    CanvasElement element;
+    Element element;
     element.id = QStringLiteral("trend");
     element.layerId = data.layers().first().id;
     element.graId = arp::symbols::SymbolKindRealtimeCurve;
@@ -1079,8 +1079,8 @@ void checkChartSamples() {
  * 不能拖、不能选；连了画面跳转或系统量的控件是手形光标；「系统时间」显示当前时刻并随闪烁相位
  * 刷新；「遥控性质」按画面的遥控允许显示；点控件发出选择变化。 */
 void checkRuntimeShapes() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const QString layer = data.layers().first().id;
     struct Row {
@@ -1098,7 +1098,7 @@ void checkRuntimeShapes() {
         {"reset", "button", 2, SystemFunction::StationReset, 800.0},
     };
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
-        CanvasElement element;
+        Element element;
         element.id = QString::fromLatin1(rows[i].id);
         element.layerId = layer;
         element.kind = QLatin1String(kShapeKindPrefix) + QLatin1String(rows[i].shape);
@@ -1155,16 +1155,16 @@ void checkRuntimeShapes() {
     ShapeItem *refused = scene.runtimeShape(QStringLiteral("nature"));
     expect(refused != nullptr && refused->displayText() == QStringLiteral("禁止遥控"),
            QStringLiteral("画面不允许遥控时「遥控性质」显示禁止遥控"));
-    CanvasElement legacy;
+    Element legacy;
     legacy.kind = QLatin1String(kShapeKindPrefix) + QStringLiteral("button");
     legacy.style.targetPicId = 3;
     expect(controlLinkOf(legacy) == ControlLink::Picture,
            QStringLiteral("只设了跳转画面的旧按钮照旧是画面跳转"));
 
     // 遥测数值框（@shape:analog）在运行画面上以 ShapeItem 显示实时值、越限反色与人工置数标记。
-    CanvasDocument analogDoc;
+    Document analogDoc;
     analogDoc.sceneData().ensureDefaultLayers();
-    CanvasElement analogBox;
+    Element analogBox;
     analogBox.id = QStringLiteral("ycbox");
     analogBox.layerId = analogDoc.sceneData().layers().first().id;
     analogBox.kind = QLatin1String(kShapeKindPrefix) + QStringLiteral("analog");
@@ -1176,7 +1176,7 @@ void checkRuntimeShapes() {
     analogBox.style.suffix = QStringLiteral("A");
     analogBox.style.valueFormat = QStringLiteral("###.#");
     analogDoc.sceneData().elements().append(analogBox);
-    CanvasElement narrowTable;
+    Element narrowTable;
     narrowTable.id = QStringLiteral("yxtbl");
     narrowTable.layerId = analogDoc.sceneData().layers().first().id;
     narrowTable.graId = arp::symbols::SymbolKindDigitalTable;
@@ -1216,10 +1216,10 @@ void checkRuntimeShapes() {
 /* A/B 双网元件（用户 2026-11-17）：编成双网绑定，A网、B网按遥信值和品质得出正常、中断、数据无效，
  * 没关联的一路是 0；有一路数据无效就算通讯中断；面板自己写名称，不挂名称标注。 */
 void checkDualNetRuntime() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    CanvasElement element;
+    Element element;
     element.id = QStringLiteral("net");
     element.layerId = data.layers().first().id;
     element.label = QStringLiteral("合成装置");
@@ -1227,7 +1227,7 @@ void checkDualNetRuntime() {
     element.netAYxId = 301;
     element.netBYxId = 302;
     data.elements().append(element);
-    CanvasElement half = element;
+    Element half = element;
     half.id = QStringLiteral("half");
     half.netBYxId = 0;
     half.x = 400.0;
@@ -1265,17 +1265,17 @@ void checkDualNetRuntime() {
  * 字按显示格式写、后面跟单位；主测点不可信时字是 *** 并算通讯中断，辅助测点不可信只把它的字写 ***；
  * 风机出力有出力时叶片转动，没出力不转。 */
 void checkGauges() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    CanvasElement soc;
+    Element soc;
     soc.id = QStringLiteral("soc");
     soc.layerId = data.layers().first().id;
     soc.graId = arp::symbols::SymbolKindStorageSoc;
     soc.auxYcId = 402;
     soc.style.valueFormat = QStringLiteral("##.#");
     data.elements().append(soc);
-    CanvasElement wind;
+    Element wind;
     wind.id = QStringLiteral("wind");
     wind.layerId = soc.layerId;
     wind.graId = arp::symbols::SymbolKindWindOutput;
@@ -1377,8 +1377,8 @@ void checkGauges() {
 /* 厂站高频补充的元件（2026-11-29）：负荷开关（含横向）按开关绑（合、分、不定、闪烁、遥控）；
  * 四遥显示的表盘、棒图、潮流方向、档位按动态元件绑，越限（限值同遥测显示）给 overLimit。 */
 void checkStationKinds() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const qint64 kinds[] = {
         arp::symbols::SymbolKindLoadSwitch, arp::symbols::SymbolKindLoadSwitchHorizontal,
@@ -1386,7 +1386,7 @@ void checkStationKinds() {
         arp::symbols::SymbolKindPowerFlow,  arp::symbols::SymbolKindTapChanger};
     const qint64 points[] = {701, 702, 711, 712, 713, 714};
     for (int i = 0; i < 6; ++i) {
-        CanvasElement element;
+        Element element;
         element.id = QStringLiteral("k%1").arg(kinds[i]);
         element.layerId = data.layers().first().id;
         element.graId = kinds[i];
@@ -1516,12 +1516,12 @@ int pixelsOfHue(const QImage &image, const QColor &color) {
 /* 编辑画面（不是运行外观）里有分合位置的图元按「分」画，是绿色；变压器这类没有位置的不变
  * （用户 2026-11-17「元件应该默认在编辑时显示分的颜色」）。 */
 void checkEditOpenColor() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const qint64 kinds[] = {arp::symbols::SymbolKindBreaker, arp::symbols::SymbolKindTransformer2};
     for (int i = 0; i < 2; ++i) {
-        CanvasElement element;
+        Element element;
         element.id = QStringLiteral("e%1").arg(i);
         element.layerId = data.layers().first().id;
         element.graId = kinds[i];
@@ -1640,13 +1640,13 @@ void checkChartHistory()
         expect(backend.writeSegment(seg, &err), QStringLiteral("写 5 月 11 日测试段：") + err);
     }
 
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const QString layer = data.layers().first().id;
 
     // 0) 实时曲线应被跳过。
-    CanvasElement rt;
+    Element rt;
     rt.id = QStringLiteral("rt");
     rt.layerId = layer;
     rt.graId = arp::symbols::SymbolKindRealtimeCurve;
@@ -1656,7 +1656,7 @@ void checkChartHistory()
     data.elements().append(rt);
 
     // 1) 日历史曲线（折线，时刻值）。
-    CanvasElement dayLine;
+    Element dayLine;
     dayLine.id = QStringLiteral("dayLine");
     dayLine.layerId = layer;
     dayLine.graId = arp::symbols::SymbolKindHistCurve;
@@ -1669,7 +1669,7 @@ void checkChartHistory()
     data.elements().append(dayLine);
 
     // 2) 日统计柱形图（小时最大值）。
-    CanvasElement dayBar;
+    Element dayBar;
     dayBar.id = QStringLiteral("dayBar");
     dayBar.layerId = layer;
     dayBar.graId = arp::symbols::SymbolKindStatChart;
@@ -1682,7 +1682,7 @@ void checkChartHistory()
     data.elements().append(dayBar);
 
     // 3) 月曲线（日平均值）。
-    CanvasElement monthLine;
+    Element monthLine;
     monthLine.id = QStringLiteral("monthLine");
     monthLine.layerId = layer;
     monthLine.graId = arp::symbols::SymbolKindHistCurve;
@@ -1694,7 +1694,7 @@ void checkChartHistory()
     data.elements().append(monthLine);
 
     // 4) 年曲线（月最大值）。
-    CanvasElement yearBar;
+    Element yearBar;
     yearBar.id = QStringLiteral("yearBar");
     yearBar.layerId = layer;
     yearBar.graId = arp::symbols::SymbolKindStatChart;
@@ -1842,19 +1842,19 @@ void checkUnitText() {
            QStringLiteral("单位文字把 ℃、℉ 换成 °C、°F，其他不动"));
     QStringList units;
     QList<RtAnalogRow> analog;
-    MockCanvasData::fillSamplePointTables(&analog, nullptr, nullptr, nullptr, nullptr);
+    MockData::fillSamplePointTables(&analog, nullptr, nullptr, nullptr, nullptr);
     QList<RtAnalogRow> extra;
-    MockCanvasData::fillMonitorPointTables(&extra, nullptr);
+    MockData::fillMonitorPointTables(&extra, nullptr);
     analog << extra;
     for (int i = 0; i < analog.size(); ++i) {
         units << analog.at(i).valueUnitName;
     }
-    CanvasDocument documents[3];
-    MockCanvasData::fillSampleDocument(&documents[0]);
-    MockCanvasData::fillSampleOverviewDocument(&documents[1]);
-    MockCanvasData::fillSampleMonitorDocument(&documents[2]);
+    Document documents[3];
+    MockData::fillSampleDocument(&documents[0]);
+    MockData::fillSampleOverviewDocument(&documents[1]);
+    MockData::fillSampleMonitorDocument(&documents[2]);
     for (int d = 0; d < 3; ++d) {
-        const QList<CanvasElement> &elements = documents[d].sceneData().elements();
+        const QList<Element> &elements = documents[d].sceneData().elements();
         for (int i = 0; i < elements.size(); ++i) {
             units << elements.at(i).style.suffix;
             for (int r = 0; r < elements.at(i).table.rows.size(); ++r) {
@@ -1884,15 +1884,15 @@ void checkPhaseColorsAndWindings() {
         expect(measurePhaseOf(name) == cases[i].phase, QStringLiteral("认相别：") + name);
     }
 
-    CanvasDocument document;
-    MockCanvasData::fillSampleDocument(&document);
-    const CanvasSceneData &data = document.sceneData();
+    Document document;
+    MockData::fillSampleDocument(&document);
+    const SceneData &data = document.sceneData();
     int phases[4] = {0, 0, 0, 0};
     QString wrong;
     QString ub;
     QString power;
     for (int i = 0; i < data.elements().size(); ++i) {
-        const CanvasElement &e = data.elements().at(i);
+        const Element &e = data.elements().at(i);
         if (shapeKindOf(e) != QLatin1String("analog")) {
             continue;
         }
@@ -1916,7 +1916,7 @@ void checkPhaseColorsAndWindings() {
                .arg(phases[0])
                .arg(wrong));
     for (int i = 0; i < data.elements().size(); ++i) {
-        const CanvasElement &e = data.elements().at(i);
+        const Element &e = data.elements().at(i);
         if (e.label == QStringLiteral("#1 主变")) {
             expect(e.windingHigh == arp::symbols::WindingYn &&
                        e.windingLow == arp::symbols::WindingDelta,
@@ -1989,10 +1989,10 @@ QImage renderNode(WiringScene &scene, const QString &elementId) {
  * 次序），刷新器给每行写值：遥测按显示格式、没数据 --、不可信 ***；遥信写合、分并给灯，灯合红分绿；
  * 画面上按图元尺寸画出来，灯的颜色看得到。 */
 void checkSignalTables() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    CanvasElement yc;
+    Element yc;
     yc.id = QStringLiteral("yc");
     yc.layerId = data.layers().first().id;
     yc.graId = arp::symbols::SymbolKindTelemetryTable;
@@ -2005,7 +2005,7 @@ void checkSignalTables() {
                       QStringLiteral("℃"));
     appendTableSignal(&yc.table, PointTableKind::RtAnalog, 503, QStringLiteral("备用"), QString());
     data.elements().append(yc);
-    CanvasElement yx;
+    Element yx;
     yx.id = QStringLiteral("yx");
     yx.layerId = yc.layerId;
     yx.graId = arp::symbols::SymbolKindDigitalTable;
@@ -2124,10 +2124,10 @@ void checkTableFallback() {
     expect(digital.rows.at(0).name == QStringLiteral("1#主变油温") && digital.rows.at(0).unit.isEmpty(),
            QStringLiteral("遥信表格只补描述，不补单位"));
 
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    CanvasElement table;
+    Element table;
     table.id = QStringLiteral("yc");
     table.layerId = data.layers().first().id;
     table.graId = arp::symbols::SymbolKindTelemetryTable;
@@ -2177,15 +2177,15 @@ void checkTableFallback() {
 /* 光字牌上的字（用户 2026-11-23「光字牌也是拖动时将描述展示在光字牌」）：描述写在牌面里，
  * 折行居中，放不下时缩字号（最小 9 像素），再放不下末尾省略；运行和编辑画面都画得出来。 */
 void checkAnnunciatorText() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     // 第二块是缺省 84×36 的牌子，描述长到最小字号也放不下。
     const char *labels[] = {"全站事故总", "1号主变本体重瓦斯动作及冷却器全停延时跳闸告警信号",
                             "全站事故总"};
     const double widths[] = {0.0, 0.0, 160.0};
     for (int i = 0; i < 3; ++i) {
-        CanvasElement tile;
+        Element tile;
         tile.id = QStringLiteral("gzp%1").arg(i);
         tile.layerId = data.layers().first().id;
         tile.graId = arp::symbols::SymbolKindAnnunciatorPanel;
@@ -2252,13 +2252,13 @@ void checkAnnunciatorText() {
 /* 通讯中断（用户 2026-11-27「通讯中断反白不应该保留原色彩吗」）：动作的光字牌、信号灯留红色，
  * 光字牌边框整圈白，信号灯画在白底块上。 */
 void checkInterruptedFaces() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const qint64 kinds[] = {arp::symbols::SymbolKindAnnunciatorPanel,
                             arp::symbols::SymbolKindSignalLamp};
     for (int i = 0; i < 2; ++i) {
-        CanvasElement element;
+        Element element;
         element.id = QStringLiteral("cut%1").arg(i);
         element.layerId = data.layers().first().id;
         element.graId = kinds[i];
@@ -2292,10 +2292,10 @@ void checkInterruptedFaces() {
 /* 通讯中断的白底块只铺在图形本体上（用户 2026-11-27「优化反白区域」）：电流互感器的圈外是白块，
  * 图元框的角上不铺白；伸出块外的引线在黑底上照常是亮的，不是深色墨。 */
 void checkInterruptedBlock() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
-    CanvasElement element;
+    Element element;
     element.id = QStringLiteral("ct");
     element.layerId = data.layers().first().id;
     element.graId = arp::symbols::SymbolKindCurrentTransformer;
@@ -2321,14 +2321,14 @@ void checkInterruptedBlock() {
 
 /* 电力 SCADA 双相闪烁、软压板字号对齐、远方就地、遥控实际状态与遥测显示实时值。 */
 void checkBlinkAndWidgets() {
-    CanvasDocument document;
-    CanvasSceneData &data = document.sceneData();
+    Document document;
+    SceneData &data = document.sceneData();
     data.ensureDefaultLayers();
     const QString layer = data.layers().first().id;
 
     auto addEl = [&](const QString &id, arp::symbols::SymbolKind kind, const QString &label,
                      qreal x, qreal y, qreal w, qreal h) {
-        CanvasElement e;
+        Element e;
         e.id = id;
         e.layerId = layer;
         e.graId = kind;

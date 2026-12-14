@@ -42,7 +42,7 @@ struct PointPlace {
  * 设备类型 STDEQUIPTYPE、四遥点表，装置型号经 CFGEQUIP.LINKUNITID → RTUNITINFO.UNITMODELID。
  * 日统计 HTDAYSTORE_DATA 不在缓存里，曲线面板的日统计列表为空。
  */
-class ARP_CANVAS_STUDIO_EXPORT StorePointCatalog : public IEquipPointCatalog {
+class ARP_CANVAS_STUDIO_EXPORT StorePointCatalog : public EquipPointCatalog {
 public:
     explicit StorePointCatalog(const arp::studio::StudioStore *store);
 

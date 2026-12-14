@@ -7,9 +7,9 @@
 //   6. 主备镜像跟踪、CRC32 一致平滑升主 vs CRC32 不一致升主联锁退开环；
 //   7. arp_service --module arp_mod_agvc 离线校验与真实多进程共享段启动冒烟。
 
-#include "arp/agvc/agvc_package.h"
-#include "arp/agvc/agvc_runtime.h"
-#include "arp/agvc/agvc_store.h"
+#include "arp/agvc/package.h"
+#include "arp/agvc/runtime.h"
+#include "arp/agvc/store.h"
 #include "arp/agvc/plant_simulator.h"
 #include "arp/core/cli.h"
 #include "arp/core/process_stop.h"
@@ -194,7 +194,7 @@ arp::agvc::ObjectPackage makeLoopPackage()
     pkg.units.append(u1);
     pkg.units.append(u2);
     pkg.units.append(svg);
-    pkg.crc32 = AgvcPackageCodec::computePackageCrc32(pkg, &pkg.sha256);
+    pkg.crc32 = PackageCodec::computePackageCrc32(pkg, &pkg.sha256);
     return pkg;
 }
 
@@ -316,7 +316,7 @@ void runInProcLoopSuite(arp::db::Database* db)
 
     ObjectPackage pkg = makeLoopPackage();
     qint64 ver1 = 0;
-    check(AgvcStore::publishPackage(db, pkg, QStringLiteral("自检员"), &ver1, &err),
+    check(Store::publishPackage(db, pkg, QStringLiteral("自检员"), &ver1, &err),
           "publish initial AGVC package to SQLite");
 
     arp::rtdb::RtdbMng& rtdb = arp::rtdb::RtdbMng::instance();
@@ -333,15 +333,15 @@ void runInProcLoopSuite(arp::db::Database* db)
     check(rtdb.open(cap) == arp::rtdb::kOk, "open in-proc RtdbMng Layout 19");
     rtdb.publishConfigVersion(ver1);
 
-    AgvcRuntime runtime;
-    AgvcRuntimeConfig cfg;
+    Runtime runtime;
+    RuntimeConfig cfg;
     cfg.externalRtdb = &rtdb;
     cfg.externalDb = db;
     cfg.requireFrontBeat = true;
     cfg.snapshotSavePeriodMs = 60000;
-    check(runtime.start(cfg, &err), "AgvcRuntime starts cleanly against in-proc RtdbMng");
+    check(runtime.start(cfg, &err), "Runtime starts cleanly against in-proc RtdbMng");
     check(!runtime.systemAgvcOn() && runtime.objectCount() == 1,
-          "AgvcRuntime starts in low-power idle with AGVCON=0");
+          "Runtime starts in low-power idle with AGVCON=0");
 
     PlantSimulator plant(pkg);
     plant.setInitialOutput(0, 5.0, 0.0);
@@ -517,7 +517,7 @@ void runInProcLoopSuite(arp::db::Database* db)
         updatedPkg.debugMode = false;
         updatedPkg.agc.rampMwPerMin = 120.0;
         qint64 verReload = 0;
-        check(AgvcStore::publishPackage(db, updatedPkg, QStringLiteral("热重载员"), &verReload,
+        check(Store::publishPackage(db, updatedPkg, QStringLiteral("热重载员"), &verReload,
                                         &err),
               "publish updated package for hot-reload");
         const quint64 reloadsBefore = runtime.stats().configReloads;
@@ -526,7 +526,7 @@ void runInProcLoopSuite(arp::db::Database* db)
         simMonoMs += 1000;
         pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
         runtime.tick(simUtcMs, simMonoMs);
-        const AgvcEngine* eng = runtime.findEngine(301);
+        const Engine* eng = runtime.findEngine(301);
         check(runtime.stats().configReloads == reloadsBefore + 1 && eng != nullptr &&
                   std::fabs(eng->activePTargetMw() - 18.0) < 1e-6 &&
                   std::fabs(eng->agcIntegralMw() - integralBefore) < 0.5 &&
@@ -536,7 +536,7 @@ void runInProcLoopSuite(arp::db::Database* db)
         // 5b. 直接在线改单个关系表参数（updateParamField）触发无重启无扰热重载。
         const double integralBeforeParam = eng->agcIntegralMw();
         qint64 verParam = 0;
-        check(AgvcStore::updateParamField(db, 301, QStringLiteral("agc.deadbandMw"),
+        check(Store::updateParamField(db, 301, QStringLiteral("agc.deadbandMw"),
                                           QStringLiteral("0.35"), QStringLiteral("在线整定"),
                                           &verParam, &err) &&
                   verParam > verReload,
@@ -580,7 +580,7 @@ void runInProcLoopSuite(arp::db::Database* db)
         pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
         runtime.tick(simUtcMs, simMonoMs);
         check(std::fabs(runtime.findEngine(301)->activePTargetMw() - 21.5) < 1e-6,
-              "standby AgvcRuntime tracks peer target from RTDB virtual mirror");
+              "standby Runtime tracks peer target from RTDB virtual mirror");
 
         // 升主：因对端 CRC 不一致，触发 LockCrcMismatch 退开环、物理零发令
         const quint64 sentBeforePromo = runtime.stats().setpointsWritten;
@@ -592,7 +592,7 @@ void runInProcLoopSuite(arp::db::Database* db)
         pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
         runtime.tick(simUtcMs, simMonoMs);
 
-        const AgvcEngine* eng = runtime.findEngine(301);
+        const Engine* eng = runtime.findEngine(301);
         check(eng->crcLocked() && (eng->lastLockMask() & LockCrcMismatch) != 0u &&
                   runtime.stats().setpointsWritten == sentBeforePromo &&
                   scalar(db, QStringLiteral("SELECT COUNT(*) FROM \"HTVQCLOG\"")) > logsBeforePromo,
@@ -610,7 +610,7 @@ void runMultiProcessPluginSmoke(const QString& iniPath, const QString& tempDir,
     // 1. 导出 .arpctl 并使用 arp_service --module arp_mod_agvc -- --validate-package 校验。
     const QString pkgFile = QDir(tempDir).filePath(QStringLiteral("smoke.arpctl"));
     QString err;
-    check(AgvcPackageCodec::savePackageFile(pkgFile, makeLoopPackage(), &err),
+    check(PackageCodec::savePackageFile(pkgFile, makeLoopPackage(), &err),
           "save smoke .arpctl package file");
 
     {

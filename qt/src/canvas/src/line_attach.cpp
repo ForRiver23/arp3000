@@ -1,6 +1,6 @@
 #include "arp/canvas/line_attach.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/element_geometry.h"
 #include "arp/canvas/shape_item.h"
 
@@ -25,7 +25,7 @@ QRectF pointsBox(const QVector<QPointF> &points) {
 }
 
 /* 一端的吸附：图元在、端子号对就把顶点挪到端子上；不然去掉吸附。返回是否改了。 */
-bool followEnd(const QHash<QString, int> &index, const QList<CanvasElement> &elements,
+bool followEnd(const QHash<QString, int> &index, const QList<Element> &elements,
                QString *elementId, int *port, QPointF *vertex) {
     if (elementId->isEmpty()) {
         return false;
@@ -48,12 +48,12 @@ bool followEnd(const QHash<QString, int> &index, const QList<CanvasElement> &ele
 
 }  // namespace
 
-bool isAttachableLine(const CanvasElement &element) {
+bool isAttachableLine(const Element &element) {
     const QString shape = shapeKindOf(element);
     return shape == QLatin1String("line") || shape == QLatin1String("polyline");
 }
 
-QVector<QPointF> lineVertices(const CanvasElement &line) {
+QVector<QPointF> lineVertices(const Element &line) {
     const QVector<QPointF> points = shapePoints(line, shapeKindOf(line));
     const QTransform t =
         elementOrientation(pointsBox(points), line.rotation, line.flipX, line.flipY) *
@@ -66,7 +66,7 @@ QVector<QPointF> lineVertices(const CanvasElement &line) {
     return vertices;
 }
 
-void setLineVertices(CanvasElement *line, const QVector<QPointF> &vertices) {
+void setLineVertices(Element *line, const QVector<QPointF> &vertices) {
     const QRectF box = pointsBox(vertices);
     QVector<QPointF> points;
     points.reserve(vertices.size());
@@ -81,11 +81,11 @@ void setLineVertices(CanvasElement *line, const QVector<QPointF> &vertices) {
     line->flipY = false;
 }
 
-bool nearestTerminal(const CanvasSceneData &data, const QPointF &pos, qreal radius,
+bool nearestTerminal(const SceneData &data, const QPointF &pos, qreal radius,
                      const QString &exceptId, QString *elementId, int *port) {
     qreal best = radius;
     bool found = false;
-    const QList<CanvasElement> &elements = data.elements();
+    const QList<Element> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements.at(i).id == exceptId) {
             continue;
@@ -104,8 +104,8 @@ bool nearestTerminal(const CanvasSceneData &data, const QPointF &pos, qreal radi
     return found;
 }
 
-QStringList followLineAttachments(CanvasSceneData &data, const QSet<QString> &skip) {
-    QList<CanvasElement> &elements = data.elements();
+QStringList followLineAttachments(SceneData &data, const QSet<QString> &skip) {
+    QList<Element> &elements = data.elements();
     QHash<QString, int> index;
     bool any = false;
     for (int i = 0; i < elements.size(); ++i) {
@@ -118,7 +118,7 @@ QStringList followLineAttachments(CanvasSceneData &data, const QSet<QString> &sk
         return changed;
     }
     for (int i = 0; i < elements.size(); ++i) {
-        CanvasElement &line = elements[i];
+        Element &line = elements[i];
         if ((line.startElementId.isEmpty() && line.endElementId.isEmpty()) ||
             !isAttachableLine(line) || skip.contains(line.id)) {
             continue;

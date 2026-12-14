@@ -2,8 +2,8 @@
 // SQLite 单事务发布（AGVCADJUSTOBJ + FILECONF + HTAGVCFILE + OnlineModifyLog）、
 // 冷启动快照（不递增改库版本）、HTVQCLOG + HTLOCALID.VQCID 单列推进与三级挂牌闭锁加载自检。
 
-#include "arp/agvc/agvc_package.h"
-#include "arp/agvc/agvc_store.h"
+#include "arp/agvc/package.h"
+#include "arp/agvc/store.h"
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
@@ -162,10 +162,10 @@ void testBinaryPackageSecurity(const QString& tempDir)
     QByteArray blob2;
     quint32 crc1 = 0, crc2 = 0;
     QString sha1, sha2, err;
-    check(AgvcPackageCodec::encodePackageWithSecret(orig, QByteArray(), false, &blob1, &crc1, &sha1,
+    check(PackageCodec::encodePackageWithSecret(orig, QByteArray(), false, &blob1, &crc1, &sha1,
                                                     &err),
           "encodePackage default secret succeeds");
-    check(AgvcPackageCodec::encodePackageWithSecret(orig, QByteArray(), false, &blob2, &crc2, &sha2,
+    check(PackageCodec::encodePackageWithSecret(orig, QByteArray(), false, &blob2, &crc2, &sha2,
                                                     &err),
           "second encodePackage succeeds");
 
@@ -180,7 +180,7 @@ void testBinaryPackageSecurity(const QString& tempDir)
           "binary package leaks zero plaintext names or JSON keys");
 
     ObjectPackage decoded;
-    check(AgvcPackageCodec::decodePackageWithSecret(blob1, QByteArray(), false, &decoded, &err),
+    check(PackageCodec::decodePackageWithSecret(blob1, QByteArray(), false, &decoded, &err),
           "decodePackage roundtrip succeeds");
     check(decoded.objectId == orig.objectId && decoded.objectName == orig.objectName &&
               decoded.units.size() == 2 && decoded.units.at(0).fastEthernetPcs &&
@@ -198,7 +198,7 @@ void testBinaryPackageSecurity(const QString& tempDir)
         bad[tamperOffsets[i]] = static_cast<char>(bad[tamperOffsets[i]] ^ 0x01);
         ObjectPackage dummy;
         QString tErr;
-        if (AgvcPackageCodec::decodePackageWithSecret(bad, QByteArray(), false, &dummy, &tErr)) {
+        if (PackageCodec::decodePackageWithSecret(bad, QByteArray(), false, &dummy, &tErr)) {
             allTamperRejected = false;
         }
     }
@@ -206,7 +206,7 @@ void testBinaryPackageSecurity(const QString& tempDir)
 
     // 明文 JSON 严禁降级接受
     ObjectPackage jsonDummy;
-    check(!AgvcPackageCodec::decodePackageWithSecret(
+    check(!PackageCodec::decodePackageWithSecret(
               QByteArray("{\"objectId\":201,\"units\":[]}"), QByteArray(), false, &jsonDummy, &err),
           "plaintext JSON rejected without downgrade");
 
@@ -216,26 +216,26 @@ void testBinaryPackageSecurity(const QString& tempDir)
     QByteArray sealedSite;
     quint32 crcSite = 0;
     QString shaSite;
-    check(AgvcPackageCodec::encodePackageWithSecret(orig, siteKey, true, &sealedSite, &crcSite,
+    check(PackageCodec::encodePackageWithSecret(orig, siteKey, true, &sealedSite, &crcSite,
                                                     &shaSite, &err),
           "encodePackageWithSecret with site key succeeds");
     check(crcSite == crc1 && shaSite == sha1,
           "site-key protected package preserves canonical CRC32 and SHA-256");
 
     ObjectPackage decSite;
-    check(AgvcPackageCodec::decodePackageWithSecret(sealedSite, siteKey, true, &decSite, &err) &&
+    check(PackageCodec::decodePackageWithSecret(sealedSite, siteKey, true, &decSite, &err) &&
               decSite.siteKeyProtected,
           "site-key protected package decodes with matching key");
-    check(!AgvcPackageCodec::decodePackageWithSecret(sealedSite, wrongKey, true, &decSite, &err),
+    check(!PackageCodec::decodePackageWithSecret(sealedSite, wrongKey, true, &decSite, &err),
           "wrong site key rejected");
-    check(!AgvcPackageCodec::decodePackageWithSecret(blob1, siteKey, true, &decSite, &err),
+    check(!PackageCodec::decodePackageWithSecret(blob1, siteKey, true, &decSite, &err),
           "anti-downgrade rejects default-key package when requireSiteKey=true");
 
     // 文件读写往返
     const QString filePath = QDir(tempDir).filePath(QStringLiteral("test_obj.arpctl"));
-    check(AgvcPackageCodec::savePackageFile(filePath, orig, &err), "savePackageFile succeeds");
+    check(PackageCodec::savePackageFile(filePath, orig, &err), "savePackageFile succeeds");
     ObjectPackage fromFile;
-    check(AgvcPackageCodec::loadPackageFile(filePath, &fromFile, &err) &&
+    check(PackageCodec::loadPackageFile(filePath, &fromFile, &err) &&
               fromFile.crc32 == crc1,
           "loadPackageFile roundtrip matches CRC32");
 
@@ -254,16 +254,16 @@ void testBinaryPackageSecurity(const QString& tempDir)
     snap.savedAtUtcMs = 1700000123000LL;
 
     QByteArray snapBytes;
-    check(AgvcPackageCodec::encodeRuntimeSnapshot(snap, &snapBytes, &err) &&
+    check(PackageCodec::encodeRuntimeSnapshot(snap, &snapBytes, &err) &&
               snapBytes.startsWith(QByteArray("ARPRST2\0", 8)),
           "encodeRuntimeSnapshot succeeds with ARPRST2 magic");
     RuntimeSnapshot snapDec;
-    check(AgvcPackageCodec::decodeRuntimeSnapshot(snapBytes, &snapDec, &err) &&
+    check(PackageCodec::decodeRuntimeSnapshot(snapBytes, &snapDec, &err) &&
               snapDec.objectId == 201 && std::fabs(snapDec.activePTargetMw - 18.75) < 1e-6 &&
               std::fabs(snapDec.avcIntegralMvar + 1.5) < 1e-6,
           "decodeRuntimeSnapshot roundtrip matches");
     snapBytes[snapBytes.size() - 2] = static_cast<char>(snapBytes[snapBytes.size() - 2] ^ 0x80);
-    check(!AgvcPackageCodec::decodeRuntimeSnapshot(snapBytes, &snapDec, &err),
+    check(!PackageCodec::decodeRuntimeSnapshot(snapBytes, &snapDec, &err),
           "tampered RuntimeSnapshot rejected");
 }
 
@@ -368,7 +368,7 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     seedValidationTables(&db);
 
     ValidationCatalog catalog;
-    check(AgvcStore::loadValidationCatalog(&db, &catalog, &err) && catalog.populated,
+    check(Store::loadValidationCatalog(&db, &catalog, &err) && catalog.populated,
           "loadValidationCatalog succeeds");
 
     ObjectPackage validPkg = makeSamplePackage();
@@ -402,7 +402,7 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     // 单事务发布策略包：写 AGVCADJUSTOBJ + CFGAGVCPARAM/CFGAGVCVIRTUAL/CFGAGVCUNIT +
     // FILECONF(21) + HTAGVCFILE(1) + CFGMODIFYINDEXLOG
     qint64 ver1 = 0;
-    check(AgvcStore::publishPackage(&db, validPkg, QStringLiteral("调试工"), &ver1, &err) &&
+    check(Store::publishPackage(&db, validPkg, QStringLiteral("调试工"), &ver1, &err) &&
               ver1 >= 1,
           "publishPackage v1 succeeds atomically");
     check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"AGVCADJUSTOBJ\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 1,
@@ -421,9 +421,9 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     // 校验关系表主库读取与规范 CRC32/SHA-256 逐位一致
     {
         QString expectedSha;
-        const quint32 expectedCrc = AgvcPackageCodec::computePackageCrc32(validPkg, &expectedSha);
+        const quint32 expectedCrc = PackageCodec::computePackageCrc32(validPkg, &expectedSha);
         QVector<LoadedObject> relLoaded;
-        check(AgvcStore::loadObjects(&db, &relLoaded, &err) && relLoaded.size() == 1 &&
+        check(Store::loadObjects(&db, &relLoaded, &err) && relLoaded.size() == 1 &&
                   relLoaded.at(0).loadedFromRelational &&
                   relLoaded.at(0).package.crc32 == expectedCrc &&
                   relLoaded.at(0).package.sha256 == expectedSha &&
@@ -437,7 +437,7 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     ObjectPackage v2Pkg = validPkg;
     v2Pkg.agc.scheduleTargetMw = 32.0;
     qint64 ver2 = 0;
-    check(AgvcStore::publishPackage(&db, v2Pkg, QStringLiteral("调试工"), &ver2, &err) &&
+    check(Store::publishPackage(&db, v2Pkg, QStringLiteral("调试工"), &ver2, &err) &&
               ver2 > ver1,
           "publishPackage v2 within same second succeeds");
     check(scalar(&db, QStringLiteral("SELECT \"FILEVERSION\" FROM \"FILECONF\" WHERE \"FILETYPE\" = 21")) == 2,
@@ -452,7 +452,7 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
           "direct SQL UPDATE on CFGAGVCPARAM succeeds");
     {
         ObjectPackage sqlPkg;
-        check(AgvcStore::loadObjectById(&db, 201, &sqlPkg, &err) &&
+        check(Store::loadObjectById(&db, 201, &sqlPkg, &err) &&
                   std::fabs(sqlPkg.agc.rampMwPerMin - 75.0) < 1e-6,
               "direct SQL edit to CFGAGVCPARAM takes effect on load without touching FILECONF");
     }
@@ -460,19 +460,19 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     // 在线单参数修改：点路径与数据库列名均受支持，并写 OnlineModifyLog 审计明细
     qint64 ver3 = 0;
     qint64 ver4 = 0;
-    check(AgvcStore::updateParamField(&db, 201, QStringLiteral("agc.deadbandMw"),
+    check(Store::updateParamField(&db, 201, QStringLiteral("agc.deadbandMw"),
                                       QStringLiteral("0.4"), QStringLiteral("现场维护"), &ver3,
                                       &err) &&
               ver3 > ver2,
           "updateParamField supports camelCase dot path");
-    check(AgvcStore::updateParamField(&db, 201, QStringLiteral("AVCTARGETVOLTAGEKV"),
+    check(Store::updateParamField(&db, 201, QStringLiteral("AVCTARGETVOLTAGEKV"),
                                       QStringLiteral("35.5"), QStringLiteral("现场维护"), &ver4,
                                       &err) &&
               ver4 > ver3,
           "updateParamField supports uppercase DB column name");
     {
         ObjectPackage editedPkg;
-        check(AgvcStore::loadObjectById(&db, 201, &editedPkg, &err) &&
+        check(Store::loadObjectById(&db, 201, &editedPkg, &err) &&
                   std::fabs(editedPkg.agc.deadbandMw - 0.4) < 1e-6 &&
                   std::fabs(editedPkg.avc.targetVoltageKv - 35.5) < 1e-6,
               "updateParamField changes persist and round-trip from CFGAGVCPARAM");
@@ -480,15 +480,15 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
 
     // 非法在线参数修改全部拦截（不写库、不递增版本）
     qint64 verBad = 0;
-    check(!AgvcStore::updateParamField(&db, 201, QStringLiteral("agc.pMinStationMw"),
+    check(!Store::updateParamField(&db, 201, QStringLiteral("agc.pMinStationMw"),
                                        QStringLiteral("999"), QStringLiteral("现场维护"), &verBad,
                                        &err),
           "updateParamField rejects pMinStationMw > pMaxStationMw");
-    check(!AgvcStore::updateParamField(&db, 201, QStringLiteral("virtual.activePTargetYcId"),
+    check(!Store::updateParamField(&db, 201, QStringLiteral("virtual.activePTargetYcId"),
                                        QStringLiteral("9099"), QStringLiteral("现场维护"), &verBad,
                                        &err),
           "updateParamField rejects CALCID>0 point as virtual output");
-    check(!AgvcStore::updateParamField(&db, 201, QStringLiteral("no.such.param"),
+    check(!Store::updateParamField(&db, 201, QStringLiteral("no.such.param"),
                                        QStringLiteral("1"), QStringLiteral("现场维护"), &verBad,
                                        &err),
           "updateParamField rejects unknown parameter name");
@@ -511,16 +511,16 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     qint64 ver5 = 0;
     qint64 ver6 = 0;
     qint64 ver7 = 0;
-    check(AgvcStore::upsertUnit(&db, 201, u3, QStringLiteral("现场维护"), &ver5, &err) &&
+    check(Store::upsertUnit(&db, 201, u3, QStringLiteral("现场维护"), &ver5, &err) &&
               ver5 > ver4 &&
               scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 3,
           "upsertUnit inserts new unit row into CFGAGVCUNIT");
     u3.qMax = 15.0;
-    check(AgvcStore::upsertUnit(&db, 201, u3, QStringLiteral("现场维护"), &ver6, &err) &&
+    check(Store::upsertUnit(&db, 201, u3, QStringLiteral("现场维护"), &ver6, &err) &&
               ver6 > ver5 &&
               scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 3,
           "upsertUnit updates existing unit in-place without duplicating row");
-    check(AgvcStore::deleteUnit(&db, 201, 3, QStringLiteral("现场维护"), &ver7, &err) &&
+    check(Store::deleteUnit(&db, 201, 3, QStringLiteral("现场维护"), &ver7, &err) &&
               ver7 > ver6 &&
               scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 201")) == 2,
           "deleteUnit removes unit row and logs OnlineModifyLog");
@@ -531,13 +531,13 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
           "delete CFGAGVCPARAM to simulate legacy FILECONF-only DB");
     {
         QVector<LoadedObject> fallbackLoaded;
-        check(AgvcStore::loadObjects(&db, &fallbackLoaded, &err) && fallbackLoaded.size() == 1 &&
+        check(Store::loadObjects(&db, &fallbackLoaded, &err) && fallbackLoaded.size() == 1 &&
                   !fallbackLoaded.at(0).loadedFromRelational &&
                   std::fabs(fallbackLoaded.at(0).package.agc.scheduleTargetMw - 32.0) < 1e-6,
               "loadObjects gracefully falls back to legacy FILECONF(21) when CFGAGVCPARAM absent");
     }
     qint64 ver8 = 0;
-    check(AgvcStore::updateParamField(&db, 201, QStringLiteral("agc.deadbandMw"),
+    check(Store::updateParamField(&db, 201, QStringLiteral("agc.deadbandMw"),
                                       QStringLiteral("0.3"), QStringLiteral("迁移维护"), &ver8,
                                       &err) &&
               ver8 > ver7 &&
@@ -552,7 +552,7 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     snap.activePTargetMw = 31.25;
     snap.agcIntegralMw = 1.75;
     snap.savedAtUtcMs = 1700000200000LL;
-    check(AgvcStore::saveRuntimeSnapshot(&db, 201, snap, &err), "saveRuntimeSnapshot succeeds");
+    check(Store::saveRuntimeSnapshot(&db, 201, snap, &err), "saveRuntimeSnapshot succeeds");
     check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"FILECONF\" WHERE \"FILETYPE\" = 22")) == 1,
           "FILECONF(22) cold-start snapshot stored");
     check(scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\"")) == ver8,
@@ -560,7 +560,7 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
 
     // 重新加载对象应同时还原策略包与冷启动快照
     QVector<LoadedObject> loaded;
-    check(AgvcStore::loadObjects(&db, &loaded, &err) && loaded.size() == 1 &&
+    check(Store::loadObjects(&db, &loaded, &err) && loaded.size() == 1 &&
               loaded.at(0).loadedFromRelational && loaded.at(0).hasSnapshot &&
               std::fabs(loaded.at(0).snapshot.activePTargetMw - 31.25) < 1e-6 &&
               std::fabs(loaded.at(0).package.agc.scheduleTargetMw - 32.0) < 1e-6 &&
@@ -591,7 +591,7 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     e1.utcMs = 1700000300000LL;
     logs.append(e1);
     logs.append(e1);
-    check(AgvcStore::appendVqcLogs(&db, logs, &err), "appendVqcLogs succeeds");
+    check(Store::appendVqcLogs(&db, logs, &err), "appendVqcLogs succeeds");
     check(scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"HTVQCLOG\"")) == 2 &&
               scalar(&db, QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTVQCLOG\"")) == 12 &&
               scalar(&db, QStringLiteral("SELECT \"VQCID\" FROM \"HTLOCALID\"")) == 12 &&
@@ -619,7 +619,7 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
           "seed active and inactive safety signs");
 
     ActiveSignBlocks blocks;
-    check(AgvcStore::loadActiveSignBlocks(&db, &blocks, &err) &&
+    check(Store::loadActiveSignBlocks(&db, &blocks, &err) &&
               blocks.isBlocked(101, 11, 1) &&
               !blocks.isBlocked(102, 11, 1) &&
               blocks.isBlocked(999, 12, 2),

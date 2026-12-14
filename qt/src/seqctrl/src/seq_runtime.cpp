@@ -1011,7 +1011,7 @@ QJsonObject SeqRuntime::handleSwitchSgCommand(const QJsonObject &request, int ef
     if (!isMasterRole(effectiveRole)) {
         return makeErrorResponse(QStringLiteral("当前节点为备机，禁止切换保护定值区"));
     }
-    SettingGroupSwitchRequest req;
+    SettingGroupRequest req;
     const QJsonValue tkVal = request.value(QStringLiteral("targetKind"));
     if (tkVal.isString()) {
         req.targetKind = (tkVal.toString().trimmed().toLower() == QStringLiteral("control"))

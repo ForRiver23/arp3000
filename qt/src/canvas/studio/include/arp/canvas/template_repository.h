@@ -30,7 +30,7 @@ class StudioContext;
 namespace arp {
 namespace canvas {
 
-class CanvasSceneData;
+class SceneData;
 
 /* 一个模板图元：GRAID、名称和内容（一段画面数据：图元和它们之间的连线，左上角在原点）。 */
 struct TemplateEntry {
@@ -63,7 +63,7 @@ public:
     bool refresh(QString *error);
     /* 把 source 里这些图元（和两端都在其中的连线）存成模板：挪到左上角为原点，不带数据关联、
      * 设备号、决策信号这些和现场点有关的东西，只留图形和样式。没有可存的图元或名称为空时失败。 */
-    bool create(const QString &name, const CanvasSceneData &source, const QStringList &ids,
+    bool create(const QString &name, const SceneData &source, const QStringList &ids,
                 qint64 *graId, QString *error);
     bool rename(qint64 graId, const QString &name, QString *error);
     bool remove(qint64 graId, QString *error);
@@ -71,7 +71,7 @@ public:
     /* 模板内容里的图元和连线，作为一段剪贴内容（放进画面时用 pasteClip 换新号）。 */
     static bool clipOf(const TemplateEntry &entry, SceneClip *clip, QString *error);
     /* create 存的内容：选中的图元去掉现场关联后挪到原点。 */
-    static QByteArray buildContent(const CanvasSceneData &source, const QStringList &ids);
+    static QByteArray buildContent(const SceneData &source, const QStringList &ids);
 
 signals:
     void changed();

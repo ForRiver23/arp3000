@@ -110,7 +110,7 @@ struct FepCatalogPort {
     }
 };
 
-// 前置本地实时数据点表目录项（直接供 arp_fep_view 的 RealtimePage 使用，不连数据库）。
+// 前置本地实时数据点表目录项（直接供 arp_fep_view 的 realtime::Page 使用，不连数据库）。
 struct FepCatalogAnalog {
     qint64 signalId;
     QString signalName;
@@ -207,7 +207,7 @@ struct FepCatalogUnit {
     FepCatalogUnit() : unitId(0), unitName(), siteId(0) {}
 };
 
-// 前置无库实时界面目录（供 RealtimePage 与 ProtoMonitorPage 加载）。
+// 前置无库实时界面目录（供 realtime::Page 与 ProtoMonitorPage 加载）。
 struct FepCatalog {
     QMap<qint64, QString> sites;
     QMap<qint64, QString> bays;

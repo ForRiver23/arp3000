@@ -5,7 +5,7 @@
 #include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_monitor_page.h"
 #include "arp/rtdb/rtdb_mng.h"
-#include "arp/realtime/realtime_page.h"
+#include "arp/realtime/page.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QFileInfo>
@@ -203,7 +203,7 @@ ViewWindow::ViewWindow(QWidget* parent, QSettings* settings)
     , m_rtdbLive()
     , m_activeLive(nullptr)
     , m_tabs(new QTabWidget(this))
-    , m_realtimePage(new RealtimePage(m_tabs, settings))
+    , m_realtimePage(new realtime::Page(m_tabs, settings))
     , m_protoPage(new proto_page::ProtoMonitorPage(m_tabs))
     , m_nodeLabel(nullptr)
     , m_bundleLabel(nullptr)
@@ -418,7 +418,7 @@ void ViewWindow::setLinkStatusSnapshot(const LinkStatusSnapshot& snapshot)
     updateStatusLabels();
 }
 
-RealtimePage* ViewWindow::realtimePage() const
+realtime::Page* ViewWindow::realtimePage() const
 {
     return m_realtimePage;
 }

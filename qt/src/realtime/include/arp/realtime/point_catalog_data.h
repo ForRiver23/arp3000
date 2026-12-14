@@ -7,6 +7,7 @@
 #include <QtGlobal>
 
 namespace arp {
+namespace realtime {
 
 // 按标识查名称的字典。实时库只有标识，名称来自配置库（或样例）。
 struct StoreNames {
@@ -16,8 +17,6 @@ struct StoreNames {
     QMap<qint64, QString> devices;     // 装置：RTUNITINFO.UNITID -> UNITNAME
     QMap<qint64, qint64> deviceSites;  // 装置所属厂站：RTUNITINFO.UNITID -> SITEID
 };
-
-namespace realtime {
 
 // 无数据库点表目录项：供分离部署的前置轻量界面（arp_fep_view）直接从 .arpfep 配置包装入，
 // 亦作为调试对点的遥设（ARPSET）与调度转发通道（CFGDIAODU / CFGDIAODUSIG）内存目录。

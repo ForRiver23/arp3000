@@ -1,6 +1,6 @@
 #include "arp/canvas/chart_style.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/chart_schema_records.h"
 #include "arp/ui/curve_colors.h"
 
@@ -72,7 +72,7 @@ void resizeCurves(ChartStyle *style, int count) {
     }
 }
 
-ChartElementKind chartKindOf(const CanvasElement &element) {
+ChartElementKind chartKindOf(const Element &element) {
     if (element.chart.kind != ChartElementKind::None) {
         return element.chart.kind;
     }
@@ -89,7 +89,7 @@ ChartElementKind chartKindOf(const CanvasElement &element) {
     return ChartElementKind::None;
 }
 
-ChartStyle chartStyleOf(const CanvasElement &element) {
+ChartStyle chartStyleOf(const Element &element) {
     if (!element.chart.style.curves.isEmpty()) {
         return element.chart.style;
     }

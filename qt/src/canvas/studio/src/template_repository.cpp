@@ -1,6 +1,6 @@
 #include "arp/canvas/template_repository.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/db/database.h"
 #include "arp/operate/online_modify.h"
 #include "arp/studio/studio_context.h"
@@ -35,7 +35,7 @@ const char kObjectName[] = "arp.canvas.templateRepository";
 
 /* 模板里的图元不带现场的东西：数据关联在绑点表里，本来就不复制；这里再清掉设备号、决策信号、
  * 隐藏关联、双网和新能源元件的点、曲线的遥测、信号表格各行的信号，只留图形、样式和文字。 */
-CanvasElement stripped(CanvasElement element) {
+Element stripped(Element element) {
     element.equipId = 0;
     element.decision.signalId = 0;
     element.decision.signalKind = PointTableKind::RtDigital;
@@ -125,9 +125,9 @@ bool TemplateRepository::refresh(QString *error) {
     return true;
 }
 
-QByteArray TemplateRepository::buildContent(const CanvasSceneData &source, const QStringList &ids) {
+QByteArray TemplateRepository::buildContent(const SceneData &source, const QStringList &ids) {
     const SceneClip clip = copyElements(source, ids);
-    CanvasSceneData data;
+    SceneData data;
     data.ensureDefaultLayers();
     const QString layer = data.layers().first().id;
     qreal left = std::numeric_limits<qreal>::max();
@@ -137,14 +137,14 @@ QByteArray TemplateRepository::buildContent(const CanvasSceneData &source, const
         top = qMin(top, clip.elements.at(i).y);
     }
     for (int i = 0; i < clip.elements.size(); ++i) {
-        CanvasElement element = stripped(clip.elements.at(i));
+        Element element = stripped(clip.elements.at(i));
         element.x -= left;
         element.y -= top;
         element.layerId = layer;
         data.elements().append(element);
     }
     for (int i = 0; i < clip.wires.size(); ++i) {
-        CanvasWire wire = clip.wires.at(i);
+        Wire wire = clip.wires.at(i);
         wire.layerId = layer;
         data.wires().append(wire);
     }
@@ -152,7 +152,7 @@ QByteArray TemplateRepository::buildContent(const CanvasSceneData &source, const
 }
 
 bool TemplateRepository::clipOf(const TemplateEntry &entry, SceneClip *clip, QString *error) {
-    CanvasSceneData data;
+    SceneData data;
     if (entry.content.isEmpty() || !data.loadFromQtContent(entry.content, error)) {
         setError(error, trTemplate("模板「%1」的内容读不出来").arg(entry.name));
         return false;
@@ -180,7 +180,7 @@ qint64 TemplateRepository::nextGraId() const {
     return best + 1;
 }
 
-bool TemplateRepository::create(const QString &name, const CanvasSceneData &source,
+bool TemplateRepository::create(const QString &name, const SceneData &source,
                                 const QStringList &ids, qint64 *graId, QString *error) {
     const QString title = name.trimmed();
     if (title.isEmpty()) {

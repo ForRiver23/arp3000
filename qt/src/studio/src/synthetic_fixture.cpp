@@ -293,7 +293,7 @@ struct AnalogSpec {
     double maxScale;
 };
 
-/* 第 3 张画面「新能源与站控监视」使用的站级遥测点（50..55，与 MockCanvasData::fillMonitorPointTables 一致）。 */
+/* 第 3 张画面「新能源与站控监视」使用的站级遥测点（50..55，与 MockData::fillMonitorPointTables 一致）。 */
 struct MonitorAnalogDef {
     const char *name;
     int unitId;
@@ -311,7 +311,7 @@ const MonitorAnalogDef kMonitorAnalogs[] = {
 const int kMonitorAnalogCount = int(sizeof(kMonitorAnalogs) / sizeof(kMonitorAnalogs[0]));
 const int kBaseAnalogCount = 49;
 
-/* 第 3 张画面「新能源与站控监视」使用的站级遥信点（29..45，与 MockCanvasData::fillMonitorPointTables 一致）。 */
+/* 第 3 张画面「新能源与站控监视」使用的站级遥信点（29..45，与 MockData::fillMonitorPointTables 一致）。 */
 struct MonitorDigitalDef {
     const char *name;
     int value;

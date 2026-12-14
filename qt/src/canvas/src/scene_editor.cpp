@@ -8,7 +8,7 @@
 namespace arp {
 namespace canvas {
 
-SceneEditor::SceneEditor(CanvasSceneData *data, QObject *parent)
+SceneEditor::SceneEditor(SceneData *data, QObject *parent)
     : QObject(parent),
       m_data(data),
       m_stack(new QUndoStack(this)),
@@ -17,7 +17,7 @@ SceneEditor::SceneEditor(CanvasSceneData *data, QObject *parent)
     connect(m_stack, &QUndoStack::indexChanged, this, &SceneEditor::changed);
 }
 
-CanvasSceneData *SceneEditor::data() const
+SceneData *SceneEditor::data() const
 {
     return m_data;
 }
@@ -39,12 +39,12 @@ void SceneEditor::setGridStep(qreal step)
     }
 }
 
-bool SceneEditor::runEdit(const QString &text, const std::function<int(CanvasSceneData &)> &edit)
+bool SceneEditor::runEdit(const QString &text, const std::function<int(SceneData &)> &edit)
 {
     if (m_data == 0) {
         return false;
     }
-    const CanvasSceneData before = *m_data;
+    const SceneData before = *m_data;
     if (edit(*m_data) <= 0) {
         *m_data = before;
         return false;
@@ -52,17 +52,17 @@ bool SceneEditor::runEdit(const QString &text, const std::function<int(CanvasSce
     if (m_afterEdit) {
         m_afterEdit(*m_data);
     }
-    const CanvasSceneData after = *m_data;
+    const SceneData after = *m_data;
     m_stack->push(new SceneEditCommand(m_data, text, before, after));
     return true;
 }
 
-bool SceneEditor::edit(const QString &text, const std::function<int(CanvasSceneData &)> &change)
+bool SceneEditor::edit(const QString &text, const std::function<int(SceneData &)> &change)
 {
     return runEdit(text, change);
 }
 
-void SceneEditor::commitLiveEdit(const QString &text, const CanvasSceneData &before)
+void SceneEditor::commitLiveEdit(const QString &text, const SceneData &before)
 {
     if (m_data == 0) {
         return;
@@ -73,61 +73,61 @@ void SceneEditor::commitLiveEdit(const QString &text, const CanvasSceneData &bef
     if (m_afterEdit) {
         m_afterEdit(*m_data);
     }
-    const CanvasSceneData after = *m_data;
+    const SceneData after = *m_data;
     m_stack->push(new SceneEditCommand(m_data, text, before, after));
 }
 
-void SceneEditor::setAfterEdit(const std::function<int(CanvasSceneData &)> &tidy)
+void SceneEditor::setAfterEdit(const std::function<int(SceneData &)> &tidy)
 {
     m_afterEdit = tidy;
 }
 
 bool SceneEditor::move(const QStringList &ids, qreal dx, qreal dy)
 {
-    return runEdit(tr("移动"), [ids, dx, dy](CanvasSceneData &d) -> int { return moveElements(d, ids, dx, dy); });
+    return runEdit(tr("移动"), [ids, dx, dy](SceneData &d) -> int { return moveElements(d, ids, dx, dy); });
 }
 
 bool SceneEditor::nudge(const QStringList &ids, int cellsX, int cellsY)
 {
     const qreal step = m_gridStep;
-    return runEdit(tr("微调"), [ids, step, cellsX, cellsY](CanvasSceneData &d) -> int {
+    return runEdit(tr("微调"), [ids, step, cellsX, cellsY](SceneData &d) -> int {
         return moveElements(d, ids, cellsX * step, cellsY * step);
     });
 }
 
 bool SceneEditor::rotate90(const QStringList &ids)
 {
-    return runEdit(tr("旋转 90 度"), [ids](CanvasSceneData &d) -> int { return rotateElements90(d, ids); });
+    return runEdit(tr("旋转 90 度"), [ids](SceneData &d) -> int { return rotateElements90(d, ids); });
 }
 
 bool SceneEditor::flip(const QStringList &ids, bool horizontal)
 {
     return runEdit(horizontal ? tr("水平翻转") : tr("垂直翻转"),
-                   [ids, horizontal](CanvasSceneData &d) -> int { return flipElements(d, ids, horizontal); });
+                   [ids, horizontal](SceneData &d) -> int { return flipElements(d, ids, horizontal); });
 }
 
 bool SceneEditor::scale(const QString &id, const QSizeF &size)
 {
-    return runEdit(tr("缩放"), [id, size](CanvasSceneData &d) -> int { return scaleElement(d, id, size) ? 1 : 0; });
+    return runEdit(tr("缩放"), [id, size](SceneData &d) -> int { return scaleElement(d, id, size) ? 1 : 0; });
 }
 
 bool SceneEditor::stretchBus(const QString &id, qreal length)
 {
     return runEdit(tr("母线拉长"),
-                   [id, length](CanvasSceneData &d) -> int { return stretchBusElement(d, id, length) ? 1 : 0; });
+                   [id, length](SceneData &d) -> int { return stretchBusElement(d, id, length) ? 1 : 0; });
 }
 
 bool SceneEditor::setStyle(const QString &id, const ElementStyle &style)
 {
-    return runEdit(tr("修改样式"), [id, style](CanvasSceneData &d) -> int {
+    return runEdit(tr("修改样式"), [id, style](SceneData &d) -> int {
         return setElementStyle(d, id, style) ? 1 : 0;
     });
 }
 
-QString SceneEditor::addElement(const CanvasElement &element)
+QString SceneEditor::addElement(const Element &element)
 {
     QString created;
-    runEdit(tr("添加图元"), [element, &created](CanvasSceneData &d) -> int {
+    runEdit(tr("添加图元"), [element, &created](SceneData &d) -> int {
         created = insertElement(d, element);
         return created.isEmpty() ? 0 : 1;
     });
@@ -136,7 +136,7 @@ QString SceneEditor::addElement(const CanvasElement &element)
 
 bool SceneEditor::deleteElements(const QStringList &ids)
 {
-    return runEdit(tr("删除"), [ids](CanvasSceneData &d) -> int { return removeElements(d, ids); });
+    return runEdit(tr("删除"), [ids](SceneData &d) -> int { return removeElements(d, ids); });
 }
 
 SceneClip SceneEditor::copy(const QStringList &ids) const
@@ -163,54 +163,54 @@ bool SceneEditor::paste(const SceneClip &clip)
         return false;
     }
     const qreal step = m_gridStep;
-    return runEdit(tr("粘贴"), [clip, step](CanvasSceneData &d) -> int {
+    return runEdit(tr("粘贴"), [clip, step](SceneData &d) -> int {
         return pasteClip(d, clip, step, step).size();
     });
 }
 
 bool SceneEditor::align(const QStringList &ids, AlignMode mode)
 {
-    return runEdit(tr("对齐"), [ids, mode](CanvasSceneData &d) -> int { return alignElements(d, ids, mode); });
+    return runEdit(tr("对齐"), [ids, mode](SceneData &d) -> int { return alignElements(d, ids, mode); });
 }
 
 bool SceneEditor::distribute(const QStringList &ids, bool horizontal)
 {
     return runEdit(tr("等距分布"),
-                   [ids, horizontal](CanvasSceneData &d) -> int { return distributeElements(d, ids, horizontal); });
+                   [ids, horizontal](SceneData &d) -> int { return distributeElements(d, ids, horizontal); });
 }
 
 bool SceneEditor::equalSize(const QStringList &ids, bool width)
 {
     return runEdit(width ? tr("等宽") : tr("等高"),
-                   [ids, width](CanvasSceneData &d) -> int { return equalSizeElements(d, ids, width); });
+                   [ids, width](SceneData &d) -> int { return equalSizeElements(d, ids, width); });
 }
 
 bool SceneEditor::restack(const QStringList &ids, RestackMode mode)
 {
-    return runEdit(tr("调整层次"), [ids, mode](CanvasSceneData &d) -> int { return restackElements(d, ids, mode); });
+    return runEdit(tr("调整层次"), [ids, mode](SceneData &d) -> int { return restackElements(d, ids, mode); });
 }
 
 bool SceneEditor::group(const QStringList &ids)
 {
     const QString groupId = freshGroupId(*m_data);
-    return runEdit(tr("组合"), [ids, groupId](CanvasSceneData &d) -> int { return groupElements(d, ids, groupId); });
+    return runEdit(tr("组合"), [ids, groupId](SceneData &d) -> int { return groupElements(d, ids, groupId); });
 }
 
 bool SceneEditor::ungroup(const QStringList &ids)
 {
-    return runEdit(tr("取消组合"), [ids](CanvasSceneData &d) -> int { return ungroupElements(d, ids); });
+    return runEdit(tr("取消组合"), [ids](SceneData &d) -> int { return ungroupElements(d, ids); });
 }
 
 bool SceneEditor::setLocked(const QStringList &ids, bool locked)
 {
     return runEdit(locked ? tr("锁定") : tr("解锁"),
-                   [ids, locked](CanvasSceneData &d) -> int { return setElementsLocked(d, ids, locked); });
+                   [ids, locked](SceneData &d) -> int { return setElementsLocked(d, ids, locked); });
 }
 
 QString SceneEditor::addLayer(const QString &name)
 {
     QString created;
-    runEdit(tr("新建图层"), [name, &created](CanvasSceneData &d) -> int {
+    runEdit(tr("新建图层"), [name, &created](SceneData &d) -> int {
         created = insertLayer(d, name);
         return created.isEmpty() ? 0 : 1;
     });
@@ -219,33 +219,33 @@ QString SceneEditor::addLayer(const QString &name)
 
 bool SceneEditor::renameLayer(const QString &layerId, const QString &name)
 {
-    return runEdit(tr("重命名图层"), [layerId, name](CanvasSceneData &d) -> int {
+    return runEdit(tr("重命名图层"), [layerId, name](SceneData &d) -> int {
         return renameLayerById(d, layerId, name) ? 1 : 0;
     });
 }
 
 bool SceneEditor::removeLayer(const QString &layerId)
 {
-    return runEdit(tr("删除图层"), [layerId](CanvasSceneData &d) -> int { return removeLayerById(d, layerId) ? 1 : 0; });
+    return runEdit(tr("删除图层"), [layerId](SceneData &d) -> int { return removeLayerById(d, layerId) ? 1 : 0; });
 }
 
 bool SceneEditor::setLayerVisible(const QString &layerId, bool visible)
 {
-    return runEdit(visible ? tr("显示图层") : tr("隐藏图层"), [layerId, visible](CanvasSceneData &d) -> int {
+    return runEdit(visible ? tr("显示图层") : tr("隐藏图层"), [layerId, visible](SceneData &d) -> int {
         return setLayerVisibility(d, layerId, visible) ? 1 : 0;
     });
 }
 
 bool SceneEditor::setLayerLocked(const QString &layerId, bool locked)
 {
-    return runEdit(locked ? tr("锁定图层") : tr("解锁图层"), [layerId, locked](CanvasSceneData &d) -> int {
+    return runEdit(locked ? tr("锁定图层") : tr("解锁图层"), [layerId, locked](SceneData &d) -> int {
         return setLayerLock(d, layerId, locked) ? 1 : 0;
     });
 }
 
 bool SceneEditor::moveToLayer(const QStringList &ids, const QString &layerId)
 {
-    return runEdit(tr("移到图层"), [ids, layerId](CanvasSceneData &d) -> int {
+    return runEdit(tr("移到图层"), [ids, layerId](SceneData &d) -> int {
         return moveElementsToLayer(d, ids, layerId);
     });
 }
@@ -255,7 +255,7 @@ bool SceneEditor::bindPoint(const QString &elementId, const PointBinding &bindin
     if (m_data == 0) {
         return false;
     }
-    const CanvasElement *element = m_data->findElement(elementId);
+    const Element *element = m_data->findElement(elementId);
     if (element == 0) {
         if (reason != 0) {
             *reason = tr("图元不存在");
@@ -273,13 +273,13 @@ bool SceneEditor::bindPoint(const QString &elementId, const PointBinding &bindin
     }
     PointBinding bound = binding;
     bound.elementId = elementId;
-    return runEdit(tr("绑定点"), [bound](CanvasSceneData &d) -> int { return applyPointBinding(d, bound) ? 1 : 0; });
+    return runEdit(tr("绑定点"), [bound](SceneData &d) -> int { return applyPointBinding(d, bound) ? 1 : 0; });
 }
 
 bool SceneEditor::clearBinding(const QString &elementId)
 {
-    return runEdit(tr("清除绑定"), [elementId](CanvasSceneData &d) -> int {
-        const CanvasElement *element = d.findElement(elementId);
+    return runEdit(tr("清除绑定"), [elementId](SceneData &d) -> int {
+        const Element *element = d.findElement(elementId);
         if (element == 0 || !isEditable(d, *element) || d.bindingForElement(elementId) == 0) {
             return 0;
         }
@@ -294,8 +294,8 @@ bool SceneEditor::setDecisionSignal(const QString &elementId,
 {
     PointBinding bound = binding;
     bound.elementId = elementId;
-    return runEdit(tr("设置决策信号"), [elementId, decision, bound](CanvasSceneData &d) -> int {
-        const CanvasElement *element = d.findElement(elementId);
+    return runEdit(tr("设置决策信号"), [elementId, decision, bound](SceneData &d) -> int {
+        const Element *element = d.findElement(elementId);
         if (element == 0 || !isEditable(d, *element)) {
             return 0;
         }

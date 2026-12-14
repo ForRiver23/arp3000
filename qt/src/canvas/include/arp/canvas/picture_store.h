@@ -16,7 +16,7 @@ class Database;
 namespace arp {
 namespace canvas {
 
-class CanvasDocument;
+class Document;
 
 /* 画面清单里的一项：PICFILEINFO 一行。
  * name：优先取 SCENEFILEINFO.PICNAME，其次 PICFILEINFO.PICFILENAME。
@@ -39,7 +39,7 @@ ARP_CANVAS_EXPORT bool listPictures(arp::db::Database &db, QList<PictureEntry> *
  * （可以为空指针）。画面不存在或内容解不开时返回假，error 写给运行和维护人员看的原因。
  * 没有存过（hasContent 为假）时照样返回真、document 是空画面：组态工具从空白开始画；
  * 运行画面看 entry->hasContent 自己提示。 */
-ARP_CANVAS_EXPORT bool loadPicture(arp::db::Database &db, qint64 picId, CanvasDocument *document, PictureEntry *entry,
+ARP_CANVAS_EXPORT bool loadPicture(arp::db::Database &db, qint64 picId, Document *document, PictureEntry *entry,
                  QString *error);
 
 } // namespace canvas

@@ -240,7 +240,7 @@ QString EditorView::elementAt(const QPoint &viewPos) const {
         }
     }
     const QPointF scenePos = mapToScene(viewPos);
-    const QList<CanvasElement> &elements = m_scene->document()->sceneData().elements();
+    const QList<Element> &elements = m_scene->document()->sceneData().elements();
     for (int i = elements.size() - 1; i >= 0; --i) {
         if (m_scene->elementRect(elements.at(i).id).contains(scenePos)) {
             return elements.at(i).id;

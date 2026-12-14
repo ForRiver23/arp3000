@@ -1,7 +1,7 @@
 #ifndef ARP_AGVC_PLANT_SIMULATOR_H
 #define ARP_AGVC_PLANT_SIMULATOR_H
 
-#include "arp/agvc/agvc_types.h"
+#include "arp/agvc/types.h"
 
 #include <QtCore/QVector>
 

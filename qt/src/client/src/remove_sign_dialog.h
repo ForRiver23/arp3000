@@ -1,7 +1,7 @@
 #ifndef ARP_CLIENT_REMOVE_SIGN_DIALOG_H
 #define ARP_CLIENT_REMOVE_SIGN_DIALOG_H
 
-#include "sign_types.h"
+#include "arp/operate/sign_types.h"
 
 #include <QDialog>
 #include <QList>

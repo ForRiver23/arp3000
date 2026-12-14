@@ -1,6 +1,6 @@
 #include "editor_scene.h"
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/element_geometry.h"
 #include "arp/canvas/line_attach.h"
 #include "arp/canvas/name_label_item.h"
@@ -113,7 +113,7 @@ private:
     int m_end;
 };
 
-EditorScene::EditorScene(CanvasDocument *document, SceneEditor *editor, QObject *parent)
+EditorScene::EditorScene(Document *document, SceneEditor *editor, QObject *parent)
     : WiringScene(parent),
       m_document(document),
       m_editor(editor),
@@ -186,15 +186,15 @@ void EditorScene::rebuild() {
 }
 
 void EditorScene::decorate() {
-    const CanvasSceneData &data = m_document->sceneData();
-    QHash<QString, const CanvasLayer *> layers;
+    const SceneData &data = m_document->sceneData();
+    QHash<QString, const Layer *> layers;
     layers.reserve(data.layers().size());
     for (int i = 0; i < data.layers().size(); ++i) {
         layers.insert(data.layers().at(i).id, &data.layers().at(i));
     }
-    const QList<CanvasElement> &elements = data.elements();
+    const QList<Element> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         QGraphicsItem *shown = findNode(element.id);
         if (shown == nullptr) {
             shown = shapeItem(element.id);
@@ -202,7 +202,7 @@ void EditorScene::decorate() {
         if (shown == nullptr) {
             continue;
         }
-        const CanvasLayer *layer = layers.value(element.layerId, nullptr);
+        const Layer *layer = layers.value(element.layerId, nullptr);
         const bool visible = layer == nullptr || layer->visible;
         const bool movable = m_editable && !element.locked && (layer == nullptr || !layer->locked);
         const qreal z = (layer == nullptr ? 0 : layer->zOrder) * kLayerZSpan + i;
@@ -220,7 +220,7 @@ void EditorScene::decorate() {
     refreshWires();
     /* 场景范围跟着图元走，再留一圈空白放新图元；画面属性给了尺寸时至少包住画面。 */
     QRectF box = itemsBoundingRect();
-    const CanvasPictureProps &props = data.props();
+    const PictureProps &props = data.props();
     if (props.width > 0.0 && props.height > 0.0) {
         box = box.united(QRectF(0.0, 0.0, props.width, props.height));
     }
@@ -324,7 +324,7 @@ void EditorScene::selectIds(const QStringList &ids, const QStringList &wireIds) 
 }
 
 void EditorScene::selectNext(bool backwards) {
-    const QList<CanvasElement> &elements = m_document->sceneData().elements();
+    const QList<Element> &elements = m_document->sceneData().elements();
     if (elements.isEmpty()) {
         return;
     }
@@ -380,7 +380,7 @@ void EditorScene::setCurrentLayer(const QString &layerId) {
 }
 
 QString EditorScene::currentLayer() const {
-    const QList<CanvasLayer> &layers = m_document->sceneData().layers();
+    const QList<Layer> &layers = m_document->sceneData().layers();
     for (int i = 0; i < layers.size(); ++i) {
         if (layers.at(i).id == m_currentLayer && !layers.at(i).locked) {
             return m_currentLayer;
@@ -417,7 +417,7 @@ void EditorScene::updateHandles() {
     if (!m_editable || ids.size() != 1) {
         return;
     }
-    const CanvasElement *element = m_document->sceneData().findElement(ids.first());
+    const Element *element = m_document->sceneData().findElement(ids.first());
     if (element == nullptr || !arp::canvas::isEditable(m_document->sceneData(), *element)) {
         return;
     }
@@ -445,7 +445,7 @@ void EditorScene::placeHandles() {
         return;
     }
     if (m_endHandles.size() == 2) {
-        const CanvasElement *line = m_document->sceneData().findElement(ids.first());
+        const Element *line = m_document->sceneData().findElement(ids.first());
         const QVector<QPointF> vertices =
             line == nullptr ? QVector<QPointF>() : lineVertices(*line);
         if (vertices.size() >= 2) {
@@ -523,8 +523,8 @@ void EditorScene::endResize() {
     if (NodeGraphicsItem *node = findNode(id)) {
         base = node->symbolRect().size();
     }
-    m_editor->edit(trScene("缩放"), [id, target, start, base](CanvasSceneData &d) -> int {
-        CanvasElement *e = d.findElement(id);
+    m_editor->edit(trScene("缩放"), [id, target, start, base](SceneData &d) -> int {
+        Element *e = d.findElement(id);
         if (e == nullptr || target == start) {
             return 0;
         }
@@ -578,8 +578,8 @@ void EditorScene::beginEndpointDrag(int end) {
 }
 
 void EditorScene::dragEndpoint(const QPointF &scenePos) {
-    CanvasSceneData &data = m_document->sceneData();
-    CanvasElement *line = m_endpointEnd < 0 ? nullptr : data.findElement(m_endpointId);
+    SceneData &data = m_document->sceneData();
+    Element *line = m_endpointEnd < 0 ? nullptr : data.findElement(m_endpointId);
     if (line == nullptr) {
         return;
     }
@@ -629,10 +629,10 @@ void EditorScene::followAttachedLines() {
     for (int i = 0; i < selected.size(); ++i) {
         skip.insert(selected.at(i));
     }
-    CanvasSceneData &data = m_document->sceneData();
+    SceneData &data = m_document->sceneData();
     const QStringList changed = followLineAttachments(data, skip);
     for (int i = 0; i < changed.size(); ++i) {
-        const CanvasElement *line = data.findElement(changed.at(i));
+        const Element *line = data.findElement(changed.at(i));
         ShapeItem *item = shapeItemOf(changed.at(i));
         if (line != nullptr && item != nullptr) {
             item->setElement(*line);
@@ -647,10 +647,10 @@ void EditorScene::detachMovedLines() {
     for (int i = 0; i < ids.size(); ++i) {
         moved.insert(ids.at(i));
     }
-    CanvasSceneData &data = m_document->sceneData();
+    SceneData &data = m_document->sceneData();
     for (int i = 0; i < ids.size(); ++i) {
-        CanvasElement *line = data.findElement(ids.at(i));
-        const CanvasElement *before = m_before.findElement(ids.at(i));
+        Element *line = data.findElement(ids.at(i));
+        const Element *before = m_before.findElement(ids.at(i));
         if (line == nullptr || before == nullptr || !isAttachableLine(*line) ||
             lineVertices(*line) == lineVertices(*before)) {
             continue;
@@ -761,7 +761,7 @@ void EditorScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
     if (m_snap) {
         const QStringList ids = selectedIds();
         for (int i = 0; i < ids.size(); ++i) {
-            CanvasElement *e = m_document->sceneData().findElement(ids.at(i));
+            Element *e = m_document->sceneData().findElement(ids.at(i));
             if (e != nullptr) {
                 const QPointF p = snapToGrid(QPointF(e->x, e->y), gridStep());
                 e->x = p.x();

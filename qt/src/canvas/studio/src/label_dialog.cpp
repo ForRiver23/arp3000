@@ -47,7 +47,7 @@ LabelDialog::LabelDialog(SceneEditor *editor, const QString &elementId,
     setObjectName(QStringLiteral("label.dialog"));
     setWindowTitle(trLabel("文字属性"));
     setModal(true);
-    const CanvasElement *element = editor->data()->findElement(elementId);
+    const Element *element = editor->data()->findElement(elementId);
     if (element != nullptr) {
         m_text = element->label;
         m_label = element->nameLabel;
@@ -157,9 +157,9 @@ bool LabelDialog::apply() {
     const QString id = m_id;
     const QString newText = text();
     const NameLabel next = nameLabel();
-    return m_editor->edit(trLabel("文字属性"), [id, newText, next](CanvasSceneData &d) -> int {
+    return m_editor->edit(trLabel("文字属性"), [id, newText, next](SceneData &d) -> int {
         for (int i = 0; i < d.elements().size(); ++i) {
-            CanvasElement &e = d.elements()[i];
+            Element &e = d.elements()[i];
             if (e.id != id) {
                 continue;
             }

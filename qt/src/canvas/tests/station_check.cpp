@@ -1,5 +1,5 @@
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/runtime_catalog_loader.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
@@ -74,7 +74,7 @@ const ElementBinding *findBinding(const QList<ElementBinding> &bindings, Runtime
 }
 
 /* 样例里绑定某个遥信点的图元编号。 */
-QString elementOfYx(const CanvasSceneData &scene, qint64 yxId)
+QString elementOfYx(const SceneData &scene, qint64 yxId)
 {
     const QList<PointBinding> &all = scene.bindings();
     for (int i = 0; i < all.size(); ++i) {
@@ -130,7 +130,7 @@ int main(int argc, char **argv)
            QStringLiteral("建库与合成夹具：") + error);
 
     RuntimeCatalog catalog;
-    expect(loadRuntimeCatalog(db, MockCanvasData::pictureFileName(), &catalog, &error),
+    expect(loadRuntimeCatalog(db, MockData::pictureFileName(), &catalog, &error),
            QStringLiteral("装入运行目录：") + error);
     expect(catalog.remarkByPolicy.value(1).startsWith(QStringLiteral("v2;")),
            "策略 REMARK 版本 2 从配置库装入");
@@ -153,13 +153,13 @@ int main(int argc, char **argv)
            QStringLiteral("信息卡用的厂站、间隔、单位、遥设描述从配置库装入"));
     db.close();
 
-    arp::canvas::CanvasDocument document;
-    MockCanvasData::fillSampleDocument(&document);
+    arp::canvas::Document document;
+    MockData::fillSampleDocument(&document);
     /* 测试数据：844 挂上策略 1（合位时隐藏并替换为图形 77）；5150 放到挂牌标志的位置上。
      * 样例版面的坐标由 Opus 定，这里只为了让挂牌匹配。 */
     const QString breakerId = elementOfYx(document.sceneData(), 4);
     const QString tagId = elementOfYx(document.sceneData(), 27);
-    QList<CanvasElement> &elements = document.sceneData().elements();
+    QList<Element> &elements = document.sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements[i].id == breakerId) {
             elements[i].decision.POLID = 1;

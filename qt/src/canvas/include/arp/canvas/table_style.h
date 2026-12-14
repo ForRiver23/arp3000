@@ -16,7 +16,7 @@ class QDataStream;
 namespace arp {
 namespace canvas {
 
-struct CanvasElement;
+struct Element;
 
 /*
  * 信号表格元件的配置（用户 2026-11-23「设置一个表格元件用于遥测 遥信显示 常见遥测列为 信号点描述
@@ -89,7 +89,7 @@ ARP_CANVAS_EXPORT QString tableColumnTitle(TableColumnRole role);
 ARP_CANVAS_EXPORT QList<TableColumn> defaultTableColumns(SignalTableType type);
 ARP_CANVAS_EXPORT TableStyle defaultTableStyle(qint64 graId);
 /* 画图用的配置：配过的照用，没配过的按 GRAID 取缺省；类型总是跟 GRAID。 */
-ARP_CANVAS_EXPORT TableStyle tableStyleOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT TableStyle tableStyleOf(const Element &element);
 /* 行数改了：限在上下限之间，多出来的已关联行从后面去掉。 */
 ARP_CANVAS_EXPORT void resizeTableRows(TableStyle *style, int rowCount);
 /* 列里有没有某种角色。 */

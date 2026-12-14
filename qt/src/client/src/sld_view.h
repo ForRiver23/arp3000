@@ -1,7 +1,7 @@
 #ifndef ARP_CLIENT_SLD_VIEW_H
 #define ARP_CLIENT_SLD_VIEW_H
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/element_info.h"
 #include "arp/canvas/sign_badge_item.h"
 #include "arp/canvas/sld_binding.h"
@@ -37,7 +37,7 @@ namespace client {
 
 class ElementCard;
 
-/* 运行态主接线图：复用 WiringCanvasView / WiringScene，只读展示，不含编辑侧栏。 */
+/* 运行态主接线图：复用 WiringView / WiringScene，只读展示，不含编辑侧栏。 */
 class SldView : public QWidget {
     Q_OBJECT
 
@@ -48,13 +48,13 @@ public:
     void loadSampleStation();
     /* 显示组态工具存进库的一幅画面（docs/ui/sld-runtime.md 第 8 节）：换场景、收起信息卡和框，
      * 通讯中断提示清零，等刷新器按新画面重新给。 */
-    void showDocument(const arp::canvas::CanvasDocument &document);
+    void showDocument(const arp::canvas::Document &document);
     /* 没有画面可显示（库里没有画面，或这幅画面没在组态工具里存过）：画面区只显示 message。 */
     void showEmpty(const QString &message);
     /* 画面区正显示的提示（showEmpty 给的），显示画面时为空。 */
     QString emptyNotice() const;
     int itemCount() const;
-    const arp::canvas::CanvasDocument &document() const;
+    const arp::canvas::Document &document() const;
     /* 刷新器给出的图元状态，画法见 docs/ui/sld-runtime.md 与 sld-style.md。 */
     void applyDisplayState(const arp::canvas::DisplayState &state);
     // 曲线元件的实时取样（刷新器的 chartSampled）。
@@ -142,7 +142,7 @@ public:
     QList<arp::canvas::SignBadge> signBadgesOf(const QString &elementId) const;
     /* 图元关联的一次设备：图元的设备号，没有时取绑定点的设备号；都没有时为 0。 */
     qint64 equipOfElement(const QString &elementId) const;
-    /* 图元在画面上的坐标（CanvasElement 的 x、y），挂牌写 SIGNDATA 用。 */
+    /* 图元在画面上的坐标（Element 的 x、y），挂牌写 SIGNDATA 用。 */
     QPointF elementPos(const QString &elementId) const;
 
     /* 模拟预演（sld-runtime 第 8.4 节）：画面顶部浮着一条「模拟预演态（未下发真实遥控）」提示条
@@ -216,7 +216,7 @@ private:
     void updateSimulationCountdown();
     void updateSiteSignBar();
 
-    arp::canvas::CanvasDocument m_document;
+    arp::canvas::Document m_document;
     arp::canvas::WiringScene *m_scene;
     QGraphicsView *m_view;
     QLabel *m_offline;

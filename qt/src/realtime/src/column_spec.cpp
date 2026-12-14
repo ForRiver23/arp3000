@@ -7,6 +7,7 @@
 // 界面顺序把实时值、状态、越限和 CALCID 放在前面，其余列仍按原表顺序接在后面。
 
 namespace arp {
+namespace realtime {
 
 namespace {
 
@@ -642,4 +643,5 @@ bool isLimitColumn(TableKind kind, const char *name)
     return kind == TableKind::Analog && listed(kAnalogLimitColumns, name);
 }
 
+} // namespace realtime
 } // namespace arp

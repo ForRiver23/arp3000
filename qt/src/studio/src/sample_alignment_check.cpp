@@ -1,7 +1,7 @@
 #include "sample_alignment_check.h"
 
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/point_binding.h"
 #include "arp/canvas/signal_point_records.h"
 #include "arp/studio/studio_store.h"
@@ -39,10 +39,10 @@ QList<SamplePoint> samplePoints(QStringList *tables, QList<int> *counts) {
     QList<arp::canvas::RtControlRow> control;
     QList<arp::canvas::RtPowerRow> power;
     QList<arp::canvas::ArpSetRow> set;
-    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, &control, &power, &set);
+    arp::canvas::MockData::fillSamplePointTables(&analog, &digital, &control, &power, &set);
     QList<arp::canvas::RtAnalogRow> monitorAnalog;
     QList<arp::canvas::RtDigitalRow> monitorDigital;
-    arp::canvas::MockCanvasData::fillMonitorPointTables(&monitorAnalog, &monitorDigital);
+    arp::canvas::MockData::fillMonitorPointTables(&monitorAnalog, &monitorDigital);
     analog.append(monitorAnalog);
     digital.append(monitorDigital);
     QList<SamplePoint> points;
@@ -152,7 +152,7 @@ const char *idColumnOf(arp::canvas::PointTableKind kind) {
 }
 
 /* 三张示例画面上的每个关联（含辅助遥测、双网遥信）都能在缓存里查到点和它的位置。 */
-bool checkDocumentBindings(const StudioStore &store, const arp::canvas::CanvasDocument &document,
+bool checkDocumentBindings(const StudioStore &store, const arp::canvas::Document &document,
                            const QString &docTitle, QString *failure) {
     const QList<arp::canvas::PointBinding> &bindings = document.sceneData().bindings();
     if (bindings.isEmpty()) {
@@ -176,7 +176,7 @@ bool checkDocumentBindings(const StudioStore &store, const arp::canvas::CanvasDo
             return false;
         }
     }
-    for (const arp::canvas::CanvasElement &el : document.sceneData().elements()) {
+    for (const arp::canvas::Element &el : document.sceneData().elements()) {
         if (el.auxYcId > 0) {
             const int row = rowOf(store, "RTANALOG", "YCSIGNALID", el.auxYcId);
             if (row < 0 || !placeResolves(store, QStringLiteral("RTANALOG"), row, failure)) {
@@ -207,12 +207,12 @@ bool checkDocumentBindings(const StudioStore &store, const arp::canvas::CanvasDo
 }
 
 bool bindingsResolve(const StudioStore &store, QString *failure) {
-    arp::canvas::CanvasDocument mainDoc;
-    arp::canvas::MockCanvasData::fillSampleDocument(&mainDoc);
-    arp::canvas::CanvasDocument overviewDoc;
-    arp::canvas::MockCanvasData::fillSampleOverviewDocument(&overviewDoc);
-    arp::canvas::CanvasDocument monitorDoc;
-    arp::canvas::MockCanvasData::fillSampleMonitorDocument(&monitorDoc);
+    arp::canvas::Document mainDoc;
+    arp::canvas::MockData::fillSampleDocument(&mainDoc);
+    arp::canvas::Document overviewDoc;
+    arp::canvas::MockData::fillSampleOverviewDocument(&overviewDoc);
+    arp::canvas::Document monitorDoc;
+    arp::canvas::MockData::fillSampleMonitorDocument(&monitorDoc);
     return checkDocumentBindings(store, mainDoc, QStringLiteral("主接线图"), failure) &&
            checkDocumentBindings(store, overviewDoc, QStringLiteral("运行总览"), failure) &&
            checkDocumentBindings(store, monitorDoc, QStringLiteral("新能源与站控监视"), failure);

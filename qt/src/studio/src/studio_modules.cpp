@@ -1,8 +1,8 @@
 #include "studio_modules.h"
 
 #include "arp/agvc/register_studio.h"
-#include "arp/canvas/canvas_document.h"
-#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/document.h"
+#include "arp/canvas/mock_data.h"
 #include "arp/canvas/register_studio.h"
 #include "arp/commcfg/register_studio.h"
 #include "arp/db/database.h"
@@ -10,11 +10,11 @@
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/report/register_studio.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_document.h"
-#include "arp/report/report_repository.h"
-#include "arp/report/report_signal_mapper.h"
-#include "arp/report/report_template.h"
+#include "arp/report/constants.h"
+#include "arp/report/document.h"
+#include "arp/report/repository.h"
+#include "arp/report/signal_mapper.h"
+#include "arp/report/template_store.h"
 #include "arp/studio/register_studio.h"
 #include "arp/studio/studio_registry.h"
 #include "studio_ui.h"
@@ -47,7 +47,7 @@ bool tableRowCount(arp::db::Database *db, const char *table, qint64 *count, QStr
 }
 
 bool insertSeedPicture(arp::db::Database *db, qint64 picId, const QString &fileName,
-                       const QString &sceneName, const arp::canvas::CanvasDocument &doc,
+                       const QString &sceneName, const arp::canvas::Document &doc,
                        const QString &now, QString *error) {
     QList<arp::DbParam> pic;
     pic << arp::DbParam::integerParam(picId) << arp::DbParam::text(fileName)
@@ -76,23 +76,23 @@ bool seedPictureIfEmpty(arp::db::Database *db, QString *error) {
         return true;
     }
     const QString now = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    arp::canvas::CanvasDocument mainDoc;
-    arp::canvas::MockCanvasData::fillSampleDocument(&mainDoc);
+    arp::canvas::Document mainDoc;
+    arp::canvas::MockData::fillSampleDocument(&mainDoc);
     mainDoc.syncQtContentFromScene();
-    arp::canvas::CanvasDocument overviewDoc;
-    arp::canvas::MockCanvasData::fillSampleOverviewDocument(&overviewDoc);
+    arp::canvas::Document overviewDoc;
+    arp::canvas::MockData::fillSampleOverviewDocument(&overviewDoc);
     overviewDoc.syncQtContentFromScene();
-    arp::canvas::CanvasDocument monitorDoc;
-    arp::canvas::MockCanvasData::fillSampleMonitorDocument(&monitorDoc);
+    arp::canvas::Document monitorDoc;
+    arp::canvas::MockData::fillSampleMonitorDocument(&monitorDoc);
     monitorDoc.syncQtContentFromScene();
-    return insertSeedPicture(db, arp::canvas::MockCanvasData::kMainPictureId,
-                             arp::canvas::MockCanvasData::pictureFileName(),
+    return insertSeedPicture(db, arp::canvas::MockData::kMainPictureId,
+                             arp::canvas::MockData::pictureFileName(),
                              StudioUi::tr("合成主接线图"), mainDoc, now, error) &&
-           insertSeedPicture(db, arp::canvas::MockCanvasData::kOverviewPictureId,
-                             arp::canvas::MockCanvasData::overviewPictureFileName(),
+           insertSeedPicture(db, arp::canvas::MockData::kOverviewPictureId,
+                             arp::canvas::MockData::overviewPictureFileName(),
                              StudioUi::tr("全站运行监视总览"), overviewDoc, now, error) &&
-           insertSeedPicture(db, arp::canvas::MockCanvasData::kMonitorPictureId,
-                             arp::canvas::MockCanvasData::monitorPictureFileName(),
+           insertSeedPicture(db, arp::canvas::MockData::kMonitorPictureId,
+                             arp::canvas::MockData::monitorPictureFileName(),
                              StudioUi::tr("新能源与站控监视"), monitorDoc, now, error);
 }
 
@@ -577,8 +577,8 @@ bool seedSampleReports(arp::db::Database *db, QString *error) {
         regById.insert(item.ID, item);
     }
     if (modelCount == 0) {
-        arp::report::ReportTemplateStore tplStore(db);
-        arp::report::ReportDocument tpl = arp::report::ReportTemplateStore::builtInLayout(
+        arp::report::TemplateStore tplStore(db);
+        arp::report::Document tpl = arp::report::TemplateStore::builtInLayout(
             arp::report::kReportTypeDaily, StudioUi::tr("光伏电站运行日报模板"));
         qint64 tplId = 0;
         if (!tplStore.save(tpl, &tplId, error)) {
@@ -586,13 +586,13 @@ bool seedSampleReports(arp::db::Database *db, QString *error) {
         }
     }
     if (reportCount == 0 && regById.size() >= 50) {
-        arp::report::ReportRepository repo(db);
+        arp::report::Repository repo(db);
         const auto buildDaily = [&regById, &repo, error](const QString &name,
                                                          const QList<qint64> &regIds,
                                                          const QStringList &colTitles,
                                                          const QStringList &units) -> bool {
-            arp::report::ReportDocument doc = arp::report::ReportTemplateStore::createReport(
-                arp::report::ReportTemplateStore::builtInLayout(arp::report::kReportTypeDaily, name),
+            arp::report::Document doc = arp::report::TemplateStore::createReport(
+                arp::report::TemplateStore::builtInLayout(arp::report::kReportTypeDaily, name),
                 name, 1);
             const int cols = regIds.size() + 1;
             doc.resize(34, qMax(cols, 8));
@@ -613,7 +613,7 @@ bool seedSampleReports(arp::db::Database *db, QString *error) {
             }
             doc.cellAt(2, 1).bold = true;
             doc.cellAt(2, 1).hAlign = 2;
-            arp::report::ReportSignalMapper::fillTimeAxis(&doc, QRect(0, 5, 1, 24), 0, false);
+            arp::report::SignalMapper::fillTimeAxis(&doc, QRect(0, 5, 1, 24), 0, false);
             for (int i = 0; i < regIds.size(); ++i) {
                 const int col = i + 1;
                 doc.cellAt(3, col).text = colTitles.at(i);
@@ -625,11 +625,11 @@ bool seedSampleReports(arp::db::Database *db, QString *error) {
                     const arp::report::HTDAYSTORE reg = regById.value(regIds.at(i));
                     const int statCode = reg.SIGTYPE == 3 ? arp::report::kStatDayPowerHourEnergy
                                                           : arp::report::kStatDayAnalogHour;
-                    arp::report::ReportSignalMapper::applyStatBindings(
+                    arp::report::SignalMapper::applyStatBindings(
                         &doc, QRect(col, 5, 1, 24), QList<arp::report::HTDAYSTORE>() << reg,
                         statCode, 0, 2);
                 }
-                const QString colL = arp::report::ReportCell::colLetter(col);
+                const QString colL = arp::report::Cell::colLetter(col);
                 const QString range = colL + QStringLiteral("6:") + colL + QStringLiteral("29");
                 doc.cellAt(29, col).cellType = arp::report::kCellTypeFormula;
                 doc.cellAt(29, col).formula = QStringLiteral("=MAX(") + range + QLatin1Char(')');

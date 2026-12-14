@@ -18,16 +18,16 @@ endfunction()
 add_subdirectory(archive)
 
 set(ARP_DBMAINT_SOURCES
-    src/dbmaint_schema.cpp
-    src/dbmaint_style.cpp
-    src/dbmaint_sql.cpp
-    src/dbmaint_session.cpp
-    src/dbmaint_memory_session.cpp
-    src/dbmaint_library_session.cpp
-    src/dbmaint_service.cpp
-    src/dbmaint_model.cpp
-    src/dbmaint_worker.cpp
-    src/dbmaint_window.cpp
+    src/schema.cpp
+    src/style.cpp
+    src/sql_util.cpp
+    src/session.cpp
+    src/memory_session.cpp
+    src/library_session.cpp
+    src/service.cpp
+    src/model.cpp
+    src/worker.cpp
+    src/maint_window.cpp
     src/archive_runner.cpp
     src/backup_panel.cpp
     src/export_panel.cpp
@@ -92,7 +92,7 @@ if(TARGET arp_studio_core)
     add_library(arp_dbmaint_studio SHARED
         studio/include/arp/dbmaint/studio_export.h
         studio/include/arp/dbmaint/register_studio.h
-        studio/src/dbmaint_page.cpp
+        studio/src/maint_page.cpp
     )
     target_include_directories(arp_dbmaint_studio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include)
     target_link_libraries(arp_dbmaint_studio

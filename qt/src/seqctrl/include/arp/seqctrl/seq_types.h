@@ -259,7 +259,7 @@ struct StartTicketRequest {
 };
 
 // 单次 IEC 61850 保护定值区切换请求（既可由顺控票步触发，也可独立调用）。
-struct SettingGroupSwitchRequest {
+struct SettingGroupRequest {
     qint64 targetKind;      // rtdb::SetpointTargetArpSet 或 SetpointTargetControl
     qint64 targetSignalId;  // 指向 $SP$SGCB$ActSG 的 ARPSET.YSSIGNALID 或 RTCONTROL.CTRLSIGNALID
     quint32 targetGroup;    // 1..255
@@ -269,7 +269,7 @@ struct SettingGroupSwitchRequest {
     QString supervisorName;
     QString origin;
 
-    SettingGroupSwitchRequest()
+    SettingGroupRequest()
         : targetKind(rtdb::SetpointTargetArpSet),
           targetSignalId(0),
           targetGroup(1),

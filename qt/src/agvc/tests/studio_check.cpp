@@ -2,15 +2,15 @@
 //   1. 注册分区、页面工厂与全库校验钩子，检查导航树与页面打开；
 //   2. 通过 createDefaultAgvcObject + RecordPage（对象信息 / 控制参数 / 虚装置映射 / 可控机组）
 //      修改 AGVCADJUSTOBJ、CFGAGVCPARAM、CFGAGVCVIRTUAL、CFGAGVCUNIT 并保存；
-//   3. 核对单事务写入 SQLite + OnlineModifyLog 递增，AgvcStore::loadObjectById 读回与
+//   3. 核对单事务写入 SQLite + OnlineModifyLog 递增，Store::loadObjectById 读回与
 //      buildObjectPackageFromStore 逐字段及规范 CRC32 完全一致；
 //   4. 核对 validateAgvcConfig 拦截非法限值与 CALCID>0 虚点冲突；
 //   5. 核对加密 .arpctl 策略包导出、deleteAgvcObject 删除、applyObjectPackageToStore 导入往返；
-//   6. 核对运行中 AgvcRuntime 在 Studio 保存修改并发布 configStamp 后无重启无扰热重载。
+//   6. 核对运行中 Runtime 在 Studio 保存修改并发布 configStamp 后无重启无扰热重载。
 
-#include "arp/agvc/agvc_package.h"
-#include "arp/agvc/agvc_runtime.h"
-#include "arp/agvc/agvc_store.h"
+#include "arp/agvc/package.h"
+#include "arp/agvc/runtime.h"
+#include "arp/agvc/store.h"
 #include "arp/agvc/register_studio.h"
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
@@ -300,17 +300,17 @@ int main(int argc, char *argv[]) {
         scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\""));
     check(verAfter > verBefore, "RecordPage::save advances CFGMODIFYINDEXLOG for hot-reload");
 
-    // 3. AgvcStore（运行期服务加载器）与 buildObjectPackageFromStore 逐字段 + 规范 CRC32 完全一致
+    // 3. Store（运行期服务加载器）与 buildObjectPackageFromStore 逐字段 + 规范 CRC32 完全一致
     arp::agvc::ObjectPackage fromStore;
     arp::agvc::ObjectPackage fromDb;
     check(arp::agvc::buildObjectPackageFromStore(&store, 1, &fromStore, &err)
-              && arp::agvc::AgvcStore::loadObjectById(&db, 1, &fromDb, &err)
+              && arp::agvc::Store::loadObjectById(&db, 1, &fromDb, &err)
               && fromStore.crc32 == fromDb.crc32 && fromStore.sha256 == fromDb.sha256
               && std::fabs(fromDb.agc.deadbandMw - 0.45) < 1e-6
               && std::fabs(fromDb.agc.rampMwPerMin - 85.0) < 1e-6
               && std::fabs(fromDb.avc.targetVoltageKv - 35.4) < 1e-6
               && fromDb.units.size() == 1 && fromDb.units.at(0).name == QStringLiteral("1号储能PCS"),
-          "AgvcStore::loadObjectById matches Studio-edited config and canonical CRC32");
+          "Store::loadObjectById matches Studio-edited config and canonical CRC32");
 
     // 4. 校验器测试：合法配置 0 问题；篡改限值与 CALCID>0 虚点被精准拦截
     check(arp::agvc::validateAgvcConfig(&store).isEmpty(),
@@ -340,7 +340,7 @@ int main(int argc, char *argv[]) {
               "restore valid CFGAGVCPARAM and CFGAGVCVIRTUAL values");
     }
 
-    // 5. 运行中 AgvcRuntime 热重载联动：Studio 修改 AGCRAMPMWPERMIN 并保存 -> configStamp 触发无重启热重载
+    // 5. 运行中 Runtime 热重载联动：Studio 修改 AGCRAMPMWPERMIN 并保存 -> configStamp 触发无重启热重载
     {
         arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
         arp::rtdb::Capacity cap;
@@ -350,14 +350,14 @@ int main(int argc, char *argv[]) {
         cap.virtualDownQueue = 32;
         check(rtdb.open(cap) == arp::rtdb::kOk, "open in-proc RtdbMng for studio hot-reload check");
 
-        arp::agvc::AgvcRuntime runtime;
-        arp::agvc::AgvcRuntimeConfig rcfg;
+        arp::agvc::Runtime runtime;
+        arp::agvc::RuntimeConfig rcfg;
         rcfg.externalRtdb = &rtdb;
         rcfg.externalDb = &db;
         rcfg.requireFrontBeat = false;
         check(runtime.start(rcfg, &err) && runtime.findEngine(1) != nullptr
                   && std::fabs(runtime.findEngine(1)->package().agc.rampMwPerMin - 85.0) < 1e-6,
-              "AgvcRuntime boots directly from Studio-authored relational config");
+              "Runtime boots directly from Studio-authored relational config");
 
         // Studio 侧在线将斜坡速率改为 42 MW/min 并保存，随后推送 configStamp
         const int pRow =
@@ -373,7 +373,7 @@ int main(int argc, char *argv[]) {
         runtime.tick(1700000100000LL, 1000LL);
         check(runtime.stats().configReloads == 1 && runtime.findEngine(1) != nullptr
                   && std::fabs(runtime.findEngine(1)->package().agc.rampMwPerMin - 42.0) < 1e-6,
-              "running AgvcRuntime hot-reloads Studio edit without restart");
+              "running Runtime hot-reloads Studio edit without restart");
         runtime.stop();
         rtdb.close();
     }
@@ -384,7 +384,7 @@ int main(int argc, char *argv[]) {
         check(arp::agvc::buildObjectPackageFromStore(&store, 1, &exported, &err),
               "build package before export");
         const QString pkgFile = QDir(tempDir.path()).filePath(QStringLiteral("studio_obj1.arpctl"));
-        check(arp::agvc::AgvcPackageCodec::savePackageFile(pkgFile, exported, &err),
+        check(arp::agvc::PackageCodec::savePackageFile(pkgFile, exported, &err),
               "save encrypted .arpctl from Studio config");
         check(arp::agvc::deleteAgvcObject(&store, 1, &err)
                   && scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"AGVCADJUSTOBJ\"")) == 0
@@ -393,12 +393,12 @@ int main(int argc, char *argv[]) {
               "deleteAgvcObject removes object and all relational children atomically");
 
         arp::agvc::ObjectPackage reimported;
-        check(arp::agvc::AgvcPackageCodec::loadPackageFile(pkgFile, &reimported, &err)
+        check(arp::agvc::PackageCodec::loadPackageFile(pkgFile, &reimported, &err)
                   && arp::agvc::applyObjectPackageToStore(&store, reimported, &err),
               "re-import .arpctl into StudioStore");
 
         arp::agvc::ObjectPackage reloaded;
-        check(arp::agvc::AgvcStore::loadObjectById(&db, 1, &reloaded, &err)
+        check(arp::agvc::Store::loadObjectById(&db, 1, &reloaded, &err)
                   && reloaded.crc32 == exported.crc32 && reloaded.units.size() == 1,
               "re-imported relational config matches exported package CRC32");
     }

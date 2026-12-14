@@ -17,8 +17,8 @@ class RegistrationList;
 
 namespace canvas {
 
-class CanvasSceneData;
-struct CanvasElement;
+class SceneData;
+struct Element;
 
 /* 一幅运行画面上一个历史曲线或统计图元件的取数结果。 */
 struct ChartHistoryResult {
@@ -40,14 +40,14 @@ struct ChartHistoryResult {
  *
  * 不可用品质区间或没有数据的桶写入 NaN，画图时断开不连线或跳过该柱。
  */
-ARP_CANVAS_EXPORT bool sceneHasHistoryCharts(const CanvasSceneData &scene);
+ARP_CANVAS_EXPORT bool sceneHasHistoryCharts(const SceneData &scene);
 
-ARP_CANVAS_EXPORT bool loadChartHistoryElement(const CanvasSceneData &scene, const CanvasElement &element,
+ARP_CANVAS_EXPORT bool loadChartHistoryElement(const SceneData &scene, const Element &element,
                              hisstore::HistoryBackend *backend,
                              const hisstore::RegistrationList &registrations, const QDateTime &now,
                              QList<ChartSeries> *out, QString *error);
 
-ARP_CANVAS_EXPORT QList<ChartHistoryResult> loadChartHistoryScene(const CanvasSceneData &scene,
+ARP_CANVAS_EXPORT QList<ChartHistoryResult> loadChartHistoryScene(const SceneData &scene,
                                                 hisstore::HistoryBackend *backend,
                                                 const hisstore::RegistrationList &registrations,
                                                 const QDateTime &now, QString *error);

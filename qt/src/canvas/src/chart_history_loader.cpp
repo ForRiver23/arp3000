@@ -1,6 +1,6 @@
 #include "arp/canvas/chart_history_loader.h"
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 #include "arp/canvas/chart_style.h"
 
 #include "arp/hisstore/bucket_aggregate.h"
@@ -26,7 +26,7 @@ double missingValue()
     return std::numeric_limits<double>::quiet_NaN();
 }
 
-bool isHistoryChartElement(const CanvasElement &element)
+bool isHistoryChartElement(const Element &element)
 {
     if (chartKindOf(element) == ChartElementKind::None) {
         return false;
@@ -34,7 +34,7 @@ bool isHistoryChartElement(const CanvasElement &element)
     return chartStyleOf(element).curveType != 0;
 }
 
-qint64 resolveCurveSignalId(const CanvasSceneData &scene, const CanvasElement &element,
+qint64 resolveCurveSignalId(const SceneData &scene, const Element &element,
                             const ChartStyle &style, int curveIndex)
 {
     if (curveIndex < 0 || curveIndex >= style.curves.size()) {
@@ -54,8 +54,8 @@ qint64 resolveCurveSignalId(const CanvasSceneData &scene, const CanvasElement &e
     return element.chart.analogSignalId;
 }
 
-const acquire::HTDAYSTORE *resolveRegistration(const CanvasSceneData &scene,
-                                               const CanvasElement &element,
+const acquire::HTDAYSTORE *resolveRegistration(const SceneData &scene,
+                                               const Element &element,
                                                const ChartStyle &style, int curveIndex,
                                                const hisstore::RegistrationList &registrations)
 {
@@ -245,9 +245,9 @@ bool loadCurveSeries(hisstore::HistoryQuery *query, const acquire::HTDAYSTORE &r
 
 }  // namespace
 
-bool sceneHasHistoryCharts(const CanvasSceneData &scene)
+bool sceneHasHistoryCharts(const SceneData &scene)
 {
-    const QList<CanvasElement> &elements = scene.elements();
+    const QList<Element> &elements = scene.elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (isHistoryChartElement(elements.at(i))) {
             return true;
@@ -256,7 +256,7 @@ bool sceneHasHistoryCharts(const CanvasSceneData &scene)
     return false;
 }
 
-bool loadChartHistoryElement(const CanvasSceneData &scene, const CanvasElement &element,
+bool loadChartHistoryElement(const SceneData &scene, const Element &element,
                              hisstore::HistoryBackend *backend,
                              const hisstore::RegistrationList &registrations, const QDateTime &now,
                              QList<ChartSeries> *out, QString *error)
@@ -286,7 +286,7 @@ bool loadChartHistoryElement(const CanvasSceneData &scene, const CanvasElement &
     return true;
 }
 
-QList<ChartHistoryResult> loadChartHistoryScene(const CanvasSceneData &scene,
+QList<ChartHistoryResult> loadChartHistoryScene(const SceneData &scene,
                                                 hisstore::HistoryBackend *backend,
                                                 const hisstore::RegistrationList &registrations,
                                                 const QDateTime &now, QString *error)
@@ -295,9 +295,9 @@ QList<ChartHistoryResult> loadChartHistoryScene(const CanvasSceneData &scene,
     if (backend == nullptr) {
         return results;
     }
-    const QList<CanvasElement> &elements = scene.elements();
+    const QList<Element> &elements = scene.elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
+        const Element &element = elements.at(i);
         if (!isHistoryChartElement(element)) {
             continue;
         }

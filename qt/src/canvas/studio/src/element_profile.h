@@ -1,7 +1,7 @@
 #ifndef ARP_CANVAS_ELEMENT_PROFILE_H
 #define ARP_CANVAS_ELEMENT_PROFILE_H
 
-#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_data.h"
 
 #include <QList>
 #include <QString>
@@ -67,7 +67,7 @@ struct ElementProfile {
     QString passiveNote;
 };
 
-ElementProfile elementProfile(const CanvasElement &element);
+ElementProfile elementProfile(const Element &element);
 QString propertyTabTitle(PropertyTab tab);
 /* 自检、对象名用的页签键：basic、symbol、color、background、display、chart、table。 */
 QString propertyTabKey(PropertyTab tab);

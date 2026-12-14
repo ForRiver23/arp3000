@@ -11,7 +11,7 @@
 #include "arp/front/config_port_source.h"
 #include "arp/front/front_log.h"
 #include "arp/front/front_runtime.h"
-#include "arp/front/ini_port_config_source.h"
+#include "arp/front/ini_port_source.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QStringList>
@@ -114,7 +114,7 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char *argv[])
     }
     const QString configIni = cli.has("config") ? QString::fromStdString(cli.value("config"))
                                                 : QStringLiteral("conf/front.ini");
-    arp::front::IniPortConfigSource iniSource(configIni);
+    arp::front::IniPortSource iniSource(configIni);
     arp::front::ConfigPortSource dbSource(dbIni, nodeAliaId);
     arp::front::BundlePortSource bundleSource(bundlePath);
     const bool fromDb = !dbIni.isEmpty();

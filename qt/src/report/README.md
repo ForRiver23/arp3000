@@ -16,8 +16,8 @@
 
 | 目标 | 类别 | 说明 |
 |------|------|------|
-| `arp_report` | 库 | 文档、公式、存取、模板、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_query`（只读查询层）、`arp_calc`（公式） |
-| `arp_report_studio` | 库 | 组态工具的「报表组态」分区：导航树、新建报表对话框、编辑页 `ReportDesignPage`。链 `arp_report`、`arp_studio_core`；只有 `arp_studio` 链，`arp_client` 不链 |
+| `arp_report` | 库 | 文档、公式、存取、模板、运行、导出、报表页 `Page`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_query`（只读查询层）、`arp_calc`（公式） |
+| `arp_report_studio` | 库 | 组态工具的「报表组态」分区：导航树、新建报表对话框、编辑页 `DesignPage`。链 `arp_report`、`arp_studio_core`；只有 `arp_studio` 链，`arp_client` 不链 |
 | `arp_report_demo` | 演示 | `arp_report_demo [--design] [--db-config <ini>]`，独立窗口打开报表页（缺省运行态，`--design` 编辑态） |
 | `arp_report_formula_check` | 自检 | ctest `report_formula` |
 | `arp_report_store_check` | 自检 | ctest `report_store` |
@@ -55,7 +55,7 @@
 
 ## 运行
 
-`ReportRunEngine::run(date)` 运行 `date` 所在的周期，按本地时间：日报是那一天，月报是那一月，年报是那一年。
+`RunEngine::run(date)` 运行 `date` 所在的周期，按本地时间：日报是那一天，月报是那一月，年报是那一年。
 
 - **时段**：时间单元格的 `OFFSETTIME` 是相对周期起点的偏移，单位日报为小时、月报为天、年报为月。偏移可以超出周期：日报的 24 是次日 0 时（常用于表底）。月报里超出本月天数的日子（2 月 29～31 日）不显示，对应的数据也为空。时间单元格显示 `08:00`、`5日`、`3月`。
 - **对齐**：时间轴纵向时，信号单元格取同一行的时间单元格；横向时取同一列的（先找左边或上边最近的）。时段偏移 = 时间单元格的 `OFFSETTIME` + 信号单元格自己的 `CELLINFOU.OFFSETTIME`（附加偏移，如 -24 表示前一天同一时刻）。没有对齐的时间单元格时，时段是整个周期（用于汇总行），自己的 `OFFSETTIME` 不用。
@@ -76,15 +76,15 @@
 
 ## REPORTINFOU 几列的意思
 
-同原报表工具（`ReportDocument::syncLayoutColumns`，存库前填，行列从 0 起）：`ROWQUERY`/`COLQUERY` 是查询时段格，不写时都是 0；`ROWDATA`/`COLDATA` 是数据区左上格（信号格里最上一行、最左一列，没有信号格时沿用原值，新建时 B6）；`ROWCAPTION`/`COLCAPTION` 不解释、原样保留（新建时 A3）。网格行列数和时间轴方向存在工作簿里，时间轴方向在时间单元格排成一列或一行时按它们的排法。原工具建的报表没有工作簿，按 `ROWQUERY`/`COLQUERY` 定查询时段格。
+同原报表工具（`Document::syncLayoutColumns`，存库前填，行列从 0 起）：`ROWQUERY`/`COLQUERY` 是查询时段格，不写时都是 0；`ROWDATA`/`COLDATA` 是数据区左上格（信号格里最上一行、最左一列，没有信号格时沿用原值，新建时 B6）；`ROWCAPTION`/`COLCAPTION` 不解释、原样保留（新建时 A3）。网格行列数和时间轴方向存在工作簿里，时间轴方向在时间单元格排成一列或一行时按它们的排法。原工具建的报表没有工作簿，按 `ROWQUERY`/`COLQUERY` 定查询时段格。
 
 ## 行列和剪贴板
 
-`ReportDocument::insertRows`/`removeRows`/`insertColumns`/`removeColumns`：后面的格子、合并格、列宽行高、查询时段格跟着挪，公式里的单格和区域引用跟着改（插在区域中间撑大，删掉一部分缩小，整个删掉写 `#REF!`，引号里的字不动）。`copyArea`/`pasteArea`：整块复制粘贴，贴出来的是新行（库里的编号去掉），公式里不带 `$` 的引用挪同样的行列数。编辑页的网格右键和 Ctrl+X/C/V 用它们。
+`Document::insertRows`/`removeRows`/`insertColumns`/`removeColumns`：后面的格子、合并格、列宽行高、查询时段格跟着挪，公式里的单格和区域引用跟着改（插在区域中间撑大，删掉一部分缩小，整个删掉写 `#REF!`，引号里的字不动）。`copyArea`/`pasteArea`：整块复制粘贴，贴出来的是新行（库里的编号去掉），公式里不带 `$` 的引用挪同样的行列数。编辑页的网格右键和 Ctrl+X/C/V 用它们。
 
 ## 模板
 
-`ReportTemplateStore`：新建报表用的模板，同原报表工具 `bin/model` 下的日报、月报、年报模板。界面见 `docs/ui/rpt-window.md` 第 3 节。
+`TemplateStore`：新建报表用的模板，同原报表工具 `bin/model` 下的日报、月报、年报模板。界面见 `docs/ui/rpt-window.md` 第 3 节。
 
 - 内置模板（`builtInLayout`）：日报、月报、年报、日报(时刻)（类型 20，96 行 15 分钟一格，存成日报 17）各一套，A～J 十列：第 1 行合并写标题（报表名），第 2 行合并是查询时段格（`ISQUERYSHOW` 打开），第 3～5 行表头（「时间」占三行，三个间隔各三列，Ia、P、Q），第 6 行起 A 列是一个周期的时间单元格，下面留 4 行写统计。
 - 库里的模板：`REPORTMODEL` 一行一个，版面存 `REPORTFILEINFOU`，`ID` 取 `-REPORTID`（报表编号都是正数，不会撞），`FILENAME` 空着（原报表工具按 `FILENAME` 取、改、删报表文件，写了模板名会被同名报表改掉、删掉），内容同报表的 JSON 工作簿，另带时间单元格（`"times"`）；不写 `CELLINFOU`、`RPTTIMECELLU`。存模板时 `REPORTMODEL` 与版面在支持事务的驱动下一起提交。编号新建时取 `REPORTMODEL` 的最大值加一。
@@ -94,7 +94,7 @@
 
 ## 报表页
 
-`ReportPage`：报表窗口，版面与交互见 `docs/ui/rpt-window.md`。运行态和编辑态分开（第 2 节），建页时给角色，之后不变，同原报表工具分 `run-view`、`run-edit` 两种启动。
+`Page`：报表窗口，版面与交互见 `docs/ui/rpt-window.md`。运行态和编辑态分开（第 2 节），建页时给角色，之后不变，同原报表工具分 `run-view`、`run-edit` 两种启动。
 
 - 运行态 `Role::Viewer`（`arp_client` 的报表窗口）：左边报表清单（厂站 → 日报、月报、年报 → 报表，`groupReportsBySite`；可搜索，只在旧表里的标「旧版」；点开报表就运行一次，同原工具的运行程序）和所选报表的存档（`WEBREPORT`）；中间标题、只读的结果网格和一行运行情况。前后翻一个周期、选日期、「时段…」（起始时分、时间区段）、「运行」（F5，换日期不自动运行）；打印（Ctrl+P）、导出、存档。网格是整张的（行号列号都在，同现场报表工具；只有打印、导出不带）。点存档把存档的 HTML 用 `QTextDocument` 解析，按格摆回同样的网格只读显示（没有表格的旧存档原样显示 HTML）。没有设计的按钮，格改不了。
 - 「运行」和 F5：先从库里重读报表定义（编辑态存的修改这一次就生效），再走 `startRun`：文档副本交给 hisstore 的 `QueryWorker`，在查询线程里按这条连接的配置另开连接运行引擎，跑完换上结果、写查询起点和时间区段（`saveQueryParams`）；窗口不卡。期间再运行以新的为准，换报表时作废。`runReport` 仍就地运行（宿主、自检、自动打印用）。
@@ -102,7 +102,7 @@
 - 格式与统计条（`cellBar()`，对象名 `ReportCellBar`）：当前格、类型、信号名、统计（统计码或旧版取值）、小数位（`XIAOSHUWEI`）、偏移（时间单元格是时段偏移，信号单元格是附加偏移）、合格限值、粗、左、中、右，不适用的项收起；试算值和缺数原因在状态条和悬停提示。多选时只留统计和小数位，一次改到选中的每个适用的格。选信号窗（`SignalPickerDialog`）和数据面板拖出的信号缺省都是 2 位小数。
 - 用了大字号的行（模板的标题）按字加高，存档网格也一样。
 
-宿主接口：`new ReportPage(role)` 后 `setDatabase`。`newReport`、`openReport`、`openTemplate`、`saveReport`、`saveReportAs`、`saveAsTemplate`、`runReport`、`trialRun`、`archiveRun`、`openArchive`、`mapSignals`、`fillTimeAxis`、`toggleQueryRangeCell`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged`、`undoStack` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致（`pageTitle` 不带修改记号，由外框加）。
+宿主接口：`new Page(role)` 后 `setDatabase`。`newReport`、`openReport`、`openTemplate`、`saveReport`、`saveReportAs`、`saveAsTemplate`、`runReport`、`trialRun`、`archiveRun`、`openArchive`、`mapSignals`、`fillTimeAxis`、`toggleQueryRangeCell`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged`、`undoStack` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致（`pageTitle` 不带修改记号，由外框加）。
 
 ## 报表组态（组态工具）
 
@@ -110,21 +110,21 @@
 
 - 导航：「模板」下是内置模板和库里的模板，下面厂站 → 日报、月报、年报 → 报表。右键：新建报表…（厂站、类型、模板、名称，名称缺省厂站名加类型；按模板生成后马上存进库再打开，同原工具）、新建模板…、另存为模板…、删除报表、删除模板、刷新。删除先确认、先关开着的页。
 - 页键：报表 `report:<REPORTID>`，库里的模板 `report:model:<编号>`，内置模板 `report:builtin:<REPORTTYPE>`。内置模板改了保存就存成库里的模板，页键跟着变。没有接库时只有内置模板能打开来看。
-- 编辑页 `ReportDesignPage`：编辑态的 `ReportPage` 挂成 `ConfigPage`，保存、撤销、重做用外框的，格式与统计条在页里（组态工具没有右侧属性栏），登录的不是维护角色时只读；存了以后通知导航刷新。
+- 编辑页 `DesignPage`：编辑态的 `Page` 挂成 `ConfigPage`，保存、撤销、重做用外框的，格式与统计条在页里（组态工具没有右侧属性栏），登录的不是维护角色时只读；存了以后通知导航刷新。
 
 ## 导出与存档
 
-`ReportExporter`：运行模式导出运行结果（缺数为 `*`），编辑模式导出设计内容（公式原文、信号名·取值类型、时段）。
+`Exporter`：运行模式导出运行结果（缺数为 `*`），编辑模式导出设计内容（公式原文、信号名·取值类型、时段）。
 
 - CSV：UTF-8 带 BOM（中文 Windows 的 Excel 靠它认出 UTF-8），行尾 CRLF，含逗号、引号、换行的字段按 RFC 4180 加引号。
-- HTML：整页，标题是「报表名 周期」，文字全部转义。标题和表格居中，细线（`border-collapse`），只排用到的范围（`ReportDocument::usedRange`，后面空着的行列不画），中间的空格写一个空格占住宽高；没设对齐的格同屏幕上的运行结果（时段和文字结果居中，数值靠右）；存档、PDF、打印用同一份。
+- HTML：整页，标题是「报表名 周期」，文字全部转义。标题和表格居中，细线（`border-collapse`），只排用到的范围（`Document::usedRange`，后面空着的行列不画），中间的空格写一个空格占住宽高；没设对齐的格同屏幕上的运行结果（时段和文字结果居中，数值靠右）；存档、PDF、打印用同一份。
 - PDF：同一份 HTML 经 `QTextDocument` 画到 `QPdfWriter`（Qt Gui），A4 纵向。
 - 打印：见下一节。
-- 存档：`ReportArchive` 把运行结果写进 `WEBREPORT`，可按报表列出、按编号读回。
+- 存档：`Archive` 把运行结果写进 `WEBREPORT`，可按报表列出、按编号读回。
 
 ## 打印
 
-`ReportPrinter`（Qt PrintSupport）：内容与导出 HTML 相同，按打印机的可打印区域分页（字号按打印机分辨率换算）。
+`Printer`（Qt PrintSupport）：内容与导出 HTML 相同，按打印机的可打印区域分页（字号按打印机分辨率换算）。
 
 - 运行态的「打印」菜单：打印预览、打印（选打印机）、页面设置；份数与自动打印在编辑态的「报表设置…」里改。
 - 份数取 `REPORTINFOU.PRINTCOPIES`（空或小于 1 按 1 份）。打印机自己支持多份时交给打印机；不支持时（如输出到 PDF）逐份重复。Qt 5.15 的 `QTextDocument::print` 在 PDF 上不重复份数，所以分页与重复由本模块自己画（`src/paged_render.cpp`，导出 PDF 也用它）。
@@ -132,27 +132,27 @@
 
 ### 定时自动打印
 
-`ReportAutoPrinter` 按 `REPORTINFOU.ISAUTOPRINT`（1 为打开）和 `PRINTTIME` 定时打印：
+`AutoPrinter` 按 `REPORTINFOU.ISAUTOPRINT`（1 为打开）和 `PRINTTIME` 定时打印：
 
 - **时刻**：`PRINTTIME` 是 `FLOAT`，按 OLE 日期解读（自 1899-12-30 起的天数，小数部分是一天里的时刻），只用小数部分；在界面上改时刻时保留整数部分。这是按列的类型和原系统的习惯推断的，待现场确认。
 - **打哪一期**：上一个完整周期。日报每天到时刻打前一天，月报每月 1 日到时刻打上个月，年报 1 月 1 日到时刻打上一年。程序晚于时刻启动时补打这一期（只补最近一期）。
 - **做法**：运行上一期（「现在」取检查时刻），按本机页面设置和份数打印，打完再把运行结果存进报表存档（`WEBREPORT`）。
 - **不重打**：同一进程里打过的不再打；重启后看报表存档，本期已有打印时刻之后的存档就算打过。打印失败不算打过，下次检查（缺省每分钟）再试。
 - **清单读不出来**：`reportFailed` 发一次，编号为 0（不属于某一张报表）；连续失败不重复发，读成功后复位，恢复后再失败再发。
-- **数据有错不打**：运行报表时登记表读不出、历史读失败（`ReportRunEngine::run` 返回错误），这一期不打、不存档，下次检查再试；界面只给「自动打印失败：计算出错」，底层原文写进日志。
+- **数据有错不打**：运行报表时登记表读不出、历史读失败（`RunEngine::run` 返回错误），这一期不打、不存档，下次检查再试；界面只给「自动打印失败：计算出错」，底层原文写进日志。
 
 **由哪个进程触发：`arp_client`。** 理由：
 
 1. 打印机接在值班工作站上，打印要走工作站的桌面会话和打印队列（Windows 的后台打印、用户的打印机设置）；`arp_client` 在这些机器上常驻（底部任务栏就是它的主窗口）。
 2. 后台进程（`arp_scada`、`arp_hisstore`、`arp_front`、`arp_launcher`）可能跑在没有打印机、没有桌面会话的服务器上，常以服务方式运行，没法弹打印机或访问用户的打印队列；它们也不应链接界面和打印模块。
-3. 多台工作站同时开着 `arp_client` 时，只让一台承担自动打印，避免重复打印：本机设置 `report/autoPrint`（`ReportAutoPrinter::isEnabledOnThisMachine`），缺省关闭，在接打印机的那台值班机上打开。两台都打开时可能在同一分钟各打一份。
+3. 多台工作站同时开着 `arp_client` 时，只让一台承担自动打印，避免重复打印：本机设置 `report/autoPrint`（`AutoPrinter::isEnabledOnThisMachine`），缺省关闭，在接打印机的那台值班机上打开。两台都打开时可能在同一分钟各打一份。
 
 `arp_client` 接入（归界面分道，本模块只提供类）：
 
 ```cpp
-if (arp::report::ReportAutoPrinter::isEnabledOnThisMachine()) {
-    m_autoPrinter = new arp::report::ReportAutoPrinter(database, this);  // 配置库连接，客户端持有
-    connect(m_autoPrinter, &ReportAutoPrinter::reportFailed, ...);         // 写进告警或状态栏
+if (arp::report::AutoPrinter::isEnabledOnThisMachine()) {
+    m_autoPrinter = new arp::report::AutoPrinter(database, this);  // 配置库连接，客户端持有
+    connect(m_autoPrinter, &AutoPrinter::reportFailed, ...);         // 写进告警或状态栏
     m_autoPrinter->start();                                               // 每分钟检查一次
 }
 ```

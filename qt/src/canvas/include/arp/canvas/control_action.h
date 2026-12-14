@@ -9,7 +9,7 @@
 namespace arp {
 namespace canvas {
 
-struct CanvasElement;
+struct Element;
 
 /*
  * 控件（画面上的按钮）的动态数据连接，照 NS3000「动态数据连接」窗（用户 2026-11-17 截图）：
@@ -34,8 +34,8 @@ ARP_CANVAS_EXPORT QString systemFunctionTitle(SystemFunction function);
 ARP_CANVAS_EXPORT QString controlLinkTitle(ControlLink link);
 
 /* 图元的连接类型和系统量；不是控件（按钮）时是不连接。没设类型、但设了跳转画面的是画面跳转。 */
-ARP_CANVAS_EXPORT ControlLink controlLinkOf(const CanvasElement &element);
-ARP_CANVAS_EXPORT SystemFunction systemFunctionOf(const CanvasElement &element);
+ARP_CANVAS_EXPORT ControlLink controlLinkOf(const Element &element);
+ARP_CANVAS_EXPORT SystemFunction systemFunctionOf(const Element &element);
 /* 只显示、点了没有动作的系统量（系统时间、遥控性质）。 */
 ARP_CANVAS_EXPORT bool systemFunctionShowsText(SystemFunction function);
 

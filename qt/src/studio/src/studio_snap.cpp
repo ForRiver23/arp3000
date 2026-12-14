@@ -1,6 +1,6 @@
 #include "studio_snap.h"
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/picture_page.h"
 #include "arp/studio/config_page.h"
 #include "arp/symbols/symbol_kind.h"
@@ -89,7 +89,7 @@ void visitSampleDialogs(StudioWindow *window,
     window->documentTabs()->setCurrentWidget(page);
     settle();
     QString breaker;
-    const QList<arp::canvas::CanvasElement> &elements = page->document()->sceneData().elements();
+    const QList<arp::canvas::Element> &elements = page->document()->sceneData().elements();
     for (int i = 0; i < elements.size() && breaker.isEmpty(); ++i) {
         if (elements.at(i).graId == arp::symbols::SymbolKindBreaker) {
             breaker = elements.at(i).id;

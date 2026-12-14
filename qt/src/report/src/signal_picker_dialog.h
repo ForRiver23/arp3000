@@ -2,8 +2,8 @@
 #define ARP_REPORT_SIGNAL_PICKER_DIALOG_H
 
 #include "arp/report/export.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_schema.h"
+#include "arp/report/constants.h"
+#include "arp/report/schema.h"
 
 #include <QDialog>
 #include <QList>

@@ -20,13 +20,13 @@
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/store_units.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_document.h"
-#include "arp/report/report_grid_model.h"
-#include "arp/report/report_source_panel.h"
-#include "arp/report/report_page.h"
-#include "arp/report/report_repository.h"
-#include "arp/report/report_template.h"
+#include "arp/report/constants.h"
+#include "arp/report/document.h"
+#include "arp/report/grid_model.h"
+#include "arp/report/source_panel.h"
+#include "arp/report/page.h"
+#include "arp/report/repository.h"
+#include "arp/report/template_store.h"
 #include "arp/ui/palette.h"
 #include "signal_picker_dialog.h"
 
@@ -72,8 +72,8 @@
 namespace {
 
 using arp::report::HTDAYSTORE;
-using arp::report::ReportGridModel;
-using arp::report::ReportPage;
+using arp::report::GridModel;
+using arp::report::Page;
 
 const char kProgram[] = "arp_report_page_check";
 
@@ -145,20 +145,20 @@ bool buildDatabase(const QString &driver, const QString &schema, const QString &
     return true;
 }
 
-QString shown(ReportPage *page, int row, int col)
+QString shown(Page *page, int row, int col)
 {
     return page->gridModel()->index(row, col).data(Qt::DisplayRole).toString();
 }
 
 /* 编辑态的数据流：新建、信号关联、时间关联、公式、保存、打开、另存为、长公式与合并格、拒绝保存。 */
-void runDesignChecks(ReportPage *page, arp::db::Database *db)
+void runDesignChecks(Page *page, arp::db::Database *db)
 {
     using namespace arp::report;
     QString error;
     QSignalSpy modified(page, SIGNAL(modifiedChanged(bool)));
 
-    page->newReport(ReportDocument::startingLayout(kReportTypeDaily, QStringLiteral("新建日报")));
-    const ReportDocument *doc = page->document();
+    page->newReport(Document::startingLayout(kReportTypeDaily, QStringLiteral("新建日报")));
+    const Document *doc = page->document();
     expect(doc->rowCount() == 26 && doc->cellAt(1, 0).cellType == kCellTypeTimeLabel
                && doc->cellAt(24, 0).offsetTime == 23 && doc->timeAxisOrientation() == kTimeAxisVertical,
            QStringLiteral("新建日报的起始版面：纵向时间轴，A2～A25 是 0～23 时"));
@@ -182,7 +182,7 @@ void runDesignChecks(ReportPage *page, arp::db::Database *db)
                && doc->cellAt(5, 1).bayName == QStringLiteral("测试间隔")
                && doc->cellAt(5, 2).linkId == 2,
            QStringLiteral("关联的是登记里的真信号（旧实现填的是编出来的 1000+i）"));
-    ReportGridModel *model = page->gridModel();
+    GridModel *model = page->gridModel();
     expect(model->setData(model->index(25, 2), QStringLiteral("=SUM(C2:C25)")), QStringLiteral("格里写公式"));
     expect(model->setData(model->index(0, 1), QStringLiteral("遥测")), QStringLiteral("格里写表头"));
     expect(page->fillTimeAxis(QRect(4, 1, 1, 3)) == 3 && doc->cellAt(3, 4).offsetTime == 2,
@@ -191,12 +191,12 @@ void runDesignChecks(ReportPage *page, arp::db::Database *db)
     expect(page->saveReport(&error), QStringLiteral("保存新报表：") + error);
     const qint64 reportId = doc->meta().REPORTID;
     QList<ReportSummary> listed;
-    expect(reportId == 1 && !page->isModified() && ReportRepository(db).listReports(&listed, &error)
+    expect(reportId == 1 && !page->isModified() && Repository(db).listReports(&listed, &error)
                && listed.size() == 1,
            QStringLiteral("保存后有编号、库里有这张、不再是未保存"));
     expect(!modified.isEmpty() && !modified.last().at(0).toBool(), QStringLiteral("modifiedChanged 发出了保存后的状态"));
 
-    page->newReport(ReportDocument::startingLayout(kReportTypeMonthly, QStringLiteral("新建月报")));
+    page->newReport(Document::startingLayout(kReportTypeMonthly, QStringLiteral("新建月报")));
     expect(page->document()->reportType() == kReportTypeMonthly, QStringLiteral("换成新月报"));
     expect(page->openReport(reportId, &error), QStringLiteral("打开报表：") + error);
     doc = page->document();
@@ -204,7 +204,7 @@ void runDesignChecks(ReportPage *page, arp::db::Database *db)
                && doc->cellAt(25, 2).formula == QStringLiteral("=SUM(C2:C25)")
                && doc->cellAt(0, 1).text == QStringLiteral("遥测")
                && doc->cellAt(3, 4).cellType == kCellTypeTimeLabel && !page->isModified()
-               && model->mode() == ReportGridModel::EditMode,
+               && model->mode() == GridModel::EditMode,
            QStringLiteral("打开后设计内容齐全，网格还是设计内容"));
 
     expect(page->saveReportAs(QStringLiteral("复制日报"), &error), QStringLiteral("另存为：") + error);
@@ -230,14 +230,14 @@ void runDesignChecks(ReportPage *page, arp::db::Database *db)
     page->document()->meta().REPORTNAME = QStringLiteral("   ");
     expect(!page->saveReport(&error) && page->isModified(),
            QStringLiteral("空报表名拒绝保存，仍是未保存"));
-    expect(ReportRepository(db).deleteReport(2, &error), QStringLiteral("删除第二张：") + error);
+    expect(Repository(db).deleteReport(2, &error), QStringLiteral("删除第二张：") + error);
     QList<arp::DbRow> rows;
     expect(db->queryRows(QStringLiteral("SELECT COUNT(*) FROM CELLINFOU WHERE REPORTID = 2"), QList<arp::DbParam>(),
                          &rows, &error)
                && rows.size() == 1 && rows.at(0).at(0).text() == QStringLiteral("0"),
            QStringLiteral("删除后库里没有第二张的单元格"));
 
-    ReportPage offline(ReportPage::Role::Designer);
+    Page offline(Page::Role::Designer);
     expect(!offline.saveReport(&error), QStringLiteral("没有配置库时保存报错不崩"));
 }
 
@@ -246,14 +246,14 @@ void runViewChecks(arp::db::Database *db)
 {
     using namespace arp::report;
     QString error;
-    ReportPage page(ReportPage::Role::Viewer);
+    Page page(Page::Role::Viewer);
     page.setDatabase(db);
     expect(page.reportList().size() == 1 && page.reportList().first().REPORTID == 1,
            QStringLiteral("运行态的清单里有编辑态存的那张"));
     expect(page.openReport(1, &error) && page.runReport(QDate(2026, 1, 10), &error),
            QStringLiteral("运行：") + error);
-    ReportGridModel *model = page.gridModel();
-    expect(model->mode() == ReportGridModel::RunMode, QStringLiteral("运行态的网格是运行结果"));
+    GridModel *model = page.gridModel();
+    expect(model->mode() == GridModel::RunMode, QStringLiteral("运行态的网格是运行结果"));
     expect(shown(&page, 1, 0) == QStringLiteral("00:00")
                && shown(&page, 1, 1) == QStringLiteral("100.00")
                && shown(&page, 24, 1) == QStringLiteral("123.00"),
@@ -267,11 +267,11 @@ void runViewChecks(arp::db::Database *db)
     expect(page.archiveRun(&archiveId, &error) && archiveId == 1
                && page.exportTitle() == QStringLiteral("新建日报 2026-01-10"),
            QStringLiteral("运行结果存进 WEBREPORT，导出标题带周期：") + error);
-    ReportPage fresh(ReportPage::Role::Viewer);
+    Page fresh(Page::Role::Viewer);
     expect(!fresh.archiveRun(&archiveId, &error), QStringLiteral("没运行过不能存档"));
 
     // 同原报表工具的运行程序：树是 厂站 → 周期 → 报表，点开报表就召唤一次数据。
-    ReportPage clicked(ReportPage::Role::Viewer);
+    Page clicked(Page::Role::Viewer);
     clicked.setDatabase(db);
     QTreeWidget *tree = clicked.findChild<QTreeWidget *>(QStringLiteral("ReportNav"));
     QTreeWidgetItem *item = nullptr;
@@ -287,7 +287,7 @@ void runViewChecks(arp::db::Database *db)
            QStringLiteral("运行态的报表树：厂站 → 日报 → 报表"));
     if (item != nullptr) {
         QEventLoop wait;
-        QObject::connect(&clicked, &ReportPage::runCompleted, &wait, &QEventLoop::quit);
+        QObject::connect(&clicked, &Page::runCompleted, &wait, &QEventLoop::quit);
         QTimer::singleShot(10000, &wait, &QEventLoop::quit);
         emit tree->itemClicked(item, 0);
         if (shown(&clicked, 1, 0).isEmpty()) {
@@ -306,17 +306,17 @@ void runViewChecks(arp::db::Database *db)
 void runSheetChecks()
 {
     using namespace arp::report;
-    ReportDocument doc;
+    Document doc;
     doc.resize(6, 4);
     doc.cellAt(0, 0).text = QStringLiteral("标题");
     doc.cellAt(4, 1).cellType = kCellTypeFormula;
     doc.cellAt(4, 1).formula = QStringLiteral("=SUM(B1:B3)+C2*$A$1+LOG10(B2)");
     doc.mergeCells(QRect(0, 0, 4, 1));
     doc.setQueryRangeCell(1, 0);
-    ReportPage page(ReportPage::Role::Designer);
+    Page page(Page::Role::Designer);
     page.newReport(doc);
     page.setEditable(true);
-    const ReportDocument *d = page.document();
+    const Document *d = page.document();
     // C++11 函数实参求值顺序未定义：先执行增删行/粘贴，再在 expect 的说明串里读格内容，
     // 否则 GCC 按右到左先算 d->cellAt(6, 1) 会在扩行前越界段错误。
     const bool insertedRows = page.insertLines(true, 1, 2);
@@ -369,11 +369,11 @@ void runIsolationChecks(arp::db::Database *db)
 {
     using namespace arp::report;
     QString error;
-    ReportPage viewer(ReportPage::Role::Viewer);
+    Page viewer(Page::Role::Viewer);
     viewer.setDatabase(db);
     QTableView *viewTable = viewer.findChild<QTableView *>(QStringLiteral("ReportTable"));
     expect(
-        viewer.openReport(1, &error) && viewer.role() == ReportPage::Role::Viewer
+        viewer.openReport(1, &error) && viewer.role() == Page::Role::Viewer
             && viewTable->editTriggers() == QAbstractItemView::NoEditTriggers
             && !viewer.gridModel()->setData(viewer.gridModel()->index(0, 1), QStringLiteral("改"))
             && viewer.document()->cellAt(0, 1).text == QStringLiteral("遥测"),
@@ -390,7 +390,7 @@ void runIsolationChecks(arp::db::Database *db)
     expect(leaked.isEmpty() && viewer.cellBar() == nullptr,
            QStringLiteral("运行态没有设计的按钮和格式条：") + leaked.join(QLatin1Char(' ')));
 
-    ReportPage designer(ReportPage::Role::Designer);
+    Page designer(Page::Role::Designer);
     designer.setDatabase(db);
     const char *viewOnly[] = {"report.run", "report.print", "report.archive", "ReportSide",
                               "report.view"};
@@ -461,7 +461,7 @@ void runTemplateChecks(arp::db::Database *db, const QString &snapDir)
 {
     using namespace arp::report;
     QString error;
-    ReportPage page(ReportPage::Role::Designer);
+    Page page(Page::Role::Designer);
     page.resize(1400, 860);
     page.setDatabase(db);
     QSignalSpy saved(&page, SIGNAL(templateSaved(qint64)));
@@ -492,17 +492,17 @@ void runTemplateChecks(arp::db::Database *db, const QString &snapDir)
                && saved.last().at(0).toLongLong() == page.templateId(),
            QStringLiteral("内置模板存成库里的模板：") + error);
     const qint64 templateId = page.templateId();
-    QList<ReportTemplateSummary> templates;
-    expect(ReportTemplateStore(db).list(&templates, &error) && templates.size() == 1
+    QList<TemplateSummary> templates;
+    expect(TemplateStore(db).list(&templates, &error) && templates.size() == 1
                && templates.first().REPORTNAME == QStringLiteral("主变日报模板"),
            QStringLiteral("库里有这个模板：") + error);
 
-    ReportDocument layout;
-    expect(ReportTemplateStore(db).load(templateId, 0, &layout, &error),
+    Document layout;
+    expect(TemplateStore(db).load(templateId, 0, &layout, &error),
            QStringLiteral("读模板：") + error);
-    ReportDocument created =
-        ReportTemplateStore::createReport(layout, QStringLiteral("1号主变日报"), 0);
-    expect(ReportRepository(db).saveReport(&created, &error),
+    Document created =
+        TemplateStore::createReport(layout, QStringLiteral("1号主变日报"), 0);
+    expect(Repository(db).saveReport(&created, &error),
            QStringLiteral("按模板新建报表并存好：") + error);
     expect(page.openReport(created.meta().REPORTID, &error) && !page.isTemplate()
                && asTemplate->isEnabled(),
@@ -513,7 +513,7 @@ void runTemplateChecks(arp::db::Database *db, const QString &snapDir)
                && page.document()->meta().REPORTID == created.meta().REPORTID,
            QStringLiteral("报表另存为模板，页面还是这张报表：") + error);
 
-    ReportPage viewer(ReportPage::Role::Viewer);
+    Page viewer(Page::Role::Viewer);
     viewer.setDatabase(db);
     expect(viewer.openReport(created.meta().REPORTID, &error)
                && viewer.runReport(QDate(2026, 1, 10), &error),
@@ -523,9 +523,9 @@ void runTemplateChecks(arp::db::Database *db, const QString &snapDir)
                && shown(&viewer, 5, 0) == QStringLiteral("00:00"),
            QStringLiteral("标题是报表名，查询时段格写起止时间，时间列有时刻：")
                + shown(&viewer, 1, 0));
-    expect(ReportRepository(db).deleteReport(created.meta().REPORTID, &error)
-               && ReportTemplateStore(db).remove(templateId, &error)
-               && ReportTemplateStore(db).remove(copiedId, &error),
+    expect(Repository(db).deleteReport(created.meta().REPORTID, &error)
+               && TemplateStore(db).remove(templateId, &error)
+               && TemplateStore(db).remove(copiedId, &error),
            QStringLiteral("清掉模板和这张报表：") + error);
 }
 
@@ -535,7 +535,7 @@ void runWindowChecks(arp::db::Database *db, const QString &snapDir)
 {
     using namespace arp::report;
     QString error;
-    ReportPage page(ReportPage::Role::Viewer);
+    Page page(Page::Role::Viewer);
     page.resize(1500, 900);
     page.setDatabase(db);
     expect(page.openReport(1, &error) && page.headingText() == QStringLiteral("新建日报")
@@ -625,7 +625,7 @@ void runWindowChecks(arp::db::Database *db, const QString &snapDir)
     sideToggle->click();
     expect(collapsed && side->isVisibleTo(&page), QStringLiteral("左栏可以收起再打开"));
 
-    ReportPage design(ReportPage::Role::Designer);
+    Page design(Page::Role::Designer);
     design.resize(1500, 900);
     design.setDatabase(db);
     expect(design.openReport(1, &error) && design.headingText() == QStringLiteral("新建日报"),
@@ -769,7 +769,7 @@ void runDropChecks(arp::db::Database *db, const QString &snapDir)
     QString error;
     expect(insertAnalogUnit(db, &error), QStringLiteral("单位夹具：") + error);
 
-    ReportSourcePanel panel;
+    SourcePanel panel;
     expect(panel.loadRegistrations(db, &error) && panel.visiblePoints() == 2,
            QStringLiteral("数据面板读出 2 个登记：") + error);
     panel.setKindFilter(kSigTypePower);
@@ -781,11 +781,11 @@ void runDropChecks(arp::db::Database *db, const QString &snapDir)
     expect(powerOnly == 1 && searched == 1 && panel.visiblePoints() == 2,
            QStringLiteral("数据面板按遥脉筛、按名称搜"));
 
-    ReportPage design(ReportPage::Role::Designer);
+    Page design(Page::Role::Designer);
     design.setDatabase(db);
     design.setAttribute(Qt::WA_DontShowOnScreen, true);
     design.resize(1400, 820);
-    design.newReport(ReportTemplateStore::builtInLayout(kReportTypeDaily, QStringLiteral("拖放日报")));
+    design.newReport(TemplateStore::builtInLayout(kReportTypeDaily, QStringLiteral("拖放日报")));
     design.show();
     QApplication::processEvents();
     int axisCol = -1;
@@ -799,16 +799,16 @@ void runDropChecks(arp::db::Database *db, const QString &snapDir)
 
     expect(panel.selectSignals(QList<qint64>() << 1), QStringLiteral("选中测试遥测"));
     std::unique_ptr<QMimeData> mime(encodeDropPayload(panel.selectionPayload()));
-    ReportDropPayload one;
+    DropPayload one;
     expect(decodeDropPayload(mime.get(), &one) && !one.isTime && one.signalList.size() == 1
                && one.signalList.first().ID == 1 && one.valueChoice == -1 && one.decimals == 2,
            QStringLiteral("拖放内容编码再解码不变"));
-    const ReportDocument *doc = design.document();
+    const Document *doc = design.document();
     const int before = design.undoStack()->count();
     QString message;
     bool bound = design.dropPayload(one, 1, -1, &message);
     for (int r = 5; r < 29 && bound; ++r) {
-        const arp::report::ReportCell &cell = doc->cellAt(r, 1);
+        const arp::report::Cell &cell = doc->cellAt(r, 1);
         bound = cell.cellType == kCellTypeSignal && cell.linkId == 1
                 && cell.statType == kStatDayAnalogHour && cell.offsetTime == r - 5
                 && cell.decimalPlaces == 2;
@@ -824,7 +824,7 @@ void runDropChecks(arp::db::Database *db, const QString &snapDir)
     design.undoStack()->redo();
 
     expect(panel.selectEquipment(QStringLiteral("测试设备")), QStringLiteral("选中设备"));
-    const ReportDropPayload equip = panel.selectionPayload();
+    const DropPayload equip = panel.selectionPayload();
     expect(equip.signalList.size() == 2 && design.dropPayload(equip, 4, 10, &message)
                && doc->cellAt(5, 4).linkId == 1 && doc->cellAt(5, 5).linkId == 2
                && doc->cellAt(5, 5).statType == kStatDayPowerHourEnergy
@@ -840,19 +840,19 @@ void runDropChecks(arp::db::Database *db, const QString &snapDir)
                && doc->cellAt(5, 1).linkId == 1,
            QStringLiteral("信号落在时间列上时从右边一列起，不盖时间轴"));
 
-    ReportDropPayload month;
+    DropPayload month;
     month.isTime = true;
     month.timeKind = SourceTimeDay;
     expect(!design.dropPayload(month, 2, -1, &message) && message.contains(QStringLiteral("日报")),
            QStringLiteral("日报里拖月报的时间项被拒：") + message);
-    ReportDropPayload quarterTime;
+    DropPayload quarterTime;
     quarterTime.isTime = true;
     quarterTime.timeKind = SourceTimeQuarter;
     expect(design.dropPayload(quarterTime, 2, -1, &message) && doc->rowCount() >= 5 + 96
                && doc->cellAt(5, 2).offsetTime == kTimeOffset15MinBase
                && doc->cellAt(100, 2).offsetTime == kTimeOffset15MinBase + 95,
            QStringLiteral("拖 15 分钟时间项填 96 格：") + message);
-    ReportDropPayload query;
+    DropPayload query;
     query.isTime = true;
     query.timeKind = SourceTimeQueryRange;
     expect(design.dropPayload(query, 6, 1, &message) && doc->showQueryRange(),
@@ -877,10 +877,10 @@ void runDropChecks(arp::db::Database *db, const QString &snapDir)
     expect(!design.dropPayload(one, 7, -1, &message) && message.contains(QStringLiteral("只读")),
            QStringLiteral("只读时不接拖放：") + message);
     design.setEditable(true);
-    ReportPage tpl(ReportPage::Role::Designer);
+    Page tpl(Page::Role::Designer);
     tpl.setDatabase(db);
     expect(tpl.openTemplate(0, kReportTypeDaily, &error), QStringLiteral("打开内置日报模板：") + error);
-    ReportDropPayload hour;
+    DropPayload hour;
     hour.isTime = true;
     hour.timeKind = SourceTimeHour;
     expect(!tpl.dropPayload(one, 2, -1, &message) && message.contains(QStringLiteral("模板"))
@@ -889,12 +889,12 @@ void runDropChecks(arp::db::Database *db, const QString &snapDir)
            QStringLiteral("模板拒信号、接时间项：") + message);
 
     // 没有时间轴的月报：信号按周期 31 行从数据首行起，只有一行表头时写「名（单位）」。
-    ReportDocument blank =
-        ReportDocument::startingLayout(kReportTypeMonthly, QStringLiteral("空月报"));
+    Document blank =
+        Document::startingLayout(kReportTypeMonthly, QStringLiteral("空月报"));
     for (int r = 0; r < blank.rowCount(); ++r) {
         blank.cellAt(r, 0).clearKeepingStyle();
     }
-    ReportPage monthly(ReportPage::Role::Designer);
+    Page monthly(Page::Role::Designer);
     monthly.setDatabase(db);
     monthly.newReport(blank);
     expect(monthly.dropPayload(one, 2, 3, &message)
@@ -921,7 +921,7 @@ void runDropChecks(arp::db::Database *db, const QString &snapDir)
     if (!snapDir.isEmpty()) {
         QSplitter window;
         window.setAttribute(Qt::WA_DontShowOnScreen, true);
-        ReportSourcePanel *side = new ReportSourcePanel(&window);
+        SourcePanel *side = new SourcePanel(&window);
         side->loadRegistrations(db, &error);
         side->selectEquipment(QStringLiteral("测试设备"));
         window.addWidget(side);
@@ -977,15 +977,15 @@ int main(int argc, char **argv)
     arp::ui::Palette::applyPaper(&app);
     if (!cli.has("check")) {
         QMainWindow window;
-        const ReportPage::Role role =
-            cli.has("design") ? ReportPage::Role::Designer : ReportPage::Role::Viewer;
+        const Page::Role role =
+            cli.has("design") ? Page::Role::Designer : Page::Role::Viewer;
         window.setCentralWidget(arp::report::createReportPage(role, &window, &db));
         window.resize(1200, 760);
         window.show();
         return app.exec();
     }
     {
-        ReportPage page(ReportPage::Role::Designer);
+        Page page(Page::Role::Designer);
         page.setDatabase(&db);
         page.resize(1200, 760);
         runDesignChecks(&page, &db);

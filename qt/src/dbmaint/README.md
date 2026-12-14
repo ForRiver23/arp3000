@@ -2,7 +2,7 @@
 
 系统维护程序 `arp_maint` 里的「数据库维护」页。宿主见 [qt/src/maint/README.md](../maint/README.md)；本模块的 `arp_dbmaint_studio` 注册 `maint.dbmaint`。
 
-窗口（`DbMaintWindow`）里只有下面六项的页栈，没有自己的导航和连接栏（用户 2026-11-26 截图「优化界面设计」）：宿主左边配置导航「数据库维护」下的六个节点带定位键（`import`、`export`、`upgrade`、`backup`、`cleanup`、`history`，`DbMaintWindow::pageKeys`）打开这一页，经 `focusObject` → `selectPage` 切过去；连接由宿主给（`setSession`、`setDatabase`）。每项从上到下是标题、说明、表单、按钮、表格、结果：表单放在限宽的一栏里（`DbMaintStyle::column`，约 40 个汉字），说明和结果按页宽换行，表格占满页宽；导出页只显示当前方式要填的几行，类别是三列勾选框；后台任务（版本、清理、历史记录）的进度条和「取消」只在任务进行时出现。
+窗口（`MaintWindow`）里只有下面六项的页栈，没有自己的导航和连接栏（用户 2026-11-26 截图「优化界面设计」）：宿主左边配置导航「数据库维护」下的六个节点带定位键（`import`、`export`、`upgrade`、`backup`、`cleanup`、`history`，`MaintWindow::pageKeys`）打开这一页，经 `focusObject` → `selectPage` 切过去；连接由宿主给（`setSession`、`setDatabase`）。每项从上到下是标题、说明、表单、按钮、表格、结果：表单放在限宽的一栏里（`Style::column`，约 40 个汉字），说明和结果按页宽换行，表格占满页宽；导出页只显示当前方式要填的几行，类别是三列勾选框；后台任务（版本、清理、历史记录）的进度条和「取消」只在任务进行时出现。
 
 ## 页面
 
@@ -19,7 +19,7 @@
 
 做法见 [archive/README.md](archive/README.md) 和 [docs/data/backup-design.md](../../../docs/data/backup-design.md)。
 
-- 这四项用宿主给的配置库连接（`DbMaintWindow::setDatabase`），在界面线程里运行。
+- 这四项用宿主给的配置库连接（`MaintWindow::setDatabase`），在界面线程里运行。
   - Qt 的数据库连接只能在打开它的线程里用；
   - 运行期间弹出模态进度框（`archive_runner.*`），「取消」后操作回滚；
   - 没接配置库时这几项不可用，备份文件仍可列出和校验。

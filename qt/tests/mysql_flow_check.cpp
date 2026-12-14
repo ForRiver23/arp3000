@@ -15,11 +15,11 @@
  *   3. 数据导入（dbmaint_archive 单表 CSV 导入五张点表 + studio importUnitModel 导入 61850 ICD，校验 ICDFILE BLOB 与版本记录）；
  *   4. SCADA 事件入库（ScadaEventStore 写入 HTCOSLOG/HTSOELOG/HTBREAKLIMITLOG/HTOPERATIONLOG、
  *      变位确认与 HTLOCALID 推进，核对 DATETIME 与 DECIMAL(38,10) 读回）；
- *   5. 报表（RelationalBackend 写/读/流式读 HTDAYSTORE_DATA、ReportRepository 保存/更新、
- *      ReportRunEngine 运行计算、ReportArchive 归档与读回 WEBREPORT）。
+ *   5. 报表（RelationalBackend 写/读/流式读 HTDAYSTORE_DATA、Repository 保存/更新、
+ *      RunEngine 运行计算、Archive 归档与读回 WEBREPORT）。
  */
 
-#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/document.h"
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/picture_store.h"
 #include "arp/config/config_loader.h"
@@ -30,12 +30,12 @@
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/store_units.h"
-#include "arp/report/report_archive.h"
-#include "arp/report/report_constants.h"
-#include "arp/report/report_document.h"
-#include "arp/report/report_period.h"
-#include "arp/report/report_repository.h"
-#include "arp/report/report_run_engine.h"
+#include "arp/report/archive.h"
+#include "arp/report/constants.h"
+#include "arp/report/document.h"
+#include "arp/report/period.h"
+#include "arp/report/repository.h"
+#include "arp/report/run_engine.h"
 #include "arp/scada/records.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/schema.h"
@@ -292,10 +292,10 @@ void checkPictureFlow(arp::db::Database *db, const QString &label) {
     expect(repo->create(QStringLiteral("测试主接线图"), 1, &picId, &error) && picId == 1,
            label + QStringLiteral(" [画面] 新建画面：") + error);
 
-    arp::canvas::CanvasDocument doc;
+    arp::canvas::Document doc;
     expect(repo->load(picId, &doc, &error), label + QStringLiteral(" [画面] 载入新建画面：") + error);
 
-    arp::canvas::CanvasElement breaker;
+    arp::canvas::Element breaker;
     breaker.id = QStringLiteral("el_breaker_1");
     breaker.graId = arp::symbols::SymbolKindBreaker;
     breaker.label = QStringLiteral("101 断路器");
@@ -317,7 +317,7 @@ void checkPictureFlow(arp::db::Database *db, const QString &label) {
                && entries.first().hasContent,
            label + QStringLiteral(" [画面] 清单读回 PICID/SITEID/QTCONTENT：") + error);
 
-    arp::canvas::CanvasDocument reloaded;
+    arp::canvas::Document reloaded;
     expect(arp::canvas::loadPicture(*db, picId, &reloaded, nullptr, &error)
                && reloaded.sceneData().elements().size() == 1
                && reloaded.sceneData().elements().first().label == QStringLiteral("101 断路器"),
@@ -677,7 +677,7 @@ void checkReportFlow(arp::db::Database *db, const QString &label) {
                && sink.count == 1 && sink.linkIds.first() == 1,
            label + QStringLiteral(" [报表] 流式读历史段：") + error);
 
-    arp::report::ReportDocument doc;
+    arp::report::Document doc;
     doc.meta().REPORTNAME = QStringLiteral("测试运行日报");
     doc.meta().REPORTTYPE = arp::report::kReportTypeDaily;
     doc.setTimeAxisOrientation(arp::report::kTimeAxisVertical);
@@ -686,27 +686,27 @@ void checkReportFlow(arp::db::Database *db, const QString &label) {
     doc.cellAt(0, 1).text = QStringLiteral("电流");
     doc.cellAt(0, 2).text = QStringLiteral("两倍");
     for (int h = 0; h < 2; ++h) {
-        arp::report::ReportCell &t = doc.cellAt(1 + h, 0);
+        arp::report::Cell &t = doc.cellAt(1 + h, 0);
         t.cellType = arp::report::kCellTypeTimeLabel;
         t.offsetTime = h;
-        arp::report::ReportCell &s = doc.cellAt(1 + h, 1);
+        arp::report::Cell &s = doc.cellAt(1 + h, 1);
         s.cellType = arp::report::kCellTypeSignal;
         s.linkId = 1;
         s.signalId = 90001;
         s.sigType = arp::report::kSigTypeAnalog;
         s.valueType = arp::report::kValueTypeRealtime;
         s.decimalPlaces = 1;
-        arp::report::ReportCell &f = doc.cellAt(1 + h, 2);
+        arp::report::Cell &f = doc.cellAt(1 + h, 2);
         f.cellType = arp::report::kCellTypeFormula;
         f.formula = QStringLiteral("=B%1*2").arg(2 + h);
         f.decimalPlaces = 1;
     }
 
-    arp::report::ReportRepository repo(db);
+    arp::report::Repository repo(db);
     expect(repo.saveReport(&doc, &error) && doc.meta().REPORTID == 1,
            label + QStringLiteral(" [报表] 保存报表定义：") + error);
 
-    arp::report::ReportDocument loaded;
+    arp::report::Document loaded;
     QStringList warnings;
     expect(repo.loadReport(1, &loaded, &error, &warnings) && warnings.isEmpty()
                && loaded.meta().REPORTNAME == QStringLiteral("测试运行日报"),
@@ -716,7 +716,7 @@ void checkReportFlow(arp::db::Database *db, const QString &label) {
     expect(repo.saveReport(&loaded, &error),
            label + QStringLiteral(" [报表] 修改并重存报表定义：") + error);
 
-    arp::report::ReportRunEngine engine(&loaded, db);
+    arp::report::RunEngine engine(&loaded, db);
     engine.setNow(QDateTime(QDate(2026, 1, 12), QTime(0, 0)).toMSecsSinceEpoch());
     expect(engine.run(day, &error), label + QStringLiteral(" [报表] 运行计算日报：") + error);
     expect(loaded.cellAt(1, 1).runDisplay() == QLatin1String("120.0")
@@ -727,8 +727,8 @@ void checkReportFlow(arp::db::Database *db, const QString &label) {
                        .arg(loaded.cellAt(1, 1).runDisplay(), loaded.cellAt(1, 2).runDisplay(),
                             loaded.cellAt(2, 1).runDisplay(), loaded.cellAt(2, 2).runDisplay()));
 
-    arp::report::ReportArchive archive(db);
-    const arp::report::ReportPeriod period(arp::report::kReportTypeDaily, day);
+    arp::report::Archive archive(db);
+    const arp::report::Period period(arp::report::kReportTypeDaily, day);
     const QDateTime operTime(QDate(2026, 1, 12), QTime(1, 2, 3));
     qint64 archiveId = 0;
     expect(archive.archiveRun(loaded, period, &archiveId, &error, operTime) && archiveId == 1,

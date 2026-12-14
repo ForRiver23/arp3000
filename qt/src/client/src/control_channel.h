@@ -88,7 +88,7 @@ public:
 };
 
 /* 内存里的结论（自检、演示）：push 进来的结论按到达顺序留着。 */
-class MemoryControlResultSource : public ControlResultSource {
+class MemoryResultSource : public ControlResultSource {
 public:
     void push(const ControlOutcome &outcome);
     quint64 mark() const override;
@@ -99,7 +99,7 @@ private:
 };
 
 /* 实时库的结论：结果队列的只读游标，只取 scada 写的（source 为 scada）。实时库要已附着。 */
-class RtdbControlResultSource : public ControlResultSource {
+class RtdbResultSource : public ControlResultSource {
 public:
     quint64 mark() const override;
     QList<ControlOutcome> since(quint64 *mark, bool *lost) override;

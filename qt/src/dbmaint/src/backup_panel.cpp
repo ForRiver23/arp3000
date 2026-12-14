@@ -5,7 +5,7 @@
 #include "arp/dbmaint/backup_service.h"
 #include "arp/dbmaint/table_catalog.h"
 #include "arp/ui/widgets.h"
-#include "dbmaint_style.h"
+#include "style.h"
 
 #include <QComboBox>
 #include <QDateTime>
@@ -43,22 +43,22 @@ QString rememberedDirectory() {
 
 BackupPanel::BackupPanel(QWidget *parent)
     : QWidget(parent), m_database(nullptr), m_busy(false) {
-    QVBoxLayout *layout = DbMaintStyle::page(this);
-    layout->addWidget(DbMaintStyle::title(tr("备份恢复"), this));
-    layout->addWidget(DbMaintStyle::hint(
+    QVBoxLayout *layout = Style::page(this);
+    layout->addWidget(Style::title(tr("备份恢复"), this));
+    layout->addWidget(Style::hint(
         tr("备份保存成一个文件，可以恢复到其他类型的数据库。恢复会覆盖范围内的全部数据，恢复前会自动把当前库"
            "再备份一次；建议先停止采集和监控程序再恢复，恢复后备用服务器会重新同步。"),
         this));
-    m_state = DbMaintStyle::hint(QString(), this);
+    m_state = Style::hint(QString(), this);
     layout->addWidget(m_state);
 
     QFormLayout *form = new QFormLayout();
-    DbMaintStyle::polish(form);
+    Style::polish(form);
     QHBoxLayout *dirRow = new QHBoxLayout();
-    DbMaintStyle::polish(dirRow);
+    Style::polish(dirRow);
     m_dir = new QLineEdit(rememberedDirectory(), this);
     m_dir->setPlaceholderText(tr("存放备份文件的目录"));
-    m_browse = DbMaintStyle::button(tr("浏览…"), false, this);
+    m_browse = Style::button(tr("浏览…"), false, this);
     dirRow->addWidget(m_dir, 1);
     dirRow->addWidget(m_browse);
     form->addRow(tr("备份目录"), dirRow);
@@ -69,23 +69,23 @@ BackupPanel::BackupPanel(QWidget *parent)
     m_note = new QLineEdit(this);
     m_note->setPlaceholderText(tr("说明这次备份，不填写地址或口令"));
     form->addRow(tr("备注"), m_note);
-    layout->addWidget(DbMaintStyle::column(form, this));
+    layout->addWidget(Style::column(form, this));
     QHBoxLayout *backupRow = new QHBoxLayout();
-    DbMaintStyle::polish(backupRow);
-    m_backup = DbMaintStyle::button(tr("备份"), true, this);
+    Style::polish(backupRow);
+    m_backup = Style::button(tr("备份"), true, this);
     m_backup->setObjectName(QStringLiteral("backup.run"));
     backupRow->addWidget(m_backup);
     backupRow->addStretch(1);
     layout->addLayout(backupRow);
 
     // 备份目录里的文件：小标题和对选中文件的操作在上，列表在下。
-    layout->addSpacing(DbMaintStyle::gap() * 2);
-    layout->addWidget(DbMaintStyle::title(tr("备份文件"), this));
+    layout->addSpacing(Style::gap() * 2);
+    layout->addWidget(Style::title(tr("备份文件"), this));
     QHBoxLayout *fileButtons = new QHBoxLayout();
-    DbMaintStyle::polish(fileButtons);
-    m_refresh = DbMaintStyle::button(tr("刷新"), false, this);
-    m_verify = DbMaintStyle::button(tr("校验"), false, this);
-    m_restore = DbMaintStyle::button(tr("恢复"), true, this);
+    Style::polish(fileButtons);
+    m_refresh = Style::button(tr("刷新"), false, this);
+    m_verify = Style::button(tr("校验"), false, this);
+    m_restore = Style::button(tr("恢复"), true, this);
     fileButtons->addWidget(m_refresh);
     fileButtons->addWidget(m_verify);
     fileButtons->addWidget(m_restore);
@@ -96,9 +96,9 @@ BackupPanel::BackupPanel(QWidget *parent)
                                        << tr("时间") << tr("范围") << tr("数据库类型") << tr("内容")
                                        << tr("行数") << tr("备注") << tr("文件"));
     m_files->verticalHeader()->setVisible(false);
-    DbMaintStyle::prepareView(m_files);
+    Style::prepareView(m_files);
     layout->addWidget(m_files, 1);
-    m_result = DbMaintStyle::result(this);
+    m_result = Style::result(this);
     layout->addWidget(m_result);
 
     connect(m_browse, &QPushButton::clicked, this, [this]() { browse(); });
@@ -190,7 +190,7 @@ QString BackupPanel::selectedFile() const {
 void BackupPanel::runBackup() {
     const QString dir = m_dir->text().trimmed();
     if (m_database == nullptr || dir.isEmpty() || !QFileInfo(dir).isDir()) {
-        DbMaintStyle::showResult(m_result, false, tr("先选择一个存在的备份目录"));
+        Style::showResult(m_result, false, tr("先选择一个存在的备份目录"));
         return;
     }
     BackupOptions options;
@@ -205,7 +205,7 @@ void BackupPanel::runBackup() {
         ok = backupDatabase(m_database, path, options, &runner, &summary, &error);
     }
     refresh();
-    DbMaintStyle::showResult(m_result, ok,
+    Style::showResult(m_result, ok,
                              ok ? tr("已备份 %1 项内容、%2 行到 %3").arg(summary.tables).arg(summary.rows).arg(path)
                                 : tr("备份失败：%1").arg(error));
 }
@@ -213,7 +213,7 @@ void BackupPanel::runBackup() {
 void BackupPanel::runVerify() {
     const QString path = selectedFile();
     if (path.isEmpty()) {
-        DbMaintStyle::showResult(m_result, false, tr("先在列表里选一个备份文件"));
+        Style::showResult(m_result, false, tr("先在列表里选一个备份文件"));
         return;
     }
     QString error;
@@ -222,13 +222,13 @@ void BackupPanel::runVerify() {
         ArchiveRunner runner(this, tr("正在校验"));
         ok = verifyArchive(path, &runner, &error);
     }
-    DbMaintStyle::showResult(m_result, ok, ok ? tr("校验通过：%1").arg(path) : tr("校验不通过：%1").arg(error));
+    Style::showResult(m_result, ok, ok ? tr("校验通过：%1").arg(path) : tr("校验不通过：%1").arg(error));
 }
 
 void BackupPanel::runRestore() {
     const QString path = selectedFile();
     if (m_database == nullptr || path.isEmpty()) {
-        DbMaintStyle::showResult(m_result, false, tr("先在列表里选一个备份文件"));
+        Style::showResult(m_result, false, tr("先在列表里选一个备份文件"));
         return;
     }
     if (!ui::Notice::confirmAction(
@@ -251,7 +251,7 @@ void BackupPanel::runRestore() {
         ok = restoreDatabase(m_database, path, options, &runner, &summary, &error);
     }
     refresh();
-    DbMaintStyle::showResult(m_result, ok,
+    Style::showResult(m_result, ok,
                              ok ? tr("已恢复 %1 项内容、%2 行；恢复前的库已备份到 %3")
                                       .arg(summary.tables)
                                       .arg(summary.rows)

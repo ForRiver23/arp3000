@@ -5,7 +5,7 @@
 //   CFGMODIFYINDEXLOG、CFGMODIFYLOG、RTMODIFYONLINE（按版本追加）、
 //   DBMODIFYVERSION、TABLEMODIFYTIME（按行号替换为当前值）。
 //
-// 启动时把库里的日志装进 dbmodify 的内存日志（DbModifyServer::applySync 从 0 起整段应用，
+// 启动时把库里的日志装进 dbmodify 的内存日志（ModifyServer::applySync 从 0 起整段应用，
 // 连续性与明细条数按它的规则校验），节点重启后版本不丢。之后内存里比库新的版本由 flush
 // 一次写进库：驱动支持事务时整段在一个事务里（失败整段回滚，下次重写），旧驱动逐条自动提交，
 // 先删掉库里比已写版本新的残行再写，重写不会重复。
@@ -32,7 +32,7 @@
 
 namespace arp {
 namespace dbmodify {
-class DbModifyServer;
+class ModifyServer;
 }
 
 namespace standby {
@@ -53,12 +53,12 @@ public:
 
     // 把库里的日志装进内存日志。只在内存日志为空（版本 0）时装；内存里已经有对端同步来的版本时
     // 不再装，直接算装入（之后 flush 按库里已有的最大版本补写）。连不上库返回假，隔一秒可再调。
-    bool load(dbmodify::DbModifyServer *server, qint64 nowMs);
+    bool load(dbmodify::ModifyServer *server, qint64 nowMs);
     // 把内存里比库新的版本写进库。没有新版本或不落库时直接返回真。失败隔一秒重试。
-    bool flush(const dbmodify::DbModifyServer &server, qint64 nowMs);
+    bool flush(const dbmodify::ModifyServer &server, qint64 nowMs);
     // 运行中读库里新写的版本（组态工具经统一提交入口写的），比内存新就装进内存日志。每秒最多读一次；
     // 内存里还有没写进库的版本时先不读，等 flush 写完。读库或装入失败返回假，隔一秒再试。
-    bool poll(dbmodify::DbModifyServer *server, qint64 nowMs);
+    bool poll(dbmodify::ModifyServer *server, qint64 nowMs);
 
     qint64 persistedVersion() const;
     // 从库里装入的最高版本（启动时装回的，或运行中 poll 装入的）。
@@ -76,7 +76,7 @@ private:
     // 读库里版本在 (sinceVersion, untilVersion] 的日志与当前值两表。
     bool readLog(qint64 sinceVersion, qint64 untilVersion,
                  dbmodify::VersionSyncSnapshot *snapshot, QString *error);
-    bool writeVersions(const dbmodify::DbModifyServer &server, qint64 target, QString *error);
+    bool writeVersions(const dbmodify::ModifyServer &server, qint64 target, QString *error);
     bool currentMaxVersion(qint64 *maxVersion, QString *error);
     void fail(const QString &error, qint64 nowMs);
 
