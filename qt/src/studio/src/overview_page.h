@@ -45,6 +45,8 @@ public:
     void setEditable(bool editable) override;
     /* 「xxx:<主键>」或主键：选中这一行。 */
     void focusObject(const QString &objectKey) override;
+    void runCheck(StudioContext *context) override;
+    QList<const RecordBuffer *> checkBuffers() const override;
     /* 剪切、复制、粘贴、全选；子类先处理新建、删除，其余交给这里。 */
     bool supportsEdit(EditAction action) const override;
     void triggerEdit(EditAction action) override;

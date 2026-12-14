@@ -5,6 +5,7 @@
 
 #include "arp/studio/config_page.h"
 #include "arp/studio/param_spec.h"
+#include "arp/studio/studio_validator.h"
 
 #include <QHash>
 #include <QList>
@@ -99,8 +100,14 @@ public:
     void triggerEdit(EditAction action) override;
     void focusObject(const QString &objectKey) override;
     void runCheck(StudioContext *context) override;
+    QList<const RecordBuffer *> checkBuffers() const override;
     void setEditable(bool editable) override;
     QString statusHint() const override;
+
+    typedef std::function<QVector<ValidationIssue>(const RecordPage *, StudioContext *)>
+        ExtraCheckHook;
+    /* 挂载本页所属领域的跨字段/跨表业务校验（例如端口规约参数、装置双机/61850、顺控票步骤引用）。 */
+    void setExtraCheck(const ExtraCheckHook &hook);
 
     /* 逐项校验；problems 每条是「对象键\t原因」。 */
     bool collectProblems(QStringList *problems) const;
@@ -148,6 +155,7 @@ private:
     /* 带主键的参数表单对应的记录（表名、主键）；任何一条不在库里了，这一页就算已删除。 */
     QList<QPair<QString, QString> > m_formRecords;
     QHash<RecordBuffer *, int> m_saveOrder;
+    ExtraCheckHook m_extraCheck;
     bool m_deleted;
 };
 

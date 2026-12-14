@@ -22,6 +22,8 @@ struct DatabaseConfig;
 namespace arp {
 namespace studio {
 
+class RecordBuffer;
+
 typedef QVector<QString> RecordRow;
 
 /*
@@ -84,6 +86,10 @@ public:
     /* 合成数据直接进缓存（接库时也写库），只做列数和数字检查。 */
     bool appendFixture(const QString &table, const RecordRow &input, QString *error);
     void setFixtureModelPoints(const QString &modelName, const QVector<RecordRow> &rows);
+
+    /* 构造一份不连库的只读内存快照，叠加 overlays 中各编辑副本的未保存增删改（不做入库字段拦截），
+     * 供「检查当前页 / 全库检查」对未保存修改执行完整跨表业务校验。 */
+    void buildCheckSnapshot(const QList<const RecordBuffer *> &overlays, StudioStore *out) const;
 
     /* 读一个二次设备模板的点表：优先读同名点表；接库但表不存在时按 CFGUNITMODEL.ICDFILE 回退解析。 */
     bool loadModelPoints(const QString &modelName, QVector<RecordRow> *rows,
@@ -173,6 +179,7 @@ private:
     QHash<QString, QVector<RecordRow> > m_rows;
     QHash<QString, QVector<RecordRow> > m_fixturePoints;
     QHash<QString, QByteArray> m_fixtureIcdBytes;
+    const StudioStore *m_modelFallbackSource;
     arp::db::Database *m_database;
     arp::db::Database *m_ownedDatabase;
     int m_batchDepth;

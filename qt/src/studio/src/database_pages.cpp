@@ -1,5 +1,6 @@
 #include "database_pages.h"
 
+#include "arp/protocol/modbus_model.h"
 #include "arp/studio/param_form.h"
 #include "arp/studio/param_spec.h"
 #include "arp/studio/record_buffer.h"
@@ -10,6 +11,7 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
+#include "arp/studio/studio_validator.h"
 #include "arp/ui/metrics.h"
 #include "bay_actions.h"
 #include "bay_dialogs.h"
@@ -150,6 +152,52 @@ public:
         m_replace = importAction;
         m_bar->hide();
         reloadPoints();
+        setExtraCheck([this](const RecordPage *page, StudioContext *ctx) {
+            QVector<ValidationIssue> out;
+            if (ctx == nullptr || ctx->store() == nullptr) {
+                return out;
+            }
+            StudioStore snapshot;
+            ctx->store()->buildCheckSnapshot(page->checkBuffers(), &snapshot);
+            const QVector<ValidationIssue> dbIssues = validateDatabaseConfig(&snapshot);
+            for (int i = 0; i < dbIssues.size(); ++i) {
+                const ValidationIssue &it = dbIssues.at(i);
+                if (it.pageKey == page->pageKey() ||
+                    (it.objectKey.startsWith(QStringLiteral("CFGUNITMODEL:")) &&
+                     sameKey(it.objectKey.section(QLatin1Char(':'), 1), m_modelId))) {
+                    ValidationIssue local = it;
+                    local.pageKey = page->pageKey();
+                    out.append(local);
+                }
+            }
+            const int mRow = snapshot.findRow(QStringLiteral("CFGUNITMODEL"),
+                                              QStringLiteral("UNITMODELID"), m_modelId);
+            if (mRow >= 0) {
+                QStringList ruleParts;
+                for (int idx = 1; idx <= 5; ++idx) {
+                    const QString col = QStringLiteral("RES%1").arg(idx);
+                    ruleParts += arp::protocol::extractModbusRuleLines(
+                        snapshot.cell(QStringLiteral("CFGUNITMODEL"), mRow, col));
+                }
+                if (!ruleParts.isEmpty()) {
+                    arp::protocol::ModbusUnitModel parsed;
+                    QString parseErr;
+                    if (!arp::protocol::parseModbusModelText(ruleParts.join(QLatin1Char(';')),
+                                                             &parsed, true, nullptr, &parseErr)) {
+                        ValidationIssue modbusErr;
+                        modbusErr.level = MessageLevel::Error;
+                        modbusErr.ruleId = QStringLiteral("COMM.MODBUS_MODEL");
+                        modbusErr.module = moduleName();
+                        modbusErr.text =
+                            StudioUi::tr("模板 Modbus 默认解析规则错误：%1").arg(parseErr);
+                        modbusErr.pageKey = page->pageKey();
+                        modbusErr.objectKey = QStringLiteral("CFGUNITMODEL#RES1");
+                        out.append(modbusErr);
+                    }
+                }
+            }
+            return out;
+        });
     }
 
     QList<QToolBar *> pageToolBars() override { return QList<QToolBar *>() << m_bar; }
@@ -369,6 +417,25 @@ ConfigPage *createModelListPage(const QString &key, StudioContext *context, QWid
     RecordGrid *grid = page->addGrid(spec);
     grid->setActivateHandler(
         [context](const QString &id) { context->requestOpen(QStringLiteral("db.model:") + id); });
+    page->setExtraCheck([](const RecordPage *p, StudioContext *ctx) {
+        QVector<ValidationIssue> out;
+        if (ctx == nullptr || ctx->store() == nullptr) {
+            return out;
+        }
+        StudioStore snapshot;
+        ctx->store()->buildCheckSnapshot(p->checkBuffers(), &snapshot);
+        const QVector<ValidationIssue> dbIssues = validateDatabaseConfig(&snapshot);
+        for (int i = 0; i < dbIssues.size(); ++i) {
+            const ValidationIssue &it = dbIssues.at(i);
+            if (it.pageKey == p->pageKey() ||
+                it.objectKey.startsWith(QStringLiteral("CFGUNITMODEL:"))) {
+                ValidationIssue local = it;
+                local.pageKey = p->pageKey();
+                out.append(local);
+            }
+        }
+        return out;
+    });
     return page;
 }
 
@@ -1904,6 +1971,67 @@ public:
                                ? objectKey.section(QLatin1Char(':'), 1)
                                : objectKey;
         m_list->selectUnit(id);
+    }
+
+    QList<const RecordBuffer *> checkBuffers() const override {
+        QList<const RecordBuffer *> list;
+        if (m_list != nullptr && m_list->model() != nullptr &&
+            m_list->model()->buffer() != nullptr) {
+            list.append(m_list->model()->buffer());
+        }
+        return list;
+    }
+
+    void runCheck(StudioContext *context) override {
+        if (context == nullptr || m_list == nullptr || m_list->model() == nullptr) {
+            return;
+        }
+        RecordBuffer *buffer = m_list->model()->buffer();
+        if (buffer == nullptr) {
+            return;
+        }
+        int emitted = 0;
+        QStringList problems;
+        QList<int> lines;
+        if (!buffer->validateAll(&problems, &lines)) {
+            for (int i = 0; i < problems.size(); ++i) {
+                const QString uid =
+                    lines.value(i, -1) >= 0 ? buffer->keyOf(lines.value(i)) : QString();
+                context->report(MessageLevel::Error, moduleName(),
+                                tableLabel(buffer->table()) + QStringLiteral(" ") + problems.at(i),
+                                pageKey(), QStringLiteral("RTUNITINFO:") + uid);
+                ++emitted;
+            }
+        }
+        if (context->store() != nullptr) {
+            StudioStore snapshot;
+            context->store()->buildCheckSnapshot(checkBuffers(), &snapshot);
+            const QStringList siteUnitIds = buffer->keys();
+            const QVector<ValidationIssue> dbIssues = validateDatabaseConfig(&snapshot);
+            for (int i = 0; i < dbIssues.size(); ++i) {
+                const ValidationIssue &it = dbIssues.at(i);
+                bool matches = (it.pageKey == pageKey());
+                if (!matches && it.objectKey.startsWith(QStringLiteral("RTUNITINFO:"))) {
+                    const QString uid = it.objectKey.section(QLatin1Char(':'), 1);
+                    for (int k = 0; k < siteUnitIds.size(); ++k) {
+                        if (sameKey(siteUnitIds.at(k), uid)) {
+                            matches = true;
+                            break;
+                        }
+                    }
+                }
+                if (!matches) {
+                    continue;
+                }
+                context->report(it.level, it.module.isEmpty() ? moduleName() : it.module, it.text,
+                                pageKey(), it.objectKey);
+                ++emitted;
+            }
+        }
+        if (emitted == 0) {
+            context->report(MessageLevel::Info, moduleName(),
+                            StudioUi::tr("%1：检查通过").arg(pageTitle()), pageKey());
+        }
     }
 
     QString statusHint() const override {

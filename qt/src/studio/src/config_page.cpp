@@ -46,6 +46,10 @@ void ConfigPage::runCheck(StudioContext *context) {
     Q_UNUSED(context);
 }
 
+QList<const RecordBuffer *> ConfigPage::checkBuffers() const {
+    return QList<const RecordBuffer *>();
+}
+
 void ConfigPage::setEditable(bool editable) {
     if (m_editable == editable) {
         return;

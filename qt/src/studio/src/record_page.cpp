@@ -436,15 +436,41 @@ void RecordPage::focusObject(const QString &objectKey) {
 }
 
 void RecordPage::runCheck(StudioContext *context) {
+    if (context == nullptr) {
+        return;
+    }
     QStringList problems;
     collectProblems(&problems);
     for (int i = 0; i < problems.size(); ++i) {
-        context->report(MessageLevel::Warning, m_module, problems.at(i).section(QLatin1Char('\t'), 1),
+        context->report(MessageLevel::Error, m_module, problems.at(i).section(QLatin1Char('\t'), 1),
                         m_key, problems.at(i).section(QLatin1Char('\t'), 0, 0));
     }
-    if (problems.isEmpty()) {
-        context->report(MessageLevel::Info, m_module, StudioUi::tr("%1：检查通过").arg(m_title), m_key);
+    QVector<ValidationIssue> extraIssues;
+    if (m_extraCheck) {
+        extraIssues = m_extraCheck(this, context);
+        for (int i = 0; i < extraIssues.size(); ++i) {
+            const ValidationIssue &it = extraIssues.at(i);
+            context->report(it.level, it.module.isEmpty() ? m_module : it.module, it.text,
+                            it.pageKey.isEmpty() ? m_key : it.pageKey, it.objectKey);
+        }
     }
+    if (problems.isEmpty() && extraIssues.isEmpty()) {
+        context->report(MessageLevel::Info, m_module, StudioUi::tr("%1：检查通过").arg(m_title),
+                        m_key);
+    }
+}
+
+QList<const RecordBuffer *> RecordPage::checkBuffers() const {
+    QList<const RecordBuffer *> out;
+    out.reserve(m_buffers.size());
+    for (int i = 0; i < m_buffers.size(); ++i) {
+        out.append(m_buffers.at(i));
+    }
+    return out;
+}
+
+void RecordPage::setExtraCheck(const ExtraCheckHook &hook) {
+    m_extraCheck = hook;
 }
 
 void RecordPage::setEditable(bool editable) {

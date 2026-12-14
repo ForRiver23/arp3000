@@ -64,6 +64,17 @@ void StudioRegistry::addFullCheck(int order, const FullCheckHook &hook) {
     m_fullChecks.append(entry);
 }
 
+void StudioRegistry::addRepairHook(int order, const RepairHook &hook) {
+    if (!hook) {
+        return;
+    }
+    RepairEntry entry;
+    entry.order = order;
+    entry.serial = m_repairs.size();
+    entry.hook = hook;
+    m_repairs.append(entry);
+}
+
 QList<NavigatorSection *> StudioRegistry::sections() const {
     QList<Entry> sorted = m_sections;
     std::stable_sort(sorted.begin(), sorted.end(), [](const Entry &a, const Entry &b) {
@@ -82,6 +93,18 @@ QList<FullCheckHook> StudioRegistry::fullChecks() const {
         return a.order != b.order ? a.order < b.order : a.serial < b.serial;
     });
     QList<FullCheckHook> result;
+    for (int i = 0; i < sorted.size(); ++i) {
+        result.append(sorted.at(i).hook);
+    }
+    return result;
+}
+
+QList<RepairHook> StudioRegistry::repairHooks() const {
+    QList<RepairEntry> sorted = m_repairs;
+    std::stable_sort(sorted.begin(), sorted.end(), [](const RepairEntry &a, const RepairEntry &b) {
+        return a.order != b.order ? a.order < b.order : a.serial < b.serial;
+    });
+    QList<RepairHook> result;
     for (int i = 0; i < sorted.size(); ++i) {
         result.append(sorted.at(i).hook);
     }

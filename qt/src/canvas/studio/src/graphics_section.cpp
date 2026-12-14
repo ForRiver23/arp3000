@@ -1,15 +1,18 @@
 #include "graphics_section.h"
 
+#include "arp/canvas/document.h"
+#include "arp/canvas/picture_page.h"
+#include "arp/canvas/picture_repository.h"
 #include "arp/canvas/register_studio.h"
 #include "arp/canvas/scene_association.h"
+#include "arp/canvas/voltage_inference.h"
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/navigator_tree.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
 #include "arp/ui/widgets.h"
-#include "arp/canvas/picture_page.h"
-#include "arp/canvas/picture_repository.h"
+#include "store_point_catalog.h"
 #include "symbol_palette.h"
 #include "template_palette.h"
 
@@ -35,6 +38,22 @@ QString trNav(const char *text) {
 
 QString moduleName() {
     return trNav("图形组态");
+}
+
+QString associationProblemText(AssociationProblem problem) {
+    switch (problem) {
+        case AssociationProblem::Unbound:
+            return trNav("图元没有关联");
+        case AssociationProblem::PointMissing:
+            return trNav("关联的点在点表里不存在");
+        case AssociationProblem::PointSharedBySwitches:
+            return trNav("同一个点被多个开关图元关联");
+        case AssociationProblem::ControlSignalBayMismatch:
+            return trNav("遥控关联与遥信关联不在同一个间隔");
+        case AssociationProblem::VoltageConflict:
+            return trNav("电压等级不一致");
+    }
+    return QString();
 }
 
 /* 节点名只写名称，不带编号（用户 2026-11-17「无需显示序号」）；没有名称时才用编号。 */
@@ -407,6 +426,63 @@ void registerStudio(arp::studio::StudioRegistry *registry) {
                                  }
                                  return new PicturePage(id, context, parent);
                              });
+    registry->addFullCheck(
+        arp::studio::SectionOrder::kGraphics, [](arp::studio::StudioContext *context) {
+            if (context == nullptr || context->checkStore() == nullptr) {
+                return;
+            }
+            PictureRepository *repo = PictureRepository::of(context);
+            const QList<PictureEntry> entries = repo->pictures();
+            StorePointCatalog catalog(context->checkStore());
+            const PointIndex pointIdx = catalog.pointIndex();
+            const EquipVoltageMap voltages = catalog.equipVoltages();
+            int issueCount = 0;
+
+            for (int i = 0; i < entries.size(); ++i) {
+                const PictureEntry &entry = entries.at(i);
+                const QString key = QStringLiteral("picture:%1").arg(entry.picId);
+                QString picTitle = entry.name.trimmed().isEmpty() ? key : entry.name;
+                Document loadedDoc;
+                const SceneData *scene = nullptr;
+
+                PicturePage *openPic = qobject_cast<PicturePage *>(context->findOpenPage(key));
+                if (openPic != nullptr && openPic->document() != nullptr) {
+                    scene = &openPic->document()->sceneData();
+                    picTitle = openPic->pageTitle();
+                } else {
+                    QString loadErr;
+                    if (!repo->load(entry.picId, &loadedDoc, &loadErr)) {
+                        context->report(arp::studio::MessageLevel::Error, moduleName(),
+                                        trNav("接线图「%1」读取失败：%2").arg(picTitle, loadErr),
+                                        key);
+                        ++issueCount;
+                        continue;
+                    }
+                    scene = &loadedDoc.sceneData();
+                }
+
+                QList<AssociationIssue> issues = arp::canvas::checkAssociations(*scene, pointIdx);
+                issues += inferVoltages(*scene, voltages).issues;
+                for (int k = 0; k < issues.size(); ++k) {
+                    const AssociationIssue &iss = issues.at(k);
+                    const QString detail =
+                        iss.detail.isEmpty() ? QString()
+                                             : QStringLiteral("（%1）").arg(iss.detail);
+                    context->report(
+                        arp::studio::MessageLevel::Warning, moduleName(),
+                        trNav("%1：图元 %2 %3%4")
+                            .arg(picTitle, iss.elementId, associationProblemText(iss.problem),
+                                 detail),
+                        key, iss.elementId);
+                    ++issueCount;
+                }
+            }
+
+            if (issueCount == 0) {
+                context->report(arp::studio::MessageLevel::Info, moduleName(),
+                                trNav("图形组态关联检查通过，共检查 %1 幅画面").arg(entries.size()));
+            }
+        });
 }
 
 }  // namespace canvas

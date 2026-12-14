@@ -4999,7 +4999,7 @@ void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
         expect(respEdit != nullptr && respEdit->isEnabled() &&
                    portPage->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD")) ==
                        nullptr &&
-                   portPage->findChild<QLineEdit *>(
+                   portPage->findChild<QComboBox *>(
                        QStringLiteral("comm.param.MODBUSBYTEORDER")) == nullptr &&
                    com1ModbusAct != nullptr && !com1ModbusAct->isVisible(),
                QStringLiteral("IEC 103 端口只显示 IEC 103 规约参数且隐藏 Modbus 解析入口"));
@@ -5039,22 +5039,65 @@ void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
         qobject_cast<RecordPage *>(window->openPage(QStringLiteral("comm.port:2")));
     RecordPage *iec104Mon =
         qobject_cast<RecordPage *>(window->openPage(QStringLiteral("comm.port:3")));
-    expect(iec104Acq != nullptr &&
+    QComboBox *isoCombo =
+        iec104Acq != nullptr
+            ? iec104Acq->findChild<QComboBox *>(QStringLiteral("comm.param.ISOLATION"))
+            : nullptr;
+    QComboBox *timeCombo =
+        iec104Acq != nullptr
+            ? iec104Acq->findChild<QComboBox *>(QStringLiteral("comm.param.CP56TIMEBASE"))
+            : nullptr;
+    QComboBox *spTypeCombo =
+        iec104Acq != nullptr
+            ? iec104Acq->findChild<QComboBox *>(QStringLiteral("comm.param.SETPOINTTYPE"))
+            : nullptr;
+    QComboBox *spSboCombo =
+        iec104Acq != nullptr
+            ? iec104Acq->findChild<QComboBox *>(QStringLiteral("comm.param.SETPOINTSBO"))
+            : nullptr;
+    expect(iec104Acq != nullptr && isoCombo != nullptr && timeCombo != nullptr &&
+               spTypeCombo != nullptr && spSboCombo != nullptr &&
                iec104Acq->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD")) !=
                    nullptr &&
-               iec104Acq->findChild<QLineEdit *>(
+               iec104Acq->findChild<QComboBox *>(
                    QStringLiteral("comm.param.MODBUSBYTEORDER")) == nullptr &&
                iec104Acq->findChild<QLineEdit *>(QStringLiteral("comm.param.YXADDRBASE")) ==
                    nullptr,
-           QStringLiteral("IEC 104 采集口只显示 IEC 104 采集召唤与隔离参数"));
+           QStringLiteral("IEC 104 采集口隔离方式与时标基准均改为下拉框且只显示采集参数"));
     expect(iec104Mon != nullptr &&
+               iec104Mon->findChild<QComboBox *>(QStringLiteral("comm.param.ISOLATION")) !=
+                   nullptr &&
+               iec104Mon->findChild<QComboBox *>(QStringLiteral("comm.param.CP56TIMEBASE")) !=
+                   nullptr &&
+               iec104Mon->findChild<QComboBox *>(QStringLiteral("comm.param.SBFLAG")) != nullptr &&
+               iec104Mon->findChild<QComboBox *>(QStringLiteral("comm.param.REQUIRESWITCHSBO")) !=
+                   nullptr &&
                iec104Mon->findChild<QLineEdit *>(QStringLiteral("comm.param.YXADDRBASE")) !=
                    nullptr &&
                iec104Mon->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD")) ==
                    nullptr &&
-               iec104Mon->findChild<QLineEdit *>(
+               iec104Mon->findChild<QComboBox *>(
                    QStringLiteral("comm.param.MODBUSBYTEORDER")) == nullptr,
-           QStringLiteral("IEC 104 监控口只显示对上转发基址与隔离参数"));
+           QStringLiteral("IEC 104 监控口隔离方式、时标基准、置数透传与遥控先选后执均改为下拉框"));
+    if (isoCombo != nullptr && timeCombo != nullptr) {
+        const int port2Row = store->findRow(portsTable, QStringLiteral("PORTID"), QStringLiteral("2"));
+        const QString oldRes2 = store->cell(portsTable, port2Row, QStringLiteral("RESINFO"));
+        const int fwdIdx = isoCombo->findData(QStringLiteral("FORWARD"));
+        const int locIdx = timeCombo->findData(QStringLiteral("LOCAL"));
+        expect(fwdIdx >= 0 && locIdx >= 0, QStringLiteral("隔离与时标下拉包含 FORWARD 与 LOCAL 选项"));
+        isoCombo->setCurrentIndex(fwdIdx);
+        timeCombo->setCurrentIndex(locIdx);
+        settle();
+        const QString updatedRes2 = store->cell(portsTable, port2Row, QStringLiteral("RESINFO"));
+        expect(updatedRes2.contains(QStringLiteral("ISOLATION=FORWARD")) &&
+                   updatedRes2.contains(QStringLiteral("CP56TIMEBASE=LOCAL")),
+               QStringLiteral("选择隔离与时标下拉项自动写回 RESINFO"));
+        window->undoAction()->trigger();
+        window->undoAction()->trigger();
+        settle();
+        expect(store->cell(portsTable, port2Row, QStringLiteral("RESINFO")) == oldRes2,
+               QStringLiteral("外框撤销可回退隔离与时标下拉修改"));
+    }
     if (iec104Acq != nullptr && !iec104Acq->forms().isEmpty()) {
         RecordBuffer *pBuf = iec104Acq->forms().first()->buffer();
         const int pCol = pBuf->definition()->indexOf(QStringLiteral("PORTPROTOCOLID"));
@@ -5064,16 +5107,24 @@ void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
                       QStringLiteral("comm.port.unitModbusRules"))
                 : nullptr;
         if (pCol >= 0 && pBuf->count() > 0) {
-            // 切换为 Modbus TCP（PROTOCOLID = 4）-> 立即切换为 Modbus 参数并显示「规约解析配置…」
+            // 切换为 Modbus TCP（PROTOCOLID = 4）-> 立即切换为 Modbus 参数（字节序/类型/功能码/块读均为下拉）并显示「规约解析配置…」
             iec104Acq->undoStack()->push(
                 RecordBuffer::makeSetCell(pBuf, 0, pCol, QStringLiteral("4")));
             settle();
-            expect(iec104Acq->findChild<QLineEdit *>(
+            expect(iec104Acq->findChild<QComboBox *>(
                        QStringLiteral("comm.param.MODBUSBYTEORDER")) != nullptr &&
+                       iec104Acq->findChild<QComboBox *>(
+                           QStringLiteral("comm.param.MODBUSAITYPE")) != nullptr &&
+                       iec104Acq->findChild<QComboBox *>(
+                           QStringLiteral("comm.param.MODBUSDIFC")) != nullptr &&
+                       iec104Acq->findChild<QComboBox *>(
+                           QStringLiteral("comm.param.MODBUSAIFC")) != nullptr &&
+                       iec104Acq->findChild<QComboBox *>(
+                           QStringLiteral("comm.param.MODBUSBLOCKREAD")) != nullptr &&
                        iec104Acq->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD")) ==
                            nullptr &&
                        eth2ModbusAct != nullptr && eth2ModbusAct->isVisible(),
-                   QStringLiteral("端口规约切为 Modbus 时动态切换 Modbus 参数并显示规约解析配置入口"));
+                   QStringLiteral("端口规约切为 Modbus 时动态切换 Modbus 下拉参数并显示规约解析配置入口"));
 
             // 切换为 IEC 61850（PROTOCOLID = 61850）-> 立即切换为 61850 MMS 参数并隐藏 Modbus 解析入口
             iec104Acq->undoStack()->push(
@@ -5081,7 +5132,9 @@ void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
             settle();
             expect(iec104Acq->findChild<QLineEdit *>(QStringLiteral("comm.param.ARCBNO")) !=
                        nullptr &&
-                       iec104Acq->findChild<QLineEdit *>(
+                       iec104Acq->findChild<QComboBox *>(
+                           QStringLiteral("comm.param.AWAITCMDTERM")) != nullptr &&
+                       iec104Acq->findChild<QComboBox *>(
                            QStringLiteral("comm.param.MODBUSBYTEORDER")) == nullptr &&
                        eth2ModbusAct != nullptr && !eth2ModbusAct->isVisible(),
                    QStringLiteral("端口规约切为 IEC 61850 时动态切换 MMS 参数并隐藏 Modbus 解析入口"));
@@ -6026,11 +6079,97 @@ void checkSeqInNodeAndValidators(StudioApp *app, StudioWindow *window) {
                 "命中悬空外键/同级重名/通道重占/非法IP/双机逻辑名冲突/跨表SN唯一/计算量引用规则"));
     }
 
-    // 4) 外框「全库与通讯配置检查」联动双击定位。
+    // 4) 外框检查全覆盖：单页检查（总览页/二次设备页/通讯节点页/报表页）、未保存业务规则实时检出、
+    //    隐藏的信息输出自动弹出、六大分区全库检查以及一键自动修复。
+    const QStringList singleCheckKeys = QStringList()
+                                        << QStringLiteral("db.network")
+                                        << QStringLiteral("db.units:1")
+                                        << QStringLiteral("comm.node:10")
+                                        << QStringLiteral("report:builtin:1");
+    for (int i = 0; i < singleCheckKeys.size(); ++i) {
+        ConfigPage *pg = window->openPage(singleCheckKeys.at(i));
+        const int beforeOne = app->context()->messages()->rowCount();
+        window->checkCurrent();
+        expect(pg != nullptr && app->context()->messages()->rowCount() > beforeOne,
+               QStringLiteral("单页检查实际输出消息：") + singleCheckKeys.at(i));
+    }
+
+    // 端口详情页未保存非法 IPv4 时点工具栏「检查当前页」，不再假通过，而是通过内存快照触发业务规则报错。
+    if (RecordPage *ethPort =
+            qobject_cast<RecordPage *>(window->openPage(QStringLiteral("comm.port:2")))) {
+        RecordBuffer *pBuf = ethPort->forms().first()->buffer();
+        const int ipCol = pBuf->definition()->indexOf(QStringLiteral("PARANETADDR"));
+        if (ipCol >= 0 && pBuf->count() > 0) {
+            ethPort->undoStack()->push(
+                RecordBuffer::makeSetCell(pBuf, 0, ipCol, QStringLiteral("999.1.1.1")));
+            const int beforePortCheck = app->context()->messages()->rowCount();
+            window->checkCurrent();
+            bool caughtIpError = false;
+            for (int r = beforePortCheck; r < app->context()->messages()->rowCount(); ++r) {
+                if (app->context()->messages()->entry(r).level == MessageLevel::Error &&
+                    app->context()->messages()->entry(r).text.contains(QStringLiteral("999.1.1.1"))) {
+                    caughtIpError = true;
+                }
+            }
+            expect(caughtIpError,
+                   QStringLiteral("通讯端口页未保存非法 IP 时「检查当前页」触发业务规则报错"));
+            ethPort->undoStack()->undo();
+        }
+    }
+
+    // 顺控票详情页未保存悬空控制目标时，「检查当前页」与「全库检查」均能检出未保存错误；同时自动弹出被关闭的信息输出栏。
+    QDockWidget *logDock = window->findChild<QDockWidget *>(QStringLiteral("dock.messages"));
+    if (RecordPage *seqTicket =
+            qobject_cast<RecordPage *>(window->openPage(QStringLiteral("seq.ticket:1")))) {
+        RecordBuffer *itemBuf = seqTicket->grids().first()->buffer();
+        const int devCol = itemBuf->definition()->indexOf(QStringLiteral("DEVICEID"));
+        if (devCol >= 0 && itemBuf->count() > 0) {
+            seqTicket->undoStack()->push(
+                RecordBuffer::makeSetCell(itemBuf, 0, devCol, QStringLiteral("999999")));
+            const int beforeSeqCheck = app->context()->messages()->rowCount();
+            window->checkCurrent();
+            bool caughtSeqSingle = false;
+            for (int r = beforeSeqCheck; r < app->context()->messages()->rowCount(); ++r) {
+                if (app->context()->messages()->entry(r).level == MessageLevel::Error &&
+                    app->context()->messages()->entry(r).text.contains(QStringLiteral("999999"))) {
+                    caughtSeqSingle = true;
+                }
+            }
+            expect(caughtSeqSingle,
+                   QStringLiteral("顺控票页未保存悬空目标时「检查当前页」检出错误"));
+
+            if (logDock != nullptr) {
+                logDock->hide();
+            }
+            const int beforeProjDirty = app->context()->messages()->rowCount();
+            window->checkProject();
+            bool caughtSeqProj = false;
+            QSet<QString> seenModules;
+            for (int r = beforeProjDirty; r < app->context()->messages()->rowCount(); ++r) {
+                const MessageEntry &ent = app->context()->messages()->entry(r);
+                seenModules.insert(ent.module);
+                if (ent.level == MessageLevel::Error &&
+                    ent.text.contains(QStringLiteral("999999"))) {
+                    caughtSeqProj = true;
+                }
+            }
+            expect(caughtSeqProj && (logDock == nullptr || logDock->isVisible()),
+                   QStringLiteral("全库检查合并打开页未保存改动并自动重新弹出信息输出停靠窗"));
+            expect(seenModules.size() >= 6,
+                   QStringLiteral("全库检查覆盖数据库、图形、报表、通讯、程序化操作与 AGVC 六大分区"));
+            seqTicket->undoStack()->undo();
+        }
+    }
+
     const int beforeLogs = app->context()->messages()->rowCount();
     window->checkProject();
     expect(app->context()->messages()->rowCount() > beforeLogs,
-           QStringLiteral("P0-6：StudioWindow::checkProject 触发数据库与通讯全库校验并输出消息"));
+           QStringLiteral("P0-6：StudioWindow::checkProject 触发全工程静态校验并输出消息"));
+    window->setCloseAnswer(CloseAnswer::Discard);
+    window->closePages(QStringList(), QString());
+    settle();
+    expect(window->repairProject(),
+           QStringLiteral("StudioWindow::repairProject 执行数据库与通讯自动修复成功"));
 }
 
 void checkTaskbarSession(StudioApp *app) {

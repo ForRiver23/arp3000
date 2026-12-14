@@ -25,6 +25,9 @@ typedef std::function<ConfigPage *(const QString &key, StudioContext *context, Q
 /* 全库/跨模块校验钩子：由各分道注册，在「检查 → 全库与通讯检查」时按 order 依次执行。 */
 typedef std::function<void(StudioContext *context)> FullCheckHook;
 
+/* 自动纠偏/序号重算钩子：由各分道注册，在「检查 → 自动修复序号与关联」时按 order 依次执行。 */
+typedef std::function<bool(StudioContext *context)> RepairHook;
+
 /* 导航分区的排列次序，和参考图一致。各分道注册时用这里的值。 */
 struct SectionOrder {
     static const int kDatabase = 100;
@@ -51,9 +54,12 @@ public:
     bool addPageFactory(const QString &keyPrefix, const PageFactory &factory);
     /* 注册全库/通讯静态校验钩子；按 order 升序执行。 */
     void addFullCheck(int order, const FullCheckHook &hook);
+    /* 注册自动修复钩子（如重算 SEQINNODE、同步 61850 关联表、修复转发通道漂移）；按 order 升序执行。 */
+    void addRepairHook(int order, const RepairHook &hook);
 
     QList<NavigatorSection *> sections() const;
     QList<FullCheckHook> fullChecks() const;
+    QList<RepairHook> repairHooks() const;
     QStringList keyPrefixes() const;
     bool canCreate(const QString &pageKey) const;
     /* 前缀没有工厂或工厂返回空时返回 nullptr，并在 error 给出原因。 */
@@ -76,8 +82,14 @@ private:
         int serial;
         FullCheckHook hook;
     };
+    struct RepairEntry {
+        int order;
+        int serial;
+        RepairHook hook;
+    };
     QList<Entry> m_sections;
     QList<CheckEntry> m_fullChecks;
+    QList<RepairEntry> m_repairs;
     QHash<QString, PageFactory> m_factories;
 };
 

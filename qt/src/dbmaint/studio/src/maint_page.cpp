@@ -79,6 +79,18 @@ public:
     QString pageKey() const override { return QStringLiteral("maint.dbmaint"); }
     QString pageTitle() const override { return trMaint("数据库维护"); }
     void focusObject(const QString &objectKey) override { m_window->selectPage(objectKey); }
+    void runCheck(arp::studio::StudioContext *context) override {
+        if (context == nullptr) {
+            return;
+        }
+        if (context->database() == nullptr) {
+            context->report(arp::studio::MessageLevel::Warning, trMaint("数据库维护"),
+                            trMaint("当前未连接配置库，仅显示示例数据"), pageKey());
+            return;
+        }
+        context->report(arp::studio::MessageLevel::Info, trMaint("数据库维护"),
+                        trMaint("数据库维护：配置库连接正常"), pageKey());
+    }
     void setEditable(bool editable) override {
         ConfigPage::setEditable(editable);
         m_window->setEditable(editable);

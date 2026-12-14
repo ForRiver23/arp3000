@@ -21,6 +21,7 @@ class Database;
 namespace arp {
 namespace studio {
 
+class ConfigPage;
 class StudioStore;
 
 /* 当前身份从哪来：任务栏的会话通道，或组态工具自己的登录框。 */
@@ -38,6 +39,9 @@ public:
     StudioContext(StudioStore *store, MessageLog *log, QObject *parent = nullptr);
 
     StudioStore *store() const;
+    /* 校验态下的配置库缓存：缺省等于 store()；全库检查期间由外框挂载叠加了打开页未保存缓冲的临时快照。 */
+    const StudioStore *checkStore() const;
+    void setCheckStore(const StudioStore *checkStore);
     /* 配置库连接；没有接库（显示合成数据）时为 nullptr。 */
     arp::db::Database *database() const;
     MessageLog *messages() const;
@@ -61,6 +65,9 @@ public:
      * 外框用 setPageCloser 装上关页的办法；没有外框时（自检里单独用页面）直接返回真。 */
     bool closePages(const QStringList &pageKeys, const QString &keepKey = QString());
     void setPageCloser(const std::function<bool(const QStringList &, const QString &)> &closer);
+    /* 查询外框当前已打开的页面（供图形/报表全库检查直接读取打开页中的未保存文档）。 */
+    ConfigPage *findOpenPage(const QString &pageKey) const;
+    void setPageFinder(const std::function<ConfigPage *(const QString &)> &finder);
 
 signals:
     void sessionChanged();
@@ -69,10 +76,12 @@ signals:
 
 private:
     StudioStore *m_store;
+    const StudioStore *m_checkStore;
     MessageLog *m_log;
     arp::ui::Session m_session;
     SessionOrigin m_origin;
     std::function<bool(const QStringList &, const QString &)> m_pageCloser;
+    std::function<ConfigPage *(const QString &)> m_pageFinder;
 };
 
 }  // namespace studio

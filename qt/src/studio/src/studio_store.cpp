@@ -2,6 +2,7 @@
 
 #include "arp/db/database.h"
 #include "arp/db/sql_dialect.h"
+#include "arp/studio/record_buffer.h"
 #include "column_labels.h"
 #include "field_rules.h"
 #include "arp/studio/schema.h"
@@ -185,6 +186,7 @@ bool sameKey(const QString &left, const QString &right) {
 
 StudioStore::StudioStore(QObject *parent)
     : QObject(parent),
+      m_modelFallbackSource(nullptr),
       m_database(nullptr),
       m_ownedDatabase(nullptr),
       m_batchDepth(0),
@@ -734,6 +736,89 @@ void StudioStore::setFixtureModelPoints(const QString &modelName, const QVector<
     m_fixturePoints.insert(modelName, rows);
 }
 
+void StudioStore::buildCheckSnapshot(const QList<const RecordBuffer *> &overlays,
+                                     StudioStore *out) const {
+    if (out == nullptr || out == this) {
+        return;
+    }
+    out->detach();
+    out->m_rows = m_rows;
+    out->m_fixturePoints = m_fixturePoints;
+    out->m_fixtureIcdBytes = m_fixtureIcdBytes;
+    out->m_modelFallbackSource = this;
+
+    for (int b = 0; b < overlays.size(); ++b) {
+        const RecordBuffer *buf = overlays.at(b);
+        if (buf == nullptr) {
+            continue;
+        }
+        const QString table = buf->table();
+        const TableDef *def = buf->definition();
+        if (def == nullptr) {
+            continue;
+        }
+        const int pkCol = def->indexOf(def->primaryKey);
+        if (pkCol < 0) {
+            continue;
+        }
+        const RecordBuffer::Snapshot snap = buf->snapshot();
+        QVector<RecordRow> &rows = out->m_rows[table];
+
+        // 1) 在编辑副本中已被删除（不在当前 lines 中）的已载入行，从快照里先行移除。
+        for (int i = 0; i < snap.loadedKeys.size(); ++i) {
+            const QString &loadedKey = snap.loadedKeys.at(i);
+            bool kept = false;
+            for (int j = 0; j < snap.lines.size(); ++j) {
+                if (!snap.lines.at(j).originalKey.isEmpty() &&
+                    sameKey(snap.lines.at(j).originalKey, loadedKey)) {
+                    kept = true;
+                    break;
+                }
+            }
+            if (!kept) {
+                for (int r = rows.size() - 1; r >= 0; --r) {
+                    if (pkCol < rows.at(r).size() && sameKey(rows.at(r).at(pkCol), loadedKey)) {
+                        rows.removeAt(r);
+                    }
+                }
+            }
+        }
+
+        // 2) 将编辑副本里改过的列与新加的行叠加进快照。
+        for (int j = 0; j < snap.lines.size(); ++j) {
+            const RecordBuffer::Line &line = snap.lines.at(j);
+            if (line.values.size() != def->columns.size()) {
+                continue;
+            }
+            if (!line.originalKey.isEmpty()) {
+                int targetRow = -1;
+                for (int r = 0; r < rows.size(); ++r) {
+                    if (pkCol < rows.at(r).size() &&
+                        sameKey(rows.at(r).at(pkCol), line.originalKey)) {
+                        targetRow = r;
+                        break;
+                    }
+                }
+                if (targetRow >= 0) {
+                    if (line.original.size() == line.values.size()) {
+                        for (int c = 0; c < line.values.size(); ++c) {
+                            if (line.values.at(c) != line.original.at(c)) {
+                                rows[targetRow][c] = line.values.at(c);
+                            }
+                        }
+                    } else {
+                        rows[targetRow] = line.values;
+                    }
+                } else {
+                    rows.append(line.values);
+                }
+            } else {
+                rows.append(line.values);
+            }
+        }
+    }
+}
+
 bool StudioStore::loadModelIcd(const QString &modelId, QByteArray *bytes, QString *error) const {
     if (bytes == nullptr) {
         return false;
@@ -741,11 +826,14 @@ bool StudioStore::loadModelIcd(const QString &modelId, QByteArray *bytes, QStrin
     bytes->clear();
     if (!dbBacked()) {
         const QHash<QString, QByteArray>::const_iterator it = m_fixtureIcdBytes.constFind(modelId);
-        if (it == m_fixtureIcdBytes.constEnd() || it.value().isEmpty()) {
-            return false;
+        if (it != m_fixtureIcdBytes.constEnd() && !it.value().isEmpty()) {
+            *bytes = it.value();
+            return true;
         }
-        *bytes = it.value();
-        return true;
+        if (m_modelFallbackSource != nullptr) {
+            return m_modelFallbackSource->loadModelIcd(modelId, bytes, error);
+        }
+        return false;
     }
     QList<arp::DbParam> params;
     params.append(arp::DbParam::text(modelId));
@@ -778,8 +866,11 @@ bool StudioStore::loadModelPoints(const QString &modelName, QVector<RecordRow> *
         return false;
     }
     if (!dbBacked()) {
-        *rows = m_fixturePoints.value(modelName);
-        return true;
+        if (m_fixturePoints.contains(modelName) || m_modelFallbackSource == nullptr) {
+            *rows = m_fixturePoints.value(modelName);
+            return true;
+        }
+        return m_modelFallbackSource->loadModelPoints(modelName, rows, error);
     }
     const TableDef &def = unitModelPointTable();
     QStringList names;

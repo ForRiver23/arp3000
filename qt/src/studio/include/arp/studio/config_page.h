@@ -14,6 +14,7 @@ class QUndoStack;
 namespace arp {
 namespace studio {
 
+class RecordBuffer;
 class StudioContext;
 
 /* 编辑菜单里由外框转给当前页的动作。撤销、重做走 undoStack()，不在这里。 */
@@ -53,6 +54,8 @@ public:
     virtual void focusObject(const QString &objectKey);
     /* 检查(K)：结果写到 context 的信息输出。 */
     virtual void runCheck(StudioContext *context);
+    /* 本页持有的表编辑缓冲（未保存改动在全库检查时叠加到只读内存快照中一并校验）。 */
+    virtual QList<const RecordBuffer *> checkBuffers() const;
 
     /* 当前身份没有维护权限时外框传 false，页面切成只读。 */
     virtual void setEditable(bool editable);

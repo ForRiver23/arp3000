@@ -1321,8 +1321,14 @@ int PicturePage::findElements(const QString &text) {
 }
 
 int PicturePage::checkAssociations(bool report) {
+    const arp::studio::StudioStore *activeStore =
+        (m_context != nullptr && m_context->checkStore() != nullptr) ? m_context->checkStore()
+                                                                     : nullptr;
+    const PointIndex idx = (activeStore != nullptr && activeStore != m_context->store())
+                               ? StorePointCatalog(activeStore).pointIndex()
+                               : m_catalog->pointIndex();
     QList<AssociationIssue> issues =
-        arp::canvas::checkAssociations(m_document.sceneData(), m_catalog->pointIndex());
+        arp::canvas::checkAssociations(m_document.sceneData(), idx);
     issues += inferVoltages(m_document.sceneData(), m_equipVoltages).issues;
     if (report) {
         for (int i = 0; i < issues.size(); ++i) {

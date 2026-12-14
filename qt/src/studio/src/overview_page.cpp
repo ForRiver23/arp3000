@@ -3,6 +3,7 @@
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
+#include "arp/studio/studio_validator.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
@@ -21,6 +22,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSet>
 #include <QTableView>
 #include <QUndoStack>
 #include <QVBoxLayout>
@@ -114,6 +116,68 @@ void OverviewPage::setEditable(bool editable) {
 void OverviewPage::focusObject(const QString &objectKey) {
     selectKey(objectKey.contains(QLatin1Char(':')) ? objectKey.section(QLatin1Char(':'), -1)
                                                    : objectKey);
+}
+
+QList<const RecordBuffer *> OverviewPage::checkBuffers() const {
+    QList<const RecordBuffer *> list;
+    if (m_model != nullptr && m_model->buffer() != nullptr) {
+        list.append(m_model->buffer());
+    }
+    return list;
+}
+
+void OverviewPage::runCheck(StudioContext *context) {
+    if (context == nullptr || m_model == nullptr || m_model->buffer() == nullptr) {
+        return;
+    }
+    const QString module = StudioUi::tr("数据库组态");
+    const QString key = pageKey();
+    const QString table = m_model->buffer()->table();
+    int emitted = 0;
+    QSet<QString> seenTexts;
+
+    const QStringList localProblems = m_model->problems() + extraProblems();
+    for (int i = 0; i < localProblems.size(); ++i) {
+        const QString text = localProblems.at(i).trimmed();
+        if (text.isEmpty() || seenTexts.contains(text)) {
+            continue;
+        }
+        seenTexts.insert(text);
+        context->report(MessageLevel::Error, module, text, key);
+        ++emitted;
+    }
+
+    if (context->store() != nullptr) {
+        StudioStore snapshot;
+        context->store()->buildCheckSnapshot(checkBuffers(), &snapshot);
+        const QStringList pageRowKeys = m_model->buffer()->keys();
+        const QVector<ValidationIssue> allIssues = validateDatabaseConfig(&snapshot);
+        for (int i = 0; i < allIssues.size(); ++i) {
+            const ValidationIssue &it = allIssues.at(i);
+            bool matchesPage = (it.pageKey == key);
+            if (!matchesPage && it.objectKey.startsWith(table + QLatin1Char(':'))) {
+                const QString objId = it.objectKey.section(QLatin1Char(':'), 1);
+                for (int k = 0; k < pageRowKeys.size(); ++k) {
+                    if (sameKey(pageRowKeys.at(k), objId)) {
+                        matchesPage = true;
+                        break;
+                    }
+                }
+            }
+            if (!matchesPage || seenTexts.contains(it.text.trimmed())) {
+                continue;
+            }
+            seenTexts.insert(it.text.trimmed());
+            context->report(it.level, it.module.isEmpty() ? module : it.module, it.text, key,
+                            it.objectKey);
+            ++emitted;
+        }
+    }
+
+    if (emitted == 0) {
+        context->report(MessageLevel::Info, module, StudioUi::tr("%1：检查通过").arg(pageTitle()),
+                        key);
+    }
 }
 
 QString OverviewPage::selectedKey() const { return m_model->keyAt(m_view->currentIndex().row()); }

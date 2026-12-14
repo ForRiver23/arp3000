@@ -67,6 +67,8 @@ public:
     void checkAll();
     /* 运行所有模块注册的全库与通讯静态校验，并将定位结果写入底部信息输出。 */
     void checkProject();
+    /* 运行所有模块注册的序号重算与关联自动修复钩子，并将修复统计写入底部信息输出。 */
+    bool repairProject();
     /* 信息输出第 row 行的出处：打开对应的页并定位到对象。 */
     bool activateMessage(int row);
 
@@ -131,6 +133,7 @@ private:
     void refreshTabText(ConfigPage *page);
     QString tabText(ConfigPage *page) const;
     int askSave(ConfigPage *page);
+    void finishCheckFeedback(int beforeLogCount, const QString &scopeTitle);
 
     StudioRegistry *m_registry;
     StudioContext *m_context;
@@ -175,6 +178,7 @@ private:
     QAction *m_checkAction;
     QAction *m_checkAllAction;
     QAction *m_checkProjectAction;
+    QAction *m_repairProjectAction;
     QAction *m_rebuildSeqAction;
     QAction *m_deployFepAction;
     QAction *m_reloadAction;

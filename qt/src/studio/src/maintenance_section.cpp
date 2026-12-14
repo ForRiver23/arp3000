@@ -315,6 +315,28 @@ public:
     QString pageKey() const override { return m_key; }
     QString pageTitle() const override { return StudioUi::tr("连接配置"); }
 
+    void runCheck(StudioContext *context) override {
+        if (context == nullptr) {
+            return;
+        }
+        arp::db::DatabaseConfig config;
+        QString err;
+        if (!formConfig(&config, &err)) {
+            context->report(MessageLevel::Error, moduleName(), err, pageKey());
+            return;
+        }
+        if (!isFileDatabase() && !qEnvironmentVariableIsSet(kPasswordEnv)) {
+            context->report(
+                MessageLevel::Warning, moduleName(),
+                StudioUi::tr("环境变量 %1 未设置，切换关系库连接前请先在本机环境设置口令")
+                    .arg(QLatin1String(kPasswordEnv)),
+                pageKey());
+            return;
+        }
+        context->report(MessageLevel::Info, moduleName(),
+                        StudioUi::tr("%1：检查通过").arg(pageTitle()), pageKey());
+    }
+
     void setEditable(bool editable) override {
         ConfigPage::setEditable(editable);
         m_switch->setEnabled(editable);

@@ -2,18 +2,27 @@
 #define ARP_REPORT_REPORT_DESIGN_PAGE_H
 
 #include "arp/studio/config_page.h"
+#include "arp/studio/studio_validator.h"
 
 #include <QString>
+#include <QVector>
 
 namespace arp {
 
 namespace studio {
 class StudioContext;
+class StudioStore;
 }
 
 namespace report {
 
+class Document;
 class Page;
+
+/* 报表或模板的静态配置检查：基本元数据、公式语法/循环引用、信号单元格引用的历史存储登记与测点是否存在。 */
+QVector<arp::studio::ValidationIssue> validateReportDocument(
+    const Document &document, bool isTemplate, const arp::studio::StudioStore *store,
+    const QString &pageKey, const QString &title);
 
 /*
  * 组态工具里的一页报表或模板：编辑态的 Page 挂成 ConfigPage。保存、撤销、重做交给外框，
@@ -35,6 +44,8 @@ public:
     bool isModified() const override;
     bool save(QString *error) override;
     QUndoStack *undoStack() override;
+    void focusObject(const QString &objectKey) override;
+    void runCheck(arp::studio::StudioContext *context) override;
     void setEditable(bool editable) override;
 
 private:

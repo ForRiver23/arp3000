@@ -3,6 +3,7 @@
 #include "arp/report/cell.h"
 #include "arp/report/constants.h"
 #include "arp/report/document.h"
+#include "arp/report/page.h"
 #include "arp/report/repository.h"
 #include "arp/report/source_panel.h"
 #include "arp/report/template_store.h"
@@ -11,6 +12,7 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
+#include "arp/studio/studio_validator.h"
 #include "arp/ui/widgets.h"
 
 #include "new_report_dialog.h"
@@ -444,6 +446,106 @@ void registerStudio(arp::studio::StudioRegistry *registry)
 {
     registry->addSection(arp::studio::SectionOrder::kGraphics + 50, new ReportSection);
     registry->addPageFactory(QStringLiteral("report"), createDesignPage);
+    registry->addFullCheck(
+        arp::studio::SectionOrder::kGraphics + 50, [](arp::studio::StudioContext *context) {
+            if (context == nullptr) {
+                return;
+            }
+            const arp::studio::StudioStore *store = context->checkStore();
+            QVector<arp::studio::ValidationIssue> issues;
+
+            arp::db::Database *db = context->database();
+            if (db != nullptr) {
+                Repository repo(db);
+                QList<ReportSummary> reports;
+                QString listErr;
+                if (!repo.listReports(&reports, &listErr)) {
+                    arp::studio::ValidationIssue errIt;
+                    errIt.level = arp::studio::MessageLevel::Error;
+                    errIt.ruleId = QStringLiteral("RPT.LOAD");
+                    errIt.module = moduleName();
+                    errIt.text = trNav("读取报表目录失败：%1").arg(listErr);
+                    issues.append(errIt);
+                } else {
+                    for (int i = 0; i < reports.size(); ++i) {
+                        const ReportSummary &sum = reports.at(i);
+                        const QString key = reportPageKey(sum.REPORTID);
+                        DesignPage *openPage =
+                            qobject_cast<DesignPage *>(context->findOpenPage(key));
+                        if (openPage != nullptr && openPage->page() != nullptr &&
+                            openPage->page()->document() != nullptr) {
+                            issues += validateReportDocument(
+                                *openPage->page()->document(), false, store, key,
+                                openPage->pageTitle());
+                            continue;
+                        }
+                        Document doc;
+                        QString loadErr;
+                        QStringList warnings;
+                        if (!repo.loadReport(sum.REPORTID, &doc, &loadErr, &warnings)) {
+                            arp::studio::ValidationIssue errIt;
+                            errIt.level = arp::studio::MessageLevel::Error;
+                            errIt.ruleId = QStringLiteral("RPT.LOAD");
+                            errIt.module = moduleName();
+                            errIt.text = trNav("报表「%1」读取失败：%2")
+                                             .arg(sum.REPORTNAME, loadErr);
+                            errIt.pageKey = key;
+                            issues.append(errIt);
+                            continue;
+                        }
+                        for (int w = 0; w < warnings.size(); ++w) {
+                            arp::studio::ValidationIssue warnIt;
+                            warnIt.level = arp::studio::MessageLevel::Warning;
+                            warnIt.ruleId = QStringLiteral("RPT.LAYOUT");
+                            warnIt.module = moduleName();
+                            warnIt.text = trNav("报表「%1」：%2")
+                                              .arg(sum.REPORTNAME, warnings.at(w));
+                            warnIt.pageKey = key;
+                            issues.append(warnIt);
+                        }
+                        issues += validateReportDocument(doc, false, store, key, sum.REPORTNAME);
+                    }
+                }
+
+                TemplateStore tplStore(db);
+                QList<TemplateSummary> tpls;
+                if (tplStore.list(&tpls, nullptr)) {
+                    for (int i = 0; i < tpls.size(); ++i) {
+                        const TemplateSummary &tpl = tpls.at(i);
+                        const QString key = templatePageKey(tpl.REPORTID);
+                        DesignPage *openPage =
+                            qobject_cast<DesignPage *>(context->findOpenPage(key));
+                        if (openPage != nullptr && openPage->page() != nullptr &&
+                            openPage->page()->document() != nullptr) {
+                            issues += validateReportDocument(
+                                *openPage->page()->document(), true, store, key,
+                                openPage->pageTitle());
+                            continue;
+                        }
+                        Document doc;
+                        QString loadErr;
+                        if (tplStore.load(tpl.REPORTID, static_cast<int>(tpl.REPORTTYPE), &doc,
+                                          &loadErr)) {
+                            issues += validateReportDocument(doc, true, store, key, tpl.REPORTNAME);
+                        }
+                    }
+                }
+            } else {
+                const int periods[] = {kReportTypeDaily, kReportTypeMonthly, kReportTypeYearly};
+                for (int i = 0; i < 3; ++i) {
+                    const QString key = builtInPageKey(periods[i]);
+                    DesignPage *openPage = qobject_cast<DesignPage *>(context->findOpenPage(key));
+                    if (openPage != nullptr && openPage->page() != nullptr &&
+                        openPage->page()->document() != nullptr) {
+                        issues += validateReportDocument(*openPage->page()->document(), true, store,
+                                                         key, openPage->pageTitle());
+                    }
+                }
+            }
+
+            arp::studio::reportValidationIssues(context, moduleName(), issues,
+                                                trNav("报表配置校验通过，未发现问题"));
+        });
 }
 
 } // namespace report

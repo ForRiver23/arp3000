@@ -1,5 +1,6 @@
 #include "unit_page.h"
 
+#include "arp/protocol/modbus_model.h"
 #include "arp/studio/param_form.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/record_grid.h"
@@ -123,6 +124,49 @@ UnitPage::UnitPage(const QString &key, const QString &unitId, StudioContext *con
     connect(m_form->buffer(), &RecordBuffer::reloaded, this, [this]() { refreshDefaults(); });
     refreshEquipList();
     updateTools();
+    setExtraCheck([this](const RecordPage *page, StudioContext *ctx) {
+        QVector<ValidationIssue> out;
+        if (ctx == nullptr || ctx->store() == nullptr) {
+            return out;
+        }
+        StudioStore snapshot;
+        ctx->store()->buildCheckSnapshot(page->checkBuffers(), &snapshot);
+        const QVector<ValidationIssue> dbIssues = validateDatabaseConfig(&snapshot);
+        for (int i = 0; i < dbIssues.size(); ++i) {
+            const ValidationIssue &it = dbIssues.at(i);
+            if (it.pageKey == page->pageKey() ||
+                (it.objectKey.startsWith(QStringLiteral("RTUNITINFO:")) &&
+                 sameKey(it.objectKey.section(QLatin1Char(':'), 1), m_unitId)) ||
+                it.objectKey.startsWith(QStringLiteral("RTUNITINFO#"))) {
+                ValidationIssue local = it;
+                local.pageKey = page->pageKey();
+                out.append(local);
+            }
+        }
+        const int uRow =
+            snapshot.findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), m_unitId);
+        if (uRow >= 0) {
+            const QStringList rules = arp::protocol::extractCombinedModbusRuleLines(
+                snapshot.cell(QStringLiteral("RTUNITINFO"), uRow, QStringLiteral("RESINFO")),
+                snapshot.cell(QStringLiteral("RTUNITINFO"), uRow, QStringLiteral("RES")));
+            if (!rules.isEmpty()) {
+                arp::protocol::ModbusUnitModel parsed;
+                QString parseErr;
+                if (!arp::protocol::parseModbusModelText(rules.join(QLatin1Char(';')), &parsed,
+                                                         true, nullptr, &parseErr)) {
+                    ValidationIssue modbusErr;
+                    modbusErr.level = MessageLevel::Error;
+                    modbusErr.ruleId = QStringLiteral("COMM.MODBUS_MODEL");
+                    modbusErr.module = StudioUi::tr("数据库组态");
+                    modbusErr.text = StudioUi::tr("装置 Modbus 规约解析规则错误：%1").arg(parseErr);
+                    modbusErr.pageKey = page->pageKey();
+                    modbusErr.objectKey = QStringLiteral("RTUNITINFO#RESINFO");
+                    out.append(modbusErr);
+                }
+            }
+        }
+        return out;
+    });
 }
 
 /* 装置参数：运行时由前置和 SCADA 写的状态列不列；厂站、模板只读，所属间隔只列本厂站的间隔。 */

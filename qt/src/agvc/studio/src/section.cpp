@@ -815,8 +815,25 @@ public:
         if (ctx == nullptr || ctx->store() == nullptr) {
             return;
         }
-        studio::reportValidationIssues(ctx, moduleName(), validateAgvcConfig(ctx->store()),
-                                       trAgvc("AGVC 控制配置校验通过，未发现问题"));
+        QStringList problems;
+        collectProblems(&problems);
+        for (int i = 0; i < problems.size(); ++i) {
+            ctx->report(MessageLevel::Error, moduleName(),
+                        problems.at(i).section(QLatin1Char('\t'), 1), pageKey(),
+                        problems.at(i).section(QLatin1Char('\t'), 0, 0));
+        }
+        StudioStore snapshot;
+        ctx->store()->buildCheckSnapshot(checkBuffers(), &snapshot);
+        const QVector<studio::ValidationIssue> agvcIssues = validateAgvcConfig(&snapshot);
+        for (int i = 0; i < agvcIssues.size(); ++i) {
+            const studio::ValidationIssue &it = agvcIssues.at(i);
+            ctx->report(it.level, it.module.isEmpty() ? moduleName() : it.module, it.text,
+                        it.pageKey.isEmpty() ? pageKey() : it.pageKey, it.objectKey);
+        }
+        if (problems.isEmpty() && agvcIssues.isEmpty()) {
+            ctx->report(MessageLevel::Info, moduleName(),
+                        trAgvc("AGVC 控制配置校验通过，未发现问题"), pageKey());
+        }
     }
 
 protected:
@@ -982,10 +999,27 @@ public:
         if (ctx == nullptr || ctx->store() == nullptr) {
             return;
         }
-        const ValidationCatalog catalog = buildCatalogFromStore(ctx->store());
-        studio::reportValidationIssues(ctx, moduleName(),
-                                       validateSingleObject(ctx->store(), m_objectId, catalog),
-                                       trAgvc("当前 AGVC 调节对象校验通过，未发现问题"));
+        QStringList problems;
+        collectProblems(&problems);
+        for (int i = 0; i < problems.size(); ++i) {
+            ctx->report(MessageLevel::Error, moduleName(),
+                        problems.at(i).section(QLatin1Char('\t'), 1), pageKey(),
+                        problems.at(i).section(QLatin1Char('\t'), 0, 0));
+        }
+        StudioStore snapshot;
+        ctx->store()->buildCheckSnapshot(checkBuffers(), &snapshot);
+        const ValidationCatalog catalog = buildCatalogFromStore(&snapshot);
+        const QVector<studio::ValidationIssue> agvcIssues =
+            validateSingleObject(&snapshot, m_objectId, catalog);
+        for (int i = 0; i < agvcIssues.size(); ++i) {
+            const studio::ValidationIssue &it = agvcIssues.at(i);
+            ctx->report(it.level, it.module.isEmpty() ? moduleName() : it.module, it.text,
+                        it.pageKey.isEmpty() ? pageKey() : it.pageKey, it.objectKey);
+        }
+        if (problems.isEmpty() && agvcIssues.isEmpty()) {
+            ctx->report(MessageLevel::Info, moduleName(),
+                        trAgvc("当前 AGVC 调节对象校验通过，未发现问题"), pageKey());
+        }
     }
 
 protected:
@@ -1138,10 +1172,11 @@ void registerStudio(StudioRegistry *registry) {
     registry->addPageFactory(QStringLiteral("agvc.objects"), createObjectsPage);
     registry->addPageFactory(QStringLiteral("agvc.object"), createObjectPage);
     registry->addFullCheck(studio::SectionOrder::kAgvc, [](StudioContext *context) {
-        if (context == nullptr || context->store() == nullptr) {
+        if (context == nullptr || context->checkStore() == nullptr) {
             return;
         }
-        studio::reportValidationIssues(context, moduleName(), validateAgvcConfig(context->store()),
+        studio::reportValidationIssues(context, moduleName(),
+                                       validateAgvcConfig(context->checkStore()),
                                        trAgvc("AGVC 控制配置校验通过，未发现问题"));
     });
 }

@@ -7,10 +7,22 @@ namespace arp {
 namespace studio {
 
 StudioContext::StudioContext(StudioStore *store, MessageLog *log, QObject *parent)
-    : QObject(parent), m_store(store), m_log(log), m_origin(SessionOrigin::None) {}
+    : QObject(parent),
+      m_store(store),
+      m_checkStore(nullptr),
+      m_log(log),
+      m_origin(SessionOrigin::None) {}
 
 StudioStore *StudioContext::store() const {
     return m_store;
+}
+
+const StudioStore *StudioContext::checkStore() const {
+    return m_checkStore != nullptr ? m_checkStore : m_store;
+}
+
+void StudioContext::setCheckStore(const StudioStore *checkStore) {
+    m_checkStore = checkStore;
 }
 
 arp::db::Database *StudioContext::database() const {
@@ -67,6 +79,14 @@ bool StudioContext::closePages(const QStringList &pageKeys, const QString &keepK
 void StudioContext::setPageCloser(
     const std::function<bool(const QStringList &, const QString &)> &closer) {
     m_pageCloser = closer;
+}
+
+ConfigPage *StudioContext::findOpenPage(const QString &pageKey) const {
+    return m_pageFinder ? m_pageFinder(pageKey) : nullptr;
+}
+
+void StudioContext::setPageFinder(const std::function<ConfigPage *(const QString &)> &finder) {
+    m_pageFinder = finder;
 }
 
 }  // namespace studio

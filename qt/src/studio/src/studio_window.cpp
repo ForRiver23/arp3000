@@ -3,6 +3,7 @@
 #include "arp/db/database.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/navigator_section.h"
+#include "arp/studio/record_page.h"
 #include "arp/studio/seq_in_node.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
@@ -120,6 +121,7 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
     connect(m_context, &StudioContext::openRequested, this, &StudioWindow::onOpenRequested);
     m_context->setPageCloser(
         [this](const QStringList &keys, const QString &keep) { return closePages(keys, keep); });
+    m_context->setPageFinder([this](const QString &key) { return findPage(key); });
     connect(m_context, &StudioContext::sessionChanged, this, &StudioWindow::onSessionChanged);
     connect(m_undoGroup, &QUndoGroup::cleanChanged, this, &StudioWindow::updateEditActions);
     connect(m_undoGroup, &QUndoGroup::indexChanged, this, &StudioWindow::updateEditActions);
@@ -138,6 +140,7 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
  * 的）。 */
 StudioWindow::~StudioWindow() {
     m_context->setPageCloser(std::function<bool(const QStringList &, const QString &)>());
+    m_context->setPageFinder(std::function<ConfigPage *(const QString &)>());
     detachPageChrome();
     disconnect(m_tabs, nullptr, this, nullptr);
     if (m_toolbox != nullptr) {
@@ -197,9 +200,14 @@ void StudioWindow::buildActions() {
     m_selectAllAction->setShortcut(QKeySequence::SelectAll);
 
     m_checkAction = new QAction(StudioUi::tr("检查当前页(&K)"), this);
+    m_checkAction->setObjectName(QStringLiteral("action.checkCurrent"));
     m_checkAction->setShortcut(QKeySequence(Qt::Key_F7));
     m_checkAllAction = new QAction(StudioUi::tr("检查全部打开的页(&A)"), this);
+    m_checkAllAction->setObjectName(QStringLiteral("action.checkAll"));
     m_checkProjectAction = new QAction(StudioUi::tr("全库与通讯配置检查(&P)"), this);
+    m_checkProjectAction->setObjectName(QStringLiteral("action.checkProject"));
+    m_repairProjectAction = new QAction(StudioUi::tr("自动修复序号与关联(&M)"), this);
+    m_repairProjectAction->setObjectName(QStringLiteral("action.repairProject"));
     m_rebuildSeqAction = new QAction(StudioUi::tr("重算节点内序号(&Q)"), this);
     m_deployFepAction = new QAction(StudioUi::tr("下发前置配置(&D)…"), this);
     m_reloadAction = new QAction(StudioUi::tr("重新读取配置库(&R)"), this);
@@ -252,6 +260,7 @@ void StudioWindow::buildActions() {
     connect(m_checkAction, &QAction::triggered, this, &StudioWindow::checkCurrent);
     connect(m_checkAllAction, &QAction::triggered, this, &StudioWindow::checkAll);
     connect(m_checkProjectAction, &QAction::triggered, this, &StudioWindow::checkProject);
+    connect(m_repairProjectAction, &QAction::triggered, this, &StudioWindow::repairProject);
     connect(m_rebuildSeqAction, &QAction::triggered, this, [this]() {
         if (!m_context->canEdit()) {
             return;
@@ -303,6 +312,7 @@ void StudioWindow::setMaintenanceOnly(bool maintenanceOnly) {
     m_rebuildSeqAction->setVisible(!maintenanceOnly);
     m_deployFepAction->setVisible(!maintenanceOnly);
     m_checkProjectAction->setVisible(!maintenanceOnly);
+    m_repairProjectAction->setVisible(!maintenanceOnly);
 }
 
 void StudioWindow::buildMenus() {
@@ -349,6 +359,7 @@ void StudioWindow::buildMenus() {
     m_checkMenu->addAction(m_checkAllAction);
     m_checkMenu->addSeparator();
     m_checkMenu->addAction(m_checkProjectAction);
+    m_checkMenu->addAction(m_repairProjectAction);
 
     m_windowMenu = menuBar()->addMenu(StudioUi::tr("窗口(&W)"));
     connect(m_windowMenu, &QMenu::aboutToShow, this, &StudioWindow::rebuildWindowMenu);
@@ -704,24 +715,149 @@ bool StudioWindow::saveAll() {
     return ok;
 }
 
-void StudioWindow::checkCurrent() {
-    if (currentPage() != nullptr) {
-        currentPage()->runCheck(m_context);
+void StudioWindow::finishCheckFeedback(int beforeLogCount, const QString &scopeTitle) {
+    if (m_logDock != nullptr) {
+        if (!m_logDock->isVisible()) {
+            m_logDock->show();
+        }
+        m_logDock->raise();
     }
+    int errors = 0;
+    int warnings = 0;
+    int firstIssueRow = -1;
+    const int total = m_context->messages()->rowCount();
+    for (int r = qMax(0, beforeLogCount); r < total; ++r) {
+        const MessageEntry &entry = m_context->messages()->entry(r);
+        if (entry.level == MessageLevel::Error) {
+            ++errors;
+            if (firstIssueRow < 0) {
+                firstIssueRow = r;
+            }
+        } else if (entry.level == MessageLevel::Warning) {
+            ++warnings;
+            if (firstIssueRow < 0) {
+                firstIssueRow = r;
+            }
+        }
+    }
+    if (m_logView != nullptr && total > beforeLogCount) {
+        const int focusRow = firstIssueRow >= 0 ? firstIssueRow : (total - 1);
+        const QModelIndex idx = m_context->messages()->index(focusRow, 0);
+        if (idx.isValid()) {
+            m_logView->selectRow(focusRow);
+            m_logView->scrollTo(idx);
+        }
+    }
+    if (statusBar() != nullptr) {
+        if (errors == 0 && warnings == 0) {
+            statusBar()->showMessage(StudioUi::tr("%1：检查通过，未发现问题").arg(scopeTitle), 8000);
+        } else {
+            statusBar()->showMessage(
+                StudioUi::tr("%1：发现 %2 个错误、%3 个警告")
+                    .arg(scopeTitle)
+                    .arg(errors)
+                    .arg(warnings),
+                8000);
+        }
+    }
+}
+
+void StudioWindow::checkCurrent() {
+    const int before = m_context->messages()->rowCount();
+    ConfigPage *page = currentPage();
+    if (page == nullptr) {
+        m_context->report(MessageLevel::Info, frameModule(), StudioUi::tr("当前没有打开的组态页"));
+        finishCheckFeedback(before, StudioUi::tr("当前页检查"));
+        return;
+    }
+    page->runCheck(m_context);
+    finishCheckFeedback(before, page->pageTitle());
 }
 
 void StudioWindow::checkAll() {
+    const int before = m_context->messages()->rowCount();
     const QList<ConfigPage *> all = pages();
+    if (all.isEmpty()) {
+        m_context->report(MessageLevel::Info, frameModule(), StudioUi::tr("当前没有打开的组态页"));
+        finishCheckFeedback(before, StudioUi::tr("打开页检查"));
+        return;
+    }
     for (int i = 0; i < all.size(); ++i) {
         all.at(i)->runCheck(m_context);
     }
+    finishCheckFeedback(before, StudioUi::tr("全部打开页检查"));
 }
 
 void StudioWindow::checkProject() {
+    const int before = m_context->messages()->rowCount();
+    const QList<ConfigPage *> all = pages();
+    QList<ConfigPage *> dirtyPages;
+    QList<const RecordBuffer *> dirtyBuffers;
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i)->isModified()) {
+            dirtyPages.append(all.at(i));
+            dirtyBuffers.append(all.at(i)->checkBuffers());
+        }
+    }
+    if (!dirtyPages.isEmpty()) {
+        m_context->report(
+            MessageLevel::Info, frameModule(),
+            StudioUi::tr("检测到 %1 个打开页含未保存修改，本次全库检查已合并未保存内容一并校验")
+                .arg(dirtyPages.size()));
+        for (int i = 0; i < dirtyPages.size(); ++i) {
+            if (RecordPage *rec = qobject_cast<RecordPage *>(dirtyPages.at(i))) {
+                QStringList problems;
+                rec->collectProblems(&problems);
+                for (int p = 0; p < problems.size(); ++p) {
+                    m_context->report(MessageLevel::Error, frameModule(),
+                                      QStringLiteral("%1：%2").arg(
+                                          rec->pageTitle(),
+                                          problems.at(p).section(QLatin1Char('\t'), 1)),
+                                      rec->pageKey(),
+                                      problems.at(p).section(QLatin1Char('\t'), 0, 0));
+                }
+            }
+        }
+    }
+
+    StudioStore overlaySnapshot;
+    if (!dirtyBuffers.isEmpty() && m_context->store() != nullptr) {
+        m_context->store()->buildCheckSnapshot(dirtyBuffers, &overlaySnapshot);
+        m_context->setCheckStore(&overlaySnapshot);
+    }
     const QList<FullCheckHook> hooks = m_registry->fullChecks();
     for (int i = 0; i < hooks.size(); ++i) {
         hooks.at(i)(m_context);
     }
+    m_context->setCheckStore(nullptr);
+    finishCheckFeedback(before, StudioUi::tr("全库配置检查"));
+}
+
+bool StudioWindow::repairProject() {
+    const int before = m_context->messages()->rowCount();
+    if (!m_context->canEdit()) {
+        m_context->report(MessageLevel::Warning, frameModule(),
+                          StudioUi::tr("当前为只读模式，登录维护角色后才能执行自动修复"));
+        finishCheckFeedback(before, StudioUi::tr("自动修复"));
+        return false;
+    }
+    const QList<ConfigPage *> all = pages();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i)->isModified()) {
+            m_context->report(MessageLevel::Warning, frameModule(),
+                              StudioUi::tr("存在未保存的页面修改，请先全部保存或撤销后再执行自动修复"),
+                              all.at(i)->pageKey());
+            finishCheckFeedback(before, StudioUi::tr("自动修复"));
+            return false;
+        }
+    }
+    const QList<RepairHook> hooks = m_registry->repairHooks();
+    bool ok = true;
+    for (int i = 0; i < hooks.size(); ++i) {
+        ok = hooks.at(i)(m_context) && ok;
+    }
+    finishCheckFeedback(before, StudioUi::tr("自动修复序号与关联"));
+    return ok;
 }
 
 bool StudioWindow::activateMessage(int row) {
@@ -1062,6 +1198,7 @@ void StudioWindow::updateEditActions() {
     m_selectAllAction->setEnabled(page != nullptr && page->supportsEdit(EditAction::SelectAll));
     m_checkAction->setEnabled(page != nullptr);
     m_checkAllAction->setEnabled(page != nullptr);
+    m_repairProjectAction->setEnabled(m_context->canEdit() && !anyModified);
     m_rebuildSeqAction->setEnabled(m_context->canEdit() && !anyModified);
     m_reloadAction->setEnabled(m_context->database() != nullptr && !anyModified);
     setWindowModified(anyModified);
