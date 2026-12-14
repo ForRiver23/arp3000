@@ -5,6 +5,7 @@
 #include "arp/studio/modbus_rule_editor.h"
 #include "arp/studio/navigator_section.h"
 #include "arp/studio/navigator_tree.h"
+#include "arp/studio/param_form.h"
 #include "arp/studio/param_spec.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/record_grid.h"
@@ -1304,53 +1305,278 @@ QVector<arp::studio::ParamSpec> portParams(PortKind kind, const StudioStore *sto
     return params;
 }
 
-// 规约参数页签：表里没有列的规约参数，写进端口的附加信息（「键=值」），经通讯组态的撤销栈。
-// 分组排布（安全隔离与时标 / IEC 104 周期 / Modbus 重试），输入框限制自然宽度并在右侧显示规则提示。
-QWidget *protocolParamTab(StudioContext *context, const QString &portId) {
-    struct Item {
-        const char *key;
-        const char *label;
-        const char *hint;
-        int group;
-    };
-    static const Item kItems[] = {
-        {"ISOLATION", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "隔离方式"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "NONE 无隔离 / FORWARD 正向隔离"), 0},
-        {"CP56TIMEBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "时标基准"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "UTC 或 LOCAL（北京时间）"), 0},
-        {"ONEWAYTIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单向接收中断判定"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，留空默认 180"), 0},
-        {"GIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "总召唤周期"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
-        {"CIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤周期"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
-        {"CSPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "对时周期"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
-        {"QCC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤限定词"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "0..255，留空默认 5"), 1},
-        {"RESPONSETIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "应答超时"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认"), 2},
-        {"RETRYCOUNT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "超时重发次数"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "次，0 不重发，留空默认 3"), 2},
-        {"FRAMEINTV", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "帧间最小间隔"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，慢速串口从站可设 10..50，留空默认"), 2},
-        {"MODBUSBYTEORDER", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认字节序"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "ABCD / DCBA / BADC / CDAB，留空默认 ABCD"), 2},
-        {"MODBUSAITYPE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥测类型"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "U16 / I16 / F32 / U32 / I32 / F64 / BCD / U64"), 2},
-        {"MODBUSDIFC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥信功能码"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1(线圈) 或 2(离散输入)，留空默认 2"), 2},
-        {"MODBUSAIFC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥测功能码"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "3(保持寄存器) 或 4(输入寄存器)，留空默认 3"), 2},
-        {"MODBUSBLOCKREAD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "连续地址合并块读"),
-         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1 开启 / 0 逐点轮询，留空默认 1"), 2},
-    };
-    const QString groupTitles[3] = {
-        trComm("安全隔离与时标"),
-        trComm("IEC 104 召唤与对时"),
-        trComm("Modbus 通讯与默认解析"),
+enum class ProtocolFamily {
+    Iec104,
+    Modbus,
+    Iec61850,
+    Iec103,
+    Iec101,
+    Can,
+    Other,
+};
+
+ProtocolFamily classifyProtocol(const StudioStore *store, const QString &rawProtocolId,
+                                QString *outDisplayName = nullptr) {
+    const QString protoId = rawProtocolId.trimmed();
+    QString protoName;
+    QString realId;
+    if (store != nullptr && !protoId.isEmpty()) {
+        const QString protoTable = QStringLiteral("PROTOCOLS");
+        const int r = store->findRow(protoTable, QStringLiteral("PROTOCOLID"), protoId);
+        if (r >= 0) {
+            protoName = store->cell(protoTable, r, QStringLiteral("PROTOCOLNAME")).trimmed();
+            realId = store->cell(protoTable, r, QStringLiteral("REALPROTOCOLID")).trimmed();
+        }
+    }
+    if (outDisplayName != nullptr) {
+        if (!protoName.isEmpty()) {
+            *outDisplayName = protoName;
+        } else if (!protoId.isEmpty()) {
+            *outDisplayName = trComm("规约 %1").arg(protoId);
+        } else {
+            *outDisplayName = trComm("未选择规约");
+        }
+    }
+    bool okId = false;
+    const qlonglong idNum = protoId.toLongLong(&okId);
+    bool okReal = false;
+    const qlonglong realNum = realId.toLongLong(&okReal);
+    const QString upperName = protoName.toUpper();
+    const auto hasId = [&](qlonglong target) {
+        return (okId && idNum == target) || (okReal && realNum == target);
     };
 
+    if (hasId(61850) || upperName.contains(QLatin1String("61850"))) {
+        return ProtocolFamily::Iec61850;
+    }
+    if (hasId(104) || upperName.contains(QLatin1String("104"))) {
+        return ProtocolFamily::Iec104;
+    }
+    if (hasId(3) || hasId(4) || hasId(502) || upperName.contains(QLatin1String("MODBUS"))) {
+        return ProtocolFamily::Modbus;
+    }
+    if (hasId(103) || upperName.contains(QLatin1String("103"))) {
+        return ProtocolFamily::Iec103;
+    }
+    if (hasId(101) || upperName.contains(QLatin1String("101")) ||
+        upperName.contains(QLatin1String("CDT"))) {
+        return ProtocolFamily::Iec101;
+    }
+    if (hasId(5) || upperName.contains(QLatin1String("CAN"))) {
+        return ProtocolFamily::Can;
+    }
+    return ProtocolFamily::Other;
+}
+
+QString livePortField(const StudioStore *store, const QString &portId,
+                      const arp::studio::RecordBuffer *portBuffer, const char *column) {
+    if (portBuffer != nullptr && portBuffer->count() > 0 && portBuffer->definition() != nullptr) {
+        const int col = portBuffer->definition()->indexOf(QLatin1String(column));
+        if (col >= 0) {
+            return portBuffer->value(0, col).trimmed();
+        }
+    }
+    return cellOf(store, QStringLiteral("CFGCOMMPORT"), portId, column).trimmed();
+}
+
+struct ProtoParamItem {
+    const char *key;
+    const char *label;
+    const char *hint;
+    int group;
+};
+
+struct ProtoParamGroupSpec {
+    QString title;
+    QVector<ProtoParamItem> items;
+};
+
+QVector<ProtoParamGroupSpec> protocolGroupsFor(ProtocolFamily family, bool monitoring) {
+    QVector<ProtoParamGroupSpec> groups;
+    const auto addGroup = [&](const QString &title, const ProtoParamItem *items, std::size_t n) {
+        ProtoParamGroupSpec g;
+        g.title = title;
+        for (std::size_t i = 0; i < n; ++i) {
+            g.items.append(items[i]);
+        }
+        groups.append(g);
+    };
+
+    if (family == ProtocolFamily::Iec104 && !monitoring) {
+        static const ProtoParamItem kLink[] = {
+            {"ISOLATION", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "隔离方式"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "NONE 无隔离 / FORWARD 正向单向隔离"), 0},
+            {"CP56TIMEBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "时标基准"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "LOCAL（北京时间）或 UTC"), 0},
+            {"ONEWAYTIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单向接收中断判定"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，留空默认 180"), 0},
+        };
+        static const ProtoParamItem kPoll[] = {
+            {"GIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "总召唤周期"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
+            {"CIPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤周期"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
+            {"CSPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "对时周期"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 不发，留空默认"), 1},
+            {"QCC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "电能召唤限定词"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "0..255，留空默认 5"), 1},
+        };
+        static const ProtoParamItem kCtrl[] = {
+            {"SETPOINTTYPE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "设点报文类型"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "NORM 归一化 / SCALED 标度化 / FLOAT 短浮点"), 2},
+            {"SETPOINTSBO", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "设点选择后执行"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1 选择后执行 / 0 直接执行，留空默认 0"), 2},
+            {"CTRLBURST", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单轮控制并发上限"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "条，留空默认"), 2},
+            {"POLLGUARDMS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "控制后轮询避让"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认"), 2},
+        };
+        addGroup(trComm("IEC 104 链路隔离与时标"), kLink, sizeof(kLink) / sizeof(kLink[0]));
+        addGroup(trComm("IEC 104 周期召唤与对时"), kPoll, sizeof(kPoll) / sizeof(kPoll[0]));
+        addGroup(trComm("IEC 104 遥控与设点调度"), kCtrl, sizeof(kCtrl) / sizeof(kCtrl[0]));
+        return groups;
+    }
+
+    if (family == ProtocolFamily::Iec104 && monitoring) {
+        static const ProtoParamItem kLink[] = {
+            {"ISOLATION", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "隔离方式"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "NONE 无隔离 / FORWARD 正向单向隔离"), 0},
+            {"CP56TIMEBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "上送时标基准"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "LOCAL（北京时间）或 UTC"), 0},
+            {"ONEWAYTIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单向通道静默判定"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，留空默认 180"), 0},
+        };
+        static const ProtoParamItem kFwd[] = {
+            {"COMMONADDRESS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "公共地址"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1..65534，留空默认 1"), 1},
+            {"SBFLAG", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "人工置数品质透传"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1 标记替换品质位 / 0 原品质上送"), 1},
+            {"REQUIRESWITCHSBO", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥控强制先选后执"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1 强制选择后执行 / 0 允许直控"), 1},
+            {"YXADDRBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥信起始信息体地址"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十进制基址，留空按标准默认 1"), 1},
+            {"YCADDRBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥测起始信息体地址"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十进制基址，留空按标准默认 16385"), 1},
+            {"YMADDRBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥脉起始信息体地址"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十进制基址，留空按标准默认 25601"), 1},
+            {"YKADDRBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥控起始信息体地址"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十进制基址，留空按标准默认 24577"), 1},
+        };
+        addGroup(trComm("IEC 104 对上链路与时标"), kLink, sizeof(kLink) / sizeof(kLink[0]));
+        addGroup(trComm("IEC 104 转发基址与远方控制约束"), kFwd, sizeof(kFwd) / sizeof(kFwd[0]));
+        return groups;
+    }
+
+    if (family == ProtocolFamily::Modbus) {
+        static const ProtoParamItem kTiming[] = {
+            {"RESPONSETIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "应答超时"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空按波特率或网口默认计算"), 0},
+            {"RETRYCOUNT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "超时重发次数"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "次，0 不重发，留空默认 3"), 0},
+            {"FRAMEINTV", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "帧间最小间隔"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，慢速串口从站可设 10..50，留空默认"), 0},
+            {"CSPERIOD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "对时周期"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "秒，0 禁用对时，留空按装置规则默认"), 0},
+        };
+        static const ProtoParamItem kDecode[] = {
+            {"MODBUSBYTEORDER", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认字节序"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "ABCD / CDAB / BADC / DCBA，留空默认 ABCD"), 1},
+            {"MODBUSAITYPE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥测数据类型"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "U16 / I16 / U32 / I32 / F32 / F64 / BCD / U64"), 1},
+            {"MODBUSDIFC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥信功能码"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1（线圈）或 2（离散输入），留空默认 2"), 1},
+            {"MODBUSAIFC", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "默认遥测功能码"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "3（保持寄存器）或 4（输入寄存器），留空默认 3"), 1},
+            {"MODBUSBLOCKREAD", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "连续地址合并块读"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1 开启合并块读 / 0 逐点轮询，留空默认 1"), 1},
+        };
+        static const ProtoParamItem kCtrl[] = {
+            {"CTRLBURST", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单轮控制并发上限"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "条，留空默认"), 2},
+            {"POLLGUARDMS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "控制后轮询避让"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认"), 2},
+        };
+        addGroup(trComm("Modbus 轮询时序与重发"), kTiming, sizeof(kTiming) / sizeof(kTiming[0]));
+        addGroup(trComm("Modbus 默认功能码与数据解析"), kDecode,
+                 sizeof(kDecode) / sizeof(kDecode[0]));
+        addGroup(trComm("Modbus 遥控与设点调度"), kCtrl, sizeof(kCtrl) / sizeof(kCtrl[0]));
+        return groups;
+    }
+
+    if (family == ProtocolFamily::Iec61850) {
+        static const ProtoParamItem kMms[] = {
+            {"ARCBNO", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "A 网报告控制块实例号"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1..99（如 01），留空自动匹配"), 0},
+            {"BRCBNO", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "B 网报告控制块实例号"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1..99（如 02），双网分订不同实例时填写"), 0},
+            {"KEEPALIVEMS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "MMS 保活探测周期"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认 15000"), 0},
+            {"REQUESTTIMEOUTMS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "MMS 请求应答超时"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认 5000"), 0},
+            {"RCBSILENTMS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "报告静默重订阅超时"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，0 不启用，留空默认"), 0},
+            {"AWAITCMDTERM", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥控等待命令终止报文"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "1 等待增强控制终止 / 0 收到肯定响应即完成"), 0},
+            {"ENTRYIDDIR", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "缓存报告续传目录"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "断线重连 EntryID 持久化目录，留空不落盘"), 0},
+        };
+        static const ProtoParamItem kOsi[] = {
+            {"OSITSEL", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "远端传输选择器 (TSEL)"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十六进制字节串，如 0001，留空按标准默认"), 1},
+            {"OSISSEL", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "远端会话选择器 (SSEL)"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十六进制字节串，如 0001，留空按标准默认"), 1},
+            {"OSIPSEL", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "远端表示选择器 (PSEL)"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十六进制字节串，如 00000001，留空按标准默认"), 1},
+            {"OSIAPTITLE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "被叫应用进程标题"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "点分或逗号分隔 OID，如 1.1.1.999.1"), 1},
+            {"OSIAEQUAL", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "被叫应用实体限定词"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "非负整数，如 12，留空默认"), 1},
+        };
+        addGroup(trComm("IEC 61850 MMS 关联与报告订阅"), kMms, sizeof(kMms) / sizeof(kMms[0]));
+        addGroup(trComm("IEC 61850 OSI 寻址参数（高级）"), kOsi, sizeof(kOsi) / sizeof(kOsi[0]));
+        return groups;
+    }
+
+    if (family == ProtocolFamily::Iec103 || family == ProtocolFamily::Iec101 ||
+        family == ProtocolFamily::Can) {
+        static const ProtoParamItem kPoll[] = {
+            {"RESPONSETIMEOUT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "应答超时"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空按规约与速率默认计算"), 0},
+            {"RETRYCOUNT", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "超时重发次数"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "次，0 不重发，留空默认 3"), 0},
+        };
+        static const ProtoParamItem kCtrl[] = {
+            {"CTRLBURST", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单轮控制并发上限"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "条，留空默认"), 1},
+            {"POLLGUARDMS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "控制后轮询避让"),
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认"), 1},
+        };
+        const QString prefix = family == ProtocolFamily::Iec103 ? trComm("IEC 103 ")
+                             : family == ProtocolFamily::Can    ? trComm("CAN 总线 ")
+                                                                : trComm("串口规约 ");
+        addGroup(prefix + trComm("轮询应答与重发"), kPoll, sizeof(kPoll) / sizeof(kPoll[0]));
+        addGroup(prefix + trComm("遥控与轮询调度"), kCtrl, sizeof(kCtrl) / sizeof(kCtrl[0]));
+        return groups;
+    }
+
+    static const ProtoParamItem kGeneric[] = {
+        {"CTRLBURST", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "单轮控制并发上限"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "条，留空默认"), 0},
+        {"POLLGUARDMS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "控制后轮询避让"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认"), 0},
+        {"MANUALHOLDMS", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "人工控制保持时长"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "毫秒，留空默认"), 0},
+        {"CTRLQUEUE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "控制队列容量"),
+         QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "条，留空默认"), 0},
+    };
+    addGroup(trComm("通用控制与轮询调度"), kGeneric, sizeof(kGeneric) / sizeof(kGeneric[0]));
+    return groups;
+}
+
+// 规约参数页签：严格按端口当前所选规约（及采集/监控用途）动态展示对应的规约参数表单；
+// 当在「端口参数」中切换规约时，本页实时切换为对应规约的专属参数界面。
+QWidget *protocolParamTab(StudioContext *context, const QString &portId,
+                          arp::studio::RecordBuffer *portBuffer) {
     QScrollArea *scroll = new QScrollArea;
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
@@ -1368,66 +1594,140 @@ QWidget *protocolParamTab(StudioContext *context, const QString &portId) {
     colLayout->setContentsMargins(0, 0, 0, 0);
     colLayout->setSpacing(gap * 2);
 
-    QFormLayout *forms[3] = {nullptr, nullptr, nullptr};
-    for (int g = 0; g < 3; ++g) {
-        QGroupBox *box = new QGroupBox(groupTitles[g], column);
-        QFormLayout *form = new QFormLayout(box);
-        form->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
-        form->setHorizontalSpacing(gap * 2);
-        form->setVerticalSpacing(gap);
-        form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-        forms[g] = form;
-        colLayout->addWidget(box);
-    }
-
     CommTreeEditor *editor = new CommTreeEditor(context->store(), commUndoStack(context));
-    QObject::connect(scroll, &QObject::destroyed, [editor]() { delete editor; });
-    for (std::size_t i = 0; i < sizeof(kItems) / sizeof(kItems[0]); ++i) {
-        const QString key = QLatin1String(kItems[i].key);
-        QWidget *fieldRow = new QWidget(column);
-        QHBoxLayout *rowLayout = new QHBoxLayout(fieldRow);
-        rowLayout->setContentsMargins(0, 0, 0, 0);
-        rowLayout->setSpacing(gap * 2);
+    QString *activeSig = new QString;
+    QObject::connect(scroll, &QObject::destroyed, [editor, activeSig]() {
+        delete editor;
+        delete activeSig;
+    });
 
-        QLineEdit *edit = new QLineEdit(editor->protocolParam(portId, key), fieldRow);
-        edit->setObjectName(QStringLiteral("comm.param.") + key);
-        edit->setPlaceholderText(trComm(kItems[i].hint));
-        edit->setMinimumWidth(chars * 22);
-        edit->setMaximumWidth(chars * 30);
-        edit->setEnabled(context->canEdit());
+    const auto rebuildForCurrentProtocol = [context, portId, portBuffer, column, colLayout, editor,
+                                            activeSig, gap, chars]() {
+        const StudioStore *store = context->store();
+        const QString rawProto = livePortField(store, portId, portBuffer, "PORTPROTOCOLID");
+        const QString rawUsage = livePortField(store, portId, portBuffer, "PORTUSAGE");
+        const bool monitoring = (rawUsage == QLatin1String("0"));
+        QString protoDisplayName;
+        const ProtocolFamily family = classifyProtocol(store, rawProto, &protoDisplayName);
+        const QString sig = QStringLiteral("%1|%2|%3")
+                                .arg(static_cast<int>(family))
+                                .arg(monitoring ? 1 : 0)
+                                .arg(protoDisplayName);
+        if (*activeSig == sig) {
+            return;
+        }
+        *activeSig = sig;
 
-        QLabel *hint = new QLabel(trComm(kItems[i].hint), fieldRow);
-        arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
-        hint->setWordWrap(true);
-
-        rowLayout->addWidget(edit);
-        rowLayout->addWidget(hint, 1);
-
-        QObject::connect(edit, &QLineEdit::editingFinished, [context, editor, portId, key, edit]() {
-            if (edit->text().trimmed() == editor->protocolParam(portId, key)) {
-                return;
+        while (QLayoutItem *child = colLayout->takeAt(0)) {
+            if (QWidget *w = child->widget()) {
+                delete w;
             }
-            QString error;
-            if (!editor->setProtocolParam(portId, key, edit->text(), &error)) {
-                context->report(arp::studio::MessageLevel::Warning, moduleName(), error);
-                edit->setText(editor->protocolParam(portId, key));
+            delete child;
+        }
+
+        QLabel *banner = new QLabel(
+            trComm("当前端口规约：%1（%2）")
+                .arg(protoDisplayName,
+                     monitoring ? trComm("对上监控转发") : trComm("对下数据采集")),
+            column);
+        banner->setObjectName(QStringLiteral("comm.param.banner"));
+        arp::ui::TextRoles::apply(banner, arp::ui::TextRole::Title);
+        colLayout->addWidget(banner);
+
+        if (family == ProtocolFamily::Other) {
+            QLabel *emptyHint = new QLabel(
+                trComm("当前规约无专用协议层扩展项（仅显示通用调度参数）；在「端口参数」中切换规约后，"
+                       "本页将自动切换为对应规约的配置界面。"),
+                column);
+            emptyHint->setWordWrap(true);
+            arp::ui::TextRoles::apply(emptyHint, arp::ui::TextRole::Hint);
+            colLayout->addWidget(emptyHint);
+        }
+
+        const QVector<ProtoParamGroupSpec> groups = protocolGroupsFor(family, monitoring);
+        for (int g = 0; g < groups.size(); ++g) {
+            QGroupBox *box = new QGroupBox(groups.at(g).title, column);
+            QFormLayout *form = new QFormLayout(box);
+            form->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+            form->setHorizontalSpacing(gap * 2);
+            form->setVerticalSpacing(gap);
+            form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+
+            const QVector<ProtoParamItem> &items = groups.at(g).items;
+            for (int i = 0; i < items.size(); ++i) {
+                const QString key = QLatin1String(items.at(i).key);
+                QWidget *fieldRow = new QWidget(box);
+                QHBoxLayout *rowLayout = new QHBoxLayout(fieldRow);
+                rowLayout->setContentsMargins(0, 0, 0, 0);
+                rowLayout->setSpacing(gap * 2);
+
+                QLineEdit *edit = new QLineEdit(editor->protocolParam(portId, key), fieldRow);
+                edit->setObjectName(QStringLiteral("comm.param.") + key);
+                edit->setPlaceholderText(trComm(items.at(i).hint));
+                edit->setMinimumWidth(chars * 22);
+                edit->setMaximumWidth(chars * 30);
+                edit->setEnabled(context->canEdit());
+
+                QLabel *hint = new QLabel(trComm(items.at(i).hint), fieldRow);
+                arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
+                hint->setWordWrap(true);
+
+                rowLayout->addWidget(edit);
+                rowLayout->addWidget(hint, 1);
+
+                QObject::connect(edit, &QLineEdit::editingFinished,
+                                 [context, editor, portId, key, edit]() {
+                                     if (edit->text().trimmed() ==
+                                         editor->protocolParam(portId, key)) {
+                                         return;
+                                     }
+                                     QString error;
+                                     if (!editor->setProtocolParam(portId, key, edit->text(),
+                                                                   &error)) {
+                                         context->report(arp::studio::MessageLevel::Warning,
+                                                         moduleName(), error);
+                                         edit->setText(editor->protocolParam(portId, key));
+                                     }
+                                 });
+                QObject::connect(context->store(), &StudioStore::changed, edit,
+                                 [editor, portId, key, edit]() {
+                                     const QString current = editor->protocolParam(portId, key);
+                                     if (edit->text() != current) {
+                                         edit->setText(current);
+                                     }
+                                 });
+                QObject::connect(context, &StudioContext::sessionChanged, edit, [context, edit]() {
+                    edit->setEnabled(context->canEdit());
+                });
+                form->addRow(trComm(items.at(i).label), fieldRow);
             }
-        });
-        QObject::connect(context->store(), &StudioStore::changed, edit, [editor, portId, key, edit]() {
-            const QString current = editor->protocolParam(portId, key);
-            if (edit->text() != current) {
-                edit->setText(current);
-            }
-        });
-        QObject::connect(context, &StudioContext::sessionChanged, edit, [context, edit]() {
-            edit->setEnabled(context->canEdit());
-        });
-        forms[kItems[i].group]->addRow(trComm(kItems[i].label), fieldRow);
+            colLayout->addWidget(box);
+        }
+
+        if (family == ProtocolFamily::Modbus && !monitoring) {
+            QLabel *modbusNote = new QLabel(
+                trComm("提示：具体装置或所属模板的寄存器分段解析、位域提取及遥控/遥调规则，请在"
+                       "「端口上的装置」页签选中装置后点击工具栏「规约解析配置…」进行配置。"),
+                column);
+            modbusNote->setWordWrap(true);
+            arp::ui::TextRoles::apply(modbusNote, arp::ui::TextRole::Hint);
+            colLayout->addWidget(modbusNote);
+        }
+
+        QLabel *note = new QLabel(trComm("前置机本机配置里写了同一项时，以本机为准。"), column);
+        arp::ui::TextRoles::apply(note, arp::ui::TextRole::Hint);
+        colLayout->addWidget(note);
+    };
+
+    rebuildForCurrentProtocol();
+    if (portBuffer != nullptr) {
+        QObject::connect(portBuffer, &arp::studio::RecordBuffer::cellUpdated, scroll,
+                         [rebuildForCurrentProtocol](int, int) { rebuildForCurrentProtocol(); });
+        QObject::connect(portBuffer, &arp::studio::RecordBuffer::reloaded, scroll,
+                         [rebuildForCurrentProtocol]() { rebuildForCurrentProtocol(); });
     }
-
-    QLabel *note = new QLabel(trComm("前置机本机配置里写了同一项时，以本机为准。"), column);
-    arp::ui::TextRoles::apply(note, arp::ui::TextRole::Hint);
-    colLayout->addWidget(note);
+    QObject::connect(context->store(), &StudioStore::changed, scroll,
+                     [rebuildForCurrentProtocol]() { rebuildForCurrentProtocol(); });
 
     QHBoxLayout *alignRow = new QHBoxLayout;
     alignRow->setContentsMargins(0, 0, 0, 0);
@@ -1454,7 +1754,8 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
     form.key = id;
     form.title = trComm("端口参数");
     form.params = portParams(kind, store);
-    page->addForm(form);
+    arp::studio::ParamForm *portForm = page->addForm(form);
+    arp::studio::RecordBuffer *portBuffer = portForm != nullptr ? portForm->buffer() : nullptr;
     if (editor.portUse(id) == PortUse::Acquisition) {
         RecordGridSpec units;
         units.table = QStringLiteral("RTUNITINFO");
@@ -1522,16 +1823,45 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
             arp::ui::Icons::icon(arp::ui::IconKind::Delete), trComm("从本口卸下"));
         unmountAction->setObjectName(QStringLiteral("comm.port.unmountUnits"));
         QAction *modbusRulesAction = page->recordToolBar()->addAction(
-            arp::ui::Icons::icon(arp::ui::IconKind::Settings), trComm("保留参数…"));
+            arp::ui::Icons::icon(arp::ui::IconKind::Settings), trComm("规约解析配置…"));
         modbusRulesAction->setObjectName(QStringLiteral("comm.port.unitModbusRules"));
-        const auto syncMountButtons = [page, unitGrid, mountAction, unmountAction, modbusRulesAction]() {
+        const auto syncMountButtons = [page, store, id, portBuffer, unitGrid, mountAction,
+                                       unmountAction, modbusRulesAction]() {
             const bool editable = page->isEditable();
-            const int selCount = unitGrid->selectedLines().size();
+            const QList<int> selLines = unitGrid->selectedLines();
+            const int selCount = selLines.size();
             mountAction->setEnabled(editable);
             unmountAction->setEnabled(editable && selCount > 0);
-            modbusRulesAction->setEnabled(selCount == 1);
+
+            const QString portProto = livePortField(store, id, portBuffer, "PORTPROTOCOLID");
+            bool isModbus = classifyProtocol(store, portProto) == ProtocolFamily::Modbus;
+            if (!isModbus && selCount == 1 && unitGrid->buffer() != nullptr &&
+                unitGrid->buffer()->definition() != nullptr) {
+                const int pCol =
+                    unitGrid->buffer()->definition()->indexOf(QStringLiteral("PROTOCOL"));
+                if (pCol >= 0) {
+                    const QString unitProto =
+                        unitGrid->buffer()->value(selLines.first(), pCol).trimmed();
+                    isModbus = classifyProtocol(store, unitProto) == ProtocolFamily::Modbus;
+                }
+            }
+            modbusRulesAction->setVisible(isModbus);
+            modbusRulesAction->setEnabled(isModbus && selCount == 1);
         };
         QObject::connect(unitGrid, &arp::studio::RecordGrid::selectionChanged, page, syncMountButtons);
+        if (unitGrid->buffer() != nullptr) {
+            QObject::connect(unitGrid->buffer(), &arp::studio::RecordBuffer::cellUpdated, page,
+                             [syncMountButtons](int, int) { syncMountButtons(); });
+            QObject::connect(unitGrid->buffer(), &arp::studio::RecordBuffer::reloaded, page,
+                             [syncMountButtons]() { syncMountButtons(); });
+        }
+        if (portBuffer != nullptr) {
+            QObject::connect(portBuffer, &arp::studio::RecordBuffer::cellUpdated, page,
+                             [syncMountButtons](int, int) { syncMountButtons(); });
+            QObject::connect(portBuffer, &arp::studio::RecordBuffer::reloaded, page,
+                             [syncMountButtons]() { syncMountButtons(); });
+        }
+        QObject::connect(store, &StudioStore::changed, page, syncMountButtons);
         QObject::connect(context, &StudioContext::sessionChanged, page, syncMountButtons);
         syncMountButtons();
         QObject::connect(modbusRulesAction, &QAction::triggered, page,
@@ -1595,7 +1925,7 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
                              }
                          });
     }
-    page->addTab(protocolParamTab(context, id), trComm("规约参数"));
+    page->addTab(protocolParamTab(context, id, portBuffer), trComm("规约参数"));
     return page;
 }
 

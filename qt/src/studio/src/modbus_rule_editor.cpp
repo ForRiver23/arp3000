@@ -25,6 +25,7 @@
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
+#include <QTabWidget>
 #include <QTableView>
 #include <QUndoCommand>
 #include <QUndoStack>
@@ -114,8 +115,8 @@ public:
     StoreTwoCellsCommand(StudioStore *store, const QString &table, int row,
                          const QString &col1, const QString &old1, const QString &new1,
                          const QString &col2, const QString &old2, const QString &new2,
-                         const QString &title)
-        : QUndoCommand(title),
+                         const QString &title, QUndoCommand *parent = nullptr)
+        : QUndoCommand(title, parent),
           m_store(store),
           m_table(table),
           m_pk(store->primaryKeyOf(table, row)),
@@ -1163,60 +1164,35 @@ bool editUnitModbusRulesDialog(StudioContext *context, const QString &unitId,
     const QStringList initialUnitRules =
         protocol::extractCombinedModbusRuleLines(existingResInfo, existingRes);
 
+    const QString modelTable = QStringLiteral("CFGUNITMODEL");
+    const TableDef *modelDef = findTable(modelTable);
     QString modelName;
+    QString existingTplRes;
+    QString existingTplResInfo;
     QStringList tplRules;
     const int modelRow =
-        store->findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELID"), modelId);
+        store->findRow(modelTable, QStringLiteral("UNITMODELID"), modelId);
     if (modelRow >= 0) {
-        modelName = store->cell(QStringLiteral("CFGUNITMODEL"), modelRow,
-                                QStringLiteral("UNITMODELNAME"))
-                        .trimmed();
-        tplRules = protocol::extractCombinedModbusRuleLines(
-            store->cell(QStringLiteral("CFGUNITMODEL"), modelRow, QStringLiteral("RES")),
-            store->cell(QStringLiteral("CFGUNITMODEL"), modelRow, QStringLiteral("RESINFO")));
+        modelName = store->cell(modelTable, modelRow, QStringLiteral("UNITMODELNAME")).trimmed();
+        existingTplRes = store->cell(modelTable, modelRow, QStringLiteral("RES"));
+        existingTplResInfo = store->cell(modelTable, modelRow, QStringLiteral("RESINFO"));
+        tplRules = protocol::extractCombinedModbusRuleLines(existingTplRes, existingTplResInfo);
     }
 
     QDialog dlg(parent);
     dlg.setObjectName(QStringLiteral("dialog.unitModbusRules"));
-    dlg.setWindowTitle(StudioUi::tr("装置保留参数（Modbus 解析与控制规则） - %1").arg(
+    dlg.setWindowTitle(StudioUi::tr("Modbus 规约解析与控制规则 - %1").arg(
         unitName.isEmpty() ? unitId : unitName));
 
     const int gap = arp::ui::Metrics::gap();
-    QGroupBox *tplBox = new QGroupBox(
-        StudioUi::tr("所属装置模板默认规则（%1）")
-            .arg(modelName.isEmpty() ? StudioUi::tr("未关联模板") : modelName),
-        &dlg);
-    QVBoxLayout *tplLayout = new QVBoxLayout(tplBox);
-    tplLayout->setSpacing(gap);
-    if (tplRules.isEmpty()) {
-        QLabel *emptyTpl = new QLabel(StudioUi::tr("该装置模板未配置 Modbus 保留参数规则。"), tplBox);
-        tplLayout->addWidget(emptyTpl);
-    } else {
-        QStandardItemModel *tplModel = new QStandardItemModel(tplBox);
-        tplModel->setHorizontalHeaderLabels(QStringList()
-                                            << StudioUi::tr("序号") << StudioUi::tr("参数表达式")
-                                            << StudioUi::tr("解析与控制语义"));
-        for (int i = 0; i < tplRules.size(); ++i) {
-            QList<QStandardItem *> items;
-            items << new QStandardItem(QString::number(i + 1))
-                  << new QStandardItem(tplRules.at(i))
-                  << new QStandardItem(protocol::describeModbusModelRule(tplRules.at(i)));
-            for (int c = 0; c < items.size(); ++c) {
-                items.at(c)->setEditable(false);
-            }
-            tplModel->appendRow(items);
-        }
-        arp::ui::DataTable *tplView = new arp::ui::DataTable(tplBox);
-        tplView->setObjectName(QStringLiteral("grid.unitModbus.inherited"));
-        tplView->setModel(tplModel);
-        tplView->setMaximumHeight(dlg.fontMetrics().height() * 8);
-        arp::ui::DataTable::fitColumns(tplView, 4, 56);
-        tplLayout->addWidget(tplView);
-    }
+    QTabWidget *ruleTabs = new QTabWidget(&dlg);
+    ruleTabs->setObjectName(QStringLiteral("tabs.unitModbusRules"));
 
+    QWidget *unitTab = new QWidget(ruleTabs);
+    QVBoxLayout *unitTabLayout = new QVBoxLayout(unitTab);
+    unitTabLayout->setSpacing(gap);
     QGroupBox *unitBox = new QGroupBox(
-        StudioUi::tr("本装置专属覆盖规则（写入 RTUNITINFO.RESINFO / RES；留空时自动继承上方模板规则）"),
-        &dlg);
+        StudioUi::tr("本装置专属解析与控制规则（留空时自动继承所属模板默认规则）"), unitTab);
     QVBoxLayout *unitLayout = new QVBoxLayout(unitBox);
     unitLayout->setSpacing(gap);
 
@@ -1228,8 +1204,6 @@ bool editUnitModbusRulesDialog(StudioContext *context, const QString &unitId,
     QPushButton *clearBtn =
         new QPushButton(StudioUi::tr("清空本装置覆盖（恢复继承模板）"), unitBox);
     clearBtn->setObjectName(QStringLiteral("unitModbusRules.clearOverride"));
-    copyTplBtn->setEnabled(editable && !tplRules.isEmpty());
-    clearBtn->setEnabled(editable);
     helperRow->addWidget(copyTplBtn);
     helperRow->addWidget(clearBtn);
     helperRow->addStretch(1);
@@ -1237,15 +1211,58 @@ bool editUnitModbusRulesDialog(StudioContext *context, const QString &unitId,
 
     ModbusRulesWidget *editor =
         new ModbusRulesWidget(QStringLiteral("grid.unit.modbusRules"), unitBox);
-    // 装置级容量：RESINFO VARCHAR2(480) + RES VARCHAR2(80)
     editor->bindRecordBuffer(nullptr, nullptr, QStringLiteral("RESINFO"), 480,
                              QStringLiteral("RES"), 80);
     editor->setRules(initialUnitRules);
     editor->setEditable(editable);
     unitLayout->addWidget(editor, 1);
+    unitTabLayout->addWidget(unitBox, 1);
+    ruleTabs->addTab(unitTab, StudioUi::tr("本装置解析规则"));
 
-    QObject::connect(copyTplBtn, &QPushButton::clicked, &dlg, [editor, tplRules]() {
-        editor->setRules(tplRules);
+    QWidget *tplTab = new QWidget(ruleTabs);
+    QVBoxLayout *tplTabLayout = new QVBoxLayout(tplTab);
+    tplTabLayout->setSpacing(gap);
+    QGroupBox *tplBox = new QGroupBox(
+        modelRow >= 0
+            ? StudioUi::tr("所属装置模板默认规则（%1，同模板 Modbus 装置共享）")
+                  .arg(modelName.isEmpty() ? modelId : modelName)
+            : StudioUi::tr("当前装置未关联装置模板"),
+        tplTab);
+    QVBoxLayout *tplLayout = new QVBoxLayout(tplBox);
+    tplLayout->setSpacing(gap);
+    ModbusRulesWidget *tplEditor = nullptr;
+    if (modelRow < 0) {
+        QLabel *emptyTpl =
+            new QLabel(StudioUi::tr("该装置未绑定装置模板，仅可配置本装置专属规则。"), tplBox);
+        tplLayout->addWidget(emptyTpl);
+    } else {
+        tplEditor =
+            new ModbusRulesWidget(QStringLiteral("grid.unitModbus.modelRules"), tplBox);
+        tplEditor->setObjectName(QStringLiteral("widget.unitModbus.modelRules"));
+        tplEditor->bindRecordBuffer(nullptr, nullptr, QStringLiteral("RES"), 800,
+                                    QStringLiteral("RESINFO"), 480);
+        tplEditor->setRules(tplRules);
+        tplEditor->setEditable(editable);
+        tplLayout->addWidget(tplEditor, 1);
+    }
+    tplTabLayout->addWidget(tplBox, 1);
+    ruleTabs->addTab(tplTab,
+                     modelRow >= 0
+                         ? StudioUi::tr("所属模板默认规则（%1）")
+                               .arg(modelName.isEmpty() ? modelId : modelName)
+                         : StudioUi::tr("所属模板默认规则"));
+
+    const auto syncCopyBtn = [copyTplBtn, editable, tplEditor]() {
+        copyTplBtn->setEnabled(editable && tplEditor != nullptr && !tplEditor->rules().isEmpty());
+    };
+    clearBtn->setEnabled(editable);
+    syncCopyBtn();
+    QObject::connect(ruleTabs, &QTabWidget::currentChanged, &dlg,
+                     [syncCopyBtn](int) { syncCopyBtn(); });
+    QObject::connect(copyTplBtn, &QPushButton::clicked, &dlg, [editor, tplEditor]() {
+        if (tplEditor != nullptr) {
+            editor->setRules(tplEditor->rules());
+        }
     });
     QObject::connect(clearBtn, &QPushButton::clicked, &dlg, [editor]() {
         editor->setRules(QStringList());
@@ -1276,49 +1293,95 @@ bool editUnitModbusRulesDialog(StudioContext *context, const QString &unitId,
             errLabel->show();
             return;
         }
-        if (outResInfo == existingResInfo && outRes == existingRes) {
+        QString outTplRes = existingTplRes;
+        QString outTplResInfo = existingTplResInfo;
+        if (tplEditor != nullptr) {
+            if (!protocol::splitModbusRulesForColumns(existingTplRes, 800, existingTplResInfo, 480,
+                                                      tplEditor->rules(), &outTplRes,
+                                                      &outTplResInfo, &splitErr)) {
+                errLabel->setText(splitErr);
+                errLabel->show();
+                return;
+            }
+        }
+        const bool unitChanged = (outResInfo != existingResInfo || outRes != existingRes);
+        const bool tplChanged =
+            tplEditor != nullptr &&
+            (outTplRes != existingTplRes || outTplResInfo != existingTplResInfo);
+        if (!unitChanged && !tplChanged) {
             dlg.accept();
             return;
         }
-        if (bufLine >= 0) {
-            if (undoStack != nullptr) {
-                QUndoCommand *macro =
-                    new QUndoCommand(StudioUi::tr("修改装置保留参数"));
-                if (resInfoCol >= 0 && existingResInfo != outResInfo) {
-                    RecordBuffer::makeSetCell(liveUnitBuffer, bufLine, resInfoCol, outResInfo,
-                                              macro);
-                }
-                if (resCol >= 0 && existingRes != outRes) {
-                    RecordBuffer::makeSetCell(liveUnitBuffer, bufLine, resCol, outRes, macro);
-                }
-                undoStack->push(macro);
-            } else {
-                if (resInfoCol >= 0) {
-                    liveUnitBuffer->setValue(bufLine, resInfoCol, outResInfo);
-                }
-                if (resCol >= 0) {
-                    liveUnitBuffer->setValue(bufLine, resCol, outRes);
+        if (undoStack != nullptr) {
+            QUndoCommand *macro =
+                new QUndoCommand(StudioUi::tr("修改 Modbus 规约解析规则"));
+            if (tplChanged && modelRow >= 0) {
+                new StoreTwoCellsCommand(
+                    store, modelTable, modelRow, QStringLiteral("RES"), existingTplRes, outTplRes,
+                    QStringLiteral("RESINFO"), existingTplResInfo, outTplResInfo,
+                    StudioUi::tr("修改模板 %1 解析规则")
+                        .arg(modelName.isEmpty() ? modelId : modelName),
+                    macro);
+            }
+            if (unitChanged) {
+                if (bufLine >= 0) {
+                    if (resInfoCol >= 0 && existingResInfo != outResInfo) {
+                        RecordBuffer::makeSetCell(liveUnitBuffer, bufLine, resInfoCol, outResInfo,
+                                                  macro);
+                    }
+                    if (resCol >= 0 && existingRes != outRes) {
+                        RecordBuffer::makeSetCell(liveUnitBuffer, bufLine, resCol, outRes, macro);
+                    }
+                } else if (storeRow >= 0) {
+                    new StoreTwoCellsCommand(
+                        store, unitTable, storeRow, QStringLiteral("RESINFO"), existingResInfo,
+                        outResInfo, QStringLiteral("RES"), existingRes, outRes,
+                        StudioUi::tr("修改装置 %1 解析规则")
+                            .arg(unitName.isEmpty() ? unitId : unitName),
+                        macro);
                 }
             }
-        } else if (storeRow >= 0) {
-            if (undoStack != nullptr) {
-                undoStack->push(new StoreTwoCellsCommand(
-                    store, unitTable, storeRow, QStringLiteral("RESINFO"), existingResInfo,
-                    outResInfo, QStringLiteral("RES"), existingRes, outRes,
-                    StudioUi::tr("修改装置 %1 保留参数").arg(unitName.isEmpty() ? unitId : unitName)));
-            } else {
-                RecordRow updated = store->row(unitTable, storeRow);
-                if (resInfoCol >= 0) {
-                    updated[resInfoCol] = outResInfo;
+            undoStack->push(macro);
+        } else {
+            if (tplChanged && modelRow >= 0 && modelDef != nullptr) {
+                RecordRow tplRow = store->row(modelTable, modelRow);
+                const int tr1 = modelDef->indexOf(QStringLiteral("RES"));
+                const int tr2 = modelDef->indexOf(QStringLiteral("RESINFO"));
+                if (tr1 >= 0) {
+                    tplRow[tr1] = outTplRes;
                 }
-                if (resCol >= 0) {
-                    updated[resCol] = outRes;
+                if (tr2 >= 0) {
+                    tplRow[tr2] = outTplResInfo;
                 }
                 QString dbErr;
-                if (!store->updateRow(unitTable, storeRow, updated, &dbErr)) {
+                if (!store->updateRow(modelTable, modelRow, tplRow, &dbErr)) {
                     errLabel->setText(dbErr);
                     errLabel->show();
                     return;
+                }
+            }
+            if (unitChanged) {
+                if (bufLine >= 0) {
+                    if (resInfoCol >= 0) {
+                        liveUnitBuffer->setValue(bufLine, resInfoCol, outResInfo);
+                    }
+                    if (resCol >= 0) {
+                        liveUnitBuffer->setValue(bufLine, resCol, outRes);
+                    }
+                } else if (storeRow >= 0) {
+                    RecordRow updated = store->row(unitTable, storeRow);
+                    if (resInfoCol >= 0) {
+                        updated[resInfoCol] = outResInfo;
+                    }
+                    if (resCol >= 0) {
+                        updated[resCol] = outRes;
+                    }
+                    QString dbErr;
+                    if (!store->updateRow(unitTable, storeRow, updated, &dbErr)) {
+                        errLabel->setText(dbErr);
+                        errLabel->show();
+                        return;
+                    }
                 }
             }
         }
@@ -1327,8 +1390,7 @@ bool editUnitModbusRulesDialog(StudioContext *context, const QString &unitId,
 
     QVBoxLayout *root = new QVBoxLayout(&dlg);
     root->setSpacing(gap * 2);
-    root->addWidget(tplBox);
-    root->addWidget(unitBox, 1);
+    root->addWidget(ruleTabs, 1);
     root->addWidget(errLabel);
     root->addWidget(buttons);
 

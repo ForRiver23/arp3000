@@ -1377,32 +1377,16 @@ void checkModelPage(StudioWindow *window, const QString &modelId,
     expect(reserve != nullptr && reserve->model()->rowCount() == 5 &&
                reserve->model()->index(0, 2).data().toString().startsWith(QStringLiteral("0x")),
            key + QStringLiteral(" 的保留参数页列 RES1～RES5，十六进制"));
-    ModbusRulesWidget *modbusRules =
-        page->findChild<ModbusRulesWidget *>(QStringLiteral("widget.modelParams.modbusRules"));
-    QTableView *modbusGrid =
-        page->findChild<QTableView *>(QStringLiteral("grid.modelParams.modbusRules"));
-    expect(modbusRules != nullptr && modbusGrid != nullptr,
-           key + QStringLiteral(" 的保留参数页内嵌可编辑 Modbus 规约解析规则表"));
-    if (modbusRules != nullptr && !page->forms().isEmpty()) {
+    expect(page->findChild<ModbusRulesWidget *>(
+               QStringLiteral("widget.modelParams.modbusRules")) == nullptr,
+           key + QStringLiteral(" 数据库组态模板保留参数页不混入规约解析配置"));
+    {
         ModbusRuleEditDialog ruleDlg(QStringLiteral("YC=03,0000,80,1,2,3,0,00020028"));
         expect(ruleDlg.ruleExpression() == QStringLiteral("YC=03,0000,80,1,2,3,0,00020028"),
                QStringLiteral("ModbusRuleEditDialog 正确载入并回显 YC 规则表达式"));
         ruleDlg.setRuleExpression(QStringLiteral("YKB=06,3104,4|3,1,00050002"));
         expect(ruleDlg.ruleExpression() == QStringLiteral("YKB=06,3104,4|3,1,00050002"),
                QStringLiteral("ModbusRuleEditDialog 正确切换并回显 YKB 位控规则"));
-        RecordBuffer *buf = page->forms().first()->buffer();
-        const int resCol = buf->definition()->indexOf(QStringLiteral("RES"));
-        if (page->isEditable() && resCol >= 0 && buf->count() > 0) {
-            page->undoStack()->push(RecordBuffer::makeSetCell(
-                buf, 0, resCol,
-                QStringLiteral("YC=03,0000,80,1,2,3,0,00020028;YT=10,3200,4,1,3,1")));
-            expect(modbusRules->rules().size() == 2 &&
-                       modbusGrid->model()->rowCount() == 2 && page->isModified(),
-                   key + QStringLiteral(" 保留参数修改 RES 后自动同步规则表并置修改态"));
-            page->undoStack()->undo();
-            expect(modbusRules->rules().isEmpty() && !page->isModified(),
-                   key + QStringLiteral(" 撤销后恢复原状"));
-        }
     }
     const QVector<ModelPointKind> kinds = modelPointKinds();
     for (int k = 0; k < kinds.size(); ++k) {
@@ -1534,11 +1518,9 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
                tabTexts(unitTabs->tabs()) == words("装置参数 遥测 遥信 遥控 遥脉 遥设 一次设备"),
            QStringLiteral("装置页配齐装置参数、五遥点表与一次设备（间隔只建间隔）"));
     QToolBar *unitBar = unitTabs != nullptr ? unitTabs->pageToolBars().value(0) : nullptr;
-    QAction *unitModbusAct =
-        unitBar != nullptr ? unitBar->findChild<QAction *>(QStringLiteral("action.unit.modbusRules"))
-                           : nullptr;
-    expect(unitModbusAct != nullptr && unitModbusAct->text() == QStringLiteral("保留参数…"),
-           QStringLiteral("装置页工具条提供「保留参数…」Modbus 规则配置入口"));
+    expect(unitBar != nullptr &&
+               unitBar->findChild<QAction *>(QStringLiteral("action.unit.modbusRules")) == nullptr,
+           QStringLiteral("数据库组态装置页不混入规约解析配置按钮"));
     checkUnitDoubleNetParams(unitTabs);
 
     ConfigPage *unitsPage = window->openPage(QStringLiteral("db.units:1"));
@@ -5005,29 +4987,44 @@ void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
                    unitGrid->buffer()->findKey(legacyUnitId) >= 0,
                QStringLiteral("端口页装置表显示按 (NODEALIAID, SECTID, MAINPORTINSECTID) 挂接的老库装置"));
 
-        // 2. 通讯组态撤销栈接入外框「编辑 → 撤销/重做」：在规约参数页签修改后直接经外框撤销、重做。
-        QLineEdit *giEdit = portPage->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD"));
-        expect(giEdit != nullptr && giEdit->isEnabled(), QStringLiteral("端口页有可编辑的规约参数 GIPERIOD"));
-        if (giEdit != nullptr) {
-            const QString oldText = giEdit->text();
+        // 2. 规约参数严格按实际规约展示：COM1（IEC 103）只展示 IEC 103 轮询/调度参数，不出现 IEC 104 或 Modbus 项，
+        //    且装置工具栏隐藏 Modbus「规约解析配置…」动作。
+        QLineEdit *respEdit =
+            portPage->findChild<QLineEdit *>(QStringLiteral("comm.param.RESPONSETIMEOUT"));
+        QAction *com1ModbusAct =
+            portPage->recordToolBar() != nullptr
+                ? portPage->recordToolBar()->findChild<QAction *>(
+                      QStringLiteral("comm.port.unitModbusRules"))
+                : nullptr;
+        expect(respEdit != nullptr && respEdit->isEnabled() &&
+                   portPage->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD")) ==
+                       nullptr &&
+                   portPage->findChild<QLineEdit *>(
+                       QStringLiteral("comm.param.MODBUSBYTEORDER")) == nullptr &&
+                   com1ModbusAct != nullptr && !com1ModbusAct->isVisible(),
+               QStringLiteral("IEC 103 端口只显示 IEC 103 规约参数且隐藏 Modbus 解析入口"));
+
+        // 通讯组态撤销栈接入外框「编辑 → 撤销/重做」：在规约参数页签修改后直接经外框撤销、重做。
+        if (respEdit != nullptr) {
+            const QString oldText = respEdit->text();
             const QString oldResInfo = store->cell(portsTable, portRow, QStringLiteral("RESINFO"));
-            giEdit->setText(QStringLiteral("180"));
-            emit giEdit->editingFinished();
+            respEdit->setText(QStringLiteral("1500"));
+            emit respEdit->editingFinished();
             settle();
             expect(store->cell(portsTable, portRow, QStringLiteral("RESINFO"))
-                       .contains(QStringLiteral("GIPERIOD=180")) &&
+                       .contains(QStringLiteral("RESPONSETIMEOUT=1500")) &&
                        window->undoAction()->isEnabled(),
                    QStringLiteral("修改规约参数后外框「撤销」可用"));
             window->undoAction()->trigger();
             settle();
             expect(store->cell(portsTable, portRow, QStringLiteral("RESINFO")) == oldResInfo &&
-                       giEdit->text() == oldText,
+                       respEdit->text() == oldText,
                    QStringLiteral("外框「撤销」撤回通讯组态规约参数修改"));
             window->redoAction()->trigger();
             settle();
             expect(store->cell(portsTable, portRow, QStringLiteral("RESINFO"))
-                       .contains(QStringLiteral("GIPERIOD=180")) &&
-                       giEdit->text() == QStringLiteral("180"),
+                       .contains(QStringLiteral("RESPONSETIMEOUT=1500")) &&
+                       respEdit->text() == QStringLiteral("1500"),
                    QStringLiteral("外框「重做」恢复通讯组态规约参数修改"));
             window->undoAction()->trigger();
             settle();
@@ -5036,6 +5033,67 @@ void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
                    QStringLiteral("再次撤销后恢复原值且可重做"));
         }
     }
+
+    // 3. ETH2（IEC 104 采集口）与 ETH3（IEC 104 监控口）各显示对应方向的 IEC 104 参数，并在切换规约时动态切换面板。
+    RecordPage *iec104Acq =
+        qobject_cast<RecordPage *>(window->openPage(QStringLiteral("comm.port:2")));
+    RecordPage *iec104Mon =
+        qobject_cast<RecordPage *>(window->openPage(QStringLiteral("comm.port:3")));
+    expect(iec104Acq != nullptr &&
+               iec104Acq->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD")) !=
+                   nullptr &&
+               iec104Acq->findChild<QLineEdit *>(
+                   QStringLiteral("comm.param.MODBUSBYTEORDER")) == nullptr &&
+               iec104Acq->findChild<QLineEdit *>(QStringLiteral("comm.param.YXADDRBASE")) ==
+                   nullptr,
+           QStringLiteral("IEC 104 采集口只显示 IEC 104 采集召唤与隔离参数"));
+    expect(iec104Mon != nullptr &&
+               iec104Mon->findChild<QLineEdit *>(QStringLiteral("comm.param.YXADDRBASE")) !=
+                   nullptr &&
+               iec104Mon->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD")) ==
+                   nullptr &&
+               iec104Mon->findChild<QLineEdit *>(
+                   QStringLiteral("comm.param.MODBUSBYTEORDER")) == nullptr,
+           QStringLiteral("IEC 104 监控口只显示对上转发基址与隔离参数"));
+    if (iec104Acq != nullptr && !iec104Acq->forms().isEmpty()) {
+        RecordBuffer *pBuf = iec104Acq->forms().first()->buffer();
+        const int pCol = pBuf->definition()->indexOf(QStringLiteral("PORTPROTOCOLID"));
+        QAction *eth2ModbusAct =
+            iec104Acq->recordToolBar() != nullptr
+                ? iec104Acq->recordToolBar()->findChild<QAction *>(
+                      QStringLiteral("comm.port.unitModbusRules"))
+                : nullptr;
+        if (pCol >= 0 && pBuf->count() > 0) {
+            // 切换为 Modbus TCP（PROTOCOLID = 4）-> 立即切换为 Modbus 参数并显示「规约解析配置…」
+            iec104Acq->undoStack()->push(
+                RecordBuffer::makeSetCell(pBuf, 0, pCol, QStringLiteral("4")));
+            settle();
+            expect(iec104Acq->findChild<QLineEdit *>(
+                       QStringLiteral("comm.param.MODBUSBYTEORDER")) != nullptr &&
+                       iec104Acq->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD")) ==
+                           nullptr &&
+                       eth2ModbusAct != nullptr && eth2ModbusAct->isVisible(),
+                   QStringLiteral("端口规约切为 Modbus 时动态切换 Modbus 参数并显示规约解析配置入口"));
+
+            // 切换为 IEC 61850（PROTOCOLID = 61850）-> 立即切换为 61850 MMS 参数并隐藏 Modbus 解析入口
+            iec104Acq->undoStack()->push(
+                RecordBuffer::makeSetCell(pBuf, 0, pCol, QStringLiteral("61850")));
+            settle();
+            expect(iec104Acq->findChild<QLineEdit *>(QStringLiteral("comm.param.ARCBNO")) !=
+                       nullptr &&
+                       iec104Acq->findChild<QLineEdit *>(
+                           QStringLiteral("comm.param.MODBUSBYTEORDER")) == nullptr &&
+                       eth2ModbusAct != nullptr && !eth2ModbusAct->isVisible(),
+                   QStringLiteral("端口规约切为 IEC 61850 时动态切换 MMS 参数并隐藏 Modbus 解析入口"));
+
+            iec104Acq->undoStack()->undo();
+            iec104Acq->undoStack()->undo();
+            settle();
+        }
+    }
+    window->closePages(
+        QStringList() << QStringLiteral("comm.port:2") << QStringLiteral("comm.port:3"), QString());
+    settle();
 
     const int insertedRow = store->findRow(unitsTable, QStringLiteral("UNITID"), legacyUnitId);
     if (insertedRow >= 0) {
