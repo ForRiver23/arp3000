@@ -12,6 +12,9 @@
 #include <QtCore/QSaveFile>
 #include <QtCore/QSet>
 
+#include <cstdint>
+#include <vector>
+
 namespace arp {
 namespace front {
 
@@ -875,8 +878,8 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                         analogBatch.push_back(analog);
                     }
                 } else if (valNode->isContext(protocol::MmsDataFloat)) {
-                    std::vector<qint64> badYc(1, var.scadaLinkId);
-                    std::vector<qint64> emptyIds;
+                    std::vector<std::int64_t> badYc(1, static_cast<std::int64_t>(var.scadaLinkId));
+                    std::vector<std::int64_t> emptyIds;
                     sink()->markInvalidBatch(badYc, emptyIds, emptyIds, timeMs);
                 }
             } else if (var.appDataType == kAppTypeDigital) {
@@ -920,8 +923,8 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                         powerBatch.push_back(power);
                     }
                 } else if (valNode->isContext(protocol::MmsDataFloat)) {
-                    std::vector<qint64> emptyIds;
-                    std::vector<qint64> badYm(1, var.scadaLinkId);
+                    std::vector<std::int64_t> emptyIds;
+                    std::vector<std::int64_t> badYm(1, static_cast<std::int64_t>(var.scadaLinkId));
                     sink()->markInvalidBatch(emptyIds, emptyIds, badYm, timeMs);
                 }
             }
