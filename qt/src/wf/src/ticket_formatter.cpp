@@ -66,6 +66,10 @@ QString formatPageNo(int pageIndex, const arp::WFTICKETTEMPLATEPARA *tpl) {
 
 QString resolveUpFollow(const arp::WFTICKETTEMPLATEPARA *tpl,
                         const arp::CFGWFTICKETTEMPLATEPARA *cfgPara) {
+    if ((tpl != nullptr && tpl->UPFOLLOWPOSPARA < 0) ||
+        (cfgPara != nullptr && cfgPara->UPFOLLOWPROP < 0)) {
+        return QString();
+    }
     if (tpl != nullptr && !tpl->UPFOLLOW.trimmed().isEmpty()) {
         return tpl->UPFOLLOW.trimmed();
     }
@@ -77,6 +81,10 @@ QString resolveUpFollow(const arp::WFTICKETTEMPLATEPARA *tpl,
 
 QString resolveDownFollow(const arp::WFTICKETTEMPLATEPARA *tpl,
                           const arp::CFGWFTICKETTEMPLATEPARA *cfgPara) {
+    if ((tpl != nullptr && tpl->DOWNFOLLOWPOSPARA < 0) ||
+        (cfgPara != nullptr && cfgPara->DOWNFOLLOWPROP < 0)) {
+        return QString();
+    }
     if (tpl != nullptr && !tpl->DOWNFOLLOW.trimmed().isEmpty()) {
         return tpl->DOWNFOLLOW.trimmed();
     }
@@ -84,6 +92,18 @@ QString resolveDownFollow(const arp::WFTICKETTEMPLATEPARA *tpl,
         return cfgPara->DOWNFOLLOWDESC.trimmed();
     }
     return TicketFormatter::tr("接下页");
+}
+
+bool shouldShowTaskNameOnPage(int pageIndex, const arp::WFTICKETTEMPLATEPARA *tpl,
+                              const arp::CFGWFTICKETTEMPLATEPARA *cfgPara) {
+    if (pageIndex <= 1) {
+        return true;
+    }
+    if ((tpl != nullptr && tpl->TASKNAMEPARA < 0) ||
+        (cfgPara != nullptr && cfgPara->TASKNAMESHOW < 0)) {
+        return false;
+    }
+    return true;
 }
 
 }  // namespace
@@ -199,8 +219,10 @@ QString TicketFormatter::formatHtml(const Ticket &ticket, const TicketPrintMeta 
                 meta.ticketNoDisplay.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("页号：") +
                 page.pageNoText.toHtmlEscaped() +
                 QStringLiteral(" (%1/%2)</td></tr>").arg(page.pageIndex).arg(page.totalPages);
+        const QString taskName =
+            shouldShowTaskNameOnPage(page.pageIndex, tpl, cfgPara) ? ticket.head.NAME : QString();
         html += QStringLiteral("<tr><td colspan=\"2\">") + tr("操作任务：") +
-                ticket.head.NAME.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("开始时间：") +
+                taskName.toHtmlEscaped() + QStringLiteral("</td><td>") + tr("开始时间：") +
                 formatTime(meta.startTime).toHtmlEscaped() + QStringLiteral("</td><td>") +
                 tr("终了时间：") + formatTime(meta.endTime).toHtmlEscaped() +
                 QStringLiteral("</td></tr>");

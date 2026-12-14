@@ -4,10 +4,12 @@
 #include "arp/wf/checker.h"
 #include "arp/wf/wf_config.h"
 
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QtGlobal>
 
+#include <functional>
 #include <memory>
 
 namespace arp {
@@ -51,12 +53,18 @@ public:
 
     /* 从配置库装五防配置，并用这个库存取操作票。库不归本类所有，要已打开并比本对象活得久。 */
     bool load(db::Database *db, QString *error);
+    /* 在不打断当前执行器信号连接的前提下从已打开库热重载全套五防配置（设备、遥控、规则、术语与挂牌）；
+     * 执行器忙（正在预演或执行）时跳过全量重装、仅刷新在挂牌。 */
+    bool reloadTables(QString *error = nullptr);
     /* 直接给配置（自检）。 */
     void setTables(const wf::WfTables &tables);
     /* 操作票的库；为空时没有操作票。 */
     void setDatabase(db::Database *db);
     /* 独立五防装置方式的校验器（DeviceChecker），不归本类所有；为空时该方式按五防不可用。 */
     void setDeviceChecker(wf::Checker *checker);
+    /* 票内自动挂牌时的当前画面与图元坐标定位器（同步写 SIGNDATA 用）。 */
+    void setPictureSignResolver(
+        const std::function<bool(qint64, QString *, qint64 *, qint64 *)> &resolver);
     /* 实时断面（RtdbStateView），不归本类所有；为空时用空断面（状态一律不明）。 */
     void setLiveView(const wf::StateView *view);
     void setWriter(ControlCommandWriter *writer);
@@ -80,6 +88,11 @@ public:
     ControlResultSource *results() const;
     const ui::Session *session() const;
     const ui::UserDirectory *directory() const;
+
+    /* 记下进程内提交审核的操作人（关闭再开操作票窗口也不丢，避免同站本人自审）。 */
+    void setReviewSubmitter(qint64 ticketId, const QString &userName);
+    QString reviewSubmitter(qint64 ticketId) const;
+    void clearReviewSubmitter(qint64 ticketId);
 
     /* 本站有五防（SYSINFOTABLE.ISWFEXIST 非 0）。 */
     bool hasWf() const;
@@ -140,6 +153,8 @@ private:
     ControlResultSource *m_results;
     const ui::Session *m_session;
     const ui::UserDirectory *m_directory;
+    std::function<bool(qint64, QString *, qint64 *, qint64 *)> m_pictureSignResolver;
+    QHash<qint64, QString> m_reviewSubmitters;
 };
 
 }  // namespace client

@@ -542,9 +542,14 @@ bool SignStore::removeSignsForEquip(qint64 EQUIPID, qint64 MODELID, const QStrin
         return false;
     }
     QList<qint64> targetIds;
+    QString foreignCreator;
     for (int i = 0; i < active.size(); ++i) {
         if (MODELID <= 0 || active.at(i).MODELID == MODELID) {
             targetIds.append(active.at(i).ID);
+            const QString creator = active.at(i).CREATEPERSON.trimmed();
+            if (foreignCreator.isEmpty() && !creator.isEmpty() && creator != person) {
+                foreignCreator = creator;
+            }
         }
     }
     if (targetIds.isEmpty()) {
@@ -552,6 +557,17 @@ bool SignStore::removeSignsForEquip(qint64 EQUIPID, qint64 MODELID, const QStrin
             *remainingOnEquip = active.size();
         }
         return true;
+    }
+    if (!foreignCreator.isEmpty()) {
+        if (supervisor.isEmpty()) {
+            setError(error,
+                     tr("原挂牌人为「%1」，非本人摘牌须填写监护人/值长确认").arg(foreignCreator));
+            return false;
+        }
+        if (supervisor == person) {
+            setError(error, tr("代摘牌确认的监护人不能与摘牌人相同"));
+            return false;
+        }
     }
 
     QList<qint64> picIds;

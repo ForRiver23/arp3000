@@ -1,6 +1,8 @@
 #ifndef ARP_CLIENT_TICKET_WINDOW_H
 #define ARP_CLIENT_TICKET_WINDOW_H
 
+#include "arp/operate/sign_types.h"
+#include "arp/wf/device_link.h"
 #include "arp/wf/operation.h"
 #include "arp/wf/ticket.h"
 #include "arp/wf/ticket_formatter.h"
@@ -10,6 +12,8 @@
 #include <QString>
 #include <QWidget>
 #include <QtGlobal>
+
+#include <functional>
 
 class QAction;
 class QButtonGroup;
@@ -73,14 +77,23 @@ public:
     qint64 newTicket(const QString &name, QString *error);
     /* 点图开票：在当前票末尾加一次分或合（没有可编辑的当前票时先新建一张）。 */
     bool addOperation(qint64 EQUIPID, qint64 OPERTYPE, QString *error);
+    bool insertOperationAt(int index, qint64 EQUIPID, qint64 OPERTYPE, QString *error);
     bool addItem(qint64 EXECUTETYPE, const QString &text, qint64 YXID, qint64 OPERTYPE,
                  QString *error);
+    bool insertItemAt(int index, qint64 EXECUTETYPE, const QString &text, qint64 YXID,
+                      qint64 OPERTYPE, QString *error);
     /* 加挂牌项（kExecuteTypePlaceSign）或摘牌项（kExecuteTypeRemoveSign，MODELID 0 为摘全部）。 */
     bool addSignItem(qint64 EXECUTETYPE, qint64 EQUIPID, qint64 MODELID, QString *error);
+    bool insertSignItemAt(int index, qint64 EXECUTETYPE, qint64 EQUIPID, qint64 MODELID,
+                          QString *error);
+    /* 修改既有人工项、提示项或检查项的文字（字节上限 50）。 */
+    bool editItemText(int index, const QString &text, QString *error);
     bool removeItem(int index, QString *error);
     bool moveItem(int index, int delta, QString *error);
     /* 从典型票、预存票复制一张操作票并打开它。 */
     bool copyAsOperation(qint64 sourceId, const QString &name, QString *error);
+    /* 将当前票另存为预存票（kTicketTypePresaved，值班员及以上）或典型票（kTicketTypeTypical，维护角色）。 */
+    bool saveAsTemplate(qint64 ticketType, const QString &name, qint64 *outId, QString *error);
     bool deleteTicket(QString *error);
 
     bool rehearse(QString *error);
@@ -114,6 +127,13 @@ public:
     void proceed();
     void confirmItem();
     void stop();
+    /* 中止进程重启后遗留的「执行中」操作票并归档到历史票（需核对当班人员）。 */
+    bool abortInterrupted(QString *error);
+    /* 电脑钥匙传票与回传（CFGWFKEYCOMMPARAM 非空时工具栏显示入口）。 */
+    bool sendTicketToKey(QString *error);
+    bool returnTicketFromKey(QString *error);
+    void setKeyTransportFactory(
+        const std::function<front::ByteTransport *(const wf::KeyLink &, QObject *)> &factory);
     DutyPeopleBox *people() const;
 
     /* 票项表结果列的文字、底部结论（自检用）。 */
@@ -126,12 +146,16 @@ signals:
     void rehearsalSimulationStarted(qint64 ticketId, const QString &name);
     /* 预演推进：这一项通过后，模拟断面上状态遥信 YXID 到了目标位置。 */
     void rehearsalPositionSimulated(qint64 YXID, bool closed);
+    /* 预演推进：挂牌项或摘牌项通过后，模拟断面上的安全标示牌列表。 */
+    void rehearsalSignsSimulated(const QList<arp::HISSIGNDATA> &signs);
     /* 模拟预演结束（预演完再留一会儿、开始执行、关窗）：主接线图恢复实时断面。 */
     void rehearsalSimulationFinished(qint64 ticketId);
     /* 预演跑完、终态在主接线图上保留：holdMs 同 setSimulationHoldMs，result 是预演结论。 */
     void rehearsalSimulationHolding(qint64 ticketId, int holdMs, const QString &result);
     /* 预演不通过：出错那一项的状态遥信（主接线图框出它的设备闪两下）。 */
     void rehearsalFailedAt(qint64 YXID);
+    /* 预演不通过且该项无状态遥信（挂摘牌项或无遥信人工设备）：按设备 ID 定位。 */
+    void rehearsalFailedAtEquip(qint64 EQUIPID);
     /* 值班员要在主接线图上看预演（本窗口让出主接线图）。 */
     void diagramViewRequested();
 
@@ -149,8 +173,17 @@ private:
     void showTicket();
     void refreshActions();
     bool editable(QString *error) const;
+    bool itemsEditable(QString *error) const;
+    bool deletable(QString *error) const;
+    bool rehearsable(QString *error) const;
     bool operatorAllowed(QString *error) const;
     bool saveItems(const QList<arp::WFTICKETITEM> &items, QString *error);
+    int rowOfItemIndex(qint64 itemIndex) const;
+    int resolveInsertIndex(int modeData) const;
+    QComboBox *insertPosPicker(QDialog *dialog) const;
+    bool askOperTermDialog(const QString &title, const QString &initial, bool showInsertPos,
+                           QString *outText, int *outPosMode);
+    void askEditItem(int index);
     void setSummary(const QString &text);
     void setItemResult(qint64 itemIndex, const QString &text);
     /* 执行器报来的某张票某一项的结果：正显示的票写进表格，别的票先记下。 */
@@ -198,19 +231,25 @@ private:
     QTableWidget *m_items;
     QList<QPushButton *> m_editButtons;
     QAction *m_copyAction;
+    QAction *m_savePresavedAction;
+    QAction *m_saveTypicalAction;
     QAction *m_deleteAction;
     QAction *m_rehearseAction;
+    QAction *m_keySeparator;
+    QAction *m_sendKeyAction;
+    QAction *m_returnKeyAction;
     QAction *m_printAction;
     ui::WrapLabel *m_reviewHint;
     QPushButton *m_submit;
     QPushButton *m_approve;
     QPushButton *m_reject;
-    // 本机提交审核的人（票号 → 用户名）：审核人不能是他。表里没有记提交人的列，只在本机记着。
+    // 本机提交审核的人（票号 → 用户名）：审核人不能是他。同步记在 WfService，关窗再开也不丢。
     QHash<qint64, QString> m_submitters;
-    // 模拟预演：正在预演的票、它预演开始时的票项（按项号找状态遥信），预演完的停留定时器。
+    // 模拟预演：正在预演的票、它预演开始时的票项（按项号找状态遥信）、模拟挂牌与停留定时器。
     bool m_simulating;
     qint64 m_simTicket;
     QList<arp::WFTICKETITEM> m_simItems;
+    QList<arp::HISSIGNDATA> m_simSigns;
     QTimer *m_simHold;
     int m_holdMs;
     QPushButton *m_viewOnDiagram;
@@ -222,6 +261,7 @@ private:
     QPushButton *m_stop;
     QLabel *m_current;
     ui::WrapLabel *m_summary;
+    std::function<front::ByteTransport *(const wf::KeyLink &, QObject *)> m_keyTransportFactory;
 };
 
 }  // namespace client

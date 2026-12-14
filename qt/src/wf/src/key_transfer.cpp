@@ -1,5 +1,6 @@
 #include "arp/wf/key_transfer.h"
 
+#include "arp/wf/sign_store.h"
 #include "arp/wf/ticket_store.h"
 #include "arp/wf/wf_config.h"
 #include "arp/wf/wf_convention.h"
@@ -384,7 +385,8 @@ void KeyTransferClient::onDisconnected() {
 }
 
 bool KeyTransferClient::reconcileReturn(TicketStore *store, const KeyReturnReport &report,
-                                        QString *error) {
+                                        QString *error, SignStore *signStore,
+                                        const WfConfig *config) {
     if (store == nullptr) {
         if (error != nullptr) {
             *error = tr("操作票存储未初始化");
@@ -393,6 +395,12 @@ bool KeyTransferClient::reconcileReturn(TicketStore *store, const KeyReturnRepor
     }
     Ticket ticket;
     if (!store->load(report.ticketId, &ticket, error)) {
+        return false;
+    }
+    if (ticket.state() != TicketState::Executing) {
+        if (error != nullptr) {
+            *error = tr("操作票（ID=%1）当前不在执行中，拒绝钥匙回传覆写").arg(report.ticketId);
+        }
         return false;
     }
     arp::WFEXECUTETICKET exec;
@@ -406,38 +414,88 @@ bool KeyTransferClient::reconcileReturn(TicketStore *store, const KeyReturnRepor
         }
         return false;
     }
+    if (report.ticketNo > 0 && exec.TICKETNO > 0 && report.ticketNo != exec.TICKETNO) {
+        if (error != nullptr) {
+            *error = tr("电脑钥匙回传票号（%1）与当前执行票号（%2）不一致")
+                         .arg(report.ticketNo)
+                         .arg(exec.TICKETNO);
+        }
+        return false;
+    }
 
     bool anyFailed = false;
     qint64 lastIndex = exec.CURRENTEXEITEMNO;
+    QList<arp::WFTICKETITEM> updatedItems;
     for (int i = 0; i < report.steps.size(); ++i) {
         const KeyReturnStep &step = report.steps.at(i);
-        arp::WFTICKETITEM matched;
-        bool hasItem = false;
+        int matchedPos = -1;
         for (int k = 0; k < ticket.items.size(); ++k) {
             if (ticket.items.at(k).ITEMINDEX == step.itemIndex) {
-                matched = ticket.items.at(k);
-                hasItem = true;
+                matchedPos = k;
                 break;
             }
         }
-        if (!hasItem) {
-            continue;
+        if (matchedPos < 0) {
+            if (error != nullptr) {
+                *error = tr("电脑钥匙回传了不存在的票项序号 %1").arg(step.itemIndex);
+            }
+            return false;
         }
+        arp::WFTICKETITEM &matched = ticket.items[matchedPos];
         matched.OPERRESULT = step.succeeded ? kItemResultDone : kItemResultFailed;
         matched.OPERTIME = step.operTime.isValid() ? step.operTime : QDateTime::currentDateTime();
         if (!step.succeeded) {
             anyFailed = true;
+        } else if (signStore != nullptr &&
+                   (matched.EXECUTETYPE == kExecuteTypePlaceSign ||
+                    matched.EXECUTETYPE == kExecuteTypeRemoveSign)) {
+            qint64 equipId = 0;
+            if (matched.YXID < 0) {
+                equipId = -matched.YXID;
+            } else if (matched.YXID > 0 && config != nullptr) {
+                equipId = config->equipOfDigital(matched.YXID);
+            }
+            if (equipId <= 0) {
+                if (error != nullptr) {
+                    *error = tr("电脑钥匙回传第 %1 项挂/摘牌找不到目标设备").arg(step.itemIndex);
+                }
+                return false;
+            }
+            if (matched.EXECUTETYPE == kExecuteTypePlaceSign) {
+                PlaceSignRequest req;
+                req.MODELID = matched.OPERTYPE;
+                req.EQUIPID = equipId;
+                req.CREATEPERSON = exec.OPERATOR;
+                if (!signStore->placeSign(req, nullptr, error)) {
+                    return false;
+                }
+            } else {
+                int removed = 0;
+                int remaining = 0;
+                if (!signStore->removeSignsForEquip(equipId, matched.OPERTYPE, exec.OPERATOR,
+                                                    exec.SUPERVISOR, &removed, &remaining, error)) {
+                    return false;
+                }
+            }
         }
         lastIndex = step.itemIndex;
-        if (!store->recordItem(report.ticketId, matched, lastIndex, error)) {
-            return false;
+        updatedItems.append(matched);
+    }
+
+    bool allItemsDone = !ticket.items.isEmpty();
+    for (int k = 0; k < ticket.items.size(); ++k) {
+        if (ticket.items.at(k).OPERRESULT != kItemResultDone) {
+            allItemsDone = false;
+            break;
         }
     }
     const TicketState finalState =
-        (report.completed && !anyFailed) ? TicketState::Completed : TicketState::Aborted;
+        (report.completed && !anyFailed && allItemsDone) ? TicketState::Completed
+                                                         : TicketState::Aborted;
     const QDateTime endTime =
         report.endTime.isValid() ? report.endTime : QDateTime::currentDateTime();
-    return store->finishExecution(report.ticketId, finalState, endTime, error);
+    return store->reconcileAndFinishExecution(report.ticketId, updatedItems, lastIndex, finalState,
+                                              endTime, error);
 }
 
 }  // namespace wf

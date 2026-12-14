@@ -35,9 +35,12 @@ const char kAllDefinition[] =
     "end";
 
 // 把五防断面交给计算引擎取点：yx 读遥信、yc 读遥测，其他类型找不到。
+// 同时记录求值期间是否读到缺数或品质不可用点，防止 Lua 原生 `~=` / `not (==)` 把 MISSING 当作真值放行。
 class ViewPointSource : public calc::PointSource {
 public:
-    explicit ViewPointSource(const StateView *view) : m_view(view) {}
+    explicit ViewPointSource(const StateView *view) : m_view(view), m_sawMissing(false) {}
+
+    bool sawMissing() const { return m_sawMissing; }
 
     bool readPoint(calc::PointType type, qint64 id, calc::PointValue *out) override {
         PointState state;
@@ -48,7 +51,11 @@ public:
             found = m_view->readAnalog(id, &state);
         }
         if (!found) {
+            m_sawMissing = true;
             return false;
+        }
+        if (!state.usable) {
+            m_sawMissing = true;
         }
         out->value = state.value;
         out->quality = state.quality;
@@ -58,6 +65,7 @@ public:
 
 private:
     const StateView *m_view;
+    bool m_sawMissing;
 };
 
 }  // namespace
@@ -77,7 +85,7 @@ bool LuaRuleTranslator::toLua(const QString &WFEXP, QString *lua, QString *error
 RuleEvaluator::~RuleEvaluator() {}
 
 LuaRuleEvaluator::LuaRuleEvaluator(const RuleTranslator *translator)
-    : m_translator(translator == nullptr ? &m_luaTranslator : translator),
+    : m_translator(translator == nullptr ? &m_defaultTranslator : translator),
       m_engine(new calc::Engine()) {
     if (!m_engine->isReady()) {
         m_initError = m_engine->initError();
@@ -139,7 +147,8 @@ RuleOutcome LuaRuleEvaluator::evaluate(const QString &WFEXP, const StateView &vi
     switch (value.kind) {
         case calc::Value::Kind::Number:
             if (value.number > 0.0) {
-                outcome.verdict = RuleOutcome::Verdict::Satisfied;
+                outcome.verdict = points.sawMissing() ? RuleOutcome::Verdict::StateUnknown
+                                                      : RuleOutcome::Verdict::Satisfied;
             } else {
                 outcome.verdict = RuleOutcome::Verdict::Violated;
                 outcome.warningCode =

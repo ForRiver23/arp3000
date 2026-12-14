@@ -708,10 +708,64 @@ void checkResponsibilityAndTicketSignItems(test::Checks &checks, db::Database *d
     checks.expect(store->listActiveSignsForEquip(101, &afterOutage, &error) &&
                       afterOutage.size() == 1 && afterOutage.first().MODELID == 1,
                   QStringLiteral("停电票执行后已自动挂牌落库并生效"));
-    // 清理挂牌
-    checks.expect(store->removeSign(afterOutage.first().ID, QStringLiteral("操作人甲"), nullptr,
+    // 清理挂牌前核对批量摘牌同样强制校验「本人摘牌或他人经独立监护人摘牌」（P0-2）
+    int removedCount = 0;
+    int leftCount = 0;
+    checks.expect(!store->removeSignsForEquip(101, 0, QStringLiteral("无关值班员"), QString(),
+                                              &removedCount, &leftCount, &error) &&
+                      error.contains(QStringLiteral("监护人")),
+                  QStringLiteral("removeSignsForEquip 拒绝无监护人代摘他人挂牌：") + error);
+    checks.expect(!store->removeSignsForEquip(101, 0, QStringLiteral("无关值班员"),
+                                              QStringLiteral("无关值班员"), &removedCount,
+                                              &leftCount, &error) &&
+                      error.contains(QStringLiteral("监护人")),
+                  QStringLiteral("removeSignsForEquip 拒绝摘牌人与监护人同名代摘：") + error);
+    checks.expect(store->removeSignsForEquip(101, 0, QStringLiteral("无关值班员"),
+                                             QStringLiteral("独立监护人丁"), &removedCount,
+                                             &leftCount, &error) &&
+                      removedCount == 1 && leftCount == 0,
+                  QStringLiteral("removeSignsForEquip 经独立监护人核准后可代摘牌：") + error);
+
+    // 4. 票内自动挂牌传入 PictureSignResolver 时同步写入 SIGNDATA 画面坐标（P0-2）
+    runner.setPictureSignResolver(
+        [](qint64 equipId, QString *picName, qint64 *pointX, qint64 *pointY) {
+            if (equipId != 101) {
+                return false;
+            }
+            *picName = QStringLiteral("substation_main.wir");
+            *pointX = 360;
+            *pointY = 480;
+            return true;
+        });
+    Ticket outageWithPic;
+    outageWithPic.head.TICKETTYPE = kTicketTypeOperation;
+    outageWithPic.head.NAME = QStringLiteral("带画面坐标的自动挂牌票");
+    checks.expect(builder.appendPlaceSign(101, 1, &outageWithPic.items, &error) &&
+                      ticketStore.create(&outageWithPic, &error),
+                  QStringLiteral("创建带画面坐标定位器的自动挂牌票"));
+    ok = false;
+    msg.clear();
+    checks.expect(runRehearsal(outageWithPic.head.ID, &ok, &msg) && ok &&
+                      runExecution(outageWithPic.head.ID, who, &ok, &msg) && ok,
+                  QStringLiteral("执行带画面坐标定位器的自动挂牌票：") + msg);
+    QList<arp::HISSIGNDATA> withPicSigns;
+    QList<DbRow> picCoordRows;
+    checks.expect(
+        store->listActiveSignsForEquip(101, &withPicSigns, &error) && withPicSigns.size() == 1 &&
+            db->queryRows(
+                QStringLiteral("SELECT \"PICNAME\", \"POINTX\", \"POINTY\", \"NOACTIVE\" "
+                               "FROM \"SIGNDATA\" WHERE \"SIGNINDEX\" = ?"),
+                QList<DbParam>() << DbParam::integerParam(withPicSigns.first().ID), &picCoordRows,
+                &error) &&
+            !picCoordRows.isEmpty() &&
+            picCoordRows.first().at(0).text() == QStringLiteral("substation_main.wir") &&
+            picCoordRows.first().at(1).toInteger() == 360 &&
+            picCoordRows.first().at(2).toInteger() == 480 &&
+            picCoordRows.first().at(3).toInteger() == 0,
+        QStringLiteral("票内自动挂牌同步写入 SIGNDATA 画面名与坐标"));
+    checks.expect(store->removeSign(withPicSigns.first().ID, QStringLiteral("操作人甲"), nullptr,
                                     &error),
-                  QStringLiteral("清理停电票挂牌"));
+                  QStringLiteral("清理带画面坐标的自动挂牌"));
 }
 
 void checkReviewGrowModeAndFormatter(test::Checks &checks, db::Database *db) {
@@ -884,6 +938,20 @@ void checkReviewGrowModeAndFormatter(test::Checks &checks, db::Database *db) {
                       plain.contains(QStringLiteral("CZ-202612-0001")) &&
                       plain.contains(QStringLiteral("汇报调度操作完毕")),
                   QStringLiteral("HTML 转义与纯文本票面输出完整"));
+
+    // 4. CFGWFTICKETTEMPLATEPARA 负值隐藏开关（UPFOLLOWPROP=-1, DOWNFOLLOWPROP=-1, TASKNAMESHOW=-1）
+    arp::CFGWFTICKETTEMPLATEPARA hidePara;
+    hidePara.UPFOLLOWPROP = -1;
+    hidePara.DOWNFOLLOWPROP = -1;
+    hidePara.TASKNAMESHOW = -1;
+    const QList<TicketPrintPage> hiddenPages =
+        TicketFormatter::paginate(reloaded, &printTpl, &hidePara);
+    const QString hiddenPlain =
+        TicketFormatter::formatText(reloaded, meta, &printTpl, &hidePara);
+    checks.expect(hiddenPages.size() == 3 && hiddenPages.at(0).downFollowText.isEmpty() &&
+                      hiddenPages.at(1).upFollowText.isEmpty() &&
+                      !hiddenPlain.contains(QStringLiteral("操作任务：")),
+                  QStringLiteral("CFGWFTICKETTEMPLATEPARA 负值开关正确隐藏承上页/接下页与操作任务栏"));
 }
 
 int run(const QStringList &args) {

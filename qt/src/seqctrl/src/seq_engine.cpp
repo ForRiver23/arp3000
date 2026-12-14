@@ -282,8 +282,15 @@ bool SeqEngine::rehearseStep(const SeqTicketItem &item, wf::SimulatedStateView *
 
     if (item.ADDITIONALTYPE == StepSetpoint) {
         qint64 tk = rtdb::SetpointTargetArpSet;
-        if (resolveControlMeta(item, &tk) == nullptr) {
+        const ControlMeta *meta = resolveControlMeta(item, &tk);
+        if (meta == nullptr) {
             out->message = QStringLiteral("找不到遥设点 ID=%1").arg(item.DEVICEID);
+            return false;
+        }
+        const wf::CheckResult wfRes =
+            runWfCheck(item, meta, *simView, wfChecker, true, opName, supName);
+        if (!wfRes.allowed) {
+            out->message = QStringLiteral("五防/挂牌拒绝遥设：%1").arg(wfRes.message);
             return false;
         }
         out->passed = true;

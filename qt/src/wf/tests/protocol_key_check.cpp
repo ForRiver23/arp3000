@@ -12,6 +12,7 @@
 #include "arp/wf/device_link.h"
 #include "arp/wf/gate.h"
 #include "arp/wf/key_transfer.h"
+#include "arp/wf/sign_store.h"
 #include "arp/wf/state_view.h"
 #include "arp/wf/ticket_builder.h"
 #include "arp/wf/ticket_store.h"
@@ -455,6 +456,102 @@ void checkComputerKeyTransferAndReturn(test::Checks &checks, db::Database *db,
                       store.loadExecution(ticket.head.ID, &staleExec, &foundExec, &error) &&
                       !foundExec,
                   QStringLiteral("回传归档后：票项已完成、执行票已清、历史票已归档"));
+
+    // P1-4 回归：校验回传票号匹配、部分步骤回传不可伪装为已完成、挂牌步骤回传自动落库
+    SignStore signStore(db);
+    arp::CFGSIGNMODEL keySignModel;
+    keySignModel.SIGNID = 1;
+    keySignModel.SIGNNAME = QStringLiteral("禁止合闸，有人工作！");
+    keySignModel.BANTYPE = kSignBanClose;
+    keySignModel.BANOBJECT = kSignBanObjectEquip;
+    keySignModel.ORGSIZEX = 32;
+    keySignModel.ORGSIZEY = 32;
+    keySignModel.SHOWTYPE = 1;
+    checks.expect(signStore.saveModel(keySignModel, &error),
+                  QStringLiteral("补充电脑钥匙挂牌模板：") + error);
+    WfTables reloadedTables;
+    checks.expect(test::loadTables(db, &reloadedTables, &error),
+                  QStringLiteral("重载含挂牌模板的配置：") + error);
+    WfConfig fullConfig(reloadedTables);
+    TicketBuilder fullBuilder(&fullConfig);
+
+    // (a) 两步票只回传了第 1 步且谎报 completed=true -> 必须降级为 Aborted，且票号不符时直接拒绝
+    Ticket partialTicket;
+    partialTicket.head.TICKETTYPE = kTicketTypeOperation;
+    partialTicket.head.NAME = QStringLiteral("电脑钥匙部分回传与票号校验票");
+    checks.expect(fullBuilder.appendOperation(106, kOperTypeOpen, &partialTicket.items, &error) &&
+                      fullBuilder.appendPlaceSign(106, 1, &partialTicket.items, &error) &&
+                      store.create(&partialTicket, &error),
+                  QStringLiteral("创建两步电脑钥匙票：") + error);
+    arp::WFEXECUTETICKET partialExec = exec;
+    partialExec.ID = partialTicket.head.ID;
+    partialExec.WFEXECUTETICKETNAME = partialTicket.head.NAME;
+    partialExec.TICKETNO = 502;
+    checks.expect(store.beginExecution(partialExec, &error),
+                  QStringLiteral("两步票进入执行态：") + error);
+
+    KeyReturnReport wrongNoRep;
+    wrongNoRep.ticketId = partialTicket.head.ID;
+    wrongNoRep.ticketNo = 999;  // 与执行票 502 不一致
+    wrongNoRep.completed = true;
+    checks.expect(!KeyTransferClient::reconcileReturn(&store, wrongNoRep, &error, &signStore,
+                                                      &fullConfig) &&
+                      error.contains(QStringLiteral("票号")),
+                  QStringLiteral("回传票号与执行票不一致时拒绝归档：") + error);
+
+    KeyReturnReport partialRep;
+    partialRep.ticketId = partialTicket.head.ID;
+    partialRep.ticketNo = 502;
+    partialRep.completed = true;  // 钥匙侧报完成，但只回了第 1 步，漏了第 2 步
+    KeyReturnStep onlyStep1;
+    onlyStep1.itemIndex = 1;
+    onlyStep1.succeeded = true;
+    onlyStep1.operTime = QDateTime::currentDateTime();
+    partialRep.steps.append(onlyStep1);
+    checks.expect(KeyTransferClient::reconcileReturn(&store, partialRep, &error, &signStore,
+                                                     &fullConfig),
+                  QStringLiteral("部分步骤回传按安全降级归档：") + error);
+    Ticket partialAfter;
+    arp::WFHISTORYTICKET partialHist;
+    bool foundPartialHist = false;
+    checks.expect(store.load(partialTicket.head.ID, &partialAfter, &error) &&
+                      partialAfter.state() == TicketState::Aborted &&
+                      store.loadHistory(partialTicket.head.ID, &partialHist, &foundPartialHist,
+                                        &error) &&
+                      foundPartialHist && partialHist.EXECUTERESULT == kExecuteResultAborted,
+                  QStringLiteral("漏步回传不能归档为已完成，强制降级为已中止"));
+
+    // (b) 含挂牌项的票完整回传成功 -> 自动写入 HISSIGNDATA 在线安全标示牌
+    Ticket signKeyTicket;
+    signKeyTicket.head.TICKETTYPE = kTicketTypeOperation;
+    signKeyTicket.head.NAME = QStringLiteral("电脑钥匙含挂牌完整回传票");
+    checks.expect(fullBuilder.appendPlaceSign(106, 1, &signKeyTicket.items, &error) &&
+                      store.create(&signKeyTicket, &error),
+                  QStringLiteral("创建含挂牌项的电脑钥匙票：") + error);
+    arp::WFEXECUTETICKET signExec = exec;
+    signExec.ID = signKeyTicket.head.ID;
+    signExec.WFEXECUTETICKETNAME = signKeyTicket.head.NAME;
+    signExec.TICKETNO = 503;
+    checks.expect(store.beginExecution(signExec, &error),
+                  QStringLiteral("含挂牌钥匙票进入执行态：") + error);
+    KeyReturnReport signRep;
+    signRep.ticketId = signKeyTicket.head.ID;
+    signRep.ticketNo = 503;
+    signRep.completed = true;
+    KeyReturnStep signStep;
+    signStep.itemIndex = 1;
+    signStep.succeeded = true;
+    signStep.operTime = QDateTime::currentDateTime();
+    signRep.steps.append(signStep);
+    checks.expect(KeyTransferClient::reconcileReturn(&store, signRep, &error, &signStore,
+                                                     &fullConfig),
+                  QStringLiteral("含挂牌钥匙票完整回传归档：") + error);
+    QList<arp::HISSIGNDATA> keySigns;
+    checks.expect(signStore.listActiveSignsForEquip(106, &keySigns, &error) &&
+                      keySigns.size() == 1 && keySigns.first().MODELID == 1,
+                  QStringLiteral("电脑钥匙回传挂牌步骤后自动落库在线安全标示牌"));
+    signStore.removeSign(keySigns.first().ID, QStringLiteral("现场操作人甲"), nullptr, &error);
+
     keyTransport.close();
 }
 

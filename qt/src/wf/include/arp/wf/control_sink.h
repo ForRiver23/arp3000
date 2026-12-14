@@ -39,6 +39,10 @@ public:
 
     // 没能下发（队列满、未附着实时库等）返回假，error 是给运行人员看的原因。
     virtual bool sendControl(const ControlOrder &order, QString *error) = 0;
+
+    // 取消当前正在等待回执的遥控（如操作人停止操作票或等结果超时）：实现方应立即停止后续自动执行，
+    // 若已发出预置选择（Select）则补发撤销（Cancel）以释放悬空预置。
+    virtual void cancelControl() {}
 };
 
 }  // namespace wf

@@ -22,6 +22,7 @@ class ByteTransport;
 
 namespace wf {
 
+class SignStore;
 class TicketStore;
 class WfConfig;
 
@@ -112,7 +113,9 @@ public:
     bool requestReturn(qint64 ticketId, QString *error);
 
     // 将电脑钥匙回传结果回填到 WFTICKETITEM、WFEXECUTETICKET 并归档至 WFHISTORYTICKET。
-    static bool reconcileReturn(TicketStore *store, const KeyReturnReport &report, QString *error);
+    // 可选传入 signStore 与 config：当票内含挂牌/摘牌项且在现场回传已完成时同步执行安全标示牌落库。
+    static bool reconcileReturn(TicketStore *store, const KeyReturnReport &report, QString *error,
+                                SignStore *signStore = nullptr, const WfConfig *config = nullptr);
 
 signals:
     void ticketSent(bool ok, const QString &message);

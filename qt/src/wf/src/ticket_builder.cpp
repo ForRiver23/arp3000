@@ -21,6 +21,58 @@ QStringList splitInserts(const QString &text) {
     return out;
 }
 
+// 按 UTF-8 字节上限保留尾部关键信息（厂站设备名末尾是核心间隔编号与设备类型，前部是冗余电压/区域前缀）。
+QString fitUtf8Tail(const QString &text, int maxBytes) {
+    if (maxBytes <= 0) {
+        return QString();
+    }
+    if (text.toUtf8().size() <= maxBytes) {
+        return text;
+    }
+    const QString ellipsis = QStringLiteral("…");
+    const int ellipsisBytes = ellipsis.toUtf8().size();
+    if (maxBytes <= ellipsisBytes) {
+        return fitUtf8(text, maxBytes);
+    }
+    const int budget = maxBytes - ellipsisBytes;
+    int used = 0;
+    int start = text.size();
+    while (start > 0) {
+        int step = 1;
+        if (start >= 2 && text.at(start - 1).isLowSurrogate() &&
+            text.at(start - 2).isHighSurrogate()) {
+            step = 2;
+        }
+        const int chBytes = text.mid(start - step, step).toUtf8().size();
+        if (used + chBytes > budget) {
+            break;
+        }
+        used += chBytes;
+        start -= step;
+    }
+    return ellipsis + text.mid(start);
+}
+
+// 构造挂/摘牌术语：总字节超过 50（VARCHAR2(50)）时优先保留动作与标志牌禁令名及右引号，从前部压缩超长设备名。
+QString composeSignOperTerm(const QString &prefix, const QString &equipName, const QString &middle,
+                            const QString &signName, const QString &suffix) {
+    const QString full = prefix + equipName + middle + signName + suffix;
+    if (full.toUtf8().size() <= kOperTermBytes) {
+        return full;
+    }
+    const int fixedBytes = (prefix + middle + suffix).toUtf8().size();
+    int remain = kOperTermBytes - fixedBytes;
+    if (remain <= 0) {
+        return fitUtf8(full, kOperTermBytes);
+    }
+    // 标志牌名至少保留前 21 字节（7 个汉字，足以完整保留「禁止合闸」「禁止分闸」「禁止操作」等核心禁令）。
+    const int maxSignBytes = signName.isEmpty() ? 0 : qMax(21, remain / 2);
+    const QString keptSign = fitUtf8(signName, qMin(remain, maxSignBytes));
+    const int equipBudget = remain - keptSign.toUtf8().size();
+    const QString keptEquip = fitUtf8Tail(equipName, qMax(0, equipBudget));
+    return fitUtf8(prefix + keptEquip + middle + keptSign + suffix, kOperTermBytes);
+}
+
 }  // namespace
 
 TicketBuilder::TicketBuilder(const WfConfig *config) : m_config(config) {}
@@ -119,7 +171,8 @@ bool TicketBuilder::appendOperation(qint64 EQUIPID, qint64 OPERTYPE,
     for (const QString &text : insertsBefore(EQUIPID, OPERTYPE)) {
         appendItem(kExecuteTypeManual, text, 0, kOperTypeOpen, items);
     }
-    const qint64 yx = equip->STATEYXID > 0 ? equip->STATEYXID : 0;
+    // 有状态遥信时记 STATEYXID，无位置遥信设备以 -EQUIPID 编码设备标识，使预演与执行均纳入挂牌硬闭锁和规则五防。
+    const qint64 yx = equip->STATEYXID > 0 ? equip->STATEYXID : -EQUIPID;
     const bool controllable = yx > 0 && m_config->controlOfDigital(yx) != 0;
     appendItem(controllable ? kExecuteTypeControl : kExecuteTypeManual, termOf(EQUIPID, OPERTYPE),
                yx, OPERTYPE, items);
@@ -148,7 +201,8 @@ bool TicketBuilder::appendPlaceSign(qint64 EQUIPID, qint64 MODELID, QList<arp::W
     // 有状态遥信时记 STATEYXID（便于通用查找），无遥信设备以 -EQUIPID 编码目标设备编号。
     const qint64 yxOrEquip = equip->STATEYXID > 0 ? equip->STATEYXID : -EQUIPID;
     const QString term =
-        tr("在%1悬挂「%2」").arg(equip->EQUIPNAME.trimmed(), model->SIGNNAME.trimmed());
+        composeSignOperTerm(tr("在"), equip->EQUIPNAME.trimmed(), tr("悬挂「"),
+                            model->SIGNNAME.trimmed(), tr("」"));
     appendItem(kExecuteTypePlaceSign, term, yxOrEquip, MODELID, items);
     return true;
 }
@@ -171,9 +225,11 @@ bool TicketBuilder::appendRemoveSign(qint64 EQUIPID, qint64 MODELID,
             }
             return false;
         }
-        term = tr("摘除%1「%2」").arg(equip->EQUIPNAME.trimmed(), model->SIGNNAME.trimmed());
+        term = composeSignOperTerm(tr("摘除"), equip->EQUIPNAME.trimmed(), tr("「"),
+                                   model->SIGNNAME.trimmed(), tr("」"));
     } else {
-        term = tr("摘除%1全部标示牌").arg(equip->EQUIPNAME.trimmed());
+        term = composeSignOperTerm(tr("摘除"), equip->EQUIPNAME.trimmed(), QString(),
+                                   QString(), tr("全部标示牌"));
     }
     const qint64 yxOrEquip = equip->STATEYXID > 0 ? equip->STATEYXID : -EQUIPID;
     appendItem(kExecuteTypeRemoveSign, term, yxOrEquip, MODELID, items);

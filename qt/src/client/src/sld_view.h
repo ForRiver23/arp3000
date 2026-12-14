@@ -152,6 +152,9 @@ public:
      * 模拟预演态下右键菜单的遥控、封锁、挂牌、摘牌都不能点。 */
     void beginSimulation(const QString &title);
     void setSimulatedPosition(qint64 YXSIGNALID, bool closed);
+    /* 模拟预演期间推演挂牌、摘牌项后的模拟角标快照；endSimulation 时自动恢复真实在挂牌。 */
+    void setSimulatedEquipSigns(
+        const QHash<qint64, QList<arp::canvas::ElementSignInfo> > &signs);
     /* 预演跑完了：holdMs 大于 0 时提示条倒数「N 秒后恢复实时断面」，小于 0 时一直留到值班员点
      * 「恢复实时断面」，0 时不倒数。result 是预演结论（「预演通过」），写在倒计时前面。 */
     void setSimulationHold(int holdMs, const QString &result = QString());
@@ -252,8 +255,10 @@ private:
     bool m_panMoved;
     QPoint m_panFrom;
     bool m_zoomed;
-    // 安全标示牌：设备号 → 在挂牌。
+    // 安全标示牌：设备号 → 在挂牌；模拟预演期间若有模拟挂摘牌，优先按 m_simSigns 渲染角标，退出预演自动恢复。
     QHash<qint64, QList<arp::canvas::ElementSignInfo> > m_signs;
+    bool m_hasSimSigns = false;
+    QHash<qint64, QList<arp::canvas::ElementSignInfo> > m_simSigns;
     // 模拟预演：浮动提示条（标题、倒计时、「恢复实时断面」）、各遥信的模拟位置；被模拟盖住的图元
     // 记下的最新实时状态（没有实时状态的另记）。m_simDeadline 是倒数到的时刻（毫秒），0 不倒数、
     // -1 留到手动恢复。

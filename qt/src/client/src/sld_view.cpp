@@ -1039,20 +1039,24 @@ void SldView::setEquipSigns(const QHash<qint64, QList<arp::canvas::ElementSignIn
 }
 
 void SldView::applySignBadges() {
+    const QHash<qint64, QList<arp::canvas::ElementSignInfo> > &active =
+        (m_simulating && m_hasSimSigns) ? m_simSigns : m_signs;
     const QList<arp::canvas::Element> &elements = m_document.sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         const qint64 equip = equipOfElement(elements.at(i).id);
         m_scene->setElementSigns(elements.at(i).id,
-                                 equip > 0 ? arp::canvas::signBadgesOf(m_signs.value(equip))
+                                 equip > 0 ? arp::canvas::signBadgesOf(active.value(equip))
                                            : QList<arp::canvas::SignBadge>());
     }
 }
 
 void SldView::updateSiteSignBar() {
+    const QHash<qint64, QList<arp::canvas::ElementSignInfo> > &active =
+        (m_simulating && m_hasSimSigns) ? m_simSigns : m_signs;
     QStringList parts;
     for (QHash<qint64, QList<arp::canvas::ElementSignInfo> >::const_iterator it =
-             m_signs.constBegin();
-         it != m_signs.constEnd(); ++it) {
+             active.constBegin();
+         it != active.constEnd(); ++it) {
         for (int i = 0; i < it.value().size(); ++i) {
             const arp::canvas::ElementSignInfo &sign = it.value().at(i);
             if (sign.BANOBJECT == wf::kSignBanObjectSite) {
@@ -1138,6 +1142,17 @@ void SldView::setSimulatedPosition(qint64 YXSIGNALID, bool closed) {
     applySimulatedPosition(YXSIGNALID, closed);
 }
 
+void SldView::setSimulatedEquipSigns(
+    const QHash<qint64, QList<arp::canvas::ElementSignInfo> > &signs) {
+    if (!m_simulating) {
+        return;
+    }
+    m_hasSimSigns = true;
+    m_simSigns = signs;
+    applySignBadges();
+    updateSiteSignBar();
+}
+
 void SldView::applySimulatedPosition(qint64 YXSIGNALID, bool closed) {
     const QList<arp::canvas::Element> &elements = m_document.sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
@@ -1195,6 +1210,12 @@ void SldView::endSimulation() {
     m_simSaved.clear();
     m_simWithoutState.clear();
     m_simPositions.clear();
+    if (m_hasSimSigns) {
+        m_hasSimSigns = false;
+        m_simSigns.clear();
+        applySignBadges();
+        updateSiteSignBar();
+    }
     if (m_card->isVisible()) {
         refreshCard();
     }

@@ -53,6 +53,7 @@
 #include "arp/ui/user_directory.h"
 #include "arp/ui/widgets.h"
 #include "arp/wf/device_checker.h"
+#include "arp/wf/key_transfer.h"
 #include "arp/wf/simulated_device_driver.h"
 #include "arp/wf/simulated_host.h"
 #include "arp/wf/state_view.h"
@@ -63,6 +64,7 @@
 #include "arp/wf/wf_convention.h"
 
 #include <QApplication>
+#include <QAction>
 #include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -1524,6 +1526,323 @@ void checkSignedFit(Rig *rig) {
     rig->service.reloadSigns();
 }
 
+/* 操作票逻辑审计回归：遥控停止撤销选择防幽灵执行、审核态票项锁定与跨窗口防自审、崩溃遗留执行中票
+ * 清理归档、中间插入与字节校验编辑、典型票权限分层、模拟预演挂摘牌角标联动、电脑钥匙界面闭环。 */
+void checkAuditRegressions(Rig *rig) {
+    resetLive(rig);
+    rig->writer->autoRespond = false;
+    rig->writer->orders.clear();
+    rig->writer->requestIds.clear();
+    QString error;
+
+    // 1. P0-1：等待返校期间停止操作票 -> 立即下发 Cancel，且随后迟到的 Select OK 绝不触发幽灵 Execute
+    {
+        TicketWindow window(&rig->service);
+        const qint64 id = window.newTicket(QStringLiteral("停止防幽灵执行"), &error);
+        expect(id > 0 && window.addOperation(201, wf::kOperTypeOpen, &error) &&
+                   window.rehearse(&error) &&
+                   waitUntil([&window]() {
+                       return window.summary().startsWith(QStringLiteral("预演通过"));
+                   }),
+               QStringLiteral("P0-1 准备预演通过的遥控票：") + error);
+        window.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")),
+                              QStringLiteral("维护丙"));
+        expect(window.execute(wf::kExecuteModeContinuous, &error) &&
+                   waitUntil([rig]() { return rig->writer->orders.size() == 1; }),
+               QStringLiteral("P0-1 发出第 1 步 Select 请求：") + error);
+        const qint64 selectReqId = rig->writer->requestIds.first();
+        expect(rig->writer->orders.first().second == controlStepSelect(),
+               QStringLiteral("P0-1 首条命令为 Select"));
+
+        // 操作人在等待返校时点击停止
+        window.stop();
+        expect(waitUntil([&window]() {
+                   return window.summary().startsWith(QStringLiteral("执行中止"));
+               }),
+               QStringLiteral("P0-1 停止后操作票中止归档：") + window.summary());
+        expect(rig->writer->orders.size() == 2 &&
+                   rig->writer->orders.last().second == controlStepCancel(),
+               QStringLiteral("P0-1 停止时自动向前置补发 Cancel 撤销悬空预置"));
+
+        // 模拟迟到的 Select 成功回执：绝不能再发出幽灵 Execute！
+        ControlOutcome lateSelectOk;
+        lateSelectOk.CTRLSIGNALID = rig->writer->orders.first().first.CTRLSIGNALID;
+        lateSelectOk.controlStep = controlStepSelect();
+        lateSelectOk.ticketId = id;
+        lateSelectOk.ticketItem = 1;
+        lateSelectOk.requestId = selectReqId;
+        rig->results.push(lateSelectOk);
+        for (int spin = 0; spin < 5; ++spin) {
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(15);
+        }
+        int executeCount = 0;
+        for (int i = 0; i < rig->writer->orders.size(); ++i) {
+            if (rig->writer->orders.at(i).second == controlStepExecute()) {
+                ++executeCount;
+            }
+        }
+        expect(executeCount == 0,
+               QStringLiteral("P0-1 迟到的 Select 回执被安全丢弃，零幽灵 Execute"));
+    }
+
+    // 2. P0-3：待审核/已审核态锁定票项编辑，且关闭窗口重开后仍拦截提交人自审
+    {
+        expect(rig->db.exec(
+                   QStringLiteral("UPDATE \"CFGWFSYSPARAM\" SET \"ISNEEDCHECKAFTERTICKET\" = 1"),
+                   &error) &&
+                   rig->service.reloadTables(&error),
+               QStringLiteral("P0-3 热重载开启审核要求：") + error);
+        qint64 reviewId = 0;
+        {
+            TicketWindow firstWin(&rig->service);
+            reviewId = firstWin.newTicket(QStringLiteral("审核锁定与跨窗防自审"), &error);
+            expect(reviewId > 0 &&
+                       firstWin.addItem(wf::kExecuteTypePrompt, QStringLiteral("步骤一"), 0, 0,
+                                        &error) &&
+                       firstWin.submitForReview(&error),
+                   QStringLiteral("P0-3 在窗口一提交审核：") + error);
+            expect(!firstWin.addItem(wf::kExecuteTypePrompt, QStringLiteral("违规偷加"), 0, 0,
+                                     &error) &&
+                       !firstWin.editItemText(0, QStringLiteral("违规篡改"), &error),
+                   QStringLiteral("P0-3 待审核态禁止直接增改票项：") + error);
+        }
+        // 关闭窗口一后新开窗口二：仍应记住提交人「值班甲」，拦截自审！
+        TicketWindow secondWin(&rig->service);
+        expect(secondWin.openTicket(reviewId), QStringLiteral("P0-3 窗口二打开待审核票"));
+        expect(!secondWin.approve(QStringLiteral("值班甲"),
+                                  rig->directory.password(QStringLiteral("值班甲")), &error) &&
+                   error.contains(QStringLiteral("提交审核的本人")),
+               QStringLiteral("P0-3 重开窗口后依然阻止提交人本人自审：") + error);
+        expect(secondWin.approve(QStringLiteral("值班乙"),
+                                 rig->directory.password(QStringLiteral("值班乙")), &error) &&
+                   !secondWin.removeItem(0, &error),
+               QStringLiteral("P0-3 已审核态同样禁止直接删改票项：") + error);
+        expect(secondWin.rejectReview(&error) &&
+                   secondWin.editItemText(0, QStringLiteral("退回后合法修改"), &error) &&
+                   secondWin.deleteTicket(&error),
+               QStringLiteral("P0-3 退回修改后恢复编辑并清理：") + error);
+        expect(rig->db.exec(
+                   QStringLiteral("UPDATE \"CFGWFSYSPARAM\" SET \"ISNEEDCHECKAFTERTICKET\" = 0"),
+                   &error) &&
+                   rig->service.reloadTables(&error),
+               QStringLiteral("P0-3 恢复免审核基线：") + error);
+    }
+
+    // 3. P1-1：崩溃遗留的「执行中」孤儿票可通过 abortInterrupted 核对人员后中止并归档
+    {
+        wf::Ticket orphan;
+        orphan.head.TICKETTYPE = wf::kTicketTypeOperation;
+        orphan.head.NAME = QStringLiteral("崩溃遗留执行中票");
+        arp::WFTICKETITEM it;
+        it.ITEMINDEX = 1;
+        it.EXECUTETYPE = wf::kExecuteTypePrompt;
+        it.OPERTERM = QStringLiteral("未完成现场步骤");
+        orphan.items.append(it);
+        expect(rig->service.store()->create(&orphan, &error),
+               QStringLiteral("P1-1 创建测试票：") + error);
+        arp::WFEXECUTETICKET exec;
+        exec.ID = orphan.head.ID;
+        exec.WFEXECUTETICKETNAME = orphan.head.NAME;
+        exec.OPERATOR = QStringLiteral("值班甲");
+        exec.SUPERVISOR = QStringLiteral("值班乙");
+        exec.STARTTIME = QDateTime::currentDateTime();
+        QString disp;
+        expect(rig->service.store()->allocateAndBeginExecution(&exec, &disp, &error),
+               QStringLiteral("P1-1 模拟进入执行态后进程重启：") + error);
+
+        TicketWindow window(&rig->service);
+        QPushButton *stopBtn = window.findChild<QPushButton *>(QStringLiteral("ticket.stop"));
+        expect(window.openTicket(orphan.head.ID) && !window.executing() && stopBtn != nullptr &&
+                   stopBtn->isEnabled(),
+               QStringLiteral("P1-1 打开遗留执行中票时停止按钮可用"));
+        window.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")),
+                              QStringLiteral("维护丙"));
+        expect(window.abortInterrupted(&error) &&
+                   window.ticket().state() == wf::TicketState::Aborted,
+               QStringLiteral("P1-1 核对人员后中止遗留执行票并归档到历史票：") + error);
+    }
+
+    // 4. P1-5 / P2-1 / P2-2：中间插项、文字修改与 50 字节上限校验、预存票与典型票权限分层
+    {
+        TicketWindow window(&rig->service);
+        const qint64 id = window.newTicket(QStringLiteral("插项编辑与模板权限"), &error);
+        expect(id > 0 &&
+                   window.addItem(wf::kExecuteTypePrompt, QStringLiteral("首项"), 0, 0, &error) &&
+                   window.addItem(wf::kExecuteTypePrompt, QStringLiteral("末项"), 0, 0, &error) &&
+                   window.insertItemAt(1, wf::kExecuteTypeManual, QStringLiteral("中间插入项"), 0,
+                                       0, &error) &&
+                   window.ticket().items.size() == 3 &&
+                   window.ticket().items.at(1).OPERTERM == QStringLiteral("中间插入项"),
+               QStringLiteral("P2-2 指定位置插入票项：") + error);
+        const QString over50 =
+            QStringLiteral("这是一段故意超过五十个UTF8字节长度上限的人工操作术语测试文本");
+        expect(!window.editItemText(1, over50, &error) && error.contains(QStringLiteral("50")),
+               QStringLiteral("P1-5 超过 50 字节时明确报错不静默截断：") + error);
+        expect(window.editItemText(1, QStringLiteral("修改后的中间项"), &error) &&
+                   window.ticket().items.at(1).OPERTERM == QStringLiteral("修改后的中间项"),
+               QStringLiteral("P2-2 修改既有票项内容：") + error);
+
+        qint64 presavedId = 0;
+        qint64 typicalId = 0;
+        expect(window.saveAsTemplate(wf::kTicketTypePresaved, QStringLiteral("班组预存票"),
+                                     &presavedId, &error) &&
+                   presavedId > 0,
+               QStringLiteral("P2-1 值班员可存为预存票：") + error);
+        expect(!window.saveAsTemplate(wf::kTicketTypeTypical, QStringLiteral("越权典型票"),
+                                      &typicalId, &error) &&
+                   error.contains(QStringLiteral("维护权限")),
+               QStringLiteral("P2-1 值班员不能存为典型票：") + error);
+
+        // 切为维护角色创建典型票，再切回值班员核对只读与禁删
+        rig->session.begin(QStringLiteral("维护丙"), arp::ui::Role::Maintenance);
+        expect(window.saveAsTemplate(wf::kTicketTypeTypical, QStringLiteral("受控典型票"),
+                                     &typicalId, &error) &&
+                   typicalId > 0,
+               QStringLiteral("P2-1 维护角色可存为典型票：") + error);
+        rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+        expect(window.openTicket(typicalId) &&
+                   !window.editItemText(0, QStringLiteral("值班员改典型票"), &error) &&
+                   !window.deleteTicket(&error),
+               QStringLiteral("P2-1 值班员对典型票只读不可删改：") + error);
+        rig->session.begin(QStringLiteral("维护丙"), arp::ui::Role::Maintenance);
+        expect(window.deleteTicket(&error) && window.openTicket(presavedId) &&
+                   window.deleteTicket(&error) && window.openTicket(id) &&
+                   window.deleteTicket(&error),
+               QStringLiteral("P2-1 清理模板与测试票：") + error);
+        rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+    }
+
+    // 5. P2-3：模拟预演期间主接线图同步叠加模拟挂牌角标，结束预演后恢复实时无牌态
+    {
+        SldRig sld;
+        buildSld(&sld);
+        SldView view;
+        view.showDocument(sld.document);
+        TicketWindow window(&rig->service);
+        window.setSimulationHoldMs(-1);  // 保持到手动结束以便断言预演态角标
+        QObject::connect(&window, &TicketWindow::rehearsalSimulationStarted, &view,
+                         [&view](qint64, const QString &name) { view.beginSimulation(name); });
+        QObject::connect(&window, &TicketWindow::rehearsalSignsSimulated, &view,
+                         [rig, &view](const QList<arp::HISSIGNDATA> &signs) {
+                             view.setSimulatedEquipSigns(
+                                 signInfoByEquip(rig->service.config(), signs));
+                         });
+        QObject::connect(&window, &TicketWindow::rehearsalSimulationFinished, &view,
+                         [&view](qint64) { view.endSimulation(); });
+        const qint64 id = window.newTicket(QStringLiteral("模拟预演挂牌角标"), &error);
+        expect(id > 0 && window.addSignItem(wf::kExecuteTypePlaceSign, 201, 1, &error) &&
+                   window.rehearse(&error) &&
+                   waitUntil([&window]() {
+                       return window.summary().startsWith(QStringLiteral("预演通过"));
+                   }),
+               QStringLiteral("P2-3 含挂牌项操作票预演通过：") + error);
+        expect(view.simulating() && !view.signBadgesOf(sld.breaker).isEmpty(),
+               QStringLiteral("P2-3 模拟预演期间主接线图断路器显示模拟禁合角标"));
+        window.endSimulation();
+        expect(!view.simulating() && view.signBadgesOf(sld.breaker).isEmpty(),
+               QStringLiteral("P2-3 结束模拟预演后主接线图恢复实时无牌状态"));
+        window.deleteTicket(&error);
+    }
+
+    // 6. P2-5：CFGWFKEYCOMMPARAM 为空时隐藏电脑钥匙按钮，配置后显示并完成传票与回传归档闭环
+    {
+        TicketWindow defaultWin(&rig->service);
+        QAction *sendAct = defaultWin.findChild<QAction *>(QStringLiteral("ticket.sendToKey"));
+        QAction *retAct = defaultWin.findChild<QAction *>(QStringLiteral("ticket.returnFromKey"));
+        expect(sendAct != nullptr && retAct != nullptr && !sendAct->isVisible() &&
+                   !retAct->isVisible(),
+               QStringLiteral("P2-5 未配 CFGWFKEYCOMMPARAM 时自动隐藏电脑钥匙动作"));
+
+        expect(rig->db.exec(
+                   QStringLiteral("INSERT INTO \"CFGWFKEYCOMMPARAM\" "
+                                  "(\"ID\", \"KEYID\", \"HOSTNAME\", \"KEYTYPEID\", "
+                                  "\"SERIALPORTNAME\", \"BAUDRATE\", \"STOPBIT\", \"DATABIT\", "
+                                  "\"CHECKBIT\") "
+                                  "VALUES (1, 1, 'test-ws', 1, 'COM6', 9600, 1, 8, 0)"),
+                   &error) &&
+                   rig->service.reloadTables(&error),
+               QStringLiteral("P2-5 写入 CFGWFKEYCOMMPARAM 并热重载：") + error);
+
+        TicketWindow keyWin(&rig->service);
+        QAction *sendVisible = keyWin.findChild<QAction *>(QStringLiteral("ticket.sendToKey"));
+        QAction *retVisible = keyWin.findChild<QAction *>(QStringLiteral("ticket.returnFromKey"));
+        expect(sendVisible != nullptr && retVisible != nullptr && sendVisible->isVisible() &&
+                   retVisible->isVisible(),
+               QStringLiteral("P2-5 配有 CFGWFKEYCOMMPARAM 时自动显示电脑钥匙动作"));
+
+        // 用进程内 MemoryByteTransport 模拟电脑钥匙对端
+        arp::front::MemoryByteTransport keyPeer;
+        keyPeer.open();
+        wf::WfFrameStream keyStream;
+        wf::KeyTicketPayload receivedTicket;
+        QObject::connect(
+            &keyPeer, &arp::front::ByteTransport::bytesReceived, &keyPeer,
+            [&keyPeer, &keyStream, &receivedTicket](const QByteArray &bytes) {
+                const QList<wf::WfRawFrame> frames = keyStream.feed(bytes);
+                for (int i = 0; i < frames.size(); ++i) {
+                    const wf::WfRawFrame &f = frames.at(i);
+                    const wf::KeyFrameType type =
+                        static_cast<wf::KeyFrameType>(static_cast<quint8>(f.type));
+                    if (type == wf::KeyFrameType::SendTicket &&
+                        wf::KeyTransferCodec::decodeSendTicket(f.payload, &receivedTicket)) {
+                        keyPeer.write(wf::KeyTransferCodec::encodeCommandAck(
+                            wf::KeyFrameType::SendTicket, true, QStringLiteral("钥匙已收票")));
+                    } else if (type == wf::KeyFrameType::RequestReturn) {
+                        wf::KeyReturnReport rep;
+                        rep.ticketId = receivedTicket.ticketId;
+                        rep.ticketNo = receivedTicket.ticketNo;
+                        rep.completed = true;
+                        rep.endTime = QDateTime::currentDateTime();
+                        for (int s = 0; s < receivedTicket.steps.size(); ++s) {
+                            wf::KeyReturnStep st;
+                            st.itemIndex = receivedTicket.steps.at(s).itemIndex;
+                            st.succeeded = true;
+                            st.operTime = rep.endTime;
+                            rep.steps.append(st);
+                        }
+                        keyPeer.write(wf::KeyTransferCodec::encodeReturnReport(rep));
+                    }
+                }
+            });
+        keyWin.setKeyTransportFactory(
+            [&keyPeer](const wf::KeyLink &, QObject *parent) -> arp::front::ByteTransport * {
+                arp::front::MemoryByteTransport *hostSide =
+                    new arp::front::MemoryByteTransport(parent);
+                arp::front::MemoryByteTransport::pair(hostSide, &keyPeer);
+                return hostSide;
+            });
+
+        const qint64 keyTicketId = keyWin.newTicket(QStringLiteral("电脑钥匙闭环测试票"), &error);
+        expect(keyTicketId > 0 &&
+                   keyWin.addItem(wf::kExecuteTypeManual, QStringLiteral("现场解锁拉开手工刀闸"), 0,
+                                  0, &error) &&
+                   keyWin.rehearse(&error) &&
+                   waitUntil([&keyWin]() {
+                       return keyWin.summary().startsWith(QStringLiteral("预演通过"));
+                   }),
+               QStringLiteral("P2-5 电脑钥匙测试票预演通过：") + error);
+        keyWin.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")),
+                              QStringLiteral("维护丙"));
+        expect(keyWin.sendTicketToKey(&error) &&
+                   keyWin.ticket().state() == wf::TicketState::Executing &&
+                   receivedTicket.ticketId == keyTicketId && receivedTicket.ticketNo > 0,
+               QStringLiteral("P2-5 传票至电脑钥匙并进入执行中状态：") + error);
+        expect(keyWin.returnTicketFromKey(&error) &&
+                   keyWin.ticket().state() == wf::TicketState::Completed,
+               QStringLiteral("P2-5 钥匙回传并事务归档至已完成历史票：") + error);
+
+        rig->db.exec(QStringLiteral("DELETE FROM \"CFGWFKEYCOMMPARAM\""), &error);
+        rig->service.reloadTables(&error);
+    }
+}
+
 /* 截图：主接线图上叠加的挂牌角标与模拟预演提示条，挂牌、代摘牌对话框。用完摘掉挂的牌。 */
 bool snapSigns(Rig *rig, const QString &dir) {
     SldRig sld;
@@ -1695,6 +2014,7 @@ int main(int argc, char **argv) {
     checkPrint(&rig);
     checkSimulation(&rig);
     checkSignedFit(&rig);
+    checkAuditRegressions(&rig);
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);
         expect(snap(&rig, snapDir) && snapSigns(&rig, snapDir),

@@ -429,6 +429,35 @@ void testRehearsalAndFullLifecycle() {
     check(goodRep.passed && goodRep.items.size() == 5,
           "rehearsal passes full 5-step ticket and verifies target cold-standby state");
 
+    // 2b. P0-5 回归：设备 101 挂有「禁止合闸」安全标示牌时，第 1 步分断路器放行，但第 5 步定值区切换
+    //     （StepSetpoint）在预演阶段即必须被五防挂牌硬闭锁拦截，消除「预演放行、实执拦截」差异。
+    {
+        arp::wf::WfTables signedTables = makeWfTables();
+        arp::CFGSIGNMODEL signModel;
+        signModel.SIGNID = 1;
+        signModel.SIGNNAME = QStringLiteral("禁止合闸，有人工作！");
+        signModel.BANTYPE = arp::wf::kSignBanClose;
+        signModel.BANOBJECT = arp::wf::kSignBanObjectEquip;
+        signedTables.signModels.append(signModel);
+
+        arp::HISSIGNDATA activeSign;
+        activeSign.ID = 1;
+        activeSign.MODELID = 1;
+        activeSign.EQUIPID = 101;
+        activeSign.SIGNONLINE = 1;
+        signedTables.activeSigns.append(activeSign);
+
+        arp::wf::WfConfig signedConfig(signedTables);
+        arp::wf::IntegratedChecker signedIntegrated(&signedConfig, &wfRuleEval);
+        arp::wf::Gate signedGate(&signedConfig, &signedIntegrated);
+
+        const RehearsalReport signedRep = engine.rehearse(
+            10, world, &world, &signedGate, QStringLiteral("甲"), QStringLiteral("乙"));
+        check(!signedRep.passed && signedRep.failedItemNo == 5 &&
+                  signedRep.summary.contains(QStringLiteral("五防")),
+              "rehearsal blocks StepSetpoint on active safety sign at step 5");
+    }
+
     // 3. 完整执行流程验证。
     QVector<SeqCommandRequest> sentCmds;
     QVector<SeqAuditLogEntry> auditLogs;

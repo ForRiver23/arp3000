@@ -240,6 +240,27 @@ bool TicketControlSink::sendControl(const wf::ControlOrder &order, QString *erro
     return true;
 }
 
+void TicketControlSink::cancelControl() {
+    if (!m_waiting) {
+        return;
+    }
+    const bool needCancel = (m_step == controlStepSelect());
+    m_waiting = false;
+    m_poll.stop();
+    if (needCancel) {
+        sendBestEffortCancel();
+    }
+}
+
+void TicketControlSink::sendBestEffortCancel() {
+    if (m_writer == nullptr || m_order.CTRLSIGNALID <= 0) {
+        return;
+    }
+    qint64 cancelRequestId = 0;
+    QString ignoredError;
+    m_writer->write(m_order, controlStepCancel(), &cancelRequestId, &ignoredError);
+}
+
 bool TicketControlSink::matches(const ControlOutcome &outcome) const {
     // 按这一阶段命令的请求编号对上（同一遥控同时有别的请求时，别人的结论不算）。
     return outcome.requestId != 0 && outcome.requestId == m_requestId &&
@@ -265,6 +286,7 @@ void TicketControlSink::poll() {
         if (m_step == controlStepSelect()) {
             QString error;
             if (!m_writer->write(m_order, controlStepExecute(), &m_requestId, &error)) {
+                sendBestEffortCancel();
                 finish(false, trChannel("执行没有下发：%1").arg(error));
                 return;
             }
@@ -275,6 +297,9 @@ void TicketControlSink::poll() {
         return;
     }
     if (m_waiting && lost) {
+        if (m_step == controlStepSelect()) {
+            sendBestEffortCancel();
+        }
         finish(false, trChannel("遥控结论没有读到，按超时处理"));
     }
 }

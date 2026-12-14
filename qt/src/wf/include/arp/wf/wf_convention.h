@@ -175,6 +175,7 @@ const qint64 kExecuteResultAborted = 2;
 // 人工项、提示项仍等确认）。待现场确认。
 const qint64 kExecuteModeStep = 0;
 const qint64 kExecuteModeContinuous = 1;
+const qint64 kExecuteModeKey = 2;  // 下装至电脑钥匙现场执行
 
 // CREATETICKETMODE：开票方式。待现场确认。
 const qint64 kCreateModeDiagram = 1;   // 在主接线图上点设备开票

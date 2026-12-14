@@ -293,21 +293,142 @@ bool loadKeyCommParams(db::Database &db, QList<arp::CFGWFKEYCOMMPARAM> *out, QSt
         out, error);
 }
 
+// 兼容存量库仅填 WFDEFAULTOPERTERM / WFEQUIPOPERTERM / WFEQUIPLOCK 而未填 CFGWF* 表的场景。
+bool loadLegacyFallbacks(db::Database &db, WfTables *out, QString *error) {
+    if (out->defaultTerms.isEmpty()) {
+        QList<arp::WFDEFAULTOPERTERM> legacyDefaults;
+        if (!loadTable(
+                db, QStringLiteral("WFDEFAULTOPERTERM"),
+                QStringLiteral("ID, EQUIPTYPEID, OPERTYPE, OPERTERM, INSERTBEFORE, INSERTAFTER"),
+                [](sql::Cells &c, arp::WFDEFAULTOPERTERM *r) {
+                    r->ID = c.integer();
+                    r->EQUIPTYPEID = c.integer();
+                    r->OPERTYPE = c.integer();
+                    r->OPERTERM = c.text();
+                    r->INSERTBEFORE = c.text();
+                    r->INSERTAFTER = c.text();
+                },
+                &legacyDefaults, error)) {
+            return false;
+        }
+        for (int i = 0; i < legacyDefaults.size(); ++i) {
+            const arp::WFDEFAULTOPERTERM &src = legacyDefaults.at(i);
+            arp::CFGWFDEFAULTOPERTERM dst;
+            dst.ID = src.ID;
+            dst.OPERTERMID = src.ID;
+            dst.EQUIPTYPEID = src.EQUIPTYPEID;
+            dst.OPERTYPE = src.OPERTYPE;
+            dst.OPERTERM = src.OPERTERM;
+            out->defaultTerms.append(dst);
+        }
+    }
+    if (out->equipTerms.isEmpty()) {
+        QList<arp::WFEQUIPOPERTERM> legacyEquips;
+        if (!loadTable(
+                db, QStringLiteral("WFEQUIPOPERTERM"),
+                QStringLiteral("ID, EQUIPID, OPERTYPE, OPERTERM, INSERTBEFORE, INSERTAFTER"),
+                [](sql::Cells &c, arp::WFEQUIPOPERTERM *r) {
+                    r->ID = c.integer();
+                    r->EQUIPID = c.integer();
+                    r->OPERTYPE = c.integer();
+                    r->OPERTERM = c.text();
+                    r->INSERTBEFORE = c.text();
+                    r->INSERTAFTER = c.text();
+                },
+                &legacyEquips, error)) {
+            return false;
+        }
+        for (int i = 0; i < legacyEquips.size(); ++i) {
+            const arp::WFEQUIPOPERTERM &src = legacyEquips.at(i);
+            qint64 equipType = 0;
+            for (int e = 0; e < out->equips.size(); ++e) {
+                if (out->equips.at(e).EQUIPID == src.EQUIPID) {
+                    equipType = out->equips.at(e).EQUIPTYPE;
+                    break;
+                }
+            }
+            qint64 termId = 0;
+            for (int d = 0; d < out->defaultTerms.size(); ++d) {
+                if (out->defaultTerms.at(d).EQUIPTYPEID == equipType &&
+                    out->defaultTerms.at(d).OPERTYPE == src.OPERTYPE) {
+                    termId = out->defaultTerms.at(d).OPERTERMID;
+                    break;
+                }
+            }
+            if (termId == 0) {
+                termId = 1000000 + src.ID;
+                arp::CFGWFDEFAULTOPERTERM synth;
+                synth.ID = termId;
+                synth.OPERTERMID = termId;
+                synth.EQUIPTYPEID = equipType;
+                synth.OPERTYPE = src.OPERTYPE;
+                out->defaultTerms.append(synth);
+            }
+            arp::CFGWFEQUIPOPERTERM dst;
+            dst.ID = src.ID;
+            dst.EQUIPOPERTERMID = src.ID;
+            dst.EQUIPID = src.EQUIPID;
+            dst.OPERTERMID = termId;
+            dst.EQUIPOPERTERM = src.OPERTERM;
+            out->equipTerms.append(dst);
+            if (!src.INSERTBEFORE.trimmed().isEmpty() || !src.INSERTAFTER.trimmed().isEmpty()) {
+                arp::CFGWFLINKDEFINE link;
+                link.ID = 1000000 + src.ID;
+                link.EQUIPID = src.EQUIPID;
+                link.OPERTERMID = termId;
+                link.OPERINSERTBEFORE = src.INSERTBEFORE;
+                link.OPERINSERTAFTER = src.INSERTAFTER;
+                out->linkDefines.append(link);
+            }
+        }
+    }
+    if (out->equipLocks.isEmpty()) {
+        QList<arp::WFEQUIPLOCK> legacyLocks;
+        if (!loadTable(
+                db, QStringLiteral("WFEQUIPLOCK"),
+                QStringLiteral("ID, EQUIPID, OPERTYPE, LOCKTYPE, LOCKCODE"),
+                [](sql::Cells &c, arp::WFEQUIPLOCK *r) {
+                    r->ID = c.integer();
+                    r->EQUIPID = c.integer();
+                    r->OPERTYPE = c.integer();
+                    r->LOCKTYPE = c.integer();
+                    r->LOCKCODE = c.integer();
+                },
+                &legacyLocks, error)) {
+            return false;
+        }
+        for (int i = 0; i < legacyLocks.size(); ++i) {
+            const arp::WFEQUIPLOCK &src = legacyLocks.at(i);
+            arp::CFGWFEQUIPLOCK dst;
+            dst.ID = src.ID;
+            dst.EQUIPLOCKID = src.ID;
+            dst.EQUIPID = src.EQUIPID;
+            dst.OPERTYPE = src.OPERTYPE;
+            dst.WFLOCKTYPEID = src.LOCKTYPE;
+            dst.LOCKCODE = src.LOCKCODE;
+            out->equipLocks.append(dst);
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 bool WfConfigLoader::load(db::Database &db, WfTables *out, QString *error) const {
     const config::ConfigLoader loader;
     QList<config::ConfigRow<arp::SYSINFOTABLE>> sysInfo;
+    QList<config::ConfigRow<arp::CFGSITE>> sites;
     QList<config::ConfigRow<arp::CFGBAY>> bays;
     QList<config::ConfigRow<arp::CFGEQUIP>> equips;
     QList<config::ConfigRow<arp::RTDIGITAL>> digitals;
     QList<config::ConfigRow<arp::RTCONTROL>> controls;
-    if (!loader.loadSysInfo(db, &sysInfo, error) || !loader.loadBays(db, &bays, error) ||
-        !loader.loadEquips(db, &equips, error) || !loader.loadDigitals(db, &digitals, error) ||
-        !loader.loadControls(db, &controls, error)) {
+    if (!loader.loadSysInfo(db, &sysInfo, error) || !loader.loadSites(db, &sites, error) ||
+        !loader.loadBays(db, &bays, error) || !loader.loadEquips(db, &equips, error) ||
+        !loader.loadDigitals(db, &digitals, error) || !loader.loadControls(db, &controls, error)) {
         return false;
     }
     out->sysInfo = rowsOf(sysInfo);
+    out->sites = rowsOf(sites);
     out->bays = rowsOf(bays);
     out->equips = rowsOf(equips);
     out->digitals = rowsOf(digitals);
@@ -323,6 +444,7 @@ bool WfConfigLoader::load(db::Database &db, WfTables *out, QString *error) const
            loadEquipLocks(db, &out->equipLocks, error) &&
            loadLockTypes(db, &out->lockTypes, error) &&
            loadKeyCommParams(db, &out->keyCommParams, error) &&
+           loadLegacyFallbacks(db, out, error) &&
            SignStore::loadModels(db, &out->signModels, error) &&
            SignStore::loadActiveSigns(db, &out->activeSigns, error);
 }

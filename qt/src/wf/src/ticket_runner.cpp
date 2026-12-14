@@ -68,6 +68,10 @@ void TicketRunner::setControlSink(ControlSink *sink) { m_sink = sink; }
 
 void TicketRunner::setSignStore(SignStore *store) { m_signStore = store; }
 
+void TicketRunner::setPictureSignResolver(const PictureSignResolver &resolver) {
+    m_pictureSignResolver = resolver;
+}
+
 void TicketRunner::setControlResultTimeoutMs(int ms) {
     m_controlTimeoutMs = ms > 0 ? ms : kControlResultTimeoutMs;
 }
@@ -145,8 +149,9 @@ void TicketRunner::rehearseItem(int index) {
     skipped.allowed = true;
     skipped.wfResult = WfResultNotChecked;
     skipped.source = CheckSource::NotChecked;
+    // 提示项以及不绑定任何设备的纯文字人工项（YXID == 0）跳过五防；无遥信一次设备（YXID == -EQUIPID）仍须过挂牌与规则五防。
     if (item.EXECUTETYPE == kExecuteTypePrompt ||
-        (item.EXECUTETYPE == kExecuteTypeManual && item.YXID <= 0)) {
+        (item.EXECUTETYPE == kExecuteTypeManual && item.YXID == 0)) {
         skipped.message = tr("该项不需要五防校验");
         emit rehearsalItemChecked(m_ticket.head.ID, item.ITEMINDEX, skipped);
         scheduleRehearsal(index + 1);
@@ -288,6 +293,12 @@ void TicketRunner::finishRehearsal(bool passed, qint64 failedItem, const QString
         } else {
             nextState = TicketState::Rehearsed;
         }
+    } else if (initialState == TicketState::Approved ||
+               initialState == TicketState::ReadyToExecute) {
+        // 已审核批准的票因当前实时断面暂不满足而预演未通过时，保留已审核态，不抹除审批记录。
+        nextState = TicketState::Approved;
+    } else if (initialState == TicketState::PendingReview) {
+        nextState = TicketState::PendingReview;
     }
     if (!m_store->setState(ticketId, nextState, &error)) {
         passed = false;
@@ -322,7 +333,7 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
     }
     arp::WFEXECUTETICKET execution;
     if (ticket.state() == TicketState::Executing) {
-        // 上次执行中断：接着执行票的进度往下走。
+        // 上次执行中断：接着执行票的进度往下走；若交接班重新核对了当班人员或执行方式，同步更新执行记录以保证操作日志责任一致。
         bool found = false;
         if (!m_store->loadExecution(ticketId, &execution, &found, error)) {
             return false;
@@ -330,6 +341,32 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
         if (!found) {
             setError(error, tr("该票的执行记录丢失，不能接着执行"));
             return false;
+        }
+        if (!who.OPERATOR.trimmed().isEmpty()) {
+            const QString op = who.OPERATOR.trimmed();
+            const QString sup = who.SUPERVISOR.trimmed();
+            const QString watch = who.WATCH.trimmed();
+            const bool changed = (op != execution.OPERATOR) ||
+                                 (!sup.isEmpty() && sup != execution.SUPERVISOR) ||
+                                 (!watch.isEmpty() && watch != execution.WATCH) ||
+                                 (who.EXECUTEMODE != execution.EXECUTEMODE) ||
+                                 (who.CLIENTNODEID > 0 && who.CLIENTNODEID != execution.CLIENTNODEID);
+            if (changed) {
+                execution.OPERATOR = op;
+                if (!sup.isEmpty()) {
+                    execution.SUPERVISOR = sup;
+                }
+                if (!watch.isEmpty()) {
+                    execution.WATCH = watch;
+                }
+                execution.EXECUTEMODE = who.EXECUTEMODE;
+                if (who.CLIENTNODEID > 0) {
+                    execution.CLIENTNODEID = who.CLIENTNODEID;
+                }
+                if (!m_store->updateExecutionContext(execution, error)) {
+                    return false;
+                }
+            }
         }
     } else {
         const TicketState st = ticket.state();
@@ -358,8 +395,7 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
         execution.CURRENTEXEITEMNO = ticket.items.first().ITEMINDEX;
         execution.EXECUTERESULT = kExecuteResultRunning;
         QString display;
-        if (!m_store->nextTicketNo(&execution.TICKETNO, &display, error) ||
-            !m_store->beginExecution(execution, error)) {
+        if (!m_store->allocateAndBeginExecution(&execution, &display, error)) {
             return false;
         }
         ticket.head.OPERRESULT = kTicketResultExecuting;
@@ -453,7 +489,7 @@ void TicketRunner::startItem(int index) {
             return;
         }
         case kExecuteTypeManual:
-            if (item.YXID <= 0) {
+            if (item.YXID == 0) {
                 m_phase = Phase::WaitConfirm;
                 emit itemAwaitingConfirmation(m_ticket.head.ID, item.ITEMINDEX);
                 return;
@@ -473,6 +509,16 @@ void TicketRunner::startItem(int index) {
             req.MODELID = item.OPERTYPE;
             req.EQUIPID = equipId;
             req.CREATEPERSON = m_execution.OPERATOR;
+            if (m_pictureSignResolver) {
+                QString picName;
+                qint64 px = 0;
+                qint64 py = 0;
+                if (m_pictureSignResolver(equipId, &picName, &px, &py) && !picName.trimmed().isEmpty()) {
+                    req.PICNAME = picName;
+                    req.POINTX = px;
+                    req.POINTY = py;
+                }
+            }
             PlaceSignResult placed;
             QString signErr;
             if (!m_signStore->placeSign(req, &placed, &signErr)) {
@@ -687,6 +733,9 @@ void TicketRunner::completeItem(const QString &message) {
 void TicketRunner::failItem(const QString &message) {
     m_controlTimer.stop();
     m_positionTimer.stop();
+    if (m_sink != nullptr) {
+        m_sink->cancelControl();
+    }
     m_phase = Phase::Finishing;
     ++m_token;
     arp::WFTICKETITEM &item = m_ticket.items[m_index];
@@ -704,6 +753,9 @@ void TicketRunner::failItem(const QString &message) {
 void TicketRunner::finishExecution(bool completed, const QString &message) {
     m_controlTimer.stop();
     m_positionTimer.stop();
+    if (m_sink != nullptr) {
+        m_sink->cancelControl();
+    }
     m_phase = Phase::Finishing;
     ++m_token;
     const qint64 ticketId = m_ticket.head.ID;
@@ -723,11 +775,11 @@ void TicketRunner::finishExecution(bool completed, const QString &message) {
 
 OperationRequest TicketRunner::requestOf(const arp::WFTICKETITEM &item, bool rehearsal) const {
     OperationRequest request;
-    request.YXID = item.YXID;
+    request.YXID = item.YXID > 0 ? item.YXID : 0;
     request.OPERTYPE = item.OPERTYPE;
     request.EQUIPID = m_config->equipOfDigital(item.YXID);
-    if (item.EXECUTETYPE == kExecuteTypeControl) {
-        request.CTRLSIGNALID = m_config->controlOfDigital(item.YXID);
+    if (item.EXECUTETYPE == kExecuteTypeControl && request.YXID > 0) {
+        request.CTRLSIGNALID = m_config->controlOfDigital(request.YXID);
     }
     request.operatorName = m_execution.OPERATOR;
     request.supervisorName = m_execution.SUPERVISOR;
@@ -759,6 +811,9 @@ bool TicketRunner::positionReached(const StateView &view, const arp::WFTICKETITE
 void TicketRunner::resetRun() {
     m_controlTimer.stop();
     m_positionTimer.stop();
+    if (m_sink != nullptr) {
+        m_sink->cancelControl();
+    }
     m_phase = Phase::Idle;
     m_index = -1;
     m_ticket = Ticket();

@@ -53,9 +53,18 @@ void WfConfig::reset(const WfTables &tables) {
     m_hasSysParam = param >= 0;
     m_sysParam = m_hasSysParam ? m_tables.sysParams.at(param) : arp::CFGWFSYSPARAM();
     buildIndex(
+        m_tables.sites, [](const arp::CFGSITE &row) { return row.SITEID; }, &m_siteIndex);
+    buildIndex(
         m_tables.bays, [](const arp::CFGBAY &row) { return row.BAYID; }, &m_bayIndex);
     buildIndex(
         m_tables.equips, [](const arp::CFGEQUIP &row) { return row.EQUIPID; }, &m_equipIndex);
+    m_stateYxEquipIndex.clear();
+    for (int i = 0; i < m_tables.equips.size(); ++i) {
+        const arp::CFGEQUIP &eq = m_tables.equips.at(i);
+        if (eq.STATEYXID > 0 && eq.EQUIPID > 0 && !m_stateYxEquipIndex.contains(eq.STATEYXID)) {
+            m_stateYxEquipIndex.insert(eq.STATEYXID, eq.EQUIPID);
+        }
+    }
     buildIndex(
         m_tables.digitals, [](const arp::RTDIGITAL &row) { return row.YXSIGNALID; },
         &m_digitalIndex);
@@ -90,6 +99,11 @@ bool WfConfig::reviewRequired() const {
         return false;
     }
     return m_sysParam.ISNEEDCHECKAFTERTICKET != 0;
+}
+
+const arp::CFGSITE *WfConfig::findSite(qint64 SITEID) const {
+    const auto it = m_siteIndex.constFind(SITEID);
+    return it == m_siteIndex.constEnd() ? nullptr : &m_tables.sites.at(it.value());
 }
 
 const arp::CFGBAY *WfConfig::findBay(qint64 BAYID) const {
@@ -176,8 +190,20 @@ QList<arp::WFSIGMAP> WfConfig::signalMaps() const {
 }
 
 qint64 WfConfig::equipOfDigital(qint64 YXSIGNALID) const {
+    if (YXSIGNALID < 0) {
+        return findEquip(-YXSIGNALID) != nullptr ? -YXSIGNALID : 0;
+    }
     const arp::RTDIGITAL *digital = findDigital(YXSIGNALID);
-    return digital == nullptr ? 0 : digital->EQUIPID;
+    if (digital != nullptr && digital->EQUIPID > 0) {
+        return digital->EQUIPID;
+    }
+    if (YXSIGNALID > 0) {
+        const auto it = m_stateYxEquipIndex.constFind(YXSIGNALID);
+        if (it != m_stateYxEquipIndex.constEnd()) {
+            return it.value();
+        }
+    }
+    return 0;
 }
 
 qint64 WfConfig::controlOfDigital(qint64 YXSIGNALID) const {

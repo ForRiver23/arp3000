@@ -5,6 +5,7 @@
 #include "ticket_print_dialog.h"
 #include "wf_service.h"
 
+#include "arp/front/byte_transport.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
@@ -14,6 +15,7 @@
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/user_directory.h"
 #include "arp/ui/widgets.h"
+#include "arp/wf/key_transfer.h"
 #include "arp/wf/ticket_builder.h"
 #include "arp/wf/ticket_runner.h"
 #include "arp/wf/ticket_store.h"
@@ -25,6 +27,7 @@
 #include <QComboBox>
 #include <QCompleter>
 #include <QDialog>
+#include <QEventLoop>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -44,6 +47,7 @@
 #include <QVBoxLayout>
 
 #include <functional>
+#include <memory>
 
 namespace arp {
 namespace client {
@@ -55,24 +59,10 @@ const int kIdRole = Qt::UserRole + 1;
 const int kSimulationHoldMs = 30000;
 // 结果列约 18 个汉字宽，其余宽度留给内容列。
 const int kResultColumnChars = 18;
-
-/* 票号的写法同 TicketStore::nextTicketNo：前缀（{YYYY}、{MM}、{YYYYMM} 按日期换）加补零的号。 */
-QString ticketNoText(const arp::CFGWFTICKETTEMPLATEPARA *para, qint64 TICKETNO,
-                     const QDateTime &when) {
-    if (TICKETNO <= 0) {
-        return QString();
-    }
-    if (para == nullptr) {
-        return QString::number(TICKETNO);
-    }
-    const QDate date = when.isValid() ? when.date() : QDate::currentDate();
-    QString prefix = para->PREFIXOFTICKETNO;
-    prefix.replace(QStringLiteral("{YYYYMM}"), date.toString(QStringLiteral("yyyyMM")));
-    prefix.replace(QStringLiteral("{YYYY}"), date.toString(QStringLiteral("yyyy")));
-    prefix.replace(QStringLiteral("{MM}"), date.toString(QStringLiteral("MM")));
-    const int width = int(qBound<qint64>(0, para->TICKETNOLENGTH, 18));
-    return prefix + QStringLiteral("%1").arg(TICKETNO, width, 10, QLatin1Char('0'));
-}
+const int kInsertAppend = -1;
+const int kInsertBefore = 1;
+const int kInsertAfter = 2;
+const int kKeyTransferTimeoutMs = 3000;
 
 QString stateText(wf::TicketState state) {
     switch (state) {
@@ -144,15 +134,57 @@ QString timeText(const QDateTime &time) {
     return time.isValid() ? time.toString(QStringLiteral("yyyy-MM-dd hh:mm")) : QString();
 }
 
-/* 票所属的间隔：票项里第一个能对上设备的状态遥信所在的间隔；都对不上时为 0。 */
-qint64 bayOfItems(const wf::WfConfig &config, const QList<arp::WFTICKETITEM> &items) {
+/* 票所属的厂站、电压等级与间隔：从第一条关联设备的票项提取，缺省退回厂站首行。 */
+void fillPlaceOfItems(const wf::WfConfig &config, const QList<arp::WFTICKETITEM> &items,
+                      qint64 *siteId, qint64 *voltageId, qint64 *bayId) {
+    qint64 site = 0;
+    qint64 voltage = 0;
+    qint64 bay = 0;
     for (int i = 0; i < items.size(); ++i) {
         const arp::CFGEQUIP *row = config.findEquip(config.equipOfDigital(items.at(i).YXID));
-        if (row != nullptr && row->BAYID != 0) {
-            return row->BAYID;
+        if (row != nullptr) {
+            bay = row->BAYID;
+            voltage = row->VOLTID;
+            if (bay != 0) {
+                const arp::CFGBAY *bayRow = config.findBay(bay);
+                if (bayRow != nullptr) {
+                    site = bayRow->SITEID;
+                }
+            }
+            if (bay != 0 || site != 0 || voltage != 0) {
+                break;
+            }
         }
     }
-    return 0;
+    if (site == 0 && !config.tables().sites.isEmpty()) {
+        site = config.tables().sites.first().SITEID;
+    }
+    if (siteId != nullptr) {
+        *siteId = site;
+    }
+    if (voltageId != nullptr) {
+        *voltageId = voltage;
+    }
+    if (bayId != nullptr) {
+        *bayId = bay;
+    }
+}
+
+qint64 bayOfItems(const wf::WfConfig &config, const QList<arp::WFTICKETITEM> &items) {
+    qint64 bay = 0;
+    fillPlaceOfItems(config, items, nullptr, nullptr, &bay);
+    return bay;
+}
+
+QString siteNameOf(const wf::WfConfig &config, qint64 SITEID) {
+    const arp::CFGSITE *site = config.findSite(SITEID);
+    if (site != nullptr && !site->SITENAME.isEmpty()) {
+        return site->SITENAME;
+    }
+    if (!config.tables().sites.isEmpty()) {
+        return config.tables().sites.first().SITENAME;
+    }
+    return QString();
 }
 
 QString bayNameOf(const wf::WfConfig &config, qint64 BAYID) {
@@ -189,8 +221,13 @@ TicketWindow::TicketWindow(WfService *service, QWidget *parent)
       m_state(nullptr),
       m_items(nullptr),
       m_copyAction(nullptr),
+      m_savePresavedAction(nullptr),
+      m_saveTypicalAction(nullptr),
       m_deleteAction(nullptr),
       m_rehearseAction(nullptr),
+      m_keySeparator(nullptr),
+      m_sendKeyAction(nullptr),
+      m_returnKeyAction(nullptr),
       m_printAction(nullptr),
       m_reviewHint(nullptr),
       m_submit(nullptr),
@@ -266,8 +303,39 @@ void TicketWindow::build() {
     });
     m_copyAction = bar->addCommand(tr("复制为操作票"), ui::IconKind::CopyRow);
     connect(m_copyAction, &QAction::triggered, this, [this]() {
+        bool ok = false;
+        const QString name =
+            QInputDialog::getText(this, tr("复制为操作票"), tr("新操作票任务名称："),
+                                  QLineEdit::Normal, m_ticket.head.NAME, &ok);
+        if (!ok) {
+            return;
+        }
         QString error;
-        if (!copyAsOperation(m_ticket.head.ID, m_ticket.head.NAME, &error)) {
+        if (!copyAsOperation(m_ticket.head.ID, name, &error)) {
+            setSummary(error);
+        }
+    });
+    m_savePresavedAction = bar->addCommand(tr("存为预存票…"), ui::IconKind::Save);
+    m_savePresavedAction->setObjectName(QStringLiteral("ticket.saveAsPresaved"));
+    connect(m_savePresavedAction, &QAction::triggered, this, [this]() {
+        bool ok = false;
+        const QString name =
+            QInputDialog::getText(this, tr("存为预存票"), tr("预存票名称："),
+                                  QLineEdit::Normal, m_ticket.head.NAME, &ok);
+        QString error;
+        if (ok && !saveAsTemplate(wf::kTicketTypePresaved, name, nullptr, &error)) {
+            setSummary(error);
+        }
+    });
+    m_saveTypicalAction = bar->addCommand(tr("存为典型票…"), ui::IconKind::Save);
+    m_saveTypicalAction->setObjectName(QStringLiteral("ticket.saveAsTypical"));
+    connect(m_saveTypicalAction, &QAction::triggered, this, [this]() {
+        bool ok = false;
+        const QString name =
+            QInputDialog::getText(this, tr("存为典型票"), tr("典型票名称："),
+                                  QLineEdit::Normal, m_ticket.head.NAME, &ok);
+        QString error;
+        if (ok && !saveAsTemplate(wf::kTicketTypeTypical, name, nullptr, &error)) {
             setSummary(error);
         }
     });
@@ -287,6 +355,23 @@ void TicketWindow::build() {
     connect(m_rehearseAction, &QAction::triggered, this, [this]() {
         QString error;
         if (!rehearse(&error)) {
+            setSummary(error);
+        }
+    });
+    m_keySeparator = bar->addSeparator();
+    m_sendKeyAction = bar->addCommand(tr("传票至钥匙"), ui::IconKind::Export);
+    m_sendKeyAction->setObjectName(QStringLiteral("ticket.sendToKey"));
+    connect(m_sendKeyAction, &QAction::triggered, this, [this]() {
+        QString error;
+        if (!sendTicketToKey(&error)) {
+            setSummary(error);
+        }
+    });
+    m_returnKeyAction = bar->addCommand(tr("钥匙回传"), ui::IconKind::Import);
+    m_returnKeyAction->setObjectName(QStringLiteral("ticket.returnFromKey"));
+    connect(m_returnKeyAction, &QAction::triggered, this, [this]() {
+        QString error;
+        if (!returnTicketFromKey(&error)) {
             setSummary(error);
         }
     });
@@ -413,6 +498,14 @@ void TicketWindow::buildEditRow(QWidget *parent, QVBoxLayout *layout) {
             setSummary(index < 0 ? tr("先选一项") : error);
         }
     };
+    connect(button(tr("修改内容…"), "ticket.editItem"), &QPushButton::clicked, this, [this]() {
+        const int index = m_items->currentRow();
+        if (index < 0 || index >= m_ticket.items.size()) {
+            setSummary(tr("先选一项"));
+            return;
+        }
+        askEditItem(index);
+    });
     connect(button(tr("删除项"), "ticket.removeItem"), &QPushButton::clicked, this,
             [this, onItem]() {
                 onItem([this](int index, QString *error) {
@@ -512,10 +605,23 @@ QWidget *TicketWindow::buildExecution(QWidget *parent) {
     connect(m_next, &QPushButton::clicked, this, [this]() { proceed(); });
     connect(m_confirm, &QPushButton::clicked, this, [this]() { confirmItem(); });
     connect(m_stop, &QPushButton::clicked, this, [this]() {
-        if (ui::Notice::confirm(this, tr("停止执行"),
-                                tr("停止后这张票中止并归档，不能再接着执行。"
-                                   "确定停止？"))) {
-            stop();
+        if (executing()) {
+            if (ui::Notice::confirm(this, tr("停止执行"),
+                                    tr("停止后这张票中止并归档，不能再接着执行。"
+                                       "确定停止？"))) {
+                stop();
+            }
+            return;
+        }
+        if (m_loaded && m_ticket.state() == wf::TicketState::Executing) {
+            if (ui::Notice::confirm(this, tr("中止遗留执行票"),
+                                    tr("这张票处于上次中断的执行中状态，中止后归档到历史票。"
+                                       "确定中止归档？"))) {
+                QString error;
+                if (!abortInterrupted(&error)) {
+                    setSummary(error);
+                }
+            }
         }
     });
     side->addWidget(m_start);
@@ -543,12 +649,37 @@ void TicketWindow::connectRunner() {
                 }
                 for (int i = 0; i < m_simItems.size(); ++i) {
                     const arp::WFTICKETITEM &row = m_simItems.at(i);
+                    if (row.ITEMINDEX != item) {
+                        continue;
+                    }
                     double target = 0.0;
-                    if (row.ITEMINDEX == item && row.YXID > 0 &&
+                    if (row.YXID > 0 &&
                         (row.EXECUTETYPE == wf::kExecuteTypeControl ||
                          row.EXECUTETYPE == wf::kExecuteTypeManual) &&
                         wf::targetPositionOf(row.OPERTYPE, &target)) {
                         emit rehearsalPositionSimulated(row.YXID, target > 0.5);
+                    } else if (row.EXECUTETYPE == wf::kExecuteTypePlaceSign) {
+                        const qint64 equipId = m_service->config().equipOfDigital(row.YXID);
+                        if (equipId > 0) {
+                            arp::HISSIGNDATA sim;
+                            sim.EQUIPID = equipId;
+                            sim.MODELID = row.OPERTYPE;
+                            sim.SIGNONLINE = 1;
+                            m_simSigns.append(sim);
+                            emit rehearsalSignsSimulated(m_simSigns);
+                        }
+                    } else if (row.EXECUTETYPE == wf::kExecuteTypeRemoveSign) {
+                        const qint64 equipId = m_service->config().equipOfDigital(row.YXID);
+                        if (equipId > 0) {
+                            for (int s = m_simSigns.size() - 1; s >= 0; --s) {
+                                if (m_simSigns.at(s).EQUIPID == equipId &&
+                                    (row.OPERTYPE <= 0 ||
+                                     m_simSigns.at(s).MODELID == row.OPERTYPE)) {
+                                    m_simSigns.removeAt(s);
+                                }
+                            }
+                            emit rehearsalSignsSimulated(m_simSigns);
+                        }
                     }
                 }
             });
@@ -563,11 +694,20 @@ void TicketWindow::connectRunner() {
                                  .arg(message);
                 setSummary(result);
                 if (!passed) {
-                    // 主接线图框出出错那一项的设备。
+                    // 主接线图框出出错那一项的设备（无状态遥信的挂摘牌项或手工设备按设备 ID 定位）。
                     for (int i = 0; i < m_ticket.items.size(); ++i) {
-                        if (m_ticket.items.at(i).ITEMINDEX == failedItem &&
-                            m_ticket.items.at(i).YXID > 0) {
-                            emit rehearsalFailedAt(m_ticket.items.at(i).YXID);
+                        const arp::WFTICKETITEM &failed = m_ticket.items.at(i);
+                        if (failed.ITEMINDEX != failedItem) {
+                            continue;
+                        }
+                        if (failed.YXID > 0) {
+                            emit rehearsalFailedAt(failed.YXID);
+                        } else {
+                            const qint64 equipId =
+                                m_service->config().equipOfDigital(failed.YXID);
+                            if (equipId > 0) {
+                                emit rehearsalFailedAtEquip(equipId);
+                            }
                         }
                     }
                 }
@@ -594,7 +734,10 @@ void TicketWindow::connectRunner() {
         setItemResultFor(ticketId, item, tr("执行中"));
         if (showing(ticketId)) {
             m_current->setText(tr("正在执行第 %1 项").arg(item));
-            m_items->selectRow(int(item) - 1);
+            const int row = rowOfItemIndex(item);
+            if (row >= 0) {
+                m_items->selectRow(row);
+            }
         }
         refreshActions();
     });
@@ -602,7 +745,7 @@ void TicketWindow::connectRunner() {
         m_waitConfirm = true;
         setItemResultFor(ticketId, item, tr("等待确认"));
         if (showing(ticketId)) {
-            const int index = int(item) - 1;
+            const int index = rowOfItemIndex(item);
             const QString term = index >= 0 && index < m_ticket.items.size()
                                      ? m_ticket.items.at(index).OPERTERM
                                      : QString();
@@ -697,12 +840,21 @@ void TicketWindow::refreshLists() {
         }
         fillList(kind.table, shown);
     }
+    arp::CFGWFTICKETTEMPLATEPARA para;
+    bool hasPara = false;
+    if (store != nullptr) {
+        store->loadTicketTemplatePara(&para, &hasPara, &error);
+    }
+    const arp::CFGWFTICKETTEMPLATEPARA *numbering = hasPara ? &para : nullptr;
     const QList<arp::WFHISTORYTICKET> rows = history();
     const QSignalBlocker block(m_historyList);
     m_historyList->setRowCount(rows.size());
     for (int i = 0; i < rows.size(); ++i) {
         const arp::WFHISTORYTICKET &row = rows.at(i);
-        QTableWidgetItem *number = new QTableWidgetItem(QString::number(row.TICKETNO));
+        const QDateTime when = row.STARTTIME.isValid() ? row.STARTTIME : row.ENDTIME;
+        const QString formattedNo = wf::TicketStore::formatTicketNo(numbering, row.TICKETNO, when);
+        QTableWidgetItem *number = new QTableWidgetItem(
+            formattedNo.isEmpty() ? QString::number(row.TICKETNO) : formattedNo);
         number->setData(kIdRole, row.ID);
         m_historyList->setItem(i, 0, number);
         m_historyList->setItem(i, 1, new QTableWidgetItem(row.WFHISTORYTICKETNAME));
@@ -847,9 +999,19 @@ void TicketWindow::refreshStateTone() {
     }
 }
 
+int TicketWindow::rowOfItemIndex(qint64 itemIndex) const {
+    for (int i = 0; i < m_ticket.items.size(); ++i) {
+        if (m_ticket.items.at(i).ITEMINDEX == itemIndex) {
+            return i;
+        }
+    }
+    const int fallback = int(itemIndex) - 1;
+    return (fallback >= 0 && fallback < m_items->rowCount()) ? fallback : -1;
+}
+
 void TicketWindow::setItemResult(qint64 itemIndex, const QString &text) {
     m_results.insert(itemIndex, text);
-    const int row = int(itemIndex) - 1;
+    const int row = rowOfItemIndex(itemIndex);
     if (row >= 0 && row < m_items->rowCount()) {
         m_items->setItem(row, 3, new QTableWidgetItem(text));
     }
@@ -893,25 +1055,97 @@ bool TicketWindow::editable(QString *error) const {
     return true;
 }
 
+bool TicketWindow::itemsEditable(QString *error) const {
+    if (!editable(error)) {
+        return false;
+    }
+    if (m_ticket.head.TICKETTYPE == wf::kTicketTypeTypical) {
+        const ui::Session *session = m_service->session();
+        if (session == nullptr || !session->allows(ui::Role::Maintenance)) {
+            *error = tr("维护典型票需要维护权限");
+            return false;
+        }
+    }
+    if (m_ticket.head.TICKETTYPE == wf::kTicketTypeOperation) {
+        const wf::TicketState state = m_ticket.state();
+        if (state == wf::TicketState::PendingReview || state == wf::TicketState::Approved ||
+            state == wf::TicketState::ReadyToExecute) {
+            *error = tr("待审核或已审核的票不能直接修改票项，请先「退回修改」");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TicketWindow::deletable(QString *error) const {
+    if (!editable(error)) {
+        return false;
+    }
+    if (m_ticket.head.TICKETTYPE == wf::kTicketTypeTypical) {
+        const ui::Session *session = m_service->session();
+        if (session == nullptr || !session->allows(ui::Role::Maintenance)) {
+            *error = tr("删除典型票需要维护权限");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool TicketWindow::rehearsable(QString *error) const {
+    if (!editable(error)) {
+        return false;
+    }
+    if (m_ticket.head.TICKETTYPE != wf::kTicketTypeOperation) {
+        *error = tr("典型票、预存票先复制为操作票再预演");
+        return false;
+    }
+    if (m_ticket.state() == wf::TicketState::PendingReview) {
+        *error = tr("待审核的票请先审核批准或退回修改后再预演");
+        return false;
+    }
+    if (m_ticket.items.isEmpty()) {
+        *error = tr("票里还没有票项，不能预演");
+        return false;
+    }
+    return true;
+}
+
 void TicketWindow::refreshActions() {
     QString why;
-    const bool canEdit = editable(&why);
+    const bool canEditItems = itemsEditable(&why);
     for (int i = 0; i < m_editButtons.size(); ++i) {
-        m_editButtons.at(i)->setEnabled(canEdit);
+        m_editButtons.at(i)->setEnabled(canEditItems);
     }
     const bool operation = m_loaded && m_ticket.head.TICKETTYPE == wf::kTicketTypeOperation;
     const bool templ = m_loaded && (m_ticket.head.TICKETTYPE == wf::kTicketTypeTypical ||
                                     m_ticket.head.TICKETTYPE == wf::kTicketTypePresaved);
     QString who;
     const bool allowed = operatorAllowed(&who);
+    const ui::Session *session = m_service->session();
+    const bool maint =
+        allowed && session != nullptr && session->allows(ui::Role::Maintenance);
+    const bool hasItems = m_loaded && !m_ticket.items.isEmpty();
     m_copyAction->setEnabled(allowed && templ);
-    m_deleteAction->setEnabled(canEdit);
-    m_rehearseAction->setEnabled(canEdit && operation && !m_ticket.items.isEmpty());
-    m_start->setEnabled(canExecute());
+    m_savePresavedAction->setEnabled(allowed && hasItems);
+    m_saveTypicalAction->setEnabled(maint && hasItems);
+    m_deleteAction->setEnabled(deletable(&why));
+    m_rehearseAction->setEnabled(rehearsable(&why));
+
+    const bool hasKey = !m_service->config().tables().keyCommParams.isEmpty();
+    m_keySeparator->setVisible(hasKey);
+    m_sendKeyAction->setVisible(hasKey);
+    m_returnKeyAction->setVisible(hasKey);
     const bool running = executing();
+    const bool orphanedExecuting =
+        m_loaded && !running && operation && m_ticket.state() == wf::TicketState::Executing;
+    m_sendKeyAction->setEnabled(hasKey && allowed && operation && !running &&
+                                (canExecute() || m_ticket.state() == wf::TicketState::Executing));
+    m_returnKeyAction->setEnabled(hasKey && allowed && orphanedExecuting);
+
+    m_start->setEnabled(canExecute());
     m_next->setEnabled(running && m_waitProceed);
     m_confirm->setEnabled(running && m_waitConfirm);
-    m_stop->setEnabled(running);
+    m_stop->setEnabled(running || (allowed && orphanedExecuting));
     // 执行中不能在清单里切到别的票（openTicket 也会拒绝），清单灰掉一眼看得出。
     m_lists->setEnabled(!running);
     m_printAction->setEnabled(m_loaded);
@@ -942,6 +1176,8 @@ bool TicketWindow::saveItems(const QList<arp::WFTICKETITEM> &items, QString *err
         return false;
     }
     const qint64 id = m_ticket.head.ID;
+    m_submitters.remove(id);
+    m_service->clearReviewSubmitter(id);
     refreshLists();
     openTicket(id);
     setSummary(tr("已保存，改过的票要重新预演"));
@@ -953,38 +1189,95 @@ bool TicketWindow::addOperation(qint64 EQUIPID, qint64 OPERTYPE, QString *error)
         return false;
     }
     QString why;
-    const bool usable = editable(&why) && m_ticket.head.TICKETTYPE == wf::kTicketTypeOperation;
+    const bool usable = itemsEditable(&why) && m_ticket.head.TICKETTYPE == wf::kTicketTypeOperation;
     if (!usable && newTicket(tr("新操作票"), error) == 0) {
         return false;
     }
     if (!usable) {
         m_createModes.insert(m_ticket.head.ID, wf::kCreateModeDiagram);
     }
-    QList<arp::WFTICKETITEM> items = m_ticket.items;
-    if (!wf::TicketBuilder(&m_service->config())
-             .appendOperation(EQUIPID, OPERTYPE, &items, error)) {
+    return insertOperationAt(-1, EQUIPID, OPERTYPE, error);
+}
+
+bool TicketWindow::insertOperationAt(int index, qint64 EQUIPID, qint64 OPERTYPE, QString *error) {
+    if (!itemsEditable(error)) {
         return false;
+    }
+    QList<arp::WFTICKETITEM> generated;
+    if (!wf::TicketBuilder(&m_service->config())
+             .appendOperation(EQUIPID, OPERTYPE, &generated, error)) {
+        return false;
+    }
+    QList<arp::WFTICKETITEM> items = m_ticket.items;
+    const int pos = (index < 0 || index > items.size()) ? items.size() : index;
+    for (int i = 0; i < generated.size(); ++i) {
+        items.insert(pos + i, generated.at(i));
     }
     return saveItems(items, error);
 }
 
 bool TicketWindow::addItem(qint64 EXECUTETYPE, const QString &text, qint64 YXID, qint64 OPERTYPE,
                            QString *error) {
-    if (!editable(error)) {
+    return insertItemAt(-1, EXECUTETYPE, text, YXID, OPERTYPE, error);
+}
+
+bool TicketWindow::insertItemAt(int index, qint64 EXECUTETYPE, const QString &text, qint64 YXID,
+                                qint64 OPERTYPE, QString *error) {
+    if (!itemsEditable(error)) {
         return false;
     }
-    if (text.trimmed().isEmpty()) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
         *error = tr("内容不能为空");
         return false;
     }
-    QList<arp::WFTICKETITEM> items = m_ticket.items;
+    QList<arp::WFTICKETITEM> generated;
     wf::TicketBuilder(&m_service->config())
-        .appendItem(EXECUTETYPE, text.trimmed(), YXID, OPERTYPE, &items);
+        .appendItem(EXECUTETYPE, trimmed, YXID, OPERTYPE, &generated);
+    QList<arp::WFTICKETITEM> items = m_ticket.items;
+    const int pos = (index < 0 || index > items.size()) ? items.size() : index;
+    for (int i = 0; i < generated.size(); ++i) {
+        items.insert(pos + i, generated.at(i));
+    }
     return saveItems(items, error);
 }
 
+bool TicketWindow::editItemText(int index, const QString &text, QString *error) {
+    if (!itemsEditable(error)) {
+        return false;
+    }
+    if (index < 0 || index >= m_ticket.items.size()) {
+        *error = tr("先选一项");
+        return false;
+    }
+    const arp::WFTICKETITEM &current = m_ticket.items.at(index);
+    if (current.EXECUTETYPE != wf::kExecuteTypeManual &&
+        current.EXECUTETYPE != wf::kExecuteTypePrompt &&
+        current.EXECUTETYPE != wf::kExecuteTypeCheck) {
+        *error = tr("只有人工项、提示项、检查项可以直接改文字");
+        return false;
+    }
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
+        *error = tr("内容不能为空");
+        return false;
+    }
+    const int bytes = trimmed.toUtf8().size();
+    if (bytes > wf::kOperTermBytes) {
+        *error = tr("内容不能超过 %1 字节（当前 %2 字节）").arg(wf::kOperTermBytes).arg(bytes);
+        return false;
+    }
+    QList<arp::WFTICKETITEM> items = m_ticket.items;
+    items[index].OPERTERM = trimmed;
+    if (!saveItems(items, error)) {
+        return false;
+    }
+    m_items->selectRow(index);
+    return true;
+}
+
 bool TicketWindow::removeItem(int index, QString *error) {
-    if (!editable(error)) {
+    if (!itemsEditable(error)) {
         return false;
     }
     if (index < 0 || index >= m_ticket.items.size()) {
@@ -997,7 +1290,7 @@ bool TicketWindow::removeItem(int index, QString *error) {
 }
 
 bool TicketWindow::moveItem(int index, int delta, QString *error) {
-    if (!editable(error)) {
+    if (!itemsEditable(error)) {
         return false;
     }
     const int target = index + delta;
@@ -1019,11 +1312,18 @@ bool TicketWindow::copyAsOperation(qint64 sourceId, const QString &name, QString
     if (!operatorAllowed(error)) {
         return false;
     }
+    wf::Ticket source;
+    qint64 sourceType = m_ticket.head.TICKETTYPE;
+    if (m_service->store()->load(sourceId, &source, error)) {
+        sourceType = source.head.TICKETTYPE;
+    }
     wf::Ticket copy;
-    if (!m_service->store()->copyTicket(sourceId, wf::kTicketTypeOperation, name, &copy, error)) {
+    const QString targetName = name.trimmed().isEmpty() ? source.head.NAME : name.trimmed();
+    if (!m_service->store()->copyTicket(sourceId, wf::kTicketTypeOperation, targetName, &copy,
+                                        error)) {
         return false;
     }
-    m_createModes.insert(copy.head.ID, m_ticket.head.TICKETTYPE == wf::kTicketTypePresaved
+    m_createModes.insert(copy.head.ID, sourceType == wf::kTicketTypePresaved
                                            ? wf::kCreateModePresaved
                                            : wf::kCreateModeTypical);
     refreshLists();
@@ -1033,13 +1333,54 @@ bool TicketWindow::copyAsOperation(qint64 sourceId, const QString &name, QString
     return true;
 }
 
+bool TicketWindow::saveAsTemplate(qint64 ticketType, const QString &name, qint64 *outId,
+                                  QString *error) {
+    if (outId != nullptr) {
+        *outId = 0;
+    }
+    if (!operatorAllowed(error)) {
+        return false;
+    }
+    if (ticketType != wf::kTicketTypePresaved && ticketType != wf::kTicketTypeTypical) {
+        *error = tr("只能另存为预存票或典型票");
+        return false;
+    }
+    if (ticketType == wf::kTicketTypeTypical) {
+        const ui::Session *session = m_service->session();
+        if (session == nullptr || !session->allows(ui::Role::Maintenance)) {
+            *error = tr("保存典型票需要维护权限");
+            return false;
+        }
+    }
+    if (!m_loaded || m_ticket.items.isEmpty()) {
+        *error = tr("先选一张非空操作票");
+        return false;
+    }
+    const QString trimmed = name.trimmed().isEmpty() ? m_ticket.head.NAME : name.trimmed();
+    wf::Ticket copy;
+    if (!m_service->store()->copyTicket(m_ticket.head.ID, ticketType, trimmed, &copy, error)) {
+        return false;
+    }
+    if (outId != nullptr) {
+        *outId = copy.head.ID;
+    }
+    refreshLists();
+    setSummary(ticketType == wf::kTicketTypeTypical
+                   ? tr("已存为典型票「%1」").arg(copy.head.NAME)
+                   : tr("已存为预存票「%1」").arg(copy.head.NAME));
+    return true;
+}
+
 bool TicketWindow::deleteTicket(QString *error) {
-    if (!editable(error)) {
+    if (!deletable(error)) {
         return false;
     }
-    if (!m_service->store()->remove(m_ticket.head.ID, error)) {
+    const qint64 id = m_ticket.head.ID;
+    if (!m_service->store()->remove(id, error)) {
         return false;
     }
+    m_submitters.remove(id);
+    m_service->clearReviewSubmitter(id);
     m_loaded = false;
     m_ticket = wf::Ticket();
     m_results.clear();
@@ -1050,11 +1391,7 @@ bool TicketWindow::deleteTicket(QString *error) {
 }
 
 bool TicketWindow::rehearse(QString *error) {
-    if (!editable(error)) {
-        return false;
-    }
-    if (m_ticket.head.TICKETTYPE != wf::kTicketTypeOperation) {
-        *error = tr("典型票、预存票先复制为操作票再预演");
+    if (!rehearsable(error)) {
         return false;
     }
     wf::TicketRunner *runner = m_service->runner();
@@ -1109,7 +1446,7 @@ bool TicketWindow::execute(qint64 executeMode, QString *error) {
     who.WATCH = m_people->watchName();
     who.EXECUTEMODE = executeMode;
     who.CREATETICKETMODE = m_createModes.value(m_ticket.head.ID, wf::kCreateModeManual);
-    who.BAYID = bayOfItems(m_service->config(), m_ticket.items);
+    fillPlaceOfItems(m_service->config(), m_ticket.items, &who.SITEID, &who.VOLTAGEID, &who.BAYID);
     if (!m_service->runner()->execute(m_ticket.head.ID, who, error)) {
         return false;
     }
@@ -1148,34 +1485,371 @@ void TicketWindow::stop() {
     }
 }
 
+bool TicketWindow::abortInterrupted(QString *error) {
+    if (!operatorAllowed(error)) {
+        return false;
+    }
+    if (!m_loaded || m_ticket.head.TICKETTYPE != wf::kTicketTypeOperation ||
+        m_ticket.state() != wf::TicketState::Executing) {
+        *error = tr("当前票不在执行中状态");
+        return false;
+    }
+    if (executing()) {
+        stop();
+        return true;
+    }
+    if (!m_people->verify(error)) {
+        return false;
+    }
+    wf::TicketStore *store = m_service->store();
+    arp::WFEXECUTETICKET exec;
+    bool found = false;
+    if (!store->loadExecution(m_ticket.head.ID, &exec, &found, error)) {
+        return false;
+    }
+    const QDateTime now = QDateTime::currentDateTime();
+    const qint64 id = m_ticket.head.ID;
+    if (!found) {
+        exec.ID = id;
+        exec.WFEXECUTETICKETNAME = m_ticket.head.NAME;
+        exec.STARTTIME = now;
+        fillPlaceOfItems(m_service->config(), m_ticket.items, &exec.SITEID, &exec.VOLTAGEID,
+                         &exec.BAYID);
+        exec.OPERATOR = m_people->operatorName();
+        exec.SUPERVISOR = m_people->supervisorName();
+        exec.WATCH = m_people->watchName();
+        if (!store->beginExecution(exec, error)) {
+            return false;
+        }
+    } else {
+        exec.OPERATOR = m_people->operatorName();
+        exec.SUPERVISOR = m_people->supervisorName();
+        exec.WATCH = m_people->watchName();
+        if (!store->updateExecutionContext(exec, error)) {
+            return false;
+        }
+    }
+    if (!store->finishExecution(id, wf::TicketState::Aborted, now, error)) {
+        return false;
+    }
+    refreshLists();
+    openTicket(id);
+    syncListToTicket();
+    setSummary(tr("已中止遗留执行票并归档到历史票"));
+    return true;
+}
+
+void TicketWindow::setKeyTransportFactory(
+    const std::function<front::ByteTransport *(const wf::KeyLink &, QObject *)> &factory) {
+    m_keyTransportFactory = factory;
+}
+
+bool TicketWindow::sendTicketToKey(QString *error) {
+    if (!operatorAllowed(error)) {
+        return false;
+    }
+    if (!m_loaded || m_ticket.head.TICKETTYPE != wf::kTicketTypeOperation) {
+        *error = tr("先选一张操作票");
+        return false;
+    }
+    if (executing()) {
+        *error = tr("操作票正在在线执行中，不能传票至电脑钥匙");
+        return false;
+    }
+    const QList<arp::CFGWFKEYCOMMPARAM> &keys = m_service->config().tables().keyCommParams;
+    if (keys.isEmpty()) {
+        *error = tr("没有配置电脑钥匙通讯参数（CFGWFKEYCOMMPARAM）");
+        return false;
+    }
+    wf::KeyLink link;
+    if (!wf::keyLinkFromConfig(keys.first(), &link, error)) {
+        return false;
+    }
+    wf::TicketStore *store = m_service->store();
+    arp::WFEXECUTETICKET exec;
+    const qint64 id = m_ticket.head.ID;
+    if (m_ticket.state() == wf::TicketState::Executing) {
+        bool found = false;
+        if (!store->loadExecution(id, &exec, &found, error) || !found) {
+            if (error->isEmpty()) {
+                *error = tr("找不到执行票记录");
+            }
+            return false;
+        }
+    } else {
+        if (!canExecute()) {
+            *error = tr("这张票尚未满足执行条件（请先预演或审核批准）");
+            return false;
+        }
+        if (!m_people->verify(error)) {
+            return false;
+        }
+        m_simHold->stop();
+        finishSimulation();
+        exec.ID = id;
+        exec.WFEXECUTETICKETNAME = m_ticket.head.NAME;
+        exec.OPERATOR = m_people->operatorName();
+        exec.SUPERVISOR = m_people->supervisorName();
+        exec.WATCH = m_people->watchName();
+        exec.EXECUTEMODE = wf::kExecuteModeKey;
+        exec.CREATETICKETMODE = m_createModes.value(id, wf::kCreateModeManual);
+        exec.STARTTIME = QDateTime::currentDateTime();
+        fillPlaceOfItems(m_service->config(), m_ticket.items, &exec.SITEID, &exec.VOLTAGEID,
+                         &exec.BAYID);
+        QString displayNo;
+        if (!store->allocateAndBeginExecution(&exec, &displayNo, error)) {
+            return false;
+        }
+        refreshLists();
+        openTicket(id);
+    }
+
+    std::unique_ptr<front::ByteTransport> transport(
+        m_keyTransportFactory ? m_keyTransportFactory(link, nullptr)
+                              : wf::createKeyTransport(link, nullptr));
+    if (!transport) {
+        *error = tr("创建电脑钥匙通讯通道失败");
+        return false;
+    }
+    transport->open();
+    if (!transport->isOpen()) {
+        *error = transport->errorText().isEmpty() ? tr("打开电脑钥匙串口失败")
+                                                  : transport->errorText();
+        return false;
+    }
+    wf::KeyTransferClient client(transport.get());
+    client.setTimeoutMs(kKeyTransferTimeoutMs);
+    const wf::KeyTicketPayload payload =
+        wf::buildKeyTicketPayload(m_ticket, exec, m_service->config());
+    QEventLoop loop;
+    bool ok = false;
+    QString replyMsg;
+    connect(&client, &wf::KeyTransferClient::ticketSent, &loop,
+            [&loop, &ok, &replyMsg](bool sentOk, const QString &msg) {
+                ok = sentOk;
+                replyMsg = msg;
+                loop.quit();
+            });
+    if (!client.sendTicket(payload, error)) {
+        transport->close();
+        return false;
+    }
+    loop.exec();
+    transport->close();
+    if (!ok) {
+        *error = replyMsg.isEmpty() ? tr("传票至电脑钥匙失败") : replyMsg;
+        return false;
+    }
+    setSummary(tr("已传票至电脑钥匙（共 %1 步），现场操作完成后请执行「钥匙回传」")
+                   .arg(payload.steps.size()));
+    refreshActions();
+    return true;
+}
+
+bool TicketWindow::returnTicketFromKey(QString *error) {
+    if (!operatorAllowed(error)) {
+        return false;
+    }
+    if (!m_loaded || m_ticket.head.TICKETTYPE != wf::kTicketTypeOperation ||
+        m_ticket.state() != wf::TicketState::Executing || executing()) {
+        *error = tr("请先选中已传至电脑钥匙的执行中操作票");
+        return false;
+    }
+    const QList<arp::CFGWFKEYCOMMPARAM> &keys = m_service->config().tables().keyCommParams;
+    if (keys.isEmpty()) {
+        *error = tr("没有配置电脑钥匙通讯参数（CFGWFKEYCOMMPARAM）");
+        return false;
+    }
+    wf::KeyLink link;
+    if (!wf::keyLinkFromConfig(keys.first(), &link, error)) {
+        return false;
+    }
+    std::unique_ptr<front::ByteTransport> transport(
+        m_keyTransportFactory ? m_keyTransportFactory(link, nullptr)
+                              : wf::createKeyTransport(link, nullptr));
+    if (!transport) {
+        *error = tr("创建电脑钥匙通讯通道失败");
+        return false;
+    }
+    transport->open();
+    if (!transport->isOpen()) {
+        *error = transport->errorText().isEmpty() ? tr("打开电脑钥匙串口失败")
+                                                  : transport->errorText();
+        return false;
+    }
+    const qint64 id = m_ticket.head.ID;
+    wf::KeyTransferClient client(transport.get());
+    client.setTimeoutMs(kKeyTransferTimeoutMs);
+    QEventLoop loop;
+    bool ok = false;
+    wf::KeyReturnReport report;
+    QString replyMsg;
+    connect(&client, &wf::KeyTransferClient::returnReceived, &loop,
+            [&loop, &ok, &report, &replyMsg](bool recvOk, const wf::KeyReturnReport &rep,
+                                             const QString &msg) {
+                ok = recvOk;
+                report = rep;
+                replyMsg = msg;
+                loop.quit();
+            });
+    if (!client.requestReturn(id, error)) {
+        transport->close();
+        return false;
+    }
+    loop.exec();
+    transport->close();
+    if (!ok) {
+        *error = replyMsg.isEmpty() ? tr("电脑钥匙回传失败") : replyMsg;
+        return false;
+    }
+    if (!wf::KeyTransferClient::reconcileReturn(m_service->store(), report, error,
+                                                m_service->signStore(), &m_service->config())) {
+        return false;
+    }
+    m_service->reloadSigns();
+    refreshLists();
+    openTicket(id);
+    syncListToTicket();
+    setSummary(m_ticket.state() == wf::TicketState::Completed
+                   ? tr("电脑钥匙回传完成，已归档到历史票")
+                   : tr("电脑钥匙回传未全部完成，已按中止归档到历史票"));
+    return true;
+}
+
 DutyPeopleBox *TicketWindow::people() const { return m_people; }
 
+int TicketWindow::resolveInsertIndex(int modeData) const {
+    const int cur = m_items->currentRow();
+    if (cur < 0 || cur >= m_ticket.items.size() || m_items->selectedItems().isEmpty()) {
+        return -1;
+    }
+    if (modeData == kInsertBefore) {
+        return cur;
+    }
+    if (modeData == kInsertAfter) {
+        return cur + 1;
+    }
+    return -1;
+}
+
+QComboBox *TicketWindow::insertPosPicker(QDialog *dialog) const {
+    QComboBox *pos = new QComboBox(dialog);
+    pos->setObjectName(QStringLiteral("ticket.pick.insertPos"));
+    pos->addItem(tr("追加到票尾"), kInsertAppend);
+    const int cur = m_items->currentRow();
+    if (m_loaded && cur >= 0 && cur < m_ticket.items.size() &&
+        !m_items->selectedItems().isEmpty()) {
+        pos->addItem(tr("插在选中项（第 %1 项）之前").arg(cur + 1), kInsertBefore);
+        pos->addItem(tr("插在选中项（第 %1 项）之后").arg(cur + 1), kInsertAfter);
+    }
+    return pos;
+}
+
+bool TicketWindow::askOperTermDialog(const QString &title, const QString &initial,
+                                     bool showInsertPos, QString *outText, int *outPosMode) {
+    QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("ticket.termDialog"));
+    dialog.setWindowTitle(title);
+    QFormLayout *form = new QFormLayout(&dialog);
+    QLineEdit *edit = new QLineEdit(initial, &dialog);
+    edit->setObjectName(QStringLiteral("ticket.termDialog.edit"));
+    QLabel *counter = new QLabel(&dialog);
+    counter->setObjectName(QStringLiteral("ticket.termDialog.bytes"));
+    ui::TextRoles::apply(counter, ui::TextRole::Hint);
+    form->addRow(tr("内容："), edit);
+    form->addRow(QString(), counter);
+    QComboBox *pos = showInsertPos ? insertPosPicker(&dialog) : nullptr;
+    if (pos != nullptr) {
+        form->addRow(tr("位置："), pos);
+    }
+    QPushButton *okButton = addDialogButtons(&dialog, form);
+    const auto updateCounter = [edit, counter, okButton]() {
+        const QString trimmed = edit->text().trimmed();
+        const int bytes = trimmed.toUtf8().size();
+        const bool over = bytes > wf::kOperTermBytes;
+        counter->setText(over ? TicketWindow::tr("%1 / %2 字节（超出上限，请精简文字）")
+                                    .arg(bytes)
+                                    .arg(wf::kOperTermBytes)
+                              : TicketWindow::tr("%1 / %2 字节")
+                                    .arg(bytes)
+                                    .arg(wf::kOperTermBytes));
+        okButton->setEnabled(!trimmed.isEmpty() && !over);
+    };
+    connect(edit, &QLineEdit::textChanged, &dialog, [updateCounter](const QString &) {
+        updateCounter();
+    });
+    updateCounter();
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    if (outText != nullptr) {
+        *outText = edit->text().trimmed();
+    }
+    if (outPosMode != nullptr) {
+        *outPosMode = pos != nullptr ? pos->currentData().toInt() : kInsertAppend;
+    }
+    return true;
+}
+
 void TicketWindow::askItem(qint64 EXECUTETYPE) {
-    bool ok = false;
     const QString title = EXECUTETYPE == wf::kExecuteTypePrompt ? tr("加提示项") : tr("加人工项");
-    const QString text =
-        QInputDialog::getText(this, title, tr("内容："), QLineEdit::Normal, QString(), &ok);
+    QString text;
+    int posMode = kInsertAppend;
+    if (!askOperTermDialog(title, QString(), true, &text, &posMode)) {
+        return;
+    }
     QString error;
-    if (ok && !addItem(EXECUTETYPE, text, 0, 0, &error)) {
+    if (!insertItemAt(resolveInsertIndex(posMode), EXECUTETYPE, text, 0, 0, &error)) {
         setSummary(error);
     }
 }
 
-/* 选设备和分合：加操作项（按术语展开），或加检查项（核对设备在分位还是合位）。 */
+void TicketWindow::askEditItem(int index) {
+    if (index < 0 || index >= m_ticket.items.size()) {
+        setSummary(tr("先选一项"));
+        return;
+    }
+    QString why;
+    if (!itemsEditable(&why)) {
+        setSummary(why);
+        return;
+    }
+    const arp::WFTICKETITEM &item = m_ticket.items.at(index);
+    if (item.EXECUTETYPE != wf::kExecuteTypeManual &&
+        item.EXECUTETYPE != wf::kExecuteTypePrompt &&
+        item.EXECUTETYPE != wf::kExecuteTypeCheck) {
+        setSummary(tr("只有人工项、提示项、检查项可以直接改文字"));
+        return;
+    }
+    QString text;
+    if (!askOperTermDialog(tr("修改第 %1 项内容").arg(index + 1), item.OPERTERM, false, &text,
+                           nullptr)) {
+        return;
+    }
+    QString error;
+    if (!editItemText(index, text, &error)) {
+        setSummary(error);
+    }
+}
+
+/* 选设备和分合：加操作项（按术语展开，含无遥信手工设备），或加检查项（核对设备在分位还是合位）。 */
 void TicketWindow::pickOperation(qint64 EXECUTETYPE) {
     const bool check = EXECUTETYPE == wf::kExecuteTypeCheck;
     QDialog dialog(this);
     dialog.setObjectName(QStringLiteral("ticket.pick"));
     dialog.setWindowTitle(check ? tr("加检查项") : tr("加操作项"));
     QFormLayout *form = new QFormLayout(&dialog);
-    QComboBox *equips = equipPicker(&dialog, true, defaultEquip());
+    QComboBox *equips = equipPicker(&dialog, check, defaultEquip());
     QComboBox *oper = new QComboBox(&dialog);
     oper->addItem(check ? tr("在分位") : tr("拉开（分）"), wf::kOperTypeOpen);
     oper->addItem(check ? tr("在合位") : tr("合上（合）"), wf::kOperTypeClose);
+    QComboBox *pos = insertPosPicker(&dialog);
     form->addRow(tr("设备："), equips);
     form->addRow(check ? tr("位置：") : tr("操作："), oper);
+    form->addRow(tr("插入位置："), pos);
     if (equips->count() == 0) {
-        QLabel *emptyHint = new QLabel(tr("当前没有配置带位置遥信的设备"), &dialog);
+        QLabel *emptyHint = new QLabel(
+            check ? tr("当前没有配置带位置遥信的设备") : tr("当前没有配置设备"), &dialog);
         emptyHint->setWordWrap(true);
         ui::TextRoles::apply(emptyHint, ui::TextRole::Hint);
         form->addRow(emptyHint);
@@ -1187,6 +1861,7 @@ void TicketWindow::pickOperation(qint64 EXECUTETYPE) {
     }
     const qint64 equip = equips->currentData().toLongLong();
     const qint64 opertype = oper->currentData().toLongLong();
+    const int insertAt = resolveInsertIndex(pos->currentData().toInt());
     QString error;
     bool ok = false;
     if (check) {
@@ -1194,9 +1869,11 @@ void TicketWindow::pickOperation(qint64 EXECUTETYPE) {
         const QString text = opertype == wf::kOperTypeClose
                                  ? tr("检查%1确在合位").arg(row->EQUIPNAME)
                                  : tr("检查%1确在分位").arg(row->EQUIPNAME);
-        ok = addItem(EXECUTETYPE, text, row->STATEYXID, opertype, &error);
-    } else {
+        ok = insertItemAt(insertAt, EXECUTETYPE, text, row->STATEYXID, opertype, &error);
+    } else if (insertAt < 0) {
         ok = addOperation(equip, opertype, &error);
+    } else {
+        ok = insertOperationAt(insertAt, equip, opertype, &error);
     }
     if (!ok) {
         setSummary(error);
@@ -1239,8 +1916,10 @@ void TicketWindow::pickSign(qint64 EXECUTETYPE) {
                 signModels.at(i).SIGNID);
         }
     }
+    QComboBox *pos = insertPosPicker(&dialog);
     form->addRow(tr("设备："), equips);
     form->addRow(tr("标示牌："), models);
+    form->addRow(tr("插入位置："), pos);
     form->addRow(hint);
     if (place && signModels.isEmpty()) {
         QLabel *empty = new QLabel(tr("配置库里还没有标示牌模板"), &dialog);
@@ -1271,8 +1950,9 @@ void TicketWindow::pickSign(qint64 EXECUTETYPE) {
         return;
     }
     QString error;
-    if (!addSignItem(EXECUTETYPE, equips->currentData().toLongLong(),
-                     models->currentData().toLongLong(), &error)) {
+    if (!insertSignItemAt(resolveInsertIndex(pos->currentData().toInt()), EXECUTETYPE,
+                          equips->currentData().toLongLong(), models->currentData().toLongLong(),
+                          &error)) {
         setSummary(error);
     }
 }
@@ -1359,20 +2039,33 @@ QPushButton *TicketWindow::addDialogButtons(QDialog *dialog, QFormLayout *form) 
 }
 
 bool TicketWindow::addSignItem(qint64 EXECUTETYPE, qint64 EQUIPID, qint64 MODELID, QString *error) {
-    if (!editable(error)) {
+    return insertSignItemAt(-1, EXECUTETYPE, EQUIPID, MODELID, error);
+}
+
+bool TicketWindow::insertSignItemAt(int index, qint64 EXECUTETYPE, qint64 EQUIPID, qint64 MODELID,
+                                    QString *error) {
+    if (!itemsEditable(error)) {
         return false;
     }
-    QList<arp::WFTICKETITEM> items = m_ticket.items;
+    QList<arp::WFTICKETITEM> generated;
     const wf::TicketBuilder builder(&m_service->config());
     bool ok = false;
     if (EXECUTETYPE == wf::kExecuteTypePlaceSign) {
-        ok = builder.appendPlaceSign(EQUIPID, MODELID, &items, error);
+        ok = builder.appendPlaceSign(EQUIPID, MODELID, &generated, error);
     } else if (EXECUTETYPE == wf::kExecuteTypeRemoveSign) {
-        ok = builder.appendRemoveSign(EQUIPID, MODELID, &items, error);
+        ok = builder.appendRemoveSign(EQUIPID, MODELID, &generated, error);
     } else {
         *error = tr("只能加挂牌项或摘牌项");
     }
-    return ok && saveItems(items, error);
+    if (!ok) {
+        return false;
+    }
+    QList<arp::WFTICKETITEM> items = m_ticket.items;
+    const int pos = (index < 0 || index > items.size()) ? items.size() : index;
+    for (int i = 0; i < generated.size(); ++i) {
+        items.insert(pos + i, generated.at(i));
+    }
+    return saveItems(items, error);
 }
 
 bool TicketWindow::reviewAllowed(QString *error) const {
@@ -1404,6 +2097,7 @@ bool TicketWindow::submitForReview(QString *error) {
         return false;
     }
     m_submitters.insert(id, m_service->session()->userName());
+    m_service->setReviewSubmitter(id, m_service->session()->userName());
     refreshLists();
     openTicket(id);
     setSummary(tr("已提交审核，等值长或另一位值班员审核批准"));
@@ -1431,7 +2125,9 @@ bool TicketWindow::approve(const QString &reviewer, const QString &password, QSt
         *error = tr("请选择审核人");
         return false;
     }
-    if (m_submitters.contains(id) && name == m_submitters.value(id)) {
+    const QString submitter = m_submitters.contains(id) ? m_submitters.value(id)
+                                                        : m_service->reviewSubmitter(id);
+    if (!submitter.isEmpty() && name == submitter) {
         *error = tr("审核人不能是提交审核的本人");
         return false;
     }
@@ -1447,6 +2143,7 @@ bool TicketWindow::approve(const QString &reviewer, const QString &password, QSt
         return false;
     }
     m_submitters.remove(id);
+    m_service->clearReviewSubmitter(id);
     refreshLists();
     openTicket(id);
     setSummary(m_service->config().rehearsalRequired()
@@ -1470,6 +2167,7 @@ bool TicketWindow::rejectReview(QString *error) {
         return false;
     }
     m_submitters.remove(id);
+    m_service->clearReviewSubmitter(id);
     refreshLists();
     openTicket(id);
     setSummary(tr("已退回修改，改好后重新提交审核"));
@@ -1489,7 +2187,9 @@ void TicketWindow::askApprove() {
     QFormLayout *form = new QFormLayout(&dialog);
     form->addRow(tr("操作票："), new QLabel(m_ticket.head.NAME, &dialog));
     QComboBox *reviewer = new QComboBox(&dialog);
-    const QString submitter = m_submitters.value(m_ticket.head.ID);
+    const QString submitter = m_submitters.contains(m_ticket.head.ID)
+                                  ? m_submitters.value(m_ticket.head.ID)
+                                  : m_service->reviewSubmitter(m_ticket.head.ID);
     const QList<ui::UserRecord> users = directory->users();
     for (int i = 0; i < users.size(); ++i) {
         if (ui::roleRank(users.at(i).role) >= ui::roleRank(ui::Role::Operator) &&
@@ -1568,21 +2268,26 @@ wf::TicketPrintMeta TicketWindow::printMeta() const {
         arp::WFEXECUTETICKET exec;
         if (store->loadExecution(m_ticket.head.ID, &exec, &found, &error) && found) {
             return wf::TicketFormatter::metaFromExecution(
-                exec, ticketNoText(numbering, exec.TICKETNO, exec.STARTTIME), QString(),
-                bayNameOf(config, exec.BAYID));
+                exec, wf::TicketStore::formatTicketNo(numbering, exec.TICKETNO, exec.STARTTIME),
+                siteNameOf(config, exec.SITEID), bayNameOf(config, exec.BAYID));
         }
     }
     if (store != nullptr && wf::ticketFinished(state)) {
         arp::WFHISTORYTICKET history;
         if (store->loadHistory(m_ticket.head.ID, &history, &found, &error) && found) {
             return wf::TicketFormatter::metaFromHistory(
-                history, ticketNoText(numbering, history.TICKETNO, history.STARTTIME), QString(),
-                bayNameOf(config, history.BAYID));
+                history,
+                wf::TicketStore::formatTicketNo(numbering, history.TICKETNO, history.STARTTIME),
+                siteNameOf(config, history.SITEID), bayNameOf(config, history.BAYID));
         }
     }
     // 没执行过的票：票号在开始执行时才取，抬头先写执行区里选好的人员。
     wf::TicketPrintMeta meta;
-    meta.bayName = bayNameOf(config, bayOfItems(config, m_ticket.items));
+    qint64 draftSiteId = 0;
+    qint64 draftBayId = 0;
+    fillPlaceOfItems(config, m_ticket.items, &draftSiteId, nullptr, &draftBayId);
+    meta.stationName = siteNameOf(config, draftSiteId);
+    meta.bayName = bayNameOf(config, draftBayId);
     meta.ticketNoDisplay = tr("（开始执行时编号）");
     meta.operatorName = m_people->operatorName();
     meta.supervisorName = m_people->supervisorName();
@@ -1652,8 +2357,10 @@ void TicketWindow::startSimulation() {
     m_simulating = true;
     m_simTicket = m_ticket.head.ID;
     m_simItems = m_ticket.items;
+    m_simSigns = m_service->config().tables().activeSigns;
     m_viewOnDiagram->show();
     emit rehearsalSimulationStarted(m_simTicket, m_ticket.head.NAME);
+    emit rehearsalSignsSimulated(m_simSigns);
 }
 
 void TicketWindow::finishSimulation() {
@@ -1664,6 +2371,7 @@ void TicketWindow::finishSimulation() {
     m_simulating = false;
     m_simTicket = 0;
     m_simItems.clear();
+    m_simSigns.clear();
     m_viewOnDiagram->hide();
     emit rehearsalSimulationFinished(id);
 }

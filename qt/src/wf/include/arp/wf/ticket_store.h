@@ -61,6 +61,8 @@ public:
     // 没有编号参数行时从 1 起，不写回。
     bool nextTicketNo(qint64 *TICKETNO, QString *display, QString *error);
     bool nextTicketNoAt(const QDateTime &when, qint64 *TICKETNO, QString *display, QString *error);
+    static QString formatTicketNo(const arp::CFGWFTICKETTEMPLATEPARA *para, qint64 TICKETNO,
+                                  const QDateTime &when);
 
     // 读打印模板参数（WFTICKETTEMPLATEPARA，取 ID 最小的一行）；无行时 found 为假。
     bool loadPrintTemplate(arp::WFTICKETTEMPLATEPARA *out, bool *found, QString *error);
@@ -69,6 +71,10 @@ public:
 
     // 开始执行：写执行票，票头改为执行中。row.ID 必须是票号（WFTICKET.ID）。
     bool beginExecution(const arp::WFEXECUTETICKET &row, QString *error);
+    // 在同一事务内分配下一个票号并写入执行票，防止启动执行失败时产生空跳票号。
+    bool allocateAndBeginExecution(arp::WFEXECUTETICKET *row, QString *display, QString *error);
+    // 交接班续执行中断票时同步更新当班操作人、监护人、值班负责人与执行方式。
+    bool updateExecutionContext(const arp::WFEXECUTETICKET &row, QString *error);
     // 执行票；没有时 found 为假。
     bool loadExecution(qint64 ticketId, arp::WFEXECUTETICKET *out, bool *found, QString *error);
     bool listExecutions(QList<arp::WFEXECUTETICKET> *out, QString *error);
@@ -78,6 +84,11 @@ public:
     // 完成或中止：票头状态和 OPERTIME，写历史票（EXECUTERESULT、ENDTIME），删执行票。
     bool finishExecution(qint64 ticketId, TicketState finalState, const QDateTime &ENDTIME,
                          QString *error);
+    // 电脑钥匙回传对账：在同一事务内批量回填票项结果并完成/中止归档。
+    bool reconcileAndFinishExecution(qint64 ticketId,
+                                     const QList<arp::WFTICKETITEM> &updatedItems,
+                                     qint64 lastItemIndex, TicketState finalState,
+                                     const QDateTime &ENDTIME, QString *error);
     bool loadHistory(qint64 ticketId, arp::WFHISTORYTICKET *out, bool *found, QString *error);
     bool listHistory(QList<arp::WFHISTORYTICKET> *out, QString *error);
 

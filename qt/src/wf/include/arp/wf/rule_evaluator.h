@@ -3,6 +3,7 @@
 
 #include "arp/wf/export.h"
 
+#include "arp/wf/ns3000_rule_translator.h"
 #include "arp/wf/rule_translator.h"
 
 #include <QHash>
@@ -55,7 +56,8 @@ public:
 // 结果的约定见 wf_convention.h。编译结果按表达式文字缓存。不是线程安全的，一个线程一个求值器。
 class ARP_WF_EXPORT LuaRuleEvaluator : public RuleEvaluator {
 public:
-    // translator 为空时用 LuaRuleTranslator。translator 不归本类所有。
+    // translator 为空时缺省用 Ns3000RuleTranslator（原样透传 Lua ALL/NEED 公式，同时兼容 NS3000 布尔写法）。
+    // translator 不归本类所有。
     explicit LuaRuleEvaluator(const RuleTranslator *translator = nullptr);
     ~LuaRuleEvaluator() override;
 
@@ -65,7 +67,7 @@ private:
     // 返回编译句柄；失败返回 0 并写 detail。
     int handleOf(const QString &WFEXP, QString *detail);
 
-    LuaRuleTranslator m_luaTranslator;
+    Ns3000RuleTranslator m_defaultTranslator;
     const RuleTranslator *m_translator;
     std::unique_ptr<calc::Engine> m_engine;
     QString m_initError;

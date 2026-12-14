@@ -8,12 +8,12 @@
 namespace arp {
 namespace client {
 
-QHash<qint64, QList<arp::canvas::ElementSignInfo> > signInfoByEquip(const wf::WfConfig &config) {
+QHash<qint64, QList<arp::canvas::ElementSignInfo> > signInfoByEquip(
+    const wf::WfConfig &config, const QList<arp::HISSIGNDATA> &signs) {
     QHash<qint64, QList<arp::canvas::ElementSignInfo> > out;
-    const QList<arp::HISSIGNDATA> &signs = config.tables().activeSigns;
     for (int i = 0; i < signs.size(); ++i) {
         const arp::HISSIGNDATA &sign = signs.at(i);
-        if (sign.EQUIPID <= 0) {
+        if (sign.EQUIPID <= 0 || sign.SIGNONLINE == 0 || sign.OVERTIME.isValid()) {
             continue;
         }
         const arp::CFGSIGNMODEL *model = config.findSignModel(sign.MODELID);
@@ -31,6 +31,10 @@ QHash<qint64, QList<arp::canvas::ElementSignInfo> > signInfoByEquip(const wf::Wf
         out[sign.EQUIPID].append(info);
     }
     return out;
+}
+
+QHash<qint64, QList<arp::canvas::ElementSignInfo> > signInfoByEquip(const wf::WfConfig &config) {
+    return signInfoByEquip(config, config.tables().activeSigns);
 }
 
 }  // namespace client

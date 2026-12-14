@@ -165,6 +165,10 @@ bool TicketStore::create(Ticket *ticket, QString *error) {
         *error = tr("票名不能为空");
         return false;
     }
+    sql::Batch batch(m_db);
+    if (!batch.begin(error)) {
+        return false;
+    }
     qint64 maxTicket = 0;
     if (!sql::maxOf(m_db, QStringLiteral("WFTICKET"), QStringLiteral("ID"), &maxTicket, error)) {
         return false;
@@ -173,10 +177,6 @@ bool TicketStore::create(Ticket *ticket, QString *error) {
     head.NODETYPE = kNodeTypeTicket;
     if (!head.CREATETIME.isValid()) {
         head.CREATETIME = sql::nowToSecond();
-    }
-    sql::Batch batch(m_db);
-    if (!batch.begin(error)) {
-        return false;
     }
     const QString statement =
         QStringLiteral(
@@ -412,33 +412,28 @@ QString expandTicketPrefix(QString prefix, const QDateTime &when) {
     return prefix;
 }
 
-}  // namespace
-
-bool TicketStore::nextTicketNo(qint64 *TICKETNO, QString *display, QString *error) {
-    return nextTicketNoAt(sql::nowToSecond(), TICKETNO, display, error);
-}
-
-bool TicketStore::nextTicketNoAt(const QDateTime &when, qint64 *TICKETNO, QString *display,
-                                 QString *error) {
+bool allocateTicketNoImpl(db::Database *db, const QDateTime &when, qint64 *TICKETNO,
+                          QString *display, QString *error) {
     const QDateTime now = when.isValid() ? when : sql::nowToSecond();
     QList<DbRow> rows;
-    if (!m_db->queryRows(QStringLiteral("SELECT ID, TICKETNO, TICKETNOLENGTH, PREFIXOFTICKETNO, "
-                                        "TICKETNOGROWMODE FROM CFGWFTICKETTEMPLATEPARA ORDER BY ID"),
-                         QList<DbParam>(), &rows, error)) {
+    if (!db->queryRows(QStringLiteral("SELECT ID, TICKETNO, TICKETNOLENGTH, PREFIXOFTICKETNO, "
+                                      "TICKETNOGROWMODE FROM CFGWFTICKETTEMPLATEPARA ORDER BY ID"),
+                       QList<DbParam>(), &rows, error)) {
         return false;
     }
     if (rows.isEmpty()) {
-        // 没有编号参数：接着执行票、历史票里最大的票号编。
         qint64 executing = 0;
         qint64 archived = 0;
-        if (!sql::maxOf(m_db, QStringLiteral("WFEXECUTETICKET"), QStringLiteral("TICKETNO"),
+        if (!sql::maxOf(db, QStringLiteral("WFEXECUTETICKET"), QStringLiteral("TICKETNO"),
                         &executing, error) ||
-            !sql::maxOf(m_db, QStringLiteral("WFHISTORYTICKET"), QStringLiteral("TICKETNO"),
+            !sql::maxOf(db, QStringLiteral("WFHISTORYTICKET"), QStringLiteral("TICKETNO"),
                         &archived, error)) {
             return false;
         }
         *TICKETNO = qMax(executing, archived) + 1;
-        *display = QString::number(*TICKETNO);
+        if (display != nullptr) {
+            *display = QString::number(*TICKETNO);
+        }
         return true;
     }
     sql::Cells c(rows.first());
@@ -451,7 +446,7 @@ bool TicketStore::nextTicketNoAt(const QDateTime &when, qint64 *TICKETNO, QStrin
     qint64 next = prevNo + 1;
     if (growMode == kTicketNoGrowMonthly || growMode == kTicketNoGrowYearly) {
         QDateTime lastTime;
-        if (!latestTicketStartTime(m_db, &lastTime, error)) {
+        if (!latestTicketStartTime(db, &lastTime, error)) {
             return false;
         }
         if (lastTime.isValid()) {
@@ -468,16 +463,112 @@ bool TicketStore::nextTicketNoAt(const QDateTime &when, qint64 *TICKETNO, QStrin
 
     QList<DbParam> params;
     params << sql::integerParam(next) << sql::integerParam(id);
-    if (!m_db->execParams(
+    if (!db->execParams(
             QStringLiteral("UPDATE CFGWFTICKETTEMPLATEPARA SET TICKETNO = ? WHERE ID = ?"), params,
             error)) {
         return false;
     }
     *TICKETNO = next;
-    *display = expandTicketPrefix(rawPrefix, now) +
-               QString::number(next).rightJustified(static_cast<int>(qMax<qint64>(length, 0)),
-                                                    QLatin1Char('0'));
+    if (display != nullptr) {
+        *display = expandTicketPrefix(rawPrefix, now) +
+                   QString::number(next).rightJustified(static_cast<int>(qMax<qint64>(length, 0)),
+                                                        QLatin1Char('0'));
+    }
     return true;
+}
+
+bool writeBeginExecutionStatements(db::Database *db, const arp::WFEXECUTETICKET &row,
+                                   QString *error) {
+    const QString slot = sql::dateSlot(*db);
+    const QString insert =
+        QStringLiteral(
+            "INSERT INTO WFEXECUTETICKET (ID, WFEXECUTETICKETNAME, SITEID, BAYID, "
+            "VOLTAGEID, RUNMODEID, RUNMODE, OPERATOR, SUPERVISOR, WATCH, STARTTIME, "
+            "ENDTIME, CREATETICKETMODE, TICKETITEMFILEID, CLIENTNODEID, TICKETNO, "
+            "CURRENTEXEITEMNO, EXECUTEMODE, EXECUTERESULT, GUID) VALUES (?, ?, ?, ?, "
+            "?, ?, ?, ?, ?, ?, %1, %1, ?, ?, ?, ?, ?, ?, ?, ?)")
+            .arg(slot);
+    QList<DbParam> params;
+    params << sql::integerParam(row.ID) << sql::textParam(row.WFEXECUTETICKETNAME)
+           << sql::integerParam(row.SITEID) << sql::integerParam(row.BAYID)
+           << sql::integerParam(row.VOLTAGEID) << sql::integerParam(row.RUNMODEID)
+           << sql::textParam(row.RUNMODE) << sql::textParam(row.OPERATOR)
+           << sql::textParam(row.SUPERVISOR) << sql::textParam(row.WATCH)
+           << sql::dateParam(row.STARTTIME) << sql::dateParam(row.ENDTIME)
+           << sql::integerParam(row.CREATETICKETMODE) << DbParam::nullParam()
+           << sql::integerParam(row.CLIENTNODEID) << sql::integerParam(row.TICKETNO)
+           << sql::integerParam(row.CURRENTEXEITEMNO) << sql::integerParam(row.EXECUTEMODE)
+           << sql::integerParam(row.EXECUTERESULT) << sql::textParam(row.GUID);
+    QList<DbParam> head;
+    head << sql::integerParam(kTicketResultExecuting) << sql::dateParam(row.STARTTIME)
+         << sql::integerParam(row.ID);
+    return db->execParams(insert, params, error) &&
+           db->execParams(
+               QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ?, OPERTIME = %1 WHERE ID = ?")
+                   .arg(slot),
+               head, error);
+}
+
+bool writeFinishExecutionStatements(db::Database *db, const arp::WFEXECUTETICKET &execution,
+                                    TicketState finalState, const QDateTime &ENDTIME,
+                                    QString *error) {
+    const bool completed = finalState == TicketState::Completed;
+    const QString slot = sql::dateSlot(*db);
+    QList<DbParam> key;
+    key << sql::integerParam(execution.ID);
+    QList<DbParam> head;
+    head << sql::integerParam(operResultOf(finalState)) << sql::dateParam(ENDTIME)
+         << sql::integerParam(execution.ID);
+    const QString insert =
+        QStringLiteral(
+            "INSERT INTO WFHISTORYTICKET (ID, WFHISTORYTICKETNAME, SITEID, BAYID, "
+            "VOLTAGEID, RUNMODEID, RUNMODE, OPERATOR, SUPERVISOR, WATCH, STARTTIME, "
+            "ENDTIME, CREATETICKETMODE, TICKETITEMFILEID, CLIENTNODEID, TICKETNO, "
+            "EXECUTEMODE, EXECUTERESULT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, %1, %1, "
+            "?, ?, ?, ?, ?, ?)")
+            .arg(slot);
+    QList<DbParam> history;
+    history << sql::integerParam(execution.ID) << sql::textParam(execution.WFEXECUTETICKETNAME)
+            << sql::integerParam(execution.SITEID) << sql::integerParam(execution.BAYID)
+            << sql::integerParam(execution.VOLTAGEID) << sql::integerParam(execution.RUNMODEID)
+            << sql::textParam(execution.RUNMODE) << sql::textParam(execution.OPERATOR)
+            << sql::textParam(execution.SUPERVISOR) << sql::textParam(execution.WATCH)
+            << sql::dateParam(execution.STARTTIME) << sql::dateParam(ENDTIME)
+            << sql::integerParam(execution.CREATETICKETMODE) << DbParam::nullParam()
+            << sql::integerParam(execution.CLIENTNODEID) << sql::integerParam(execution.TICKETNO)
+            << sql::integerParam(execution.EXECUTEMODE)
+            << sql::integerParam(completed ? kExecuteResultCompleted : kExecuteResultAborted);
+    return db->execParams(
+               QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ?, OPERTIME = %1 WHERE ID = ?")
+                   .arg(slot),
+               head, error) &&
+           db->execParams(QStringLiteral("DELETE FROM WFHISTORYTICKET WHERE ID = ?"), key, error) &&
+           db->execParams(insert, history, error) &&
+           db->execParams(QStringLiteral("DELETE FROM WFEXECUTETICKET WHERE ID = ?"), key, error);
+}
+
+}  // namespace
+
+QString TicketStore::formatTicketNo(const arp::CFGWFTICKETTEMPLATEPARA *para, qint64 TICKETNO,
+                                    const QDateTime &when) {
+    if (TICKETNO <= 0) {
+        return QString();
+    }
+    if (para == nullptr) {
+        return QString::number(TICKETNO);
+    }
+    const int width = static_cast<int>(qBound<qint64>(0, para->TICKETNOLENGTH, 18));
+    return expandTicketPrefix(para->PREFIXOFTICKETNO, when) +
+           QString::number(TICKETNO).rightJustified(width, QLatin1Char('0'));
+}
+
+bool TicketStore::nextTicketNo(qint64 *TICKETNO, QString *display, QString *error) {
+    return nextTicketNoAt(sql::nowToSecond(), TICKETNO, display, error);
+}
+
+bool TicketStore::nextTicketNoAt(const QDateTime &when, qint64 *TICKETNO, QString *display,
+                                 QString *error) {
+    return allocateTicketNoImpl(m_db, when, TICKETNO, display, error);
 }
 
 bool TicketStore::loadPrintTemplate(arp::WFTICKETTEMPLATEPARA *out, bool *found, QString *error) {
@@ -570,37 +661,46 @@ bool TicketStore::beginExecution(const arp::WFEXECUTETICKET &row, QString *error
     if (!batch.begin(error)) {
         return false;
     }
-    const QString slot = sql::dateSlot(*m_db);
-    const QString insert =
-        QStringLiteral(
-            "INSERT INTO WFEXECUTETICKET (ID, WFEXECUTETICKETNAME, SITEID, BAYID, "
-            "VOLTAGEID, RUNMODEID, RUNMODE, OPERATOR, SUPERVISOR, WATCH, STARTTIME, "
-            "ENDTIME, CREATETICKETMODE, TICKETITEMFILEID, CLIENTNODEID, TICKETNO, "
-            "CURRENTEXEITEMNO, EXECUTEMODE, EXECUTERESULT, GUID) VALUES (?, ?, ?, ?, "
-            "?, ?, ?, ?, ?, ?, %1, %1, ?, ?, ?, ?, ?, ?, ?, ?)")
-            .arg(slot);
-    QList<DbParam> params;
-    params << sql::integerParam(row.ID) << sql::textParam(row.WFEXECUTETICKETNAME)
-           << sql::integerParam(row.SITEID) << sql::integerParam(row.BAYID)
-           << sql::integerParam(row.VOLTAGEID) << sql::integerParam(row.RUNMODEID)
-           << sql::textParam(row.RUNMODE) << sql::textParam(row.OPERATOR)
-           << sql::textParam(row.SUPERVISOR) << sql::textParam(row.WATCH)
-           << sql::dateParam(row.STARTTIME) << sql::dateParam(row.ENDTIME)
-           << sql::integerParam(row.CREATETICKETMODE) << DbParam::nullParam()
-           << sql::integerParam(row.CLIENTNODEID) << sql::integerParam(row.TICKETNO)
-           << sql::integerParam(row.CURRENTEXEITEMNO) << sql::integerParam(row.EXECUTEMODE)
-           << sql::integerParam(row.EXECUTERESULT) << sql::textParam(row.GUID);
-    QList<DbParam> head;
-    head << sql::integerParam(kTicketResultExecuting) << sql::dateParam(row.STARTTIME)
-         << sql::integerParam(row.ID);
-    if (!m_db->execParams(insert, params, error) ||
-        !m_db->execParams(
-            QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ?, OPERTIME = %1 WHERE ID = ?")
-                .arg(slot),
-            head, error)) {
+    if (!writeBeginExecutionStatements(m_db, row, error)) {
         return false;
     }
     return batch.commit(error);
+}
+
+bool TicketStore::allocateAndBeginExecution(arp::WFEXECUTETICKET *row, QString *display,
+                                            QString *error) {
+    sql::Batch batch(m_db);
+    if (!batch.begin(error)) {
+        return false;
+    }
+    const QDateTime when = row->STARTTIME.isValid() ? row->STARTTIME : sql::nowToSecond();
+    row->STARTTIME = when;
+    if (!allocateTicketNoImpl(m_db, when, &row->TICKETNO, display, error) ||
+        !writeBeginExecutionStatements(m_db, *row, error)) {
+        return false;
+    }
+    return batch.commit(error);
+}
+
+bool TicketStore::updateExecutionContext(const arp::WFEXECUTETICKET &row, QString *error) {
+    QList<DbParam> params;
+    params << sql::textParam(row.OPERATOR) << sql::textParam(row.SUPERVISOR)
+           << sql::textParam(row.WATCH) << sql::integerParam(row.EXECUTEMODE)
+           << sql::integerParam(row.CLIENTNODEID) << sql::integerParam(row.ID);
+    qint64 affected = -1;
+    if (!m_db->execParams(
+            QStringLiteral("UPDATE WFEXECUTETICKET SET OPERATOR = ?, SUPERVISOR = ?, WATCH = ?, "
+                           "EXECUTEMODE = ?, CLIENTNODEID = ? WHERE ID = ?"),
+            params, &affected, error)) {
+        return false;
+    }
+    if (affected == 0) {
+        if (error != nullptr) {
+            *error = tr("该票不在执行中");
+        }
+        return false;
+    }
+    return true;
 }
 
 bool TicketStore::loadExecution(qint64 ticketId, arp::WFEXECUTETICKET *out, bool *found,
@@ -666,43 +766,58 @@ bool TicketStore::finishExecution(qint64 ticketId, TicketState finalState, const
         *error = tr("该票不在执行中");
         return false;
     }
-    const bool completed = finalState == TicketState::Completed;
     sql::Batch batch(m_db);
     if (!batch.begin(error)) {
         return false;
     }
-    const QString slot = sql::dateSlot(*m_db);
-    QList<DbParam> key;
-    key << sql::integerParam(ticketId);
-    QList<DbParam> head;
-    head << sql::integerParam(operResultOf(finalState)) << sql::dateParam(ENDTIME)
-         << sql::integerParam(ticketId);
-    const QString insert =
-        QStringLiteral(
-            "INSERT INTO WFHISTORYTICKET (ID, WFHISTORYTICKETNAME, SITEID, BAYID, "
-            "VOLTAGEID, RUNMODEID, RUNMODE, OPERATOR, SUPERVISOR, WATCH, STARTTIME, "
-            "ENDTIME, CREATETICKETMODE, TICKETITEMFILEID, CLIENTNODEID, TICKETNO, "
-            "EXECUTEMODE, EXECUTERESULT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, %1, %1, "
-            "?, ?, ?, ?, ?, ?)")
-            .arg(slot);
-    QList<DbParam> history;
-    history << sql::integerParam(execution.ID) << sql::textParam(execution.WFEXECUTETICKETNAME)
-            << sql::integerParam(execution.SITEID) << sql::integerParam(execution.BAYID)
-            << sql::integerParam(execution.VOLTAGEID) << sql::integerParam(execution.RUNMODEID)
-            << sql::textParam(execution.RUNMODE) << sql::textParam(execution.OPERATOR)
-            << sql::textParam(execution.SUPERVISOR) << sql::textParam(execution.WATCH)
-            << sql::dateParam(execution.STARTTIME) << sql::dateParam(ENDTIME)
-            << sql::integerParam(execution.CREATETICKETMODE) << DbParam::nullParam()
-            << sql::integerParam(execution.CLIENTNODEID) << sql::integerParam(execution.TICKETNO)
-            << sql::integerParam(execution.EXECUTEMODE)
-            << sql::integerParam(completed ? kExecuteResultCompleted : kExecuteResultAborted);
-    if (!m_db->execParams(
-            QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ?, OPERTIME = %1 WHERE ID = ?")
-                .arg(slot),
-            head, error) ||
-        !m_db->execParams(QStringLiteral("DELETE FROM WFHISTORYTICKET WHERE ID = ?"), key, error) ||
-        !m_db->execParams(insert, history, error) ||
-        !m_db->execParams(QStringLiteral("DELETE FROM WFEXECUTETICKET WHERE ID = ?"), key, error)) {
+    if (!writeFinishExecutionStatements(m_db, execution, finalState, ENDTIME, error)) {
+        return false;
+    }
+    return batch.commit(error);
+}
+
+bool TicketStore::reconcileAndFinishExecution(qint64 ticketId,
+                                              const QList<arp::WFTICKETITEM> &updatedItems,
+                                              qint64 lastItemIndex, TicketState finalState,
+                                              const QDateTime &ENDTIME, QString *error) {
+    arp::WFEXECUTETICKET execution;
+    bool found = false;
+    if (!loadExecution(ticketId, &execution, &found, error)) {
+        return false;
+    }
+    if (!found) {
+        if (error != nullptr) {
+            *error = tr("该票不在执行中");
+        }
+        return false;
+    }
+    sql::Batch batch(m_db);
+    if (!batch.begin(error)) {
+        return false;
+    }
+    const QString updateItemSql =
+        QStringLiteral("UPDATE WFTICKETITEM SET OPERRESULT = ?, OPERTIME = %1 "
+                       "WHERE TICKETID = ? AND ITEMINDEX = ?")
+            .arg(sql::dateSlot(*m_db));
+    for (int i = 0; i < updatedItems.size(); ++i) {
+        const arp::WFTICKETITEM &item = updatedItems.at(i);
+        QList<DbParam> itemParams;
+        itemParams << sql::integerParam(item.OPERRESULT) << sql::dateParam(item.OPERTIME)
+                   << sql::integerParam(ticketId) << sql::integerParam(item.ITEMINDEX);
+        if (!m_db->execParams(updateItemSql, itemParams, error)) {
+            return false;
+        }
+    }
+    if (lastItemIndex > 0) {
+        QList<DbParam> current;
+        current << sql::integerParam(lastItemIndex) << sql::integerParam(ticketId);
+        if (!m_db->execParams(
+                QStringLiteral("UPDATE WFEXECUTETICKET SET CURRENTEXEITEMNO = ? WHERE ID = ?"),
+                current, error)) {
+            return false;
+        }
+    }
+    if (!writeFinishExecutionStatements(m_db, execution, finalState, ENDTIME, error)) {
         return false;
     }
     return batch.commit(error);

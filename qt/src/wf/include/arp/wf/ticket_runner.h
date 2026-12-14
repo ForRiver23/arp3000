@@ -16,6 +16,7 @@
 #include <QTimer>
 #include <QtGlobal>
 
+#include <functional>
 #include <memory>
 
 namespace arp {
@@ -51,10 +52,14 @@ public:
                  QObject *parent = nullptr);
     ~TicketRunner() override;
 
+    // 票内自动挂牌项的可选画面定位回调：若目标设备在当前画面上有对应图元，返回其画面文件名与图元坐标以便同步写入 SIGNDATA。
+    typedef std::function<bool(qint64, QString *, qint64 *, qint64 *)> PictureSignResolver;
+
     // 实时断面、遥控出口与挂牌存取，执行前要设好。不归本类所有。
     void setLiveView(const StateView *view);
     void setControlSink(ControlSink *sink);
     void setSignStore(SignStore *store);
+    void setPictureSignResolver(const PictureSignResolver &resolver);
     void setControlResultTimeoutMs(int ms);
     void setPositionTimeoutMs(int ms);
     void setPositionPollMs(int ms);
@@ -131,6 +136,7 @@ private:
     const StateView *m_live;
     ControlSink *m_sink;
     SignStore *m_signStore;
+    PictureSignResolver m_pictureSignResolver;
     int m_controlTimeoutMs;
     int m_positionTimeoutMs;
     int m_positionPollMs;

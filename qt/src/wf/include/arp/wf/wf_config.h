@@ -24,6 +24,7 @@ struct WfTables {
     QList<arp::CFGWFSYSPARAM> sysParams;  // 只用 ID 最小的一行
     QList<arp::CFGWFRULE> rules;
     QList<arp::CFGWFRULEWARNINGTYPE> warningTypes;
+    QList<arp::CFGSITE> sites;
     QList<arp::CFGBAY> bays;
     QList<arp::CFGEQUIP> equips;
     QList<arp::RTDIGITAL> digitals;
@@ -73,6 +74,7 @@ public:
     bool reviewRequired() const;
 
     // 按主键查找，找不到返回空指针。
+    const arp::CFGSITE *findSite(qint64 SITEID) const;
     const arp::CFGBAY *findBay(qint64 BAYID) const;
     const arp::CFGEQUIP *findEquip(qint64 EQUIPID) const;
     const arp::RTDIGITAL *findDigital(qint64 YXSIGNALID) const;
@@ -118,8 +120,10 @@ private:
     arp::SYSINFOTABLE m_sysInfo;
     arp::CFGWFSYSPARAM m_sysParam;
     bool m_hasSysParam;
+    QHash<qint64, int> m_siteIndex;
     QHash<qint64, int> m_bayIndex;
     QHash<qint64, int> m_equipIndex;
+    QHash<qint64, qint64> m_stateYxEquipIndex;
     QHash<qint64, int> m_digitalIndex;
     QHash<qint64, int> m_controlIndex;
     QHash<qint64, int> m_signModelIndex;

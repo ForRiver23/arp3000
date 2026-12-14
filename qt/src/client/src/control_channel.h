@@ -122,11 +122,13 @@ public:
     void setPollMs(int ms);
 
     bool sendControl(const wf::ControlOrder &order, QString *error) override;
+    void cancelControl() override;
     /* 有一个遥控项正在等结果。 */
     bool busy() const;
 
 private:
     void poll();
+    void sendBestEffortCancel();
     void finish(bool succeeded, const QString &message);
     bool matches(const ControlOutcome &outcome) const;
 

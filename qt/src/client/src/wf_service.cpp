@@ -94,6 +94,23 @@ bool WfService::load(db::Database *db, QString *error) {
     return true;
 }
 
+bool WfService::reloadTables(QString *error) {
+    if (m_db == nullptr || !m_db->isOpen()) {
+        return false;
+    }
+    if (m_runner != nullptr && m_runner->busy()) {
+        return reloadSigns(error);
+    }
+    wf::WfTables tables;
+    QString localError;
+    QString *err = error != nullptr ? error : &localError;
+    if (!wf::WfConfigLoader().load(*m_db, &tables, err)) {
+        return false;
+    }
+    setTables(tables);
+    return true;
+}
+
 void WfService::setTables(const wf::WfTables &tables) {
     m_config.reset(tables);
     emit configChanged();
@@ -118,6 +135,7 @@ void WfService::rebuildRunner() {
         m_runner->setLiveView(&liveView());
         m_runner->setControlSink(m_sink);
         m_runner->setSignStore(m_signStore.get());
+        m_runner->setPictureSignResolver(m_pictureSignResolver);
         connect(m_runner, &wf::TicketRunner::signsChanged, this, [this]() {
             reloadSigns();
             emit configChanged();
@@ -151,6 +169,14 @@ bool WfService::reloadSigns(QString *error) {
 }
 
 void WfService::setDeviceChecker(wf::Checker *checker) { m_device = checker; }
+
+void WfService::setPictureSignResolver(
+    const std::function<bool(qint64, QString *, qint64 *, qint64 *)> &resolver) {
+    m_pictureSignResolver = resolver;
+    if (m_runner != nullptr) {
+        m_runner->setPictureSignResolver(resolver);
+    }
+}
 
 void WfService::setLiveView(const wf::StateView *view) {
     m_live = view;
@@ -195,6 +221,18 @@ ControlResultSource *WfService::results() const { return m_results; }
 const ui::Session *WfService::session() const { return m_session; }
 
 const ui::UserDirectory *WfService::directory() const { return m_directory; }
+
+void WfService::setReviewSubmitter(qint64 ticketId, const QString &userName) {
+    if (ticketId > 0 && !userName.trimmed().isEmpty()) {
+        m_reviewSubmitters.insert(ticketId, userName.trimmed());
+    }
+}
+
+QString WfService::reviewSubmitter(qint64 ticketId) const {
+    return m_reviewSubmitters.value(ticketId);
+}
+
+void WfService::clearReviewSubmitter(qint64 ticketId) { m_reviewSubmitters.remove(ticketId); }
 
 bool WfService::hasWf() const { return m_config.sysInfo().ISWFEXIST != 0; }
 

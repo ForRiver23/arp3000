@@ -62,7 +62,9 @@ typedef QPair<qint64, qint64> Operation;  // EQUIPID、OPERTYPE
 class FakeSink : public ControlSink {
 public:
     FakeSink(const WfConfig *config, SimulatedStateView *live)
-        : runner(nullptr), m_config(config), m_live(live) {}
+        : runner(nullptr), cancelCalls(0), m_config(config), m_live(live) {}
+
+    void cancelControl() override { ++cancelCalls; }
 
     bool sendControl(const ControlOrder &order, QString *error) override {
         orders.append(order);
@@ -93,6 +95,7 @@ public:
     }
 
     TicketRunner *runner;
+    int cancelCalls;
     QList<ControlOrder> orders;
     QSet<qint64> failing;  // 遥控结果为失败
     QSet<qint64> stuck;    // 遥控成功但位置不变
@@ -601,6 +604,7 @@ void checkFailures(test::Checks &checks, Bench &bench) {
                          QList<Operation>()
                              << Operation(102, kOperTypeClose) << Operation(103, kOperTypeClose),
                          checks);
+    const int cancelsBeforeTimeout = bench.sink.cancelCalls;
     bench.sink.silent.insert(2002);
     bench.runner.setControlResultTimeoutMs(300);
     checks.expect(bench.execute(id, kExecuteModeContinuous, &error), error);
@@ -608,6 +612,8 @@ void checkFailures(test::Checks &checks, Bench &bench) {
     bench.runner.setControlResultTimeoutMs(kControlResultTimeoutMs);
     expectAborted(checks, bench, id, 1, QList<qint64>() << kItemResultFailed << kItemResultNone,
                   QStringLiteral("等遥控结果超时"), QStringLiteral("等遥控结果超时"));
+    checks.expect(bench.sink.cancelCalls > cancelsBeforeTimeout,
+                  QStringLiteral("遥控超时中止时通知 ControlSink::cancelControl 撤销悬空选择"));
 
     setOpenState(&bench.live);
     Ticket prompt;
@@ -734,6 +740,147 @@ void checkResume(test::Checks &checks, const WfTables &tables, db::Database *db)
                   QStringLiteral("接着执行完成后归档，人员沿用开始执行时的"));
 }
 
+void checkAuditRegressions(test::Checks &checks, const WfTables &baseTables, db::Database *db) {
+    checks.section(QStringLiteral("审计回归：NS3000公式/缺测防误、无遥信手工设备五防、Approved预演保留、超长挂牌术语与交接班续执"));
+    QString error;
+
+    // 1. P0-4：缺省 LuaRuleEvaluator 直接支持 NS3000 原生表达式，且缺测点遇到 != 1 绝不误判通过
+    {
+        LuaRuleEvaluator evaluator;
+        arp::CFGWFRULE nsRule;
+        nsRule.RULEID = 901;
+        nsRule.WFEXP = QStringLiteral("YX[1004] == 0 && YX[1001] != 1");
+        SimulatedStateView view;
+        view.setDigital(1004, 0.0);
+        view.setDigital(1001, 0.0);
+        RuleOutcome okOut = evaluator.evaluate(nsRule.WFEXP, view);
+        checks.expect(okOut.verdict == RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("缺省求值器透明翻译并执行 NS3000 原生公式"));
+
+        // 移除 1001 模拟缺测/通信中断：Lua 中 MISSING ~= 1 原本为真，防误保护必须判 StateUnknown！
+        view.removeDigital(1001);
+        RuleOutcome missingOut = evaluator.evaluate(nsRule.WFEXP, view);
+        checks.expect(missingOut.verdict == RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("NS3000 公式含 != 1 且测点缺测时防误判为 StateUnknown"));
+    }
+
+    // 2. P0-3：已审核（Approved）操作票预演失败后保留 Approved 状态，不退回 Draft 丢失审核结果
+    {
+        WfTables revTables = baseTables;
+        revTables.sysParams[0].ISNEEDCHECKAFTERTICKET = 1;
+        revTables.sysParams[0].ISNEEDREHEARSEBEFOREEXE = 1;
+        Bench bench(revTables, db);
+        setMaintenanceState(&bench.live);  // 1004 接地合着，合 102 刀闸会违反五防规则 1
+        const qint64 id = bench.open(QStringLiteral("已审核预演失败保留审核态"),
+                                     QList<Operation>() << Operation(102, kOperTypeClose), &checks);
+        checks.expect(bench.store.submitForReview(id, &error) && bench.store.approve(id, &error),
+                      QStringLiteral("提交并批准操作票：") + error);
+        checks.expect(!bench.rehearse(id, &checks),
+                      QStringLiteral("接地刀闸合位时预演合母线刀闸被拦截"));
+        checks.expect(bench.load(id).state() == TicketState::Approved,
+                      QStringLiteral("已批准操作票预演不通过时保留 Approved，不打回未审核"));
+    }
+
+    // 3. P1-2 & P1-5：无 STATEYXID 手工设备（如临时接地线/机械锁）受挂牌硬闭锁与 WFEQUIPSN 规则保护，
+    //    且超长设备名挂摘牌术语保留完整禁令后缀与闭合引号（<= 50 UTF-8 字节）
+    {
+        WfTables manualTables = baseTables;
+        arp::CFGEQUIP noYxEquip;
+        noYxEquip.EQUIPID = 199;
+        noYxEquip.BAYID = 1;
+        noYxEquip.EQUIPTYPE = 3;
+        noYxEquip.STATEYXID = 0;  // 无位置遥信的手工设备
+        noYxEquip.EQUIPNAME =
+            QStringLiteral("220kV超长名称测试变电站甲乙丙丁间隔1号主变中性点临时接地刀闸");
+        manualTables.equips.append(noYxEquip);
+
+        arp::CFGSIGNMODEL signModel;
+        signModel.SIGNID = 81;
+        signModel.SIGNNAME = QStringLiteral("禁止合闸，有人工作！");
+        signModel.BANTYPE = kSignBanClose;
+        signModel.BANOBJECT = kSignBanObjectEquip;
+        manualTables.signModels.append(signModel);
+
+        arp::HISSIGNDATA activeSign;
+        activeSign.ID = 801;
+        activeSign.MODELID = 81;
+        activeSign.EQUIPID = 199;
+        activeSign.SIGNONLINE = 1;
+        manualTables.activeSigns.append(activeSign);
+
+        Bench bench(manualTables, db);
+        setOpenState(&bench.live);
+
+        QList<arp::WFTICKETITEM> signItems;
+        checks.expect(bench.builder.appendPlaceSign(199, 81, &signItems, &error) &&
+                          bench.builder.appendRemoveSign(199, 81, &signItems, &error) &&
+                          signItems.size() == 2,
+                      QStringLiteral("超长设备名生成挂摘牌项：") + error);
+        for (int i = 0; i < signItems.size(); ++i) {
+            const QString &term = signItems.at(i).OPERTERM;
+            checks.expect(term.toUtf8().size() <= kOperTermBytes &&
+                              term.contains(QStringLiteral("禁止合闸")) &&
+                              term.endsWith(QStringLiteral("」")),
+                          QStringLiteral("超长设备名挂摘牌项在 50 字节内完整保留禁令与闭合引号：") +
+                              term);
+        }
+
+        const qint64 id =
+            bench.open(QStringLiteral("无遥信手工设备挂牌拦截"),
+                       QList<Operation>() << Operation(199, kOperTypeClose), &checks);
+        const Ticket saved = bench.load(id);
+        checks.expect(saved.items.size() == 1 && saved.items.first().YXID == -199 &&
+                          bench.config.equipOfDigital(saved.items.first().YXID) == 199,
+                      QStringLiteral("无遥信手工设备票项编码负设备号并可反查 EQUIPID=199"));
+        checks.expect(!bench.rehearse(id, &checks) &&
+                          bench.events.rehearsalMessage.contains(QStringLiteral("挂牌硬闭锁")),
+                      QStringLiteral("无遥信手工设备预演同样经 Gate 挂牌硬闭锁拦截：") +
+                          bench.events.rehearsalMessage);
+    }
+
+    // 4. P1-1：交接班续执时更新接班操作人/监护人到 WFEXECUTETICKET 并写入归档历史票
+    {
+        qint64 handoverId = 0;
+        {
+            Bench shiftA(baseTables, db);
+            setOpenState(&shiftA.live);
+            Ticket t;
+            t.head.TICKETTYPE = kTicketTypeOperation;
+            t.head.NAME = QStringLiteral("跨班次续执交接核对");
+            shiftA.builder.appendItem(kExecuteTypePrompt, QStringLiteral("交接前步骤"), 0, 0,
+                                      &t.items);
+            shiftA.builder.appendOperation(102, kOperTypeClose, &t.items, &error);
+            handoverId = shiftA.save(&t, &checks);
+            shiftA.rehearse(handoverId, &checks);
+            shiftA.events.autoConfirm = false;
+            shiftA.events.clear();
+            checks.expect(shiftA.runner.execute(handoverId, who(kExecuteModeContinuous), &error),
+                          error);
+            checks.expect(
+                test::waitUntil([&shiftA]() { return !shiftA.events.awaiting.isEmpty(); }, kWaitMs),
+                QStringLiteral("甲班停在第 1 项待确认"));
+        }
+        Bench shiftB(baseTables, db);
+        setOpenState(&shiftB.live);
+        arp::WFEXECUTETICKET shiftBWho = who(kExecuteModeContinuous);
+        shiftBWho.OPERATOR = QStringLiteral("接班操作人戊");
+        shiftBWho.SUPERVISOR = QStringLiteral("接班监护人己");
+        shiftBWho.WATCH = QStringLiteral("接班值长庚");
+        shiftB.events.clear();
+        checks.expect(shiftB.runner.execute(handoverId, shiftBWho, &error) &&
+                          test::waitUntil([&shiftB]() { return shiftB.events.executionDone; },
+                                          kWaitMs) &&
+                          shiftB.events.completed,
+                      QStringLiteral("乙班接班续执完成：") + error);
+        arp::WFHISTORYTICKET history;
+        checks.expect(shiftB.archived(handoverId, kExecuteResultCompleted, &history) &&
+                          history.OPERATOR == QStringLiteral("接班操作人戊") &&
+                          history.SUPERVISOR == QStringLiteral("接班监护人己") &&
+                          history.WATCH == QStringLiteral("接班值长庚"),
+                      QStringLiteral("跨班次续执归档记录最新接班人员"));
+    }
+}
+
 int run(const QStringList &args) {
     test::Checks checks(kProgram);
     QTemporaryDir dir;
@@ -754,6 +901,7 @@ int run(const QStringList &args) {
     checkModes(checks, tables, &db);
     checkLockReleased(checks, tables, &db);
     checkResume(checks, tables, &db);
+    checkAuditRegressions(checks, tables, &db);
     return checks.finish();
 }
 

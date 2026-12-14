@@ -240,18 +240,29 @@ const int kChartHistoryRefreshMs = 60 * 1000;
 
 // 人机装配置用到的表：运行目录（点表、单位、挂牌、图元策略、厂站间隔设备）、历史登记和画面。
 // 在线改了这些表才重装（arp/operate/config_watch.h）。
-QStringList configTables()
+QStringList configTables(bool withWf)
 {
-    return QStringList() << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
-                         << QStringLiteral("RTPOWER") << QStringLiteral("RTCONTROL")
-                         << QStringLiteral("ARPSET") << QStringLiteral("STDVALUNIT")
-                         << QStringLiteral("CFGDIAODU") << QStringLiteral("CFGDIAODUSIG")
-                         << QStringLiteral("CFGHOST")
-                         << QStringLiteral("SIGNDATA") << QStringLiteral("CFGSIGNMODEL")
-                         << QStringLiteral("HISSIGNDATA") << QStringLiteral("SYMBOLGRPPOLICYINFO")
-                         << QStringLiteral("CFGSITE") << QStringLiteral("CFGBAY")
-                         << QStringLiteral("CFGEQUIP") << QStringLiteral("HTDAYSTORE")
-                         << QStringLiteral("PICFILEINFO") << QStringLiteral("SCENEFILEINFO");
+    QStringList tables;
+    tables << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
+           << QStringLiteral("RTPOWER") << QStringLiteral("RTCONTROL")
+           << QStringLiteral("ARPSET") << QStringLiteral("STDVALUNIT")
+           << QStringLiteral("CFGDIAODU") << QStringLiteral("CFGDIAODUSIG")
+           << QStringLiteral("CFGHOST") << QStringLiteral("SIGNDATA")
+           << QStringLiteral("CFGSIGNMODEL") << QStringLiteral("HISSIGNDATA")
+           << QStringLiteral("SYMBOLGRPPOLICYINFO") << QStringLiteral("CFGSITE")
+           << QStringLiteral("CFGBAY") << QStringLiteral("CFGEQUIP")
+           << QStringLiteral("HTDAYSTORE") << QStringLiteral("PICFILEINFO")
+           << QStringLiteral("SCENEFILEINFO");
+    if (withWf) {
+        tables << QStringLiteral("SYSINFOTABLE") << QStringLiteral("CFGWFSYSPARAM")
+               << QStringLiteral("CFGWFRULE") << QStringLiteral("CFGWFRULEWARNINGTYPE")
+               << QStringLiteral("CFGWFDEFAULTOPERTERM") << QStringLiteral("CFGWFEQUIPOPERTERM")
+               << QStringLiteral("CFGWFLINKDEFINE") << QStringLiteral("CFGWFTICKETTEMPLATEPARA")
+               << QStringLiteral("CFGWFKEYCOMMPARAM") << QStringLiteral("CFGWFEQUIPLOCK")
+               << QStringLiteral("STDWFLOCKTYPE") << QStringLiteral("WFHOSTCFG")
+               << QStringLiteral("WFSIGMAP");
+    }
+    return tables;
 }
 
 /* 遥控关联的位置遥信：RTDIGITAL.LINKCTRLID 指向这个遥控的那个遥信（运行目录装入）；没有时为 0。 */
@@ -1074,7 +1085,8 @@ bool TaskBar::attachPictures(arp::db::Database *db, qint64 startPicId,
     nav.db = db;
     nav.historyRegistrationsLoaded = false;
     if (!m_configWatch) {
-        m_configWatch.reset(new arp::operate::ConfigWatch(configTables()));
+        m_configWatch.reset(
+            new arp::operate::ConfigWatch(configTables(m_wf != nullptr && m_wf->store() != nullptr)));
     }
     markConfigLoaded();
     QList<arp::canvas::PictureEntry> entries;
@@ -1186,6 +1198,7 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
     bool hasCatalogPatch = false;
     bool historyRegChanged = false;
     bool wfSignsChanged = false;
+    bool wfTablesChanged = false;
     bool digitalChanged = false;
     bool placeChanged = false;
     bool bindingsChanged = false;
@@ -1199,6 +1212,7 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
             digitalChanged = true;
             bindingsChanged = true;
             realtimeChanged = true;
+            wfTablesChanged = true;
         } else if (rec.tableName == QLatin1String("RTANALOG")) {
             patch.analogIds.append(rec.recordId);
             hasCatalogPatch = true;
@@ -1208,6 +1222,7 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
             patch.controlIds.append(rec.recordId);
             hasCatalogPatch = true;
             realtimeChanged = true;
+            wfTablesChanged = true;
         } else if (rec.tableName == QLatin1String("RTPOWER")) {
             patch.powerIds.append(rec.recordId);
             hasCatalogPatch = true;
@@ -1220,15 +1235,18 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
             hasCatalogPatch = true;
             placeChanged = true;
             realtimeChanged = true;
+            wfTablesChanged = true;
         } else if (rec.tableName == QLatin1String("CFGBAY")) {
             patch.bayIds.append(rec.recordId);
             hasCatalogPatch = true;
             placeChanged = true;
             realtimeChanged = true;
+            wfTablesChanged = true;
         } else if (rec.tableName == QLatin1String("CFGEQUIP")) {
             patch.equipIds.append(rec.recordId);
             hasCatalogPatch = true;
             realtimeChanged = true;
+            wfTablesChanged = true;
         } else if (rec.tableName == QLatin1String("SIGNDATA")) {
             patch.reloadTagMarks = true;
             hasCatalogPatch = true;
@@ -1240,6 +1258,20 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
         } else if (rec.tableName == QLatin1String("CFGSIGNMODEL")
                    || rec.tableName == QLatin1String("HISSIGNDATA")) {
             wfSignsChanged = true;
+        } else if (rec.tableName == QLatin1String("SYSINFOTABLE")
+                   || rec.tableName == QLatin1String("CFGWFSYSPARAM")
+                   || rec.tableName == QLatin1String("CFGWFRULE")
+                   || rec.tableName == QLatin1String("CFGWFRULEWARNINGTYPE")
+                   || rec.tableName == QLatin1String("CFGWFDEFAULTOPERTERM")
+                   || rec.tableName == QLatin1String("CFGWFEQUIPOPERTERM")
+                   || rec.tableName == QLatin1String("CFGWFLINKDEFINE")
+                   || rec.tableName == QLatin1String("CFGWFTICKETTEMPLATEPARA")
+                   || rec.tableName == QLatin1String("CFGWFKEYCOMMPARAM")
+                   || rec.tableName == QLatin1String("CFGWFEQUIPLOCK")
+                   || rec.tableName == QLatin1String("STDWFLOCKTYPE")
+                   || rec.tableName == QLatin1String("WFHOSTCFG")
+                   || rec.tableName == QLatin1String("WFSIGMAP")) {
+            wfTablesChanged = true;
         } else if (rec.tableName == QLatin1String("HTDAYSTORE")) {
             historyRegChanged = true;
         } else {
@@ -1300,8 +1332,12 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
             }
         }
     }
-    if (wfSignsChanged && m_wf != nullptr) {
-        m_wf->reloadSigns();
+    if (m_wf != nullptr) {
+        if (wfTablesChanged) {
+            m_wf->reloadTables();
+        } else if (wfSignsChanged) {
+            m_wf->reloadSigns();
+        }
     }
     m_configReloads += 1;
     m_messageLabel->setText(tr("配置已修改，画面和点表已按最新配置更新"));
@@ -1492,7 +1528,7 @@ void TaskBar::applyReloadedConfiguration(const QList<arp::canvas::PictureEntry> 
         }
     }
     if (m_wf != nullptr) {
-        m_wf->reloadSigns();
+        m_wf->reloadTables();
     }
     m_configReloads += 1;
     m_messageLabel->setText(tr("配置已修改，画面和点表已按最新配置更新"));
@@ -1906,10 +1942,42 @@ void TaskBar::attachWf(arp::db::Database *db)
     if (!m_wf->load(db, &error)) {
         m_messageLabel->setText(tr("五防配置没有装上：%1").arg(error));
     }
+    m_wf->setPictureSignResolver(
+        [this](qint64 equipId, QString *picName, qint64 *pointX, qint64 *pointY) -> bool {
+            if (equipId <= 0 || m_sld == nullptr) {
+                return false;
+            }
+            const QString file = currentPictureFileName();
+            if (file.isEmpty()) {
+                return false;
+            }
+            const QList<arp::canvas::Element> &elements =
+                m_sld->document().sceneData().elements();
+            for (int i = 0; i < elements.size(); ++i) {
+                if (equipOfElement(elements.at(i).id) == equipId) {
+                    const QPointF pos = m_sld->elementPos(elements.at(i).id);
+                    if (picName != nullptr) {
+                        *picName = file;
+                    }
+                    if (pointX != nullptr) {
+                        *pointX = qRound64(pos.x());
+                    }
+                    if (pointY != nullptr) {
+                        *pointY = qRound64(pos.y());
+                    }
+                    return true;
+                }
+            }
+            return false;
+        });
     if (m_controlWriter == nullptr) {
         m_controlWriter.reset(new RtdbControlWriter(&m_wf->config()));
     }
     m_wf->setWriter(m_controlWriter.get());
+    if (m_configWatch && m_wf->store() != nullptr) {
+        m_configWatch.reset(new arp::operate::ConfigWatch(configTables(true)));
+        markConfigLoaded();
+    }
 }
 
 WfService *TaskBar::wfService() const
@@ -2117,12 +2185,18 @@ TicketWindow *TaskBar::openTickets()
                     });
             connect(window, &TicketWindow::rehearsalPositionSimulated, m_sld,
                     &SldView::setSimulatedPosition);
+            connect(window, &TicketWindow::rehearsalSignsSimulated, m_sld,
+                    [this](const QList<arp::HISSIGNDATA> &signs) {
+                        m_sld->setSimulatedEquipSigns(signInfoByEquip(m_wf->config(), signs));
+                    });
             connect(window, &TicketWindow::rehearsalSimulationHolding, m_sld,
                     [this](qint64, int holdMs, const QString &result) {
                         m_sld->setSimulationHold(holdMs, result);
                     });
             connect(window, &TicketWindow::rehearsalFailedAt, m_sld,
                     [this](qint64 YXID) { m_sld->locatePoint(true, YXID); });
+            connect(window, &TicketWindow::rehearsalFailedAtEquip, m_sld,
+                    [this](qint64 EQUIPID) { m_sld->locateEquip(EQUIPID); });
             connect(window, &TicketWindow::rehearsalSimulationFinished, m_sld,
                     [this](qint64) { m_sld->endSimulation(); });
             connect(window, &TicketWindow::diagramViewRequested, this,
