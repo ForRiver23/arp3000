@@ -236,6 +236,11 @@ private:
             fillBayMenu(&menu, item, &edits);
         } else if (page.startsWith(QLatin1String("db.unit:"))) {
             const QString unit = idOf(page);
+            edits << menu.addAction(StudioUi::tr("五遥信号导入…"),
+                                    [this, unit]() { importUnitSignals(m_context, unit, this); });
+            edits << menu.addAction(StudioUi::tr("添加一次设备…"),
+                                    [this, unit]() { addUnitEquip(m_context, unit, this); });
+            menu.addSeparator();
             edits << menu.addAction(StudioUi::tr("删除装置和它的点表"), [this, unit]() {
                 removeSiteUnit(m_context, unit, this);
             });
@@ -361,17 +366,11 @@ private:
         }
     }
 
-    /* 间隔节点的右键，照 NS3000（用户 2026-11-25 截图）：添加一次设备、五遥信号导入、间隔信号单元选择、
-     * 删除间隔、剪切、复制、粘贴、查找替换。 */
+    /* 间隔节点的右键：间隔只管理间隔本身（删除间隔、剪切、复制、粘贴、查找替换）；
+     * 五遥信号导入与添加一次设备归入二次设备配置。 */
     void fillBayMenu(QMenu *menu, QTreeWidgetItem *item, QList<QAction *> *edits) {
         const QString bay = idOf(nodeKeyOf(item));
         const QString site = parentSite(item);
-        *edits << menu->addAction(StudioUi::tr("添加一次设备"),
-                                  [this, bay]() { addBayEquip(m_context, bay, this); });
-        *edits << menu->addAction(StudioUi::tr("五遥信号导入..."),
-                                  [this, bay]() { importBaySignals(m_context, bay, this); });
-        *edits << menu->addAction(StudioUi::tr("间隔信号单元选择..."),
-                                  [this, bay]() { chooseBayUnits(m_context, bay, this); });
         *edits << menu->addAction(StudioUi::tr("删除间隔"),
                                   [this, bay]() { removeBay(m_context, bay, this); });
         *edits << menu->addAction(StudioUi::tr("剪切"), [this, bay]() {

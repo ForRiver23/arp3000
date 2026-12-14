@@ -125,6 +125,13 @@ add_executable(arp_studio
   src/sample_alignment_check.cpp
   src/sample_alignment_check.h
   src/studio_check.cpp
+  src/studio_check_canvas_dialogs.cpp
+  src/studio_check_canvas_interact.cpp
+  src/studio_check_comm.cpp
+  src/studio_check_database.cpp
+  src/studio_check_engineering.cpp
+  src/studio_check_harness.h
+  src/studio_check_templates.cpp
   src/studio_modules.cpp
   src/studio_snap.cpp
 )

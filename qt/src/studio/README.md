@@ -54,8 +54,8 @@
 | `db.model:<UNITMODELID>` | 二次设备模板：模板参数、按种类分页签的只读模板点表（见下）、导出模板、从文件替换点表 |
 | `db.sys:<which>` | 系统参数表单：`system` `server` `client` `relay` `wf` `wfcomm`、`wfrun`（五防运行参数） |
 | `db.network` | 网络配置总览（`RTNODEINFO` 12 列，名称、别名、厂站、类型、IP 在表里改；右键「修改…」弹节点配置框） |
-| `db.bays:<SITEID>` `db.units:<SITEID>` | 厂站下「间隔配置」「二次设备配置」两个节点的总览：本站全部间隔（只列间隔自己的参数，在表里改；右键添加一次设备、五遥信号导入、间隔信号单元选择，`src/bay_actions.h`）、本站全部装置（25 列，几列通讯参数可以 Ctrl/Shift 多选后就地成批改，`unitListEditableColumns`）；改动保存时一个事务写库。网络配置、厂站、间隔都不各建页（`src/overview_page.h`） |
-| `db.sites` `db.unit:<UNITID>` | 厂站配置总览（名称、类型、供电局名称在表里改）；装置页（`src/unit_page.cpp`，装置参数、五张点表、一次设备（弹窗编辑，开关连带位置遥信与遥控）；信号导入、间隔变比、历史存储、批量关联一次设备；厂站、模板只读，换间隔时点和一次设备一起移）。见 docs/ui/studio-frame.md 4.1 |
+| `db.bays:<SITEID>` `db.units:<SITEID>` | 厂站下「间隔配置」「二次设备配置」两个节点的总览：本站全部间隔（只列间隔自己的参数，在表里改；不再混入信号导入与一次设备）、本站全部装置（13 列核心参数，7 列通讯参数可以 Ctrl/Shift 多选后就地成批改，`unitListEditableColumns`，工具条与右键提供「五遥信号导入…」「添加一次设备…」，`src/bay_actions.h`）；改动保存时一个事务写库。网络配置、厂站、间隔都不各建页（`src/overview_page.h`） |
+| `db.sites` `db.unit:<UNITID>` | 厂站配置总览（名称、类型、供电局名称在表里改）；装置页（`src/unit_page.cpp`，精简为 21 项核心装置参数、五张点表、一次设备（弹窗编辑，开关连带位置遥信与遥控）；信号导入、间隔变比、历史存储、批量关联一次设备；厂站、模板只读，换间隔时点和一次设备一起移）。见 docs/ui/studio-frame.md 4.1 |
 | `seq.tickets` `seq.ticket:<id>` `seq.groups` `seq.group:<id>` | 操作票、票项、设备状态组、状态 |
 | `maint.users` `maint.connection` | 用户与权限、连接配置（库类型、主机、端口、库名、账号，测试、切换、读入和另存连接配置文件，口令只从 `ARP_DB_PASSWORD` 读）；`maint.dbmaint` 由 dbmaint 注册，导航里它下面的六项带定位键打开同一页 |
 | `picture:<PICID>` | 画面编辑（`arp_canvas_studio`） |

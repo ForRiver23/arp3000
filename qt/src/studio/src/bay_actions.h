@@ -18,13 +18,24 @@ class StudioContext;
 class StudioStore;
 
 /*
- * 间隔配置总览里选中间隔的右键三项（对齐 NS3000
- * 间隔右键菜单：添加一次设备、五遥信号导入、间隔信号单元选择，用户 2026-11-25
- * 截图）。和新建装置一样直接写库、一个事务；库变了，总览和装置页跟着刷新。点表、
- * 一次设备之后在装置页里看、改。
+ * 二次设备与间隔的快捷写库操作：
+ *   - 二次设备（二次设备配置总览工具条/右键、导航树装置节点右键）：直接针对单台装置执行
+ *     「五遥信号导入…」（importUnitSignals）与「添加一次设备…」（addUnitEquip），无需在间隔里反查装置。
+ *   - 间隔配置：只管理间隔本身（复制、剪切移动、名称查找替换）。
+ *   - 底层写库辅助（insertBayEquip / createBayImportDialog / insertBaySignals / setBayUnits）保留给数据层与自检。
  */
 
-/* 添加一次设备：弹一次设备框，设备挂在 bayId
+/* 二次设备添加一次设备：弹一次设备框，关联装置预选 unitId，挂在该装置当前所属间隔下。
+ * 若该装置的装置页已打开且有未保存修改，则切到该装置页并写入其未保存缓冲，避免覆盖。 */
+ARP_STUDIO_CORE_EXPORT bool addUnitEquip(StudioContext *context, const QString &unitId, QWidget *parent);
+/* 二次设备五遥信号导入：按 unitId 的二次设备模板弹信号导入框，确定后写库（或写入已打开且有修改的装置页）。 */
+ARP_STUDIO_CORE_EXPORT bool importUnitSignals(StudioContext *context, const QString &unitId, QWidget *parent);
+/* 按单台装置创建信号导入框（自动读取装置当前所属间隔查重名，关联同装置/同间隔一次设备）。调用方负责删。 */
+ARP_STUDIO_CORE_EXPORT SignalImportDialog *createUnitImportDialog(StudioContext *context,
+                                                                  const QString &unitId,
+                                                                  QWidget *parent);
+
+/* 添加一次设备（按间隔）：弹一次设备框，设备挂在 bayId
  * 下；关联装置从本间隔的装置里选，位置遥信、关联遥控从本间隔装置的点里选。 */
 ARP_STUDIO_CORE_EXPORT bool addBayEquip(StudioContext *context, const QString &bayId, QWidget *parent);
 /* 一次设备写进库：CFGEQUIP 一行（BAYID 是 bayId），连同位置遥信的 EQUIPID、LINKCTRLID 与遥控的

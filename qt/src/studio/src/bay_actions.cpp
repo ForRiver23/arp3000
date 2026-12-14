@@ -9,6 +9,7 @@
 #include "database_pages.h"
 #include "field_rules.h"
 #include "studio_ui.h"
+#include "unit_page.h"
 
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -58,6 +59,32 @@ QString blankOf(const QString &table, const QString &column) {
     const TableDef *def = findTable(table);
     const int c = def == nullptr ? -1 : def->indexOf(column);
     return c < 0 ? QString() : blankValue(def->columns.at(c));
+}
+
+bool noBay(const QString &bayId) {
+    const QString trimmed = bayId.trimmed();
+    return trimmed.isEmpty() || trimmed == QLatin1String("0");
+}
+
+QString normalizedBayOfUnit(const StudioStore *store, const QString &unitId) {
+    const QString raw = cellOf(store, QStringLiteral("RTUNITINFO"), unitId, "BAYID").trimmed();
+    return noBay(raw) ? QString() : raw;
+}
+
+/* 装置（及同间隔装置）名下的一类点选项。 */
+QVector<ParamChoice> pointsForUnitOrBay(const StudioStore *store, const QString &table,
+                                        const QString &unitId, const QString &bayId) {
+    QVector<ParamChoice> points;
+    for (int r = 0; r < store->rowCount(table); ++r) {
+        const bool sameUnit = sameKey(store->cell(table, r, QStringLiteral("UNITID")), unitId);
+        const bool sameBay =
+            !noBay(bayId) && sameKey(store->cell(table, r, QStringLiteral("BAYID")), bayId);
+        if (sameUnit || sameBay) {
+            points.append(ParamChoice{store->primaryKeyOf(table, r),
+                                      store->cell(table, r, QLatin1String(nameColumnOf(table)))});
+        }
+    }
+    return points;
 }
 
 /* 按主键改一行的几列；没有这一行时什么也不做。 */
@@ -146,7 +173,8 @@ bool insertBayEquip(StudioStore *store, const QString &bayId, const EquipEdit &e
     const QString id = store->suggestId(table);
     QHash<QString, QString> values = edit.values;
     values.insert(def->primaryKey, id);
-    values.insert(QStringLiteral("BAYID"), bayId);
+    values.insert(QStringLiteral("BAYID"),
+                  noBay(bayId) ? blankOf(table, QStringLiteral("BAYID")) : bayId);
     values.insert(QStringLiteral("STATEYXID"),
                   edit.stateYx.isEmpty() ? QStringLiteral("-1") : edit.stateYx);
     for (QHash<QString, QString>::const_iterator it = values.constBegin(); it != values.constEnd();
@@ -237,12 +265,137 @@ SignalImportDialog *createBayImportDialog(StudioContext *context, const QString 
     QVector<ParamChoice> equips;
     const QString equipTable = QStringLiteral("CFGEQUIP");
     for (int r = 0; r < store->rowCount(equipTable); ++r) {
-        if (sameKey(store->cell(equipTable, r, QStringLiteral("BAYID")), bayId)) {
+        const bool sameUnit =
+            sameKey(store->cell(equipTable, r, QStringLiteral("LINKUNITID")), unitId);
+        const bool sameBay =
+            !noBay(bayId) && sameKey(store->cell(equipTable, r, QStringLiteral("BAYID")), bayId);
+        if (sameUnit || sameBay) {
             equips.append(ParamChoice{store->primaryKeyOf(equipTable, r),
                                       store->cell(equipTable, r, QStringLiteral("EQUIPNAME"))});
         }
     }
     return new SignalImportDialog(context, unit, imported, names, equips, parent);
+}
+
+SignalImportDialog *createUnitImportDialog(StudioContext *context, const QString &unitId,
+                                           QWidget *parent) {
+    const QString bayId = normalizedBayOfUnit(context->store(), unitId);
+    return createBayImportDialog(context, bayId, unitId, parent);
+}
+
+bool addUnitEquip(StudioContext *context, const QString &unitId, QWidget *parent) {
+    if (context == nullptr || context->store() == nullptr || unitId.trimmed().isEmpty()) {
+        return false;
+    }
+    StudioStore *store = context->store();
+    if (store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), unitId) < 0) {
+        return false;
+    }
+    UnitPage *openUnit = dynamic_cast<UnitPage *>(
+        context->findOpenPage(QStringLiteral("db.unit:") + unitId));
+    if (openUnit != nullptr && openUnit->isModified()) {
+        context->requestOpen(openUnit->pageKey());
+        const QString bay = normalizedBayOfUnit(store, unitId);
+        QVector<ParamChoice> units;
+        units.append(ParamChoice{
+            unitId, recordCaption(store, QStringLiteral("RTUNITINFO"), unitId,
+                                  QStringLiteral("UNITNAME"))});
+        const QVector<ParamChoice> bayUnits = unitsInBay(store, bay);
+        for (int i = 0; i < bayUnits.size(); ++i) {
+            if (!sameKey(bayUnits.at(i).value, unitId)) {
+                units.append(bayUnits.at(i));
+            }
+        }
+        EquipEdit initial;
+        initial.values.insert(QStringLiteral("LINKUNITID"), unitId);
+        EquipDialog dialog(store, units,
+                           pointsForUnitOrBay(store, QStringLiteral("RTDIGITAL"), unitId, bay),
+                           pointsForUnitOrBay(store, QStringLiteral("RTCONTROL"), unitId, bay),
+                           initial, false, openUnit);
+        if (dialog.exec() != QDialog::Accepted) {
+            return false;
+        }
+        const QString id = openUnit->applyEquipEdit(QString(), dialog.result());
+        openUnit->focusObject(QStringLiteral("CFGEQUIP:") + id);
+        context->report(MessageLevel::Info, moduleName(),
+                        StudioUi::tr("已在打开的装置页添加一次设备「%1」，保存后写库")
+                            .arg(dialog.result().values.value(QStringLiteral("EQUIPNAME"))),
+                        openUnit->pageKey(), QStringLiteral("CFGEQUIP:") + id);
+        return true;
+    }
+    const QString bayId = normalizedBayOfUnit(store, unitId);
+    QVector<ParamChoice> units;
+    units.append(ParamChoice{
+        unitId, recordCaption(store, QStringLiteral("RTUNITINFO"), unitId,
+                              QStringLiteral("UNITNAME"))});
+    if (!noBay(bayId)) {
+        const QVector<ParamChoice> bayUnits = unitsInBay(store, bayId);
+        for (int i = 0; i < bayUnits.size(); ++i) {
+            if (!sameKey(bayUnits.at(i).value, unitId)) {
+                units.append(bayUnits.at(i));
+            }
+        }
+    }
+    EquipEdit initial;
+    initial.values.insert(QStringLiteral("LINKUNITID"), unitId);
+    EquipDialog dialog(store, units,
+                       pointsForUnitOrBay(store, QStringLiteral("RTDIGITAL"), unitId, bayId),
+                       pointsForUnitOrBay(store, QStringLiteral("RTCONTROL"), unitId, bayId),
+                       initial, false, parent);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    QString id;
+    QString error;
+    if (!insertBayEquip(store, bayId, dialog.result(), &id, &error)) {
+        context->report(MessageLevel::Error, moduleName(), error);
+        arp::ui::Notice::warning(parent, StudioUi::tr("添加一次设备"), error);
+        return false;
+    }
+    context->report(MessageLevel::Info, moduleName(),
+                    StudioUi::tr("已添加一次设备「%1」")
+                        .arg(dialog.result().values.value(QStringLiteral("EQUIPNAME"))),
+                    QStringLiteral("db.unit:") + unitId, QStringLiteral("CFGEQUIP:") + id);
+    return true;
+}
+
+bool importUnitSignals(StudioContext *context, const QString &unitId, QWidget *parent) {
+    if (context == nullptr || context->store() == nullptr || unitId.trimmed().isEmpty()) {
+        return false;
+    }
+    StudioStore *store = context->store();
+    if (store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), unitId) < 0) {
+        return false;
+    }
+    UnitPage *openUnit = dynamic_cast<UnitPage *>(
+        context->findOpenPage(QStringLiteral("db.unit:") + unitId));
+    if (openUnit != nullptr && openUnit->isModified()) {
+        context->requestOpen(openUnit->pageKey());
+        std::unique_ptr<SignalImportDialog> dialog(openUnit->createImportDialog(openUnit));
+        if (dialog->exec() != QDialog::Accepted) {
+            return false;
+        }
+        const int added = openUnit->importPoints(dialog->points());
+        context->report(MessageLevel::Info, moduleName(),
+                        StudioUi::tr("信号导入 %1 个点，保存后写库").arg(added),
+                        openUnit->pageKey());
+        return true;
+    }
+    const QString bayId = normalizedBayOfUnit(store, unitId);
+    std::unique_ptr<SignalImportDialog> dialog(createUnitImportDialog(context, unitId, parent));
+    if (dialog->exec() != QDialog::Accepted) {
+        return false;
+    }
+    QString error;
+    const int added = insertBaySignals(store, bayId, unitId, dialog->points(), &error);
+    if (added < 0) {
+        context->report(MessageLevel::Error, moduleName(), error);
+        arp::ui::Notice::warning(parent, StudioUi::tr("五遥信号导入"), error);
+        return false;
+    }
+    context->report(MessageLevel::Info, moduleName(), StudioUi::tr("信号导入 %1 个点").arg(added),
+                    QStringLiteral("db.unit:") + unitId);
+    return true;
 }
 
 int insertBaySignals(StudioStore *store, const QString &bayId, const QString &unitId,
@@ -258,7 +411,8 @@ int insertBaySignals(StudioStore *store, const QString &bayId, const QString &un
         taken[table].append(id);
         row[def->indexOf(def->primaryKey)] = id;
         row[def->indexOf(QStringLiteral("UNITID"))] = unitId;
-        row[def->indexOf(QStringLiteral("BAYID"))] = bayId;
+        row[def->indexOf(QStringLiteral("BAYID"))] =
+            noBay(bayId) ? blankOf(table, QStringLiteral("BAYID")) : bayId;
         ok = store->insertRow(table, row, error);
     }
     if (ok) {

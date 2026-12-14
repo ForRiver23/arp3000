@@ -1477,11 +1477,9 @@ public:
             return QVariant();
         }
         static const char *kTitles[] = {
-            "单元名称",    "单元ID",      "单元逻辑名称", "单元逻辑ID",   "IEDName",
-            "逻辑节点",    "单元模板",    "所属间隔",     "主从状态遥信", "AB网互为备用",
-            "A网IP",       "A网端口",     "B网IP",        "B网端口",      "C网IP",
-            "C网端口",     "通讯规约",    "通讯地址",     "A网通道状态",  "B网通道状态",
-            "C网通道状态", "A网使用遥信", "B网使用遥信",  "C网使用遥信",  "录波文件调取方式"};
+            "单元名称", "单元ID",   "所属间隔", "单元模板",     "IEDName",
+            "逻辑节点", "通讯规约", "通讯地址", "AB网互为备用", "A网IP",
+            "A网端口",  "B网IP",    "B网端口"};
         return StudioUi::tr(kTitles[section]);
     }
 
@@ -1755,6 +1753,20 @@ public:
         }
     }
 
+    void importSignals() {
+        const QString id = selectedUnitId();
+        if (m_context->canEdit() && !id.isEmpty() && !unsavedEdits()) {
+            importUnitSignals(m_context, id, this);
+        }
+    }
+
+    void addEquip() {
+        const QString id = selectedUnitId();
+        if (m_context->canEdit() && !id.isEmpty() && !unsavedEdits()) {
+            addUnitEquip(m_context, id, this);
+        }
+    }
+
 private:
     /* 表格里还有没保存的就地修改时先不新建、删除装置：新建、删除直接写库，之后再保存这份副本会和库对不上。
      */
@@ -1844,6 +1856,12 @@ private:
         QMenu menu(this);
         if (!id.isEmpty()) {
             menu.addAction(StudioUi::tr("打开装置页"), [this]() { open(); });
+            QAction *importAct =
+                menu.addAction(StudioUi::tr("五遥信号导入…"), [this]() { importSignals(); });
+            QAction *equipAct =
+                menu.addAction(StudioUi::tr("添加一次设备…"), [this]() { addEquip(); });
+            importAct->setEnabled(editable);
+            equipAct->setEnabled(editable);
             menu.addSeparator();
         }
         QAction *addAct = menu.addAction(StudioUi::tr("新建装置…"), [this]() { add(); });
@@ -1885,6 +1903,8 @@ public:
           m_addAction(nullptr),
           m_openAction(nullptr),
           m_removeAction(nullptr),
+          m_importAction(nullptr),
+          m_equipAction(nullptr),
           m_modified(false) {
         setObjectName(QStringLiteral("page.db.units.") + siteId);
         UnitListView::Options options;
@@ -1898,6 +1918,11 @@ public:
         m_openAction =
             m_bar->addCommand(StudioUi::tr("打开装置页"), arp::ui::IconKind::RecordDetail);
         m_removeAction = m_bar->addCommand(StudioUi::tr("删除装置"), arp::ui::IconKind::RemoveRow);
+        m_bar->addSeparator();
+        m_importAction =
+            m_bar->addCommand(StudioUi::tr("五遥信号导入…"), arp::ui::IconKind::Import);
+        m_equipAction =
+            m_bar->addCommand(StudioUi::tr("添加一次设备…"), arp::ui::IconKind::Diagram);
         m_bar->hide();
 
         QVBoxLayout *root = new QVBoxLayout(this);
@@ -1907,6 +1932,8 @@ public:
         connect(m_addAction, &QAction::triggered, this, [this]() { onAdd(); });
         connect(m_openAction, &QAction::triggered, this, [this]() { m_list->open(); });
         connect(m_removeAction, &QAction::triggered, this, [this]() { onRemove(); });
+        connect(m_importAction, &QAction::triggered, this, [this]() { m_list->importSignals(); });
+        connect(m_equipAction, &QAction::triggered, this, [this]() { m_list->addEquip(); });
         m_list->setOnChanged([this]() {
             updateActions();
             emit statusHintChanged();
@@ -2059,6 +2086,8 @@ private:
         m_addAction->setEnabled(editable && clean);
         m_openAction->setEnabled(hasRow);
         m_removeAction->setEnabled(editable && hasRow && clean);
+        m_importAction->setEnabled(editable && hasRow && clean);
+        m_equipAction->setEnabled(editable && hasRow && clean);
         emit editStateChanged();
     }
 
@@ -2082,6 +2111,8 @@ private:
     QAction *m_addAction;
     QAction *m_openAction;
     QAction *m_removeAction;
+    QAction *m_importAction;
+    QAction *m_equipAction;
     bool m_modified;
 };
 
@@ -2181,11 +2212,8 @@ QStringList nameProblems(const OverviewModel *model, const QString &nameColumn,
 
 /*
  * 间隔配置页（pageKey「db.bays:<SITEID>」，导航树「间隔配置」节点）：本站全部间隔一张总览表，间隔的参数在
- * 表里就地改（Ctrl/Shift 多选同一列一起改），保存时一个事务写库；不给每个间隔建页（用户 2026-11-25
- * 「全部的参数应该在间隔配置在总览界面改」）。间隔只建间隔：装置、点表、一次设备在二次设备配置、装置页里配。
- * 选中间隔右键（对齐
- * NS3000）：添加一次设备…、五遥信号导入…、间隔信号单元选择…、删除间隔，以及剪切、复制、
- * 粘贴、查找替换（bay_actions.h）。
+ * 表里就地改（Ctrl/Shift 多选同一列一起改），保存时一个事务写库；不给每个间隔建页。
+ * 间隔只管理间隔本身（新建间隔、删除间隔与表格编辑）；装置、五遥信号导入、一次设备归入二次设备配置与装置页。
  */
 class SiteBaysPage : public OverviewPage {
 public:
@@ -2198,38 +2226,13 @@ public:
                        QStringLiteral("toolbar.siteBays"), parent),
           m_siteId(siteId),
           m_addAction(nullptr),
-          m_removeAction(nullptr),
-          m_equipAction(nullptr),
-          m_importAction(nullptr),
-          m_unitsAction(nullptr) {
+          m_removeAction(nullptr) {
         setObjectName(QStringLiteral("page.db.bays.") + siteId);
-        // 页工具条放间隔的全部操作（用户 2026-11-25「顶部工具栏未按界面需求显示对应功能」），和右键一致。
         m_addAction = toolBar()->addCommand(StudioUi::tr("新建间隔…"), arp::ui::IconKind::AddRow);
         m_removeAction =
             toolBar()->addCommand(StudioUi::tr("删除间隔"), arp::ui::IconKind::RemoveRow);
-        m_equipAction =
-            toolBar()->addCommand(StudioUi::tr("添加一次设备"), arp::ui::IconKind::Diagram);
-        m_importAction =
-            toolBar()->addCommand(StudioUi::tr("五遥信号导入..."), arp::ui::IconKind::Import);
-        m_unitsAction =
-            toolBar()->addCommand(StudioUi::tr("间隔信号单元选择..."), arp::ui::IconKind::Table);
         connect(m_addAction, &QAction::triggered, this, [this]() { add(); });
         connect(m_removeAction, &QAction::triggered, this, [this]() { remove(); });
-        connect(m_equipAction, &QAction::triggered, this, [this]() {
-            if (!unsavedEdits(pageTitle())) {
-                addBayEquip(this->context(), selectedKey(), this);
-            }
-        });
-        connect(m_importAction, &QAction::triggered, this, [this]() {
-            if (!unsavedEdits(pageTitle())) {
-                importBaySignals(this->context(), selectedKey(), this);
-            }
-        });
-        connect(m_unitsAction, &QAction::triggered, this, [this]() {
-            if (!unsavedEdits(pageTitle())) {
-                chooseBayUnits(this->context(), selectedKey(), this);
-            }
-        });
         updateActions();
     }
 
@@ -2276,38 +2279,14 @@ protected:
         const bool ready = editable && !selectedKey().isEmpty();
         m_addAction->setEnabled(editable);
         m_removeAction->setEnabled(ready);
-        m_equipAction->setEnabled(ready);
-        m_importAction->setEnabled(ready);
-        m_unitsAction->setEnabled(ready);
         OverviewPage::updateActions();
     }
 
     void fillMenu(QMenu *menu) override {
         const QString bay = selectedKey();
         const bool ready = isEditable() && !bay.isEmpty();
-        menu->addAction(StudioUi::tr("添加一次设备"),
-                        [this, bay]() {
-                            if (!unsavedEdits(pageTitle())) {
-                                addBayEquip(context(), bay, this);
-                            }
-                        })
-            ->setEnabled(ready);
-        menu->addAction(StudioUi::tr("五遥信号导入..."),
-                        [this, bay]() {
-                            if (!unsavedEdits(pageTitle())) {
-                                importBaySignals(context(), bay, this);
-                            }
-                        })
-            ->setEnabled(ready);
-        menu->addAction(StudioUi::tr("间隔信号单元选择..."),
-                        [this, bay]() {
-                            if (!unsavedEdits(pageTitle())) {
-                                chooseBayUnits(context(), bay, this);
-                            }
-                        })
-            ->setEnabled(ready);
-        menu->addAction(StudioUi::tr("删除间隔"), [this]() { remove(); })->setEnabled(ready);
         menu->addAction(StudioUi::tr("新建间隔…"), [this]() { add(); })->setEnabled(isEditable());
+        menu->addAction(StudioUi::tr("删除间隔"), [this]() { remove(); })->setEnabled(ready);
         menu->addSeparator();
         addEditActions(menu);
     }
@@ -2331,9 +2310,6 @@ private:
     QString m_siteId;
     QAction *m_addAction;
     QAction *m_removeAction;
-    QAction *m_equipAction;
-    QAction *m_importAction;
-    QAction *m_unitsAction;
 };
 
 ConfigPage *createSiteBaysPage(const QString &key, StudioContext *context, QWidget *parent) {
@@ -2631,29 +2607,20 @@ QStringList networkListColumns() {
 }
 
 QStringList unitListEditableColumns() {
-    return QStringList() << QStringLiteral("UNITLOGICNAME") << QStringLiteral("DOUBLENET")
-                         << QStringLiteral("IPA") << QStringLiteral("PORTA")
-                         << QStringLiteral("IPB") << QStringLiteral("PORTB")
-                         << QStringLiteral("IPC") << QStringLiteral("PORTC")
-                         << QStringLiteral("PROTOCOL") << QStringLiteral("COMMADDR")
-                         << QStringLiteral("GETWAVEWAY");
+    return QStringList() << QStringLiteral("PROTOCOL") << QStringLiteral("COMMADDR")
+                         << QStringLiteral("DOUBLENET") << QStringLiteral("IPA")
+                         << QStringLiteral("PORTA") << QStringLiteral("IPB")
+                         << QStringLiteral("PORTB");
 }
 
 QStringList unitListColumns() {
     return QStringList() << QStringLiteral("UNITNAME") << QStringLiteral("UNITID")
-                         << QStringLiteral("UNITLOGICNAME") << QStringLiteral("UNITLOGICID")
+                         << QStringLiteral("BAYID") << QStringLiteral("UNITMODELID")
                          << QStringLiteral("IEDNAME") << QStringLiteral("NODEALIAID")
-                         << QStringLiteral("UNITMODELID") << QStringLiteral("BAYID")
-                         << QStringLiteral("UNITMAINORSLAVESIGNALINFO")
+                         << QStringLiteral("PROTOCOL") << QStringLiteral("COMMADDR")
                          << QStringLiteral("DOUBLENET") << QStringLiteral("IPA")
                          << QStringLiteral("PORTA") << QStringLiteral("IPB")
-                         << QStringLiteral("PORTB") << QStringLiteral("IPC")
-                         << QStringLiteral("PORTC") << QStringLiteral("PROTOCOL")
-                         << QStringLiteral("COMMADDR") << QStringLiteral("AYXID")
-                         << QStringLiteral("BYXID") << QStringLiteral("CYXID")
-                         << QStringLiteral("ACHANNELUSINGYXID")
-                         << QStringLiteral("BCHANNELUSINGYXID")
-                         << QStringLiteral("CCHANNELUSINGYXID") << QStringLiteral("GETWAVEWAY");
+                         << QStringLiteral("PORTB");
 }
 
 namespace {

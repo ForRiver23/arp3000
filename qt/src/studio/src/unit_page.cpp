@@ -169,18 +169,33 @@ UnitPage::UnitPage(const QString &key, const QString &unitId, StudioContext *con
     });
 }
 
-/* 装置参数：运行时由前置和 SCADA 写的状态列不列；厂站、模板只读，所属间隔只列本厂站的间隔。 */
+/* 装置参数：精简展示基础归属、通讯接入与双网、主备互备与录波 21 项核心参数；
+ * 运行时状态列、随挂载端口自动同步的底层索引（NODEALIAID/SECTID/MAINPORTINSECTID/SLAVEPORTINSECTID/
+ * UNITINNODESEQID）、已迁入通讯组态的规约解析列（RES/RESINFO）、未启用 C 网列与底层校验标志不展示。 */
 void UnitPage::addUnitForm() {
     const StudioStore *store = context()->store();
     RecordFormSpec form;
     form.table = QStringLiteral("RTUNITINFO");
     form.key = m_unitId;
     form.title = StudioUi::tr("装置参数");
-    form.params = tableParamSpecs(
-        form.table, QStringList() << QStringLiteral("ONLINESTATUS")
-                                  << QStringLiteral("ONLINESTARTTIME")
-                                  << QStringLiteral("OFFLINETIMES") << QStringLiteral("AYXSTATUS")
-                                  << QStringLiteral("BYXSTAUTS") << QStringLiteral("CYXSTATUS"));
+    const QVector<ParamSpec> rawSpecs = tableParamSpecs(form.table);
+    QHash<QString, ParamSpec> byColumn;
+    for (int i = 0; i < rawSpecs.size(); ++i) {
+        byColumn.insert(rawSpecs.at(i).column, rawSpecs.at(i));
+    }
+    static const char *const kCoreColumns[] = {
+        "UNITID",       "UNITNAME",          "SITEID",            "BAYID",
+        "UNITMODELID",  "IEDNAME",           "PORTLOGICID",       "PROTOCOL",
+        "COMMADDR",     "DOUBLENET",         "IPA",               "PORTA",
+        "IPB",          "PORTB",             "AYXID",             "BYXID",
+        "ACHANNELUSINGYXID", "BCHANNELUSINGYXID", "UNITLOGICID",  "UNITLOGICNAME",
+        "GETWAVEWAY"};
+    for (size_t i = 0; i < sizeof(kCoreColumns) / sizeof(kCoreColumns[0]); ++i) {
+        const QString col = QLatin1String(kCoreColumns[i]);
+        if (byColumn.contains(col)) {
+            form.params.append(byColumn.value(col));
+        }
+    }
     const QString siteId = cellOf(store, form.table, m_unitId, "SITEID");
     for (int i = 0; i < form.params.size(); ++i) {
         ParamSpec &spec = form.params[i];
@@ -188,19 +203,43 @@ void UnitPage::addUnitForm() {
             spec.readOnly = true;
             spec.note = StudioUi::tr("装置建好后不在这里换厂站");
         } else if (spec.column == QLatin1String("UNITMODELID")) {
+            spec.label = StudioUi::tr("二次设备模板");
             spec.readOnly = true;
             spec.note = StudioUi::tr("模板只在新建装置时用来生成点表，建好后不能换");
         } else if (spec.column == QLatin1String("BAYID")) {
+            spec.label = StudioUi::tr("所属间隔");
+            spec.choices.clear();
+            spec.choices.append(ParamChoice{QString(), StudioUi::tr("不属于间隔")});
             spec.filterColumn = QStringLiteral("SITEID");
             spec.filterValue = siteId;
+        } else if (spec.column == QLatin1String("IEDNAME")) {
+            spec.label = StudioUi::tr("IED 名称");
+            spec.note = StudioUi::tr("IEC 61850 装置实例名，修改后保存会自动更新点表 MMS 前缀");
         } else if (spec.column == QLatin1String("PORTLOGICID")) {
             spec.label = StudioUi::tr("挂载采集端口");
             spec.kind = ParamKind::Choice;
             spec.choices = portChoices();
             spec.note = StudioUi::tr("切换端口后保存会自动同步节点、板卡、板内口号与名下测点归属");
-        } else if (spec.column == QLatin1String("SECTID") ||
-                   spec.column == QLatin1String("MAINPORTINSECTID")) {
-            spec.note = StudioUi::tr("随上方挂载采集端口自动同步");
+        } else if (spec.column == QLatin1String("PROTOCOL")) {
+            spec.label = StudioUi::tr("通讯规约");
+            spec.kind = ParamKind::Choice;
+            spec.choices.clear();
+            spec.choices.append(ParamChoice{QStringLiteral("0"), StudioUi::tr("未配置")});
+            const QString protoTable = QStringLiteral("PROTOCOLS");
+            for (int r = 0; store != nullptr && r < store->rowCount(protoTable); ++r) {
+                const QString pid =
+                    store->cell(protoTable, r, QStringLiteral("PROTOCOLID")).trimmed();
+                const QString pname =
+                    store->cell(protoTable, r, QStringLiteral("PROTOCOLNAME")).trimmed();
+                if (!pid.isEmpty()) {
+                    spec.choices.append(ParamChoice{pid, pname.isEmpty() ? pid : pname});
+                }
+            }
+        } else if (spec.column == QLatin1String("COMMADDR")) {
+            spec.kind = ParamKind::Integer;
+        } else if (spec.column == QLatin1String("PORTA") ||
+                   spec.column == QLatin1String("PORTB")) {
+            spec.kind = ParamKind::Integer;
         } else if (spec.column == QLatin1String("DOUBLENET")) {
             spec.kind = ParamKind::Choice;
             spec.choices.clear();
@@ -215,6 +254,19 @@ void UnitPage::addUnitForm() {
             spec.choices.append(ParamChoice{QStringLiteral("-1"), StudioUi::tr("未配置")});
             spec.filterColumn = QStringLiteral("UNITID");
             spec.filterValue = m_unitId;
+        } else if (spec.column == QLatin1String("UNITLOGICID")) {
+            spec.label = StudioUi::tr("主备逻辑编号");
+            spec.kind = ParamKind::Integer;
+            spec.note = StudioUi::tr("-1 表示独立装置；主备互备装置填相同的正整数逻辑号");
+        } else if (spec.column == QLatin1String("UNITLOGICNAME")) {
+            spec.label = StudioUi::tr("主备逻辑名称");
+        } else if (spec.column == QLatin1String("GETWAVEWAY")) {
+            spec.label = StudioUi::tr("录波文件调取方式");
+            spec.kind = ParamKind::Choice;
+            spec.choices.clear();
+            spec.choices.append(ParamChoice{QStringLiteral("-1"), StudioUi::tr("未配置")});
+            spec.choices.append(ParamChoice{QStringLiteral("0"), StudioUi::tr("按照时间段调取")});
+            spec.choices.append(ParamChoice{QStringLiteral("1"), StudioUi::tr("按照目录调取")});
         }
     }
     m_form = addForm(form);
@@ -338,8 +390,13 @@ int UnitPage::rowsOutside(const QString &bayId) const {
         const int column = def == nullptr || buffer->table() == QLatin1String("RTUNITINFO")
                                ? -1
                                : def->indexOf(QStringLiteral("BAYID"));
-        for (int i = 0; column >= 0 && i < buffer->count(); ++i) {
-            count += buffer->value(i, column).trimmed() != bayId ? 1 : 0;
+        if (column < 0) {
+            continue;
+        }
+        const QString expected =
+            noBay(bayId) ? blankValue(def->columns.at(column)).trimmed() : bayId.trimmed();
+        for (int i = 0; i < buffer->count(); ++i) {
+            count += buffer->value(i, column).trimmed() != expected ? 1 : 0;
         }
     }
     return count;
@@ -410,9 +467,14 @@ void UnitPage::moveToBay() {
         const int column = def == nullptr || buffer->table() == QLatin1String("RTUNITINFO")
                                ? -1
                                : def->indexOf(QStringLiteral("BAYID"));
-        for (int i = 0; column >= 0 && i < buffer->count(); ++i) {
-            if (buffer->value(i, column).trimmed() != m_moveTo) {
-                buffer->setValue(i, column, m_moveTo);
+        if (column < 0) {
+            continue;
+        }
+        const QString target =
+            noBay(m_moveTo) ? blankValue(def->columns.at(column)) : m_moveTo;
+        for (int i = 0; i < buffer->count(); ++i) {
+            if (buffer->value(i, column).trimmed() != target.trimmed()) {
+                buffer->setValue(i, column, target);
             }
         }
     }
