@@ -199,13 +199,22 @@ QList<ElementBinding> compileBindings(const SceneData &scene, const RuntimeCatal
                 binding.staticTagged = true;
             }
         }
-        /* 策略：库里的 SYMBOLGRPPOLICYINFO.REMARK
-         * 优先；库里还没有（画面里刚改、没保存）时用画面里的副本。 */
-        if (catalog.remarkByPolicy.contains(element.decision.POLID)) {
+        /* 策略：优先按 (GRPID, POLID) 精确匹配库里的 SYMBOLGRPPOLICYINFO.REMARK，防止不同符号组同 POLID
+         * 跨组覆盖；无组号或未命中时再退回按 POLID 或画面内嵌副本。 */
+        const quint64 grpPolKey =
+            RuntimeCatalog::policyKey(element.decision.GRPID, element.decision.POLID);
+        if (element.decision.GRPID > 0 && catalog.remarkByGroupPolicy.contains(grpPolKey)) {
+            binding.states = DecisionPolicyCodec::decodeRemarkV2(
+                catalog.remarkByGroupPolicy.value(grpPolKey));
+        } else if (element.decision.GRPID <= 0 &&
+                   catalog.remarkByPolicy.contains(element.decision.POLID)) {
             binding.states = DecisionPolicyCodec::decodeRemarkV2(
                 catalog.remarkByPolicy.value(element.decision.POLID));
         } else if (!element.decision.remark.isEmpty()) {
             binding.states = DecisionPolicyCodec::decodeRemarkV2(element.decision.remark);
+        } else if (catalog.remarkByPolicy.contains(element.decision.POLID)) {
+            binding.states = DecisionPolicyCodec::decodeRemarkV2(
+                catalog.remarkByPolicy.value(element.decision.POLID));
         } else {
             binding.states = defaultStates();
         }

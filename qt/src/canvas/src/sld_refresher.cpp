@@ -84,7 +84,6 @@ void SldRefresher::collectIds()
         if (b.kind == RuntimeKind::Switch || b.kind == RuntimeKind::Indicator) {
             if (b.closedPointId > 0) digital.insert(b.closedPointId);
             if (b.doublePoint && b.openPointId > 0) digital.insert(b.openPointId);
-            if (b.tagPointId > 0) digital.insert(b.tagPointId);
         } else if (b.kind == RuntimeKind::Telemetry && b.analogPointId > 0) {
             analog.insert(b.analogPointId);
         } else if (b.kind == RuntimeKind::Gauge) {
@@ -105,6 +104,9 @@ void SldRefresher::collectIds()
                     analog.insert(b.chartPointIds.at(c));
                 }
             }
+        }
+        if (b.tagPointId > 0) {
+            digital.insert(b.tagPointId);
         }
         if (b.hidePointId > 0) {
             digital.insert(b.hidePointId);
@@ -195,7 +197,7 @@ void SldRefresher::refreshAt(qint64 nowMs)
     QStringList interrupted;
     for (int i = 0; i < m_bindings.size(); ++i) {
         const ElementBinding &binding = m_bindings.at(i);
-        if (binding.kind == RuntimeKind::Unbound) {
+        if (binding.kind == RuntimeKind::Unbound && binding.hidePointId <= 0) {
             continue;
         }
         if (binding.kind == RuntimeKind::Chart) {
@@ -436,6 +438,20 @@ int SldRefresher::manualOf(const ElementBinding &binding) const {
         }
     } else if (binding.kind == RuntimeKind::Telemetry) {
         statuses << m_analog.value(binding.analogPointId).status;
+    } else if (binding.kind == RuntimeKind::Gauge) {
+        if (binding.analogPointId > 0) {
+            statuses << m_analog.value(binding.analogPointId).status;
+        }
+        if (binding.auxPointId > 0) {
+            statuses << m_analog.value(binding.auxPointId).status;
+        }
+    } else if (binding.kind == RuntimeKind::DualNet) {
+        if (binding.closedPointId > 0) {
+            statuses << m_digital.value(binding.closedPointId).status;
+        }
+        if (binding.openPointId > 0) {
+            statuses << m_digital.value(binding.openPointId).status;
+        }
     }
     int manual = 0;
     for (int i = 0; i < statuses.size(); ++i) {
@@ -608,10 +624,8 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
             && digitalPoint(binding.tagPointId, &tag, &tagPresent) && tag.value > 0.5;
         const bool tagged = binding.staticTagged || tagByPoint;
         int stateIndex = 2;
-        if (reading.closedBit) {
-            stateIndex = 1;
-        } else if (!(binding.doublePoint && reading.closedBit == reading.openBit)) {
-            stateIndex = 0;
+        if (!binding.doublePoint || reading.closedBit != reading.openBit) {
+            stateIndex = reading.closedBit ? 1 : 0;
         }
         DecisionStateEffect effect;
         if (stateIndex < binding.states.size()) {

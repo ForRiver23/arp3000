@@ -236,6 +236,11 @@ qreal SymbolRenderer::gaugeAnimationRate(SymbolKind kind, const SymbolLook &look
     return detail::gaugeAnimationRate(kind, look);
 }
 
+QString SymbolRenderer::windDirectionName(double degrees)
+{
+    return detail::directionName(degrees);
+}
+
 SymbolLook SymbolRenderer::gaugeSample(SymbolKind kind, const SymbolLook &base)
 {
     SymbolLook look = base;

@@ -40,6 +40,7 @@
 #include <QFontComboBox>
 #include <QFormLayout>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QKeySequence>
@@ -54,6 +55,7 @@
 #include <QToolBar>
 #include <QUndoStack>
 #include <QVBoxLayout>
+#include <QWindow>
 
 namespace arp {
 namespace canvas {
@@ -732,11 +734,14 @@ void PicturePage::showShortcuts() {
     QSize size = dialog.sizeHint().expandedTo(
         QSize(qMax(table->horizontalHeader()->length() + 60, metrics.averageCharWidth() * 52),
               qMin(metrics.height() * (rows.size() + 4), metrics.height() * 24)));
-    const QScreen *screen = this->screen();
+    const QWidget *host = window();
+    const QScreen *screen = (host != nullptr && host->windowHandle() != nullptr &&
+                             host->windowHandle()->screen() != nullptr)
+                                ? host->windowHandle()->screen()
+                                : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }
-    const QWidget *host = window();
     if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
         size = size.boundedTo(host->size() * 9 / 10);
     }
@@ -819,6 +824,12 @@ bool PicturePage::isModified() const {
 }
 
 bool PicturePage::save(QString *error) {
+    if (m_context == nullptr || !m_context->canEdit()) {
+        if (error != nullptr) {
+            *error = trPage("当前角色没有编辑权限，不能保存。");
+        }
+        return false;
+    }
     if (!m_repository->save(&m_document, error)) {
         return false;
     }
@@ -1492,9 +1503,12 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
     QAction *copyDecision = menu.addAction(trPage("复制决策样式"));
     copyDecision->setObjectName(QStringLiteral("context.copyDecision"));
     copyDecision->setEnabled(clicked != nullptr && clicked->decision.GRPID > 0);
-    connect(copyDecision, &QAction::triggered, this, [this, clicked]() {
-        m_decisionClip = clicked->decision;
-        m_hasDecisionClip = true;
+    connect(copyDecision, &QAction::triggered, this, [this, elementId]() {
+        const Element *el = m_document.sceneData().findElement(elementId);
+        if (el != nullptr && el->decision.GRPID > 0) {
+            m_decisionClip = el->decision;
+            m_hasDecisionClip = true;
+        }
     });
     QAction *pasteDecision = menu.addAction(trPage("粘贴决策样式"));
     pasteDecision->setObjectName(QStringLiteral("context.pasteDecision"));
@@ -1503,6 +1517,12 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
         const ElementDecisionConfig clip = m_decisionClip;
         // 只给同一符号组的图元：策略按符号组定义；关联的信号不动。
         m_editor->edit(trPage("粘贴决策样式"), [ids, clip](SceneData &d) {
+            QSet<QString> lockedLayers;
+            for (int i = 0; i < d.layers().size(); ++i) {
+                if (d.layers().at(i).locked) {
+                    lockedLayers.insert(d.layers().at(i).id);
+                }
+            }
             QSet<QString> idSet;
             idSet.reserve(ids.size());
             for (int i = 0; i < ids.size(); ++i) {
@@ -1513,7 +1533,8 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
                 Element &e = d.elements()[i];
                 const qint64 grp =
                     symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(e.graId)).grpId;
-                if (!idSet.contains(e.id) || e.locked || grp != clip.GRPID) {
+                if (!idSet.contains(e.id) || e.locked || lockedLayers.contains(e.layerId) ||
+                    grp != clip.GRPID) {
                     continue;
                 }
                 if (e.decision.policyRowId == clip.policyRowId && e.decision.POLID == clip.POLID &&

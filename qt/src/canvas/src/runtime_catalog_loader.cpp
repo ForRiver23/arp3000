@@ -223,6 +223,8 @@ bool loadRuntimeCatalog(arp::db::Database &db, const QString &pictureName, Runti
         }
         for (int i = 0; i < policies.size(); ++i) {
             const arp::SYMBOLGRPPOLICYINFO &policy = policies.at(i).row;
+            catalog.remarkByGroupPolicy.insert(
+                RuntimeCatalog::policyKey(policy.GRPID, policy.POLID), policy.REMARK);
             catalog.remarkByPolicy.insert(policy.POLID, policy.REMARK);
         }
     }
@@ -410,9 +412,12 @@ bool patchRuntimeCatalog(arp::db::Database &db, const QString &pictureName,
         catalog->tagMarks = pictureName.isEmpty() ? QList<TagMark>() : tagMarks;
     }
     if (patch.reloadPolicies) {
+        catalog->remarkByGroupPolicy.clear();
         catalog->remarkByPolicy.clear();
         for (int i = 0; i < policies.size(); ++i) {
             const arp::SYMBOLGRPPOLICYINFO &policy = policies.at(i).row;
+            catalog->remarkByGroupPolicy.insert(
+                RuntimeCatalog::policyKey(policy.GRPID, policy.POLID), policy.REMARK);
             catalog->remarkByPolicy.insert(policy.POLID, policy.REMARK);
         }
     }

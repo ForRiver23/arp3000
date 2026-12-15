@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 
@@ -1511,6 +1512,8 @@ bool bindingKnown(const arp::canvas::PointBinding &binding, int analog, int digi
         return id >= 1 && id <= control;
     case arp::canvas::PointTableKind::ArpSet:
         return id >= 1 && id <= set;
+    case arp::canvas::PointTableKind::NodeStatus:
+        return id == 1;
     default:
         return false;
     }
@@ -1763,6 +1766,34 @@ bool writePicture(const QString &path, qint64 picture)
     return pixmap.save(path, "PNG");
 }
 
+bool checkWindDirectionEdgeCases(int *failures)
+{
+    const int before = *failures;
+    const double nanVal = std::numeric_limits<double>::quiet_NaN();
+    const double infVal = std::numeric_limits<double>::infinity();
+    if (!SymbolRenderer::windDirectionName(nanVal).isEmpty() ||
+        !SymbolRenderer::windDirectionName(infVal).isEmpty() ||
+        !SymbolRenderer::windDirectionName(-infVal).isEmpty()) {
+        fail(failures, QString::fromUtf8("风向坏值（NaN/±Inf）应返回空串"));
+    }
+    if (SymbolRenderer::windDirectionName(0.0) != QString::fromUtf8("北风") ||
+        SymbolRenderer::windDirectionName(90.0) != QString::fromUtf8("东风") ||
+        SymbolRenderer::windDirectionName(-45.0) != QString::fromUtf8("西北风") ||
+        SymbolRenderer::windDirectionName(720.0) != QString::fromUtf8("北风")) {
+        fail(failures, QString::fromUtf8("风向八方位归一化不正确"));
+    }
+    QImage img(160, 160, QImage::Format_ARGB32);
+    img.fill(Qt::black);
+    QPainter painter(&img);
+    SymbolLook look;
+    look.onDark = true;
+    look.gaugeHasValue = true;
+    look.gaugeValue = nanVal;
+    SymbolRenderer::paint(&painter, arp::symbols::SymbolKindWindDirection, SymbolState::Normal,
+                          QRectF(10.0, 10.0, 140.0, 140.0), look);
+    return *failures == before;
+}
+
 void printUsage()
 {
     out() << QString::fromUtf8("用法：%1 [--snap <目录>] [--help] [--version]\n").arg(kProgram);
@@ -1824,6 +1855,7 @@ int main(int argc, char **argv)
     checkStatusBackdrop(&failures);
     checkStationBackdrop(&failures);
     checkSamplePictures(&failures);
+    checkWindDirectionEdgeCases(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();

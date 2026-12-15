@@ -4,9 +4,11 @@
 
 #include <QDialogButtonBox>
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QPushButton>
 #include <QScreen>
 #include <QVBoxLayout>
+#include <QWindow>
 
 namespace arp {
 namespace canvas {
@@ -26,11 +28,14 @@ PanelDialog::PanelDialog(QWidget *content, int columns, int lines, QWidget *pare
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     const QFontMetrics metrics(font());
     QSize size(metrics.averageCharWidth() * columns, metrics.height() * lines);
-    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    const QScreen *screen = (host != nullptr && host->windowHandle() != nullptr &&
+                             host->windowHandle()->screen() != nullptr)
+                                ? host->windowHandle()->screen()
+                                : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }
-    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
     if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
         size = size.boundedTo(host->size() * 9 / 10);
     }

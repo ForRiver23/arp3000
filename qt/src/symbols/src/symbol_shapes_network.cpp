@@ -15,11 +15,6 @@ namespace detail {
 
 namespace {
 
-QString trNet(const char *text)
-{
-    return QCoreApplication::translate("arp::symbols::SymbolRenderer", text);
-}
-
 /* 没关联的暗色：网口的壳、双网元件「未关联」的状态灯和字。 */
 QColor unlinkedColor()
 {
@@ -68,22 +63,22 @@ PortState portStateOf(int netState)
 void communication(int a, int b, QString *text, QColor *color)
 {
     if (a == NetInvalid || b == NetInvalid) {
-        *text = trNet("数据无效");
+        *text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "数据无效");
         *color = ui::SymbolColors::mark(ui::MarkTone::CommBreakAccent);
     } else if (a == NetUnknown && b == NetUnknown) {
-        *text = trNet("未关联");
+        *text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "未关联");
         *color = unlinkedColor();
     } else if ((a == NetFault || a == NetUnknown) && (b == NetFault || b == NetUnknown)) {
-        *text = trNet("通讯中断");
+        *text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "通讯中断");
         *color = ui::SymbolColors::mark(ui::MarkTone::AlarmBright);
     } else if (a == NetFault) {
-        *text = trNet("A网中断");
+        *text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "A网中断");
         *color = ui::SymbolColors::maintenanceTag();
     } else if (b == NetFault) {
-        *text = trNet("B网中断");
+        *text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "B网中断");
         *color = ui::SymbolColors::maintenanceTag();
     } else {
-        *text = trNet("正常");
+        *text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "正常");
         *color = ui::SymbolColors::mark(ui::MarkTone::NetOk);
     }
 }
@@ -304,7 +299,7 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
     QColor stateColor;
     communication(a, b, &stateText, &stateColor);
     const QRectF statusRow(rect.left() + pad * 1.2, rect.top() + h * 0.49, w - pad * 2.4, h * 0.18);
-    const QString label = trNet("通讯状态");
+    const QString label = QCoreApplication::translate("arp::symbols::SymbolRenderer", "通讯状态");
     const qreal labelWidth = QFontMetricsF(bodyFont).horizontalAdvance(label);
     drawElided(painter,
                QRectF(statusRow.left(), statusRow.top(), labelWidth + 2.0, statusRow.height()),
@@ -324,7 +319,9 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
     const qreal portSide = h * 0.22;
     const qreal rowTop = rect.bottom() - pad * 1.1 - portSide;
     const qreal half = (w - pad * 2.4) / 2.0;
-    const QString names[2] = {trNet("A网"), trNet("B网")};
+    const QString names[2] = {
+        QCoreApplication::translate("arp::symbols::SymbolRenderer", "A网"),
+        QCoreApplication::translate("arp::symbols::SymbolRenderer", "B网")};
     const int states[2] = {a, b};
     for (int i = 0; i < 2; ++i) {
         const qreal left = rect.left() + pad * 1.2 + half * i;

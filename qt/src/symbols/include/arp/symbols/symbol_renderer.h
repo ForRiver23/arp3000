@@ -134,6 +134,9 @@ public:
     // 功率的绝对值、潮流方向按功率的绝对值，各自占量程 gaugeMax（额定容量、额定功率）的比例；没填
     // 量程时取固定的中间速度（用户 2026-12-04「是否考虑按时间功率改变动画」）。
     static qreal gaugeAnimationRate(SymbolKind kind, const SymbolLook &look);
+    // 风向元件读数里的八方位名（北风、东北风……）：degrees 从正北顺时针，任意正负角度都折到
+    // 0～360；NaN、±Inf（采集坏值）返回空串。
+    static QString windDirectionName(double degrees);
     // 把种类 kind 在状态 state 下画进 rect。rect 的宽高按设计坐标 0 到 100 拉伸，端子坐标与之对应。
     // 目录型图元（远方就地、遥测显示等）只画其中的标注图形，外框与名称由调用方画。
     static void paint(QPainter *painter,

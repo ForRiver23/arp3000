@@ -2490,6 +2490,136 @@ void checkBlinkAndWidgets() {
            QStringLiteral("编辑画面预览闪烁按 500 ms 隐现，清掉预览后回到亮相"));
 }
 
+void checkPhase4RuntimeFixes()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    // UI-21：双点遥信 11 故障态命中 stateIndex=2（不定态），而非合位 stateIndex=1。
+    {
+        Document doc;
+        SceneData &data = doc.sceneData();
+        data.ensureDefaultLayers();
+        Element cb;
+        cb.id = QStringLiteral("dp-cb");
+        cb.layerId = data.layers().first().id;
+        cb.graId = arp::symbols::SymbolKindBreaker;
+        cb.decision.GRPID = 1;
+        cb.decision.POLID = 10;
+        data.elements().append(cb);
+        PointBinding bind;
+        bind.elementId = cb.id;
+        bind.tableKind = PointTableKind::RtDigital;
+        bind.signalId = 500;
+        data.setBinding(bind);
+
+        RuntimeCatalog catalog;
+        DigitalPointInfo dp;
+        dp.pointType = kDoublePointType;
+        dp.closedPointId = 501;
+        dp.openPointId = 502;
+        catalog.digital.insert(500, dp);
+        // 组 1 策略 10：状态 2（不定态）f=888（合位状态 1 f=111）；组 2 同号策略 10：状态 2 f=0（验证跨组隔离）。
+        catalog.remarkByGroupPolicy.insert(
+            RuntimeCatalog::policyKey(1, 10),
+            QStringLiteral("v2;0|v=1,c=none,b=0,l=0,f=0;1|v=1,c=none,b=0,l=0,f=111;2|v=1,c=none,b=1,l=0,f=888"));
+        catalog.remarkByGroupPolicy.insert(
+            RuntimeCatalog::policyKey(2, 10),
+            QStringLiteral("v2;0|v=1,c=none,b=0,l=0,f=0;1|v=1,c=none,b=0,l=0,f=0;2|v=1,c=none,b=0,l=0,f=0"));
+        catalog.remarkByPolicy.insert(
+            10,
+            QStringLiteral("v2;0|v=1,c=none,b=0,l=0,f=0;1|v=1,c=none,b=0,l=0,f=0;2|v=1,c=none,b=0,l=0,f=0"));
+
+        StubSource source;
+        source.setDigital(501, 1.0, 0, now);
+        source.setDigital(502, 1.0, 0, now);
+        SldRefresher refresher;
+        refresher.setSource(&source);
+        refresher.setBindings(compileBindings(data, catalog));
+        refresher.refreshAt(now);
+        const DisplayState st = refresher.stateOf(cb.id);
+        expect(st.position == SwitchPosition::Indeterminate && st.blink && st.morphFileId == 888,
+               QStringLiteral("UI-21 双点 11 取不定态策略（且按 GRPID+POLID 隔离跨组同号策略）"));
+    }
+
+    // UI-21：Gauge 采 tagPointId + manual 角标；Unbound 图元支持 hideLink 隐藏。
+    {
+        Document doc;
+        SceneData &data = doc.sceneData();
+        data.ensureDefaultLayers();
+        Element gauge;
+        gauge.id = QStringLiteral("pv");
+        gauge.layerId = data.layers().first().id;
+        gauge.graId = arp::symbols::SymbolKindPvOutput;
+        data.elements().append(gauge);
+        PointBinding gBind;
+        gBind.elementId = gauge.id;
+        gBind.tableKind = PointTableKind::RtAnalog;
+        gBind.signalId = 601;
+        data.setBinding(gBind);
+
+        Element labelOnly;
+        labelOnly.id = QStringLiteral("unbound-hide");
+        labelOnly.layerId = data.layers().first().id;
+        labelOnly.kind = QLatin1String(kShapeKindPrefix) + QStringLiteral("text");
+        labelOnly.hideLink.tableKind = PointTableKind::RtDigital;
+        labelOnly.hideLink.signalId = 702;
+        data.elements().append(labelOnly);
+
+        RuntimeCatalog catalog;
+        catalog.tagPointByElement.insert(gauge.id, 701);
+
+        StubSource source;
+        source.setAnalog(601, 42.0, arp::realtime::kLiveQualitySubstituted, now);
+        source.setDigital(701, 1.0, 0, now);
+        source.setDigital(702, 1.0, 0, now);
+
+        SldRefresher refresher;
+        refresher.setSource(&source);
+        refresher.setBindings(compileBindings(data, catalog));
+        refresher.refreshAt(now);
+        const DisplayState gs = refresher.stateOf(gauge.id);
+        const DisplayState hs = refresher.stateOf(labelOnly.id);
+        expect(gs.tagged && gs.manual == 1,
+               QStringLiteral("UI-21 动态元件采集 tagPointId 并计算人工置数 manual=1"));
+        expect(!hs.visible, QStringLiteral("UI-21 未绑点图元的隐藏关联生效"));
+    }
+
+    // UI-17：运行态 WiringScene 右键端子不进入连线编辑，不篡改 Document。
+    {
+        Document doc;
+        SceneData &data = doc.sceneData();
+        data.ensureDefaultLayers();
+        Element cb1;
+        cb1.id = QStringLiteral("el-50");
+        cb1.layerId = data.layers().first().id;
+        cb1.graId = arp::symbols::SymbolKindBreaker;
+        cb1.x = 100.0;
+        cb1.y = 100.0;
+        data.elements().append(cb1);
+        Element cb2 = cb1;
+        cb2.id = QStringLiteral("el-51");
+        cb2.y = 220.0;
+        data.elements().append(cb2);
+
+        WiringScene scene;
+        scene.setRuntimeLook(true);
+        scene.setDocument(&doc);
+        const int itemsBefore = scene.items().size();
+        QGraphicsSceneMouseEvent press1(QEvent::GraphicsSceneMousePress);
+        press1.setScenePos(QPointF(128.0, 156.0));
+        press1.setButton(Qt::RightButton);
+        press1.setButtons(Qt::RightButton);
+        QCoreApplication::sendEvent(&scene, &press1);
+        QGraphicsSceneMouseEvent press2(QEvent::GraphicsSceneMousePress);
+        press2.setScenePos(QPointF(128.0, 220.0));
+        press2.setButton(Qt::RightButton);
+        press2.setButtons(Qt::RightButton);
+        QCoreApplication::sendEvent(&scene, &press2);
+        expect(data.wires().isEmpty() && scene.items().size() == itemsBefore,
+               QStringLiteral("UI-17 运行态右键端子不拉出虚线也不新增连线"));
+    }
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -2523,6 +2653,7 @@ int main(int argc, char **argv)
     checkInterruptedFaces();
     checkInterruptedBlock();
     checkBlinkAndWidgets();
+    checkPhase4RuntimeFixes();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

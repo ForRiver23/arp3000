@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QDialogButtonBox>
+#include <QGuiApplication>
 #include <QHeaderView>
 #include <QLineEdit>
 #include <QMap>
@@ -15,6 +16,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
+#include <QWindow>
 
 namespace arp {
 namespace canvas {
@@ -96,8 +98,11 @@ SignalPickerDialog::SignalPickerDialog(const arp::studio::StudioStore *store,
     fill(store, kinds, channel);
     const QFontMetrics metrics(font());
     QSize size(metrics.averageCharWidth() * 56, metrics.height() * 30);
-    const QScreen *screen =
-        parent != nullptr && parent->screen() != nullptr ? parent->screen() : nullptr;
+    const QWidget *host = parent != nullptr ? parent->window() : nullptr;
+    const QScreen *screen = (host != nullptr && host->windowHandle() != nullptr &&
+                             host->windowHandle()->screen() != nullptr)
+                                ? host->windowHandle()->screen()
+                                : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }

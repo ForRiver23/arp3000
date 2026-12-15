@@ -59,6 +59,8 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
 void paintGauge(QPainter *painter, SymbolKind kind, const QRectF &rect, const SymbolLook &look);
 // SymbolRenderer::gaugeAnimationRate 的实现，和画法里判充电、放电的门槛在同一个文件。
 qreal gaugeAnimationRate(SymbolKind kind, const SymbolLook &look);
+// SymbolRenderer::windDirectionName 的实现：风向角度的八方位名，NaN、±Inf 返回空串。
+QString directionName(double degrees);
 // 四遥显示的动态监视元件（潮流方向、圆形表盘、模拟量棒图、主变档位），由 paintGauge 转来。
 void paintMonitorGauge(QPainter *painter, SymbolKind kind, const QRectF &rect,
                        const SymbolLook &look);

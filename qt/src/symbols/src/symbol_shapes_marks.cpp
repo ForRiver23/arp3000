@@ -6,6 +6,7 @@
 
 #include <QBrush>
 #include <QColor>
+#include <QCoreApplication>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
@@ -169,8 +170,8 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
     const QRectF inner = plate.adjusted(pad, pad, -pad, -pad);
     const qreal gap = qMax<qreal>(2.0, inner.width() * 0.03);
     const bool wideWords = inner.width() >= 76.0 && inner.width() >= inner.height() * 1.75;
-    const QString leftText = wideWords ? QString::fromUtf8("远方") : QString::fromUtf8("远");
-    const QString rightText = wideWords ? QString::fromUtf8("就地") : QString::fromUtf8("就");
+    const QString leftText = wideWords ? QCoreApplication::translate("arp::symbols::SymbolRenderer", "远方") : QCoreApplication::translate("arp::symbols::SymbolRenderer", "远");
+    const QString rightText = wideWords ? QCoreApplication::translate("arp::symbols::SymbolRenderer", "就地") : QCoreApplication::translate("arp::symbols::SymbolRenderer", "就");
 
     if (plate.width() >= plate.height() * 1.15) {
         // 横向宽面板（默认 108×44）：左「远方」块 + 中旋转指针 + 右「就地」块。
@@ -192,9 +193,9 @@ void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c
         const qreal badgeW = (inner.width() - gap) / 2.0;
         const QRectF leftBox(inner.left(), inner.top(), badgeW, topH);
         const QRectF rightBox(inner.left() + badgeW + gap, inner.top(), badgeW, topH);
-        paintRemoteLocalBadge(painter, leftBox, QString::fromUtf8("远"), isRemote, remoteFill,
+        paintRemoteLocalBadge(painter, leftBox, QCoreApplication::translate("arp::symbols::SymbolRenderer", "远"), isRemote, remoteFill,
                               ui::SymbolColors::mark(ui::MarkTone::LightText), remoteBright, c.onDark);
-        paintRemoteLocalBadge(painter, rightBox, QString::fromUtf8("就"), isLocal, localFill,
+        paintRemoteLocalBadge(painter, rightBox, QCoreApplication::translate("arp::symbols::SymbolRenderer", "就"), isLocal, localFill,
                               ui::SymbolColors::mark(ui::MarkTone::LocalText), localBright, c.onDark);
         const qreal dialAreaTop = inner.top() + topH + gap;
         const qreal dialD = qMax<qreal>(8.0, qMin(inner.width() * 0.68, inner.bottom() - dialAreaTop));
@@ -223,11 +224,11 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
                                               : (broken ? PortState::Down
                                                         : (indet ? PortState::Indeterminate
                                                                  : PortState::Up)));
-    const QString statusText = commBreak ? QString::fromUtf8("中断")
-                                         : (maint ? QString::fromUtf8("检修")
-                                                  : (broken ? QString::fromUtf8("中断")
-                                                            : (indet ? QString::fromUtf8("不定")
-                                                                     : QString::fromUtf8("正常"))));
+    const QString statusText = commBreak ? QCoreApplication::translate("arp::symbols::SymbolRenderer", "中断")
+                                         : (maint ? QCoreApplication::translate("arp::symbols::SymbolRenderer", "检修")
+                                                  : (broken ? QCoreApplication::translate("arp::symbols::SymbolRenderer", "中断")
+                                                            : (indet ? QCoreApplication::translate("arp::symbols::SymbolRenderer", "不定")
+                                                                     : QCoreApplication::translate("arp::symbols::SymbolRenderer", "正常"))));
 
     const qreal border = qBound<qreal>(1.4, qMin(rect.width(), rect.height()) * 0.055, 2.2);
     const QRectF plate = rect.adjusted(border * 0.5, border * 0.5, -border * 0.5, -border * 0.5);
@@ -423,7 +424,8 @@ void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors 
         const qreal keyW = (plate.width() - gap * 3.0) / 2.0;
         const qreal keyH = plate.height() - gap * 2.0;
         const QColor fills[] = {ui::SymbolColors::closed(), ui::SymbolColors::open()};
-        const char *labels[] = {"合", "分"};
+        const char *labels[] = {QT_TRANSLATE_NOOP("arp::symbols::SymbolRenderer", "合"),
+                                QT_TRANSLATE_NOOP("arp::symbols::SymbolRenderer", "分")};
         for (int i = 0; i < 2; ++i) {
             const QRectF key(plate.left() + gap + i * (keyW + gap), plate.top() + gap, keyW, keyH);
             const qreal radius = qMin(key.width(), key.height()) * 0.2;
@@ -431,7 +433,8 @@ void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors 
             painter->setBrush(raisedBrush(key, fills[i]));
             painter->drawRoundedRect(key, radius, radius);
             const qreal m = qMin(key.width(), key.height()) * 0.14;
-            drawCenterLabel(painter, key.adjusted(m, m, -m, -m), QString::fromUtf8(labels[i]),
+            drawCenterLabel(painter, key.adjusted(m, m, -m, -m),
+                            QCoreApplication::translate("arp::symbols::SymbolRenderer", labels[i]),
                             i == 0 ? ui::SymbolColors::mark(ui::MarkTone::LightText) : ui::SymbolColors::mark(ui::MarkTone::KeyGreenText));
         }
         return;
@@ -440,27 +443,27 @@ void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors 
     QColor fill = ui::SymbolColors::closed();
     QColor edge = ui::SymbolColors::mark(ui::MarkTone::AlarmBright);
     QColor textColor = ui::SymbolColors::mark(ui::MarkTone::LightText);
-    QString text = QString::fromUtf8("合");
+    QString text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "合");
     if (state == SymbolState::Open) {
         fill = ui::SymbolColors::mark(ui::MarkTone::RunFill);
         edge = ui::SymbolColors::mark(ui::MarkTone::RunBright);
         textColor = ui::SymbolColors::mark(ui::MarkTone::RunText);
-        text = QString::fromUtf8("分");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "分");
     } else if (state == SymbolState::Indeterminate) {
         fill = ui::SymbolColors::indeterminate();
         edge = ui::SymbolColors::mark(ui::MarkTone::IndeterminateEdge);
         textColor = ui::SymbolColors::mark(ui::MarkTone::LightText);
-        text = QString::fromUtf8("不定");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "不定");
     } else if (state == SymbolState::CommBreak) {
         fill = ui::SymbolColors::interruptedBlock();
         edge = ui::SymbolColors::mark(ui::MarkTone::CommBreakEdge);
         textColor = ui::SymbolColors::mark(ui::MarkTone::PaperText);
-        text = QString::fromUtf8("中断");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "中断");
     } else if (state == SymbolState::Maintenance) {
         fill = ui::SymbolColors::maintenanceTag();
         edge = ui::SymbolColors::mark(ui::MarkTone::MaintenanceEdge);
         textColor = ui::SymbolColors::mark(ui::MarkTone::MaintenanceText);
-        text = QString::fromUtf8("检修");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "检修");
     }
 
     const QRectF key = plate.adjusted(gap, gap, -gap, -gap);

@@ -96,12 +96,20 @@ QList<StdEquipTypeRow> StorePointCatalog::equipTypes() const {
 bool StorePointCatalog::lookupSignalByPoint(PointTableKind kind, qint64 equipId, qint64 pointId,
                                             qint64 *signalId, QString *signalName) const {
     const PointColumns *c = columnsOf(kind);
-    if (c == nullptr) {
+    if (c == nullptr || equipId <= 0 || pointId <= 0) {
         return false;
     }
     const QString table = QLatin1String(c->table);
     for (int r = 0; r < m_store->rowCount(table); ++r) {
-        if (num(m_store, table, r, "EQUIPID") == equipId && num(m_store, table, r, "POINTID") == pointId) {
+        if (num(m_store, table, r, "EQUIPID") != equipId) {
+            continue;
+        }
+        const bool match = kind == PointTableKind::RtControl
+                               ? (num(m_store, table, r, "CLOSEPOINTID") == pointId ||
+                                  num(m_store, table, r, "TRIPPOINTID") == pointId ||
+                                  num(m_store, table, r, "STOPPOINTID") == pointId)
+                               : (num(m_store, table, r, "POINTID") == pointId);
+        if (match) {
             if (signalId != nullptr) {
                 *signalId = num(m_store, table, r, c->key);
             }
@@ -147,10 +155,16 @@ bool StorePointCatalog::resolveEquipModelKey(qint64 equipId, EquipModelKey *key)
         return false;
     }
     key->equipType = row.EQUIPTYPE;
-    const int unit = m_store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
-                                      QString::number(row.LINKUNITID));
-    key->unitModelId = unit < 0 ? 0 : num(m_store, QStringLiteral("RTUNITINFO"), unit, "UNITMODELID");
-    return true;
+    const QString unitTable = QStringLiteral("RTUNITINFO");
+    int unit = row.LINKUNITID > 0
+                   ? m_store->findRow(unitTable, QStringLiteral("UNITID"),
+                                      QString::number(row.LINKUNITID))
+                   : -1;
+    if (unit < 0 && equipId > 0) {
+        unit = m_store->findRow(unitTable, QStringLiteral("EQUIPID"), QString::number(equipId));
+    }
+    key->unitModelId = unit < 0 ? 0 : num(m_store, unitTable, unit, "UNITMODELID");
+    return key->unitModelId > 0;
 }
 
 bool StorePointCatalog::lookupBindingMeta(PointTableKind kind, qint64 signalId, qint64 *equipId,
@@ -165,7 +179,18 @@ bool StorePointCatalog::lookupBindingMeta(PointTableKind kind, qint64 signalId, 
         *equipId = num(m_store, table, row, "EQUIPID");
     }
     if (pointId != nullptr) {
-        *pointId = num(m_store, table, row, kind == PointTableKind::RtControl ? "CLOSEPOINTID" : "POINTID");
+        if (kind == PointTableKind::RtControl) {
+            qint64 pid = num(m_store, table, row, "CLOSEPOINTID");
+            if (pid <= 0) {
+                pid = num(m_store, table, row, "TRIPPOINTID");
+            }
+            if (pid <= 0) {
+                pid = num(m_store, table, row, "STOPPOINTID");
+            }
+            *pointId = pid;
+        } else {
+            *pointId = num(m_store, table, row, "POINTID");
+        }
     }
     if (unitId != nullptr) {
         *unitId = num(m_store, table, row, "UNITID");
@@ -360,22 +385,100 @@ RuntimeCatalog StorePointCatalog::runtimeCatalog() const {
     RuntimeCatalog catalog;
     const QString digital = QStringLiteral("RTDIGITAL");
     for (int r = 0; r < m_store->rowCount(digital); ++r) {
+        const qint64 id = num(m_store, digital, r, "YXSIGNALID");
         DigitalPointInfo info;
         info.pointType = num(m_store, digital, r, "POINTTYPE");
         info.closedPointId = num(m_store, digital, r, "CLOSEPOINTID");
         info.openPointId = num(m_store, digital, r, "OPENPOINTID");
-        catalog.digital.insert(num(m_store, digital, r, "YXSIGNALID"), info);
+        catalog.digital.insert(id, info);
+        SignalPlace place;
+        place.siteId = num(m_store, digital, r, "SITEID");
+        place.bayId = num(m_store, digital, r, "BAYID");
+        catalog.digitalPlaces.insert(id, place);
+        const qint64 linkCtrl = num(m_store, digital, r, "LINKCTRLID");
+        if (linkCtrl > 0) {
+            catalog.linkedControlByYx.insert(id, linkCtrl);
+            if (!catalog.linkedDigitalByCtrl.contains(linkCtrl)) {
+                catalog.linkedDigitalByCtrl.insert(linkCtrl, id);
+            }
+        }
+        const QString alarmType = text(m_store, digital, r, "ALARMSIGNALTYPE");
+        if (!alarmType.isEmpty()) {
+            catalog.alarmSignalTypeByYx.insert(id, alarmType.toInt());
+        }
     }
     const QString analog = QStringLiteral("RTANALOG");
     for (int r = 0; r < m_store->rowCount(analog); ++r) {
+        const qint64 id = num(m_store, analog, r, "YCSIGNALID");
         AnalogLimits limits;
+        const QString availText = text(m_store, analog, r, "ALARMAVAILBLE");
         const QString top = text(m_store, analog, r, "ALARMTOP");
         const QString bottom = text(m_store, analog, r, "ALARMBOTTOM");
-        limits.hasTop = !top.isEmpty();
-        limits.top = top.toDouble();
-        limits.hasBottom = !bottom.isEmpty();
-        limits.bottom = bottom.toDouble();
-        catalog.analog.insert(num(m_store, analog, r, "YCSIGNALID"), limits);
+        if (availText.isEmpty()) {
+            limits.hasTop = !top.isEmpty();
+            limits.top = top.toDouble();
+            limits.hasBottom = !bottom.isEmpty();
+            limits.bottom = bottom.toDouble();
+        } else {
+            const qint64 avail = availText.toLongLong();
+            if (avail != 0) {
+                limits.hasTop = (avail & 0x01) != 0 && !top.isEmpty();
+                limits.top = top.toDouble();
+                limits.hasBottom = (avail & 0x02) != 0 && !bottom.isEmpty();
+                limits.bottom = bottom.toDouble();
+                limits.flash = num(m_store, analog, r, "ALARMFLASHFLAG") != 0;
+            }
+        }
+        catalog.analog.insert(id, limits);
+        SignalPlace place;
+        place.siteId = num(m_store, analog, r, "SITEID");
+        place.bayId = num(m_store, analog, r, "BAYID");
+        catalog.analogPlaces.insert(id, place);
+        const qint64 linkCtrl = num(m_store, analog, r, "LINKCTRLID");
+        if (linkCtrl > 0 && !catalog.linkedAnalogByCtrl.contains(linkCtrl)) {
+            catalog.linkedAnalogByCtrl.insert(linkCtrl, id);
+        }
+    }
+    const QString control = QStringLiteral("RTCONTROL");
+    for (int r = 0; r < m_store->rowCount(control); ++r) {
+        catalog.controlNames.insert(num(m_store, control, r, "CTRLSIGNALID"),
+                                    text(m_store, control, r, "CTRLSIGNALNAME"));
+    }
+    const QString power = QStringLiteral("RTPOWER");
+    for (int r = 0; r < m_store->rowCount(power); ++r) {
+        catalog.powerNames.insert(num(m_store, power, r, "YMSIGNALID"),
+                                  text(m_store, power, r, "YMSIGNALNAME"));
+    }
+    const QString setTable = QStringLiteral("ARPSET");
+    for (int r = 0; r < m_store->rowCount(setTable); ++r) {
+        catalog.setNames.insert(num(m_store, setTable, r, "YSSIGNALID"),
+                                text(m_store, setTable, r, "YSSIGNALNAME"));
+    }
+    const QString sites = QStringLiteral("CFGSITE");
+    for (int r = 0; r < m_store->rowCount(sites); ++r) {
+        catalog.siteNames.insert(num(m_store, sites, r, "SITEID"),
+                                 text(m_store, sites, r, "SITENAME"));
+    }
+    const QString bays = QStringLiteral("CFGBAY");
+    for (int r = 0; r < m_store->rowCount(bays); ++r) {
+        const qint64 bayId = num(m_store, bays, r, "BAYID");
+        catalog.bayNames.insert(bayId, text(m_store, bays, r, "BAYNAME"));
+        catalog.siteByBay.insert(bayId, num(m_store, bays, r, "SITEID"));
+    }
+    const QString equipTable = QLatin1String(kEquip);
+    for (int r = 0; r < m_store->rowCount(equipTable); ++r) {
+        EquipPlace place;
+        place.name = text(m_store, equipTable, r, "EQUIPNAME");
+        place.bayId = num(m_store, equipTable, r, "BAYID");
+        catalog.equips.insert(num(m_store, equipTable, r, "EQUIPID"), place);
+    }
+    const QString policies = QStringLiteral("SYMBOLGRPPOLICYINFO");
+    for (int r = 0; r < m_store->rowCount(policies); ++r) {
+        const qint64 grpId = num(m_store, policies, r, "GRPID");
+        const qint64 polId = num(m_store, policies, r, "POLID");
+        const QString remark = text(m_store, policies, r, "REMARK");
+        catalog.remarkByGroupPolicy.insert(RuntimeCatalog::policyKey(grpId, polId), remark);
+        catalog.remarkByPolicy.insert(polId, remark);
     }
     fillNamesAndUnits(&catalog);
     return catalog;

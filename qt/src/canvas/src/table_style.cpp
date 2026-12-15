@@ -13,6 +13,8 @@ namespace {
 // 信号表格的 GRAID（symbol_kind.h 的 SymbolKindTelemetryTable、SymbolKindDigitalTable，与它同值）。
 const qint64 kTelemetryTableGraId = 6004;
 const qint64 kDigitalTableGraId = 6005;
+// 画面内容里一张表格最多读这么多列、行：损坏的个数不按它循环（界面上限是 8 列、64 行）。
+const qint32 kMaxStoredItems = 4096;
 
 QString trTable(const char *text) {
     return QCoreApplication::translate("arp::canvas::TableStyle", text);
@@ -84,8 +86,16 @@ TableStyle defaultTableStyle(qint64 graId) {
 }
 
 TableStyle tableStyleOf(const Element &element) {
-    TableStyle style = element.table.columns.isEmpty() ? defaultTableStyle(element.graId)
-                                                       : element.table;
+    TableStyle style;
+    if (!element.table.columns.isEmpty()) {
+        style = element.table;
+    } else if (element.table != TableStyle()) {
+        // 列都去掉了、但行数、颜色、字号或各行信号配过的空表格：照配的画，列取缺省。
+        style = element.table;
+        style.columns = defaultTableColumns(tableTypeOf(element.graId));
+    } else {
+        style = defaultTableStyle(element.graId);
+    }
     style.type = tableTypeOf(element.graId);
     return style;
 }
@@ -195,6 +205,10 @@ void readTableStyle(QDataStream &stream, TableStyle *style) {
     qint32 count = 0;
     stream >> count;
     style->columns.clear();
+    if (count < 0 || count > kMaxStoredItems) {
+        stream.setStatus(QDataStream::ReadCorruptData);
+        return;
+    }
     for (qint32 i = 0; i < count && stream.status() == QDataStream::Ok; ++i) {
         TableColumn c;
         qint32 role = 0;
@@ -206,6 +220,10 @@ void readTableStyle(QDataStream &stream, TableStyle *style) {
     }
     stream >> count;
     style->rows.clear();
+    if (count < 0 || count > kMaxStoredItems) {
+        stream.setStatus(QDataStream::ReadCorruptData);
+        return;
+    }
     for (qint32 i = 0; i < count && stream.status() == QDataStream::Ok; ++i) {
         TableRow r;
         stream >> r.signalId >> r.name >> r.unit;

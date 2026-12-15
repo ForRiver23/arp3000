@@ -5,6 +5,7 @@
 #include "arp/canvas/model_copy_service.h"
 #include "arp/canvas/document.h"
 #include "arp/canvas/db_session.h"
+#include "arp/canvas/save_service.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
@@ -1131,6 +1132,172 @@ void testTableFormat22() {
            QStringLiteral("第 21 版的画面照读：") + error);
 }
 
+void testPhase4CanvasEditorFixes()
+{
+    // UI-18：损坏 QTCONTENT 巨量计数不触发 OOM 且清空半读状态；空曲线/空表格自定义样式往返保留。
+    {
+        QByteArray bad = SceneData().toQtContent();
+        bad[12] = static_cast<char>(0x7f);
+        bad[13] = static_cast<char>(0xff);
+        bad[14] = static_cast<char>(0xff);
+        bad[15] = static_cast<char>(0xff);
+        SceneData target;
+        target.ensureDefaultLayers();
+        QString error;
+        expect(!target.loadFromQtContent(bad, &error) && target.layers().isEmpty() &&
+                   target.elements().isEmpty(),
+               QStringLiteral("UI-18 损坏元素计数被拦截且状态清空"));
+
+        SceneData customEmpty;
+        customEmpty.ensureDefaultLayers();
+        Element chartEl;
+        chartEl.id = QStringLiteral("empty-chart");
+        chartEl.layerId = customEmpty.layers().first().id;
+        chartEl.graId = arp::symbols::SymbolKindRealtimeCurve;
+        chartEl.chart.style = defaultChartStyle(chartEl.graId);
+        chartEl.chart.style.title = QStringLiteral("自定义空曲线标题");
+        chartEl.chart.style.curves.clear();
+        customEmpty.elements().append(chartEl);
+
+        Element tableEl;
+        tableEl.id = QStringLiteral("empty-table");
+        tableEl.layerId = customEmpty.layers().first().id;
+        tableEl.graId = arp::symbols::SymbolKindTelemetryTable;
+        tableEl.table = defaultTableStyle(tableEl.graId);
+        tableEl.table.headerBackground = QColor(12, 34, 56);
+        tableEl.table.columns.clear();
+        customEmpty.elements().append(tableEl);
+
+        SceneData reloaded;
+        expect(reloaded.loadFromQtContent(customEmpty.toQtContent(), &error) &&
+                   reloaded.elements().size() == 2,
+               QStringLiteral("UI-18 空图表/空表格往返读回：") + error);
+        if (reloaded.elements().size() == 2) {
+            expect(chartStyleOf(reloaded.elements().at(0)).title ==
+                       QStringLiteral("自定义空曲线标题"),
+                   QStringLiteral("UI-18 空图表保留自定义标题"));
+            expect(tableStyleOf(reloaded.elements().at(1)).headerBackground == QColor(12, 34, 56),
+                   QStringLiteral("UI-18 空表格保留自定义表头底色"));
+        }
+    }
+
+    // UI-20：buildTemplate 两遍计算 minX/minY；连续两次 applyCopy 递增不撞号；applyRebind 拒绝跨目标预览行。
+    {
+        MockDbSession catalog;
+        QString error;
+        catalog.open(&error);
+        catalog.seedDefaults();
+        const QList<RtDigitalRow> digitals = catalog.digitalRows();
+        qint64 srcSig1 = 0;
+        qint64 srcSig2 = 0;
+        qint64 srcPt1 = 0;
+        qint64 srcPt2 = 0;
+        for (int i = 0; i < digitals.size(); ++i) {
+            if (digitals.at(i).EQUIPID == 100 && srcSig1 == 0) {
+                srcSig1 = digitals.at(i).YXSIGNALID;
+                srcPt1 = digitals.at(i).POINTID;
+            } else if (digitals.at(i).EQUIPID == 100 && srcSig2 == 0 &&
+                       digitals.at(i).POINTID != srcPt1) {
+                srcSig2 = digitals.at(i).YXSIGNALID;
+                srcPt2 = digitals.at(i).POINTID;
+            }
+        }
+        if (srcSig1 > 0 && srcSig2 > 0) {
+            Document doc;
+            SceneData &sd = doc.sceneData();
+            sd.ensureDefaultLayers();
+            Element e1;
+            e1.id = QStringLiteral("el-1");
+            e1.layerId = sd.layers().first().id;
+            e1.kind = QStringLiteral("symbol");
+            e1.graId = arp::symbols::SymbolKindBreaker;
+            e1.equipId = 100;
+            e1.x = 300.0;
+            e1.y = 400.0;
+            sd.elements().append(e1);
+            PointBinding b1;
+            b1.elementId = e1.id;
+            b1.tableKind = PointTableKind::RtDigital;
+            b1.signalId = srcSig1;
+            b1.pointId = srcPt1;
+            b1.equipId = 100;
+            sd.setBinding(b1);
+
+            Element e2 = e1;
+            e2.id = QStringLiteral("el-2");
+            e2.x = 100.0;
+            e2.y = 150.0;
+            sd.elements().append(e2);
+            PointBinding b2 = b1;
+            b2.elementId = e2.id;
+            b2.signalId = srcSig2;
+            b2.pointId = srcPt2;
+            sd.setBinding(b2);
+
+            const ModelCopyService service(&catalog);
+            ModelTemplate tpl;
+            expect(service.buildTemplate(doc, 100, QStringList(), &tpl, &error),
+                   QStringLiteral("UI-20 buildTemplate：") + error);
+            expect(tpl.anchor == QPointF(100.0, 150.0) && tpl.elements.size() == 2 &&
+                       tpl.elements.at(0).relX == 200.0 && tpl.elements.at(0).relY == 250.0 &&
+                       tpl.elements.at(1).relX == 0.0 && tpl.elements.at(1).relY == 0.0,
+                   QStringLiteral("UI-20 两遍扫描 minX/minY 计算相对坐标"));
+
+            QList<ModelRemapRow> rows101;
+            if (service.previewRemap(doc, tpl, 101, &rows101, &error) &&
+                countMissingRemapRows(rows101) == 0) {
+                expect(!service.applyRebind(&doc, tpl, 999, rows101, &error),
+                       QStringLiteral("UI-20 applyRebind 拒绝预览目标与实际目标不一致"));
+                expect(service.applyCopy(&doc, tpl, 101, rows101, QPointF(50.0, 50.0), &error),
+                       QStringLiteral("UI-20 首次 applyCopy：") + error);
+                // 第二次粘贴到另一台同型号虚构目标行（验证 ID 单调递增不撞号）。
+                QList<ModelRemapRow> rows102 = rows101;
+                for (int r = 0; r < rows102.size(); ++r) {
+                    rows102[r].targetEquipId = 102;
+                }
+                expect(service.applyCopy(&doc, tpl, 102, rows102, QPointF(100.0, 100.0), &error),
+                       QStringLiteral("UI-20 二次 applyCopy：") + error);
+                QSet<QString> seen;
+                for (int i = 0; i < sd.elements().size(); ++i) {
+                    seen.insert(sd.elements().at(i).id);
+                }
+                expect(seen.size() == sd.elements().size(),
+                       QStringLiteral("UI-20 连续两次 applyCopy 生成的图元号全部唯一"));
+            }
+        }
+    }
+
+    // UI-22：手车断路器尺寸 64×64 与拉伸母线多抽头端子对齐。
+    {
+        Element hc;
+        hc.graId = arp::symbols::SymbolKindBreaker;
+        hc.handcart = true;
+        expect(symbolBodyRect(hc).size() == QSizeF(64.0, 64.0) &&
+                   elementTerminals(hc).size() == 2 &&
+                   elementTerminals(hc).at(1) == QPointF(32.0, 64.0),
+               QStringLiteral("UI-22 手车断路器按 64×64 计算端子坐标"));
+
+        Element bus;
+        bus.graId = arp::symbols::SymbolKindBusbar;
+        bus.length = 1200.0;
+        expect(elementTerminals(bus).size() == 2 + 2 * 6,
+               QStringLiteral("UI-22 拉伸 1200 母线按 6 抽头生成 14 个端子"));
+    }
+
+    // UI-24：SaveService::sqlUpdatePicFileInfo 转义单引号。
+    {
+        PicFileInfo pic;
+        pic.picId = 7;
+        pic.picFileName = QStringLiteral("1#'主接线");
+        pic.picVersionInfo = QStringLiteral("v1'2");
+        pic.lastSaveTime = QDateTime::fromMSecsSinceEpoch(0, Qt::UTC);
+        const QString sql = SaveService::sqlUpdatePicFileInfo(pic);
+        expect(sql.contains(QStringLiteral("PICFILENAME='1#''主接线'")) &&
+                   sql.contains(QStringLiteral("PICVERSIONINFO='v1''2'")),
+               QStringLiteral("UI-24 SaveService::sqlUpdatePicFileInfo 单引号双写转义"));
+    }
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -1149,6 +1316,7 @@ int main(int argc, char **argv)
     testBulkPaste();
     testBulkDelete();
     testTableFormat22();
+    testPhase4CanvasEditorFixes();
 
     if (failures != 0) {
         return 1;

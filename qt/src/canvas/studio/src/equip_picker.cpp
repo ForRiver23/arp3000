@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QDialogButtonBox>
+#include <QGuiApplication>
 #include <QHash>
 #include <QLineEdit>
 #include <QMap>
@@ -14,6 +15,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
+#include <QWindow>
 
 namespace arp {
 namespace canvas {
@@ -77,8 +79,11 @@ EquipPickerDialog::EquipPickerDialog(const arp::studio::StudioStore *store, QWid
     }
     const QFontMetrics metrics(font());
     QSize size(metrics.averageCharWidth() * 48, metrics.height() * 28);
-    const QScreen *screen =
-        parent != nullptr && parent->screen() != nullptr ? parent->screen() : nullptr;
+    const QWidget *host = parent != nullptr ? parent->window() : nullptr;
+    const QScreen *screen = (host != nullptr && host->windowHandle() != nullptr &&
+                             host->windowHandle()->screen() != nullptr)
+                                ? host->windowHandle()->screen()
+                                : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }

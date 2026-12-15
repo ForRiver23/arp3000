@@ -270,8 +270,8 @@ bool ModelCopyService::buildTemplate(const Document &document,
         te.kind = element.kind;
         te.label = element.label;
         te.graId = element.graId;
-        te.relX = element.x - minX;
-        te.relY = element.y - minY;
+        te.relX = element.x;
+        te.relY = element.y;
         if (boundToSource) {
             te.binding = *binding;
         }
@@ -283,12 +283,16 @@ bool ModelCopyService::buildTemplate(const Document &document,
     }
 
     if (out->elements.isEmpty()) {
-        if (error != 0) {
+        if (error != nullptr) {
             *error = canvasTr("该装置没有已绑图元");
         }
         return false;
     }
 
+    for (int i = 0; i < out->elements.size(); ++i) {
+        out->elements[i].relX -= minX;
+        out->elements[i].relY -= minY;
+    }
     out->anchor = QPointF(minX, minY);
 
     const QList<Wire> &wires = document.sceneData().wires();
@@ -364,14 +368,27 @@ bool ModelCopyService::applyRebind(Document *document,
                                        const QList<ModelRemapRow> &rows,
                                        QString *error) const
 {
-    if (document == 0 || catalog_ == 0) {
-        if (error != 0) {
+    if (document == nullptr || catalog_ == nullptr) {
+        if (error != nullptr) {
             *error = canvasTr("文档为空");
         }
         return false;
     }
+    bool previewedForTarget = !rows.isEmpty();
+    for (int r = 0; r < rows.size(); ++r) {
+        if (rows.at(r).targetEquipId != targetEquipId || rows.at(r).targetEquipId <= 0) {
+            previewedForTarget = false;
+            break;
+        }
+    }
+    if (!previewedForTarget) {
+        if (error != nullptr) {
+            *error = canvasTr("确认前请先刷新该目标的重映射预览。");
+        }
+        return false;
+    }
     if (countMissingRemapRows(rows) > 0) {
-        if (error != 0) {
+        if (error != nullptr) {
             *error = canvasTr("无法替换：请先处理预览中缺失的点");
         }
         return false;
@@ -458,28 +475,44 @@ bool ModelCopyService::applyCopy(Document *document,
         return false;
     }
 
-    bool previewedForTarget = false;
+    bool previewedForTarget = !rows.isEmpty();
     for (int r = 0; r < rows.size(); ++r) {
-        if (rows.at(r).targetEquipId == targetEquipId && rows.at(r).targetEquipId > 0) {
-            previewedForTarget = true;
+        if (rows.at(r).targetEquipId != targetEquipId || rows.at(r).targetEquipId <= 0) {
+            previewedForTarget = false;
         }
         if (!rows.at(r).ok) {
-            if (error != 0) {
+            if (error != nullptr) {
                 *error = canvasTr("无法粘贴：请先处理预览中缺失的点");
             }
             return false;
         }
     }
     if (!previewedForTarget) {
-        if (error != 0) {
+        if (error != nullptr) {
             *error = canvasTr("确认前请先刷新该目标的重映射预览。");
         }
         return false;
     }
 
     QMap<QString, QString> idMap;
-    int counter = 0;
     SceneData &data = document->sceneData();
+    int counter = 0;
+    const auto advanceCounter = [&counter](const QString &id) {
+        const int dash = id.lastIndexOf(QLatin1Char('-'));
+        if (dash >= 0 && dash + 1 < id.size()) {
+            bool ok = false;
+            const int n = id.mid(dash + 1).toInt(&ok);
+            if (ok && n > counter) {
+                counter = n;
+            }
+        }
+    };
+    for (int i = 0; i < data.elements().size(); ++i) {
+        advanceCounter(data.elements().at(i).id);
+    }
+    for (int i = 0; i < data.wires().size(); ++i) {
+        advanceCounter(data.wires().at(i).id);
+    }
     data.ensureDefaultLayers();
     const QString layerId = data.layers().first().id;
 

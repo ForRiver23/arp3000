@@ -1,8 +1,11 @@
 #include "arp/canvas/scene_data.h"
 
+#include "arp/canvas/chart_style.h"
 #include "arp/canvas/i18n.h"
+#include "arp/canvas/table_style.h"
 
 #include <QDataStream>
+#include <QIODevice>
 #include <QPointF>
 
 namespace arp {
@@ -13,6 +16,55 @@ const quint32 SceneData::kFormatVersion = 23;
 const quint32 SceneData::kFormatVersionLegacy = 1;
 
 namespace {
+
+/* 反序列化的数量上限：损坏的 QTCONTENT（PICFILEINFO.QTCONTENT BLOB）里写了巨大的个数时不按它分配、
+ * 不按它循环。按厂站画面的实际规模留足余量（自检里批量画面是一万二千图元）。 */
+const qint32 kMaxLayers = 4096;
+const qint32 kMaxElements = 200000;
+const qint32 kMaxWires = 400000;
+const qint32 kMaxBindings = 400000;
+const quint32 kMaxPoints = 100000;
+// 一个 QPointF 在流里是两个 double。
+const qint64 kPointBytes = 16;
+
+/* 数量合不合理：不为负、不超上限。 */
+bool countOk(qint32 count, qint32 limit)
+{
+    return count >= 0 && count <= limit;
+}
+
+/* 流还能接着读下一项：状态正常且没读到头。 */
+bool streamReady(const QDataStream &stream)
+{
+    return stream.status() == QDataStream::Ok && !stream.atEnd();
+}
+
+/* 折线、多边形的顶点，格式同 QDataStream 的 QVector<QPointF>（quint32 个数加各点）。Qt 自己的
+ * 读法先按个数 reserve，损坏的个数会一次申请几十 GB；这里先按上限和剩余字节核对。 */
+bool readPoints(QDataStream &stream, QVector<QPointF> *points)
+{
+    points->clear();
+    quint32 count = 0;
+    stream >> count;
+    if (stream.status() != QDataStream::Ok || count > kMaxPoints) {
+        return false;
+    }
+    const QIODevice *device = stream.device();
+    if (device != nullptr && device->bytesAvailable() < static_cast<qint64>(count) * kPointBytes) {
+        return false;
+    }
+    points->reserve(static_cast<int>(count));
+    for (quint32 i = 0; i < count; ++i) {
+        QPointF point;
+        stream >> point;
+        if (stream.status() != QDataStream::Ok) {
+            points->clear();
+            return false;
+        }
+        points->append(point);
+    }
+    return true;
+}
 
 void writeStyle(QDataStream &stream, const ShapeStyle &style)
 {
@@ -183,7 +235,20 @@ bool SceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMes
         ensureDefaultLayers();
         return true;
     }
+    if (!readQtContent(qtContent, errorMessage)) {
+        layers_.clear();
+        elements_.clear();
+        wires_.clear();
+        bindings_.clear();
+        props_ = PictureProps();
+        return false;
+    }
+    ensureDefaultLayers();
+    return true;
+}
 
+bool SceneData::readQtContent(const QByteArray &qtContent, QString *errorMessage)
+{
     QDataStream stream(qtContent);
     stream.setVersion(QDataStream::Qt_5_0);
 
@@ -192,15 +257,29 @@ bool SceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMes
     stream >> magic >> version;
     if (stream.status() != QDataStream::Ok || magic != kFormatMagic
         || version < kFormatVersionLegacy || version > kFormatVersion) {
-        if (errorMessage != 0) {
+        if (errorMessage != nullptr) {
             *errorMessage = canvasTr("QTCONTENT 格式无效");
         }
         return false;
     }
 
+    const QString corrupt = canvasTr("读取 QTCONTENT 失败");
     qint32 layerCount = 0;
     stream >> layerCount;
+    if (stream.status() != QDataStream::Ok || !countOk(layerCount, kMaxLayers)) {
+        if (errorMessage != nullptr) {
+            *errorMessage = corrupt;
+        }
+        return false;
+    }
+    layers_.reserve(layerCount);
     for (qint32 i = 0; i < layerCount; ++i) {
+        if (!streamReady(stream)) {
+            if (errorMessage != nullptr) {
+                *errorMessage = corrupt;
+            }
+            return false;
+        }
         Layer layer;
         stream >> layer.id >> layer.name >> layer.visible >> layer.locked >> layer.zOrder;
         layers_.append(layer);
@@ -208,7 +287,19 @@ bool SceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMes
 
     qint32 elementCount = 0;
     stream >> elementCount;
+    if (stream.status() != QDataStream::Ok || !countOk(elementCount, kMaxElements)) {
+        if (errorMessage != nullptr) {
+            *errorMessage = corrupt;
+        }
+        return false;
+    }
     for (qint32 i = 0; i < elementCount; ++i) {
+        if (!streamReady(stream)) {
+            if (errorMessage != nullptr) {
+                *errorMessage = corrupt;
+            }
+            return false;
+        }
         Element element;
         stream >> element.id >> element.layerId >> element.kind >> element.label;
         stream >> element.x >> element.y;
@@ -245,7 +336,12 @@ bool SceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMes
             element.rotation = rotation;
         }
         if (version >= 10) {
-            stream >> element.points;
+            if (!readPoints(stream, &element.points)) {
+                if (errorMessage != nullptr) {
+                    *errorMessage = corrupt;
+                }
+                return false;
+            }
             readStyle(stream, &element.style);
         }
         if (version >= 11) {
@@ -321,12 +417,30 @@ bool SceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMes
         if (version >= 23) {
             stream >> element.style.imageData;
         }
+        if (stream.status() != QDataStream::Ok) {
+            if (errorMessage != nullptr) {
+                *errorMessage = corrupt;
+            }
+            return false;
+        }
         elements_.append(element);
     }
 
     qint32 wireCount = 0;
     stream >> wireCount;
+    if (stream.status() != QDataStream::Ok || !countOk(wireCount, kMaxWires)) {
+        if (errorMessage != nullptr) {
+            *errorMessage = corrupt;
+        }
+        return false;
+    }
     for (qint32 i = 0; i < wireCount; ++i) {
+        if (!streamReady(stream)) {
+            if (errorMessage != nullptr) {
+                *errorMessage = corrupt;
+            }
+            return false;
+        }
         Wire wire;
         stream >> wire.id >> wire.layerId >> wire.fromElementId >> wire.fromPort;
         stream >> wire.toElementId >> wire.toPort;
@@ -340,7 +454,19 @@ bool SceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMes
 
     qint32 bindCount = 0;
     stream >> bindCount;
+    if (stream.status() != QDataStream::Ok || !countOk(bindCount, kMaxBindings)) {
+        if (errorMessage != nullptr) {
+            *errorMessage = corrupt;
+        }
+        return false;
+    }
     for (qint32 i = 0; i < bindCount; ++i) {
+        if (!streamReady(stream)) {
+            if (errorMessage != nullptr) {
+                *errorMessage = corrupt;
+            }
+            return false;
+        }
         PointBinding binding;
         qint32 kind = 0;
         stream >> binding.elementId >> kind >> binding.signalId >> binding.signalName;
@@ -369,7 +495,16 @@ bool SceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMes
         props_.refreshMs = refreshMs;
         qint32 layerCount = 0;
         stream >> layerCount;
+        if (stream.status() != QDataStream::Ok || !countOk(layerCount, kMaxLayers)) {
+            if (errorMessage != nullptr) {
+                *errorMessage = corrupt;
+            }
+            return false;
+        }
         for (qint32 i = 0; i < layerCount; ++i) {
+            if (!streamReady(stream)) {
+                break;
+            }
             bool monitor = true;
             bool interlock = false;
             stream >> monitor >> interlock;
@@ -381,12 +516,11 @@ bool SceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMes
     }
 
     if (stream.status() != QDataStream::Ok) {
-        if (errorMessage != 0) {
-            *errorMessage = canvasTr("读取 QTCONTENT 失败");
+        if (errorMessage != nullptr) {
+            *errorMessage = corrupt;
         }
         return false;
     }
-    ensureDefaultLayers();
     return true;
 }
 
@@ -424,7 +558,8 @@ QByteArray SceneData::toQtContent() const
         writeElementV11(stream, element);
         writeElementV12(stream, element);
         writeElementV13(stream, element);
-        const bool hasStyle = !element.chart.style.curves.isEmpty();
+        // 空图表（一条曲线也没配）也要把标题、颜色、坐标轴这些配置存下来：只有没动过的缺省配置才不写。
+        const bool hasStyle = element.chart.style != ChartStyle();
         stream << hasStyle;
         if (hasStyle) {
             writeChartStyle(stream, element.chart.style);
@@ -438,7 +573,8 @@ QByteArray SceneData::toQtContent() const
         stream << element.auxYcId << element.fullScale;
         stream << element.startElementId << static_cast<qint32>(element.startPort)
                << element.endElementId << static_cast<qint32>(element.endPort);
-        const bool hasTable = !element.table.columns.isEmpty();
+        // 空表格（列都去掉了）的行数、颜色、字号同样保留。
+        const bool hasTable = element.table != TableStyle();
         stream << hasTable;
         if (hasTable) {
             writeTableStyle(stream, element.table);

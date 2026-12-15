@@ -16,6 +16,8 @@ namespace {
 const qint64 kRealtimeCurveGraId = 3001;
 const qint64 kHistoryCurveGraId = 3002;
 const qint64 kStatisticChartGraId = 3003;
+// 画面内容里一张图表最多读这么多条曲线：损坏的个数不按它循环（界面上限是 16 条）。
+const qint32 kMaxStoredCurves = 256;
 
 QString trChart(const char *text) {
     return QCoreApplication::translate("arp::canvas::ChartStyle", text);
@@ -93,6 +95,12 @@ ChartStyle chartStyleOf(const Element &element) {
     if (!element.chart.style.curves.isEmpty()) {
         return element.chart.style;
     }
+    // 曲线都删了、但标题、颜色、坐标轴配过的空图表：照配的画，补一条缺省曲线，不退回缺省配置。
+    if (element.chart.style != ChartStyle()) {
+        ChartStyle style = element.chart.style;
+        resizeCurves(&style, 1);
+        return style;
+    }
     qint64 graId = kHistoryCurveGraId;
     switch (chartKindOf(element)) {
         case ChartElementKind::RealtimeCurve:
@@ -135,6 +143,10 @@ void readChartStyle(QDataStream &stream, ChartStyle *style) {
     qint32 count = 0;
     stream >> count;
     style->curves.clear();
+    if (count < 0 || count > kMaxStoredCurves) {
+        stream.setStatus(QDataStream::ReadCorruptData);
+        return;
+    }
     for (qint32 i = 0; i < count && stream.status() == QDataStream::Ok; ++i) {
         ChartCurve c;
         qint32 refresh = 1;

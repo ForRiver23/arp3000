@@ -59,8 +59,14 @@ struct EquipPlace {
 struct RuntimeCatalog {
     QHash<qint64, DigitalPointInfo> digital;
     QHash<qint64, AnalogLimits> analog;
-    /* SYMBOLGRPPOLICYINFO 的 POLID → REMARK 原文。 */
+    /* SYMBOLGRPPOLICYINFO 的 (GRPID, POLID) → REMARK 原文；remarkByPolicy 作未带组号时的回退。 */
+    QHash<quint64, QString> remarkByGroupPolicy;
     QHash<qint64, QString> remarkByPolicy;
+
+    static quint64 policyKey(qint64 grpId, qint64 polId) {
+        return (static_cast<quint64>(static_cast<quint32>(grpId)) << 32) |
+               static_cast<quint64>(static_cast<quint32>(polId));
+    }
     /* 图元 → 挂牌遥信点（挂牌不改颜色，单独标志）。 */
     QHash<QString, qint64> tagPointByElement;
     /* 本画面的挂牌标志。图元的挂牌位置与标志坐标重合（容差 0.5）即挂牌，不依赖遥信点。 */

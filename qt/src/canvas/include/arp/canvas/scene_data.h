@@ -238,6 +238,9 @@ public:
     void ensureDefaultLayers();
 
 private:
+    // loadFromQtContent 的解析部分：失败时由调用方清掉读了一半的内容。
+    bool readQtContent(const QByteArray &qtContent, QString *errorMessage);
+
     QList<Layer> layers_;
     QList<Element> elements_;
     QList<Wire> wires_;

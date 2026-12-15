@@ -5,6 +5,7 @@
 #include "arp/db/database.h"
 #include "arp/operate/online_modify.h"
 #include "arp/studio/studio_context.h"
+#include "arp/studio/studio_store.h"
 
 #include <QCoreApplication>
 #include <QDataStream>
@@ -67,6 +68,15 @@ PictureRepository *PictureRepository::of(arp::studio::StudioContext *context) {
 PictureRepository::PictureRepository(arp::studio::StudioContext *context)
     : QObject(context), m_context(context), m_lastPolicyRowId(0) {
     setObjectName(QLatin1String(kObjectName));
+    if (m_context != nullptr && m_context->store() != nullptr) {
+        connect(m_context->store(), &arp::studio::StudioStore::databaseChanged, this,
+                [this](arp::db::Database *) {
+                    m_memory.clear();
+                    m_entries.clear();
+                    m_lastPolicyRowId = 0;
+                    refresh(nullptr);
+                });
+    }
 }
 
 arp::db::Database *PictureRepository::database() const {

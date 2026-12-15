@@ -36,6 +36,7 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -43,6 +44,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScreen>
+#include <QWindow>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QTableView>
@@ -469,11 +471,14 @@ void PicturePropsDialog::present(bool editable) {
     const QSize content = m_panel->sizeHint();
     QSize size(content.width() + scrollBar + gap * 6,
                content.height() + fontMetrics().height() * 4 + gap * 6);
-    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    const QScreen *screen = (host != nullptr && host->windowHandle() != nullptr &&
+                             host->windowHandle()->screen() != nullptr)
+                                ? host->windowHandle()->screen()
+                                : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }
-    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
     if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
         size = size.boundedTo(host->size() * 9 / 10);
     }
@@ -732,17 +737,27 @@ SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, Document *document
     root->addWidget(buttons);
     connect(m_source, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
             [this](int) { refillTargets(); });
+    connect(m_target, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                m_apply->setEnabled(false);
+                m_model->setRows(QList<ModelRemapRow>());
+                m_status->setText(QString());
+                m_status->setTone(arp::ui::StatusTone::Normal);
+            });
     connect(previewButton, &QPushButton::clicked, this, [this]() { preview(); });
     connect(buttons, &QDialogButtonBox::accepted, this, [this]() { confirm(); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     refillTargets();
     const QFontMetrics metrics(font());
     QSize size(metrics.averageCharWidth() * 100, metrics.height() * 24);
-    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    const QScreen *screen = (host != nullptr && host->windowHandle() != nullptr &&
+                             host->windowHandle()->screen() != nullptr)
+                                ? host->windowHandle()->screen()
+                                : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }
-    const QWidget *host = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
     if (host != nullptr && host->isVisible() && host->width() > 0 && host->height() > 0) {
         size = size.boundedTo(host->size() * 9 / 10);
     }

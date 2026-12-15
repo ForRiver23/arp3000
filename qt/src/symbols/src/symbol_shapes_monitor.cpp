@@ -30,11 +30,6 @@ const double kFlowIdleAbs = 1e-3;
 const qreal kDialStart = 225.0;
 const qreal kDialSpan = 270.0;
 
-QString trMonitor(const char *text)
-{
-    return QCoreApplication::translate("arp::symbols::SymbolRenderer", text);
-}
-
 QColor dimInk(const SymbolLook &look)
 {
     QColor color = ui::SymbolColors::ink(look.onDark);
@@ -210,9 +205,10 @@ void paintPowerFlow(QPainter *painter, const QRectF &rect, const SymbolLook &loo
     }
     QString text = valueText(look);
     if (standby && look.text.isEmpty()) {
-        text = trMonitor("待机");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "待机");
     } else if (standby) {
-        text = trMonitor("%1 待机").arg(look.text);
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "%1 待机")
+                   .arg(look.text);
     }
     // 读数（含没数据的 --、不可信的 ***）一律墨色粗体，同表盘、棒图、档位的亮度；只有箭头压暗。
     drawText(painter, QRectF(rect.left(), rect.top() + h * 0.66, w, h * 0.34), text,
@@ -418,8 +414,10 @@ void paintTapChanger(QPainter *painter, const QRectF &rect, const SymbolLook &lo
     // 标题行上下各留一点，字不贴面板的边框，也不贴数码管窗。
     const qreal titleTop = panel.top() + h * 0.04;
     drawText(painter, QRectF(panel.left() + w * 0.06, titleTop, w * 0.88, titleHeight),
-             look.gaugeMax > 0.0 ? trMonitor("档位 1-%1").arg(qRound(look.gaugeMax))
-                                 : trMonitor("档位"),
+             look.gaugeMax > 0.0
+                 ? QCoreApplication::translate("arp::symbols::SymbolRenderer", "档位 1-%1")
+                       .arg(qRound(look.gaugeMax))
+                 : QCoreApplication::translate("arp::symbols::SymbolRenderer", "档位"),
              titlePixel, false, ink, Qt::AlignLeft | Qt::AlignVCenter);
     const qreal windowTop = titleTop + titleHeight + h * 0.02;
     const QRectF window(panel.left() + w * 0.06, windowTop, w * 0.58,

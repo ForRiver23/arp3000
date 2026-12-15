@@ -15,8 +15,8 @@ SaveService::SaveService(DbSession *session) : session_(session)
 QString SaveService::sqlUpdatePicFileInfo(const PicFileInfo &pic)
 {
     const QString timeText = pic.lastSaveTime.toUTC().toString(QString::fromLatin1("yyyy-MM-dd hh:mm:ss"));
-    const QString version = pic.picVersionInfo;
-    const QString fileName = pic.picFileName;
+    const QString version = DecisionPolicyCodec::sqlEscapeRemark(pic.picVersionInfo);
+    const QString fileName = DecisionPolicyCodec::sqlEscapeRemark(pic.picFileName);
     return QString::fromLatin1(
                "UPDATE PICFILEINFO SET PICFILENAME='%1', PICVERSIONINFO='%2', "
                "LASTSAVETIME=TO_DATE('%3', 'YYYY-MM-DD HH24:MI:SS'), QTCONTENT=:qt_blob "

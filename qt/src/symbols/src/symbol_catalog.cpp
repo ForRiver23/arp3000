@@ -73,27 +73,27 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
 
     SYMBOLGRPINFO curveStat;
     curveStat.GRPID = kGrpCurveStat;
-    curveStat.GRPNAME = QString::fromUtf8("曲线统计");
+    curveStat.GRPNAME = SymbolCatalog::tr("曲线统计");
     curveStat.REMARK = SymbolCatalog::tr(
         "Real-time/historical curves and statistical charts (bar, max, min, average)");
     list.append(curveStat);
 
     SYMBOLGRPINFO secondary;
     secondary.GRPID = kGrpSecondary;
-    secondary.GRPNAME = QString::fromUtf8("二次");
+    secondary.GRPNAME = SymbolCatalog::tr("二次");
     secondary.REMARK = SymbolCatalog::tr(
         "Annunciator panel, signal lamps, soft/hard straps (secondary group)");
     list.append(secondary);
 
     SYMBOLGRPINFO runStatus;
     runStatus.GRPID = kGrpRunStatus;
-    runStatus.GRPNAME = QString::fromUtf8("运行状态");
+    runStatus.GRPNAME = SymbolCatalog::tr("运行状态");
     runStatus.REMARK = SymbolCatalog::tr("Remote/local and network status marks, GRATYPE 0");
     list.append(runStatus);
 
     SYMBOLGRPINFO fourRemote;
     fourRemote.GRPID = kGrpFourRemote;
-    fourRemote.GRPNAME = QString::fromUtf8("四遥显示");
+    fourRemote.GRPNAME = SymbolCatalog::tr("四遥显示");
     fourRemote.REMARK = SymbolCatalog::tr("Analog display, remote control and setpoint marks, GRATYPE 0");
     list.append(fourRemote);
 

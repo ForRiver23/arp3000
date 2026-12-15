@@ -326,16 +326,24 @@ bool FormatBar::apply(const QString &text, const ElementChange &element, const W
         for (int i = 0; i < wires.size(); ++i) {
             wireSet.insert(wires.at(i));
         }
+        QSet<QString> lockedLayers;
+        for (int i = 0; i < data.layers().size(); ++i) {
+            if (data.layers().at(i).locked) {
+                lockedLayers.insert(data.layers().at(i).id);
+            }
+        }
         int changed = 0;
         QList<Element> &elements = data.elements();
         for (int i = 0; element && i < elements.size(); ++i) {
-            if (idSet.contains(elements.at(i).id) && !elements.at(i).locked && element(elements[i])) {
+            if (idSet.contains(elements.at(i).id) && !elements.at(i).locked &&
+                !lockedLayers.contains(elements.at(i).layerId) && element(elements[i])) {
                 ++changed;
             }
         }
         QList<Wire> &links = data.wires();
         for (int i = 0; wire && i < links.size(); ++i) {
-            if (wireSet.contains(links.at(i).id) && wire(links[i])) {
+            if (wireSet.contains(links.at(i).id) && !lockedLayers.contains(links.at(i).layerId) &&
+                wire(links[i])) {
                 ++changed;
             }
         }

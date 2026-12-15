@@ -528,6 +528,7 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
         look.animAngle = animAngle_;
         symbols::SymbolRenderer::paint(painter, info_.kind, symbols::SymbolState::Normal, body,
                                        look);
+        paintManualBadge(painter);
         return;
     }
     if (symbols::SymbolRenderer::isDualNet(info_.kind)) {
@@ -538,6 +539,7 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
         look.netStates[1] = hasDisplay_ ? display_.netB : symbols::NetUnknown;
         symbols::SymbolRenderer::paint(painter, info_.kind, symbols::SymbolState::Normal, body,
                                        look);
+        paintManualBadge(painter);
         return;
     }
     if (table_) {
@@ -880,6 +882,27 @@ void WiringScene::rebuildItems()
         return;
     }
     const QList<Element> &elements = document_->sceneData().elements();
+    const QList<Wire> &allWires = document_->sceneData().wires();
+    int maxTrailingId = 0;
+    const auto scanTrailing = [&maxTrailingId](const QString &id) {
+        const int dash = id.lastIndexOf(QLatin1Char('-'));
+        if (dash >= 0 && dash + 1 < id.size()) {
+            bool ok = false;
+            const int n = id.mid(dash + 1).toInt(&ok);
+            if (ok && n > maxTrailingId) {
+                maxTrailingId = n;
+            }
+        }
+    };
+    for (int i = 0; i < elements.size(); ++i) {
+        scanTrailing(elements.at(i).id);
+    }
+    for (int i = 0; i < allWires.size(); ++i) {
+        scanTrailing(allWires.at(i).id);
+    }
+    if (maxTrailingId >= idCounter_) {
+        idCounter_ = maxTrailingId + 1;
+    }
     const QList<PointBinding> &bindings = document_->sceneData().bindings();
     QHash<QString, const PointBinding *> bindingByElement;
     bindingByElement.reserve(bindings.size());
@@ -1390,7 +1413,7 @@ void WiringScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
     if (node != 0) {
         selectedElementId_ = node->elementId();
         emit elementSelectionChanged(selectedElementId_);
-        if (event->button() == Qt::RightButton) {
+        if (!runtimeLook_ && event->button() == Qt::RightButton) {
             const int port = node->portAt(event->scenePos());
             if (port >= 0) {
                 if (wireStartNode_ == 0) {

@@ -264,19 +264,23 @@ void paintStorageSoc(QPainter *painter, const QRectF &rect, const SymbolLook &lo
     painter->setPen(QPen(ink, pen * 1.6));
     painter->setBrush(Qt::NoBrush);
     painter->drawRoundedRect(body, pen * 2.5, pen * 2.5);
-    drawLine(painter, g.value, trGauge("SOC %1").arg(valueText(look)), g.valuePx, true,
-             low ? ui::SymbolColors::closed() : ink);
+    drawLine(painter, g.value,
+             QCoreApplication::translate("arp::symbols::SymbolRenderer", "SOC %1")
+                 .arg(valueText(look)),
+             g.valuePx, true, low ? ui::SymbolColors::closed() : ink);
     if (look.gaugeHasAux || !look.subText.isEmpty()) {
-        QString state = trGauge("待机");
+        QString state = QCoreApplication::translate("arp::symbols::SymbolRenderer", "待机");
         // 充电时功率是负数，字里去掉负号，方向由「充电」两个字说明。
         QString power = auxText(look);
         if (power.startsWith(QLatin1Char('-'))) {
             power.remove(0, 1);
         }
         if (charging) {
-            state = trGauge("充电 %1").arg(power);
+            state = QCoreApplication::translate("arp::symbols::SymbolRenderer", "充电 %1")
+                        .arg(power);
         } else if (discharging) {
-            state = trGauge("放电 %1").arg(power);
+            state = QCoreApplication::translate("arp::symbols::SymbolRenderer", "放电 %1")
+                        .arg(power);
         }
         drawLine(painter, g.tail, state, g.tailPx, false, ink);
     }
@@ -372,7 +376,10 @@ void paintWindOutput(QPainter *painter, const QRectF &rect, const SymbolLook &lo
     drawBar(painter, g, ratioOf(look, look.gaugeMax), look);
 }
 
-/* 风向角度（从正北顺时针，风吹来的方向）对应的八方位名。 */
+}  // namespace
+
+/* 风向角度（从正北顺时针，风吹来的方向）对应的八方位名。NaN、±Inf（采集坏值）返回空串：
+ * 直接转 int 会得到 INT_MIN，取模后是负下标，越界读。扇区号再钳到 0～7。 */
 QString directionName(double degrees)
 {
     static const char *const names[] = {
@@ -384,12 +391,18 @@ QString directionName(double degrees)
         QT_TRANSLATE_NOOP("arp::symbols::SymbolRenderer", "西南风"),
         QT_TRANSLATE_NOOP("arp::symbols::SymbolRenderer", "西风"),
         QT_TRANSLATE_NOOP("arp::symbols::SymbolRenderer", "西北风")};
+    if (!std::isfinite(degrees)) {
+        return QString();
+    }
     double d = std::fmod(degrees, 360.0);
     if (d < 0.0) {
         d += 360.0;
     }
-    return trGauge(names[static_cast<int>((d + 22.5) / 45.0) % 8]);
+    const int sector = static_cast<int>((d + 22.5) / 45.0);
+    return trGauge(names[((sector % 8) + 8) % 8]);
 }
+
+namespace {
 
 /* 风向：罗盘（圆、八个刻度，北、东、南、西四个字靠外圈），淡蓝箭头从风吹来的方向指向下风。箭头
  * 只在半径一半以内，正北、正东这些风向也压不到方位字（原来箭头伸到八成半径，正好穿过字）。
@@ -414,7 +427,11 @@ void paintWindDirection(QPainter *painter, const QRectF &rect, const SymbolLook 
     font.setPixelSize(qMax(5, qRound(radius * 0.22)));
     painter->save();
     painter->setFont(font);
-    const QString marks[4] = {trGauge("北"), trGauge("东"), trGauge("南"), trGauge("西")};
+    const QString marks[4] = {
+        QCoreApplication::translate("arp::symbols::SymbolRenderer", "北"),
+        QCoreApplication::translate("arp::symbols::SymbolRenderer", "东"),
+        QCoreApplication::translate("arp::symbols::SymbolRenderer", "南"),
+        QCoreApplication::translate("arp::symbols::SymbolRenderer", "西")};
     for (int i = 0; i < 4; ++i) {
         const qreal a = qDegreesToRadians(i * 90.0 - 90.0);
         const QPointF at(c.x() + qCos(a) * radius * 0.7, c.y() + qSin(a) * radius * 0.7);
@@ -423,7 +440,9 @@ void paintWindDirection(QPainter *painter, const QRectF &rect, const SymbolLook 
                           marks[i]);
     }
     painter->restore();
-    if (look.gaugeHasValue) {
+    // 坏值（NaN、±Inf）按没数据画：不画箭头，读数写 --。
+    const bool known = look.gaugeHasValue && std::isfinite(look.gaugeValue);
+    if (known) {
         // 风从 θ 方向吹来：箭尾在 θ 一侧，箭头指向对面（下风）。
         const qreal reach = radius * 0.46;
         const qreal a = qDegreesToRadians(look.gaugeValue - 90.0);
@@ -443,13 +462,16 @@ void paintWindDirection(QPainter *painter, const QRectF &rect, const SymbolLook 
         painter->drawEllipse(from, radius * 0.05, radius * 0.05);
     }
     const QString heading =
-        look.gaugeHasValue
-            ? trGauge("%1 %2°").arg(directionName(look.gaugeValue)).arg(qRound(look.gaugeValue))
-            : valueText(look);
+        known ? QCoreApplication::translate("arp::symbols::SymbolRenderer", "%1 %2°")
+                    .arg(directionName(look.gaugeValue))
+                    .arg(qRound(look.gaugeValue))
+              : (look.text.isEmpty() ? QStringLiteral("--") : look.text);
     drawLine(painter, g.value, heading, g.valuePx, true, ink);
     const QString speed = auxText(look);
     if (!speed.isEmpty()) {
-        drawLine(painter, g.tail, trGauge("风速 %1").arg(speed), g.tailPx, false, ink);
+        drawLine(painter, g.tail,
+                 QCoreApplication::translate("arp::symbols::SymbolRenderer", "风速 %1").arg(speed),
+                 g.tailPx, false, ink);
     }
 }
 

@@ -4,6 +4,7 @@
 #include "arp/db/database.h"
 #include "arp/operate/online_modify.h"
 #include "arp/studio/studio_context.h"
+#include "arp/studio/studio_store.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -78,6 +79,13 @@ TemplateRepository *TemplateRepository::of(arp::studio::StudioContext *context) 
 TemplateRepository::TemplateRepository(arp::studio::StudioContext *context)
     : QObject(context), m_context(context) {
     setObjectName(QLatin1String(kObjectName));
+    if (m_context != nullptr && m_context->store() != nullptr) {
+        connect(m_context->store(), &arp::studio::StudioStore::databaseChanged, this,
+                [this](arp::db::Database *) {
+                    m_entries.clear();
+                    refresh(nullptr);
+                });
+    }
 }
 
 arp::db::Database *TemplateRepository::database() const { return m_context->database(); }

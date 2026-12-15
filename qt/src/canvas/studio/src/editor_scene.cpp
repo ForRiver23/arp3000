@@ -759,10 +759,17 @@ void EditorScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
     }
     m_dragging = false;
     if (m_snap) {
+        QSet<QString> lockedLayers;
+        const QList<Layer> &layers = m_document->sceneData().layers();
+        for (int i = 0; i < layers.size(); ++i) {
+            if (layers.at(i).locked) {
+                lockedLayers.insert(layers.at(i).id);
+            }
+        }
         const QStringList ids = selectedIds();
         for (int i = 0; i < ids.size(); ++i) {
             Element *e = m_document->sceneData().findElement(ids.at(i));
-            if (e != nullptr) {
+            if (e != nullptr && !e->locked && !lockedLayers.contains(e->layerId)) {
                 const QPointF p = snapToGrid(QPointF(e->x, e->y), gridStep());
                 e->x = p.x();
                 e->y = p.y();

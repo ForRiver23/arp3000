@@ -4,6 +4,7 @@
 #include "arp/ui/symbol_colors.h"
 #include "seven_segment.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QFont>
 #include <QFontMetrics>
@@ -388,32 +389,32 @@ void paintInOut(ShapeContext &ctx)
     QColor bg = ui::SymbolColors::mark(ui::MarkTone::AlarmFill);
     QColor edge = ui::SymbolColors::mark(ui::MarkTone::AlarmEdge);
     QColor fg = ui::SymbolColors::mark(ui::MarkTone::LightText);
-    QString text = QString::fromUtf8("投入");
+    QString text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "投入");
     if (isOpen) {
         bg = ui::SymbolColors::mark(ui::MarkTone::StrapRunFill);
         edge = ui::SymbolColors::mark(ui::MarkTone::RunBright);
         fg = ui::SymbolColors::mark(ui::MarkTone::RunText);
-        text = QString::fromUtf8("退出");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "退出");
     } else if (isIndet) {
         bg = ui::SymbolColors::indeterminate();
         edge = ui::SymbolColors::mark(ui::MarkTone::IndeterminateEdge);
         fg = ui::SymbolColors::mark(ui::MarkTone::LightText);
-        text = QString::fromUtf8("不定");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "不定");
     } else if (isCommBreak) {
         bg = ui::SymbolColors::mark(ui::MarkTone::StrapCommBreak);
         edge = ui::SymbolColors::mark(ui::MarkTone::LightText);
         fg = ui::SymbolColors::mark(ui::MarkTone::PaperText);
-        text = QString::fromUtf8("中断");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "中断");
     } else if (isMaint) {
         bg = ui::SymbolColors::maintenanceTag();
         edge = ui::SymbolColors::mark(ui::MarkTone::StrapMaintenanceEdge);
         fg = ui::SymbolColors::mark(ui::MarkTone::MaintenanceText);
-        text = QString::fromUtf8("检修");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "检修");
     } else if (isNormal) {
         bg = ctx.onDark() ? ui::SymbolColors::mark(ui::MarkTone::StrapIdleDark) : ui::SymbolColors::mark(ui::MarkTone::StrapIdlePaper);
         edge = ui::SymbolColors::bezel(ctx.onDark());
         fg = ui::SymbolColors::ink(ctx.onDark());
-        text = QString::fromUtf8("投退");
+        text = QCoreApplication::translate("arp::symbols::SymbolRenderer", "投退");
     }
 
     const qreal border = qBound<qreal>(1.4, qMin(r.width(), r.height()) * 0.06, 2.4);

@@ -38,6 +38,7 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -54,6 +55,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <cmath>
 
@@ -408,11 +410,14 @@ void ElementDialog::build() {
     // 截图时按完整内容摆（--snap 读这个属性），平时按屏幕和父窗口收，免得在大于 1080p 的屏幕下
     // 窗口按目标分辨率缩放时弹窗超出窗口范围。
     setProperty("fullSize", size);
-    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    const QWidget *hostWindow = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    const QScreen *screen = (hostWindow != nullptr && hostWindow->windowHandle() != nullptr &&
+                             hostWindow->windowHandle()->screen() != nullptr)
+                                ? hostWindow->windowHandle()->screen()
+                                : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }
-    const QWidget *hostWindow = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
     if (hostWindow != nullptr && hostWindow->isVisible() && hostWindow->width() > 0 &&
         hostWindow->height() > 0) {
         size = size.boundedTo(hostWindow->size() * 9 / 10);
