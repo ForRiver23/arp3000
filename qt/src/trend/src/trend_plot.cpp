@@ -18,6 +18,7 @@
 #include <QWheelEvent>
 
 #include <cmath>
+#include <limits>
 
 namespace arp {
 namespace trend {
@@ -171,7 +172,7 @@ void TrendPlot::rebuildAxes() {
         if (m_mode == DrawMode::Buckets) {
             for (int b = 0; b < curve.buckets.size(); ++b) {
                 const BucketBar &bar = curve.buckets.at(b);
-                if (bar.valid) {
+                if (bar.valid && std::isfinite(bar.minimum) && std::isfinite(bar.maximum)) {
                     low = has ? qMin(low, bar.minimum) : bar.minimum;
                     high = has ? qMax(high, bar.maximum) : bar.maximum;
                     has = true;
@@ -242,7 +243,15 @@ qint64 TrendPlot::timeAt(int x) const {
 /* 与 pixelRuns 同一个换算（坐标框按浮点算），游标处的圆点正好落在线上。 */
 double TrendPlot::yOf(const Axis &axis, double value) const {
     const QRectF area(m_area);
-    return area.bottom() - (value - axis.low) * area.height() / (axis.high - axis.low);
+    const double span = axis.high - axis.low;
+    if (!std::isfinite(span) || !(span > 0.0)) {
+        const double halfSpan = axis.high * 0.5 - axis.low * 0.5;
+        if (!std::isfinite(halfSpan) || !(halfSpan > 0.0)) {
+            return area.bottom();
+        }
+        return area.bottom() - ((value * 0.5 - axis.low * 0.5) / halfSpan) * area.height();
+    }
+    return area.bottom() - (value - axis.low) * area.height() / span;
 }
 
 void TrendPlot::paintEvent(QPaintEvent *) {
@@ -364,19 +373,45 @@ void TrendPlot::drawAxes(QPainter *painter) const {
         }
         painter->setPen(QPen(color, 1));
         painter->drawLine(x, plot.top(), x, plot.bottom());
-        const int decimals =
-            axis.step >= 1.0 ? 0 : static_cast<int>(std::ceil(-std::log10(axis.step)));
-        for (double v = axis.low; v <= axis.high + axis.step * 0.01; v += axis.step) {
-            const double y = yOf(axis, v);
-            if (a == 0) {
-                painter->setPen(gridPen);
-                painter->drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+        if (std::isfinite(axis.low) && std::isfinite(axis.high) && std::isfinite(axis.step) &&
+            axis.step > 0.0 && axis.high > axis.low) {
+            const int decimals =
+                axis.step >= 1.0 ? 0
+                                 : qBound(0, static_cast<int>(std::ceil(-std::log10(axis.step))), 12);
+            const int kMaxAxisTicks = 64;
+            const double halfSpan = axis.high * 0.5 - axis.low * 0.5;
+            const double rawTicks = (halfSpan / axis.step) * 2.0;
+            const int maxTicks =
+                std::isfinite(rawTicks) && rawTicks > 0.0
+                    ? qMin(kMaxAxisTicks, static_cast<int>(std::floor(rawTicks + 0.01)))
+                    : 0;
+            const double limit = std::isfinite(axis.high + axis.step * 0.01)
+                                     ? axis.high + axis.step * 0.01
+                                     : axis.high;
+            double prevV = 0.0;
+            for (int i = 0; i <= maxTicks; ++i) {
+                const double v = axis.low + static_cast<double>(i) * axis.step;
+                if (!std::isfinite(v) || v > limit) {
+                    break;
+                }
+                if (i > 0 && !(v > prevV)) {
+                    break;
+                }
+                prevV = v;
+                const double y = yOf(axis, v);
+                if (!std::isfinite(y)) {
+                    continue;
+                }
+                if (a == 0) {
+                    painter->setPen(gridPen);
+                    painter->drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+                }
+                painter->setPen(color);
+                const QString label = QString::number(v == 0.0 ? 0.0 : v, 'f', decimals);
+                const int w = metrics.horizontalAdvance(label);
+                const double tx = axis.right ? x + ui::Metrics::gap() : x - ui::Metrics::gap() - w;
+                painter->drawText(QPointF(tx, y + metrics.ascent() / 2.0), label);
             }
-            painter->setPen(color);
-            const QString label = QString::number(v, 'f', decimals);
-            const int w = metrics.horizontalAdvance(label);
-            const double tx = axis.right ? x + ui::Metrics::gap() : x - ui::Metrics::gap() - w;
-            painter->drawText(QPointF(tx, y + metrics.ascent() / 2.0), label);
         }
         painter->save();
         QFont unitFont = font();
@@ -453,7 +488,8 @@ int TrendPlot::drawCurve(QPainter *painter, int index) const {
     if (m_mode == DrawMode::Buckets) {
         for (int b = 0; b < curve.buckets.size(); ++b) {
             const BucketBar &bar = curve.buckets.at(b);
-            if (!bar.valid) {
+            if (!bar.valid || !std::isfinite(bar.average) || !std::isfinite(bar.minimum) ||
+                !std::isfinite(bar.maximum)) {
                 continue;
             }
             const double x1 = xOf(bar.startMs + curve.shiftMs);
@@ -481,7 +517,8 @@ int TrendPlot::drawCurve(QPainter *painter, int index) const {
         for (int c = 0; c < columns.size(); ++c) {
             const EnvelopeColumn &column = columns.at(c);
             const double x = m_area.left() + c + 0.5;
-            if (!column.valid) {
+            if (!column.valid || !std::isfinite(column.minimum) || !std::isfinite(column.maximum) ||
+                !std::isfinite(column.average)) {
                 open = false;
                 continue;
             }
@@ -738,11 +775,15 @@ QList<Reading> TrendPlot::readings() const {
         } else {
             bool found = false;
             const hisstore::HistoryPoint point = pointAt(curve.points, reading.atMs, &found);
-            reading.found = found && point.value == point.value;
+            const bool finite = std::isfinite(point.value);
+            reading.found = found && finite;
             reading.value = point.value;
-            reading.good = found && hisstore::isGoodPoint(point);
-            reading.quality = found ? history::qualityText(point.quality, point.value)
-                                    : history::HistoryText::tr("缺数");
+            reading.good = found && arp::trend::isGoodPoint(point);
+            reading.quality =
+                found ? history::qualityText(
+                            point.quality,
+                            finite ? point.value : std::numeric_limits<double>::quiet_NaN())
+                      : history::HistoryText::tr("缺数");
         }
         out << reading;
     }

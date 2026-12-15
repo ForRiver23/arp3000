@@ -10,8 +10,15 @@
 #include <QRectF>
 #include <QString>
 
+#include <cmath>
+
 namespace arp {
 namespace trend {
+
+/* 曲线点有效性：品质可用且数值有限（同时拦截 NaN 与 ±Inf）。 */
+inline bool isGoodPoint(const hisstore::HistoryPoint &point) {
+    return hisstore::isGoodPoint(point) && std::isfinite(point.value);
+}
 
 /* 曲线的画法：阶梯（每个点的值保持到下一个点，同存储语义）或折线（相邻点直连）。 */
 enum class LineStyle { Step, Line };

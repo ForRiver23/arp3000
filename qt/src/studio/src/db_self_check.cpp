@@ -38,6 +38,7 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QUndoCommand>
+#include <QUuid>
 
 namespace arp {
 namespace studio {
@@ -1062,6 +1063,169 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
     return true;
 }
 
+/* UI-01 回归：StudioStore::adopt() 切库与 detach() 断库时，StudioApp 必须监听切库前/后信号及时
+ * 解绑并重建 m_directory，避免切库后注销/重新登录解引用已释放的 Database* 触发 UAF。 */
+bool checkDatabaseSwitchSession(const QString &driverPath, const QString &schemaPath,
+                                QString *failure) {
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        *failure = QStringLiteral("UI-01 自检无法建立临时目录");
+        return false;
+    }
+    const QString pwd1 = QUuid::createUuid().toString();
+    const QString pwd2 = QUuid::createUuid().toString();
+    const auto prepareDb = [&](const QString &name, const QString &pwd, bool extraUser,
+                               QString *iniOut) -> bool {
+        const QString dbPath = dir.filePath(name + QStringLiteral(".sqlite"));
+        const QString iniPath = dir.filePath(name + QStringLiteral(".ini"));
+        QFile ini(iniPath);
+        if (!ini.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            *failure = QStringLiteral("UI-01 无法写入配置 ") + iniPath;
+            return false;
+        }
+        ini.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                      .arg(driverPath, dbPath)
+                      .toUtf8());
+        ini.close();
+        QString err;
+        arp::db::Database db;
+        int statements = 0;
+        if (!db.loadFromIni(iniPath, &err) || !db.open(&err) ||
+            !db.execScript(schemaPath, &statements, &err)) {
+            *failure = QStringLiteral("UI-01 建库失败: ") + err;
+            return false;
+        }
+        StudioStore seedStore;
+        if (!seedStore.attach(&db, &err) || !fillSyntheticFixture(&seedStore, &err)) {
+            *failure = QStringLiteral("UI-01 写入合成夹具失败: ") + err;
+            return false;
+        }
+        seedStore.detach();
+        if (!db.execParams(QStringLiteral("UPDATE \"CFGSYSUSER\" SET \"PASSWORD\" = ? "
+                                          "WHERE \"PERSONNAME\" = ?"),
+                           QList<arp::DbParam>() << arp::DbParam::text(pwd)
+                                                 << arp::DbParam::text(QStringLiteral("维护")),
+                           &err)) {
+            *failure = QStringLiteral("UI-01 设置测试口令失败: ") + err;
+            return false;
+        }
+        if (extraUser) {
+            if (!db.execParams(
+                    QStringLiteral("INSERT INTO \"CFGSYSUSER\" (\"PERSONID\", \"PERSONNAME\", "
+                                   "\"PASSWORD\", \"USERGROUPID\", \"USERAUTHORITY\", "
+                                   "\"ALLOWOPER\", \"ALLOWMON\") VALUES (?, ?, ?, 1, 0, 1, 1)"),
+                    QList<arp::DbParam>() << arp::DbParam::integerParam(99)
+                                          << arp::DbParam::text(QStringLiteral("切换测试维护"))
+                                          << arp::DbParam::text(pwd),
+                    &err)) {
+                *failure = QStringLiteral("UI-01 写入第二库用户失败: ") + err;
+                return false;
+            }
+        }
+        db.close();
+        *iniOut = iniPath;
+        return true;
+    };
+
+    QString ini1;
+    QString ini2;
+    if (!prepareDb(QStringLiteral("switch_a"), pwd1, false, &ini1) ||
+        !prepareDb(QStringLiteral("switch_b"), pwd2, true, &ini2)) {
+        return false;
+    }
+
+    QStringList events;
+    arp::db::Database *seenBeforeSwitch = nullptr;
+    arp::db::Database *lastChangedDb = nullptr;
+    StudioApp app(studioProduct());
+    QObject::connect(app.store(), &StudioStore::databaseAboutToChange, &app, [&]() {
+        events << QStringLiteral("about");
+        seenBeforeSwitch = app.store()->database();
+    });
+    QObject::connect(app.store(), &StudioStore::databaseChanged, &app,
+                     [&](arp::db::Database *db) {
+                         events << QStringLiteral("changed");
+                         lastChangedDb = db;
+                     });
+
+    QString error;
+    if (!app.store()->connectDb(ini1, &error)) {
+        *failure = QStringLiteral("UI-01 连接第一库失败: ") + error;
+        return false;
+    }
+    arp::db::Database *firstDb = app.store()->database();
+    if (firstDb == nullptr || lastChangedDb != firstDb) {
+        *failure = QStringLiteral("UI-01 首次连接未触发 databaseChanged");
+        return false;
+    }
+    if (!app.login(QStringLiteral("维护"), pwd1, &error) ||
+        !app.context()->session().isLoggedIn()) {
+        *failure = QStringLiteral("UI-01 第一库登录失败: ") + error;
+        return false;
+    }
+
+    // 切到第二库：adopt() 释放旧 Database* 前必须先解绑，再按新库重建用户目录。
+    events.clear();
+    if (!app.store()->connectDb(ini2, &error)) {
+        *failure = QStringLiteral("UI-01 切换至第二库失败: ") + error;
+        return false;
+    }
+    arp::db::Database *secondDb = app.store()->database();
+    if (events != (QStringList() << QStringLiteral("about") << QStringLiteral("changed")) ||
+        seenBeforeSwitch != firstDb || lastChangedDb != secondDb || secondDb == nullptr) {
+        *failure = QStringLiteral("UI-01 切库信号顺序或新旧库指针不符合预期");
+        return false;
+    }
+    bool foundExtraUser = false;
+    const QList<arp::ui::UserRecord> users = app.userDirectory()->users();
+    for (int i = 0; i < users.size(); ++i) {
+        if (users.at(i).name == QStringLiteral("切换测试维护")) {
+            foundExtraUser = true;
+            break;
+        }
+    }
+    if (!foundExtraUser) {
+        *failure = QStringLiteral("UI-01 切库后用户目录未切换到新库");
+        return false;
+    }
+
+    // 切库后注销：不得访问已释放的旧 Database*，且注销记录写入新库。
+    app.logout();
+    if (app.context()->session().isLoggedIn() ||
+        countIn(secondDb, QStringLiteral("SELECT COUNT(*) FROM \"HTUSERLOG\" WHERE \"LOGTYPE\" = 0")) <
+            1) {
+        *failure = QStringLiteral("UI-01 切库后注销失败或未在新库记入注销日志");
+        return false;
+    }
+
+    // 切库后重新登录：旧库口令必须被拒绝，新库口令与新库特有账号均应正常登录并切换。
+    if (app.login(QStringLiteral("维护"), pwd1, &error)) {
+        *failure = QStringLiteral("UI-01 切库后旧库口令仍能登录");
+        return false;
+    }
+    if (!app.login(QStringLiteral("维护"), pwd2, &error) ||
+        !app.login(QStringLiteral("切换测试维护"), pwd2, &error)) {
+        *failure = QStringLiteral("UI-01 切库后使用新库账号重新登录失败: ") + error;
+        return false;
+    }
+
+    // 切到无库状态（detach）：释放第二库前解绑，置空目录后再注销不崩溃。
+    events.clear();
+    app.store()->detach();
+    if (events != (QStringList() << QStringLiteral("about") << QStringLiteral("changed")) ||
+        seenBeforeSwitch != secondDb || lastChangedDb != nullptr ||
+        app.store()->database() != nullptr) {
+        *failure = QStringLiteral("UI-01 断库信号或置空状态不符合预期");
+        return false;
+    }
+    app.logout();
+    if (app.context()->session().isLoggedIn()) {
+        *failure = QStringLiteral("UI-01 断库后注销未能结束会话");
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
@@ -1094,7 +1258,8 @@ int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
     if (!checkStore(iniPath, &failure) || !checkOfflineBay(iniPath, &failure) ||
         !checkBuffer(iniPath, &failure) || !checkPictureVersions(iniPath, &failure) ||
         !checkTemplateStore(iniPath, &failure) || !checkIcdImport(iniPath, &failure) ||
-        !checkSampleDatabaseBootstrap(&failure)) {
+        !checkSampleDatabaseBootstrap(&failure) ||
+        !checkDatabaseSwitchSession(driverPath, schemaPath, &failure)) {
         return failWith(failure);
     }
     QTextStream out(stdout);

@@ -40,6 +40,9 @@
 #include <QVBoxLayout>
 #include <QVector>
 
+#include <cmath>
+#include <limits>
+
 namespace arp {
 namespace trend {
 namespace {
@@ -70,6 +73,19 @@ QString colorKey(qint64 registrationId) {
     return QStringLiteral("trend/color/%1").arg(registrationId);
 }
 
+/* 把 ±Inf 替换成 NaN（正常有限点零拷贝），保证统计与分桶同样拦截非有限值。 */
+QList<hisstore::HistoryPoint> sanitizePoints(const QList<hisstore::HistoryPoint> &points) {
+    QList<hisstore::HistoryPoint> out = points;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (int i = 0; i < out.size(); ++i) {
+        const double value = out.at(i).value;
+        if (!std::isfinite(value) && value == value) {
+            out[i].value = nan;
+        }
+    }
+    return out;
+}
+
 /*
  * 读点之后的整理：[fromMs, toMs) 上的统计和不可用区间，包络时按 columns 个像素列算好包络。历史读的在
  * 工作线程里算（一年 8 条曲线约 400 万点，在界面线程里算要将近一秒）；实时追加点之后在界面线程里算。
@@ -82,7 +98,7 @@ history::PointStats summarize(TrendCurve *curve, qint64 fromMs, qint64 toMs, int
         columns > 0 ? envelope(curve->points, fromMs, toMs, columns) : QList<EnvelopeColumn>();
     history::PointSeries series;
     series.registration = curve->registration;
-    series.points = curve->points;
+    series.points = sanitizePoints(curve->points);
     return history::computeStats(series, fromMs, toMs);
 }
 
@@ -118,15 +134,18 @@ bool loadCurves(const hisstore::QueryContext &context, QList<TrendCurve> *curves
         // 读进来的点一遍分桶（hisstore 的 aggregateBuckets），不每段从头扫。
         const QList<qint64> starts = history::bucketStarts(fromMs, toMs, granularity);
         const QVector<hisstore::BucketStats> buckets =
-            hisstore::aggregateBuckets(curve->points, starts, toMs, nullptr);
+            hisstore::aggregateBuckets(sanitizePoints(curve->points), starts, toMs, nullptr);
         for (int b = 0; b < buckets.size(); ++b) {
             BucketBar bar;
             bar.startMs = buckets.at(b).startMs;
             bar.endMs = buckets.at(b).endMs;
-            bar.valid = buckets.at(b).aggregate.hasValue;
-            bar.average = buckets.at(b).aggregate.avgValue;
-            bar.minimum = buckets.at(b).aggregate.minValue;
-            bar.maximum = buckets.at(b).aggregate.maxValue;
+            const hisstore::HistoryAggregate &agg = buckets.at(b).aggregate;
+            const bool finite = std::isfinite(agg.avgValue) && std::isfinite(agg.minValue) &&
+                                std::isfinite(agg.maxValue);
+            bar.valid = agg.hasValue && finite;
+            bar.average = finite ? agg.avgValue : 0.0;
+            bar.minimum = finite ? agg.minValue : 0.0;
+            bar.maximum = finite ? agg.maxValue : 0.0;
             curve->buckets << bar;
         }
     }
@@ -405,6 +424,8 @@ QWidget *TrendWindow::buildBody() {
 void TrendWindow::setDatabase(db::Database *db) {
     m_db = db;
     m_worker->useDatabase(db);
+    m_pendingTicket = 0;
+    m_pending.reset();
     loadRegistrationsAndUnits();
 }
 

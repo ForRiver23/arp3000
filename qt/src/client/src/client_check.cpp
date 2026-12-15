@@ -335,43 +335,78 @@ bool checkReportDatabase(TaskBar *bar, QString *error) {
     QSettings on(dir.filePath(QStringLiteral("on.ini")), QSettings::IniFormat);
     arp::report::AutoPrinter::setEnabledOnThisMachine(false, &off);
     arp::report::AutoPrinter::setEnabledOnThisMachine(true, &on);
-    arp::db::Database db;
-
     QString problem;
-    bar->attachReportDatabase(&db, &off);
-    if (bar->findChild<arp::report::AutoPrinter *>() != nullptr) {
-        problem = QObject::tr("设置关闭时自动打印也启动了");
-    }
-    bar->attachReportDatabase(&db, &on);
-    if (problem.isEmpty() && bar->findChild<arp::report::AutoPrinter *>() == nullptr) {
-        problem = QObject::tr("设置打开时没有启动自动打印");
-    }
-    if (problem.isEmpty()) {
-        QAction *open = bar->findChild<QAction *>(QStringLiteral("menu.report"));
-        if (open != nullptr) {
-            open->trigger();
+    arp::report::Page *page = nullptr;
+    arp::history::HistoryWindow *history = nullptr;
+    arp::trend::TrendWindow *trend = nullptr;
+    {
+        arp::db::Database db;
+        bar->attachReportDatabase(&db, &off);
+        if (bar->findChild<arp::report::AutoPrinter *>() != nullptr) {
+            problem = QObject::tr("设置关闭时自动打印也启动了");
         }
-        arp::report::Page *page = bar->findChild<arp::report::Page *>();
-        QString listError;
-        if (page == nullptr) {
-            problem = QObject::tr("报表页没有打开");
-        } else if (page->refreshReportList(&listError)) {
-            // 清单成功读出，说明页面没拿到连接（没有连接时直接返回成功）。
-            problem = QObject::tr("报表页没有拿到配置库连接");
-        } else {
-            // 报表窗口是运行态：维护登录了也改不了报表，改报表在组态工具的报表组态。
-            QString loginError;
-            const bool maintOk = bar->loginWith(QObject::tr("维护"), QString(), &loginError);
-            const bool viewer =
-                page->role() == arp::report::Page::Role::Viewer &&
-                page->findChild<QWidget *>(QStringLiteral("report.save")) == nullptr;
-            bar->logout();
-            if (!maintOk || !viewer) {
-                problem = QObject::tr("客户端的报表窗口不是只看的运行态");
+        bar->attachReportDatabase(&db, &on);
+        if (problem.isEmpty() && bar->findChild<arp::report::AutoPrinter *>() == nullptr) {
+            problem = QObject::tr("设置打开时没有启动自动打印");
+        }
+        if (problem.isEmpty()) {
+            QAction *open = bar->findChild<QAction *>(QStringLiteral("menu.report"));
+            if (open != nullptr) {
+                open->trigger();
+            }
+            page = bar->findChild<arp::report::Page *>();
+            history = bar->openHistory();
+            trend = bar->openTrend();
+            QString listError;
+            if (page == nullptr || history == nullptr || trend == nullptr) {
+                problem = QObject::tr("报表、历史查询或曲线窗口没有打开");
+            } else if (page->refreshReportList(&listError)) {
+                // 清单成功读出，说明页面没拿到连接（没有连接时直接返回成功）。
+                problem = QObject::tr("报表页没有拿到配置库连接");
+            } else {
+                // 历史采样页拿到连接后 QueryWorker 处于有库状态，未勾点时报错为「先在左边勾选」而非「没有接入数据库」。
+                QString sampleErr;
+                const bool sampleQueried = history->samplePage()->startQuery(&sampleErr);
+                if (sampleQueried || sampleErr.contains(QObject::tr("没有接入数据库"))) {
+                    problem = QObject::tr("历史采样页没有拿到配置库连接：%1").arg(sampleErr);
+                }
+            }
+            if (problem.isEmpty()) {
+                // 报表窗口是运行态：维护登录了也改不了报表，改报表在组态工具的报表组态。
+                QString loginError;
+                const bool maintOk = bar->loginWith(QObject::tr("维护"), QString(), &loginError);
+                const bool viewer =
+                    page->role() == arp::report::Page::Role::Viewer &&
+                    page->findChild<QWidget *>(QStringLiteral("report.save")) == nullptr;
+                bar->logout();
+                if (!maintOk || !viewer) {
+                    problem = QObject::tr("客户端的报表窗口不是只看的运行态");
+                }
             }
         }
+        // UI-12 回归：attachReportDatabase(nullptr) 必须同步解绑报表、历史与曲线窗口，随后销毁 db 不触发 UAF。
+        bar->attachReportDatabase(nullptr, nullptr);
     }
-    bar->attachReportDatabase(nullptr, nullptr);
+    if (problem.isEmpty()) {
+        QString listError;
+        QString eventErr;
+        QString sampleErr;
+        QString trendErr;
+        if (!page->refreshReportList(&listError)) {
+            problem = QObject::tr("断库后报表页仍持有旧连接：%1").arg(listError);
+        } else if (history->eventPage()->runQuery(&eventErr) ||
+                   !eventErr.contains(QObject::tr("没有接入数据库")) ||
+                   !history->eventPage()->statusText().contains(QObject::tr("没有接入数据库"))) {
+            problem = QObject::tr("断库后历史事件页未解绑旧连接：%1").arg(eventErr);
+        } else if (history->samplePage()->startQuery(&sampleErr) ||
+                   !sampleErr.contains(QObject::tr("没有接入数据库")) ||
+                   !history->samplePage()->statusText().contains(QObject::tr("没有接入数据库"))) {
+            problem = QObject::tr("断库后历史采样页未解绑旧连接：%1").arg(sampleErr);
+        } else if (!trend->statusText().contains(QObject::tr("没有接入数据库")) ||
+                   !trend->reload(&trendErr)) {
+            problem = QObject::tr("断库后曲线窗口未解绑旧连接：%1").arg(trend->statusText());
+        }
+    }
     return problem.isEmpty() ? true : failWith(error, problem);
 }
 

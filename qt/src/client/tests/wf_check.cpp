@@ -2249,6 +2249,153 @@ void checkSessionControlSecurity(Rig *rig) {
     resetLive(rig);
 }
 
+/* UI-12 回归：WfService::setDatabase(nullptr / newDb) 遇到 m_runner->busy() 时，必须先安全中止
+ * 在途执行/预演并撤销未完成 SBO 选择，再完成解绑/切库，绝不静默跳过保留悬空 Database*。 */
+void checkBusyDatabaseDetach(const QStringList &positional, Rig *rig) {
+    QTemporaryDir dir1;
+    QTemporaryDir dir2;
+    QString error;
+    expect(dir1.isValid() && dir2.isValid(), QStringLiteral("UI-12 建临时目录"));
+    if (!dir1.isValid() || !dir2.isValid()) {
+        return;
+    }
+
+    // 1. 执行中（WaitControl 阶段已发 Select）调用 setDatabase(nullptr)：必须中止执行、补发 Cancel、
+    //    清空 store/signStore/runner，并在释放旧 Database 对象后继续操作不崩溃。
+    {
+        std::unique_ptr<arp::db::Database> db1(new arp::db::Database());
+        expect(buildDatabase(positional, dir1.path(), db1.get(), &error),
+               QStringLiteral("UI-12 建临时库 1：") + error);
+        if (!db1->isOpen()) {
+            return;
+        }
+        wf::SimulatedStateView live;
+        live.setDigital(3001, 1.0);
+        live.setDigital(3002, 1.0);
+        live.setDigital(3003, 0.0);
+        live.setDigital(3004, 1.0);
+        MemoryResultSource results;
+        WfService svc;
+        RecordingWriter writer(&results, &live, &svc.config());
+        expect(svc.load(db1.get(), &error), QStringLiteral("UI-12 装载五防库 1：") + error);
+        svc.setLiveView(&live);
+        svc.setWriter(&writer);
+        svc.setResults(&results);
+        svc.setPeople(&rig->session, &rig->directory);
+
+        int runnerChangedCount = 0;
+        QObject::connect(&svc, &WfService::runnerChanged, &svc,
+                         [&runnerChangedCount]() { ++runnerChangedCount; });
+
+        TicketWindow win(&svc);
+        const qint64 ticketId = win.newTicket(QStringLiteral("UI-12 执行中解绑测试票"), &error);
+        expect(ticketId > 0 && win.addOperation(201, wf::kOperTypeOpen, &error) &&
+                   win.rehearse(&error) &&
+                   waitUntil([&win]() { return win.summary().startsWith(QStringLiteral("预演通过")); }),
+               QStringLiteral("UI-12 准备待执行操作票：") + error);
+        win.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                           QStringLiteral("值班乙"),
+                           rig->directory.password(QStringLiteral("值班乙")));
+        expect(win.execute(wf::kExecuteModeContinuous, &error) &&
+                   waitUntil([&writer]() { return writer.orders.size() >= 1; }) &&
+                   svc.runner() != nullptr && svc.runner()->busy(),
+               QStringLiteral("UI-12 操作票进入在途遥控选择阶段：") + error);
+
+        runnerChangedCount = 0;
+        svc.setDatabase(nullptr);
+        QApplication::processEvents();
+
+        bool sawCancel = false;
+        for (int i = 0; i < writer.orders.size(); ++i) {
+            if (writer.orders.at(i).second == controlStepCancel()) {
+                sawCancel = true;
+            }
+        }
+        wf::Ticket archived;
+        wf::TicketStore checkStore(db1.get());
+        const bool loadedArchived = checkStore.load(ticketId, &archived, &error);
+        expect(runnerChangedCount == 1 && svc.runner() == nullptr && svc.store() == nullptr &&
+                   svc.signStore() == nullptr && !win.executing() && sawCancel && loadedArchived &&
+                   archived.state() == wf::TicketState::Aborted,
+               QStringLiteral("UI-12 执行中 setDatabase(nullptr) 中止票、撤销选择并完全解绑"));
+
+        // 立即销毁底层数据库对象，后续调用绝不能触发 UAF。
+        db1->close();
+        db1.reset();
+        expect(!svc.reloadTables(&error) && !svc.refreshActiveSigns(&error) &&
+                   !svc.reloadSigns(&error),
+               QStringLiteral("UI-12 旧库销毁后 WfService 安全返回不可用"));
+        win.refreshLists();
+    }
+
+    // 2. 预演中（Rehearsing）直接切换至新库 setDatabase(dbB)：必须中止旧库预演、切到新库，
+    //    随后释放旧库并继续在新库创建操作票不触发 UAF。
+    {
+        QTemporaryDir dirA;
+        expect(dirA.isValid(), QStringLiteral("UI-12 建临时目录 A"));
+        std::unique_ptr<arp::db::Database> dbA(new arp::db::Database());
+        std::unique_ptr<arp::db::Database> dbB(new arp::db::Database());
+        expect(buildDatabase(positional, dirA.path(), dbA.get(), &error) &&
+                   buildDatabase(positional, dir2.path(), dbB.get(), &error),
+               QStringLiteral("UI-12 建切换测试库 A/B：") + error);
+        if (!dbA->isOpen() || !dbB->isOpen()) {
+            return;
+        }
+        wf::SimulatedStateView live;
+        live.setDigital(3001, 1.0);
+        live.setDigital(3002, 1.0);
+        live.setDigital(3003, 0.0);
+        live.setDigital(3004, 1.0);
+        MemoryResultSource results;
+        WfService svc;
+        RecordingWriter writer(&results, &live, &svc.config());
+        expect(svc.load(dbA.get(), &error), QStringLiteral("UI-12 装载五防库 A：") + error);
+        svc.setLiveView(&live);
+        svc.setWriter(&writer);
+        svc.setResults(&results);
+        svc.setPeople(&rig->session, &rig->directory);
+
+        wf::Ticket draft;
+        draft.head.NAME = QStringLiteral("UI-12 预演中切库测试票");
+        draft.head.TICKETTYPE = wf::kTicketTypeOperation;
+        arp::WFTICKETITEM item;
+        item.ITEMINDEX = 1;
+        item.EXECUTETYPE = wf::kExecuteTypeControl;
+        item.YXID = 3001;
+        item.OPERTYPE = wf::kOperTypeOpen;
+        item.OPERTERM = QStringLiteral("拉开 101 断路器");
+        draft.items.append(item);
+        expect(svc.store()->create(&draft, &error) && draft.head.ID > 0 &&
+                   svc.runner()->rehearse(draft.head.ID, &error) && svc.runner()->busy(),
+               QStringLiteral("UI-12 操作票进入预演 busy 状态：") + error);
+
+        bool rehearsalAborted = false;
+        QObject::connect(svc.runner(), &wf::TicketRunner::rehearsalFinished, &svc,
+                         [&rehearsalAborted](qint64, bool passed, qint64, const QString &) {
+                             rehearsalAborted = !passed;
+                         });
+        int runnerChangedCount = 0;
+        QObject::connect(&svc, &WfService::runnerChanged, &svc,
+                         [&runnerChangedCount]() { ++runnerChangedCount; });
+
+        svc.setDatabase(dbB.get());
+        dbA->close();
+        dbA.reset();
+        QApplication::processEvents();
+
+        wf::Ticket secondDraft = draft;
+        secondDraft.head.ID = 0;
+        secondDraft.head.NAME = QStringLiteral("UI-12 新库建票验证");
+        expect(rehearsalAborted && runnerChangedCount == 1 && svc.runner() != nullptr &&
+                   !svc.runner()->busy() && svc.store() != nullptr &&
+                   svc.store()->create(&secondDraft, &error) && secondDraft.head.ID > 0,
+               QStringLiteral("UI-12 预演中切库中止旧预演、释放旧库并在新库正常工作：") + error);
+        svc.setDatabase(nullptr);
+        dbB->close();
+        dbB.reset();
+    }
+}
+
 /* 截图：主接线图上叠加的挂牌角标与模拟预演提示条，挂牌、代摘牌对话框。用完摘掉挂的牌。 */
 bool snapSigns(Rig *rig, const QString &dir) {
     SldRig sld;
@@ -2422,6 +2569,7 @@ int main(int argc, char **argv) {
     checkSignedFit(&rig);
     checkAuditRegressions(&rig);
     checkSessionControlSecurity(&rig);
+    checkBusyDatabaseDetach(positional, &rig);
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);
         expect(snap(&rig, snapDir) && snapSigns(&rig, snapDir),

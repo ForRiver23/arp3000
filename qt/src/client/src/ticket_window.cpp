@@ -253,8 +253,15 @@ TicketWindow::TicketWindow(WfService *service, QWidget *parent)
     build();
     connectRunner();
     connect(m_service, &WfService::runnerChanged, this, [this]() {
+        if (m_service->runner() == nullptr) {
+            m_waitProceed = false;
+            m_waitConfirm = false;
+            m_simHold->stop();
+            finishSimulation();
+        }
         connectRunner();
         refreshLists();
+        refreshActions();
     });
     connect(m_service, &WfService::configChanged, this, [this]() { refreshLists(); });
     refreshLists();

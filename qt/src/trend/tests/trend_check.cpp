@@ -44,6 +44,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
 
 namespace {
 
@@ -478,6 +479,127 @@ void prepare(TrendWindow *window, arp::hisstore::MemoryBackend *backend) {
     window->setSources(registrations(), backend, analog, power);
 }
 
+/* UI-25 回归：1e9 级 ULP 抖动与 ±Inf / NaN 数据下，isGoodPoint、niceRange 与 TrendPlot::drawAxes
+ * 必须拦截非有限值、保证最小有效跨度与严格步进，渲染不死循环不冻结。 */
+void checkDegenerateAndNonFinite(Checks *checks) {
+    const double posInf = std::numeric_limits<double>::infinity();
+    const double negInf = -std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+
+    checks->expect(arp::trend::isGoodPoint(HistoryPoint(0, 12.5, 0)) &&
+                       !arp::trend::isGoodPoint(HistoryPoint(0, nan, 0)) &&
+                       !arp::trend::isGoodPoint(HistoryPoint(0, posInf, 0)) &&
+                       !arp::trend::isGoodPoint(HistoryPoint(0, negInf, 0)) &&
+                       !arp::trend::isGoodPoint(HistoryPoint(0, 12.5, arp::scada::quality::Invalid)),
+                   QStringLiteral("UI-25 isGoodPoint 未正确拦截 NaN / ±Inf / 无效品质"));
+
+    const double base1e9 = 1e9;
+    const double jitter1e9 = std::nextafter(base1e9, posInf);
+    const double negBase1e9 = -1e9;
+    const double negJitter1e9 = std::nextafter(negBase1e9, posInf);
+    const double base1e15 = 1e15;
+    const double jitter1e15 = std::nextafter(base1e15, posInf);
+    const struct RangeCase {
+        double low;
+        double high;
+        bool checkMinSpan;
+        const char *label;
+    } cases[] = {
+        {base1e9, jitter1e9, true, "1e9 ULP 抖动"},
+        {negBase1e9, negJitter1e9, true, "-1e9 ULP 抖动"},
+        {base1e15, jitter1e15, true, "1e15 ULP 抖动"},
+        {posInf, posInf, false, "+Inf/+Inf"},
+        {negInf, posInf, false, "-Inf/+Inf"},
+        {nan, 10.0, false, "NaN/10"},
+        {10.0, nan, false, "10/NaN"},
+        {-1e308, 1e308, false, "-1e308/1e308"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        double outLow = 0.0;
+        double outHigh = 0.0;
+        double step = 0.0;
+        arp::trend::niceRange(cases[i].low, cases[i].high, &outLow, &outHigh, &step);
+        const bool finite = std::isfinite(outLow) && std::isfinite(outHigh) && std::isfinite(step);
+        const bool progresses = step > 0.0 && outHigh > outLow && (outLow + step > outLow);
+        bool spanOk = true;
+        if (cases[i].checkMinSpan) {
+            const double minSpan = qMax(1e-9, qAbs(cases[i].low) * 1e-12);
+            spanOk = (outHigh - outLow) >= minSpan;
+        }
+        checks->expect(finite && progresses && spanOk,
+                       QStringLiteral("UI-25 niceRange(%1) 输出异常：low=%2 high=%3 step=%4")
+                           .arg(QString::fromUtf8(cases[i].label))
+                           .arg(outLow)
+                           .arg(outHigh)
+                           .arg(step));
+    }
+
+    const qint64 t0 = msAt(10, 0);
+    const qint64 t1 = msAt(10, 1);
+    const qint64 t2 = msAt(10, 2);
+    const qint64 t3 = msAt(10, 3);
+    const qint64 t4 = msAt(10, 4);
+
+    arp::trend::TrendCurve ulpCurve;
+    ulpCurve.name = QStringLiteral("1e9 ULP 抖动");
+    ulpCurve.unit = QStringLiteral("kWh");
+    ulpCurve.color = arp::ui::CurveColors::color(0);
+    ulpCurve.points << HistoryPoint(t0, base1e9, 0) << HistoryPoint(t1, jitter1e9, 0)
+                    << HistoryPoint(t2, base1e9, 0) << HistoryPoint(t3, jitter1e9, 0);
+
+    arp::trend::TrendCurve infMixedCurve;
+    infMixedCurve.name = QStringLiteral("含 Inf 曲线");
+    infMixedCurve.unit = QStringLiteral("kV");
+    infMixedCurve.color = arp::ui::CurveColors::color(1);
+    infMixedCurve.points << HistoryPoint(t0, 10.0, 0) << HistoryPoint(t1, posInf, 0)
+                         << HistoryPoint(t2, 20.0, 0) << HistoryPoint(t3, negInf, 0);
+
+    arp::trend::TrendCurve allInfCurve;
+    allInfCurve.name = QStringLiteral("全 Inf 曲线");
+    allInfCurve.unit = QStringLiteral("A");
+    allInfCurve.color = arp::ui::CurveColors::color(2);
+    allInfCurve.points << HistoryPoint(t0, posInf, 0) << HistoryPoint(t2, negInf, 0);
+
+    double mixedLow = 0.0;
+    double mixedHigh = 0.0;
+    const bool hasMixed = arp::trend::valueRange(infMixedCurve.points, t0, t4, &mixedLow, &mixedHigh);
+    double allInfLow = 0.0;
+    double allInfHigh = 0.0;
+    const bool hasAllInf =
+        arp::trend::valueRange(allInfCurve.points, t0, t4, &allInfLow, &allInfHigh);
+    const QList<arp::hisstore::TimeInterval> infGaps =
+        arp::trend::curveGaps(infMixedCurve.points, t0, t4);
+    checks->expect(hasMixed && mixedLow == 10.0 && mixedHigh == 20.0 && !hasAllInf &&
+                       arp::trend::curveRuns(infMixedCurve.points, t0, t4, arp::trend::LineStyle::Step)
+                               .size() == 2 &&
+                       infGaps.size() == 2,
+                   QStringLiteral("UI-25 ±Inf 未从值域/连续段过滤或未记入不可用区间"));
+
+    arp::trend::TrendPlot plot;
+    plot.setAttribute(Qt::WA_DontShowOnScreen, true);
+    plot.resize(640, 360);
+    plot.setRange(t0, t4);
+    plot.setCurves(QList<arp::trend::TrendCurve>() << ulpCurve << infMixedCurve << allInfCurve);
+    plot.setCursorAt(t1 + 1000, true);
+    QElapsedTimer timer;
+    timer.start();
+    const QPixmap rendered = plot.grab();
+    const qint64 elapsedMs = timer.elapsed();
+    const QList<arp::trend::TrendPlot::Axis> axes = plot.axes();
+    bool axesHealthy = axes.size() == 3;
+    for (int a = 0; a < axes.size(); ++a) {
+        const arp::trend::TrendPlot::Axis &axis = axes.at(a);
+        axesHealthy = axesHealthy && std::isfinite(axis.low) && std::isfinite(axis.high) &&
+                      std::isfinite(axis.step) && axis.step > 0.0 && axis.high > axis.low &&
+                      (axis.low + axis.step > axis.low);
+    }
+    const QList<arp::trend::Reading> readings = plot.readings();
+    const bool infRejected = readings.size() == 3 && !readings.at(1).found && !readings.at(1).good &&
+                             !readings.at(2).found && !readings.at(2).good;
+    checks->expect(!rendered.isNull() && elapsedMs < 5000 && axesHealthy && infRejected,
+                   QStringLiteral("UI-25 1e9 ULP 抖动与 ±Inf 渲染异常（耗时 %1 ms）").arg(elapsedMs));
+}
+
 int runCheck() {
     Checks checks;
     arp::hisstore::MemoryBackend backend;
@@ -487,6 +609,7 @@ int runCheck() {
     window.show();
     checkColors(&checks);
     checkPixelRuns(&checks);
+    checkDegenerateAndNonFinite(&checks);
     checkHistory(&window, &checks);
     checkOutputs(&window, &checks);
     checkRealtime(&window, &checks);

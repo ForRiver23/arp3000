@@ -143,6 +143,10 @@ public:
 
 signals:
     void changed();
+    /* 底层配置库连接即将切换或断开前发出（此时旧连接尚未关闭/销毁），持有旧 Database* 的对象必须立即解绑。 */
+    void databaseAboutToChange();
+    /* 底层配置库连接已切换或断开后发出（断开时为 nullptr）。 */
+    void databaseChanged(arp::db::Database *database);
 
 private:
     StudioStore(const StudioStore &) = delete;
@@ -150,6 +154,7 @@ private:
 
     // 换上自己打开的连接 database（转让所有权）：读表成功才换下原来的，失败时关掉并删除它。
     bool adopt(arp::db::Database *database, QString *error);
+    bool attachInternal(arp::db::Database *database, bool takeOwnership, QString *error);
     bool hasReference(const QString &table, const QString &column, const QString &id) const;
     // 批量里一步的结果：失败记下第一次的原因；成功且写了库时记下这一条改动。
     bool noteStep(bool ok, bool wrote, const QString &failure);

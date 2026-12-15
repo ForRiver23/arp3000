@@ -112,11 +112,16 @@ StudioApp::StudioApp(const StudioProduct &product, QObject *parent)
       m_sampleDatabase(false),
       m_context(&m_store, &m_log),
       m_login(nullptr),
-      m_subscriber(nullptr) {}
+      m_subscriber(nullptr) {
+    connect(&m_store, &StudioStore::databaseAboutToChange, this,
+            &StudioApp::onDatabaseAboutToChange);
+    connect(&m_store, &StudioStore::databaseChanged, this, &StudioApp::onDatabaseChanged);
+}
 
 StudioApp::~StudioApp() {
     m_window.reset();
     delete m_login;
+    m_directory.reset();
     m_store.detach();
     if (m_database) {
         m_database->close();
@@ -306,6 +311,18 @@ void StudioApp::askLoginWithoutSession(int waitMs) {
             onLoginRequested();
         }
     });
+}
+
+void StudioApp::onDatabaseAboutToChange() {
+    // 配置库即将切换或释放，立即释放用户目录，绝不保留指向旧 Database 的悬空指针。
+    m_directory.reset();
+}
+
+void StudioApp::onDatabaseChanged(arp::db::Database *database) {
+    m_directory.reset();
+    if (database != nullptr && database->isOpen()) {
+        m_directory.reset(new arp::operate::DbUserDirectory(database, isSampleDatabase()));
+    }
 }
 
 arp::ui::UserDirectory *StudioApp::userDirectory() {

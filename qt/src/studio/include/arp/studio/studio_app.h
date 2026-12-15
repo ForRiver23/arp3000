@@ -93,6 +93,8 @@ public:
     arp::ui::UserDirectory *userDirectory();
 
 private slots:
+    void onDatabaseAboutToChange();
+    void onDatabaseChanged(arp::db::Database *database);
     void onLoginRequested();
     void onTaskbarSession(bool loggedIn, const QString &userName, int role);
 

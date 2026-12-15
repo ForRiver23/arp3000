@@ -79,6 +79,7 @@ WfService::WfService(QObject *parent)
 
 WfService::~WfService() {
     // 执行器先于校验器和存取拆掉，免得它在析构里还用到它们。
+    m_sink->cancelControl();
     m_sink->setRunner(nullptr);
     delete m_runner;
     m_runner = nullptr;
@@ -119,8 +120,15 @@ void WfService::setTables(const wf::WfTables &tables) {
 
 void WfService::setDatabase(db::Database *db) {
     if (m_runner != nullptr && m_runner->busy()) {
-        return;
+        // 断库或切库时绝不静默跳过：先安全中止在途预演/执行并撤销未完成选择，再释放旧库引用。
+        m_runner->abort(db == nullptr ? trService("配置库已断开，操作票已中止")
+                                      : trService("配置库已切换，操作票已中止"));
     }
+    // 先撤销并卸载旧执行器，再重置 TicketStore/SignStore，防止析构或切换途中访问已释放对象。
+    m_sink->cancelControl();
+    m_sink->setRunner(nullptr);
+    delete m_runner;
+    m_runner = nullptr;
     m_db = db;
     m_store.reset(db != nullptr ? new wf::TicketStore(db) : nullptr);
     m_signStore.reset(db != nullptr ? new wf::SignStore(db) : nullptr);
@@ -128,6 +136,7 @@ void WfService::setDatabase(db::Database *db) {
 }
 
 void WfService::rebuildRunner() {
+    m_sink->setRunner(nullptr);
     delete m_runner;
     m_runner = nullptr;
     if (m_store != nullptr) {

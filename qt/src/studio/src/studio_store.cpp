@@ -208,6 +208,10 @@ arp::db::Database *StudioStore::database() const {
 }
 
 bool StudioStore::attach(arp::db::Database *database, QString *error) {
+    return attachInternal(database, false, error);
+}
+
+bool StudioStore::attachInternal(arp::db::Database *database, bool takeOwnership, QString *error) {
     if (database == nullptr || !database->isOpen()) {
         setError(error, StudioUi::tr("配置库没有打开"));
         return false;
@@ -219,9 +223,26 @@ bool StudioStore::attach(arp::db::Database *database, QString *error) {
         m_database = previous;
         return false;
     }
+    arp::db::Database *oldOwned = m_ownedDatabase;
+    const bool dbChanged = (previous != database);
+    const bool releasingOwned = (oldOwned != nullptr && oldOwned != database);
+    if (dbChanged || releasingOwned) {
+        // 释放旧连接前先发解绑信号（此时旧连接仍有效），通知外部观察者立即清空旧 Database*。
+        m_database = previous;
+        emit databaseAboutToChange();
+    }
+    m_database = database;
+    m_ownedDatabase = takeOwnership ? database : nullptr;
+    if (releasingOwned) {
+        oldOwned->close();
+        delete oldOwned;
+    }
     m_rows = loaded;
     m_fixturePoints.clear();
     m_fixtureIcdBytes.clear();
+    if (dbChanged) {
+        emit databaseChanged(m_database);
+    }
     notifyChanged();
     return true;
 }
@@ -244,25 +265,29 @@ bool StudioStore::connectDb(const arp::db::DatabaseConfig &config, QString *erro
 }
 
 bool StudioStore::adopt(arp::db::Database *database, QString *error) {
-    if (!attach(database, error)) {
-        database->close();
-        delete database;
+    if (!attachInternal(database, true, error)) {
+        if (database != nullptr) {
+            database->close();
+            delete database;
+        }
         return false;
     }
-    if (m_ownedDatabase != nullptr) {
-        m_ownedDatabase->close();
-        delete m_ownedDatabase;
-    }
-    m_ownedDatabase = database;
     return true;
 }
 
 void StudioStore::detach() {
+    const bool hadDatabase = (m_database != nullptr || m_ownedDatabase != nullptr);
+    if (hadDatabase) {
+        emit databaseAboutToChange();
+    }
     m_database = nullptr;
     if (m_ownedDatabase != nullptr) {
         m_ownedDatabase->close();
         delete m_ownedDatabase;
         m_ownedDatabase = nullptr;
+    }
+    if (hadDatabase) {
+        emit databaseChanged(nullptr);
     }
 }
 

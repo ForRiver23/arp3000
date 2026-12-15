@@ -1986,11 +1986,23 @@ void TaskBar::attachReportDatabase(arp::db::Database *db, QSettings *settings)
     m_reportPrinter = nullptr;
     m_reportDb = db;
     m_reportSettings = settings;
-    // 报表窗已经打开时，它也要换上新的连接和页面设置，免得一直拿着旧的（收尾时清成空）。
+    // 报表、历史查询与曲线查询窗已经打开时，一并换上新连接（收尾或断库时清成空），避免残留悬空 Database*。
     arp::report::Page *page = qobject_cast<arp::report::Page *>(m_reportWindow);
     if (page != nullptr) {
         page->setSettings(settings);
         page->setDatabase(db);
+    }
+    arp::history::HistoryWindow *history =
+        qobject_cast<arp::history::HistoryWindow *>(m_historyWindow);
+    if (history != nullptr) {
+        history->setDatabase(db);
+    }
+    arp::trend::TrendWindow *trend = qobject_cast<arp::trend::TrendWindow *>(m_trendWindow);
+    if (trend == nullptr && history != nullptr) {
+        trend = qobject_cast<arp::trend::TrendWindow *>(history->trendWidget());
+    }
+    if (trend != nullptr) {
+        trend->setDatabase(db);
     }
     if (db == nullptr || !arp::report::AutoPrinter::isEnabledOnThisMachine(settings)) {
         return;
@@ -2004,6 +2016,10 @@ void TaskBar::attachReportDatabase(arp::db::Database *db, QSettings *settings)
 
 void TaskBar::attachWf(arp::db::Database *db)
 {
+    if (db == nullptr) {
+        m_wf->setDatabase(nullptr);
+        return;
+    }
     QString error;
     if (!m_wf->load(db, &error)) {
         m_messageLabel->setText(tr("五防配置没有装上：%1").arg(error));

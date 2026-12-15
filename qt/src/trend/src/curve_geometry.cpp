@@ -6,6 +6,7 @@
 #include <QVector>
 
 #include <cmath>
+#include <limits>
 
 namespace arp {
 namespace trend {
@@ -13,7 +14,26 @@ namespace {
 
 const qint64 kMsPerDay = 86400000;
 
-bool good(const hisstore::HistoryPoint &point) { return hisstore::isGoodPoint(point); }
+bool good(const hisstore::HistoryPoint &point) { return arp::trend::isGoodPoint(point); }
+
+/* 把 ±Inf 替换为 NaN（保持正常有限值零拷贝），确保 hisstore 聚合把 ±Inf 视为不可用。 */
+const QList<hisstore::HistoryPoint> &sanitizeNonFinite(
+    const QList<hisstore::HistoryPoint> &points, QList<hisstore::HistoryPoint> *scratch) {
+    for (int i = 0; i < points.size(); ++i) {
+        const double value = points.at(i).value;
+        if (!std::isfinite(value) && value == value) {
+            *scratch = points;
+            const double nan = std::numeric_limits<double>::quiet_NaN();
+            for (int j = i; j < scratch->size(); ++j) {
+                if (!std::isfinite(scratch->at(j).value)) {
+                    (*scratch)[j].value = nan;
+                }
+            }
+            return *scratch;
+        }
+    }
+    return points;
+}
 
 /* 区间开头的值：不晚于 fromMs 的最后一个点的下标；之前没有点时从第一个点起。 */
 int firstIndex(const QList<hisstore::HistoryPoint> &points, qint64 fromMs) {
@@ -141,11 +161,14 @@ QList<QList<QPointF> > curveRuns(const QList<hisstore::HistoryPoint> &points, qi
 QList<QPolygonF> pixelRuns(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs,
                            LineStyle style, const QRectF &area, double low, double high) {
     QList<QPolygonF> runs;
-    if (toMs <= fromMs || !(high > low)) {
+    if (toMs <= fromMs || !std::isfinite(low) || !std::isfinite(high) || !(high > low)) {
         return runs;
     }
     const double xScale = area.width() / static_cast<double>(toMs - fromMs);
     const double yScale = area.height() / (high - low);
+    if (!std::isfinite(xScale) || !std::isfinite(yScale)) {
+        return runs;
+    }
     const auto xOf = [&area, fromMs, xScale](qint64 timeMs) {
         return area.left() + static_cast<double>(timeMs - fromMs) * xScale;
     };
@@ -188,11 +211,14 @@ QList<QPolygonF> pixelRuns(const QList<hisstore::HistoryPoint> &points, qint64 f
 QPolygonF pixelPoints(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs,
                       const QRectF &area, double low, double high) {
     QPolygonF out;
-    if (toMs <= fromMs || !(high > low)) {
+    if (toMs <= fromMs || !std::isfinite(low) || !std::isfinite(high) || !(high > low)) {
         return out;
     }
     const double xScale = area.width() / static_cast<double>(toMs - fromMs);
     const double yScale = area.height() / (high - low);
+    if (!std::isfinite(xScale) || !std::isfinite(yScale)) {
+        return out;
+    }
     ColumnReducer reducer(&out);
     for (int i = upperIndex(points, fromMs - 1); i < points.size(); ++i) {
         const hisstore::HistoryPoint &point = points.at(i);
@@ -211,7 +237,8 @@ QPolygonF pixelPoints(const QList<hisstore::HistoryPoint> &points, qint64 fromMs
 QList<hisstore::TimeInterval> curveGaps(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,
                                         qint64 toMs) {
     QList<hisstore::TimeInterval> gaps;
-    hisstore::aggregatePoints(points, fromMs, toMs, &gaps);
+    QList<hisstore::HistoryPoint> clean;
+    hisstore::aggregatePoints(sanitizeNonFinite(points, &clean), fromMs, toMs, &gaps);
     return gaps;
 }
 
@@ -257,46 +284,120 @@ QList<EnvelopeColumn> envelope(const QList<hisstore::HistoryPoint> &points, qint
         }
         out << column;
     }
+    QList<hisstore::HistoryPoint> clean;
     const QVector<hisstore::BucketStats> buckets =
-        hisstore::aggregateBuckets(points, starts, toMs, nullptr);
+        hisstore::aggregateBuckets(sanitizeNonFinite(points, &clean), starts, toMs, nullptr);
     for (int c = 0; c < out.size(); ++c) {
         const int b = bucketOf.at(c);
         if (b < 0 || b >= buckets.size()) {
             continue;
         }
         const hisstore::HistoryAggregate &aggregate = buckets.at(b).aggregate;
-        out[c].valid = aggregate.hasValue;
-        out[c].minimum = aggregate.minValue;
-        out[c].maximum = aggregate.maxValue;
-        out[c].average = aggregate.avgValue;
+        const bool finite = std::isfinite(aggregate.minValue) && std::isfinite(aggregate.maxValue) &&
+                            std::isfinite(aggregate.avgValue);
+        out[c].valid = aggregate.hasValue && finite;
+        out[c].minimum = finite ? aggregate.minValue : 0.0;
+        out[c].maximum = finite ? aggregate.maxValue : 0.0;
+        out[c].average = finite ? aggregate.avgValue : 0.0;
     }
     return out;
 }
 
 void niceRange(double low, double high, double *outLow, double *outHigh, double *step) {
+    if (!std::isfinite(low) || !std::isfinite(high)) {
+        low = 0.0;
+        high = 1.0;
+    }
+    if (low > high) {
+        qSwap(low, high);
+    }
     // 数据都不小于 0 时纵轴不往负数延（电量、功率这类从 0 起的量）。
     const bool nonNegative = low >= 0.0;
+    const double scale = qMax(qAbs(low), qAbs(high));
+    const double minSpan = qMax(1e-9, scale * 1e-12);
+    const double span = high - low;
     if (!(high > low)) {
         const double pad = qAbs(low) > 1e-9 ? qAbs(low) * 0.1 : 1.0;
-        low -= pad;
-        high += pad;
+        if (std::isfinite(low - pad) && std::isfinite(high + pad) && (high + pad) > (low - pad)) {
+            low -= pad;
+            high += pad;
+        }
+    } else if (std::isfinite(span) && span < minSpan) {
+        // 近常值大数（如 1e9 的 ULP 抖动）强制扩到有效最小跨度，避免步长小于 0.5 ULP 无法推进。
+        const double mid = low + span * 0.5;
+        const double half = minSpan * 0.5;
+        if (std::isfinite(mid - half) && std::isfinite(mid + half)) {
+            low = mid - half;
+            high = mid + half;
+        }
     }
-    const double margin = (high - low) * 0.05;
-    low -= margin;
-    high += margin;
-    const double raw = (high - low) / 5.0;
+    const double expandedSpan = high - low;
+    double raw = 0.0;
+    if (std::isfinite(expandedSpan)) {
+        const double margin = expandedSpan * 0.05;
+        if (std::isfinite(low - margin) && std::isfinite(high + margin)) {
+            low -= margin;
+            high += margin;
+        }
+        const double finalSpan = high - low;
+        raw = std::isfinite(finalSpan) ? finalSpan / 5.0 : (high * 0.5 - low * 0.5) * 0.4;
+    } else {
+        raw = (high * 0.5 - low * 0.5) * 0.4;
+    }
+    if (!std::isfinite(raw) || !(raw > 0.0)) {
+        low = 0.0;
+        high = 1.0;
+        raw = 0.2;
+    }
     const double magnitude = std::pow(10.0, std::floor(std::log10(raw)));
     const double fraction = raw / magnitude;
     const double nice = fraction <= 1.0   ? 1.0
                         : fraction <= 2.0 ? 2.0
                         : fraction <= 5.0 ? 5.0
                                           : 10.0;
-    *step = nice * magnitude;
-    *outLow = std::floor(low / *step) * *step;
-    *outHigh = std::ceil(high / *step) * *step;
-    if (nonNegative && *outLow < 0.0) {
-        *outLow = 0.0;
+    double computedStep = nice * magnitude;
+    double computedLow = std::floor(low / computedStep) * computedStep;
+    double computedHigh = std::ceil(high / computedStep) * computedStep;
+    if (!std::isfinite(computedLow)) {
+        computedLow = low;
     }
+    if (!std::isfinite(computedHigh)) {
+        computedHigh = high;
+    }
+    if (nonNegative && computedLow < 0.0) {
+        computedLow = 0.0;
+    }
+    // 兜底保证 step 有限且严格推进 low（low + step > low），避免极端浮点量级导致刻度循环停滞。
+    const double boundScale = qMax(qAbs(computedLow), qAbs(computedHigh));
+    const double ulp =
+        std::nextafter(boundScale, std::numeric_limits<double>::infinity()) - boundScale;
+    const double minStep = qMax(1e-10, qMax(boundScale * 1e-13, ulp * 4.0));
+    if (!std::isfinite(computedStep) || !(computedStep > 0.0) || computedStep < minStep ||
+        !(computedLow + computedStep > computedLow)) {
+        computedStep = (std::isfinite(minStep) && minStep > 0.0) ? minStep : 1.0;
+        computedLow = std::floor(low / computedStep) * computedStep;
+        computedHigh = std::ceil(high / computedStep) * computedStep;
+        if (!std::isfinite(computedLow)) {
+            computedLow = low;
+        }
+        if (!std::isfinite(computedHigh)) {
+            computedHigh = high;
+        }
+        if (nonNegative && computedLow < 0.0) {
+            computedLow = 0.0;
+        }
+    }
+    if (!(computedHigh > computedLow) || !(computedLow + computedStep > computedLow)) {
+        computedHigh = computedLow + computedStep;
+        if (!std::isfinite(computedHigh) || !(computedHigh > computedLow)) {
+            computedLow = 0.0;
+            computedHigh = 1.0;
+            computedStep = 0.2;
+        }
+    }
+    *step = computedStep;
+    *outLow = computedLow;
+    *outHigh = computedHigh;
 }
 
 QList<qint64> timeTicks(qint64 fromMs, qint64 toMs, qint64 minSpacingMs, qint64 *stepMs) {
