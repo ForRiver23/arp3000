@@ -1069,9 +1069,13 @@ public:
         }
         StudioStore snapshot;
         ctx->store()->buildCheckSnapshot(checkBuffers(), &snapshot);
-        const ValidationCatalog catalog = buildCatalogFromStore(&snapshot);
-        const QVector<studio::ValidationIssue> agvcIssues =
-            validateSingleObject(&snapshot, m_objectId, catalog);
+        const QVector<studio::ValidationIssue> allIssues = validateAgvcConfig(&snapshot);
+        QVector<studio::ValidationIssue> agvcIssues;
+        for (int i = 0; i < allIssues.size(); ++i) {
+            if (allIssues.at(i).pageKey == pageKey()) {
+                agvcIssues.append(allIssues.at(i));
+            }
+        }
         for (int i = 0; i < agvcIssues.size(); ++i) {
             const studio::ValidationIssue &it = agvcIssues.at(i);
             ctx->report(it.level, it.module.isEmpty() ? moduleName() : it.module, it.text,
@@ -1154,6 +1158,32 @@ private:
             QMessageBox::warning(this, trAgvc("导出策略包失败"), err);
             return;
         }
+        const ValidationCatalog catalog = buildCatalogFromStore(context()->store());
+        QVector<ValidationIssue> issues;
+        if (!PackageValidator::validate(pkg, catalog, &issues)) {
+            QStringList errs;
+            for (int i = 0; i < issues.size(); ++i) {
+                if (issues.at(i).isError) {
+                    errs.append(QStringLiteral("%1: %2").arg(issues.at(i).field,
+                                                             issues.at(i).message));
+                }
+            }
+            QMessageBox::warning(this, trAgvc("策略包校验未通过"), errs.join(QLatin1Char('\n')));
+            return;
+        }
+        const QVector<studio::ValidationIssue> fullIssues = validateAgvcConfig(context()->store());
+        QStringList crossErrs;
+        for (int i = 0; i < fullIssues.size(); ++i) {
+            if (fullIssues.at(i).level == MessageLevel::Error
+                && fullIssues.at(i).pageKey == pageKey()) {
+                crossErrs.append(fullIssues.at(i).text);
+            }
+        }
+        if (!crossErrs.isEmpty()) {
+            QMessageBox::warning(this, trAgvc("策略包校验未通过"),
+                                 crossErrs.join(QLatin1Char('\n')));
+            return;
+        }
         const QString defaultName = QStringLiteral("agvc_obj_%1.arpctl").arg(m_objectId);
         const QString path = QFileDialog::getSaveFileName(
             this, trAgvc("导出 AGVC 加密策略包"), defaultName,
@@ -1161,7 +1191,7 @@ private:
         if (path.isEmpty()) {
             return;
         }
-        if (!PackageCodec::savePackageFile(path, pkg, &err)) {
+        if (!exportObjectPackageFromStore(context()->store(), m_objectId, path, &err)) {
             QMessageBox::warning(this, trAgvc("导出策略包失败"), err);
             return;
         }
@@ -1254,16 +1284,208 @@ QVector<studio::ValidationIssue> validateAgvcConfig(const StudioStore *store) {
     }
     const ValidationCatalog catalog = buildCatalogFromStore(store);
     const QString objTable = QStringLiteral("AGVCADJUSTOBJ");
+
+    QSet<qint64> liveObjectIds;
+    QVector<qint64> orderedObjectIds;
     for (int r = 0; r < store->rowCount(objTable); ++r) {
         const qint64 objectId = readIntCell(store, objTable, r, "AGVCADJUSTOBJID", 0);
         if (objectId <= 0) {
+            studio::ValidationIssue iss;
+            iss.level = MessageLevel::Error;
+            iss.ruleId = QStringLiteral("AGVC.CFG");
+            iss.module = moduleName();
+            iss.text = trAgvc("AGVCADJUSTOBJ 第 %1 行的调节对象编号必须大于 0").arg(r + 1);
+            iss.pageKey = QStringLiteral("agvc.objects");
+            iss.objectKey = QStringLiteral("AGVCADJUSTOBJ:") + store->primaryKeyOf(objTable, r);
+            issues.append(iss);
             continue;
         }
+        if (liveObjectIds.contains(objectId)) {
+            studio::ValidationIssue iss;
+            iss.level = MessageLevel::Error;
+            iss.ruleId = QStringLiteral("AGVC.CFG");
+            iss.module = moduleName();
+            iss.text = trAgvc("调节对象编号 %1 在 AGVCADJUSTOBJ 中重复").arg(objectId);
+            iss.pageKey = QStringLiteral("agvc.objects");
+            iss.objectKey = QStringLiteral("AGVCADJUSTOBJ:") + QString::number(objectId);
+            issues.append(iss);
+            continue;
+        }
+        liveObjectIds.insert(objectId);
+        orderedObjectIds.append(objectId);
+    }
+
+    // 1. 单对象校验 + 跨对象同一控制目标/虚点输出双写冲突检查。
+    QHash<QPair<qint64, qint64>, qint64> controlTargetOwners;
+    QHash<qint64, qint64> virtualYcOwners;
+    QHash<qint64, qint64> virtualYxOwners;
+
+    auto claimControlTarget = [&](qint64 objectId, const QString &objName, qint64 kind, qint64 id,
+                                  const QString &objectKey, const QString &desc) {
+        if (id <= 0) {
+            return;
+        }
+        const QPair<qint64, qint64> key(kind, id);
+        if (controlTargetOwners.contains(key) && controlTargetOwners.value(key) != objectId) {
+            studio::ValidationIssue iss;
+            iss.level = MessageLevel::Error;
+            iss.ruleId = QStringLiteral("AGVC.CONFLICT");
+            iss.module = moduleName();
+            iss.text = trAgvc("调节对象 %1（%2）%3 (%4, %5) 与调节对象 %6 跨对象冲突")
+                           .arg(objectId)
+                           .arg(objName, desc)
+                           .arg(kind)
+                           .arg(id)
+                           .arg(controlTargetOwners.value(key));
+            iss.pageKey = QStringLiteral("agvc.object:") + QString::number(objectId);
+            iss.objectKey = objectKey;
+            issues.append(iss);
+        } else {
+            controlTargetOwners.insert(key, objectId);
+        }
+    };
+    auto claimVirtualYc = [&](qint64 objectId, const QString &objName, qint64 ycId,
+                              const char *colName) {
+        if (ycId <= 0) {
+            return;
+        }
+        if (virtualYcOwners.contains(ycId) && virtualYcOwners.value(ycId) != objectId) {
+            studio::ValidationIssue iss;
+            iss.level = MessageLevel::Error;
+            iss.ruleId = QStringLiteral("AGVC.CONFLICT");
+            iss.module = moduleName();
+            iss.text = trAgvc("调节对象 %1（%2）虚装置返送遥测 %3 与调节对象 %4 跨对象双写冲突")
+                           .arg(objectId)
+                           .arg(objName)
+                           .arg(ycId)
+                           .arg(virtualYcOwners.value(ycId));
+            iss.pageKey = QStringLiteral("agvc.object:") + QString::number(objectId);
+            iss.objectKey = QStringLiteral("CFGAGVCVIRTUAL#") + QString::fromLatin1(colName);
+            issues.append(iss);
+        } else {
+            virtualYcOwners.insert(ycId, objectId);
+        }
+    };
+    auto claimVirtualYx = [&](qint64 objectId, const QString &objName, qint64 yxId,
+                              const char *colName) {
+        if (yxId <= 0) {
+            return;
+        }
+        if (virtualYxOwners.contains(yxId) && virtualYxOwners.value(yxId) != objectId) {
+            studio::ValidationIssue iss;
+            iss.level = MessageLevel::Error;
+            iss.ruleId = QStringLiteral("AGVC.CONFLICT");
+            iss.module = moduleName();
+            iss.text = trAgvc("调节对象 %1（%2）虚装置返送遥信 %3 与调节对象 %4 跨对象双写冲突")
+                           .arg(objectId)
+                           .arg(objName)
+                           .arg(yxId)
+                           .arg(virtualYxOwners.value(yxId));
+            iss.pageKey = QStringLiteral("agvc.object:") + QString::number(objectId);
+            iss.objectKey = QStringLiteral("CFGAGVCVIRTUAL#") + QString::fromLatin1(colName);
+            issues.append(iss);
+        } else {
+            virtualYxOwners.insert(yxId, objectId);
+        }
+    };
+
+    for (int idx = 0; idx < orderedObjectIds.size(); ++idx) {
+        const qint64 objectId = orderedObjectIds.at(idx);
         const QVector<studio::ValidationIssue> one = validateSingleObject(store, objectId, catalog);
         for (int i = 0; i < one.size(); ++i) {
             issues.append(one.at(i));
         }
+
+        ObjectPackage pkg;
+        QString buildErr;
+        if (!buildObjectPackageFromStore(store, objectId, &pkg, &buildErr)) {
+            continue;
+        }
+        const VirtualPointMap &vp = pkg.virtualPoints;
+        claimControlTarget(objectId, pkg.objectName, vp.agcTargetKind, vp.agcTargetCmdId,
+                           QStringLiteral("CFGAGVCVIRTUAL#AGCTARGETCMDID"),
+                           trAgvc("虚点AGC目标命令"));
+        claimControlTarget(objectId, pkg.objectName, vp.avcTargetKind, vp.avcTargetCmdId,
+                           QStringLiteral("CFGAGVCVIRTUAL#AVCTARGETCMDID"),
+                           trAgvc("虚点AVC目标命令"));
+        claimControlTarget(objectId, pkg.objectName, rtdb::SetpointTargetControl, vp.agcEnableCmdId,
+                           QStringLiteral("CFGAGVCVIRTUAL#AGCENABLECMDID"),
+                           trAgvc("虚点AGC投退命令"));
+        claimControlTarget(objectId, pkg.objectName, rtdb::SetpointTargetControl, vp.avcEnableCmdId,
+                           QStringLiteral("CFGAGVCVIRTUAL#AVCENABLECMDID"),
+                           trAgvc("虚点AVC投退命令"));
+        claimControlTarget(objectId, pkg.objectName, rtdb::SetpointTargetControl, vp.debugModeCmdId,
+                           QStringLiteral("CFGAGVCVIRTUAL#DEBUGMODECMDID"),
+                           trAgvc("虚点调试切换命令"));
+        claimControlTarget(objectId, pkg.objectName, rtdb::SetpointTargetControl,
+                           vp.remoteModeCmdId, QStringLiteral("CFGAGVCVIRTUAL#REMOTEMODECMDID"),
+                           trAgvc("虚点远方就地命令"));
+
+        for (int uIdx = 0; uIdx < pkg.units.size(); ++uIdx) {
+            const UnitConfig &u = pkg.units.at(uIdx);
+            claimControlTarget(objectId, pkg.objectName, u.pSetTargetKind, u.pSetTargetId,
+                               QStringLiteral("CFGAGVCUNIT:"), trAgvc("机组有功遥调目标"));
+            claimControlTarget(objectId, pkg.objectName, u.qSetTargetKind, u.qSetTargetId,
+                               QStringLiteral("CFGAGVCUNIT:"), trAgvc("机组无功遥调目标"));
+        }
+
+        claimVirtualYc(objectId, pkg.objectName, vp.activePTargetYcId, "ACTIVEPTARGETYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.activeQTargetYcId, "ACTIVEQTARGETYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.pCapMaxYcId, "PCAPMAXYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.pCapMinYcId, "PCAPMINYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.qCapMaxYcId, "QCAPMAXYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.qCapMinYcId, "QCAPMINYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.agcIntegralYcId, "AGCINTEGRALYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.avcIntegralYcId, "AVCINTEGRALYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.agcRampedYcId, "AGCRAMPEDYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.lockMaskYcId, "LOCKMASKYCID");
+        claimVirtualYc(objectId, pkg.objectName, vp.packageCrcYcId, "PACKAGECRCYCID");
+
+        claimVirtualYx(objectId, pkg.objectName, vp.agcOnYxId, "AGCONYXID");
+        claimVirtualYx(objectId, pkg.objectName, vp.avcOnYxId, "AVCONYXID");
+        claimVirtualYx(objectId, pkg.objectName, vp.remoteYxId, "REMOTEYXID");
+        claimVirtualYx(objectId, pkg.objectName, vp.debugYxId, "DEBUGYXID");
+        claimVirtualYx(objectId, pkg.objectName, vp.lockedYxId, "LOCKEDYXID");
     }
+
+    // 2. 孤立子表行检查（CFGAGVCPARAM / CFGAGVCVIRTUAL / CFGAGVCUNIT 引用了不存在的 AGVCADJUSTOBJID）。
+    const char *const kChildTables[] = {"CFGAGVCPARAM", "CFGAGVCVIRTUAL", "CFGAGVCUNIT"};
+    for (int t = 0; t < 3; ++t) {
+        const QString childTable = QString::fromLatin1(kChildTables[t]);
+        QSet<qint64> seenSingletons;
+        for (int r = 0; r < store->rowCount(childTable); ++r) {
+            const qint64 ownerId = readIntCell(store, childTable, r, "AGVCADJUSTOBJID", 0);
+            const QString pk = store->primaryKeyOf(childTable, r);
+            if (ownerId <= 0 || !liveObjectIds.contains(ownerId)) {
+                studio::ValidationIssue iss;
+                iss.level = MessageLevel::Error;
+                iss.ruleId = QStringLiteral("AGVC.ORPHAN");
+                iss.module = moduleName();
+                iss.text = trAgvc("孤立子表记录 %1（行键=%2）引用了不存在的调节对象 AGVCADJUSTOBJID=%3")
+                               .arg(childTable, pk)
+                               .arg(ownerId);
+                iss.pageKey = QStringLiteral("agvc.objects");
+                iss.objectKey = childTable + QLatin1Char(':') + pk;
+                issues.append(iss);
+            } else if (t < 2) {
+                if (seenSingletons.contains(ownerId)) {
+                    studio::ValidationIssue iss;
+                    iss.level = MessageLevel::Error;
+                    iss.ruleId = QStringLiteral("AGVC.DUPLICATE");
+                    iss.module = moduleName();
+                    iss.text = trAgvc("%1 中存在重复的 AGVCADJUSTOBJID=%2 记录")
+                                   .arg(childTable)
+                                   .arg(ownerId);
+                    iss.pageKey = QStringLiteral("agvc.object:") + QString::number(ownerId);
+                    iss.objectKey = childTable + QLatin1Char(':') + pk;
+                    issues.append(iss);
+                } else {
+                    seenSingletons.insert(ownerId);
+                }
+            }
+        }
+    }
+
     return issues;
 }
 
@@ -1520,6 +1742,38 @@ bool buildObjectPackageFromStore(const StudioStore *store, qint64 objectId, Obje
     pkg.siteKeyProtected = false;
     *out = pkg;
     return true;
+}
+
+bool exportObjectPackageFromStore(const StudioStore *store, qint64 objectId, const QString &path,
+                                  QString *error) {
+    if (store == nullptr || objectId <= 0 || path.trimmed().isEmpty()) {
+        return setError(error, trAgvc("导出参数无效"));
+    }
+    ObjectPackage pkg;
+    if (!buildObjectPackageFromStore(store, objectId, &pkg, error)) {
+        return false;
+    }
+    const ValidationCatalog catalog = buildCatalogFromStore(store);
+    QVector<ValidationIssue> pkgIssues;
+    if (!PackageValidator::validate(pkg, catalog, &pkgIssues)) {
+        for (int i = 0; i < pkgIssues.size(); ++i) {
+            if (pkgIssues.at(i).isError) {
+                return setError(
+                    error,
+                    QStringLiteral("%1: %2").arg(pkgIssues.at(i).field, pkgIssues.at(i).message));
+            }
+        }
+        return setError(error, trAgvc("策略包静态校验未通过，禁止导出"));
+    }
+    const QString targetPageKey = QStringLiteral("agvc.object:") + QString::number(objectId);
+    const QVector<studio::ValidationIssue> fullIssues = validateAgvcConfig(store);
+    for (int i = 0; i < fullIssues.size(); ++i) {
+        if (fullIssues.at(i).level == MessageLevel::Error
+            && fullIssues.at(i).pageKey == targetPageKey) {
+            return setError(error, fullIssues.at(i).text);
+        }
+    }
+    return PackageCodec::savePackageFile(path, pkg, error);
 }
 
 bool applyObjectPackageToStore(StudioStore *store, const ObjectPackage &pkg, QString *error) {

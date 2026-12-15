@@ -218,6 +218,7 @@ Engine::Engine(const ObjectPackage& pkg)
     , m_crcLocked(false)
     , m_promotionHoldTicks(0)
     , m_pfrLatched(false)
+    , m_svgSaturated(false)
     , m_pfrBaseP(pkg.units.size(), 0.0)
     , m_hasPfrBaseP(pkg.units.size(), false)
     , m_lastCmdP(pkg.units.size(), 0.0)
@@ -312,6 +313,7 @@ VqcLogEntry Engine::reloadPackage(const ObjectPackage& newPkg, qint64 nowUtcMs)
         m_crcLocked = false;
     }
     m_pfrLatched = false;
+    m_svgSaturated = false;
     m_pfrBaseP.fill(0.0, m_pkg.units.size());
     m_hasPfrBaseP.fill(false, m_pkg.units.size());
     m_lastCmdP.fill(0.0, m_pkg.units.size());
@@ -342,8 +344,18 @@ void Engine::applyDatabaseFlags(bool agcOn, bool avcOn, bool debugMode, qint64 n
         m_avcOn = avcOn;
         m_debugMode = debugMode;
         if (!m_agcOn) {
+            m_agcIntegralMw = 0.0;
+            m_hasRampedTarget = false;
+            m_lastAgcMonoMs = 0;
             m_pfrLatched = false;
             m_hasPfrBaseP.fill(false, m_pkg.units.size());
+            m_hasLastCmdP.fill(false, m_pkg.units.size());
+        }
+        if (!m_avcOn) {
+            m_avcIntegralMvar = 0.0;
+            m_svgSaturated = false;
+            m_lastAvcMonoMs = 0;
+            m_hasLastCmdQ.fill(false, m_pkg.units.size());
         }
         const QString after = QStringLiteral("AGC=%1 AVC=%2 调试=%3")
                                   .arg(m_agcOn ? 1 : 0)
@@ -507,8 +519,11 @@ VirtualCmdDecision Engine::handleVirtualCommand(const rtdb::CommandValue& cmd,
             m_agcOn = turnOn;
             if (!m_agcOn) {
                 m_agcIntegralMw = 0.0;
+                m_hasRampedTarget = false;
+                m_lastAgcMonoMs = 0;
                 m_pfrLatched = false;
                 m_hasPfrBaseP.fill(false, m_pkg.units.size());
+                m_hasLastCmdP.fill(false, m_pkg.units.size());
             }
             dec.logs.append(makeLog(RecModeChange, ActAgc, dec.reason,
                                     turnOn ? QStringLiteral("AGC=1") : QStringLiteral("AGC=0"),
@@ -538,6 +553,9 @@ VirtualCmdDecision Engine::handleVirtualCommand(const rtdb::CommandValue& cmd,
             m_avcOn = turnOn;
             if (!m_avcOn) {
                 m_avcIntegralMvar = 0.0;
+                m_svgSaturated = false;
+                m_lastAvcMonoMs = 0;
+                m_hasLastCmdQ.fill(false, m_pkg.units.size());
             }
             dec.logs.append(makeLog(RecModeChange, ActAvc, dec.reason,
                                     turnOn ? QStringLiteral("AVC=1") : QStringLiteral("AVC=0"),
@@ -804,8 +822,11 @@ TickOutput Engine::step(const TickInput& input)
     double availQMaxSum = 0.0;
     double availQMinSum = 0.0;
     double availPMeasSum = 0.0;
+    double availQMeasSum = 0.0;
     bool anyManualHeld = false;
     int healthyUnitCount = 0;
+    int availPCount = 0;
+    int availQCount = 0;
 
     for (int i = 0; i < m_pkg.units.size(); ++i) {
         const UnitConfig& uc = m_pkg.units.at(i);
@@ -853,10 +874,13 @@ TickOutput Engine::step(const TickInput& input)
             availPMaxSum += s.pMax;
             availPMinSum += s.pMin;
             availPMeasSum += s.pMeas;
+            ++availPCount;
         }
         if (s.availQ) {
             availQMaxSum += s.qMax;
             availQMinSum += s.qMin;
+            availQMeasSum += s.qMeas;
+            ++availQCount;
         }
         if (s.availP || s.availQ) {
             ++healthyUnitCount;
@@ -872,16 +896,37 @@ TickOutput Engine::step(const TickInput& input)
     }
 
     const double fixedBaseP = gridPOk ? (input.gridP.value - availPMeasSum) : 0.0;
+    const double fixedBaseQ = gridQOk ? (input.gridQ.value - availQMeasSum) : 0.0;
     out.stationPMaxMw = clampPTarget(fixedBaseP + availPMaxSum);
     out.stationPMinMw = clampPTarget(fixedBaseP + availPMinSum);
-    out.stationQMaxMvar = clampVal(availQMaxSum, m_pkg.avc.qMinStationMvar, m_pkg.avc.qMaxStationMvar);
-    out.stationQMinMvar = clampVal(availQMinSum, m_pkg.avc.qMinStationMvar, m_pkg.avc.qMaxStationMvar);
+    out.stationQMaxMvar =
+        clampVal(fixedBaseQ + availQMaxSum, m_pkg.avc.qMinStationMvar, m_pkg.avc.qMaxStationMvar);
+    out.stationQMinMvar =
+        clampVal(fixedBaseQ + availQMinSum, m_pkg.avc.qMinStationMvar, m_pkg.avc.qMaxStationMvar);
 
     // 5. 判断是否允许运行算法（调试态仍运行算法并填 trials，但物理零发令）。
     const quint32 kStopAlgoMask =
         LockNotMaster | LockDataStale | LockBreakerOpen | LockEmergencyStop | LockCrcMismatch;
     const bool canRunAlgo = ((lockMask & kStopAlgoMask) == 0u);
     const bool canSendPhysical = canRunAlgo && !m_debugMode;
+
+    // AGVC-06：主机在停运、硬闭锁、量测失效或无可调机组时复位斜坡与积分，消除恢复瞬间的阶跃冲击。
+    if (masterNow) {
+        if (!canRunAlgo || !m_agcOn || needAgcGridBad || availPCount == 0) {
+            m_agcIntegralMw = 0.0;
+            m_hasRampedTarget = false;
+            m_lastAgcMonoMs = 0;
+            m_pfrLatched = false;
+            m_hasPfrBaseP.fill(false, m_pkg.units.size());
+            m_hasLastCmdP.fill(false, m_pkg.units.size());
+        }
+        if (!canRunAlgo || !m_avcOn || needAvcGridBad || availQCount == 0) {
+            m_avcIntegralMvar = 0.0;
+            m_svgSaturated = false;
+            m_lastAvcMonoMs = 0;
+            m_hasLastCmdQ.fill(false, m_pkg.units.size());
+        }
+    }
 
     // 6. 一次调频（PFR）判断：
     //    - External（默认）：检测到外部快频动作时，冻结反向 AGC 调节；
@@ -1064,8 +1109,7 @@ TickOutput Engine::step(const TickInput& input)
         }
     }
 
-    // 8. AVC 连续两层无功协调（SVG 快速优先 → SVG 达置换阈值/满发后平稳置换至逆变器/PCS）。
-    bool svgSaturated = false;
+    // 8. AVC 连续两层无功协调（SVG 快速优先 → 先分配剩余无功缺口至逆变器/PCS → 再做 SVG 裕度置换）。
     const bool avcDue =
         (m_lastAvcMonoMs == 0) || (input.nowMonoMs - m_lastAvcMonoMs >= m_pkg.avc.periodMs);
     if (canRunAlgo && m_avcOn && !needAvcGridBad && avcDue) {
@@ -1083,10 +1127,17 @@ TickOutput Engine::step(const TickInput& input)
             if (std::fabs(vErr) > m_pkg.avc.vDeadbandKv) {
                 const double qErr = vErr * m_pkg.avc.vGainMvarPerKv;
                 const double iStep = m_pkg.avc.ki * qErr * avcDt;
-                m_avcIntegralMvar = clampVal(m_avcIntegralMvar + iStep,
-                                             -m_pkg.avc.integralLimitMvar,
-                                             m_pkg.avc.integralLimitMvar);
-                deltaQTotal = m_pkg.avc.kp * qErr + iStep;
+                const double rawStep = m_pkg.avc.kp * qErr + iStep;
+                const double baseQ = gridQOk ? input.gridQ.value : availQMeasSum;
+                const double projQ = baseQ + rawStep;
+                const bool satUp = (projQ > out.stationQMaxMvar + 1e-6 && qErr > 0.0);
+                const bool satDn = (projQ < out.stationQMinMvar - 1e-6 && qErr < 0.0);
+                if (!satUp && !satDn) {
+                    m_avcIntegralMvar = clampVal(m_avcIntegralMvar + iStep,
+                                                 -m_pkg.avc.integralLimitMvar,
+                                                 m_pkg.avc.integralLimitMvar);
+                }
+                deltaQTotal = clampVal(projQ, out.stationQMinMvar, out.stationQMaxMvar) - baseQ;
             }
         } else if (m_pkg.avc.mode == AvcMode::Reactive && gridQOk) {
             const double qErr = m_activeAvcTarget - input.gridQ.value;
@@ -1094,38 +1145,52 @@ TickOutput Engine::step(const TickInput& input)
                 const double nextInt = clampVal(m_avcIntegralMvar + m_pkg.avc.ki * qErr * avcDt,
                                                 -m_pkg.avc.integralLimitMvar,
                                                 m_pkg.avc.integralLimitMvar);
-                const double desiredQ = clampVal(m_activeAvcTarget + m_pkg.avc.kp * qErr + nextInt,
-                                                 out.stationQMinMvar, out.stationQMaxMvar);
-                const bool satUp = (desiredQ >= out.stationQMaxMvar - 1e-6 && qErr > 0.0);
-                const bool satDn = (desiredQ <= out.stationQMinMvar + 1e-6 && qErr < 0.0);
+                const double rawDesiredQ = m_activeAvcTarget + m_pkg.avc.kp * qErr + nextInt;
+                const double desiredQ =
+                    clampVal(rawDesiredQ, out.stationQMinMvar, out.stationQMaxMvar);
+                const bool satUp = (rawDesiredQ > out.stationQMaxMvar + 1e-6 && qErr > 0.0);
+                const bool satDn = (rawDesiredQ < out.stationQMinMvar - 1e-6 && qErr < 0.0);
                 if (!satUp && !satDn) {
                     m_avcIntegralMvar = nextInt;
                 }
                 deltaQTotal = desiredQ - input.gridQ.value;
             }
         } else if (m_pkg.avc.mode == AvcMode::PowerFactor && gridPOk && gridQOk) {
-            const double sMag = std::hypot(input.gridP.value, input.gridQ.value);
-            const double pfMeas = (sMag > 1e-3) ? (input.gridP.value / sMag) : 1.0;
-            if (std::fabs(m_activeAvcTarget - pfMeas) > m_pkg.avc.pfDeadband) {
+            const double pAbs = std::fabs(input.gridP.value);
+            const double sMag = std::hypot(pAbs, input.gridQ.value);
+            if (sMag > 1e-3 && pAbs > 1e-3) {
                 const double pfClamped = clampVal(std::fabs(m_activeAvcTarget), 0.5, 1.0);
-                const double qTarget =
-                    std::fabs(input.gridP.value) * std::tan(std::acos(pfClamped))
-                    * (m_activeAvcTarget < 0.0 ? -1.0 : 1.0);
-                const double qErr = qTarget - input.gridQ.value;
-                const double nextInt = clampVal(m_avcIntegralMvar + m_pkg.avc.ki * qErr * avcDt,
-                                                -m_pkg.avc.integralLimitMvar,
-                                                m_pkg.avc.integralLimitMvar);
-                const double desiredQ = clampVal(qTarget + m_pkg.avc.kp * qErr + nextInt,
-                                                 out.stationQMinMvar, out.stationQMaxMvar);
-                m_avcIntegralMvar = nextInt;
-                deltaQTotal = desiredQ - input.gridQ.value;
+                const double tgtSign = (m_activeAvcTarget < 0.0) ? -1.0 : 1.0;
+                const double cosPhiMeas = pAbs / sMag;
+                const double sinPhiMeas = input.gridQ.value / sMag;
+                const double sinPhiTgt =
+                    std::sqrt(std::max(0.0, 1.0 - pfClamped * pfClamped)) * tgtSign;
+                // 保留 gridQ 无功极性（超前/滞后）：异号跨越 cos(phi)=1 时按连续弧距度量偏差。
+                const double pfErrMag = (sinPhiMeas * sinPhiTgt >= 0.0)
+                                            ? std::fabs(pfClamped - cosPhiMeas)
+                                            : ((1.0 - pfClamped) + (1.0 - cosPhiMeas));
+                if (pfErrMag > m_pkg.avc.pfDeadband) {
+                    const double qTarget = pAbs * std::tan(std::acos(pfClamped)) * tgtSign;
+                    const double qErr = qTarget - input.gridQ.value;
+                    const double nextInt = clampVal(m_avcIntegralMvar + m_pkg.avc.ki * qErr * avcDt,
+                                                    -m_pkg.avc.integralLimitMvar,
+                                                    m_pkg.avc.integralLimitMvar);
+                    const double rawDesiredQ = qTarget + m_pkg.avc.kp * qErr + nextInt;
+                    const double desiredQ =
+                        clampVal(rawDesiredQ, out.stationQMinMvar, out.stationQMaxMvar);
+                    const bool satUp = (rawDesiredQ > out.stationQMaxMvar + 1e-6 && qErr > 0.0);
+                    const bool satDn = (rawDesiredQ < out.stationQMinMvar - 1e-6 && qErr < 0.0);
+                    if (!satUp && !satDn) {
+                        m_avcIntegralMvar = nextInt;
+                    }
+                    deltaQTotal = desiredQ - input.gridQ.value;
+                }
             }
         }
 
         QVector<int> svgIdx;
         QVector<int> invIdx;
         double svgRatedCap = 0.0;
-        double svgQSum = 0.0;
         for (int i = 0; i < slots.size(); ++i) {
             if (!slots.at(i).availQ) {
                 continue;
@@ -1133,7 +1198,6 @@ TickOutput Engine::step(const TickInput& input)
             if (slots.at(i).kind == UnitKind::Svg) {
                 svgIdx.append(i);
                 svgRatedCap += std::max(std::fabs(slots.at(i).qMax), std::fabs(slots.at(i).qMin));
-                svgQSum += slots.at(i).targetQ;
             } else {
                 invIdx.append(i);
             }
@@ -1146,13 +1210,18 @@ TickOutput Engine::step(const TickInput& input)
         }
         const double qResidual = deltaQTotal - svgAbsorbed;
 
-        // 第二层：剩余无功交由逆变器/PCS；若 SVG 占用超过裕度阈值，平稳置换稳态无功至逆变器/PCS。
-        double invDeltaQ = qResidual;
-        double svgAfter = 0.0;
-        for (int k = 0; k < svgIdx.size(); ++k) {
-            svgAfter += slots.at(svgIdx.at(k)).targetQ;
+        // 第二层（先补缺口）：SVG 未能吸收的剩余无功缺口优先分配给逆变器/PCS，防止先回退 SVG 损失总无功出力。
+        double invGapAbsorbed = 0.0;
+        if (!invIdx.isEmpty() && std::fabs(qResidual) > 1e-6) {
+            allocateReactivePool(invIdx, qResidual, &slots, &invGapAbsorbed);
         }
+
+        // 第三层（再做裕度置换）：缺口分配完成后，若 SVG 仍超出保留阈值且逆变器尚有余量，再平稳置换回退 SVG。
         if (svgRatedCap > 1e-6) {
+            double svgAfter = 0.0;
+            for (int k = 0; k < svgIdx.size(); ++k) {
+                svgAfter += slots.at(svgIdx.at(k)).targetQ;
+            }
             const double reserveLimit = svgRatedCap * m_pkg.avc.svgReserveRatio;
             if (std::fabs(svgAfter) > reserveLimit && !invIdx.isEmpty()
                 && m_pkg.avc.svgTransferStepMvar > 0.0) {
@@ -1163,7 +1232,6 @@ TickOutput Engine::step(const TickInput& input)
                 double invAccepted = 0.0;
                 allocateReactivePool(invIdx, transfer, &slots, &invAccepted);
                 if (std::fabs(invAccepted) > 1e-6) {
-                    // 逆变器接过稳态无功后，等量回退 SVG 留出动态裕度。
                     allocateReactivePool(svgIdx, -invAccepted, &slots, nullptr);
                 }
             }
@@ -1171,25 +1239,36 @@ TickOutput Engine::step(const TickInput& input)
             for (int k = 0; k < svgIdx.size(); ++k) {
                 svgFinal += slots.at(svgIdx.at(k)).targetQ;
             }
-            svgSaturated = (std::fabs(svgFinal) >= svgRatedCap * 0.98)
-                           || (std::fabs(qResidual) > 1e-3);
+            m_svgSaturated = (std::fabs(svgFinal) >= svgRatedCap * 0.98)
+                             || (std::fabs(qResidual) > 1e-3);
         } else {
-            svgSaturated = true;
+            m_svgSaturated = true;
         }
-
-        if (!invIdx.isEmpty() && std::fabs(invDeltaQ) > 1e-6) {
-            allocateReactivePool(invIdx, invDeltaQ, &slots, nullptr);
+    } else if (canRunAlgo && m_avcOn && !needAvcGridBad) {
+        // 非 AVC 触发拍：沿用最近一次有效无功指令作为功率圆校核基线，消除跨周期紧急让渡震荡。
+        for (int i = 0; i < slots.size(); ++i) {
+            if (!slots.at(i).availQ) {
+                continue;
+            }
+            const UnitRuntimeInput ui =
+                (i < input.units.size()) ? input.units.at(i) : UnitRuntimeInput();
+            if (ui.hasLastSentQ) {
+                slots[i].targetQ = clampVal(ui.lastSentQ, slots.at(i).qMin, slots.at(i).qMax);
+            } else if (m_hasLastCmdQ.at(i)) {
+                slots[i].targetQ =
+                    clampVal(m_lastCmdQ.at(i), slots.at(i).qMin, slots.at(i).qMax);
+            }
         }
-        Q_UNUSED(svgQSum);
     }
 
     // 9. P/Q 视在功率圆冲突仲裁（P^2 + Q^2 <= S_N^2）。
     const bool emergencyVoltageYield =
-        (m_pkg.avc.pqPolicy == PqConflictPolicy::VoltageEmergencyYield && m_avcOn && gridVOk
-         && svgSaturated
+        (canRunAlgo && m_pkg.avc.pqPolicy == PqConflictPolicy::VoltageEmergencyYield && m_avcOn
+         && gridVOk && m_svgSaturated
          && (input.gridV.value < m_pkg.avc.vEmergLowKv
              || input.gridV.value > m_pkg.avc.vEmergHighKv));
 
+    QVector<bool> unitYieldedP(slots.size(), false);
     for (int i = 0; i < slots.size(); ++i) {
         UnitSlot& u = slots[i];
         if (u.kind == UnitKind::Svg || u.sRated <= 0.0) {
@@ -1200,9 +1279,13 @@ TickOutput Engine::step(const TickInput& input)
             continue;
         }
         if (emergencyVoltageYield) {
+            const double prevTargetP = u.targetP;
             u.targetQ = clampVal(u.targetQ, -u.sRated, u.sRated);
             const double pLim = std::sqrt(std::max(0.0, s2 - u.targetQ * u.targetQ));
             u.targetP = clampVal(u.targetP, std::max(u.pMin, -pLim), std::min(u.pMax, pLim));
+            if (std::fabs(u.targetP - prevTargetP) > 1e-6) {
+                unitYieldedP[i] = true;
+            }
         } else {
             u.targetP = clampVal(u.targetP, -u.sRated, u.sRated);
             const double qLim = std::sqrt(std::max(0.0, s2 - u.targetP * u.targetP));
@@ -1230,7 +1313,8 @@ TickOutput Engine::step(const TickInput& input)
         }
 
         const bool fastPcsPreempt = (out.fastPreempt && u.fastPcs);
-        if (u.availP && (out.agcActive || fastPcsPreempt)) {
+        const bool emergencyYieldDispatch = unitYieldedP.at(i);
+        if (u.availP && (out.agcActive || fastPcsPreempt || emergencyYieldDispatch)) {
             const double refP = ui.hasLastSentP ? ui.lastSentP
                                                 : (m_hasLastCmdP.at(i) ? m_lastCmdP.at(i) : u.pMeas);
             const double sendDeadband = fastPcsPreempt ? 1e-4 : uc.pDeadband;
@@ -1250,8 +1334,6 @@ TickOutput Engine::step(const TickInput& input)
                         ? (input.nowMonoMs + m_pkg.setpointTtlMs)
                         : 0;
                 out.setpoints.append(req);
-                m_lastCmdP[i] = req.value;
-                m_hasLastCmdP[i] = true;
             }
         }
 
@@ -1273,8 +1355,6 @@ TickOutput Engine::step(const TickInput& input)
                         ? (input.nowMonoMs + m_pkg.setpointTtlMs)
                         : 0;
                 out.setpoints.append(req);
-                m_lastCmdQ[i] = req.value;
-                m_hasLastCmdQ[i] = true;
             }
         }
     }
@@ -1335,6 +1415,26 @@ TickOutput Engine::step(const TickInput& input)
     }
 
     return out;
+}
+
+void Engine::confirmSetpointDispatched(qint64 targetKind, qint64 targetId, double value)
+{
+    if (targetId <= 0 || !std::isfinite(value)) {
+        return;
+    }
+    for (int i = 0; i < m_pkg.units.size(); ++i) {
+        const UnitConfig& uc = m_pkg.units.at(i);
+        if (uc.pSetTargetId == targetId && uc.pSetTargetKind == targetKind
+            && i < m_lastCmdP.size() && i < m_hasLastCmdP.size()) {
+            m_lastCmdP[i] = value;
+            m_hasLastCmdP[i] = true;
+        }
+        if (uc.qSetTargetId == targetId && uc.qSetTargetKind == targetKind
+            && i < m_lastCmdQ.size() && i < m_hasLastCmdQ.size()) {
+            m_lastCmdQ[i] = value;
+            m_hasLastCmdQ[i] = true;
+        }
+    }
 }
 
 }  // namespace agvc

@@ -136,6 +136,7 @@ DualDeviceTransport::DualDeviceTransport(const QString &hostA, int portA,
     : front::ByteTransport(parent),
       m_activeChannel(0),
       m_wantOpen(false),
+      m_channelOpened(false),
       m_connectTimeoutMs(1500),
       m_current(nullptr) {
     m_hosts[0] = hostA.trimmed();
@@ -144,11 +145,15 @@ DualDeviceTransport::DualDeviceTransport(const QString &hostA, int portA,
     m_ports[1] = portB > 0 ? portB : portA;
     m_connectTimer.setSingleShot(true);
     connect(&m_connectTimer, &QTimer::timeout, this, &DualDeviceTransport::failoverToOther);
+    m_retryTimer.setSingleShot(true);
+    connect(&m_retryTimer, &QTimer::timeout, this, &DualDeviceTransport::connectActive);
 }
 
 DualDeviceTransport::~DualDeviceTransport() {
     m_wantOpen = false;
+    m_channelOpened = false;
     m_connectTimer.stop();
+    m_retryTimer.stop();
     if (m_current != nullptr) {
         m_current->disconnect(this);
         m_current->close();
@@ -167,9 +172,11 @@ void DualDeviceTransport::open() {
 }
 
 void DualDeviceTransport::close() {
-    const bool wasOpen = isOpen();
+    const bool wasOpen = m_channelOpened || isOpen();
+    m_channelOpened = false;
     m_wantOpen = false;
     m_connectTimer.stop();
+    m_retryTimer.stop();
     if (m_current != nullptr) {
         m_current->disconnect(this);
         m_current->close();
@@ -197,8 +204,14 @@ qint64 DualDeviceTransport::write(const QByteArray &data) {
     return n;
 }
 
+void DualDeviceTransport::failover() {
+    failoverToOther();
+}
+
 void DualDeviceTransport::connectActive() {
     m_connectTimer.stop();
+    m_retryTimer.stop();
+    m_channelOpened = false;
     if (m_current != nullptr) {
         m_current->disconnect(this);
         m_current->close();
@@ -215,19 +228,24 @@ void DualDeviceTransport::connectActive() {
     m_current = tcp;
     connect(tcp, &front::ByteTransport::opened, this, [this]() {
         m_connectTimer.stop();
+        m_channelOpened = true;
         emit opened();
     });
     connect(tcp, &front::ByteTransport::bytesReceived, this,
             &front::ByteTransport::bytesReceived);
     connect(tcp, &front::ByteTransport::disconnected, this, [this]() {
-        emit disconnected();
+        const bool wasOpen = m_channelOpened;
+        m_channelOpened = false;
+        if (wasOpen) {
+            emit disconnected();
+        }
         if (m_wantOpen) {
             failoverToOther();
         }
     });
     connect(tcp, &front::ByteTransport::errorOccurred, this, [this](const QString &msg) {
+        // ByteTransport::setErrorText 内部已发一次 errorOccurred，切勿重复 emit。
         setErrorText(msg);
-        emit errorOccurred(msg);
         if (m_wantOpen) {
             failoverToOther();
         }
@@ -240,21 +258,22 @@ void DualDeviceTransport::failoverToOther() {
     if (!m_wantOpen) {
         return;
     }
+    const bool wasOpen = m_channelOpened || (m_current != nullptr && m_current->isOpen());
+    m_channelOpened = false;
     m_connectTimer.stop();
+    m_retryTimer.stop();
     if (m_current != nullptr) {
         m_current->disconnect(this);
         m_current->close();
         m_current->deleteLater();
         m_current = nullptr;
     }
+    if (wasOpen) {
+        emit disconnected();
+    }
     m_activeChannel = (m_activeChannel == 0 && !m_hosts[1].isEmpty()) ? 1 : 0;
     emit channelSwitched(m_activeChannel);
-    QPointer<DualDeviceTransport> self(this);
-    QTimer::singleShot(50, this, [self]() {
-        if (!self.isNull() && self->m_wantOpen) {
-            self->connectActive();
-        }
-    });
+    m_retryTimer.start(50);
 }
 
 }  // namespace wf

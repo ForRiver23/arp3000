@@ -50,9 +50,13 @@ ARP_WF_EXPORT quint16 wfCrc16Modbus(const char *data, int length);
 // 编解码工具：支持全遥信对位、变位推送、解锁问询/应答、心跳与粘包/半包/坏 CRC 容错拆帧。
 class ARP_WF_EXPORT StandardWfCodec {
 public:
+    static const int kMaxPayloadBytes = 60000;
+    static const int kMaxDigitalsPerSyncFrame = 3000;
+
     static QByteArray wrapFrame(WfFrameType type, const QByteArray &payload);
 
     static QByteArray encodeAllDigitalSync(const QList<WfMappedDigital> &points);
+    static QList<QByteArray> encodeAllDigitalSyncFrames(const QList<WfMappedDigital> &points);
     static bool decodeAllDigitalSync(const QByteArray &payload, QList<WfMappedDigital> *out);
 
     static QByteArray encodeCosSync(const WfMappedDigital &point);
@@ -94,6 +98,9 @@ public:
     ~StandardWfDeviceDriver() override;
 
     void setHeartbeatIntervalMs(int ms);
+    // 心跳接收静默超时（毫秒；<=0 时缺省按 3 倍心跳周期；两者均 <=0 时关闭超时断链）。
+    void setHeartbeatTimeoutMs(int ms);
+    int heartbeatTimeoutMs() const { return m_heartbeatTimeoutMs; }
     quint64 badCrcFrames() const { return m_stream.badCrcCount(); }
 
     void start() override;
@@ -101,7 +108,7 @@ public:
     bool isConnected() const override;
     bool send(const DeviceRequest &request) override;
 
-    // 按 WFSIGMAP 组装并推送全遥信对位帧（连上五防主机或定时校核时调用）。
+    // 按 WFSIGMAP 组装并推送全遥信对位帧（连上五防主机或定时校核时调用；超单帧上限时自动安全分片）。
     bool sendAllDigitals(const WfConfig &config, const StateView &view);
     // 推送单条遥信变位帧。
     bool sendCosChange(const WfMappedDigital &point);
@@ -112,12 +119,18 @@ signals:
 private:
     void onBytes(const QByteArray &bytes);
     void sendHeartbeat();
+    void onHeartbeatTimeout();
+    void restartHeartbeatTimeout();
+    int effectiveHeartbeatTimeoutMs() const;
 
     front::ByteTransport *m_transport;
     WfFrameStream m_stream;
     QTimer m_heartbeatTimer;
+    QTimer m_heartbeatTimeoutTimer;
     int m_heartbeatIntervalMs;
+    int m_heartbeatTimeoutMs;
     quint32 m_heartbeatSeq;
+    bool m_started;
 };
 
 }  // namespace wf

@@ -367,17 +367,27 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView &liveVi
         }
     }
 
-    // 2. 起始设备态校验（非多源态票时严格核验）。
+    // 2. 起始设备态校验（非多源态票时严格核验；显式配置了起始态但记录或公式缺失时一律拒绝）。
     if (ticket.SOURCEDEVSTATEID > 0 && ticket.MULTISRCTICKETPROPERTY == 0) {
         const QHash<qint64, DevStatus>::const_iterator sit =
             m_catalog.statuses.constFind(ticket.SOURCEDEVSTATEID);
-        if (sit != m_catalog.statuses.constEnd() && sit.value().DEVSTATUSFORMULAID > 0) {
-            const ConditionOutcome srcCo = evalScriptId(sit.value().DEVSTATUSFORMULAID, &simPoints);
-            if (srcCo.verdict != ConditionVerdict::Satisfied) {
-                rep.summary = QStringLiteral("预演失败：当前不满足起始设备态「%1」(%2)")
-                                  .arg(sit.value().DEVSTATUSNAME, srcCo.detail);
-                return rep;
-            }
+        if (sit == m_catalog.statuses.constEnd()) {
+            rep.summary = QStringLiteral("预演拒绝：配置的起始设备态(ID=%1)不存在")
+                              .arg(ticket.SOURCEDEVSTATEID);
+            return rep;
+        }
+        if (sit.value().DEVSTATUSFORMULAID <= 0 ||
+            m_catalog.scripts.value(sit.value().DEVSTATUSFORMULAID).trimmed().isEmpty()) {
+            rep.summary = QStringLiteral("预演拒绝：起始设备态「%1」(ID=%2)未配置有效判据公式")
+                              .arg(sit.value().DEVSTATUSNAME)
+                              .arg(ticket.SOURCEDEVSTATEID);
+            return rep;
+        }
+        const ConditionOutcome srcCo = evalScriptId(sit.value().DEVSTATUSFORMULAID, &simPoints);
+        if (srcCo.verdict != ConditionVerdict::Satisfied) {
+            rep.summary = QStringLiteral("预演失败：当前不满足起始设备态「%1」(%2)")
+                              .arg(sit.value().DEVSTATUSNAME, srcCo.detail);
+            return rep;
         }
     }
 
@@ -394,18 +404,28 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView &liveVi
         }
     }
 
-    // 4. 校验目标终态公式。
+    // 4. 校验目标终态公式（显式配置了目标态但记录或公式缺失时严禁静默跳过）。
     if (ticket.TARGETDEVSTATEID > 0) {
         const QHash<qint64, DevStatus>::const_iterator dstIt =
             m_catalog.statuses.constFind(ticket.TARGETDEVSTATEID);
-        if (dstIt != m_catalog.statuses.constEnd() && dstIt.value().DEVSTATUSFORMULAID > 0) {
-            const ConditionOutcome dstCo =
-                evalScriptId(dstIt.value().DEVSTATUSFORMULAID, &simPoints);
-            if (dstCo.verdict != ConditionVerdict::Satisfied) {
-                rep.summary = QStringLiteral("预演完成全部步骤后未满足目标设备态「%1」")
-                                  .arg(dstIt.value().DEVSTATUSNAME);
-                return rep;
-            }
+        if (dstIt == m_catalog.statuses.constEnd()) {
+            rep.summary = QStringLiteral("预演失败：配置的目标设备态(ID=%1)不存在")
+                              .arg(ticket.TARGETDEVSTATEID);
+            return rep;
+        }
+        if (dstIt.value().DEVSTATUSFORMULAID <= 0 ||
+            m_catalog.scripts.value(dstIt.value().DEVSTATUSFORMULAID).trimmed().isEmpty()) {
+            rep.summary = QStringLiteral("预演失败：目标设备态「%1」(ID=%2)未配置有效判据公式")
+                              .arg(dstIt.value().DEVSTATUSNAME)
+                              .arg(ticket.TARGETDEVSTATEID);
+            return rep;
+        }
+        const ConditionOutcome dstCo =
+            evalScriptId(dstIt.value().DEVSTATUSFORMULAID, &simPoints);
+        if (dstCo.verdict != ConditionVerdict::Satisfied) {
+            rep.summary = QStringLiteral("预演完成全部步骤后未满足目标设备态「%1」")
+                              .arg(dstIt.value().DEVSTATUSNAME);
+            return rep;
         }
     }
 
@@ -454,15 +474,52 @@ bool SeqEngine::startTicket(const StartTicketRequest &req, calc::PointSource *li
     if (!req.skipSourceCheck && ticket.SOURCEDEVSTATEID > 0 && ticket.MULTISRCTICKETPROPERTY == 0) {
         const QHash<qint64, DevStatus>::const_iterator sit =
             m_catalog.statuses.constFind(ticket.SOURCEDEVSTATEID);
-        if (sit != m_catalog.statuses.constEnd() && sit.value().DEVSTATUSFORMULAID > 0) {
-            const ConditionOutcome srcCo = evalScriptId(sit.value().DEVSTATUSFORMULAID, livePoints);
-            if (srcCo.verdict != ConditionVerdict::Satisfied) {
-                if (error != nullptr) {
-                    *error = QStringLiteral("当前设备状态不满足起始设备态「%1」")
-                                 .arg(sit.value().DEVSTATUSNAME);
-                }
-                return false;
+        if (sit == m_catalog.statuses.constEnd()) {
+            if (error != nullptr) {
+                *error = QStringLiteral("配置的起始设备态(ID=%1)不存在，禁止启动顺控票")
+                             .arg(ticket.SOURCEDEVSTATEID);
             }
+            return false;
+        }
+        if (sit.value().DEVSTATUSFORMULAID <= 0 ||
+            m_catalog.scripts.value(sit.value().DEVSTATUSFORMULAID).trimmed().isEmpty()) {
+            if (error != nullptr) {
+                *error =
+                    QStringLiteral("起始设备态「%1」(ID=%2)未配置有效判据公式，禁止启动顺控票")
+                        .arg(sit.value().DEVSTATUSNAME)
+                        .arg(ticket.SOURCEDEVSTATEID);
+            }
+            return false;
+        }
+        const ConditionOutcome srcCo = evalScriptId(sit.value().DEVSTATUSFORMULAID, livePoints);
+        if (srcCo.verdict != ConditionVerdict::Satisfied) {
+            if (error != nullptr) {
+                *error = QStringLiteral("当前设备状态不满足起始设备态「%1」")
+                             .arg(sit.value().DEVSTATUSNAME);
+            }
+            return false;
+        }
+    }
+
+    if (ticket.TARGETDEVSTATEID > 0) {
+        const QHash<qint64, DevStatus>::const_iterator dstIt =
+            m_catalog.statuses.constFind(ticket.TARGETDEVSTATEID);
+        if (dstIt == m_catalog.statuses.constEnd()) {
+            if (error != nullptr) {
+                *error = QStringLiteral("配置的目标设备态(ID=%1)不存在，禁止启动顺控票")
+                             .arg(ticket.TARGETDEVSTATEID);
+            }
+            return false;
+        }
+        if (dstIt.value().DEVSTATUSFORMULAID <= 0 ||
+            m_catalog.scripts.value(dstIt.value().DEVSTATUSFORMULAID).trimmed().isEmpty()) {
+            if (error != nullptr) {
+                *error =
+                    QStringLiteral("目标设备态「%1」(ID=%2)未配置有效判据公式，禁止启动顺控票")
+                        .arg(dstIt.value().DEVSTATUSNAME)
+                        .arg(ticket.TARGETDEVSTATEID);
+            }
+            return false;
         }
     }
 
@@ -718,8 +775,7 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
         prog.message = QStringLiteral("等待延时 %1 秒").arg(std::max<qint64>(0, item.DELAYTIME));
         m_stepPhaseStartMonoMs = nowMonoMs;
         if (item.DELAYTIME <= 0) {
-            prog.status = StepStatus::Succeeded;
-            advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
+            completeCurrentStep(QStringLiteral("延时完成"), nowUtcMs, nowMonoMs, livePoints, cb);
         }
         return;
     }
@@ -740,9 +796,14 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
         m_stepPhaseStartMonoMs = nowMonoMs;
         QString detail;
         if (checkConfirmationReached(item, nullptr, livePoints, &detail)) {
-            prog.status = StepStatus::Succeeded;
-            prog.message = QStringLiteral("检查条件满足");
-            advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
+            if (item.DELAYTIME > 0) {
+                prog.status = StepStatus::WaitingDelay;
+                prog.message = QStringLiteral("检查满足，步后延时 %1 秒").arg(item.DELAYTIME);
+                m_stepPhaseStartMonoMs = nowMonoMs;
+            } else {
+                completeCurrentStep(QStringLiteral("检查条件满足"), nowUtcMs, nowMonoMs, livePoints,
+                                    cb);
+            }
         }
         return;
     }
@@ -900,9 +961,8 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *liveP
                 prog.message = QStringLiteral("确认满足，步后延时 %1 秒").arg(item.DELAYTIME);
                 m_stepPhaseStartMonoMs = nowMonoMs;
             } else {
-                prog.status = StepStatus::Succeeded;
-                prog.message = QStringLiteral("双确认通过");
-                advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
+                completeCurrentStep(QStringLiteral("双确认通过"), nowUtcMs, nowMonoMs, livePoints,
+                                    cb);
             }
             return;
         }
@@ -921,9 +981,7 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *liveP
     if (prog.status == StepStatus::WaitingDelay) {
         const qint64 delayMs = std::max<qint64>(0, item.DELAYTIME) * 1000LL;
         if ((nowMonoMs - m_stepPhaseStartMonoMs) >= delayMs) {
-            prog.status = StepStatus::Succeeded;
-            prog.message = QStringLiteral("延时完成");
-            advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
+            completeCurrentStep(QStringLiteral("延时完成"), nowUtcMs, nowMonoMs, livePoints, cb);
         }
     }
 }
@@ -987,49 +1045,6 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString &d
         qint64 tk = rtdb::SetpointTargetControl;
         const ControlMeta *meta = resolveControlMeta(item, &tk);
 
-        // IEC 61850 定值区切换成功（含装置 $ActSG 读回返校通过）：写 HTRLYSETTINGLOG。
-        if (item.ADDITIONALTYPE == StepSettingGroup && cb.emitRelaySettingLog) {
-            const quint32 newSg = parseSettingGroupNumber(item);
-            RelaySettingLogEntry log;
-            log.defGroup = static_cast<qint64>(newSg);
-            log.settingDefValue = QString::number(newSg);
-            const qint64 oldSg = m_standaloneOldSg > 0 ? static_cast<qint64>(m_standaloneOldSg)
-                                                       : item.STATUSBEFOREOPER;
-            log.oldDefValue = oldSg > 0 ? QString::number(oldSg) : QString();
-            log.operatorName = m_snapshot.operatorName;
-            log.supervisorName = m_snapshot.supervisorName;
-            log.utcMs = nowUtcMs;
-            if (meta != nullptr) {
-                log.siteName = meta->siteName;
-                log.bayId = meta->bayId;
-                log.bayName = meta->bayName;
-                log.unitId = meta->unitId;
-                log.unitName = meta->unitName;
-                log.modelId = meta->modelId;
-                log.modelName = meta->modelName;
-                log.defDetailName = meta->mmsVarName;
-                if (m_catalog.sgcbsByUnit.contains(meta->unitId)) {
-                    const SgcbMeta &sgMeta = m_catalog.sgcbsByUnit.value(meta->unitId);
-                    if (log.defDetailName.isEmpty()) {
-                        log.defDetailName = sgMeta.ldName + QLatin1Char('/') + sgMeta.sgcbName;
-                    }
-                    if (log.unitName.isEmpty()) {
-                        log.unitName = sgMeta.unitName;
-                    }
-                    if (log.modelName.isEmpty()) {
-                        log.modelName = sgMeta.modelName;
-                    }
-                    if (log.bayName.isEmpty()) {
-                        log.bayName = sgMeta.bayName;
-                    }
-                    if (log.siteName.isEmpty()) {
-                        log.siteName = sgMeta.siteName;
-                    }
-                }
-            }
-            cb.emitRelaySettingLog(log);
-        }
-
         const bool needConfirm =
             (item.CONFIRMCONDITIONID > 0) ||
             (item.ADDITIONALTYPE == StepControl && meta != nullptr && meta->linkedYxId > 0);
@@ -1045,33 +1060,107 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString &d
             m_stepPhaseStartMonoMs = nowMonoMs;
             return;
         }
-        prog.status = StepStatus::Succeeded;
-        prog.message = detail.isEmpty() ? QStringLiteral("执行成功") : detail;
-        recordAudit(3, item.ADDITIONALTYPE == StepSettingGroup ? kActTacticSg : kActTacticSeq,
-                    prog.message, item.SEQCTRLTICKETITEMDESC, QString(), prog.message, nowUtcMs,
-                    cb);
-        advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
+        completeCurrentStep(detail.isEmpty() ? QStringLiteral("执行成功") : detail, nowUtcMs,
+                            nowMonoMs, livePoints, cb);
     }
+}
+
+void SeqEngine::completeCurrentStep(const QString &stepMessage, qint64 nowUtcMs, qint64 nowMonoMs,
+                                    calc::PointSource *livePoints, const SeqCallbacks &cb) {
+    const int idx = m_snapshot.currentStepIndex;
+    if (idx < 0 || idx >= m_activeTicket.items.size() || idx >= m_snapshot.steps.size()) {
+        advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
+        return;
+    }
+    const SeqTicketItem &item = m_activeTicket.items.at(idx);
+    StepProgress &prog = m_snapshot.steps[idx];
+    prog.status = StepStatus::Succeeded;
+    prog.message = stepMessage;
+
+    // SEQ-07：IEC 61850 定值区切换须在附加双确认条件与步后延时全部通过后才记录 HTRLYSETTINGLOG，
+    // 并统一补齐所有完成路径（含双确认/延时/人工确认）的单步 HTVQCLOG 审计记录。
+    if (item.ADDITIONALTYPE == StepSettingGroup && cb.emitRelaySettingLog) {
+        qint64 tk = rtdb::SetpointTargetArpSet;
+        const ControlMeta *meta = resolveControlMeta(item, &tk);
+        const quint32 newSg = parseSettingGroupNumber(item);
+        RelaySettingLogEntry log;
+        log.defGroup = static_cast<qint64>(newSg);
+        log.settingDefValue = QString::number(newSg);
+        const qint64 oldSg = m_standaloneOldSg > 0 ? static_cast<qint64>(m_standaloneOldSg)
+                                                   : item.STATUSBEFOREOPER;
+        log.oldDefValue = oldSg > 0 ? QString::number(oldSg) : QString();
+        log.operatorName = m_snapshot.operatorName;
+        log.supervisorName = m_snapshot.supervisorName;
+        log.utcMs = nowUtcMs;
+        if (meta != nullptr) {
+            log.siteName = meta->siteName;
+            log.bayId = meta->bayId;
+            log.bayName = meta->bayName;
+            log.unitId = meta->unitId;
+            log.unitName = meta->unitName;
+            log.modelId = meta->modelId;
+            log.modelName = meta->modelName;
+            log.defDetailName = meta->mmsVarName;
+            if (m_catalog.sgcbsByUnit.contains(meta->unitId)) {
+                const SgcbMeta &sgMeta = m_catalog.sgcbsByUnit.value(meta->unitId);
+                if (log.defDetailName.isEmpty()) {
+                    log.defDetailName = sgMeta.ldName + QLatin1Char('/') + sgMeta.sgcbName;
+                }
+                if (log.unitName.isEmpty()) {
+                    log.unitName = sgMeta.unitName;
+                }
+                if (log.modelName.isEmpty()) {
+                    log.modelName = sgMeta.modelName;
+                }
+                if (log.bayName.isEmpty()) {
+                    log.bayName = sgMeta.bayName;
+                }
+                if (log.siteName.isEmpty()) {
+                    log.siteName = sgMeta.siteName;
+                }
+            }
+        }
+        cb.emitRelaySettingLog(log);
+    }
+
+    recordAudit(3, item.ADDITIONALTYPE == StepSettingGroup ? kActTacticSg : kActTacticSeq,
+                prog.message, item.SEQCTRLTICKETITEMDESC, QString(), prog.message, nowUtcMs, cb);
+    advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
 }
 
 void SeqEngine::advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
                                  const SeqCallbacks &cb) {
     const int nextIdx = m_snapshot.currentStepIndex + 1;
     if (nextIdx >= m_activeTicket.items.size()) {
-        // 全部步骤完成后复核目标设备态公式（如配置）；缺测点源时同样按未达成故障安全失败。
+        // 全部步骤完成后复核目标设备态公式（如配置）；缺状态记录、缺有效公式或缺测点源均按未达成故障安全失败。
         if (m_activeTicket.TARGETDEVSTATEID > 0) {
             const QHash<qint64, DevStatus>::const_iterator dstIt =
                 m_catalog.statuses.constFind(m_activeTicket.TARGETDEVSTATEID);
-            if (dstIt != m_catalog.statuses.constEnd() && dstIt.value().DEVSTATUSFORMULAID > 0) {
-                const ConditionOutcome dstCo =
-                    evalScriptId(dstIt.value().DEVSTATUSFORMULAID, livePoints);
-                if (dstCo.verdict != ConditionVerdict::Satisfied) {
-                    finishExecution(RunState::Failed,
-                                    QStringLiteral("步骤已全部执行，但终态「%1」未达成")
-                                        .arg(dstIt.value().DEVSTATUSNAME),
-                                    nowUtcMs, cb);
-                    return;
-                }
+            if (dstIt == m_catalog.statuses.constEnd()) {
+                finishExecution(RunState::Failed,
+                                QStringLiteral("步骤已全部执行，但配置的目标设备态(ID=%1)不存在")
+                                    .arg(m_activeTicket.TARGETDEVSTATEID),
+                                nowUtcMs, cb);
+                return;
+            }
+            if (dstIt.value().DEVSTATUSFORMULAID <= 0 ||
+                m_catalog.scripts.value(dstIt.value().DEVSTATUSFORMULAID).trimmed().isEmpty()) {
+                finishExecution(
+                    RunState::Failed,
+                    QStringLiteral("步骤已全部执行，但目标设备态「%1」(ID=%2)未配置有效判据公式")
+                        .arg(dstIt.value().DEVSTATUSNAME)
+                        .arg(m_activeTicket.TARGETDEVSTATEID),
+                    nowUtcMs, cb);
+                return;
+            }
+            const ConditionOutcome dstCo =
+                evalScriptId(dstIt.value().DEVSTATUSFORMULAID, livePoints);
+            if (dstCo.verdict != ConditionVerdict::Satisfied) {
+                finishExecution(RunState::Failed,
+                                QStringLiteral("步骤已全部执行，但终态「%1」未达成")
+                                    .arg(dstIt.value().DEVSTATUSNAME),
+                                nowUtcMs, cb);
+                return;
             }
         }
         finishExecution(RunState::Completed,
@@ -1219,12 +1308,17 @@ bool SeqEngine::confirm(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *li
         m_snapshot.message = QStringLiteral("人工已确认，将重新校验并重试当前步骤");
         return true;
     }
-    if (idx >= 0 && idx < m_snapshot.steps.size()) {
-        m_snapshot.steps[idx].status = StepStatus::Succeeded;
-        m_snapshot.steps[idx].message = QStringLiteral("人工已确认");
-    }
     m_snapshot.state = RunState::Running;
-    advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
+    if (idx >= 0 && idx < m_activeTicket.items.size() &&
+        m_activeTicket.items.at(idx).DELAYTIME > 0) {
+        StepProgress &prog = m_snapshot.steps[idx];
+        prog.status = StepStatus::WaitingDelay;
+        prog.message = QStringLiteral("人工已确认，步后延时 %1 秒")
+                           .arg(m_activeTicket.items.at(idx).DELAYTIME);
+        m_stepPhaseStartMonoMs = nowMonoMs;
+        return true;
+    }
+    completeCurrentStep(QStringLiteral("人工已确认"), nowUtcMs, nowMonoMs, livePoints, cb);
     return true;
 }
 

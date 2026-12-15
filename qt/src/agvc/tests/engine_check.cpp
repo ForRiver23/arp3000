@@ -816,6 +816,211 @@ void testStandbyTrackingAndCrcInterlock()
     }
 }
 
+void testAgvc06Regressions()
+{
+    using namespace arp::agvc;
+
+    // 1. AvcMode::PowerFactor 保留 gridQ 超前/滞后极性并带积分抗饱和。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.agc.enabled = false;
+        pkg.avc.enabled = true;
+        pkg.avc.mode = AvcMode::PowerFactor;
+        pkg.avc.targetPowerFactor = 0.98;  // 滞后感性目标（要求 Q > 0，约 +4.06 Mvar @ P=20MW）
+        pkg.avc.pfDeadband = 0.005;
+        pkg.avc.kp = 0.5;
+        pkg.avc.ki = 0.5;
+        pkg.avc.integralLimitMvar = 15.0;
+
+        Engine eng(pkg);
+        // 实测 P=20MW, Q=-4.061Mvar（|cos phi|=0.98，但为超前容性负无功，与 +0.98 目标异号！）
+        TickInput in = makeHealthyInput(pkg, 10.0, 10.0, -2.0305, -2.0305, 1000);
+        const TickOutput out = eng.step(in);
+        check(!out.setpoints.isEmpty() && out.trials.at(0).targetQ > 0.0,
+              "[AGVC-06] PowerFactor mode distinguishes leading(-Q) from lagging(+Q) target");
+
+        // 若目标本身为 -0.98（超前容性），实测 Q=-4.061Mvar 则精确落入死区不误调。
+        pkg.avc.targetPowerFactor = -0.98;
+        Engine engLead(pkg);
+        const TickOutput outLead = engLead.step(in);
+        check(outLead.setpoints.isEmpty(),
+              "[AGVC-06] PowerFactor mode stays in deadband when negative Q matches negative PF target");
+
+        // 抗积分饱和：给定极端无功需求超出机组上限（u1/u2 qMax=6+6=12，P=50MW @ PF=0.80 需 Q=37.5Mvar），
+        // 饱和同向时积分项不得持续冲顶到 integralLimitMvar=15。
+        pkg.avc.targetPowerFactor = 0.80;
+        pkg.avc.qMaxStationMvar = 12.0;
+        Engine engWindup(pkg);
+        for (int k = 1; k <= 10; ++k) {
+            TickInput wIn = makeHealthyInput(pkg, 25.0, 25.0, 6.0, 6.0, k * 1000);
+            engWindup.step(wIn);
+        }
+        check(std::fabs(engWindup.avcIntegralMvar()) < 1e-6,
+              "[AGVC-06] PowerFactor mode suppresses positive integral windup at stationQMaxMvar");
+    }
+
+    // 2. m_svgSaturated 跨拍持久化消除 1s/2s 紧急电压让渡震荡，并在 !agcDue 的 AVC 拍触发有功让渡发令。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.units.resize(1);
+        pkg.units[0].pRated = 10.0;
+        pkg.units[0].pMax = 10.0;
+        pkg.units[0].sRated = 10.0;
+        pkg.units[0].qMax = 8.0;
+        pkg.units[0].qMin = -8.0;
+        pkg.agc.enabled = true;
+        pkg.agc.periodMs = 1000;
+        pkg.agc.scheduleTargetMw = 9.5;
+        pkg.avc.enabled = true;
+        pkg.avc.periodMs = 2000;
+        pkg.avc.mode = AvcMode::Voltage;
+        pkg.avc.pqPolicy = PqConflictPolicy::VoltageEmergencyYield;
+        pkg.avc.targetVoltageKv = 35.0;
+        pkg.avc.vEmergLowKv = 33.0;
+        pkg.avc.kp = 0.6;
+
+        Engine eng(pkg);
+        // t=1000ms：agcDue && avcDue 均触发，低电压 32.5kV 迫使有功让渡至 <= 6.5MW
+        TickInput in1 = makeHealthyInput(pkg, 9.5, 0.0, 0.0, 0.0, 1000);
+        in1.gridP.value = 9.5;
+        in1.gridV.value = 32.5;
+        const TickOutput out1 = eng.step(in1);
+        for (int s = 0; s < out1.setpoints.size(); ++s) {
+            eng.confirmSetpointDispatched(out1.setpoints.at(s).targetKind,
+                                          out1.setpoints.at(s).targetId,
+                                          out1.setpoints.at(s).value);
+        }
+        check(out1.trials.at(0).targetP < 7.0, "[AGVC-06] tick 1 emergency voltage yield lowers P");
+
+        // t=2000ms：agcDue=true, avcDue=false（AVC 周期 2000ms 未到）-> 严禁因局部变量清零把 P 弹回 9.5MW！
+        TickInput in2 = makeHealthyInput(pkg, out1.trials.at(0).targetP, 0.0,
+                                         out1.trials.at(0).targetQ, 0.0, 2000);
+        in2.gridP.value = out1.trials.at(0).targetP;
+        in2.gridQ.value = out1.trials.at(0).targetQ;
+        in2.gridV.value = 32.5;
+        const TickOutput out2 = eng.step(in2);
+        check(std::fabs(out2.trials.at(0).targetP - out1.trials.at(0).targetP) < 0.1,
+              "[AGVC-06] persisted m_svgSaturated prevents 1s/2s emergency yield oscillation");
+
+        // 反过来：agc.periodMs=2000, avc.periodMs=1000；在 !agcDue && avcDue 拍突发低电压，必须立即下发降有功指令！
+        pkg.agc.periodMs = 2000;
+        pkg.avc.periodMs = 1000;
+        Engine engFastAvc(pkg);
+        TickInput normalIn = makeHealthyInput(pkg, 9.5, 0.0, 0.0, 0.0, 1000);
+        normalIn.gridP.value = 9.5;
+        normalIn.gridV.value = 35.0;
+        engFastAvc.step(normalIn);
+
+        TickInput sagIn = makeHealthyInput(pkg, 9.5, 0.0, 0.0, 0.0, 2000);  // !agcDue, avcDue!
+        sagIn.gridP.value = 9.5;
+        sagIn.gridV.value = 32.5;
+        const TickOutput sagOut = engFastAvc.step(sagIn);
+        bool foundYieldP = false;
+        const double spYieldP = findSetpoint(sagOut, 7101, &foundYieldP);
+        check(!sagOut.agcActive && sagOut.avcActive && foundYieldP && spYieldP < 7.0,
+              "[AGVC-06] emergency voltage yield dispatches lowered P setpoint even on !agcDue tick");
+    }
+
+    // 3. 先分配无功缺口 invDeltaQ，再做 SVG 裕度置换（避免先回退 SVG 导致满负荷无功缺额）。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.units.resize(1);  // 1 台逆变器 qMax=5.0 + 1 台 SVG qMax=10.0，总上限 15.0 Mvar
+        pkg.units[0].qMin = -5.0;
+        pkg.units[0].qMax = 5.0;
+        pkg.units[0].sRated = 20.0;
+        UnitConfig svg;
+        svg.unitId = 3;
+        svg.kind = UnitKind::Svg;
+        svg.qMeasYcId = 1302;
+        svg.onlineYxId = 2301;
+        svg.qSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+        svg.qSetTargetId = 7302;
+        svg.qSetControlType = arp::scada::control_type::SetpointFloat;
+        svg.qMin = -10.0;
+        svg.qMax = 10.0;
+        svg.sRated = 10.0;
+        svg.qDeadband = 0.02;
+        pkg.units.append(svg);
+
+        pkg.agc.enabled = false;
+        pkg.avc.enabled = true;
+        pkg.avc.mode = AvcMode::Reactive;
+        pkg.avc.targetReactiveMvar = 15.0;
+        pkg.avc.svgReserveRatio = 0.70;
+        pkg.avc.svgTransferStepMvar = 2.0;
+
+        Engine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 0.0, 0.0, 0.0, 1000);
+        in.gridP.value = 5.0;
+        in.gridQ.value = 0.0;
+        in.units[1].qMeas.present = true;
+        in.units[1].qMeas.value = 0.0;
+        in.units[1].qMeas.monoMs = in.nowMonoMs;
+        in.units[1].online.present = true;
+        in.units[1].online.value = 1;
+
+        const TickOutput out = eng.step(in);
+        check(std::fabs(out.trials.at(0).targetQ - 5.0) < 0.05 &&
+                  std::fabs(out.trials.at(1).targetQ - 10.0) < 0.05,
+              "[AGVC-06] deficit invDeltaQ allocated before SVG pullback delivers full 15 Mvar");
+    }
+
+    // 4. stationQMaxMvar/MinMvar 计入不可调基础无功 fixedBaseQ。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.units.resize(1);  // 单台可调机组 qMax=6 Mvar，但并网点含不可调基础无功 +8 Mvar
+        pkg.units[0].qMax = 6.0;
+        pkg.units[0].qMin = -6.0;
+        pkg.agc.enabled = false;
+        pkg.avc.enabled = true;
+        pkg.avc.mode = AvcMode::Reactive;
+        pkg.avc.targetReactiveMvar = 12.0;
+        pkg.avc.qMaxStationMvar = 20.0;
+        pkg.avc.qMinStationMvar = -20.0;
+
+        Engine eng(pkg);
+        TickInput in = makeHealthyInput(pkg, 5.0, 0.0, 0.0, 0.0, 1000);
+        in.gridP.value = 5.0;
+        in.gridQ.value = 8.0;  // fixedBaseQ = 8.0 - 0.0 = +8.0 Mvar -> stationQMax = 14.0 Mvar
+        const TickOutput out = eng.step(in);
+        check(std::fabs(out.stationQMaxMvar - 14.0) < 0.05 &&
+                  std::fabs(out.trials.at(0).targetQ - 4.0) < 0.05,
+              "[AGVC-06] stationQ bounds include fixedBaseQ (+8 Mvar) and command +4 Mvar delta");
+    }
+
+    // 5. 硬闭锁（并网主开关分位）或停运期间复位斜坡与积分，消除恢复瞬间阶跃冲击。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.agc.scheduleTargetMw = 25.0;
+        pkg.agc.rampMwPerMin = 120.0;  // 2 MW/s
+        pkg.agc.kp = 0.2;
+        pkg.agc.ki = 0.5;
+        Engine eng(pkg);
+
+        // 先正常走几拍建立高斜坡值与非零积分
+        for (int k = 1; k <= 5; ++k) {
+            TickInput runIn = makeHealthyInput(pkg, 10.0, 10.0, 0.0, 0.0, k * 1000);
+            eng.step(runIn);
+        }
+        check(eng.agcIntegralMw() > 0.5, "[AGVC-06] integrator accumulated before breaker trip");
+
+        // 并网开关跳闸触发硬闭锁 LockBreakerOpen -> 积分与斜坡必须立即清零复位
+        TickInput tripIn = makeHealthyInput(pkg, 1.0, 1.0, 0.0, 0.0, 6000);
+        tripIn.gridBreaker.value = 0;
+        eng.step(tripIn);
+        check(std::fabs(eng.agcIntegralMw()) < 1e-9,
+              "[AGVC-06] LockBreakerOpen resets AGC integrator to zero");
+
+        // 开关重合后现场出力仅 2.0 MW，首拍斜坡必须从当前 2.0 MW 平滑起步（<= 5 MW），严禁直跳 25 MW！
+        TickInput recIn = makeHealthyInput(pkg, 1.0, 1.0, 0.0, 0.0, 7000);
+        const TickOutput recOut = eng.step(recIn);
+        const double totalTargetP =
+            recOut.trials.at(0).targetP + recOut.trials.at(1).targetP;
+        check(totalTargetP > 2.0 && totalTargetP < 6.0,
+              "[AGVC-06] recovery after hard-block ramps smoothly from live gridP without jump");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -834,6 +1039,7 @@ int main(int argc, char* argv[])
     testPfrDualMode();
     testSafetyLocksAndVirtualCommands();
     testStandbyTrackingAndCrcInterlock();
+    testAgvc06Regressions();
 
     std::printf("%s: passed=%d failed=%d\n", kProgramName, g_passed, g_failed);
     return g_failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;

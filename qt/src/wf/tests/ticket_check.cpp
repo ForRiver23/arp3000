@@ -879,6 +879,105 @@ void checkAuditRegressions(test::Checks &checks, const WfTables &baseTables, db:
                           history.WATCH == QStringLiteral("接班值长庚"),
                       QStringLiteral("跨班次续执归档记录最新接班人员"));
     }
+
+    // 5. WF-08：预演期间并发修改草稿不被 finishRehearsal 覆写、execute 拦截非操作票与钥匙模式、
+    //    票号跨期连续取号不重复清零/防时钟回拨重号/超长位数钳位
+    {
+        Bench bench(baseTables, db);
+        setOpenState(&bench.live);
+
+        // (a) 异步预演进行中调用 replaceItems 修改草稿 -> 预演收尾 CAS 拒绝覆写回 Rehearsed！
+        const qint64 raceId = bench.open(
+            QStringLiteral("WF08异步预演并发改票防覆写"),
+            QList<Operation>() << Operation(102, kOperTypeClose), &checks);
+        bench.events.clear();
+        checks.expect(bench.runner.rehearse(raceId, &error),
+                      QStringLiteral("WF-08: 启动异步预演：") + error);
+        // 在事件循环跑完预演前立刻替换票项（加入带地刀违规项或新步骤）
+        QList<arp::WFTICKETITEM> editedItems;
+        checks.expect(bench.builder.appendOperation(102, kOperTypeClose, &editedItems, &error) &&
+                          bench.builder.appendOperation(103, kOperTypeClose, &editedItems, &error) &&
+                          bench.store.replaceItems(raceId, editedItems, &error),
+                      QStringLiteral("WF-08: 预演途中并发修改票项回到 Draft：") + error);
+        checks.expect(test::waitUntil([&bench]() { return bench.events.rehearsalDone; }, kWaitMs) &&
+                          !bench.events.rehearsalPassed &&
+                          bench.load(raceId).state() == TicketState::Draft,
+                      QStringLiteral("WF-08: 预演收尾 CAS 识别票项已改，拒绝将新草稿误标为预演通过"));
+
+        // (b) execute 严禁执行典型票/预存票，且严禁 kExecuteModeKey 钥匙模式走软遥控！
+        Ticket typicalExec;
+        typicalExec.head.TICKETTYPE = kTicketTypeTypical;
+        typicalExec.head.NAME = QStringLiteral("WF08禁止直接执行典型票");
+        typicalExec.head.OPERRESULT = kTicketResultRehearsed;
+        bench.builder.appendOperation(105, kOperTypeClose, &typicalExec.items, &error);
+        const qint64 typId = bench.save(&typicalExec, &checks);
+        checks.expect(!bench.runner.execute(typId, who(kExecuteModeContinuous), &error) &&
+                          error.contains(QStringLiteral("正式操作票")),
+                      QStringLiteral("WF-08: TicketRunner::execute 拒绝直接执行典型票：") + error);
+
+        const qint64 keyModeId = rehearsedTicket(
+            bench, QStringLiteral("WF08禁止钥匙模式走软遥控"),
+            QList<Operation>() << Operation(102, kOperTypeClose), checks);
+        const int ordersBeforeKey = bench.sink.orders.size();
+        checks.expect(!bench.runner.execute(keyModeId, who(kExecuteModeKey), &error) &&
+                          error.contains(QStringLiteral("电脑钥匙")) &&
+                          bench.sink.orders.size() == ordersBeforeKey,
+                      QStringLiteral("WF-08: TicketRunner::execute 拒绝 kExecuteModeKey 走软遥控：") +
+                          error);
+
+        // (c) 票号按月滚动：跨月连续两次 nextTicketNoAt 不重复出 1，时钟回拨不重置为 1，超大 TICKETNOLENGTH 安全钳位
+        checks.expect(
+            db->exec(QStringLiteral("DELETE FROM WFHISTORYTICKET"), &error) &&
+                db->exec(QStringLiteral("DELETE FROM WFEXECUTETICKET"), &error) &&
+                db->exec(QStringLiteral(
+                             "INSERT INTO WFHISTORYTICKET (ID, WFHISTORYTICKETNAME, STARTTIME, "
+                             "TICKETNO, EXECUTERESULT) "
+                             "VALUES (9951, '十月锚点票', '2026-10-20 10:00:00', 9, 1)"),
+                         &error) &&
+                db->exec(QStringLiteral(
+                             "UPDATE CFGWFTICKETTEMPLATEPARA SET TICKETNO = 9, "
+                             "TICKETNOLENGTH = 999999999, PREFIXOFTICKETNO = 'M-', "
+                             "TICKETNOGROWMODE = 1"),
+                         &error),
+            QStringLiteral("WF-08: 准备跨月滚动与超大位数测试参数"));
+        qint64 n1 = 0;
+        qint64 n2 = 0;
+        qint64 nBackSep = 0;
+        qint64 nBackOct = 0;
+        qint64 nRecoverNov = 0;
+        QString d1;
+        QString d2;
+        QString dBackSep;
+        QString dBackOct;
+        QString dRecoverNov;
+        const QDateTime nov1 = QDateTime::fromString(QStringLiteral("2026-11-01 08:00:00"),
+                                                     QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        const QDateTime nov2 = QDateTime::fromString(QStringLiteral("2026-11-01 08:05:00"),
+                                                     QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        const QDateTime rollbackSep = QDateTime::fromString(QStringLiteral("2026-09-30 23:55:00"),
+                                                            QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        const QDateTime rollbackOct = QDateTime::fromString(QStringLiteral("2026-10-31 23:55:00"),
+                                                            QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        const QDateTime recoverNov = QDateTime::fromString(QStringLiteral("2026-11-01 08:10:00"),
+                                                           QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        checks.expect(bench.store.nextTicketNoAt(nov1, &n1, &d1, &error) && n1 == 1 &&
+                          d1.size() == 2 + 18,
+                      QStringLiteral("WF-08: 跨月首次取号重置为 1 且超大补零长度安全钳位至 18 位：") +
+                          d1);
+        checks.expect(bench.store.nextTicketNoAt(nov2, &n2, &d2, &error) && n2 == 2,
+                      QStringLiteral("WF-08: 同月连续取号单调递增为 2（不因未归档重复重置为 1）"));
+        checks.expect(
+            bench.store.nextTicketNoAt(rollbackSep, &nBackSep, &dBackSep, &error) && nBackSep == 3,
+            QStringLiteral("WF-08: 时钟回拨至无历史票旧月时不重置为 1，继续单调递增为 3"));
+        checks.expect(
+            bench.store.nextTicketNoAt(rollbackOct, &nBackOct, &dBackOct, &error) &&
+                nBackOct == 10,
+            QStringLiteral("WF-08: 时钟回拨至已有历史票 9 的十月时跳至 10 防与该月旧票撞号"));
+        checks.expect(
+            bench.store.nextTicketNoAt(recoverNov, &nRecoverNov, &dRecoverNov, &error) &&
+                nRecoverNov == 11,
+            QStringLiteral("WF-08: 时钟回拨再恢复至十一月时保持高水位期次锚点，不误清零重置为 1"));
+    }
 }
 
 int run(const QStringList &args) {

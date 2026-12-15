@@ -73,6 +73,7 @@ public:
     void setControlTimeoutMs(qint64 ms) { m_controlTimeoutMs = ms; }
 
     bool busy() const;
+    bool hasPendingControl() const { return m_pendingRequestId > 0; }
     RunState state() const { return m_snapshot.state; }
     const ExecutionSnapshot &snapshot() const { return m_snapshot; }
 
@@ -130,6 +131,8 @@ private:
                              qint64 controlStep, const wf::CheckResult &wfRes, qint64 nowMonoMs,
                              const SeqCallbacks &cb, QString *error);
     void sendCancelIfSelected(const SeqCallbacks &cb);
+    void completeCurrentStep(const QString &stepMessage, qint64 nowUtcMs, qint64 nowMonoMs,
+                             calc::PointSource *livePoints, const SeqCallbacks &cb);
     void advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
                           const SeqCallbacks &cb);
     void handleStepFailure(const QString &reason, bool allowSkipPolicy, qint64 nowUtcMs,

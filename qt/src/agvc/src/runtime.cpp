@@ -4,9 +4,14 @@
 
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
+#include <QtCore/QMutex>
+#include <QtCore/QMutexLocker>
+#include <QtCore/QSet>
+#include <QtCore/QStringList>
 
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace arp {
 namespace agvc {
@@ -14,6 +19,15 @@ namespace agvc {
 namespace {
 
 const int kMaxPendingLogs = 2048;
+
+QStringList watchedAgvcTables()
+{
+    return QStringList() << QStringLiteral("SYSINFOTABLE") << QStringLiteral("AGVCADJUSTOBJ")
+                         << QStringLiteral("CFGAGVCPARAM") << QStringLiteral("CFGAGVCVIRTUAL")
+                         << QStringLiteral("CFGAGVCUNIT") << QStringLiteral("FILECONF")
+                         << QStringLiteral("CFGSIGNMODEL") << QStringLiteral("CFGEQUIP")
+                         << QStringLiteral("CFGBAY") << QStringLiteral("HISSIGNDATA");
+}
 
 bool isMasterRole(int role)
 {
@@ -81,6 +95,37 @@ quint32 doubleToCrc32(double value)
 
 }  // namespace
 
+struct Runtime::AsyncReloadState {
+    QMutex mutex;
+    std::thread worker;
+    bool running;
+    bool ready;
+    quint32 reqGeneration;
+    qint64 loadedVersion;
+    bool needApply;
+    bool failed;
+    QString error;
+    bool sysOn;
+    QVector<LoadedObject> objects;
+    ActiveSignBlocks signs;
+
+    AsyncReloadState()
+        : mutex()
+        , worker()
+        , running(false)
+        , ready(false)
+        , reqGeneration(0u)
+        , loadedVersion(-1)
+        , needApply(false)
+        , failed(false)
+        , error()
+        , sysOn(false)
+        , objects()
+        , signs()
+    {
+    }
+};
+
 Runtime::Runtime()
     : m_config()
     , m_ownedDb()
@@ -90,10 +135,11 @@ Runtime::Runtime()
     , m_systemAgvcOn(false)
     , m_engines()
     , m_signBlocks()
-    , m_lastConfigGen(0u)
+    , m_configWatch(watchedAgvcTables())
     , m_lastSignGen(0u)
     , m_lastSnapshotSaveMonoMs(0)
     , m_dbRetryAfterMonoMs(0)
+    , m_asyncReload(new AsyncReloadState())
     , m_pendingLogs()
     , m_stats()
 {
@@ -199,6 +245,14 @@ bool Runtime::start(const RuntimeConfig& config, QString* error)
         return false;
     }
 
+    const rtdb::ConfigStamp initStamp = m_rtdb->configStamp();
+    qint64 initVer = 0;
+    QString verErr;
+    if (!operate::readConfigVersion(activeDb(), &initVer, &verErr)) {
+        initVer = initStamp.generation != 0u ? initStamp.version : -1;
+    }
+    m_configWatch.markLoaded(initStamp.generation, initVer);
+
     const qint64 nowUtcMs = QDateTime::currentMSecsSinceEpoch();
     if (!reloadFromDatabase(nowUtcMs, true, &dbErr)) {
         if (error != nullptr) {
@@ -208,15 +262,29 @@ bool Runtime::start(const RuntimeConfig& config, QString* error)
         return false;
     }
 
-    m_lastConfigGen = m_rtdb->configStamp().generation;
     m_lastSignGen = m_rtdb->signGeneration();
     m_lastSnapshotSaveMonoMs = rtdb::RtdbMng::monotonicNowMs();
     m_started = true;
     return true;
 }
 
+void Runtime::joinAsyncReload()
+{
+    if (!m_asyncReload) {
+        return;
+    }
+    if (m_asyncReload->worker.joinable()) {
+        m_asyncReload->worker.join();
+    }
+    QMutexLocker locker(&m_asyncReload->mutex);
+    m_asyncReload->running = false;
+    m_asyncReload->ready = false;
+    m_asyncReload->objects.clear();
+}
+
 void Runtime::stop()
 {
+    joinAsyncReload();
     if (m_started) {
         const qint64 nowUtcMs = QDateTime::currentMSecsSinceEpoch();
         const qint64 nowMonoMs = rtdb::RtdbMng::monotonicNowMs();
@@ -261,7 +329,13 @@ bool Runtime::reloadFromDatabase(qint64 nowUtcMs, bool initial, QString* error)
     if (!Store::loadActiveSignBlocks(db, &signs, error)) {
         return false;
     }
+    applyLoadedState(sysOn, loaded, signs, nowUtcMs, initial);
+    return true;
+}
 
+void Runtime::applyLoadedState(bool sysOn, const QVector<LoadedObject>& loaded,
+                               const ActiveSignBlocks& signs, qint64 nowUtcMs, bool initial)
+{
     m_systemAgvcOn = sysOn;
     m_signBlocks = signs;
 
@@ -309,7 +383,178 @@ bool Runtime::reloadFromDatabase(qint64 nowUtcMs, bool initial, QString* error)
             m_pendingLogs.append(reloadLogs.at(i));
         }
     }
-    return true;
+}
+
+void Runtime::handleConfigWatch(qint64 nowUtcMs, qint64 nowMonoMs)
+{
+    const rtdb::ConfigStamp cfgStamp = m_rtdb->configStamp();
+
+    // 生产服务（externalDb == nullptr）通过独立后台连接查库过滤与预装载，绝不阻塞 50ms 快环。
+    if (m_config.externalDb == nullptr && m_asyncReload) {
+        bool hasReady = false;
+        bool isRunning = false;
+        quint32 doneGen = 0u;
+        qint64 doneVer = -1;
+        bool doneApply = false;
+        bool doneFailed = false;
+        QString doneErr;
+        bool doneSysOn = false;
+        QVector<LoadedObject> doneObjs;
+        ActiveSignBlocks doneSigns;
+        {
+            QMutexLocker locker(&m_asyncReload->mutex);
+            isRunning = m_asyncReload->running;
+            if (!isRunning && m_asyncReload->ready) {
+                hasReady = true;
+                m_asyncReload->ready = false;
+                doneGen = m_asyncReload->reqGeneration;
+                doneVer = m_asyncReload->loadedVersion;
+                doneApply = m_asyncReload->needApply;
+                doneFailed = m_asyncReload->failed;
+                doneErr = m_asyncReload->error;
+                doneSysOn = m_asyncReload->sysOn;
+                doneObjs = m_asyncReload->objects;
+                doneSigns = m_asyncReload->signs;
+                m_asyncReload->objects.clear();
+            }
+        }
+        if (isRunning) {
+            return;
+        }
+        if (hasReady) {
+            if (m_asyncReload->worker.joinable()) {
+                m_asyncReload->worker.join();
+            }
+            if (doneFailed) {
+                recordDbError(doneErr, nowMonoMs);
+                return;
+            }
+            if (doneApply) {
+                applyLoadedState(doneSysOn, doneObjs, doneSigns, nowUtcMs, false);
+                m_lastSignGen = m_rtdb->signGeneration();
+            }
+            m_configWatch.reloaded(doneGen, doneVer);
+        }
+
+        if (!m_configWatch.changed(cfgStamp.generation)) {
+            return;
+        }
+        if (nowMonoMs > 0 && nowMonoMs < m_dbRetryAfterMonoMs) {
+            return;
+        }
+        if (m_asyncReload->worker.joinable()) {
+            m_asyncReload->worker.join();
+        }
+        const QString dbCfgPath = m_config.dbConfigPath;
+        const qint64 prevVer = m_configWatch.loadedVersion();
+        const quint32 reqGen = cfgStamp.generation;
+        const qint64 reqVer = cfgStamp.version;
+        AsyncReloadState* st = m_asyncReload.get();
+        {
+            QMutexLocker locker(&st->mutex);
+            st->running = true;
+            st->ready = false;
+            st->failed = false;
+            st->needApply = false;
+            st->error.clear();
+        }
+        st->worker = std::thread([st, dbCfgPath, prevVer, reqGen, reqVer]() {
+            db::Database bgDb;
+            QString err;
+            bool failed = false;
+            bool needApply = false;
+            qint64 finalVer = prevVer;
+            bool sysOn = false;
+            QVector<LoadedObject> objs;
+            ActiveSignBlocks signs;
+
+            if (!bgDb.loadFromIni(dbCfgPath, &err) || !bgDb.open(&err)) {
+                failed = true;
+            } else {
+                operate::ConfigWatch localWatch(watchedAgvcTables());
+                localWatch.markLoaded(reqGen ^ 1u, prevVer);
+                QString why;
+                bool doReload = localWatch.needsReload(reqGen, reqVer, &bgDb, &why, &err);
+                if (!doReload && err.isEmpty() && prevVer >= 0 && reqVer > prevVer) {
+                    QSet<QString> allTouched;
+                    if (operate::readChangedTables(&bgDb, prevVer, reqVer, &allTouched, &err)
+                        && allTouched.isEmpty()) {
+                        doReload = true;
+                    }
+                }
+                if (!err.isEmpty()) {
+                    failed = true;
+                } else if (doReload) {
+                    qint64 preVer = reqVer;
+                    QString verErr;
+                    if (!operate::readConfigVersion(&bgDb, &preVer, &verErr)) {
+                        preVer = reqGen != 0u ? reqVer : -1;
+                    }
+                    if (Store::loadSystemAgvcOn(&bgDb, &sysOn, &err)
+                        && Store::loadObjects(&bgDb, &objs, &err)
+                        && Store::loadActiveSignBlocks(&bgDb, &signs, &err)) {
+                        needApply = true;
+                        finalVer = preVer;
+                    } else {
+                        failed = true;
+                    }
+                } else {
+                    finalVer = localWatch.loadedVersion();
+                }
+                bgDb.close();
+            }
+
+            QMutexLocker locker(&st->mutex);
+            st->reqGeneration = reqGen;
+            st->loadedVersion = finalVer;
+            st->needApply = needApply;
+            st->failed = failed;
+            st->error = err;
+            st->sysOn = sysOn;
+            st->objects = objs;
+            st->signs = signs;
+            st->running = false;
+            st->ready = true;
+        });
+        return;
+    }
+
+    // 注入 externalDb 的单线程进程内测试模式：同步按 AGVC 相关表精确过滤。
+    if (!m_configWatch.changed(cfgStamp.generation)) {
+        return;
+    }
+    QString err;
+    if (!ensureDbOpen(nowMonoMs, &err)) {
+        return;
+    }
+    const qint64 prevVer = m_configWatch.loadedVersion();
+    QString why;
+    bool doReload =
+        m_configWatch.needsReload(cfgStamp.generation, cfgStamp.version, activeDb(), &why, &err);
+    if (!doReload && err.isEmpty() && prevVer >= 0 && cfgStamp.version > prevVer) {
+        QSet<QString> allTouched;
+        if (operate::readChangedTables(activeDb(), prevVer, cfgStamp.version, &allTouched, &err)
+            && allTouched.isEmpty()) {
+            doReload = true;
+        }
+    }
+    if (!err.isEmpty()) {
+        recordDbError(err, nowMonoMs);
+        return;
+    }
+    if (doReload) {
+        qint64 preVer = cfgStamp.version;
+        QString verErr;
+        if (!operate::readConfigVersion(activeDb(), &preVer, &verErr)) {
+            preVer = cfgStamp.generation != 0u ? cfgStamp.version : -1;
+        }
+        if (reloadFromDatabase(nowUtcMs, false, &err)) {
+            m_configWatch.reloaded(cfgStamp.generation, preVer);
+            m_lastSignGen = m_rtdb->signGeneration();
+        } else {
+            recordDbError(err, nowMonoMs);
+        }
+    }
 }
 
 bool Runtime::reloadSigns(qint64 nowMonoMs)
@@ -405,6 +650,7 @@ void Runtime::drainVirtualCommands(int effectiveRole, qint64 nowUtcMs, qint64 no
             decision.accepted ? scada::control_result::Success : scada::control_result::Rejected;
         receipt.CURRENTTIMETAG = nowUtcMs;
         receipt.source = rtdb::ControlResultSourceFront;
+        receipt.requestId = cmd.requestId;
         rtdb::copyUtf8Field(decision.reason.toUtf8().toStdString(), receipt.reason,
                             sizeof(receipt.reason));
         m_rtdb->writeControlResult(receipt);
@@ -651,18 +897,8 @@ bool Runtime::tick(qint64 nowUtcMs, qint64 nowMonoMs)
         }
     }
 
-    // 2. 配置版本检查：策略发布或 AGVCON/AGVCADJUSTOBJ 变更后在拍边界无扰热重载。
-    const quint32 cfgGen = m_rtdb->configStamp().generation;
-    if (cfgGen != m_lastConfigGen) {
-        QString err;
-        if (ensureDbOpen(nowMonoMs, &err)) {
-            if (reloadFromDatabase(nowUtcMs, false, &err)) {
-                m_lastConfigGen = cfgGen;
-            } else {
-                recordDbError(err, nowMonoMs);
-            }
-        }
-    }
+    // 2. 配置版本按表过滤检查（生产环境经后台连接异步预装，不因无关表改动阻塞 50ms 快环）。
+    handleConfigWatch(nowUtcMs, nowMonoMs);
 
     // 3. 判定有效运行角色（双机冗余模式下非有效主机一律 fail-safe 降为备机跟踪）。
     int effectiveRole = m_rtdb->effectiveNodeRole(nowMonoMs);
@@ -677,8 +913,9 @@ bool Runtime::tick(qint64 nowUtcMs, qint64 nowMonoMs)
     // 4. 消费虚装置下行队列并即时回执 ACTCON+ / ACTCON-。
     drainVirtualCommands(effectiveRole, nowUtcMs, nowMonoMs, &tickLogs);
 
-    // 5. SYSINFOTABLE.AGVCON == 0 或无调节对象时进入低功耗空转，不产生任何下行命令。
-    if (m_systemAgvcOn && !m_engines.empty()) {
+    // 5. 推进调节对象：AGVCON == 0 时仍刷新虚装置状态遥测/遥信（避免 agcOnYx/avcOnYx 冻结为 1），
+    //    但严格禁止产生任何物理自动遥调指令；且仅在邮箱逐槽写入确认成功后才更新 m_lastCmdP/Q。
+    if (!m_engines.empty()) {
         std::vector<rtdb::AutoSetpointRequest> allSetpoints;
         std::vector<rtdb::AnalogValue> virtualYcs;
         std::vector<rtdb::DigitalValue> virtualYxs;
@@ -689,8 +926,10 @@ bool Runtime::tick(qint64 nowUtcMs, qint64 nowMonoMs)
                            nowMonoMs, &in);
             const TickOutput out = m_engines[i]->step(in);
 
-            for (int k = 0; k < out.setpoints.size(); ++k) {
-                allSetpoints.push_back(out.setpoints.at(k));
+            if (m_systemAgvcOn) {
+                for (int k = 0; k < out.setpoints.size(); ++k) {
+                    allSetpoints.push_back(out.setpoints.at(k));
+                }
             }
             for (int k = 0; k < out.virtualAnalogs.size(); ++k) {
                 rtdb::AnalogValue av = rtdb::AnalogValue::empty();
@@ -708,15 +947,30 @@ bool Runtime::tick(qint64 nowUtcMs, qint64 nowMonoMs)
                 dv.CURRENTTIMETAG = nowUtcMs;
                 virtualYxs.push_back(dv);
             }
-            for (int k = 0; k < out.logs.size(); ++k) {
-                tickLogs.append(out.logs.at(k));
+            if (m_systemAgvcOn) {
+                for (int k = 0; k < out.logs.size(); ++k) {
+                    tickLogs.append(out.logs.at(k));
+                }
             }
         }
 
-        if (!allSetpoints.empty()) {
-            const int written = m_rtdb->writeAutoSetpoints(&allSetpoints);
+        if (m_systemAgvcOn && !allSetpoints.empty()) {
+            std::vector<rtdb::WriteStatus> statuses;
+            const int written = m_rtdb->writeAutoSetpoints(&allSetpoints, &statuses);
             if (written > 0) {
                 m_stats.setpointsWritten += static_cast<quint64>(written);
+            }
+            for (std::size_t idx = 0; idx < allSetpoints.size() && idx < statuses.size(); ++idx) {
+                if (statuses[idx] == rtdb::kOk) {
+                    const rtdb::AutoSetpointRequest& req = allSetpoints[idx];
+                    for (std::size_t eIdx = 0; eIdx < m_engines.size(); ++eIdx) {
+                        if (m_engines[eIdx]->package().objectId == req.objectId) {
+                            m_engines[eIdx]->confirmSetpointDispatched(
+                                req.targetKind, req.targetId, req.value);
+                            break;
+                        }
+                    }
+                }
             }
         }
         if (!virtualYcs.empty()) {

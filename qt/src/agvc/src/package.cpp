@@ -602,50 +602,115 @@ bool PackageValidator::validate(const ObjectPackage& pkg, const ValidationCatalo
     if (pkg.objectId <= 0) {
         addErr(QStringLiteral("objectId"), QStringLiteral("调节对象编号必须大于 0"));
     }
-    if (pkg.agc.enabled) {
-        if (pkg.gridPYcId <= 0) {
-            addErr(QStringLiteral("gridPYcId"), QStringLiteral("投入 AGC 时必须绑定并网点有功遥测"));
-        }
-        if (pkg.agc.pMinStationMw > pkg.agc.pMaxStationMw) {
-            addErr(QStringLiteral("agc.pMinStationMw"), QStringLiteral("全站有功下限不能大于上限"));
-        }
-        if (pkg.agc.deadbandMw < 0.0 || !std::isfinite(pkg.agc.deadbandMw)) {
-            addErr(QStringLiteral("agc.deadbandMw"), QStringLiteral("AGC 死区必须为非负有限数"));
-        }
-        if (pkg.agc.rampMwPerMin <= 0.0 || !std::isfinite(pkg.agc.rampMwPerMin)) {
-            addErr(QStringLiteral("agc.rampMwPerMin"), QStringLiteral("AGC 斜坡速率必须大于 0"));
-        }
-        if (pkg.agc.periodMs <= 0) {
-            addErr(QStringLiteral("agc.periodMs"), QStringLiteral("AGC 调节周期必须大于 0"));
-        }
+    if (pkg.dataBeatTimeoutMs < 0 || pkg.sampleMaxAgeMs < 0 || pkg.setpointTtlMs < 0) {
+        addErr(QStringLiteral("setpointTtlMs"),
+               QStringLiteral("心跳超时、采样新鲜度与设点有效时长不能为负数"));
+    }
+
+    // AGVC-07：基础控制参数合法性不因 !enabled 跳过（运行期可通过虚装置或标志位随时投运）。
+    if (!std::isfinite(pkg.agc.pMinStationMw) || !std::isfinite(pkg.agc.pMaxStationMw)
+        || pkg.agc.pMinStationMw > pkg.agc.pMaxStationMw) {
+        addErr(QStringLiteral("agc.pMinStationMw"), QStringLiteral("全站有功下限不能大于上限"));
+    }
+    if (!std::isfinite(pkg.agc.scheduleTargetMw)) {
+        addErr(QStringLiteral("agc.scheduleTargetMw"),
+               QStringLiteral("AGC 计划目标必须为有限实数"));
+    }
+    if (pkg.agc.deadbandMw < 0.0 || !std::isfinite(pkg.agc.deadbandMw)) {
+        addErr(QStringLiteral("agc.deadbandMw"), QStringLiteral("AGC 死区必须为非负有限数"));
+    }
+    if (pkg.agc.rampMwPerMin <= 0.0 || !std::isfinite(pkg.agc.rampMwPerMin)) {
+        addErr(QStringLiteral("agc.rampMwPerMin"), QStringLiteral("AGC 斜坡速率必须大于 0"));
+    }
+    if (pkg.agc.kp < 0.0 || !std::isfinite(pkg.agc.kp) || pkg.agc.ki < 0.0
+        || !std::isfinite(pkg.agc.ki) || pkg.agc.integralLimitMw < 0.0
+        || !std::isfinite(pkg.agc.integralLimitMw)) {
+        addErr(QStringLiteral("agc.kp"),
+               QStringLiteral("AGC 比例/积分增益与积分限幅必须为非负有限数"));
+    }
+    if (pkg.agc.periodMs <= 0) {
+        addErr(QStringLiteral("agc.periodMs"), QStringLiteral("AGC 调节周期必须大于 0"));
+    }
+    if (pkg.agc.enabled && pkg.gridPYcId <= 0) {
+        addErr(QStringLiteral("gridPYcId"), QStringLiteral("投入 AGC 时必须绑定并网点有功遥测"));
+    }
+
+    if (!std::isfinite(pkg.avc.vMinKv) || !std::isfinite(pkg.avc.vMaxKv)
+        || pkg.avc.vMinKv >= pkg.avc.vMaxKv) {
+        addErr(QStringLiteral("avc.vMinKv"), QStringLiteral("母线电压下限必须小于上限"));
+    }
+    if (!std::isfinite(pkg.avc.vEmergLowKv) || !std::isfinite(pkg.avc.vEmergHighKv)
+        || pkg.avc.vEmergLowKv >= pkg.avc.vEmergHighKv) {
+        addErr(QStringLiteral("avc.vEmergLowKv"),
+               QStringLiteral("紧急电压让渡下限必须小于上限"));
+    }
+    if (!std::isfinite(pkg.avc.qMinStationMvar) || !std::isfinite(pkg.avc.qMaxStationMvar)
+        || pkg.avc.qMinStationMvar > pkg.avc.qMaxStationMvar) {
+        addErr(QStringLiteral("avc.qMinStationMvar"), QStringLiteral("全站无功下限不能大于上限"));
+    }
+    if (!std::isfinite(pkg.avc.targetVoltageKv) || !std::isfinite(pkg.avc.targetReactiveMvar)
+        || !std::isfinite(pkg.avc.targetPowerFactor)
+        || std::fabs(pkg.avc.targetPowerFactor) < 0.5
+        || std::fabs(pkg.avc.targetPowerFactor) > 1.0) {
+        addErr(QStringLiteral("avc.targetPowerFactor"),
+               QStringLiteral("AVC 目标值无效（功率因数绝对值须在 [0.5, 1.0] 之间）"));
+    }
+    if (pkg.avc.vDeadbandKv < 0.0 || !std::isfinite(pkg.avc.vDeadbandKv)
+        || pkg.avc.qDeadbandMvar < 0.0 || !std::isfinite(pkg.avc.qDeadbandMvar)
+        || pkg.avc.pfDeadband < 0.0 || !std::isfinite(pkg.avc.pfDeadband)) {
+        addErr(QStringLiteral("avc.vDeadbandKv"), QStringLiteral("AVC 死区必须为非负有限数"));
+    }
+    if (pkg.avc.vGainMvarPerKv <= 0.0 || !std::isfinite(pkg.avc.vGainMvarPerKv)) {
+        addErr(QStringLiteral("avc.vGainMvarPerKv"),
+               QStringLiteral("AVC 电压无功灵敏度增益必须大于 0"));
+    }
+    if (pkg.avc.kp < 0.0 || !std::isfinite(pkg.avc.kp) || pkg.avc.ki < 0.0
+        || !std::isfinite(pkg.avc.ki) || pkg.avc.integralLimitMvar < 0.0
+        || !std::isfinite(pkg.avc.integralLimitMvar)) {
+        addErr(QStringLiteral("avc.kp"),
+               QStringLiteral("AVC 比例/积分增益与积分限幅必须为非负有限数"));
+    }
+    if (!std::isfinite(pkg.avc.svgReserveRatio) || pkg.avc.svgReserveRatio < 0.0
+        || pkg.avc.svgReserveRatio > 1.0) {
+        addErr(QStringLiteral("avc.svgReserveRatio"),
+               QStringLiteral("SVG 裕度置换阈值须在 [0, 1] 之间"));
+    }
+    if (pkg.avc.svgTransferStepMvar < 0.0 || !std::isfinite(pkg.avc.svgTransferStepMvar)) {
+        addErr(QStringLiteral("avc.svgTransferStepMvar"),
+               QStringLiteral("SVG 单步置换量必须为非负有限数"));
+    }
+    if (pkg.avc.periodMs <= 0) {
+        addErr(QStringLiteral("avc.periodMs"), QStringLiteral("AVC 调节周期必须大于 0"));
     }
     if (pkg.avc.enabled) {
         if (pkg.avc.mode == AvcMode::Voltage && pkg.gridVYcId <= 0) {
-            addErr(QStringLiteral("gridVYcId"), QStringLiteral("电压模式 AVC 必须绑定并网点母线电压遥测"));
+            addErr(QStringLiteral("gridVYcId"),
+                   QStringLiteral("电压模式 AVC 必须绑定并网点母线电压遥测"));
         }
         if (pkg.avc.mode == AvcMode::Reactive && pkg.gridQYcId <= 0) {
-            addErr(QStringLiteral("gridQYcId"), QStringLiteral("无功模式 AVC 必须绑定并网点无功遥测"));
+            addErr(QStringLiteral("gridQYcId"),
+                   QStringLiteral("无功模式 AVC 必须绑定并网点无功遥测"));
         }
         if (pkg.avc.mode == AvcMode::PowerFactor && (pkg.gridPYcId <= 0 || pkg.gridQYcId <= 0)) {
-            addErr(QStringLiteral("gridQYcId"), QStringLiteral("功率因数模式 AVC 必须同时绑定并网点有功与无功遥测"));
-        }
-        if (pkg.avc.vMinKv >= pkg.avc.vMaxKv) {
-            addErr(QStringLiteral("avc.vMinKv"), QStringLiteral("母线电压下限必须小于上限"));
-        }
-        if (pkg.avc.qMinStationMvar > pkg.avc.qMaxStationMvar) {
-            addErr(QStringLiteral("avc.qMinStationMvar"), QStringLiteral("全站无功下限不能大于上限"));
-        }
-        if (pkg.avc.svgReserveRatio < 0.0 || pkg.avc.svgReserveRatio > 1.0) {
-            addErr(QStringLiteral("avc.svgReserveRatio"), QStringLiteral("SVG 裕度置换阈值须在 [0, 1] 之间"));
+            addErr(QStringLiteral("gridQYcId"),
+                   QStringLiteral("功率因数模式 AVC 必须同时绑定并网点有功与无功遥测"));
         }
     }
-    if (pkg.pfr.mode == PfrMode::Software) {
-        if (pkg.gridFreqYcId <= 0) {
-            addErr(QStringLiteral("gridFreqYcId"), QStringLiteral("软件一次调频必须绑定并网点频率遥测"));
-        }
-        if (pkg.pfr.droopRatio <= 0.0 || pkg.pfr.nominalFreqHz <= 0.0) {
-            addErr(QStringLiteral("pfr.droopRatio"), QStringLiteral("一次调频额定频率与调差系数必须大于 0"));
-        }
+
+    if (pkg.pfr.nominalFreqHz <= 0.0 || !std::isfinite(pkg.pfr.nominalFreqHz)
+        || pkg.pfr.droopRatio <= 0.0 || !std::isfinite(pkg.pfr.droopRatio)) {
+        addErr(QStringLiteral("pfr.droopRatio"),
+               QStringLiteral("一次调频额定频率与调差系数必须大于 0"));
+    }
+    if (pkg.pfr.deadbandHz < 0.0 || !std::isfinite(pkg.pfr.deadbandHz)
+        || pkg.pfr.maxDeltaPMw < 0.0 || !std::isfinite(pkg.pfr.maxDeltaPMw)
+        || pkg.pfr.softwarePeriodMs <= 0) {
+        addErr(QStringLiteral("pfr.deadbandHz"),
+               QStringLiteral("一次调频死区、限幅与软件周期配置非法"));
+    }
+    if (pkg.pfr.mode == PfrMode::Software && pkg.gridFreqYcId <= 0) {
+        addErr(QStringLiteral("gridFreqYcId"),
+               QStringLiteral("软件一次调频必须绑定并网点频率遥测"));
     }
     if (pkg.units.isEmpty()) {
         addErr(QStringLiteral("units"), QStringLiteral("可控设备池为空"));
@@ -689,8 +754,18 @@ bool PackageValidator::validate(const ObjectPackage& pkg, const ValidationCatalo
             addErr(f, QStringLiteral("遥信点 %1 在配置库 RTDIGITAL 中不存在").arg(id));
         }
     };
+    QSet<qint64> usedVirtualOutYcs;
+    QSet<qint64> usedVirtualOutYxs;
     auto checkVirtualOutYc = [&](const QString& f, qint64 id) {
-        if (id <= 0 || !catalog.populated) {
+        if (id <= 0) {
+            return;
+        }
+        if (usedVirtualOutYcs.contains(id)) {
+            addErr(f, QStringLiteral("虚装置返送遥测 %1 被多个状态输出重复绑定").arg(id));
+        } else {
+            usedVirtualOutYcs.insert(id);
+        }
+        if (!catalog.populated) {
             return;
         }
         if (!analogSet.contains(id)) {
@@ -700,7 +775,15 @@ bool PackageValidator::validate(const ObjectPackage& pkg, const ValidationCatalo
         }
     };
     auto checkVirtualOutYx = [&](const QString& f, qint64 id) {
-        if (id <= 0 || !catalog.populated) {
+        if (id <= 0) {
+            return;
+        }
+        if (usedVirtualOutYxs.contains(id)) {
+            addErr(f, QStringLiteral("虚装置返送遥信 %1 被多个状态位重复绑定").arg(id));
+        } else {
+            usedVirtualOutYxs.insert(id);
+        }
+        if (!catalog.populated) {
             return;
         }
         if (!digitalSet.contains(id)) {
@@ -738,6 +821,43 @@ bool PackageValidator::validate(const ObjectPackage& pkg, const ValidationCatalo
     checkVirtualOutYx(QStringLiteral("virtualPoints.lockedYxId"), vp.lockedYxId);
 
     QSet<QPair<qint64, qint64> > usedTargets;
+    auto checkVirtualCmdTarget = [&](const QString& f, qint64 kind, qint64 id) {
+        if (id <= 0) {
+            return;
+        }
+        if (kind != rtdb::SetpointTargetControl && kind != rtdb::SetpointTargetArpSet) {
+            addErr(f, QStringLiteral("虚装置命令目标表种类非法：%1").arg(kind));
+            return;
+        }
+        const QPair<qint64, qint64> key(kind, id);
+        if (usedTargets.contains(key)) {
+            addErr(f, QStringLiteral("虚装置命令目标 (%1, %2) 存在重复绑定冲突").arg(kind).arg(id));
+        } else {
+            usedTargets.insert(key);
+        }
+        if (catalog.populated) {
+            if (kind == rtdb::SetpointTargetArpSet) {
+                if (!arpSetIds.contains(id)) {
+                    addErr(f, QStringLiteral("虚装置命令目标 ARPSET:%1 在配置库中不存在").arg(id));
+                }
+            } else if (!controlTypeById.contains(id)) {
+                addErr(f, QStringLiteral("虚装置命令目标 RTCONTROL:%1 在配置库中不存在").arg(id));
+            }
+        }
+    };
+    checkVirtualCmdTarget(QStringLiteral("virtualPoints.agcTargetCmdId"), vp.agcTargetKind,
+                          vp.agcTargetCmdId);
+    checkVirtualCmdTarget(QStringLiteral("virtualPoints.avcTargetCmdId"), vp.avcTargetKind,
+                          vp.avcTargetCmdId);
+    checkVirtualCmdTarget(QStringLiteral("virtualPoints.agcEnableCmdId"),
+                          rtdb::SetpointTargetControl, vp.agcEnableCmdId);
+    checkVirtualCmdTarget(QStringLiteral("virtualPoints.avcEnableCmdId"),
+                          rtdb::SetpointTargetControl, vp.avcEnableCmdId);
+    checkVirtualCmdTarget(QStringLiteral("virtualPoints.debugModeCmdId"),
+                          rtdb::SetpointTargetControl, vp.debugModeCmdId);
+    checkVirtualCmdTarget(QStringLiteral("virtualPoints.remoteModeCmdId"),
+                          rtdb::SetpointTargetControl, vp.remoteModeCmdId);
+
     auto checkSetpointTarget = [&](const QString& f, qint64 kind, qint64 id, qint32 ctrlType) {
         if (id <= 0) {
             return;
@@ -751,7 +871,9 @@ bool PackageValidator::validate(const ObjectPackage& pkg, const ValidationCatalo
         }
         const QPair<qint64, qint64> key(kind, id);
         if (usedTargets.contains(key)) {
-            addErr(f, QStringLiteral("控制目标 (%1, %2) 被多个机组重复绑定").arg(kind).arg(id));
+            addErr(f, QStringLiteral("控制目标 (%1, %2) 被多个机组或虚点命令重复绑定")
+                          .arg(kind)
+                          .arg(id));
         } else {
             usedTargets.insert(key);
         }
@@ -775,20 +897,40 @@ bool PackageValidator::validate(const ObjectPackage& pkg, const ValidationCatalo
         }
     };
 
+    QSet<qint64> usedUnitIds;
     for (int i = 0; i < pkg.units.size(); ++i) {
         const UnitConfig& u = pkg.units.at(i);
         const QString prefix = QStringLiteral("units[%1]").arg(i);
         if (u.unitId <= 0) {
             addErr(prefix + QStringLiteral(".unitId"), QStringLiteral("机组编号必须大于 0"));
+        } else if (usedUnitIds.contains(u.unitId)) {
+            addErr(prefix + QStringLiteral(".unitId"),
+                   QStringLiteral("机组编号 %1 在同一调节对象中重复").arg(u.unitId));
+        } else {
+            usedUnitIds.insert(u.unitId);
         }
-        if (u.pMin > u.pMax) {
+        if (!std::isfinite(u.pMin) || !std::isfinite(u.pMax) || u.pMin > u.pMax) {
             addErr(prefix + QStringLiteral(".pMin"), QStringLiteral("机组有功下限不能大于上限"));
         }
-        if (u.qMin > u.qMax) {
+        if (!std::isfinite(u.qMin) || !std::isfinite(u.qMax) || u.qMin > u.qMax) {
             addErr(prefix + QStringLiteral(".qMin"), QStringLiteral("机组无功下限不能大于上限"));
         }
-        if (u.sRated < 0.0 || u.pDeadband < 0.0 || u.qDeadband < 0.0) {
+        if (!std::isfinite(u.pRated) || u.pRated < 0.0
+            || (u.kind != UnitKind::Svg && u.pSetTargetId > 0 && u.pRated <= 0.0)) {
+            addErr(prefix + QStringLiteral(".pRated"),
+                   QStringLiteral("可调有功机组的额定功率必须大于 0"));
+        }
+        if (!std::isfinite(u.sRated) || u.sRated < 0.0 || !std::isfinite(u.pDeadband)
+            || u.pDeadband < 0.0 || !std::isfinite(u.qDeadband) || u.qDeadband < 0.0) {
             addErr(prefix + QStringLiteral(".sRated"), QStringLiteral("额定视在功率与死区不能为负"));
+        }
+        if (u.pSetTargetId > 0 && u.kind != UnitKind::Svg && u.pMeasYcId <= 0) {
+            addErr(prefix + QStringLiteral(".pMeasYcId"),
+                   QStringLiteral("可调有功机组必须绑定实测有功遥测"));
+        }
+        if (u.qSetTargetId > 0 && u.qMeasYcId <= 0) {
+            addErr(prefix + QStringLiteral(".qMeasYcId"),
+                   QStringLiteral("可调无功机组必须绑定实测无功遥测"));
         }
         checkInputYc(prefix + QStringLiteral(".pMeasYcId"), u.pMeasYcId);
         checkInputYc(prefix + QStringLiteral(".qMeasYcId"), u.qMeasYcId);

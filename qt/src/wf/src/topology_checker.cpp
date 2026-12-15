@@ -1,8 +1,12 @@
 #include "arp/wf/topology_checker.h"
 
+#include "arp/wf/integrated_checker.h"
+#include "arp/wf/rtdb_state_view.h"
 #include "arp/wf/state_view.h"
 #include "arp/wf/wf_config.h"
 #include "arp/wf/wf_convention.h"
+
+#include "arp/rtdb/rtdb_mng.h"
 
 #include <cmath>
 
@@ -217,14 +221,22 @@ CheckResult TopologyChecker::checkNow(const OperationRequest &original,
             const bool loadA = m_graph->reachesLoadOrClosedBreaker(target->nodeA, target->edgeId, state);
             const bool loadB = m_graph->reachesLoadOrClosedBreaker(target->nodeB, target->edgeId, state);
 
-            if (closing && srcA && srcB) {
+            if ((closing || opening) && srcA && srcB) {
                 result.allowed = false;
                 result.wfResult = WfResultRejected;
-                result.message =
-                    isFuse ? tr("拓扑防误不通过：禁止用熔断器 %1 合环或并列两个独立电源")
-                                 .arg(edgeLabel(*target))
-                           : tr("拓扑防误不通过：禁止用隔离开关 %1 合环或并列两个独立电源")
-                                 .arg(edgeLabel(*target));
+                if (closing) {
+                    result.message =
+                        isFuse ? tr("拓扑防误不通过：禁止用熔断器 %1 合环或并列两个独立电源")
+                                     .arg(edgeLabel(*target))
+                               : tr("拓扑防误不通过：禁止用隔离开关 %1 合环或并列两个独立电源")
+                                     .arg(edgeLabel(*target));
+                } else {
+                    result.message =
+                        isFuse ? tr("拓扑防误不通过：禁止用熔断器 %1 解环或解列两个独立电源")
+                                     .arg(edgeLabel(*target))
+                               : tr("拓扑防误不通过：禁止用隔离开关 %1 解环或解列两个独立电源")
+                                     .arg(edgeLabel(*target));
+                }
                 result.cause = result.message;
                 return result;
             }
@@ -258,8 +270,120 @@ CheckResult TopologyChecker::checkNow(const OperationRequest &original,
     return result;
 }
 
+namespace {
+
+void harvestFormulaNumbers(const QString &expr, QSet<qint64> *ids) {
+    qint64 cur = 0;
+    bool inNum = false;
+    for (int i = 0; i < expr.size(); ++i) {
+        const QChar ch = expr.at(i);
+        if (ch >= QLatin1Char('0') && ch <= QLatin1Char('9')) {
+            inNum = true;
+            if (cur <= 1000000000000LL) {
+                cur = cur * 10 + static_cast<qint64>(ch.unicode() - static_cast<ushort>('0'));
+            }
+        } else {
+            if (inNum && cur > 0) {
+                ids->insert(cur);
+            }
+            cur = 0;
+            inNum = false;
+        }
+    }
+    if (inNum && cur > 0) {
+        ids->insert(cur);
+    }
+}
+
+std::shared_ptr<StateView> captureAsyncView(const StateView &view, const OperationRequest &request,
+                                            Checker *secondary) {
+    if (const SimulatedStateView *sim = dynamic_cast<const SimulatedStateView *>(&view)) {
+        return sim->detachedSnapshot();
+    }
+    if (const RtdbStateView *rtdbView = dynamic_cast<const RtdbStateView *>(&view)) {
+        if (rtdbView->realtime() == &rtdb::RtdbMng::instance()) {
+            return std::shared_ptr<StateView>(new RtdbStateView(&rtdb::RtdbMng::instance()));
+        }
+    }
+    // 兜底：对自定义 StateView 子类，按 secondary 关联配置与拓扑预取测点构建独立快照，杜绝捕获 &view 悬空引用。
+    std::shared_ptr<SimulatedStateView> snap(new SimulatedStateView(nullptr, true));
+    QSet<qint64> yxIds;
+    QSet<qint64> ycIds;
+    if (request.YXID > 0) {
+        yxIds.insert(request.YXID);
+    }
+    const WfConfig *cfg = nullptr;
+    const TopologyGraph *graph = nullptr;
+    if (const TopologyChecker *tc = dynamic_cast<const TopologyChecker *>(secondary)) {
+        cfg = tc->config();
+        graph = tc->graph();
+    } else if (const IntegratedChecker *ic = dynamic_cast<const IntegratedChecker *>(secondary)) {
+        cfg = ic->config();
+    }
+    if (graph != nullptr) {
+        for (int i = 0; i < graph->nodes().size(); ++i) {
+            if (graph->nodes().at(i).liveYxId > 0) {
+                yxIds.insert(graph->nodes().at(i).liveYxId);
+            }
+        }
+        for (int i = 0; i < graph->edges().size(); ++i) {
+            const TopoEdge &e = graph->edges().at(i);
+            if (e.stateYxId > 0) {
+                yxIds.insert(e.stateYxId);
+            }
+            if (e.currentYcId > 0) {
+                ycIds.insert(e.currentYcId);
+            }
+        }
+    }
+    if (cfg != nullptr) {
+        const WfTables &t = cfg->tables();
+        for (int i = 0; i < t.digitals.size(); ++i) {
+            if (t.digitals.at(i).YXSIGNALID > 0) {
+                yxIds.insert(t.digitals.at(i).YXSIGNALID);
+            }
+        }
+        for (int i = 0; i < t.bays.size(); ++i) {
+            if (t.bays.at(i).BAYWFLOCKYXID > 0) {
+                yxIds.insert(t.bays.at(i).BAYWFLOCKYXID);
+            }
+        }
+        QSet<qint64> exprNums;
+        for (int i = 0; i < t.rules.size(); ++i) {
+            harvestFormulaNumbers(t.rules.at(i).WFEXP, &exprNums);
+        }
+        for (auto it = exprNums.constBegin(); it != exprNums.constEnd(); ++it) {
+            yxIds.insert(*it);
+            ycIds.insert(*it);
+        }
+    }
+    for (auto it = yxIds.constBegin(); it != yxIds.constEnd(); ++it) {
+        PointState st;
+        if (view.readDigital(*it, &st)) {
+            snap->setDigital(*it, st.value, st.quality);
+        }
+    }
+    for (auto it = ycIds.constBegin(); it != ycIds.constEnd(); ++it) {
+        PointState st;
+        if (view.readAnalog(*it, &st)) {
+            snap->setAnalog(*it, st.value, st.quality);
+        }
+    }
+    return snap;
+}
+
+}  // namespace
+
 CompositeChecker::CompositeChecker(Checker *primary, Checker *secondary)
-    : m_primary(primary), m_secondary(secondary) {}
+    : m_primary(primary),
+      m_secondary(secondary),
+      m_secondaryGuard(new Checker *(secondary)) {}
+
+CompositeChecker::~CompositeChecker() {
+    if (m_secondaryGuard) {
+        *m_secondaryGuard = nullptr;
+    }
+}
 
 void CompositeChecker::check(const OperationRequest &request, const StateView &view,
                              Callback done) {
@@ -280,15 +404,54 @@ void CompositeChecker::check(const OperationRequest &request, const StateView &v
         m_primary->check(request, view, done);
         return;
     }
-    Checker *secondary = m_secondary;
+
+    struct CallFrame {
+        bool inPrimarySync = true;
+        bool syncTriggered = false;
+        CheckResult syncFirst;
+        std::shared_ptr<StateView> asyncView;
+    };
+    const std::shared_ptr<CallFrame> frame(new CallFrame());
+    const std::shared_ptr<Checker *> secGuard = m_secondaryGuard;
+
+    // 预先在 view 有效期内准备独立只读断面副本，彻底消除异步回调捕获 &view 导致的悬空引用 UAF。
+    frame->asyncView = captureAsyncView(view, request, m_secondary);
+
     m_primary->check(request, view,
-                     [request, &view, secondary, done](const CheckResult &first) {
+                     [request, frame, secGuard, done](const CheckResult &first) {
+                         if (frame->inPrimarySync) {
+                             frame->syncTriggered = true;
+                             frame->syncFirst = first;
+                             return;
+                         }
                          if (!first.allowed || first.wfResult != WfResultPassed) {
                              done(first);
                              return;
                          }
-                         secondary->check(request, view, done);
+                         Checker *secondary = secGuard ? *secGuard : nullptr;
+                         if (secondary == nullptr || !frame->asyncView) {
+                             CheckResult unavailable;
+                             unavailable.allowed = false;
+                             unavailable.wfResult = WfResultUnavailable;
+                             unavailable.source = CheckSource::Config;
+                             unavailable.message =
+                                 QCoreApplication::translate("arp::wf::CompositeChecker",
+                                                             "组合校验器已释放，取消后续校验");
+                             unavailable.cause = unavailable.message;
+                             done(unavailable);
+                             return;
+                         }
+                         secondary->check(request, *frame->asyncView, done);
                      });
+    frame->inPrimarySync = false;
+    if (frame->syncTriggered) {
+        frame->asyncView.reset();
+        if (!frame->syncFirst.allowed || frame->syncFirst.wfResult != WfResultPassed) {
+            done(frame->syncFirst);
+            return;
+        }
+        m_secondary->check(request, view, done);
+    }
 }
 
 }  // namespace wf

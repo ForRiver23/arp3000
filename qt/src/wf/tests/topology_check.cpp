@@ -27,6 +27,7 @@
 
 #include <cstdio>
 #include <limits>
+#include <memory>
 
 namespace arp {
 namespace wf {
@@ -847,6 +848,123 @@ void checkLoadSwitchAndFuseTopology(test::Checks &checks, const WfConfig &config
                   QStringLiteral("地刀合位时拒绝负荷开关合闸：") + r.message);
 }
 
+class DeferredPassChecker : public Checker {
+public:
+    void check(const OperationRequest &, const StateView &, Callback done) override {
+        pendingDone = done;
+    }
+
+    void triggerPass() {
+        if (pendingDone) {
+            CheckResult ok;
+            ok.allowed = true;
+            ok.wfResult = WfResultPassed;
+            ok.source = CheckSource::Device;
+            Callback cb = pendingDone;
+            pendingDone = Callback();
+            cb(ok);
+        }
+    }
+
+    Callback pendingDone;
+};
+
+void checkWf04AndAsyncCompositeRegressions(test::Checks &checks, const WfConfig &config) {
+    checks.section(QStringLiteral("WF-04 双电源直接联络刀闸解环拦截与等电位倒母放行 + WF-08 异步组合校验防 UAF"));
+
+    // 1. WF-04：两独立带电电源仅经直接联络刀闸连接（无 Load 节点且旁路断路器在分位）时，非等电位拉刀闸解环必须拒绝；
+    //    合上旁路断路器形成等电位旁通后，倒母线拉刀闸合法放行！
+    {
+        TopologyGraph g;
+        TopoNode srcA;
+        srcA.nodeId = 1;
+        srcA.name = QStringLiteral("独立电源A");
+        srcA.kind = TopoNodeKind::Source;
+        srcA.alwaysEnergized = true;
+        g.addNode(srcA);
+
+        TopoNode srcB;
+        srcB.nodeId = 2;
+        srcB.name = QStringLiteral("独立电源B");
+        srcB.kind = TopoNodeKind::Source;
+        srcB.alwaysEnergized = true;
+        g.addNode(srcB);
+
+        TopoEdge tieQs;
+        tieQs.edgeId = 701;
+        tieQs.equipId = 9701;
+        tieQs.name = QStringLiteral("双源直接联络刀闸QS_Tie");
+        tieQs.kind = TopoEdgeKind::Disconnector;
+        tieQs.nodeA = 1;
+        tieQs.nodeB = 2;
+        tieQs.stateYxId = 9701;
+        g.addEdge(tieQs);
+
+        TopoEdge bypassQf;
+        bypassQf.edgeId = 702;
+        bypassQf.equipId = 9702;
+        bypassQf.name = QStringLiteral("旁路联络断路器QF_Bypass");
+        bypassQf.kind = TopoEdgeKind::Breaker;
+        bypassQf.nodeA = 1;
+        bypassQf.nodeB = 2;
+        bypassQf.stateYxId = 9702;
+        g.addEdge(bypassQf);
+
+        TopologyChecker checker(&config, &g);
+        SimulatedStateView view;
+        view.setDigital(9701, 1);  // 联络刀闸在合位
+        view.setDigital(9702, 0);  // 旁路断路器在分位（无等电位旁通）
+
+        OperationRequest openTieQs;
+        openTieQs.EQUIPID = 9701;
+        openTieQs.OPERTYPE = kOperTypeOpen;
+        CheckResult r = runChecker(&checker, openTieQs, view);
+        checks.expect(!r.allowed && r.source == CheckSource::Topology &&
+                          r.message.contains(QStringLiteral("解环或解列")),
+                      QStringLiteral("WF-04: 无等电位旁通时严禁用隔离开关解环拉双电源联络：") +
+                          r.message);
+
+        // 合上旁路联络断路器（9702=1）建立等电位闭环旁通 -> 允许拉开刀闸倒母线！
+        view.setDigital(9702, 1);
+        r = runChecker(&checker, openTieQs, view);
+        checks.expect(r.allowed && r.wfResult == WfResultPassed,
+                      QStringLiteral("WF-04: 旁路断路器合位等电位旁通时允许拉联络刀闸倒母线"));
+    }
+
+    // 2. WF-08：CompositeChecker 异步 primary 返回前，调用方释放原 StateView（模拟 TicketRunner::abort 销毁 m_view），
+    //    随后 primary 异步回调触发 secondary（IntegratedChecker）读取断面，绝不触发悬垂引用 UAF！
+    {
+        DeferredPassChecker asyncPrimary;
+        LuaRuleEvaluator eval;
+        IntegratedChecker secondary(&config, &eval);
+        CompositeChecker composite(&asyncPrimary, &secondary);
+
+        OperationRequest closeQf1;
+        closeQf1.EQUIPID = 101;
+        closeQf1.CTRLSIGNALID = 2001;
+        closeQf1.OPERTYPE = kOperTypeClose;
+
+        CheckResult finalRes;
+        bool callbackCalled = false;
+        {
+            std::unique_ptr<SimulatedStateView> transientView(new SimulatedStateView());
+            transientView->setDigital(1004, 0);
+            transientView->setDigital(1006, 0);  // 违反规则 7
+            composite.check(closeQf1, *transientView, [&](const CheckResult &res) {
+                finalRes = res;
+                callbackCalled = true;
+            });
+            // 立即销毁原 transientView，验证异步回调不依赖原 &view 引用
+            transientView.reset();
+        }
+        asyncPrimary.triggerPass();
+        checks.expect(callbackCalled && !finalRes.allowed && finalRes.source == CheckSource::Rule &&
+                          finalRes.RULEID == 7,
+                      QStringLiteral("WF-08: 原断面释放后异步 CompositeChecker 安全按快照拦截规则 7：") +
+                          finalRes.message);
+    }
+}
+
 int run(const QStringList &args) {
     test::Checks checks(kProgram);
     QTemporaryDir dir;
@@ -866,6 +984,7 @@ int run(const QStringList &args) {
     checkCompositeAndNs3000Translator(checks, config);
     checkWf02AndWf03Regressions(checks, config);
     checkLoadSwitchAndFuseTopology(checks, config);
+    checkWf04AndAsyncCompositeRegressions(checks, config);
     return checks.finish();
 }
 

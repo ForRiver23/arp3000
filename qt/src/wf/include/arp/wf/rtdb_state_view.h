@@ -20,6 +20,7 @@ public:
 
     bool readDigital(qint64 YXSIGNALID, PointState *out) const override;
     bool readAnalog(qint64 YCSIGNALID, PointState *out) const override;
+    const rtdb::RtdbMng *realtime() const { return m_realtime; }
 
 private:
     const rtdb::RtdbMng *m_realtime;

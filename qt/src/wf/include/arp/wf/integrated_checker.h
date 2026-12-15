@@ -24,6 +24,7 @@ public:
 
     void check(const OperationRequest &request, const StateView &view, Callback done) override;
     CheckResult checkNow(const OperationRequest &request, const StateView &view);
+    const WfConfig *config() const { return m_config; }
 
 private:
     const WfConfig *m_config;

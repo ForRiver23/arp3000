@@ -7,6 +7,10 @@
 
 #include "arp/db/database.h"
 
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
+
 namespace arp {
 namespace wf {
 
@@ -274,6 +278,24 @@ bool TicketStore::replaceItems(qint64 ticketId, const QList<arp::WFTICKETITEM> &
     if (!batch.begin(error)) {
         return false;
     }
+    // 事务内先以 CAS 排除执行中与已终结状态，防止读后到开事务之间并发进入执行。
+    QList<DbParam> stateParams;
+    stateParams << sql::integerParam(kTicketResultDraft) << sql::integerParam(ticketId)
+                << sql::integerParam(kTicketResultExecuting)
+                << sql::integerParam(kTicketResultCompleted)
+                << sql::integerParam(kTicketResultAborted);
+    qint64 affected = -1;
+    if (!m_db->execParams(QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ? WHERE ID = ? "
+                                         "AND OPERRESULT NOT IN (?, ?, ?)"),
+                          stateParams, &affected, error)) {
+        return false;
+    }
+    if (affected == 0) {
+        if (error != nullptr) {
+            *error = tr("该票正在执行或已经结束，不能修改");
+        }
+        return false;
+    }
     QList<DbParam> key;
     key << sql::integerParam(ticketId);
     QList<arp::WFTICKETITEM> fresh = items;
@@ -281,13 +303,9 @@ bool TicketStore::replaceItems(qint64 ticketId, const QList<arp::WFTICKETITEM> &
         item.OPERRESULT = kItemResultNone;
         item.OPERTIME = QDateTime();
     }
-    QList<DbParam> state;
-    state << sql::integerParam(kTicketResultDraft) << sql::integerParam(ticketId);
     if (!m_db->execParams(QStringLiteral("DELETE FROM WFTICKETITEM WHERE TICKETID = ?"), key,
                           error) ||
-        !insertItems(m_db, ticketId, &fresh, error) ||
-        !m_db->execParams(QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ? WHERE ID = ?"), state,
-                          error)) {
+        !insertItems(m_db, ticketId, &fresh, error)) {
         return false;
     }
     return batch.commit(error);
@@ -302,10 +320,87 @@ bool TicketStore::setState(qint64 ticketId, TicketState state, QString *error) {
         return false;
     }
     if (affected == 0) {
-        *error = tr("找不到该操作票");
+        if (error != nullptr) {
+            *error = tr("找不到该操作票");
+        }
         return false;
     }
     return true;
+}
+
+bool TicketStore::compareAndSetState(qint64 ticketId, TicketState expectedState,
+                                     TicketState newState, QString *error) {
+    QList<DbParam> params;
+    params << sql::integerParam(operResultOf(newState)) << sql::integerParam(ticketId)
+           << sql::integerParam(operResultOf(expectedState));
+    qint64 affected = -1;
+    if (!m_db->execParams(
+            QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ? WHERE ID = ? AND OPERRESULT = ?"),
+            params, &affected, error)) {
+        return false;
+    }
+    if (affected == 0) {
+        Ticket current;
+        QString loadErr;
+        if (error != nullptr) {
+            *error = load(ticketId, &current, &loadErr)
+                         ? tr("操作票状态已被并发修改，拒绝覆写")
+                         : tr("找不到该操作票");
+        }
+        return false;
+    }
+    return true;
+}
+
+bool TicketStore::finishRehearsalState(qint64 ticketId, TicketState expectedState,
+                                       const QList<arp::WFTICKETITEM> &expectedItems,
+                                       TicketState newState, QString *error) {
+    sql::Batch batch(m_db);
+    if (!batch.begin(error)) {
+        return false;
+    }
+    QList<DbRow> itemRows;
+    QList<DbParam> key;
+    key << sql::integerParam(ticketId);
+    if (!m_db->queryRows(
+            itemSelect(*m_db) + QStringLiteral("WHERE TICKETID = ? ORDER BY ITEMINDEX"), key,
+            &itemRows, error)) {
+        return false;
+    }
+    if (itemRows.size() != expectedItems.size()) {
+        if (error != nullptr) {
+            *error = tr("预演期间操作票内容已被修改，请重新预演");
+        }
+        return false;
+    }
+    for (int i = 0; i < itemRows.size(); ++i) {
+        const arp::WFTICKETITEM cur = itemOf(itemRows.at(i));
+        const arp::WFTICKETITEM &exp = expectedItems.at(i);
+        if (cur.ITEMINDEX != exp.ITEMINDEX || cur.YXID != exp.YXID ||
+            cur.OPERTYPE != exp.OPERTYPE || cur.EXECUTETYPE != exp.EXECUTETYPE ||
+            cur.OPERTERM != fitUtf8(exp.OPERTERM, kOperTermBytes)) {
+            if (error != nullptr) {
+                *error = tr("预演期间操作票内容已被修改，请重新预演");
+            }
+            return false;
+        }
+    }
+    QList<DbParam> casParams;
+    casParams << sql::integerParam(operResultOf(newState)) << sql::integerParam(ticketId)
+              << sql::integerParam(operResultOf(expectedState));
+    qint64 affected = -1;
+    if (!m_db->execParams(
+            QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ? WHERE ID = ? AND OPERRESULT = ?"),
+            casParams, &affected, error)) {
+        return false;
+    }
+    if (affected == 0) {
+        if (error != nullptr) {
+            *error = tr("预演期间操作票状态已被修改，拒绝覆写");
+        }
+        return false;
+    }
+    return batch.commit(error);
 }
 
 bool TicketStore::submitForReview(qint64 ticketId, QString *error) {
@@ -314,15 +409,19 @@ bool TicketStore::submitForReview(qint64 ticketId, QString *error) {
         return false;
     }
     if (ticket.items.isEmpty()) {
-        *error = tr("该票没有票项，不能提交审核");
+        if (error != nullptr) {
+            *error = tr("该票没有票项，不能提交审核");
+        }
         return false;
     }
     const TicketState st = ticket.state();
     if (st != TicketState::Draft && st != TicketState::Rehearsed) {
-        *error = tr("当前状态不允许提交审核");
+        if (error != nullptr) {
+            *error = tr("当前状态不允许提交审核");
+        }
         return false;
     }
-    return setState(ticketId, TicketState::PendingReview, error);
+    return compareAndSetState(ticketId, st, TicketState::PendingReview, error);
 }
 
 bool TicketStore::approve(qint64 ticketId, QString *error) {
@@ -331,10 +430,12 @@ bool TicketStore::approve(qint64 ticketId, QString *error) {
         return false;
     }
     if (ticket.state() != TicketState::PendingReview) {
-        *error = tr("只有待审核状态的操作票才能批准");
+        if (error != nullptr) {
+            *error = tr("只有待审核状态的操作票才能批准");
+        }
         return false;
     }
-    return setState(ticketId, TicketState::Approved, error);
+    return compareAndSetState(ticketId, TicketState::PendingReview, TicketState::Approved, error);
 }
 
 bool TicketStore::rejectReview(qint64 ticketId, QString *error) {
@@ -345,10 +446,12 @@ bool TicketStore::rejectReview(qint64 ticketId, QString *error) {
     const TicketState st = ticket.state();
     if (st != TicketState::PendingReview && st != TicketState::Approved &&
         st != TicketState::ReadyToExecute) {
-        *error = tr("当前状态不能退回修改");
+        if (error != nullptr) {
+            *error = tr("当前状态不能退回修改");
+        }
         return false;
     }
-    return setState(ticketId, TicketState::Draft, error);
+    return compareAndSetState(ticketId, st, TicketState::Draft, error);
 }
 
 bool TicketStore::remove(qint64 ticketId, QString *error) {
@@ -357,18 +460,33 @@ bool TicketStore::remove(qint64 ticketId, QString *error) {
         return false;
     }
     if (ticket.state() == TicketState::Executing) {
-        *error = tr("执行中的票不能删除");
+        if (error != nullptr) {
+            *error = tr("执行中的票不能删除");
+        }
         return false;
     }
     sql::Batch batch(m_db);
     if (!batch.begin(error)) {
         return false;
     }
+    QList<DbParam> delHeadParams;
+    delHeadParams << sql::integerParam(ticketId) << sql::integerParam(kTicketResultExecuting);
+    qint64 affected = -1;
+    if (!m_db->execParams(
+            QStringLiteral("DELETE FROM WFTICKET WHERE ID = ? AND OPERRESULT <> ?"), delHeadParams,
+            &affected, error)) {
+        return false;
+    }
+    if (affected == 0) {
+        if (error != nullptr) {
+            *error = tr("执行中的票不能删除");
+        }
+        return false;
+    }
     QList<DbParam> key;
     key << sql::integerParam(ticketId);
     if (!m_db->execParams(QStringLiteral("DELETE FROM WFTICKETITEM WHERE TICKETID = ?"), key,
-                          error) ||
-        !m_db->execParams(QStringLiteral("DELETE FROM WFTICKET WHERE ID = ?"), key, error)) {
+                          error)) {
         return false;
     }
     return batch.commit(error);
@@ -376,26 +494,93 @@ bool TicketStore::remove(qint64 ticketId, QString *error) {
 
 namespace {
 
+struct TicketPeriodAnchor {
+    qint64 lastWrittenNo = 0;
+    QDate lastDate;
+};
+
+QMutex &ticketNoMutex() {
+    static QMutex s_mutex;
+    return s_mutex;
+}
+
+QHash<QString, TicketPeriodAnchor> &ticketPeriodAnchors() {
+    static QHash<QString, TicketPeriodAnchor> s_anchors;
+    return s_anchors;
+}
+
+QString ticketPeriodCacheKey(const db::Database &db, qint64 templateId) {
+    return QStringLiteral("%1|%2|%3|%4")
+        .arg(db.host(), QString::number(db.port()), db.databaseName(),
+             QString::number(templateId));
+}
+
+qint64 periodOrdinal(const QDate &d, qint64 growMode) {
+    if (!d.isValid()) {
+        return -1;
+    }
+    if (growMode == kTicketNoGrowMonthly) {
+        return static_cast<qint64>(d.year()) * 12 + d.month();
+    }
+    if (growMode == kTicketNoGrowYearly) {
+        return static_cast<qint64>(d.year());
+    }
+    return 0;
+}
+
 bool latestTicketStartTime(db::Database *db, QDateTime *latest, QString *error) {
     *latest = QDateTime();
-    const QString col = sql::dateColumn(*db, "STARTTIME");
+    const QString maxCol = sql::dateColumn(*db, "MAX(STARTTIME)");
     const char *tables[] = {"WFEXECUTETICKET", "WFHISTORYTICKET"};
     for (int t = 0; t < 2; ++t) {
         QList<DbRow> rows;
-        if (!db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE STARTTIME IS NOT NULL "
-                                          "ORDER BY STARTTIME DESC")
-                               .arg(col, QLatin1String(tables[t])),
+        if (!db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE STARTTIME IS NOT NULL")
+                               .arg(maxCol, QLatin1String(tables[t])),
                            QList<DbParam>(), &rows, error)) {
             return false;
         }
-        for (int i = 0; i < rows.size(); ++i) {
-            sql::Cells c(rows.at(i));
+        if (!rows.isEmpty() && !rows.first().isEmpty()) {
+            sql::Cells c(rows.first());
             const QDateTime dt = c.date();
-            if (dt.isValid()) {
-                if (!latest->isValid() || dt > *latest) {
-                    *latest = dt;
-                }
-                break;
+            if (dt.isValid() && (!latest->isValid() || dt > *latest)) {
+                *latest = dt;
+            }
+        }
+    }
+    return true;
+}
+
+bool maxTicketNoInCurrentPeriod(db::Database *db, qint64 growMode, const QDate &today,
+                                qint64 *maxNo, QString *error) {
+    *maxNo = 0;
+    if (!today.isValid() ||
+        (growMode != kTicketNoGrowMonthly && growMode != kTicketNoGrowYearly)) {
+        return true;
+    }
+    const QDate startDate = (growMode == kTicketNoGrowMonthly)
+                                ? QDate(today.year(), today.month(), 1)
+                                : QDate(today.year(), 1, 1);
+    const QDate endDate = (growMode == kTicketNoGrowMonthly) ? startDate.addMonths(1)
+                                                             : startDate.addYears(1);
+    const QDateTime startDt(startDate, QTime(0, 0, 0));
+    const QDateTime endDt(endDate, QTime(0, 0, 0));
+    const QString slot = sql::dateSlot(*db);
+    const char *tables[] = {"WFEXECUTETICKET", "WFHISTORYTICKET"};
+    for (int t = 0; t < 2; ++t) {
+        QList<DbRow> rows;
+        QList<DbParam> params;
+        params << sql::dateParam(startDt) << sql::dateParam(endDt);
+        if (!db->queryRows(
+                QStringLiteral("SELECT MAX(TICKETNO) FROM %1 "
+                               "WHERE STARTTIME >= %2 AND STARTTIME < %2")
+                    .arg(QLatin1String(tables[t]), slot),
+                params, &rows, error)) {
+            return false;
+        }
+        if (!rows.isEmpty() && !rows.first().isEmpty() && !rows.first().first().isNull()) {
+            const qint64 v = rows.first().first().toInteger();
+            if (v > *maxNo) {
+                *maxNo = v;
             }
         }
     }
@@ -414,6 +599,13 @@ QString expandTicketPrefix(QString prefix, const QDateTime &when) {
 
 bool allocateTicketNoImpl(db::Database *db, const QDateTime &when, qint64 *TICKETNO,
                           QString *display, QString *error) {
+    QMutexLocker locker(&ticketNoMutex());
+    const bool ownTx = db->supportsTransactions() && !db->inTransaction();
+    sql::Batch batch(ownTx ? db : nullptr);
+    if (ownTx && !batch.begin(error)) {
+        return false;
+    }
+
     const QDateTime now = when.isValid() ? when : sql::nowToSecond();
     QList<DbRow> rows;
     if (!db->queryRows(QStringLiteral("SELECT ID, TICKETNO, TICKETNOLENGTH, PREFIXOFTICKETNO, "
@@ -431,6 +623,9 @@ bool allocateTicketNoImpl(db::Database *db, const QDateTime &when, qint64 *TICKE
             return false;
         }
         *TICKETNO = qMax(executing, archived) + 1;
+        if (ownTx && !batch.commit(error)) {
+            return false;
+        }
         if (display != nullptr) {
             *display = QString::number(*TICKETNO);
         }
@@ -438,26 +633,44 @@ bool allocateTicketNoImpl(db::Database *db, const QDateTime &when, qint64 *TICKE
     }
     sql::Cells c(rows.first());
     const qint64 id = c.integer();
-    const qint64 prevNo = c.integer();
+    const qint64 prevNo = qMax<qint64>(0, c.integer());
     const qint64 length = c.integer();
     const QString rawPrefix = c.text();
     const qint64 growMode = c.integer();
 
+    const QString cacheKey = ticketPeriodCacheKey(*db, id);
     qint64 next = prevNo + 1;
+    QDate highWaterDate = now.date();
     if (growMode == kTicketNoGrowMonthly || growMode == kTicketNoGrowYearly) {
         QDateTime lastTime;
         if (!latestTicketStartTime(db, &lastTime, error)) {
             return false;
         }
-        if (lastTime.isValid()) {
-            const bool rolledOver =
-                (growMode == kTicketNoGrowMonthly)
-                    ? (lastTime.date().year() != now.date().year() ||
-                       lastTime.date().month() != now.date().month())
-                    : (lastTime.date().year() != now.date().year());
-            if (rolledOver) {
+        QDate anchorDate = lastTime.isValid() ? lastTime.date() : QDate();
+        const auto cacheIt = ticketPeriodAnchors().constFind(cacheKey);
+        if (cacheIt != ticketPeriodAnchors().constEnd() &&
+            cacheIt.value().lastWrittenNo == prevNo && cacheIt.value().lastDate.isValid()) {
+            if (!anchorDate.isValid() || cacheIt.value().lastDate > anchorDate) {
+                anchorDate = cacheIt.value().lastDate;
+            }
+        }
+        if (anchorDate.isValid()) {
+            if (!highWaterDate.isValid() || anchorDate > highWaterDate) {
+                highWaterDate = anchorDate;
+            }
+            const qint64 lastOrd = periodOrdinal(anchorDate, growMode);
+            const qint64 nowOrd = periodOrdinal(now.date(), growMode);
+            // 仅在期次严格单调前进（nowOrd > lastOrd）时重置为 1；时钟回拨绝不回退撞号。
+            if (nowOrd > lastOrd) {
                 next = 1;
             }
+        }
+        qint64 periodMax = 0;
+        if (!maxTicketNoInCurrentPeriod(db, growMode, now.date(), &periodMax, error)) {
+            return false;
+        }
+        if (periodMax >= next) {
+            next = periodMax + 1;
         }
     }
 
@@ -468,11 +681,20 @@ bool allocateTicketNoImpl(db::Database *db, const QDateTime &when, qint64 *TICKE
             error)) {
         return false;
     }
+    if (ownTx && !batch.commit(error)) {
+        return false;
+    }
+
+    TicketPeriodAnchor updatedAnchor;
+    updatedAnchor.lastWrittenNo = next;
+    updatedAnchor.lastDate = highWaterDate;
+    ticketPeriodAnchors().insert(cacheKey, updatedAnchor);
+
     *TICKETNO = next;
     if (display != nullptr) {
+        const int width = static_cast<int>(qBound<qint64>(0, length, 18));
         *display = expandTicketPrefix(rawPrefix, now) +
-                   QString::number(next).rightJustified(static_cast<int>(qMax<qint64>(length, 0)),
-                                                        QLatin1Char('0'));
+                   QString::number(next).rightJustified(width, QLatin1Char('0'));
     }
     return true;
 }
@@ -480,6 +702,25 @@ bool allocateTicketNoImpl(db::Database *db, const QDateTime &when, qint64 *TICKE
 bool writeBeginExecutionStatements(db::Database *db, const arp::WFEXECUTETICKET &row,
                                    QString *error) {
     const QString slot = sql::dateSlot(*db);
+    QList<DbParam> head;
+    head << sql::integerParam(kTicketResultExecuting) << sql::dateParam(row.STARTTIME)
+         << sql::integerParam(row.ID) << sql::integerParam(kTicketResultExecuting)
+         << sql::integerParam(kTicketResultCompleted) << sql::integerParam(kTicketResultAborted);
+    qint64 affected = -1;
+    if (!db->execParams(
+            QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ?, OPERTIME = %1 "
+                           "WHERE ID = ? AND OPERRESULT NOT IN (?, ?, ?)")
+                .arg(slot),
+            head, &affected, error)) {
+        return false;
+    }
+    if (affected == 0) {
+        if (error != nullptr) {
+            *error = QCoreApplication::translate("arp::wf::TicketStore",
+                                                 "该票已在执行或已结束，不能重复启动执行");
+        }
+        return false;
+    }
     const QString insert =
         QStringLiteral(
             "INSERT INTO WFEXECUTETICKET (ID, WFEXECUTETICKETNAME, SITEID, BAYID, "
@@ -499,14 +740,7 @@ bool writeBeginExecutionStatements(db::Database *db, const arp::WFEXECUTETICKET 
            << sql::integerParam(row.CLIENTNODEID) << sql::integerParam(row.TICKETNO)
            << sql::integerParam(row.CURRENTEXEITEMNO) << sql::integerParam(row.EXECUTEMODE)
            << sql::integerParam(row.EXECUTERESULT) << sql::textParam(row.GUID);
-    QList<DbParam> head;
-    head << sql::integerParam(kTicketResultExecuting) << sql::dateParam(row.STARTTIME)
-         << sql::integerParam(row.ID);
-    return db->execParams(insert, params, error) &&
-           db->execParams(
-               QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ?, OPERTIME = %1 WHERE ID = ?")
-                   .arg(slot),
-               head, error);
+    return db->execParams(insert, params, error);
 }
 
 bool writeFinishExecutionStatements(db::Database *db, const arp::WFEXECUTETICKET &execution,
@@ -518,7 +752,21 @@ bool writeFinishExecutionStatements(db::Database *db, const arp::WFEXECUTETICKET
     key << sql::integerParam(execution.ID);
     QList<DbParam> head;
     head << sql::integerParam(operResultOf(finalState)) << sql::dateParam(ENDTIME)
-         << sql::integerParam(execution.ID);
+         << sql::integerParam(execution.ID) << sql::integerParam(kTicketResultExecuting);
+    qint64 headAffected = -1;
+    if (!db->execParams(
+            QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ?, OPERTIME = %1 "
+                           "WHERE ID = ? AND OPERRESULT = ?")
+                .arg(slot),
+            head, &headAffected, error)) {
+        return false;
+    }
+    if (headAffected == 0) {
+        if (error != nullptr) {
+            *error = QCoreApplication::translate("arp::wf::TicketStore", "该票不在执行中");
+        }
+        return false;
+    }
     const QString insert =
         QStringLiteral(
             "INSERT INTO WFHISTORYTICKET (ID, WFHISTORYTICKETNAME, SITEID, BAYID, "
@@ -538,11 +786,7 @@ bool writeFinishExecutionStatements(db::Database *db, const arp::WFEXECUTETICKET
             << sql::integerParam(execution.CLIENTNODEID) << sql::integerParam(execution.TICKETNO)
             << sql::integerParam(execution.EXECUTEMODE)
             << sql::integerParam(completed ? kExecuteResultCompleted : kExecuteResultAborted);
-    return db->execParams(
-               QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ?, OPERTIME = %1 WHERE ID = ?")
-                   .arg(slot),
-               head, error) &&
-           db->execParams(QStringLiteral("DELETE FROM WFHISTORYTICKET WHERE ID = ?"), key, error) &&
+    return db->execParams(QStringLiteral("DELETE FROM WFHISTORYTICKET WHERE ID = ?"), key, error) &&
            db->execParams(insert, history, error) &&
            db->execParams(QStringLiteral("DELETE FROM WFEXECUTETICKET WHERE ID = ?"), key, error);
 }
@@ -780,6 +1024,14 @@ bool TicketStore::reconcileAndFinishExecution(qint64 ticketId,
                                               const QList<arp::WFTICKETITEM> &updatedItems,
                                               qint64 lastItemIndex, TicketState finalState,
                                               const QDateTime &ENDTIME, QString *error) {
+    return reconcileAndFinishExecution(ticketId, updatedItems, lastItemIndex, finalState, ENDTIME,
+                                       std::function<bool(QString *)>(), error);
+}
+
+bool TicketStore::reconcileAndFinishExecution(
+    qint64 ticketId, const QList<arp::WFTICKETITEM> &updatedItems, qint64 lastItemIndex,
+    TicketState finalState, const QDateTime &ENDTIME,
+    const std::function<bool(QString *)> &beforeCommit, QString *error) {
     arp::WFEXECUTETICKET execution;
     bool found = false;
     if (!loadExecution(ticketId, &execution, &found, error)) {
@@ -818,6 +1070,9 @@ bool TicketStore::reconcileAndFinishExecution(qint64 ticketId,
         }
     }
     if (!writeFinishExecutionStatements(m_db, execution, finalState, ENDTIME, error)) {
+        return false;
+    }
+    if (beforeCommit && !beforeCommit(error)) {
         return false;
     }
     return batch.commit(error);

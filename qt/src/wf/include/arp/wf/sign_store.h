@@ -10,6 +10,8 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <functional>
+
 namespace arp {
 namespace db {
 class Database;
@@ -61,10 +63,17 @@ public:
     SignStore(const SignStore &) = delete;
     SignStore &operator=(const SignStore &) = delete;
 
+    db::Database *database() const { return m_db; }
+
+    // 可选挂牌变更即时门铃回调（除已附着 RtdbMng::bumpSignGeneration 外额外通知宿主）。
+    typedef std::function<void()> SignDoorbell;
+    void setSignDoorbell(const SignDoorbell &doorbell);
+
     // 读取全部标志牌模板（CFGSIGNMODEL，按 SIGNID 升序）。
     bool listModels(QList<arp::CFGSIGNMODEL> *out, QString *error) const;
-    // 保存标志牌模板：SIGNID 已存在时更新，否则插入。
+    // 保存标志牌模板：SIGNID 已存在时更新，否则插入；同事务登记 OnlineModifyLog 并触发挂牌门铃。
     bool saveModel(const arp::CFGSIGNMODEL &model, QString *error);
+    bool saveModel(const arp::CFGSIGNMODEL &model, const QString &operatorName, QString *error);
 
     // 读取全部在线未摘牌记录（HISSIGNDATA 中 SIGNONLINE <> 0 且 OVERTIME IS NULL，按 ID 升序）。
     bool listActiveSigns(QList<arp::HISSIGNDATA> *out, QString *error) const;
@@ -91,8 +100,12 @@ public:
     static bool loadModels(db::Database &db, QList<arp::CFGSIGNMODEL> *out, QString *error);
     static bool loadActiveSigns(db::Database &db, QList<arp::HISSIGNDATA> *out, QString *error);
 
+    // 外层事务统一提交后发布配置版本并递增挂牌门铃（供电脑钥匙回传归档等组合事务调用）。
+    void notifySignsCommitted(qint64 version) const;
+
 private:
     db::Database *m_db;
+    SignDoorbell m_signDoorbell;
 };
 
 }  // namespace wf

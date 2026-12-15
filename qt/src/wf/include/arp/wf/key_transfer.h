@@ -134,6 +134,7 @@ private:
     QTimer m_timer;
     int m_timeoutMs;
     PendingOp m_pending;
+    qint64 m_expectedTicketId;
 };
 
 }  // namespace wf

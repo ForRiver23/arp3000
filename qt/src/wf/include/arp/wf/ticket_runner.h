@@ -147,7 +147,7 @@ private:
     TicketState m_rehearsalInitialState;
     arp::WFEXECUTETICKET m_execution;
     int m_index;                                 // 当前项在 m_ticket.items 里的下标
-    std::unique_ptr<SimulatedStateView> m_view;  // 预演的模拟断面或执行断面
+    std::shared_ptr<SimulatedStateView> m_view;  // 预演的模拟断面或执行断面（异步校验引用计数保活）
     QList<arp::HISSIGNDATA> m_simSigns;          // 预演中随挂/摘牌项推演的虚拟在挂牌集合
     qint64 m_nextSimSignId;
     QTimer m_controlTimer;

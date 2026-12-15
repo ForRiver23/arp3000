@@ -73,6 +73,8 @@ public:
     void close() override;
     bool isOpen() const override;
     qint64 write(const QByteArray &data) override;
+    // 主动断开当前通道并立即切换到另一侧网口重连（供心跳失联超时等半开检测调用）。
+    void failover();
 
 signals:
     void channelSwitched(int channel);
@@ -85,9 +87,11 @@ private:
     int m_ports[2];
     int m_activeChannel;
     bool m_wantOpen;
+    bool m_channelOpened;
     int m_connectTimeoutMs;
     front::ByteTransport *m_current;
     QTimer m_connectTimer;
+    QTimer m_retryTimer;
 };
 
 }  // namespace wf

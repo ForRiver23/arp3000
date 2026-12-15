@@ -1,12 +1,15 @@
 #include "arp/wf/wf_host_protocol.h"
 
+#include "arp/wf/device_link.h"
 #include "arp/wf/state_view.h"
 #include "arp/wf/wf_config.h"
 
 #include "arp/front/byte_transport.h"
 
 #include <QDataStream>
+#include <QHash>
 #include <QIODevice>
+#include <QPair>
 
 namespace arp {
 namespace wf {
@@ -18,7 +21,6 @@ const quint8 kSync1 = 0x90u;
 const quint8 kProtoVersion = 0x01u;
 const int kHeaderBytes = 6;  // 2 sync + 1 ver + 1 type + 2 len
 const int kCrcBytes = 2;
-const int kMaxPayloadBytes = 60000;
 const int kDefaultHeartbeatMs = 5000;
 
 void putU16Be(QByteArray *out, quint16 v) {
@@ -29,6 +31,20 @@ void putU16Be(QByteArray *out, quint16 v) {
 quint16 getU16Be(const QByteArray &buf, int pos) {
     return static_cast<quint16>((static_cast<quint8>(buf.at(pos)) << 8) |
                                 static_cast<quint8>(buf.at(pos + 1)));
+}
+
+QByteArray encodeSingleAllDigitalChunk(const QList<WfMappedDigital> &chunk) {
+    QByteArray payload;
+    QDataStream out(&payload, QIODevice::WriteOnly);
+    out.setVersion(QDataStream::Qt_5_6);
+    out << static_cast<quint32>(chunk.size());
+    for (int i = 0; i < chunk.size(); ++i) {
+        const WfMappedDigital &p = chunk.at(i);
+        const quint8 flags = static_cast<quint8>((p.closed ? 0x01u : 0x00u) |
+                                                 (p.usable ? 0x02u : 0x00u));
+        out << p.WFKEY << p.SEQNUM << flags;
+    }
+    return StandardWfCodec::wrapFrame(WfFrameType::AllDigitalSync, payload);
 }
 
 }  // namespace
@@ -49,6 +65,9 @@ quint16 wfCrc16Modbus(const char *data, int length) {
 }
 
 QByteArray StandardWfCodec::wrapFrame(WfFrameType type, const QByteArray &payload) {
+    if (payload.size() < 0 || payload.size() > kMaxPayloadBytes) {
+        return QByteArray();
+    }
     QByteArray frame;
     frame.reserve(kHeaderBytes + payload.size() + kCrcBytes);
     frame.append(static_cast<char>(kSync0));
@@ -63,18 +82,45 @@ QByteArray StandardWfCodec::wrapFrame(WfFrameType type, const QByteArray &payloa
     return frame;
 }
 
-QByteArray StandardWfCodec::encodeAllDigitalSync(const QList<WfMappedDigital> &points) {
-    QByteArray payload;
-    QDataStream out(&payload, QIODevice::WriteOnly);
-    out.setVersion(QDataStream::Qt_5_6);
-    out << static_cast<quint32>(points.size());
-    for (int i = 0; i < points.size(); ++i) {
-        const WfMappedDigital &p = points.at(i);
-        const quint8 flags = static_cast<quint8>((p.closed ? 0x01u : 0x00u) |
-                                                 (p.usable ? 0x02u : 0x00u));
-        out << p.WFKEY << p.SEQNUM << flags;
+QList<QByteArray> StandardWfCodec::encodeAllDigitalSyncFrames(
+    const QList<WfMappedDigital> &points) {
+    QList<QByteArray> frames;
+    if (points.isEmpty()) {
+        const QByteArray emptyFrame = encodeSingleAllDigitalChunk(points);
+        if (!emptyFrame.isEmpty()) {
+            frames.append(emptyFrame);
+        }
+        return frames;
     }
-    return wrapFrame(WfFrameType::AllDigitalSync, payload);
+    for (int offset = 0; offset < points.size(); offset += kMaxDigitalsPerSyncFrame) {
+        const QList<WfMappedDigital> chunk = points.mid(offset, kMaxDigitalsPerSyncFrame);
+        const QByteArray frame = encodeSingleAllDigitalChunk(chunk);
+        if (frame.isEmpty()) {
+            return QList<QByteArray>();
+        }
+        frames.append(frame);
+    }
+    return frames;
+}
+
+QByteArray StandardWfCodec::encodeAllDigitalSync(const QList<WfMappedDigital> &points) {
+    const QList<QByteArray> frames = encodeAllDigitalSyncFrames(points);
+    if (frames.isEmpty()) {
+        return QByteArray();
+    }
+    if (frames.size() == 1) {
+        return frames.first();
+    }
+    QByteArray combined;
+    int totalBytes = 0;
+    for (int i = 0; i < frames.size(); ++i) {
+        totalBytes += frames.at(i).size();
+    }
+    combined.reserve(totalBytes);
+    for (int i = 0; i < frames.size(); ++i) {
+        combined.append(frames.at(i));
+    }
+    return combined;
 }
 
 bool StandardWfCodec::decodeAllDigitalSync(const QByteArray &payload,
@@ -236,7 +282,7 @@ QList<WfRawFrame> WfFrameStream::feed(const QByteArray &bytes) {
         const quint8 ver = static_cast<quint8>(m_buffer.at(2));
         const quint8 rawType = static_cast<quint8>(m_buffer.at(3));
         const int len = static_cast<int>(getU16Be(m_buffer, 4));
-        if (ver != kProtoVersion || len > kMaxPayloadBytes) {
+        if (ver != kProtoVersion || len > StandardWfCodec::kMaxPayloadBytes) {
             m_buffer.remove(0, 2);
             continue;
         }
@@ -265,17 +311,24 @@ StandardWfDeviceDriver::StandardWfDeviceDriver(front::ByteTransport *transport, 
     : DeviceDriver(parent),
       m_transport(transport),
       m_heartbeatIntervalMs(kDefaultHeartbeatMs),
-      m_heartbeatSeq(0) {
+      m_heartbeatTimeoutMs(0),
+      m_heartbeatSeq(0),
+      m_started(false) {
     m_transport->setParent(this);
+    m_heartbeatTimeoutTimer.setSingleShot(true);
     connect(&m_heartbeatTimer, &QTimer::timeout, this, &StandardWfDeviceDriver::sendHeartbeat);
+    connect(&m_heartbeatTimeoutTimer, &QTimer::timeout, this,
+            &StandardWfDeviceDriver::onHeartbeatTimeout);
     connect(m_transport, &front::ByteTransport::opened, this, [this]() {
         if (m_heartbeatIntervalMs > 0) {
             m_heartbeatTimer.start(m_heartbeatIntervalMs);
         }
+        restartHeartbeatTimeout();
         emit connected();
     });
     connect(m_transport, &front::ByteTransport::disconnected, this, [this]() {
         m_heartbeatTimer.stop();
+        m_heartbeatTimeoutTimer.stop();
         m_stream.clear();
         emit disconnected();
     });
@@ -287,19 +340,66 @@ StandardWfDeviceDriver::~StandardWfDeviceDriver() { stop(); }
 
 void StandardWfDeviceDriver::setHeartbeatIntervalMs(int ms) {
     m_heartbeatIntervalMs = ms;
-    if (m_heartbeatTimer.isActive()) {
+    if (m_transport != nullptr && m_transport->isOpen()) {
         if (ms > 0) {
             m_heartbeatTimer.start(ms);
         } else {
             m_heartbeatTimer.stop();
         }
+        restartHeartbeatTimeout();
     }
 }
 
-void StandardWfDeviceDriver::start() { m_transport->open(); }
+void StandardWfDeviceDriver::setHeartbeatTimeoutMs(int ms) {
+    m_heartbeatTimeoutMs = ms > 0 ? ms : 0;
+    if (m_transport != nullptr && m_transport->isOpen()) {
+        restartHeartbeatTimeout();
+    }
+}
+
+int StandardWfDeviceDriver::effectiveHeartbeatTimeoutMs() const {
+    if (m_heartbeatTimeoutMs > 0) {
+        return m_heartbeatTimeoutMs;
+    }
+    if (m_heartbeatIntervalMs > 0) {
+        return m_heartbeatIntervalMs * 3;
+    }
+    return 0;
+}
+
+void StandardWfDeviceDriver::restartHeartbeatTimeout() {
+    const int timeoutMs = effectiveHeartbeatTimeoutMs();
+    if (timeoutMs > 0 && m_transport != nullptr && m_transport->isOpen()) {
+        m_heartbeatTimeoutTimer.start(timeoutMs);
+    } else {
+        m_heartbeatTimeoutTimer.stop();
+    }
+}
+
+void StandardWfDeviceDriver::onHeartbeatTimeout() {
+    if (!m_started || m_transport == nullptr || !m_transport->isOpen()) {
+        return;
+    }
+    // 心跳接收静默超时：双网传输直接切至对侧网口，单网/串口先断链清状态再主动重连。
+    if (DualDeviceTransport *dual = qobject_cast<DualDeviceTransport *>(m_transport)) {
+        dual->failover();
+        return;
+    }
+    m_transport->close();
+    if (m_started) {
+        m_transport->open();
+    }
+}
+
+void StandardWfDeviceDriver::start() {
+    m_started = true;
+    m_transport->open();
+}
 
 void StandardWfDeviceDriver::stop() {
+    m_started = false;
     m_heartbeatTimer.stop();
+    m_heartbeatTimeoutTimer.stop();
     m_stream.clear();
     m_transport->close();
 }
@@ -311,13 +411,26 @@ bool StandardWfDeviceDriver::send(const DeviceRequest &request) {
         return false;
     }
     const QByteArray frame = StandardWfCodec::encodeInterlockQuery(request);
-    return m_transport->write(frame) == frame.size();
+    return !frame.isEmpty() && m_transport->write(frame) == frame.size();
 }
 
 bool StandardWfDeviceDriver::sendAllDigitals(const WfConfig &config, const StateView &view) {
     if (!m_transport->isOpen()) {
         return false;
     }
+    QHash<QPair<qint64, qint64>, qint64> byUnitChannel;
+    const QList<arp::RTDIGITAL> &digitals = config.tables().digitals;
+    byUnitChannel.reserve(digitals.size());
+    for (int i = 0; i < digitals.size(); ++i) {
+        const arp::RTDIGITAL &d = digitals.at(i);
+        if (d.UNITID > 0 && d.POINTID >= 0) {
+            const QPair<qint64, qint64> key(d.UNITID, d.POINTID);
+            if (!byUnitChannel.contains(key)) {
+                byUnitChannel.insert(key, d.YXSIGNALID);
+            }
+        }
+    }
+
     const QList<arp::WFSIGMAP> maps = config.signalMaps();
     QList<WfMappedDigital> points;
     points.reserve(maps.size());
@@ -326,15 +439,17 @@ bool StandardWfDeviceDriver::sendAllDigitals(const WfConfig &config, const State
         WfMappedDigital item;
         item.WFKEY = m.WFKEY;
         item.SEQNUM = m.SEQNUM;
-        // 优先直接按 WFKEY 查遥信；找不到时按 (UNITID, CHANNELID) 在 RTDIGITAL 中反查。
-        qint64 yxId = m.WFKEY;
-        if (config.findDigital(yxId) == nullptr && m.UNITID > 0 && m.CHANNELID > 0) {
-            for (const arp::RTDIGITAL &d : config.tables().digitals) {
-                if (d.UNITID == m.UNITID && d.POINTID == m.CHANNELID) {
-                    yxId = d.YXSIGNALID;
-                    break;
-                }
+        // 优先按 (UNITID, CHANNELID) 在 RTDIGITAL 中精确匹配，避免 WFKEY 与 YXSIGNALID 撞号错点；
+        // 未配置或未命中 (UNITID, CHANNELID) 时再回退按 WFKEY 查 RTDIGITAL.YXSIGNALID。
+        qint64 yxId = 0;
+        if (m.UNITID > 0 && m.CHANNELID >= 0) {
+            const auto it = byUnitChannel.constFind(QPair<qint64, qint64>(m.UNITID, m.CHANNELID));
+            if (it != byUnitChannel.constEnd()) {
+                yxId = it.value();
             }
+        }
+        if (yxId <= 0 && config.findDigital(m.WFKEY) != nullptr) {
+            yxId = m.WFKEY;
         }
         PointState st;
         if (yxId > 0 && view.readDigital(yxId, &st) && st.usable) {
@@ -343,8 +458,18 @@ bool StandardWfDeviceDriver::sendAllDigitals(const WfConfig &config, const State
         }
         points.append(item);
     }
-    const QByteArray frame = StandardWfCodec::encodeAllDigitalSync(points);
-    return m_transport->write(frame) == frame.size();
+
+    const QList<QByteArray> frames = StandardWfCodec::encodeAllDigitalSyncFrames(points);
+    if (frames.isEmpty()) {
+        return false;
+    }
+    for (int i = 0; i < frames.size(); ++i) {
+        const QByteArray &frame = frames.at(i);
+        if (frame.isEmpty() || m_transport->write(frame) != frame.size()) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool StandardWfDeviceDriver::sendCosChange(const WfMappedDigital &point) {
@@ -352,7 +477,7 @@ bool StandardWfDeviceDriver::sendCosChange(const WfMappedDigital &point) {
         return false;
     }
     const QByteArray frame = StandardWfCodec::encodeCosSync(point);
-    return m_transport->write(frame) == frame.size();
+    return !frame.isEmpty() && m_transport->write(frame) == frame.size();
 }
 
 void StandardWfDeviceDriver::sendHeartbeat() {
@@ -361,11 +486,16 @@ void StandardWfDeviceDriver::sendHeartbeat() {
     }
     ++m_heartbeatSeq;
     const QByteArray frame = StandardWfCodec::encodeHeartbeat(m_heartbeatSeq);
-    m_transport->write(frame);
+    if (!frame.isEmpty()) {
+        m_transport->write(frame);
+    }
 }
 
 void StandardWfDeviceDriver::onBytes(const QByteArray &bytes) {
     const QList<WfRawFrame> frames = m_stream.feed(bytes);
+    if (!frames.isEmpty()) {
+        restartHeartbeatTimeout();
+    }
     for (int i = 0; i < frames.size(); ++i) {
         const WfRawFrame &f = frames.at(i);
         if (f.type == WfFrameType::InterlockReply) {

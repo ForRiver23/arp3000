@@ -29,6 +29,28 @@ const int kMaxPendingAuditLogs = 2048;
 const int kMaxPendingSgLogs = 512;
 const int kMaxRpcLineBytes = 65536;
 
+QStringList watchedConfigTables() {
+    return QStringList() << QStringLiteral("SYSINFOTABLE") << QStringLiteral("CFGSITE")
+                         << QStringLiteral("CFGBAY") << QStringLiteral("CFGEQUIP")
+                         << QStringLiteral("CFGUNITMODEL") << QStringLiteral("RTUNITINFO")
+                         << QStringLiteral("RTDIGITAL") << QStringLiteral("RTCONTROL")
+                         << QStringLiteral("ARPSET") << QStringLiteral("SGCBTABLE61850")
+                         << QStringLiteral("RTSCRIPTEXPRESSINFO")
+                         << QStringLiteral("SEQDEVSTATUSGROUP") << QStringLiteral("SEQDEVSTATUS")
+                         << QStringLiteral("SEQCTRLTICKET") << QStringLiteral("SEQCTRLTICKETITEM")
+                         << QStringLiteral("CFGWFSYSPARAM") << QStringLiteral("CFGWFRULE")
+                         << QStringLiteral("CFGWFRULEWARNINGTYPE")
+                         << QStringLiteral("CFGWFDEFAULTOPERTERM")
+                         << QStringLiteral("CFGWFEQUIPOPERTERM")
+                         << QStringLiteral("CFGWFLINKDEFINE")
+                         << QStringLiteral("CFGWFTICKETTEMPLATEPARA") << QStringLiteral("WFHOSTCFG")
+                         << QStringLiteral("WFSIGMAP") << QStringLiteral("CFGWFEQUIPLOCK")
+                         << QStringLiteral("STDWFLOCKTYPE") << QStringLiteral("CFGWFKEYCOMMPARAM")
+                         << QStringLiteral("WFDEFAULTOPERTERM") << QStringLiteral("WFEQUIPOPERTERM")
+                         << QStringLiteral("WFEQUIPLOCK") << QStringLiteral("CFGSIGNMODEL")
+                         << QStringLiteral("HISSIGNDATA");
+}
+
 bool isMasterRole(int role) {
     return role == rtdb::NodeRoleMaster || role == rtdb::NodeRoleUnknown;
 }
@@ -164,9 +186,8 @@ SeqRuntime::SeqRuntime(QObject *parent)
       m_liveView(),
       m_engine(),
       m_resultCursor(),
-      m_lastConfigGen(0u),
+      m_configWatch(watchedConfigTables()),
       m_lastSignGen(0u),
-      m_configReloadDeferred(false),
       m_dbRetryAfterMonoMs(0),
       m_pendingAuditLogs(),
       m_pendingSgLogs(),
@@ -312,7 +333,6 @@ bool SeqRuntime::start(const SeqRuntimeConfig &config, QString *error) {
     m_stats = SeqRuntimeStats();
     m_pendingAuditLogs.clear();
     m_pendingSgLogs.clear();
-    m_configReloadDeferred = false;
     m_dbRetryAfterMonoMs = 0;
 
     if (m_config.externalRtdb != nullptr) {
@@ -368,6 +388,14 @@ bool SeqRuntime::start(const SeqRuntimeConfig &config, QString *error) {
     m_liveView.reset(new wf::RtdbStateView(m_rtdb));
     m_engine.setControlTimeoutMs(m_config.controlTimeoutMs);
 
+    const rtdb::ConfigStamp initStamp = m_rtdb->configStamp();
+    qint64 initVer = 0;
+    QString verErr;
+    if (!operate::readConfigVersion(activeDb(), &initVer, &verErr)) {
+        initVer = initStamp.generation != 0u ? initStamp.version : -1;
+    }
+    m_configWatch.markLoaded(initStamp.generation, initVer);
+
     if (!reloadFromDatabase(true, &dbErr)) {
         if (error != nullptr) {
             *error = dbErr;
@@ -377,7 +405,6 @@ bool SeqRuntime::start(const SeqRuntimeConfig &config, QString *error) {
     }
 
     m_resultCursor = m_rtdb->cursorAtEnd(rtdb::kQueueControlResult);
-    m_lastConfigGen = m_rtdb->configStamp().generation;
     m_lastSignGen = m_rtdb->signGeneration();
 
     const QString sockName = !m_config.controlSocketName.trimmed().isEmpty()
@@ -436,7 +463,6 @@ void SeqRuntime::stop() {
     m_liveView.reset();
     m_pendingAuditLogs.clear();
     m_pendingSgLogs.clear();
-    m_configReloadDeferred = false;
 
     if (m_ownsRtdb && m_rtdb != nullptr) {
         m_rtdb->close();
@@ -559,9 +585,11 @@ void SeqRuntime::drainControlResults(qint64 nowUtcMs, qint64 nowMonoMs) {
     RtdbPointSource livePoints(m_rtdb);
     const SeqCallbacks cb = makeCallbacks();
     std::vector<rtdb::ControlResult> batch;
-    std::uint64_t lost = 0;
+    std::uint64_t totalLost = 0;
     for (int round = 0; round < 8; ++round) {
-        const int n = m_rtdb->readControlResultSince(&m_resultCursor, &batch, 64, &lost);
+        std::uint64_t roundLost = 0;
+        const int n = m_rtdb->readControlResultSince(&m_resultCursor, &batch, 64, &roundLost);
+        totalLost += roundLost;
         if (n <= 0) {
             break;
         }
@@ -578,6 +606,33 @@ void SeqRuntime::drainControlResults(qint64 nowUtcMs, qint64 nowMonoMs) {
         }
         if (n < 64) {
             break;
+        }
+    }
+
+    if (totalLost > 0) {
+        m_stats.controlResultsLost += static_cast<quint64>(totalLost);
+        const QString warnMsg =
+            QStringLiteral("控制结果队列溢出丢失 %1 条回执").arg(static_cast<qulonglong>(totalLost));
+        m_stats.lastError = warnMsg;
+        if (m_engine.hasPendingControl()) {
+            m_engine.abort(warnMsg + QStringLiteral("，故障安全中止在途控制"), nowUtcMs, cb);
+        } else {
+            SeqAuditLogEntry warn;
+            warn.siteId = m_engine.snapshot().ticketId > 0
+                              ? m_engine.catalog().tickets.value(m_engine.snapshot().ticketId).SITEID
+                              : 0;
+            warn.siteName = m_engine.catalog().siteNames.value(warn.siteId);
+            warn.deviceId = m_engine.snapshot().ticketId;
+            warn.deviceName = m_engine.snapshot().ticketName;
+            warn.recType = 7;
+            warn.actTactic = 8;
+            warn.actResult = QStringLiteral("控制结果队列溢出告警");
+            warn.actInfoAfter = warnMsg;
+            warn.origStation = QStringLiteral("顺控服务");
+            warn.operatorName = m_engine.snapshot().operatorName;
+            warn.supervisorName = m_engine.snapshot().supervisorName;
+            warn.utcMs = nowUtcMs;
+            cb.emitAuditLog(warn);
         }
     }
 }
@@ -746,6 +801,7 @@ void SeqRuntime::drainVirtualCommands(int effectiveRole, qint64 nowUtcMs, qint64
             accepted ? scada::control_result::Success : scada::control_result::Rejected;
         res.CURRENTTIMETAG = nowUtcMs;
         res.source = rtdb::ControlResultSourceFront;
+        res.requestId = cmd.requestId;
         rtdb::copyUtf8Field(reason.toUtf8().constData(), res.reason, sizeof(res.reason));
         m_rtdb->writeControlResult(res);
     }
@@ -799,18 +855,26 @@ bool SeqRuntime::tick(qint64 nowUtcMs, qint64 nowMonoMs) {
         m_lastSignGen = signGen;
     }
 
-    // 2. 配置改库版本热重载：执行中延迟到本票结束，不扰动在途步骤。
-    const quint32 cfgGen = m_rtdb->configStamp().generation;
-    if (cfgGen != m_lastConfigGen) {
-        m_configReloadDeferred = true;
-    }
-    if (m_configReloadDeferred && !m_engine.busy()) {
+    // 2. 配置改库按表过滤热重载：执行中延迟到本票结束，且无关表改动不触发全量查库重装。
+    const rtdb::ConfigStamp cfgStamp = m_rtdb->configStamp();
+    if (!m_engine.busy() && m_configWatch.changed(cfgStamp.generation)) {
         QString err;
         if (ensureDbOpen(nowMonoMs, &err)) {
-            if (reloadFromDatabase(false, &err)) {
-                m_lastConfigGen = m_rtdb->configStamp().generation;
-                m_configReloadDeferred = false;
-            } else {
+            QString why;
+            if (m_configWatch.needsReload(cfgStamp.generation, cfgStamp.version, activeDb(), &why,
+                                          &err)) {
+                qint64 preVer = cfgStamp.version;
+                QString verErr;
+                if (!operate::readConfigVersion(activeDb(), &preVer, &verErr)) {
+                    preVer = cfgStamp.generation != 0u ? cfgStamp.version : -1;
+                }
+                if (reloadFromDatabase(false, &err)) {
+                    m_configWatch.reloaded(cfgStamp.generation, preVer);
+                    m_lastSignGen = m_rtdb->signGeneration();
+                } else {
+                    recordDbError(err, nowMonoMs);
+                }
+            } else if (!err.isEmpty()) {
                 recordDbError(err, nowMonoMs);
             }
         }
@@ -882,8 +946,12 @@ QJsonObject SeqRuntime::handleStatusCommand(int effectiveRole) const {
               static_cast<double>(m_stats.commandsDispatched));
     st.insert(QStringLiteral("controlResultsHandled"),
               static_cast<double>(m_stats.controlResultsHandled));
+    st.insert(QStringLiteral("controlResultsLost"),
+              static_cast<double>(m_stats.controlResultsLost));
     st.insert(QStringLiteral("virtualCommandsHandled"),
               static_cast<double>(m_stats.virtualCommandsHandled));
+    st.insert(QStringLiteral("configReloads"), static_cast<double>(m_stats.configReloads));
+    st.insert(QStringLiteral("signReloads"), static_cast<double>(m_stats.signReloads));
     st.insert(QStringLiteral("auditLogsWritten"), static_cast<double>(m_stats.auditLogsWritten));
     st.insert(QStringLiteral("sgLogsWritten"), static_cast<double>(m_stats.sgLogsWritten));
     st.insert(QStringLiteral("dbErrors"), static_cast<double>(m_stats.dbErrors));
@@ -958,6 +1026,9 @@ QJsonObject SeqRuntime::handleListCommand(calc::PointSource *livePoints) const {
 QJsonObject SeqRuntime::handleRehearseCommand(const QJsonObject &request,
                                               calc::PointSource *livePoints) const {
     const qint64 ticketId = jsonInt64(request, QStringLiteral("ticketId"), 0);
+    if (ticketId <= 0) {
+        return makeErrorResponse(QStringLiteral("ticketId 必须为正整数"));
+    }
     const QString op = jsonString(request, QStringLiteral("operator"), QStringLiteral("值班员"));
     const QString sup = jsonString(request, QStringLiteral("supervisor"));
     const RehearsalReport rep =
@@ -989,11 +1060,26 @@ QJsonObject SeqRuntime::handleStartCommand(const QJsonObject &request, bool bySt
     if (!isMasterRole(effectiveRole)) {
         return makeErrorResponse(QStringLiteral("当前节点为备机，禁止启动顺控"));
     }
+    if (request.contains(QStringLiteral("skipSourceCheck")) &&
+        jsonBool(request, QStringLiteral("skipSourceCheck"), false)) {
+        return makeErrorResponse(
+            QStringLiteral("本机 RPC 禁止跳过起始设备态校验（skipSourceCheck）"));
+    }
+    if (request.contains(QStringLiteral("useSbo")) &&
+        !jsonBool(request, QStringLiteral("useSbo"), true)) {
+        return makeErrorResponse(QStringLiteral("本机 RPC 禁止关闭选择返校直控（useSbo=false）"));
+    }
     StartTicketRequest req;
     QString err;
     if (byState) {
         const qint64 groupId = jsonInt64(request, QStringLiteral("groupId"), 0);
         const qint64 targetStateNo = jsonInt64(request, QStringLiteral("targetStateNo"), -1);
+        if (groupId <= 0) {
+            return makeErrorResponse(QStringLiteral("groupId 必须为正整数"));
+        }
+        if (targetStateNo < 0) {
+            return makeErrorResponse(QStringLiteral("targetStateNo 非法"));
+        }
         DevStatus curState;
         if (!m_engine.evaluateGroupState(groupId, livePoints, &curState)) {
             return makeErrorResponse(QStringLiteral("设备态组 %1 当前设备态不可识别").arg(groupId));
@@ -1005,11 +1091,14 @@ QJsonObject SeqRuntime::handleStartCommand(const QJsonObject &request, bool bySt
         req.origin = jsonString(request, QStringLiteral("origin"), QStringLiteral("一键顺控"));
     } else {
         req.ticketId = jsonInt64(request, QStringLiteral("ticketId"), 0);
-        req.skipSourceCheck = jsonBool(request, QStringLiteral("skipSourceCheck"), false);
+        if (req.ticketId <= 0) {
+            return makeErrorResponse(QStringLiteral("ticketId 必须为正整数"));
+        }
+        req.skipSourceCheck = false;
         req.origin = jsonString(request, QStringLiteral("origin"), QStringLiteral("顺控服务"));
     }
     req.stepByStep = jsonBool(request, QStringLiteral("stepByStep"), false);
-    req.useSbo = jsonBool(request, QStringLiteral("useSbo"), true);
+    req.useSbo = true;
     req.operatorName =
         jsonString(request, QStringLiteral("operator"), QStringLiteral("值班员")).trimmed();
     req.supervisorName = jsonString(request, QStringLiteral("supervisor")).trimmed();
@@ -1045,22 +1134,46 @@ QJsonObject SeqRuntime::handleSwitchSgCommand(const QJsonObject &request, int ef
     if (!isMasterRole(effectiveRole)) {
         return makeErrorResponse(QStringLiteral("当前节点为备机，禁止切换保护定值区"));
     }
+    if (request.contains(QStringLiteral("useSbo")) &&
+        !jsonBool(request, QStringLiteral("useSbo"), true)) {
+        return makeErrorResponse(
+            QStringLiteral("本机 RPC 禁止关闭定值区选择返校（useSbo=false）"));
+    }
     SettingGroupRequest req;
     const QJsonValue tkVal = request.value(QStringLiteral("targetKind"));
     if (tkVal.isString()) {
-        req.targetKind = (tkVal.toString().trimmed().toLower() == QStringLiteral("control"))
-                             ? rtdb::SetpointTargetControl
-                             : rtdb::SetpointTargetArpSet;
+        const QString tkStr = tkVal.toString().trimmed().toLower();
+        if (tkStr == QStringLiteral("control")) {
+            req.targetKind = rtdb::SetpointTargetControl;
+        } else if (tkStr == QStringLiteral("arpset") || tkStr == QStringLiteral("setpoint") ||
+                   tkStr.isEmpty()) {
+            req.targetKind = rtdb::SetpointTargetArpSet;
+        } else {
+            return makeErrorResponse(QStringLiteral("非法 targetKind：%1").arg(tkStr));
+        }
     } else {
         req.targetKind =
             jsonInt64(request, QStringLiteral("targetKind"), rtdb::SetpointTargetArpSet);
+        if (req.targetKind != rtdb::SetpointTargetControl &&
+            req.targetKind != rtdb::SetpointTargetArpSet) {
+            return makeErrorResponse(QStringLiteral("非法 targetKind：%1").arg(req.targetKind));
+        }
     }
     req.targetSignalId = jsonInt64(request, QStringLiteral("signalId"), 0);
+    if (req.targetSignalId <= 0) {
+        return makeErrorResponse(QStringLiteral("signalId 必须为正整数"));
+    }
     const qint64 tg = jsonInt64(request, QStringLiteral("targetGroup"), 0);
     const qint64 og = jsonInt64(request, QStringLiteral("oldGroup"), 0);
-    req.targetGroup = (tg > 0 && tg <= 255) ? static_cast<quint32>(tg) : 0u;
-    req.oldGroup = (og > 0 && og <= 255) ? static_cast<quint32>(og) : 0u;
-    req.useSbo = jsonBool(request, QStringLiteral("useSbo"), true);
+    if (tg < 1 || tg > 255) {
+        return makeErrorResponse(QStringLiteral("targetGroup 超出合法范围（1~255）"));
+    }
+    if (og < 0 || og > 255) {
+        return makeErrorResponse(QStringLiteral("oldGroup 超出合法范围（0~255）"));
+    }
+    req.targetGroup = static_cast<quint32>(tg);
+    req.oldGroup = static_cast<quint32>(og);
+    req.useSbo = true;
     req.operatorName =
         jsonString(request, QStringLiteral("operator"), QStringLiteral("值班员")).trimmed();
     req.supervisorName = jsonString(request, QStringLiteral("supervisor")).trimmed();
@@ -1117,6 +1230,15 @@ QJsonObject SeqRuntime::handleLocalJson(const QJsonObject &request, qint64 nowUt
         return handleSwitchSgCommand(request, effectiveRole, nowUtcMs, nowMonoMs, cb);
     }
 
+    if (cmd == QStringLiteral("proceed") || cmd == QStringLiteral("confirm") ||
+        cmd == QStringLiteral("pause") || cmd == QStringLiteral("resume") ||
+        cmd == QStringLiteral("abort")) {
+        if (!isMasterRole(effectiveRole)) {
+            return makeErrorResponse(
+                QStringLiteral("当前节点为备机，禁止执行顺控运行控制命令：%1").arg(cmd));
+        }
+    }
+
     QString err;
     if (cmd == QStringLiteral("proceed")) {
         return m_engine.proceed(nowMonoMs, &err) ? makeOkSnapshot(buildSnapshotJson())
@@ -1137,8 +1259,14 @@ QJsonObject SeqRuntime::handleLocalJson(const QJsonObject &request, qint64 nowUt
                                                 : makeErrorResponse(err);
     }
     if (cmd == QStringLiteral("abort")) {
-        const QString reason =
-            jsonString(request, QStringLiteral("reason"), QStringLiteral("运行人员中止顺控"));
+        QString reason =
+            jsonString(request, QStringLiteral("reason"), QStringLiteral("运行人员中止顺控"))
+                .trimmed();
+        if (reason.isEmpty()) {
+            reason = QStringLiteral("运行人员中止顺控");
+        } else if (reason.size() > 256) {
+            reason = reason.left(256);
+        }
         m_engine.abort(reason, nowUtcMs, cb);
         flushPendingLogs(effectiveRole, nowMonoMs);
         return makeOkSnapshot(buildSnapshotJson());

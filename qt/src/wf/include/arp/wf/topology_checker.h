@@ -10,6 +10,8 @@
 #include <QSet>
 #include <QtGlobal>
 
+#include <memory>
+
 namespace arp {
 namespace wf {
 
@@ -35,6 +37,8 @@ public:
 
     void check(const OperationRequest &request, const StateView &view, Callback done) override;
     CheckResult checkNow(const OperationRequest &request, const StateView &view) const;
+    const WfConfig *config() const { return m_config; }
+    const TopologyGraph *graph() const { return m_graph; }
 
 private:
     QSet<qint64> groundedEquipsOf(const OperationRequest &request) const;
@@ -53,12 +57,14 @@ class ARP_WF_EXPORT CompositeChecker : public Checker {
 public:
     // primary、secondary 不归本类所有，均可为空。
     CompositeChecker(Checker *primary, Checker *secondary);
+    ~CompositeChecker() override;
 
     void check(const OperationRequest &request, const StateView &view, Callback done) override;
 
 private:
     Checker *m_primary;
     Checker *m_secondary;
+    std::shared_ptr<Checker *> m_secondaryGuard;
 };
 
 }  // namespace wf

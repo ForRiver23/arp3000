@@ -10,8 +10,11 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
 #include <QtCore/QList>
+#include <QtCore/QMutex>
+#include <QtCore/QMutexLocker>
 #include <QtCore/QPair>
 #include <QtCore/QSet>
+#include <QtCore/QThread>
 #include <QtCore/QTime>
 
 #include <algorithm>
@@ -29,12 +32,28 @@ bool fail(QString *error, const QString &message) {
     return false;
 }
 
-QString truncateChars(const QString &text, int maxChars) {
-    return text.size() <= maxChars ? text : text.left(maxChars);
+QString truncateChars(const QString &text, int maxBytes) {
+    if (maxBytes <= 0 || text.isEmpty()) {
+        return QString();
+    }
+    const QByteArray utf8 = text.toUtf8();
+    if (utf8.size() <= maxBytes) {
+        return text;
+    }
+    int cut = maxBytes;
+    while (cut > 0 && (static_cast<unsigned char>(utf8.at(cut)) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    return QString::fromUtf8(utf8.constData(), cut);
 }
 
-DbParam optionalTruncatedText(const QString &text, int maxChars) {
-    return text.isEmpty() ? DbParam::nullParam() : DbParam::text(truncateChars(text, maxChars));
+DbParam optionalTruncatedText(const QString &text, int maxBytes) {
+    return text.isEmpty() ? DbParam::nullParam() : DbParam::text(truncateChars(text, maxBytes));
+}
+
+QMutex &vqcSeqMutex() {
+    static QMutex s_mutex;
+    return s_mutex;
 }
 
 QDateTime wholeSecondUtc(qint64 utcMs) {
@@ -1251,6 +1270,9 @@ bool Store::publishPackage(db::Database *db, const ObjectPackage &pkg,
     if (pkg.objectId <= 0) {
         return fail(error, QStringLiteral("AGVCADJUSTOBJID 必须为正整数"));
     }
+    if (!validateAgainstDb(db, pkg, error)) {
+        return false;
+    }
 
     QByteArray encoded;
     quint32 crc32 = 0;
@@ -2016,40 +2038,10 @@ bool Store::appendVqcLogs(db::Database *db, const QVector<VqcLogEntry> &entries,
         return fail(error, QStringLiteral("配置库未打开"));
     }
 
+    QMutexLocker locker(&vqcSeqMutex());
     const db::SqlDialect dialect = db->dialect();
     const bool transactional = db->supportsTransactions() && !db->inTransaction();
-    db::Transaction tx(db);
-    if (transactional && !tx.begin(error)) {
-        return false;
-    }
-
-    // 1. 仅读取并推进 HTLOCALID.VQCID 单列，严禁覆盖 COSID/SOEID/OPERATIONID 等列。
-    QList<DbRow> localRows;
-    if (!db->queryRows(QStringLiteral("SELECT \"VQCID\" FROM \"HTLOCALID\""), QList<DbParam>(),
-                       &localRows, error)) {
-        return false;
-    }
-    qint64 vqcSeq = 0;
-    if (localRows.isEmpty()) {
-        if (!db->exec(
-                QStringLiteral("INSERT INTO \"HTLOCALID\" (\"FAULTCURVEID\", \"VQCID\", "
-                               "\"COSID\", \"SOEID\", \"OVERLIMITID\", \"OPERATIONID\") "
-                               "VALUES (0, 0, 0, 0, 0, 0)"),
-                error)) {
-            return false;
-        }
-    } else if (!localRows.first().isEmpty()) {
-        vqcSeq = localRows.first().at(0).toInteger(0);
-    }
-
-    qint64 maxLocalId = 0;
-    if (!queryMaxId(
-            db,
-            QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTVQCLOG\" WHERE \"REMOTEID\" = 0"),
-            &maxLocalId, error)) {
-        return false;
-    }
-    qint64 nextId = std::max(vqcSeq, maxLocalId);
+    const int maxAttempts = transactional ? 8 : 1;
 
     const QString insertSql =
         QStringLiteral("INSERT INTO \"HTVQCLOG\" ("
@@ -2061,43 +2053,116 @@ bool Store::appendVqcLogs(db::Database *db, const QVector<VqcLogEntry> &entries,
                        "VALUES (?, 0, %1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)")
             .arg(dialect.dateSlot());
 
-    for (int i = 0; i < entries.size(); ++i) {
-        const VqcLogEntry &e = entries.at(i);
-        nextId += 1;
-        QList<DbParam> p;
-        p << DbParam::integerParam(nextId)
-          << db::SqlDialect::dateParam(wholeSecondUtc(e.utcMs))
-          << DbParam::integerParam(e.siteId)
-          << optionalTruncatedText(e.siteName, 80)
-          << DbParam::integerParam(e.deviceId)
-          << optionalTruncatedText(e.deviceName, 80)
-          << optionalTruncatedText(e.tfUnitName, 80)
-          << DbParam::integerParam(e.adjustSite)
-          << DbParam::integerParam(e.recType)
-          << DbParam::integerParam(e.actTactic)
-          << optionalTruncatedText(e.actResult, 80)
-          << optionalTruncatedText(e.actSet, 512)
-          << optionalTruncatedText(e.actInfoBefore, 512)
-          << optionalTruncatedText(e.actInfoAfter, 512)
-          << optionalTruncatedText(e.origStation, 80)
-          << optionalTruncatedText(e.operatorName, 80)
-          << DbParam::nullParam()
-          << DbParam::nullParam();
-        if (!db->execParams(insertSql, p, error)) {
-            return false;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        QString attemptErr;
+        db::Transaction tx(db);
+        if (transactional && !tx.begin(&attemptErr)) {
+            if (attempt + 1 == maxAttempts) {
+                return fail(error, attemptErr);
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
         }
-    }
 
-    QList<DbParam> updSeq;
-    updSeq << DbParam::integerParam(nextId);
-    if (!db->execParams(QStringLiteral("UPDATE \"HTLOCALID\" SET \"VQCID\" = ?"), updSeq, error)) {
-        return false;
-    }
+        // 1. 事务内先原地 UPDATE HTLOCALID.VQCID 抢占写锁（防与 seqctrl 并发撞 HTVQCLOG 主键），严禁改其他列。
+        if (!db->exec(QStringLiteral("UPDATE \"HTLOCALID\" SET \"VQCID\" = \"VQCID\""),
+                      &attemptErr)) {
+            if (!transactional || attempt + 1 == maxAttempts) {
+                return fail(error, attemptErr);
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
 
-    if (transactional && !tx.commit(error)) {
-        return false;
+        QList<DbRow> localRows;
+        if (!db->queryRows(QStringLiteral("SELECT \"VQCID\" FROM \"HTLOCALID\""), QList<DbParam>(),
+                           &localRows, &attemptErr)) {
+            if (!transactional || attempt + 1 == maxAttempts) {
+                return fail(error, attemptErr);
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        qint64 vqcSeq = 0;
+        if (localRows.isEmpty()) {
+            if (!db->exec(
+                    QStringLiteral("INSERT INTO \"HTLOCALID\" (\"FAULTCURVEID\", \"VQCID\", "
+                                   "\"COSID\", \"SOEID\", \"OVERLIMITID\", \"OPERATIONID\", "
+                                   "\"RELAYSETTINGID\") VALUES (0, 0, 0, 0, 0, 0, 0)"),
+                    &attemptErr)
+                || !db->exec(QStringLiteral("UPDATE \"HTLOCALID\" SET \"VQCID\" = \"VQCID\""),
+                             &attemptErr)) {
+                if (!transactional || attempt + 1 == maxAttempts) {
+                    return fail(error, attemptErr);
+                }
+                QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+                continue;
+            }
+        } else {
+            for (int r = 0; r < localRows.size(); ++r) {
+                if (!localRows.at(r).isEmpty() && !localRows.at(r).at(0).isNull()) {
+                    vqcSeq = std::max(vqcSeq, localRows.at(r).at(0).toInteger(0));
+                }
+            }
+        }
+
+        qint64 maxLocalId = 0;
+        if (!queryMaxId(
+                db,
+                QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTVQCLOG\" WHERE \"REMOTEID\" = 0"),
+                &maxLocalId, &attemptErr)) {
+            if (!transactional || attempt + 1 == maxAttempts) {
+                return fail(error, attemptErr);
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        qint64 nextId = std::max(vqcSeq, maxLocalId);
+        bool rowFailed = false;
+
+        for (int i = 0; i < entries.size(); ++i) {
+            const VqcLogEntry &e = entries.at(i);
+            nextId += 1;
+            QList<DbParam> p;
+            p << DbParam::integerParam(nextId)
+              << db::SqlDialect::dateParam(wholeSecondUtc(e.utcMs))
+              << DbParam::integerParam(e.siteId)
+              << optionalTruncatedText(e.siteName, 80)
+              << DbParam::integerParam(e.deviceId)
+              << optionalTruncatedText(e.deviceName, 80)
+              << optionalTruncatedText(e.tfUnitName, 80)
+              << DbParam::integerParam(e.adjustSite)
+              << DbParam::integerParam(e.recType)
+              << DbParam::integerParam(e.actTactic)
+              << optionalTruncatedText(e.actResult, 80)
+              << optionalTruncatedText(e.actSet, 512)
+              << optionalTruncatedText(e.actInfoBefore, 512)
+              << optionalTruncatedText(e.actInfoAfter, 512)
+              << optionalTruncatedText(e.origStation, 80)
+              << optionalTruncatedText(e.operatorName, 80)
+              << DbParam::nullParam()
+              << DbParam::nullParam();
+            if (!db->execParams(insertSql, p, &attemptErr)) {
+                rowFailed = true;
+                break;
+            }
+        }
+
+        QList<DbParam> updSeq;
+        updSeq << DbParam::integerParam(nextId);
+        if (rowFailed
+            || !db->execParams(QStringLiteral("UPDATE \"HTLOCALID\" SET \"VQCID\" = ?"), updSeq,
+                               &attemptErr)
+            || (transactional && !tx.commit(&attemptErr))) {
+            if (!transactional || attempt + 1 == maxAttempts) {
+                return fail(error, attemptErr);
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        return true;
     }
-    return true;
+    return false;
 }
 
 }  // namespace agvc

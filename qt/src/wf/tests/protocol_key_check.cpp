@@ -56,11 +56,20 @@ public:
 
     bool listen() { return m_server.listen(QHostAddress::LocalHost, 0); }
     quint16 port() const { return m_server.serverPort(); }
+    void dropClient() {
+        if (m_socket != nullptr) {
+            m_socket->abort();
+        }
+    }
 
     QList<WfMappedDigital> lastAllDigitals;
+    QList<WfMappedDigital> accumulatedDigitals;
+    int allDigitalFrameCount = 0;
     QList<WfMappedDigital> receivedCos;
     int heartbeatCount = 0;
     bool denyEquip102 = true;
+    bool suppressHeartbeatAck = false;
+    bool suppressInterlockReply = false;
 
 private:
     void onReadyRead() {
@@ -71,7 +80,10 @@ private:
         for (int i = 0; i < frames.size(); ++i) {
             const WfRawFrame &f = frames.at(i);
             if (f.type == WfFrameType::AllDigitalSync) {
-                StandardWfCodec::decodeAllDigitalSync(f.payload, &lastAllDigitals);
+                if (StandardWfCodec::decodeAllDigitalSync(f.payload, &lastAllDigitals)) {
+                    ++allDigitalFrameCount;
+                    accumulatedDigitals.append(lastAllDigitals);
+                }
             } else if (f.type == WfFrameType::CosSync) {
                 WfMappedDigital pt;
                 if (StandardWfCodec::decodeCosSync(f.payload, &pt)) {
@@ -81,15 +93,21 @@ private:
                 quint32 seq = 0;
                 if (StandardWfCodec::decodeHeartbeat(f.payload, &seq)) {
                     ++heartbeatCount;
-                    QByteArray ackPayload;
-                    QDataStream out(&ackPayload, QIODevice::WriteOnly);
-                    out.setVersion(QDataStream::Qt_5_6);
-                    out << seq;
-                    m_socket->write(StandardWfCodec::wrapFrame(WfFrameType::HeartbeatAck, ackPayload));
+                    if (!suppressHeartbeatAck) {
+                        QByteArray ackPayload;
+                        QDataStream out(&ackPayload, QIODevice::WriteOnly);
+                        out.setVersion(QDataStream::Qt_5_6);
+                        out << seq;
+                        m_socket->write(
+                            StandardWfCodec::wrapFrame(WfFrameType::HeartbeatAck, ackPayload));
+                    }
                 }
             } else if (f.type == WfFrameType::InterlockQuery) {
                 DeviceRequest req;
                 if (StandardWfCodec::decodeInterlockQuery(f.payload, &req)) {
+                    if (suppressInterlockReply) {
+                        continue;
+                    }
                     DeviceAnswer ans;
                     ans.sequence = req.sequence;
                     if (denyEquip102 && req.EQUIPID == 102) {
@@ -555,6 +573,269 @@ void checkComputerKeyTransferAndReturn(test::Checks &checks, db::Database *db,
     keyTransport.close();
 }
 
+void checkWf06AndWf07Regressions(test::Checks &checks, db::Database *db, const WfConfig &baseConfig) {
+    checks.section(QStringLiteral("WF-06 双网断链补发/心跳超时切网/全遥信分片/WFSIGMAP精确匹配 与 WF-07 钥匙回传原子对账"));
+
+    // 1. WF-06：wrapFrame 超长拒收 + >3854 点 AllDigitalSync 安全分片（防 60KB 拒收与 16 位回绕）
+    {
+        const QByteArray overPayload(StandardWfCodec::kMaxPayloadBytes + 1, 'X');
+        checks.expect(StandardWfCodec::wrapFrame(WfFrameType::AllDigitalSync, overPayload).isEmpty(),
+                      QStringLiteral("WF-06: wrapFrame 超过 60000 字节拒绝打包防止 16 位长度回绕"));
+
+        QList<WfMappedDigital> largePoints;
+        largePoints.reserve(4100);
+        for (int i = 0; i < 4100; ++i) {
+            WfMappedDigital pt;
+            pt.WFKEY = 10000 + i;
+            pt.SEQNUM = i + 1;
+            pt.closed = (i % 2) == 0;
+            pt.usable = true;
+            largePoints.append(pt);
+        }
+        const QList<QByteArray> chunks = StandardWfCodec::encodeAllDigitalSyncFrames(largePoints);
+        checks.expect(chunks.size() == 2 && !chunks.at(0).isEmpty() && !chunks.at(1).isEmpty(),
+                      QStringLiteral("WF-06: 4100 点全遥信自动安全拆分为 2 帧标准报文"));
+
+        WfFrameStream rxStream;
+        const QList<WfRawFrame> decodedFrames =
+            rxStream.feed(StandardWfCodec::encodeAllDigitalSync(largePoints));
+        QList<WfMappedDigital> restored;
+        for (int i = 0; i < decodedFrames.size(); ++i) {
+            QList<WfMappedDigital> part;
+            if (StandardWfCodec::decodeAllDigitalSync(decodedFrames.at(i).payload, &part)) {
+                restored.append(part);
+            }
+        }
+        checks.expect(decodedFrames.size() == 2 && restored.size() == 4100 &&
+                          restored.last().WFKEY == 14099 && !restored.last().closed,
+                      QStringLiteral("WF-06: 分片全遥信流式拆帧完整还原 4100 点无截断无回绕"));
+    }
+
+    // 2. WF-06：已连上 A 网后 A 网异常断开（补发 disconnected 立即释放挂起问询，且不双发 errorOccurred）
+    //    + 心跳接收静默超时自动切网 + WFSIGMAP 优先 (UNITID, CHANNELID) 匹配
+    {
+        MockStandardWfServer serverA;
+        MockStandardWfServer serverB;
+        checks.expect(serverA.listen() && serverB.listen(),
+                      QStringLiteral("WF-06: 启动 A/B 双五防模拟主机"));
+        serverA.suppressInterlockReply = true;
+
+        DualDeviceTransport *dual = new DualDeviceTransport(
+            QStringLiteral("127.0.0.1"), serverA.port(),
+            QStringLiteral("127.0.0.1"), serverB.port());
+        dual->setConnectTimeoutMs(300);
+
+        int transportErrorSignals = 0;
+        int driverDisconnectedSignals = 0;
+        QObject::connect(dual, &front::ByteTransport::errorOccurred,
+                         [&transportErrorSignals](const QString &) { ++transportErrorSignals; });
+
+        StandardWfDeviceDriver driver(dual);
+        driver.setHeartbeatIntervalMs(60);
+        driver.setHeartbeatTimeoutMs(180);
+        QObject::connect(&driver, &DeviceDriver::disconnected,
+                         [&driverDisconnectedSignals]() { ++driverDisconnectedSignals; });
+
+        driver.start();
+        checks.expect(test::waitUntil([&driver, dual]() {
+                          return driver.isConnected() && dual->activeChannel() == 0;
+                      }, 2000),
+                      QStringLiteral("WF-06: 初始成功连上主通道 A"));
+
+        // 发起一条问询（serverA 不回），随后主动踢断 A 网客户端连接：
+        // DeviceChecker 必须立即因 disconnected 回调 Disconnected（不等 5 秒问询超时），且 errorOccurred 不双发！
+        DeviceChecker checker(&baseConfig, &driver);
+        checker.setAnswerTimeoutMs(5000);
+        SimulatedStateView view;
+        view.setDigital(1001, 0);
+        view.setDigital(1003, 1);  // (UNITID=1, POINTID=3) 为合位，1001 为分位
+
+        bool queryDone = false;
+        CheckResult dropRes;
+        OperationRequest req101;
+        req101.EQUIPID = 101;
+        req101.CTRLSIGNALID = 2001;
+        req101.OPERTYPE = kOperTypeClose;
+        checker.check(req101, view, [&](const CheckResult &r) {
+            dropRes = r;
+            queryDone = true;
+        });
+        test::waitUntil([]() { return false; }, 30);
+        serverA.dropClient();
+
+        checks.expect(test::waitUntil([&queryDone]() { return queryDone; }, 1000) &&
+                          !dropRes.allowed && dropRes.source == CheckSource::Disconnected &&
+                          driverDisconnectedSignals >= 1 && transportErrorSignals <= 1,
+                      QStringLiteral("WF-06: A 网断开立即补发 disconnected 释放挂起问询且不双发 errorOccurred"));
+
+        checks.expect(test::waitUntil([&driver, dual]() {
+                          return driver.isConnected() && dual->activeChannel() == 1;
+                      }, 2000),
+                      QStringLiteral("WF-06: A 网断开后自动故障切换至 B 网建链"));
+
+        // 验证 WFSIGMAP 优先 (UNITID, CHANNELID) 匹配：构造 WFKEY=1001（撞号 YX 1001=0）但 (UNITID=1, CHANNELID=3) 指向 YX 1003=1
+        WfTables mapTables = baseConfig.tables();
+        mapTables.sigMaps.clear();
+        arp::WFSIGMAP collideMap;
+        collideMap.WFKEY = 1001;
+        collideMap.SEQNUM = 1;
+        collideMap.UNITID = 1;
+        collideMap.CHANNELID = 3;  // RTDIGITAL 中 (UNITID=1, POINTID=3) 是 YXSIGNALID=1003 (值=1)
+        mapTables.sigMaps.append(collideMap);
+        WfConfig mapCfg(mapTables);
+        serverB.lastAllDigitals.clear();
+        checks.expect(driver.sendAllDigitals(mapCfg, view) &&
+                          test::waitUntil([&serverB]() { return serverB.lastAllDigitals.size() == 1; },
+                                          1500) &&
+                          serverB.lastAllDigitals.first().WFKEY == 1001 &&
+                          serverB.lastAllDigitals.first().closed,
+                      QStringLiteral("WF-06: WFSIGMAP 优先按 (UNITID, CHANNELID) 精确匹配 YX 1003 而非误取撞号 WFKEY=1001"));
+
+        // 验证心跳静默超时自动切网：令 B 网停止应答心跳（TCP 保持半开不断），恢复 A 网正常应答 -> 必须在 ~200ms 自动切回 A 网！
+        serverA.suppressInterlockReply = false;
+        serverB.suppressHeartbeatAck = true;
+        const int discBeforeHbTimeout = driverDisconnectedSignals;
+        checks.expect(test::waitUntil([&driver, dual, discBeforeHbTimeout, &driverDisconnectedSignals]() {
+                          return driverDisconnectedSignals > discBeforeHbTimeout &&
+                                 driver.isConnected() && dual->activeChannel() == 0;
+                      }, 2500),
+                      QStringLiteral("WF-06: B 网心跳接收超时后自动断链并切回健康 A 网"));
+        driver.stop();
+    }
+
+    // 3. WF-07：KeyTransferClient 核对 m_expectedTicketId 过滤旧票迟到回传帧 + reconcileReturn 原子回滚/去重/跳过已完成项
+    {
+        QTcpServer mockKeySrv;
+        checks.expect(mockKeySrv.listen(QHostAddress::LocalHost, 0),
+                      QStringLiteral("WF-07: 启动自定义回传顺序钥匙桩"));
+        QTcpSocket *srvSide = nullptr;
+        QObject::connect(&mockKeySrv, &QTcpServer::newConnection, [&]() {
+            srvSide = mockKeySrv.nextPendingConnection();
+        });
+
+        front::TcpClientTransport cliTrans;
+        cliTrans.setEndpoint(QStringLiteral("127.0.0.1"), mockKeySrv.serverPort());
+        cliTrans.open();
+        checks.expect(test::waitUntil([&]() { return cliTrans.isOpen() && srvSide != nullptr; }, 2000),
+                      QStringLiteral("WF-07: 电脑钥匙客户端建链"));
+
+        KeyTransferClient keyCli(&cliTrans);
+        QString error;
+        bool gotReturn = false;
+        KeyReturnReport gotRep;
+        QObject::connect(&keyCli, &KeyTransferClient::returnReceived,
+                         [&](bool ok, const KeyReturnReport &r, const QString &) {
+                             gotReturn = ok;
+                             gotRep = r;
+                         });
+        checks.expect(keyCli.requestReturn(777, &error),
+                      QStringLiteral("WF-07: 请求回传 ticketId=777"));
+
+        // 先注入一张迟到的旧票 ticketId=666 回传帧，再发真实 ticketId=777 回传帧
+        KeyReturnReport staleRep;
+        staleRep.ticketId = 666;
+        staleRep.ticketNo = 66;
+        staleRep.completed = true;
+        KeyReturnReport expectedRep;
+        expectedRep.ticketId = 777;
+        expectedRep.ticketNo = 77;
+        expectedRep.completed = true;
+        srvSide->write(KeyTransferCodec::encodeReturnReport(staleRep));
+        srvSide->write(KeyTransferCodec::encodeReturnReport(expectedRep));
+
+        checks.expect(test::waitUntil([&gotReturn]() { return gotReturn; }, 2000) &&
+                          gotRep.ticketId == 777 && gotRep.ticketNo == 77,
+                      QStringLiteral("WF-07: 客户端自动忽略不匹配的旧票回传帧(666)并接收匹配帧(777)"));
+        cliTrans.close();
+
+        // 验证 reconcileReturn 预检/原子落库：第 1 步挂牌有效、第 2 步含非法项号 999 -> 绝不能提前把第 1 步牌写进 HISSIGNDATA！
+        SignStore signStore(db);
+        WfTables freshTables;
+        checks.expect(test::loadTables(db, &freshTables, &error), QStringLiteral("重载配置"));
+        WfConfig fullCfg(freshTables);
+        TicketStore ticketStore(db);
+        TicketBuilder builder(&fullCfg);
+
+        Ticket atomicTicket;
+        atomicTicket.head.TICKETTYPE = kTicketTypeOperation;
+        atomicTicket.head.NAME = QStringLiteral("WF07原子对账与去重测试票");
+        checks.expect(builder.appendPlaceSign(106, 1, &atomicTicket.items, &error) &&
+                          builder.appendPlaceSign(102, 1, &atomicTicket.items, &error) &&
+                          ticketStore.create(&atomicTicket, &error),
+                      QStringLiteral("WF-07: 创建双挂牌项操作票：") + error);
+        // 模拟第 1 项此前已在系统内执行完成（OPERRESULT=Done 且已挂 1 块牌）
+        PlaceSignRequest preSign;
+        preSign.MODELID = 1;
+        preSign.EQUIPID = 106;
+        preSign.CREATEPERSON = QStringLiteral("现场操作人甲");
+        PlaceSignResult prePlaced;
+        checks.expect(signStore.placeSign(preSign, &prePlaced, &error),
+                      QStringLiteral("WF-07: 预置第 1 项已完成挂牌"));
+
+        arp::WFEXECUTETICKET execRow;
+        execRow.ID = atomicTicket.head.ID;
+        execRow.WFEXECUTETICKETNAME = atomicTicket.head.NAME;
+        execRow.OPERATOR = QStringLiteral("现场操作人甲");
+        execRow.SUPERVISOR = QStringLiteral("监护人乙");
+        execRow.STARTTIME = QDateTime::currentDateTime();
+        execRow.TICKETNO = 508;
+        execRow.CURRENTEXEITEMNO = 2;
+        execRow.EXECUTERESULT = kExecuteResultRunning;
+        checks.expect(ticketStore.beginExecution(execRow, &error),
+                      QStringLiteral("WF-07: 进入执行态"));
+        arp::WFTICKETITEM doneStep1 = atomicTicket.items.at(0);
+        doneStep1.OPERRESULT = kItemResultDone;
+        doneStep1.OPERTIME = QDateTime::currentDateTime();
+        checks.expect(ticketStore.recordItem(atomicTicket.head.ID, doneStep1, 2, &error),
+                      QStringLiteral("WF-07: 标记第 1 项为已完成"));
+
+        // 构造末尾带非法项号 999 的坏回传包：第 2 项（设备 102 挂牌）绝不能提前落库污染 HISSIGNDATA！
+        KeyReturnReport badRep;
+        badRep.ticketId = atomicTicket.head.ID;
+        badRep.ticketNo = 508;
+        badRep.completed = true;
+        KeyReturnStep s2;
+        s2.itemIndex = 2;
+        s2.succeeded = true;
+        s2.operTime = QDateTime::currentDateTime();
+        KeyReturnStep sBad;
+        sBad.itemIndex = 999;
+        sBad.succeeded = true;
+        badRep.steps << s2 << sBad;
+        checks.expect(!KeyTransferClient::reconcileReturn(&ticketStore, badRep, &error, &signStore,
+                                                          &fullCfg),
+                      QStringLiteral("WF-07: 含非法项号 999 的回传被预检拦截：") + error);
+        QList<arp::HISSIGNDATA> signs102;
+        checks.expect(signStore.listActiveSignsForEquip(102, &signs102, &error) && signs102.isEmpty(),
+                      QStringLiteral("WF-07: 对账失败时前序挂牌步骤零落库污染"));
+
+        // 构造含已完成第 1 项 + 重复两条第 2 项的合法回传包：第 1 项跳过不重挂（保持 1 块），第 2 项去重只挂 1 块！
+        KeyReturnReport goodRep;
+        goodRep.ticketId = atomicTicket.head.ID;
+        goodRep.ticketNo = 508;
+        goodRep.completed = true;
+        KeyReturnStep s1Done;
+        s1Done.itemIndex = 1;
+        s1Done.succeeded = true;
+        s1Done.operTime = QDateTime::currentDateTime();
+        goodRep.steps << s1Done << s2 << s2;  // 重复第 2 项
+        checks.expect(KeyTransferClient::reconcileReturn(&ticketStore, goodRep, &error, &signStore,
+                                                         &fullCfg),
+                      QStringLiteral("WF-07: 去重+跳过已完成项后原子对账归档成功：") + error);
+        QList<arp::HISSIGNDATA> signs106;
+        checks.expect(signStore.listActiveSignsForEquip(106, &signs106, &error) &&
+                          signs106.size() == 1 &&
+                          signStore.listActiveSignsForEquip(102, &signs102, &error) &&
+                          signs102.size() == 1,
+                      QStringLiteral("WF-07: 已完成项不重复挂牌(1块)，重复回传项去重仅挂1块"));
+        int rem = 0;
+        signStore.removeSignsForEquip(106, 0, QStringLiteral("现场操作人甲"), QString(), &rem,
+                                      nullptr, &error);
+        signStore.removeSignsForEquip(102, 0, QStringLiteral("现场操作人甲"), QString(), &rem,
+                                      nullptr, &error);
+    }
+}
+
 int run(const QStringList &args) {
     test::Checks checks(kProgram);
     QTemporaryDir dir;
@@ -574,6 +855,7 @@ int run(const QStringList &args) {
     checkCodecFraming(checks);
     checkStandardHostAndDualIpFailover(checks, config);
     checkComputerKeyTransferAndReturn(checks, &db, config);
+    checkWf06AndWf07Regressions(checks, &db, config);
     return checks.finish();
 }
 

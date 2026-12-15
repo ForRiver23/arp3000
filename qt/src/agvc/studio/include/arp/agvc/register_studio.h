@@ -37,6 +37,11 @@ ARP_AGVC_STUDIO_EXPORT bool buildObjectPackageFromStore(const arp::studio::Studi
                                                         qint64 objectId, ObjectPackage *out,
                                                         QString *error);
 
+/* 校验通过后从 StudioStore 导出单个调节对象的加密 .arpctl 策略包（校验失败严禁导出）。 */
+ARP_AGVC_STUDIO_EXPORT bool exportObjectPackageFromStore(const arp::studio::StudioStore *store,
+                                                         qint64 objectId, const QString &path,
+                                                         QString *error);
+
 /* 将 ObjectPackage 原子写入 StudioStore 的 4 张 AGVC 关系表（同事务记 OnlineModifyLog）。 */
 ARP_AGVC_STUDIO_EXPORT bool applyObjectPackageToStore(arp::studio::StudioStore *store,
                                                       const ObjectPackage &pkg, QString *error);

@@ -16,6 +16,7 @@
 #include "arp/core/service_launch.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
+#include "arp/operate/online_modify.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/quality.h"
 #include "arp/scada/records.h"
@@ -362,6 +363,7 @@ void runInProcLoopSuite(arp::db::Database* db)
         vCmd.SETTINGVALUE = 20.0;
         vCmd.controlStep = arp::scada::control_phase::Idle;
         vCmd.source = arp::rtdb::CommandSourceDispatch;
+        vCmd.requestId = 765432LL;
         rtdb.writeVirtualDown(vCmd);
 
         for (int i = 0; i < 3; ++i) {
@@ -372,8 +374,9 @@ void runInProcLoopSuite(arp::db::Database* db)
         }
         arp::rtdb::ControlResult res = arp::rtdb::ControlResult::empty();
         check(rtdb.popControlResult(&res) && res.source == arp::rtdb::ControlResultSourceFront &&
-                  res.resultCode == arp::scada::control_result::Rejected,
-              "AGVCON=0 rejects virtual command with ACTCON-");
+                  res.resultCode == arp::scada::control_result::Rejected &&
+                  res.requestId == 765432LL,
+              "AGVCON=0 rejects virtual command with ACTCON- and echoes cmd.requestId (SEAM-02)");
         check(runtime.stats().setpointsWritten == 0 && rtdb.controlBeatMs() == simUtcMs,
               "AGVCON=0 emits strictly zero setpoints while beating controlBeatMs");
     }
@@ -752,8 +755,155 @@ void runInProcLoopSuite(arp::db::Database* db)
               "[AGVC-03] unit with BAYID=0/SITEID=0 is blocked by bay sign via CFGEQUIP/CFGBAY");
     }
 
+    // 8. [SEAM-03 & AGVC-06]：
+    //    - 无关表（CFGUSER）经 OnlineModifyLog 提交并发布 configStamp 时不触发 AGVC 查库重装；
+    //    - 在线将 SYSINFOTABLE.AGVCON 置回 0 后，虚装置状态遥信 agcOnYxId(9101)/avcOnYxId(9102) 必须刷新为 0（不冻结在 1）；
+    //    - 自动遥调邮箱槽满（kNoSlot）写失败时不得提前提交 m_lastCmdP，槽位释放后下一拍自动补发。
+    {
+        // 先解除挂牌使对象恢复正常投运，确认 9101/9102 为 1
+        check(db->exec(QStringLiteral("DELETE FROM \"HISSIGNDATA\""), &err),
+              "[AGVC-06] clear signs before AGVCON=0 status refresh check");
+        rtdb.bumpSignGeneration();
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 5, simMonoMs, true);
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        arp::rtdb::DigitalValue agcYxBefore = arp::rtdb::DigitalValue::empty();
+        arp::rtdb::DigitalValue avcYxBefore = arp::rtdb::DigitalValue::empty();
+        check(rtdb.readYx(9101, &agcYxBefore) && static_cast<int>(agcYxBefore.REALVALUE) == 1 &&
+                  rtdb.readYx(9102, &avcYxBefore) && static_cast<int>(avcYxBefore.REALVALUE) == 1,
+              "[AGVC-06] agcOnYx=1 and avcOnYx=1 while AGVCON=1");
+
+        // SEAM-03：提交无关表 CFGSYSUSER 改库版本，configReloads 必须保持不变
+        const quint64 reloadsBeforeUnrelated = runtime.stats().configReloads;
+        arp::operate::OnlineModifyLog modLog(db);
+        arp::operate::OnlineModifyRequest unReq;
+        unReq.summary = QStringLiteral("修改无关表CFGSYSUSER");
+        unReq.modifyUser = QStringLiteral("tester");
+        unReq.saveUser = QStringLiteral("tester");
+        unReq.changes.append(
+            arp::operate::OnlineModifyChange::update(QStringLiteral("CFGSYSUSER"), 1));
+        qint64 unVer = 0;
+        check(modLog.commit(unReq, &unVer, &err) && unVer > 0,
+              "[SEAM-03] commit unrelated CFGSYSUSER change via OnlineModifyLog");
+        rtdb.publishConfigVersion(unVer);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 5, simMonoMs, true);
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        check(runtime.stats().configReloads == reloadsBeforeUnrelated,
+              "[SEAM-03] unrelated table OnlineModifyLog does NOT trigger AGVC config reload");
+
+        // 在线关闭 SYSINFOTABLE.AGVCON=0 并经 OnlineModifyLog 发布：物理 0 发令，且 9101/9102 立即刷新为 0！
+        arp::operate::OnlineModifyRequest offReq;
+        offReq.summary = QStringLiteral("关闭站级AGVCON");
+        offReq.modifyUser = QStringLiteral("tester");
+        offReq.saveUser = QStringLiteral("tester");
+        offReq.changes.append(
+            arp::operate::OnlineModifyChange::update(QStringLiteral("SYSINFOTABLE"), 1));
+        qint64 offVer = 0;
+        check(modLog.commit(
+                  offReq,
+                  [&](QString* applyErr) {
+                      return db->exec(QStringLiteral("UPDATE \"SYSINFOTABLE\" SET \"AGVCON\" = 0"),
+                                      applyErr);
+                  },
+                  &offVer, &err)
+                  && offVer > unVer,
+              "[AGVC-06] turn off SYSINFOTABLE.AGVCON=0 via OnlineModifyLog");
+        rtdb.publishConfigVersion(offVer);
+        drainMailboxAndAck(&rtdb, simMonoMs);
+        const quint64 sentBeforeOff = runtime.stats().setpointsWritten;
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 5, simMonoMs, true);
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        arp::rtdb::DigitalValue agcYxAfter = arp::rtdb::DigitalValue::empty();
+        arp::rtdb::DigitalValue avcYxAfter = arp::rtdb::DigitalValue::empty();
+        check(!runtime.systemAgvcOn() && runtime.stats().setpointsWritten == sentBeforeOff &&
+                  rtdb.readYx(9101, &agcYxAfter) && static_cast<int>(agcYxAfter.REALVALUE) == 0 &&
+                  rtdb.readYx(9102, &avcYxAfter) && static_cast<int>(avcYxAfter.REALVALUE) == 0,
+              "[AGVC-06] AGVCON=0 emits 0 setpoints while refreshing agcOnYx/avcOnYx to 0");
+
+        // 恢复 AGVCON=1 供后续多进程命令行冒烟使用
+        arp::operate::OnlineModifyRequest onReq = offReq;
+        onReq.summary = QStringLiteral("恢复站级AGVCON");
+        qint64 onVer = 0;
+        check(modLog.commit(
+                  onReq,
+                  [&](QString* applyErr) {
+                      return db->exec(QStringLiteral("UPDATE \"SYSINFOTABLE\" SET \"AGVCON\" = 1"),
+                                      applyErr);
+                  },
+                  &onVer, &err),
+              "[AGVC-06] restore SYSINFOTABLE.AGVCON=1");
+    }
+
     runtime.stop();
     rtdb.close();
+
+    // 8b. [AGVC-06] 邮箱槽满（autoSetpointSlots=1，先被其他点占满）导致 writeAutoSetpoints 失败时，
+    //     严禁提前更新 m_lastCmdP；待槽位充足重开后下一拍必须补发，绝不因误记 m_lastCmdP 而静默丢令。
+    {
+        arp::rtdb::Capacity tinyCap;
+        tinyCap.analogPoints = 128;
+        tinyCap.digitalPoints = 128;
+        tinyCap.ycQueue = 64;
+        tinyCap.yxQueue = 64;
+        tinyCap.autoSetpointSlots = 1;
+        tinyCap.virtualDownQueue = 16;
+        check(rtdb.open(tinyCap) == arp::rtdb::kOk,
+              "[AGVC-06] open tiny RTDB with autoSetpointSlots=1");
+
+        // 用无关目标点占满唯一的邮箱槽位，使 AGVC 目标写入返回 kNoSlot
+        std::vector<arp::rtdb::AutoSetpointRequest> blocker(1);
+        blocker[0] = arp::rtdb::AutoSetpointRequest::empty();
+        blocker[0].targetKind = arp::rtdb::SetpointTargetArpSet;
+        blocker[0].targetId = 999999;
+        blocker[0].value = 1.0;
+        blocker[0].CONTROLTYPE = 6;
+        blocker[0].validUntilMonoMs = simMonoMs + 60000;
+        check(rtdb.writeAutoSetpoints(&blocker) == 1,
+              "[AGVC-06] occupy single autoSetpoint mailbox slot");
+
+        Runtime tinyRt;
+        RuntimeConfig tinyCfg;
+        tinyCfg.externalRtdb = &rtdb;
+        tinyCfg.externalDb = db;
+        tinyCfg.requireFrontBeat = true;
+        check(tinyRt.start(tinyCfg, &err), "[AGVC-06] start Runtime against full mailbox");
+        PlantSimulator p2(pkg);
+        p2.setInitialOutput(0, 2.0, 0.0);
+        p2.setInitialOutput(1, 2.0, 0.0);
+        p2.setInitialOutput(2, 0.0, 0.0);
+
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 6, simMonoMs, true);
+        pushPlantToRtdb(pkg, p2, &rtdb, simUtcMs);
+        tinyRt.tick(simUtcMs, simMonoMs);
+        check(tinyRt.stats().setpointsWritten == 0,
+              "[AGVC-06] full mailbox blocks setpoint write (0 written)");
+
+        // 保持同一 tinyRt（同一 Engine 内存状态！）不重启，仅扩容重开底层 RTDB，下一拍必须自动重发！
+        rtdb.close();
+        tinyCap.autoSetpointSlots = 16;
+        check(rtdb.open(tinyCap) == arp::rtdb::kOk,
+              "[AGVC-06] reopen RTDB with free autoSetpointSlots=16");
+        simUtcMs += 1500;
+        simMonoMs += 1500;
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 6, simMonoMs, true);
+        pushPlantToRtdb(pkg, p2, &rtdb, simUtcMs);
+        tinyRt.tick(simUtcMs, simMonoMs);
+        check(tinyRt.stats().setpointsWritten >= 2,
+              "[AGVC-06] Engine retries previously failed setpoints because m_lastCmdP/Q was not "
+              "prematurely committed");
+        tinyRt.stop();
+        rtdb.close();
+    }
 }
 
 void runMultiProcessPluginSmoke(const QString& iniPath, const QString& tempDir,

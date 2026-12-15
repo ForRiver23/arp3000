@@ -1,9 +1,61 @@
 #include "arp/wf/state_view.h"
 
+#include "arp/wf/rtdb_state_view.h"
+
+#include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/quality.h"
 
 namespace arp {
 namespace wf {
+
+namespace {
+
+class DetachedStateView : public StateView {
+public:
+    DetachedStateView(const QHash<qint64, PointState> &digital,
+                      const QHash<qint64, PointState> &analog,
+                      const QSet<qint64> &absentDigital,
+                      const QSet<qint64> &absentAnalog,
+                      const std::shared_ptr<StateView> &ownedBase)
+        : m_digital(digital),
+          m_analog(analog),
+          m_absentDigital(absentDigital),
+          m_absentAnalog(absentAnalog),
+          m_ownedBase(ownedBase) {}
+
+    bool readDigital(qint64 YXSIGNALID, PointState *out) const override {
+        const auto it = m_digital.constFind(YXSIGNALID);
+        if (it != m_digital.constEnd()) {
+            *out = it.value();
+            return true;
+        }
+        if (m_absentDigital.contains(YXSIGNALID) || !m_ownedBase) {
+            return false;
+        }
+        return m_ownedBase->readDigital(YXSIGNALID, out);
+    }
+
+    bool readAnalog(qint64 YCSIGNALID, PointState *out) const override {
+        const auto it = m_analog.constFind(YCSIGNALID);
+        if (it != m_analog.constEnd()) {
+            *out = it.value();
+            return true;
+        }
+        if (m_absentAnalog.contains(YCSIGNALID) || !m_ownedBase) {
+            return false;
+        }
+        return m_ownedBase->readAnalog(YCSIGNALID, out);
+    }
+
+private:
+    QHash<qint64, PointState> m_digital;
+    QHash<qint64, PointState> m_analog;
+    QSet<qint64> m_absentDigital;
+    QSet<qint64> m_absentAnalog;
+    std::shared_ptr<StateView> m_ownedBase;
+};
+
+}  // namespace
 
 StateView::~StateView() {}
 
@@ -48,6 +100,21 @@ bool SimulatedStateView::readDigital(qint64 YXSIGNALID, PointState *out) const {
 
 bool SimulatedStateView::readAnalog(qint64 YCSIGNALID, PointState *out) const {
     return readPoint(false, YCSIGNALID, out);
+}
+
+std::shared_ptr<StateView> SimulatedStateView::detachedSnapshot() const {
+    std::shared_ptr<StateView> ownedBase;
+    if (m_base != nullptr) {
+        if (const SimulatedStateView *baseSim = dynamic_cast<const SimulatedStateView *>(m_base)) {
+            ownedBase = baseSim->detachedSnapshot();
+        } else if (const RtdbStateView *rtdbBase = dynamic_cast<const RtdbStateView *>(m_base)) {
+            if (rtdbBase->realtime() == &rtdb::RtdbMng::instance()) {
+                ownedBase.reset(new RtdbStateView(&rtdb::RtdbMng::instance()));
+            }
+        }
+    }
+    return std::shared_ptr<StateView>(
+        new DetachedStateView(m_digital, m_analog, m_absentDigital, m_absentAnalog, ownedBase));
 }
 
 bool SimulatedStateView::readPoint(bool digital, qint64 id, PointState *out) const {

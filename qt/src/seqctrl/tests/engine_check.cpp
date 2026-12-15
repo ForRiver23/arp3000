@@ -1048,6 +1048,218 @@ void testSecurityRegressions() {
         check(!rSign.passed && rSign.summary.contains(QStringLiteral("挂牌")),
               "SEQ-05: ARPSET with EQUIPID=0 blocked by bay-scope safety sign via BAYID");
     }
+
+    // 6. SEQ-06：显式配置起始态/目标态但状态记录缺失或无有效公式时，严禁静默跳过，一律拒预演、拒启动、终态判失败。
+    {
+        MemoryWorld world;
+        world.setYx(1001, 1.0, 0);
+        world.setYx(1002, 1.0, 0);
+        world.setYc(2001, 0.0, 0);
+        world.setYx(1099, 0.0, 0);
+
+        SeqCatalog cat = makeCatalog();
+        DevStatus stNoFormula;
+        stNoFormula.DEVSTATUSID = 109;
+        stNoFormula.DEVSTATUSNAME = QStringLiteral("空公式状态");
+        stNoFormula.DEVSTATUSGROUPID = 1;
+        stNoFormula.DEVSTATUSINGROUPNO = 9;
+        stNoFormula.DEVSTATUSFORMULAID = 0;
+        cat.statuses.insert(stNoFormula.DEVSTATUSID, stNoFormula);
+
+        // 6a. 起始态记录缺失 (999) 与起始态无公式 (109)。
+        SeqTicket tBadSrc = cat.tickets.value(10);
+        tBadSrc.SEQCTRLTICKETID = 60;
+        tBadSrc.SOURCEDEVSTATEID = 999;
+        cat.tickets.insert(60, tBadSrc);
+
+        SeqTicket tZeroSrc = tBadSrc;
+        tZeroSrc.SEQCTRLTICKETID = 61;
+        tZeroSrc.SOURCEDEVSTATEID = 109;
+        cat.tickets.insert(61, tZeroSrc);
+
+        // 6b. 目标态记录缺失 (998) 与目标态无公式 (109)。
+        SeqTicket tBadDst = cat.tickets.value(10);
+        tBadDst.SEQCTRLTICKETID = 62;
+        tBadDst.TARGETDEVSTATEID = 998;
+        cat.tickets.insert(62, tBadDst);
+
+        SeqTicket tZeroDst = tBadDst;
+        tZeroDst.SEQCTRLTICKETID = 63;
+        tZeroDst.TARGETDEVSTATEID = 109;
+        cat.tickets.insert(63, tZeroDst);
+
+        SeqEngine engine;
+        engine.setCatalog(cat);
+        SeqCallbacks cb;
+        qint64 reqSeq = 6000;
+        cb.dispatchCommand = [&](const SeqCommandRequest &, QString *) -> qint64 {
+            return ++reqSeq;
+        };
+
+        check(!engine.rehearse(60, world, &world, &wfGate, QStringLiteral("甲"),
+                               QStringLiteral("乙"))
+                   .passed,
+              "SEQ-06: rehearse rejects missing SOURCEDEVSTATEID record");
+        check(!engine.rehearse(61, world, &world, &wfGate, QStringLiteral("甲"),
+                               QStringLiteral("乙"))
+                   .passed,
+              "SEQ-06: rehearse rejects SOURCEDEVSTATEID with DEVSTATUSFORMULAID=0");
+        check(!engine.rehearse(62, world, &world, &wfGate, QStringLiteral("甲"),
+                               QStringLiteral("乙"))
+                   .passed,
+              "SEQ-06: rehearse rejects missing TARGETDEVSTATEID record");
+        check(!engine.rehearse(63, world, &world, &wfGate, QStringLiteral("甲"),
+                               QStringLiteral("乙"))
+                   .passed,
+              "SEQ-06: rehearse rejects TARGETDEVSTATEID with DEVSTATUSFORMULAID=0");
+
+        QString err;
+        StartTicketRequest sreq;
+        sreq.ticketId = 60;
+        check(!engine.startTicket(sreq, &world, 1700007000000LL, 70000LL, cb, &err),
+              "SEQ-06: startTicket refuses missing SOURCEDEVSTATEID record");
+        sreq.ticketId = 61;
+        check(!engine.startTicket(sreq, &world, 1700007000000LL, 70000LL, cb, &err),
+              "SEQ-06: startTicket refuses SOURCEDEVSTATEID with DEVSTATUSFORMULAID=0");
+        sreq.ticketId = 62;
+        check(!engine.startTicket(sreq, &world, 1700007000000LL, 70000LL, cb, &err),
+              "SEQ-06: startTicket refuses missing TARGETDEVSTATEID record");
+        sreq.ticketId = 63;
+        check(!engine.startTicket(sreq, &world, 1700007000000LL, 70000LL, cb, &err),
+              "SEQ-06: startTicket refuses TARGETDEVSTATEID with DEVSTATUSFORMULAID=0");
+
+        // 6c. 运行末步完成进入 advanceAfterStep 时，若目标态记录无有效公式，终态校验必须判 Failed。
+        SeqTicket tEndCheck;
+        tEndCheck.SEQCTRLTICKETID = 64;
+        tEndCheck.SEQCTRLTICKETNAME = QStringLiteral("终态公式缺失防御票");
+        tEndCheck.DEVSTATUSGROUPID = 1;
+        tEndCheck.MULTISRCTICKETPROPERTY = 1;
+        tEndCheck.TARGETDEVSTATEID = 102;
+        SeqTicketItem dItem;
+        dItem.SEQCTRLTICKETITEMID = 6401;
+        dItem.SEQCTRLTICKETID = 64;
+        dItem.SEQCTRLTICKETITEMNO = 1;
+        dItem.SEQCTRLTICKETITEMDESC = QStringLiteral("瞬时延时步");
+        dItem.ADDITIONALTYPE = StepDelay;
+        dItem.DELAYTIME = 0;
+        tEndCheck.items.append(dItem);
+        cat.tickets.insert(64, tEndCheck);
+        engine.setCatalog(cat);
+
+        sreq.ticketId = 64;
+        check(engine.startTicket(sreq, &world, 1700007001000LL, 71000LL, cb, &err),
+              "SEQ-06: startTicket 64 succeeds while target state 102 is valid");
+        SeqCatalog brokenDstCat = cat;
+        brokenDstCat.statuses[102].DEVSTATUSFORMULAID = 0;
+        engine.setCatalog(brokenDstCat);
+        engine.tick(1700007001100LL, 71100LL, &world, world, &wfGate, cb);
+        check(engine.state() == RunState::Failed,
+              "SEQ-06: advanceAfterStep fails ticket when TARGETDEVSTATEID loses valid formula");
+    }
+
+    // 7. SEQ-07（引擎侧）：定值区切换须待双确认与步后延时全部通过后才写 HTRLYSETTINGLOG，且双确认步补写单步审计。
+    {
+        MemoryWorld world;
+        world.setYx(1001, 1.0, 0);
+        world.setYx(1002, 0.0, 0);
+        world.setYc(2001, 50.0, 0);
+        world.setYx(1099, 0.0, 0);
+
+        SeqCatalog cat = makeCatalog();
+        SeqTicket tSgConfirm;
+        tSgConfirm.SEQCTRLTICKETID = 70;
+        tSgConfirm.SEQCTRLTICKETNAME = QStringLiteral("定值区待确认延时审计票");
+        tSgConfirm.DEVSTATUSGROUPID = 1;
+        tSgConfirm.MULTISRCTICKETPROPERTY = 1;
+        tSgConfirm.OVERTIME = 60;
+
+        // 步 1：带双确认的遥控步（核验 Confirming 完成后必须补写 recType=3 单步审计）。
+        SeqTicketItem step1;
+        step1.SEQCTRLTICKETITEMID = 7001;
+        step1.SEQCTRLTICKETID = 70;
+        step1.SEQCTRLTICKETITEMNO = 1;
+        step1.SEQCTRLTICKETITEMDESC = QStringLiteral("断开101断路器并双确认");
+        step1.ADDITIONALTYPE = StepControl;
+        step1.DEVICEID = 501;
+        step1.OPERTYPE = arp::scada::oper_type::Trip;
+        step1.CONFIRMCONDITIONID = 3;
+        step1.AFFIRMTIME = 10;
+        tSgConfirm.items.append(step1);
+
+        // 步 2：带双确认(CONFIRMCONDITIONID=4)与步后延时(DELAYTIME=2s)的定值区切换步。
+        SeqTicketItem step2;
+        step2.SEQCTRLTICKETITEMID = 7002;
+        step2.SEQCTRLTICKETID = 70;
+        step2.SEQCTRLTICKETITEMNO = 2;
+        step2.SEQCTRLTICKETITEMDESC = QStringLiteral("切定值区至2区并确认延时");
+        step2.ADDITIONALTYPE = StepSettingGroup;
+        step2.DEVICEID = 601;
+        step2.OPERTYPE = 2;
+        step2.STATUSBEFOREOPER = 1;
+        step2.ADDITIONALINFO = QStringLiteral("sg=2");
+        step2.CONFIRMCONDITIONID = 4;  // EQ(yx(1002), 0)
+        step2.DELAYTIME = 2;
+        step2.AFFIRMTIME = 10;
+        tSgConfirm.items.append(step2);
+        cat.tickets.insert(70, tSgConfirm);
+
+        SeqEngine engine;
+        engine.setCatalog(cat);
+        QVector<SeqAuditLogEntry> audits;
+        QVector<RelaySettingLogEntry> sgLogs;
+        qint64 reqSeq = 7000;
+        SeqCallbacks cb;
+        cb.dispatchCommand = [&](const SeqCommandRequest &, QString *) -> qint64 {
+            return ++reqSeq;
+        };
+        cb.emitAuditLog = [&](const SeqAuditLogEntry &e) { audits.append(e); };
+        cb.emitRelaySettingLog = [&](const RelaySettingLogEntry &e) { sgLogs.append(e); };
+
+        world.setYx(1002, 1.0, 0);  // 先让步 2 的确认条件(yx(1002)==0)暂不满足
+        StartTicketRequest sreq;
+        sreq.ticketId = 70;
+        sreq.useSbo = false;
+        QString err;
+        qint64 utc = 1700008000000LL;
+        qint64 mono = 80000LL;
+        check(engine.startTicket(sreq, &world, utc, mono, cb, &err), "SEQ-07: start ticket 70");
+        engine.tick(utc, mono, &world, world, &wfGate, cb);
+        engine.onControlResult(reqSeq, true, QStringLiteral("执行成功"), utc + 50, mono + 50,
+                               &world, cb);
+        check(engine.snapshot().steps.at(0).status == StepStatus::Confirming,
+              "SEQ-07: step 1 enters Confirming");
+
+        world.setYx(1001, 0.0, 0);
+        world.setYc(2001, 0.1, 0);
+        engine.tick(utc + 100, mono + 100, &world, world, &wfGate, cb);
+        bool sawStep1Audit = false;
+        for (int i = 0; i < audits.size(); ++i) {
+            if (audits.at(i).recType == 3 &&
+                audits.at(i).actSet == QStringLiteral("断开101断路器并双确认")) {
+                sawStep1Audit = true;
+            }
+        }
+        check(sawStep1Audit, "SEQ-07: step completing via Confirming emits recType=3 step audit");
+
+        // 推进步 2：执行回执到达时因 CONFIRMCONDITIONID 未满足且有 DELAYTIME=2s，严禁提前写 HTRLYSETTINGLOG！
+        engine.tick(utc + 150, mono + 150, &world, world, &wfGate, cb);
+        engine.onControlResult(reqSeq, true, QStringLiteral("ActSG=2"), utc + 200, mono + 200,
+                               &world, cb);
+        check(engine.snapshot().steps.at(1).status == StepStatus::Confirming && sgLogs.isEmpty(),
+              "SEQ-07: StepSettingGroup does NOT emit HTRLYSETTINGLOG before Confirming passes");
+
+        // 满足确认条件 -> 进入 WaitingDelay(2s)，延时未满前仍不得写 HTRLYSETTINGLOG！
+        world.setYx(1002, 0.0, 0);
+        engine.tick(utc + 300, mono + 300, &world, world, &wfGate, cb);
+        check(engine.snapshot().steps.at(1).status == StepStatus::WaitingDelay && sgLogs.isEmpty(),
+              "SEQ-07: StepSettingGroup does NOT emit HTRLYSETTINGLOG before post-step DELAYTIME");
+
+        // 2 秒延时满 -> 步 2 完成，此时才正式写入 HTRLYSETTINGLOG 与单步审计！
+        engine.tick(utc + 2400, mono + 2400, &world, world, &wfGate, cb);
+        check(engine.state() == RunState::Completed && sgLogs.size() == 1 &&
+                  sgLogs.first().defGroup == 2 && sgLogs.first().utcMs == utc + 2400,
+              "SEQ-07: StepSettingGroup emits HTRLYSETTINGLOG only after confirmation and delay");
+    }
 }
 
 }  // namespace

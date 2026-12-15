@@ -5,8 +5,13 @@
 #include "arp/wf/wf_convention.h"
 
 #include "arp/db/database.h"
+#include "arp/db/transaction.h"
 #include "arp/operate/online_modify.h"
 #include "arp/rtdb/rtdb_mng.h"
+
+#include <QThread>
+
+#include <mutex>
 
 namespace arp {
 namespace wf {
@@ -74,21 +79,60 @@ QString historySelect(const db::Database &db) {
         .arg(sql::dateColumn(db, "\"CREATETIME\""), sql::dateColumn(db, "\"OVERTIME\""));
 }
 
-void publishVersionIfAttached(qint64 version) {
-    if (version > 0 && rtdb::RtdbMng::instance().isOpen()) {
-        rtdb::RtdbMng::instance().publishConfigVersion(version);
+std::recursive_mutex &signStoreWriteMutex() {
+    static std::recursive_mutex s_mutex;
+    return s_mutex;
+}
+
+bool acquireSignWriteLock(db::Database *db, qint64 fallbackModelId, QString *error) {
+    // 通过对 CFGSIGNMODEL 最小主键行执行原地 UPDATE 获取跨连接写锁（SQLite 升级写事务，
+    // Oracle/DM8/MySQL InnoDB 持有行级排他锁至事务结束），串行化无主键 HISSIGNDATA 的取号写入。
+    QList<DbRow> minRows;
+    if (!db->queryRows(QStringLiteral("SELECT MIN(\"SIGNID\") FROM \"CFGSIGNMODEL\""),
+                       QList<DbParam>(), &minRows, error)) {
+        return false;
     }
+    qint64 lockId = fallbackModelId;
+    if (!minRows.isEmpty() && !minRows.first().isEmpty() && !minRows.first().first().isNull()) {
+        const qint64 minId = minRows.first().first().toInteger();
+        if (minId > 0) {
+            lockId = minId;
+        }
+    }
+    if (lockId <= 0) {
+        return true;
+    }
+    QList<DbParam> params;
+    params << sql::integerParam(lockId);
+    return db->execParams(
+        QStringLiteral("UPDATE \"CFGSIGNMODEL\" SET \"SIGNID\" = \"SIGNID\" WHERE \"SIGNID\" = ?"),
+        params, error);
 }
 
 }  // namespace
 
 SignStore::SignStore(db::Database *db) : m_db(db) {}
 
+void SignStore::setSignDoorbell(const SignDoorbell &doorbell) { m_signDoorbell = doorbell; }
+
+void SignStore::notifySignsCommitted(qint64 version) const {
+    if (rtdb::RtdbMng::instance().isOpen()) {
+        if (version > 0) {
+            rtdb::RtdbMng::instance().publishConfigVersion(version);
+        }
+        rtdb::RtdbMng::instance().bumpSignGeneration();
+    }
+    if (m_signDoorbell) {
+        m_signDoorbell();
+    }
+}
+
 bool SignStore::loadModels(db::Database &db, QList<arp::CFGSIGNMODEL> *out, QString *error) {
     if (out == nullptr) {
         setError(error, QCoreApplication::translate("arp::wf::SignStore", "标志牌模板出参为空"));
         return false;
     }
+    std::lock_guard<std::recursive_mutex> locker(signStoreWriteMutex());
     QList<DbRow> rows;
     const QString statement = QStringLiteral(
         "SELECT \"SIGNID\", \"SIGNNAME\", \"BANOBJECT\", \"BANTYPE\", \"ORGSIZEX\", "
@@ -113,6 +157,7 @@ bool SignStore::loadActiveSigns(db::Database &db, QList<arp::HISSIGNDATA> *out, 
         setError(error, QCoreApplication::translate("arp::wf::SignStore", "在线挂牌出参为空"));
         return false;
     }
+    std::lock_guard<std::recursive_mutex> locker(signStoreWriteMutex());
     QList<DbRow> rows;
     const QString statement =
         historySelect(db)
@@ -139,6 +184,11 @@ bool SignStore::listModels(QList<arp::CFGSIGNMODEL> *out, QString *error) const 
 }
 
 bool SignStore::saveModel(const arp::CFGSIGNMODEL &model, QString *error) {
+    return saveModel(model, QString(), error);
+}
+
+bool SignStore::saveModel(const arp::CFGSIGNMODEL &model, const QString &operatorName,
+                          QString *error) {
     if (m_db == nullptr) {
         setError(error, tr("数据库未打开"));
         return false;
@@ -152,55 +202,131 @@ bool SignStore::saveModel(const arp::CFGSIGNMODEL &model, QString *error) {
         setError(error, tr("标志牌模板名称不能为空"));
         return false;
     }
-    QList<DbRow> existing;
-    QList<DbParam> key;
-    key << sql::integerParam(model.SIGNID);
-    if (!m_db->queryRows(QStringLiteral("SELECT \"SIGNID\" FROM \"CFGSIGNMODEL\" WHERE \"SIGNID\" = ?"),
-                         key, &existing, error)) {
-        return false;
-    }
     const QString desc = fitUtf8(model.SIGNDES.trimmed(), kSignTextBytes);
     const QString fontFace = fitUtf8(model.FONTFACENAME.trimmed(), kSignTextBytes);
     const DbParam bmp =
         model.BMPIMAGE.isEmpty() ? DbParam::nullParam() : DbParam::bytes(model.BMPIMAGE);
-
-    if (existing.isEmpty()) {
-        const QString insert = QStringLiteral(
-            "INSERT INTO \"CFGSIGNMODEL\" (\"SIGNID\", \"SIGNNAME\", \"BANOBJECT\", \"BANTYPE\", "
-            "\"ORGSIZEX\", \"ORGSIZEY\", \"SHOWTYPE\", \"BMPIMAGE\", \"SIGNDES\", \"COLOR\", "
-            "\"BACKCOLOR\", \"TEXTPOS\", \"FONTPOINTSIZE\", \"FONTWEIGHT\", \"FONTORIENTATION\", "
-            "\"FONTITALIC\", \"FONTUNDERLINE\", \"FONTFACENAME\") "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-        QList<DbParam> params;
-        params << sql::integerParam(model.SIGNID) << sql::textParam(name)
-               << sql::integerParam(model.BANOBJECT) << sql::integerParam(model.BANTYPE)
-               << sql::integerParam(model.ORGSIZEX) << sql::integerParam(model.ORGSIZEY)
-               << sql::integerParam(model.SHOWTYPE) << bmp << sql::textParam(desc)
-               << sql::integerParam(model.COLOR) << sql::integerParam(model.BACKCOLOR)
-               << sql::integerParam(model.TEXTPOS) << sql::integerParam(model.FONTPOINTSIZE)
-               << sql::integerParam(model.FONTWEIGHT) << sql::integerParam(model.FONTORIENTATION)
-               << sql::integerParam(model.FONTITALIC) << sql::integerParam(model.FONTUNDERLINE)
-               << sql::textParam(fontFace);
-        return m_db->execParams(insert, params, error);
+    QString user = fitUtf8(operatorName.trimmed(), kSignTextBytes);
+    if (user.isEmpty()) {
+        user = QStringLiteral("system");
     }
 
-    const QString update = QStringLiteral(
-        "UPDATE \"CFGSIGNMODEL\" SET \"SIGNNAME\" = ?, \"BANOBJECT\" = ?, \"BANTYPE\" = ?, "
-        "\"ORGSIZEX\" = ?, \"ORGSIZEY\" = ?, \"SHOWTYPE\" = ?, \"BMPIMAGE\" = ?, \"SIGNDES\" = ?, "
-        "\"COLOR\" = ?, \"BACKCOLOR\" = ?, \"TEXTPOS\" = ?, \"FONTPOINTSIZE\" = ?, "
-        "\"FONTWEIGHT\" = ?, \"FONTORIENTATION\" = ?, \"FONTITALIC\" = ?, \"FONTUNDERLINE\" = ?, "
-        "\"FONTFACENAME\" = ? WHERE \"SIGNID\" = ?");
-    QList<DbParam> params;
-    params << sql::textParam(name) << sql::integerParam(model.BANOBJECT)
-           << sql::integerParam(model.BANTYPE) << sql::integerParam(model.ORGSIZEX)
-           << sql::integerParam(model.ORGSIZEY) << sql::integerParam(model.SHOWTYPE) << bmp
-           << sql::textParam(desc) << sql::integerParam(model.COLOR)
-           << sql::integerParam(model.BACKCOLOR) << sql::integerParam(model.TEXTPOS)
-           << sql::integerParam(model.FONTPOINTSIZE) << sql::integerParam(model.FONTWEIGHT)
-           << sql::integerParam(model.FONTORIENTATION) << sql::integerParam(model.FONTITALIC)
-           << sql::integerParam(model.FONTUNDERLINE) << sql::textParam(fontFace)
-           << sql::integerParam(model.SIGNID);
-    return m_db->execParams(update, params, error);
+    std::lock_guard<std::recursive_mutex> locker(signStoreWriteMutex());
+    const bool ownTx = m_db->supportsTransactions() && !m_db->inTransaction();
+    const int maxAttempts = ownTx ? 6 : 1;
+    qint64 version = 0;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        QString attemptErr;
+        db::Transaction tx(m_db);
+        if (ownTx && !tx.begin(&attemptErr)) {
+            if (attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+
+        QList<DbRow> existing;
+        QList<DbParam> key;
+        key << sql::integerParam(model.SIGNID);
+        if (!m_db->queryRows(
+                QStringLiteral("SELECT \"SIGNID\" FROM \"CFGSIGNMODEL\" WHERE \"SIGNID\" = ?"),
+                key, &existing, &attemptErr)) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+
+        bool wrote = false;
+        const bool inserting = existing.isEmpty();
+        if (inserting) {
+            const QString insert = QStringLiteral(
+                "INSERT INTO \"CFGSIGNMODEL\" (\"SIGNID\", \"SIGNNAME\", \"BANOBJECT\", "
+                "\"BANTYPE\", \"ORGSIZEX\", \"ORGSIZEY\", \"SHOWTYPE\", \"BMPIMAGE\", "
+                "\"SIGNDES\", \"COLOR\", \"BACKCOLOR\", \"TEXTPOS\", \"FONTPOINTSIZE\", "
+                "\"FONTWEIGHT\", \"FONTORIENTATION\", \"FONTITALIC\", \"FONTUNDERLINE\", "
+                "\"FONTFACENAME\") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+            QList<DbParam> params;
+            params << sql::integerParam(model.SIGNID) << sql::textParam(name)
+                   << sql::integerParam(model.BANOBJECT) << sql::integerParam(model.BANTYPE)
+                   << sql::integerParam(model.ORGSIZEX) << sql::integerParam(model.ORGSIZEY)
+                   << sql::integerParam(model.SHOWTYPE) << bmp << sql::textParam(desc)
+                   << sql::integerParam(model.COLOR) << sql::integerParam(model.BACKCOLOR)
+                   << sql::integerParam(model.TEXTPOS) << sql::integerParam(model.FONTPOINTSIZE)
+                   << sql::integerParam(model.FONTWEIGHT)
+                   << sql::integerParam(model.FONTORIENTATION)
+                   << sql::integerParam(model.FONTITALIC) << sql::integerParam(model.FONTUNDERLINE)
+                   << sql::textParam(fontFace);
+            wrote = m_db->execParams(insert, params, &attemptErr);
+        } else {
+            const QString update = QStringLiteral(
+                "UPDATE \"CFGSIGNMODEL\" SET \"SIGNNAME\" = ?, \"BANOBJECT\" = ?, "
+                "\"BANTYPE\" = ?, \"ORGSIZEX\" = ?, \"ORGSIZEY\" = ?, \"SHOWTYPE\" = ?, "
+                "\"BMPIMAGE\" = ?, \"SIGNDES\" = ?, \"COLOR\" = ?, \"BACKCOLOR\" = ?, "
+                "\"TEXTPOS\" = ?, \"FONTPOINTSIZE\" = ?, \"FONTWEIGHT\" = ?, "
+                "\"FONTORIENTATION\" = ?, \"FONTITALIC\" = ?, \"FONTUNDERLINE\" = ?, "
+                "\"FONTFACENAME\" = ? WHERE \"SIGNID\" = ?");
+            QList<DbParam> params;
+            params << sql::textParam(name) << sql::integerParam(model.BANOBJECT)
+                   << sql::integerParam(model.BANTYPE) << sql::integerParam(model.ORGSIZEX)
+                   << sql::integerParam(model.ORGSIZEY) << sql::integerParam(model.SHOWTYPE) << bmp
+                   << sql::textParam(desc) << sql::integerParam(model.COLOR)
+                   << sql::integerParam(model.BACKCOLOR) << sql::integerParam(model.TEXTPOS)
+                   << sql::integerParam(model.FONTPOINTSIZE) << sql::integerParam(model.FONTWEIGHT)
+                   << sql::integerParam(model.FONTORIENTATION)
+                   << sql::integerParam(model.FONTITALIC) << sql::integerParam(model.FONTUNDERLINE)
+                   << sql::textParam(fontFace) << sql::integerParam(model.SIGNID);
+            wrote = m_db->execParams(update, params, &attemptErr);
+        }
+        if (!wrote) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+
+        operate::OnlineModifyRequest modReq;
+        modReq.summary = inserting ? tr("新增标志牌模板 %1：%2").arg(model.SIGNID).arg(name)
+                                   : tr("修改标志牌模板 %1：%2").arg(model.SIGNID).arg(name);
+        modReq.modifyUser = user;
+        modReq.saveUser = user;
+        modReq.source = operate::OnlineModifySourceDbConfig;
+        modReq.changes.append(inserting
+                                  ? operate::OnlineModifyChange::insert(
+                                        QStringLiteral("CFGSIGNMODEL"), model.SIGNID)
+                                  : operate::OnlineModifyChange::update(
+                                        QStringLiteral("CFGSIGNMODEL"), model.SIGNID));
+
+        operate::OnlineModifyLog modLog(m_db);
+        if (!modLog.commit(modReq, &version, &attemptErr)) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        if (ownTx && !tx.commit(&attemptErr)) {
+            if (attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        break;
+    }
+
+    if (!m_db->inTransaction()) {
+        notifySignsCommitted(version);
+    }
+    return true;
 }
 
 bool SignStore::listActiveSigns(QList<arp::HISSIGNDATA> *out, QString *error) const {
@@ -221,6 +347,7 @@ bool SignStore::listActiveSignsForEquip(qint64 EQUIPID, QList<arp::HISSIGNDATA> 
         setError(error, tr("在线挂牌出参为空"));
         return false;
     }
+    std::lock_guard<std::recursive_mutex> locker(signStoreWriteMutex());
     QList<DbRow> rows;
     QList<DbParam> params;
     params << sql::integerParam(EQUIPID);
@@ -252,105 +379,157 @@ bool SignStore::placeSign(const PlaceSignRequest &request, PlaceSignResult *out,
         setError(error, tr("挂牌人不能为空"));
         return false;
     }
-    QList<arp::CFGSIGNMODEL> models;
-    if (!loadModels(*m_db, &models, error)) {
-        return false;
-    }
-    const arp::CFGSIGNMODEL *foundModel = nullptr;
-    for (int i = 0; i < models.size(); ++i) {
-        if (models.at(i).SIGNID == request.MODELID) {
-            foundModel = &models.at(i);
-            break;
-        }
-    }
-    if (foundModel == nullptr) {
-        setError(error, tr("找不到标志牌模板 %1").arg(request.MODELID));
-        return false;
-    }
-    const arp::CFGSIGNMODEL model = *foundModel;
-
-    qint64 maxHisId = 0;
-    if (!sql::maxOf(m_db, QStringLiteral("\"HISSIGNDATA\""), QStringLiteral("\"ID\""), &maxHisId,
-                    error)) {
-        return false;
-    }
     const QString picName = fitUtf8(request.PICNAME.trimmed(), kSignTextBytes);
     const bool writePic = !picName.isEmpty();
-    qint64 maxPicId = 0;
-    if (writePic
-        && !sql::maxOf(m_db, QStringLiteral("\"SIGNDATA\""), QStringLiteral("\"LOCALID\""),
-                       &maxPicId, error)) {
-        return false;
-    }
+
+    std::lock_guard<std::recursive_mutex> locker(signStoreWriteMutex());
+    const bool ownTx = m_db->supportsTransactions() && !m_db->inTransaction();
+    const int maxAttempts = ownTx ? 8 : 1;
 
     arp::HISSIGNDATA his;
-    his.ID = maxHisId + 1;
-    his.MODELID = model.SIGNID;
-    his.EQUIPID = request.EQUIPID;
-    his.POINTX = request.POINTX;
-    his.POINTY = request.POINTY;
-    his.SIZEX = request.SIZEX > 0 ? request.SIZEX : model.ORGSIZEX;
-    his.SIZEY = request.SIZEY > 0 ? request.SIZEY : model.ORGSIZEY;
-    his.CREATEPERSON = person;
-    his.CREATETIME = sql::nowToSecond();
-    his.SIGNONLINE = 1;
-
     arp::SIGNDATA pic;
-    if (writePic) {
-        pic.LOCALID = maxPicId + 1;
-        pic.REMOTEID = 0;
-        pic.SIGNINDEX = his.ID;
-        pic.PICNAME = picName;
-        pic.SIGNTYPE = model.SIGNID;
-        pic.POINTX = request.POINTX;
-        pic.POINTY = request.POINTY;
-        pic.TEXTCOLOR = model.COLOR;
-        pic.BACKCOLOR = model.BACKCOLOR;
-        const QString display =
-            request.TEXTNAME.trimmed().isEmpty() ? model.SIGNNAME : request.TEXTNAME.trimmed();
-        pic.TEXTNAME = fitUtf8(display, kSignTextBytes);
-        pic.SHOWTEXT = 1;
-        pic.NOACTIVE = 0;
-    }
-
-    operate::OnlineModifyRequest modReq;
-    modReq.summary =
-        tr("设备 %1 挂牌：%2").arg(his.EQUIPID).arg(model.SIGNNAME.trimmed());
-    modReq.modifyUser = person;
-    modReq.saveUser = person;
-    modReq.source = operate::OnlineModifySourcePicture;
-    modReq.changes.append(operate::OnlineModifyChange::insert(QStringLiteral("HISSIGNDATA"), his.ID));
-    if (writePic) {
-        modReq.changes.append(
-            operate::OnlineModifyChange::insert(QStringLiteral("SIGNDATA"), pic.LOCALID));
-    }
-
-    db::Database *db = m_db;
     qint64 version = 0;
-    operate::OnlineModifyLog modLog(db);
-    const bool committed = modLog.commit(
-        modReq,
-        [db, &his, writePic, &pic](QString *applyError) -> bool {
-            const QString slot = sql::dateSlot(*db);
-            const QString insertHis =
-                QStringLiteral(
-                    "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", \"POINTX\", "
-                    "\"POINTY\", \"SIZEX\", \"SIZEY\", \"CREATEPERSON\", \"CREATETIME\", "
-                    "\"OVERPERSON\", \"OVERTIME\", \"SIGNONLINE\") "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, %1, NULL, NULL, ?)")
-                    .arg(slot);
-            QList<DbParam> hisParams;
-            hisParams << sql::integerParam(his.ID) << sql::integerParam(his.MODELID)
-                      << sql::integerParam(his.EQUIPID) << sql::integerParam(his.POINTX)
-                      << sql::integerParam(his.POINTY) << sql::integerParam(his.SIZEX)
-                      << sql::integerParam(his.SIZEY) << sql::textParam(his.CREATEPERSON)
-                      << sql::dateParam(his.CREATETIME) << sql::integerParam(his.SIGNONLINE);
-            if (!db->execParams(insertHis, hisParams, applyError)) {
+
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        QString attemptErr;
+        db::Transaction tx(m_db);
+        if (ownTx && !tx.begin(&attemptErr)) {
+            if (attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
                 return false;
             }
-            if (!writePic) {
-                return true;
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+
+        // 先在事务内获取跨连接写锁，再查询模板与 MAX(ID)，防止无主键 HISSIGNDATA 并发撞号。
+        if (!acquireSignWriteLock(m_db, request.MODELID, &attemptErr)) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
             }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+
+        QList<arp::CFGSIGNMODEL> models;
+        if (!loadModels(*m_db, &models, &attemptErr)) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        const arp::CFGSIGNMODEL *foundModel = nullptr;
+        for (int i = 0; i < models.size(); ++i) {
+            if (models.at(i).SIGNID == request.MODELID) {
+                foundModel = &models.at(i);
+                break;
+            }
+        }
+        if (foundModel == nullptr) {
+            setError(error, tr("找不到标志牌模板 %1").arg(request.MODELID));
+            return false;
+        }
+        const arp::CFGSIGNMODEL model = *foundModel;
+
+        qint64 maxHisId = 0;
+        if (!sql::maxOf(m_db, QStringLiteral("\"HISSIGNDATA\""), QStringLiteral("\"ID\""),
+                        &maxHisId, &attemptErr)) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        qint64 maxPicId = 0;
+        if (writePic &&
+            !sql::maxOf(m_db, QStringLiteral("\"SIGNDATA\""), QStringLiteral("\"LOCALID\""),
+                        &maxPicId, &attemptErr)) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+
+        his = arp::HISSIGNDATA();
+        his.ID = maxHisId + 1;
+        his.MODELID = model.SIGNID;
+        his.EQUIPID = request.EQUIPID;
+        his.POINTX = request.POINTX;
+        his.POINTY = request.POINTY;
+        his.SIZEX = request.SIZEX > 0 ? request.SIZEX : model.ORGSIZEX;
+        his.SIZEY = request.SIZEY > 0 ? request.SIZEY : model.ORGSIZEY;
+        his.CREATEPERSON = person;
+        his.CREATETIME = sql::nowToSecond();
+        his.SIGNONLINE = 1;
+
+        pic = arp::SIGNDATA();
+        if (writePic) {
+            pic.LOCALID = maxPicId + 1;
+            pic.REMOTEID = 0;
+            pic.SIGNINDEX = his.ID;
+            pic.PICNAME = picName;
+            pic.SIGNTYPE = model.SIGNID;
+            pic.POINTX = request.POINTX;
+            pic.POINTY = request.POINTY;
+            pic.TEXTCOLOR = model.COLOR;
+            pic.BACKCOLOR = model.BACKCOLOR;
+            const QString display =
+                request.TEXTNAME.trimmed().isEmpty() ? model.SIGNNAME : request.TEXTNAME.trimmed();
+            pic.TEXTNAME = fitUtf8(display, kSignTextBytes);
+            pic.SHOWTEXT = 1;
+            pic.NOACTIVE = 0;
+        }
+
+        const QString slot = sql::dateSlot(*m_db);
+        const QString insertHis =
+            QStringLiteral(
+                "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", \"POINTX\", "
+                "\"POINTY\", \"SIZEX\", \"SIZEY\", \"CREATEPERSON\", \"CREATETIME\", "
+                "\"OVERPERSON\", \"OVERTIME\", \"SIGNONLINE\") "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, %1, NULL, NULL, ?)")
+                .arg(slot);
+        QList<DbParam> hisParams;
+        hisParams << sql::integerParam(his.ID) << sql::integerParam(his.MODELID)
+                  << sql::integerParam(his.EQUIPID) << sql::integerParam(his.POINTX)
+                  << sql::integerParam(his.POINTY) << sql::integerParam(his.SIZEX)
+                  << sql::integerParam(his.SIZEY) << sql::textParam(his.CREATEPERSON)
+                  << sql::dateParam(his.CREATETIME) << sql::integerParam(his.SIGNONLINE);
+        if (!m_db->execParams(insertHis, hisParams, &attemptErr)) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+
+        // 二次核验 HISSIGNDATA.ID 无撞号（防御非事务驱动或异常隔离级别）。
+        QList<DbRow> dupRows;
+        QList<DbParam> idParam;
+        idParam << sql::integerParam(his.ID);
+        if (!m_db->queryRows(
+                QStringLiteral("SELECT COUNT(*) FROM \"HISSIGNDATA\" WHERE \"ID\" = ?"), idParam,
+                &dupRows, &attemptErr) ||
+            dupRows.isEmpty() || dupRows.first().isEmpty() ||
+            dupRows.first().first().toInteger() != 1) {
+            if (attemptErr.isEmpty()) {
+                attemptErr = tr("并发挂牌编号冲突（ID=%1），重试未果").arg(his.ID);
+            }
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+
+        if (writePic) {
             const QString insertPic = QStringLiteral(
                 "INSERT INTO \"SIGNDATA\" (\"LOCALID\", \"REMOTEID\", \"SIGNINDEX\", \"PICNAME\", "
                 "\"SIGNTYPE\", \"POINTX\", \"POINTY\", \"TEXTCOLOR\", \"BACKCOLOR\", "
@@ -363,14 +542,51 @@ bool SignStore::placeSign(const PlaceSignRequest &request, PlaceSignResult *out,
                       << sql::integerParam(pic.POINTY) << sql::integerParam(pic.TEXTCOLOR)
                       << sql::integerParam(pic.BACKCOLOR) << sql::textParam(pic.TEXTNAME)
                       << sql::integerParam(pic.SHOWTEXT) << sql::integerParam(pic.NOACTIVE);
-            return db->execParams(insertPic, picParams, applyError);
-        },
-        &version, error);
-    if (!committed) {
-        return false;
+            if (!m_db->execParams(insertPic, picParams, &attemptErr)) {
+                if (!ownTx || attempt + 1 == maxAttempts) {
+                    setError(error, attemptErr);
+                    return false;
+                }
+                QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+                continue;
+            }
+        }
+
+        operate::OnlineModifyRequest modReq;
+        modReq.summary = tr("设备 %1 挂牌：%2").arg(his.EQUIPID).arg(model.SIGNNAME.trimmed());
+        modReq.modifyUser = person;
+        modReq.saveUser = person;
+        modReq.source = operate::OnlineModifySourcePicture;
+        modReq.changes.append(
+            operate::OnlineModifyChange::insert(QStringLiteral("HISSIGNDATA"), his.ID));
+        if (writePic) {
+            modReq.changes.append(
+                operate::OnlineModifyChange::insert(QStringLiteral("SIGNDATA"), pic.LOCALID));
+        }
+
+        operate::OnlineModifyLog modLog(m_db);
+        if (!modLog.commit(modReq, &version, &attemptErr)) {
+            if (!ownTx || attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        if (ownTx && !tx.commit(&attemptErr)) {
+            if (attempt + 1 == maxAttempts) {
+                setError(error, attemptErr);
+                return false;
+            }
+            QThread::msleep(static_cast<unsigned long>(3 * (attempt + 1)));
+            continue;
+        }
+        break;
     }
 
-    publishVersionIfAttached(version);
+    if (!m_db->inTransaction()) {
+        notifySignsCommitted(version);
+    }
     if (out != nullptr) {
         out->historyRow = his;
         out->wrotePictureSign = writePic;
@@ -406,6 +622,7 @@ bool SignStore::removeSign(const RemoveSignRequest &request, int *remainingOnEqu
     }
     const QString supervisor = fitUtf8(request.supervisorName.trimmed(), kSignTextBytes);
 
+    std::lock_guard<std::recursive_mutex> locker(signStoreWriteMutex());
     QList<DbRow> rows;
     QList<DbParam> key;
     key << sql::integerParam(request.signHistoryId);
@@ -505,7 +722,9 @@ bool SignStore::removeSign(const RemoveSignRequest &request, int *remainingOnEqu
         return false;
     }
 
-    publishVersionIfAttached(version);
+    if (!m_db->inTransaction()) {
+        notifySignsCommitted(version);
+    }
     if (remainingOnEquip != nullptr) {
         QList<arp::HISSIGNDATA> left;
         if (!listActiveSignsForEquip(current.EQUIPID, &left, error)) {
@@ -537,6 +756,7 @@ bool SignStore::removeSignsForEquip(qint64 EQUIPID, qint64 MODELID, const QStrin
     }
     const QString supervisor = fitUtf8(supervisorName.trimmed(), kSignTextBytes);
 
+    std::lock_guard<std::recursive_mutex> locker(signStoreWriteMutex());
     QList<arp::HISSIGNDATA> active;
     if (!listActiveSignsForEquip(EQUIPID, &active, error)) {
         return false;
@@ -651,7 +871,9 @@ bool SignStore::removeSignsForEquip(qint64 EQUIPID, qint64 MODELID, const QStrin
         return false;
     }
 
-    publishVersionIfAttached(version);
+    if (!m_db->inTransaction()) {
+        notifySignsCommitted(version);
+    }
     if (removedCount != nullptr) {
         *removedCount = removed;
     }

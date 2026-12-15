@@ -63,6 +63,7 @@ target_link_libraries(arp_seqctrl_io
     PUBLIC
         arp_seqctrl_core
         arp_db
+        arp_operate_modify
         arp_wf
         arp_rtdb
         arp_scada_run

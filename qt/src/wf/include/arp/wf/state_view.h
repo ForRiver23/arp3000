@@ -7,6 +7,8 @@
 #include <QSet>
 #include <QtGlobal>
 
+#include <memory>
+
 namespace arp {
 namespace wf {
 
@@ -53,6 +55,9 @@ public:
 
     bool readDigital(qint64 YXSIGNALID, PointState *out) const override;
     bool readAnalog(qint64 YCSIGNALID, PointState *out) const override;
+
+    // 构造脱离外部栈/成员生命周期的独立只读断面副本（供异步组合校验安全持有）。
+    std::shared_ptr<StateView> detachedSnapshot() const;
 
 private:
     bool readPoint(bool digital, qint64 id, PointState *out) const;

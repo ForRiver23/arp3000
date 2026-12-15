@@ -583,6 +583,57 @@ int main(int argc, char *argv[]) {
               "[AGVC-04] unreadable legacy FILECONF refuses to insert blank CFGAGVCPARAM shadow row");
     }
 
+    // 8. [AGVC-07] Studio 跨对象控制目标冲突检查、孤立子表行检查与导出前强制校验。
+    {
+        // 清理测试 7d 的坏存量对象 21；此时对象 1 与对象 20 同时绑定了 ARPSET:301 与 ARPSET:302，
+        // validateAgvcConfig 必须报告 AGVC.CONFLICT 跨对象控制目标冲突，且 exportObjectPackageFromStore 必须拒绝导出！
+        check(arp::agvc::deleteAgvcObject(&store, 21, &err),
+              "[AGVC-07] remove broken legacy object 21");
+        const QVector<arp::studio::ValidationIssue> conflictIssues =
+            arp::agvc::validateAgvcConfig(&store);
+        bool sawCrossConflict = false;
+        for (int i = 0; i < conflictIssues.size(); ++i) {
+            if (conflictIssues.at(i).ruleId == QLatin1String("AGVC.CONFLICT")) {
+                sawCrossConflict = true;
+            }
+        }
+        check(sawCrossConflict,
+              "[AGVC-07] validateAgvcConfig detects cross-object shared setpoint target conflict");
+
+        const QString badExportPath =
+            QDir(tempDir.path()).filePath(QStringLiteral("rejected_conflict.arpctl"));
+        check(!arp::agvc::exportObjectPackageFromStore(&store, 20, badExportPath, &err)
+                  && !QFile::exists(badExportPath),
+              "[AGVC-07] exportObjectPackageFromStore refuses export when validation fails");
+
+        // 删除冲突对象 20 后，合法对象 1 导出通过。
+        check(arp::agvc::deleteAgvcObject(&store, 20, &err),
+              "[AGVC-07] delete conflicting object 20");
+        const QString okExportPath =
+            QDir(tempDir.path()).filePath(QStringLiteral("valid_obj1.arpctl"));
+        check(arp::agvc::exportObjectPackageFromStore(&store, 1, okExportPath, &err)
+                  && QFile::exists(okExportPath),
+              "[AGVC-07] exportObjectPackageFromStore succeeds on valid object 1");
+
+        // 注入孤立子表行（AGVCADJUSTOBJID=999 不存在于 AGVCADJUSTOBJ），validateAgvcConfig 必须报告 AGVC.ORPHAN。
+        check(db.exec(QStringLiteral("INSERT INTO \"CFGAGVCPARAM\" (\"AGVCADJUSTOBJID\", "
+                                     "\"AGCPMINSTATIONMW\", \"AGCPMAXSTATIONMW\") "
+                                     "VALUES (999, 0, 10)"),
+                      &err)
+                  && store.reload(&err),
+              "[AGVC-07] inject orphan CFGAGVCPARAM row with AGVCADJUSTOBJID=999");
+        const QVector<arp::studio::ValidationIssue> orphanIssues =
+            arp::agvc::validateAgvcConfig(&store);
+        bool sawOrphan = false;
+        for (int i = 0; i < orphanIssues.size(); ++i) {
+            if (orphanIssues.at(i).ruleId == QLatin1String("AGVC.ORPHAN")) {
+                sawOrphan = true;
+            }
+        }
+        check(sawOrphan,
+              "[AGVC-07] validateAgvcConfig detects orphan child row in CFGAGVCPARAM");
+    }
+
     std::printf("%s: passed=%d failed=%d\n", kProgramName, g_passed, g_failed);
     return g_failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;
 }

@@ -4,6 +4,7 @@
 #include "arp/agvc/engine.h"
 #include "arp/agvc/store.h"
 #include "arp/db/database.h"
+#include "arp/operate/config_watch.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QtCore/QHash>
@@ -101,12 +102,18 @@ public:
     bool flushRuntimeSnapshots(qint64 nowUtcMs, QString* error = nullptr);
 
 private:
+    struct AsyncReloadState;
+
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
 
     db::Database* activeDb();
     bool ensureDbOpen(qint64 nowMonoMs, QString* error);
     bool reloadFromDatabase(qint64 nowUtcMs, bool initial, QString* error);
+    void applyLoadedState(bool sysOn, const QVector<LoadedObject>& loaded,
+                          const ActiveSignBlocks& signs, qint64 nowUtcMs, bool initial);
+    void handleConfigWatch(qint64 nowUtcMs, qint64 nowMonoMs);
+    void joinAsyncReload();
     bool reloadSigns(qint64 nowMonoMs);
     void drainVirtualCommands(int effectiveRole, qint64 nowUtcMs, qint64 nowMonoMs,
                               QVector<VqcLogEntry>* pendingLogs);
@@ -126,10 +133,11 @@ private:
     std::vector<std::unique_ptr<Engine> > m_engines;
     ActiveSignBlocks m_signBlocks;
 
-    quint32 m_lastConfigGen;
+    operate::ConfigWatch m_configWatch;
     quint32 m_lastSignGen;
     qint64 m_lastSnapshotSaveMonoMs;
     qint64 m_dbRetryAfterMonoMs;
+    std::unique_ptr<AsyncReloadState> m_asyncReload;
     QVector<VqcLogEntry> m_pendingLogs;
     RuntimeStats m_stats;
 };

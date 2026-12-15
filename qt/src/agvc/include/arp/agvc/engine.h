@@ -33,6 +33,9 @@ public:
     // 执行单拍控制计算（单调时钟驱动，纯函数式无 I/O，便于单元测试与物理仿真）。
     TickOutput step(const TickInput& input);
 
+    // 仅在实时库自动遥调邮箱实际写入成功（kOk）后确认已下发值，避免槽满/写失败导致漏重发。
+    void confirmSetpointDispatched(qint64 targetKind, qint64 targetId, double value);
+
     bool agcOn() const { return m_agcOn; }
     bool avcOn() const { return m_avcOn; }
     bool debugMode() const { return m_debugMode; }
@@ -81,6 +84,7 @@ private:
     int m_promotionHoldTicks;
 
     bool m_pfrLatched;
+    bool m_svgSaturated;
     QVector<double> m_pfrBaseP;
     QVector<bool> m_hasPfrBaseP;
 

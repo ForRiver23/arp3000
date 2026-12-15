@@ -425,6 +425,48 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
     check(!PackageValidator::validate(dupTarget, catalog, &issues),
           "PackageValidator rejects duplicate unit setpoint targets");
 
+    // [AGVC-07] 即使 !agc.enabled / !avc.enabled，仍必须拦截基础参数非法、虚点命令/输出重复与缺失量测；
+    // 且 Store::publishPackage 强制执行静态校验（拒绝非法包落库）。
+    {
+        ObjectPackage disabledBad = validPkg;
+        disabledBad.agc.enabled = false;
+        disabledBad.avc.enabled = false;
+        disabledBad.agc.pMinStationMw = 100.0;
+        disabledBad.agc.pMaxStationMw = 50.0;
+        disabledBad.avc.periodMs = 0;
+        disabledBad.avc.vEmergLowKv = 37.5;
+        disabledBad.avc.vEmergHighKv = 33.0;
+        issues.clear();
+        check(!PackageValidator::validate(disabledBad, catalog, &issues) && issues.size() >= 3,
+              "[AGVC-07] PackageValidator catches invalid base params even when !agc.enabled && !avc.enabled");
+
+        ObjectPackage dupVirtCmd = validPkg;
+        dupVirtCmd.virtualPoints.avcTargetKind = dupVirtCmd.virtualPoints.agcTargetKind;
+        dupVirtCmd.virtualPoints.avcTargetCmdId = dupVirtCmd.virtualPoints.agcTargetCmdId;
+        issues.clear();
+        check(!PackageValidator::validate(dupVirtCmd, catalog, &issues),
+              "[AGVC-07] PackageValidator rejects duplicate virtual command targets");
+
+        ObjectPackage dupVirtOut = validPkg;
+        dupVirtOut.virtualPoints.lockMaskYcId = dupVirtOut.virtualPoints.activePTargetYcId;
+        issues.clear();
+        check(!PackageValidator::validate(dupVirtOut, catalog, &issues),
+              "[AGVC-07] PackageValidator rejects duplicate virtual feedback output YCs");
+
+        ObjectPackage noMeasUnit = validPkg;
+        noMeasUnit.units[0].pMeasYcId = 0;
+        issues.clear();
+        check(!PackageValidator::validate(noMeasUnit, catalog, &issues),
+              "[AGVC-07] PackageValidator rejects controllable P unit with pMeasYcId=0");
+
+        qint64 badPubVer = 0;
+        QString badPubErr;
+        check(!Store::publishPackage(&db, disabledBad, QStringLiteral("调试工"), &badPubVer,
+                                     &badPubErr)
+                  && scalar(&db, QStringLiteral("SELECT COUNT(*) FROM \"AGVCADJUSTOBJ\"")) == 0,
+              "[AGVC-07] Store::publishPackage enforces validation before writing DB");
+    }
+
     // 单事务发布策略包：写 AGVCADJUSTOBJ + CFGAGVCPARAM/CFGAGVCVIRTUAL/CFGAGVCUNIT +
     // FILECONF(21) + HTAGVCFILE(1) + CFGMODIFYINDEXLOG
     qint64 ver1 = 0;

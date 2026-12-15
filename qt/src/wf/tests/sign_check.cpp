@@ -37,11 +37,14 @@
 
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QSet>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 
 #include <cstdio>
+#include <thread>
 
 namespace arp {
 namespace wf {
@@ -997,6 +1000,145 @@ void checkReviewGrowModeAndFormatter(test::Checks &checks, db::Database *db) {
                   QStringLiteral("CFGWFTICKETTEMPLATEPARA 负值开关正确隐藏承上页/接下页与操作任务栏"));
 }
 
+void checkWf05AndSeam03Regressions(test::Checks &checks, db::Database *db, SignStore *store) {
+    checks.section(QStringLiteral("WF-05/SEAM-03：saveModel 改库版本、即时挂牌门铃 bumpSignGeneration 与并发挂牌防撞号"));
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    rtdb::Capacity cap;
+    cap.digitalPoints = 16;
+    checks.expect(realtime.open(cap) == rtdb::kOk,
+                  QStringLiteral("打开实时库核对即时挂牌门铃与模板改库版本"));
+
+    int doorbellHits = 0;
+    store->setSignDoorbell([&doorbellHits]() { ++doorbellHits; });
+
+    QString error;
+    qint64 verBefore = 0;
+    checks.expect(operate::readConfigVersion(db, &verBefore, &error),
+                  QStringLiteral("读取保存模板前的配置版本"));
+    const std::uint32_t signGen0 = realtime.signGeneration();
+
+    // 1. saveModel 更新已有模板 BANTYPE -> 写入 OnlineModifyLog (CFGSIGNMODEL) 并递增 signGeneration + 回调门铃！
+    arp::CFGSIGNMODEL updatedModel =
+        makeModel(5, QStringLiteral("在此工作（升级禁合）"), kSignBanObjectEquip, kSignBanClose);
+    checks.expect(store->saveModel(updatedModel, QStringLiteral("维护员甲"), &error),
+                  QStringLiteral("WF-05: saveModel 更新模板写 OnlineModifyLog：") + error);
+    qint64 verAfterModel = 0;
+    QSet<QString> modelTouched;
+    checks.expect(operate::readConfigVersion(db, &verAfterModel, &error) &&
+                      verAfterModel > verBefore &&
+                      operate::readChangedTables(db, verBefore, verAfterModel, &modelTouched,
+                                                 &error) &&
+                      modelTouched.contains(QStringLiteral("CFGSIGNMODEL")),
+                  QStringLiteral("WF-05: saveModel 在 RTMODIFYONLINE 登记 CFGSIGNMODEL 变更"));
+    checks.expect(realtime.configStamp().version == verAfterModel &&
+                      realtime.signGeneration() > signGen0 && doorbellHits == 1,
+                  QStringLiteral("SEAM-03: saveModel 即时发布版本并递增 signGeneration 门铃"));
+
+    // 恢复模板 5 为提示牌，并检验 placeSign / removeSign 即时递增 signGeneration！
+    checks.expect(store->saveModel(makeModel(5, QStringLiteral("在此工作"), kSignBanObjectEquip,
+                                             kSignBanNone),
+                                   &error),
+                  QStringLiteral("恢复模板 5 为提示牌"));
+    const std::uint32_t signGen1 = realtime.signGeneration();
+    PlaceSignRequest pReq;
+    pReq.MODELID = 1;
+    pReq.EQUIPID = 101;
+    pReq.CREATEPERSON = QStringLiteral("门铃测试员");
+    PlaceSignResult pRes;
+    checks.expect(store->placeSign(pReq, &pRes, &error) &&
+                      realtime.signGeneration() == signGen1 + 1 && doorbellHits == 3,
+                  QStringLiteral("SEAM-03: placeSign 成功后立即 bumpSignGeneration"));
+    checks.expect(store->removeSign(pRes.historyRow.ID, QStringLiteral("门铃测试员"), nullptr,
+                                    &error) &&
+                      realtime.signGeneration() == signGen1 + 2 && doorbellHits == 4,
+                  QStringLiteral("SEAM-03: removeSign 成功后立即 bumpSignGeneration"));
+
+    // 2. 双独立数据库连接多线程并发 placeSign：核对 HISSIGNDATA.ID 与 SIGNDATA.LOCALID 严格唯一无撞号！
+    // 注意 QSqlDatabase 具有线程亲和性，连接必须在各自工作线程内打开与关闭。
+    db::DatabaseConfig cfg;
+    cfg.driver = db->driver();
+    cfg.library = db->libraryPath();
+    cfg.database = db->databaseName();
+
+    const int kPerThread = 6;
+    QList<qint64> idsA;
+    QList<qint64> idsB;
+    bool okA = true;
+    bool okB = true;
+    QString errA;
+    QString errB;
+
+    std::thread workerA([&]() {
+        db::Database connA;
+        if (!connA.loadFromConfig(cfg, QString(), &errA) || !connA.open(&errA)) {
+            okA = false;
+            return;
+        }
+        connA.exec(QStringLiteral("PRAGMA busy_timeout = 3000"), &errA);
+        SignStore storeA(&connA);
+        for (int i = 0; i < kPerThread; ++i) {
+            PlaceSignRequest r;
+            r.MODELID = 1;
+            r.EQUIPID = 101;
+            r.CREATEPERSON = QStringLiteral("并发甲");
+            r.PICNAME = QStringLiteral("concurrent.wir");
+            PlaceSignResult out;
+            if (!storeA.placeSign(r, &out, &errA)) {
+                okA = false;
+                break;
+            }
+            idsA.append(out.historyRow.ID);
+        }
+        connA.close();
+    });
+    std::thread workerB([&]() {
+        db::Database connB;
+        if (!connB.loadFromConfig(cfg, QString(), &errB) || !connB.open(&errB)) {
+            okB = false;
+            return;
+        }
+        connB.exec(QStringLiteral("PRAGMA busy_timeout = 3000"), &errB);
+        SignStore storeB(&connB);
+        for (int i = 0; i < kPerThread; ++i) {
+            PlaceSignRequest r;
+            r.MODELID = 2;
+            r.EQUIPID = 101;
+            r.CREATEPERSON = QStringLiteral("并发乙");
+            r.PICNAME = QStringLiteral("concurrent.wir");
+            PlaceSignResult out;
+            if (!storeB.placeSign(r, &out, &errB)) {
+                okB = false;
+                break;
+            }
+            idsB.append(out.historyRow.ID);
+        }
+        connB.close();
+    });
+    workerA.join();
+    workerB.join();
+
+    QSet<qint64> uniqueIds;
+    for (int i = 0; i < idsA.size(); ++i) {
+        uniqueIds.insert(idsA.at(i));
+    }
+    for (int i = 0; i < idsB.size(); ++i) {
+        uniqueIds.insert(idsB.at(i));
+    }
+    checks.expect(okA && okB && uniqueIds.size() == kPerThread * 2,
+                  QStringLiteral("WF-05: 双连接并发挂牌 12 块全部成功且 HISSIGNDATA.ID 无任何撞号：") +
+                      errA + errB);
+
+    int cleaned = 0;
+    int left = -1;
+    checks.expect(store->removeSignsForEquip(101, 0, QStringLiteral("并发甲"),
+                                             QStringLiteral("当值值长"), &cleaned, &left, &error) &&
+                      cleaned == kPerThread * 2 && left == 0,
+                  QStringLiteral("WF-05: 批量摘除全部 12 块并发挂牌无遗留：") + error);
+
+    store->setSignDoorbell(SignStore::SignDoorbell());
+    realtime.close();
+}
+
 int run(const QStringList &args) {
     test::Checks checks(kProgram);
     QTemporaryDir dir;
@@ -1013,6 +1155,7 @@ int run(const QStringList &args) {
     checkBayWfLockAndTicketRehearsal(checks, &db, &store);
     checkResponsibilityAndTicketSignItems(checks, &db, &store);
     checkReviewGrowModeAndFormatter(checks, &db);
+    checkWf05AndSeam03Regressions(checks, &db, &store);
     return checks.finish();
 }
 

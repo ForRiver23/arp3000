@@ -12,6 +12,7 @@
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
+#include "arp/operate/online_modify.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/records.h"
 #include "arp/seqctrl/seq_runtime.h"
@@ -21,9 +22,11 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QThread>
 
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -220,10 +223,11 @@ int main(int argc, char *argv[]) {
         badCat.tickets[10].items[0].DEVICEID = 999999;                          // 缺失遥控点
         badCat.tickets[10].items[1].ADDITIONALINFO = QStringLiteral("sg=999");  // 越界定值区
         badCat.tickets[10].items[1].OPERTYPE = 0;
+        badCat.statuses[101].DEVSTATUSFORMULAID = 0;  // SEQ-06：设备态缺失公式 ID
         issues.clear();
-        check(
-            !arp::seqctrl::SeqStore::validateCatalog(badCat, &issues) && issues.size() >= 3,
-            "validateCatalog catches syntax error, missing control target, and invalid SG number");
+        check(!arp::seqctrl::SeqStore::validateCatalog(badCat, &issues) && issues.size() >= 4,
+              "validateCatalog catches syntax error, missing target, invalid SG, and empty "
+              "DEVSTATUSFORMULAID");
     }
 
     // 4. 预置 HTLOCALID 哨兵值，验证 HTRLYSETTINGLOG 与 HTVQCLOG 严格单列推进。
@@ -378,6 +382,288 @@ int main(int argc, char *argv[]) {
                   summary.contains(QStringLiteral("不可用")),
               "SEQ-05: WFTYPE=2 without external WF device returns WfResultUnavailable instead "
               "of falling back to m_wfIntegrated");
+        runtime.stop();
+        rtdb.close();
+    }
+
+    // 6. SEAM-02 / SEAM-03 / SEQ-07 回归：
+    //    - UTF-8 多字节字节边界截断（严禁超出列字节上限或切出半个多字节乱码）；
+    //    - 双连接并发写 HTVQCLOG / HTLOCALID.VQCID 无主键冲突、零丢行；
+    //    - SEAM-02 虚装置回写 ControlResult 透传 cmd.requestId；
+    //    - SEAM-03 ConfigWatch 忽略无关表 OnlineModifyLog，仅在顺控/五防相关表变更时热重载；
+    //    - SEQ-07 控制结果队列 lost 溢出时对在途控制触发故障安全中止并撤选；
+    //    - SEQ-07 本机 RPC 备机拒绝运行控制命令，主机拒绝 skipSourceCheck=true / useSbo=false / 越界参数。
+    {
+        check(execSql(&db, QStringLiteral("UPDATE SYSINFOTABLE SET WFTYPE = 1")),
+              "restore SYSINFOTABLE.WFTYPE=1 for SEAM/SEQ-07 checks");
+
+        // 6a. UTF-8 字节边界安全截断校验（50 字节上限：17 个汉字=51 字节，应精确截为 16 个汉字=48 字节）。
+        arp::seqctrl::RelaySettingLogEntry utf8Sg;
+        utf8Sg.siteName = QStringLiteral("一二三四五六七八九十甲乙丙丁戊己庚");  // 17*3 = 51 bytes
+        utf8Sg.bayId = 11;
+        utf8Sg.unitId = 10;
+        utf8Sg.modelId = 1;
+        utf8Sg.defGroup = 4;
+        utf8Sg.settingDefValue = QStringLiteral("4");
+        utf8Sg.utcMs = 1700009000000LL;
+        check(arp::seqctrl::SeqStore::appendRelaySettingLog(&db, utf8Sg, &err),
+              "SEQ-07: appendRelaySettingLog with 51-byte UTF-8 siteName succeeds");
+        QList<arp::DbRow> utf8Rows;
+        check(db.queryRows(QStringLiteral("SELECT SITENAME FROM HTRLYSETTINGLOG WHERE DEFGROUP=4"),
+                           QList<arp::DbParam>(), &utf8Rows, &err) &&
+                  !utf8Rows.isEmpty(),
+              "SEQ-07: query truncated UTF-8 SITENAME");
+        const QString savedSite = utf8Rows.isEmpty() ? QString() : utf8Rows.first().first().text();
+        const QByteArray savedUtf8 = savedSite.toUtf8();
+        check(savedUtf8.size() == 48 &&
+                  savedSite == QStringLiteral("一二三四五六七八九十甲乙丙丁戊己") &&
+                  !savedSite.contains(QChar::ReplacementCharacter),
+              "SEQ-07: truncateUtf8Bytes cuts cleanly on 48-byte UTF-8 boundary (<= 50 bytes)");
+
+        // 6b. 双线程独立数据库连接并发调用 appendAuditLogs（模拟 seqctrl 与并发写端争抢 HTLOCALID.VQCID）。
+        const qint64 beforeCount = scalar(&db, QStringLiteral("SELECT COUNT(*) FROM HTVQCLOG"));
+        const qint64 beforeVqc = scalar(&db, QStringLiteral("SELECT VQCID FROM HTLOCALID"));
+        bool workerAOk = true;
+        bool workerBOk = true;
+        auto concurrentWriter = [&](int tag, bool *okOut) {
+            arp::db::Database workerDb;
+            QString wErr;
+            if (!workerDb.loadFromIni(iniPath, &wErr) || !workerDb.open(&wErr)) {
+                *okOut = false;
+                return;
+            }
+            for (int r = 0; r < 6; ++r) {
+                QVector<arp::seqctrl::SeqAuditLogEntry> batch;
+                arp::seqctrl::SeqAuditLogEntry e;
+                e.siteId = 1;
+                e.siteName = QStringLiteral("并发站");
+                e.deviceId = 10;
+                e.deviceName = QStringLiteral("并发票_%1_%2").arg(tag).arg(r);
+                e.recType = 3;
+                e.actTactic = 8;
+                e.actResult = QStringLiteral("成功");
+                e.utcMs = 1700009100000LL + r * 1000LL;
+                batch.append(e);
+                if (!arp::seqctrl::SeqStore::appendAuditLogs(&workerDb, batch, &wErr)) {
+                    *okOut = false;
+                    break;
+                }
+            }
+            workerDb.close();
+        };
+        std::thread tA(concurrentWriter, 1, &workerAOk);
+        std::thread tB(concurrentWriter, 2, &workerBOk);
+        tA.join();
+        tB.join();
+        check(workerAOk && workerBOk &&
+                  scalar(&db, QStringLiteral("SELECT COUNT(*) FROM HTVQCLOG")) ==
+                      beforeCount + 12 &&
+                  scalar(&db, QStringLiteral("SELECT VQCID FROM HTLOCALID")) == beforeVqc + 12,
+              "SEQ-07: concurrent HTVQCLOG writers allocate 12 unique LOCALIDs without PK "
+              "collision");
+
+        // 6c. 启动 SeqRuntime（控制结果队列容量设为 4 以便构造环形覆盖 lost > 0）。
+        arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+        arp::rtdb::Capacity cap;
+        cap.analogPoints = 16;
+        cap.digitalPoints = 16;
+        cap.commandQueue = 16;
+        cap.controlResultQueue = 4;
+        cap.controlDownQueue = 16;
+        cap.virtualDownQueue = 16;
+        check(rtdb.open(cap) == arp::rtdb::kOk, "open RTDB with small controlResultQueue=4");
+
+        arp::rtdb::DigitalValue dv1 = arp::rtdb::DigitalValue::empty();
+        dv1.YXSIGNALID = 1001;
+        dv1.REALVALUE = 1.0;
+        rtdb.updateYxImage(dv1);
+        arp::rtdb::DigitalValue dvErr = arp::rtdb::DigitalValue::empty();
+        dvErr.YXSIGNALID = 1099;
+        dvErr.REALVALUE = 0.0;
+        rtdb.updateYxImage(dvErr);
+
+        arp::seqctrl::SeqRuntimeConfig cfg;
+        cfg.enableLocalServer = false;
+        cfg.externalRtdb = &rtdb;
+        cfg.externalDb = &db;
+
+        arp::seqctrl::SeqRuntime runtime;
+        check(runtime.start(cfg, &err), "SeqRuntime starts for SEAM-02/03 & SEQ-07 checks");
+        const qint64 baseUtc = 1700010000000LL;
+        const qint64 baseMono = 100000LL;
+
+        // SEAM-02：虚装置选择命令带 requestId=987654，回写的 ControlResult.requestId 必须一致。
+        arp::rtdb::CommandValue vCmd = arp::rtdb::CommandValue::empty();
+        vCmd.CTRLSIGNALID = 9001;
+        vCmd.targetKind = arp::rtdb::SetpointTargetControl;
+        vCmd.OPERTYPE = arp::scada::oper_type::Close;
+        vCmd.controlStep = arp::scada::control_phase::Selected;
+        vCmd.requestId = 987654LL;
+        check(rtdb.writeVirtualDown(vCmd) == arp::rtdb::kOk,
+              "SEAM-02: enqueue virtual select with requestId=987654");
+        runtime.tick(baseUtc, baseMono);
+        arp::rtdb::ControlResult vRes = arp::rtdb::ControlResult::empty();
+        check(rtdb.popControlResult(&vRes) && vRes.requestId == 987654LL &&
+                  vRes.resultCode == arp::scada::control_result::Success,
+              "SEAM-02: SeqRuntime virtual ControlResult echoes cmd.requestId=987654");
+
+        // SEAM-03：无关表（CFGSYSUSER）经 OnlineModifyLog 提交并发布版本 -> configReloads 保持 0；
+        //          相关表（SEQCTRLTICKET）经 OnlineModifyLog 新增顺控票 -> configReloads 递增为 1。
+        {
+            arp::operate::OnlineModifyLog modLog(&db);
+            arp::operate::OnlineModifyRequest unReq;
+            unReq.summary = QStringLiteral("修改无关用户表");
+            unReq.modifyUser = QStringLiteral("tester");
+            unReq.saveUser = QStringLiteral("tester");
+            unReq.changes.append(
+                arp::operate::OnlineModifyChange::update(QStringLiteral("CFGSYSUSER"), 1));
+            qint64 ver1 = 0;
+            check(modLog.commit(unReq, &ver1, &err) && ver1 > 0,
+                  "SEAM-03: commit OnlineModifyLog for unrelated CFGSYSUSER");
+            rtdb.publishConfigVersion(ver1);
+            runtime.tick(baseUtc + 100, baseMono + 100);
+            check(runtime.stats().configReloads == 0,
+                  "SEAM-03: unrelated table modification does NOT trigger SeqRuntime DB reload");
+
+            arp::operate::OnlineModifyRequest seqReq;
+            seqReq.summary = QStringLiteral("新增顺控票12");
+            seqReq.modifyUser = QStringLiteral("tester");
+            seqReq.saveUser = QStringLiteral("tester");
+            seqReq.changes.append(
+                arp::operate::OnlineModifyChange::insert(QStringLiteral("SEQCTRLTICKET"), 12));
+            seqReq.changes.append(
+                arp::operate::OnlineModifyChange::insert(QStringLiteral("SEQCTRLTICKETITEM"), 1201));
+            qint64 ver2 = 0;
+            check(
+                modLog.commit(
+                    seqReq,
+                    [&](QString *applyErr) {
+                        return db.exec(
+                                   QStringLiteral("INSERT INTO SEQCTRLTICKET(SEQCTRLTICKETID, "
+                                                  "SEQCTRLTICKETNAME, DEVSTATUSGROUPID, "
+                                                  "SOURCEDEVSTATEID, TARGETDEVSTATEID, TICKETTYPE, "
+                                                  "MULTISRCTICKETPROPERTY, SITEID, BAYID) "
+                                                  "VALUES (12, '动态热加载票', 1, 101, 102, 0, 1, 1, 11)"),
+                                   applyErr) &&
+                               db.exec(
+                                   QStringLiteral("INSERT INTO SEQCTRLTICKETITEM("
+                                                  "SEQCTRLTICKETITEMID, SEQCTRLTICKETITEMDESC, "
+                                                  "SEQCTRLTICKETID, SEQCTRLTICKETITEMNO, "
+                                                  "DEVICEID, OPERTYPE, ADDITIONALTYPE) "
+                                                  "VALUES (1201, '分101开关', 12, 1, 501, 0, 0)"),
+                                   applyErr);
+                    },
+                    &ver2, &err) &&
+                    ver2 > ver1,
+                "SEAM-03: commit OnlineModifyLog for SEQCTRLTICKET");
+            rtdb.publishConfigVersion(ver2);
+            runtime.tick(baseUtc + 200, baseMono + 200);
+            check(runtime.stats().configReloads == 1 && runtime.ticketCount() == 2,
+                  "SEAM-03: SEQCTRLTICKET modification triggers ConfigWatch reload and loads "
+                  "ticket 12");
+        }
+
+        // SEQ-07（RPC 参数校验与主备角色门禁）：主机拒绝 skipSourceCheck=true / useSbo=false / 越界参数。
+        {
+            QJsonObject badSkip;
+            badSkip.insert(QStringLiteral("cmd"), QStringLiteral("start"));
+            badSkip.insert(QStringLiteral("ticketId"), 10);
+            badSkip.insert(QStringLiteral("skipSourceCheck"), true);
+            check(!runtime.handleLocalJson(badSkip, baseUtc + 300, baseMono + 300)
+                       .value(QStringLiteral("ok"))
+                       .toBool(true),
+                  "SEQ-07: local RPC rejects skipSourceCheck=true");
+
+            QJsonObject badSbo;
+            badSbo.insert(QStringLiteral("cmd"), QStringLiteral("start"));
+            badSbo.insert(QStringLiteral("ticketId"), 10);
+            badSbo.insert(QStringLiteral("useSbo"), false);
+            check(!runtime.handleLocalJson(badSbo, baseUtc + 310, baseMono + 310)
+                       .value(QStringLiteral("ok"))
+                       .toBool(true),
+                  "SEQ-07: local RPC rejects useSbo=false");
+
+            QJsonObject badSg;
+            badSg.insert(QStringLiteral("cmd"), QStringLiteral("switch_sg"));
+            badSg.insert(QStringLiteral("signalId"), 601);
+            badSg.insert(QStringLiteral("targetGroup"), 300);
+            check(!runtime.handleLocalJson(badSg, baseUtc + 320, baseMono + 320)
+                       .value(QStringLiteral("ok"))
+                       .toBool(true),
+                  "SEQ-07: local RPC rejects out-of-range targetGroup=300");
+
+            // 切至备机角色后，proceed/confirm/pause/resume/abort 均必须拒绝。
+            rtdb.setNodeRole(arp::rtdb::NodeRoleStandby);
+            const char *ctrlCmds[] = {"proceed", "confirm", "pause", "resume", "abort"};
+            bool allStandbyRejected = true;
+            for (int c = 0; c < 5; ++c) {
+                QJsonObject cReq;
+                cReq.insert(QStringLiteral("cmd"), QString::fromLatin1(ctrlCmds[c]));
+                if (runtime.handleLocalJson(cReq, baseUtc + 330 + c, baseMono + 330 + c)
+                        .value(QStringLiteral("ok"))
+                        .toBool(true)) {
+                    allStandbyRejected = false;
+                }
+            }
+            check(allStandbyRejected,
+                  "SEQ-07: standby role rejects proceed/confirm/pause/resume/abort on local RPC");
+            rtdb.setNodeRole(arp::rtdb::NodeRoleMaster);
+        }
+
+        // SEQ-07（控制结果队列溢出 lost > 0 故障安全中止）：
+        // 启动票 12 下发第 1 步 Select 后，连续写入 >4 条无关 ControlResult 撑爆容量为 4 的环形队列，
+        // tick() 检测到 lost > 0 且在途控制仍未结案时必须自动 abort 并补发 Cancel 撤选！
+        {
+            QJsonObject startReq;
+            startReq.insert(QStringLiteral("cmd"), QStringLiteral("start"));
+            startReq.insert(QStringLiteral("ticketId"), 12);
+            startReq.insert(QStringLiteral("operator"), QStringLiteral("操作员甲"));
+            startReq.insert(QStringLiteral("supervisor"), QStringLiteral("监护员乙"));
+            check(runtime.handleLocalJson(startReq, baseUtc + 400, baseMono + 400)
+                      .value(QStringLiteral("ok"))
+                      .toBool(false),
+                  "SEQ-07: start ticket 12 for controlResultQueue overflow test");
+            runtime.tick(baseUtc + 450, baseMono + 450);
+            arp::rtdb::CommandValue selCmd = arp::rtdb::CommandValue::empty();
+            check(rtdb.popCommand(&selCmd) &&
+                      selCmd.controlStep == arp::scada::control_phase::Selected,
+                  "SEQ-07: ticket 12 dispatched Select command");
+
+            for (int k = 0; k < 4; ++k) {
+                arp::rtdb::ControlResult noise = arp::rtdb::ControlResult::empty();
+                noise.CTRLSIGNALID = 9999;
+                noise.requestId = 800000 + k;
+                noise.source = arp::rtdb::ControlResultSourceScada;
+                noise.resultCode = arp::scada::control_result::Success;
+                rtdb.writeControlResult(noise);
+            }
+            arp::rtdb::ControlResult popped = arp::rtdb::ControlResult::empty();
+            while (rtdb.popControlResult(&popped)) {
+            }
+            for (int k = 4; k < 8; ++k) {
+                arp::rtdb::ControlResult noise = arp::rtdb::ControlResult::empty();
+                noise.CTRLSIGNALID = 9999;
+                noise.requestId = 800000 + k;
+                noise.source = arp::rtdb::ControlResultSourceScada;
+                noise.resultCode = arp::scada::control_result::Success;
+                rtdb.writeControlResult(noise);
+            }
+            runtime.tick(baseUtc + 500, baseMono + 500);
+            QJsonObject stQuery;
+            stQuery.insert(QStringLiteral("cmd"), QStringLiteral("status"));
+            const QJsonObject stResp =
+                runtime.handleLocalJson(stQuery, baseUtc + 510, baseMono + 510);
+            arp::rtdb::CommandValue cancelCmd = arp::rtdb::CommandValue::empty();
+            const bool sentCancel = rtdb.popCommand(&cancelCmd) &&
+                                    cancelCmd.controlStep == arp::scada::control_phase::Cancel;
+            check(runtime.stats().controlResultsLost > 0 &&
+                      stResp.value(QStringLiteral("state")).toString() ==
+                          QStringLiteral("aborted") &&
+                      sentCancel,
+                  "SEQ-07: controlResultQueue overflow (lost>0) fail-safe aborts pending control "
+                  "and dispatches Cancel");
+        }
+
         runtime.stop();
         rtdb.close();
     }

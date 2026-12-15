@@ -12,6 +12,8 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <functional>
+
 namespace arp {
 namespace db {
 class Database;
@@ -34,6 +36,7 @@ class ARP_WF_EXPORT TicketStore {
 public:
     // db 不归本类所有，要已打开。
     explicit TicketStore(db::Database *db);
+    db::Database *database() const { return m_db; }
 
     // 新票：分配 WFTICKET.ID 和各票项的 ID，写票头和票项。ticket->head 的 TICKETTYPE、NAME
     // 由调用方给，
@@ -48,6 +51,13 @@ public:
     // 改票项：整体替换，票回到已开票（要重新预演）。执行中、已结束的票不能改。
     bool replaceItems(qint64 ticketId, const QList<arp::WFTICKETITEM> &items, QString *error);
     bool setState(qint64 ticketId, TicketState state, QString *error);
+    // 带前置预期状态的原子条件更新（CAS），防止并发编辑或预演回写覆盖新状态。
+    bool compareAndSetState(qint64 ticketId, TicketState expectedState, TicketState newState,
+                            QString *error);
+    // 预演收尾专用 CAS：同事务核对前置状态与票项内容均未在预演期间被篡改后再写回目标状态。
+    bool finishRehearsalState(qint64 ticketId, TicketState expectedState,
+                              const QList<arp::WFTICKETITEM> &expectedItems, TicketState newState,
+                              QString *error);
     // 审核流转：提交审核（Draft/Rehearsed -> PendingReview）、批准（PendingReview -> Approved）、
     // 退回修改（PendingReview/Approved/ReadyToExecute -> Draft）。
     bool submitForReview(qint64 ticketId, QString *error);
@@ -89,6 +99,12 @@ public:
                                      const QList<arp::WFTICKETITEM> &updatedItems,
                                      qint64 lastItemIndex, TicketState finalState,
                                      const QDateTime &ENDTIME, QString *error);
+    bool reconcileAndFinishExecution(qint64 ticketId,
+                                     const QList<arp::WFTICKETITEM> &updatedItems,
+                                     qint64 lastItemIndex, TicketState finalState,
+                                     const QDateTime &ENDTIME,
+                                     const std::function<bool(QString *)> &beforeCommit,
+                                     QString *error);
     bool loadHistory(qint64 ticketId, arp::WFHISTORYTICKET *out, bool *found, QString *error);
     bool listHistory(QList<arp::WFHISTORYTICKET> *out, QString *error);
 

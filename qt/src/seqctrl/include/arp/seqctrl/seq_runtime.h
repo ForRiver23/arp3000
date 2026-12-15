@@ -2,6 +2,7 @@
 #define ARP_SEQCTRL_SEQ_RUNTIME_H
 
 #include "arp/db/database.h"
+#include "arp/operate/config_watch.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/seqctrl/seq_engine.h"
 #include "arp/wf/wf_config.h"
@@ -60,6 +61,7 @@ struct SeqRuntimeStats {
     quint64 ticks;
     quint64 commandsDispatched;
     quint64 controlResultsHandled;
+    quint64 controlResultsLost;
     quint64 virtualCommandsHandled;
     quint64 virtualCommandsAccepted;
     quint64 virtualCommandsRejected;
@@ -75,6 +77,7 @@ struct SeqRuntimeStats {
         : ticks(0),
           commandsDispatched(0),
           controlResultsHandled(0),
+          controlResultsLost(0),
           virtualCommandsHandled(0),
           virtualCommandsAccepted(0),
           virtualCommandsRejected(0),
@@ -119,6 +122,7 @@ public:
     QString controlSocketName() const { return m_activeSocketName; }
     int groupCount() const { return m_engine.catalog().groups.size(); }
     int ticketCount() const { return m_engine.catalog().tickets.size(); }
+    const SeqRuntimeStats &stats() const { return m_stats; }
 
 private slots:
     void onNewLocalConnection();
@@ -171,9 +175,8 @@ private:
     SeqEngine m_engine;
 
     rtdb::QueueCursor m_resultCursor;
-    quint32 m_lastConfigGen;
+    operate::ConfigWatch m_configWatch;
     quint32 m_lastSignGen;
-    bool m_configReloadDeferred;
     qint64 m_dbRetryAfterMonoMs;
 
     QVector<SeqAuditLogEntry> m_pendingAuditLogs;

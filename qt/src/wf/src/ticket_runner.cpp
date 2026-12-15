@@ -280,6 +280,7 @@ void TicketRunner::onRehearsalChecked(quint64 token, int index, const CheckResul
 void TicketRunner::finishRehearsal(bool passed, qint64 failedItem, const QString &message) {
     const qint64 ticketId = m_ticket.head.ID;
     const TicketState initialState = m_rehearsalInitialState;
+    const QList<arp::WFTICKETITEM> rehearsedItems = m_ticket.items;
     m_phase = Phase::Finishing;
     ++m_token;
     QString text = message;
@@ -300,7 +301,8 @@ void TicketRunner::finishRehearsal(bool passed, qint64 failedItem, const QString
     } else if (initialState == TicketState::PendingReview) {
         nextState = TicketState::PendingReview;
     }
-    if (!m_store->setState(ticketId, nextState, &error)) {
+    if (!m_store->finishRehearsalState(ticketId, initialState, rehearsedItems, nextState,
+                                       &error)) {
         passed = false;
         text = tr("预演结果没能存进库里：%1").arg(error);
     }
@@ -323,6 +325,10 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
     if (!m_store->load(ticketId, &ticket, error)) {
         return false;
     }
+    if (ticket.head.TICKETTYPE != kTicketTypeOperation) {
+        setError(error, tr("只有正式操作票才能执行，典型票或预存票请先复制生成操作票"));
+        return false;
+    }
     if (ticketFinished(ticket.state())) {
         setError(error, tr("该票已经执行结束"));
         return false;
@@ -340,6 +346,17 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
         }
         if (!found) {
             setError(error, tr("该票的执行记录丢失，不能接着执行"));
+            return false;
+        }
+        const qint64 effectiveMode =
+            !who.OPERATOR.trimmed().isEmpty() ? who.EXECUTEMODE : execution.EXECUTEMODE;
+        if (effectiveMode == kExecuteModeKey) {
+            setError(error,
+                     tr("电脑钥匙执行模式的操作票须通过电脑钥匙传票与回传完成，不能走在线软遥控"));
+            return false;
+        }
+        if (effectiveMode != kExecuteModeStep && effectiveMode != kExecuteModeContinuous) {
+            setError(error, tr("操作票执行方式不支持"));
             return false;
         }
         if (!who.OPERATOR.trimmed().isEmpty()) {
@@ -369,6 +386,15 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
             }
         }
     } else {
+        if (who.EXECUTEMODE == kExecuteModeKey) {
+            setError(error,
+                     tr("电脑钥匙执行模式的操作票须通过电脑钥匙传票与回传完成，不能走在线软遥控"));
+            return false;
+        }
+        if (who.EXECUTEMODE != kExecuteModeStep && who.EXECUTEMODE != kExecuteModeContinuous) {
+            setError(error, tr("操作票执行方式不支持"));
+            return false;
+        }
         const TicketState st = ticket.state();
         if (m_config->reviewRequired()) {
             if (m_config->rehearsalRequired()) {
@@ -436,6 +462,10 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
 void TicketRunner::scheduleItem(int index) {
     m_index = index;
     m_phase = Phase::WaitProceed;
+    if (m_execution.EXECUTEMODE == kExecuteModeKey) {
+        failItem(tr("电脑钥匙执行模式的操作票不能走在线软遥控"));
+        return;
+    }
     if (m_execution.EXECUTEMODE == kExecuteModeStep) {
         const quint64 token = m_token;
         const qint64 itemIndex = m_ticket.items.at(index).ITEMINDEX;
@@ -561,23 +591,26 @@ void TicketRunner::startItem(int index) {
 void TicketRunner::checkItem(int index, bool rehearsal) {
     const OperationRequest request = requestOf(m_ticket.items.at(index), rehearsal);
     const quint64 token = m_token;
+    const std::shared_ptr<SimulatedStateView> viewGuard = m_view;
     QPointer<TicketRunner> self(this);
     // 校验器可能在 check 里同步回调；一律排到下一轮事件循环再处理，免得票项多时层层递归。
-    m_checker->check(request, *m_view, [self, token, index, rehearsal](const CheckResult &result) {
-        if (self.isNull()) {
-            return;
-        }
-        QTimer::singleShot(0, self.data(), [self, token, index, rehearsal, result]() {
+    m_checker->check(
+        request, *viewGuard,
+        [self, token, index, rehearsal, viewGuard](const CheckResult &result) {
             if (self.isNull()) {
                 return;
             }
-            if (rehearsal) {
-                self->onRehearsalChecked(token, index, result);
-            } else {
-                self->onExecutionChecked(token, index, result);
-            }
+            QTimer::singleShot(0, self.data(), [self, token, index, rehearsal, result]() {
+                if (self.isNull()) {
+                    return;
+                }
+                if (rehearsal) {
+                    self->onRehearsalChecked(token, index, result);
+                } else {
+                    self->onExecutionChecked(token, index, result);
+                }
+            });
         });
-    });
 }
 
 void TicketRunner::onExecutionChecked(quint64 token, int index, const CheckResult &result) {
