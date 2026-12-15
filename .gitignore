@@ -18,10 +18,15 @@ id_ed25519
 qt/build/
 qt/build-*/
 
-# Qt Creator 与 CMake 的本机设置（Kit、运行环境、个人预设）只留在本机。
+# Qt Creator、VS Code 与 CMake 的本机设置（Kit、运行环境、个人预设）只留在本机。
+.vscode/
 *.user
 *.user.*
 CMakeUserPresets.json
+
+# Python 脚本运行产生的字节码缓存
+__pycache__/
+*.py[cod]
 
 # Claude Code agent worktrees
 .claude/worktrees/
