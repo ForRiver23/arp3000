@@ -580,11 +580,29 @@ void checkDelete(arp::db::Database *db)
 {
     Repository repo(db);
     QString error;
+    /* RPT-02 回归：拒绝删除 <= 0 的保留模板编号，且删除报表绝不动只读旧版 REPORTFILEINFO 表（ID 为文件流水号而非 REPORTID）。 */
+    exec(db, QStringLiteral("INSERT INTO REPORTFILEINFOU (ID, FILENAME, VERSION) VALUES (-2, '保留模板', 1)"));
+    expect(!repo.deleteReport(0, &error) && !repo.deleteReport(-2, &error),
+           QStringLiteral("RPT-02：拒绝删除 reportId <= 0 的系统保留模板行"));
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFOU WHERE ID = -2")) == 1,
+           QStringLiteral("RPT-02：REPORTFILEINFOU 负 ID 模板行在拒绝删除后完好保留"));
+    exec(db, QStringLiteral("DELETE FROM REPORTFILEINFOU WHERE ID = -2"));
+    exec(db, QStringLiteral("INSERT INTO REPORTFILEINFO (ID, FILENAME, VERSION) VALUES (2, '只读旧版归档流水2.f1j', 1)"));
+
+    /* RPT-06 回归：无 JSON 工作簿的报表显式设置 ISQUERYSHOW = 0 时，加载不得被 ROWQUERY/COLQUERY 默认覆盖为 true。 */
+    exec(db, QStringLiteral("INSERT INTO REPORTINFOU (REPORTID, SITEID, REPORTNAME, REPORTTYPE, ROWDATA, COLDATA, "
+                            "ISQUERYSHOW, ROWQUERY, COLQUERY) VALUES (60, 1, '不展示时段测试', 17, 10, 4, 0, 1, 1)"));
+    Document noQueryDoc;
+    expect(repo.loadReport(60, &noQueryDoc, &error) && !noQueryDoc.showQueryRange(),
+           QStringLiteral("RPT-06：ISQUERYSHOW=0 加载后保持 showQueryRange() == false"));
+    expect(repo.deleteReport(60, &error), QStringLiteral("清理测试报表 60：") + error);
+
     expect(repo.deleteReport(2, &error), QStringLiteral("删除报表 2：") + error);
     expect(number(db, cellCount(2)) == 0 && number(db, timeCount(2)) == 0
                && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU WHERE REPORTID = 2")) == 0
-               && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFOU WHERE ID = 2")) == 0,
-           QStringLiteral("报表 2 的定义、工作簿、单元格、时间单元格都删除"));
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFOU WHERE ID = 2")) == 0
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTFILEINFO WHERE ID = 2")) == 1,
+           QStringLiteral("报表 2 的定义、工作簿、单元格、时间单元格都删除，且只读 REPORTFILEINFO 同 ID 行不被误删"));
     expect(repo.deleteReport(50, &error), QStringLiteral("删除报表 50：") + error);
     expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFO WHERE REPORTID = 50")) == 0
                && number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFO WHERE REPORTID = 50")) == 0

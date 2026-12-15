@@ -4,6 +4,7 @@
 #include "arp/db/transaction.h"
 #include "arp/dbmaint/archive_reader.h"
 #include "arp/dbmaint/table_titles.h"
+#include "arp/operate/online_modify.h"
 #include "sql_dialect.h"
 #include "table_io.h"
 #include "table_merger.h"
@@ -164,7 +165,39 @@ bool readCsv(const QString &path, QStringList *header, QList<CsvLine> *body, QSt
     return true;
 }
 
-/* 字段转成值：没加引号的空字段是 NULL；二进制列解 base64。 */
+bool isStrictBase64(const QByteArray &raw) {
+    if (raw.size() % 4 != 0) {
+        return false;
+    }
+    int equalsCount = 0;
+    for (int i = 0; i < raw.size(); ++i) {
+        const char ch = raw.at(i);
+        if (ch == '=') {
+            ++equalsCount;
+            if (equalsCount > 2 || i < raw.size() - 2) {
+                return false;
+            }
+            continue;
+        }
+        if (equalsCount > 0) {
+            return false;
+        }
+        const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+                        || (ch >= '0' && ch <= '9') || ch == '+' || ch == '/';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isVersionChainTableCsv(const QString &name) {
+    return name == QLatin1String("CFGMODIFYINDEXLOG") || name == QLatin1String("CFGMODIFYLOG")
+           || name == QLatin1String("RTMODIFYONLINE") || name == QLatin1String("TABLEMODIFYTIME")
+           || name == QLatin1String("DBMODIFYVERSION");
+}
+
+/* 字段转成值：没加引号的空字段是 NULL；二进制列解 base64（非法 base64 标为文本以便 TableMerger 校验拦截）。 */
 DbRow rowOf(const CatalogTable &table, const QVector<int> &columns, const CsvLine &line) {
     DbRow row;
     for (int i = 0; i < line.size(); ++i) {
@@ -175,7 +208,12 @@ DbRow rowOf(const CatalogTable &table, const QVector<int> &columns, const CsvLin
         }
         const bool blob = i < columns.size() && table.columns[columns.at(i)].type == ColumnTypeBlob;
         if (blob && field.text.startsWith(QLatin1String(kBase64Prefix))) {
-            row.append(DbValue::bytesValue(QByteArray::fromBase64(field.text.mid(7).toLatin1())));
+            const QByteArray encoded = field.text.mid(7).trimmed().toLatin1();
+            if (!isStrictBase64(encoded)) {
+                row.append(DbValue::textValue(field.text));
+            } else {
+                row.append(DbValue::bytesValue(QByteArray::fromBase64(encoded)));
+            }
         } else if (blob) {
             row.append(DbValue::bytesValue(field.text.toUtf8()));
         } else {
@@ -229,8 +267,23 @@ bool runCsvMerge(arp::db::Database *db, const QString &table, const QString &pat
             progressSink->report(r + 1, body.size(), table);
         }
     }
-    if (apply && !tx.commit(errorMessage)) {
-        return false;
+    if (apply) {
+        if ((merger.inserted() > 0 || merger.updated() > 0 || merger.deleted() > 0)
+            && !isVersionChainTableCsv(table) && arp::operate::tableTypeOf(table) > 0) {
+            arp::operate::OnlineModifyRequest modReq;
+            modReq.summary = QString::fromUtf8("导入 CSV：%1").arg(table);
+            modReq.modifyUser = QStringLiteral("dbmaint");
+            modReq.saveUser = QStringLiteral("dbmaint");
+            modReq.source = arp::operate::OnlineModifySourceMaintenance;
+            modReq.changes.append(arp::operate::OnlineModifyChange::update(table, 0));
+            arp::operate::OnlineModifyLog log(db);
+            if (!log.commit(modReq, nullptr, errorMessage)) {
+                return false;
+            }
+        }
+        if (!tx.commit(errorMessage)) {
+            return false;
+        }
     }
     if (preview != nullptr) {
         *preview = merger.preview();
@@ -265,7 +318,10 @@ bool exportTableCsv(arp::db::Database *db, const QString &table, const QString &
     }
     const QByteArray head = QByteArray("\xEF\xBB\xBF") + (columnNames(*spec).join(QLatin1Char(',')) +
                                                            QStringLiteral("\r\n")).toUtf8();
-    file.write(head);
+    if (file.write(head) != head.size()) {
+        file.cancelWriting();
+        return fail(errorMessage, QString::fromUtf8("写文件失败: %1").arg(file.errorString()));
+    }
     const Dialect dialect = dialectOf(*db);
     CsvSink sink(*spec, &file);
     if (!db->queryEach(selectSql(dialect, *spec, allColumns(*spec), QString(), true), QList<DbParam>(), &sink,
@@ -354,7 +410,12 @@ bool archiveTableToCsv(const QString &archivePath, const QString &table, const Q
     if (!file.open(QIODevice::WriteOnly)) {
         return fail(errorMessage, QString::fromUtf8("无法写入文件: %1").arg(file.errorString()));
     }
-    file.write(QByteArray("\xEF\xBB\xBF") + (columnNames(*spec).join(QLatin1Char(',')) + QStringLiteral("\r\n")).toUtf8());
+    const QByteArray head = QByteArray("\xEF\xBB\xBF")
+                            + (columnNames(*spec).join(QLatin1Char(',')) + QStringLiteral("\r\n")).toUtf8();
+    if (file.write(head) != head.size()) {
+        file.cancelWriting();
+        return fail(errorMessage, QString::fromUtf8("写文件失败: %1").arg(file.errorString()));
+    }
     CsvExtractVisitor visitor(*spec, &file);
     if (!reader.read(&visitor, nullptr, errorMessage)) {
         file.cancelWriting();

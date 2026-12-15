@@ -168,6 +168,14 @@ int runSelfCheck()
     expect(writeCfgVersion(&session, upgrade.sysId, QString::fromLatin1("abc"),
                            QString::fromLatin1("2026-11-09 09:30:00"), QString(), &error) == false,
            "拒绝非数字配置版本");
+    /* MNT-04 回归：MySQL DECIMAL(38,10) 零小数尾缀与 ISO 8601 带 T 日期时间。 */
+    expect(isIntegerText(QString::fromLatin1("3.0000000000")) &&
+               !isIntegerText(QString::fromLatin1("3.5000000000")),
+           "MNT-04: 识别 DECIMAL 零小数尾缀为整数并拒绝非零小数");
+    QString normIso;
+    expect(normalizeDateTime(QString::fromLatin1("2026-03-04T05:06:07"), &normIso, &error) &&
+               normIso == QLatin1String("2026-03-04 05:06:07"),
+           "MNT-04: 支持 ISO 8601 带 T 日期时间规整");
 
     CleanupPlan plan;
     expect(previewCleanup(&session, QDate(2026, 11, 9), &plan, &error), "清理预览");

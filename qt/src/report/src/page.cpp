@@ -454,6 +454,7 @@ Page::Page(Role role, QWidget *parent)
     , m_settings(nullptr)
     , m_modified(false)
     , m_hasRun(false)
+    , m_lastRunPeriod(kReportTypeDaily, QDate::currentDate())
     , m_queryStartTime(0, 0)
     , m_runSpan(0)
     , m_detailLock(false)
@@ -897,7 +898,21 @@ void Page::buildSide()
     m_archiveTable->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     m_archiveTable->verticalHeader()->setDefaultSectionSize(
         m_table->verticalHeader()->defaultSectionSize());
-    m_archiveView = new QTextBrowser(m_center);
+    class IsolatedArchiveBrowser : public QTextBrowser {
+    public:
+        explicit IsolatedArchiveBrowser(QWidget *parent)
+            : QTextBrowser(parent)
+        {
+            setOpenLinks(false);
+            setOpenExternalLinks(false);
+        }
+
+        QVariant loadResource(int, const QUrl &) override
+        {
+            return QVariant();
+        }
+    };
+    m_archiveView = new IsolatedArchiveBrowser(m_center);
     m_archiveView->setObjectName(QStringLiteral("report.archiveView"));
     m_center->addWidget(m_table);
     m_center->addWidget(m_archiveTable);
@@ -1395,6 +1410,7 @@ void Page::finishRun(const Period &period, const RunDiagnostics &diagnostics, bo
     m_lastDiagnostics = diagnostics;
     m_hasRun = true;
     m_lastRunDate = period.start().date();
+    m_lastRunPeriod = period;
     m_ranAt = QDateTime::currentDateTime();
     m_showingArchive = false;
     // 运行结果写在单元格的运行字段里，不算设计修改；撤销记录的「之前」跟着换成带结果的这份。
@@ -1498,13 +1514,13 @@ bool Page::printTo(QPrinter *printer, QString *error)
 bool Page::archiveRun(qint64 *archiveId, QString *error)
 {
     if (!m_hasRun) {
-        *error = tr("先运行报表再存档。");
+        if (error != nullptr) {
+            *error = tr("先运行报表再存档。");
+        }
         return false;
     }
     Archive archive(m_db);
-    const bool ok =
-        archive.archiveRun(m_document, Period(m_document.reportType(), m_lastRunDate), archiveId,
-                           error);
+    const bool ok = archive.archiveRun(m_document, m_lastRunPeriod, archiveId, error);
     refreshArchives();
     return ok;
 }

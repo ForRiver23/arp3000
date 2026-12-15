@@ -551,7 +551,10 @@ void MaintWindow::startWorker()
         const bool hasSys = fields.value(0) == QLatin1String("1");
         m_pages->upgradePage.sysIdText = fields.value(1);
         m_pages->upgradePage.cfgVersion->setText(fields.value(2));
-        const QDateTime updated = QDateTime::fromString(fields.value(3), QString::fromLatin1("yyyy-MM-dd HH:mm:ss"));
+        QDateTime updated = QDateTime::fromString(fields.value(3), QString::fromLatin1("yyyy-MM-dd HH:mm:ss"));
+        if (!updated.isValid()) {
+            updated = QDateTime::fromString(fields.value(3), Qt::ISODate);
+        }
         if (updated.isValid()) {
             m_pages->upgradePage.updateTime->setDateTime(updated);
         }
@@ -559,7 +562,10 @@ void MaintWindow::startWorker()
         m_pages->upgradePage.sysId->setText(hasSys ? tr("编号 %1").arg(fields.value(1)) : tr("没有系统信息行"));
         const bool hasDb = fields.value(6) == QLatin1String("1");
         m_pages->upgradePage.modifyFlag->setText(fields.value(8));
-        const QDateTime dbTime = QDateTime::fromString(fields.value(9), QString::fromLatin1("yyyy-MM-dd HH:mm:ss"));
+        QDateTime dbTime = QDateTime::fromString(fields.value(9), QString::fromLatin1("yyyy-MM-dd HH:mm:ss"));
+        if (!dbTime.isValid()) {
+            dbTime = QDateTime::fromString(fields.value(9), Qt::ISODate);
+        }
         m_pages->upgradePage.dbTime->setText(
             dbTime.isValid() ? dbTime.toString(QString::fromLatin1("yyyy-MM-dd HH:mm:ss")) : QString());
         m_pages->upgradePage.modifyResult->setText(fields.value(10));

@@ -47,6 +47,7 @@ private:
         qint64 maxTimeMs = 0;
         qint64 minTimeMs = 0;
         double avgVal = 0.0;
+        double weight = 0.0;
     };
 
     struct PeriodAnalogStat {
@@ -56,6 +57,7 @@ private:
         qint64 maxTimeMs = 0;
         qint64 minTimeMs = 0;
         double avgVal = 0.0;
+        double totalWeight = 0.0;
     };
 
     struct DayPowerStat {
@@ -68,6 +70,10 @@ private:
         double avgHourEnergy = 0.0;
         bool hasSum = false;
         double sumEnergy = 0.0;
+        bool hasValley = false;
+        double valleyEnergy = 0.0;
+        bool hasFlat = false;
+        double flatEnergy = 0.0;
         QList<hisstore::EnergyReset> resets;
     };
 

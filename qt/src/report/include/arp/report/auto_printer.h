@@ -4,6 +4,7 @@
 #include "arp/report/export.h"
 
 #include <QDateTime>
+#include <QHash>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -72,6 +73,7 @@ private:
     QString m_pdfDirectory;
     QTimer *m_timer;
     QSet<QString> m_done;
+    QHash<QString, QDateTime> m_backoffUntil;
     /* 清单读取失败是否已经提示过；读成功后复位，恢复后再失败会再提示。 */
     bool m_listFailureShown;
 };

@@ -42,7 +42,10 @@ private:
     FormulaEngine m_engine;
     QVector<State> m_states;
     QVector<FormulaValue> m_results;
+    QVector<int> m_overflowDepth;
+    QVector<FormulaValue> m_overflowErrors;
     int m_depth;
+    bool m_hitDepthOverflow;
 };
 
 } // namespace report

@@ -5,6 +5,7 @@
 #include "arp/dbmaint/archive_reader.h"
 #include "arp/dbmaint/archive_writer.h"
 #include "arp/dbmaint/table_titles.h"
+#include "arp/operate/online_modify.h"
 #include "sql_dialect.h"
 #include "table_io.h"
 #include "table_merger.h"
@@ -45,10 +46,33 @@ const LinkedTable kLinkedTables[] = {
     {"CFGEQUIP", "BAYID", "CFGBAY", "BAYID", "SITEID"},
     {"SIGYXANDOR_CONTENT", "SIGYXANDORID", "SIGYXANDOR", "ID", "SITEID"},
     {"CFGCVT", "UNITID", "RTUNITINFO", "UNITID", "SITEID"},
+    {"WFSIGMAP", "UNITID", "RTUNITINFO", "UNITID", "SITEID"},
     {"CFGAGVCPARAM", "AGVCADJUSTOBJID", "AGVCADJUSTOBJ", "AGVCADJUSTOBJID", "AGVCSITEID"},
     {"CFGAGVCUNIT", "AGVCADJUSTOBJID", "AGVCADJUSTOBJ", "AGVCADJUSTOBJID", "AGVCSITEID"},
     {"CFGAGVCVIRTUAL", "AGVCADJUSTOBJID", "AGVCADJUSTOBJ", "AGVCADJUSTOBJID", "AGVCSITEID"},
+    {"CELLINFO", "REPORTID", "REPORTINFO", "REPORTID", "SITEID"},
+    {"RPTTIMECELL", "REPORTID", "REPORTINFO", "REPORTID", "SITEID"},
+    {"RULEINFO", "REPORTID", "REPORTINFO", "REPORTID", "SITEID"},
+    {"CELLINFOU", "REPORTID", "REPORTINFOU", "REPORTID", "SITEID"},
+    {"RPTTIMECELLU", "REPORTID", "REPORTINFOU", "REPORTID", "SITEID"},
+    {"RULEINFOU", "REPORTID", "REPORTINFOU", "REPORTID", "SITEID"},
+    {"REPORTFILEINFOU", "ID", "REPORTINFOU", "REPORTID", "SITEID"},
+    {"SEQCTRLTICKETITEM", "SEQCTRLTICKETID", "SEQCTRLTICKET", "SEQCTRLTICKETID", "SITEID"},
+    {"SEQDEVSTATUS", "DEVSTATUSGROUPID", "SEQDEVSTATUSGROUP", "DEVSTATUSGROUPID", "SITEID"},
 };
+
+const char *const kEquipLinkedSiteTables[] = {
+    "CFGWFEQUIPLOCK", "CFGWFEQUIPOPERTERM", "CFGWFLINKDEFINE", "WFEQUIPLOCK", "WFEQUIPOPERTERM"};
+const char kWfTicketItemTable[] = "WFTICKETITEM";
+
+bool isEquipLinkedSiteTable(const QString &name) {
+    for (const char *item : kEquipLinkedSiteTables) {
+        if (name == QLatin1String(item)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 bool isLinkedSiteTable(const QString &name) {
     for (const LinkedTable &link : kLinkedTables) {
@@ -56,7 +80,13 @@ bool isLinkedSiteTable(const QString &name) {
             return true;
         }
     }
-    return false;
+    return isEquipLinkedSiteTable(name) || name == QLatin1String(kWfTicketItemTable);
+}
+
+bool isModifyLogChainTable(const QString &name) {
+    return name == QLatin1String("CFGMODIFYINDEXLOG") || name == QLatin1String("CFGMODIFYLOG")
+           || name == QLatin1String("RTMODIFYONLINE") || name == QLatin1String("TABLEMODIFYTIME")
+           || name == QLatin1String("DBMODIFYVERSION");
 }
 
 const char *const kCommonTables[] = {"STDEQUIPTYPE", "STDVOLTAGETYPE", "STDVALUNIT", "STDPROTOCOL", "PROTOCOLS",
@@ -121,6 +151,34 @@ void scopeFilter(const PackageScope &scope, const CatalogTable &table, Dialect d
             return;
         }
     }
+    if (isEquipLinkedSiteTable(name)) {
+        *where = QStringLiteral("%1 IN (SELECT E.%2 FROM %3 E JOIN %4 B ON E.%5 = B.%5 WHERE B.%6 = ?)")
+                     .arg(quoteIdent(dialect, QStringLiteral("EQUIPID")),
+                          quoteIdent(dialect, QStringLiteral("EQUIPID")),
+                          quoteIdent(dialect, QStringLiteral("CFGEQUIP")),
+                          quoteIdent(dialect, QStringLiteral("CFGBAY")),
+                          quoteIdent(dialect, QStringLiteral("BAYID")),
+                          quoteIdent(dialect, QStringLiteral("SITEID")));
+        params->append(DbParam::integerParam(scope.siteId));
+        return;
+    }
+    if (name == QLatin1String(kWfTicketItemTable)) {
+        const QString idCol = quoteIdent(dialect, QStringLiteral("ID"));
+        const QString siteCol = quoteIdent(dialect, QStringLiteral("SITEID"));
+        *where = QStringLiteral("%1 IN (SELECT %2 FROM %3 WHERE %4 = ? "
+                                "UNION ALL SELECT %2 FROM %5 WHERE %4 = ? "
+                                "UNION ALL SELECT %2 FROM %6 WHERE %4 = ? "
+                                "UNION ALL SELECT %2 FROM %7 WHERE %4 = ?)")
+                     .arg(quoteIdent(dialect, QStringLiteral("TICKETID")), idCol,
+                          quoteIdent(dialect, QStringLiteral("WFTYPICALTICKET")), siteCol,
+                          quoteIdent(dialect, QStringLiteral("WFPRESAVEDTICKET")),
+                          quoteIdent(dialect, QStringLiteral("WFTEMPSAVEDTICKET")),
+                          quoteIdent(dialect, QStringLiteral("WFEXECUTETICKET")));
+        for (int i = 0; i < 4; ++i) {
+            params->append(DbParam::integerParam(scope.siteId));
+        }
+        return;
+    }
 }
 
 QJsonObject scopeToJson(const PackageScope &scope, const QStringList &tables) {
@@ -167,7 +225,12 @@ public:
         QString where;
         QList<DbParam> params;
         scopeFilter(m_scope, *table, m_dialect, &where, &params);
-        m_merger.reset(new TableMerger(m_db, m_dialect, *table, m_policy, m_apply));
+        ConflictPolicy effectivePolicy = m_policy;
+        if (m_scope.kind == PackageScopeKind::Site && m_policy == ConflictPolicy::Replace
+            && where.isEmpty()) {
+            effectivePolicy = ConflictPolicy::Overwrite;
+        }
+        m_merger.reset(new TableMerger(m_db, m_dialect, *table, effectivePolicy, m_apply));
         return m_merger->start(info.columns, where, params, errorMessage);
     }
 
@@ -190,6 +253,11 @@ public:
         if (m_progress->cancelled()) {
             return fail(errorMessage, QString::fromUtf8("已取消"));
         }
+        if (m_merger->inserted() > 0 || m_merger->updated() > 0 || m_merger->deleted() > 0) {
+            if (!changedTables.contains(m_merger->preview().table)) {
+                changedTables.append(m_merger->preview().table);
+            }
+        }
         previews.append(m_merger->preview());
         summary.inserted += m_merger->inserted();
         summary.updated += m_merger->updated();
@@ -202,6 +270,7 @@ public:
     }
 
     QList<TablePreview> previews;
+    QStringList changedTables;
     ArchiveSummary summary;
 
 private:
@@ -218,7 +287,7 @@ private:
  * 在事务内先按目标库当前父表归属清理包内涉及的关联子表，防止目标站已被移除的父对象遗留孤儿子行。 */
 bool preCleanLinkedSiteTables(arp::db::Database *db, Dialect dialect, const PackageScope &scope,
                               const QList<ArchiveTableInfo> &tables, qint64 *deletedRows,
-                              QString *errorMessage) {
+                              QStringList *changedTables, QString *errorMessage) {
     if (scope.kind != PackageScopeKind::Site) {
         return true;
     }
@@ -244,8 +313,13 @@ bool preCleanLinkedSiteTables(arp::db::Database *db, Dialect dialect, const Pack
             return fail(errorMessage,
                         QString::fromUtf8("清除%1原有的行失败: %2").arg(tableTitle(name), reason));
         }
-        if (deletedRows != nullptr && removed > 0) {
-            *deletedRows += removed;
+        if (removed > 0) {
+            if (deletedRows != nullptr) {
+                *deletedRows += removed;
+            }
+            if (changedTables != nullptr && !changedTables->contains(name)) {
+                changedTables->append(name);
+            }
         }
     }
     return true;
@@ -304,6 +378,10 @@ QStringList siteScopeTables() {
     for (const LinkedTable &link : kLinkedTables) {
         names.append(QLatin1String(link.table));
     }
+    for (const char *item : kEquipLinkedSiteTables) {
+        names.append(QLatin1String(item));
+    }
+    names.append(QLatin1String(kWfTicketItemTable));
     return inCatalogOrder(names);
 }
 
@@ -454,9 +532,28 @@ bool importPackage(arp::db::Database *db, const QString &path, ConflictPolicy po
     if (!tx.begin(errorMessage)
         || (policy == ConflictPolicy::Replace
             && !preCleanLinkedSiteTables(db, dialect, scope, reader.manifest().tables, &preDeleted,
-                                         errorMessage))
-        || !reader.read(&visitor, nullptr, errorMessage)
-        || !tx.commit(errorMessage)) {
+                                         &visitor.changedTables, errorMessage))
+        || !reader.read(&visitor, nullptr, errorMessage)) {
+        return false;
+    }
+    arp::operate::OnlineModifyRequest modReq;
+    modReq.summary = QString::fromUtf8("导入数据包");
+    modReq.modifyUser = QStringLiteral("dbmaint");
+    modReq.saveUser = QStringLiteral("dbmaint");
+    modReq.source = arp::operate::OnlineModifySourceMaintenance;
+    for (int i = 0; i < visitor.changedTables.size(); ++i) {
+        const QString &t = visitor.changedTables.at(i);
+        if (!isModifyLogChainTable(t) && arp::operate::tableTypeOf(t) > 0) {
+            modReq.changes.append(arp::operate::OnlineModifyChange::update(t, 0));
+        }
+    }
+    if (!modReq.changes.isEmpty()) {
+        arp::operate::OnlineModifyLog log(db);
+        if (!log.commit(modReq, nullptr, errorMessage)) {
+            return false;
+        }
+    }
+    if (!tx.commit(errorMessage)) {
         return false;
     }
     visitor.summary.deleted += preDeleted;

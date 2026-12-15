@@ -114,6 +114,11 @@ int shiftedLine(int line, int index, int delta)
  */
 void shiftRange(int *first, int *last, int index, int delta)
 {
+    if (*first > *last) {
+        const int tmp = *first;
+        *first = *last;
+        *last = tmp;
+    }
     if (delta > 0) {
         *first = shiftedLine(*first, index, delta);
         *last = shiftedLine(*last, index, delta);
@@ -215,6 +220,15 @@ QString shiftFormula(const QString &formula, bool rows, int index, int delta)
         if (pos < formula.size() && formula.at(pos) == QLatin1Char(':')) {
             after = pos + 1;
             range = readRef(formula, &after, &r2, &c2, &colPart2, &rowPart2);
+        }
+        if (range) {
+            if (rows && r1 > r2) {
+                qSwap(r1, r2);
+                qSwap(rowPart1, rowPart2);
+            } else if (!rows && c1 > c2) {
+                qSwap(c1, c2);
+                qSwap(colPart1, colPart2);
+            }
         }
         int first = rows ? r1 : c1;
         int last = rows ? r2 : c2;

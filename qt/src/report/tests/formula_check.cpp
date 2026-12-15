@@ -186,6 +186,11 @@ void checkReferences()
            QStringLiteral("-0.004 保留两位显示 0.00，不带负号"));
     expect(arp::report::formatReportNumber(12.0, 0) == QStringLiteral("12"),
            QStringLiteral("小数位 0 显示整数"));
+    /* RPT-05 回归：超 15 位有效数字的大整数截断不因 double 舍入进位，极大浮点数 10 位小数截断不溢出为 Inf。 */
+    expect(arp::report::formatReportNumber(99999999999999.9, 0) == QStringLiteral("99999999999999"),
+           QStringLiteral("RPT-05：99999999999999.9 保留 0 位向零截断不进位成 100000000000000"));
+    expect(std::isfinite(arp::report::truncateReportNumber(1e305, 10)),
+           QStringLiteral("RPT-05：1e305 截断 10 位小数不发生 10^10 乘法溢出"));
     expect(std::fabs(arp::report::roundReportNumber(2.5, 0) - 3.0) < 1e-9
                && std::fabs(arp::report::roundReportNumber(2.675, 2) - 2.68) < 1e-9,
            QStringLiteral("Excel 舍入工具 roundReportNumber 保持半数远离零"));
@@ -309,7 +314,21 @@ void checkChains()
     deepSheet.evaluateAll();
     expect(deep.cellAt(0, 0).hasError && deep.cellAt(0, 0).runMessage.contains(QStringLiteral("层次")),
            QStringLiteral("600 层的反向链报引用层次过深"));
+    /* RPT-04 回归：中间曾因上层调用栈过深触发超限的单元格（如第 344..512 行，距链尾 <= 256 步）不得被缓存污染。 */
+    expect(!deep.cellAt(343, 0).hasError && deep.cellAt(343, 0).runValue == 256.0,
+           QStringLiteral("RPT-04：距链尾恰好 256 步的 A344 顶层求值成功得 256"));
+    expect(!deep.cellAt(511, 0).hasError && deep.cellAt(511, 0).runValue == 88.0,
+           QStringLiteral("RPT-04：曾被上层超深访问到的 A512 顶层求值成功得 88"));
     expect(deep.cellAt(598, 0).runValue == 1.0, QStringLiteral("链尾附近的单元格仍正常算出"));
+
+    /* RPT-04 回归：反向区域端点 A5:A2 在插入/删除行平移公式引用时先规整顺序，删中间行正确收缩而不误判整段 #REF!。 */
+    Document revRange;
+    revRange.resize(8, 2);
+    setFormula(&revRange, 0, 1, QStringLiteral("=SUM(A5:A2)"));
+    expect(revRange.removeRows(2, 1), QStringLiteral("删除反向区域中间第 3 行"));
+    expect(revRange.cellAt(0, 1).formula == QStringLiteral("=SUM(A2:A4)"),
+           QStringLiteral("RPT-04：反向区域 A5:A2 删除第 3 行后平移规整为 =SUM(A2:A4)，实际：")
+               + revRange.cellAt(0, 1).formula);
 }
 
 /* RPT-01 回归：公式超大范围先裁剪并受硬上限约束，Document::pasteArea 负坐标不越界且对齐裁剪源偏移。 */

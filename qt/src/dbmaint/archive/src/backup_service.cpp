@@ -118,14 +118,17 @@ bool dumpConfigTables(arp::db::Database *db, Dialect dialect, const QList<const 
 }
 
 bool runBackup(arp::db::Database *db, const QString &path, const BackupOptions &options,
-               ArchiveProgress *progressSink, ArchiveSummary *summary, QString *errorMessage) {
+               ArchiveProgress *progressSink, ArchiveSummary *summary, QString *errorMessage,
+               bool allowPending = false) {
     const Dialect dialect = dialectOf(*db);
-    bool pending = false;
-    if (!modificationPending(db, dialect, &pending, errorMessage)) {
-        return false;
-    }
-    if (pending) {
-        return fail(errorMessage, QString::fromUtf8("有未完成的在线修改，等修改完成后再备份"));
+    if (!allowPending) {
+        bool pending = false;
+        if (!modificationPending(db, dialect, &pending, errorMessage)) {
+            return false;
+        }
+        if (pending) {
+            return fail(errorMessage, QString::fromUtf8("有未完成的在线修改，等修改完成后再备份"));
+        }
     }
     QByteArray before;
     if (!versionMarks(db, dialect, &before, errorMessage)) {
@@ -195,7 +198,8 @@ public:
         qint64 removed = 0;
         if (!m_db->execParams(deleteSql(m_dialect, *m_table, QString()), QList<DbParam>(), &removed,
                               errorMessage)) {
-            return fail(errorMessage, QString::fromUtf8("清空%1失败: %2").arg(tableTitle(info.name), *errorMessage));
+            const QString reason = errorMessage != nullptr ? *errorMessage : QString();
+            return fail(errorMessage, QString::fromUtf8("清空%1失败: %2").arg(tableTitle(info.name), reason));
         }
         deleted += removed > 0 ? removed : 0;
         m_columns = allColumns(*m_table);
@@ -211,10 +215,11 @@ public:
         }
         qint64 affected = 0;
         if (!m_db->execParams(m_insert, params, &affected, errorMessage)) {
+            const QString reason = errorMessage != nullptr ? *errorMessage : QString();
             return fail(errorMessage, QString::fromUtf8("写%1的第 %2 行失败: %3")
                                           .arg(tableTitle(tableName(*m_table)))
                                           .arg(m_written + 1)
-                                          .arg(*errorMessage));
+                                          .arg(reason));
         }
         ++m_written;
         ++m_progress->done;
@@ -347,8 +352,11 @@ bool runRestore(arp::db::Database *db, const QString &path, const RestoreOptions
         BackupOptions safety;
         safety.scope = scopeOf(reader.manifest());
         safety.note = QString::fromUtf8("恢复前自动备份");
-        if (!backupDatabase(db, options.safetyBackupPath, safety, progressSink, nullptr, errorMessage)) {
-            return fail(errorMessage, QString::fromUtf8("恢复前自动备份失败，没有恢复: %1").arg(*errorMessage));
+        QString safetyErr;
+        if (!runBackup(db, options.safetyBackupPath, safety, progressSink, nullptr, &safetyErr,
+                       true)) {
+            return fail(errorMessage,
+                        QString::fromUtf8("恢复前自动备份失败，没有恢复: %1").arg(safetyErr));
         }
     }
     const Dialect dialect = dialectOf(*db);
@@ -363,9 +371,10 @@ bool runRestore(arp::db::Database *db, const QString &path, const RestoreOptions
     if (!tx.begin(errorMessage) || !reader.read(&visitor, nullptr, errorMessage)) {
         return false;
     }
+    QString verErr;
     if (reader.manifest().findTable(QLatin1String(kVersionTable)) != nullptr &&
-        !markRestored(db, dialect, errorMessage)) {
-        return fail(errorMessage, QString::fromUtf8("写恢复后的版本记录失败: %1").arg(*errorMessage));
+        !markRestored(db, dialect, &verErr)) {
+        return fail(errorMessage, QString::fromUtf8("写恢复后的版本记录失败: %1").arg(verErr));
     }
     if (progress.cancelled()) {
         return fail(errorMessage, QString::fromUtf8("已取消"));

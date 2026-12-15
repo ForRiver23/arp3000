@@ -529,6 +529,10 @@ void checkStatCodes(arp::db::Database *db)
     setStat(&day, 4, 1, kLinkEnergy, kStatDayPowerMaxHourTime, 0, 0);   // 00:00:00
     setStat(&day, 5, 1, kLinkEnergy, kStatDayPowerAvgHourEnergy, 0, 0); // 10
     setStat(&day, 6, 1, kLinkEnergy, kStatDayPowerSum, 0, 0);           // 240
+    setStat(&day, 7, 1, kLinkEnergy, kStatDayPowerValley, 0, 0);        // 8457 谷时段 8h * 10 = 80
+    setStat(&day, 8, 1, kLinkEnergy, kStatDayPowerFlat, 0, 0);          // 8458 平时段 10h * 10 = 100
+    setStat(&day, 9, 1, kLinkMinute, kStatDayAnalogOkRatio, 0, 2);      // 未设 UP/LOW 上下限 -> 缺数 *
+    setStat(&day, 10, 1, kLinkMinute, 0x1400, 0, 0);                    // 非法周期位 -> 缺数 *
     /* 15 分钟时间单元格（OFFSETTIME = 102 => +30 min = 00:30） */
     day.cellAt(10, 0).cellType = kCellTypeTimeLabel;
     day.cellAt(10, 0).offsetTime = kTimeOffset15MinBase + 2;
@@ -556,6 +560,10 @@ void checkStatCodes(arp::db::Database *db)
     expectShown(day, 4, 1, QStringLiteral("00:00:00"), QStringLiteral("8452 最大整点时段"));
     expectShown(day, 5, 1, QStringLiteral("10"), QStringLiteral("8454 平均整点时段电度量"));
     expectShown(day, 6, 1, QStringLiteral("240"), QStringLiteral("8455 日累计电度量"));
+    expectShown(day, 7, 1, QStringLiteral("80"), QStringLiteral("RPT-03：8457 谷时段电度量"));
+    expectShown(day, 8, 1, QStringLiteral("100"), QStringLiteral("RPT-03：8458 平时段电度量"));
+    expectShown(day, 9, 1, QStringLiteral("*"), QStringLiteral("RPT-03：未配置 UP/LOW 的合格率标记缺数 *"));
+    expectShown(day, 10, 1, QStringLiteral("*"), QStringLiteral("RPT-03：非法周期码 0x1400 标记缺数 *"));
 
     /* Mode 1（仅按 24 整点）：秒级点 00:00 为 1、00:30 为 3、01:00 为 3，Mode 1 下最大发生在整点 01:00:00 */
     day.setMaxMinMode(kStatModeHourlyClock);

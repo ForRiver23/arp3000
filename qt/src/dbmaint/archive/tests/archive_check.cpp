@@ -310,9 +310,12 @@ void checkBackupRestore() {
     ArchiveManifest manifest;
     expect(inspectArchive(path(QStringLiteral("a.arpbak")), &manifest, &error) &&
                manifest.purpose == ArchivePurpose::Backup && manifest.findTable(QStringLiteral("HTCOSLOG")) == nullptr &&
-               manifest.findTable(QString::fromUtf8("后台AGVC_1")) != nullptr && manifest.tables.size() == 114 &&
+               manifest.findTable(QString::fromUtf8("后台AGVC_1")) != nullptr &&
+               manifest.findTable(QStringLiteral("CFGMODIFYINDEXLOG")) != nullptr &&
+               manifest.findTable(QStringLiteral("RTMODIFYONLINE")) != nullptr &&
+               manifest.tables.size() == 117 &&
                manifest.schemaVersion == catalogSchemaVersion() && manifest.note == QStringLiteral("自检"),
-           QStringLiteral("清单：用途、114 张配置表、不含历史表、结构版本、备注"));
+           QStringLiteral("清单：用途、117 张配置表（含 5 张版本链）、不含历史表、结构版本、备注"));
     expect(verifyArchive(path(QStringLiteral("a.arpbak")), nullptr, &error), QStringLiteral("完整校验：") + error);
 
     modifyDatabase();
@@ -416,6 +419,16 @@ void checkRollback() {
            QStringLiteral("库不空时按空库恢复被拒绝：") + error);
     expect(restoreDatabase(g_db, path(QStringLiteral("a.arpbak")), restore, nullptr, nullptr, &error),
            QStringLiteral("回到第一次备份：") + error);
+
+    /* MNT-03 回归：当 DBMODIFYVERSION 处于未生效/故障态（MODIFYFLAG=1, MODIFYRESULT=0）时，
+     * 普通备份仍拒绝，但覆盖恢复（含恢复前自动安全备份）必须能够执行以自救恢复。 */
+    exec(QStringLiteral("UPDATE \"DBMODIFYVERSION\" SET \"MODIFYFLAG\" = 1, \"MODIFYRESULT\" = 0"));
+    expect(!backupDatabase(g_db, path(QStringLiteral("pending_blocked.arpbak")), BackupOptions(), nullptr, nullptr, &error),
+           QStringLiteral("MNT-03：改库未完成态拒绝普通备份"));
+    RestoreOptions rescueRestore;
+    rescueRestore.safetyBackupPath = path(QStringLiteral("safety_rescue.arpbak"));
+    expect(restoreDatabase(g_db, path(QStringLiteral("a.arpbak")), rescueRestore, nullptr, nullptr, &error),
+           QStringLiteral("MNT-03：改库未完成/故障态允许覆盖恢复自救：") + error);
 }
 
 QByteArray readAll(const QString &file) {
@@ -518,9 +531,17 @@ void checkPackage() {
                preview.conflicts() == 0 && preview.tables.size() == 6 && previewOf(preview, "CFGSITE").newRows == 2 &&
                previewOf(preview, "CFGBAY").newRows == 3,
            QStringLiteral("清表后预览：全是新行，没有问题：") + error);
+    const QStringList modifyTables = QStringList()
+                                     << QStringLiteral("CFGMODIFYINDEXLOG")
+                                     << QStringLiteral("CFGMODIFYLOG")
+                                     << QStringLiteral("RTMODIFYONLINE")
+                                     << QStringLiteral("TABLEMODIFYTIME")
+                                     << QStringLiteral("DBMODIFYVERSION");
     expect(importPackage(g_db, path(QStringLiteral("p.arpdat")), ConflictPolicy::Stop, nullptr, &summary, &error),
            QStringLiteral("导入：") + error);
-    expect(firstDifference(before, snapshot()).isEmpty(), QStringLiteral("导出 → 清表 → 导入后逐行一致"));
+    expect(firstDifference(before, snapshot(), modifyTables).isEmpty() &&
+               count(QStringLiteral("CFGMODIFYINDEXLOG")) > 0,
+           QStringLiteral("导出 → 清表 → 导入后业务表逐行一致且登记了在线改库版本"));
     expect(!restoreDatabase(g_db, path(QStringLiteral("p.arpdat")), RestoreOptions(), nullptr, nullptr, &error),
            QStringLiteral("数据包不能当备份恢复"));
 
@@ -543,7 +564,7 @@ void checkPackage() {
                !tableContent(QStringLiteral("CFGSITE")).contains("冲突") && summary.updated == 1,
            QStringLiteral("覆盖已有：冲突行改回：") + error);
     expect(importPackage(g_db, path(QStringLiteral("p.arpdat")), ConflictPolicy::Replace, nullptr, &summary, &error) &&
-               firstDifference(before, snapshot()).isEmpty(),
+               firstDifference(before, snapshot(), modifyTables).isEmpty(),
            QStringLiteral("整表替换：包外的行删掉、追加的重复行去掉，与导出时一致：") + error);
 }
 
@@ -641,6 +662,21 @@ void checkSiteScope() {
     expect(siteScopeTables().contains(QStringLiteral("CFGEQUIP")) && templateScopeTables().size() == 17 &&
                commonScopeTables().size() == 12,
            QStringLiteral("按厂站、模板、公共表的清单"));
+
+    /* MNT-05 回归：按厂站打包且勾选 includeCommon=true 时，按 Replace 导入不得清空公共表（FILECONF）里包外的行。 */
+    PackageScope siteWithCommon;
+    siteWithCommon.kind = PackageScopeKind::Site;
+    siteWithCommon.siteId = 1;
+    siteWithCommon.includeCommon = true;
+    expect(exportPackage(g_db, path(QStringLiteral("site_common.arpdat")), siteWithCommon, QString(), nullptr, nullptr, &error),
+           QStringLiteral("导出厂站 1 + 公共表数据包：") + error);
+    expect(insert(QStringLiteral("FILECONF"), row({{"FILEID", n(999)}, {"FILEVERSION", n(1)}, {"FILENAME", t("包外公共文件")}})),
+           QStringLiteral("写入包外公共文件 FILEID=999"));
+    expect(importPackage(g_db, path(QStringLiteral("site_common.arpdat")), ConflictPolicy::Replace, nullptr, nullptr, &error),
+           QStringLiteral("MNT-05：厂站+公共表包按 Replace 导入：") + error);
+    expect(tableContent(QStringLiteral("FILECONF")).contains("包外公共文件"),
+           QStringLiteral("MNT-05：厂站包附带公共表在 Replace 下降级为覆盖，不误清空包外 FILECONF 行"));
+    exec(QStringLiteral("DELETE FROM \"FILECONF\" WHERE \"FILEID\" = 999"));
     exec(QStringLiteral("UPDATE \"CFGBAY\" SET \"BAYNAME\" = '' WHERE \"BAYID\" = 3"));
     exec(QStringLiteral("UPDATE \"AGVCADJUSTOBJ\" SET \"AGVCADJUSTOBJNAME\" = '站乙AGVC对象' WHERE \"AGVCADJUSTOBJID\" = 20"));
     exec(QStringLiteral("UPDATE \"CFGAGVCPARAM\" SET \"SITENAME\" = '合成站乙' WHERE \"AGVCADJUSTOBJID\" = 20"));
@@ -716,6 +752,21 @@ void checkCsv() {
     writeAll(path(QStringLiteral("col.csv")), QByteArray("SITEID,NO_SUCH_COLUMN\n5,x\n"));
     expect(!previewTableCsv(g_db, QStringLiteral("CFGSITE"), path(QStringLiteral("col.csv")), &preview, &error),
            QStringLiteral("表里没有的列被拒绝"));
+
+    /* MNT-05 / MNT-06 回归：CSV 内同主键重复行在导入时必须被拒绝，非法 base64:!!! 二进制字段必须报错拒绝。 */
+    writeAll(path(QStringLiteral("dup_pk.csv")),
+             QByteArray("SITEID,SITENAME,SITETYPE\n77,重复站甲,1\n77,重复站乙,1\n"));
+    expect(!importTableCsv(g_db, QStringLiteral("CFGSITE"), path(QStringLiteral("dup_pk.csv")),
+                           ConflictPolicy::Overwrite, nullptr, nullptr, &error) &&
+               tableContent(QStringLiteral("CFGSITE")) == sites,
+           QStringLiteral("MNT-05：拒绝导入包含重复主键的 CSV：") + error);
+    writeAll(path(QStringLiteral("bad_b64.csv")),
+             QByteArray("FILEID,FILEVERSION,FILENAME,FILECONTENT\n888,1,坏二进制,base64:!!!\n"));
+    expect(previewTableCsv(g_db, QStringLiteral("FILECONF"), path(QStringLiteral("bad_b64.csv")), &preview, &error) &&
+               !preview.valid() && preview.tables.first().problemCount == 1 &&
+               !importTableCsv(g_db, QStringLiteral("FILECONF"), path(QStringLiteral("bad_b64.csv")),
+                               ConflictPolicy::Overwrite, nullptr, nullptr, &error),
+           QStringLiteral("MNT-06：非法 base64 二进制在预览标记问题且导入时报错拒绝：") + error);
 }
 
 int run(const QString &driver, const QString &schema) {

@@ -32,10 +32,13 @@ FormulaSheet::FormulaSheet(Document *document)
     : m_document(document)
     , m_engine(this)
     , m_depth(0)
+    , m_hitDepthOverflow(false)
 {
     const int size = document == nullptr ? 0 : document->rowCount() * document->colCount();
     m_states.fill(State::Pending, size);
     m_results.resize(size);
+    m_overflowDepth.fill(kMaxReferenceDepth + 1, size);
+    m_overflowErrors.resize(size);
 }
 
 FormulaValue FormulaSheet::cellValue(int row, int col)
@@ -83,17 +86,34 @@ FormulaValue FormulaSheet::evaluateFormula(int row, int col)
     if (m_states.at(index) == State::Running) {
         return FormulaValue::makeError(QObject::tr("循环引用：%1").arg(cell.cellKey()));
     }
-    FormulaValue result;
     if (m_depth >= kMaxReferenceDepth) {
-        result = FormulaValue::makeError(QObject::tr("公式引用层次过深：%1").arg(cell.cellKey()));
-    } else {
-        m_states[index] = State::Running;
-        ++m_depth;
-        result = m_engine.evaluate(cell.formula);
-        --m_depth;
+        // 引用深度超限依赖当前调用栈深度，不能把临时超深错误写入 Done 缓存污染后续顶层直接求值。
+        m_hitDepthOverflow = true;
+        return FormulaValue::makeError(QObject::tr("公式引用层次过深：%1").arg(cell.cellKey()));
     }
-    m_states[index] = State::Done;
-    m_results[index] = result;
+    if (m_depth >= m_overflowDepth.at(index)) {
+        m_hitDepthOverflow = true;
+        return m_overflowErrors.at(index);
+    }
+    const int entryDepth = m_depth;
+    const bool outerOverflow = m_hitDepthOverflow;
+    m_hitDepthOverflow = false;
+    m_states[index] = State::Running;
+    ++m_depth;
+    const FormulaValue result = m_engine.evaluate(cell.formula);
+    --m_depth;
+    const bool subtreeOverflowed = m_hitDepthOverflow;
+    m_hitDepthOverflow = outerOverflow || subtreeOverflowed;
+    if (!subtreeOverflowed || entryDepth == 0) {
+        m_states[index] = State::Done;
+        m_results[index] = result;
+    } else {
+        m_states[index] = State::Pending;
+        if (result.kind == FormulaValue::Kind::Error) {
+            m_overflowDepth[index] = entryDepth;
+            m_overflowErrors[index] = result;
+        }
+    }
     return result;
 }
 

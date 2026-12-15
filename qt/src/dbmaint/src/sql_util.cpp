@@ -31,16 +31,27 @@ QString sqlText(const QString &text)
 
 bool isIntegerText(const QString &text)
 {
-    if (text.isEmpty()) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty()) {
         return false;
     }
-    for (int i = 0; i < text.size(); ++i) {
-        const ushort ch = text.at(i).unicode();
+    int end = trimmed.size();
+    const int dot = trimmed.indexOf(QLatin1Char('.'));
+    if (dot > 0 && dot + 1 < trimmed.size()) {
+        for (int i = dot + 1; i < trimmed.size(); ++i) {
+            if (trimmed.at(i) != QLatin1Char('0')) {
+                return false;
+            }
+        }
+        end = dot;
+    }
+    for (int i = 0; i < end; ++i) {
+        const ushort ch = trimmed.at(i).unicode();
         if (ch < '0' || ch > '9') {
             return false;
         }
     }
-    return true;
+    return end > 0;
 }
 
 bool isNumberText(const QString &text)
@@ -75,13 +86,13 @@ bool isNumberText(const QString &text)
 bool normalizeDateTime(const QString &text, QString *normalized, QString *errorMessage)
 {
     const QString trimmed = text.trimmed();
-    QDateTime dateTime = QDateTime::fromString(trimmed, QString::fromLatin1("yyyy-MM-dd HH:mm:ss"));
+    QDateTime dateTime = arp::db::SqlDialect::dateOf(trimmed);
     if (!dateTime.isValid()) {
         const QDate date = QDate::fromString(trimmed, QString::fromLatin1("yyyy-MM-dd"));
         if (!date.isValid()) {
             return setError(errorMessage, trLine("时间格式应为年-月-日或年-月-日 时:分:秒"));
         }
-        dateTime = date.startOfDay();
+        dateTime = QDateTime(date, QTime(0, 0));
     }
     if (normalized != 0) {
         *normalized = dateTime.toString(QString::fromLatin1("yyyy-MM-dd HH:mm:ss"));

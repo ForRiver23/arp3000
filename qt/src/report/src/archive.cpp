@@ -64,6 +64,23 @@ QStringList archiveColumns(bool withFile)
     return columns;
 }
 
+QString archiveSelectList(arp::db::Database *db, bool withFile)
+{
+    const arp::db::SqlDialect dialect = db->dialect();
+    QStringList exprs;
+    exprs << dbName(QStringLiteral("ID"))
+          << dbName(QStringLiteral("REPORTID"))
+          << dialect.dateText(dbName(QStringLiteral("DATE_OPER")))
+          << dialect.dateText(dbName(QStringLiteral("DATE_BEGIN")))
+          << dialect.dateText(dbName(QStringLiteral("DATE_END")))
+          << dbName(QStringLiteral("ERRCODE"))
+          << dbName(QStringLiteral("WEBCREATED"));
+    if (withFile) {
+        exprs << dbName(QStringLiteral("WEBFILE"));
+    }
+    return exprs.join(QStringLiteral(", "));
+}
+
 } // namespace
 
 Archive::Archive(arp::db::Database *db)
@@ -116,7 +133,7 @@ bool Archive::listArchives(qint64 reportId, QList<WEBREPORT> *out, QString *erro
     }
     QList<DbRow> rows;
     if (!m_db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE %3 = ? ORDER BY %4 DESC, %5 DESC")
-                             .arg(dbNameList(archiveColumns(false)), dbName(QStringLiteral("WEBREPORT")),
+                             .arg(archiveSelectList(m_db, false), dbName(QStringLiteral("WEBREPORT")),
                                   dbName(QStringLiteral("REPORTID")), dbName(QStringLiteral("DATE_OPER")),
                                   dbName(QStringLiteral("ID"))),
                          QList<DbParam>() << DbParam::integerParam(reportId), &rows, error)) {
@@ -135,13 +152,15 @@ bool Archive::loadArchive(qint64 archiveId, WEBREPORT *out, QString *error)
     }
     QList<DbRow> rows;
     if (!m_db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE %3 = ?")
-                             .arg(dbNameList(archiveColumns(true)), dbName(QStringLiteral("WEBREPORT")),
+                             .arg(archiveSelectList(m_db, true), dbName(QStringLiteral("WEBREPORT")),
                                   dbName(QStringLiteral("ID"))),
                          QList<DbParam>() << DbParam::integerParam(archiveId), &rows, error)) {
         return false;
     }
     if (rows.isEmpty()) {
-        *error = QObject::tr("存档 %1 不存在。").arg(archiveId);
+        if (error != nullptr) {
+            *error = QObject::tr("存档 %1 不存在。").arg(archiveId);
+        }
         return false;
     }
     *out = rowToArchive(rows.first(), true);

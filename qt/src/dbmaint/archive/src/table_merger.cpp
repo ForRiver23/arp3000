@@ -6,6 +6,8 @@
 
 #include <QDateTime>
 
+#include <cmath>
+
 namespace arp {
 namespace dbmaint {
 
@@ -48,12 +50,14 @@ bool sameValue(const CatalogColumn &column, const DbValue &a, const DbValue &b) 
         }
     }
     if (column.type == ColumnTypeNumber || column.type == ColumnTypeFloat) {
-        if (a.isInteger() && b.isInteger()) {
-            return a.integer == b.integer;
+        qint64 ia = 0;
+        qint64 ib = 0;
+        if (a.readInteger(&ia) && b.readInteger(&ib)) {
+            return ia == ib;
         }
         double x = 0.0;
         double y = 0.0;
-        if (a.readReal(&x) && b.readReal(&y)) {
+        if (a.readReal(&x) && b.readReal(&y) && std::isfinite(x) && std::isfinite(y)) {
             return x == y;
         }
         return false;
@@ -120,7 +124,8 @@ bool TableMerger::start(const QStringList &fileColumns, const QString &replaceWh
     if (m_apply && m_policy == ConflictPolicy::Replace) {
         qint64 removed = 0;
         if (!m_db->execParams(deleteSql(m_dialect, m_table, replaceWhere), replaceParams, &removed, errorMessage)) {
-            return fail(errorMessage, QString::fromUtf8("清除%1原有的行失败: %2").arg(m_title, *errorMessage));
+            const QString reason = errorMessage != nullptr ? *errorMessage : QString();
+            return fail(errorMessage, QString::fromUtf8("清除%1原有的行失败: %2").arg(m_title, reason));
         }
         m_deleted = removed > 0 ? removed : 0;
     }
@@ -153,11 +158,13 @@ bool TableMerger::validate(const DbRow &row) {
                 // 原生整数已合法
             } else {
                 double number = 0.0;
-                if (!value.readReal(&number)) {
+                if (!value.readReal(&number) || !std::isfinite(number)) {
                     issue = QString::fromUtf8("不是数值：%1").arg(value.text().left(40));
-                } else if (column.scale == 0 && column.precision > 0
-                           && number != static_cast<double>(static_cast<qint64>(number))) {
-                    issue = QString::fromUtf8("应为整数：%1").arg(value.text().left(40));
+                } else if (column.scale == 0 && column.precision > 0) {
+                    qint64 exactInt = 0;
+                    if (!value.readInteger(&exactInt)) {
+                        issue = QString::fromUtf8("应为整数：%1").arg(value.text().left(40));
+                    }
                 }
             }
         } else if (column.type == ColumnTypeDate) {
@@ -198,7 +205,8 @@ bool TableMerger::lookup(const DbRow &row, bool *exists, bool *same, QString *er
     QList<DbRow> found;
     const QString sql = selectSql(m_dialect, m_table, m_columns, keyCondition(m_dialect, m_table, m_keyColumns), false);
     if (!m_db->queryRows(sql, params(row, m_keyPositions), &found, errorMessage)) {
-        return fail(errorMessage, QString::fromUtf8("查%1已有的行失败: %2").arg(m_title, *errorMessage));
+        const QString reason = errorMessage != nullptr ? *errorMessage : QString();
+        return fail(errorMessage, QString::fromUtf8("查%1已有的行失败: %2").arg(m_title, reason));
     }
     if (found.isEmpty()) {
         return true;
@@ -220,10 +228,11 @@ bool TableMerger::insertRow(const DbRow &row, QString *errorMessage) {
     }
     qint64 affected = 0;
     if (!m_db->execParams(insertSql(m_dialect, m_table, m_columns), params(row, positions), &affected, errorMessage)) {
+        const QString reason = errorMessage != nullptr ? *errorMessage : QString();
         return fail(errorMessage, QString::fromUtf8("写%1的第 %2 行失败: %3")
                                       .arg(m_title)
                                       .arg(m_preview.fileRows)
-                                      .arg(*errorMessage));
+                                      .arg(reason));
     }
     ++m_inserted;
     return true;
@@ -242,10 +251,11 @@ bool TableMerger::updateRow(const DbRow &row, QString *errorMessage) {
     values.append(params(row, m_keyPositions));
     qint64 affected = 0;
     if (!m_db->execParams(updateSql(m_dialect, m_table, setColumns, m_keyColumns), values, &affected, errorMessage)) {
+        const QString reason = errorMessage != nullptr ? *errorMessage : QString();
         return fail(errorMessage, QString::fromUtf8("更新%1的第 %2 行失败: %3")
                                       .arg(m_title)
                                       .arg(m_preview.fileRows)
-                                      .arg(*errorMessage));
+                                      .arg(reason));
     }
     ++m_updated;
     return true;
@@ -271,6 +281,10 @@ bool TableMerger::add(const DbRow &input, QString *errorMessage) {
         if (m_seenKeys.contains(key)) {
             ++m_preview.duplicateKeys;
             problem(QString::fromUtf8("第 %1 行的主键与前面的行重复").arg(m_preview.fileRows));
+            if (m_apply) {
+                return fail(errorMessage,
+                            QString::fromUtf8("%1：%2").arg(m_title, m_preview.problems.last()));
+            }
         }
         m_seenKeys.insert(key);
     }

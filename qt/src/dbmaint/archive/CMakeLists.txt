@@ -31,7 +31,7 @@ target_include_directories(arp_dbmaint_archive
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     # 主备与改库同步的列取值只在 standby 的 arp/standby/column_values.h 定义一次（只是头文件）。
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../standby/include)
-target_link_libraries(arp_dbmaint_archive PUBLIC arp_db Qt5::Core PRIVATE arp_core)
+target_link_libraries(arp_dbmaint_archive PUBLIC arp_db Qt5::Core PRIVATE arp_core arp_operate_modify)
 set_target_properties(arp_dbmaint_archive PROPERTIES AUTOMOC OFF)
 arp_dbmaint_cxx11(arp_dbmaint_archive)
 arp_shared_export(arp_dbmaint_archive ARP_DBMAINT_ARCHIVE)

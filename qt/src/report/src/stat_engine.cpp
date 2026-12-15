@@ -67,6 +67,17 @@ QString formatResets(const QList<hisstore::EnergyReset> &resets)
         .arg(parts.join(QObject::tr("；")));
 }
 
+bool isValleyHour(int hourOfDay)
+{
+    return hourOfDay >= 0 && hourOfDay < 8;
+}
+
+bool isFlatHour(int hourOfDay)
+{
+    return (hourOfDay >= 8 && hourOfDay < 10) || (hourOfDay >= 12 && hourOfDay < 14)
+           || (hourOfDay >= 15 && hourOfDay < 18) || (hourOfDay >= 21 && hourOfDay < 24);
+}
+
 } // namespace
 
 StatEngine::StatEngine(HistoryReader *history, const Period &period, qint64 nowMs,
@@ -82,13 +93,13 @@ bool StatEngine::prefetchRange(int statType, qint64 offset, qint64 *fromMs, qint
 {
     const qint64 startMs = m_period.start().toMSecsSinceEpoch();
     const qint64 endMs = m_period.end().toMSecsSinceEpoch();
-    if (startMs > m_nowMs) {
+    const qint64 minOffMs = static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
+    if (startMs > m_nowMs && offset >= 0) {
         return false;
     }
     if (statType == kStatDayAnalogHour || statType == kStatDayPowerHourMeter) {
-        const qint64 atMs = startMs + offset * kMsPerHour
-                            + static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
-        if (atMs > endMs || atMs > m_nowMs) {
+        const qint64 atMs = startMs + offset * kMsPerHour + minOffMs;
+        if ((offset >= 0 && atMs > endMs + minOffMs) || atMs > m_nowMs) {
             return false;
         }
         *fromMs = atMs;
@@ -97,7 +108,7 @@ bool StatEngine::prefetchRange(int statType, qint64 offset, qint64 *fromMs, qint
     }
     if (statTypeUsesMinutesOffset(statType)) {
         const qint64 atMs = startMs + offset * kMsPerMinute;
-        if (atMs > endMs || atMs > m_nowMs) {
+        if ((offset >= 0 && atMs > endMs) || atMs > m_nowMs) {
             return false;
         }
         *fromMs = atMs;
@@ -105,18 +116,17 @@ bool StatEngine::prefetchRange(int statType, qint64 offset, qint64 *fromMs, qint
         return true;
     }
     if (statType == kStatDayPowerHourEnergy) {
-        const qint64 slotStart = startMs + offset * kMsPerHour
-                                 + static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
-        if (slotStart >= endMs || slotStart >= m_nowMs) {
+        const qint64 slotStart = startMs + offset * kMsPerHour + minOffMs;
+        if ((offset >= 0 && slotStart >= endMs + minOffMs) || slotStart >= m_nowMs) {
             return false;
         }
         *fromMs = slotStart;
         *toMs = qMin(slotStart + kMsPerHour, m_nowMs) + 1;
         return true;
     }
-    *fromMs = startMs;
-    *toMs = qMin(endMs, m_nowMs) + 1;
-    return true;
+    *fromMs = qMin(startMs, startMs + minOffMs);
+    *toMs = qMin(endMs + qMax<qint64>(0, minOffMs), m_nowMs) + 1;
+    return *fromMs < *toMs;
 }
 
 void StatEngine::readInstantPoint(qint64 linkId, int storeMode, qint64 atMs, Cell *cell,
@@ -143,15 +153,16 @@ StatEngine::DayAnalogStat StatEngine::computeDayAnalog(qint64 linkId, int storeM
 {
     DayAnalogStat stat;
     stat.dayStartMs = startMs;
-    const qint64 cappedEnd = qMin(endMs, m_nowMs);
-    if (cappedEnd <= startMs) {
+    const qint64 minOffMs = static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
+    const qint64 shiftedStart = startMs + minOffMs;
+    const qint64 cappedEnd = qMin(endMs + minOffMs, m_nowMs);
+    if (cappedEnd <= shiftedStart) {
         return stat;
     }
     if (m_maxMinMode == kStatModeHourlyClock) {
         double sum = 0.0;
         int count = 0;
-        const qint64 minOffMs = static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
-        for (qint64 t = startMs + minOffMs; t < cappedEnd; t += kMsPerHour) {
+        for (qint64 t = shiftedStart; t < cappedEnd; t += kMsPerHour) {
             double val = 0.0;
             bool ok = false;
             QString error;
@@ -176,12 +187,13 @@ StatEngine::DayAnalogStat StatEngine::computeDayAnalog(qint64 linkId, int storeM
         }
         if (count > 0) {
             stat.avgVal = sum / count;
+            stat.weight = static_cast<double>(count);
         }
         return stat;
     }
     hisstore::HistoryAggregate agg;
     QString error;
-    if (!m_history->aggregate(linkId, storeMode, startMs, cappedEnd, &agg, &error)) {
+    if (!m_history->aggregate(linkId, storeMode, shiftedStart, cappedEnd, &agg, &error)) {
         keepFirstError(firstError, error);
         return stat;
     }
@@ -192,6 +204,7 @@ StatEngine::DayAnalogStat StatEngine::computeDayAnalog(qint64 linkId, int storeM
         stat.maxTimeMs = agg.maxTimeMs;
         stat.minTimeMs = agg.minTimeMs;
         stat.avgVal = agg.avgValue;
+        stat.weight = agg.validMs > 0 ? static_cast<double>(agg.validMs) : 1.0;
     }
     return stat;
 }
@@ -219,8 +232,8 @@ StatEngine::PeriodAnalogStat StatEngine::aggregateAnalogList(
     const QVector<DayAnalogStat> &days) const
 {
     PeriodAnalogStat out;
-    double sumAvg = 0.0;
-    int count = 0;
+    double weightedSum = 0.0;
+    double totalWeight = 0.0;
     for (int i = 0; i < days.size(); ++i) {
         const DayAnalogStat &d = days.at(i);
         if (!d.hasValue) {
@@ -235,11 +248,13 @@ StatEngine::PeriodAnalogStat StatEngine::aggregateAnalogList(
             out.minTimeMs = d.minTimeMs;
         }
         out.hasValue = true;
-        sumAvg += d.avgVal;
-        ++count;
+        const double w = d.weight > 0.0 ? d.weight : 1.0;
+        weightedSum += d.avgVal * w;
+        totalWeight += w;
     }
-    if (count > 0) {
-        out.avgVal = sumAvg / count;
+    if (totalWeight > 0.0) {
+        out.avgVal = weightedSum / totalWeight;
+        out.totalWeight = totalWeight;
     }
     return out;
 }
@@ -276,8 +291,8 @@ StatEngine::PeriodAnalogStat StatEngine::aggregateAnalogMonths(
     const QVector<PeriodAnalogStat> &months) const
 {
     PeriodAnalogStat out;
-    double sumAvg = 0.0;
-    int count = 0;
+    double weightedSum = 0.0;
+    double totalWeight = 0.0;
     for (int i = 0; i < months.size(); ++i) {
         const PeriodAnalogStat &m = months.at(i);
         if (!m.hasValue) {
@@ -292,11 +307,13 @@ StatEngine::PeriodAnalogStat StatEngine::aggregateAnalogMonths(
             out.minTimeMs = m.minTimeMs;
         }
         out.hasValue = true;
-        sumAvg += m.avgVal;
-        ++count;
+        const double w = m.totalWeight > 0.0 ? m.totalWeight : 1.0;
+        weightedSum += m.avgVal * w;
+        totalWeight += w;
     }
-    if (count > 0) {
-        out.avgVal = sumAvg / count;
+    if (totalWeight > 0.0) {
+        out.avgVal = weightedSum / totalWeight;
+        out.totalWeight = totalWeight;
     }
     return out;
 }
@@ -335,14 +352,17 @@ StatEngine::DayPowerStat StatEngine::computeDayPower(qint64 linkId, int storeMod
 {
     DayPowerStat stat;
     stat.dayStartMs = startMs;
-    const qint64 cappedEnd = qMin(endMs, m_nowMs);
-    if (cappedEnd <= startMs) {
+    const qint64 minOffMs = static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
+    const qint64 shiftedStart = startMs + minOffMs;
+    const qint64 cappedEnd = qMin(endMs + minOffMs, m_nowMs);
+    if (cappedEnd <= shiftedStart) {
         return stat;
     }
-    const qint64 minOffMs = static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
     double hourSum = 0.0;
     int hourCount = 0;
-    for (qint64 t = startMs + minOffMs; t < cappedEnd; t += kMsPerHour) {
+    QList<hisstore::EnergyReset> hourResets;
+    int hourIndex = 0;
+    for (qint64 t = shiftedStart; t < cappedEnd; t += kMsPerHour, ++hourIndex) {
         const qint64 tEnd = qMin(t + kMsPerHour, cappedEnd);
         double v0 = 0.0;
         double v1 = 0.0;
@@ -372,7 +392,16 @@ StatEngine::DayPowerStat StatEngine::computeDayPower(qint64 linkId, int storeMod
         }
         stat.hasHourStat = true;
         hourSum += delta.delta;
+        hourResets.append(delta.resets);
         ++hourCount;
+        const int hourOfDay = QDateTime::fromMSecsSinceEpoch(t).time().hour();
+        if (isValleyHour(hourOfDay)) {
+            stat.hasValley = true;
+            stat.valleyEnergy += delta.delta;
+        } else if (isFlatHour(hourOfDay)) {
+            stat.hasFlat = true;
+            stat.flatEnergy += delta.delta;
+        }
     }
     if (hourCount > 0) {
         stat.avgHourEnergy = hourSum / hourCount;
@@ -382,19 +411,27 @@ StatEngine::DayPowerStat StatEngine::computeDayPower(qint64 linkId, int storeMod
     bool firstOk = false;
     bool lastOk = false;
     QString error;
-    if (m_history->valueAt(linkId, storeMode, startMs, &firstVal, &firstOk, &error)
+    if (m_history->valueAt(linkId, storeMode, shiftedStart, &firstVal, &firstOk, &error)
         && m_history->valueAt(linkId, storeMode, cappedEnd, &lastVal, &lastOk, &error)
         && firstOk && lastOk) {
         hisstore::EnergyDelta total;
-        if (m_history->energyDelta(linkId, storeMode, startMs, cappedEnd, &total, &error)) {
+        if (m_history->energyDelta(linkId, storeMode, shiftedStart, cappedEnd, &total, &error)) {
             stat.hasSum = true;
             stat.sumEnergy = total.delta;
             stat.resets = total.resets;
         } else {
             keepFirstError(firstError, error);
         }
-    } else if (!error.isEmpty()) {
-        keepFirstError(firstError, error);
+    } else {
+        if (!error.isEmpty()) {
+            keepFirstError(firstError, error);
+        }
+        // 当日 00:00 或日末单点表底缺测时，回退累加本日已有整点时段电量，避免单点缺测令整日电量作废。
+        if (hourCount > 0) {
+            stat.hasSum = true;
+            stat.sumEnergy = hourSum;
+            stat.resets = hourResets;
+        }
     }
     return stat;
 }
@@ -546,20 +583,24 @@ void StatEngine::evaluateRatio(qint64 linkId, int storeMode, int mode, Cell *cel
     if (m_period.start().toMSecsSinceEpoch() > m_nowMs) {
         return;
     }
+    if ((mode == 0 && !cell->hasUpLimit && !cell->hasLowLimit)
+        || (mode == 1 && !cell->hasUpLimit)
+        || (mode == 2 && !cell->hasLowLimit)) {
+        assignMissing(cell, QObject::tr("未配置合格率限值。"));
+        return;
+    }
     const QVector<double> &samples = clockSamples(linkId, storeMode, firstError);
     if (samples.isEmpty()) {
         assignMissing(cell, QObject::tr("周期内没有可用于合格率统计的整点数据。"));
         return;
     }
-    const double up = cell->hasUpLimit ? cell->upLimit : 100.0;
-    const double low = cell->hasLowLimit ? cell->lowLimit : 0.0;
     int above = 0;
     int below = 0;
     for (int i = 0; i < samples.size(); ++i) {
         const double v = samples.at(i);
-        if (v > up) {
+        if (cell->hasUpLimit && v > cell->upLimit) {
             ++above;
-        } else if (v < low) {
+        } else if (cell->hasLowLimit && v < cell->lowLimit) {
             ++below;
         }
     }
@@ -577,9 +618,9 @@ void StatEngine::evaluateDayAnalog(qint64 linkId, int storeMode, int statType, q
     const qint64 startMs = m_period.start().toMSecsSinceEpoch();
     const qint64 endMs = m_period.end().toMSecsSinceEpoch();
     if (statType == kStatDayAnalogHour) {
-        const qint64 atMs = startMs + offset * kMsPerHour
-                            + static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
-        if (atMs > endMs || atMs > m_nowMs) {
+        const qint64 minOffMs = static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
+        const qint64 atMs = startMs + offset * kMsPerHour + minOffMs;
+        if ((offset >= 0 && atMs > endMs + minOffMs) || atMs > m_nowMs) {
             return;
         }
         readInstantPoint(linkId, storeMode, atMs, cell, firstError);
@@ -587,7 +628,7 @@ void StatEngine::evaluateDayAnalog(qint64 linkId, int storeMode, int statType, q
     }
     if (statType == kStatDayAnalog15Min) {
         const qint64 atMs = startMs + offset * kMsPerMinute;
-        if (atMs > endMs || atMs > m_nowMs) {
+        if ((offset >= 0 && atMs > endMs) || atMs > m_nowMs) {
             return;
         }
         readInstantPoint(linkId, storeMode, atMs, cell, firstError);
@@ -740,10 +781,10 @@ void StatEngine::evaluateDayPower(qint64 linkId, int storeMode, int statType, qi
 {
     const qint64 startMs = m_period.start().toMSecsSinceEpoch();
     const qint64 endMs = m_period.end().toMSecsSinceEpoch();
+    const qint64 minOffMs = static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
     if (statType == kStatDayPowerHourMeter) {
-        const qint64 atMs = startMs + offset * kMsPerHour
-                            + static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
-        if (atMs > endMs || atMs > m_nowMs) {
+        const qint64 atMs = startMs + offset * kMsPerHour + minOffMs;
+        if ((offset >= 0 && atMs > endMs + minOffMs) || atMs > m_nowMs) {
             return;
         }
         readInstantPoint(linkId, storeMode, atMs, cell, firstError);
@@ -751,16 +792,15 @@ void StatEngine::evaluateDayPower(qint64 linkId, int storeMode, int statType, qi
     }
     if (statType == kStatDayPower15MinMeter || statType == kStatDayPowerMinuteMeter) {
         const qint64 atMs = startMs + offset * kMsPerMinute;
-        if (atMs > endMs || atMs > m_nowMs) {
+        if ((offset >= 0 && atMs > endMs) || atMs > m_nowMs) {
             return;
         }
         readInstantPoint(linkId, storeMode, atMs, cell, firstError);
         return;
     }
     if (statType == kStatDayPowerHourEnergy) {
-        const qint64 slotStart = startMs + offset * kMsPerHour
-                                 + static_cast<qint64>(m_period.minutesOffset()) * kMsPerMinute;
-        if (slotStart >= endMs || slotStart >= m_nowMs) {
+        const qint64 slotStart = startMs + offset * kMsPerHour + minOffMs;
+        if ((offset >= 0 && slotStart >= endMs + minOffMs) || slotStart >= m_nowMs) {
             return;
         }
         const qint64 slotEnd = qMin(slotStart + kMsPerHour, m_nowMs);
@@ -808,6 +848,22 @@ void StatEngine::evaluateDayPower(qint64 linkId, int storeMode, int statType, qi
         if (!stat.resets.isEmpty()) {
             cell->runMessage = formatResets(stat.resets);
         }
+        return;
+    }
+    if (statType == kStatDayPowerValley) {
+        if (!stat.hasValley) {
+            assignMissing(cell, QObject::tr("当日没有谷时段电度量数据。"));
+            return;
+        }
+        assignNumber(cell, stat.valleyEnergy);
+        return;
+    }
+    if (statType == kStatDayPowerFlat) {
+        if (!stat.hasFlat) {
+            assignMissing(cell, QObject::tr("当日没有平时段电度量数据。"));
+            return;
+        }
+        assignNumber(cell, stat.flatEnergy);
         return;
     }
     if (!stat.hasHourStat) {
@@ -956,8 +1012,10 @@ void StatEngine::evaluate(qint64 linkId, int storeMode, int statType, qint64 off
             evaluateDayAnalog(linkId, storeMode, statType, offset, cell, firstError);
         } else if (periodBits == kStatPeriodMonth) {
             evaluateMonthAnalog(linkId, storeMode, statType, offset, cell, firstError);
-        } else {
+        } else if (periodBits == kStatPeriodYear) {
             evaluateYearAnalog(linkId, storeMode, statType, offset, cell, firstError);
+        } else {
+            assignMissing(cell, QObject::tr("不认识的统计码 %1。").arg(statType));
         }
         return;
     }
@@ -966,8 +1024,10 @@ void StatEngine::evaluate(qint64 linkId, int storeMode, int statType, qint64 off
             evaluateDayPower(linkId, storeMode, statType, offset, cell, firstError);
         } else if (periodBits == kStatPeriodMonth) {
             evaluateMonthPower(linkId, storeMode, statType, offset, cell, firstError);
-        } else {
+        } else if (periodBits == kStatPeriodYear) {
             evaluateYearPower(linkId, storeMode, statType, offset, cell, firstError);
+        } else {
+            assignMissing(cell, QObject::tr("不认识的统计码 %1。").arg(statType));
         }
         return;
     }

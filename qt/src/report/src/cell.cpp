@@ -445,27 +445,85 @@ double roundReportNumber(double value, int digits)
     return value < 0.0 ? -rounded : rounded;
 }
 
+namespace {
+
+QString expandScientificFixed(const QString &sci)
+{
+    const int ePos = sci.indexOf(QLatin1Char('e'), 0, Qt::CaseInsensitive);
+    if (ePos < 0) {
+        return sci;
+    }
+    const int exp = sci.mid(ePos + 1).toInt();
+    QString mantissa = sci.left(ePos);
+    const int dot = mantissa.indexOf(QLatin1Char('.'));
+    const int intLen = dot >= 0 ? dot : mantissa.size();
+    if (dot >= 0) {
+        mantissa.remove(dot, 1);
+    }
+    const int newDot = intLen + exp;
+    if (newDot <= 0) {
+        return QStringLiteral("0.") + QString(-newDot, QLatin1Char('0')) + mantissa;
+    }
+    if (newDot >= mantissa.size()) {
+        return mantissa + QString(newDot - mantissa.size(), QLatin1Char('0'));
+    }
+    return mantissa.left(newDot) + QLatin1Char('.') + mantissa.mid(newDot);
+}
+
+QString truncatePositiveDecimalText(double absVal, int places)
+{
+    if (absVal == 0.0) {
+        return places > 0 ? (QStringLiteral("0.") + QString(places, QLatin1Char('0')))
+                          : QStringLiteral("0");
+    }
+    // 整数与目标小数位总有效数字不超过 14 位时用 15 位有效数字消除二进制浮点尾差（如 45.8 -> "45.8"），
+    // 超出 14 位时直接用定点十进制展开，避免乘 10^places 溢出 Inf 或第 16 位四舍五入进位。
+    const double gThreshold = std::pow(10.0, static_cast<double>(qMax(0, 14 - places)));
+    QString fixed = (absVal < gThreshold)
+        ? expandScientificFixed(QString::number(absVal, 'g', 15))
+        : QString::number(absVal, 'f', places + 2);
+    const int dot = fixed.indexOf(QLatin1Char('.'));
+    if (places <= 0) {
+        return dot >= 0 ? fixed.left(dot) : fixed;
+    }
+    if (dot < 0) {
+        return fixed + QLatin1Char('.') + QString(places, QLatin1Char('0'));
+    }
+    const int have = fixed.size() - dot - 1;
+    if (have >= places) {
+        return fixed.left(dot + 1 + places);
+    }
+    return fixed + QString(places - have, QLatin1Char('0'));
+}
+
+} // namespace
+
 double truncateReportNumber(double value, int digits)
 {
-    if (!std::isfinite(value)) {
+    if (!std::isfinite(value) || value == 0.0) {
         return value;
     }
-    const double factor = std::pow(10.0, static_cast<double>(digits));
-    /* 先按 15 位有效数字消除二进制浮点误差（如 45.8 * 100 = 4579.999999999999 → 4580），再向零截断。 */
-    const double scaled = QString::number(std::fabs(value) * factor, 'g', 15).toDouble();
-    const double truncated = std::floor(scaled) / factor;
+    const int places = qBound(0, digits, 15);
+    const double truncated = truncatePositiveDecimalText(std::fabs(value), places).toDouble();
     return value < 0.0 ? -truncated : truncated;
 }
 
 QString formatReportNumber(double value, int decimals)
 {
-    const int places = qBound(0, decimals, 10);
-    QString text = QString::number(truncateReportNumber(value, places), 'f', places);
-    /* -0.0 截断后显示成 "-0"、"-0.00" 时去掉负号。 */
-    if (text.startsWith(QLatin1Char('-')) && text.toDouble() == 0.0) {
-        text.remove(0, 1);
+    if (!std::isfinite(value)) {
+        return QString::number(value);
     }
-    return text;
+    const int places = qBound(0, decimals, 10);
+    const QString unsignedText = truncatePositiveDecimalText(std::fabs(value), places);
+    bool allZero = true;
+    for (int i = 0; i < unsignedText.size(); ++i) {
+        const QChar c = unsignedText.at(i);
+        if (c != QLatin1Char('0') && c != QLatin1Char('.')) {
+            allZero = false;
+            break;
+        }
+    }
+    return (value < 0.0 && !allZero) ? (QLatin1Char('-') + unsignedText) : unsignedText;
 }
 
 } // namespace report

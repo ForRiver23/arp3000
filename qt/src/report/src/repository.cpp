@@ -316,12 +316,12 @@ QList<DbParam> cellParams(const Cell &cell, qint64 reportId)
     return params;
 }
 
-int maxIndex(const QList<DbRow> &rows, int column)
+int maxIndex(const QList<DbRow> &rows, int column, int limit)
 {
     int result = -1;
     for (int i = 0; i < rows.size(); ++i) {
         const qint64 value = dbInteger(rows.at(i).at(column));
-        if (value >= 0 && value < Document::kMaxRows) {
+        if (value >= 0 && value < limit) {
             result = qMax(result, static_cast<int>(value));
         }
     }
@@ -514,10 +514,14 @@ bool Repository::loadReport(qint64 reportId, Document *document, QString *error,
     info.ROWQUERY = qBound<qint64>(0, dbInteger(metaRow.at(10)), Document::kMaxRows - 1);
     info.COLQUERY = qBound<qint64>(0, dbInteger(metaRow.at(11)), Document::kMaxCols - 1);
     const int rows =
-        qMax(qMax(maxIndex(cellRows, 3), maxIndex(timeRows, 2)), static_cast<int>(info.ROWQUERY))
+        qMax(qMax(maxIndex(cellRows, 3, Document::kMaxRows),
+                  maxIndex(timeRows, 2, Document::kMaxRows)),
+             static_cast<int>(info.ROWQUERY))
         + 1;
     const int cols =
-        qMax(qMax(maxIndex(cellRows, 2), maxIndex(timeRows, 3)), static_cast<int>(info.COLQUERY))
+        qMax(qMax(maxIndex(cellRows, 2, Document::kMaxCols),
+                  maxIndex(timeRows, 3, Document::kMaxCols)),
+             static_cast<int>(info.COLQUERY))
         + 1;
     document->resize(rows, cols);
 
@@ -525,10 +529,12 @@ bool Repository::loadReport(qint64 reportId, Document *document, QString *error,
     QString wbError;
     const bool hasWorkbook = loadWorkbook(reportId, legacy, document, &wbError);
     if (!hasWorkbook && info.ROWQUERY > 0) {
-        // 原报表工具建的报表：查询时段格只在 ROWQUERY、COLQUERY 里，原工具有它就写查询的起止时间。
+        // 原报表工具建的报表：查询时段格只在 ROWQUERY、COLQUERY 里，尊重 ISQUERYSHOW=0 的显式关闭设置。
+        const DbValue isQueryShowVal = metaRow.at(12);
+        const bool showQuery = isQueryShowVal.isNull() || dbInteger(isQueryShowVal) != 0;
         document->setQueryRangeCell(static_cast<int>(info.ROWQUERY),
                                     static_cast<int>(info.COLQUERY));
-        document->setShowQueryRange(true);
+        document->setShowQueryRange(showQuery);
     }
 
     QSet<QString> placed;
@@ -846,22 +852,52 @@ bool Repository::autoPrintReportIds(QList<qint64> *out, QString *error) const
     if (!dbReady(m_db, error)) {
         return false;
     }
-    QList<DbRow> rows;
-    if (!m_db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE %3 = ? ORDER BY %1")
+    QSet<qint64> uIds;
+    QList<DbRow> uRows;
+    if (!m_db->queryRows(QStringLiteral("SELECT %1, %3 FROM %2 ORDER BY %1")
                              .arg(dbName(QStringLiteral("REPORTID")), dbName(metaTable(false)),
                                   dbName(QStringLiteral("ISAUTOPRINT"))),
-                         idParam(1), &rows, error)) {
+                         QList<DbParam>(), &uRows, error)) {
         return false;
     }
-    for (int i = 0; i < rows.size(); ++i) {
-        out->append(dbInteger(rows.at(i).at(0)));
+    for (int i = 0; i < uRows.size(); ++i) {
+        const qint64 id = dbInteger(uRows.at(i).at(0));
+        uIds.insert(id);
+        if (dbInteger(uRows.at(i).at(1)) == 1) {
+            out->append(id);
+        }
     }
+    QList<DbRow> legacyRows;
+    if (!m_db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE %3 = ? ORDER BY %1")
+                             .arg(dbName(QStringLiteral("REPORTID")), dbName(metaTable(true)),
+                                  dbName(QStringLiteral("ISAUTOPRINT"))),
+                         idParam(1), &legacyRows, error)) {
+        return false;
+    }
+    for (int i = 0; i < legacyRows.size(); ++i) {
+        const qint64 id = dbInteger(legacyRows.at(i).at(0));
+        if (!uIds.contains(id)) {
+            out->append(id);
+        }
+    }
+    std::sort(out->begin(), out->end());
     return true;
 }
 
 bool Repository::deleteReport(qint64 reportId, QString *error) const
 {
     if (!dbReady(m_db, error)) {
+        return false;
+    }
+    if (reportId <= 0) {
+        if (error != nullptr) {
+            *error = QObject::tr("报表编号无效。");
+        }
+        return false;
+    }
+    const bool ownTx = m_db->supportsTransactions() && !m_db->inTransaction();
+    arp::db::Transaction tx(m_db);
+    if (ownTx && !tx.begin(error)) {
         return false;
     }
     for (int pass = 0; pass < 2; ++pass) {
@@ -875,11 +911,17 @@ bool Repository::deleteReport(qint64 reportId, QString *error) const
                 return false;
             }
         }
-        if (!m_db->execParams(QStringLiteral("DELETE FROM %1 WHERE %2 = ?")
-                                  .arg(dbName(fileTable(legacy)), dbName(QStringLiteral("ID"))),
-                              idParam(reportId), error)) {
-            return false;
+        // REPORTFILEINFO 旧表按流水 ID 存储且只读回退（ID 并非 REPORTID），仅删除新表 REPORTFILEINFOU。
+        if (!legacy) {
+            if (!m_db->execParams(QStringLiteral("DELETE FROM %1 WHERE %2 = ?")
+                                      .arg(dbName(fileTable(false)), dbName(QStringLiteral("ID"))),
+                                  idParam(reportId), error)) {
+                return false;
+            }
         }
+    }
+    if (ownTx && !tx.commit(error)) {
+        return false;
     }
     return true;
 }

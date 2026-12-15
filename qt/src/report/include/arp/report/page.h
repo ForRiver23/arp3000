@@ -308,6 +308,7 @@ private:
     bool m_modified;
     bool m_hasRun;
     QDate m_lastRunDate;
+    Period m_lastRunPeriod;
     QTime m_queryStartTime;
     int m_runSpan; // 运行态的时间区段（REPORTINFOU.OFFSETTIME），运行后记进库
     QDateTime m_ranAt;

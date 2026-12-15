@@ -1,6 +1,6 @@
 // 由 db/ghlxagc-scada/tools/build_catalog.py 从 db/ghlxagc-scada/source/oracle_structure.sql 生成，
 // 不要手改。改源或分组后重新生成，并用 --check 核对。
-// 表 142 张，列 2663 个，历史与日志表 28 张。
+// 表 142 张，列 2663 个，历史与日志表 25 张。
 
 // AGVCADJUSTOBJ
 const CatalogColumn kColumns0[] = {
@@ -3248,8 +3248,8 @@ const CatalogTable kCatalogTables[] = {
     {"CFGDIAODUSIG", TableGroupConfig, kColumns11, 25, "ID"},
     {"CFGEQUIP", TableGroupConfig, kColumns12, 39, "EQUIPID"},
     {"CFGHOST", TableGroupConfig, kColumns13, 24, "ID"},
-    {"CFGMODIFYINDEXLOG", TableGroupHistory, kColumns14, 8, ""},
-    {"CFGMODIFYLOG", TableGroupHistory, kColumns15, 7, ""},
+    {"CFGMODIFYINDEXLOG", TableGroupConfig, kColumns14, 8, ""},
+    {"CFGMODIFYLOG", TableGroupConfig, kColumns15, 7, ""},
     {"CFGSECTION", TableGroupConfig, kColumns16, 19, "SECTID"},
     {"CFGSIGNMODEL", TableGroupConfig, kColumns17, 18, ""},
     {"CFGSITE", TableGroupConfig, kColumns18, 5, "SITEID"},
@@ -3311,7 +3311,7 @@ const CatalogTable kCatalogTables[] = {
     {"RTCOMPOSITESIGNAL", TableGroupConfig, kColumns74, 13, ""},
     {"RTCONTROL", TableGroupConfig, kColumns75, 40, "CTRLSIGNALID"},
     {"RTDIGITAL", TableGroupConfig, kColumns76, 66, "YXSIGNALID"},
-    {"RTMODIFYONLINE", TableGroupHistory, kColumns77, 8, "ID"},
+    {"RTMODIFYONLINE", TableGroupConfig, kColumns77, 8, "ID"},
     {"RTNODEINFO", TableGroupConfig, kColumns78, 41, "NODEID"},
     {"RTPOWER", TableGroupConfig, kColumns79, 32, "YMSIGNALID"},
     {"RTSCRIPTEXPRESSINFO", TableGroupConfig, kColumns80, 4, "SCRIPTID"},
@@ -3379,4 +3379,4 @@ const CatalogTable kCatalogTables[] = {
 };
 
 const int kCatalogTableCount = 142;
-const char kCatalogSchemaVersion[] = "3c36312c0577fccbc1003671342111345c1b93fdd2cb0b26ae2b48055280a7c5";
+const char kCatalogSchemaVersion[] = "c9b0bf2c403d08bcbea794fa3c367fd426b4e1bab4fad4f8ffa90c2ceb9388fe";

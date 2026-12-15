@@ -10,6 +10,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -20,6 +21,7 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
+#include <QWindow>
 
 namespace arp {
 namespace report {
@@ -169,7 +171,19 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     const QFontMetrics metrics(font());
     QSize size(metrics.averageCharWidth() * 96, metrics.height() * 24);
-    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    const QScreen *screen = nullptr;
+    if (parentWidget() != nullptr) {
+        const QWidget *top = parentWidget()->window();
+        if (top != nullptr && top->windowHandle() != nullptr) {
+            screen = top->windowHandle()->screen();
+        }
+        if (screen == nullptr) {
+            screen = QGuiApplication::screenAt(parentWidget()->mapToGlobal(QPoint(0, 0)));
+        }
+    }
+    if (screen == nullptr) {
+        screen = QGuiApplication::primaryScreen();
+    }
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }

@@ -71,7 +71,14 @@ bool ArchiveWriter::writeBytes(const QByteArray &bytes, QString *errorMessage) {
 }
 
 bool ArchiveWriter::writeBlock(const char *type, const QByteArray &raw, QString *errorMessage) {
+    if (static_cast<quint64>(raw.size()) > format::kMaxBlockBytes) {
+        return fail(errorMessage,
+                    QString::fromUtf8("数据块超过单块上限（%1 字节）").arg(format::kMaxBlockBytes));
+    }
     const QByteArray stored = qCompress(raw, 6);
+    if (stored.isEmpty() || static_cast<quint64>(stored.size()) > format::kMaxBlockBytes) {
+        return fail(errorMessage, QString::fromUtf8("数据块压缩失败或超过上限"));
+    }
     QByteArray head(type, 4);
     format::appendU32(&head, static_cast<quint32>(raw.size()));
     format::appendU32(&head, static_cast<quint32>(stored.size()));
@@ -161,13 +168,26 @@ bool ArchiveWriter::finish(QString *errorMessage) {
     }
     m_file.close();
     m_open = false;
-    if (QFile::exists(m_path) && !QFile::remove(m_path)) {
-        QFile::remove(partPath(m_path));
-        return fail(errorMessage, QString::fromUtf8("无法替换已有的文件: %1").arg(m_path));
+    const QString temp = partPath(m_path);
+    const QString bak = m_path + QStringLiteral(".bak");
+    bool backedUp = false;
+    if (QFile::exists(m_path)) {
+        QFile::remove(bak);
+        if (!QFile::rename(m_path, bak)) {
+            QFile::remove(temp);
+            return fail(errorMessage, QString::fromUtf8("无法替换已有的文件: %1").arg(m_path));
+        }
+        backedUp = true;
     }
-    if (!QFile::rename(partPath(m_path), m_path)) {
-        QFile::remove(partPath(m_path));
+    if (!QFile::rename(temp, m_path)) {
+        if (backedUp) {
+            QFile::rename(bak, m_path);
+        }
+        QFile::remove(temp);
         return fail(errorMessage, QString::fromUtf8("无法改名为目标文件: %1").arg(m_path));
+    }
+    if (backedUp) {
+        QFile::remove(bak);
     }
     return true;
 }

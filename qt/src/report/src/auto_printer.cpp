@@ -171,21 +171,30 @@ bool AutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString *error
     if (now < due) {
         return true;
     }
-    const Period period(type, previousPeriodDate(type, currentStart));
+    const QDate prevDate = previousPeriodDate(type, currentStart);
+    const Period period = document.minutesOffset() > 0
+        ? Period(type, QDateTime(prevDate, QTime(0, 0)), 0, document.minutesOffset())
+        : Period(type, prevDate);
     const QString key = QStringLiteral("%1/%2").arg(reportId).arg(period.start().toMSecsSinceEpoch());
     if (m_done.contains(key)) {
+        return true;
+    }
+    const QDateTime retryAfter = m_backoffUntil.value(key);
+    if (retryAfter.isValid() && now < retryAfter) {
         return true;
     }
     /* 重启后靠报表存档判断：本周期有打印时刻之后的存档，就是打过了。 */
     Archive archive(m_db);
     QList<WEBREPORT> archives;
     if (!archive.listArchives(reportId, &archives, &raw)) {
+        m_backoffUntil.insert(key, now.addSecs(300));
         *error = logFailure(where, QObject::tr("自动打印失败：读取报表存档失败"), raw);
         return false;
     }
     for (int i = 0; i < archives.size(); ++i) {
         if (archives.at(i).DATE_BEGIN == period.start() && archives.at(i).DATE_OPER >= due) {
             m_done.insert(key);
+            m_backoffUntil.remove(key);
             return true;
         }
     }
@@ -193,8 +202,9 @@ bool AutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString *error
     RunEngine engine(&document, m_db);
     engine.setNow(now.toMSecsSinceEpoch());
     QString runError;
-    if (!engine.run(period.start().date(), &runError)) {
-        /* 数据有错（登记表读不出、历史读失败）就不打：残缺的数打出去比不打更糟。不存档，下次检查再试。 */
+    if (!engine.run(period, &runError)) {
+        /* 数据有错（登记表读不出、历史读失败）就不打：残缺的数打出去比不打更糟。不存档，退避后再试。 */
+        m_backoffUntil.insert(key, now.addSecs(300));
         *error = logFailure(where, QObject::tr("自动打印失败：计算出错"), runError);
         return false;
     }
@@ -209,10 +219,12 @@ bool AutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString *error
     }
     Printer::prepare(&printer, document, title, m_settings);
     if (!Printer::print(document, true, title, &printer, &raw)) {
+        m_backoffUntil.insert(key, now.addSecs(300));
         *error = logFailure(where, QObject::tr("自动打印失败：打印机不可用"), raw);
         return false;
     }
     m_done.insert(key);
+    m_backoffUntil.remove(key);
     *printed = true;
     emit reportPrinted(reportId, title);
     qint64 archiveId = 0;

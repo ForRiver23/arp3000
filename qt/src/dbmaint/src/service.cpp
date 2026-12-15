@@ -65,9 +65,24 @@ bool queryCount(Session *session, const QString &sql, int *count, QString *error
     return true;
 }
 
+QString stripZeroFraction(const QString &raw)
+{
+    const QString trimmed = raw.trimmed();
+    const int dot = trimmed.indexOf(QLatin1Char('.'));
+    if (dot <= 0 || dot + 1 >= trimmed.size()) {
+        return trimmed;
+    }
+    for (int i = dot + 1; i < trimmed.size(); ++i) {
+        if (trimmed.at(i) != QLatin1Char('0')) {
+            return trimmed;
+        }
+    }
+    return trimmed.left(dot);
+}
+
 QString idWhere(const QString &id)
 {
-    return QString::fromLatin1("\"ID\" = ") + id;
+    return QString::fromLatin1("\"ID\" = ") + stripZeroFraction(id);
 }
 
 bool requireOneRow(Session *session, const QString &table, const QString &id, QString *errorMessage)
@@ -185,11 +200,11 @@ bool loadUpgrade(Session *session, UpgradeView *view, QString *errorMessage)
     }
     if (!sysRows.rows.isEmpty()) {
         view->hasSys = true;
-        view->sysId = cellText(sysRows, 0, QString::fromLatin1("ID"));
-        view->cfgVersion = cellText(sysRows, 0, QString::fromLatin1("CFGVERSION"));
+        view->sysId = stripZeroFraction(cellText(sysRows, 0, QString::fromLatin1("ID")));
+        view->cfgVersion = stripZeroFraction(cellText(sysRows, 0, QString::fromLatin1("CFGVERSION")));
         view->updateTime = cellText(sysRows, 0, QString::fromLatin1("UPDATETIME"));
         view->version = cellText(sysRows, 0, QString::fromLatin1("VERSION"));
-        view->years = cellText(sysRows, 0, QString::fromLatin1("HISTORYDATASTOREYEAR"));
+        view->years = stripZeroFraction(cellText(sysRows, 0, QString::fromLatin1("HISTORYDATASTOREYEAR")));
     }
     QStringList dbColumns;
     dbColumns << QString::fromLatin1("ID") << QString::fromLatin1("MODIFYFLAG")
@@ -201,10 +216,10 @@ bool loadUpgrade(Session *session, UpgradeView *view, QString *errorMessage)
     }
     if (!dbRows.rows.isEmpty()) {
         view->hasDb = true;
-        view->dbId = cellText(dbRows, 0, QString::fromLatin1("ID"));
-        view->modifyFlag = cellText(dbRows, 0, QString::fromLatin1("MODIFYFLAG"));
+        view->dbId = stripZeroFraction(cellText(dbRows, 0, QString::fromLatin1("ID")));
+        view->modifyFlag = stripZeroFraction(cellText(dbRows, 0, QString::fromLatin1("MODIFYFLAG")));
         view->dbVersion = cellText(dbRows, 0, QString::fromLatin1("DBVERSION"));
-        view->modifyResult = cellText(dbRows, 0, QString::fromLatin1("MODIFYRESULT"));
+        view->modifyResult = stripZeroFraction(cellText(dbRows, 0, QString::fromLatin1("MODIFYRESULT")));
     }
     return true;
 }
@@ -222,7 +237,9 @@ bool writeCfgVersion(Session *session,
     if (!isIntegerText(version)) {
         return setError(errorMessage, trLine("配置版本必须是数字"));
     }
-    if (!requireOneRow(session, QString::fromLatin1("SYSINFOTABLE"), id, errorMessage)) {
+    const QString cleanId = stripZeroFraction(id);
+    const QString cleanVersion = stripZeroFraction(version);
+    if (!requireOneRow(session, QString::fromLatin1("SYSINFOTABLE"), cleanId, errorMessage)) {
         return false;
     }
     QStringList columns;
@@ -230,14 +247,14 @@ bool writeCfgVersion(Session *session,
     QVector<int> kinds;
     kinds << ColumnNumber << ColumnDate;
     QVector<SqlValue> values;
-    values << SqlValue::fromText(version) << SqlValue::fromText(when.trimmed());
+    values << SqlValue::fromText(cleanVersion) << SqlValue::fromText(when.trimmed());
     QString sql;
     if (!updateStatement(QString::fromLatin1("SYSINFOTABLE"), columns, kinds, values, session->dialect(),
-                         idWhere(id), &sql,
+                         idWhere(cleanId), &sql,
                          errorMessage)) {
         return false;
     }
-    return execSysInfoChange(session, id, sql, trLine("写回配置版本"), operatorName, errorMessage);
+    return execSysInfoChange(session, cleanId, sql, trLine("写回配置版本"), operatorName, errorMessage);
 }
 
 bool writeRetention(Session *session,
@@ -252,7 +269,9 @@ bool writeRetention(Session *session,
     if (!isIntegerText(years)) {
         return setError(errorMessage, trLine("保存年限必须是数字"));
     }
-    if (!requireOneRow(session, QString::fromLatin1("SYSINFOTABLE"), id, errorMessage)) {
+    const QString cleanId = stripZeroFraction(id);
+    const QString cleanYears = stripZeroFraction(years);
+    if (!requireOneRow(session, QString::fromLatin1("SYSINFOTABLE"), cleanId, errorMessage)) {
         return false;
     }
     QStringList columns;
@@ -260,14 +279,14 @@ bool writeRetention(Session *session,
     QVector<int> kinds;
     kinds << ColumnNumber;
     QVector<SqlValue> values;
-    values << SqlValue::fromText(years);
+    values << SqlValue::fromText(cleanYears);
     QString sql;
     if (!updateStatement(QString::fromLatin1("SYSINFOTABLE"), columns, kinds, values, session->dialect(),
-                         idWhere(id), &sql,
+                         idWhere(cleanId), &sql,
                          errorMessage)) {
         return false;
     }
-    return execSysInfoChange(session, id, sql, trLine("修改历史数据保存年数"), operatorName,
+    return execSysInfoChange(session, cleanId, sql, trLine("修改历史数据保存年数"), operatorName,
                              errorMessage);
 }
 
@@ -288,8 +307,8 @@ bool previewCleanup(Session *session, const QDate &today, CleanupPlan *plan, QSt
         plan->canDelete = false;
         plan->blockReason = trLine("没有系统信息行，无法读取历史数据保存年数");
     } else {
-        plan->sysId = cellText(sysRows, 0, QString::fromLatin1("ID"));
-        plan->yearsText = cellText(sysRows, 0, QString::fromLatin1("HISTORYDATASTOREYEAR"));
+        plan->sysId = stripZeroFraction(cellText(sysRows, 0, QString::fromLatin1("ID")));
+        plan->yearsText = stripZeroFraction(cellText(sysRows, 0, QString::fromLatin1("HISTORYDATASTOREYEAR")));
         if (plan->yearsText.isEmpty()) {
             plan->canDelete = false;
             plan->blockReason = trLine("未配置历史数据保存年数，不会删除");

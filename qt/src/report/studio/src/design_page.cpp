@@ -87,7 +87,7 @@ QVector<arp::studio::ValidationIssue> validateReportDocument(
 
     QSet<qint64> ycIds;
     QSet<qint64> ymIds;
-    QHash<qint64, QPair<qint64, qint64> > htLinks; // HTDAYSTORE.ID -> (SIGNALTYPE, SIGNALID)
+    QHash<qint64, QPair<qint64, qint64> > htLinks; // HTDAYSTORE.ID -> (SIGTYPE, SIGID)
     if (store != nullptr) {
         for (int r = 0; r < store->rowCount(QStringLiteral("RTANALOG")); ++r) {
             ycIds.insert(store->primaryKeyOf(QStringLiteral("RTANALOG"), r).toLongLong());
@@ -98,8 +98,8 @@ QVector<arp::studio::ValidationIssue> validateReportDocument(
         const QString hTable = QStringLiteral("HTDAYSTORE");
         for (int r = 0; r < store->rowCount(hTable); ++r) {
             const qint64 id = store->primaryKeyOf(hTable, r).toLongLong();
-            const qint64 sigType = store->cell(hTable, r, QStringLiteral("SIGNALTYPE")).toLongLong();
-            const qint64 sigId = store->cell(hTable, r, QStringLiteral("SIGNALID")).toLongLong();
+            const qint64 sigType = store->cell(hTable, r, QStringLiteral("SIGTYPE")).toLongLong();
+            const qint64 sigId = store->cell(hTable, r, QStringLiteral("SIGID")).toLongLong();
             if (id > 0) {
                 htLinks.insert(id, qMakePair(sigType, sigId));
             }
