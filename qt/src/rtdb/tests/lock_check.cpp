@@ -339,6 +339,27 @@ void scenarioPidReuseTakeover(RtdbMng &db, const QString &instance)
     sleeper.waitForFinished(kChildWaitMs);
 }
 
+// 场景 8（RTDB-05）：正常放锁后锁字与启动时刻都清零、心跳成对推进（加锁一次、放锁一次）；
+// 放锁先清 lockOwnerStartTime 再释放 lockOwner，新持锁者写下的启动时刻不会被旧持锁者迟到清零。
+void scenarioReleaseOrder(RtdbMng &db, const QString &instance)
+{
+    QSharedMemory keeper;
+    keeper.setKey(segmentKey(instance));
+    expectTrue(keeper.attach(), "release-order: keeper attaches");
+    if (!keeper.isAttached()) {
+        return;
+    }
+    shm::ShmHeader *header = static_cast<shm::ShmHeader *>(keeper.data());
+    const int beatBefore = header->lockBeat.loadAcquire();
+    expectStatus(db.writeYc(makeYc(8, 8.0, 800)), kOk, "release-order: write succeeds");
+    expectEq(header->lockOwner.loadAcquire(), 0, "release-order: lockOwner cleared");
+    expectEq(header->lockOwnerStartTime.loadAcquire(), 0,
+             "release-order: lockOwnerStartTime cleared");
+    expectEq(header->lockBeat.loadAcquire() - beatBefore, 2,
+             "release-order: one acquire and one release beat");
+    keeper.detach();
+}
+
 // 场景 6：旧版布局段或损坏偏移的段带死掉的 lockOwner，附着必须安全拒绝返回 kBadLayout，不能越界崩溃。
 void scenarioDeadBadLayout(RtdbMng &db, const QString &instance, int deadPid)
 {
@@ -397,6 +418,7 @@ int runParent()
     scenarioPushedDesync(db, instance);
     scenarioOddSeqCrash(db, instance);
     scenarioPidReuseTakeover(db, instance);
+    scenarioReleaseOrder(db, instance);
     scenarioDeadBadLayout(db, instance, deadPid);
     db.close();
     if (g_failed == 0) {

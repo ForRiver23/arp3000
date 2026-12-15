@@ -1376,11 +1376,18 @@ SessionTick Iec104Session::onTick(qint64 nowMs)
     tick.error = SessionOk;
     const TimeoutConfig& timing = timeoutConfig();
     if (m_direction != Iec104Duplex) {
-        // 单向链路不用 t1、t2、t3。只收方式下太久收不到帧只报通信中断，不断开。
-        if (m_direction == Iec104ReceiveOnly && linkState() == LinkStateUp && m_activityKnown
-            && deadlineReached(nowMs, m_lastActivityMs, m_oneWayTimeoutMs)) {
-            setLinkState(LinkStateDown);
-            setLastError(SessionTimeout);
+        // 单向链路不用 t1、t2、t3。只收方式下连接就绪起算静默计时，太久收不到帧报通信中断。
+        if (m_direction == Iec104ReceiveOnly) {
+            if (!m_activityKnown && transportReady()) {
+                touch(nowMs);
+            } else if (m_activityKnown
+                       && deadlineReached(nowMs, m_lastActivityMs, m_oneWayTimeoutMs)) {
+                if (linkState() == LinkStateUp) {
+                    setLinkState(LinkStateDown);
+                }
+                setLastError(SessionTimeout);
+                tick.error = SessionTimeout;
+            }
         }
         flushHeld(nowMs);
         drainOutgoing(&tick.sendFrames, &tick.netSides);

@@ -78,6 +78,8 @@ private:
     bool m_connecting;
     QElapsedTimer m_connectClock;
     bool m_stalled;
+    // 出站源地址绑定失败过（只记第一次的告警，绑定成功后复位）。
+    bool m_bindFailed;
     QElapsedTimer m_stallClock;
     QElapsedTimer m_inboundClock;
     int m_heartbeatMs;

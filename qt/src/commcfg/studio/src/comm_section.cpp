@@ -33,6 +33,7 @@
 #include <QDropEvent>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
@@ -53,6 +54,7 @@
 #include <QTreeWidgetItemIterator>
 #include <QUndoStack>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <cstddef>
 #include <memory>
@@ -228,7 +230,21 @@ public:
         root->addWidget(buttons);
         const QFontMetrics metrics(font());
         QSize size(metrics.averageCharWidth() * 60, metrics.height() * 24);
-        const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+        const QScreen *screen = nullptr;
+        if (parentWidget() != nullptr) {
+            if (const QWidget *topWin = parentWidget()->window()) {
+                if (topWin->windowHandle() != nullptr) {
+                    screen = topWin->windowHandle()->screen();
+                }
+            }
+            if (screen == nullptr) {
+                screen = QGuiApplication::screenAt(
+                    parentWidget()->mapToGlobal(parentWidget()->rect().center()));
+            }
+        }
+        if (screen == nullptr) {
+            screen = QGuiApplication::primaryScreen();
+        }
         if (screen != nullptr) {
             size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
         }

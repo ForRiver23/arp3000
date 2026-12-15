@@ -353,16 +353,62 @@ void PortChannel::recordAudit(const QString& event, const ScheduledCommand& cmd,
     m_auditLog->record(rec);
 }
 
+namespace {
+
+bool isLikelyControlReplyBytes(PortKind kind, const QByteArray& bytes)
+{
+    if (bytes.isEmpty()) {
+        return false;
+    }
+    if (kind == PortKind::Iec104) {
+        // 全双工 104 链路上周期上送的遥测/遥信/S/U 帧不能覆写污染在途遥控的回执取证帧：
+        // 仅当收到带控制/设点/步调节类型标识（TI 45..51 或 58..64）的 I 帧时才记录为控制回执帧。
+        int pos = 0;
+        while (pos + 2 <= bytes.size()) {
+            if (static_cast<quint8>(bytes.at(pos)) != 0x68) {
+                ++pos;
+                continue;
+            }
+            const int len = static_cast<quint8>(bytes.at(pos + 1));
+            if (len < 4 || pos + 2 + len > bytes.size()) {
+                break;
+            }
+            if ((static_cast<quint8>(bytes.at(pos + 2)) & 0x01) == 0 && len >= 5) {
+                const int ti = static_cast<quint8>(bytes.at(pos + 6));
+                if ((ti >= 45 && ti <= 51) || (ti >= 58 && ti <= 64)) {
+                    return true;
+                }
+            }
+            pos += 2 + len;
+        }
+        return false;
+    }
+    if (kind == PortKind::Iec61850) {
+        // 61850 主动上送报告为 MMS Unconfirmed-PDU（0xA3），控制应答为 Confirmed-Response/Error（0xA1/0xA2）或命令终止；
+        // 若整包仅含 0xA3 主动报告且不含 0xA1/0xA2，不覆盖控制取证回执帧。
+        const bool hasConfirmedResp = bytes.contains('\xA1') || bytes.contains('\xA2');
+        if (!hasConfirmedResp && bytes.contains('\xA3')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 void PortChannel::onControlTraffic(bool sent, int netSide, const QByteArray& bytes)
 {
     if (!m_hasActiveControl || bytes.isEmpty()) {
         return;
     }
-    m_activeNetSide = netSide;
     if (sent) {
-        m_activeTxFrame = bytes;
-        recordAudit(QStringLiteral("device_tx"), m_activeControl, netSide, bytes, -1, QString());
-    } else {
+        if (m_activeTxFrame.isEmpty()) {
+            m_activeNetSide = netSide;
+            m_activeTxFrame = bytes;
+            recordAudit(QStringLiteral("device_tx"), m_activeControl, netSide, bytes, -1, QString());
+        }
+    } else if (isLikelyControlReplyBytes(m_config.kind, bytes)) {
+        m_activeNetSide = netSide;
         m_activeRxFrame = bytes;
     }
 }
@@ -536,7 +582,8 @@ void PortChannel::completeActiveControl(int result)
     ScheduledCommand done = m_activeControl;
     const int activeSide = m_activeNetSide;
     const QByteArray txFrame = m_activeTxFrame;
-    const QByteArray rxFrame = m_activeRxFrame;
+    const QByteArray rxFrame =
+        result == arp::scada::control_result::Timeout ? QByteArray() : m_activeRxFrame;
     const ControlKey key(static_cast<int>(done.command.targetKind), done.command.CTRLSIGNALID);
     m_scheduler.unlockRegisterRange(key);
     recordAudit(QStringLiteral("device_rx"), done, activeSide, rxFrame, result, QString());
@@ -761,9 +808,12 @@ bool PortChannel::createTransports(QString* error)
     }
     const protocol::NetLink& net = m_config.port.net;
     if (forwardReceiver()) {
-        // 正向隔离的接收方：隔离装置只许高安全区一侧发起连接，这边监听 PARANETPORT。
+        // 正向隔离的接收方：隔离装置只许高安全区一侧发起连接，这边监听 PARANETPORT，并启用单向静默断连防半开死连。
         TcpServerTransport* server = new TcpServerTransport(this);
         server->setListenPort(net.PARANETPORT);
+        if (m_config.iec104.oneWayTimeoutSec > 0) {
+            server->setIdleTimeoutMs(m_config.iec104.oneWayTimeoutSec * 1000);
+        }
         m_transports[0] = server;
         return true;
     }

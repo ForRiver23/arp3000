@@ -21,11 +21,15 @@ TcpServerTransport::TcpServerTransport(QObject* parent)
       m_socket(nullptr),
       m_port(0),
       m_bindAddress(),
-      m_allowedPeers()
+      m_allowedPeers(),
+      m_idleTimer(),
+      m_idleTimeoutMs(0)
 {
     // 厂站监听端口直接绑定本机网卡，不受系统代理配置干扰。
     m_server->setProxy(QNetworkProxy::NoProxy);
+    m_idleTimer.setSingleShot(true);
     connect(m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
+    connect(&m_idleTimer, SIGNAL(timeout()), this, SLOT(onIdleTimeout()));
 }
 
 TcpServerTransport::~TcpServerTransport()
@@ -52,6 +56,21 @@ void TcpServerTransport::setAllowedPeers(const QStringList& addresses)
             m_allowedPeers.append(item);
         }
     }
+}
+
+void TcpServerTransport::setIdleTimeoutMs(int ms)
+{
+    m_idleTimeoutMs = ms > 0 ? ms : 0;
+    if (m_idleTimeoutMs <= 0) {
+        m_idleTimer.stop();
+    } else if (m_socket != nullptr) {
+        m_idleTimer.start(m_idleTimeoutMs);
+    }
+}
+
+int TcpServerTransport::idleTimeoutMs() const
+{
+    return m_idleTimeoutMs;
 }
 
 quint16 TcpServerTransport::listenPort() const
@@ -149,6 +168,7 @@ void TcpServerTransport::onNewConnection()
         m_socket = socket;
         connect(m_socket, SIGNAL(readyRead()), this, SLOT(onReadyRead()));
         connect(m_socket, SIGNAL(disconnected()), this, SLOT(onDisconnected()));
+        armIdleTimer();
         emit opened();
     }
 }
@@ -161,6 +181,7 @@ void TcpServerTransport::onReadyRead()
     }
     const QByteArray bytes = socket->readAll();
     if (!bytes.isEmpty()) {
+        armIdleTimer();
         emit bytesReceived(bytes);
     }
 }
@@ -174,8 +195,27 @@ void TcpServerTransport::onDisconnected()
     emit disconnected();
 }
 
+void TcpServerTransport::onIdleTimeout()
+{
+    if (m_socket == nullptr) {
+        return;
+    }
+    setErrorText(tr("入站连接长时间无报文，断开半开连接"));
+    emit errorOccurred(errorText());
+    dropSocket();
+    emit disconnected();
+}
+
+void TcpServerTransport::armIdleTimer()
+{
+    if (m_idleTimeoutMs > 0 && m_socket != nullptr) {
+        m_idleTimer.start(m_idleTimeoutMs);
+    }
+}
+
 void TcpServerTransport::dropSocket()
 {
+    m_idleTimer.stop();
     if (m_socket == nullptr) {
         return;
     }

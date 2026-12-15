@@ -13,12 +13,14 @@ namespace arp {
 namespace proto_page {
 namespace {
 
-const char kTextFormat[] = "# arp3000 报文记录 1";
+const char kTextFormatV1[] = "# arp3000 报文记录 1";
+const char kTextFormat[] = "# arp3000 报文记录 2";
 const char kTimeFormat[] = "yyyy-MM-dd HH:mm:ss.zzz";
 // 解析状态两种写法，固定，不随界面语言变。
 const char kParseOk[] = "正常";
 const char kParseFailed[] = "解析失败";
-const int kTextFields = 8;
+const int kTextFieldsV1 = 8;
+const int kTextFieldsV2 = 11;
 
 QString oneLine(const QString &text) {
     QString line = text;
@@ -51,8 +53,34 @@ bool lookupName(const QString &text, int count, const char *(*nameOf)(Enum), Enu
     return false;
 }
 
+QString formatDualNet(const proto_debug::DualNetChannel &dual) {
+    QStringList parts;
+    parts << QString::number(dual.bDoubleNet) << QString::number(dual.abFlag)
+          << QString::number(dual.card1Status) << QString::number(dual.card2Status)
+          << QString::number(dual.boundNet) << QString::number(dual.ifOpened);
+    return parts.join(QLatin1Char(','));
+}
+
+bool parseDualNet(const QString &text, proto_debug::DualNetChannel *dual) {
+    if (text.isEmpty()) {
+        return true;
+    }
+    const QStringList parts = text.split(QLatin1Char(','));
+    if (parts.size() != 6) {
+        return false;
+    }
+    bool ok0 = false, ok1 = false, ok2 = false, ok3 = false, ok4 = false, ok5 = false;
+    dual->bDoubleNet = parts.at(0).toLongLong(&ok0);
+    dual->abFlag = parts.at(1).toLongLong(&ok1);
+    dual->card1Status = parts.at(2).toLongLong(&ok2);
+    dual->card2Status = parts.at(3).toLongLong(&ok3);
+    dual->boundNet = parts.at(4).toLongLong(&ok4);
+    dual->ifOpened = parts.at(5).toLongLong(&ok5);
+    return ok0 && ok1 && ok2 && ok3 && ok4 && ok5;
+}
+
 bool parseHeader(const QStringList &fields, MonitorRecord *record) {
-    if (fields.size() != kTextFields) {
+    if (fields.size() != kTextFieldsV1 && fields.size() != kTextFieldsV2) {
         return false;
     }
     record->time = QDateTime::fromString(fields.at(0), QLatin1String(kTimeFormat)).toUTC();
@@ -66,7 +94,15 @@ bool parseHeader(const QStringList &fields, MonitorRecord *record) {
     const QString state = fields.at(6);
     record->parseOk = state == QString::fromUtf8(kParseOk);
     record->briefParse = fields.at(7);
-    return record->time.isValid() && portOk && known &&
+    bool extOk = true;
+    if (fields.size() == kTextFieldsV2) {
+        bool protoOk = true;
+        record->endpoint.protocolId =
+            fields.at(8).isEmpty() ? -1 : fields.at(8).toLongLong(&protoOk);
+        record->peerEndpoint = fields.at(9);
+        extOk = protoOk && parseDualNet(fields.at(10), &record->dualNet);
+    }
+    return record->time.isValid() && portOk && known && extOk &&
            (record->parseOk || state == QString::fromUtf8(kParseFailed));
 }
 
@@ -82,9 +118,8 @@ bool MonitorRecordFile::writeText(const QString &path, const MonitorRecordList &
     out.setCodec("UTF-8");
     out << QString::fromUtf8(kTextFormat) << '\n';
     out << MonitorRecordFile::tr(
-               "# "
-               "每条两行：时间、方向、模块、端口编号、端口名、类别、解析状态、解析（制表符分隔）；"
-               "下一行是十六进制原文")
+               "# 每条两行：时间、方向、模块、端口编号、端口名、类别、解析状态、解析、规约编号、"
+               "对端地址、双网状态（制表符分隔）；下一行是十六进制原文")
         << '\n';
     for (int i = 0; i < records.size(); ++i) {
         const MonitorRecord &record = records.at(i);
@@ -98,7 +133,10 @@ bool MonitorRecordFile::writeText(const QString &path, const MonitorRecordList &
                        : QString())
                << QString::fromUtf8(proto_debug::categoryName(record.category))
                << QString::fromUtf8(record.parseOk ? kParseOk : kParseFailed)
-               << oneLine(record.briefParse);
+               << oneLine(record.briefParse)
+               << (record.endpoint.protocolId >= 0 ? QString::number(record.endpoint.protocolId)
+                                                   : QString())
+               << oneLine(record.peerEndpoint) << formatDualNet(record.dualNet);
         out << fields.join(QLatin1Char('\t')) << '\n' << formatHexText(record.raw) << '\n';
     }
     out.flush();
@@ -156,7 +194,9 @@ bool MonitorRecordFile::readText(const QString &path, MonitorRecordList *records
     QTextStream in(&file);
     in.setCodec("UTF-8");
     const QStringList lines = in.readAll().split(QLatin1Char('\n'));
-    if (lines.isEmpty() || lines.first().trimmed() != QString::fromUtf8(kTextFormat)) {
+    const QString firstLine = lines.isEmpty() ? QString() : lines.first().trimmed();
+    if (firstLine != QString::fromUtf8(kTextFormat) &&
+        firstLine != QString::fromUtf8(kTextFormatV1)) {
         if (error != nullptr) {
             *error = MonitorRecordFile::tr("不是报文监视保存的文本文件");
         }

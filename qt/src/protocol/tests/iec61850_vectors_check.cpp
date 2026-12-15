@@ -132,6 +132,14 @@ void testOsiAndMmsRoundtrip()
               && decodeMmsInitiateResponse(decodedInitResp, &maxPdu) && maxPdu == 32000,
           "OSI AC/AARE + MMS InitiateResp 往返");
 
+    // COMM-20: OSI AARE 拒绝关联帧不携带可选 user-information (0xBE) 时必须正常解码出 accepted=false。
+    const QByteArray rejSpdu = encodeOsiAssociateResponse(params, QByteArray(), false);
+    bool rejAccepted = true;
+    QByteArray rejMms = QByteArray("dirty");
+    check(decodeOsiAssociateResponse(rejSpdu, &rejAccepted, &rejMms) && !rejAccepted
+              && rejMms.isEmpty(),
+          "COMM-20: OSI AARE 拒绝帧无 0xBE user-information 正常解码 accepted=false");
+
     // 编码一条含 OptFlds、EntryID、Inclusion、双点结构值、ReasonCode(dchg) 的 MMS InformationReport
     QVector<QByteArray> rptItems;
     rptItems.append(encodeMmsVisibleString(QStringLiteral("BR01_brcbTrip01")));

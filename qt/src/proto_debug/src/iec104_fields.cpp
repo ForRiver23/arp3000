@@ -757,6 +757,20 @@ void parseIec104Fields(FieldWriter* w) {
         return;
     }
     const int length = w->byteAt(1);
+    if (w->size() < 6) {
+        // 2..5 字节截断帧尚不足 6 字节 APCI，严禁预读缺失的控制域字节并误标为「I 格式」。
+        w->add(0, 0, w->size(), W::tr("APCI"), W::tr("截断的 APCI（仅 %1 字节）").arg(w->size()));
+        w->add(1, 0, 1, W::tr("启动字符"), W::hexByte(0x68));
+        w->add(1, 1, 1, W::tr("APDU 长度"), W::tr("%1 字节").arg(length));
+        if (length < 4) {
+            w->fail(1, W::tr("APDU 长度 %1 小于最小控制域 4 字节").arg(length));
+        } else if (2 + length != w->size()) {
+            w->fail(1, W::tr("APDU 长度 %1 与实际的 %2 字节对不上").arg(length).arg(w->size() - 2));
+        } else {
+            w->need(2, 4, W::tr("控制域"));
+        }
+        return;
+    }
     const int control = w->byteAt(2);
     QString kind;
     if ((control & 0x01) == 0) {
@@ -769,6 +783,10 @@ void parseIec104Fields(FieldWriter* w) {
     w->add(0, 0, qMin(6, w->size()), W::tr("APCI"), kind);
     w->add(1, 0, 1, W::tr("启动字符"), W::hexByte(0x68));
     w->add(1, 1, 1, W::tr("APDU 长度"), W::tr("%1 字节").arg(length));
+    if (length < 4) {
+        w->fail(1, W::tr("APDU 长度 %1 小于最小控制域 4 字节").arg(length));
+        return;
+    }
     if (2 + length != w->size()) {
         w->fail(1, W::tr("APDU 长度 %1 与实际的 %2 字节对不上").arg(length).arg(w->size() - 2));
         return;

@@ -7,6 +7,7 @@
 
 #include <QtCore/QString>
 #include <QtCore/QStringList>
+#include <QtCore/QTimer>
 
 class QTcpServer;
 class QTcpSocket;
@@ -31,6 +32,9 @@ public:
     void setBindAddress(const QString& address);
     // 允许接入的对端 IP 白名单；为空时不限制（兼容原有自检与缺省配置）。
     void setAllowedPeers(const QStringList& addresses);
+    // 入站连接静默超时（毫秒，<=0 不启用）：超时未收到任何字节时主动断开半开死连接。
+    void setIdleTimeoutMs(int ms);
+    int idleTimeoutMs() const;
     // 实际监听的端口；没在监听时为 0。
     quint16 listenPort() const;
 
@@ -43,9 +47,11 @@ private slots:
     void onNewConnection();
     void onReadyRead();
     void onDisconnected();
+    void onIdleTimeout();
 
 private:
     bool peerAllowed(const QTcpSocket* socket) const;
+    void armIdleTimer();
     void dropSocket();
 
     QTcpServer* m_server;
@@ -53,6 +59,8 @@ private:
     int m_port;
     QString m_bindAddress;
     QStringList m_allowedPeers;
+    QTimer m_idleTimer;
+    int m_idleTimeoutMs;
 };
 
 }  // namespace front

@@ -226,6 +226,86 @@ void checkRotatingFile(Tally *tally, const QString &dir) {
            QStringLiteral("轮换文件：份数为 2 时没有 .2"));
     expect(tally, readAll(path).contains("line 9"),
            QStringLiteral("轮换文件：最后一行在当前一份里"));
+
+    // CORE-02 回归 1：当前尺寸 < maxBytes 但加上新写入 > maxBytes 时立即在本次写入前轮换，不超限写入。
+    const QString exactPath = QDir(dir).filePath(QStringLiteral("exact_boundary.log"));
+    expect(tally, file.open(exactPath, 100, 2, &error), QStringLiteral("CORE-02 边界：打开 ") + error);
+    expect(tally, file.write(QByteArray(80, 'A')), QStringLiteral("CORE-02 边界：首段 80 字节写入"));
+    expect(tally, file.write(QByteArray(30, 'B')), QStringLiteral("CORE-02 边界：次段 30 字节触发轮换"));
+    file.close();
+    expect(tally,
+           QFileInfo(exactPath).size() == 30 &&
+               QFileInfo(exactPath + QStringLiteral(".1")).size() == 80,
+           QStringLiteral("CORE-02 边界：80+30>100 在写前精确轮换（当前 30B，.1 为 80B）"));
+
+    // CORE-02 回归 2：打开已有超大文件（> maxBytes）后首次写入轮换一次，第二次短写入不再轮换。
+    const QString largePath = QDir(dir).filePath(QStringLiteral("existing_large.log"));
+    {
+        QFile seed(largePath);
+        expect(tally, seed.open(QIODevice::WriteOnly), QStringLiteral("CORE-02 已有大文件：预造文件"));
+        seed.write(QByteArray(240, 'S'));
+        seed.close();
+    }
+    expect(tally, file.open(largePath, 100, 2, &error),
+           QStringLiteral("CORE-02 已有大文件：打开 ") + error);
+    expect(tally, file.write(QByteArray("first\n")),
+           QStringLiteral("CORE-02 已有大文件：首次短写"));
+    expect(tally, file.write(QByteArray("second\n")),
+           QStringLiteral("CORE-02 已有大文件：第二次短写"));
+    file.close();
+    expect(tally,
+           QFileInfo(largePath + QStringLiteral(".1")).size() == 240 &&
+               readAll(largePath) == QByteArray("first\nsecond\n"),
+           QStringLiteral("CORE-02 已有大文件：只轮换一次，240B 在 .1，两次短写都在当前一份"));
+
+    // CORE-02 回归 3：打开时记下的 m_size 已陈旧（别的进程已把文件清小），写入时按真实磁盘尺寸复核，
+    // 不把刚变小的文件再改名成 .1（否则把上一份 .1 挤掉，连续二次轮换丢日志）。
+    const QString stalePath = QDir(dir).filePath(QStringLiteral("stale_size.log"));
+    {
+        QFile seed(stalePath);
+        seed.open(QIODevice::WriteOnly);
+        seed.write(QByteArray(240, 'T'));
+        seed.close();
+    }
+    expect(tally, file.open(stalePath, 100, 2, &error),
+           QStringLiteral("CORE-02 陈旧尺寸：打开 ") + error);
+    {
+        QFile other(stalePath);
+        expect(tally, other.open(QIODevice::WriteOnly | QIODevice::Truncate),
+               QStringLiteral("CORE-02 陈旧尺寸：模拟别的进程清空当前一份"));
+        other.close();
+    }
+    expect(tally, file.write(QByteArray("after-truncate\n")),
+           QStringLiteral("CORE-02 陈旧尺寸：写入成功"));
+    file.close();
+    expect(tally,
+           !QFileInfo::exists(stalePath + QStringLiteral(".1")) &&
+               readAll(stalePath) == QByteArray("after-truncate\n"),
+           QStringLiteral("CORE-02 陈旧尺寸：按真实尺寸不轮换，没有多出 .1"));
+
+    // CORE-02 回归 3：Windows 下 .1 备份文件被其他句柄临时占用无法删除/改名时，回退原文件续写绝不丢日志；
+    // 解除占用后下一次写入自动恢复正常轮换。
+    const QString lockPath = QDir(dir).filePath(QStringLiteral("locked_backup.log"));
+    expect(tally, file.open(lockPath, 50, 2, &error),
+           QStringLiteral("CORE-02 占用恢复：打开 ") + error);
+    expect(tally, file.write(QByteArray(40, '1') + '\n'),
+           QStringLiteral("CORE-02 占用恢复：写满第 1 份"));
+    expect(tally, file.write(QByteArray(40, '2') + '\n'),
+           QStringLiteral("CORE-02 占用恢复：触发产生 .1 备份"));
+    QFile blocker(lockPath + QStringLiteral(".1"));
+    expect(tally, blocker.open(QIODevice::ReadOnly),
+           QStringLiteral("CORE-02 占用恢复：只读占用 .1 备份"));
+    const QByteArray keepLine("must-not-lose-while-locked\n");
+    expect(tally, file.write(keepLine),
+           QStringLiteral("CORE-02 占用恢复：备份被占期间写入仍成功"));
+    blocker.close();
+    const QByteArray afterUnlock("after-unlock\n");
+    expect(tally, file.write(afterUnlock),
+           QStringLiteral("CORE-02 占用恢复：释放占用后再次写入触发正常轮换"));
+    file.close();
+    const QByteArray combined = readAll(lockPath) + readAll(lockPath + QStringLiteral(".1"));
+    expect(tally, combined.contains(keepLine) && combined.contains(afterUnlock),
+           QStringLiteral("CORE-02 占用恢复：占用期间与恢复后的日志均完整保留"));
 }
 
 void checkRunLog(Tally *tally, const QString &dir) {

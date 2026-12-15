@@ -394,11 +394,14 @@ bool Iec104PortChannel::buildCommand(const ControlBinding& binding,
             object->infoByte = static_cast<quint8>((close ? 2 : 1) | selectBit);
             *infoMask = 0x83;
             return true;
-        default:
+        case ct::SinglePoint:
             *typeId = protocol::C_SC_NA_1;
             object->infoByte = protocol::makeSco(close, select);
             *infoMask = 0x81;
             return true;
+        default:
+            // 未知或不属于 104 规约的控制类型（如 Modbus 专属控制类型）直接拒绝，严禁退化误发 C_SC_NA_1 单点遥控。
+            return false;
     }
 }
 
@@ -623,8 +626,12 @@ void Iec104PortChannel::collectCounter(quint16 commonAddress, const protocol::Ie
         return;
     }
     // BCR 第 5 字节：仅提取 IV 0x80 作品质，CA(0x40)/CY(0x20) 为计度器调整/进位标志，低 5 位是顺序号。
-    const std::int64_t status = object.infoByte & kBcrQualityMask;
-    const double eng = applyPointEngineering(*point, static_cast<double>(object.counterValue));
+    std::int64_t status = object.infoByte & kBcrQualityMask;
+    double eng = applyPointEngineering(*point, static_cast<double>(object.counterValue));
+    if (!std::isfinite(eng)) {
+        eng = 0.0;
+        status |= kQualityInvalid;
+    }
     rtdb::PowerValue power = rtdb::PowerValue::empty();
     power.YMSIGNALID = point->signalId;
     power.REALVALUE = eng;
@@ -644,8 +651,14 @@ void Iec104PortChannel::collectBitstring(quint16 commonAddress,
                       static_cast<int>(object.pointId))) {
         rtdb::AnalogValue v = rtdb::AnalogValue::empty();
         v.YCSIGNALID = analog->signalId;
-        v.REALVALUE = applyPointEngineering(*analog, static_cast<double>(bits));
-        v.STATUS = status;
+        const double eng = applyPointEngineering(*analog, static_cast<double>(bits));
+        if (std::isfinite(eng)) {
+            v.REALVALUE = eng;
+            v.STATUS = status;
+        } else {
+            v.REALVALUE = 0.0;
+            v.STATUS = status | kQualityInvalid;
+        }
         v.CURRENTTIMETAG = timeMs;
         batch->analogs.push_back(v);
     }
@@ -677,13 +690,18 @@ void Iec104PortChannel::collectAnalog(quint16 commonAddress, int typeId,
     const double raw = object.hasReal ? static_cast<double>(object.realValue)
                                       : static_cast<double>(object.integerValue);
     const double value = applyPointEngineering(*point, raw);
-    // M_ME_ND_1 没有品质字节，按有效处理。
-    const std::int64_t status =
+    // M_ME_ND_1 没有品质字节，按有效处理；若对端发来 NaN/Inf 短浮点或换算溢出，强制置 IV 并写 0 防污染断面。
+    std::int64_t status =
         typeId == protocol::M_ME_ND_1 ? 0 : (object.infoByte & kQdsQualityMask);
     rtdb::AnalogValue analog = rtdb::AnalogValue::empty();
     analog.YCSIGNALID = point->signalId;
-    analog.REALVALUE = value;
-    analog.STATUS = status;
+    if (std::isfinite(raw) && std::isfinite(value)) {
+        analog.REALVALUE = value;
+        analog.STATUS = status;
+    } else {
+        analog.REALVALUE = 0.0;
+        analog.STATUS = status | kQualityInvalid;
+    }
     analog.CURRENTTIMETAG = timeMs;
     batch->analogs.push_back(analog);
 }

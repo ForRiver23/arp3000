@@ -186,6 +186,7 @@ void TcpClientTransport::onReadyRead()
 
 void TcpClientTransport::onSocketError()
 {
+    m_connectTimer.stop();
     setErrorText(m_socket->errorString());
     if (m_socket->state() == QAbstractSocket::UnconnectedState) {
         scheduleReconnect();

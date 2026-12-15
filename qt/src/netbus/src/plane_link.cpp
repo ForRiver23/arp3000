@@ -63,6 +63,7 @@ PlaneLink::PlaneLink(BusKind bus, NetPlane plane, PlaneLinkSink* sink)
     , m_udp(0)
     , m_connecting(false)
     , m_stalled(false)
+    , m_bindFailed(false)
     , m_heartbeatMs(kDefaultHeartbeatMs)
     , m_nextAcceptOrder(0) {
     m_inboundClock.start();
@@ -174,10 +175,21 @@ void PlaneLink::retry() {
     const QAbstractSocket::SocketState state = m_outbound->state();
     if (state == QAbstractSocket::UnconnectedState) {
         m_stalled = false;
-        if (shouldBindLocal(m_local)) {
-            // 绑定本端平面地址，保证双网各自走对应网卡，且对端收到的源地址与配置一致。
-            m_outbound->bind(m_local, 0);
+        if (shouldBindLocal(m_local) && !m_outbound->bind(m_local, 0)) {
+            // 绑定本端平面地址失败（网卡掉线、地址被摘或被占）：本轮不发起连接并报出站断开，
+            // 绝不忽略失败让系统按路由表从另一平面网卡出站，造成双网串网、对端收到错误源地址。
+            if (!m_bindFailed) {
+                m_bindFailed = true;
+                qWarning("arp_netbus: plane %d cannot bind outbound source %s: %s",
+                         static_cast<int>(m_plane), qPrintable(m_local.toString()),
+                         qPrintable(m_outbound->errorString()));
+            }
+            m_outbound->abort();
+            m_connecting = false;
+            reportOutbound(false);
+            return;
         }
+        m_bindFailed = false;
         m_outbound->connectToHost(m_peer, m_peerPort);
         m_connecting = true;
         m_connectClock.start();

@@ -184,7 +184,10 @@ void Iec104FrontDriver::afterFeed()
 void Iec104FrontDriver::onOpened()
 {
     // 单向链路（正向隔离）不发 STARTDT：只收方从不发帧。
-    if (iec104()->direction() == protocol::Iec104Duplex) {
+    // 双网切换模式下若 B 网先连上，notePathDown(A) 触发的 failover 已排队发出 STARTDT（进入 LinkStateOpening），不重复双发。
+    if (iec104()->direction() == protocol::Iec104Duplex
+        && iec104()->linkState() != protocol::LinkStateOpening
+        && iec104()->linkState() != protocol::LinkStateUp) {
         startDt();
     }
 }

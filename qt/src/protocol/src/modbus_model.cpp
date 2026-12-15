@@ -905,6 +905,12 @@ bool parseYkRule(const QStringList& values, ModbusUnitModel* model, QString* err
     }
     rule.onAddrOffset = static_cast<quint16>((addrOffset >> 16) & 0xFFFFu);
     rule.offAddrOffset = static_cast<quint16>(addrOffset & 0xFFFFu);
+    if (static_cast<quint32>(regAddr) + static_cast<quint32>(count) > 65536u
+        || static_cast<quint32>(regAddr) + rule.onAddrOffset > 0xFFFFu
+        || static_cast<quint32>(regAddr) + rule.offAddrOffset > 0xFFFFu) {
+        setError(error, QStringLiteral("YK目标地址超出 65535"));
+        return false;
+    }
     rule.selectMode = selectMode;
     model->ykRules.append(rule);
     return true;
@@ -1162,6 +1168,10 @@ bool parseTimeRule(const QStringList& values, ModbusUnitModel* model, QString* e
     if (!parseU16(values.at(0), 16, &regAddr)
         || !parseU16(values.at(1), 16, &count) || count == 0 || count > 123) {
         setError(error, QStringLiteral("校时起始地址或寄存器数量(Hex, 1..7B)格式错误"));
+        return false;
+    }
+    if (static_cast<quint32>(regAddr) + static_cast<quint32>(count) > 65536u) {
+        setError(error, QStringLiteral("校时寄存器地址范围超出 65535"));
         return false;
     }
     model->timeSync.enabled = true;
@@ -1865,7 +1875,13 @@ QVector<double> decodeModbusYcSegment(const quint16* rawRegs, int rawCount,
         for (int i = 0; i < segment.bitSlices.size(); ++i) {
             const ModbusBitSlice& s = segment.bitSlices.at(i);
             if (static_cast<quint32>(s.startBit) + s.bitWidth > totalBits) {
-                return QVector<double>();
+                if (validFlags == nullptr) {
+                    return QVector<double>();
+                }
+                // 部分短帧响应中超出可用比特范围的位段单独标无效，不连坐丢弃前面已解出的合法位段。
+                result.append(0.0);
+                validFlags->append(false);
+                continue;
             }
             result.append(extractBitSliceValue(arranged, s));
             if (validFlags != nullptr) {

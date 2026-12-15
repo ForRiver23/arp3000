@@ -1201,17 +1201,19 @@ bool acquireShared(unsigned char *block, std::uint64_t mappedBytes, int owner,
     }
 }
 
-// 解锁。只有锁字还是自己的进程号时才 CAS 释放并清自己的启动时间与推进心跳；
+// 解锁。只有锁字还是自己的进程号时才先清零启动时刻并推进心跳，最后 release 释放锁字（与加锁写顺序镜像对称），
+// 消除 Linux 同 jiffy 内新持锁者刚抢到 lockOwner 却被旧持锁者迟到清零 lockOwnerStartTime 的竞态；
 // 已被接管的锁不碰 lockOwnerStartTime 与 lockBeat，防止误清接管者或后继持锁者的状态。
 void releaseShared(unsigned char *block, int owner, qint64 ownerStartTime)
 {
+    Q_UNUSED(ownerStartTime);
     ShmHeader *header = shmHeader(block);
-    if (header->lockOwner.testAndSetOrdered(owner, 0)) {
-        if (ownerStartTime != 0) {
-            header->lockOwnerStartTime.testAndSetOrdered(ownerStartTime, 0);
-        }
-        header->lockBeat.fetchAndAddOrdered(1);
+    if (header->lockOwner.loadAcquire() != owner) {
+        return;
     }
+    header->lockOwnerStartTime.storeRelease(0);
+    header->lockBeat.fetchAndAddOrdered(1);
+    header->lockOwner.testAndSetRelease(owner, 0);
 }
 
 void loadPower(const PowerSlot *slot, PowerValue *out)

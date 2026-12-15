@@ -215,6 +215,16 @@ void checkIec104() {
     extra[7] = 0x01;  // 说只有 1 个信息体
     expectFailure(parseFrameFields(p, extra, false), 20, QStringLiteral("多出 8 字节"),
                   QStringLiteral("104 多出字节"));
+
+    // COMM-23 回归：2..5 字节截断畸形 104 APCI 帧不得预读越界控制域并误标为「I 格式」。
+    const char* shortHexes[] = {"6804", "680407", "68040000", "6804000000"};
+    for (size_t i = 0; i < sizeof(shortHexes) / sizeof(shortHexes[0]); ++i) {
+        FrameFields trunc = parseFrameFields(p, hex(shortHexes[i]), false);
+        expect(!trunc.ok, QStringLiteral("104 截断帧应解析失败：") + QLatin1String(shortHexes[i]));
+        const FrameField* apci = findField(trunc, QStringLiteral("APCI"));
+        expect(apci != nullptr && !apci->value.contains(QStringLiteral("I 格式")),
+               QStringLiteral("104 2..5B 截断帧不得误标为 I 格式：") + QLatin1String(shortHexes[i]));
+    }
 }
 
 void checkIec103() {

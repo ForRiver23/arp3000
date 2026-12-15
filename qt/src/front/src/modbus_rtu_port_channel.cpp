@@ -136,6 +136,18 @@ void ModbusRtuPortChannel::trySendControl()
         finishControl(arp::scada::control_result::Rejected);
         return;
     }
+    if (m_pending.plan.request.slaveAddress == 0) {
+        // Modbus RTU 广播写（从站地址 0）按协议无从站回帧：位域读改写不能广播，直写发出后立即按成功结案并留出帧间静默。
+        m_modbus->cancelOutstanding();
+        if (m_pending.plan.stage == ModbusControlPlan::StageRmwRead) {
+            finishControl(arp::scada::control_result::Rejected);
+        } else {
+            finishControl(arp::scada::control_result::Success);
+        }
+        const qint64 nextLeft = silenceLeftMs();
+        m_chainTimer.start(static_cast<int>(nextLeft > 0 ? nextLeft : 1));
+        return;
+    }
     m_pending.sent = true;
 }
 

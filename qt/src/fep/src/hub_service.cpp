@@ -313,13 +313,29 @@ void HubService::onNewConnectionB()
 
 void HubService::acceptTcpClient(QTcpServer* server, quint8 plane)
 {
+    static const int kMaxInboundConnections = 128;
+    static const int kMaxUnauthedConnections = 32;
     while (server->hasPendingConnections()) {
         QTcpSocket* socket = server->nextPendingConnection();
         if (socket == nullptr) {
             continue;
         }
+        int unauthedCount = 0;
+        for (QHash<QTcpSocket*, TcpConn*>::const_iterator it = m_tcpConns.constBegin();
+             it != m_tcpConns.constEnd(); ++it) {
+            if (it.value() != nullptr && it.value()->nodeAliaId <= 0) {
+                ++unauthedCount;
+            }
+        }
+        if (m_tcpConns.size() >= kMaxInboundConnections
+            || unauthedCount >= kMaxUnauthedConnections) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
         socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
         socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+        socket->setReadBufferSize(4 * 1024 * 1024);
         const qint64 monoNow = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
         TcpConn* conn = new TcpConn;
         conn->socket = socket;
@@ -336,12 +352,19 @@ void HubService::acceptTcpClient(QTcpServer* server, quint8 plane)
 
 void HubService::onTcpReadyRead(QTcpSocket* socket)
 {
+    static const int kMaxConnRxBufferBytes = 16 * 1024 * 1024;
     TcpConn* conn = m_tcpConns.value(socket, nullptr);
     if (conn == nullptr) {
         return;
     }
     conn->lastRxMonoMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
-    conn->rxBuffer.append(socket->readAll());
+    const QByteArray chunk = socket->readAll();
+    if (chunk.size() > kMaxConnRxBufferBytes - conn->rxBuffer.size()) {
+        conn->rxBuffer.clear();
+        socket->abort();
+        return;
+    }
+    conn->rxBuffer.append(chunk);
     QVector<WireFrame> frames;
     QString err;
     if (!extractFrames(&conn->rxBuffer, m_config.authSecret, &frames, &err)) {

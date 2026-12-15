@@ -137,6 +137,18 @@ bool LinkService::start(const LinkConfig& config, QString* error, rtdb::RtdbMng*
             return false;
         }
     }
+    if (m_bundle.meta.nodeAliaId <= 0) {
+        // 本机前置节点标识未配（整站包或旧包 NODEALIAID 为 0）：拒绝启动。绝不静默改写成 1，
+        // 否则与真实的 1 号前置节点撞号，汇聚侧会把两台前置当成同一台、互相顶掉连接与测点归属。
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包未配置本机前置节点标识 NODEALIAID（当前 %1，必须大于 0），"
+                                    "请按本机节点导出配置包")
+                         .arg(m_bundle.meta.nodeAliaId);
+        }
+        m_store.reset();
+        m_bundle = front::FepBundle();
+        return false;
+    }
 
     m_rtdb = externalRtdb != nullptr ? externalRtdb : &rtdb::RtdbMng::instance();
     m_ownsRtdbAttach = false;
@@ -563,7 +575,7 @@ void LinkService::sendHelloOnPlane(PlaneConn* planeConn)
         return;
     }
     HelloInfo info;
-    info.nodeAliaId = m_bundle.meta.nodeAliaId > 0 ? m_bundle.meta.nodeAliaId : 1;
+    info.nodeAliaId = m_bundle.meta.nodeAliaId;
     info.nodeName = m_bundle.meta.nodeName;
     info.bundleId = m_bundle.meta.bundleId;
     info.bundleSha256 = m_bundle.meta.sha256;
@@ -806,7 +818,7 @@ bool LinkService::sendToHub(HubPeer* hub, quint8 msgType, const QByteArray& payl
         return false;
     }
     const quint64 seq = ++m_nextTxSeq;
-    const qint64 nodeId = m_bundle.meta.nodeAliaId > 0 ? m_bundle.meta.nodeAliaId : 1;
+    const qint64 nodeId = m_bundle.meta.nodeAliaId;
     bool sentAny = false;
     if (isPlaneWritable(hub->planeA)) {
         WireFrame f;
@@ -1205,8 +1217,7 @@ void LinkService::handleDeployBundle(HubPeer* hub, const QByteArray& payload)
         sendToHub(hub, MsgDeployAck, encodeDeployAck(ack));
         return;
     }
-    if (m_bundle.meta.nodeAliaId > 0 && probe.meta.nodeAliaId > 0 &&
-        probe.meta.nodeAliaId != m_bundle.meta.nodeAliaId) {
+    if (probe.meta.nodeAliaId <= 0 || probe.meta.nodeAliaId != m_bundle.meta.nodeAliaId) {
         ack.ok = false;
         ack.error = QStringLiteral("配置包目标节点 %1 与本机节点 %2 不符")
                         .arg(probe.meta.nodeAliaId)
@@ -1253,6 +1264,15 @@ void LinkService::handleRollbackBundle(HubPeer* hub, const QByteArray& payload)
     if (!m_store || !m_store->rollback(&restored, &err)) {
         ack.ok = false;
         ack.error = err.isEmpty() ? QStringLiteral("前置配置包回滚失败") : err;
+        sendToHub(hub, MsgDeployAck, encodeDeployAck(ack));
+        return;
+    }
+    if (restored.meta.nodeAliaId != m_bundle.meta.nodeAliaId) {
+        // 回滚出的旧包不属于本机节点（或未配 NODEALIAID）：不启用，继续按当前包运行并报错。
+        ack.ok = false;
+        ack.error = QStringLiteral("回滚包的节点 %1 与本机节点 %2 不符，未启用")
+                        .arg(restored.meta.nodeAliaId)
+                        .arg(m_bundle.meta.nodeAliaId);
         sendToHub(hub, MsgDeployAck, encodeDeployAck(ack));
         return;
     }

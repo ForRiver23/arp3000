@@ -545,7 +545,11 @@ void checkFiles(ProtoMonitorPage *page, Checks *checks) {
         const MonitorRecord &a = loaded.at(i);
         const MonitorRecord &b = original.at(i);
         same = a.time == b.time && a.direction == b.direction && a.module == b.module &&
-               a.endpoint.portId == b.endpoint.portId && a.category == b.category &&
+               a.endpoint.portId == b.endpoint.portId &&
+               a.endpoint.protocolId == b.endpoint.protocolId &&
+               a.peerEndpoint == b.peerEndpoint &&
+               a.dualNet.bDoubleNet == b.dualNet.bDoubleNet &&
+               a.dualNet.boundNet == b.dualNet.boundNet && a.category == b.category &&
                a.parseOk == b.parseOk && a.briefParse == b.briefParse && a.raw == b.raw;
     }
     checks->expect(same, QStringLiteral("文本存了再读回不一致：") + error);

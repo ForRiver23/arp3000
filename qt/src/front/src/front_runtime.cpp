@@ -282,6 +282,13 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
                      .arg(static_cast<int>(attached));
         return false;
     }
+    delete m_monitor;
+    m_monitor = nullptr;
+    delete m_dispatcher;
+    m_dispatcher = nullptr;
+    delete m_sink;
+    m_sink = nullptr;
+
     m_sink = new RtdbSink(&db);
     m_dispatcher = new ControlDispatcher(&db, this);
     m_dispatcher->setFilterOwnedTargets(m_filterOwnedTargets);
@@ -299,6 +306,13 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
     QVector<PortConfig> ports;
     QVector<PortConfig> forwards;
     if (!source.loadChannels(&ports, &forwards, error)) {
+        delete m_monitor;
+        m_monitor = nullptr;
+        delete m_dispatcher;
+        m_dispatcher = nullptr;
+        delete m_sink;
+        m_sink = nullptr;
+        db.close();
         return false;
     }
     m_source = &source;

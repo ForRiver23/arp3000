@@ -483,7 +483,9 @@ QByteArray encodeOsiAssociateResponse(const OsiAddressParams& params,
         2, BerWriter::encodeInteger(accepted ? 0 : 1)));
     aareBody.append(BerWriter::encodeContextConstructed(
         3, BerWriter::encodeContextConstructed(1, BerWriter::encodeInteger(0))));
-    aareBody.append(buildAcseUserInfo(mmsInitiateResp));
+    if (!mmsInitiateResp.isEmpty()) {
+        aareBody.append(buildAcseUserInfo(mmsInitiateResp));
+    }
     const QByteArray aare = BerWriter::encodeTlv(BerApplication, true, 1, aareBody);
 
     // 2. Presentation CPA-PPDU (0x31)
@@ -585,7 +587,14 @@ bool decodeOsiAssociateResponse(const QByteArray& spdu, bool* accepted,
         resNode->asInt64(&resVal);
     }
     *accepted = (resVal == 0);
-    return extractAcseUserInfoMms(aare, mmsInitiateResp);
+    if (!extractAcseUserInfoMms(aare, mmsInitiateResp)) {
+        if (*accepted) {
+            return false;
+        }
+        // ACSE AARE 拒绝关联（result != 0）时 user-information (0xBE) 为可选字段，允许不携带内嵌 MMS PDU。
+        mmsInitiateResp->clear();
+    }
+    return true;
 }
 
 QByteArray encodeOsiData(const QByteArray& mmsPdu)

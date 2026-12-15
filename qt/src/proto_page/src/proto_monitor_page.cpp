@@ -20,6 +20,7 @@
 #include <QDialog>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
@@ -39,6 +40,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <cctype>
 #include <utility>
@@ -501,13 +503,49 @@ void ProtoMonitorPage::acceptRecords(const MonitorRecordList &records) {
         return;
     }
     const MonitorRecordList shown = filterRecords(records, currentFilter());
-    m_model->appendRecords(shown);
-    if (autoScroll()) {
-        scrollToBottomQuietly();
-    } else {
-        m_newSinceStop += shown.size();
+    if (!shown.isEmpty()) {
+        const int firstNewRow = m_model->rowCount();
+        m_model->appendRecords(shown);
+        if (autoScroll()) {
+            scrollToBottomQuietly();
+        } else {
+            m_newSinceStop += shown.size();
+        }
+        if (!m_columnsSized) {
+            fitColumns();
+        } else {
+            // 增量追加仅按本次新加入行的显示文本评估是否需要放宽非解析列，避免每批全表扫描触发 O(N²) 卡顿。
+            QHeaderView *header = m_table->horizontalHeader();
+            const QFontMetrics fm = m_table->fontMetrics();
+            const int pad = fm.averageCharWidth() * 3 + 16;
+            bool widened = false;
+            int others = 0;
+            for (int col = 0; col < m_model->columnCount(); ++col) {
+                if (col == MonitorTableModel::kColParse || m_table->isColumnHidden(col)) {
+                    continue;
+                }
+                int width = header->sectionSize(col);
+                for (int r = 0; r < shown.size(); ++r) {
+                    const QString cellText =
+                        m_model->data(m_model->index(firstNewRow + r, col), Qt::DisplayRole)
+                            .toString();
+                    width = qMax(width, fm.horizontalAdvance(cellText) + pad);
+                }
+                if (width > header->sectionSize(col)) {
+                    header->resizeSection(col, width);
+                    widened = true;
+                }
+                others += width;
+            }
+            if (widened) {
+                const int chars = fm.averageCharWidth();
+                const int minParse =
+                    qMax(chars * 24, header->sectionSizeHint(MonitorTableModel::kColParse));
+                header->resizeSection(MonitorTableModel::kColParse,
+                                      qMax(minParse, m_table->viewport()->width() - others));
+            }
+        }
     }
-    fitColumns();
     updateCount();
     refreshStatus();
 }
@@ -864,7 +902,18 @@ QWidget *ProtoMonitorPage::openRecordWindow(int row) {
     layout->addWidget(detail);
     const int chars = fontMetrics().averageCharWidth();
     QSize size(chars * 136, fontMetrics().height() * 28);
-    const QScreen *screen = this->screen();
+    const QScreen *screen = nullptr;
+    if (const QWidget *topWin = this->window()) {
+        if (topWin->windowHandle() != nullptr) {
+            screen = topWin->windowHandle()->screen();
+        }
+    }
+    if (screen == nullptr) {
+        screen = QGuiApplication::screenAt(mapToGlobal(rect().center()));
+    }
+    if (screen == nullptr) {
+        screen = QGuiApplication::primaryScreen();
+    }
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }

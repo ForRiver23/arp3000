@@ -103,6 +103,18 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
   set_tests_properties(scada_process PROPERTIES TIMEOUT 120)
 
+  # 变位确认语句（SCADA-08）：FLAGACK 为 NULL 的遗留未确认行也被确认。
+  add_executable(arp_scada_event_store_check
+    tests/event_store_check.cpp
+    src/scada_event_store.cpp
+  )
+  target_include_directories(arp_scada_event_store_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(arp_scada_event_store_check PRIVATE arp_scada_run arp_db Qt5::Core)
+  arp_target_defaults(arp_scada_event_store_check)
+  add_dependencies(arp_scada_event_store_check arp_db_sqlite)
+  add_test(NAME scada_event_store COMMAND arp_scada_event_store_check
+    --driver $<TARGET_FILE:arp_db_sqlite>)
+
   # 性能基准：运行库装载与判断，以及前置、宿主、scada 三个进程的端到端时延。
   # ctest 跑短模式（2000 点、2 秒）并核对正确性；完整规模用 --points 100000 手动跑。
   add_executable(arp_scada_perf_check tests/perf_check.cpp)
