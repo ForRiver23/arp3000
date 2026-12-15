@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 class QLocalSocket;
 
@@ -14,7 +15,7 @@ namespace soundplay {
 
 /*
  * arp_client 一侧：把命令发给本机的 arp_soundplay。没连上时先连（不阻塞界面），连上前的命令排队；
- * 连不上（声音进程没起来）时丢掉队列，记一次，下一条命令再试。
+ * 断链后若有未停的持续告警音（repeat == 0），按周期自动重连并重同步静音、音量与当前告警音。
  */
 class ARP_SOUNDPLAY_CORE_EXPORT SoundChannel : public QObject {
     Q_OBJECT
@@ -33,11 +34,21 @@ signals:
 
 private:
     void flush();
+    void noteCommandState(const SoundCommand &command);
+    void scheduleReconnect();
 
     QLocalSocket *m_socket;
     QString m_instance;
     QByteArray m_queue;
     QString m_error;
+    QTimer m_reconnectTimer;
+    bool m_needResync;
+    bool m_haveMute;
+    bool m_muted;
+    bool m_haveVolume;
+    int m_volume;
+    bool m_activeContinuous;
+    SoundCommand m_continuousPlay;
 };
 
 }  // namespace soundplay

@@ -75,6 +75,7 @@ signals:
     void rangeRequested(qint64 fromMs, qint64 toMs);
     void resetRequested();
     void cursorChanged();
+    void plotWidthChanged(int width);
 
 protected:
     void paintEvent(QPaintEvent *event) override;

@@ -36,7 +36,10 @@ SoundCommand SoundCommand::play(SoundLevel level, int repeat, const QString &fil
     command.kind = Play;
     command.level = level;
     command.repeat = repeat < 0 ? 0 : repeat;
-    command.file = file;
+    QString clean = file;
+    clean.remove(QLatin1Char('\r'));
+    clean.remove(QLatin1Char('\n'));
+    command.file = clean;
     return command;
 }
 
@@ -72,8 +75,13 @@ QByteArray SoundCommand::encode() const {
             QByteArray line =
                 "play " + soundLevelKey(level).toUtf8() + ' ' + QByteArray::number(repeat);
             if (!file.isEmpty()) {
-                // 文件名放在最后，里面可以有空格。
-                line += ' ' + file.toUtf8();
+                // 文件名放在最后，里面可以有空格；剥除换行符防止单行协议命令注入。
+                QString clean = file;
+                clean.remove(QLatin1Char('\r'));
+                clean.remove(QLatin1Char('\n'));
+                if (!clean.isEmpty()) {
+                    line += ' ' + clean.toUtf8();
+                }
             }
             return line + '\n';
         }

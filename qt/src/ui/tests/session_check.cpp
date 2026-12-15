@@ -1,4 +1,5 @@
 #include "arp/ui/session.h"
+#include "arp/ui/session_channel.h"
 #include "arp/ui/session_publisher.h"
 #include "arp/ui/session_subscriber.h"
 
@@ -64,6 +65,13 @@ int main(int argc, char **argv)
     arp::ui::SessionPublisher publisher;
     QString error;
     expect(publisher.listen(channel, &error), QStringLiteral("发布方监听：") + error);
+
+    arp::ui::SessionPublisher duplicate;
+    QString dupErr;
+    expect(!duplicate.listen(channel, &dupErr) && !dupErr.isEmpty(),
+           QStringLiteral("UI-29 同名活动通道禁止被第二个发布方抢占"));
+    expect(!arp::ui::currentSystemUserName().contains(QChar(0xFFFD)),
+           QStringLiteral("UI-29 系统用户名不含 UTF-8 替换乱码符"));
 
     arp::ui::SessionSubscriber first;
     arp::ui::SessionSubscriber second;

@@ -154,19 +154,29 @@ bool loadCurves(const hisstore::QueryContext &context, QList<TrendCurve> *curves
 
 }  // namespace
 
+struct TrendWindow::EnvelopeRecompute {
+    QList<TrendCurve> curves;
+    qint64 fromMs = 0;
+    qint64 toMs = 0;
+    int columns = 0;
+};
+
 TrendWindow::TrendWindow(QWidget *parent)
     : QWidget(parent),
       m_db(nullptr),
       m_worker(new hisstore::QueryWorker(this)),
       m_pendingTicket(0),
+      m_envelopeTicket(0),
       m_live(nullptr),
       m_settings(nullptr),
       m_fittedRows(0),
       m_fittedHeight(0),
       m_liveTimer(new QTimer(this)),
+      m_envelopeTimer(new QTimer(this)),
       m_queryFrom(0),
       m_queryTo(0),
-      m_mode(Mode::History) {
+      m_mode(Mode::History),
+      m_lastExportTruncated(false) {
     setObjectName(QStringLiteral("trend.window"));
     const int gap = ui::Metrics::gap();
     QVBoxLayout *layout = new QVBoxLayout(this);
@@ -182,6 +192,9 @@ TrendWindow::TrendWindow(QWidget *parent)
     m_liveTimer->setInterval(1000);
     connect(m_liveTimer, &QTimer::timeout, this,
             [this]() { tickLive(QDateTime::currentMSecsSinceEpoch()); });
+    m_envelopeTimer->setSingleShot(true);
+    m_envelopeTimer->setInterval(150);
+    connect(m_envelopeTimer, &QTimer::timeout, this, &TrendWindow::startEnvelopeRecompute);
     m_queryFrom = m_range->from().toMSecsSinceEpoch();
     m_queryTo = m_range->to().toMSecsSinceEpoch();
     m_plot->setRange(m_queryFrom, m_queryTo);
@@ -407,6 +420,7 @@ QWidget *TrendWindow::buildBody() {
     connect(m_plot, &TrendPlot::rangeRequested, this, &TrendWindow::onRangeRequested);
     connect(m_plot, &TrendPlot::resetRequested, this, &TrendWindow::resetView);
     connect(m_plot, &TrendPlot::cursorChanged, this, &TrendWindow::refreshPaused);
+    connect(m_plot, &TrendPlot::plotWidthChanged, this, [this](int) { scheduleEnvelopeRecompute(); });
     connect(m_stats, &QTableWidget::customContextMenuRequested, this, &TrendWindow::onStatsMenu);
     connect(m_stats, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
         if (item->column() != 0 || item->row() >= m_curves.size()) {
@@ -704,6 +718,9 @@ TrendWindow::LoadStart TrendWindow::startLoad(QString *error) {
     }
     load->columns = m_plot->plotRect().width();
     m_pending = load;
+    m_envelopeTicket = 0;
+    m_pendingEnvelope.reset();
+    m_envelopeTimer->stop();
     m_pendingTicket =
         m_worker->submit([load](const hisstore::QueryContext &context, QString *error) {
             return loadCurves(context, &load->curves, load->fromMs, load->toMs, load->mode,
@@ -732,6 +749,10 @@ void TrendWindow::applyLoad(bool ok, const QString &error) {
     m_plot->setRange(load->fromMs, load->toMs);
     m_plot->setCurves(m_curves);
     refreshStats();
+    if (load->mode == DrawMode::Envelope && m_plot->plotRect().width() > 0 &&
+        m_plot->plotRect().width() != load->columns) {
+        scheduleEnvelopeRecompute();
+    }
     if (load->note.isEmpty()) {
         setStatus(m_mode == Mode::Realtime
                       ? tr("鼠标移到图上看读数；单击固定游标时暂停滚动，再单击继续")
@@ -754,7 +775,84 @@ void TrendWindow::showLoadFailure(const QString &problem) {
 void TrendWindow::onLoadFinished(quint64 ticket, bool ok, const QString &error) {
     if (ticket != 0 && ticket == m_pendingTicket) {
         applyLoad(ok, error);
+        return;
     }
+    if (ticket != 0 && ticket == m_envelopeTicket) {
+        const std::shared_ptr<EnvelopeRecompute> env = m_pendingEnvelope;
+        m_pendingEnvelope.reset();
+        m_envelopeTicket = 0;
+        if (ok && env != nullptr && m_plot->drawMode() == DrawMode::Envelope &&
+            env->fromMs == m_queryFrom && env->toMs == m_queryTo &&
+            env->curves.size() == m_curves.size()) {
+            for (int i = 0; i < m_curves.size(); ++i) {
+                if (m_curves.at(i).registration.ID == env->curves.at(i).registration.ID &&
+                    m_curves.at(i).shiftMs == env->curves.at(i).shiftMs) {
+                    m_curves[i].envelope = env->curves.at(i).envelope;
+                }
+            }
+            m_plot->setCurves(m_curves);
+        }
+    }
+}
+
+void TrendWindow::scheduleEnvelopeRecompute() {
+    if (m_mode != Mode::History || m_plot->drawMode() != DrawMode::Envelope || m_curves.isEmpty()) {
+        return;
+    }
+    const int width = m_plot->plotRect().width();
+    if (width <= 0) {
+        return;
+    }
+    bool allMatch = true;
+    for (int i = 0; i < m_curves.size(); ++i) {
+        if (m_curves.at(i).envelope.size() != width) {
+            allMatch = false;
+            break;
+        }
+    }
+    if (!allMatch) {
+        m_envelopeTimer->start();
+    }
+}
+
+void TrendWindow::startEnvelopeRecompute() {
+    if (isLoading() || m_mode != Mode::History || m_plot->drawMode() != DrawMode::Envelope ||
+        m_curves.isEmpty()) {
+        return;
+    }
+    const int width = m_plot->plotRect().width();
+    if (width <= 0) {
+        return;
+    }
+    std::shared_ptr<EnvelopeRecompute> env(new EnvelopeRecompute);
+    env->curves = m_curves;
+    env->fromMs = m_queryFrom;
+    env->toMs = m_queryTo;
+    env->columns = width;
+    m_pendingEnvelope = env;
+    m_envelopeTicket =
+        m_worker->submit([env](const hisstore::QueryContext &context, QString *) -> bool {
+            for (int i = 0; i < env->curves.size() && !context.cancelled(); ++i) {
+                TrendCurve &c = env->curves[i];
+                c.envelope = envelope(c.points, c.rangeFromMs, c.rangeToMs, env->columns);
+            }
+            return !context.cancelled();
+        });
+}
+
+void TrendWindow::showEvent(QShowEvent *event) {
+    QWidget::showEvent(event);
+    if (m_mode == Mode::Realtime && !m_liveTimer->isActive()) {
+        m_liveTimer->start();
+        tickLive(QDateTime::currentMSecsSinceEpoch());
+    }
+}
+
+void TrendWindow::hideEvent(QHideEvent *event) {
+    if (m_liveTimer->isActive()) {
+        m_liveTimer->stop();
+    }
+    QWidget::hideEvent(event);
 }
 
 void TrendWindow::startReload() {
@@ -951,14 +1049,30 @@ bool TrendWindow::showSignal(qint64 sigType, qint64 sigId, QString *error) {
     const history::HTDAYSTORE *found = m_registrations.findSignal(sigType, sigId);
     const qint64 chosen = found != nullptr ? found->ID : -1;
     if (chosen < 0) {
-        *error = tr("这个点没有历史登记，没有曲线");
-        setStatus(*error, true);
+        const QString msg = tr("这个点没有历史登记，没有曲线");
+        if (error != nullptr) {
+            *error = msg;
+        }
+        setStatus(msg, true);
         return false;
     }
     const QDate today = QDate::currentDate();
-    showCurves(QList<qint64>() << chosen, QDateTime(today, QTime(0, 0)),
-               QDateTime(today.addDays(1), QTime(0, 0)), int(history::Granularity::Raw));
-    setGranularity(TrendGranularity::Auto);
+    m_mode = Mode::History;
+    m_liveTimer->stop();
+    {
+        const QSignalBlocker blockTree(m_tree);
+        const QList<qint64> before = m_tree->checkedIds();
+        for (int i = 0; i < before.size(); ++i) {
+            m_tree->setChecked(before.at(i), false);
+        }
+        m_tree->setChecked(chosen, true);
+    }
+    {
+        const QSignalBlocker blockGran(m_granularity);
+        setGranularity(TrendGranularity::Auto);
+    }
+    setRange(QDateTime(today, QTime(0, 0)), QDateTime(today.addDays(1), QTime(0, 0)));
+    refreshModeUi();
     return reload(error);
 }
 
@@ -986,7 +1100,11 @@ void TrendWindow::setMode(Mode mode) {
         m_queryTo = now;
         m_queryFrom = now - m_liveWindow->currentData().toLongLong() * 60000;
         m_plot->clearCursor();
-        m_liveTimer->start();
+        if (isVisible()) {
+            m_liveTimer->start();
+        } else {
+            m_liveTimer->stop();
+        }
         if (m_live == nullptr) {
             setStatus(tr("没有接入实时数据，只能看历史部分"), true);
         }
@@ -1042,8 +1160,13 @@ void TrendWindow::tickLive(qint64 nowMs) {
                 continue;
             }
             const realtime::LivePoint &live = energy ? power.at(at) : analog.at(at);
-            const bool changed = curve.points.isEmpty() ||
-                                 curve.points.last().value != live.value ||
+            bool sameValue = false;
+            if (!curve.points.isEmpty()) {
+                const double prevVal = curve.points.last().value;
+                sameValue =
+                    (std::isnan(prevVal) && std::isnan(live.value)) || (prevVal == live.value);
+            }
+            const bool changed = curve.points.isEmpty() || !sameValue ||
                                  curve.points.last().quality != live.status;
             if (changed) {
                 curve.points << hisstore::HistoryPoint(nowMs, live.value, live.status);
@@ -1128,6 +1251,7 @@ bool TrendWindow::exportCsv(const QString &path, QString *error) const {
     const QList<history::SampleRow> rows =
         history::buildRows(series, m_queryFrom, m_queryTo, granularity,
                            history::BucketValue::Average, history::kSampleRowLimit, &truncated);
+    m_lastExportTruncated = truncated;
     history::OutputTable table;
     table.title = tr("曲线");
     table.header << tr("时间");
@@ -1197,8 +1321,16 @@ void TrendWindow::onExport() {
     const QString path =
         QFileDialog::getSaveFileName(this, tr("导出曲线数据"), QString(), tr("CSV 文件 (*.csv)"));
     QString error;
-    if (!path.isEmpty() && !exportCsv(path, &error)) {
-        QMessageBox::warning(this, tr("导出曲线数据"), error);
+    if (!path.isEmpty()) {
+        if (!exportCsv(path, &error)) {
+            QMessageBox::warning(this, tr("导出曲线数据"), error);
+        } else if (m_lastExportTruncated) {
+            const QString warn =
+                tr("导出行数超过上限 %1，已截断输出。请缩小时间范围后分段导出。")
+                    .arg(history::kSampleRowLimit);
+            setStatus(warn, true);
+            QMessageBox::information(this, tr("导出曲线数据"), warn);
+        }
     }
 }
 

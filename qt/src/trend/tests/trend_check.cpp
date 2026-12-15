@@ -613,6 +613,35 @@ int runCheck() {
     checkHistory(&window, &checks);
     checkOutputs(&window, &checks);
     checkRealtime(&window, &checks);
+    {
+        checks.expect(!window.showSignal(1, 999999, nullptr),
+                      QStringLiteral("UI-27 showSignal 查无登记且 error 为空指针时不崩溃"));
+        arp::realtime::MemoryLiveDataSource nanLive;
+        arp::realtime::LivePoint nanPt;
+        nanPt.value = std::numeric_limits<double>::quiet_NaN();
+        nanPt.status = 0;
+        nanPt.timeTag = msAt(10, 12, 0);
+        nanLive.setAnalog(11, nanPt);
+        window.setLiveSource(&nanLive);
+        selectOnly(&window, QList<qint64>() << 1);
+        window.setMode(TrendWindow::Mode::Realtime);
+        settle(&window);
+        const qint64 liveBase = QDateTime::currentMSecsSinceEpoch();
+        window.tickLive(liveBase + 1000);
+        const int afterFirstNan =
+            window.curves().isEmpty() ? 0 : window.curves().first().points.size();
+        window.tickLive(liveBase + 2000);
+        window.tickLive(liveBase + 3000);
+        const int afterRepeatedNan =
+            window.curves().isEmpty() ? 0 : window.curves().first().points.size();
+        checks.expect(afterFirstNan > 0 && afterRepeatedNan == afterFirstNan,
+                      QStringLiteral("UI-27 实时模式连续 NaN 按值未变去重，不无限追加点"));
+        window.hide();
+        window.show();
+        window.setMode(TrendWindow::Mode::History);
+        settle(&window);
+        window.setLiveSource(nullptr);
+    }
     for (int i = 0; i < checks.problems().size(); ++i) {
         printError(checks.problems().at(i));
     }

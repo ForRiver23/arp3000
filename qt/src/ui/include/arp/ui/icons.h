@@ -5,6 +5,7 @@
 
 #include <QIcon>
 #include <QList>
+#include <QPalette>
 #include <QString>
 
 class QAction;
@@ -112,7 +113,10 @@ enum class AppIcon {
 
 class ARP_UI_EXPORT Icons {
 public:
+    /* 按程序当前的调色板取图：纸面上是原图；深色底上把单色墨线染成 Palette::iconInkFor 的亮色。 */
     static QIcon icon(IconKind kind);
+    /* 同上，按给定调色板的明暗取图（深色底的局部窗口、自检用）。 */
+    static QIcon icon(IconKind kind, const QPalette &palette);
     static QList<IconKind> all();
     static QIcon appIcon(AppIcon kind);
     static QList<AppIcon> allApps();

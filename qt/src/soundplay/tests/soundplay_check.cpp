@@ -12,6 +12,7 @@
 #include "arp/soundplay/sound_clip.h"
 #include "arp/soundplay/sound_command.h"
 #include "arp/soundplay/sound_player.h"
+#include "arp/soundplay/sound_server.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -80,6 +81,11 @@ void checkCommands() {
            QStringLiteral("认不出的行不执行"));
     expect(soundSocketName(QString()) == QStringLiteral("arp_soundplay_main"),
            QStringLiteral("缺省实例名 main"));
+    const SoundCommand injected =
+        SoundCommand::play(SoundLevel::Accident, 0, QStringLiteral("bad\r\nstop\n.wav"));
+    const QByteArray encodedInjected = injected.encode();
+    expect(encodedInjected.count('\n') == 1 && !encodedInjected.contains('\r'),
+           QStringLiteral("UI-28 文件名中的换行符被剥离，不注入多行命令"));
 }
 
 void checkClips() {
@@ -248,6 +254,58 @@ int main(int argc, char **argv) {
     checkCommands();
     checkClips();
     checkPlayer();
+    {
+        SoundClip dummy;
+        expect(!SoundClip::parseWav(QByteArray("bad"), &dummy, nullptr),
+               QStringLiteral("UI-28 parseWav 允许 error 为空指针"));
+
+        class StubBackend : public SoundBackend {
+        public:
+            int starts = 0;
+            QString name() const override { return QStringLiteral("stub"); }
+            void setVolume(int) override {}
+            bool start(const SoundClip &, QString *) override {
+                ++starts;
+                return true;
+            }
+            void stop() override {}
+        };
+        const QString inst = QStringLiteral("ui28_%1_%2")
+                                 .arg(QCoreApplication::applicationPid())
+                                 .arg(QRandomGenerator::global()->generate());
+        StubBackend backend1;
+        SoundPlayer player1(&backend1);
+        player1.setFixedDurationMs(5000);
+        auto *srv1 = new SoundServer(&player1);
+        QString err;
+        expect(srv1->listen(inst, &err), QStringLiteral("UI-28 首个 SoundServer 监听：") + err);
+        SoundServer dup(&player1);
+        QString dupErr;
+        expect(!dup.listen(inst, &dupErr),
+               QStringLiteral("UI-28 存活 SoundServer 禁止被同名新实例 removeServer 劫持"));
+
+        SoundChannel ch;
+        ch.setInstance(inst);
+        ch.send(SoundCommand::volume(70));
+        ch.send(SoundCommand::play(SoundLevel::Accident, 0, QString()));
+        expect(waitUntil([&ch, &backend1]() { return ch.isConnected() && backend1.starts >= 1; },
+                         2000),
+               QStringLiteral("UI-28 初次连接并播放持续事故音"));
+        delete srv1;
+        waitUntil([&ch]() { return !ch.isConnected(); }, 1000);
+
+        StubBackend backend2;
+        SoundPlayer player2(&backend2);
+        player2.setFixedDurationMs(5000);
+        SoundServer srv2(&player2);
+        expect(srv2.listen(inst, &err), QStringLiteral("UI-28 重启 SoundServer 监听：") + err);
+        expect(waitUntil([&ch, &backend2, &player2]() {
+                   return ch.isConnected() && backend2.starts >= 1 && player2.volume() == 70;
+               },
+                         3500),
+               QStringLiteral("UI-28 服务重启后 SoundChannel 自动重连并恢复音量与持续事故告警"));
+        ch.send(SoundCommand::stop());
+    }
     if (args.size() > 1) {
         checkProcess(args.at(1));
     }

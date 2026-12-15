@@ -20,7 +20,8 @@ namespace ui {
  * （用户 2026-11-26「图标统一风格重新设计」）。
  */
 
-/* 界面图标的墨色 #303030（同 tests/icon_painter.h 的 kIconInk），标准图标用它。 */
+/* 界面图标、线条记号的墨色：纸面上 #303030（同 tests/icon_painter.h 的 kIconInk），深色底上改用亮色，
+ * 标准图标用它。 */
 QColor glyphInk();
 /* 线宽（逻辑像素）：字高的 1/14，不细于 1.25。 */
 qreal glyphPenWidth(const QFontMetrics &metrics);

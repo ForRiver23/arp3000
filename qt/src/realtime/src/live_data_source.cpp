@@ -94,7 +94,9 @@ LivePoint::LivePoint()
 
 bool LiveDataSource::requestManual(const ManualRequest &request, QString *error) {
     Q_UNUSED(request);
-    *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "这个数据源不能人工置数");
+    if (error != nullptr) {
+        *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "这个数据源不能人工置数");
+    }
     return false;
 }
 
@@ -226,10 +228,15 @@ int MemoryLiveDataSource::manualState(int pointType, qint64 pointId) const {
 }
 
 bool MemoryLiveDataSource::requestManual(const ManualRequest &request, QString *error) {
+    const auto fail = [error](const QString &msg) {
+        if (error != nullptr) {
+            *error = msg;
+        }
+        return false;
+    };
     QMap<qint64, LivePoint> *points = pointsOf(request.pointType);
     if (points == nullptr) {
-        *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "不支持这类点");
-        return false;
+        return fail(QCoreApplication::translate("arp::realtime::LiveDataSource", "不支持这类点"));
     }
     const int state = manualState(request.pointType, request.pointId);
     LivePoint point = points->value(request.pointId);
@@ -237,40 +244,36 @@ bool MemoryLiveDataSource::requestManual(const ManualRequest &request, QString *
     switch (request.action) {
         case 1:
             if (state == 2) {
-                *error = QCoreApplication::translate("arp::realtime::LiveDataSource",
-                                                     "点已封锁，先解除封锁");
-                return false;
+                return fail(QCoreApplication::translate("arp::realtime::LiveDataSource",
+                                                        "点已封锁，先解除封锁"));
             }
             point.value = request.value;
             point.status = kLiveQualitySubstituted;
             break;
         case 3:
             if (state < 0) {
-                *error =
-                    QCoreApplication::translate("arp::realtime::LiveDataSource", "点没有实时值");
-                return false;
+                return fail(
+                    QCoreApplication::translate("arp::realtime::LiveDataSource", "点没有实时值"));
             }
             if (state == 1) {
-                *error = QCoreApplication::translate("arp::realtime::LiveDataSource",
-                                                     "点已置数，先取消置数");
-                return false;
+                return fail(QCoreApplication::translate("arp::realtime::LiveDataSource",
+                                                        "点已置数，先取消置数"));
             }
             point.status |= kLiveQualityBlocked;
             break;
         case 2:
         case 4:
             if (state != (request.action == 2 ? 1 : 2)) {
-                *error = request.action == 2 ? QCoreApplication::translate(
-                                                   "arp::realtime::LiveDataSource", "点没有置数")
-                                             : QCoreApplication::translate(
-                                                   "arp::realtime::LiveDataSource", "点没有封锁");
-                return false;
+                return fail(request.action == 2 ? QCoreApplication::translate(
+                                                      "arp::realtime::LiveDataSource", "点没有置数")
+                                                : QCoreApplication::translate(
+                                                      "arp::realtime::LiveDataSource", "点没有封锁"));
             }
             point.status &= ~manualBits;
             break;
         default:
-            *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "不认识的操作");
-            return false;
+            return fail(
+                QCoreApplication::translate("arp::realtime::LiveDataSource", "不认识的操作"));
     }
     points->insert(request.pointId, point);
     return true;
@@ -428,7 +431,9 @@ bool RtdbLiveDataSource::connected() const
 
 bool RtdbLiveDataSource::requestManual(const ManualRequest &request, QString *error) {
     if (!m_attached) {
-        *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "实时数据中断");
+        if (error != nullptr) {
+            *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "实时数据中断");
+        }
         return false;
     }
     rtdb::ManualCommand command;
@@ -446,11 +451,13 @@ bool RtdbLiveDataSource::requestManual(const ManualRequest &request, QString *er
     if (status == rtdb::kOk) {
         return true;
     }
-    *error = status == rtdb::kQueueFull
-                 ? QCoreApplication::translate("arp::realtime::LiveDataSource",
-                                               "人工操作队列满了，稍后再试")
-                 : QCoreApplication::translate("arp::realtime::LiveDataSource",
-                                               "实时库没有收下这条命令");
+    if (error != nullptr) {
+        *error = status == rtdb::kQueueFull
+                     ? QCoreApplication::translate("arp::realtime::LiveDataSource",
+                                                   "人工操作队列满了，稍后再试")
+                     : QCoreApplication::translate("arp::realtime::LiveDataSource",
+                                                   "实时库没有收下这条命令");
+    }
     return false;
 }
 

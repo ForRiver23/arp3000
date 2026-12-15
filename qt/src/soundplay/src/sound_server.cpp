@@ -13,6 +13,18 @@ namespace {
 
 const int kMaxSoundClients = 32;
 const qint64 kMaxSoundLineBytes = 8192;
+const int kProbeTimeoutMs = 150;
+
+bool liveServerOn(const QString &name) {
+    QLocalSocket probe;
+    probe.connectToServer(name);
+    const bool alive =
+        probe.state() == QLocalSocket::ConnectedState || probe.waitForConnected(kProbeTimeoutMs);
+    if (alive) {
+        probe.disconnectFromServer();
+    }
+    return alive;
+}
 
 }  // namespace
 
@@ -23,6 +35,18 @@ SoundServer::SoundServer(SoundPlayer *player, QObject *parent)
 
 bool SoundServer::listen(const QString &instance, QString *error) {
     const QString name = soundSocketName(instance);
+    if (m_server->isListening() && m_server->serverName() == name) {
+        return true;
+    }
+    if (liveServerOn(name)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("声音服务通道 %1 已被运行中的实例占用").arg(name);
+        }
+        return false;
+    }
+    if (m_server->listen(name)) {
+        return true;
+    }
     QLocalServer::removeServer(name);
     if (!m_server->listen(name)) {
         if (error != nullptr) {

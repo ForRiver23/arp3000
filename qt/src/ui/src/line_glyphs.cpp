@@ -3,6 +3,7 @@
 #include "arp/ui/palette.h"
 
 #include <QFontMetrics>
+#include <QGuiApplication>
 #include <QPaintDevice>
 #include <QPainter>
 #include <QPainterPath>
@@ -11,7 +12,7 @@
 namespace arp {
 namespace ui {
 
-QColor glyphInk() { return Palette::iconInk(); }
+QColor glyphInk() { return Palette::iconInkFor(QGuiApplication::palette()); }
 
 qreal glyphPenWidth(const QFontMetrics &metrics) { return qMax(1.25, metrics.height() / 14.0); }
 

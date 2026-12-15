@@ -24,17 +24,12 @@ namespace ui {
 
 namespace {
 
-QString trLogin(const char *text)
-{
-    return QCoreApplication::translate("arp::ui::LoginDialog", text);
-}
-
 QString durationText(int minutes)
 {
     if (minutes < 60) {
-        return trLogin("%1分钟").arg(minutes);
+        return QCoreApplication::translate("arp::ui::LoginDialog", "%1分钟").arg(minutes);
     }
-    return trLogin("%1小时").arg(minutes / 60);
+    return QCoreApplication::translate("arp::ui::LoginDialog", "%1小时").arg(minutes / 60);
 }
 
 const int kDefaultDurationMinutes = 24 * 60;
@@ -52,7 +47,7 @@ LoginDialog::LoginDialog(QWidget *parent)
       m_error(new QLabel(this))
 {
     setObjectName(QStringLiteral("login.dialog"));
-    setWindowTitle(trLogin("用户登录窗口"));
+    setWindowTitle(QCoreApplication::translate("arp::ui::LoginDialog", "用户登录窗口"));
     const int gap = Metrics::gap();
 
     m_user->setObjectName(QStringLiteral("login.user"));
@@ -72,12 +67,15 @@ LoginDialog::LoginDialog(QWidget *parent)
     QVBoxLayout *titleCol = new QVBoxLayout;
     titleCol->setContentsMargins(0, 0, 0, 0);
     titleCol->setSpacing(gap / 2);
-    QLabel *heading = new QLabel(trLogin("用户登录"), header);
+    QLabel *heading =
+        new QLabel(QCoreApplication::translate("arp::ui::LoginDialog", "用户登录"), header);
     QFont headingFont = heading->font();
     headingFont.setBold(true);
     headingFont.setPointSize(headingFont.pointSize() + 2);
     heading->setFont(headingFont);
-    QLabel *subtitle = new QLabel(trLogin("请选择或输入操作员账号及密码"), header);
+    QLabel *subtitle = new QLabel(
+        QCoreApplication::translate("arp::ui::LoginDialog", "请选择或输入操作员账号及密码"),
+        header);
     TextRoles::apply(subtitle, TextRole::Hint);
     titleCol->addWidget(heading);
     titleCol->addWidget(subtitle);
@@ -91,14 +89,17 @@ LoginDialog::LoginDialog(QWidget *parent)
     divPalette.setColor(QPalette::WindowText, divPalette.color(QPalette::Mid));
     divider->setPalette(divPalette);
 
-    QGroupBox *userBox = new QGroupBox(trLogin("账号信息"), this);
+    QGroupBox *userBox =
+        new QGroupBox(QCoreApplication::translate("arp::ui::LoginDialog", "账号信息"), this);
     // 两组的边距、行距一样，两行上下居中：左右两组的行对齐，下面不留一大块空白。
     QGridLayout *userGrid = new QGridLayout(userBox);
     userGrid->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     userGrid->setHorizontalSpacing(gap * 2);
     userGrid->setVerticalSpacing(gap * 3);
-    QLabel *userLabel = new QLabel(trLogin("用户名称："), userBox);
-    QLabel *passwordLabel = new QLabel(trLogin("用户密码："), userBox);
+    QLabel *userLabel =
+        new QLabel(QCoreApplication::translate("arp::ui::LoginDialog", "用户名称："), userBox);
+    QLabel *passwordLabel =
+        new QLabel(QCoreApplication::translate("arp::ui::LoginDialog", "用户密码："), userBox);
     userLabel->setBuddy(m_user);
     passwordLabel->setBuddy(m_password);
     userGrid->setRowStretch(0, 1);
@@ -112,7 +113,7 @@ LoginDialog::LoginDialog(QWidget *parent)
     m_password->setMinimumHeight(m_user->sizeHint().height());
 
     m_durationBox->setObjectName(QStringLiteral("login.durations"));
-    m_durationBox->setTitle(trLogin("自动注销时长"));
+    m_durationBox->setTitle(QCoreApplication::translate("arp::ui::LoginDialog", "自动注销时长"));
     QGridLayout *durationGrid = new QGridLayout(m_durationBox);
     durationGrid->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     durationGrid->setHorizontalSpacing(gap * 4);
@@ -136,10 +137,12 @@ LoginDialog::LoginDialog(QWidget *parent)
     m_error->setPalette(errorPalette);
     m_error->hide();
 
-    QPushButton *submit = new CommandButton(trLogin("确认"), CommandRole::Primary, this);
+    QPushButton *submit = new CommandButton(
+        QCoreApplication::translate("arp::ui::LoginDialog", "确认"), CommandRole::Primary, this);
     submit->setObjectName(QStringLiteral("login.submit"));
     submit->setDefault(true);
-    QPushButton *cancel = new CommandButton(trLogin("取消"), CommandRole::Cancel, this);
+    QPushButton *cancel = new CommandButton(
+        QCoreApplication::translate("arp::ui::LoginDialog", "取消"), CommandRole::Cancel, this);
     cancel->setObjectName(QStringLiteral("login.cancel"));
     connect(submit, &QPushButton::clicked, this, &LoginDialog::onSubmit);
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);

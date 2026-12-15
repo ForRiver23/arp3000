@@ -124,17 +124,24 @@ signals:
     void dataRequested(const QList<qint64> &registrationIds, const QDateTime &from,
                        const QDateTime &to, int historyGranularity);
 
+protected:
+    void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+
 private:
     QWidget *buildToolbar();
     QWidget *buildBody();
     /* 一次重读：界面线程备好的曲线和参数，工作线程填点和分段（定义在 .cpp）。 */
     struct Load;
+    struct EnvelopeRecompute;
     enum class LoadStart { Applied, Submitted, Failed };
     void loadRegistrationsAndUnits();
     LoadStart startLoad(QString *error);
     void applyLoad(bool ok, const QString &error);
     void showLoadFailure(const QString &problem);
     void onLoadFinished(quint64 ticket, bool ok, const QString &error);
+    void scheduleEnvelopeRecompute();
+    void startEnvelopeRecompute();
     TrendCurve makeCurve(const history::HTDAYSTORE &registration, int index) const;
     DrawMode drawModeFor(qint64 spanMs) const;
     bool checkRange(const QList<history::HTDAYSTORE> &points, qint64 spanMs, QString *error) const;
@@ -157,6 +164,8 @@ private:
     hisstore::QueryWorker *m_worker;
     quint64 m_pendingTicket;
     std::shared_ptr<Load> m_pending;
+    quint64 m_envelopeTicket;
+    std::shared_ptr<EnvelopeRecompute> m_pendingEnvelope;
     realtime::LiveDataSource *m_live;
     QSettings *m_settings;
     /* 这次打开期间换过的颜色（无效色表示恢复了缺省），先于本机设置。 */
@@ -184,11 +193,13 @@ private:
     QComboBox *m_style;
     QList<QToolButton *> m_zoomTools;
     QTimer *m_liveTimer;
+    QTimer *m_envelopeTimer;
     QList<TrendCurve> m_curves;
     QList<history::PointStats> m_pointStats;
     qint64 m_queryFrom;
     qint64 m_queryTo;
     Mode m_mode;
+    mutable bool m_lastExportTruncated;
 };
 
 }  // namespace trend

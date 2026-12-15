@@ -15,6 +15,8 @@
 
 #include <QCoreApplication>
 
+#include <QTimer>
+
 namespace arp {
 namespace client {
 
@@ -72,7 +74,8 @@ WfService::WfService(QObject *parent)
       m_writer(nullptr),
       m_results(nullptr),
       m_session(nullptr),
-      m_directory(nullptr) {
+      m_directory(nullptr),
+      m_pendingReload(false) {
     m_integrated.reset(new wf::IntegratedChecker(&m_config, m_evaluator.get()));
     m_gate.reset(new wf::Gate(&m_config, &m_mode));
 }
@@ -90,6 +93,7 @@ bool WfService::load(db::Database *db, QString *error) {
     if (db == nullptr || !wf::WfConfigLoader().load(*db, &tables, error)) {
         return false;
     }
+    m_pendingReload = false;
     setTables(tables);
     setDatabase(db);
     return true;
@@ -100,14 +104,17 @@ bool WfService::reloadTables(QString *error) {
         return false;
     }
     if (m_runner != nullptr && m_runner->busy()) {
+        m_pendingReload = true;
         return reloadSigns(error);
     }
     wf::WfTables tables;
     QString localError;
     QString *err = error != nullptr ? error : &localError;
     if (!wf::WfConfigLoader().load(*m_db, &tables, err)) {
+        m_pendingReload = true;
         return false;
     }
+    m_pendingReload = false;
     setTables(tables);
     return true;
 }
@@ -149,9 +156,27 @@ void WfService::rebuildRunner() {
             reloadSigns();
             emit configChanged();
         });
+        connect(m_runner, &wf::TicketRunner::rehearsalFinished, this,
+                [this](qint64, bool, qint64, const QString &) {
+                    QTimer::singleShot(0, this, [this]() { drainPendingReload(); });
+                });
+        connect(m_runner, &wf::TicketRunner::executionFinished, this,
+                [this](qint64, bool, qint64, const QString &) {
+                    QTimer::singleShot(0, this, [this]() { drainPendingReload(); });
+                });
     }
     m_sink->setRunner(m_runner);
     emit runnerChanged();
+}
+
+void WfService::drainPendingReload() {
+    if (!m_pendingReload || m_db == nullptr || !m_db->isOpen()) {
+        return;
+    }
+    if (m_runner != nullptr && m_runner->busy()) {
+        return;
+    }
+    reloadTables();
 }
 
 bool WfService::refreshActiveSigns(QString *error) {

@@ -11,6 +11,7 @@
 #include <QLibrary>
 
 #include <atomic>
+#include <mutex>
 #include <thread>
 #endif
 
@@ -152,6 +153,7 @@ private:
  * SND_PCM_FORMAT_S16_LE 2、SND_PCM_ACCESS_RW_INTERLEAVED 3。 */
 struct SndPcm;
 typedef int (*PcmOpen)(SndPcm **, const char *, int, int);
+typedef int (*PcmNonblock)(SndPcm *, int);
 typedef int (*PcmSetParams)(SndPcm *, int, int, unsigned int, unsigned int, int, unsigned int);
 typedef long (*PcmWritei)(SndPcm *, const void *, unsigned long);
 typedef int (*PcmSimple)(SndPcm *);
@@ -164,13 +166,18 @@ typedef int (*SetErrorHandler)(ErrorHandler);
 void quietAlsa(const char *, int, const char *, int, const char *, ...) {}
 
 const int kStreamPlayback = 0;
+const int kOpenNonblock = 1;  // SND_PCM_NONBLOCK：避免声卡/守护进程卡死时阻塞主线程
 const int kFormatU8 = 1;
 const int kFormatS16Le = 2;
 const int kAccessRwInterleaved = 3;
 
 class AlsaBackend : public SoundBackend {
 public:
-    AlsaBackend() : m_library(QStringLiteral("asound"), 2), m_stop(false), m_volume(100) {}
+    AlsaBackend()
+        : m_library(QStringLiteral("asound"), 2),
+          m_activePcm(nullptr),
+          m_stop(false),
+          m_volume(100) {}
     ~AlsaBackend() override { stop(); }
 
     QString name() const override { return QStringLiteral("alsa"); }
@@ -192,7 +199,7 @@ public:
         const char *const devices[] = {"default", "pipewire", "pulse", "plughw:0,0"};
         int rc = -1;
         for (size_t i = 0; i < sizeof(devices) / sizeof(devices[0]); ++i) {
-            rc = m_open(&pcm, devices[i], kStreamPlayback, 0);
+            rc = m_open(&pcm, devices[i], kStreamPlayback, kOpenNonblock);
             if (rc >= 0 && pcm != nullptr) {
                 break;
             }
@@ -202,6 +209,9 @@ public:
             setError(error, QStringLiteral("打不开声卡：") + QString::fromUtf8(m_strerror(rc)));
             return false;
         }
+        if (m_nonblock != nullptr) {
+            m_nonblock(pcm, 0);
+        }
         rc = m_setParams(pcm, clip.bitsPerSample == 8 ? kFormatU8 : kFormatS16Le,
                          kAccessRwInterleaved, unsigned(clip.channels), unsigned(clip.sampleRate),
                          1, 200000);
@@ -210,14 +220,24 @@ public:
             m_close(pcm);
             return false;
         }
-        m_stop = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_activePcm = pcm;
+        }
+        m_stop.store(false);
         const SoundClip scaledClip = clip.scaled(m_volume.load());
         m_worker = std::thread([this, pcm, scaledClip]() { play(pcm, scaledClip); });
         return true;
     }
 
     void stop() override {
-        m_stop = true;
+        m_stop.store(true);
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_activePcm != nullptr && m_drop != nullptr) {
+                m_drop(m_activePcm);
+            }
+        }
         if (m_worker.joinable()) {
             m_worker.join();
         }
@@ -233,6 +253,7 @@ private:
             return false;
         }
         m_open = reinterpret_cast<PcmOpen>(m_library.resolve("snd_pcm_open"));
+        m_nonblock = reinterpret_cast<PcmNonblock>(m_library.resolve("snd_pcm_nonblock"));
         m_setParams = reinterpret_cast<PcmSetParams>(m_library.resolve("snd_pcm_set_params"));
         m_writei = reinterpret_cast<PcmWritei>(m_library.resolve("snd_pcm_writei"));
         m_drain = reinterpret_cast<PcmSimple>(m_library.resolve("snd_pcm_drain"));
@@ -259,12 +280,18 @@ private:
     void play(SndPcm *pcm, const SoundClip &clip) {
         const int frameBytes = clip.bytesPerFrame();
         if (frameBytes <= 0) {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (m_activePcm == pcm) {
+                    m_activePcm = nullptr;
+                }
+            }
             m_close(pcm);
             return;
         }
         const int chunkFrames = 1024;
         int offset = 0;
-        while (!m_stop && offset < clip.pcm.size()) {
+        while (!m_stop.load() && offset < clip.pcm.size()) {
             const int frames = qMin(chunkFrames, (clip.pcm.size() - offset) / frameBytes);
             if (frames <= 0) {
                 break;
@@ -272,6 +299,9 @@ private:
             long written =
                 m_writei(pcm, clip.pcm.constData() + offset, static_cast<unsigned long>(frames));
             if (written < 0) {
+                if (m_stop.load()) {
+                    break;
+                }
                 written = m_recover(pcm, int(written), 1);
                 if (written < 0) {
                     break;
@@ -283,16 +313,23 @@ private:
             }
             offset += int(written) * frameBytes;
         }
-        if (m_stop) {
+        if (m_stop.load()) {
             m_drop(pcm);
         } else {
             m_drain(pcm);
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_activePcm == pcm) {
+                m_activePcm = nullptr;
+            }
         }
         m_close(pcm);
     }
 
     QLibrary m_library;
     PcmOpen m_open = nullptr;
+    PcmNonblock m_nonblock = nullptr;
     PcmSetParams m_setParams = nullptr;
     PcmWritei m_writei = nullptr;
     PcmSimple m_drain = nullptr;
@@ -300,6 +337,8 @@ private:
     PcmSimple m_close = nullptr;
     PcmRecover m_recover = nullptr;
     StrError m_strerror = nullptr;
+    std::mutex m_mutex;
+    SndPcm *m_activePcm;
     std::atomic<bool> m_stop;
     std::atomic<int> m_volume;
     std::thread m_worker;

@@ -7,6 +7,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QTimer>
 
 namespace arp {
 namespace soundplay {
@@ -135,6 +136,7 @@ private:
     AlarmSoundSettings *m_settings;
     SoundSink *m_sink;
     SoundLevel m_playing;
+    QTimer m_finiteTimer;
 };
 
 }  // namespace client

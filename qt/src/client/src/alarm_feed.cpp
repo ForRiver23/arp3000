@@ -312,7 +312,7 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
     const QString selectSql =
         QStringLiteral("SELECT \"LOCALID\", \"YXID\", \"YXNAME\", \"OLDVALUE\", "
                        "\"NEWVALUE\", \"STARTTIME\", \"MSEC\", \"SITENAME\", "
-                       "\"BAYNAME\", \"SITEID\", \"BAYID\" FROM \"HTCOSLOG\"");
+                       "\"BAYNAME\", \"SITEID\", \"BAYID\", \"FLAGACK\" FROM \"HTCOSLOG\"");
     const bool initial = !m_initialPolled && m_lastCos == 0;
     QList<DbRow> rows;
     if (!queryBatch(m_db, selectSql, QStringLiteral("LOCALID"), m_lastCos, initial, &rows)) {
@@ -324,7 +324,7 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
         QList<DbRow> unackedRows;
         QString error;
         const QString unackedSql = m_db->dialect().paged(
-            selectSql + QStringLiteral(" WHERE \"FLAGACK\" = 0 "
+            selectSql + QStringLiteral(" WHERE (\"FLAGACK\" = 0 OR \"FLAGACK\" IS NULL) "
                                        "AND \"LOCALID\" < ? ORDER BY \"LOCALID\" DESC"),
             0, kInitialUnackedLimit);
         if (m_db->queryRows(unackedSql, QList<DbParam>() << DbParam::integerParam(oldestLoaded),
@@ -346,19 +346,23 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
         QString site = textOf(row.at(7));
         QString bay = textOf(row.at(8));
         resolvePlace(longOf(row.at(9)), longOf(row.at(10)), m_yxPlaces.value(yxId), &site, &bay);
+        const bool flagAck = row.size() > 11 && !row.at(11).isNull() && longOf(row.at(11)) != 0;
         AlarmEvent event =
             makeEvent(localId, kCosTag, time, site, bay, text,
                       categoryOfCos(hasType, hasType ? m_signalTypes.value(yxId) : 0));
         event.signalId = yxId;
-        out->append(event);
+        event.acked = flagAck;
         CosRef ref;
         ref.yxId = yxId;
         ref.timeTag = time.toMSecsSinceEpoch();
+        ref.acked = flagAck;
         if (!m_cos.contains(event.id)) {
             m_cosOrder.enqueue(event.id);
         } else {
-            ref.acked = m_cos.value(event.id).acked;
+            ref.acked = ref.acked || m_cos.value(event.id).acked;
+            event.acked = ref.acked;
         }
+        out->append(event);
         m_cos.insert(event.id, ref);
         while (m_cos.size() > kMaxCosRefs && !m_cosOrder.isEmpty()) {
             m_cos.remove(m_cosOrder.dequeue());

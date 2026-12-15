@@ -921,9 +921,15 @@ void Page::setManualPort(realtime::ManualPort *port)
 
 void Page::setDebugControlPort(realtime::DebugControlPort *port)
 {
+    if (debugControlPort_ != port) {
+        pendingControls_.clear();
+        if (pending_.isEmpty() && pollTimer_ != nullptr) {
+            pollTimer_->stop();
+        }
+    }
     debugControlPort_ = port;
     debugMarkInitialized_ = false;
-    if (debugControlPort_ != 0) {
+    if (debugControlPort_ != nullptr) {
         debugControlMark_ = debugControlPort_->mark();
         debugMarkInitialized_ = true;
     }
@@ -1720,12 +1726,25 @@ void Page::pollDebugControlResults()
         }
         return;
     }
-    bool lost = false;
+    QSet<qint64> lostIds;
+    bool lostZeroId = false;
     for (int pass = 0; pass < 2 && !pendingControls_.isEmpty(); ++pass) {
+        QSet<qint64> prePollIds;
+        bool hadPrePollZeroId = false;
+        for (int i = 0; i < pendingControls_.size(); ++i) {
+            if (pendingControls_.at(i).requestId > 0) {
+                prePollIds.insert(pendingControls_.at(i).requestId);
+            } else {
+                hadPrePollZeroId = true;
+            }
+        }
         bool passLost = false;
         const QList<realtime::DebugControlOutcome> outcomes =
             debugControlPort_->resultsSince(&debugControlMark_, &passLost);
-        lost = lost || passLost;
+        if (passLost) {
+            lostIds.unite(prePollIds);
+            lostZeroId = lostZeroId || hadPrePollZeroId;
+        }
         if (outcomes.isEmpty()) {
             break;
         }
@@ -1746,8 +1765,32 @@ void Page::pollDebugControlResults()
                 continue;
             }
             PendingDebugControl matched = pendingControls_.takeAt(matchedIdx);
+            lostIds.remove(matched.requestId);
             const QString statusText = formatDebugOutcomeText(matched.actionLabel, out);
             if (out.resultCode == 0 && out.controlStep == 1 && matched.autoExecute) {
+                const auto sendBestEffortCancel = [this, &matched]() {
+                    realtime::DebugControlRequest cancelReq;
+                    cancelReq.targetKind = matched.targetKind;
+                    cancelReq.signalId = matched.signalId;
+                    cancelReq.controlType = matched.controlType;
+                    cancelReq.operType = matched.operType;
+                    cancelReq.settingValue = matched.settingValue;
+                    cancelReq.controlStep = 3;
+                    qint64 cancelId = 0;
+                    QString cancelErr;
+                    debugControlPort_->send(cancelReq, &cancelId, &cancelErr);
+                };
+                if (!manualSetEnabled_) {
+                    sendBestEffortCancel();
+                    const QString disabledText =
+                        tr("%1选择通过，但调试人工操作已关闭，已撤销预置").arg(matched.actionLabel);
+                    if (check_ != nullptr) {
+                        check_->setControlFeedback(matched.targetKind, matched.signalId,
+                                                   disabledText);
+                    }
+                    emit operationFinished(tr("%1：%2").arg(matched.name, disabledText));
+                    continue;
+                }
                 // 预置选择通过后自动衔接发送执行阶段
                 realtime::DebugControlRequest execReq;
                 execReq.targetKind = matched.targetKind;
@@ -1765,23 +1808,24 @@ void Page::pollDebugControlResults()
                     matched.started = QDateTime::currentMSecsSinceEpoch();
                     pendingControls_.append(matched);
                     chainedExecute = true;
-                    if (check_ != 0) {
+                    if (check_ != nullptr) {
                         check_->setControlFeedback(
                             matched.targetKind, matched.signalId,
                             tr("%1选择通过，正在执行…").arg(matched.actionLabel));
                     }
                     continue;
                 }
+                sendBestEffortCancel();
                 const QString sendFail =
                     tr("%1执行下发失败：%2").arg(matched.actionLabel, execErr);
-                if (check_ != 0) {
+                if (check_ != nullptr) {
                     check_->setControlFeedback(matched.targetKind, matched.signalId, sendFail);
                 }
                 emit operationFinished(tr("%1：%2").arg(matched.name, sendFail));
                 continue;
             }
 
-            if (check_ != 0) {
+            if (check_ != nullptr) {
                 check_->setControlFeedback(matched.targetKind, matched.signalId, statusText);
             }
             emit operationFinished(tr("%1：%2").arg(matched.name, statusText));
@@ -1795,9 +1839,11 @@ void Page::pollDebugControlResults()
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     for (int i = pendingControls_.size() - 1; i >= 0; --i) {
         const PendingDebugControl &p = pendingControls_.at(i);
-        if (lost || (now - p.started > kResultWaitMs)) {
+        const bool itemLost =
+            (p.requestId > 0 ? lostIds.contains(p.requestId) : lostZeroId);
+        if (itemLost || (now - p.started > kResultWaitMs)) {
             const QString timeoutText = tr("%1等待返校结果超时").arg(p.actionLabel);
-            if (check_ != 0) {
+            if (check_ != nullptr) {
                 check_->setControlFeedback(p.targetKind, p.signalId, timeoutText);
             }
             emit operationFinished(tr("%1：%2").arg(p.name, timeoutText));
@@ -2226,8 +2272,15 @@ void Page::exportPointCheck()
     } else {
         scopeTitle = check_->deviceTitle(check_->device());
     }
+    QString safeScope = scopeTitle;
+    const QString forbidden = QStringLiteral("/\\:*?\"<>|");
+    for (int i = 0; i < safeScope.size(); ++i) {
+        if (forbidden.contains(safeScope.at(i)) || safeScope.at(i).unicode() < 32) {
+            safeScope[i] = QLatin1Char('_');
+        }
+    }
     const QString name = tr("%1-对点-%2.csv")
-                             .arg(scopeTitle,
+                             .arg(safeScope.trimmed().isEmpty() ? tr("对点表") : safeScope.trimmed(),
                                   QDate::currentDate().toString(QStringLiteral("yyyyMMdd")));
     const QString dir = settings_->value(key, QDir::homePath()).toString();
     const QString path = QFileDialog::getSaveFileName(

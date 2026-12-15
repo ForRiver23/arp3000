@@ -222,6 +222,7 @@ struct PictureNavigator {
     arp::db::Database *db = nullptr;
     QList<arp::canvas::PictureEntry> entries;
     qint64 current = 0;
+    quint64 switchSeq = 0;
     QList<qint64> back;
     arp::canvas::RuntimeCatalog catalog;
     arp::hisstore::RegistrationList historyRegistrations;
@@ -375,16 +376,22 @@ bool needsPictureReload(const QStringList &changed)
 class ConfigReloadThread : public QThread {
 public:
     ConfigReloadThread(const arp::db::DatabaseConfig &config, const QString &pictureName,
-                             bool pictures)
+                       bool pictures, quint64 stampGen, qint64 stampVersion, quint64 pictureSeq)
         : m_config(config)
         , m_pictureName(pictureName)
         , m_pictures(pictures)
+        , m_stampGen(stampGen)
+        , m_stampVersion(stampVersion)
+        , m_pictureSeq(pictureSeq)
         , m_ok(false)
     {
     }
 
     bool ok() const { return m_ok; }
     bool pictures() const { return m_pictures; }
+    quint64 stampGen() const { return m_stampGen; }
+    qint64 stampVersion() const { return m_stampVersion; }
+    quint64 pictureSeq() const { return m_pictureSeq; }
     const QString &error() const { return m_error; }
     const QList<arp::canvas::PictureEntry> &entries() const { return m_entries; }
     const arp::canvas::RuntimeCatalog &catalog() const { return m_catalog; }
@@ -397,6 +404,11 @@ protected:
             m_ok = false;
             return;
         }
+        qint64 dbVer = 0;
+        QString verErr;
+        if (arp::operate::readConfigVersion(&workerDb, &dbVer, &verErr)) {
+            m_stampVersion = dbVer;
+        }
         m_ok = arp::canvas::listPictures(workerDb, &m_entries, &m_error)
                && arp::canvas::loadRuntimeCatalog(workerDb, m_pictureName, &m_catalog, &m_error);
         workerDb.close();
@@ -406,6 +418,9 @@ private:
     arp::db::DatabaseConfig m_config;
     QString m_pictureName;
     bool m_pictures;
+    quint64 m_stampGen;
+    qint64 m_stampVersion;
+    quint64 m_pictureSeq;
     bool m_ok;
     QString m_error;
     QList<arp::canvas::PictureEntry> m_entries;
@@ -1412,7 +1427,14 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
     }
     (void)changedTables;
 
-    markConfigLoaded();
+    const arp::rtdb::ConfigStamp preStamp = arp::rtdb::RtdbMng::instance().configStamp();
+    qint64 preVersion = 0;
+    {
+        QString verErr;
+        if (nav.db == nullptr || !arp::operate::readConfigVersion(nav.db, &preVersion, &verErr)) {
+            preVersion = preStamp.generation != 0 ? preStamp.version : -1;
+        }
+    }
     QString currentName;
     for (int i = 0; i < nav.entries.size(); ++i) {
         if (nav.entries.at(i).picId == nav.current) {
@@ -1474,12 +1496,16 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
     if (usersChanged && m_login != nullptr && m_directory != nullptr) {
         m_login->setUsers(m_directory->users());
     }
+    bool wfOk = true;
     if (m_wf != nullptr) {
         if (wfTablesChanged) {
-            m_wf->reloadTables();
+            wfOk = m_wf->reloadTables();
         } else if (wfSignsChanged) {
-            m_wf->reloadSigns();
+            wfOk = m_wf->reloadSigns();
         }
+    }
+    if (wfOk) {
+        m_configWatch->markLoaded(preStamp.generation, preVersion);
     }
     m_configReloads += 1;
     m_messageLabel->setText(tr("配置已修改，画面和点表已按最新配置更新"));
@@ -1546,7 +1572,8 @@ bool TaskBar::pollConfigurationAsync()
         return true;
     }
     const bool pictures = needsPictureReload(changed);
-    markConfigLoaded();
+    const quint64 picSeq = nav.switchSeq;
+    const qint64 fallbackVer = stamp.generation != 0 ? stamp.version : -1;
     QString currentName;
     for (int i = 0; i < nav.entries.size(); ++i) {
         if (nav.entries.at(i).picId == nav.current) {
@@ -1556,8 +1583,8 @@ bool TaskBar::pollConfigurationAsync()
     }
     qInfo("arp_client: configuration changed (%s), loading in background",
           why.toUtf8().constData());
-    std::unique_ptr<ConfigReloadThread> worker(
-        new ConfigReloadThread(databaseConfigOf(*nav.db), currentName, pictures));
+    std::unique_ptr<ConfigReloadThread> worker(new ConfigReloadThread(
+        databaseConfigOf(*nav.db), currentName, pictures, stamp.generation, fallbackVer, picSeq));
     connect(worker.get(), &QThread::finished, this, &TaskBar::onAsyncConfigReloadFinished,
             Qt::QueuedConnection);
     m_asyncConfigReload->worker = std::move(worker);
@@ -1576,9 +1603,13 @@ void TaskBar::onAsyncConfigReloadFinished()
         qWarning("arp_client: background configuration reload failed: %s",
                  worker->error().toUtf8().constData());
         m_messageLabel->setText(tr("配置已修改，但重新读取没有成功，画面仍按修改前的显示"));
-    } else {
-        applyReloadedConfiguration(worker->entries(), worker->catalog(), worker->pictures());
+        return;
     }
+    if (m_configWatch) {
+        m_configWatch->markLoaded(worker->stampGen(), worker->stampVersion());
+    }
+    applyReloadedConfiguration(worker->entries(), worker->catalog(), worker->pictures(),
+                               worker->pictureSeq());
     // 后台装载期间若又发布了新版本，立即合并启动下一轮重装。
     const arp::rtdb::ConfigStamp latest = arp::rtdb::RtdbMng::instance().configStamp();
     if (m_configWatch && m_configWatch->changed(latest.generation)) {
@@ -1589,7 +1620,15 @@ void TaskBar::onAsyncConfigReloadFinished()
 void TaskBar::reloadConfiguration(bool pictures)
 {
     PictureNavigator &nav = *m_pictureNav;
-    markConfigLoaded();
+    const arp::rtdb::ConfigStamp preStamp = arp::rtdb::RtdbMng::instance().configStamp();
+    qint64 preVersion = 0;
+    {
+        QString verErr;
+        if (nav.db == nullptr || !arp::operate::readConfigVersion(nav.db, &preVersion, &verErr)) {
+            preVersion = preStamp.generation != 0 ? preStamp.version : -1;
+        }
+    }
+    const quint64 picSeq = nav.switchSeq;
     QString currentName;
     for (int i = 0; i < nav.entries.size(); ++i) {
         if (nav.entries.at(i).picId == nav.current) {
@@ -1606,16 +1645,40 @@ void TaskBar::reloadConfiguration(bool pictures)
         m_messageLabel->setText(tr("配置已修改，但重新读取没有成功，画面仍按修改前的显示"));
         return;
     }
-    applyReloadedConfiguration(entries, catalog, pictures);
+    if (m_configWatch) {
+        m_configWatch->markLoaded(preStamp.generation, preVersion);
+    }
+    applyReloadedConfiguration(entries, catalog, pictures, picSeq);
 }
 
 void TaskBar::applyReloadedConfiguration(const QList<arp::canvas::PictureEntry> &entries,
-                                         const arp::canvas::RuntimeCatalog &catalog, bool pictures)
+                                         const arp::canvas::RuntimeCatalog &catalog, bool pictures,
+                                         quint64 loadedPictureSeq)
 {
     PictureNavigator &nav = *m_pictureNav;
     QString error;
     nav.entries = entries;
-    nav.catalog = catalog;
+    arp::canvas::RuntimeCatalog mergedCatalog = catalog;
+    // 后台重装期间若用户切了画面，保留/重取新画面的挂牌坐标，不用旧画面的 tagMarks 覆盖。
+    if (loadedPictureSeq != 0 && loadedPictureSeq != nav.switchSeq && nav.db != nullptr &&
+        nav.db->isOpen()) {
+        QString activeName;
+        for (int i = 0; i < entries.size(); ++i) {
+            if (entries.at(i).picId == nav.current) {
+                activeName = entries.at(i).fileName;
+                break;
+            }
+        }
+        QList<arp::canvas::TagMark> freshMarks;
+        QString markErr;
+        if (!activeName.isEmpty() &&
+            arp::canvas::loadPictureTagMarks(*nav.db, activeName, &freshMarks, &markErr)) {
+            mergedCatalog.tagMarks = freshMarks;
+        } else {
+            mergedCatalog.tagMarks = nav.catalog.tagMarks;
+        }
+    }
+    nav.catalog = mergedCatalog;
     nav.historyRegistrationsLoaded = false;
     if (m_alarmFeed) {
         m_alarmFeed->setSignalTypes(catalog.alarmSignalTypeByYx);
@@ -1762,6 +1825,7 @@ bool TaskBar::switchPicture(qint64 picId, bool pushBack, QString *error)
         }
     }
     nav.current = picId;
+    ++nav.switchSeq;
     nav.catalog.tagMarks = marks;
     // 离开画面停止刷新，进入画面立即刷新一次再按周期（sld-runtime 第 2 节「画面切换」）。
     if (m_refresher != nullptr) {

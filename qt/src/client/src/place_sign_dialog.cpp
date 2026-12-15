@@ -223,18 +223,44 @@ void PlaceSignDialog::refreshActions() {
 }
 
 QString PlaceSignDialog::scopeConfirmText() const {
-    const arp::CFGSIGNMODEL *model = m_service->config().findSignModel(selectedModel());
-    if (model == nullptr ||
-        (model->BANOBJECT != wf::kSignBanObjectBay && model->BANOBJECT != wf::kSignBanObjectSite)) {
+    const qint64 modelId = selectedModel();
+    arp::CFGSIGNMODEL resolved;
+    bool haveModel = false;
+    QString listErr;
+    QList<arp::CFGSIGNMODEL> fresh;
+    if (m_service->signStore() != nullptr && m_service->signStore()->listModels(&fresh, &listErr)) {
+        for (int i = 0; i < fresh.size(); ++i) {
+            if (fresh.at(i).SIGNID == modelId) {
+                resolved = fresh.at(i);
+                haveModel = true;
+                break;
+            }
+        }
+    }
+    for (int i = 0; !haveModel && i < m_models.size(); ++i) {
+        if (m_models.at(i).SIGNID == modelId) {
+            resolved = m_models.at(i);
+            haveModel = true;
+        }
+    }
+    if (!haveModel) {
+        const arp::CFGSIGNMODEL *cached = m_service->config().findSignModel(modelId);
+        if (cached != nullptr) {
+            resolved = *cached;
+            haveModel = true;
+        }
+    }
+    if (!haveModel || (resolved.BANOBJECT != wf::kSignBanObjectBay &&
+                       resolved.BANOBJECT != wf::kSignBanObjectSite)) {
         return QString();
     }
-    const QString what = signBlocking(model->BANTYPE) ? tr("闭锁") : tr("提示");
-    return model->BANOBJECT == wf::kSignBanObjectSite
+    const QString what = signBlocking(resolved.BANTYPE) ? tr("闭锁") : tr("提示");
+    return resolved.BANOBJECT == wf::kSignBanObjectSite
                ? tr("「%1」作用于全站：挂上后对全站所有设备%2（%3）。确定在「%4」上挂这块牌？")
-                     .arg(model->SIGNNAME.trimmed(), what, signBanDetail(model->BANTYPE),
+                     .arg(resolved.SIGNNAME.trimmed(), what, signBanDetail(resolved.BANTYPE),
                           m_service->equipName(m_equip))
                : tr("「%1」作用于所属间隔：挂上后对「%4」所在间隔的全部设备%2（%3）。确定挂牌？")
-                     .arg(model->SIGNNAME.trimmed(), what, signBanDetail(model->BANTYPE),
+                     .arg(resolved.SIGNNAME.trimmed(), what, signBanDetail(resolved.BANTYPE),
                           m_service->equipName(m_equip));
 }
 

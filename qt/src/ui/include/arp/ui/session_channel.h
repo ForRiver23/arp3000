@@ -17,6 +17,9 @@ namespace ui {
  * 不传口令。通道名缺省为 arp_session_<操作系统用户名>。 */
 const char kSessionHeader[] = "arp_session 1";
 
+/* 当前操作系统用户名（UTF-8 还原后的原文，不做规整）。Windows 上经 _wgetenv(L"USERNAME") 取宽字符串
+ * 再由 arp::core::wideToUtf8 转换，中文用户名不乱码；其它平台读 USER（本身是 UTF-8）。取不到时为空。 */
+ARP_UI_EXPORT QString currentSystemUserName();
 ARP_UI_EXPORT QString defaultSessionChannelName();
 ARP_UI_EXPORT QString encodeSessionState(const Session &session);
 ARP_UI_EXPORT bool decodeSessionState(const QString &line, Session *session);

@@ -926,6 +926,37 @@ bool TicketStore::allocateAndBeginExecution(arp::WFEXECUTETICKET *row, QString *
     return batch.commit(error);
 }
 
+bool TicketStore::cancelUnstartedExecution(qint64 ticketId, TicketState restoreState,
+                                           QString *error) {
+    sql::Batch batch(m_db);
+    if (!batch.begin(error)) {
+        return false;
+    }
+    QList<DbParam> delParams;
+    delParams << sql::integerParam(ticketId);
+    qint64 deleted = -1;
+    if (!m_db->execParams(QStringLiteral("DELETE FROM WFEXECUTETICKET WHERE ID = ? "
+                                         "AND (CURRENTEXEITEMNO IS NULL OR CURRENTEXEITEMNO <= 0)"),
+                          delParams, &deleted, error)) {
+        return false;
+    }
+    if (deleted == 0) {
+        if (error != nullptr) {
+            *error = tr("该执行票已推进步骤，不能自动回滚");
+        }
+        return false;
+    }
+    QList<DbParam> updParams;
+    updParams << sql::integerParam(operResultOf(restoreState)) << sql::integerParam(ticketId)
+              << sql::integerParam(kTicketResultExecuting);
+    if (!m_db->execParams(
+            QStringLiteral("UPDATE WFTICKET SET OPERRESULT = ? WHERE ID = ? AND OPERRESULT = ?"),
+            updParams, error)) {
+        return false;
+    }
+    return batch.commit(error);
+}
+
 bool TicketStore::updateExecutionContext(const arp::WFEXECUTETICKET &row, QString *error) {
     QList<DbParam> params;
     params << sql::textParam(row.OPERATOR) << sql::textParam(row.SUPERVISOR)

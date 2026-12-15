@@ -83,6 +83,8 @@ public:
     bool beginExecution(const arp::WFEXECUTETICKET &row, QString *error);
     // 在同一事务内分配下一个票号并写入执行票，防止启动执行失败时产生空跳票号。
     bool allocateAndBeginExecution(arp::WFEXECUTETICKET *row, QString *display, QString *error);
+    // 电脑钥匙传票失败且尚未执行任何步骤时，回滚新建的执行票并恢复票头原状态。
+    bool cancelUnstartedExecution(qint64 ticketId, TicketState restoreState, QString *error);
     // 交接班续执行中断票时同步更新当班操作人、监护人、值班负责人与执行方式。
     bool updateExecutionContext(const arp::WFEXECUTETICKET &row, QString *error);
     // 执行票；没有时 found 为假。

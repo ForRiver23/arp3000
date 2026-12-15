@@ -1,5 +1,7 @@
 #include "arp/ui/single_instance_guard.h"
 
+#include "arp/ui/session_channel.h"
+
 #include <QApplication>
 #include <QByteArray>
 #include <QCoreApplication>
@@ -47,11 +49,7 @@ QString sanitizePart(const QString &raw, const QString &fallback)
 
 QString currentUserName()
 {
-    QString user = QString::fromUtf8(qgetenv("USERNAME"));
-    if (user.isEmpty()) {
-        user = QString::fromUtf8(qgetenv("USER"));
-    }
-    return sanitizePart(user, QStringLiteral("user"));
+    return sanitizePart(currentSystemUserName(), QStringLiteral("user"));
 }
 
 bool isTopLevelTarget(const QWidget *widget)

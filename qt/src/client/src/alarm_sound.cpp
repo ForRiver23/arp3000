@@ -184,6 +184,8 @@ AlarmSoundController::AlarmSoundController(AlarmModel *model, AlarmSoundSettings
       m_settings(settings),
       m_sink(sink),
       m_playing(SoundLevel::None) {
+    m_finiteTimer.setSingleShot(true);
+    connect(&m_finiteTimer, &QTimer::timeout, this, [this]() { m_playing = SoundLevel::None; });
     connect(m_model, &AlarmModel::countsChanged, this, [this]() { onCountsChanged(); });
     m_sink->send(arp::soundplay::SoundCommand::mute(m_settings->muted()));
     m_sink->send(arp::soundplay::SoundCommand::volume(m_settings->volume()));
@@ -227,6 +229,11 @@ void AlarmSoundController::eventsArrived(const QList<AlarmEvent> &events) {
         const LevelSetting setting = m_settings->level(highest);
         m_sink->send(arp::soundplay::SoundCommand::play(highest, setting.repeat, setting.file));
         m_playing = highest;
+        if (setting.repeat > 0) {
+            m_finiteTimer.start(qBound(1000, setting.repeat * 1000, 60000));
+        } else {
+            m_finiteTimer.stop();
+        }
     }
     if (popup) {
         emit popupRequested();
@@ -236,6 +243,7 @@ void AlarmSoundController::eventsArrived(const QList<AlarmEvent> &events) {
 /* 正在响的那一级全部确认（在告警窗确认，或点画面上的图元确认）后停下。 */
 void AlarmSoundController::onCountsChanged() {
     if (m_playing != SoundLevel::None && unacked(m_playing) == 0) {
+        m_finiteTimer.stop();
         m_sink->send(arp::soundplay::SoundCommand::stop());
         m_playing = SoundLevel::None;
     }
@@ -245,6 +253,7 @@ void AlarmSoundController::setMuted(bool muted) {
     m_settings->setMuted(muted);
     m_sink->send(arp::soundplay::SoundCommand::mute(muted));
     if (muted) {
+        m_finiteTimer.stop();
         m_playing = SoundLevel::None;
     }
 }
@@ -259,6 +268,7 @@ void AlarmSoundController::setVolume(int percent) {
 int AlarmSoundController::volume() const { return m_settings->volume(); }
 
 void AlarmSoundController::silence() {
+    m_finiteTimer.stop();
     m_sink->send(arp::soundplay::SoundCommand::stop());
     m_playing = SoundLevel::None;
 }

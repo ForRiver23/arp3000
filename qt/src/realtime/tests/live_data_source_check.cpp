@@ -137,6 +137,17 @@ int main(int argc, char **argv)
     const QStringList args = app.arguments();
     checkMemory();
     checkDetachedRtdb();
+    {
+        arp::realtime::ManualRequest badReq;
+        badReq.pointType = 99;
+        badReq.pointId = 1;
+        badReq.action = 1;
+        arp::realtime::MemoryLiveDataSource memSrc;
+        arp::realtime::RtdbLiveDataSource detachedSrc;
+        expect(!memSrc.requestManual(badReq, nullptr) &&
+                   !detachedSrc.requestManual(badReq, nullptr),
+               QStringLiteral("UI-26 requestManual 支持 error 为空指针不崩溃"));
+    }
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));
     } else {

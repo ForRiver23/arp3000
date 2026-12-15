@@ -290,7 +290,8 @@ private:
     /* 重读运行目录、画面清单；pictures 为真时连当前画面一起重载。 */
     void reloadConfiguration(bool pictures);
     void applyReloadedConfiguration(const QList<arp::canvas::PictureEntry> &entries,
-                                    const arp::canvas::RuntimeCatalog &catalog, bool pictures);
+                                    const arp::canvas::RuntimeCatalog &catalog, bool pictures,
+                                    quint64 loadedPictureSeq = 0);
     bool tryIncrementalReload(const QStringList &changedTables);
     void stopAsyncConfigReload();
     /* 图元关联的遥控、设备（主接线图右键的遥控、开票用）。 */

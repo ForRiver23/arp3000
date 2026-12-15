@@ -1473,7 +1473,6 @@ bool TicketWindow::executing() const {
 void TicketWindow::proceed() {
     QString why;
     if (!operatorAllowed(&why)) {
-        m_waitProceed = false;
         setSummary(why);
         refreshActions();
         return;
@@ -1488,7 +1487,6 @@ void TicketWindow::proceed() {
 void TicketWindow::confirmItem() {
     QString why;
     if (!operatorAllowed(&why)) {
-        m_waitConfirm = false;
         setSummary(why);
         refreshActions();
         return;
@@ -1612,22 +1610,47 @@ bool TicketWindow::sendTicketToKey(QString *error) {
     wf::TicketStore *store = m_service->store();
     arp::WFEXECUTETICKET exec;
     const qint64 id = m_ticket.head.ID;
-    if (m_ticket.state() == wf::TicketState::Executing) {
+    const wf::TicketState previousState = m_ticket.state();
+    const bool alreadyExecuting = (previousState == wf::TicketState::Executing);
+    if (alreadyExecuting) {
         bool found = false;
         if (!store->loadExecution(id, &exec, &found, error) || !found) {
-            if (error->isEmpty()) {
+            if (error != nullptr && error->isEmpty()) {
                 *error = tr("找不到执行票记录");
             }
             return false;
         }
     } else {
         if (!canExecute()) {
-            *error = tr("这张票尚未满足执行条件（请先预演或审核批准）");
+            if (error != nullptr) {
+                *error = tr("这张票尚未满足执行条件（请先预演或审核批准）");
+            }
             return false;
         }
         if (!m_people->verify(error)) {
             return false;
         }
+    }
+
+    std::unique_ptr<front::ByteTransport> transport(
+        m_keyTransportFactory ? m_keyTransportFactory(link, nullptr)
+                              : wf::createKeyTransport(link, nullptr));
+    if (!transport) {
+        if (error != nullptr) {
+            *error = tr("创建电脑钥匙通讯通道失败");
+        }
+        return false;
+    }
+    transport->open();
+    if (!transport->isOpen()) {
+        if (error != nullptr) {
+            *error = transport->errorText().isEmpty() ? tr("打开电脑钥匙串口失败")
+                                                      : transport->errorText();
+        }
+        return false;
+    }
+
+    if (!alreadyExecuting) {
         m_simHold->stop();
         finishSimulation();
         exec.ID = id;
@@ -1642,25 +1665,23 @@ bool TicketWindow::sendTicketToKey(QString *error) {
                          &exec.BAYID);
         QString displayNo;
         if (!store->allocateAndBeginExecution(&exec, &displayNo, error)) {
+            transport->close();
             return false;
         }
         refreshLists();
         openTicket(id);
     }
 
-    std::unique_ptr<front::ByteTransport> transport(
-        m_keyTransportFactory ? m_keyTransportFactory(link, nullptr)
-                              : wf::createKeyTransport(link, nullptr));
-    if (!transport) {
-        *error = tr("创建电脑钥匙通讯通道失败");
-        return false;
-    }
-    transport->open();
-    if (!transport->isOpen()) {
-        *error = transport->errorText().isEmpty() ? tr("打开电脑钥匙串口失败")
-                                                  : transport->errorText();
-        return false;
-    }
+    const auto rollbackAllocatedExecution = [this, store, id, previousState, alreadyExecuting]() {
+        if (!alreadyExecuting) {
+            QString rollbackErr;
+            store->cancelUnstartedExecution(id, previousState, &rollbackErr);
+            refreshLists();
+            openTicket(id);
+            refreshActions();
+        }
+    };
+
     wf::KeyTransferClient client(transport.get());
     client.setTimeoutMs(kKeyTransferTimeoutMs);
     const wf::KeyTicketPayload payload =
@@ -1676,12 +1697,16 @@ bool TicketWindow::sendTicketToKey(QString *error) {
             });
     if (!client.sendTicket(payload, error)) {
         transport->close();
+        rollbackAllocatedExecution();
         return false;
     }
     loop.exec();
     transport->close();
     if (!ok) {
-        *error = replyMsg.isEmpty() ? tr("传票至电脑钥匙失败") : replyMsg;
+        if (error != nullptr) {
+            *error = replyMsg.isEmpty() ? tr("传票至电脑钥匙失败") : replyMsg;
+        }
+        rollbackAllocatedExecution();
         return false;
     }
     setSummary(tr("已传票至电脑钥匙（共 %1 步），现场操作完成后请执行「钥匙回传」")
@@ -1910,6 +1935,10 @@ void TicketWindow::pickOperation(qint64 EXECUTETYPE) {
     bool ok = false;
     if (check) {
         const arp::CFGEQUIP *row = m_service->config().findEquip(equip);
+        if (row == nullptr) {
+            setSummary(tr("所选设备不存在或配置已更新"));
+            return;
+        }
         const QString text = opertype == wf::kOperTypeClose
                                  ? tr("检查%1确在合位").arg(row->EQUIPNAME)
                                  : tr("检查%1确在分位").arg(row->EQUIPNAME);
@@ -1936,12 +1965,13 @@ void TicketWindow::pickSign(qint64 EXECUTETYPE) {
     QComboBox *equips = equipPicker(&dialog, false, defaultEquip());
     QComboBox *models = new QComboBox(&dialog);
     models->setObjectName(QStringLiteral("ticket.pickSign.models"));
-    const QList<arp::CFGSIGNMODEL> &signModels = config.tables().signModels;
+    const QList<arp::CFGSIGNMODEL> signModels = config.tables().signModels;
     ui::WrapLabel *hint = new ui::WrapLabel(QString(), &dialog);
     hint->setObjectName(QStringLiteral("ticket.pickSign.hint"));
     ui::TextRoles::apply(hint, ui::TextRole::Hint);
     QPushButton *ok = nullptr;
-    const auto refresh = [this, place, equips, models, hint, &signModels, &ok]() {
+    const int signModelCount = signModels.size();
+    const auto refresh = [this, place, equips, models, hint, signModelCount, &ok]() {
         const qint64 equip = equips->currentIndex() >= 0 ? equips->currentData().toLongLong() : 0;
         const int count = equip > 0 ? equipSigns(m_service->config(), equip).size() : 0;
         hint->setText(equip <= 0  ? tr("输入设备名检索，从列表里选一台设备")
@@ -1949,7 +1979,7 @@ void TicketWindow::pickSign(qint64 EXECUTETYPE) {
                                   : tr("该设备现在没有在挂牌"));
         if (ok != nullptr) {
             ok->setEnabled(equip > 0 && models->currentIndex() >= 0 &&
-                           models->currentData().isValid() && (!place || !signModels.isEmpty()));
+                           models->currentData().isValid() && (!place || signModelCount > 0));
         }
     };
     if (place) {

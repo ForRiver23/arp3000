@@ -224,6 +224,11 @@ QColor Palette::iconInk()
     return QColor(0x30, 0x30, 0x30);
 }
 
+QColor Palette::iconInkFor(const QPalette &palette)
+{
+    return isPaper(palette) ? iconInk() : text();
+}
+
 QColor Palette::clockInk()
 {
     return QColor(52, 211, 153);

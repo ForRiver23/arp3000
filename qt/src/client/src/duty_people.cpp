@@ -112,13 +112,15 @@ bool DutyPeopleBox::verifyOperator(QString *error) {
     const QString operatorName = this->operatorName();
     if (operatorName.isEmpty() || m_directory == nullptr) {
         reason = tr("请先登录");
-    } else if (!m_session->allows(ui::Role::Operator)) {
+    } else if (m_session == nullptr || !m_session->allows(ui::Role::Operator)) {
         reason = tr("%1 没有操作权限").arg(operatorName);
     } else if (!m_directory->authenticate(operatorName, m_operatorPassword->text(), &role,
                                           &reason)) {
         reason = tr("%1口令不对：%2")
                      .arg(m_operatorLabel->text().remove(QStringLiteral("：")))
                      .arg(reason);
+    } else if (ui::roleRank(role) < ui::roleRank(ui::Role::Operator)) {
+        reason = tr("%1 没有操作权限").arg(operatorName);
     }
     m_operatorPassword->clear();
     if (!reason.isEmpty() && error != nullptr) {
@@ -134,11 +136,13 @@ bool DutyPeopleBox::verify(QString *error) {
     const QString supervisor = supervisorName();
     if (operatorName.isEmpty() || m_directory == nullptr) {
         reason = tr("请先登录");
-    } else if (!m_session->allows(ui::Role::Operator)) {
+    } else if (m_session == nullptr || !m_session->allows(ui::Role::Operator)) {
         reason = tr("%1 没有操作权限").arg(operatorName);
     } else if (!m_directory->authenticate(operatorName, m_operatorPassword->text(), &role,
                                           &reason)) {
         reason = tr("操作人口令不对：%1").arg(reason);
+    } else if (ui::roleRank(role) < ui::roleRank(ui::Role::Operator)) {
+        reason = tr("%1 没有操作权限").arg(operatorName);
     } else if (supervisor.isEmpty()) {
         reason = tr("请选择监护人");
     } else if (supervisor == operatorName) {

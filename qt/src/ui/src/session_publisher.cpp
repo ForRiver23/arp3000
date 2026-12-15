@@ -3,11 +3,32 @@
 #include "arp/ui/session_channel.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QLocalServer>
 #include <QLocalSocket>
 
 namespace arp {
 namespace ui {
+
+namespace {
+
+/* 探活的等待时长：本机套接字，活着的发布方几毫秒就能连上。 */
+const int kProbeTimeoutMs = 150;
+
+/* 同名通道上已有活着的发布方（另一个任务栏实例）。 */
+bool liveServerOn(const QString &name)
+{
+    QLocalSocket probe;
+    probe.connectToServer(name);
+    const bool alive =
+        probe.state() == QLocalSocket::ConnectedState || probe.waitForConnected(kProbeTimeoutMs);
+    if (alive) {
+        probe.disconnectFromServer();
+    }
+    return alive;
+}
+
+} // namespace
 
 SessionPublisher::SessionPublisher(QObject *parent)
     : QObject(parent),
@@ -25,10 +46,23 @@ SessionPublisher::~SessionPublisher()
 bool SessionPublisher::listen(const QString &channelName, QString *error)
 {
     m_channel = channelName.isEmpty() ? defaultSessionChannelName() : channelName;
+    if (m_server->isListening() && m_server->serverName() == m_channel) {
+        return true;
+    }
+    // 先探活：已有存活的发布方时不能删它的通道文件（Linux），也不能在同名管道上双监听（Windows），
+    // 否则订阅方会被劫到新实例上。
+    if (liveServerOn(m_channel)) {
+        if (error != nullptr) {
+            *error = QCoreApplication::translate("arp::ui::SessionPublisher",
+                                                 "登录共享通道 %1 已被运行中的实例占用")
+                         .arg(m_channel);
+        }
+        return false;
+    }
     if (m_server->listen(m_channel)) {
         return true;
     }
-    /* 上次异常退出可能留下了通道文件，删掉再试一次。 */
+    /* 没有活着的发布方：上次异常退出可能留下了通道文件，删掉再试一次。 */
     QLocalServer::removeServer(m_channel);
     if (m_server->listen(m_channel)) {
         return true;

@@ -47,6 +47,9 @@ public:
     /* 界面图标、线条记号的墨色 #303030（单色细线图标，README「图标」）。组态工具里自己画的小图标
      * （格式工具栏的颜色、线型样例）也用它。 */
     static QColor iconInk();
+    /* 按调色板明暗取图标墨色：纸面（浅底）是 iconInk()；深色底上改用亮色（同深色一组的字色），
+     * 免得黑底上画黑标看不见。 */
+    static QColor iconInkFor(const QPalette &palette);
 
     /* 运行任务栏的时钟：NS3000 任务栏的黑底亮绿字。 */
     static QColor clockFace();

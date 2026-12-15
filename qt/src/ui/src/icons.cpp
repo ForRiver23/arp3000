@@ -1,7 +1,12 @@
 #include "arp/ui/icons.h"
 
+#include "arp/ui/palette.h"
+
 #include <QAction>
+#include <QGuiApplication>
+#include <QImage>
 #include <QKeySequence>
+#include <QPixmap>
 #include <QSize>
 
 // arp_ui 是静态库，库里的资源要显式登记；Q_INIT_RESOURCE 只能在全局命名空间里用。
@@ -151,12 +156,35 @@ QString qtDefaultToolTip(const QString &text) {
     return s.trimmed();
 }
 
+/* 单色墨线图标重新上色：每个像素只换颜色、保留透明度（抗锯齿边缘照旧）。 */
+QPixmap tinted(const QString &resource, const QColor &ink) {
+    QImage image = QImage(resource).convertToFormat(QImage::Format_ARGB32);
+    for (int y = 0; y < image.height(); ++y) {
+        QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            line[x] = qRgba(ink.red(), ink.green(), ink.blue(), qAlpha(line[x]));
+        }
+    }
+    return QPixmap::fromImage(image);
+}
+
 }  // namespace
 
-QIcon Icons::icon(IconKind kind) {
+QIcon Icons::icon(IconKind kind) { return icon(kind, QGuiApplication::palette()); }
+
+QIcon Icons::icon(IconKind kind, const QPalette &palette) {
     QIcon result;
+    // 纸面上用提交的 PNG 原图（与 arp_ui_icon_check 逐像素核对的一致）；深色底上墨色 #303030
+    // 几乎看不见，染成亮色。
+    const bool paper = Palette::isPaper(palette);
+    const QColor ink = Palette::iconInkFor(palette);
     for (int i = 0; i < kSideCount; ++i) {
-        result.addFile(resource(kind, kSides[i]), QSize(kSides[i], kSides[i]));
+        const QString file = resource(kind, kSides[i]);
+        if (paper) {
+            result.addFile(file, QSize(kSides[i], kSides[i]));
+        } else {
+            result.addPixmap(tinted(file, ink));
+        }
     }
     return result;
 }

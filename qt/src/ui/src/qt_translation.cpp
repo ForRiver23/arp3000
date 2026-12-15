@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLibraryInfo>
+#include <QPointer>
 #include <QTranslator>
 
 #include <cstring>
@@ -146,9 +147,10 @@ public:
     bool isEmpty() const override { return false; }
 };
 
-// 一个进程一份，挂在 QCoreApplication 下，随程序释放。
-QTranslator *g_fallback = nullptr;
-QTranslator *g_official = nullptr;
+// 一个进程一份，挂在 QCoreApplication 下，随程序释放；用 QPointer 防程序对象销毁后悬空。
+QPointer<QTranslator> g_fallback;
+QPointer<QTranslator> g_official;
+QPointer<QCoreApplication> g_ownerApp;
 QString g_loadedFile;
 bool g_installed = false;
 
@@ -190,12 +192,14 @@ bool QtTranslation::install(QCoreApplication *app)
     if (app == nullptr) {
         return false;
     }
-    if (g_installed) {
+    if (g_installed && g_ownerApp == app && g_fallback != nullptr) {
         return true;
     }
-    if (g_fallback == nullptr) {
+    if (g_fallback == nullptr || g_ownerApp != app) {
+        g_loadedFile.clear();
         g_fallback = new FallbackTranslator(app);
         g_official = loadOfficial(app, &g_loadedFile);
+        g_ownerApp = app;
     }
     // 后装的先查：官方译文装在兜底译文上面。
     app->installTranslator(g_fallback);

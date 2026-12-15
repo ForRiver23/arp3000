@@ -835,6 +835,10 @@ bool SldView::eventFilter(QObject *watched, QEvent *event) {
                 m_hoverId.clear();
                 hideCard();
                 const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->button() == Qt::RightButton) {
+                    // 运行态右键只走 ContextMenu，不落入 WiringScene 触发端子连线编辑或单击动作。
+                    return true;
+                }
                 const bool blank = elementAtViewPos(mouse->pos()).isEmpty();
                 if (mouse->button() == Qt::MiddleButton ||
                     (mouse->button() == Qt::LeftButton && blank)) {

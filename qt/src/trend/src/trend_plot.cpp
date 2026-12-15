@@ -297,9 +297,13 @@ void TrendPlot::renderLayer() {
 }
 
 void TrendPlot::resizeEvent(QResizeEvent *event) {
+    const int beforeWidth = m_area.width();
     QWidget::resizeEvent(event);
     relayout();
     invalidate();
+    if (m_area.width() != beforeWidth && m_area.width() > 0) {
+        emit plotWidthChanged(m_area.width());
+    }
 }
 
 void TrendPlot::changeEvent(QEvent *event) {
@@ -507,10 +511,48 @@ int TrendPlot::drawCurve(QPainter *painter, int index) const {
     }
     if (m_mode == DrawMode::Envelope) {
         const int width = qMax(1, m_area.width());
-        const QList<EnvelopeColumn> columns =
-            precomputed(curve) && curve.envelope.size() == width
-                ? curve.envelope
-                : envelope(m_shifted.at(index), m_from, m_to, width);
+        QList<EnvelopeColumn> columns;
+        if (precomputed(curve) && curve.envelope.size() == width) {
+            columns = curve.envelope;
+        } else if (precomputed(curve) && !curve.envelope.isEmpty()) {
+            // 窗口缩放期间先按已有预计算包络 O(width) 重采样绘制，避免在 GUI 线程同步遍历百万原始点；
+            // 精确像素列包络由 TrendWindow 防抖后在后台线程异步补算。
+            columns.reserve(width);
+            const int srcCount = curve.envelope.size();
+            for (int c = 0; c < width; ++c) {
+                const int lo = (c * srcCount) / width;
+                int hi = ((c + 1) * srcCount) / width;
+                if (hi <= lo) {
+                    hi = qMin(srcCount, lo + 1);
+                }
+                EnvelopeColumn merged;
+                double sum = 0.0;
+                int validCount = 0;
+                for (int s = lo; s < hi; ++s) {
+                    const EnvelopeColumn &src = curve.envelope.at(s);
+                    if (!src.valid || !std::isfinite(src.minimum) || !std::isfinite(src.maximum) ||
+                        !std::isfinite(src.average)) {
+                        continue;
+                    }
+                    if (validCount == 0) {
+                        merged.minimum = src.minimum;
+                        merged.maximum = src.maximum;
+                    } else {
+                        merged.minimum = qMin(merged.minimum, src.minimum);
+                        merged.maximum = qMax(merged.maximum, src.maximum);
+                    }
+                    sum += src.average;
+                    ++validCount;
+                }
+                if (validCount > 0) {
+                    merged.valid = true;
+                    merged.average = sum / validCount;
+                }
+                columns.append(merged);
+            }
+        } else {
+            columns = envelope(m_shifted.at(index), m_from, m_to, width);
+        }
         QPainterPath average;
         bool open = false;
         painter->setPen(QPen(faded(curve.color, 90), 1));

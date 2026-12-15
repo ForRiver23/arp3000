@@ -134,6 +134,7 @@ private:
     };
 
     void rebuildRunner();
+    void drainPendingReload();
 
     db::Database *m_db;
     wf::WfConfig m_config;
@@ -155,6 +156,7 @@ private:
     const ui::UserDirectory *m_directory;
     std::function<bool(qint64, QString *, qint64 *, qint64 *)> m_pictureSignResolver;
     QHash<qint64, QString> m_reviewSubmitters;
+    bool m_pendingReload;
 };
 
 }  // namespace client

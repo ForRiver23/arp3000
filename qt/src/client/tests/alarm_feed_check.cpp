@@ -207,6 +207,22 @@ int main(int argc, char **argv)
                && model.rowOfId(104) >= 0,
            "超出上限时优先淘汰最旧的已确认事件，保留未确认事件");
 
+    /* UI-15：首次轮询遇到库中已确认（FLAGACK=1）的历史 COS 记录，必须映射 acked=true，不复活告警。 */
+    {
+        expect(db.exec(QStringLiteral("INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", "
+                                      "\"YXID\", \"YXNAME\", \"OLDVALUE\", \"NEWVALUE\", "
+                                      "\"STARTTIME\", \"MSEC\", \"FLAGACK\", \"SITEID\") "
+                                      "VALUES (9901, 0, 4, '844 位置', 0, 1, "
+                                      "'2026-11-10 18:00:00', 0, 1, 1)"),
+                       &error),
+               QStringLiteral("插入已确认 COS：") + error);
+        arp::client::DbAlarmFeed restartedFeed(&db, signalTypes, &ackSource);
+        const QList<arp::client::AlarmEvent> initEvents = restartedFeed.poll();
+        const arp::client::AlarmEvent *ackedCos = findEvent(initEvents, 99011);
+        expect(ackedCos != nullptr && ackedCos->acked,
+               "UI-15 重启首次轮询保留 HTCOSLOG.FLAGACK=1 已确认状态");
+    }
+
     db.close();
     if (failures != 0) {
         return 1;
