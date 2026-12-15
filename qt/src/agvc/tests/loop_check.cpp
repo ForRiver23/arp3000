@@ -600,7 +600,19 @@ void runInProcLoopSuite(arp::db::Database* db)
                   scalar(db, QStringLiteral("SELECT COUNT(*) FROM \"HTVQCLOG\"")) > logsBeforePromo,
               "promotion with mismatched peer CRC32 locks open-loop with 0 setpoints and logs HTVQCLOG");
 
-        // 6b. [AGVC-05] 升主闭锁后主机在线热重载策略包应清除过期 m_lastPeerCrc 并解除闭锁恢复调节。
+        // 6b. [AGVC-05] 无关表改库（configStamp 递增但 AGVC 策略 CRC32 未变）严禁自动解锁陈旧策略；
+        // 仅当主机实际修改并发布新的 AGVC 策略包（crc32 变化）时，才清除过期 m_lastPeerCrc 并解锁。
+        rtdb.publishConfigVersion(99);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        eng = runtime.findEngine(301);
+        check(eng != nullptr && eng->crcLocked() &&
+                  (eng->lastLockMask() & LockCrcMismatch) != 0u &&
+                  runtime.stats().setpointsWritten == sentBeforePromo,
+              "[AGVC-05] unrelated config version bump does NOT clear LockCrcMismatch on unchanged strategy");
+
         qint64 verUnlock = 0;
         check(Store::updateParamField(db, 301, QStringLiteral("agc.rampMwPerMin"),
                                       QStringLiteral("150"), QStringLiteral("升主解锁员"),

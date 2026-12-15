@@ -14,6 +14,7 @@
 #include <QVBoxLayout>
 
 #include <memory>
+#include <vector>
 
 namespace arp {
 namespace dbmaint {
@@ -50,6 +51,10 @@ public:
         if (context != nullptr) {
             connect(context, &arp::studio::StudioContext::sessionChanged, this, followUser);
             if (context->store() != nullptr) {
+                connect(context->store(), &arp::studio::StudioStore::databaseAboutToChange, this,
+                        [this]() { bindDatabase(nullptr, false); });
+                connect(context->store(), &arp::studio::StudioStore::databaseChanged, this,
+                        [this](arp::db::Database *db) { bindDatabase(db, false); });
                 connect(context->store(), &arp::studio::StudioStore::changed, this, [this]() {
                     if (m_context != nullptr && m_context->database() != m_boundDatabase) {
                         bindDatabase(m_context->database(), false);
@@ -57,6 +62,11 @@ public:
                 });
             }
         }
+        connect(m_window, &MaintWindow::busyChanged, this, [this](bool busy) {
+            if (!busy) {
+                m_retiredSessions.clear();
+            }
+        });
         connect(m_window, &MaintWindow::archiveBusyChanged, this,
                 [this](bool busy) { emit modifiedChanged(busy); });
         QVBoxLayout *root = new QVBoxLayout(this);
@@ -65,10 +75,12 @@ public:
         m_window->start();
     }
 
-    /* 窗口里的后台线程还在用会话，先删窗口再让成员析构。 */
+    /* 窗口里的后台线程还在用会话，先删窗口停完工作线程，再释放当前与退役会话。 */
     ~MaintPage() override {
         delete m_window;
         m_window = nullptr;
+        m_session.reset();
+        m_retiredSessions.clear();
     }
 
     QString pageKey() const override { return QStringLiteral("maint.dbmaint"); }
@@ -117,20 +129,33 @@ protected:
     }
 
 private:
+    void retireCurrentSession() {
+        if (!m_session) {
+            return;
+        }
+        if (m_window != nullptr && m_window->isBusy()) {
+            m_retiredSessions.push_back(std::move(m_session));
+        } else {
+            m_session.reset();
+        }
+    }
+
     void bindDatabase(arp::db::Database *database, bool initial) {
+        if (!initial && database == m_boundDatabase) {
+            return;
+        }
         m_boundDatabase = database;
         if (database != nullptr) {
             arp::db::DatabaseConfig config;
             if (extractDatabaseConfig(database, &config) && !isSqliteMemoryDatabase(config)) {
                 m_window->setDatabase(database);
                 m_window->setSession(nullptr);
-                if (!m_window->isBusy()) {
-                    m_session.reset();
-                }
+                retireCurrentSession();
             } else {
                 std::unique_ptr<Session> next(new BorrowedDatabaseSession(database));
                 m_window->setSession(next.get());
                 m_window->setDatabase(database);
+                retireCurrentSession();
                 m_session = std::move(next);
             }
             return;
@@ -138,6 +163,7 @@ private:
         std::unique_ptr<Session> next(new MemorySession);
         m_window->setSession(next.get());
         m_window->setDatabase(nullptr);
+        retireCurrentSession();
         m_session = std::move(next);
         if (initial && m_context != nullptr) {
             m_context->report(arp::studio::MessageLevel::Info, trMaint("数据库维护"),
@@ -148,6 +174,7 @@ private:
     QPointer<arp::studio::StudioContext> m_context;
     arp::db::Database *m_boundDatabase;
     std::unique_ptr<Session> m_session;
+    std::vector<std::unique_ptr<Session> > m_retiredSessions;
     MaintWindow *m_window;
 };
 

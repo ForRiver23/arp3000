@@ -260,7 +260,7 @@ bool StudioApp::loadFixture(QString *error) {
 QString StudioApp::databaseConfigPath() const { return m_dbConfigPath; }
 
 bool StudioApp::isSampleDatabase() const {
-    return m_sampleDatabase && m_database && m_store.database() == m_database.get();
+    return m_sampleDatabase && m_store.database() != nullptr;
 }
 
 void StudioApp::registerModules() {
@@ -320,8 +320,18 @@ void StudioApp::onDatabaseAboutToChange() {
 
 void StudioApp::onDatabaseChanged(arp::db::Database *database) {
     m_directory.reset();
+    if (m_database && database != m_database.get()) {
+        m_database->close();
+        m_database.reset();
+    }
+    m_sampleDatabase =
+        database != nullptr &&
+        database->driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0 &&
+        QFileInfo(database->databaseName())
+                .fileName()
+                .compare(QLatin1String("sample.sqlite"), Qt::CaseInsensitive) == 0;
     if (database != nullptr && database->isOpen()) {
-        m_directory.reset(new arp::operate::DbUserDirectory(database, isSampleDatabase()));
+        m_directory.reset(new arp::operate::DbUserDirectory(database, m_sampleDatabase));
     }
 }
 

@@ -282,7 +282,7 @@ bool Runtime::reloadFromDatabase(qint64 nowUtcMs, bool initial, QString* error)
         if (!initial && existingIdx.contains(lo.package.objectId)) {
             const std::size_t oldPos = existingIdx.value(lo.package.objectId);
             std::unique_ptr<Engine> eng(m_engines[oldPos].release());
-            if (eng->package().crc32 != lo.package.crc32 || eng->crcLocked()) {
+            if (eng->package().crc32 != lo.package.crc32) {
                 reloadLogs.append(eng->reloadPackage(lo.package, nowUtcMs));
             }
             eng->applyDatabaseFlags(effAgcOn, effAvcOn, lo.debugMode, nowUtcMs, &reloadLogs);

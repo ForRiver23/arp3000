@@ -5,6 +5,8 @@
 
 #include <QtGlobal>
 
+#include <cmath>
+
 namespace arp {
 namespace hisstore {
 
@@ -26,9 +28,9 @@ struct HistoryPoint {
     }
 };
 
-/* 点是否可用于统计：品质不是阻塞、非当前值、无效，且值不是 NaN。 */
+/* 点是否可用于统计：品质不是阻塞、非当前值、无效，且值为有限数（排除 NaN 与 ±Inf）。 */
 inline bool isGoodPoint(const HistoryPoint &point) {
-    return !scada::quality::blocksValue(point.quality) && point.value == point.value;
+    return !scada::quality::blocksValue(point.quality) && std::isfinite(point.value);
 }
 
 } // namespace hisstore

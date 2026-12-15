@@ -1149,8 +1149,19 @@ bool checkDatabaseSwitchSession(const QString &driverPath, const QString &schema
                      });
 
     QString error;
+    // 先打开示例库（允许空口令），再经 connectDb 切往非示例生产库：必须自动复位 sample 标志并拒绝空口令。
+    if (!app.openSampleDatabase(&error, dir.filePath(QStringLiteral("sample_dir"))) ||
+        !app.isSampleDatabase()) {
+        *failure = QStringLiteral("UI-01 打开初始示例库失败: ") + error;
+        return false;
+    }
+    events.clear();
     if (!app.store()->connectDb(ini1, &error)) {
         *failure = QStringLiteral("UI-01 连接第一库失败: ") + error;
+        return false;
+    }
+    if (app.isSampleDatabase() || app.login(QStringLiteral("监视"), QString(), &error)) {
+        *failure = QStringLiteral("UI-01 从示例库切往正式库后仍允许空口令或残留 sample 标志");
         return false;
     }
     arp::db::Database *firstDb = app.store()->database();
