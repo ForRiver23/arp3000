@@ -810,6 +810,84 @@ int main(int argc, char *argv[])
                    "e2e: signGeneration doorbell bumped when safety sign changed");
     }
 
+    // 场景 E（SEAM-01 端到端回归）：
+    //   1. 启用一体化五防（ISWFEXIST=1, WFTYPE=1, WFLOCK=1）并配置 CFGWFRULE 规则 77（要求遥信 1 == 9，必不满足）
+    //      绑定到 RTCONTROL:7001 的 CLOSERULEID；先摘掉场景 D 的挂牌并重启 arp_scada。
+    //   2. 向实时库直接注入伪造 wfResult=Passed 的 RTCONTROL:7001 合闸命令，arp_scada 服务端独立复算规则 77 必须拦截！
+    //   3. 配置 CFGBAY(1).BAYWFLOCKYXID=1（当前遥信 1 为 1），对 ARPSET:7001 下发设点必须以「间隔五防闭锁」拒绝！
+    {
+        stopScada(&scada);
+        const QStringList seamSqls = QStringList()
+            << QStringLiteral("UPDATE \"HISSIGNDATA\" SET \"SIGNONLINE\" = 0 WHERE \"ID\" = 701")
+            << QStringLiteral("UPDATE \"SYSINFOTABLE\" SET \"ISWFEXIST\" = 1, \"WFTYPE\" = 1, "
+                              "\"WFLOCK\" = 1, \"REMOTELOCALLOCK\" = 0")
+            << QStringLiteral("UPDATE \"CFGBAY\" SET \"BAYWFLOCKYXID\" = 1 WHERE \"BAYID\" = 1")
+            << QStringLiteral("UPDATE \"RTCONTROL\" SET \"NEEDWFCHECK\" = 1, \"CLOSERULEID\" = 77 "
+                              "WHERE \"CTRLSIGNALID\" = 7001")
+            << QStringLiteral("INSERT INTO \"CFGWFRULE\" (\"ID\", \"RULEID\", \"SITEID\", "
+                              "\"WFEQUIPSN\", \"RULETYPE\", \"WFEXP\", \"VALID\") "
+                              "VALUES (77, 77, 1, 'WF7001', 1, 'NEED(EQ(yx(1), 9), 5)', 1)")
+            << QStringLiteral("INSERT INTO \"CFGWFRULEWARNINGTYPE\" (\"ID\", \"WARNINGTYPEID\", "
+                              "\"WARNINGCODE\", \"WARNINGINFO\") "
+                              "VALUES (77, 1, 5, '接地刀闸未拉开')");
+        for (int i = 0; i < seamSqls.size(); ++i) {
+            expectTrue(db.exec(seamSqls.at(i), &err), "e2e SEAM-01: seed sql ok");
+        }
+
+        scadaOut.clear();
+        scada.start(scadaProg, scadaArgs);
+        expectTrue(scada.waitForStarted(kStartTimeoutMs)
+                       && waitForToken(&scada, "ARP_READY", &scadaOut, kStartTimeoutMs),
+                   "e2e SEAM-01: scada restarted with WFTYPE=1 and BAYWFLOCKYXID=1");
+
+        // 1) 间隔五防闭锁遥信 1 当前为 1 -> ARPSET:7001 遥设必须被「间隔五防闭锁」拦截！
+        CommandValue spLocked = makeCommand(arp::rtdb::SetpointTargetArpSet, 7001,
+                                            arp::scada::control_type::SetpointFloat,
+                                            arp::scada::oper_type::Close, 25.0,
+                                            arp::scada::control_phase::Selected,
+                                            arp::rtdb::CommandSourceLocalHmi);
+        expectEq(rt.writeCommand(spLocked), kOk, "e2e SEAM-01: ARPSET queued while bay locked");
+        ControlResult out = ControlResult::empty();
+        expectTrue(nextOutcome(rt, &resCursor, spLocked.requestId, &out)
+                       && out.resultCode == arp::scada::control_result::Rejected
+                       && reasonOf(out) == zh("间隔五防闭锁"),
+                   "e2e SEAM-01: ARPSET blocked by CFGBAY.BAYWFLOCKYXID");
+        expectEq(rt.controlDownCount(), 0, "e2e SEAM-01: bay-locked ARPSET not dispatched");
+
+        // 2) 解除间隔闭锁（遥信 1 -> 0），然后注入伪造 wfResult=Passed 的 RTCONTROL:7001 合闸命令，
+        //    因规则 77 要求 yx(1)==9，arp_scada 服务端独立复算必须以「五防不通过」拦截！
+        expectEq(rt.writeYx(DigitalValue{1, 0.0, 0, QDateTime::currentMSecsSinceEpoch(), 0}), kOk,
+                 "e2e SEAM-01: clear bay lock yx=0");
+        expectTrue(waitUntil([&]() { return rt.yxCount() == 0; }, kWaitMs),
+                   "e2e SEAM-01: scada drained yx=0");
+        QThread::msleep(60);
+
+        CommandValue forged = makeCommand(arp::rtdb::SetpointTargetControl, 7001,
+                                          arp::scada::control_type::SinglePoint,
+                                          arp::scada::oper_type::Close, 0.0,
+                                          arp::scada::control_phase::Selected,
+                                          arp::rtdb::CommandSourceLocalHmi);
+        forged.wfResult = arp::rtdb::WfResultPassed;  // 客户端恶意/缺陷伪造 Passed
+        expectEq(rt.writeCommand(forged), kOk, "e2e SEAM-01: forged wfResult=Passed cmd queued");
+        expectTrue(nextOutcome(rt, &resCursor, forged.requestId, &out)
+                       && out.resultCode == arp::scada::control_result::Rejected
+                       && reasonOf(out) == zh("五防不通过"),
+                   "e2e SEAM-01: arp_scada independently re-evaluates CFGWFRULE and rejects "
+                   "forged wfResult=Passed");
+        expectEq(rt.controlDownCount(), 0,
+                 "e2e SEAM-01: forged wfResult=Passed never enters controlDownQueue");
+        expectTrue(waitUntil(
+                       [&]() {
+                           return countOf(&db, QStringLiteral("HTOPERATIONLOG"),
+                                          QStringLiteral("CTRLSIGID = 7001 AND "
+                                                         "OPERATIONRESULT = '五防不通过' AND "
+                                                         "OPERATIONMSG LIKE '%违反五防规则 77：接地刀闸未拉开%'"))
+                                  >= 1;
+                       },
+                       kWaitMs),
+                   "e2e SEAM-01: server-side WF rejection audited with rule 77 and warning info");
+    }
+
     rt.close();
     db.close();
     stopScada(&scada);

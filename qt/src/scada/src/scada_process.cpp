@@ -523,10 +523,15 @@ int ScadaProcess::run()
     // 后台全部重启过（段是新建的）时断面上没有未确认标志：按库里还没确认的变位记录补回来。
     restoreUnacked();
     if (!m_wfHint.load(&m_db, &error)) {
-        // 五防配置装不上不挡启动：拒绝记录里只记规则号。
+        // 五防配置装不上不挡启动：拒绝记录里只记规则号；若为 WFTYPE==1 一体化五防，复核回调按故障安全返回不可用。
         std::fprintf(stderr, "arp_scada: five-prevention rules not loaded, refusals record the rule "
                              "number only: %s\n",
                      utf8(error).c_str());
+    }
+    if (m_options.serverWfVerify) {
+        m_runtime.setWfVerifier([this](const RtControl &row, const ControlCommand &cmd) {
+            return m_wfHint.verify(m_runtime.sysInfo(), row, cmd, &rtdb::RtdbMng::instance());
+        });
     }
     if (!seedSequences(&error)) {
         std::fprintf(stderr, "arp_scada: cannot read HTLOCALID: %s\n", utf8(error).c_str());
@@ -1670,13 +1675,17 @@ void ScadaProcess::refreshSignsIfNeeded(bool forceSync)
     }
     quint64 fp = 0;
     QString signError;
-    if (!ScadaConfigSource::reloadActiveSigns(&m_db, &m_runtime, &signError, &fp)) {
+    QVector<CfgSignModel> models;
+    QVector<ActiveSign> signs;
+    if (!ScadaConfigSource::reloadActiveSigns(&m_db, &m_runtime, &signError, &fp, &models,
+                                              &signs)) {
         std::fprintf(stderr,
                      "arp_scada: failed to refresh active safety signs before control, "
                      "keeping cached tags: %s\n",
                      utf8(signError).c_str());
         return;
     }
+    m_wfHint.syncSigns(models, signs);
     m_signCacheValid = true;
     m_signCacheMs = nowMono;
     if (!m_signFingerprintValid) {

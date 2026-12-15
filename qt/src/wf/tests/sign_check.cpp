@@ -349,6 +349,49 @@ void checkHardInterlockCannotBeBypassed(test::Checks &checks, db::Database *db, 
     checks.expect(!r.allowed && r.source == CheckSource::SafetySign,
                   QStringLiteral("全站级挂牌闭锁同站不同间隔设备 201 合闸：") + r.message);
 
+    // 7. SEQ-05 回归：无 EQUIPID/CTRLSIGNALID 的 ARPSET（仅传 BAYID 或 SITEID）同样受间隔/全站级挂牌与 BAYWFLOCKYXID 闭锁。
+    {
+        OperationRequest arpSetBay;
+        arpSetBay.BAYID = 1;
+        arpSetBay.SITEID = 1;
+        arpSetBay.OPERTYPE = kOperTypeClose;
+        r = viaChecker(&gateBay, arpSetBay, live);
+        checks.expect(!r.allowed && r.source == CheckSource::SafetySign,
+                      QStringLiteral("SEQ-05: 无 EQUIPID 的 ARPSET 经 BAYID 被间隔级挂牌硬闭锁：") +
+                          r.message);
+
+        OperationRequest arpSetOtherBay;
+        arpSetOtherBay.BAYID = 2;
+        arpSetOtherBay.OPERTYPE = kOperTypeClose;
+        r = viaChecker(&gateBay, arpSetOtherBay, live);
+        checks.expect(r.source != CheckSource::SafetySign,
+                      QStringLiteral("SEQ-05: 间隔 1 挂牌不影响仅属间隔 2 的 ARPSET"));
+
+        r = viaChecker(&gateSite, arpSetOtherBay, live);
+        checks.expect(!r.allowed && r.source == CheckSource::SafetySign,
+                      QStringLiteral("SEQ-05: 无 EQUIPID 的 ARPSET 经 BAYID->SITEID 被全站级挂牌硬闭锁：") +
+                          r.message);
+
+        // 仅传 BAYID（无 EQUIPID/CTRLSIGNALID）时 BAYWFLOCKYXID 亦生效。
+        WfTables bayLockTables = base;
+        bayLockTables.activeSigns.clear();
+        for (int i = 0; i < bayLockTables.bays.size(); ++i) {
+            if (bayLockTables.bays.at(i).BAYID == 1) {
+                bayLockTables.bays[i].BAYWFLOCKYXID = 1007;
+            }
+        }
+        WfConfig cfgBayLock(bayLockTables);
+        IntegratedChecker intBayLock(&cfgBayLock, &eval);
+        Gate gateBayLock(&cfgBayLock, &intBayLock);
+        SimulatedStateView lockView;
+        setOpenState(&lockView);
+        lockView.setDigital(1007, 1);
+        r = viaChecker(&gateBayLock, arpSetBay, lockView);
+        checks.expect(!r.allowed && r.source == CheckSource::BayLock,
+                      QStringLiteral("SEQ-05: 无 EQUIPID 的 ARPSET 经 BAYID 触发 BAYWFLOCKYXID 闭锁：") +
+                          r.message);
+    }
+
     checks.expect(store->removeSign(res.historyRow.ID, QStringLiteral("赵六"), nullptr, &error),
                   QStringLiteral("清理测试挂牌"));
 }

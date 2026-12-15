@@ -247,6 +247,9 @@ struct StartTicketRequest {
     QString operatorName;
     QString supervisorName;
     QString origin;
+    qint64 commandSource;  // rtdb::CommandSource（默认 CommandSourceTicket，虚装置透传原来源）
+    qint64 sourceChannel;  // 调度通道号 CFGDIAODU.DIAODUID（非调度为 0）
+    QString peerEndpoint;  // 原始发令网络端点/OA 溯源
 
     StartTicketRequest()
         : ticketId(0),
@@ -255,7 +258,10 @@ struct StartTicketRequest {
           useSbo(true),
           operatorName(QStringLiteral("值班员")),
           supervisorName(),
-          origin(QStringLiteral("顺控服务")) {}
+          origin(QStringLiteral("顺控服务")),
+          commandSource(rtdb::CommandSourceTicket),
+          sourceChannel(0),
+          peerEndpoint() {}
 };
 
 // 单次 IEC 61850 保护定值区切换请求（既可由顺控票步触发，也可独立调用）。
@@ -268,6 +274,9 @@ struct SettingGroupRequest {
     QString operatorName;
     QString supervisorName;
     QString origin;
+    qint64 commandSource;  // rtdb::CommandSource（默认 CommandSourceTicket）
+    qint64 sourceChannel;  // 调度通道号（非调度为 0）
+    QString peerEndpoint;  // 原始发令网络端点/OA 溯源
 
     SettingGroupRequest()
         : targetKind(rtdb::SetpointTargetArpSet),
@@ -277,7 +286,10 @@ struct SettingGroupRequest {
           useSbo(true),
           operatorName(QStringLiteral("值班员")),
           supervisorName(),
-          origin(QStringLiteral("顺控定值区")) {}
+          origin(QStringLiteral("顺控定值区")),
+          commandSource(rtdb::CommandSourceTicket),
+          sourceChannel(0),
+          peerEndpoint() {}
 };
 
 // 模拟预演单项与整票结论。

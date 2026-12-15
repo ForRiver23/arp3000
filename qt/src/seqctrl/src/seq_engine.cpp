@@ -31,10 +31,14 @@ SeqEngine::SeqEngine()
       m_stepByStep(false),
       m_useSbo(true),
       m_origin(),
+      m_commandSource(rtdb::CommandSourceTicket),
+      m_sourceChannel(0),
+      m_peerEndpoint(),
       m_ticketStartMonoMs(0),
       m_stepPhaseStartMonoMs(0),
       m_pendingRequestId(0),
       m_hasActiveSelection(false),
+      m_waitingFailureRetry(false),
       m_lastDispatchedCmd(),
       m_currentWfResult(),
       m_standaloneOldSg(0),
@@ -86,6 +90,7 @@ ConditionOutcome SeqEngine::evalScriptId(qint64 scriptId, calc::PointSource *sou
 }
 
 wf::CheckResult SeqEngine::runWfCheck(const SeqTicketItem &item, const ControlMeta *meta,
+                                      qint64 fallbackBayId, qint64 fallbackSiteId,
                                       const wf::StateView &view, wf::Checker *wfChecker,
                                       bool rehearsal, const QString &opName,
                                       const QString &supName) const {
@@ -103,6 +108,8 @@ wf::CheckResult SeqEngine::runWfCheck(const SeqTicketItem &item, const ControlMe
         (meta != nullptr && meta->targetKind == rtdb::SetpointTargetControl) ? meta->signalId : 0;
     wfReq.EQUIPID = meta != nullptr ? meta->equipId : 0;
     wfReq.YXID = meta != nullptr ? meta->linkedYxId : 0;
+    wfReq.BAYID = (meta != nullptr && meta->bayId > 0) ? meta->bayId : fallbackBayId;
+    wfReq.SITEID = (meta != nullptr && meta->siteId > 0) ? meta->siteId : fallbackSiteId;
     wfReq.OPERTYPE = (item.ADDITIONALTYPE == StepControl)
                          ? item.OPERTYPE
                          : static_cast<qint64>(scada::oper_type::Close);
@@ -215,9 +222,9 @@ bool SeqEngine::findTicketForTransition(qint64 groupId, qint64 sourceStateId, qi
     return false;
 }
 
-bool SeqEngine::rehearseStep(const SeqTicketItem &item, wf::SimulatedStateView *simView,
-                             SimulatedPointSource *simPoints, wf::Checker *wfChecker,
-                             const QString &opName, const QString &supName,
+bool SeqEngine::rehearseStep(const SeqTicketItem &item, qint64 fallbackBayId, qint64 fallbackSiteId,
+                             wf::SimulatedStateView *simView, SimulatedPointSource *simPoints,
+                             wf::Checker *wfChecker, const QString &opName, const QString &supName,
                              RehearsalItemResult *out) const {
     out->itemNo = item.SEQCTRLTICKETITEMNO;
     out->desc = item.SEQCTRLTICKETITEMDESC;
@@ -239,8 +246,8 @@ bool SeqEngine::rehearseStep(const SeqTicketItem &item, wf::SimulatedStateView *
             out->message = QStringLiteral("找不到遥控点 CTRLSIGNALID=%1").arg(item.DEVICEID);
             return false;
         }
-        const wf::CheckResult wfRes =
-            runWfCheck(item, meta, *simView, wfChecker, true, opName, supName);
+        const wf::CheckResult wfRes = runWfCheck(item, meta, fallbackBayId, fallbackSiteId,
+                                                 *simView, wfChecker, true, opName, supName);
         if (!wfRes.allowed) {
             out->message = QStringLiteral("五防校验拒绝：%1").arg(wfRes.message);
             return false;
@@ -269,8 +276,8 @@ bool SeqEngine::rehearseStep(const SeqTicketItem &item, wf::SimulatedStateView *
             out->message = QStringLiteral("找不到定值区控制点 ID=%1").arg(item.DEVICEID);
             return false;
         }
-        const wf::CheckResult wfRes =
-            runWfCheck(item, meta, *simView, wfChecker, true, opName, supName);
+        const wf::CheckResult wfRes = runWfCheck(item, meta, fallbackBayId, fallbackSiteId,
+                                                 *simView, wfChecker, true, opName, supName);
         if (!wfRes.allowed) {
             out->message = QStringLiteral("五防/挂牌拒绝定值区切换：%1").arg(wfRes.message);
             return false;
@@ -287,8 +294,8 @@ bool SeqEngine::rehearseStep(const SeqTicketItem &item, wf::SimulatedStateView *
             out->message = QStringLiteral("找不到遥设点 ID=%1").arg(item.DEVICEID);
             return false;
         }
-        const wf::CheckResult wfRes =
-            runWfCheck(item, meta, *simView, wfChecker, true, opName, supName);
+        const wf::CheckResult wfRes = runWfCheck(item, meta, fallbackBayId, fallbackSiteId,
+                                                 *simView, wfChecker, true, opName, supName);
         if (!wfRes.allowed) {
             out->message = QStringLiteral("五防/挂牌拒绝遥设：%1").arg(wfRes.message);
             return false;
@@ -346,12 +353,16 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView &liveVi
     wf::SimulatedStateView simView(&liveView, true);
     SimulatedPointSource simPoints(livePoints);
 
-    // 1. 异常公式不得已触发。
+    // 1. 异常公式不得已触发、缺失或出错（故障安全）。
     if (ticket.ERROREXPID > 0) {
         const ConditionOutcome errCo = evalScriptId(ticket.ERROREXPID, &simPoints);
-        if (errCo.verdict == ConditionVerdict::Satisfied) {
-            rep.summary = QStringLiteral("预演拒绝：异常中止公式(SCRIPTID=%1)当前已触发")
-                              .arg(ticket.ERROREXPID);
+        if (errCo.verdict != ConditionVerdict::NotSatisfied) {
+            rep.summary = (errCo.verdict == ConditionVerdict::Satisfied)
+                              ? QStringLiteral("预演拒绝：异常中止公式(SCRIPTID=%1)当前已触发")
+                                    .arg(ticket.ERROREXPID)
+                              : QStringLiteral("预演拒绝：异常中止公式(SCRIPTID=%1)状态不明或求值出错(%2)")
+                                    .arg(ticket.ERROREXPID)
+                                    .arg(errCo.detail);
             return rep;
         }
     }
@@ -373,8 +384,8 @@ RehearsalReport SeqEngine::rehearse(qint64 ticketId, const wf::StateView &liveVi
     // 3. 逐项在模拟断面上校核执行前条件与五防规则，通过后推演模拟开关位置。
     for (int i = 0; i < ticket.items.size(); ++i) {
         RehearsalItemResult ir;
-        const bool ok = rehearseStep(ticket.items.at(i), &simView, &simPoints, wfChecker,
-                                     operatorName, supervisorName, &ir);
+        const bool ok = rehearseStep(ticket.items.at(i), ticket.BAYID, ticket.SITEID, &simView,
+                                     &simPoints, wfChecker, operatorName, supervisorName, &ir);
         rep.items.append(ir);
         if (!ok) {
             rep.failedItemNo = ir.itemNo;
@@ -429,9 +440,12 @@ bool SeqEngine::startTicket(const StartTicketRequest &req, calc::PointSource *li
 
     if (ticket.ERROREXPID > 0) {
         const ConditionOutcome errCo = evalScriptId(ticket.ERROREXPID, livePoints);
-        if (errCo.verdict == ConditionVerdict::Satisfied) {
+        if (errCo.verdict != ConditionVerdict::NotSatisfied) {
             if (error != nullptr) {
-                *error = QStringLiteral("异常中止公式当前已触发，禁止启动顺控票");
+                *error = (errCo.verdict == ConditionVerdict::Satisfied)
+                             ? QStringLiteral("异常中止公式当前已触发，禁止启动顺控票")
+                             : QStringLiteral("异常中止公式状态不明或求值出错(%1)，禁止启动顺控票")
+                                   .arg(errCo.detail);
             }
             return false;
         }
@@ -456,10 +470,16 @@ bool SeqEngine::startTicket(const StartTicketRequest &req, calc::PointSource *li
     m_stepByStep = req.stepByStep;
     m_useSbo = req.useSbo;
     m_origin = req.origin.isEmpty() ? QStringLiteral("顺控服务") : req.origin;
+    m_commandSource = req.commandSource != rtdb::CommandSourceUnknown
+                          ? req.commandSource
+                          : static_cast<qint64>(rtdb::CommandSourceTicket);
+    m_sourceChannel = req.sourceChannel;
+    m_peerEndpoint = req.peerEndpoint;
     m_ticketStartMonoMs = nowMonoMs;
     m_stepPhaseStartMonoMs = nowMonoMs;
     m_pendingRequestId = 0;
     m_hasActiveSelection = false;
+    m_waitingFailureRetry = false;
     m_standaloneOldSg = 0;
 
     m_snapshot = ExecutionSnapshot();
@@ -555,10 +575,16 @@ bool SeqEngine::startSettingGroupSwitch(const SettingGroupRequest &req, qint64 n
     m_stepByStep = false;
     m_useSbo = req.useSbo;
     m_origin = req.origin.isEmpty() ? QStringLiteral("顺控定值区") : req.origin;
+    m_commandSource = req.commandSource != rtdb::CommandSourceUnknown
+                          ? req.commandSource
+                          : static_cast<qint64>(rtdb::CommandSourceTicket);
+    m_sourceChannel = req.sourceChannel;
+    m_peerEndpoint = req.peerEndpoint;
     m_ticketStartMonoMs = nowMonoMs;
     m_stepPhaseStartMonoMs = nowMonoMs;
     m_pendingRequestId = 0;
     m_hasActiveSelection = false;
+    m_waitingFailureRetry = false;
     m_standaloneOldSg = req.oldGroup;
     m_standaloneTargetKind = req.targetKind;
 
@@ -610,6 +636,9 @@ bool SeqEngine::dispatchStepCommand(const SeqTicketItem &item, const ControlMeta
     cmd.operatorName = m_snapshot.operatorName;
     cmd.supervisorName = m_snapshot.supervisorName;
     cmd.sourceName = m_origin;
+    cmd.commandSource = m_commandSource;
+    cmd.sourceChannel = m_sourceChannel;
+    cmd.peerEndpoint = m_peerEndpoint;
 
     if (item.ADDITIONALTYPE == StepControl) {
         cmd.controlType = (meta != nullptr) ? meta->controlType : -1;
@@ -669,6 +698,7 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
     }
     const SeqTicketItem &item = m_activeTicket.items.at(idx);
     StepProgress &prog = m_snapshot.steps[idx];
+    m_waitingFailureRetry = false;
 
     // 1. 前置执行条件判据（EXECUTECONDITIONID）。
     if (item.EXECUTECONDITIONID > 0) {
@@ -677,7 +707,7 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
             handleStepFailure(
                 QStringLiteral("前置条件不满足：%1")
                     .arg(pre.detail.isEmpty() ? QStringLiteral("条件为假") : pre.detail),
-                item.ADDITIONALTYPE == StepCheck, nowUtcMs, cb);
+                item.ADDITIONALTYPE == StepCheck, nowUtcMs, nowMonoMs, livePoints, cb);
             return;
         }
     }
@@ -722,23 +752,25 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
     const ControlMeta *meta = resolveControlMeta(item, &targetKind);
     if (meta == nullptr) {
         handleStepFailure(QStringLiteral("找不到控制目标点 ID=%1").arg(item.DEVICEID), false,
-                          nowUtcMs, cb);
+                          nowUtcMs, nowMonoMs, livePoints, cb);
         return;
     }
     if (item.ADDITIONALTYPE == StepSettingGroup) {
         const quint32 sg = parseSettingGroupNumber(item);
         if (sg == 0u || sg > 255u) {
-            handleStepFailure(QStringLiteral("非法定值区号（需 1~255）"), false, nowUtcMs, cb);
+            handleStepFailure(QStringLiteral("非法定值区号（需 1~255）"), false, nowUtcMs,
+                              nowMonoMs, livePoints, cb);
             return;
         }
     }
 
-    const wf::CheckResult wfRes = runWfCheck(item, meta, liveView, wfChecker, false,
-                                             m_snapshot.operatorName, m_snapshot.supervisorName);
+    const wf::CheckResult wfRes =
+        runWfCheck(item, meta, m_activeTicket.BAYID, m_activeTicket.SITEID, liveView, wfChecker,
+                   false, m_snapshot.operatorName, m_snapshot.supervisorName);
     m_currentWfResult = wfRes;
     if (!wfRes.allowed) {
         handleStepFailure(QStringLiteral("五防/挂牌校验拒绝：%1").arg(wfRes.message), false,
-                          nowUtcMs, cb);
+                          nowUtcMs, nowMonoMs, livePoints, cb);
         return;
     }
 
@@ -746,7 +778,8 @@ void SeqEngine::beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
                                       : static_cast<qint64>(scada::control_phase::Idle);
     QString err;
     if (!dispatchStepCommand(item, meta, targetKind, firstStep, wfRes, nowMonoMs, cb, &err)) {
-        handleStepFailure(QStringLiteral("下发控制命令失败：%1").arg(err), false, nowUtcMs, cb);
+        handleStepFailure(QStringLiteral("下发控制命令失败：%1").arg(err), false, nowUtcMs,
+                          nowMonoMs, livePoints, cb);
         return;
     }
     prog.status = m_useSbo ? StepStatus::Selecting : StepStatus::Executing;
@@ -792,13 +825,19 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *liveP
         return;
     }
 
-    // 1. 异常中止公式每拍优先守护（即使处于暂停/人工确认态也不放过故障信号）。
+    // 1. 异常中止公式每拍优先守护（即使处于暂停/人工确认态也不放过故障信号；遇 Unknown/Error 亦故障安全紧急中止）。
     if (m_activeTicket.ERROREXPID > 0) {
         const ConditionOutcome errCo = evalScriptId(m_activeTicket.ERROREXPID, livePoints);
-        if (errCo.verdict == ConditionVerdict::Satisfied) {
-            abort(QStringLiteral("异常条件公式(SCRIPTID=%1)触发紧急中止")
-                      .arg(m_activeTicket.ERROREXPID),
-                  nowUtcMs, cb);
+        if (errCo.verdict != ConditionVerdict::NotSatisfied) {
+            const QString reason =
+                (errCo.verdict == ConditionVerdict::Satisfied)
+                    ? QStringLiteral("异常条件公式(SCRIPTID=%1)触发紧急中止")
+                          .arg(m_activeTicket.ERROREXPID)
+                    : QStringLiteral(
+                          "异常条件公式(SCRIPTID=%1)状态不明或求值出错(%2)，故障安全紧急中止")
+                          .arg(m_activeTicket.ERROREXPID)
+                          .arg(errCo.detail);
+            abort(reason, nowUtcMs, cb);
             return;
         }
     }
@@ -845,7 +884,8 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *liveP
         if ((nowMonoMs - m_stepPhaseStartMonoMs) > m_controlTimeoutMs) {
             sendCancelIfSelected(cb);
             m_pendingRequestId = 0;
-            handleStepFailure(QStringLiteral("等待 SCADA 遥控/遥设回执超时"), false, nowUtcMs, cb);
+            handleStepFailure(QStringLiteral("等待 SCADA 遥控/遥设回执超时"), false, nowUtcMs,
+                              nowMonoMs, livePoints, cb);
         }
         return;
     }
@@ -873,7 +913,7 @@ void SeqEngine::tick(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *liveP
                 QStringLiteral("双确认判据超时(%1 秒)：%2")
                     .arg(affirmMs / 1000LL)
                     .arg(detail.isEmpty() ? QStringLiteral("未满足确认条件") : detail),
-                item.ADDITIONALTYPE == StepCheck, nowUtcMs, cb);
+                item.ADDITIONALTYPE == StepCheck, nowUtcMs, nowMonoMs, livePoints, cb);
         }
         return;
     }
@@ -905,17 +945,28 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString &d
     if (prog.status == StepStatus::Selecting) {
         if (!success) {
             m_hasActiveSelection = false;
-            handleStepFailure(QStringLiteral("选择失败：%1").arg(detail), false, nowUtcMs, cb);
+            handleStepFailure(QStringLiteral("选择失败：%1").arg(detail), false, nowUtcMs, nowMonoMs,
+                              livePoints, cb);
             return;
         }
         m_hasActiveSelection = true;
+        // SEQ-01：暂停态下收到选择成功回执不得继续下发执行，应立即撤销选择并退回待执行态。
+        if (m_snapshot.state == RunState::Paused) {
+            sendCancelIfSelected(cb);
+            prog.status = StepStatus::Pending;
+            prog.message = QStringLiteral("暂停期间已撤销选择，待恢复后重做本步");
+            m_snapshot.message =
+                QStringLiteral("第 %1 步：%2").arg(item.SEQCTRLTICKETITEMNO).arg(prog.message);
+            return;
+        }
         qint64 tk = rtdb::SetpointTargetControl;
         const ControlMeta *meta = resolveControlMeta(item, &tk);
         QString err;
         if (!dispatchStepCommand(item, meta, tk, scada::control_phase::Executing, m_currentWfResult,
                                  nowMonoMs, cb, &err)) {
             sendCancelIfSelected(cb);
-            handleStepFailure(QStringLiteral("下发执行命令失败：%1").arg(err), false, nowUtcMs, cb);
+            handleStepFailure(QStringLiteral("下发执行命令失败：%1").arg(err), false, nowUtcMs,
+                              nowMonoMs, livePoints, cb);
             return;
         }
         prog.status = StepStatus::Executing;
@@ -928,7 +979,8 @@ void SeqEngine::onControlResult(qint64 requestId, bool success, const QString &d
     if (prog.status == StepStatus::Executing) {
         m_hasActiveSelection = false;
         if (!success) {
-            handleStepFailure(QStringLiteral("执行失败：%1").arg(detail), false, nowUtcMs, cb);
+            handleStepFailure(QStringLiteral("执行失败：%1").arg(detail), false, nowUtcMs, nowMonoMs,
+                              livePoints, cb);
             return;
         }
 
@@ -1006,8 +1058,8 @@ void SeqEngine::advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
                                  const SeqCallbacks &cb) {
     const int nextIdx = m_snapshot.currentStepIndex + 1;
     if (nextIdx >= m_activeTicket.items.size()) {
-        // 全部步骤完成后复核目标设备态公式（如配置）。
-        if (m_activeTicket.TARGETDEVSTATEID > 0 && livePoints != nullptr) {
+        // 全部步骤完成后复核目标设备态公式（如配置）；缺测点源时同样按未达成故障安全失败。
+        if (m_activeTicket.TARGETDEVSTATEID > 0) {
             const QHash<qint64, DevStatus>::const_iterator dstIt =
                 m_catalog.statuses.constFind(m_activeTicket.TARGETDEVSTATEID);
             if (dstIt != m_catalog.statuses.constEnd() && dstIt.value().DEVSTATUSFORMULAID > 0) {
@@ -1032,7 +1084,11 @@ void SeqEngine::advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
 
     m_snapshot.currentStepIndex = nextIdx;
     m_stepPhaseStartMonoMs = nowMonoMs;
-    if (m_stepByStep) {
+    if (m_snapshot.state == RunState::Paused) {
+        // SEQ-01：保持 Paused 态不被覆写回 Running，直到人工显式 resume()。
+        m_snapshot.message = QStringLiteral("顺控已暂停，恢复后将执行第 %1 步")
+                                 .arg(m_activeTicket.items.at(nextIdx).SEQCTRLTICKETITEMNO);
+    } else if (m_stepByStep) {
         m_snapshot.state = RunState::WaitProceed;
         m_snapshot.message = QStringLiteral("等待逐项推进至第 %1 步")
                                  .arg(m_activeTicket.items.at(nextIdx).SEQCTRLTICKETITEMNO);
@@ -1042,6 +1098,7 @@ void SeqEngine::advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointS
 }
 
 void SeqEngine::handleStepFailure(const QString &reason, bool allowSkipPolicy, qint64 nowUtcMs,
+                                  qint64 nowMonoMs, calc::PointSource *livePoints,
                                   const SeqCallbacks &cb) {
     const int idx = m_snapshot.currentStepIndex;
     if (idx < 0 || idx >= m_activeTicket.items.size()) {
@@ -1058,12 +1115,15 @@ void SeqEngine::handleStepFailure(const QString &reason, bool allowSkipPolicy, q
         prog.message = QStringLiteral("已按策略跳过：%1").arg(reason);
         recordAudit(7, kActTacticSeq, prog.message, item.SEQCTRLTICKETITEMDESC, QString(), reason,
                     nowUtcMs, cb);
-        advanceAfterStep(nowUtcMs, m_stepPhaseStartMonoMs, nullptr, cb);
+        advanceAfterStep(nowUtcMs, nowMonoMs, livePoints, cb);
         return;
     }
     if (policy == ErrorPauseForHuman) {
+        // SEQ-02：异常暂停必须标记 m_waitingFailureRetry，人工 confirm() 仅允许重试本步，
+        // 严禁把失败步标为 Succeeded 并跳步越过安全闭锁/五防校验。
+        m_waitingFailureRetry = true;
         prog.status = StepStatus::WaitingManual;
-        prog.message = QStringLiteral("异常暂停待人工处理：%1").arg(reason);
+        prog.message = QStringLiteral("异常暂停待人工处理（可重试本步或中止）：%1").arg(reason);
         m_snapshot.state = RunState::WaitManualConfirm;
         m_snapshot.message = prog.message;
         recordAudit(7, kActTacticSeq, QStringLiteral("顺控异常暂停"), item.SEQCTRLTICKETITEMDESC,
@@ -1082,6 +1142,7 @@ void SeqEngine::finishExecution(RunState finalState, const QString &message, qin
                                 const SeqCallbacks &cb) {
     m_pendingRequestId = 0;
     m_hasActiveSelection = false;
+    m_waitingFailureRetry = false;
     m_snapshot.state = finalState;
     m_snapshot.finishedAtUtcMs = nowUtcMs;
     m_snapshot.message = message;
@@ -1143,6 +1204,21 @@ bool SeqEngine::confirm(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *li
         return false;
     }
     const int idx = m_snapshot.currentStepIndex;
+    if (m_waitingFailureRetry) {
+        // SEQ-02：因异常/五防拒绝/控制失败暂停时，严禁把失败步标为 Succeeded 并跳步续跑，仅允许重试本步（或调用 abort 中止）。
+        m_waitingFailureRetry = false;
+        if (idx >= 0 && idx < m_snapshot.steps.size()) {
+            m_snapshot.steps[idx].status = StepStatus::Pending;
+            m_snapshot.steps[idx].message = QStringLiteral("人工确认重试本步");
+            recordAudit(5, kActTacticSeq, QStringLiteral("人工确认重试失败步骤"),
+                        m_snapshot.steps.at(idx).desc, QString(), QStringLiteral("重试本步"),
+                        nowUtcMs, cb);
+        }
+        m_snapshot.state = RunState::Running;
+        m_stepPhaseStartMonoMs = nowMonoMs;
+        m_snapshot.message = QStringLiteral("人工已确认，将重新校验并重试当前步骤");
+        return true;
+    }
     if (idx >= 0 && idx < m_snapshot.steps.size()) {
         m_snapshot.steps[idx].status = StepStatus::Succeeded;
         m_snapshot.steps[idx].message = QStringLiteral("人工已确认");

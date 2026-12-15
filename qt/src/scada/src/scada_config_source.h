@@ -74,7 +74,9 @@ public:
     // 轻量热刷新标志牌模板与当前在线挂牌（CFGSIGNMODEL + HISSIGNDATA）：遥控受理前同步核对，消除配置轮询窗口。
     // 读库失败时保持运行库已有挂牌缓存不变；fingerprintOut 非空时返回当前挂牌快照指纹供门铃判变。
     static bool reloadActiveSigns(arp::db::Database *db, ScadaRuntime *runtime, QString *error,
-                                  quint64 *fingerprintOut = nullptr);
+                                  quint64 *fingerprintOut = nullptr,
+                                  QVector<CfgSignModel> *modelsOut = nullptr,
+                                  QVector<ActiveSign> *signsOut = nullptr);
     static quint64 signFingerprint(const QVector<CfgSignModel> &models,
                                    const QVector<ActiveSign> &signs);
 };

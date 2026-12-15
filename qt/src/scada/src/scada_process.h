@@ -35,6 +35,8 @@ struct ScadaOptions {
     bool manualAlarm = false;
     bool manualKeep = true;
     bool redundant = false;
+    // SEAM-01：具备本地一体化五防配置（WFTYPE==1）时开启服务端独立五防复核，默认开启。
+    bool serverWfVerify = true;
     QString manualPath;
     qint64 runForMs = 0;
 };

@@ -12,6 +12,9 @@
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
+#include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/records.h"
+#include "arp/seqctrl/seq_runtime.h"
 #include "arp/seqctrl/seq_store.h"
 
 #include <QtCore/QCoreApplication>
@@ -291,6 +294,93 @@ int main(int argc, char *argv[]) {
               scalar(&db, QStringLiteral("SELECT COSID FROM HTLOCALID")) == 11 &&
               scalar(&db, QStringLiteral("SELECT OPERATIONID FROM HTLOCALID")) == 44,
           "appendAuditLogs advances ONLY HTLOCALID.VQCID");
+
+    // 5. SEQ-04 & SEQ-05 回归：SeqRuntime 进程内验证虚拟启动命令透传调度来源/通道/端点，
+    //    以及 WFTYPE=2（独立五防）无外部驱动时返回 WfResultUnavailable 严禁硬绑一体化五防放行。
+    {
+        check(execSql(&db, QStringLiteral(
+                               "INSERT INTO SYSINFOTABLE(ID, SERVERMODE, CONTROLSTATE, ISWFEXIST, "
+                               "WFTYPE, WFLOCK, OPERTIMEOUT) VALUES (1, 0, 0, 1, 1, 1, 30)")),
+              "SEQ-04/05: seed SYSINFOTABLE with WFTYPE=1");
+        check(execSql(&db, QStringLiteral(
+                               "INSERT INTO CFGEQUIP(EQUIPID, EQUIPNAME, BAYID, WFEQUIPSN, "
+                               "STATEYXID) VALUES (101, '101断路器', 11, '101', 1001)")),
+              "SEQ-04/05: seed CFGEQUIP 101");
+
+        arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+        arp::rtdb::Capacity cap;
+        cap.analogPoints = 16;
+        cap.digitalPoints = 16;
+        cap.commandQueue = 16;
+        cap.controlResultQueue = 16;
+        cap.controlDownQueue = 16;
+        cap.virtualDownQueue = 16;
+        check(rtdb.open(cap) == arp::rtdb::kOk, "SEQ-04/05: open in-memory rtdb");
+
+        arp::rtdb::DigitalValue dv1 = arp::rtdb::DigitalValue::empty();
+        dv1.YXSIGNALID = 1001;
+        dv1.REALVALUE = 1.0;
+        rtdb.updateYxImage(dv1);
+        arp::rtdb::DigitalValue dvErr = arp::rtdb::DigitalValue::empty();
+        dvErr.YXSIGNALID = 1099;
+        dvErr.REALVALUE = 0.0;
+        rtdb.updateYxImage(dvErr);
+
+        arp::seqctrl::SeqRuntimeConfig cfg;
+        cfg.enableLocalServer = false;
+        cfg.externalRtdb = &rtdb;
+        cfg.externalDb = &db;
+
+        arp::seqctrl::SeqRuntime runtime;
+        check(runtime.start(cfg, &err), "SEQ-04: SeqRuntime starts in-process (WFTYPE=1)");
+
+        arp::rtdb::CommandValue virtStart = arp::rtdb::CommandValue::empty();
+        virtStart.CTRLSIGNALID = 9001;
+        virtStart.targetKind = arp::rtdb::SetpointTargetControl;
+        virtStart.OPERTYPE = arp::scada::oper_type::Close;
+        virtStart.controlStep = arp::scada::control_phase::Idle;
+        virtStart.source = arp::rtdb::CommandSourceDispatch;
+        virtStart.sourceChannel = 3;
+        arp::rtdb::copyUtf8Field("省调通道", virtStart.sourceName, sizeof(virtStart.sourceName));
+        arp::rtdb::copyUtf8Field("192.0.2.10:2404 OA=5", virtStart.peerEndpoint,
+                                 sizeof(virtStart.peerEndpoint));
+        check(rtdb.writeVirtualDown(virtStart) == arp::rtdb::kOk,
+              "SEQ-04: enqueue virtual dispatch start command");
+
+        const qint64 nowUtc = 1700006000000LL;
+        const qint64 nowMono = 70000LL;
+        runtime.tick(nowUtc, nowMono);
+        runtime.tick(nowUtc + 50, nowMono + 50);
+
+        arp::rtdb::CommandValue dispatched = arp::rtdb::CommandValue::empty();
+        check(rtdb.popCommand(&dispatched), "SEQ-04: SeqRuntime dispatched step 1 command");
+        const QString dispPeer = QString::fromUtf8(
+            arp::rtdb::utf8Field(dispatched.peerEndpoint, sizeof(dispatched.peerEndpoint)).c_str());
+        check(dispatched.CTRLSIGNALID == 501 &&
+                  dispatched.source == arp::rtdb::CommandSourceDispatch &&
+                  dispatched.sourceChannel == 3 &&
+                  dispPeer == QStringLiteral("192.0.2.10:2404 OA=5"),
+              "SEQ-04: SeqRuntime preserves dispatch source, channel and peerEndpoint (not "
+              "hardcoded Ticket)");
+        runtime.stop();
+
+        // 切换为 WFTYPE=2（独立五防装置），无外部五防机驱动时必须按 WfResultUnavailable 拒绝！
+        check(execSql(&db, QStringLiteral("UPDATE SYSINFOTABLE SET WFTYPE = 2")),
+              "SEQ-05: switch SYSINFOTABLE.WFTYPE=2 (independent WF device)");
+        check(runtime.start(cfg, &err), "SEQ-05: SeqRuntime restarts with WFTYPE=2");
+        QJsonObject rehReq;
+        rehReq.insert(QStringLiteral("cmd"), QStringLiteral("rehearse"));
+        rehReq.insert(QStringLiteral("ticketId"), 10);
+        const QJsonObject rehResp = runtime.handleLocalJson(rehReq, nowUtc + 200, nowMono + 200);
+        const QString summary = rehResp.value(QStringLiteral("summary")).toString();
+        check(rehResp.value(QStringLiteral("ok")).toBool(false) &&
+                  !rehResp.value(QStringLiteral("passed")).toBool(true) &&
+                  summary.contains(QStringLiteral("不可用")),
+              "SEQ-05: WFTYPE=2 without external WF device returns WfResultUnavailable instead "
+              "of falling back to m_wfIntegrated");
+        runtime.stop();
+        rtdb.close();
+    }
 
     db.close();
     std::printf("%s: passed=%d failed=%d\n", kProgramName, g_passed, g_failed);

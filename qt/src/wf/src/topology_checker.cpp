@@ -145,6 +145,15 @@ CheckResult TopologyChecker::checkNow(const OperationRequest &original,
     if (closing &&
         (target->kind == TopoEdgeKind::Breaker || target->kind == TopoEdgeKind::LoadSwitch ||
          target->kind == TopoEdgeKind::Disconnector || target->kind == TopoEdgeKind::Fuse)) {
+        // 先拦截直接挂在待合开关设备本身的临时接地线牌，避免 sideIsGrounded 因忽略 ignoreEdgeId 而漏判。
+        if (target->equipId > 0 && groundedEquips.contains(target->equipId)) {
+            result.allowed = false;
+            result.wfResult = WfResultRejected;
+            result.message = tr("拓扑防误不通过：防带接地线（接地刀闸）合闸（%1 挂有临时接地线）")
+                                 .arg(edgeLabel(*target));
+            result.cause = result.message;
+            return result;
+        }
         const bool groundA =
             m_graph->sideIsGrounded(target->nodeA, target->edgeId, state, groundedEquips);
         const bool groundB =

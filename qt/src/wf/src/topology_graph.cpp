@@ -82,13 +82,25 @@ const TopoEdge *TopologyGraph::findEdgeByDigital(qint64 stateYxId) const {
     return it == m_edgeByDigital.constEnd() ? nullptr : &m_edges.at(it.value());
 }
 
+bool TopologyGraph::sourceUnknown(const TopoNode &node, const StateView &view) const {
+    if (node.kind != TopoNodeKind::Source || node.liveYxId <= 0) {
+        return false;
+    }
+    PointState st;
+    return !view.readDigital(node.liveYxId, &st) || !st.usable;
+}
+
 bool TopologyGraph::sourceActive(const TopoNode &node, const StateView &view) const {
     if (node.kind != TopoNodeKind::Source) {
         return false;
     }
     if (node.liveYxId > 0) {
         PointState st;
-        return view.readDigital(node.liveYxId, &st) && st.usable && st.value > kClosedThreshold;
+        // 故障安全：带电遥信缺失或品质不可用时按可能带电保守处理，绝不按无电放行。
+        if (!view.readDigital(node.liveYxId, &st) || !st.usable) {
+            return true;
+        }
+        return st.value > kClosedThreshold;
     }
     return node.alwaysEnergized;
 }
@@ -113,9 +125,11 @@ TopoState TopologyGraph::evaluate(const StateView &view,
                                   const QSet<qint64> &groundedEquipIds) const {
     TopoState state;
     for (int i = 0; i < m_nodes.size(); ++i) {
-        const qint64 id = m_nodes.at(i).nodeId;
+        const TopoNode &node = m_nodes.at(i);
+        const qint64 id = node.nodeId;
         state.nodeEnergized.insert(id, false);
         state.nodeGrounded.insert(id, false);
+        state.nodeUnknown.insert(id, sourceUnknown(node, view));
     }
 
     // 1. 读全部支路当前闭合状态与品质有效性。
@@ -329,6 +343,13 @@ bool TopologyGraph::hasUnknownEdgeNear(qint64 startNode, const TopoState &state,
     queue.enqueue(startNode);
     while (!queue.isEmpty()) {
         const qint64 cur = queue.dequeue();
+        if (state.nodeUnknown.value(cur, false)) {
+            const TopoNode *node = findNode(cur);
+            if (unknownYxId != nullptr) {
+                *unknownYxId = (node != nullptr) ? node->liveYxId : 0;
+            }
+            return true;
+        }
         const QList<int> adj = incidentEdges(cur);
         for (int i = 0; i < adj.size(); ++i) {
             const TopoEdge &edge = m_edges.at(adj.at(i));

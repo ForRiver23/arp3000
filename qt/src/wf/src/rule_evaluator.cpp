@@ -33,6 +33,36 @@ const char kAllDefinition[] =
     "  end\n"
     "  return 1\n"
     "end";
+// WF_NOT / WF_AND / WF_OR：按数值真值求值（非零数/true 为真，0/false 为假），
+// 并严格传播 MISSING/BLANK/nil 与错误对象（错误优先于缺数），避免 Lua 原生 and/or/not 把 0 当真值放行。
+const char kWfNotDefinition[] =
+    "function(a)\n"
+    "  local s = __SCALAR(a)\n"
+    "  if ISERROR(s) == 1 then return s end\n"
+    "  return s == 0 and 1 or 0\n"
+    "end";
+const char kWfAndDefinition[] =
+    "function(a, b)\n"
+    "  local sa = __SCALAR(a)\n"
+    "  local sb = __SCALAR(b)\n"
+    "  if ISERROR(sa) == 1 then\n"
+    "    if ISERROR(sb) == 1 and ISMISSING(sa) and not ISMISSING(sb) then return sb end\n"
+    "    return sa\n"
+    "  end\n"
+    "  if ISERROR(sb) == 1 then return sb end\n"
+    "  return (sa ~= 0 and sb ~= 0) and 1 or 0\n"
+    "end";
+const char kWfOrDefinition[] =
+    "function(a, b)\n"
+    "  local sa = __SCALAR(a)\n"
+    "  local sb = __SCALAR(b)\n"
+    "  if ISERROR(sa) == 1 then\n"
+    "    if ISERROR(sb) == 1 and ISMISSING(sa) and not ISMISSING(sb) then return sb end\n"
+    "    return sa\n"
+    "  end\n"
+    "  if ISERROR(sb) == 1 then return sb end\n"
+    "  return (sa ~= 0 or sb ~= 0) and 1 or 0\n"
+    "end";
 
 // 把五防断面交给计算引擎取点：yx 读遥信、yc 读遥测，其他类型找不到。
 // 同时记录求值期间是否读到缺数或品质不可用点，防止 Lua 原生 `~=` / `not (==)` 把 MISSING 当作真值放行。
@@ -95,6 +125,12 @@ LuaRuleEvaluator::LuaRuleEvaluator(const RuleTranslator *translator)
     if (!m_engine->defineFunction(QStringLiteral("NEED"), QString::fromLatin1(kNeedDefinition),
                                   &error) ||
         !m_engine->defineFunction(QStringLiteral("ALL"), QString::fromLatin1(kAllDefinition),
+                                  &error) ||
+        !m_engine->defineFunction(QStringLiteral("WF_NOT"), QString::fromLatin1(kWfNotDefinition),
+                                  &error) ||
+        !m_engine->defineFunction(QStringLiteral("WF_AND"), QString::fromLatin1(kWfAndDefinition),
+                                  &error) ||
+        !m_engine->defineFunction(QStringLiteral("WF_OR"), QString::fromLatin1(kWfOrDefinition),
                                   &error)) {
         m_initError = error;
     }

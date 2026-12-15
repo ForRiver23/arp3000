@@ -58,6 +58,7 @@ struct TopoEdge {
 struct TopoState {
     QHash<qint64, bool> nodeEnergized;
     QHash<qint64, bool> nodeGrounded;
+    QHash<qint64, bool> nodeUnknown;
     QHash<qint64, bool> edgeClosed;
     QHash<qint64, bool> edgeUnknown;
     bool hasShortCircuit = false;
@@ -105,6 +106,7 @@ public:
                         const QSet<qint64> &groundedEquipIds) const;
 
 private:
+    bool sourceUnknown(const TopoNode &node, const StateView &view) const;
     bool sourceActive(const TopoNode &node, const StateView &view) const;
     bool edgeConductive(const TopoEdge &edge, const TopoState &state) const;
     bool nodeDirectlyGrounded(const TopoNode &node, const QSet<qint64> &groundedEquipIds) const;

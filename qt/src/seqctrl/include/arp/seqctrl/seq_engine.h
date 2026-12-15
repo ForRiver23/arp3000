@@ -29,6 +29,9 @@ struct SeqCommandRequest {
     QString operatorName;
     QString supervisorName;
     QString sourceName;
+    qint64 commandSource;  // rtdb::CommandSource（默认 CommandSourceTicket）
+    qint64 sourceChannel;  // 调度通道号 CFGDIAODU.DIAODUID
+    QString peerEndpoint;  // 原始发令网络端点/OA 溯源
 
     SeqCommandRequest()
         : targetKind(rtdb::SetpointTargetControl),
@@ -40,7 +43,10 @@ struct SeqCommandRequest {
           wfResult(wf::WfResultNotChecked),
           wfRuleId(0),
           ticketId(0),
-          ticketItem(0) {}
+          ticketItem(0),
+          commandSource(rtdb::CommandSourceTicket),
+          sourceChannel(0),
+          peerEndpoint() {}
 };
 
 // 顺控引擎外部动作回调（由 SeqRuntime 绑定到 RtdbMng 与数据库落盘，单测可注入桩实现）。
@@ -110,11 +116,12 @@ private:
     const ControlMeta *resolveControlMeta(const SeqTicketItem &item, qint64 *targetKindOut) const;
     ConditionOutcome evalScriptId(qint64 scriptId, calc::PointSource *source) const;
     wf::CheckResult runWfCheck(const SeqTicketItem &item, const ControlMeta *meta,
+                               qint64 fallbackBayId, qint64 fallbackSiteId,
                                const wf::StateView &view, wf::Checker *wfChecker, bool rehearsal,
                                const QString &opName, const QString &supName) const;
-    bool rehearseStep(const SeqTicketItem &item, wf::SimulatedStateView *simView,
-                      SimulatedPointSource *simPoints, wf::Checker *wfChecker,
-                      const QString &opName, const QString &supName,
+    bool rehearseStep(const SeqTicketItem &item, qint64 fallbackBayId, qint64 fallbackSiteId,
+                      wf::SimulatedStateView *simView, SimulatedPointSource *simPoints,
+                      wf::Checker *wfChecker, const QString &opName, const QString &supName,
                       RehearsalItemResult *out) const;
     void beginCurrentStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
                           const wf::StateView &liveView, wf::Checker *wfChecker,
@@ -126,6 +133,7 @@ private:
     void advanceAfterStep(qint64 nowUtcMs, qint64 nowMonoMs, calc::PointSource *livePoints,
                           const SeqCallbacks &cb);
     void handleStepFailure(const QString &reason, bool allowSkipPolicy, qint64 nowUtcMs,
+                           qint64 nowMonoMs, calc::PointSource *livePoints,
                            const SeqCallbacks &cb);
     void finishExecution(RunState finalState, const QString &message, qint64 nowUtcMs,
                          const SeqCallbacks &cb);
@@ -143,10 +151,14 @@ private:
     bool m_stepByStep;
     bool m_useSbo;
     QString m_origin;
+    qint64 m_commandSource;
+    qint64 m_sourceChannel;
+    QString m_peerEndpoint;
     qint64 m_ticketStartMonoMs;
     qint64 m_stepPhaseStartMonoMs;
     qint64 m_pendingRequestId;
     bool m_hasActiveSelection;
+    bool m_waitingFailureRetry;
     SeqCommandRequest m_lastDispatchedCmd;
     wf::CheckResult m_currentWfResult;
     quint32 m_standaloneOldSg;

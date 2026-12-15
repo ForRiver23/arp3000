@@ -1321,6 +1321,143 @@ void testSafetySignAndBayLock()
     CHECK(runtime.cancel(cmd102).ok);
 }
 
+// SEAM-01 回归：
+//   1. ARPSET 经 EQUIPID/UNITID/BAYID 解析所属 BAYID/SITEID 并纳入 BAYWFLOCKYXID 与挂牌硬闭锁校验；
+//   2. ScadaRuntime::wfVerdict() 支持服务端五防独立复核回调，不再盲信伪造的 wfResult==1（或 WFINVALIDYK 下的 Unavailable），
+//      同时严格拒绝未携带有效 wfResult（Unchecked/非法值）的控制命令。
+void testSeam01ServerWfAndArpSetBayLock()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setNowMs(2000);
+    SysInfo sys = openGate();
+    sys.ISWFEXIST = 1;
+    sys.WFTYPE = 1;
+    sys.WFLOCK = 1;
+    runtime.setSysInfo(sys);
+
+    CfgBay bay1;
+    bay1.BAYID = 11;
+    bay1.SITEID = 1;
+    bay1.BAYNAME = zh("110kV保护间隔");
+    bay1.BAYWFLOCKYXID = 401;
+    runtime.setBays(QVector<CfgBay>() << bay1);
+
+    RtUnit unit1;
+    unit1.UNITID = 501;
+    unit1.UNITMODELID = 1;
+    unit1.SITEID = 1;
+    unit1.BAYID = 11;
+    runtime.setUnits(QVector<RtUnit>() << unit1);
+
+    CfgEquip eq1;
+    eq1.EQUIPID = 601;
+    eq1.BAYID = 11;
+    runtime.setEquips(QVector<CfgEquip>() << eq1);
+
+    // 仅关联 UNITID（BAYID=0, SITEID=0, EQUIPID=0）的 ARPSET：必须经 RTUNITINFO 解析出 BAYID=11, SITEID=1。
+    ArpSet spByUnit;
+    spByUnit.YSSIGNALID = 7101;
+    spByUnit.YSSIGNALNAME = zh("保护定值区切换点");
+    spByUnit.UNITID = 501;
+    runtime.setSetpoint(spByUnit);
+
+    RtDigital lockYx;
+    lockYx.YXSIGNALID = 401;
+    lockYx.REALVALUE = yx_value::Close;  // 间隔五防闭锁置 1
+    lockYx.CURRENTTIMETAG = 2000;
+    runtime.setDigital(lockYx);
+
+    ControlCommand spCmd;
+    spCmd.CTRLSIGNALID = 7101;
+    spCmd.targetKind = control_target::ArpSet;
+    spCmd.CONTROLTYPE = control_type::SetpointScaled;
+    spCmd.OPERTYPE = oper_type::Close;
+    spCmd.hasOperValue = true;
+    spCmd.OPERVALUE = 2;
+    spCmd.operatorChecked = true;
+    spCmd.supervisorChecked = true;
+    spCmd.conditionPassed = true;
+    const HtOperationLog spBayBlocked = runtime.select(spCmd);
+    CHECK(!spBayBlocked.ok && spBayBlocked.OPERATIONRESULT == zh("间隔五防闭锁"));
+
+    // 间隔五防闭锁信号品质无效时亦拒绝 ARPSET。
+    lockYx.REALVALUE = yx_value::Open;
+    lockYx.STATUS = quality::Invalid;
+    runtime.setDigital(lockYx);
+    CHECK(!runtime.select(spCmd).ok && runtime.select(spCmd).OPERATIONRESULT == zh("间隔五防闭锁"));
+
+    // 解除间隔闭锁，但在同间隔设备 601 上挂间隔级牌 -> 无 EQUIPID 的 ARPSET 亦被挂牌硬闭锁。
+    lockYx.STATUS = 0;
+    runtime.setDigital(lockYx);
+    CfgSignModel bayModel;
+    bayModel.SIGNID = 11;
+    bayModel.SIGNNAME = zh("本间隔检修禁止操作");
+    bayModel.BANOBJECT = sign_ban_object::Bay;
+    bayModel.BANTYPE = sign_ban_type::All;
+    ActiveSign baySign;
+    baySign.ID = 11;
+    baySign.MODELID = 11;
+    baySign.EQUIPID = 601;
+    baySign.SIGNONLINE = 1;
+    runtime.setSignModels(QVector<CfgSignModel>() << bayModel);
+    runtime.setActiveSigns(QVector<ActiveSign>() << baySign);
+    CHECK(!runtime.select(spCmd).ok && runtime.select(spCmd).OPERATIONRESULT == zh("挂牌硬闭锁"));
+
+    // 摘牌后 ARPSET 正常放行。
+    runtime.setActiveSigns(QVector<ActiveSign>());
+    CHECK(runtime.select(spCmd).ok);
+    CHECK(runtime.cancel(spCmd).ok);
+
+    // 2. 服务端五防复核回调：挂载后绝不盲信客户端伪造的 wfResult == Passed。
+    RtControl ctrl;
+    ctrl.CTRLSIGNALID = 7201;
+    ctrl.CTRLSIGNALNAME = zh("隔离刀闸遥控");
+    ctrl.SITEID = 1;
+    ctrl.BAYID = 11;
+    ctrl.EQUIPID = 601;
+    ctrl.NEEDWFCHECK = 1;
+    ctrl.WFINVALIDYK = 1;
+    runtime.setControl(ctrl);
+
+    bool serverAllows = false;
+    runtime.setWfVerifier([&](const RtControl&, const ControlCommand&) {
+        WfVerifyResult r;
+        r.active = true;
+        if (serverAllows) {
+            r.wfResult = wf_result::Passed;
+        } else {
+            r.wfResult = wf_result::Rejected;
+            r.wfRuleId = 77;
+            r.wfHint = zh("接地刀闸未拉开");
+        }
+        return r;
+    });
+
+    // 2a. 客户端伪造 wfResult=Passed，服务端独立复算不通过 -> 强制拦截！
+    ControlCommand forged = closeCmd(7201);
+    forged.wfResult = wf_result::Passed;
+    const HtOperationLog forgedRes = runtime.select(forged);
+    CHECK(!forgedRes.ok && forgedRes.OPERATIONRESULT == zh("五防不通过")
+          && forgedRes.OPERATIONMSG == zh("违反五防规则 77：接地刀闸未拉开"));
+
+    // 2b. 客户端伪造 wfResult=Unavailable 试图利用 WFINVALIDYK=1 旁路，服务端复算不通过 -> 同样拦截！
+    ControlCommand forgedUnavail = forged;
+    forgedUnavail.wfResult = wf_result::Unavailable;
+    CHECK(!runtime.select(forgedUnavail).ok
+          && runtime.select(forgedUnavail).OPERATIONRESULT == zh("五防不通过"));
+
+    // 2c. 即使服务端规则已满足，未携带有效 wfResult（Unchecked）的控制命令仍严格拒绝！
+    serverAllows = true;
+    ControlCommand unchecked = closeCmd(7201);
+    unchecked.wfResult = wf_result::Unchecked;
+    CHECK(!runtime.select(unchecked).ok && runtime.select(unchecked).OPERATIONRESULT == zh("未经五防"));
+
+    // 2d. 前端通过且服务端独立复核亦通过 -> 放行！
+    CHECK(runtime.select(forged).ok);
+    CHECK(runtime.cancel(forged).ok);
+}
+
 int main(int argc, char** argv)
 {
     arp::core::Cli cli("arp_scada_run_check", "用法：arp_scada_run_check [选项]");
@@ -1345,6 +1482,7 @@ int main(int argc, char** argv)
     testManualOverrides();
     testDirectExecute();
     testSafetySignAndBayLock();
+    testSeam01ServerWfAndArpSetBayLock();
     if (g_fails != 0) {
         std::fprintf(stderr, "failures=%d\n", g_fails);
         return 1;

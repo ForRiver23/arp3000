@@ -18,8 +18,10 @@ void Gate::check(const OperationRequest &original, const StateView &view, Callba
     const SignBlockInfo signBlock =
         (request.rehearsal && request.hasSimulatedSigns)
             ? m_config->checkSignBlockIn(request.EQUIPID, request.CTRLSIGNALID, request.OPERTYPE,
-                                         request.simulatedActiveSigns)
-            : m_config->checkSignBlock(request.EQUIPID, request.CTRLSIGNALID, request.OPERTYPE);
+                                         request.simulatedActiveSigns, request.BAYID,
+                                         request.SITEID)
+            : m_config->checkSignBlock(request.EQUIPID, request.CTRLSIGNALID, request.OPERTYPE,
+                                       request.BAYID, request.SITEID);
     if (signBlock.blocked) {
         CheckResult refused;
         refused.allowed = false;
@@ -51,7 +53,8 @@ void Gate::check(const OperationRequest &original, const StateView &view, Callba
     const qint64 invalidYk = control == nullptr ? 0 : control->WFINVALIDYK;
 
     // 2. 间隔五防闭锁遥信（CFGBAY.BAYWFLOCKYXID）：配了间隔闭锁信号且处于闭锁或状态不明时拒绝。
-    const qint64 bayLockYx = m_config->bayWfLockYxIdFor(request.EQUIPID, request.CTRLSIGNALID);
+    const qint64 bayLockYx =
+        m_config->bayWfLockYxIdFor(request.EQUIPID, request.CTRLSIGNALID, request.BAYID);
     if (bayLockYx > 0) {
         PointState lockState;
         const bool found = view.readDigital(bayLockYx, &lockState);

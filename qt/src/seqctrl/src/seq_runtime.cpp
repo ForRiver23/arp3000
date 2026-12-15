@@ -138,6 +138,13 @@ StartTicketRequest buildVirtualStartRequest(qint64 ticketId, const rtdb::Command
     const QString src =
         QString::fromUtf8(rtdb::utf8Field(cmd.sourceName, sizeof(cmd.sourceName)).c_str());
     req.origin = src.isEmpty() ? defaultOrigin : src;
+    // SEQ-04：完整保留并透传虚装置启动命令的原始来源、调度通道与网络端点，不在下游洗白为本地操作票。
+    req.commandSource = cmd.source != rtdb::CommandSourceUnknown
+                            ? cmd.source
+                            : static_cast<qint64>(rtdb::CommandSourceTicket);
+    req.sourceChannel = cmd.sourceChannel;
+    req.peerEndpoint =
+        QString::fromUtf8(rtdb::utf8Field(cmd.peerEndpoint, sizeof(cmd.peerEndpoint)).c_str());
     return req;
 }
 
@@ -357,7 +364,7 @@ bool SeqRuntime::start(const SeqRuntimeConfig &config, QString *error) {
 
     m_wfRuleEval.reset(new wf::LuaRuleEvaluator());
     m_wfIntegrated.reset(new wf::IntegratedChecker(&m_wfConfig, m_wfRuleEval.get()));
-    m_wfGate.reset(new wf::Gate(&m_wfConfig, m_wfIntegrated.get()));
+    m_wfGate.reset(new wf::Gate(&m_wfConfig, nullptr));
     m_liveView.reset(new wf::RtdbStateView(m_rtdb));
     m_engine.setControlTimeoutMs(m_config.controlTimeoutMs);
 
@@ -454,6 +461,12 @@ bool SeqRuntime::reloadFromDatabase(bool initial, QString *error) {
         return false;
     }
     m_wfConfig.reset(wfTables);
+    // SEQ-05：仅 WFTYPE=1（一体化五防）绑定内置规则校验器；WFTYPE=2（独立五防）无外部驱动时传 nullptr，
+    // 使 wf::Gate 返回 WfResultUnavailable（严禁硬绑 m_wfIntegrated 导致无规则误放行）。
+    const arp::SYSINFOTABLE &sys = m_wfConfig.sysInfo();
+    const wf::WfMode wfMode = wf::wfModeOf(sys.ISWFEXIST, sys.WFTYPE);
+    wf::Checker *wfInner = (wfMode == wf::WfMode::Integrated) ? m_wfIntegrated.get() : nullptr;
+    m_wfGate.reset(new wf::Gate(&m_wfConfig, wfInner));
     m_engine.setCatalog(catalog);
     if (!initial) {
         m_stats.configReloads += 1;
@@ -500,7 +513,10 @@ SeqCallbacks SeqRuntime::makeCallbacks() {
         cmd.ticketId = req.ticketId;
         cmd.ticketItem = req.ticketItem;
         cmd.requestId = rtdb::newRequestId();
-        cmd.source = rtdb::CommandSourceTicket;
+        cmd.source = req.commandSource != rtdb::CommandSourceUnknown
+                         ? req.commandSource
+                         : static_cast<qint64>(rtdb::CommandSourceTicket);
+        cmd.sourceChannel = req.sourceChannel;
         cmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
         rtdb::copyUtf8Field(req.operatorName.toUtf8().constData(), cmd.operatorName,
                             sizeof(cmd.operatorName));
@@ -508,6 +524,8 @@ SeqCallbacks SeqRuntime::makeCallbacks() {
                             sizeof(cmd.supervisorName));
         rtdb::copyUtf8Field(req.sourceName.toUtf8().constData(), cmd.sourceName,
                             sizeof(cmd.sourceName));
+        rtdb::copyUtf8Field(req.peerEndpoint.toUtf8().constData(), cmd.peerEndpoint,
+                            sizeof(cmd.peerEndpoint));
         const rtdb::WriteStatus ws = m_rtdb->writeCommand(cmd);
         if (ws != rtdb::kOk) {
             if (err != nullptr) {

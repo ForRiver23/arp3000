@@ -68,7 +68,7 @@ public:
             const FakePoint p = m_yx.value(id);
             out->value = p.value;
             out->quality = p.status;
-            out->usable = p.valid && !arp::scada::quality::suppressesAlarm(p.status);
+            out->usable = p.valid && !arp::scada::quality::blocksValue(p.status);
             return true;
         }
         if (type == arp::calc::PointType::Analog || type == arp::calc::PointType::Calculation) {
@@ -78,7 +78,7 @@ public:
             const FakePoint p = m_yc.value(id);
             out->value = p.value;
             out->quality = p.status;
-            out->usable = p.valid && !arp::scada::quality::suppressesAlarm(p.status);
+            out->usable = p.valid && !arp::scada::quality::blocksValue(p.status);
             return true;
         }
         return false;
@@ -389,6 +389,46 @@ void testConditionEvaluator() {
 
     ConditionOutcome r5 = eval.evaluate(QStringLiteral("yx(1001 ==="), &world);
     check(r5.verdict == ConditionVerdict::Error, "syntax error yields Error");
+
+    // SEQ-03 回归：缺测点与坏品质下 ~= / not(==) / == 均必须判 Unknown，杜绝 fail-open。
+    ConditionOutcome r6 = eval.evaluate(QStringLiteral("yx(9999) ~= 1"), &world);
+    check(r6.verdict == ConditionVerdict::Unknown,
+          "SEQ-03: missing point with ~= yields Unknown instead of Satisfied");
+    ConditionOutcome r7 = eval.evaluate(QStringLiteral("not (yx(9999) == 1)"), &world);
+    check(r7.verdict == ConditionVerdict::Unknown,
+          "SEQ-03: missing point with not(==) yields Unknown instead of Satisfied");
+    ConditionOutcome r8 = eval.evaluate(QStringLiteral("yx(1001) ~= 1"), &world);
+    check(r8.verdict == ConditionVerdict::Unknown,
+          "SEQ-03: invalid quality point with ~= yields Unknown");
+    ConditionOutcome r9 = eval.evaluate(QStringLiteral("yx(1001) == 1"), &world);
+    check(r9.verdict == ConditionVerdict::Unknown,
+          "SEQ-03: invalid quality point with == yields Unknown instead of NotSatisfied");
+
+    // SEQ-03 回归：RtdbPointSource 与五防品质口径对齐（Substituted 人工置数可用，Blocked/Invalid 不可用）。
+    arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::Capacity cap;
+    cap.analogPoints = 8;
+    cap.digitalPoints = 8;
+    cap.powerPoints = 4;
+    check(rtdb.open(cap) == arp::rtdb::kOk, "SEQ-03: open in-memory rtdb for quality check");
+    arp::rtdb::DigitalValue dvSub = arp::rtdb::DigitalValue::empty();
+    dvSub.YXSIGNALID = 1201;
+    dvSub.REALVALUE = 1.0;
+    dvSub.STATUS = arp::scada::quality::Substituted;
+    rtdb.updateYxImage(dvSub);
+    arp::rtdb::DigitalValue dvBlk = arp::rtdb::DigitalValue::empty();
+    dvBlk.YXSIGNALID = 1202;
+    dvBlk.REALVALUE = 1.0;
+    dvBlk.STATUS = arp::scada::quality::Blocked;
+    rtdb.updateYxImage(dvBlk);
+    RtdbPointSource rtdbSrc(&rtdb);
+    ConditionOutcome rSub = eval.evaluate(QStringLiteral("EQ(yx(1201), 1)"), &rtdbSrc);
+    check(rSub.verdict == ConditionVerdict::Satisfied,
+          "SEQ-03: RtdbPointSource accepts Substituted quality aligned with wf");
+    ConditionOutcome rBlk = eval.evaluate(QStringLiteral("EQ(yx(1202), 1)"), &rtdbSrc);
+    check(rBlk.verdict == ConditionVerdict::Unknown,
+          "SEQ-03: RtdbPointSource still rejects Blocked quality as Unknown");
+    rtdb.close();
 }
 
 void testRehearsalAndFullLifecycle() {
@@ -650,6 +690,366 @@ void testAnomalyAbortAndTimeouts() {
     check(engine.state() == RunState::Failed, "ticket OVERTIME fails ticket safely");
 }
 
+void testSecurityRegressions() {
+    using namespace arp::seqctrl;
+    arp::wf::WfConfig wfConfig(makeWfTables());
+    arp::wf::LuaRuleEvaluator wfRuleEval;
+    arp::wf::IntegratedChecker wfIntegrated(&wfConfig, &wfRuleEval);
+    arp::wf::Gate wfGate(&wfConfig, &wfIntegrated);
+
+    // 1. SEQ-01：Paused 态收到 Selecting 选择回执必须 Cancel 并退回 Pending，严禁下发 Executing；
+    //    Executing 完成后调用 advanceAfterStep() 时在 Paused 态不得把 state 覆写回 Running。
+    {
+        MemoryWorld world;
+        world.setYx(1001, 1.0, 0);
+        world.setYx(1002, 1.0, 0);
+        world.setYc(2001, 0.0, 0);
+        world.setYx(1099, 0.0, 0);
+
+        SeqCatalog cat = makeCatalog();
+        // 构造两步无确认/无延时的简单票 30，便于精确覆盖 Selecting 与 Executing 两个 Paused 分支。
+        SeqTicket t30;
+        t30.SEQCTRLTICKETID = 30;
+        t30.SEQCTRLTICKETNAME = QStringLiteral("暂停竞态回归票");
+        t30.DEVSTATUSGROUPID = 1;
+        t30.ERROREXPID = 9;
+        t30.OVERTIME = 60;
+        t30.MULTISRCTICKETPROPERTY = 1;
+        SeqTicketItem s1;
+        s1.SEQCTRLTICKETITEMID = 3001;
+        s1.SEQCTRLTICKETID = 30;
+        s1.SEQCTRLTICKETITEMNO = 1;
+        s1.SEQCTRLTICKETITEMDESC = QStringLiteral("切定值区步1");
+        s1.ADDITIONALTYPE = StepSettingGroup;
+        s1.DEVICEID = 601;
+        s1.OPERTYPE = 2;
+        s1.ADDITIONALINFO = QStringLiteral("sg=2");
+        SeqTicketItem s2 = s1;
+        s2.SEQCTRLTICKETITEMID = 3002;
+        s2.SEQCTRLTICKETITEMNO = 2;
+        s2.SEQCTRLTICKETITEMDESC = QStringLiteral("切定值区步2");
+        s2.OPERTYPE = 3;
+        s2.ADDITIONALINFO = QStringLiteral("sg=3");
+        t30.items.append(s1);
+        t30.items.append(s2);
+        cat.tickets.insert(30, t30);
+
+        SeqEngine engine;
+        engine.setCatalog(cat);
+        QVector<SeqCommandRequest> sent;
+        qint64 reqSeq = 1000;
+        SeqCallbacks cb;
+        cb.dispatchCommand = [&](const SeqCommandRequest &req, QString *) -> qint64 {
+            sent.append(req);
+            return ++reqSeq;
+        };
+
+        StartTicketRequest req;
+        req.ticketId = 30;
+        req.useSbo = true;
+        QString err;
+        qint64 utc = 1700002000000LL;
+        qint64 mono = 30000LL;
+        check(engine.startTicket(req, &world, utc, mono, cb, &err), "SEQ-01: start ticket 30");
+        engine.tick(utc, mono, &world, world, &wfGate, cb);
+        check(sent.size() == 1 && sent.last().controlStep == arp::scada::control_phase::Selected,
+              "SEQ-01a: step 1 sent Select");
+        const qint64 selReq = reqSeq;
+
+        check(engine.pause(&err) && engine.state() == RunState::Paused,
+              "SEQ-01a: paused during Selecting");
+        engine.onControlResult(selReq, true, QStringLiteral("选择成功"), utc + 50, mono + 50,
+                               &world, cb);
+        check(sent.size() == 2 && sent.last().controlStep == arp::scada::control_phase::Cancel,
+              "SEQ-01a: Select ack while Paused sends Cancel instead of Executing");
+        check(engine.state() == RunState::Paused &&
+                  engine.snapshot().steps.at(0).status == StepStatus::Pending,
+              "SEQ-01a: step 1 rolled back to Pending and stays Paused");
+
+        // 恢复后重新选择并进入 Executing，再在 Executing 期间暂停；回执完成后必须保持 Paused 不自动跑第 2 步。
+        check(engine.resume(mono + 100, &err), "SEQ-01b: resume after cancelled select");
+        engine.tick(utc + 100, mono + 100, &world, world, &wfGate, cb);
+        check(sent.size() == 3 && sent.last().controlStep == arp::scada::control_phase::Selected,
+              "SEQ-01b: step 1 re-selected after resume");
+        engine.onControlResult(reqSeq, true, QStringLiteral("选择成功"), utc + 150, mono + 150,
+                               &world, cb);
+        check(sent.size() == 4 && sent.last().controlStep == arp::scada::control_phase::Executing,
+              "SEQ-01b: step 1 dispatched Execute");
+        const qint64 exeReq = reqSeq;
+        check(engine.pause(&err) && engine.state() == RunState::Paused,
+              "SEQ-01b: paused during Executing");
+        engine.onControlResult(exeReq, true, QStringLiteral("执行成功"), utc + 200, mono + 200,
+                               &world, cb);
+        check(engine.state() == RunState::Paused && engine.snapshot().currentStepIndex == 1,
+              "SEQ-01b: advanceAfterStep keeps Paused instead of overwriting to Running");
+        engine.tick(utc + 250, mono + 250, &world, world, &wfGate, cb);
+        check(sent.size() == 4, "SEQ-01b: tick while Paused does not dispatch step 2");
+        engine.abort(QStringLiteral("清理"), utc + 300, cb);
+    }
+
+    // 2. SEQ-02：ErrorPauseForHuman 下五防拒绝暂停时 confirm() 严禁标 Succeeded 跳步，仅允许重试本步或中止；
+    //    ErrorSkipIfSafe 跳过末步检查项时仍必须校验 TARGETDEVSTATEID。
+    {
+        MemoryWorld world;
+        world.setYx(1001, 1.0, 0);  // 断路器仍在合位 -> 拉刀闸 502 违反五防规则 100！
+        world.setYx(1002, 1.0, 0);
+        world.setYc(2001, 50.0, 0);
+        world.setYx(1099, 0.0, 0);
+
+        SeqCatalog cat = makeCatalog();
+        SeqTicket tPause;
+        tPause.SEQCTRLTICKETID = 31;
+        tPause.SEQCTRLTICKETNAME = QStringLiteral("人工干预五防拒绝票");
+        tPause.DEVSTATUSGROUPID = 1;
+        tPause.DEALERRORTYPE = ErrorPauseForHuman;
+        tPause.ERROREXPID = 9;
+        tPause.OVERTIME = 60;
+        tPause.MULTISRCTICKETPROPERTY = 1;
+        SeqTicketItem p1;
+        p1.SEQCTRLTICKETITEMID = 3101;
+        p1.SEQCTRLTICKETID = 31;
+        p1.SEQCTRLTICKETITEMNO = 1;
+        p1.SEQCTRLTICKETITEMDESC = QStringLiteral("带负荷拉刀闸(应被五防拒)");
+        p1.ADDITIONALTYPE = StepControl;
+        p1.DEVICEID = 502;
+        p1.OPERTYPE = arp::scada::oper_type::Trip;
+        p1.DEALERRORTYPE = ErrorPauseForHuman;
+        SeqTicketItem p2;
+        p2.SEQCTRLTICKETITEMID = 3102;
+        p2.SEQCTRLTICKETID = 31;
+        p2.SEQCTRLTICKETITEMNO = 2;
+        p2.SEQCTRLTICKETITEMDESC = QStringLiteral("后续步(严禁跳过步1执行)");
+        p2.ADDITIONALTYPE = StepSettingGroup;
+        p2.DEVICEID = 601;
+        p2.OPERTYPE = 2;
+        p2.ADDITIONALINFO = QStringLiteral("sg=2");
+        tPause.items.append(p1);
+        tPause.items.append(p2);
+        cat.tickets.insert(31, tPause);
+
+        // 末步 StepCheck 跳过票 32：要求终态 102(冷备用)，但设备仍在运行态！
+        SeqTicket tSkip;
+        tSkip.SEQCTRLTICKETID = 32;
+        tSkip.SEQCTRLTICKETNAME = QStringLiteral("末步跳过终态校验票");
+        tSkip.DEVSTATUSGROUPID = 1;
+        tSkip.TARGETDEVSTATEID = 102;
+        tSkip.DEALERRORTYPE = ErrorSkipIfSafe;
+        tSkip.ERROREXPID = 9;
+        tSkip.OVERTIME = 60;
+        tSkip.MULTISRCTICKETPROPERTY = 1;
+        SeqTicketItem sk1;
+        sk1.SEQCTRLTICKETITEMID = 3201;
+        sk1.SEQCTRLTICKETID = 32;
+        sk1.SEQCTRLTICKETITEMNO = 1;
+        sk1.SEQCTRLTICKETITEMDESC = QStringLiteral("末步可跳过检查项");
+        sk1.ADDITIONALTYPE = StepCheck;
+        sk1.CONFIRMCONDITIONID = 4;  // EQ(yx(1002), 0)，当前 1002=1 会超时
+        sk1.AFFIRMTIME = 1;
+        sk1.DEALERRORTYPE = ErrorSkipIfSafe;
+        tSkip.items.append(sk1);
+        cat.tickets.insert(32, tSkip);
+
+        SeqEngine engine;
+        engine.setCatalog(cat);
+        QVector<SeqCommandRequest> sent;
+        qint64 reqSeq = 2000;
+        SeqCallbacks cb;
+        cb.dispatchCommand = [&](const SeqCommandRequest &req, QString *) -> qint64 {
+            sent.append(req);
+            return ++reqSeq;
+        };
+
+        StartTicketRequest req;
+        req.ticketId = 31;
+        QString err;
+        qint64 utc = 1700003000000LL;
+        qint64 mono = 40000LL;
+        check(engine.startTicket(req, &world, utc, mono, cb, &err), "SEQ-02a: start ticket 31");
+        engine.tick(utc, mono, &world, world, &wfGate, cb);
+        check(engine.state() == RunState::WaitManualConfirm &&
+                  engine.snapshot().currentStepIndex == 0 && sent.isEmpty(),
+              "SEQ-02a: WF rejection under ErrorPauseForHuman pauses on step 1");
+
+        // 人工调用 confirm()：只能重试本步（回到 Pending，不跳到步 2，不标 Succeeded）！
+        check(engine.confirm(utc + 100, mono + 100, &world, cb, &err),
+              "SEQ-02a: confirm() triggers retry of failed step");
+        check(engine.snapshot().currentStepIndex == 0 &&
+                  engine.snapshot().steps.at(0).status == StepStatus::Pending &&
+                  engine.state() == RunState::Running,
+              "SEQ-02a: confirm() does NOT mark failed step Succeeded or skip to step 2");
+        engine.tick(utc + 200, mono + 200, &world, world, &wfGate, cb);
+        check(engine.state() == RunState::WaitManualConfirm &&
+                  engine.snapshot().currentStepIndex == 0 && sent.isEmpty(),
+              "SEQ-02a: retry still blocked by WF until breaker actually opens");
+        engine.abort(QStringLiteral("人工中止"), utc + 300, cb);
+
+        // SEQ-02b：ErrorSkipIfSafe 跳过末步 StepCheck 时必须仍校验 TARGETDEVSTATEID(102) -> 未达终态判 Failed！
+        req.ticketId = 32;
+        check(engine.startTicket(req, &world, utc + 400, mono + 400, cb, &err),
+              "SEQ-02b: start ticket 32");
+        engine.tick(utc + 400, mono + 400, &world, world, &wfGate, cb);
+        engine.tick(utc + 2500, mono + 2500, &world, world, &wfGate, cb);
+        check(engine.state() == RunState::Failed &&
+                  engine.snapshot().steps.at(0).status == StepStatus::Skipped,
+              "SEQ-02b: skipping final StepCheck still validates TARGETDEVSTATEID and fails");
+    }
+
+    // 3. SEQ-03：ERROREXPID 遇 Unknown / Error 故障安全拒预演、拒启并紧急中止（带撤选）。
+    {
+        MemoryWorld world;
+        world.setYx(1001, 1.0, 0);
+        world.setYx(1002, 1.0, 0);
+        world.setYc(2001, 10.0, 0);
+        world.setYx(1099, 0.0, arp::scada::quality::Invalid);  // 保护故障点坏品质 -> Unknown!
+
+        SeqEngine engine;
+        engine.setCatalog(makeCatalog());
+        QVector<SeqCommandRequest> sent;
+        qint64 reqSeq = 3000;
+        SeqCallbacks cb;
+        cb.dispatchCommand = [&](const SeqCommandRequest &req, QString *) -> qint64 {
+            sent.append(req);
+            return ++reqSeq;
+        };
+
+        const RehearsalReport unkRep =
+            engine.rehearse(10, world, &world, &wfGate, QStringLiteral("甲"), QStringLiteral("乙"));
+        check(!unkRep.passed, "SEQ-03: rehearse rejects when ERROREXPID is Unknown");
+
+        StartTicketRequest req;
+        req.ticketId = 10;
+        QString err;
+        check(!engine.startTicket(req, &world, 1700004000000LL, 50000LL, cb, &err),
+              "SEQ-03: startTicket refuses when ERROREXPID is Unknown");
+
+        // 正常启动后运行中 1099 品质变坏 -> tick 立即故障安全中止并发送 Cancel！
+        world.setYx(1099, 0.0, 0);
+        check(engine.startTicket(req, &world, 1700004000000LL, 50000LL, cb, &err),
+              "SEQ-03: startTicket succeeds when ERROREXPID is valid 0");
+        engine.tick(1700004000000LL, 50000LL, &world, world, &wfGate, cb);
+        check(sent.size() == 1 && sent.last().controlStep == arp::scada::control_phase::Selected,
+              "SEQ-03: step 1 selected before telemetry fault");
+        world.setYx(1099, 0.0, arp::scada::quality::Invalid);
+        engine.tick(1700004000100LL, 50100LL, &world, world, &wfGate, cb);
+        check(engine.state() == RunState::Aborted && sent.size() == 2 &&
+                  sent.last().controlStep == arp::scada::control_phase::Cancel,
+              "SEQ-03: ERROREXPID becoming Unknown during execution fail-safe aborts and cancels");
+    }
+
+    // 4. SEQ-04：StartTicketRequest / SeqEngine 透传调度来源、调度通道与网络端点（含撤销命令）。
+    {
+        MemoryWorld world;
+        world.setYx(1001, 1.0, 0);
+        world.setYx(1002, 1.0, 0);
+        world.setYc(2001, 10.0, 0);
+        world.setYx(1099, 0.0, 0);
+
+        SeqEngine engine;
+        engine.setCatalog(makeCatalog());
+        QVector<SeqCommandRequest> sent;
+        qint64 reqSeq = 4000;
+        SeqCallbacks cb;
+        cb.dispatchCommand = [&](const SeqCommandRequest &req, QString *) -> qint64 {
+            sent.append(req);
+            return ++reqSeq;
+        };
+
+        StartTicketRequest req;
+        req.ticketId = 10;
+        req.commandSource = arp::rtdb::CommandSourceDispatch;
+        req.sourceChannel = 7;
+        req.peerEndpoint = QStringLiteral("10.1.2.3:2404 OA=2");
+        QString err;
+        check(engine.startTicket(req, &world, 1700005000000LL, 60000LL, cb, &err),
+              "SEQ-04: start dispatch-originated ticket");
+        engine.tick(1700005000000LL, 60000LL, &world, world, &wfGate, cb);
+        check(sent.size() == 1 && sent.last().commandSource == arp::rtdb::CommandSourceDispatch &&
+                  sent.last().sourceChannel == 7 &&
+                  sent.last().peerEndpoint == QStringLiteral("10.1.2.3:2404 OA=2"),
+              "SEQ-04: dispatched Select preserves dispatch source, channel and peerEndpoint");
+        engine.abort(QStringLiteral("撤销溯源"), 1700005000100LL, cb);
+        check(sent.size() == 2 && sent.last().controlStep == arp::scada::control_phase::Cancel &&
+                  sent.last().commandSource == arp::rtdb::CommandSourceDispatch &&
+                  sent.last().sourceChannel == 7 &&
+                  sent.last().peerEndpoint == QStringLiteral("10.1.2.3:2404 OA=2"),
+              "SEQ-04: Cancel also preserves original dispatch source, channel and peerEndpoint");
+    }
+
+    // 5. SEQ-05：无 EQUIPID 的 ARPSET（equipId=0, bayId=11, siteId=1）同样受间隔/全站挂牌与 BAYWFLOCKYXID 约束。
+    {
+        MemoryWorld world;
+        world.setYx(1001, 0.0, 0);
+        world.setYx(1002, 0.0, 0);
+        world.setYx(1099, 0.0, 0);
+        world.setYx(1088, 1.0, 0);  // 间隔 11 五防闭锁遥信置 1
+
+        SeqCatalog cat = makeCatalog();
+        ControlMeta noEquipSp = cat.setpoints.value(601);
+        noEquipSp.signalId = 602;
+        noEquipSp.equipId = 0;  // 刻意不填 EQUIPID，仅带 BAYID=11, SITEID=1
+        noEquipSp.bayId = 11;
+        noEquipSp.siteId = 1;
+        cat.setpoints.insert(602, noEquipSp);
+
+        SeqTicket tSp;
+        tSp.SEQCTRLTICKETID = 35;
+        tSp.SEQCTRLTICKETNAME = QStringLiteral("无设备号ARPSET校验票");
+        tSp.DEVSTATUSGROUPID = 1;
+        tSp.ERROREXPID = 9;
+        tSp.SITEID = 1;
+        tSp.BAYID = 11;
+        tSp.MULTISRCTICKETPROPERTY = 1;
+        SeqTicketItem spItem;
+        spItem.SEQCTRLTICKETITEMID = 3501;
+        spItem.SEQCTRLTICKETID = 35;
+        spItem.SEQCTRLTICKETITEMNO = 1;
+        spItem.SEQCTRLTICKETITEMDESC = QStringLiteral("无设备号定值区切换");
+        spItem.ADDITIONALTYPE = StepSettingGroup;
+        spItem.DEVICEID = 602;
+        spItem.OPERTYPE = 2;
+        spItem.ADDITIONALINFO = QStringLiteral("sg=2");
+        tSp.items.append(spItem);
+        cat.tickets.insert(35, tSp);
+
+        SeqEngine engine;
+        engine.setCatalog(cat);
+
+        // 5a. 间隔五防闭锁遥信 BAYWFLOCKYXID=1088 为 1 -> 拒绝预演！
+        arp::wf::WfTables bayLockTables = makeWfTables();
+        bayLockTables.bays[0].BAYWFLOCKYXID = 1088;
+        arp::wf::WfConfig bayLockCfg(bayLockTables);
+        arp::wf::IntegratedChecker bayLockInt(&bayLockCfg, &wfRuleEval);
+        arp::wf::Gate bayLockGate(&bayLockCfg, &bayLockInt);
+        const RehearsalReport rLock = engine.rehearse(
+            35, world, &world, &bayLockGate, QStringLiteral("甲"), QStringLiteral("乙"));
+        check(!rLock.passed && rLock.summary.contains(QStringLiteral("间隔")),
+              "SEQ-05: ARPSET with EQUIPID=0 blocked by CFGBAY.BAYWFLOCKYXID");
+
+        // 5b. 间隔级挂牌（挂在同间隔 11 的设备 101 上）-> 拒绝无 EQUIPID 的 ARPSET 602！
+        world.setYx(1088, 0.0, 0);
+        arp::wf::WfTables baySignTables = makeWfTables();
+        arp::CFGSIGNMODEL bayModel;
+        bayModel.SIGNID = 10;
+        bayModel.SIGNNAME = QStringLiteral("本间隔检修禁止操作");
+        bayModel.BANOBJECT = arp::wf::kSignBanObjectBay;
+        bayModel.BANTYPE = arp::wf::kSignBanAll;
+        baySignTables.signModels.append(bayModel);
+        arp::HISSIGNDATA baySign;
+        baySign.ID = 10;
+        baySign.MODELID = 10;
+        baySign.EQUIPID = 101;  // 同属间隔 11
+        baySign.SIGNONLINE = 1;
+        baySignTables.activeSigns.append(baySign);
+        arp::wf::WfConfig baySignCfg(baySignTables);
+        arp::wf::IntegratedChecker baySignInt(&baySignCfg, &wfRuleEval);
+        arp::wf::Gate baySignGate(&baySignCfg, &baySignInt);
+        const RehearsalReport rSign = engine.rehearse(
+            35, world, &world, &baySignGate, QStringLiteral("甲"), QStringLiteral("乙"));
+        check(!rSign.passed && rSign.summary.contains(QStringLiteral("挂牌")),
+              "SEQ-05: ARPSET with EQUIPID=0 blocked by bay-scope safety sign via BAYID");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -663,6 +1063,7 @@ int main(int argc, char *argv[]) {
     testConditionEvaluator();
     testRehearsalAndFullLifecycle();
     testAnomalyAbortAndTimeouts();
+    testSecurityRegressions();
     std::printf("%s: passed=%d failed=%d\n", kProgramName, g_passed, g_failed);
     return g_failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;
 }

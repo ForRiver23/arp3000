@@ -389,10 +389,12 @@ public:
     QHash<qint64, ArpSet> setpointRows;
     QSet<qint64> virtualModels;
     QHash<qint64, qint64> unitToModel;
+    QHash<qint64, RtUnit> units;
     QHash<qint64, CfgBay> bays;
     QHash<qint64, CfgEquip> equips;
     QHash<qint64, CfgSignModel> signModels;
     QVector<ActiveSign> activeSigns;
+    WfVerifyCallback wfVerifier;
     QHash<TargetKey, Session> sessions;
     // 定时索引：(到期毫秒, 点号)。有防抖、告警延迟或长期不变定时的点各占一项，键是它最早的
     // 到期时间。改动一个点后只重算这一个点，所以排定时和 poll 都不用遍历全部点。
@@ -419,7 +421,8 @@ private:
     QString rejectReason(const RtControl& row, const ControlCommand& command, bool isArpSet,
         bool isVirtual, QString* detail, QString* note) const;
     QString signVerdict(const RtControl& row, const ControlCommand& command, QString* detail) const;
-    QString bayWfLockVerdict(const RtControl& row, QString* detail, QString* note) const;
+    QString bayWfLockVerdict(const RtControl& row, bool isArpSet, QString* detail,
+        QString* note) const;
     QString wfVerdict(const RtControl& row, const ControlCommand& command, QString* detail,
         QString* note) const;
     int remoteLocalPosition() const;
@@ -1167,6 +1170,32 @@ bool ScadaRuntime::Private::resolveTarget(qint64 targetKind, qint64 id, qint64 c
         view.CHANNELTYPE = sp.CHANNELTYPE;
         view.UNITLOGICID = sp.UNITLOGICID;
         view.CONTROLTYPE = effectiveArpSetType(commandControlType);
+        // SEAM-01：补全 ARPSET 所属 BAYID / SITEID（依次经 EQUIPID -> CFGEQUIP、UNITID -> RTUNITINFO、BAYID -> CFGBAY），
+        // 确保挂牌硬闭锁与 CFGBAY.BAYWFLOCKYXID 对遥设/定值区切换完整生效。
+        if (view.BAYID <= 0 && view.EQUIPID > 0) {
+            const auto eqIt = equips.constFind(view.EQUIPID);
+            if (eqIt != equips.constEnd() && eqIt.value().BAYID > 0) {
+                view.BAYID = eqIt.value().BAYID;
+            }
+        }
+        if (view.BAYID <= 0 && view.UNITID > 0) {
+            const auto unitIt = units.constFind(view.UNITID);
+            if (unitIt != units.constEnd() && unitIt.value().BAYID > 0) {
+                view.BAYID = unitIt.value().BAYID;
+            }
+        }
+        if (view.SITEID <= 0 && view.BAYID > 0) {
+            const auto bayIt = bays.constFind(view.BAYID);
+            if (bayIt != bays.constEnd() && bayIt.value().SITEID > 0) {
+                view.SITEID = bayIt.value().SITEID;
+            }
+        }
+        if (view.SITEID <= 0 && view.UNITID > 0) {
+            const auto unitIt = units.constFind(view.UNITID);
+            if (unitIt != units.constEnd() && unitIt.value().SITEID > 0) {
+                view.SITEID = unitIt.value().SITEID;
+            }
+        }
         *viewOut = view;
         if (isArpSetOut != nullptr) {
             *isArpSetOut = true;
@@ -1180,7 +1209,32 @@ bool ScadaRuntime::Private::resolveTarget(qint64 targetKind, qint64 id, qint64 c
     if (it == controlRows.constEnd()) {
         return false;
     }
-    *viewOut = it.value();
+    RtControl view = it.value();
+    if (view.BAYID <= 0 && view.EQUIPID > 0) {
+        const auto eqIt = equips.constFind(view.EQUIPID);
+        if (eqIt != equips.constEnd() && eqIt.value().BAYID > 0) {
+            view.BAYID = eqIt.value().BAYID;
+        }
+    }
+    if (view.BAYID <= 0 && view.UNITID > 0) {
+        const auto unitIt = units.constFind(view.UNITID);
+        if (unitIt != units.constEnd() && unitIt.value().BAYID > 0) {
+            view.BAYID = unitIt.value().BAYID;
+        }
+    }
+    if (view.SITEID <= 0 && view.BAYID > 0) {
+        const auto bayIt = bays.constFind(view.BAYID);
+        if (bayIt != bays.constEnd() && bayIt.value().SITEID > 0) {
+            view.SITEID = bayIt.value().SITEID;
+        }
+    }
+    if (view.SITEID <= 0 && view.UNITID > 0) {
+        const auto unitIt = units.constFind(view.UNITID);
+        if (unitIt != units.constEnd() && unitIt.value().SITEID > 0) {
+            view.SITEID = unitIt.value().SITEID;
+        }
+    }
+    *viewOut = view;
     if (isArpSetOut != nullptr) {
         *isArpSetOut = false;
     }
@@ -1204,17 +1258,39 @@ QString ScadaRuntime::Private::wfVerdict(const RtControl& row, const ControlComm
     if (sys.ISWFEXIST == 0 || row.NEEDWFCHECK == 0) {
         return QString();
     }
+
+    // SEAM-01：先严格校验命令是否携带有效 wfResult（闭锁投入时未经五防/无效值直接拒绝，
+    // 不允许靠服务端复核把未过前端五防的命令洗白）；再对声称 Passed（或 WFINVALIDYK 下声称 Unavailable）
+    // 的命令调用服务端独立五防复核回调（如 WFTYPE==1 一体化五防），杜绝伪造 wfResult==1 旁路五防。
+    qint64 effectiveResult = command.wfResult;
+    qint64 effectiveRuleId = command.wfRuleId;
+    QString effectiveHint = command.wfHint;
+
+    if (wfVerifier
+        && (command.wfResult == wf_result::Passed
+            || command.wfResult == wf_result::Unavailable)) {
+        const WfVerifyResult verified = wfVerifier(row, command);
+        if (verified.active) {
+            if (command.wfResult == wf_result::Passed
+                || verified.wfResult == wf_result::Rejected) {
+                effectiveResult = verified.wfResult;
+                effectiveRuleId = verified.wfRuleId;
+                effectiveHint = verified.wfHint;
+            }
+        }
+    }
+
     QString violation;
-    if (command.wfResult == wf_result::Rejected) {
-        violation = command.wfRuleId != 0
-            ? ScadaRuntime::tr("违反五防规则 %1").arg(command.wfRuleId)
+    if (effectiveResult == wf_result::Rejected) {
+        violation = effectiveRuleId != 0
+            ? ScadaRuntime::tr("违反五防规则 %1").arg(effectiveRuleId)
             : ctrlText("违反五防规则");
-        if (!command.wfHint.isEmpty()) {
-            violation += ScadaRuntime::tr("：") + command.wfHint;
+        if (!effectiveHint.isEmpty()) {
+            violation += ScadaRuntime::tr("：") + effectiveHint;
         }
     }
     if (sys.WFLOCK == 0) {
-        switch (static_cast<int>(command.wfResult)) {
+        switch (static_cast<int>(effectiveResult)) {
         case wf_result::Passed:
         case wf_result::Unchecked:
             break;
@@ -1230,7 +1306,7 @@ QString ScadaRuntime::Private::wfVerdict(const RtControl& row, const ControlComm
         }
         return QString();
     }
-    switch (static_cast<int>(command.wfResult)) {
+    switch (static_cast<int>(effectiveResult)) {
     case wf_result::Passed:
         return QString();
     case wf_result::Unavailable:
@@ -1427,10 +1503,11 @@ QString ScadaRuntime::Private::signVerdict(const RtControl& row, const ControlCo
     return ctrlText("挂牌硬闭锁");
 }
 
-QString ScadaRuntime::Private::bayWfLockVerdict(const RtControl& row, QString* detail,
-    QString* note) const
+QString ScadaRuntime::Private::bayWfLockVerdict(const RtControl& row, bool isArpSet,
+    QString* detail, QString* note) const
 {
-    if (sys.ISWFEXIST == 0 || row.NEEDWFCHECK == 0) {
+    // SEAM-01：ARPSET 无 NEEDWFCHECK 列，只要系统启用了五防（ISWFEXIST != 0）就必须校验所属间隔的 BAYWFLOCKYXID。
+    if (sys.ISWFEXIST == 0 || (!isArpSet && row.NEEDWFCHECK == 0)) {
         return QString();
     }
     qint64 bayId = row.BAYID;
@@ -1438,6 +1515,12 @@ QString ScadaRuntime::Private::bayWfLockVerdict(const RtControl& row, QString* d
         const auto eqIt = equips.constFind(row.EQUIPID);
         if (eqIt != equips.constEnd()) {
             bayId = eqIt.value().BAYID;
+        }
+    }
+    if (bayId <= 0 && row.UNITID > 0) {
+        const auto unitIt = units.constFind(row.UNITID);
+        if (unitIt != units.constEnd()) {
+            bayId = unitIt.value().BAYID;
         }
     }
     if (bayId <= 0) {
@@ -1478,7 +1561,7 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
     if (!remoteLocal.isEmpty()) {
         return remoteLocal;
     }
-    const QString bayLock = bayWfLockVerdict(row, detail, note);
+    const QString bayLock = bayWfLockVerdict(row, isArpSet, detail, note);
     if (!bayLock.isEmpty()) {
         return bayLock;
     }
@@ -2196,9 +2279,14 @@ void ScadaRuntime::setUnitModels(const QVector<CfgUnitModel>& models)
 void ScadaRuntime::setUnits(const QVector<RtUnit>& units)
 {
     d_->unitToModel.clear();
+    d_->units.clear();
     for (int i = 0; i < units.size(); ++i) {
-        if (units.at(i).UNITID > 0 && units.at(i).UNITMODELID > 0) {
-            d_->unitToModel.insert(units.at(i).UNITID, units.at(i).UNITMODELID);
+        const RtUnit& u = units.at(i);
+        if (u.UNITID > 0) {
+            d_->units.insert(u.UNITID, u);
+            if (u.UNITMODELID > 0) {
+                d_->unitToModel.insert(u.UNITID, u.UNITMODELID);
+            }
         }
     }
 }
@@ -2300,6 +2388,11 @@ void ScadaRuntime::setSignModels(const QVector<CfgSignModel>& models)
 void ScadaRuntime::setActiveSigns(const QVector<ActiveSign>& signs)
 {
     d_->activeSigns = signs;
+}
+
+void ScadaRuntime::setWfVerifier(WfVerifyCallback verifier)
+{
+    d_->wfVerifier = std::move(verifier);
 }
 
 DigitalUpdateResult ScadaRuntime::applyDigital(qint64 YXSIGNALID, const DigitalSample& sample)

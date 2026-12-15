@@ -182,6 +182,8 @@ RtUnit toUnit(const config::ConfigRow<arp::RTUNITINFO> &source)
     RtUnit out;
     out.UNITID = source.row.UNITID;
     out.UNITMODELID = source.row.UNITMODELID;
+    out.SITEID = source.row.SITEID;
+    out.BAYID = source.isNull(QStringLiteral("BAYID")) ? 0 : source.row.BAYID;
     return out;
 }
 
@@ -210,6 +212,9 @@ SysInfo sysInfoOf(const QList<config::ConfigRow<arp::SYSINFOTABLE>> &rows)
         const auto &sys = rows.first();
         if (!sys.isNull(QStringLiteral("ISWFEXIST"))) {
             info.ISWFEXIST = sys.row.ISWFEXIST;
+        }
+        if (!sys.isNull(QStringLiteral("WFTYPE"))) {
+            info.WFTYPE = sys.row.WFTYPE;
         }
         if (!sys.isNull(QStringLiteral("WFLOCK"))) {
             info.WFLOCK = sys.row.WFLOCK;
@@ -331,7 +336,9 @@ quint64 ScadaConfigSource::signFingerprint(const QVector<CfgSignModel> &models,
 }
 
 bool ScadaConfigSource::reloadActiveSigns(arp::db::Database *db, ScadaRuntime *runtime,
-                                          QString *error, quint64 *fingerprintOut)
+                                          QString *error, quint64 *fingerprintOut,
+                                          QVector<CfgSignModel> *modelsOut,
+                                          QVector<ActiveSign> *signsOut)
 {
     if (db == nullptr || runtime == nullptr) {
         if (error != nullptr) {
@@ -348,6 +355,12 @@ bool ScadaConfigSource::reloadActiveSigns(arp::db::Database *db, ScadaRuntime *r
     runtime->setActiveSigns(signs);
     if (fingerprintOut != nullptr) {
         *fingerprintOut = signFingerprint(models, signs);
+    }
+    if (modelsOut != nullptr) {
+        *modelsOut = models;
+    }
+    if (signsOut != nullptr) {
+        *signsOut = signs;
     }
     return true;
 }
@@ -712,17 +725,22 @@ bool ScadaConfigSource::applyIncremental(arp::db::Database *db,
             digitalIds.append(rec.recordId);
         } else if (rec.tableName == QLatin1String("RTCONTROL")) {
             controlIds.append(rec.recordId);
+            reloadWfHints = true;
         } else if (rec.tableName == QLatin1String("ARPSET")) {
             setpointIds.append(rec.recordId);
         } else if (rec.tableName == QLatin1String("CFGBAY")) {
             bayIds.append(rec.recordId);
+            reloadWfHints = true;
         } else if (rec.tableName == QLatin1String("CFGEQUIP")) {
             equipIds.append(rec.recordId);
+            reloadWfHints = true;
         } else if (rec.tableName == QLatin1String("SYSINFOTABLE")) {
             reloadSysInfo = true;
+            reloadWfHints = true;
         } else if (rec.tableName == QLatin1String("CFGSIGNMODEL")
                    || rec.tableName == QLatin1String("HISSIGNDATA")) {
             reloadSigns = true;
+            reloadWfHints = true;
         } else if (rec.tableName == QLatin1String("CFGWFRULE")
                    || rec.tableName == QLatin1String("CFGWFRULEWARNINGTYPE")) {
             reloadWfHints = true;

@@ -370,6 +370,8 @@ struct CfgUnitModel {
 struct RtUnit {
     qint64 UNITID = 0;
     qint64 UNITMODELID = 0;
+    qint64 SITEID = 0;
+    qint64 BAYID = 0;
 };
 struct RtDigital {
     qint64 YXSIGNALID = 0;
@@ -464,8 +466,9 @@ struct SysInfo {
     // 远方/就地闭锁（REMOTELOCALLOCK）：非 0 为投入，按位置信号（REMOTELOCALYXID）和命令来源放行；0 为退出，不拦。
     qint64 REMOTELOCALLOCK = 0;
     qint64 REMOTELOCALYXID = 0;
-    // 是否有五防（ISWFEXIST）与五防闭锁总开关（WFLOCK）：0 为没有、退出。
+    // 是否有五防（ISWFEXIST）、五防方式（WFTYPE：1=一体化、2=独立五防）与五防闭锁总开关（WFLOCK）：0 为没有、退出。
     qint64 ISWFEXIST = 0;
+    qint64 WFTYPE = 0;
     qint64 WFLOCK = 0;
     qint64 YKOPERCHECK = 0;
     qint64 YKMON = 0;

@@ -225,12 +225,12 @@ qint64 WfConfig::controlOfDigital(qint64 YXSIGNALID) const {
     return 0;
 }
 
-qint64 WfConfig::bayWfLockYxIdFor(qint64 EQUIPID, qint64 CTRLSIGNALID) const {
-    qint64 bayId = 0;
+qint64 WfConfig::bayWfLockYxIdFor(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 BAYID) const {
+    qint64 bayId = BAYID;
     if (CTRLSIGNALID > 0) {
         const arp::RTCONTROL *control = findControl(CTRLSIGNALID);
         if (control != nullptr) {
-            if (control->BAYID > 0) {
+            if (bayId <= 0 && control->BAYID > 0) {
                 bayId = control->BAYID;
             }
             if (EQUIPID <= 0 && control->EQUIPID > 0) {
@@ -251,29 +251,31 @@ qint64 WfConfig::bayWfLockYxIdFor(qint64 EQUIPID, qint64 CTRLSIGNALID) const {
     return (bay != nullptr && bay->BAYWFLOCKYXID > 0) ? bay->BAYWFLOCKYXID : 0;
 }
 
-QList<arp::HISSIGNDATA> WfConfig::activeSignsFor(qint64 EQUIPID, qint64 CTRLSIGNALID) const {
-    return activeSignsForIn(EQUIPID, CTRLSIGNALID, m_tables.activeSigns);
+QList<arp::HISSIGNDATA> WfConfig::activeSignsFor(qint64 EQUIPID, qint64 CTRLSIGNALID,
+                                                 qint64 BAYID, qint64 SITEID) const {
+    return activeSignsForIn(EQUIPID, CTRLSIGNALID, m_tables.activeSigns, BAYID, SITEID);
 }
 
 QList<arp::HISSIGNDATA> WfConfig::activeSignsForIn(qint64 EQUIPID, qint64 CTRLSIGNALID,
-                                                   const QList<arp::HISSIGNDATA> &signs) const {
+                                                   const QList<arp::HISSIGNDATA> &signs,
+                                                   qint64 BAYID, qint64 SITEID) const {
     QList<arp::HISSIGNDATA> out;
     if (signs.isEmpty()) {
         return out;
     }
     qint64 targetEquipId = EQUIPID;
-    qint64 targetBayId = 0;
-    qint64 targetSiteId = 0;
+    qint64 targetBayId = BAYID;
+    qint64 targetSiteId = SITEID;
     if (CTRLSIGNALID > 0) {
         const arp::RTCONTROL *control = findControl(CTRLSIGNALID);
         if (control != nullptr) {
             if (targetEquipId <= 0 && control->EQUIPID > 0) {
                 targetEquipId = control->EQUIPID;
             }
-            if (control->BAYID > 0) {
+            if (targetBayId <= 0 && control->BAYID > 0) {
                 targetBayId = control->BAYID;
             }
-            if (control->SITEID > 0) {
+            if (targetSiteId <= 0 && control->SITEID > 0) {
                 targetSiteId = control->SITEID;
             }
         }
@@ -329,14 +331,17 @@ QList<arp::HISSIGNDATA> WfConfig::activeSignsForIn(qint64 EQUIPID, qint64 CTRLSI
     return out;
 }
 
-SignBlockInfo WfConfig::checkSignBlock(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE) const {
-    return checkSignBlockIn(EQUIPID, CTRLSIGNALID, OPERTYPE, m_tables.activeSigns);
+SignBlockInfo WfConfig::checkSignBlock(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE,
+                                       qint64 BAYID, qint64 SITEID) const {
+    return checkSignBlockIn(EQUIPID, CTRLSIGNALID, OPERTYPE, m_tables.activeSigns, BAYID, SITEID);
 }
 
 SignBlockInfo WfConfig::checkSignBlockIn(qint64 EQUIPID, qint64 CTRLSIGNALID, qint64 OPERTYPE,
-                                         const QList<arp::HISSIGNDATA> &activeSigns) const {
+                                         const QList<arp::HISSIGNDATA> &activeSigns,
+                                         qint64 BAYID, qint64 SITEID) const {
     SignBlockInfo info;
-    const QList<arp::HISSIGNDATA> signs = activeSignsForIn(EQUIPID, CTRLSIGNALID, activeSigns);
+    const QList<arp::HISSIGNDATA> signs =
+        activeSignsForIn(EQUIPID, CTRLSIGNALID, activeSigns, BAYID, SITEID);
     if (signs.isEmpty()) {
         return info;
     }

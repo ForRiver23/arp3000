@@ -17,6 +17,8 @@ struct OperationRequest {
     qint64 EQUIPID = 0;       // CFGEQUIP.EQUIPID
     qint64 YXID = 0;          // 状态遥信 RTDIGITAL.YXSIGNALID（WFTICKETITEM.YXID）
     qint64 CTRLSIGNALID = 0;  // RTCONTROL.CTRLSIGNALID；人工项为 0
+    qint64 BAYID = 0;         // CFGBAY.BAYID（无 EQUIPID 的 ARPSET 等用于间隔挂牌与 BAYWFLOCKYXID）
+    qint64 SITEID = 0;        // CFGSITE.SITEID（无 EQUIPID/BAYID 时用于全站级挂牌）
     qint64 OPERTYPE = kOperTypeOpen;
     QString operatorName;    // 操作人
     QString supervisorName;  // 监护人

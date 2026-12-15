@@ -10,6 +10,39 @@
 namespace arp {
 namespace seqctrl {
 
+namespace {
+
+// 代理 PointSource：记录求值期间是否读到缺失或品质不可用的测点，
+// 杜绝 Lua 原生 `~=` / `not (==)` 在 MISSING 上误判为真值放行，也避免 `==` 在缺失点上误判为假。
+class TrackingPointSource : public calc::PointSource {
+public:
+    explicit TrackingPointSource(calc::PointSource *inner)
+        : m_inner(inner), m_sawMissing(false) {}
+
+    bool sawMissing() const { return m_sawMissing; }
+
+    bool readPoint(calc::PointType type, qint64 id, calc::PointValue *out) override {
+        if (m_inner == nullptr) {
+            m_sawMissing = true;
+            return false;
+        }
+        if (!m_inner->readPoint(type, id, out)) {
+            m_sawMissing = true;
+            return false;
+        }
+        if (out == nullptr || !out->usable) {
+            m_sawMissing = true;
+        }
+        return true;
+    }
+
+private:
+    calc::PointSource *m_inner;
+    bool m_sawMissing;
+};
+
+}  // namespace
+
 RtdbPointSource::RtdbPointSource(const rtdb::RtdbMng *rtdb) : m_rtdb(rtdb) {}
 
 bool RtdbPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValue *out) {
@@ -23,7 +56,8 @@ bool RtdbPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValu
         }
         out->value = v.REALVALUE;
         out->quality = v.STATUS;
-        out->usable = !scada::quality::suppressesAlarm(v.STATUS);
+        // 与五防 StateView 口径一致：仅 Blocked/NonTopical/Invalid 不可用，允许人工置数 Substituted。
+        out->usable = !scada::quality::blocksValue(v.STATUS);
         return true;
     }
     if (type == calc::PointType::Digital) {
@@ -33,8 +67,8 @@ bool RtdbPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValu
         }
         out->value = v.REALVALUE;
         out->quality = v.STATUS;
-        out->usable = !scada::quality::suppressesAlarm(v.STATUS)
-            && (v.REALVALUE == 0.0 || v.REALVALUE == 1.0);
+        out->usable =
+            !scada::quality::blocksValue(v.STATUS) && (v.REALVALUE == 0.0 || v.REALVALUE == 1.0);
         return true;
     }
     if (type == calc::PointType::Accumulator) {
@@ -44,7 +78,7 @@ bool RtdbPointSource::readPoint(calc::PointType type, qint64 id, calc::PointValu
         }
         out->value = v.REALVALUE;
         out->quality = v.STATUS;
-        out->usable = !scada::quality::suppressesAlarm(v.STATUS);
+        out->usable = !scada::quality::blocksValue(v.STATUS);
         return true;
     }
     return false;
@@ -56,7 +90,7 @@ void SimulatedPointSource::setDigital(qint64 id, double value, qint64 quality, b
     calc::PointValue pv;
     pv.value = value;
     pv.quality = quality;
-    pv.usable = usable && !scada::quality::suppressesAlarm(quality);
+    pv.usable = usable && !scada::quality::blocksValue(quality);
     m_digitals.insert(id, pv);
 }
 
@@ -152,7 +186,8 @@ ConditionOutcome ConditionEvaluator::evaluate(const QString &expression,
         return out;
     }
 
-    m_engine->setPointSource(source);
+    TrackingPointSource tracker(source);
+    m_engine->setPointSource(&tracker);
     const calc::Value val = m_engine->execute(handle);
     m_engine->setPointSource(nullptr);
 
@@ -162,12 +197,17 @@ ConditionOutcome ConditionEvaluator::evaluate(const QString &expression,
             out.detail = QStringLiteral("表达式求值结果为非有限数");
             return out;
         }
+        if (tracker.sawMissing()) {
+            out.verdict = ConditionVerdict::Unknown;
+            out.detail = QStringLiteral("测点缺失或品质不可用");
+            return out;
+        }
         out.numericValue = val.number;
         out.verdict = (std::fabs(val.number) > 1e-9) ? ConditionVerdict::Satisfied
                                                      : ConditionVerdict::NotSatisfied;
         return out;
     }
-    if (val.kind == calc::Value::Kind::Missing) {
+    if (val.kind == calc::Value::Kind::Missing || val.kind == calc::Value::Kind::Blank) {
         out.verdict = ConditionVerdict::Unknown;
         out.detail = QStringLiteral("测点缺失或品质不可用");
         return out;

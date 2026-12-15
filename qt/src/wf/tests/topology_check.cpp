@@ -393,6 +393,292 @@ void checkCompositeAndNs3000Translator(test::Checks &checks, const WfConfig &con
     // 括号不匹配拒绝
     checks.expect(!translator.toLua(QStringLiteral("(YX[1001] == 0"), &lua, &err),
                   QStringLiteral("未闭合括号表达式被翻译器安全拒绝"));
+
+    // WF-01 回归：数值 0/1/MISSING 完整真值表与混用语法（杜绝 Lua 原生 and/or/not 把 0 当真值放行）。
+    {
+        SimulatedStateView tv;
+        tv.setDigital(1101, 0);
+        tv.setDigital(1102, 1);
+        tv.setDigital(1103, 0, scada::quality::Invalid);
+        // 1104 缺失（不在断面）
+
+        // AND / && 真值表：0&&0=0, 0&&1=0（关键！修复前曾误放行）, 1&&0=0, 1&&1=1, 含 MISSING 一律 Unknown
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1101] && YX[1101]"), tv).verdict ==
+                          RuleOutcome::Verdict::Violated,
+                      QStringLiteral("WF-01: 0 && 0 -> Violated"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1101] && YX[1102]"), tv).verdict ==
+                          RuleOutcome::Verdict::Violated,
+                      QStringLiteral("WF-01: 0 && 1 -> Violated（杜绝数值 0 按真值放行）"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1102] AND YX[1101]"), tv).verdict ==
+                          RuleOutcome::Verdict::Violated,
+                      QStringLiteral("WF-01: 1 AND 0 -> Violated"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1102] && YX[1102]"), tv).verdict ==
+                          RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: 1 && 1 -> Satisfied"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1101] && YX[1103]"), tv).verdict ==
+                          RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: 0 && INVALID -> StateUnknown"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1102] && YX[1104]"), tv).verdict ==
+                          RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: 1 && MISSING -> StateUnknown"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1104] AND YX[1102]"), tv).verdict ==
+                          RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: MISSING AND 1 -> StateUnknown"));
+
+        // OR / || 真值表：0||0=0, 0||1=1（修复前 0 or 1 得 0）, 1||0=1, 1||1=1, 含 MISSING 一律 Unknown
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1101] || YX[1101]"), tv).verdict ==
+                          RuleOutcome::Verdict::Violated,
+                      QStringLiteral("WF-01: 0 || 0 -> Violated"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1101] || YX[1102]"), tv).verdict ==
+                          RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: 0 || 1 -> Satisfied"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1102] OR YX[1101]"), tv).verdict ==
+                          RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: 1 OR 0 -> Satisfied"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1102] || YX[1102]"), tv).verdict ==
+                          RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: 1 || 1 -> Satisfied"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1101] || YX[1104]"), tv).verdict ==
+                          RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: 0 || MISSING -> StateUnknown"));
+        checks.expect(nsEval.evaluate(QStringLiteral("YX[1102] || YX[1103]"), tv).verdict ==
+                          RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: 1 || INVALID -> StateUnknown"));
+
+        // NOT / ! 真值表：!0=1（修复前 not 0 得 false）, !1=0, !MISSING=Unknown
+        checks.expect(nsEval.evaluate(QStringLiteral("!YX[1101]"), tv).verdict ==
+                          RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: !0 -> Satisfied"));
+        checks.expect(nsEval.evaluate(QStringLiteral("NOT YX[1102]"), tv).verdict ==
+                          RuleOutcome::Verdict::Violated,
+                      QStringLiteral("WF-01: NOT 1 -> Violated"));
+        checks.expect(nsEval.evaluate(QStringLiteral("!YX[1103]"), tv).verdict ==
+                          RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: !INVALID -> StateUnknown"));
+        checks.expect(nsEval.evaluate(QStringLiteral("NOT YX[1104]"), tv).verdict ==
+                          RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: NOT MISSING -> StateUnknown"));
+
+        // 混用语法（收紧第 32 行透传判定：AND/OR/NOT/!/=/YX( 不再误透传）
+        const RuleOutcome mix1 =
+            nsEval.evaluate(QStringLiteral("NEED(YX(1101) = 1, 14)"), tv);
+        checks.expect(mix1.verdict == RuleOutcome::Verdict::Violated && mix1.warningCode == 14,
+                      QStringLiteral("WF-01: NEED(YX(1101) = 1, 14) 正确翻译并保留提示码 14"));
+        const RuleOutcome mix2 =
+            nsEval.evaluate(QStringLiteral("EQ(yx(1101), 0) AND EQ(yx(1102), 1)"), tv);
+        checks.expect(mix2.verdict == RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: EQ(...) AND EQ(...) 混用语法正确翻译为满足"));
+        const RuleOutcome mix3 =
+            nsEval.evaluate(QStringLiteral("EQ(yx(1101), 0) AND EQ(yx(1102), 0)"), tv);
+        checks.expect(mix3.verdict == RuleOutcome::Verdict::Violated,
+                      QStringLiteral("WF-01: EQ(...) AND EQ(...) 假分支判违反"));
+        const RuleOutcome mix4 =
+            nsEval.evaluate(QStringLiteral("NEED(NOT YX(1102), 11)"), tv);
+        checks.expect(mix4.verdict == RuleOutcome::Verdict::Violated && mix4.warningCode == 11,
+                      QStringLiteral("WF-01: NEED(NOT YX(1102), 11) 正确翻译并保留提示码 11"));
+        const RuleOutcome mix5 =
+            nsEval.evaluate(QStringLiteral("NEED(!YX(1101), 11)"), tv);
+        checks.expect(mix5.verdict == RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: NEED(!YX(1101), 11) 在 YX=0 时满足"));
+        const RuleOutcome mix6 =
+            nsEval.evaluate(QStringLiteral("ALL(NEED(YX(1101) = 0, 11), NEED(YX(1102) = 1, 12))"),
+                            tv);
+        checks.expect(mix6.verdict == RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: ALL(NEED(YX(...)=...), ...) 混用语法正确满足"));
+    }
+}
+
+void checkWf02AndWf03Regressions(test::Checks &checks, const WfConfig &config) {
+    checks.section(QStringLiteral("WF-02 未知电源节点故障安全 与 WF-03 待合开关自身挂临时地线牌拦截"));
+
+    // WF-02：构造带 liveYxId 的电源节点，验证缺失与坏品质在三类核心防误场景均故障安全拒绝。
+    {
+        TopologyGraph g;
+        TopoNode srcA;
+        srcA.nodeId = 1;
+        srcA.name = QStringLiteral("进线电源A");
+        srcA.kind = TopoNodeKind::Source;
+        srcA.liveYxId = 8001;
+        g.addNode(srcA);
+
+        TopoNode bus;
+        bus.nodeId = 2;
+        bus.name = QStringLiteral("10kV母线");
+        bus.kind = TopoNodeKind::Bus;
+        g.addNode(bus);
+
+        TopoNode loadSide;
+        loadSide.nodeId = 3;
+        loadSide.name = QStringLiteral("出线刀闸负荷侧");
+        loadSide.kind = TopoNodeKind::Bus;
+        g.addNode(loadSide);
+
+        TopoNode load;
+        load.nodeId = 4;
+        load.name = QStringLiteral("出线负荷");
+        load.kind = TopoNodeKind::Load;
+        g.addNode(load);
+
+        TopoNode earth;
+        earth.nodeId = 99;
+        earth.name = QStringLiteral("大地");
+        earth.kind = TopoNodeKind::Ground;
+        g.addNode(earth);
+
+        TopoNode srcB;
+        srcB.nodeId = 5;
+        srcB.name = QStringLiteral("备用进线电源B");
+        srcB.kind = TopoNodeKind::Source;
+        srcB.liveYxId = 8002;
+        g.addNode(srcB);
+
+        TopoEdge feed;
+        feed.edgeId = 1;
+        feed.kind = TopoEdgeKind::Wire;
+        feed.nodeA = 1;
+        feed.nodeB = 2;
+        feed.normallyClosed = true;
+        g.addEdge(feed);
+
+        TopoEdge qs;
+        qs.edgeId = 2;
+        qs.equipId = 8102;
+        qs.name = QStringLiteral("出线刀闸QS");
+        qs.kind = TopoEdgeKind::Disconnector;
+        qs.nodeA = 2;
+        qs.nodeB = 3;
+        qs.stateYxId = 8102;
+        g.addEdge(qs);
+
+        TopoEdge qf;
+        qf.edgeId = 3;
+        qf.equipId = 8103;
+        qf.name = QStringLiteral("出线断路器QF");
+        qf.kind = TopoEdgeKind::Breaker;
+        qf.nodeA = 3;
+        qf.nodeB = 4;
+        qf.stateYxId = 8103;
+        g.addEdge(qf);
+
+        TopoEdge qe;
+        qe.edgeId = 4;
+        qe.equipId = 8104;
+        qe.name = QStringLiteral("母线接地刀闸QE");
+        qe.kind = TopoEdgeKind::GroundSwitch;
+        qe.nodeA = 2;
+        qe.nodeB = 99;
+        qe.stateYxId = 8104;
+        g.addEdge(qe);
+
+        TopoEdge tieQs;
+        tieQs.edgeId = 5;
+        tieQs.equipId = 8105;
+        tieQs.name = QStringLiteral("联络刀闸QS_Tie");
+        tieQs.kind = TopoEdgeKind::Disconnector;
+        tieQs.nodeA = 2;
+        tieQs.nodeB = 5;
+        tieQs.stateYxId = 8105;
+        g.addEdge(tieQs);
+
+        TopologyChecker checker(&config, &g);
+
+        // 场景 A：电源A liveYxId(8001) 缺失 -> nodeUnknown=true、reachesLiveSource=true，
+        // 严禁按无电放行合地刀 QE(8104) 与带负荷拉刀闸 QS(8102)！
+        SimulatedStateView view;
+        view.setDigital(8102, 1);  // QS 合
+        view.setDigital(8103, 1);  // QF 合
+        view.setDigital(8104, 0);  // QE 分
+        view.setDigital(8105, 0);  // 联络刀闸分
+        view.setDigital(8002, 0);  // 电源B 确知无电
+        const TopoState stMiss = g.evaluate(view);
+        checks.expect(stMiss.nodeUnknown.value(1, false) && stMiss.nodeEnergized.value(1, false),
+                      QStringLiteral("WF-02: 电源A liveYxId 缺失时 nodeUnknown=true 且保守按带电处理"));
+        checks.expect(g.reachesLiveSource(2, 4, stMiss, view),
+                      QStringLiteral("WF-02: reachesLiveSource 遇缺失电源遥信返回 true（不按无电放行）"));
+
+        OperationRequest closeQe;
+        closeQe.EQUIPID = 8104;
+        closeQe.OPERTYPE = kOperTypeClose;
+        CheckResult r = runChecker(&checker, closeQe, view);
+        checks.expect(!r.allowed && r.message.contains(QStringLiteral("状态不明")),
+                      QStringLiteral("WF-02: 电源遥信缺失时拒绝合地刀：") + r.message);
+
+        OperationRequest openQs;
+        openQs.EQUIPID = 8102;
+        openQs.OPERTYPE = kOperTypeOpen;
+        r = runChecker(&checker, openQs, view);
+        checks.expect(!r.allowed && r.message.contains(QStringLiteral("状态不明")),
+                      QStringLiteral("WF-02: 电源遥信缺失时拒绝拉刀闸：") + r.message);
+
+        // 场景 B：电源A 确知带电(1)，电源B liveYxId(8002) 坏品质(Invalid) -> 禁止用联络刀闸合环！
+        view.setDigital(8001, 1);
+        view.setDigital(8002, 0, scada::quality::Invalid);
+        OperationRequest closeTie;
+        closeTie.EQUIPID = 8105;
+        closeTie.OPERTYPE = kOperTypeClose;
+        r = runChecker(&checker, closeTie, view);
+        checks.expect(!r.allowed && r.message.contains(QStringLiteral("状态不明")),
+                      QStringLiteral("WF-02: 备用电源遥信坏品质时拒绝非同期合环：") + r.message);
+
+        // 电源A/B 均确知无电且品质正常后，合地刀与拉刀闸放行。
+        view.setDigital(8001, 0);
+        view.setDigital(8002, 0);
+        r = runChecker(&checker, closeQe, view);
+        checks.expect(r.allowed, QStringLiteral("WF-02: 电源确知无电且品质有效时允许合地刀"));
+    }
+
+    // WF-03：临时接地线牌直接挂在待合开关自身（且两端节点 equipId 均为 0），
+    // 不得被 sideIsGrounded 的 ignoreEdgeId 跳过！
+    {
+        TopologyGraph g;
+        TopoNode busA;
+        busA.nodeId = 10;
+        busA.name = QStringLiteral("母线侧");
+        busA.kind = TopoNodeKind::Bus;
+        g.addNode(busA);
+
+        TopoNode lineB;
+        lineB.nodeId = 20;
+        lineB.name = QStringLiteral("线路侧");
+        lineB.kind = TopoNodeKind::Bus;
+        // 刻意保持 equipId = 0，确保两端节点本身不带接地线牌，仅待合断路器自身挂临时接地线牌！
+        g.addNode(lineB);
+
+        TopoEdge qf;
+        qf.edgeId = 301;
+        qf.equipId = 9301;
+        qf.name = QStringLiteral("独立断路器QF9301");
+        qf.kind = TopoEdgeKind::Breaker;
+        qf.nodeA = 10;
+        qf.nodeB = 20;
+        qf.stateYxId = 9301;
+        g.addEdge(qf);
+
+        WfTables tables = config.tables();
+        arp::HISSIGNDATA gndTag;
+        gndTag.ID = 9301;
+        gndTag.MODELID = 99;
+        gndTag.EQUIPID = 9301;
+        gndTag.SIGNONLINE = 1;
+        tables.activeSigns.append(gndTag);
+        WfConfig signCfg(tables);
+
+        TopologyChecker checker(&signCfg, &g);
+        QSet<qint64> gndModels;
+        gndModels.insert(99);
+        checker.setGroundSignModelIds(gndModels);
+
+        SimulatedStateView view;
+        view.setDigital(9301, 0);
+        OperationRequest closeQf;
+        closeQf.EQUIPID = 9301;
+        closeQf.OPERTYPE = kOperTypeClose;
+        const CheckResult r = runChecker(&checker, closeQf, view);
+        checks.expect(!r.allowed && r.source == CheckSource::Topology &&
+                          r.message.contains(QStringLiteral("临时接地线")),
+                      QStringLiteral("WF-03: 临时接地线牌直接挂在待合开关自身时强制拦截合闸：") +
+                          r.message);
+    }
 }
 
 void checkLoadSwitchAndFuseTopology(test::Checks &checks, const WfConfig &config) {
@@ -537,6 +823,7 @@ int run(const QStringList &args) {
     WfConfig config(tables);
     checkTopologyCoreRules(checks, config);
     checkCompositeAndNs3000Translator(checks, config);
+    checkWf02AndWf03Regressions(checks, config);
     checkLoadSwitchAndFuseTopology(checks, config);
     return checks.finish();
 }
