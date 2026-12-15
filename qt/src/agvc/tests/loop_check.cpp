@@ -630,6 +630,7 @@ void runInProcLoopSuite(arp::db::Database* db)
 
         // 6c. [AGVC-05] 主机虚装置切换 AGC/AVC/DEBUG 落盘 AGVCADJUSTOBJ 后，策略 CRC32 保持不变，
         // 且备机遇到无效品质/NaN 镜像与缺失 CRC 时不被毒化也不清零已有对端 CRC。
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 3, simMonoMs, true);
         const quint32 crcBeforeToggle = eng->package().crc32;
         arp::rtdb::CommandValue togDbg = arp::rtdb::CommandValue::empty();
         togDbg.CTRLSIGNALID = 8103;
