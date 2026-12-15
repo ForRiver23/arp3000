@@ -126,6 +126,7 @@ public:
     int run();
 
 private:
+    struct ModifySharedState;
     class AsyncWorker;
 
     bool setupRealtime();
@@ -154,13 +155,13 @@ private:
     netbus::NetBus m_bus;
     ImageSync m_sync;
     // 在线改库日志（内存）与它的双机同步。m_modify 持有 m_modifyServer 的指针，声明在它后面。
+    // 主线程与后台工作线程共享同一份 m_modifyServer，经 m_modifyShared 串行化状态变更与落库。
     dbmodify::ModifyServer m_modifyServer;
     ModifySync m_modify;
+    std::unique_ptr<ModifySharedState> m_modifyShared;
     StateRelay m_relay;
     // 后台工作线程：承载全部阻塞数据库读写（RTNODEINFO、改库落库、事件复制）、NIC 查询与见证探测。
     std::unique_ptr<AsyncWorker> m_worker;
-    // 已导出给后台线程落库的最高改库版本号。
-    qint64 m_lastExportedModifyVersion;
     // 最近一次 dbsync::resolveNodeRoles 的结果：一主一备都判清了、本机是判定出的主。
     bool m_rolesResolved;
     bool m_localPrimary;

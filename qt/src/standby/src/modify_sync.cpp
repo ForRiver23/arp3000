@@ -16,6 +16,8 @@ namespace {
 
 const char kTagVersion = 'V';
 const char kTagSnapshot = 'S';
+const char kTagResetSnapshot = 'R';
+const char kTagResetRequest = 'F';
 const char kTagCheck = 'C';
 const char kTagChannel = 'K';
 // 两个节点每秒报告一次版本；版本变了或发现落后时立即报告，但两次之间至少隔这么久。
@@ -222,9 +224,15 @@ ModifySync::ModifySync(dbmodify::ModifyServer *server)
     , m_lastReportMs(-kReportPeriodMs)
     , m_reportedVersion(-1)
     , m_lastSentSince(-1)
+    , m_lastSentTarget(-1)
     , m_lastSentMs(-kResendQuietMs)
+    , m_lastResetSentVersion(-1)
+    , m_lastResetSentMs(-kResendQuietMs)
+    , m_lastResetRequestMs(-kCheckRetryMs)
     , m_lastCheckRequestMs(-kCheckRetryMs)
     , m_lastCheckRequestVersion(-1)
+    , m_divergencePending(false)
+    , m_resetGeneration(0)
 {
 }
 
@@ -238,16 +246,38 @@ const ModifySyncStats &ModifySync::stats() const
     return m_stats;
 }
 
+quint64 ModifySync::resetGeneration() const
+{
+    return m_resetGeneration;
+}
+
 void ModifySync::setRoles(const QVector<dbsync::NodeRoleRecord> &nodes, qint64 localNodeId)
 {
     const dbsync::RoleDecision decision = dbsync::resolveNodeRoles(nodes);
     const bool resolved = decision.ok && !decision.standbyNodeIds.isEmpty();
-    if (resolved && !m_rolesResolved) {
-        // 角色刚判清（对端刚上线、切换刚结束）：下一轮立即报告版本，不等周期。
-        m_lastReportMs = -kReportPeriodMs;
+    const bool localPrimary = decision.ok && decision.primaryNodeId == localNodeId;
+    if (resolved != m_rolesResolved || localPrimary != m_localPrimary) {
+        if (resolved) {
+            // 角色刚判清或主备刚切换：下一轮立即报告版本，不等周期。
+            m_lastReportMs = -kReportPeriodMs;
+        }
+        m_stats.checkedVersion = -1;
+        m_stats.channelEqual = -1;
+        m_divergencePending = false;
+        m_lastSentSince = -1;
+        m_lastSentTarget = -1;
+        m_lastSentMs = -kResendQuietMs;
+        m_lastResetSentVersion = -1;
+        m_lastResetSentMs = -kResendQuietMs;
+        m_lastResetRequestMs = -kCheckRetryMs;
+        m_lastCheckRequestMs = -kCheckRetryMs;
+        m_lastCheckRequestVersion = -1;
+        m_snapshotIn = Assembly();
+        m_resetIn = Assembly();
+        m_channelIn = Assembly();
     }
     m_rolesResolved = resolved;
-    m_localPrimary = decision.ok && decision.primaryNodeId == localNodeId;
+    m_localPrimary = localPrimary;
     m_stats.rolesReason = decision.ok ? QString() : decision.reason;
     // 提交只看本机是不是主：对端不在时本机单独运行，照样可以改库。
     bool localMaster = false;
@@ -268,7 +298,13 @@ void ModifySync::tick(qint64 nowMs, netbus::NetBus *bus, const QString &process)
         || (m_stats.version != m_reportedVersion && nowMs - m_lastReportMs >= kReportMinGapMs)) {
         report(nowMs, bus, process);
     }
-    maybeRequestCheck(nowMs, bus, process);
+    if (m_rolesResolved && !m_localPrimary) {
+        if (m_divergencePending) {
+            requestReset(nowMs, bus, process);
+        } else {
+            maybeRequestCheck(nowMs, bus, process);
+        }
+    }
 }
 
 void ModifySync::report(qint64 nowMs, netbus::NetBus *bus, const QString &process)
@@ -291,19 +327,18 @@ dbmodify::CommitResult ModifySync::commit(const dbmodify::OnlineModifyBatch &bat
     if (!m_localMaster) {
         return dbmodify::CommitResult::failure(QStringLiteral("本机不是主机"));
     }
-    if (m_rolesResolved && m_stats.peerVersion > m_server->currentVersion()) {
-        return dbmodify::CommitResult::failure(
-            QStringLiteral("本机改库版本落后于对端，追平后再改"));
-    }
     const dbmodify::CommitResult result = m_server->commit(batch);
     if (result.ok) {
         m_stats.commits += 1;
         m_stats.version = result.version;
         report(nowMs, bus, process);
-        // 已知对端的版本时直接把增量推过去，省掉对端回报告的一个来回。
-        if (m_rolesResolved && m_stats.peerVersion >= 0
-            && m_stats.peerVersion < result.version) {
-            sendSnapshot(m_stats.peerVersion, nowMs, bus, process);
+        // 仅主机向备机主动推送：备机落后推增量，备机版本虚高则推全量重建快照覆盖。
+        if (m_rolesResolved && m_localPrimary && m_stats.peerVersion >= 0) {
+            if (m_stats.peerVersion < result.version) {
+                sendSnapshot(m_stats.peerVersion, nowMs, bus, process);
+            } else if (m_stats.peerVersion > result.version) {
+                sendResetSnapshot(nowMs, bus, process);
+            }
         }
     }
     return result;
@@ -316,19 +351,30 @@ void ModifySync::handleMessage(const QByteArray &payload, qint64 nowMs, netbus::
         return;
     }
     const char tag = payload.at(1);
-    if (tag == kTagVersion || tag == kTagCheck) {
+    if (tag == kTagVersion || tag == kTagCheck || tag == kTagResetRequest) {
         if (payload.size() < 10) {
             return;
         }
         const qint64 value = static_cast<qint64>(getU64(payload, 2));
         if (tag == kTagVersion) {
             onPeerVersion(value, nowMs, bus, process);
-        } else if (m_rolesResolved && m_localPrimary && value == m_server->currentVersion()) {
-            sendChannel(value, bus, process);
+        } else if (tag == kTagCheck) {
+            if (m_rolesResolved && m_localPrimary && value == m_server->currentVersion()) {
+                sendChannel(value, bus, process);
+            }
+        } else if (tag == kTagResetRequest) {
+            if (m_rolesResolved && m_localPrimary) {
+                sendResetSnapshot(nowMs, bus, process);
+            }
         }
         return;
     }
-    if ((tag != kTagSnapshot && tag != kTagChannel) || payload.size() < kChunkHeader) {
+    if ((tag != kTagSnapshot && tag != kTagResetSnapshot && tag != kTagChannel)
+        || payload.size() < kChunkHeader) {
+        return;
+    }
+    // 主机绝对权威：只允许角色判清后的备机接收并应用快照、重建块与版本通道；主机一律丢弃。
+    if (!m_rolesResolved || m_localPrimary) {
         return;
     }
     const qint64 keyA = static_cast<qint64>(getU64(payload, 2));
@@ -341,9 +387,13 @@ void ModifySync::handleMessage(const QByteArray &payload, qint64 nowMs, netbus::
         if (collect(&m_snapshotIn, keyA, keyB, total, offset, piece, &whole)) {
             applySnapshot(whole, nowMs, bus, process);
         }
+    } else if (tag == kTagResetSnapshot) {
+        if (collect(&m_resetIn, keyA, keyB, total, offset, piece, &whole)) {
+            applyResetSnapshot(whole, nowMs, bus, process);
+        }
     } else if (collect(&m_channelIn, keyA, keyB, total, offset, piece, &whole)) {
         if (keyA == m_server->currentVersion()) {
-            checkChannel(whole);
+            checkChannel(whole, nowMs, bus, process);
         }
     }
 }
@@ -356,10 +406,17 @@ void ModifySync::onPeerVersion(qint64 peerVersion, qint64 nowMs, netbus::NetBus 
         return;
     }
     const qint64 local = m_server->currentVersion();
-    if (peerVersion < local) {
-        sendSnapshot(peerVersion, nowMs, bus, process);
-    } else if (peerVersion > local && nowMs - m_lastReportMs >= kReportMinGapMs) {
-        // 本机落后：立即报告，对端据此把增量发过来。
+    if (m_localPrimary) {
+        // 仅主机向备机同步：备机落后发增量；隔离期虚高版本的备机归队后由主机强制全量覆盖。
+        if (peerVersion < local) {
+            sendSnapshot(peerVersion, nowMs, bus, process);
+        } else if (peerVersion > local) {
+            sendResetSnapshot(nowMs, bus, process);
+        }
+        return;
+    }
+    // 备机严禁向主机推送任何快照：只主动汇报本机版本，等待主机下发增量或全量重建快照。
+    if (peerVersion != local && nowMs - m_lastReportMs >= kReportMinGapMs) {
         report(nowMs, bus, process);
     }
 }
@@ -421,7 +478,12 @@ dbmodify::VersionSyncSnapshot ModifySync::limitSnapshot(const dbmodify::VersionS
 void ModifySync::sendSnapshot(qint64 sinceVersion, qint64 nowMs, netbus::NetBus *bus,
                               const QString &process)
 {
-    if (sinceVersion == m_lastSentSince && nowMs - m_lastSentMs < kResendQuietMs) {
+    if (!m_rolesResolved || !m_localPrimary) {
+        return;
+    }
+    const qint64 local = m_server->currentVersion();
+    if (sinceVersion == m_lastSentSince && local == m_lastSentTarget
+        && nowMs - m_lastSentMs < kResendQuietMs) {
         return;
     }
     const dbmodify::SyncResult full = m_server->syncAfter(sinceVersion);
@@ -430,11 +492,49 @@ void ModifySync::sendSnapshot(qint64 sinceVersion, qint64 nowMs, netbus::NetBus 
         return;
     }
     m_lastSentSince = sinceVersion;
+    m_lastSentTarget = local;
     m_lastSentMs = nowMs;
     const dbmodify::VersionSyncSnapshot part = limitSnapshot(full.snapshot, kSnapshotBudget);
     m_stats.snapshotsSent += 1;
     sendChunks(kTagSnapshot, part.sinceVersion, part.currentVersion, encodeSnapshot(part), bus,
                process);
+}
+
+void ModifySync::sendResetSnapshot(qint64 nowMs, netbus::NetBus *bus, const QString &process)
+{
+    if (!m_rolesResolved || !m_localPrimary) {
+        return;
+    }
+    const qint64 local = m_server->currentVersion();
+    if (local == m_lastResetSentVersion && nowMs - m_lastResetSentMs < kResendQuietMs) {
+        return;
+    }
+    const dbmodify::SyncResult full = m_server->syncAfter(0);
+    if (!full.ok) {
+        m_stats.lastError = full.message;
+        return;
+    }
+    m_lastResetSentVersion = local;
+    m_lastResetSentMs = nowMs;
+    // 全量重建快照也可能超过单批预算：先按 sinceVersion=0 切出首批重置备机，
+    // 备机 resetToSnapshot() 后立即上报低版本，由主机继续按常规增量 S 追平余下版本。
+    const dbmodify::VersionSyncSnapshot part = limitSnapshot(full.snapshot, kSnapshotBudget);
+    m_stats.resetsSent += 1;
+    m_stats.snapshotsSent += 1;
+    sendChunks(kTagResetSnapshot, part.sinceVersion, part.currentVersion, encodeSnapshot(part), bus,
+               process);
+}
+
+void ModifySync::requestReset(qint64 nowMs, netbus::NetBus *bus, const QString &process)
+{
+    if (!m_rolesResolved || m_localPrimary) {
+        return;
+    }
+    if (nowMs - m_lastResetRequestMs < kCheckRetryMs) {
+        return;
+    }
+    m_lastResetRequestMs = nowMs;
+    send(control(kTagResetRequest, m_server->currentVersion()), bus, process);
 }
 
 void ModifySync::sendChannel(qint64 version, netbus::NetBus *bus, const QString &process)
@@ -524,34 +624,86 @@ bool ModifySync::collect(Assembly *assembly, qint64 keyA, qint64 keyB, int total
 void ModifySync::applySnapshot(const QByteArray &bytes, qint64 nowMs, netbus::NetBus *bus,
                                const QString &process)
 {
+    if (!m_rolesResolved || m_localPrimary) {
+        return;
+    }
     dbmodify::VersionSyncSnapshot snapshot;
     if (!decodeSnapshot(bytes, &snapshot)) {
         m_stats.applyErrors += 1;
         m_stats.lastError = QStringLiteral("增量报文无法解码");
         return;
     }
-    // 起点不是本机当前版本的是过时的重复段，丢掉；角色判不清时不接收，避免双主时串改。
-    if (!m_rolesResolved || snapshot.sinceVersion != m_server->currentVersion()) {
+    // 起点不是本机当前版本的是过时的重复段，丢掉；角色判不清或本机为主时不接收。
+    if (snapshot.sinceVersion != m_server->currentVersion()) {
         return;
     }
     const dbmodify::ApplyResult result = m_server->applySync(snapshot);
     if (!result.ok) {
         m_stats.applyErrors += 1;
         m_stats.lastError = result.message;
+        // 增量应用失败（例如早期分叉导致主键冲突）：立即向主机请求全量重建快照覆盖恢复。
+        m_stats.checkedVersion = -1;
+        m_stats.channelEqual = 0;
+        m_divergencePending = true;
+        requestReset(nowMs, bus, process);
         return;
     }
     m_stats.snapshotsApplied += 1;
     m_stats.versionsApplied
         += static_cast<quint64>(snapshot.currentVersion - snapshot.sinceVersion);
     m_stats.version = result.version;
+    m_stats.checkedVersion = -1;
     report(nowMs, bus, process);
+}
+
+void ModifySync::applyResetSnapshot(const QByteArray &bytes, qint64 nowMs, netbus::NetBus *bus,
+                                    const QString &process)
+{
+    if (!m_rolesResolved || m_localPrimary) {
+        return;
+    }
+    dbmodify::VersionSyncSnapshot snapshot;
+    if (!decodeSnapshot(bytes, &snapshot)) {
+        m_stats.applyErrors += 1;
+        m_stats.lastError = QStringLiteral("全量重建快照无法解码");
+        return;
+    }
+    if (snapshot.sinceVersion != 0) {
+        m_stats.applyErrors += 1;
+        m_stats.lastError = QStringLiteral("全量重建快照的 sinceVersion 必须为 0");
+        return;
+    }
+    const dbmodify::ApplyResult result = m_server->resetToSnapshot(snapshot);
+    if (!result.ok) {
+        m_stats.applyErrors += 1;
+        m_stats.lastError = result.message;
+        return;
+    }
+    m_stats.resetsApplied += 1;
+    m_stats.snapshotsApplied += 1;
+    m_stats.versionsApplied += static_cast<quint64>(snapshot.currentVersion);
+    m_stats.version = result.version;
+    m_stats.checkedVersion = -1;
+    m_stats.channelEqual = -1;
+    m_stats.lastError.clear();
+    m_divergencePending = false;
+    m_lastCheckRequestVersion = -1;
+    m_lastCheckRequestMs = -kCheckRetryMs;
+    m_resetGeneration += 1;
+    m_snapshotIn = Assembly();
+    m_channelIn = Assembly();
+    report(nowMs, bus, process);
+    maybeRequestCheck(nowMs, bus, process);
 }
 
 void ModifySync::maybeRequestCheck(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
     const qint64 local = m_server->currentVersion();
-    if (!m_rolesResolved || m_localPrimary || m_stats.peerVersion != local
-        || m_stats.checkedVersion == local) {
+    if (!m_rolesResolved || m_localPrimary || m_divergencePending || m_stats.peerVersion != local) {
+        return;
+    }
+    // 只有最近一次核对在该版本明确一致时才跳过；不一致或重置后必须继续复核。
+    if (m_stats.checkedVersion == local && m_stats.channelEqual == 1) {
         return;
     }
     // 新版本立即请求；同一个版本的请求没有回音时隔一秒再请求。
@@ -563,8 +715,12 @@ void ModifySync::maybeRequestCheck(qint64 nowMs, netbus::NetBus *bus, const QStr
     send(control(kTagCheck, local), bus, process);
 }
 
-void ModifySync::checkChannel(const QByteArray &bytes)
+void ModifySync::checkChannel(const QByteArray &bytes, qint64 nowMs, netbus::NetBus *bus,
+                              const QString &process)
 {
+    if (!m_rolesResolved || m_localPrimary) {
+        return;
+    }
     dbmodify::VersionSyncSnapshot primary;
     if (!decodeSnapshot(bytes, &primary)) {
         m_stats.applyErrors += 1;
@@ -578,11 +734,19 @@ void ModifySync::checkChannel(const QByteArray &bytes)
     }
     const bool equal = dbsync::versionChannelsEqual(channelOf(primary), channelOf(mine.snapshot));
     m_stats.checks += 1;
-    m_stats.checkedVersion = mine.snapshot.currentVersion;
-    m_stats.channelEqual = equal ? 1 : 0;
-    if (!equal) {
-        m_stats.lastError = QStringLiteral("版本通道与主机不一致");
+    if (equal) {
+        m_stats.checkedVersion = mine.snapshot.currentVersion;
+        m_stats.channelEqual = 1;
+        m_divergencePending = false;
+        m_stats.lastError.clear();
+        return;
     }
+    // 同版本号内容分叉：不得置 checkedVersion == local 永久停检，清除核对状态并请求主机全量重建覆盖。
+    m_stats.checkedVersion = -1;
+    m_stats.channelEqual = 0;
+    m_stats.lastError = QStringLiteral("版本通道与主机不一致，请求主机全量重建");
+    m_divergencePending = true;
+    requestReset(nowMs, bus, process);
 }
 
 dbsync::VersionChannelSnapshot ModifySync::channelOf(const dbmodify::VersionSyncSnapshot &all)

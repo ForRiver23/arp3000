@@ -107,6 +107,8 @@ struct NodeStatus {
     qint64 persistedVersion = -1;
     qint64 loadedVersion = -1;
     qint64 snapshotsApplied = 0;
+    qint64 resetsSent = 0;
+    qint64 resetsApplied = 0;
     qint64 chunksSent = 0;
     qint64 applyErrors = 0;
     qint64 storeLastFlushUs = 0;
@@ -144,6 +146,8 @@ NodeStatus readStatus(const QString &path)
     status.persistedVersion = number("persistedVersion");
     status.loadedVersion = number("loadedVersion");
     status.snapshotsApplied = number("snapshotsApplied");
+    status.resetsSent = number("resetsSent");
+    status.resetsApplied = number("resetsApplied");
     status.chunksSent = number("chunksSent");
     status.applyErrors = number("applyErrors");
     status.storeLastFlushUs = number("storeLastFlushUs");
@@ -569,6 +573,20 @@ void checkModifyCodec()
             100, &dummyBus, dummyProc);
         expectTrue(targetSync.stats().snapshotsApplied == 1 && targetServer.currentVersion() == 6,
                    "hardening: ModifySync applies valid non-overlapping chunks after rejecting overlap");
+
+        // STDBY-01：主机绝不接受来自对端的快照覆盖，即使对端发来更高版本的增量或重建快照。
+        arp::dbmodify::ModifyServer primaryServer;
+        ModifySync primarySync(&primaryServer);
+        primarySync.setRoles(roleRows, 1);
+        primarySync.handleMessage(
+            makeChunk(0, 6, static_cast<quint32>(encoded.size()), 0, encoded), 200, &dummyBus,
+            dummyProc);
+        QByteArray resetFrame = makeChunk(0, 6, static_cast<quint32>(encoded.size()), 0, encoded);
+        resetFrame[1] = 'R';
+        primarySync.handleMessage(resetFrame, 210, &dummyBus, dummyProc);
+        expectTrue(primaryServer.currentVersion() == 0 && primarySync.stats().snapshotsApplied == 0
+                       && primarySync.stats().resetsApplied == 0,
+                   "stdby01: primary strictly refuses incoming snapshots and reset snapshots");
     }
 
     // StateRelay 逐字段序列化、大人工状态表分片（> 48 KB）与 ImageSync 稳态保活（kTagKeepalive）。
@@ -1063,13 +1081,17 @@ int main(int argc, char *argv[])
     const QString masterStatus = aIsMaster ? statusA : statusB;
     const QString standbyStatus = aIsMaster ? statusB : statusA;
 
-    // 组态工具在节点运行中经统一提交入口写库：先写主机的库（版本 6），再写备机的库（版本 7）。
-    // 写进库的节点每秒读一次库里的最大版本，装入后经改库同步给对端，对端写进自己的库。
+    // 组态工具在节点运行中经统一提交入口写库：
+    // 1) 写主机的库（版本 6）：主机轮询装入并同步给备机，双机内存与数据库在版本 6 一致；
+    // 2) STDBY-01：直接往备机库写入虚高版本 7（模拟隔离/越权写备库）：
+    //    备机轮询装入 7 并上报后，主机绝不被备机反向覆盖（主机保持版本 6），而是向备机下发
+    //    全量重建快照（resetToSnapshot），同时原子覆写备机数据库回版本 6，恢复双机一致。
     if (withDb) {
         const QString masterIni = aIsMaster ? iniA : iniB;
         const QString standbyIni = aIsMaster ? iniB : iniA;
         const qint64 loadsBefore = readStatus(masterStatus).storeRuntimeLoads
             + readStatus(standbyStatus).storeRuntimeLoads;
+        const qint64 resetsBefore = readStatus(standbyStatus).resetsApplied;
         qint64 version = 0;
         QElapsedTimer toolClock;
         toolClock.start();
@@ -1080,28 +1102,33 @@ int main(int argc, char *argv[])
         const qint64 masterSideMs = toolClock.elapsed();
         toolClock.restart();
         expectTrue(toolCommit(standbyIni, QStringLiteral("修改遥测点表"), &version) && version == 7,
-                   "tool: version 7 committed into the standby's database");
-        const bool standbySide = waitUntil(
-            [&]() { return modifyAligned(masterStatus, standbyStatus, 7, true); }, kWaitMs);
-        const qint64 standbySideMs = toolClock.elapsed();
-        if (!masterSide || !standbySide) {
+                   "tool: rogue version 7 committed into the standby's database");
+        const bool standbyReconciled = waitUntil(
+            [&]() {
+                const NodeStatus m = readStatus(masterStatus);
+                const NodeStatus s = readStatus(standbyStatus);
+                return m.modifyVersion == 6 && s.modifyVersion == 6 && m.persistedVersion == 6
+                    && s.persistedVersion == 6 && s.checkedVersion == 6 && s.channelEqual == 1
+                    && s.resetsApplied > resetsBefore
+                    && (m.storeRuntimeLoads + s.storeRuntimeLoads) >= loadsBefore + 2;
+            },
+            kWaitMs);
+        const qint64 standbyResetMs = toolClock.elapsed();
+        if (!masterSide || !standbyReconciled) {
             printModify("master", masterStatus);
             printModify("standby", standbyStatus);
         }
         expectTrue(masterSide, "tool: the master loads version 6 from its database and the "
                                "standby catches up and persists it");
-        expectTrue(standbySide, "tool: the standby loads version 7 from its database and the "
-                                "master catches up and persists it");
-        expectDatabasesAligned(iniA, iniB, 7, 142,
-                               "tool: both databases hold the same channel and details");
-        expectTrue(readStatus(masterStatus).storeRuntimeLoads
-                           + readStatus(standbyStatus).storeRuntimeLoads
-                       >= loadsBefore + 2,
-                   "tool: each side loaded one tool version while running");
-        std::printf("%s: tool commit to both databases aligned: master side %lld ms, standby side "
-                    "%lld ms (database read every 1000 ms)\n",
+        expectTrue(standbyReconciled,
+                   "stdby01: rogue version 7 on standby never overwrites master; master resets "
+                   "standby memory and database back to authoritative version 6");
+        expectDatabasesAligned(iniA, iniB, 6, 141,
+                               "stdby01: both databases converge to authoritative version 6");
+        std::printf("%s: tool commit & standby-reset aligned: master v6 %lld ms, rogue-standby "
+                    "reset to v6 %lld ms (database read every 1000 ms)\n",
                     kProgramName, static_cast<long long>(masterSideMs),
-                    static_cast<long long>(standbySideMs));
+                    static_cast<long long>(standbyResetMs));
     }
 
     // 4. 双网单断：在当前主机上切断 A 平面，角色不变；恢复后角色仍不变。

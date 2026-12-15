@@ -39,6 +39,13 @@ namespace standby {
 
 class ModifyLogStore {
 public:
+    enum class FlushOutcome {
+        NoOp,
+        Written,
+        RetryLater,
+        ConflictNeedRewrite
+    };
+
     ModifyLogStore();
 
     ModifyLogStore(const ModifyLogStore &) = delete;
@@ -51,13 +58,30 @@ public:
     // 已经装入（或不落库），可以提交在线改库。没装入时提交会与库里已有的版本冲突。
     bool ready() const;
 
-    // 把库里的日志装进内存日志。只在内存日志为空（版本 0）时装；内存里已经有对端同步来的版本时
-    // 不再装，直接算装入（之后 flush 按库里已有的最大版本补写）。连不上库返回假，隔一秒可再调。
+    // 无锁快照读写接口（供工作线程在不持 m_modifyStateMutex 期间执行阻塞数据库 I/O）：
+    // 1) 启动初装：读出库内已有全量改库日志，由调用方在持锁后并入共享 ModifyServer，并回调 markLoad*。
+    bool readInitialSnapshot(qint64 nowMs, dbmodify::VersionSyncSnapshot *snapshot, bool *hasData);
+    void markLoadApplied(qint64 loadedVersion, qint64 persistedVersion);
+    void markLoadDisabled(const QString &error);
+    // 2) 增量落库：写 delta (sinceVersion, currentVersion]；若库里已有同版号但内容不同的冲突或版本缺口，
+    //    返回 ConflictNeedRewrite，由调用方提取权威全量快照走 rewriteSnapshot 原子覆写。
+    FlushOutcome flushDelta(const dbmodify::VersionSyncSnapshot &delta, qint64 nowMs);
+    // 3) 权威全量原子覆写：单事务清空 5 张改库日志表并按 full (sinceVersion == 0) 重写。
+    //    用于备机 resetToSnapshot() 恢复或并发同版号冲突裁决后把权威内存态落盘。
+    bool rewriteSnapshot(const dbmodify::VersionSyncSnapshot &full, qint64 nowMs);
+    // 4) 运行期读库新版本：仅做只读查询，由调用方在持锁下原子校验状态代次后再应用并回调 noteRuntimePoll*。
+    bool readNewVersions(qint64 currentVersion, qint64 nowMs,
+                         dbmodify::VersionSyncSnapshot *snapshot, bool *hasNew);
+    void noteRuntimePollApplied(qint64 version);
+    void noteRuntimePollFailed(const QString &error, qint64 nowMs);
+
+    // 比较两段相同区间的改库日志内容是否一致（日期按秒级比较，兼容数据库文本存储精度）。
+    static bool snapshotsMatch(const dbmodify::VersionSyncSnapshot &left,
+                               const dbmodify::VersionSyncSnapshot &right);
+
+    // 兼容单线程直调接口。
     bool load(dbmodify::ModifyServer *server, qint64 nowMs);
-    // 把内存里比库新的版本写进库。没有新版本或不落库时直接返回真。失败隔一秒重试。
     bool flush(const dbmodify::ModifyServer &server, qint64 nowMs);
-    // 运行中读库里新写的版本（组态工具经统一提交入口写的），比内存新就装进内存日志。每秒最多读一次；
-    // 内存里还有没写进库的版本时先不读，等 flush 写完。读库或装入失败返回假，隔一秒再试。
     bool poll(dbmodify::ModifyServer *server, qint64 nowMs);
 
     qint64 persistedVersion() const;
@@ -76,6 +100,7 @@ private:
     // 读库里版本在 (sinceVersion, untilVersion] 的日志与当前值两表。
     bool readLog(qint64 sinceVersion, qint64 untilVersion,
                  dbmodify::VersionSyncSnapshot *snapshot, QString *error);
+    bool writeSnapshotRows(const dbmodify::VersionSyncSnapshot &snapshot, QString *error);
     bool writeVersions(const dbmodify::ModifyServer &server, qint64 target, QString *error);
     bool currentMaxVersion(qint64 *maxVersion, QString *error);
     void fail(const QString &error, qint64 nowMs);

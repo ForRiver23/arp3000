@@ -10,6 +10,8 @@
 //        改值 65.0 MW 后立即继续审计；
 //      - CommandSourceAuto 在远方/就地闭锁下仍放行并写「自动控制（AGVC）」，挂牌后硬闭锁并推进 signGeneration 门铃。
 
+#include "scada_config_source.h"
+
 #include "arp/core/process_stop.h"
 #include "arp/core/service_launch.h"
 #include "arp/db/database.h"
@@ -193,6 +195,10 @@ CommandValue makeCommand(qint64 targetKind, qint64 id, qint64 ctrlType, qint64 o
     cmd.SETTINGVALUE = settingValue;
     cmd.controlStep = step;
     cmd.source = source;
+    if (source == arp::rtdb::CommandSourceLocalHmi || source == arp::rtdb::CommandSourceTicket) {
+        arp::rtdb::copyUtf8Field("操作员甲", cmd.operatorName, sizeof(cmd.operatorName));
+        arp::rtdb::copyUtf8Field("监护人乙", cmd.supervisorName, sizeof(cmd.supervisorName));
+    }
     cmd.requestId = arp::rtdb::newRequestId();
     cmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
     return cmd;
@@ -886,6 +892,143 @@ int main(int argc, char *argv[])
                        },
                        kWaitMs),
                    "e2e SEAM-01: server-side WF rejection audited with rule 77 and warning info");
+    }
+
+    // 4) 端到端 SCADA-02 全 12 列配置装载核对（显式非空值 + NULL 缺省安全兜底）。
+    {
+        QTemporaryDir cfgDir;
+        expectTrue(cfgDir.isValid(), "scada02: temp dir ok");
+        const QString cfgDbPath = QDir(cfgDir.path()).filePath(QStringLiteral("scada02.sqlite"));
+        const QString cfgIniPath = QDir(cfgDir.path()).filePath(QStringLiteral("scada02.ini"));
+        writeIni(cfgIniPath, driverPath, cfgDbPath);
+        Database cfgDb;
+        expectTrue(cfgDb.loadFromIni(cfgIniPath, &err) && cfgDb.open(&err),
+                   "scada02: open temp sqlite ok");
+        int schemaStmts = 0;
+        expectTrue(cfgDb.execScript(schemaPath, &schemaStmts, &err), "scada02: apply schema ok");
+        const QStringList seedExplicit = QStringList()
+            << QStringLiteral("INSERT INTO \"CFGSITE\" (\"SITEID\", \"SITENAME\", \"SITETYPE\") "
+                              "VALUES (1, '测试站', 1)")
+            << QStringLiteral("INSERT INTO \"CFGBAY\" (\"BAYID\", \"BAYNAME\", \"SITEID\", "
+                              "\"ABNORMALFLASHFLAG\") VALUES (1, '间隔1', 1, 0)")
+            << QStringLiteral("INSERT INTO \"RTUNITINFO\" (\"UNITID\", \"UNITNAME\", \"SITEID\", "
+                              "\"UNITMODELID\", \"UNITOPERPROP\", \"RETURNTYPE\") "
+                              "VALUES (1, '装置1', 1, 1, 0, 0)")
+            << QStringLiteral("INSERT INTO \"RTANALOG\" (\"YCSIGNALID\", \"YCSIGNALNAME\", "
+                              "\"SITEID\", \"BAYID\", \"PROPERTY\", \"SIGNALGRADE\", \"TYPE\", "
+                              "\"NODEALIAID\", \"UNITID\", \"UNITMODELID\", \"POINTID\", "
+                              "\"ALARMAVAILBLE\", \"ALARMTOP\", \"ALARMTOPDEATH\", "
+                              "\"ALARMBOTTOM\", \"ALARMBOTTOMDEATH\", \"ALARMGRADE\", "
+                              "\"ALARMHITOP\", \"ALARMHITOPDEATH\", \"ALARMLOWBOTTOM\", "
+                              "\"ALARMLOWBOTTOMDEATH\", \"ALARMCHANGEVALUE\", \"PTORCT\", "
+                              "\"TIMESPARA\", \"ADDPARA\", \"SIGUNITNAMEID\", \"SENSITY\", "
+                              "\"CALCID\", \"STOREMODE\", \"LINKCTRLID\", \"SCALE\", \"SCOPE\", "
+                              "\"YCMAXVALUE\") VALUES (101, '满量程遥测', 1, 1, 0, 0, 0, 1, 1, 1, "
+                              "1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, "
+                              "240.5)")
+            << QStringLiteral("INSERT INTO \"RTDIGITAL\" (\"YXSIGNALID\", \"YXSIGNALNAME\", "
+                              "\"SITEID\", \"BAYID\", \"EQUIPID\", \"PROPERTY\", \"TYPE\", "
+                              "\"NODEALIAID\", \"UNITID\", \"UNITMODELID\", \"POINTTYPE\", "
+                              "\"POINTID\", \"ALARMFLAGOPEN\", \"ALARMFLAGCLOSE\", \"LINKCTRLID\", "
+                              "\"CALCID\", \"ALWAYSONOFF\", \"OPENALWAYSONOFF\", "
+                              "\"CLOSEALWAYSONOFF\", \"KEEPFROMCLOSETOOTHER\", "
+                              "\"KEEPFROMOPENTOOTHER\") VALUES (201, '联动遥信', 1, 1, 1, 0, 0, "
+                              "1, 1, 1, 0, 1, 0, 0, 301, 0, 0, 0, 0, 4, 7)")
+            << QStringLiteral("INSERT INTO \"RTCONTROL\" (\"CTRLSIGNALID\", \"CTRLSIGNALNAME\", "
+                              "\"SITEID\", \"BAYID\", \"EQUIPID\", \"NODEALIAID\", \"UNITID\", "
+                              "\"UNITMODELID\", \"CLOSEPOINTID\", \"TRIPPOINTID\", \"STOPPOINTID\", "
+                              "\"CONTROLTYPE\", \"CONDITIONEXPID\", \"SETTINGVALUE\", "
+                              "\"CLOSESEQINNODE\", \"TRIPSEQINNODE\", \"NEEDCHECKSTATE\", "
+                              "\"NEEDWFCHECK\", \"YKALLOWSTOP\") VALUES (301, '参数遥控', 1, 1, "
+                              "1, 1, 1, 1, 1, 2, 0, 6, 88, 36.25, 0, 0, 1, 0, 0)")
+            << QStringLiteral("INSERT INTO \"SYSINFOTABLE\" (\"SERVERMODE\", \"CONTROLSTATE\", "
+                              "\"OPERTIMEOUT\", \"YKOPERCHECK\", \"YKMON\", "
+                              "\"YTYKOPERPERSONCHECK\", \"YTYKMONPERSONCHECK\", "
+                              "\"FORCEOPENORCLOSECHECK\") VALUES (0, 0, 27, 1, 1, 0, 0, 0)");
+        for (int i = 0; i < seedExplicit.size(); ++i) {
+            expectTrue(cfgDb.exec(seedExplicit.at(i), &err), "scada02: seed explicit row ok");
+        }
+        arp::scada::ScadaRuntime loaded;
+        expectTrue(arp::scada::ScadaConfigSource::load(&cfgDb, &loaded, &err),
+                   "scada02: ScadaConfigSource::load explicit values ok");
+        expectTrue(std::fabs(loaded.analog(101).YCMAXVALUE - 240.5) < 1e-6,
+                   "scada02: RTANALOG.YCMAXVALUE loaded");
+        expectEq(loaded.digital(201).KEEPFROMCLOSETOOTHER, 4,
+                 "scada02: RTDIGITAL.KEEPFROMCLOSETOOTHER loaded");
+        expectEq(loaded.digital(201).KEEPFROMOPENTOOTHER, 7,
+                 "scada02: RTDIGITAL.KEEPFROMOPENTOOTHER loaded");
+        expectEq(loaded.digital(201).LINKCTRLID, 301,
+                 "scada02: RTDIGITAL.LINKCTRLID loaded");
+        expectEq(loaded.linkedDigitalId(301), 201,
+                 "scada02: linkedDigitalId reverse index populated on load");
+        expectTrue(std::fabs(loaded.control(301).SETTINGVALUE - 36.25) < 1e-6,
+                   "scada02: RTCONTROL.SETTINGVALUE loaded");
+        expectEq(loaded.control(301).CONDITIONEXPID, 88,
+                 "scada02: RTCONTROL.CONDITIONEXPID loaded");
+        const arp::scada::SysInfo sysLoaded = loaded.sysInfo();
+        expectEq(sysLoaded.OPERTIMEOUT, 27, "scada02: SYSINFOTABLE.OPERTIMEOUT loaded");
+        expectEq(sysLoaded.YKOPERCHECK, 1, "scada02: SYSINFOTABLE.YKOPERCHECK loaded");
+        expectEq(sysLoaded.YKMON, 1, "scada02: SYSINFOTABLE.YKMON loaded");
+        expectEq(sysLoaded.YTYKOPERPERSONCHECK, 0,
+                 "scada02: SYSINFOTABLE.YTYKOPERPERSONCHECK loaded");
+        expectEq(sysLoaded.YTYKMONPERSONCHECK, 0,
+                 "scada02: SYSINFOTABLE.YTYKMONPERSONCHECK loaded");
+        expectEq(sysLoaded.FORCEOPENORCLOSECHECK, 0,
+                 "scada02: SYSINFOTABLE.FORCEOPENORCLOSECHECK loaded");
+
+        // NULL 缺省安全兜底验证：SYSINFOTABLE 与可空列为 NULL 时保持安全默认值，不覆盖为 0/异常值。
+        const QStringList seedNulls = QStringList()
+            << QStringLiteral("UPDATE \"RTDIGITAL\" SET \"LINKCTRLID\" = NULL, "
+                              "\"KEEPFROMCLOSETOOTHER\" = NULL, \"KEEPFROMOPENTOOTHER\" = NULL "
+                              "WHERE \"YXSIGNALID\" = 201")
+            << QStringLiteral("UPDATE \"RTCONTROL\" SET \"SETTINGVALUE\" = NULL "
+                              "WHERE \"CTRLSIGNALID\" = 301")
+            << QStringLiteral("UPDATE \"SYSINFOTABLE\" SET \"OPERTIMEOUT\" = NULL, "
+                              "\"YKOPERCHECK\" = NULL, \"YKMON\" = NULL, "
+                              "\"YTYKOPERPERSONCHECK\" = NULL, \"YTYKMONPERSONCHECK\" = NULL, "
+                              "\"FORCEOPENORCLOSECHECK\" = NULL");
+        for (int i = 0; i < seedNulls.size(); ++i) {
+            expectTrue(cfgDb.exec(seedNulls.at(i), &err), "scada02: seed NULL fallback ok");
+        }
+        arp::scada::ScadaRuntime fallback;
+        expectTrue(arp::scada::ScadaConfigSource::load(&cfgDb, &fallback, &err),
+                   "scada02: ScadaConfigSource::load NULL fallbacks ok");
+        expectEq(fallback.digital(201).LINKCTRLID, 0, "scada02: NULL LINKCTRLID -> 0");
+        expectEq(fallback.digital(201).KEEPFROMCLOSETOOTHER, 0,
+                 "scada02: NULL KEEPFROMCLOSETOOTHER -> 0");
+        expectEq(fallback.digital(201).KEEPFROMOPENTOOTHER, 0,
+                 "scada02: NULL KEEPFROMOPENTOOTHER -> 0");
+        expectTrue(std::fabs(fallback.control(301).SETTINGVALUE) < 1e-9,
+                   "scada02: NULL SETTINGVALUE -> 0.0");
+        const arp::scada::SysInfo sysNull = fallback.sysInfo();
+        expectEq(sysNull.OPERTIMEOUT, 15, "scada02: NULL OPERTIMEOUT keeps default 15");
+        expectEq(sysNull.YKOPERCHECK, 0, "scada02: NULL YKOPERCHECK keeps default 0");
+        expectEq(sysNull.YKMON, 0, "scada02: NULL YKMON keeps default 0");
+        expectEq(sysNull.YTYKOPERPERSONCHECK, 1,
+                 "scada02: NULL YTYKOPERPERSONCHECK keeps default 1");
+        expectEq(sysNull.YTYKMONPERSONCHECK, 1,
+                 "scada02: NULL YTYKMONPERSONCHECK keeps default 1");
+        expectEq(sysNull.FORCEOPENORCLOSECHECK, 1,
+                 "scada02: NULL FORCEOPENORCLOSECHECK keeps default 1");
+        cfgDb.close();
+    }
+
+    // 5) SCADA-01 遥设操作人/监护人服务端核验：LocalHmi 缺监护人拒收，自动/调度豁免。
+    {
+        CommandValue missingSup = makeCommand(arp::rtdb::SetpointTargetArpSet, 7001,
+                                              arp::scada::control_type::SetpointFloat,
+                                              arp::scada::oper_type::Close, 30.0,
+                                              arp::scada::control_phase::Selected,
+                                              arp::rtdb::CommandSourceLocalHmi);
+        missingSup.supervisorName[0] = '\0';
+        expectEq(rt.writeCommand(missingSup), kOk, "e2e scada01: ARPSET without supervisor queued");
+        ControlResult out = ControlResult::empty();
+        expectTrue(nextOutcome(rt, &resCursor, missingSup.requestId, &out)
+                       && out.resultCode == arp::scada::control_result::Rejected
+                       && reasonOf(out) == zh("未经监护人确认"),
+                   "e2e scada01: LocalHmi ARPSET without supervisor rejected by server");
+        expectEq(rt.controlDownCount(), 0,
+                 "e2e scada01: rejected ARPSET without supervisor not dispatched");
     }
 
     rt.close();

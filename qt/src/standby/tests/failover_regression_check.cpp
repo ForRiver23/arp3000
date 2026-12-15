@@ -8,6 +8,8 @@
 
 #include "event_sync.h"
 #include "image_sync.h"
+#include "modify_log_store.h"
+#include "modify_sync.h"
 #include "node_config.h"
 #include "arp/standby/standby_machine.h"
 #include "standby_pair_node.h"
@@ -16,7 +18,10 @@
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
+#include "arp/dbmodify/modify_server.h"
+#include "arp/dbsync/sync_engine.h"
 #include "arp/netbus/net_bus.h"
+#include "arp/operate/online_modify.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QCoreApplication>
@@ -915,6 +920,500 @@ void testTieBreakAndImageSyncGuards(const QString &suffix)
     db.close();
 }
 
+arp::dbmodify::OnlineModifyBatch makeModifyBatch(const QString &tag, qint64 recordId)
+{
+    arp::dbmodify::OnlineModifyBatch batch;
+    batch.modifyContent = arp::dbmodify::Nullable<QString>::from(tag);
+    batch.saveHistory = 1;
+    batch.modifyUser = QStringLiteral("stdby01");
+    batch.saveUser = QStringLiteral("stdby01");
+    batch.indexType = 1;
+    arp::dbmodify::OnlineModifyItem item;
+    item.tableType = 1;
+    item.tableId = 1;
+    item.recordId = recordId;
+    item.modifyType = 2;
+    item.dbType = 1;
+    item.contentBefore = arp::dbmodify::Nullable<QString>::from(QStringLiteral("old"));
+    item.contentAfter = arp::dbmodify::Nullable<QString>::from(tag);
+    batch.items.push_back(item);
+    return batch;
+}
+
+bool startLoopbackNetBusPair(arp::netbus::NetBus *busA, arp::netbus::NetBus *busB,
+                             const QString &proc)
+{
+    QTcpServer probeA;
+    QTcpServer probeB;
+    if (!probeA.listen(QHostAddress::LocalHost, 0) || !probeB.listen(QHostAddress::LocalHost, 0)) {
+        return false;
+    }
+    const int portA = static_cast<int>(probeA.serverPort());
+    const int portB = static_cast<int>(probeB.serverPort());
+    probeA.close();
+    probeB.close();
+    const QString lo = QHostAddress(QHostAddress::LocalHost).toString();
+    busA->registerProcess(proc, arp::netbus::kBusTcp);
+    busB->registerProcess(proc, arp::netbus::kBusTcp);
+    busA->setLayout(arp::netbus::kNetLayoutSingleA);
+    busB->setLayout(arp::netbus::kNetLayoutSingleA);
+    arp::netbus::TransportParams pa;
+    pa.planes[0].configured = true;
+    pa.planes[0].localAddress = lo;
+    pa.planes[0].localPort = portA;
+    pa.planes[0].peerAddress = lo;
+    pa.planes[0].peerPort = portB;
+    pa.heartbeatMs = 100;
+    arp::netbus::TransportParams pb;
+    pb.planes[0].configured = true;
+    pb.planes[0].localAddress = lo;
+    pb.planes[0].localPort = portB;
+    pb.planes[0].peerAddress = lo;
+    pb.planes[0].peerPort = portA;
+    pb.heartbeatMs = 100;
+    if (!busA->startTransport(pa) || !busB->startTransport(pb)) {
+        return false;
+    }
+    return waitUntil([&]() {
+        return busA->transportConnected(arp::netbus::kBusTcp, arp::netbus::kNetA)
+               && busB->transportConnected(arp::netbus::kBusTcp, arp::netbus::kNetA)
+               && busA->planeUp(arp::netbus::kBusTcp, arp::netbus::kNetA)
+               && busB->planeUp(arp::netbus::kBusTcp, arp::netbus::kNetA);
+    }, 5000);
+}
+
+QVector<arp::dbsync::NodeRoleRecord> makePrimaryStandbyRoles()
+{
+    QVector<arp::dbsync::NodeRoleRecord> roles(2);
+    roles[0].nodeId = 1;
+    roles[0].hostSlaveProp = 1;
+    roles[0].mainSlaveStatus = arp::dbsync::OptInt::of(1);
+    roles[1].nodeId = 2;
+    roles[1].hostSlaveProp = 2;
+    roles[1].mainSlaveStatus = arp::dbsync::OptInt::of(2);
+    return roles;
+}
+
+void pumpModifySyncPair(arp::standby::ModifySync *primary, arp::standby::ModifySync *standby,
+                        arp::netbus::NetBus *busP, arp::netbus::NetBus *busS, const QString &proc,
+                        qint64 *simNowMs, const std::function<bool()> &done, int maxRounds)
+{
+    for (int round = 0; round < maxRounds && !done(); ++round) {
+        QCoreApplication::processEvents();
+        *simNowMs += 200;
+        arp::netbus::Message msg;
+        while (busP->receive(proc, arp::netbus::kBusTcp, &msg)) {
+            primary->handleMessage(msg.payload, *simNowMs, busP, proc);
+        }
+        while (busS->receive(proc, arp::netbus::kBusTcp, &msg)) {
+            standby->handleMessage(msg.payload, *simNowMs, busS, proc);
+        }
+        primary->tick(*simNowMs, busP, proc);
+        standby->tick(*simNowMs, busS, proc);
+        QCoreApplication::processEvents();
+        QThread::msleep(20);
+    }
+}
+
+void testModifySyncStdb01Regressions(const QString &dir, const QString &driverPath,
+                                     const QString &schemaPath, const QString &suffix)
+{
+    const QVector<arp::dbsync::NodeRoleRecord> roles = makePrimaryStandbyRoles();
+
+    // 故障类 (a)：隔离期产生更高版本号的备机归队后，严禁反向覆写主机；主机强制全量重置备机。
+    {
+        arp::netbus::NetBus busP;
+        arp::netbus::NetBus busS;
+        const QString proc = QStringLiteral("stdby01_a_") + suffix;
+        expect(startLoopbackNetBusPair(&busP, &busS, proc),
+               "stdby01(a): loopback NetBus pair connected");
+
+        arp::dbmodify::ModifyServer primaryServer;
+        arp::dbmodify::ModifyServer standbyServer;
+        expect(primaryServer.commit(makeModifyBatch(QStringLiteral("primary-v1"), 11)).ok
+                   && primaryServer.commit(makeModifyBatch(QStringLiteral("primary-v2"), 12)).ok,
+               "stdby01(a): primary committed authoritative v1..v2");
+        expect(standbyServer.commit(makeModifyBatch(QStringLiteral("rogue-v1"), 21)).ok
+                   && standbyServer.commit(makeModifyBatch(QStringLiteral("rogue-v2"), 22)).ok
+                   && standbyServer.commit(makeModifyBatch(QStringLiteral("rogue-v3"), 23)).ok
+                   && standbyServer.commit(makeModifyBatch(QStringLiteral("rogue-v4"), 24)).ok,
+               "stdby01(a): isolated standby accumulated rogue v1..v4");
+
+        arp::standby::ModifySync primarySync(&primaryServer);
+        arp::standby::ModifySync standbySync(&standbyServer);
+        primarySync.setRoles(roles, 1);
+        standbySync.setRoles(roles, 2);
+
+        qint64 simNow = 1000;
+        pumpModifySyncPair(&primarySync, &standbySync, &busP, &busS, proc, &simNow,
+                           [&]() {
+                               return standbyServer.currentVersion() == 2
+                                   && standbySync.stats().checkedVersion == 2
+                                   && standbySync.stats().channelEqual == 1;
+                           },
+                           80);
+
+        expect(primaryServer.currentVersion() == 2 && primarySync.stats().snapshotsApplied == 0
+                   && primarySync.stats().resetsApplied == 0
+                   && primarySync.stats().resetsSent >= 1,
+               "stdby01(a): primary stayed at authoritative v2 and was never overwritten by standby");
+        expect(standbyServer.currentVersion() == 2 && standbySync.stats().resetsApplied >= 1
+                   && standbySync.resetGeneration() >= 1
+                   && standbySync.stats().checkedVersion == 2
+                   && standbySync.stats().channelEqual == 1,
+               "stdby01(a): rogue v4 standby reset to primary v2 via resetToSnapshot");
+        const arp::dbmodify::VersionSyncSnapshot pAll = primaryServer.syncAfter(0).snapshot;
+        const arp::dbmodify::VersionSyncSnapshot sAll = standbyServer.syncAfter(0).snapshot;
+        expect(arp::dbsync::versionChannelsEqual(arp::standby::ModifySync::channelOf(pAll),
+                                                 arp::standby::ModifySync::channelOf(sAll))
+                   && arp::standby::ModifyLogStore::snapshotsMatch(pAll, sAll),
+               "stdby01(a): primary and standby histories and details are byte-for-byte aligned");
+
+        // 验证主机后续提交 v3 不受阻塞且正常同步到备机。
+        simNow += 200;
+        const arp::dbmodify::CommitResult c3 = primarySync.commit(
+            makeModifyBatch(QStringLiteral("primary-v3"), 13), simNow, &busP, proc);
+        expect(c3.ok && c3.version == 3,
+               "stdby01(a): primary commit v3 succeeds immediately after reset");
+        pumpModifySyncPair(&primarySync, &standbySync, &busP, &busS, proc, &simNow,
+                           [&]() {
+                               return standbyServer.currentVersion() == 3
+                                   && standbySync.stats().checkedVersion == 3
+                                   && standbySync.stats().channelEqual == 1;
+                           },
+                           80);
+        expect(standbyServer.currentVersion() == 3 && standbySync.stats().channelEqual == 1,
+               "stdby01(a): standby catches up to primary v3 cleanly");
+
+        // 边界情形：主机停在 v0，孤立备机有 v2 -> 备机必须被重置回 v0。
+        arp::dbmodify::ModifyServer emptyPrimary;
+        arp::dbmodify::ModifyServer aheadStandby;
+        expect(aheadStandby.commit(makeModifyBatch(QStringLiteral("orphan-v1"), 31)).ok
+                   && aheadStandby.commit(makeModifyBatch(QStringLiteral("orphan-v2"), 32)).ok,
+               "stdby01(a): seeded v0-primary vs v2-standby");
+        arp::standby::ModifySync emptyPrimarySync(&emptyPrimary);
+        arp::standby::ModifySync aheadStandbySync(&aheadStandby);
+        emptyPrimarySync.setRoles(roles, 1);
+        aheadStandbySync.setRoles(roles, 2);
+        arp::netbus::Message drain;
+        while (busP.receive(proc, arp::netbus::kBusTcp, &drain)) {
+        }
+        while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+        }
+        simNow += 1000;
+        pumpModifySyncPair(&emptyPrimarySync, &aheadStandbySync, &busP, &busS, proc, &simNow,
+                           [&]() {
+                               return aheadStandby.currentVersion() == 0
+                                   && aheadStandbySync.stats().checkedVersion == 0
+                                   && aheadStandbySync.stats().channelEqual == 1;
+                           },
+                           80);
+        expect(emptyPrimary.currentVersion() == 0 && aheadStandby.currentVersion() == 0
+                   && aheadStandbySync.stats().resetsApplied >= 1
+                   && aheadStandbySync.stats().channelEqual == 1,
+               "stdby01(a): v0 primary resets v2 standby back to v0 cleanly");
+
+        busP.stopTransport();
+        busS.stopTransport();
+    }
+
+    // 故障类 (b)：同版本号但内容分叉后，不得因 checkedVersion == local 永久停检，必须触发 resetToSnapshot 恢复一致。
+    {
+        arp::netbus::NetBus busP;
+        arp::netbus::NetBus busS;
+        const QString proc = QStringLiteral("stdby01_b_") + suffix;
+        expect(startLoopbackNetBusPair(&busP, &busS, proc),
+               "stdby01(b): loopback NetBus pair connected");
+
+        arp::dbmodify::ModifyServer primaryServer;
+        arp::dbmodify::ModifyServer standbyServer;
+        for (int v = 1; v <= 3; ++v) {
+            expect(primaryServer.commit(
+                       makeModifyBatch(QStringLiteral("auth-v%1").arg(v), 100 + v)).ok,
+                   "stdby01(b): primary commit");
+            expect(standbyServer.commit(
+                       makeModifyBatch(QStringLiteral("fork-v%1").arg(v), 200 + v)).ok,
+                   "stdby01(b): diverged standby commit at identical version");
+        }
+        expect(primaryServer.currentVersion() == 3 && standbyServer.currentVersion() == 3,
+               "stdby01(b): both sides start at identical version 3 with diverged content");
+
+        arp::standby::ModifySync primarySync(&primaryServer);
+        arp::standby::ModifySync standbySync(&standbyServer);
+        primarySync.setRoles(roles, 1);
+        standbySync.setRoles(roles, 2);
+
+        qint64 simNow = 1000;
+        pumpModifySyncPair(&primarySync, &standbySync, &busP, &busS, proc, &simNow,
+                           [&]() {
+                               return standbySync.stats().resetsApplied >= 1
+                                   && standbySync.stats().checkedVersion == 3
+                                   && standbySync.stats().channelEqual == 1;
+                           },
+                           100);
+
+        const arp::dbmodify::VersionSyncSnapshot pAll = primaryServer.syncAfter(0).snapshot;
+        const arp::dbmodify::VersionSyncSnapshot sAll = standbyServer.syncAfter(0).snapshot;
+        expect(standbySync.stats().checks >= 2 && standbySync.stats().resetsApplied >= 1
+                   && standbySync.stats().checkedVersion == 3
+                   && standbySync.stats().channelEqual == 1
+                   && arp::standby::ModifyLogStore::snapshotsMatch(pAll, sAll),
+               "stdby01(b): same-version divergence cleared checkedVersion deadlock and recovered "
+               "via resetToSnapshot");
+        busP.stopTransport();
+        busS.stopTransport();
+    }
+
+    // 故障类 (c)：同版号 v+1 并发冲突（ModifyLogStore 冲突检测与全量原子覆写 + 双进程 StandbyPairNode 并发提交与外库写竞争）。
+    if (driverPath.isEmpty() || schemaPath.isEmpty()) {
+        return;
+    }
+    {
+        const QString iniConflict = QDir(dir).filePath(QStringLiteral("stdby01_c1.ini"));
+        const QString dbConflict = QDir(dir).filePath(QStringLiteral("stdby01_c1.sqlite"));
+        expect(createSqliteEventDb(iniConflict, dbConflict, driverPath, schemaPath),
+               "stdby01(c1): created sqlite db");
+
+        arp::db::Database storeDb;
+        arp::standby::ModifyLogStore store;
+        store.configure(&storeDb, iniConflict);
+
+        arp::dbmodify::ModifyServer authServer;
+        expect(store.load(&authServer, 100), "stdby01(c1): store initial load ok");
+        expect(authServer.commit(makeModifyBatch(QStringLiteral("base-v1"), 1)).ok,
+               "stdby01(c1): committed base v1");
+        const arp::dbmodify::VersionSyncSnapshot delta1 = authServer.syncAfter(0).snapshot;
+        expect(store.flushDelta(delta1, 200) == arp::standby::ModifyLogStore::FlushOutcome::Written,
+               "stdby01(c1): flushed base v1");
+
+        // 模拟并发 v+1：外部组态工具向库写入 v2 ("tool-v2")，同时主线程内存提交不同的 v2 ("main-v2")。
+        arp::db::Database toolDb;
+        QString err;
+        expect(toolDb.loadFromIni(iniConflict, &err) && toolDb.open(&err),
+               "stdby01(c1): tool db opened");
+        arp::operate::OnlineModifyRequest req;
+        req.summary = QStringLiteral("tool-v2");
+        req.modifyUser = QStringLiteral("tool");
+        req.saveUser = QStringLiteral("tool");
+        req.source = arp::operate::OnlineModifySourceDbConfig;
+        req.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("RTANALOG"), 999));
+        arp::operate::OnlineModifyLog toolLog(&toolDb);
+        qint64 toolVer = 0;
+        expect(toolLog.commit(req, &toolVer, &err) && toolVer == 2,
+               "stdby01(c1): external tool concurrently committed v2 to sqlite");
+        toolDb.close();
+
+        expect(authServer.commit(makeModifyBatch(QStringLiteral("main-v2"), 2)).ok
+                   && authServer.currentVersion() == 2,
+               "stdby01(c1): main thread concurrently committed authoritative v2 in memory");
+        const arp::dbmodify::VersionSyncSnapshot delta2 = authServer.syncAfter(1).snapshot;
+        expect(store.flushDelta(delta2, 300)
+                   == arp::standby::ModifyLogStore::FlushOutcome::ConflictNeedRewrite,
+               "stdby01(c1): flushDelta detected concurrent same-version DB conflict instead of "
+               "silently dropping");
+        expect(store.rewriteSnapshot(authServer.syncAfter(0).snapshot, 400),
+               "stdby01(c1): rewriteSnapshot atomically overwrote DB with authoritative v1..v2");
+        storeDb.close();
+
+        // 用全新 ModifyServer 从库重载，验证库内容严格等于内存权威态（"main-v2"）。
+        arp::db::Database verifyDb;
+        arp::standby::ModifyLogStore verifyStore;
+        verifyStore.configure(&verifyDb, iniConflict);
+        arp::dbmodify::ModifyServer reloaded;
+        expect(verifyStore.load(&reloaded, 500) && reloaded.currentVersion() == 2,
+               "stdby01(c1): reloaded rewritten DB cleanly to v2");
+        expect(arp::standby::ModifyLogStore::snapshotsMatch(authServer.syncAfter(0).snapshot,
+                                                            reloaded.syncAfter(0).snapshot),
+               "stdby01(c1): rewritten DB matches authoritative memory state without bidirectional drop");
+        verifyDb.close();
+    }
+
+    // 故障类 (c2)：真实双进程 StandbyPairNode，同时向主机内存发 PairCommandCommitTestModify 与向主库外部写同一版号 v+1。
+    {
+        const QString iniA = QDir(dir).filePath(QStringLiteral("stdby01_c2_a.ini"));
+        const QString dbA = QDir(dir).filePath(QStringLiteral("stdby01_c2_a.sqlite"));
+        const QString iniB = QDir(dir).filePath(QStringLiteral("stdby01_c2_b.ini"));
+        const QString dbB = QDir(dir).filePath(QStringLiteral("stdby01_c2_b.sqlite"));
+        expect(createSqliteEventDb(iniA, dbA, driverPath, schemaPath)
+                   && createSqliteEventDb(iniB, dbB, driverPath, schemaPath),
+               "stdby01(c2): initialized pair sqlite databases");
+
+        const int base = allocateBasePort(4);
+        const int portA1 = base;
+        const int portA2 = base + 1;
+        const int portB1 = base + 2;
+        const int portB2 = base + 3;
+        expect(base > 0, "stdby01(c2): allocated free loopback ports");
+
+        const QString instA = QStringLiteral("arpreg_c2a_") + suffix;
+        const QString instB = QStringLiteral("arpreg_c2b_") + suffix;
+        const QString statusA = QDir(dir).filePath(QStringLiteral("stdby01_c2_a.json"));
+        const QString statusB = QDir(dir).filePath(QStringLiteral("stdby01_c2_b.json"));
+        const QString busName = QStringLiteral("stdby01_c2_") + suffix;
+
+        QProcess nodeA;
+        QProcess nodeB;
+        const auto startPairNode = [&](QProcess *proc, const QString &inst, const QString &name,
+                                       const QString &peer, int hostProp, int peerProp, int la,
+                                       int pa, int lb, int pb, const QString &stFile,
+                                       const QString &ini) {
+            proc->setProcessChannelMode(QProcess::MergedChannels);
+            proc->start(QCoreApplication::applicationFilePath(),
+                        QStringList()
+                            << QStringLiteral("--node")
+                            << QStringLiteral("--instance") << inst
+                            << QStringLiteral("--name") << name
+                            << QStringLiteral("--peer-name") << peer
+                            << QStringLiteral("--master-name") << QStringLiteral("node_a")
+                            << QStringLiteral("--host-prop") << QString::number(hostProp)
+                            << QStringLiteral("--peer-prop") << QString::number(peerProp)
+                            << QStringLiteral("--port-local-a") << QString::number(la)
+                            << QStringLiteral("--port-peer-a") << QString::number(pa)
+                            << QStringLiteral("--port-local-b") << QString::number(lb)
+                            << QStringLiteral("--port-peer-b") << QString::number(pb)
+                            << QStringLiteral("--points") << QStringLiteral("16")
+                            << QStringLiteral("--status-file") << stFile
+                            << QStringLiteral("--db-config") << ini
+                            << QStringLiteral("--bus-name") << busName
+                            << QStringLiteral("--start-wait-ms") << QStringLiteral("1200"));
+        };
+        startPairNode(&nodeA, instA, QStringLiteral("node_a"), QStringLiteral("node_b"), 1, 2,
+                      portA1, portB1, portA2, portB2, statusA, iniA);
+        startPairNode(&nodeB, instB, QStringLiteral("node_b"), QStringLiteral("node_a"), 2, 1,
+                      portB1, portA1, portB2, portA2, statusB, iniB);
+
+        const auto readModify = [](const QString &path, qint64 *ver, qint64 *persisted,
+                                   qint64 *checked, int *eq, int *storeFail, bool *ready) {
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) {
+                return false;
+            }
+            const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+            if (!doc.isObject()) {
+                return false;
+            }
+            const QJsonObject mod = doc.object().value(QStringLiteral("modify")).toObject();
+            *ver = mod.value(QStringLiteral("version")).toString(QStringLiteral("-1")).toLongLong();
+            *persisted
+                = mod.value(QStringLiteral("persistedVersion")).toString(QStringLiteral("-1")).toLongLong();
+            *checked
+                = mod.value(QStringLiteral("checkedVersion")).toString(QStringLiteral("-1")).toLongLong();
+            *eq = mod.value(QStringLiteral("channelEqual")).toInt(-1);
+            *storeFail = mod.value(QStringLiteral("storeFailures")).toInt(-1);
+            *ready = mod.value(QStringLiteral("storeReady")).toBool(false);
+            return true;
+        };
+
+        expect(waitUntil([&]() {
+                   const NodeStatus sa = readStatus(statusA);
+                   const NodeStatus sb = readStatus(statusB);
+                   qint64 va = -1, pa = -1, ca = -1, vb = -1, pb = -1, cb = -1;
+                   int ea = -1, fa = -1, eb = -1, fb = -1;
+                   bool ra = false, rb = false;
+                   return sa.valid && sb.valid && sa.role == 1 && sb.role == 2
+                       && readModify(statusA, &va, &pa, &ca, &ea, &fa, &ra)
+                       && readModify(statusB, &vb, &pb, &cb, &eb, &fb, &rb) && ra && rb;
+               }, kWaitMs),
+               "stdby01(c2): live pair converged as node_a master, node_b standby with stores ready");
+
+        const auto sendCommitCmd = [](const QString &inst) {
+            arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+            if (rt.attachShared(inst.toStdString()) != arp::rtdb::kOk) {
+                return false;
+            }
+            arp::rtdb::CommandValue cmd;
+            std::memset(&cmd, 0, sizeof(cmd));
+            cmd.CTRLSIGNALID = arp::standby::PairCommandCommitTestModify;
+            cmd.SETTINGVALUE = 2.0;
+            cmd.OPERTYPE = 16;
+            cmd.controlStep = arp::standby::kNodeCommandStep;
+            const bool ok = rt.writeCommand(cmd) == arp::rtdb::kOk;
+            rt.close();
+            return ok;
+        };
+
+        // 先提交 v1 建立基线并对齐。
+        expect(sendCommitCmd(instA), "stdby01(c2): queued baseline commit v1 on master");
+        expect(waitUntil([&]() {
+                   qint64 va = -1, pa = -1, ca = -1, vb = -1, pb = -1, cb = -1;
+                   int ea = -1, fa = -1, eb = -1, fb = -1;
+                   bool ra = false, rb = false;
+                   return readModify(statusA, &va, &pa, &ca, &ea, &fa, &ra)
+                       && readModify(statusB, &vb, &pb, &cb, &eb, &fb, &rb)
+                       && va == 1 && pa == 1 && vb == 1 && pb == 1 && cb == 1 && eb == 1;
+               }, kWaitMs),
+               "stdby01(c2): baseline v1 aligned on both nodes and databases");
+
+        // 同时向主库写入外部工具版本 v2 与向主机节点队列发 PairCommandCommitTestModify（竞态产生同版号 v+1）。
+        {
+            arp::db::Database toolDb;
+            QString err;
+            expect(toolDb.loadFromIni(iniA, &err) && toolDb.open(&err),
+                   "stdby01(c2): opened master db for concurrent tool commit");
+            arp::operate::OnlineModifyRequest req;
+            req.summary = QStringLiteral("concurrent-tool-v2");
+            req.modifyUser = QStringLiteral("tool");
+            req.saveUser = QStringLiteral("tool");
+            req.source = arp::operate::OnlineModifySourceDbConfig;
+            req.changes.append(
+                arp::operate::OnlineModifyChange::update(QStringLiteral("RTANALOG"), 777));
+            arp::operate::OnlineModifyLog toolLog(&toolDb);
+            qint64 toolVer = 0;
+            bool committed = false;
+            for (int attempt = 0; attempt < 20; ++attempt) {
+                if (toolLog.commit(req, &toolVer, &err)) {
+                    committed = true;
+                    break;
+                }
+                QThread::msleep(50);
+            }
+            expect(committed && toolVer == 2,
+                   "stdby01(c2): external tool wrote concurrent v2 to master db");
+            toolDb.close();
+        }
+        expect(sendCommitCmd(instA), "stdby01(c2): concurrently queued node commit on master");
+
+        // 无论顺序如何（串行化成 v2+v3，还是同版号冲突重写收敛到 v2），双机内存与双库必须最终严格一致、零停滞。
+        qint64 finalVer = -1;
+        expect(waitUntil([&]() {
+                   qint64 va = -1, pa = -1, ca = -1, vb = -1, pb = -1, cb = -1;
+                   int ea = -1, fa = -1, eb = -1, fb = -1;
+                   bool ra = false, rb = false;
+                   if (!readModify(statusA, &va, &pa, &ca, &ea, &fa, &ra)
+                       || !readModify(statusB, &vb, &pb, &cb, &eb, &fb, &rb)) {
+                       return false;
+                   }
+                   if (va >= 2 && va == pa && vb == va && pb == va && cb == va && eb == 1
+                       && fa == 0 && fb == 0) {
+                       finalVer = va;
+                       return true;
+                   }
+                   return false;
+               }, kWaitMs),
+               "stdby01(c2): concurrent v+1 race converged cleanly across both nodes and DBs");
+
+        stopNodeProcess(&nodeA, instA);
+        stopNodeProcess(&nodeB, instB);
+
+        // 离线重载两库核对：双库改库日志与版本通道逐行一致。
+        arp::db::Database checkDbA;
+        arp::db::Database checkDbB;
+        arp::standby::ModifyLogStore checkStoreA;
+        arp::standby::ModifyLogStore checkStoreB;
+        checkStoreA.configure(&checkDbA, iniA);
+        checkStoreB.configure(&checkDbB, iniB);
+        arp::dbmodify::ModifyServer srvA;
+        arp::dbmodify::ModifyServer srvB;
+        expect(checkStoreA.load(&srvA, 100) && checkStoreB.load(&srvB, 100)
+                   && srvA.currentVersion() == finalVer && srvB.currentVersion() == finalVer
+                   && arp::standby::ModifyLogStore::snapshotsMatch(srvA.syncAfter(0).snapshot,
+                                                                   srvB.syncAfter(0).snapshot),
+               "stdby01(c2): both sqlite databases hold identical authoritative logs after race");
+        checkDbA.close();
+        checkDbB.close();
+    }
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -960,6 +1459,7 @@ int main(int argc, char *argv[])
     testRelayRetryAndExpiry(suffix);
     testTieBreakAndImageSyncGuards(suffix);
     testEventSyncCollision(dir.path(), driverPath, schemaPath);
+    testModifySyncStdb01Regressions(dir.path(), driverPath, schemaPath, suffix);
 
     std::printf("%s: %s (%d checks, %d failed)\n", kProgram,
                 g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);

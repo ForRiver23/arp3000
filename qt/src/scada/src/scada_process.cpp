@@ -272,6 +272,7 @@ public:
         , m_finished(false)
         , m_ok(false)
         , m_wfHintOk(false)
+        , m_conditionOk(false)
     {
     }
 
@@ -282,7 +283,9 @@ public:
     }
 
     bool takeResult(ScadaConfigSnapshot *snapshot, std::unique_ptr<WfRuleHint> *wfHint,
-                    bool *wfHintOk, QString *wfHintError, QString *why, QString *error)
+                    bool *wfHintOk, QString *wfHintError,
+                    std::unique_ptr<ControlConditionChecker> *conditionChecker,
+                    bool *conditionOk, QString *conditionError, QString *why, QString *error)
     {
         QMutexLocker locker(&m_mutex);
         if (!m_finished) {
@@ -291,10 +294,13 @@ public:
         *why = m_why;
         *wfHintOk = m_wfHintOk;
         *wfHintError = m_wfHintError;
+        *conditionOk = m_conditionOk;
+        *conditionError = m_conditionError;
         *error = m_error;
         if (m_ok) {
             *snapshot = m_snapshot;
             *wfHint = std::move(m_wfHint);
+            *conditionChecker = std::move(m_conditionChecker);
         }
         return m_ok;
     }
@@ -308,6 +314,9 @@ protected:
         std::unique_ptr<WfRuleHint> hint;
         bool hintOk = false;
         QString hintErr;
+        std::unique_ptr<ControlConditionChecker> cond;
+        bool condOk = false;
+        QString condErr;
         bool ok = workerDb.loadFromConfig(m_config, QString(), &err) && workerDb.open(&err)
                   && ScadaConfigSource::loadSnapshot(&workerDb, &snap, &err);
         if (ok) {
@@ -315,6 +324,11 @@ protected:
             hintOk = hint->load(&workerDb, &hintErr);
             if (!hintOk) {
                 hint.reset();
+            }
+            cond.reset(new ControlConditionChecker());
+            condOk = cond->load(&workerDb, &condErr);
+            if (!condOk) {
+                cond.reset();
             }
         }
         workerDb.close();
@@ -324,9 +338,12 @@ protected:
         m_error = err;
         m_wfHintOk = hintOk;
         m_wfHintError = hintErr;
+        m_conditionOk = condOk;
+        m_conditionError = condErr;
         if (ok) {
             m_snapshot = snap;
             m_wfHint = std::move(hint);
+            m_conditionChecker = std::move(cond);
         }
         m_finished = true;
     }
@@ -342,6 +359,9 @@ private:
     std::unique_ptr<WfRuleHint> m_wfHint;
     bool m_wfHintOk;
     QString m_wfHintError;
+    std::unique_ptr<ControlConditionChecker> m_conditionChecker;
+    bool m_conditionOk;
+    QString m_conditionError;
 };
 
 }  // namespace
@@ -528,6 +548,11 @@ int ScadaProcess::run()
                              "number only: %s\n",
                      utf8(error).c_str());
     }
+    if (!m_conditionChecker.load(&m_db, &error)) {
+        // 闭锁条件表达式装不上不挡启动；配置了 CONDITIONEXPID 的遥控将按故障安全拒绝。
+        std::fprintf(stderr, "arp_scada: control condition expressions not loaded: %s\n",
+                     utf8(error).c_str());
+    }
     if (m_options.serverWfVerify) {
         m_runtime.setWfVerifier([this](const RtControl &row, const ControlCommand &cmd) {
             return m_wfHint.verify(m_runtime.sysInfo(), row, cmd, &rtdb::RtdbMng::instance());
@@ -712,10 +737,14 @@ void ScadaProcess::consumeAsyncReload()
     std::unique_ptr<WfRuleHint> wfHint;
     bool wfHintOk = false;
     QString wfHintError;
+    std::unique_ptr<ControlConditionChecker> conditionChecker;
+    bool conditionOk = false;
+    QString conditionError;
     QString why;
     QString error;
     const bool ok = m_asyncReload->worker->takeResult(&snapshot, &wfHint, &wfHintOk, &wfHintError,
-                                                      &why, &error);
+                                                      &conditionChecker, &conditionOk,
+                                                      &conditionError, &why, &error);
     m_asyncReload->worker.reset();
     if (!ok) {
         std::fprintf(stderr, "arp_scada: configuration reload failed, keeping the old one: %s\n",
@@ -740,6 +769,12 @@ void ScadaProcess::consumeAsyncReload()
     } else if (!wfHintError.isEmpty()) {
         std::fprintf(stderr, "arp_scada: five-prevention rules not reloaded: %s\n",
                      utf8(wfHintError).c_str());
+    }
+    if (conditionOk && conditionChecker) {
+        m_conditionChecker.swap(conditionChecker.get());
+    } else if (!conditionError.isEmpty()) {
+        std::fprintf(stderr, "arp_scada: control condition expressions not reloaded: %s\n",
+                     utf8(conditionError).c_str());
     }
     std::printf("arp_scada configuration reloaded (%s): analog +%d -%d, digital +%d -%d, "
                 "control -%d\n",
@@ -1699,10 +1734,13 @@ void ScadaProcess::refreshSignsIfNeeded(bool forceSync)
 
 void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
 {
-    // 操作员身份和条件由人机在下发请求时已经核对，这里按已核对处理。
-    // 五防按命令里人机填的结果判（rtdb 布局 10 的 wfResult）：有五防且该遥控 NEEDWFCHECK 非 0 时，五防闭锁投入
-    // 按结果放行或拒绝，闭锁退出只记不拦（运行库 wfVerdict）。
-    // 操作人、监护人、操作票取命令里的，照写 HTOPERATIONLOG。
+    // 服务端完整复核遥控前置条件：
+    // 1) 按 RTDIGITAL.LINKCTRLID 反查关联位置遥信并从实时库回填 hasDigital / REALVALUE / digitalStatus，
+    //    使 RTCONTROL.NEEDCHECKSTATE != 0 与品质有效性真实生效；
+    // 2) 按 SYSINFOTABLE（YKOPERCHECK/YKMON/YTYKOPERPERSONCHECK/YTYKMONPERSONCHECK）与命令来源实核
+    //    操作人/监护人（本站人机与操作票要求操作人与监护人非空且同时要求二人核验时互不相同；远方调度与
+    //    自动遥调无本站人机双人登录语义，按原业务放行）；
+    // 3) 对 RTCONTROL.CONDITIONEXPID != 0 && != -1 的遥控调用条件计算引擎按实时库断面实算闭锁条件。
     ControlCommand control;
     control.CTRLSIGNALID = command.CTRLSIGNALID;
     control.targetKind = command.targetKind;
@@ -1715,9 +1753,6 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     if (command.wfResult == wf_result::Rejected && command.wfRuleId != 0) {
         control.wfHint = m_wfHint.hintFor(command.wfRuleId, &rtdb::RtdbMng::instance());
     }
-    control.conditionPassed = true;
-    control.operatorChecked = true;
-    control.supervisorChecked = true;
     control.OPERATORNAME = QString::fromUtf8(
         rtdb::utf8Field(command.operatorName, sizeof(command.operatorName)).c_str());
     control.SUPERVISORNAME = QString::fromUtf8(
@@ -1739,6 +1774,67 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     if (rawStep != control_phase::Idle && rawStep != control_phase::Selected
         && rawStep != control_phase::Executing && rawStep != control_phase::Cancel) {
         return;
+    }
+
+    // (a) 关联位置遥信回填（RTDIGITAL.LINKCTRLID -> RTDB 断面 / 运行库状态）。
+    if (command.targetKind == control_target::Control && rawStep != control_phase::Cancel) {
+        const qint64 linkedYxId = m_runtime.linkedDigitalId(command.CTRLSIGNALID);
+        if (linkedYxId > 0) {
+            rtdb::DigitalValue img = rtdb::DigitalValue::empty();
+            if (rtdb::RtdbMng::instance().readYx(linkedYxId, &img)) {
+                control.hasDigital = true;
+                control.REALVALUE = static_cast<qint64>(img.REALVALUE);
+                control.digitalStatus = img.STATUS;
+            } else {
+                qint64 realVal = 0;
+                qint64 status = 0;
+                qint64 timeTag = 0;
+                if (m_runtime.digitalRuntimeState(linkedYxId, &realVal, &status, &timeTag)
+                    && (timeTag != 0 || quality::blocksValue(status))) {
+                    control.hasDigital = true;
+                    control.REALVALUE = realVal;
+                    control.digitalStatus = status;
+                }
+            }
+        }
+    }
+
+    // (b) 服务端操作人/监护人核验：
+    // - 调度转发（Dispatch）与自动控制（Auto）无站内双人操作票登录语义，豁免人机操作/监护人字段；
+    // - 本站人机（LocalHmi）与操作票（Ticket）实核操作人与监护人非空，且同时开启操作人+监护人校验时二人不同；
+    // - 兼容未填来源（Unknown，布局 13 前的调用方）：仍核验操作人非空、禁止操作人与监护人同名，
+    //   仅在 SYSINFOTABLE.YKMON == 0 且未传监护人名时兼容旧夹具单人调用。
+    const SysInfo sys = m_runtime.sysInfo();
+    const bool requireOper = (sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0);
+    if (command.source == command_source::Dispatch || command.source == command_source::Auto) {
+        control.operatorChecked = true;
+        control.supervisorChecked = true;
+    } else {
+        const QString op = control.OPERATORNAME.trimmed();
+        const QString sup = control.SUPERVISORNAME.trimmed();
+        control.operatorChecked = !op.isEmpty();
+        if (command.source == command_source::LocalHmi
+            || command.source == command_source::Ticket) {
+            control.supervisorChecked = !sup.isEmpty() && (!requireOper || sup != op);
+        } else {
+            control.supervisorChecked =
+                (!sup.isEmpty() && (!requireOper || sup != op))
+                || (sup.isEmpty() && sys.YKMON == 0);
+        }
+    }
+
+    // (c) 闭锁条件表达式（RTCONTROL.CONDITIONEXPID）实算。
+    if (rawStep != control_phase::Cancel && command.targetKind == control_target::Control
+        && m_runtime.hasControl(command.CTRLSIGNALID)) {
+        const qint64 condExpId = m_runtime.control(command.CTRLSIGNALID).CONDITIONEXPID;
+        if (condExpId == 0 || condExpId == -1) {
+            control.conditionPassed = true;
+        } else {
+            control.conditionPassed = m_conditionChecker.evaluate(
+                condExpId, &rtdb::RtdbMng::instance(), &control.conditionDetail);
+        }
+    } else {
+        control.conditionPassed = true;
     }
 
     // 命令时效校验（布局 17）：拦截因网络滞后、单平面迁移积压或游标回绕重放的过期遥控命令，防止误动作现场开关。

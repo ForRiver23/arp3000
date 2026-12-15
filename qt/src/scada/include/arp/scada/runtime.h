@@ -55,6 +55,8 @@ public:
     // 轻量读取运行态数值字段，避免对账时整行拷贝含 QString 的 RtDigital。
     bool digitalRuntimeState(qint64 YXSIGNALID, qint64* realValue, qint64* status,
                              qint64* timeTag) const;
+    // 按 RTDIGITAL.LINKCTRLID 反查与遥控关联的位置遥信编号（多个关联时取最小 YXSIGNALID），无关联返回 0。
+    qint64 linkedDigitalId(qint64 CTRLSIGNALID) const;
 
     void setAnalog(const RtAnalog& row);
     bool hasAnalog(qint64 YCSIGNALID) const;

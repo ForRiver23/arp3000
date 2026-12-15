@@ -1468,6 +1468,122 @@ void testSeam01ServerWfAndArpSetBayLock()
     CHECK(runtime.cancel(stopCmd).ok);
 }
 
+// SCADA-01：LINKCTRLID 自动反查关联位置遥信、品质有效性校验、操作人/监护人同名拦截与条件失败原因透传。
+void testScada01LinkedDigitalAndChecks()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    SysInfo sys = openGate();
+    sys.YKOPERCHECK = 1;
+    sys.YKMON = 1;
+    sys.YTYKOPERPERSONCHECK = 1;
+    sys.YTYKMONPERSONCHECK = 1;
+    sys.FORCEOPENORCLOSECHECK = 1;
+    runtime.setSysInfo(sys);
+    runtime.setNowMs(1000);
+
+    RtControl ctrl;
+    ctrl.CTRLSIGNALID = 8101;
+    ctrl.CTRLSIGNALNAME = zh("110kV断路器遥控");
+    ctrl.CONTROLTYPE = control_type::DoublePoint;
+    ctrl.NEEDCHECKSTATE = 1;
+    runtime.setControl(ctrl);
+
+    // 多个遥信关联同一 LINKCTRLID 时取最小 YXSIGNALID，且随 reconfigureDigital / removeDigital 同步维护。
+    RtDigital yxHi;
+    yxHi.YXSIGNALID = 8202;
+    yxHi.YXSIGNALNAME = zh("辅助位置2");
+    yxHi.LINKCTRLID = 8101;
+    runtime.setDigital(yxHi);
+    CHECK(runtime.linkedDigitalId(8101) == 8202);
+
+    RtDigital yxLo;
+    yxLo.YXSIGNALID = 8201;
+    yxLo.YXSIGNALNAME = zh("主位置1");
+    yxLo.LINKCTRLID = 8101;
+    runtime.setDigital(yxLo);
+    CHECK(runtime.linkedDigitalId(8101) == 8201);
+
+    // 未收到任何位置遥信样本前：不填 command.hasDigital 时必须拒收「缺少位置遥信」。
+    ControlCommand cmd = closeCmd(8101);
+    cmd.OPERATORNAME = zh("值班甲");
+    cmd.SUPERVISORNAME = zh("值班乙");
+    HtOperationLog noSample = runtime.select(cmd);
+    CHECK(!noSample.ok && noSample.OPERATIONRESULT == zh("缺少位置遥信"));
+
+    // 位置遥信品质无效（Invalid / Blocked）必须拒收「位置遥信品质无效」。
+    DigitalSample invalidSample;
+    invalidSample.hasValue = true;
+    invalidSample.REALVALUE = yx_value::Open;
+    invalidSample.hasStatus = true;
+    invalidSample.STATUS = quality::Invalid;
+    invalidSample.timeMs = 1100;
+    runtime.applyDigital(8201, invalidSample);
+    HtOperationLog badQuality = runtime.select(cmd);
+    CHECK(!badQuality.ok && badQuality.OPERATIONRESULT == zh("位置遥信品质无效"));
+
+    // 人工置数（Substituted）品质允许参与位置核验：合位再合拒「状态不需操作」，分位合放行。
+    DigitalSample subClose;
+    subClose.hasValue = true;
+    subClose.REALVALUE = yx_value::Close;
+    subClose.hasStatus = true;
+    subClose.STATUS = quality::Substituted;
+    subClose.timeMs = 1200;
+    runtime.applyDigital(8201, subClose);
+    HtOperationLog alreadyClosed = runtime.select(cmd);
+    CHECK(!alreadyClosed.ok && alreadyClosed.OPERATIONRESULT == zh("状态不需操作"));
+
+    // FORCEOPENORCLOSECHECK=1 时 force 可强制旁路；置 0 后 force 不可旁路。
+    ControlCommand forced = cmd;
+    forced.force = true;
+    CHECK(runtime.select(forced).ok);
+    CHECK(runtime.cancel(forced).ok);
+    sys.FORCEOPENORCLOSECHECK = 0;
+    runtime.setSysInfo(sys);
+    CHECK(!runtime.select(forced).ok && runtime.select(forced).OPERATIONRESULT == zh("状态不需操作"));
+    sys.FORCEOPENORCLOSECHECK = 1;
+    runtime.setSysInfo(sys);
+
+    // 切到分位（有效品质）：自动反查 LINKCTRLID 放行。
+    DigitalSample openGood;
+    openGood.hasValue = true;
+    openGood.REALVALUE = yx_value::Open;
+    openGood.hasStatus = true;
+    openGood.STATUS = 0;
+    openGood.timeMs = 1300;
+    runtime.applyDigital(8201, openGood);
+    CHECK(runtime.select(cmd).ok);
+    CHECK(runtime.cancel(cmd).ok);
+
+    // reconfigureDigital 改绑 LINKCTRLID 与 removeDigital 清除反查索引。
+    yxLo.LINKCTRLID = 0;
+    runtime.reconfigureDigital(yxLo);
+    CHECK(runtime.linkedDigitalId(8101) == 8202);
+    runtime.removeDigital(8202);
+    CHECK(runtime.linkedDigitalId(8101) == 0);
+
+    // 操作人与监护人同名：即使 supervisorChecked 置 true 也必须拦截并写明原因。
+    ControlCommand samePerson = cmd;
+    samePerson.hasDigital = true;
+    samePerson.REALVALUE = yx_value::Open;
+    samePerson.OPERATORNAME = zh("值班甲");
+    samePerson.SUPERVISORNAME = zh("值班甲");
+    HtOperationLog samePersonRes = runtime.select(samePerson);
+    CHECK(!samePersonRes.ok && samePersonRes.OPERATIONRESULT == zh("未经监护人确认")
+          && samePersonRes.OPERATIONMSG == zh("监护人不能与操作人相同"));
+
+    // CONDITIONEXPID 失败原因透传到 OPERATIONMSG。
+    ctrl.CONDITIONEXPID = 501;
+    ctrl.NEEDCHECKSTATE = 0;
+    runtime.setControl(ctrl);
+    ControlCommand condFail = cmd;
+    condFail.conditionPassed = false;
+    condFail.conditionDetail = zh("母线刀闸未合");
+    HtOperationLog condRes = runtime.select(condFail);
+    CHECK(!condRes.ok && condRes.OPERATIONRESULT == zh("条件不满足")
+          && condRes.OPERATIONMSG == zh("母线刀闸未合"));
+}
+
 int main(int argc, char** argv)
 {
     arp::core::Cli cli("arp_scada_run_check", "用法：arp_scada_run_check [选项]");
@@ -1493,6 +1609,7 @@ int main(int argc, char** argv)
     testDirectExecute();
     testSafetySignAndBayLock();
     testSeam01ServerWfAndArpSetBayLock();
+    testScada01LinkedDigitalAndChecks();
     if (g_fails != 0) {
         std::fprintf(stderr, "failures=%d\n", g_fails);
         return 1;

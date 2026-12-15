@@ -253,6 +253,32 @@ rtdb::Capacity nodeCapacity(int points)
 
 }  // namespace
 
+// 主线程与后台工作线程共享的改库内存态同步控制块：
+// - 唯一一份 ModifyServer 由 StandbyPairNode 持有，消除主/工双份服务器各自用严格 `>` 比较导致并发 v+1 双向丢弃的问题；
+// - mutex 仅在内存操作期间短暂持有，严禁在持锁期间执行阻塞数据库 I/O，也严禁与 AsyncWorker::m_mutex 嵌套加锁。
+struct StandbyPairNode::ModifySharedState {
+    QMutex mutex;
+    dbmodify::ModifyServer *server;
+    quint64 stateRevision;
+    quint64 resetGeneration;
+    qint64 persistedVersion;
+    quint64 persistedResetGeneration;
+    bool needsFullDbRewrite;
+    bool storeReady;
+
+    ModifySharedState(dbmodify::ModifyServer *srv, bool ready)
+        : mutex()
+        , server(srv)
+        , stateRevision(0)
+        , resetGeneration(0)
+        , persistedVersion(0)
+        , persistedResetGeneration(0)
+        , needsFullDbRewrite(false)
+        , storeReady(ready)
+    {
+    }
+};
+
 // 后台工作线程：把全部阻塞数据库 I/O（RTNODEINFO 写回、在线改库落库、事件复制）、
 // 系统网卡状态查询和外部见证 TCP 探测与 20 ms 心跳/状态机主循环彻底解耦。
 // 全部 arp::db::Database 连接只在 run() 线程内创建、打开、读写与关闭，避免跨线程访问驱动连接。
@@ -275,16 +301,18 @@ public:
         int nodeInfoFailures = 0;
         EventSyncStats eventStats;
         SignSyncStats signStats;
-        QVector<dbmodify::VersionSyncSnapshot> incomingModifySnapshots;
     };
 
-    AsyncWorker(const PairNodeOptions &options, netbus::NetBus *bus)
+    AsyncWorker(const PairNodeOptions &options, netbus::NetBus *bus,
+                ModifySharedState *modifyShared)
         : m_options(options)
         , m_bus(bus)
+        , m_modifyShared(modifyShared)
         , m_stop(false)
         , m_hasNodeInfo(false)
         , m_rolesResolved(false)
         , m_localPrimary(false)
+        , m_modifyDirty(false)
         , m_nicUpA(true)
         , m_nicUpB(options.planeB)
         , m_witnessReachable(options.witnessEndpoints.isEmpty())
@@ -349,10 +377,10 @@ public:
         }
     }
 
-    void pushModifyFlush(const dbmodify::VersionSyncSnapshot &snapshot)
+    void wakeModify()
     {
         QMutexLocker locker(&m_mutex);
-        m_flushSnapshots.append(snapshot);
+        m_modifyDirty = true;
         m_wake.wakeOne();
     }
 
@@ -376,7 +404,6 @@ public:
         out.nodeInfoFailures = m_nodeInfoFailures;
         out.eventStats = m_eventStats;
         out.signStats = m_signStats;
-        out.incomingModifySnapshots.swap(m_loadedSnapshots);
         return out;
     }
 
@@ -389,7 +416,6 @@ protected:
         arp::db::Database signDb;
         NodeInfoWriter nodeInfo;
         ModifyLogStore modifyStore;
-        dbmodify::ModifyServer workerModifyServer;
         EventSync events;
         SignSync signs;
 
@@ -418,7 +444,6 @@ protected:
         bool witnessProbedOnce = false;
         bool witnessUp = !hasWitness;
         int witnessFailStreak = 0;
-        qint64 workerExportedVersion = 0;
 
         for (;;) {
             bool stopNow = false;
@@ -429,7 +454,6 @@ protected:
             bool localPrimary = false;
             QVector<QByteArray> inbox;
             QVector<QByteArray> signInbox;
-            QVector<dbmodify::VersionSyncSnapshot> flushQueue;
             {
                 QMutexLocker locker(&m_mutex);
                 stopNow = m_stop;
@@ -441,7 +465,7 @@ protected:
                     localPrimary = m_localPrimary;
                     inbox.swap(m_eventInbox);
                     signInbox.swap(m_signInbox);
-                    flushQueue.swap(m_flushSnapshots);
+                    m_modifyDirty = false;
                 }
             }
             if (stopNow) {
@@ -491,32 +515,196 @@ protected:
                 witnessProbedOnce = true;
             }
 
-            QVector<dbmodify::VersionSyncSnapshot> outSnapshots;
+            bool immediateRework = false;
             if (!m_options.dbConfig.isEmpty()) {
-                if (!modifyStore.ready()) {
-                    modifyStore.load(&workerModifyServer, now);
-                }
-                for (int i = 0; i < flushQueue.size(); ++i) {
-                    const dbmodify::VersionSyncSnapshot &snap = flushQueue.at(i);
-                    if (snap.currentVersion > workerModifyServer.currentVersion()) {
-                        const dbmodify::ApplyResult applied = workerModifyServer.applySync(snap);
-                        if (applied.ok) {
-                            workerExportedVersion
-                                = std::max(workerExportedVersion, workerModifyServer.currentVersion());
+                // 1) 启动初装：在锁外读库，持短锁并入唯一共享 ModifyServer。
+                if (!modifyStore.ready() && m_modifyShared != nullptr) {
+                    dbmodify::VersionSyncSnapshot initialSnap;
+                    bool hasData = false;
+                    if (modifyStore.readInitialSnapshot(now, &initialSnap, &hasData)) {
+                        bool loadDisabled = false;
+                        QString disableError;
+                        qint64 appliedLoaded = 0;
+                        qint64 appliedPersisted = 0;
+                        {
+                            QMutexLocker locker(&m_modifyShared->mutex);
+                            if (!hasData) {
+                                m_modifyShared->storeReady = true;
+                            } else if (m_modifyShared->server->currentVersion() == 0) {
+                                const dbmodify::ApplyResult res
+                                    = m_modifyShared->server->applySync(initialSnap);
+                                if (res.ok) {
+                                    m_modifyShared->stateRevision += 1;
+                                    m_modifyShared->persistedVersion = res.version;
+                                    m_modifyShared->storeReady = true;
+                                    appliedLoaded = res.version;
+                                    appliedPersisted = res.version;
+                                } else {
+                                    loadDisabled = true;
+                                    disableError = res.message;
+                                    m_modifyShared->storeReady = true;
+                                }
+                            } else {
+                                m_modifyShared->needsFullDbRewrite = true;
+                                m_modifyShared->storeReady = true;
+                                appliedLoaded = initialSnap.currentVersion;
+                                appliedPersisted = 0;
+                                immediateRework = true;
+                            }
+                        }
+                        if (loadDisabled) {
+                            modifyStore.markLoadDisabled(disableError);
+                        } else if (hasData) {
+                            modifyStore.markLoadApplied(appliedLoaded, appliedPersisted);
                         }
                     }
                 }
-                modifyStore.flush(workerModifyServer, now);
-                modifyStore.poll(&workerModifyServer, now);
-                if (modifyStore.ready()
-                    && workerModifyServer.currentVersion() > workerExportedVersion) {
-                    const dbmodify::SyncResult part
-                        = workerModifyServer.syncAfter(workerExportedVersion);
-                    if (part.ok && part.snapshot.currentVersion > workerExportedVersion) {
-                        outSnapshots.append(part.snapshot);
-                        workerExportedVersion = part.snapshot.currentVersion;
+
+                // 2) 落库与全量覆写：持短锁切出增量或权威全量快照，锁外写库。
+                if (modifyStore.ready() && modifyStore.enabled() && m_modifyShared != nullptr) {
+                    bool needRewrite = false;
+                    bool hasPayload = false;
+                    quint64 targetResetGen = 0;
+                    dbmodify::VersionSyncSnapshot snapToWrite;
+                    {
+                        QMutexLocker locker(&m_modifyShared->mutex);
+                        needRewrite = m_modifyShared->needsFullDbRewrite
+                            || (m_modifyShared->persistedResetGeneration
+                                != m_modifyShared->resetGeneration);
+                        targetResetGen = m_modifyShared->resetGeneration;
+                        const qint64 serverVer = m_modifyShared->server->currentVersion();
+                        const qint64 persistedVer = m_modifyShared->persistedVersion;
+                        if (needRewrite) {
+                            const dbmodify::SyncResult full
+                                = m_modifyShared->server->syncAfter(0);
+                            if (full.ok) {
+                                snapToWrite = full.snapshot;
+                                hasPayload = true;
+                            }
+                        } else if (serverVer > persistedVer) {
+                            const dbmodify::SyncResult part
+                                = m_modifyShared->server->syncAfter(persistedVer);
+                            if (part.ok && part.snapshot.currentVersion > persistedVer) {
+                                snapToWrite = part.snapshot;
+                                hasPayload = true;
+                            }
+                        }
+                    }
+                    if (needRewrite && hasPayload) {
+                        if (modifyStore.rewriteSnapshot(snapToWrite, now)) {
+                            QMutexLocker locker(&m_modifyShared->mutex);
+                            if (m_modifyShared->resetGeneration == targetResetGen) {
+                                m_modifyShared->persistedResetGeneration = targetResetGen;
+                                m_modifyShared->persistedVersion = snapToWrite.currentVersion;
+                                m_modifyShared->needsFullDbRewrite = false;
+                                if (m_modifyShared->server->currentVersion()
+                                    > snapToWrite.currentVersion) {
+                                    immediateRework = true;
+                                }
+                            } else {
+                                // 写库期间又发生了一次 resetToSnapshot，立即按新代次再覆写。
+                                immediateRework = true;
+                            }
+                        }
+                    } else if (!needRewrite && hasPayload) {
+                        const ModifyLogStore::FlushOutcome outcome
+                            = modifyStore.flushDelta(snapToWrite, now);
+                        if (outcome == ModifyLogStore::FlushOutcome::Written) {
+                            QMutexLocker locker(&m_modifyShared->mutex);
+                            if (m_modifyShared->resetGeneration == targetResetGen
+                                && !m_modifyShared->needsFullDbRewrite) {
+                                m_modifyShared->persistedVersion = std::max(
+                                    m_modifyShared->persistedVersion, snapToWrite.currentVersion);
+                            }
+                        } else if (outcome == ModifyLogStore::FlushOutcome::ConflictNeedRewrite) {
+                            QMutexLocker locker(&m_modifyShared->mutex);
+                            m_modifyShared->needsFullDbRewrite = true;
+                            immediateRework = true;
+                        }
                     }
                 }
+
+                // 3) 运行期读库轮询：仅当无待落库/待覆写任务时执行；锁外读库，持短锁原子核验状态代次。
+                if (modifyStore.ready() && modifyStore.enabled() && !immediateRework
+                    && m_modifyShared != nullptr) {
+                    bool skipPoll = false;
+                    qint64 baseVersion = 0;
+                    quint64 baseRev = 0;
+                    quint64 baseResetGen = 0;
+                    {
+                        QMutexLocker locker(&m_modifyShared->mutex);
+                        skipPoll = m_modifyShared->needsFullDbRewrite
+                            || (m_modifyShared->persistedResetGeneration
+                                != m_modifyShared->resetGeneration)
+                            || (m_modifyShared->server->currentVersion()
+                                > m_modifyShared->persistedVersion);
+                        baseVersion = m_modifyShared->server->currentVersion();
+                        baseRev = m_modifyShared->stateRevision;
+                        baseResetGen = m_modifyShared->resetGeneration;
+                    }
+                    if (!skipPoll) {
+                        dbmodify::VersionSyncSnapshot polledSnap;
+                        bool hasNew = false;
+                        if (modifyStore.readNewVersions(baseVersion, now, &polledSnap, &hasNew)
+                            && hasNew) {
+                            bool appliedOk = false;
+                            bool applyFailed = false;
+                            QString failMsg;
+                            qint64 appliedVer = 0;
+                            {
+                                QMutexLocker locker(&m_modifyShared->mutex);
+                                if (m_modifyShared->stateRevision == baseRev
+                                    && m_modifyShared->resetGeneration == baseResetGen
+                                    && m_modifyShared->server->currentVersion() == baseVersion) {
+                                    const dbmodify::ApplyResult res
+                                        = m_modifyShared->server->applySync(polledSnap);
+                                    if (res.ok) {
+                                        m_modifyShared->stateRevision += 1;
+                                        m_modifyShared->persistedVersion = res.version;
+                                        appliedOk = true;
+                                        appliedVer = res.version;
+                                    } else {
+                                        applyFailed = true;
+                                        failMsg = QStringLiteral("库里新的改库版本 %1 到 %2 无法装入：%3")
+                                                      .arg(baseVersion + 1)
+                                                      .arg(polledSnap.currentVersion)
+                                                      .arg(res.message);
+                                    }
+                                } else {
+                                    // 并发竞争（如主线程与外部工具同时产生 v+1，或期间发生 resetToSnapshot）：
+                                    // 仅在内存权威态与库内新增区间完全一致时视作已落盘，否则以内存权威态为准
+                                    // 触发全量原子覆写，杜绝主/工双向丢弃永久失步。
+                                    bool matchesAuthoritative = false;
+                                    if (m_modifyShared->resetGeneration == baseResetGen
+                                        && m_modifyShared->server->currentVersion()
+                                               == polledSnap.currentVersion) {
+                                        const dbmodify::SyncResult cur
+                                            = m_modifyShared->server->syncAfter(baseVersion);
+                                        if (cur.ok
+                                            && ModifyLogStore::snapshotsMatch(cur.snapshot,
+                                                                              polledSnap)) {
+                                            matchesAuthoritative = true;
+                                        }
+                                    }
+                                    if (matchesAuthoritative) {
+                                        m_modifyShared->persistedVersion = std::max(
+                                            m_modifyShared->persistedVersion,
+                                            polledSnap.currentVersion);
+                                    } else {
+                                        m_modifyShared->needsFullDbRewrite = true;
+                                        immediateRework = true;
+                                    }
+                                }
+                            }
+                            if (appliedOk) {
+                                modifyStore.noteRuntimePollApplied(appliedVer);
+                            } else if (applyFailed) {
+                                modifyStore.noteRuntimePollFailed(failMsg, now);
+                            }
+                        }
+                    }
+                }
+
                 if (hasNodeInfo && nodeInfo.enabled()) {
                     nodeInfo.update(m_options.nodeName, desiredLocal, m_options.peerName,
                                     desiredPeer, now);
@@ -549,13 +737,11 @@ protected:
                 m_nodeInfoFailures = nodeInfo.failures();
                 m_eventStats = events.stats();
                 m_signStats = signs.stats();
-                for (int i = 0; i < outSnapshots.size(); ++i) {
-                    m_loadedSnapshots.append(outSnapshots.at(i));
-                }
                 if (m_stop) {
                     break;
                 }
-                if (m_eventInbox.isEmpty() && m_signInbox.isEmpty() && m_flushSnapshots.isEmpty()) {
+                if (m_eventInbox.isEmpty() && m_signInbox.isEmpty() && !m_modifyDirty
+                    && !immediateRework) {
                     m_wake.wait(&m_mutex, 50);
                 }
             }
@@ -570,6 +756,7 @@ protected:
 private:
     PairNodeOptions m_options;
     netbus::NetBus *m_bus;
+    ModifySharedState *m_modifyShared;
     QMutex m_mutex;
     QWaitCondition m_wake;
     bool m_stop;
@@ -580,7 +767,7 @@ private:
     bool m_localPrimary;
     QVector<QByteArray> m_eventInbox;
     QVector<QByteArray> m_signInbox;
-    QVector<dbmodify::VersionSyncSnapshot> m_flushSnapshots;
+    bool m_modifyDirty;
     bool m_nicUpA;
     bool m_nicUpB;
     bool m_witnessReachable;
@@ -597,7 +784,6 @@ private:
     int m_nodeInfoFailures;
     EventSyncStats m_eventStats;
     SignSyncStats m_signStats;
-    QVector<dbmodify::VersionSyncSnapshot> m_loadedSnapshots;
 };
 
 StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
@@ -607,9 +793,9 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_sync()
     , m_modifyServer()
     , m_modify(&m_modifyServer)
+    , m_modifyShared(new ModifySharedState(&m_modifyServer, options.dbConfig.isEmpty()))
     , m_relay()
     , m_worker()
-    , m_lastExportedModifyVersion(0)
     , m_rolesResolved(false)
     , m_localPrimary(false)
     , m_lastCommitError()
@@ -1035,7 +1221,27 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
             m_sync.handleMessage(payload, m_syncRole == RoleMaster, nowMs, &m_bus, name);
         } else if (ModifySync::isModifyMessage(payload)) {
             if (m_modifyStoreReady) {
-                m_modify.handleMessage(payload, nowMs, &m_bus, name);
+                bool wakeWorker = false;
+                {
+                    QMutexLocker locker(&m_modifyShared->mutex);
+                    const qint64 beforeVer = m_modifyServer.currentVersion();
+                    const quint64 beforeReset = m_modify.resetGeneration();
+                    m_modify.handleMessage(payload, nowMs, &m_bus, name);
+                    const qint64 afterVer = m_modifyServer.currentVersion();
+                    const quint64 afterReset = m_modify.resetGeneration();
+                    if (afterReset != beforeReset) {
+                        m_modifyShared->stateRevision += 1;
+                        m_modifyShared->resetGeneration += 1;
+                        m_modifyShared->needsFullDbRewrite = true;
+                        wakeWorker = true;
+                    } else if (afterVer != beforeVer) {
+                        m_modifyShared->stateRevision += 1;
+                        wakeWorker = true;
+                    }
+                }
+                if (wakeWorker && m_worker) {
+                    m_worker->wakeModify();
+                }
             }
         } else if (EventSync::isEventMessage(payload)) {
             if (m_worker) {
@@ -1083,16 +1289,6 @@ void StandbyPairNode::syncWorkerState()
     m_witnessReachable = snap.witnessReachable;
     m_machine.setWitnessState(!m_options.witnessEndpoints.isEmpty(), m_witnessReachable);
 
-    for (int i = 0; i < snap.incomingModifySnapshots.size(); ++i) {
-        const dbmodify::VersionSyncSnapshot &incoming = snap.incomingModifySnapshots.at(i);
-        if (incoming.currentVersion > m_modifyServer.currentVersion()) {
-            const dbmodify::ApplyResult applied = m_modifyServer.applySync(incoming);
-            if (applied.ok) {
-                m_lastExportedModifyVersion
-                    = std::max(m_lastExportedModifyVersion, m_modifyServer.currentVersion());
-            }
-        }
-    }
     m_modifyStoreEnabled = snap.modifyStoreEnabled;
     m_modifyStoreReady = snap.modifyStoreReady;
     m_modifyLoadedVersion = snap.modifyLoadedVersion;
@@ -1106,15 +1302,6 @@ void StandbyPairNode::syncWorkerState()
     m_nodeInfoFailures = snap.nodeInfoFailures;
     m_eventStats = snap.eventStats;
     m_signStats = snap.signStats;
-
-    if (m_modifyStoreReady && !m_options.dbConfig.isEmpty()
-        && m_modifyServer.currentVersion() > m_lastExportedModifyVersion) {
-        const dbmodify::SyncResult part = m_modifyServer.syncAfter(m_lastExportedModifyVersion);
-        if (part.ok && part.snapshot.currentVersion > m_lastExportedModifyVersion) {
-            m_worker->pushModifyFlush(part.snapshot);
-            m_lastExportedModifyVersion = part.snapshot.currentVersion;
-        }
-    }
 }
 
 bool StandbyPairNode::peerAlive(qint64 nowMs) const
@@ -1181,7 +1368,18 @@ dbmodify::CommitResult StandbyPairNode::commitModify(const dbmodify::OnlineModif
     if (!m_modifyStoreReady) {
         return dbmodify::CommitResult::failure(QStringLiteral("改库日志还没从库里装入"));
     }
-    return m_modify.commit(batch, nowMs, &m_bus, m_options.busName);
+    dbmodify::CommitResult result;
+    {
+        QMutexLocker locker(&m_modifyShared->mutex);
+        result = m_modify.commit(batch, nowMs, &m_bus, m_options.busName);
+        if (result.ok) {
+            m_modifyShared->stateRevision += 1;
+        }
+    }
+    if (result.ok && m_worker) {
+        m_worker->wakeModify();
+    }
+    return result;
 }
 
 void StandbyPairNode::publishRole(qint64 nowMs)
@@ -1253,7 +1451,10 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
                                 .arg(m_modify.stats().peerVersion)
                                 .arg(m_modify.stats().checkedVersion)
                                 .arg(m_modify.stats().channelEqual)
-                                .arg(m_modify.stats().applyErrors);
+                                .arg(m_modify.stats().applyErrors)
+                          + QStringLiteral(" %1 %2")
+                                .arg(m_modify.stats().resetsSent)
+                                .arg(m_modify.stats().resetsApplied);
     if (key == m_lastStatusKey && nowMs - m_lastStatusMs < kStatusPeriodMs) {
         return;
     }
@@ -1314,6 +1515,8 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     modifyObject[QStringLiteral("bytesSent")] = QString::number(modify.bytesSent);
     modifyObject[QStringLiteral("snapshotsApplied")] = QString::number(modify.snapshotsApplied);
     modifyObject[QStringLiteral("versionsApplied")] = QString::number(modify.versionsApplied);
+    modifyObject[QStringLiteral("resetsSent")] = QString::number(modify.resetsSent);
+    modifyObject[QStringLiteral("resetsApplied")] = QString::number(modify.resetsApplied);
     modifyObject[QStringLiteral("applyErrors")] = QString::number(modify.applyErrors);
     modifyObject[QStringLiteral("checks")] = QString::number(modify.checks);
     modifyObject[QStringLiteral("checkedVersion")] = QString::number(modify.checkedVersion);
@@ -1419,7 +1622,7 @@ int StandbyPairNode::run()
                      m_options.localPortB);
         return kNodeExitNetworkUnavailable;
     }
-    m_worker.reset(new AsyncWorker(m_options, &m_bus));
+    m_worker.reset(new AsyncWorker(m_options, &m_bus, m_modifyShared.get()));
     m_worker->start();
 
     std::printf("%s name=%s\nARP_READY\n", QCoreApplication::applicationName().toUtf8().constData(),
@@ -1456,6 +1659,7 @@ int StandbyPairNode::run()
         publishRole(now);
         updateModifyRoles(now);
         if (m_modifyStoreReady) {
+            QMutexLocker locker(&m_modifyShared->mutex);
             m_modify.tick(now, &m_bus, m_options.busName);
         }
         m_relay.tick(now, m_rolesResolved, m_localPrimary, &m_bus, m_options.busName);

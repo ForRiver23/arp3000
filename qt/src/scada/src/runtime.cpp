@@ -345,6 +345,9 @@ public:
     bool hasDigital(qint64 id) const;
     RtDigital digital(qint64 id) const;
     bool digitalRuntimeState(qint64 id, qint64* realValue, qint64* status, qint64* timeTag) const;
+    void indexDigitalLink(qint64 yxId, qint64 ctrlId);
+    void unindexDigitalLink(qint64 yxId, qint64 ctrlId);
+    qint64 linkedDigitalId(qint64 ctrlId) const;
     DigitalUpdateResult applyDigital(qint64 id, const DigitalSample& sample);
 
     void setAnalog(const RtAnalog& row);
@@ -384,6 +387,8 @@ public:
     qint64 operTimeoutOverrideMs;
     SysInfo sys;
     QHash<qint64, DigitalSlot> digitals;
+    // RTDIGITAL.LINKCTRLID -> 已排序的 YXSIGNALID 列表，供遥控位置遥信回填与 NEEDCHECKSTATE 校验 O(1) 反查。
+    QHash<qint64, QVector<qint64>> ctrlToDigitals;
     QHash<qint64, AnalogSlot> analogs;
     QHash<qint64, RtControl> controlRows;
     QHash<qint64, ArpSet> setpointRows;
@@ -582,20 +587,73 @@ void ScadaRuntime::Private::reschedule()
     armedMs = next;
 }
 
+void ScadaRuntime::Private::indexDigitalLink(qint64 yxId, qint64 ctrlId)
+{
+    if (yxId <= 0 || ctrlId <= 0) {
+        return;
+    }
+    QVector<qint64>& ids = ctrlToDigitals[ctrlId];
+    for (int i = 0; i < ids.size(); ++i) {
+        if (ids.at(i) == yxId) {
+            return;
+        }
+        if (ids.at(i) > yxId) {
+            ids.insert(i, yxId);
+            return;
+        }
+    }
+    ids.append(yxId);
+}
+
+void ScadaRuntime::Private::unindexDigitalLink(qint64 yxId, qint64 ctrlId)
+{
+    if (yxId <= 0 || ctrlId <= 0) {
+        return;
+    }
+    auto it = ctrlToDigitals.find(ctrlId);
+    if (it == ctrlToDigitals.end()) {
+        return;
+    }
+    QVector<qint64>& ids = it.value();
+    const int idx = ids.indexOf(yxId);
+    if (idx >= 0) {
+        ids.removeAt(idx);
+    }
+    if (ids.isEmpty()) {
+        ctrlToDigitals.erase(it);
+    }
+}
+
+qint64 ScadaRuntime::Private::linkedDigitalId(qint64 ctrlId) const
+{
+    if (ctrlId <= 0) {
+        return 0;
+    }
+    const auto it = ctrlToDigitals.constFind(ctrlId);
+    if (it == ctrlToDigitals.constEnd() || it.value().isEmpty()) {
+        return 0;
+    }
+    return it.value().first();
+}
+
 void ScadaRuntime::Private::setDigital(const RtDigital& row)
 {
     if (row.YXSIGNALID <= 0) {
         return;
     }
     const auto old = digitals.constFind(row.YXSIGNALID);
-    if (old != digitals.constEnd() && old.value().dueMs >= 0) {
-        digitalDue.erase(std::make_pair(old.value().dueMs, row.YXSIGNALID));
+    if (old != digitals.constEnd()) {
+        if (old.value().dueMs >= 0) {
+            digitalDue.erase(std::make_pair(old.value().dueMs, row.YXSIGNALID));
+        }
+        unindexDigitalLink(row.YXSIGNALID, old.value().row.LINKCTRLID);
     }
     DigitalSlot slot;
     slot.row = row;
     slot.seen = row.CURRENTTIMETAG != 0;
     slot.lastAcceptMs = slot.seen ? row.CURRENTTIMETAG : 0;
     DigitalSlot& stored = digitals.insert(row.YXSIGNALID, slot).value();
+    indexDigitalLink(row.YXSIGNALID, row.LINKCTRLID);
     scheduleDigital(row.YXSIGNALID, stored);
     reschedule();
 }
@@ -611,6 +669,10 @@ void ScadaRuntime::Private::reconfigureDigital(const RtDigital& row)
         return;
     }
     DigitalSlot& slot = it.value();
+    if (slot.row.LINKCTRLID != row.LINKCTRLID) {
+        unindexDigitalLink(row.YXSIGNALID, slot.row.LINKCTRLID);
+        indexDigitalLink(row.YXSIGNALID, row.LINKCTRLID);
+    }
     RtDigital fresh = row;
     fresh.REALVALUE = slot.row.REALVALUE;
     fresh.VALUEOLD = slot.row.VALUEOLD;
@@ -634,8 +696,11 @@ void ScadaRuntime::Private::removePoint(bool analog, qint64 id)
         analogs.remove(id);
     } else {
         const auto it = digitals.constFind(id);
-        if (it != digitals.constEnd() && it.value().dueMs >= 0) {
-            digitalDue.erase(std::make_pair(it.value().dueMs, id));
+        if (it != digitals.constEnd()) {
+            if (it.value().dueMs >= 0) {
+                digitalDue.erase(std::make_pair(it.value().dueMs, id));
+            }
+            unindexDigitalLink(id, it.value().row.LINKCTRLID);
         }
         digitals.remove(id);
     }
@@ -1611,26 +1676,59 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
             return ctrlText("设定值超出范围");
         }
     }
-    if ((sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0) && !command.operatorChecked) {
+    const bool needOper = (sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0);
+    const bool needSup = (sys.YKMON != 0 || sys.YTYKMONPERSONCHECK != 0);
+    if (needOper && !command.operatorChecked) {
         return ctrlText("未经操作人确认");
     }
-    if ((sys.YKMON != 0 || sys.YTYKMONPERSONCHECK != 0) && !command.supervisorChecked) {
-        return ctrlText("未经监护人确认");
+    if (needSup) {
+        const QString op = command.OPERATORNAME.trimmed();
+        const QString sup = command.SUPERVISORNAME.trimmed();
+        if (needOper && !op.isEmpty() && op == sup) {
+            *detail = ctrlText("监护人不能与操作人相同");
+            return ctrlText("未经监护人确认");
+        }
+        if (!command.supervisorChecked) {
+            return ctrlText("未经监护人确认");
+        }
     }
     if (row.CONDITIONEXPID != 0 && row.CONDITIONEXPID != -1 && !command.conditionPassed) {
+        if (!command.conditionDetail.isEmpty()) {
+            *detail = command.conditionDetail;
+        }
         return ctrlText("条件不满足");
     }
     if (row.NEEDCHECKSTATE != 0 && command.OPERTYPE != oper_type::Stop
         && !control_type::isRegulating(effectiveType)) {
         const bool forceOk = command.force && sys.FORCEOPENORCLOSECHECK != 0;
         if (!forceOk) {
-            if (!command.hasDigital) {
+            bool hasDigital = command.hasDigital;
+            qint64 digitalValue = command.REALVALUE;
+            qint64 digitalStatus = command.digitalStatus;
+            if (!hasDigital && !isArpSet) {
+                const qint64 linkedId = linkedDigitalId(row.CTRLSIGNALID);
+                if (linkedId > 0) {
+                    const auto yxIt = digitals.constFind(linkedId);
+                    if (yxIt != digitals.constEnd()) {
+                        const DigitalSlot& slot = yxIt.value();
+                        if (slot.seen || quality::blocksValue(slot.row.STATUS)) {
+                            hasDigital = true;
+                            digitalValue = slot.row.REALVALUE;
+                            digitalStatus = slot.row.STATUS;
+                        }
+                    }
+                }
+            }
+            if (!hasDigital) {
                 return ctrlText("缺少位置遥信");
             }
-            if (command.OPERTYPE == oper_type::Close && command.REALVALUE == yx_value::Close) {
+            if (quality::blocksValue(digitalStatus)) {
+                return ctrlText("位置遥信品质无效");
+            }
+            if (command.OPERTYPE == oper_type::Close && digitalValue == yx_value::Close) {
                 return ctrlText("状态不需操作");
             }
-            if (command.OPERTYPE == oper_type::Trip && command.REALVALUE == yx_value::Open) {
+            if (command.OPERTYPE == oper_type::Trip && digitalValue == yx_value::Open) {
                 return ctrlText("状态不需操作");
             }
         }
@@ -2183,6 +2281,11 @@ bool ScadaRuntime::digitalRuntimeState(qint64 YXSIGNALID, qint64* realValue, qin
                                        qint64* timeTag) const
 {
     return d_->digitalRuntimeState(YXSIGNALID, realValue, status, timeTag);
+}
+
+qint64 ScadaRuntime::linkedDigitalId(qint64 CTRLSIGNALID) const
+{
+    return d_->linkedDigitalId(CTRLSIGNALID);
 }
 
 void ScadaRuntime::setAnalog(const RtAnalog& row)

@@ -49,6 +49,7 @@
 namespace {
 
 using arp::rtdb::RtdbMng;
+using arp::standby::PairCommandCommitTestModify;
 using arp::standby::PairCommandDropSyncFrames;
 using arp::standby::PairCommandStop;
 using arp::standby::StandbyPairNode;
@@ -117,6 +118,7 @@ bool waitUntil(const std::function<bool()> &predicate, int timeoutMs)
 struct NodeStatus {
     int role = -1;
     QJsonObject sync;
+    QJsonObject modify;
 };
 
 // 一次运行里两个节点共用的参数。
@@ -142,6 +144,7 @@ NodeStatus readStatus(const QString &path)
     }
     status.role = document.object().value(QStringLiteral("role")).toInt(-1);
     status.sync = document.object().value(QStringLiteral("sync")).toObject();
+    status.modify = document.object().value(QStringLiteral("modify")).toObject();
     return status;
 }
 
@@ -530,6 +533,26 @@ int runCheck(int points, int seconds)
                && counter(masterEnd, "resentFrames") > counter(before, "resentFrames"),
            "dropped frames were requested and resent");
     expect(readStatus(statusA).role == 1 && readStatus(statusB).role == 2, "roles unchanged");
+
+    // STDBY-01 核验：在实时断面同步运行对上，主机提交的改库能同步并核对一致，备机上的本地提交必须被拒绝且不改主机。
+    expect(sendNodeCommand(instanceB, PairCommandCommitTestModify),
+           "stdby01: queued forbidden standby commit command");
+    expect(sendNodeCommand(instanceA, PairCommandCommitTestModify),
+           "stdby01: queued authoritative master commit command");
+    expect(waitUntil([&]() {
+               const NodeStatus a = readStatus(statusA);
+               const NodeStatus b = readStatus(statusB);
+               const qint64 va
+                   = a.modify.value(QStringLiteral("version")).toString(QStringLiteral("-1")).toLongLong();
+               const qint64 vb
+                   = b.modify.value(QStringLiteral("version")).toString(QStringLiteral("-1")).toLongLong();
+               const qint64 checked
+                   = b.modify.value(QStringLiteral("checkedVersion")).toString(QStringLiteral("-1")).toLongLong();
+               const int eq = b.modify.value(QStringLiteral("channelEqual")).toInt(-1);
+               const QString standbyErr = b.modify.value(QStringLiteral("lastCommitError")).toString();
+               return va == 1 && vb == 1 && checked == 1 && eq == 1 && !standbyErr.isEmpty();
+           }, 5000),
+           "stdby01: standby rejects local commit while converging cleanly to master's v1");
 
     if (g_failed != 0) {
         printStatusFile("node_a", statusA);

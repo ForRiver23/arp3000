@@ -412,8 +412,15 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
 // 选择、执行原样下发 CONTROLTYPE 与 SETTINGVALUE，前置回执后 HTOPERATIONLOG 记下设定值。
 void scenarioSetpoint(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
 {
+    const auto setpointCmd = [ctrlId](double setting, qint64 step) {
+        CommandValue cmd = makeCommand(ctrlId, 6, 1, setting, step);
+        cmd.source = arp::rtdb::CommandSourceLocalHmi;
+        arp::rtdb::copyUtf8Field("操作员甲", cmd.operatorName, sizeof(cmd.operatorName));
+        arp::rtdb::copyUtf8Field("监护人乙", cmd.supervisorName, sizeof(cmd.supervisorName));
+        return cmd;
+    };
     const double value = 12.75;
-    expectStatus(front.writeCommand(makeCommand(ctrlId, 6, 1, 1e39, 1)), kOk,
+    expectStatus(front.writeCommand(setpointCmd(1e39, 1)), kOk,
                  "front: out-of-range setpoint select queued");
     expectTrue(waitUntil([&]() {
         return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
@@ -421,9 +428,9 @@ void scenarioSetpoint(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId
                >= 1;
     }, kWaitMs), "out-of-range setpoint logged");
     expectEq(front.controlDownCount(), 0, "out-of-range setpoint is not sent down");
-    expectStatus(front.writeCommand(makeCommand(ctrlId, 6, 1, value, 1)), kOk,
+    expectStatus(front.writeCommand(setpointCmd(value, 1)), kOk,
                  "front: setpoint select queued");
-    expectStatus(front.writeCommand(makeCommand(ctrlId, 6, 1, value, 2)), kOk,
+    expectStatus(front.writeCommand(setpointCmd(value, 2)), kOk,
                  "front: setpoint execute queued");
     expectTrue(waitUntil([&]() { return front.controlDownCount() >= 2; }, kWaitMs),
                "downlink holds setpoint select and execute");
@@ -1129,6 +1136,9 @@ void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, qint
     while (front.popControlDown(&down)) {
     }
     CommandValue selectCmd = makeCommand(ctrlId, 0, 1, 1.0, 1);
+    selectCmd.source = arp::rtdb::CommandSourceLocalHmi;
+    arp::rtdb::copyUtf8Field("操作员甲", selectCmd.operatorName, sizeof(selectCmd.operatorName));
+    arp::rtdb::copyUtf8Field("监护人乙", selectCmd.supervisorName, sizeof(selectCmd.supervisorName));
     selectCmd.requestId = arp::rtdb::newRequestId();
     expectStatus(front.writeCommand(selectCmd), kOk, "role: select queued before demotion");
     expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
@@ -1158,6 +1168,9 @@ void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, qint
     // 降备前遗留的遥控选择会话已清空：重新升主后直接发执行应返回 NotSelected 且不下发。
     arp::rtdb::QueueCursor resultCursor = front.cursorAtEnd(arp::rtdb::kQueueControlResult);
     CommandValue execCmd = makeCommand(ctrlId, 0, 1, 1.0, 2);
+    execCmd.source = arp::rtdb::CommandSourceLocalHmi;
+    arp::rtdb::copyUtf8Field("操作员甲", execCmd.operatorName, sizeof(execCmd.operatorName));
+    arp::rtdb::copyUtf8Field("监护人乙", execCmd.supervisorName, sizeof(execCmd.supervisorName));
     execCmd.requestId = arp::rtdb::newRequestId();
     expectStatus(front.writeCommand(execCmd), kOk, "role: stale execute queued after re-promotion");
     bool staleRejected = false;
@@ -1374,6 +1387,9 @@ void scenarioRemoteLocal(RtdbMng &front, arp::db::Database *verifier, QProcess *
             arp::rtdb::copyUtf8Field("合成调度", command.sourceName, sizeof(command.sourceName));
         } else {
             arp::rtdb::copyUtf8Field("操作员站", command.sourceName, sizeof(command.sourceName));
+            arp::rtdb::copyUtf8Field("操作员甲", command.operatorName, sizeof(command.operatorName));
+            arp::rtdb::copyUtf8Field("监护人乙", command.supervisorName,
+                                     sizeof(command.supervisorName));
         }
         return front.writeCommand(command) == kOk;
     };
@@ -1423,6 +1439,328 @@ void scenarioRemoteLocal(RtdbMng &front, arp::db::Database *verifier, QProcess *
 // （CFGMODIFYINDEXLOG 一行，RTMODIFYONLINE 每条改动一行），把遥测的上限调高、加一个遥测点。宿主查到新版本
 // 写进段头，scada 重装：限值调高的点不等新现场值就按新限值恢复（断面越限状态清零、记恢复）；新加的点照常判越限；
 // 遥信的运行状态还在（重装后一次真实的变位照常记 HTCOSLOG）。
+// SCADA-01 / SCADA-02 端到端回归：
+// 1) SCADA-02：RTANALOG.YCMAXVALUE 越量程置 Overflow、RTDIGITAL.KEEPFROM* 防抖、SYSINFOTABLE.OPERTIMEOUT 生效；
+// 2) SCADA-01(a)：RTDIGITAL.LINKCTRLID 关联位置遥信回填，NEEDCHECKSTATE 真实校验缺失/无效品质/同态/异态；
+// 3) SCADA-01(b)：操作人/监护人服务端实核（空操作人、空监护人、同人拦截；调度与自动来源豁免）；
+// 4) SCADA-01(b)：RTCONTROL.CONDITIONEXPID 调用计算引擎实算（缺失点/假/品质无效/缺表达式故障安全拒收，满足后放行）。
+void scenarioScada01And02(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                          const Paths &paths, const QString &iniPath, const QString &instance)
+{
+    const qint64 ctrlNeedState = 9501;
+    const qint64 ctrlCond = 9502;
+    const qint64 ctrlCondMissing = 9503;
+    const qint64 yxLinked = 9601;
+    const qint64 yxCond = 9602;
+    const qint64 yxDebounce = 9603;
+    const qint64 ycMaxTest = 9701;
+    QString error;
+
+    const QStringList sqls = QStringList()
+        << QStringLiteral("UPDATE SYSINFOTABLE SET ISWFEXIST = 0, WFLOCK = 0, REMOTELOCALLOCK = 0, "
+                          "OPERTIMEOUT = 2, YKOPERCHECK = 1, YKMON = 1, "
+                          "YTYKOPERPERSONCHECK = 1, YTYKMONPERSONCHECK = 1, "
+                          "FORCEOPENORCLOSECHECK = 0")
+        << QStringLiteral("INSERT INTO RTANALOG (YCSIGNALID, YCSIGNALNAME, SITEID, BAYID, "
+                          "PROPERTY, SIGNALGRADE, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTID, "
+                          "ALARMAVAILBLE, ALARMTOP, ALARMTOPDEATH, ALARMBOTTOM, ALARMBOTTOMDEATH, "
+                          "ALARMGRADE, ALARMHITOP, ALARMHITOPDEATH, ALARMLOWBOTTOM, "
+                          "ALARMLOWBOTTOMDEATH, ALARMCHANGEVALUE, PTORCT, TIMESPARA, ADDPARA, "
+                          "SIGUNITNAMEID, SENSITY, CALCID, STOREMODE, LINKCTRLID, SCALE, SCOPE, "
+                          "YCMAXVALUE) VALUES (%1, '最大量程遥测', 1, 1, 0, 0, 0, 1, 1, 1, 91, "
+                          "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 50.0)")
+               .arg(ycMaxTest)
+        << QStringLiteral("INSERT INTO RTDIGITAL (YXSIGNALID, YXSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, PROPERTY, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTTYPE, "
+                          "POINTID, ALARMFLAGOPEN, ALARMFLAGCLOSE, LINKCTRLID, CALCID, "
+                          "ALWAYSONOFF, OPENALWAYSONOFF, CLOSEALWAYSONOFF) "
+                          "VALUES (%1, '联动开关位置', 1, 1, 1, 0, 0, 1, 1, 1, 0, 91, 0, 0, %2, "
+                          "0, 0, 0, 0)")
+               .arg(yxLinked)
+               .arg(ctrlNeedState)
+        << QStringLiteral("INSERT INTO RTDIGITAL (YXSIGNALID, YXSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, PROPERTY, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTTYPE, "
+                          "POINTID, ALARMFLAGOPEN, ALARMFLAGCLOSE, CALCID, ALWAYSONOFF, "
+                          "OPENALWAYSONOFF, CLOSEALWAYSONOFF) "
+                          "VALUES (%1, '条件闭锁遥信', 1, 1, 1, 0, 0, 1, 1, 1, 0, 92, 0, 0, "
+                          "0, 0, 0, 0)")
+               .arg(yxCond)
+        << QStringLiteral("INSERT INTO RTDIGITAL (YXSIGNALID, YXSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, PROPERTY, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTTYPE, "
+                          "POINTID, ALARMFLAGOPEN, ALARMFLAGCLOSE, CALCID, ALWAYSONOFF, "
+                          "OPENALWAYSONOFF, CLOSEALWAYSONOFF, KEEPFROMOPENTOOTHER, "
+                          "KEEPFROMCLOSETOOTHER) "
+                          "VALUES (%1, '防抖遥信', 1, 1, 1, 0, 0, 1, 1, 1, 0, 93, 0, 0, "
+                          "0, 0, 0, 0, 1, 1)")
+               .arg(yxDebounce)
+        << QStringLiteral("INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, NODEALIAID, UNITID, UNITMODELID, CLOSEPOINTID, TRIPPOINTID, "
+                          "STOPPOINTID, CONTROLTYPE, CONDITIONEXPID, SETTINGVALUE, CLOSESEQINNODE, "
+                          "TRIPSEQINNODE, NEEDCHECKSTATE, NEEDWFCHECK, YKALLOWSTOP, WFINVALIDYK) "
+                          "VALUES (%1, '需核态遥控', 1, 1, 1, 1, 1, 1, 91, 91, 0, 1, 0, 0, 0, 0, "
+                          "1, 0, 0, 0)")
+               .arg(ctrlNeedState)
+        << QStringLiteral("INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, NODEALIAID, UNITID, UNITMODELID, CLOSEPOINTID, TRIPPOINTID, "
+                          "STOPPOINTID, CONTROLTYPE, CONDITIONEXPID, SETTINGVALUE, CLOSESEQINNODE, "
+                          "TRIPSEQINNODE, NEEDCHECKSTATE, NEEDWFCHECK, YKALLOWSTOP, WFINVALIDYK) "
+                          "VALUES (%1, '带条件遥控', 1, 1, 1, 1, 1, 1, 92, 92, 0, 1, 501, 0, 0, "
+                          "0, 0, 0, 0, 0)")
+               .arg(ctrlCond)
+        << QStringLiteral("INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, NODEALIAID, UNITID, UNITMODELID, CLOSEPOINTID, TRIPPOINTID, "
+                          "STOPPOINTID, CONTROLTYPE, CONDITIONEXPID, SETTINGVALUE, CLOSESEQINNODE, "
+                          "TRIPSEQINNODE, NEEDCHECKSTATE, NEEDWFCHECK, YKALLOWSTOP, WFINVALIDYK) "
+                          "VALUES (%1, '缺表达式遥控', 1, 1, 1, 1, 1, 1, 93, 93, 0, 1, 999, 0, 0, "
+                          "0, 0, 0, 0, 0)")
+               .arg(ctrlCondMissing)
+        << QStringLiteral("INSERT INTO RTSCRIPTEXPRESSINFO (SCRIPTID, SCRIPTTYPE, SCRIPTEXP) "
+                          "VALUES (501, 1, 'yx(9602) == 1 and yc(9701) < 100.0')");
+    for (int i = 0; i < sqls.size(); ++i) {
+        expectTrue(verifier->exec(sqls.at(i), &error), "scada01/02: seed db sql ok");
+    }
+    expectTrue(restartScada(scada, paths, iniPath, instance),
+               "scada01/02: scada restarted with SCADA-01/02 fixture");
+
+    CommandValue down = CommandValue();
+    while (front.popControlDown(&down)) {
+    }
+    arp::rtdb::QueueCursor cursor = front.cursorAtEnd(arp::rtdb::kQueueControlResult);
+    const auto waitOutcomeByReq = [&](qint64 reqId, ControlResult *out) {
+        return waitUntil([&]() {
+            std::vector<ControlResult> batch;
+            std::uint64_t lost = 0;
+            front.readControlResultSince(&cursor, &batch, 64, &lost);
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                if (batch[i].source == arp::rtdb::ControlResultSourceScada
+                    && batch[i].requestId == reqId) {
+                    *out = batch[i];
+                    return true;
+                }
+            }
+            return false;
+        }, kWaitMs);
+    };
+    const auto buildCmd = [](qint64 id, qint64 operType, qint64 step, qint64 source,
+                             const char *op, const char *sup) {
+        CommandValue cmd = makeCommand(id, 1, operType, 0.0, step);
+        cmd.source = source;
+        cmd.requestId = arp::rtdb::newRequestId();
+        cmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+        if (op != nullptr && op[0] != '\0') {
+            arp::rtdb::copyUtf8Field(op, cmd.operatorName, sizeof(cmd.operatorName));
+        }
+        if (sup != nullptr && sup[0] != '\0') {
+            arp::rtdb::copyUtf8Field(sup, cmd.supervisorName, sizeof(cmd.supervisorName));
+        }
+        return cmd;
+    };
+
+    // --- SCADA-02(a): RTANALOG.YCMAXVALUE = 50.0 -> 输入 60.0 必须打上 Overflow (0x01) ---
+    expectStatus(front.writeYc(AnalogValue{ycMaxTest, 60.0, 0, 1700000800000LL, 0}), kOk,
+                 "scada02: write yc exceeding YCMAXVALUE");
+    expectTrue(waitUntil([&]() {
+        AnalogValue img = AnalogValue::empty();
+        return front.readYc(ycMaxTest, &img) && (img.STATUS & 0x01) != 0;
+    }, kWaitMs), "scada02: YCMAXVALUE loaded and sets Overflow quality bit");
+
+    // --- SCADA-02(b): RTDIGITAL.KEEPFROMOPENTOOTHER = 1s 防抖 ---
+    const qint64 debounceT0 = 1700000810000LL;
+    expectStatus(front.writeYx(DigitalValue{yxDebounce, 0.0, 0, debounceT0, 0}), kOk,
+                 "scada02: debounce initial 0");
+    expectTrue(waitUntil([&]() {
+        DigitalValue img = DigitalValue::empty();
+        return front.readYx(yxDebounce, &img) && img.REALVALUE == 0.0;
+    }, kWaitMs), "scada02: debounce baseline 0 established");
+    expectStatus(front.writeYx(DigitalValue{yxDebounce, 1.0, 0, debounceT0 + 200, 0}), kOk,
+                 "scada02: debounce transient 1");
+    expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+               "scada02: debounce transient drained");
+    QThread::msleep(120);
+    DigitalValue debImg = DigitalValue::empty();
+    expectTrue(front.readYx(yxDebounce, &debImg) && debImg.REALVALUE == 0.0,
+               "scada02: KEEPFROMOPENTOOTHER holds old value during debounce window");
+
+    // --- SCADA-02(c): SYSINFOTABLE.OPERTIMEOUT = 2s 生效（3s 前的命令应被判定过期）---
+    {
+        CommandValue oldCmd = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                       "操作员甲", "监护人乙");
+        oldCmd.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch() - 3500;
+        expectStatus(front.writeCommand(oldCmd), kOk, "scada02: 3.5s stale cmd queued");
+        ControlResult res = ControlResult::empty();
+        expectTrue(waitOutcomeByReq(oldCmd.requestId, &res) && res.resultCode == 2
+                       && reasonOf(res) == "遥控命令已过期，拒绝执行",
+                   "scada02: SYSINFOTABLE.OPERTIMEOUT=2s rejects 3.5s stale command");
+    }
+
+    // --- SCADA-01(a): RTDIGITAL.LINKCTRLID + NEEDCHECKSTATE = 1 ---
+    {
+        // 1) 关联遥信 9601 尚未有断面数据 -> 缺少位置遥信
+        CommandValue cmd = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                    "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(cmd), kOk, "scada01: NEEDCHECKSTATE before yx queued");
+        ControlResult res = ControlResult::empty();
+        expectTrue(waitOutcomeByReq(cmd.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "缺少位置遥信",
+                   "scada01: NEEDCHECKSTATE rejects missing linked digital");
+        expectEq(front.controlDownCount(), 0, "scada01: missing yx not dispatched");
+
+        // 2) 关联遥信品质无效（Invalid = 0x80） -> 位置遥信品质无效
+        expectStatus(front.writeYx(DigitalValue{yxLinked, 0.0, 0x80, 1700000820000LL, 0}), kOk,
+                     "scada01: write invalid quality linked yx");
+        expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+                   "scada01: invalid linked yx drained");
+        QThread::msleep(60);
+        CommandValue cmdBadQ = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                        "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(cmdBadQ), kOk, "scada01: bad quality yx cmd queued");
+        expectTrue(waitOutcomeByReq(cmdBadQ.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "位置遥信品质无效",
+                   "scada01: NEEDCHECKSTATE rejects invalid quality linked digital");
+
+        // 3) 关联遥信合位（1，品质良好）-> 合闸报「状态不需操作」
+        expectStatus(front.writeYx(DigitalValue{yxLinked, 1.0, 0, 1700000821000LL, 0}), kOk,
+                     "scada01: write close linked yx");
+        expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+                   "scada01: close linked yx drained");
+        QThread::msleep(60);
+        CommandValue cmdSame = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                        "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(cmdSame), kOk, "scada01: same-state close queued");
+        expectTrue(waitOutcomeByReq(cmdSame.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "状态不需操作",
+                   "scada01: NEEDCHECKSTATE rejects close when linked digital is already closed");
+
+        // 4) 关联遥信分位（0，品质良好）-> 合闸选择成功并下发，随后撤销清理
+        expectStatus(front.writeYx(DigitalValue{yxLinked, 0.0, 0, 1700000822000LL, 0}), kOk,
+                     "scada01: write open linked yx");
+        expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+                   "scada01: open linked yx drained");
+        QThread::msleep(60);
+        CommandValue cmdOk = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                      "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(cmdOk), kOk, "scada01: valid open->close select queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.CTRLSIGNALID == ctrlNeedState
+                       && down.controlStep == 1,
+                   "scada01: LINKCTRLID populated and NEEDCHECKSTATE allows valid close");
+        CommandValue cancelOk = buildCmd(ctrlNeedState, 1, 3, arp::rtdb::CommandSourceLocalHmi,
+                                         "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(cancelOk), kOk, "scada01: cancel cleanup queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.controlStep == 3,
+                   "scada01: cancel cleanup sent down");
+    }
+
+    // --- SCADA-01(b): 服务端操作人/监护人核验 ---
+    {
+        ControlResult res = ControlResult::empty();
+        // 空操作人 -> 未经操作人确认
+        CommandValue noOp = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                     "", "监护人乙");
+        expectStatus(front.writeCommand(noOp), kOk, "scada01: empty operator queued");
+        expectTrue(waitOutcomeByReq(noOp.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "未经操作人确认",
+                   "scada01: server rejects empty operatorName on LocalHmi");
+
+        // 空监护人 -> 未经监护人确认
+        CommandValue noSup = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                      "操作员甲", "");
+        expectStatus(front.writeCommand(noSup), kOk, "scada01: empty supervisor queued");
+        expectTrue(waitOutcomeByReq(noSup.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "未经监护人确认",
+                   "scada01: server rejects empty supervisorName on LocalHmi");
+
+        // 操作人与监护人同名 -> 未经监护人确认（OPERATIONMSG 写明二人不能相同）
+        CommandValue sameOp = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceTicket,
+                                       "操作员甲", "操作员甲");
+        expectStatus(front.writeCommand(sameOp), kOk, "scada01: identical op/sup queued");
+        expectTrue(waitOutcomeByReq(sameOp.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "未经监护人确认",
+                   "scada01: server rejects identical operator and supervisor on Ticket");
+        expectTrue(waitUntil([&]() {
+            return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                           QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '未经监护人确认' "
+                                          "AND OPERATIONMSG LIKE '%监护人不能与操作人相同%'")
+                               .arg(ctrlNeedState))
+                   >= 1;
+        }, kWaitMs), "scada01: duplicate operator/supervisor reason logged");
+
+        // 调度远方与自动控制来源（无本地人名）照常放行
+        CommandValue dispOk = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceDispatch,
+                                       "", "");
+        dispOk.sourceChannel = 1;
+        arp::rtdb::copyUtf8Field("省调", dispOk.sourceName, sizeof(dispOk.sourceName));
+        expectStatus(front.writeCommand(dispOk), kOk, "scada01: dispatch without local names queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.CTRLSIGNALID == ctrlNeedState,
+                   "scada01: Dispatch source bypasses local HMI operator/supervisor check");
+        CommandValue dispCancel = buildCmd(ctrlNeedState, 1, 3, arp::rtdb::CommandSourceDispatch,
+                                           "", "");
+        dispCancel.sourceChannel = 1;
+        expectStatus(front.writeCommand(dispCancel), kOk, "scada01: dispatch cancel queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down),
+                   "scada01: dispatch cancel sent down");
+    }
+
+    // --- SCADA-01(b): RTCONTROL.CONDITIONEXPID 实时条件求值 ---
+    {
+        ControlResult res = ControlResult::empty();
+        // 1) 依赖点 yx(9602) 缺失 -> 故障安全拒收「条件不满足」
+        CommandValue condMiss = buildCmd(ctrlCond, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                         "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(condMiss), kOk, "scada01: cond with missing yx queued");
+        expectTrue(waitOutcomeByReq(condMiss.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "条件不满足",
+                   "scada01: CONDITIONEXPID fails closed when dependent point is missing");
+
+        // 2) yx(9602)=0, yc(9701)=40.0 -> 表达式为假 -> 拒收「条件不满足」
+        expectStatus(front.writeYx(DigitalValue{yxCond, 0.0, 0, 1700000830000LL, 0}), kOk,
+                     "scada01: write yxCond=0");
+        expectStatus(front.writeYc(AnalogValue{ycMaxTest, 40.0, 0, 1700000830000LL, 0}), kOk,
+                     "scada01: write yc=40");
+        expectTrue(waitUntil([&]() { return front.yxCount() == 0 && front.ycCount() == 0; },
+                             kWaitMs),
+                   "scada01: cond points drained");
+        QThread::msleep(60);
+        CommandValue condFalse = buildCmd(ctrlCond, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                          "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(condFalse), kOk, "scada01: cond false queued");
+        expectTrue(waitOutcomeByReq(condFalse.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "条件不满足",
+                   "scada01: CONDITIONEXPID rejects when Lua expression evaluates false");
+
+        // 3) yx(9602)=1 且 yc(9701)=40.0 (good) -> 表达式为真 -> 放行下发！
+        expectStatus(front.writeYx(DigitalValue{yxCond, 1.0, 0, 1700000831000LL, 0}), kOk,
+                     "scada01: write yxCond=1");
+        expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+                   "scada01: yxCond=1 drained");
+        QThread::msleep(60);
+        CommandValue condTrue = buildCmd(ctrlCond, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                         "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(condTrue), kOk, "scada01: cond true queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.CTRLSIGNALID == ctrlCond
+                       && down.controlStep == 1,
+                   "scada01: CONDITIONEXPID allows control when Lua expression evaluates true");
+        CommandValue condCancel = buildCmd(ctrlCond, 1, 3, arp::rtdb::CommandSourceLocalHmi,
+                                           "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(condCancel), kOk, "scada01: cond cancel queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down),
+                   "scada01: cond cancel sent down");
+
+        // 4) CONDITIONEXPID=999 在 RTSCRIPTEXPRESSINFO/RTCALCULATION 均不存在 -> 故障安全拒收
+        CommandValue condUndef = buildCmd(ctrlCondMissing, 1, 1, arp::rtdb::CommandSourceLocalHmi,
+                                          "操作员甲", "监护人乙");
+        expectStatus(front.writeCommand(condUndef), kOk, "scada01: undefined cond id queued");
+        expectTrue(waitOutcomeByReq(condUndef.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "条件不满足",
+                   "scada01: undefined CONDITIONEXPID fails closed");
+    }
+}
+
 void scenarioReload(RtdbMng &front, arp::db::Database *verifier, QProcess *scada, qint64 yxId,
                     qint64 ycId, double limit)
 {
@@ -1988,6 +2326,9 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioReload(front, &verifier, &scada, yxId, ycId, limit);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioScada01And02(front, &verifier, &scada, paths, iniPath, instance);
     }
 
     front.close();

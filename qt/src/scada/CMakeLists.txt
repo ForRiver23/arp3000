@@ -56,13 +56,16 @@ arp_add_service_plugin(arp_mod_scada
   src/scada_process.cpp
   src/scada_config_source.cpp
   src/scada_event_store.cpp
+  src/control_condition_checker.cpp
+  src/control_condition_checker.h
   src/wf_rule_hint.cpp
   src/wf_rule_hint.h
 )
 target_include_directories(arp_mod_scada PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # arp_wf：五防不通过时按规则号再求一次规则，取提示文字写进 HTOPERATIONLOG（wf_rule_hint.h）。
+# arp_calc：RTCONTROL.CONDITIONEXPID 闭锁条件实时求值（control_condition_checker.h）。
 # arp_operate_modify：在线改了配置时判断要不要重装（arp/operate/config_watch.h）。
-target_link_libraries(arp_mod_scada PRIVATE arp_scada_run arp_config arp_db arp_rtdb arp_wf
+target_link_libraries(arp_mod_scada PRIVATE arp_scada_run arp_calc arp_config arp_db arp_rtdb arp_wf
   arp_operate_modify arp_core Qt5::Core)
 arp_target_defaults(arp_mod_scada)
 
@@ -127,9 +130,14 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
   set_tests_properties(scada_calc PROPERTIES TIMEOUT 150)
 
-  # B1.4 自检：ARPSET 遥设、同号隔离、虚装置路由（kQueueVirtualDown）、调度 60s 去重、自动来源与挂牌门铃。
-  add_executable(arp_scada_setpoint_check tests/setpoint_check.cpp)
-  target_link_libraries(arp_scada_setpoint_check PRIVATE arp_scada_run arp_db arp_rtdb arp_core_runtime Qt5::Core)
+  # B1.4 自检：ARPSET 遥设、同号隔离、虚装置路由（kQueueVirtualDown）、调度 60s 去重、自动来源、挂牌门铃与 SCADA-02 全列装载。
+  add_executable(arp_scada_setpoint_check
+    tests/setpoint_check.cpp
+    src/scada_config_source.cpp
+  )
+  target_include_directories(arp_scada_setpoint_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(arp_scada_setpoint_check PRIVATE arp_scada_run arp_config arp_wf arp_db
+    arp_operate_modify arp_rtdb arp_core_runtime Qt5::Core)
   arp_target_defaults(arp_scada_setpoint_check)
   add_dependencies(arp_scada_setpoint_check arp_service arp_mod_scada arp_mod_rtdbmng arp_db_sqlite)
   add_test(NAME scada_setpoint COMMAND arp_scada_setpoint_check

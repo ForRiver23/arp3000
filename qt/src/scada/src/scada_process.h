@@ -1,6 +1,7 @@
 #ifndef ARP_SCADA_SCADA_PROCESS_H
 #define ARP_SCADA_SCADA_PROCESS_H
 
+#include "control_condition_checker.h"
 #include "scada_event_store.h"
 #include "wf_rule_hint.h"
 
@@ -154,6 +155,8 @@ private:
     quint32 m_lastOverflowGen;
     // 五防不通过时按规则号取提示文字。
     WfRuleHint m_wfHint;
+    // RTCONTROL.CONDITIONEXPID 闭锁条件实时求值器。
+    ControlConditionChecker m_conditionChecker;
     // 实时库容量不够的提示，同一种问题每分钟最多一条。
     arp::rtdb::CapacityWarning m_capacityWarning;
     // 在线改了配置（改库）：段头的版本变了，改的表本进程用到时重装。

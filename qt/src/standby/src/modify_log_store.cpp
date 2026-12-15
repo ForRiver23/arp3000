@@ -77,6 +77,73 @@ dbmodify::Nullable<QDateTime> nullableDate(const DbValue &cell)
                           : dbmodify::Nullable<QDateTime>::null();
 }
 
+bool sameDateTime(const QDateTime &left, const QDateTime &right)
+{
+    if (!left.isValid() && !right.isValid()) {
+        return true;
+    }
+    if (!left.isValid() || !right.isValid()) {
+        return false;
+    }
+    return left.toString(QString::fromLatin1(kDateFormat))
+        == right.toString(QString::fromLatin1(kDateFormat));
+}
+
+bool sameNullableDate(const dbmodify::Nullable<QDateTime> &left,
+                      const dbmodify::Nullable<QDateTime> &right)
+{
+    if (left.isNull && right.isNull) {
+        return true;
+    }
+    if (left.isNull || right.isNull) {
+        return false;
+    }
+    return sameDateTime(left.value, right.value);
+}
+
+bool sameNullableText(const dbmodify::Nullable<QString> &left,
+                      const dbmodify::Nullable<QString> &right)
+{
+    const bool leftEmpty = left.isNull || left.value.isEmpty();
+    const bool rightEmpty = right.isNull || right.value.isEmpty();
+    if (leftEmpty && rightEmpty) {
+        return true;
+    }
+    if (leftEmpty || rightEmpty) {
+        return false;
+    }
+    return left.value == right.value;
+}
+
+dbmodify::VersionSyncSnapshot filterSnapshotRange(const dbmodify::VersionSyncSnapshot &source,
+                                                  qint64 sinceExclusive, qint64 untilInclusive)
+{
+    dbmodify::VersionSyncSnapshot out;
+    out.sinceVersion = sinceExclusive;
+    out.currentVersion = std::min(source.currentVersion, untilInclusive);
+    out.dbModifyVersion = source.dbModifyVersion;
+    out.tableModifyTimes = source.tableModifyTimes;
+    for (int i = 0; i < source.indexLogs.size(); ++i) {
+        const dbmodify::CfgModifyIndexLogRow &row = source.indexLogs.at(i);
+        if (row.indexId > sinceExclusive && row.indexId <= untilInclusive) {
+            out.indexLogs.push_back(row);
+        }
+    }
+    for (int i = 0; i < source.modifyLogs.size(); ++i) {
+        const dbmodify::CfgModifyLogRow &row = source.modifyLogs.at(i);
+        if (row.indexId > sinceExclusive && row.indexId <= untilInclusive) {
+            out.modifyLogs.push_back(row);
+        }
+    }
+    for (int i = 0; i < source.onlineRows.size(); ++i) {
+        const dbmodify::RtModifyOnlineRow &row = source.onlineRows.at(i);
+        if (row.updateDbVersion > sinceExclusive && row.updateDbVersion <= untilInclusive) {
+            out.onlineRows.push_back(row);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 ModifyLogStore::ModifyLogStore()
@@ -285,8 +352,55 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     return true;
 }
 
-bool ModifyLogStore::load(dbmodify::ModifyServer *server, qint64 nowMs)
+bool ModifyLogStore::snapshotsMatch(const dbmodify::VersionSyncSnapshot &left,
+                                    const dbmodify::VersionSyncSnapshot &right)
 {
+    if (left.currentVersion != right.currentVersion
+        || left.indexLogs.size() != right.indexLogs.size()
+        || left.modifyLogs.size() != right.modifyLogs.size()
+        || left.onlineRows.size() != right.onlineRows.size()) {
+        return false;
+    }
+    for (int i = 0; i < left.indexLogs.size(); ++i) {
+        const dbmodify::CfgModifyIndexLogRow &a = left.indexLogs.at(i);
+        const dbmodify::CfgModifyIndexLogRow &b = right.indexLogs.at(i);
+        if (a.id != b.id || a.indexId != b.indexId || !sameDateTime(a.modifyTime, b.modifyTime)
+            || !sameNullableText(a.modifyContent, b.modifyContent)
+            || a.saveHistory != b.saveHistory || a.modifyUser != b.modifyUser
+            || a.saveUser != b.saveUser || a.indexType != b.indexType) {
+            return false;
+        }
+    }
+    for (int i = 0; i < left.modifyLogs.size(); ++i) {
+        const dbmodify::CfgModifyLogRow &a = left.modifyLogs.at(i);
+        const dbmodify::CfgModifyLogRow &b = right.modifyLogs.at(i);
+        if (a.id != b.id || a.indexId != b.indexId || a.tableType != b.tableType
+            || a.recordId != b.recordId || !sameNullableText(a.contentBefore, b.contentBefore)
+            || !sameNullableText(a.contentAfter, b.contentAfter)
+            || !sameNullableText(a.res, b.res)) {
+            return false;
+        }
+    }
+    for (int i = 0; i < left.onlineRows.size(); ++i) {
+        const dbmodify::RtModifyOnlineRow &a = left.onlineRows.at(i);
+        const dbmodify::RtModifyOnlineRow &b = right.onlineRows.at(i);
+        if (a.id != b.id || a.tableType != b.tableType
+            || !sameNullableText(a.tableName, b.tableName) || a.recordId != b.recordId
+            || !sameNullableDate(a.modifyTime, b.modifyTime)
+            || a.updateDbVersion != b.updateDbVersion || a.modifyType != b.modifyType
+            || a.dbType != b.dbType) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ModifyLogStore::readInitialSnapshot(qint64 nowMs, dbmodify::VersionSyncSnapshot *snapshot,
+                                         bool *hasData)
+{
+    if (hasData != nullptr) {
+        *hasData = false;
+    }
     if (!m_enabled || m_loaded) {
         return true;
     }
@@ -294,45 +408,50 @@ bool ModifyLogStore::load(dbmodify::ModifyServer *server, qint64 nowMs)
         return false;
     }
     QString error;
-    dbmodify::VersionSyncSnapshot snapshot;
+    dbmodify::VersionSyncSnapshot loaded;
     // 先读最大版本作上界：读的过程中工具又提交的下一版不会只读到一半。
     qint64 maxVersion = 0;
     if (!connect(&error) || !currentMaxVersion(&maxVersion, &error)
-        || !readLog(0, maxVersion, &snapshot, &error)) {
+        || !readLog(0, maxVersion, &loaded, &error)) {
         fail(error, nowMs);
         return false;
     }
     m_loaded = true;
     m_nextPollMs = nowMs + kPollMs;
-    if (snapshot.currentVersion == 0) {
-        return true;
+    if (snapshot != nullptr) {
+        *snapshot = loaded;
     }
-    if (server->currentVersion() >= snapshot.currentVersion) {
-        m_loadedVersion = snapshot.currentVersion;
-        m_persistedVersion = snapshot.currentVersion;
-        return true;
+    if (hasData != nullptr) {
+        *hasData = loaded.currentVersion > 0;
     }
-    const dbmodify::ApplyResult result = server->applySync(snapshot);
-    if (!result.ok) {
-        m_disabled = true;
-        m_lastError = QStringLiteral("库里的改库日志无法装入，不落库：%1").arg(result.message);
-        std::fprintf(stderr, "%s: %s\n", QCoreApplication::applicationName().toUtf8().constData(),
-                     m_lastError.toUtf8().constData());
-        return true;
-    }
-    m_loadedVersion = result.version;
-    m_persistedVersion = result.version;
     return true;
 }
 
-bool ModifyLogStore::poll(dbmodify::ModifyServer *server, qint64 nowMs)
+void ModifyLogStore::markLoadApplied(qint64 loadedVersion, qint64 persistedVersion)
 {
+    m_loadedVersion = loadedVersion;
+    m_persistedVersion = persistedVersion;
+}
+
+void ModifyLogStore::markLoadDisabled(const QString &error)
+{
+    m_disabled = true;
+    m_lastError = QStringLiteral("库里的改库日志无法装入，不落库：%1").arg(error);
+    std::fprintf(stderr, "%s: %s\n", QCoreApplication::applicationName().toUtf8().constData(),
+                 m_lastError.toUtf8().constData());
+}
+
+bool ModifyLogStore::readNewVersions(qint64 currentVersion, qint64 nowMs,
+                                     dbmodify::VersionSyncSnapshot *snapshot, bool *hasNew)
+{
+    if (hasNew != nullptr) {
+        *hasNew = false;
+    }
     if (!m_enabled || m_disabled || !m_loaded || nowMs < m_nextPollMs || nowMs < m_retryAfterMs) {
         return true;
     }
     m_nextPollMs = nowMs + kPollMs;
-    const qint64 current = server->currentVersion();
-    if (current > m_persistedVersion) {
+    if (currentVersion > m_persistedVersion) {
         return true;
     }
     QString error;
@@ -341,26 +460,79 @@ bool ModifyLogStore::poll(dbmodify::ModifyServer *server, qint64 nowMs)
         fail(error, nowMs);
         return false;
     }
-    if (maxVersion <= current) {
+    if (maxVersion <= currentVersion) {
         return true;
     }
-    dbmodify::VersionSyncSnapshot snapshot;
-    if (!readLog(current, maxVersion, &snapshot, &error)) {
+    dbmodify::VersionSyncSnapshot loaded;
+    if (!readLog(currentVersion, maxVersion, &loaded, &error)) {
         fail(error, nowMs);
         return false;
     }
-    const dbmodify::ApplyResult result = server->applySync(snapshot);
-    if (!result.ok) {
-        fail(QStringLiteral("库里新的改库版本 %1 到 %2 无法装入：%3")
-                 .arg(current + 1)
-                 .arg(maxVersion)
-                 .arg(result.message),
-             nowMs);
+    if (snapshot != nullptr) {
+        *snapshot = loaded;
+    }
+    if (hasNew != nullptr) {
+        *hasNew = loaded.currentVersion > currentVersion;
+    }
+    return true;
+}
+
+void ModifyLogStore::noteRuntimePollApplied(qint64 version)
+{
+    m_loadedVersion = version;
+    m_persistedVersion = version;
+    m_runtimeLoads += 1;
+}
+
+void ModifyLogStore::noteRuntimePollFailed(const QString &error, qint64 nowMs)
+{
+    fail(error, nowMs);
+}
+
+bool ModifyLogStore::load(dbmodify::ModifyServer *server, qint64 nowMs)
+{
+    dbmodify::VersionSyncSnapshot snapshot;
+    bool hasData = false;
+    if (!readInitialSnapshot(nowMs, &snapshot, &hasData)) {
         return false;
     }
-    m_loadedVersion = result.version;
-    m_persistedVersion = result.version;
-    m_runtimeLoads += 1;
+    if (!hasData) {
+        return true;
+    }
+    if (server->currentVersion() >= snapshot.currentVersion) {
+        markLoadApplied(snapshot.currentVersion, snapshot.currentVersion);
+        return true;
+    }
+    const dbmodify::ApplyResult result = server->applySync(snapshot);
+    if (!result.ok) {
+        markLoadDisabled(result.message);
+        return true;
+    }
+    markLoadApplied(result.version, result.version);
+    return true;
+}
+
+bool ModifyLogStore::poll(dbmodify::ModifyServer *server, qint64 nowMs)
+{
+    const qint64 current = server->currentVersion();
+    dbmodify::VersionSyncSnapshot snapshot;
+    bool hasNew = false;
+    if (!readNewVersions(current, nowMs, &snapshot, &hasNew)) {
+        return false;
+    }
+    if (!hasNew) {
+        return true;
+    }
+    const dbmodify::ApplyResult result = server->applySync(snapshot);
+    if (!result.ok) {
+        noteRuntimePollFailed(QStringLiteral("库里新的改库版本 %1 到 %2 无法装入：%3")
+                                  .arg(current + 1)
+                                  .arg(snapshot.currentVersion)
+                                  .arg(result.message),
+                              nowMs);
+        return false;
+    }
+    noteRuntimePollApplied(result.version);
     return true;
 }
 
@@ -375,41 +547,10 @@ bool ModifyLogStore::currentMaxVersion(qint64 *maxVersion, QString *error)
     return true;
 }
 
-bool ModifyLogStore::writeVersions(const dbmodify::ModifyServer &server, qint64 target,
-                                   QString *error)
+bool ModifyLogStore::writeSnapshotRows(const dbmodify::VersionSyncSnapshot &snapshot,
+                                       QString *error)
 {
-    const bool transactional = m_db->supportsTransactions();
-    arp::db::Transaction transaction(m_db);
-    if (transactional && !transaction.begin(error)) {
-        return false;
-    }
-    qint64 written = 0;
-    if (!currentMaxVersion(&written, error)) {
-        return false;
-    }
-    if (written >= target) {
-        // 共用一个库：对端已经写过这些版本。
-        return !transactional || transaction.commit(error);
-    }
     QList<DbParam> params;
-    if (!transactional) {
-        // 旧驱动逐条自动提交：上次写到一半留下的残行先删掉，重写不重复。
-        params << DbParam::integerParam(written);
-        if (!m_db->execParams(QStringLiteral("DELETE FROM \"CFGMODIFYINDEXLOG\" WHERE \"INDEXID\" > ?"),
-                             params, error)
-            || !m_db->execParams(QStringLiteral("DELETE FROM \"CFGMODIFYLOG\" WHERE \"INDEXID\" > ?"),
-                                params, error)) {
-            return false;
-        }
-    }
-    const dbmodify::SyncResult part = server.syncAfter(written);
-    if (!part.ok) {
-        if (error != nullptr) {
-            *error = part.message;
-        }
-        return false;
-    }
-    const dbmodify::VersionSyncSnapshot &snapshot = part.snapshot;
     const QString slot = m_dialect.dateSlot();
     const QString insertIndex = QStringLiteral(
         "INSERT INTO \"CFGMODIFYINDEXLOG\" (\"ID\", \"INDEXID\", \"MODIFYTIME\", \"MODIFYCONTENT\", "
@@ -492,7 +633,197 @@ bool ModifyLogStore::writeVersions(const dbmodify::ModifyServer &server, qint64 
             return false;
         }
     }
+    return true;
+}
+
+bool ModifyLogStore::writeVersions(const dbmodify::ModifyServer &server, qint64 target,
+                                   QString *error)
+{
+    const bool transactional = m_db->supportsTransactions();
+    arp::db::Transaction transaction(m_db);
+    if (transactional && !transaction.begin(error)) {
+        return false;
+    }
+    qint64 written = 0;
+    if (!currentMaxVersion(&written, error)) {
+        return false;
+    }
+    if (written >= target) {
+        // 共用一个库：对端已经写过这些版本。
+        return !transactional || transaction.commit(error);
+    }
+    QList<DbParam> params;
+    if (!transactional) {
+        // 旧驱动逐条自动提交：上次写到一半留下的残行先删掉，重写不重复。
+        params << DbParam::integerParam(written);
+        if (!m_db->execParams(QStringLiteral("DELETE FROM \"CFGMODIFYINDEXLOG\" WHERE \"INDEXID\" > ?"),
+                             params, error)
+            || !m_db->execParams(QStringLiteral("DELETE FROM \"CFGMODIFYLOG\" WHERE \"INDEXID\" > ?"),
+                                params, error)) {
+            return false;
+        }
+    }
+    const dbmodify::SyncResult part = server.syncAfter(written);
+    if (!part.ok) {
+        if (error != nullptr) {
+            *error = part.message;
+        }
+        return false;
+    }
+    if (!writeSnapshotRows(part.snapshot, error)) {
+        return false;
+    }
     return !transactional || transaction.commit(error);
+}
+
+ModifyLogStore::FlushOutcome ModifyLogStore::flushDelta(const dbmodify::VersionSyncSnapshot &delta,
+                                                        qint64 nowMs)
+{
+    if (!m_enabled || m_disabled || !m_loaded) {
+        return FlushOutcome::NoOp;
+    }
+    if (delta.currentVersion <= m_persistedVersion) {
+        return FlushOutcome::NoOp;
+    }
+    if (nowMs < m_retryAfterMs) {
+        return FlushOutcome::RetryLater;
+    }
+    QElapsedTimer clock;
+    clock.start();
+    QString error;
+    if (!connect(&error)) {
+        fail(error, nowMs);
+        return FlushOutcome::RetryLater;
+    }
+    const bool transactional = m_db->supportsTransactions();
+    arp::db::Transaction transaction(m_db);
+    if (transactional && !transaction.begin(&error)) {
+        fail(error, nowMs);
+        return FlushOutcome::RetryLater;
+    }
+    qint64 written = 0;
+    if (!currentMaxVersion(&written, &error)) {
+        fail(error, nowMs);
+        return FlushOutcome::RetryLater;
+    }
+    if (written < delta.sinceVersion) {
+        // 本地库落后于增量起点，回退全量原子覆写。
+        if (transactional) {
+            transaction.rollback(nullptr);
+        }
+        return FlushOutcome::ConflictNeedRewrite;
+    }
+    if (written >= delta.currentVersion) {
+        // 核对库内已写版本是否与当前权威增量完全一致（共用库场景一致；同版号并发冲突或备机残余更高版号则不一致）。
+        dbmodify::VersionSyncSnapshot dbPart;
+        if (!readLog(delta.sinceVersion, delta.currentVersion, &dbPart, &error)) {
+            fail(error, nowMs);
+            return FlushOutcome::RetryLater;
+        }
+        if (written > delta.currentVersion || !snapshotsMatch(dbPart, delta)) {
+            if (transactional) {
+                transaction.rollback(nullptr);
+            }
+            return FlushOutcome::ConflictNeedRewrite;
+        }
+        if (transactional && !transaction.commit(&error)) {
+            fail(error, nowMs);
+            return FlushOutcome::RetryLater;
+        }
+        m_lastFlushUs = clock.nsecsElapsed() / 1000;
+        m_persistedVersion = delta.currentVersion;
+        return FlushOutcome::Written;
+    }
+    if (written > delta.sinceVersion) {
+        dbmodify::VersionSyncSnapshot dbOverlap;
+        if (!readLog(delta.sinceVersion, written, &dbOverlap, &error)) {
+            fail(error, nowMs);
+            return FlushOutcome::RetryLater;
+        }
+        const dbmodify::VersionSyncSnapshot expectedOverlap
+            = filterSnapshotRange(delta, delta.sinceVersion, written);
+        if (!snapshotsMatch(dbOverlap, expectedOverlap)) {
+            if (transactional) {
+                transaction.rollback(nullptr);
+            }
+            return FlushOutcome::ConflictNeedRewrite;
+        }
+    }
+    if (!transactional) {
+        QList<DbParam> params;
+        params << DbParam::integerParam(written);
+        if (!m_db->execParams(
+                QStringLiteral("DELETE FROM \"CFGMODIFYINDEXLOG\" WHERE \"INDEXID\" > ?"), params,
+                &error)
+            || !m_db->execParams(
+                   QStringLiteral("DELETE FROM \"CFGMODIFYLOG\" WHERE \"INDEXID\" > ?"), params,
+                   &error)) {
+            fail(error, nowMs);
+            return FlushOutcome::RetryLater;
+        }
+    }
+    const dbmodify::VersionSyncSnapshot toWrite = (written > delta.sinceVersion)
+        ? filterSnapshotRange(delta, written, delta.currentVersion)
+        : delta;
+    if (!writeSnapshotRows(toWrite, &error)
+        || (transactional && !transaction.commit(&error))) {
+        fail(error, nowMs);
+        return FlushOutcome::RetryLater;
+    }
+    m_lastFlushUs = clock.nsecsElapsed() / 1000;
+    m_persistedVersion = delta.currentVersion;
+    m_writes += 1;
+    m_lastError.clear();
+    return FlushOutcome::Written;
+}
+
+bool ModifyLogStore::rewriteSnapshot(const dbmodify::VersionSyncSnapshot &full, qint64 nowMs)
+{
+    if (!m_enabled || m_disabled || !m_loaded) {
+        return true;
+    }
+    if (full.sinceVersion != 0) {
+        fail(QStringLiteral("全量覆写快照的 sinceVersion 必须为 0"), nowMs);
+        return false;
+    }
+    if (nowMs < m_retryAfterMs) {
+        return false;
+    }
+    QElapsedTimer clock;
+    clock.start();
+    QString error;
+    if (!connect(&error)) {
+        fail(error, nowMs);
+        return false;
+    }
+    const bool transactional = m_db->supportsTransactions();
+    arp::db::Transaction transaction(m_db);
+    if (transactional && !transaction.begin(&error)) {
+        fail(error, nowMs);
+        return false;
+    }
+    const QList<DbParam> none;
+    if (!m_db->execParams(QStringLiteral("DELETE FROM \"RTMODIFYONLINE\""), none, &error)
+        || !m_db->execParams(QStringLiteral("DELETE FROM \"CFGMODIFYLOG\""), none, &error)
+        || !m_db->execParams(QStringLiteral("DELETE FROM \"CFGMODIFYINDEXLOG\""), none, &error)
+        || !m_db->execParams(QStringLiteral("DELETE FROM \"DBMODIFYVERSION\""), none, &error)
+        || !m_db->execParams(QStringLiteral("DELETE FROM \"TABLEMODIFYTIME\""), none, &error)) {
+        fail(error, nowMs);
+        return false;
+    }
+    if (full.currentVersion > 0 && !writeSnapshotRows(full, &error)) {
+        fail(error, nowMs);
+        return false;
+    }
+    if (transactional && !transaction.commit(&error)) {
+        fail(error, nowMs);
+        return false;
+    }
+    m_lastFlushUs = clock.nsecsElapsed() / 1000;
+    m_persistedVersion = full.currentVersion;
+    m_writes += 1;
+    m_lastError.clear();
+    return true;
 }
 
 bool ModifyLogStore::flush(const dbmodify::ModifyServer &server, qint64 nowMs)

@@ -9,17 +9,20 @@
 //   增量块   S：dbmodify 的 syncAfter(对端版本) 序列化后切块。一次只带一段连续版本
 //              （约 200 KB 封顶，单个版本再大也整段带上），对端应用完立即报告新版本，
 //              主机接着发下一段。
+//   重建块   R：主机权威全量快照（sinceVersion == 0），用于备机版本领先主机或同版本内容分叉时，
+//              在备机调用 resetToSnapshot() 强制覆写恢复一致。
+//   重建请求 F：备机在版本通道核对不一致或增量应用冲突时向主机请求全量重建快照 R。
 //   核对请求 C：备机追平到某个版本后请求一次主机的版本通道全量。
 //   通道块   K：主机的 DBMODIFYVERSION 行与全部 CFGMODIFYINDEXLOG 行，序列化后切块。
 // 块报文带「总长、偏移」，接收端按偏移拼回；A、B 两份由 netbus 去重，重复的块按偏移忽略。
 //
-// 谁发给谁：角色经 dbsync 的 resolveNodeRoles 判定为一主一备时，版本高的一方把增量发给
-// 版本低的一方。
-// 平时是主机发给备机；主机重启（日志只在内存里，版本从 0 起）或备机曾临时升主提交过，
-// 就由版本高的备机发给主机。角色判不清（双主、对端不在、未定）时不同步。
-// 核对只由备机发起，比较用 dbsync 的 versionChannelsEqual。
+// 谁发给谁（主机唯一权威）：角色经 dbsync 的 resolveNodeRoles 判定为一主一备时，只能由主机驱动备机同步。
+// 严禁备机反向覆盖主机：备机落后时主机下发增量 S；备机版本领先主机或同版本内容分叉时，主机强制下发
+// 全量重建快照 R 覆盖备机；主机收到任何对端快照/重建块一律忽略。角色判不清（双主、对端不在、未定）时不同步。
+// 核对只由备机发起，比较用 dbsync 的 versionChannelsEqual；不一致时清除 checkedVersion 并持续请求重建，
+// 直到 resetToSnapshot() 恢复一致后核对通过。
 //
-// 提交只在主机上做，并且本机版本不能落后于对端最近一次报告的版本（落后时先追平，避免分叉）。
+// 提交只在主机上做，不受对端落后或孤立备机虚高版本阻塞。
 
 #include "arp/dbmodify/rows.h"
 #include "arp/dbsync/records.h"
@@ -51,6 +54,8 @@ struct ModifySyncStats {
     quint64 bytesSent = 0;
     quint64 snapshotsApplied = 0;
     quint64 versionsApplied = 0;
+    quint64 resetsSent = 0;
+    quint64 resetsApplied = 0;
     quint64 applyErrors = 0;
     quint64 checks = 0;
     // 最近一次核对时两边所在的版本；-1 表示还没核对过。
@@ -82,11 +87,13 @@ public:
     void handleMessage(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
                        const QString &process);
 
-    // 在线改库提交。不是主机、或者本机版本落后于对端时拒绝。成功后立即报告新版本。
+    // 在线改库提交。不是主机时拒绝。成功后立即报告新版本并向备机推送。
     dbmodify::CommitResult commit(const dbmodify::OnlineModifyBatch &batch, qint64 nowMs,
                                   netbus::NetBus *bus, const QString &process);
 
     const ModifySyncStats &stats() const;
+    // 备机每次成功执行 resetToSnapshot() 时递增，供宿主触发本地数据库全量重写。
+    quint64 resetGeneration() const;
 
     // 把 dbmodify 的日志转成 dbsync 的版本通道（DBMODIFYVERSION 一行与全部 CFGMODIFYINDEXLOG 行）。
     static dbsync::VersionChannelSnapshot channelOf(const dbmodify::VersionSyncSnapshot &all);
@@ -113,6 +120,8 @@ private:
                        const QString &process);
     void sendSnapshot(qint64 sinceVersion, qint64 nowMs, netbus::NetBus *bus,
                       const QString &process);
+    void sendResetSnapshot(qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void requestReset(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     void sendChannel(qint64 version, netbus::NetBus *bus, const QString &process);
     void sendChunks(char kind, qint64 keyA, qint64 keyB, const QByteArray &bytes,
                     netbus::NetBus *bus, const QString &process);
@@ -122,7 +131,10 @@ private:
                         const QByteArray &piece, QByteArray *whole);
     void applySnapshot(const QByteArray &bytes, qint64 nowMs, netbus::NetBus *bus,
                        const QString &process);
-    void checkChannel(const QByteArray &bytes);
+    void applyResetSnapshot(const QByteArray &bytes, qint64 nowMs, netbus::NetBus *bus,
+                            const QString &process);
+    void checkChannel(const QByteArray &bytes, qint64 nowMs, netbus::NetBus *bus,
+                      const QString &process);
     void maybeRequestCheck(qint64 nowMs, netbus::NetBus *bus, const QString &process);
 
     dbmodify::ModifyServer *m_server;
@@ -135,10 +147,17 @@ private:
     qint64 m_reportedVersion;
     // 同一个起点的增量短时间内只发一次：对端的周期报告可能在上一段还在路上时又到。
     qint64 m_lastSentSince;
+    qint64 m_lastSentTarget;
     qint64 m_lastSentMs;
+    qint64 m_lastResetSentVersion;
+    qint64 m_lastResetSentMs;
+    qint64 m_lastResetRequestMs;
     qint64 m_lastCheckRequestMs;
     qint64 m_lastCheckRequestVersion;
+    bool m_divergencePending;
+    quint64 m_resetGeneration;
     Assembly m_snapshotIn;
+    Assembly m_resetIn;
     Assembly m_channelIn;
 };
 

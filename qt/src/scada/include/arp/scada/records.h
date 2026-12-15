@@ -537,7 +537,11 @@ struct ControlCommand {
     double OPERVALUE = 0;
     bool hasDigital = false;
     qint64 REALVALUE = 0;
+    // 关联位置遥信品质（quality 掩码），与 hasDigital / REALVALUE 一起用于 NEEDCHECKSTATE 核验。
+    qint64 digitalStatus = 0;
     bool conditionPassed = false;
+    // RTCONTROL.CONDITIONEXPID 闭锁条件未通过时的详细原因，写进 HTOPERATIONLOG.OPERATIONMSG。
+    QString conditionDetail;
     bool operatorChecked = false;
     bool supervisorChecked = false;
     bool force = false;

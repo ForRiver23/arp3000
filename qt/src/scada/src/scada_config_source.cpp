@@ -66,6 +66,7 @@ RtAnalog toAnalog(const config::ConfigRow<arp::RTANALOG> &source)
     out.BREAKLIMIT = m.BREAKLIMIT;
     out.SCALE = m.SCALE;
     out.SCOPE = m.SCOPE;
+    out.YCMAXVALUE = limitValue(source, "YCMAXVALUE", m.YCMAXVALUE);
     out.ALARMDELAYTIMER = m.ALARMDELAYTIMER;
     out.CHANGELESSONFLAG = m.CHANGELESSONFLAG;
     out.MMSVARNAME = m.MMSVARNAME;
@@ -99,6 +100,7 @@ RtDigital toDigital(const config::ConfigRow<arp::RTDIGITAL> &source)
     out.ALARMCLOSEPICID = m.ALARMCLOSEPICID;
     out.ALARMOPENMSG = m.ALARMOPENMSG;
     out.ALARMCLOSEMSG = m.ALARMCLOSEMSG;
+    out.LINKCTRLID = source.isNull(QStringLiteral("LINKCTRLID")) ? 0 : m.LINKCTRLID;
     out.CALCID = m.CALCID;
     out.SEQINNODE = m.SEQINNODE;
     out.VALUEOLD = m.VALUEOLD;
@@ -110,6 +112,12 @@ RtDigital toDigital(const config::ConfigRow<arp::RTDIGITAL> &source)
     out.FILTERCOS = m.FILTERCOS;
     out.FILTERSOE = m.FILTERSOE;
     out.REALARMFLAG = m.REALARMFLAG;
+    out.KEEPFROMCLOSETOOTHER = source.isNull(QStringLiteral("KEEPFROMCLOSETOOTHER"))
+        ? 0
+        : m.KEEPFROMCLOSETOOTHER;
+    out.KEEPFROMOPENTOOTHER = source.isNull(QStringLiteral("KEEPFROMOPENTOOTHER"))
+        ? 0
+        : m.KEEPFROMOPENTOOTHER;
     out.ALARMSIGNALTYPE = m.ALARMSIGNALTYPE;
     out.ALARMDELAYTIMER = m.ALARMDELAYTIMER;
     out.DELAYALARMONFLAG = m.DELAYALARMONFLAG;
@@ -137,6 +145,8 @@ RtControl toControl(const config::ConfigRow<arp::RTCONTROL> &source)
     out.STOPPOINTID = m.STOPPOINTID;
     out.CONTROLTYPE = m.CONTROLTYPE;
     out.OPERTYPE = m.OPERTYPE;
+    out.CONDITIONEXPID = source.isNull(QStringLiteral("CONDITIONEXPID")) ? 0 : m.CONDITIONEXPID;
+    out.SETTINGVALUE = source.isNull(QStringLiteral("SETTINGVALUE")) ? 0.0 : m.SETTINGVALUE;
     out.NEEDCHECKSTATE = m.NEEDCHECKSTATE;
     out.NEEDWFCHECK = m.NEEDWFCHECK;
     out.YKALLOWSTOP = m.YKALLOWSTOP;
@@ -202,14 +212,16 @@ void hashMixString(quint64 *h, const QString &text)
     }
 }
 
-// 系统参数：取是否有五防 ISWFEXIST、五防闭锁 WFLOCK、远方/就地闭锁 REMOTELOCALLOCK 与位置信号
-// REMOTELOCALYXID（第一行，空值按 0：没有、退出、没配），其余列仍用运行库的缺省值
-// （OPERTIMEOUT 15 秒、操作人与监护人按人机已核对）。
+// 系统参数：取第一行运行参数（含超时、五防、远方/就地、操作人与监护人校验、强制分合校验）。
+// 库列为 NULL（或 OPERTIMEOUT <= 0）时保留 SysInfo 缺省值，避免精简测试夹具里 NULL 列覆盖默认策略。
 SysInfo sysInfoOf(const QList<config::ConfigRow<arp::SYSINFOTABLE>> &rows)
 {
     SysInfo info;
     if (!rows.isEmpty()) {
         const auto &sys = rows.first();
+        if (!sys.isNull(QStringLiteral("OPERTIMEOUT")) && sys.row.OPERTIMEOUT > 0) {
+            info.OPERTIMEOUT = sys.row.OPERTIMEOUT;
+        }
         if (!sys.isNull(QStringLiteral("ISWFEXIST"))) {
             info.ISWFEXIST = sys.row.ISWFEXIST;
         }
@@ -224,6 +236,21 @@ SysInfo sysInfoOf(const QList<config::ConfigRow<arp::SYSINFOTABLE>> &rows)
         }
         if (!sys.isNull(QStringLiteral("REMOTELOCALYXID"))) {
             info.REMOTELOCALYXID = sys.row.REMOTELOCALYXID;
+        }
+        if (!sys.isNull(QStringLiteral("YKOPERCHECK"))) {
+            info.YKOPERCHECK = sys.row.YKOPERCHECK;
+        }
+        if (!sys.isNull(QStringLiteral("YKMON"))) {
+            info.YKMON = sys.row.YKMON;
+        }
+        if (!sys.isNull(QStringLiteral("YTYKOPERPERSONCHECK"))) {
+            info.YTYKOPERPERSONCHECK = sys.row.YTYKOPERPERSONCHECK;
+        }
+        if (!sys.isNull(QStringLiteral("YTYKMONPERSONCHECK"))) {
+            info.YTYKMONPERSONCHECK = sys.row.YTYKMONPERSONCHECK;
+        }
+        if (!sys.isNull(QStringLiteral("FORCEOPENORCLOSECHECK"))) {
+            info.FORCEOPENORCLOSECHECK = sys.row.FORCEOPENORCLOSECHECK;
         }
     }
     return info;
@@ -301,14 +328,17 @@ bool loadSignData(arp::db::Database *db, QVector<CfgSignModel> *modelsOut,
 QStringList ScadaConfigSource::tables()
 {
     // 五防规则给拒绝记录取提示文字；CFGBAY/CFGEQUIP/CFGSIGNMODEL/HISSIGNDATA 用于挂牌硬闭锁与间隔五防闭锁；
-    // ARPSET/CFGUNITMODEL/RTUNITINFO 用于遥设与虚装置（VIRTUALFLAG）识别。
+    // ARPSET/CFGUNITMODEL/RTUNITINFO 用于遥设与虚装置（VIRTUALFLAG）识别；
+    // RTSCRIPTEXPRESSINFO/RTCALCULATION/FUNCTABLE 用于 RTCONTROL.CONDITIONEXPID 闭锁条件实时求值。
     return QStringList() << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
                          << QStringLiteral("RTCONTROL") << QStringLiteral("ARPSET")
                          << QStringLiteral("CFGUNITMODEL") << QStringLiteral("RTUNITINFO")
                          << QStringLiteral("SYSINFOTABLE")
                          << QStringLiteral("CFGBAY") << QStringLiteral("CFGEQUIP")
                          << QStringLiteral("CFGSIGNMODEL") << QStringLiteral("HISSIGNDATA")
-                         << QStringLiteral("CFGWFRULE") << QStringLiteral("CFGWFRULEWARNINGTYPE");
+                         << QStringLiteral("CFGWFRULE") << QStringLiteral("CFGWFRULEWARNINGTYPE")
+                         << QStringLiteral("RTSCRIPTEXPRESSINFO") << QStringLiteral("RTCALCULATION")
+                         << QStringLiteral("FUNCTABLE");
 }
 
 quint64 ScadaConfigSource::signFingerprint(const QVector<CfgSignModel> &models,
@@ -683,9 +713,12 @@ bool ScadaConfigSource::canApplyIncremental(const QVector<operate::ConfigChangeR
         if (rec.recordId <= 0 || !known.contains(rec.tableName)) {
             return false;
         }
-        // 装置模板与装置列表变更走后台全量重装，确保虚装置映射完全一致。
+        // 装置模板、装置列表及条件表达式相关表变更走后台全量重装，确保映射与条件求值引擎一致。
         if (rec.tableName == QLatin1String("CFGUNITMODEL")
-            || rec.tableName == QLatin1String("RTUNITINFO")) {
+            || rec.tableName == QLatin1String("RTUNITINFO")
+            || rec.tableName == QLatin1String("RTSCRIPTEXPRESSINFO")
+            || rec.tableName == QLatin1String("RTCALCULATION")
+            || rec.tableName == QLatin1String("FUNCTABLE")) {
             return false;
         }
     }
