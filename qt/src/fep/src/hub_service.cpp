@@ -4,9 +4,11 @@
 #include "arp/front/fep_bundle.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QRandomGenerator>
 #include <QtNetwork/QHostAddress>
 
 #include <algorithm>
+#include <atomic>
 
 namespace arp {
 namespace fep {
@@ -16,6 +18,20 @@ namespace {
 const std::size_t kMaxDedupWindow = 4096;
 const qint64 kCommandOriginTtlMs = 120000;
 const int kMaxCommandOrigins = 4096;
+const qint64 kMaxOutboundBytes = 16LL * 1024LL * 1024LL;
+const std::size_t kMaxPendingControlDown = 1024;
+
+quint64 generateHubBootNonce()
+{
+    static std::atomic<quint64> s_seq(0);
+    const quint64 seq = ++s_seq;
+    quint64 nonce = (static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) << 20) ^
+                    QRandomGenerator::global()->generate64() ^ (seq * 0x517CC1B727220A95ULL);
+    if (nonce == 0) {
+        nonce = seq != 0 ? seq : 1u;
+    }
+    return nonce;
+}
 
 bool targetKeyLess(const rtdb::ControlTargetKey& a, const rtdb::ControlTargetKey& b)
 {
@@ -64,6 +80,7 @@ HubService::HubService(QObject* parent)
     , m_scadaResultCursor()
     , m_lastAutoSeq(0)
     , m_nextDeployOpId(1)
+    , m_serverBootNonce(0)
 {
     connect(&m_serverA, &QTcpServer::newConnection, this, &HubService::onNewConnectionA);
     connect(&m_serverB, &QTcpServer::newConnection, this, &HubService::onNewConnectionB);
@@ -120,6 +137,7 @@ bool HubService::start(const HubConfig& config, QString* error, rtdb::RtdbMng* e
     m_sink.reset(new front::RtdbSink(m_rtdb));
     m_scadaResultCursor = m_rtdb->cursorAtEnd(rtdb::kQueueControlResult);
     m_lastAutoSeq = m_rtdb->autoSetpointSeq();
+    m_serverBootNonce = generateHubBootNonce();
 
     if (!m_serverA.listen(parseListenAddress(m_config.listenAddressA), m_config.portA)) {
         if (error != nullptr) {
@@ -301,6 +319,7 @@ void HubService::acceptTcpClient(QTcpServer* server, quint8 plane)
             continue;
         }
         socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
         const qint64 monoNow = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
         TcpConn* conn = new TcpConn;
         conn->socket = socket;
@@ -422,55 +441,95 @@ void HubService::handleHello(TcpConn* conn, const WireFrame& frame)
         peer->nextTxSeq = (static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) << 20) | 1u;
         m_peers.insert(info.nodeAliaId, peer);
     }
-    if (wasOffline) {
+    const bool bootChanged =
+        (peer->bootNonce != 0 && info.bootNonce != 0 && info.bootNonce != peer->bootNonce);
+    const bool bundleChanged =
+        (!peer->info.bundleSha256.isEmpty() && info.bundleSha256 != peer->info.bundleSha256);
+    if (wasOffline || bootChanged) {
         peer->seenSeqs.clear();
         peer->seenOrder.clear();
         peer->lastSentAutoReqSeq.clear();
+        peer->needsAutoResync = true;
+    } else if (bundleChanged) {
         peer->needsAutoResync = true;
     }
 
     const QString endpoint =
         front::formatPeerEndpoint(conn->socket->peerAddress(), conn->socket->peerPort());
+    QTcpSocket* replacedSamePlane = nullptr;
     if (conn->plane == 0) {
         if (peer->socketA != nullptr && peer->socketA != conn->socket) {
-            QTcpSocket* oldSock = peer->socketA;
-            peer->socketA = nullptr;
-            oldSock->disconnectFromHost();
+            replacedSamePlane = peer->socketA;
         }
         peer->socketA = conn->socket;
         peer->peerAddressA = endpoint;
     } else {
         if (peer->socketB != nullptr && peer->socketB != conn->socket) {
-            QTcpSocket* oldSock = peer->socketB;
-            peer->socketB = nullptr;
-            oldSock->disconnectFromHost();
+            replacedSamePlane = peer->socketB;
         }
         peer->socketB = conn->socket;
         peer->peerAddressB = endpoint;
     }
 
     conn->nodeAliaId = info.nodeAliaId;
+    conn->bootNonce = info.bootNonce;
     conn->helloDone = true;
     conn->lastRxMonoMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    if (info.bootNonce != 0) {
+        peer->bootNonce = info.bootNonce;
+    }
+
+    // 先挂上新连接再中止旧平面连接，避免同步触发 onTcpDisconnected 时误判双网全断而提前作废测点。
+    if (replacedSamePlane != nullptr) {
+        replacedSamePlane->abort();
+    }
+    if (bootChanged) {
+        // 前置发生快速重启：立即清理另一平面上属于旧 bootNonce 的半开残留连接。
+        if (conn->plane != 0 && peer->socketA != nullptr && peer->socketA != conn->socket) {
+            const TcpConn* oldA = m_tcpConns.value(peer->socketA, nullptr);
+            if (oldA == nullptr || oldA->bootNonce != info.bootNonce) {
+                QTcpSocket* sockA = peer->socketA;
+                peer->socketA = nullptr;
+                peer->peerAddressA.clear();
+                sockA->abort();
+            }
+        }
+        if (conn->plane != 1 && peer->socketB != nullptr && peer->socketB != conn->socket) {
+            const TcpConn* oldB = m_tcpConns.value(peer->socketB, nullptr);
+            if (oldB == nullptr || oldB->bootNonce != info.bootNonce) {
+                QTcpSocket* sockB = peer->socketB;
+                peer->socketB = nullptr;
+                peer->peerAddressB.clear();
+                sockB->abort();
+            }
+        }
+    }
     peer->info = info;
     peer->pointsInvalidated = false;
     peer->lastRxUtcMs = QDateTime::currentMSecsSinceEpoch();
     ++peer->rxFrames;
 
-    if (!info.ownedAnalogIds.empty() || !info.ownedDigitalIds.empty()
-        || !info.ownedPowerIds.empty()) {
-        peer->ownedAnalogIds.clear();
-        peer->ownedDigitalIds.clear();
-        peer->ownedPowerIds.clear();
+    const bool hasExplicitLists =
+        !info.ownedAnalogIds.empty() || !info.ownedDigitalIds.empty() ||
+        !info.ownedPowerIds.empty() ||
+        (info.ownedAnalogCount == 0 && info.ownedDigitalCount == 0 && info.ownedPowerCount == 0);
+    if (hasExplicitLists) {
+        QSet<std::int64_t> nextAnalogs;
         for (std::size_t i = 0; i < info.ownedAnalogIds.size(); ++i) {
-            peer->ownedAnalogIds.insert(info.ownedAnalogIds[i]);
+            nextAnalogs.insert(info.ownedAnalogIds[i]);
         }
+        QSet<std::int64_t> nextDigitals;
         for (std::size_t i = 0; i < info.ownedDigitalIds.size(); ++i) {
-            peer->ownedDigitalIds.insert(info.ownedDigitalIds[i]);
+            nextDigitals.insert(info.ownedDigitalIds[i]);
         }
+        QSet<std::int64_t> nextPowers;
         for (std::size_t i = 0; i < info.ownedPowerIds.size(); ++i) {
-            peer->ownedPowerIds.insert(info.ownedPowerIds[i]);
+            nextPowers.insert(info.ownedPowerIds[i]);
         }
+        invalidateRemovedPoints(peer, nextAnalogs, nextDigitals, nextPowers);
+        peer->ownedAnalogIds = nextAnalogs;
+        peer->ownedDigitalIds = nextDigitals;
+        peer->ownedPowerIds = nextPowers;
     }
 
     peer->sortedTargets = info.ownedTargets;
@@ -478,11 +537,16 @@ void HubService::handleHello(TcpConn* conn, const WireFrame& frame)
     peer->sortedTargets.erase(
         std::unique(peer->sortedTargets.begin(), peer->sortedTargets.end(), targetKeyEqual),
         peer->sortedTargets.end());
-    peer->targetSet.clear();
+    QSet<TargetKeyPair> nextTargets;
     for (std::size_t i = 0; i < peer->sortedTargets.size(); ++i) {
-        peer->targetSet.insert(TargetKeyPair(peer->sortedTargets[i].targetKind,
-                                             peer->sortedTargets[i].targetId));
+        const TargetKeyPair pair(peer->sortedTargets[i].targetKind,
+                                 peer->sortedTargets[i].targetId);
+        nextTargets.insert(pair);
+        if (!peer->targetSet.contains(pair)) {
+            peer->needsAutoResync = true;
+        }
     }
+    peer->targetSet = nextTargets;
 
     HelloAckInfo ack;
     ack.serverNodeName = m_config.serverNodeName;
@@ -491,6 +555,7 @@ void HubService::handleHello(TcpConn* conn, const WireFrame& frame)
     ack.roleEpoch =
         (m_rtdb != nullptr && m_rtdb->isOpen()) ? static_cast<quint32>(m_rtdb->roleEpoch()) : 0u;
     ack.accepted = true;
+    ack.serverBootNonce = m_serverBootNonce;
 
     WireFrame ackFrame;
     ackFrame.msgType = MsgHelloAck;
@@ -645,44 +710,61 @@ void HubService::handleFrame(TcpConn* conn, const WireFrame& frame)
     }
 }
 
-void HubService::sendFrameToSocket(QTcpSocket* socket, const WireFrame& frame, PeerSession* peer)
+bool HubService::isSocketWritable(const QTcpSocket* socket) const
 {
-    if (socket == nullptr || socket->state() != QAbstractSocket::ConnectedState) {
-        return;
+    return socket != nullptr && socket->state() == QAbstractSocket::ConnectedState &&
+           socket->bytesToWrite() <= kMaxOutboundBytes;
+}
+
+bool HubService::isPeerWritable(const PeerSession* peer) const
+{
+    return peer != nullptr && (isSocketWritable(peer->socketA) || isSocketWritable(peer->socketB));
+}
+
+bool HubService::sendFrameToSocket(QTcpSocket* socket, const WireFrame& frame, PeerSession* peer)
+{
+    if (!isSocketWritable(socket)) {
+        return false;
     }
     const QByteArray wire = encodeFrame(frame, m_config.authSecret);
-    socket->write(wire);
+    if (socket->write(wire) != wire.size()) {
+        socket->abort();
+        return false;
+    }
     if (peer != nullptr) {
         ++peer->txFrames;
     }
+    return true;
 }
 
 bool HubService::sendToPeer(PeerSession* peer, quint8 msgType, const QByteArray& payload)
 {
-    if (peer == nullptr || (peer->socketA == nullptr && peer->socketB == nullptr)) {
+    if (!isPeerWritable(peer)) {
         return false;
     }
     const quint64 seq = ++peer->nextTxSeq;
     bool sentAny = false;
-    if (peer->socketA != nullptr && peer->socketA->state() == QAbstractSocket::ConnectedState) {
+    if (isSocketWritable(peer->socketA)) {
         WireFrame f;
         f.msgType = msgType;
         f.plane = 0;
         f.seq = seq;
         f.nodeAliaId = peer->nodeAliaId;
         f.payload = payload;
-        sendFrameToSocket(peer->socketA, f, peer);
-        sentAny = true;
+        if (sendFrameToSocket(peer->socketA, f, peer)) {
+            sentAny = true;
+        }
     }
-    if (peer->socketB != nullptr && peer->socketB->state() == QAbstractSocket::ConnectedState) {
+    if (isSocketWritable(peer->socketB)) {
         WireFrame f;
         f.msgType = msgType;
         f.plane = 1;
         f.seq = seq;
         f.nodeAliaId = peer->nodeAliaId;
         f.payload = payload;
-        sendFrameToSocket(peer->socketB, f, peer);
-        sentAny = true;
+        if (sendFrameToSocket(peer->socketB, f, peer)) {
+            sentAny = true;
+        }
     }
     return sentAny;
 }
@@ -722,16 +804,34 @@ void HubService::pumpControlDown()
 {
     for (QMap<qint64, PeerSession*>::iterator it = m_peers.begin(); it != m_peers.end(); ++it) {
         PeerSession* peer = it.value();
-        if ((peer->socketA == nullptr && peer->socketB == nullptr) || peer->sortedTargets.empty()) {
+        if (!isPeerWritable(peer) || peer->sortedTargets.empty()) {
+            continue;
+        }
+        while (!peer->pendingControlDown.empty()) {
+            const rtdb::CommandValue& pending = peer->pendingControlDown.front();
+            if (!sendToPeer(peer, MsgControlDown, encodeCommandValue(pending))) {
+                break;
+            }
+            peer->pendingControlDown.pop_front();
+        }
+        if (!peer->pendingControlDown.empty() || !isPeerWritable(peer)) {
             continue;
         }
         for (int n = 0; n < 64; ++n) {
+            if (!isPeerWritable(peer)) {
+                break;
+            }
             rtdb::CommandValue cmd = rtdb::CommandValue::empty();
             if (!m_rtdb->popControlDownForTargets(peer->sortedTargets.data(),
                                                   peer->sortedTargets.size(), &cmd)) {
                 break;
             }
-            sendToPeer(peer, MsgControlDown, encodeCommandValue(cmd));
+            if (!sendToPeer(peer, MsgControlDown, encodeCommandValue(cmd))) {
+                if (peer->pendingControlDown.size() < kMaxPendingControlDown) {
+                    peer->pendingControlDown.push_back(cmd);
+                }
+                break;
+            }
         }
     }
 }
@@ -767,8 +867,7 @@ void HubService::pumpAutoSetpoints()
     bool anyNeedsResync = false;
     for (QMap<qint64, PeerSession*>::const_iterator it = m_peers.constBegin();
          it != m_peers.constEnd(); ++it) {
-        if (it.value()->needsAutoResync &&
-            (it.value()->socketA != nullptr || it.value()->socketB != nullptr)) {
+        if (it.value()->needsAutoResync && isPeerWritable(it.value())) {
             anyNeedsResync = true;
             break;
         }
@@ -784,6 +883,7 @@ void HubService::pumpAutoSetpoints()
     }
 
     QMap<qint64, std::vector<rtdb::AutoSetpointRequest> > perPeer;
+    QMap<qint64, QVector<QPair<TargetKeyPair, quint64> > > perPeerCommits;
     const std::int64_t serverMonoNow = rtdb::RtdbMng::monotonicNowMs();
 
     for (int slot = 0; slot < tableSize; ++slot) {
@@ -798,8 +898,7 @@ void HubService::pumpAutoSetpoints()
         const TargetKeyPair key(req.targetKind, req.targetId);
         for (QMap<qint64, PeerSession*>::iterator it = m_peers.begin(); it != m_peers.end(); ++it) {
             PeerSession* peer = it.value();
-            if ((peer->socketA == nullptr && peer->socketB == nullptr) ||
-                !peer->targetSet.contains(key)) {
+            if (!isPeerWritable(peer) || !peer->targetSet.contains(key)) {
                 continue;
             }
             if (peer->lastSentAutoReqSeq.value(key, 0u) >= req.reqSeq) {
@@ -822,24 +921,91 @@ void HubService::pumpAutoSetpoints()
                 wireReq.validUntilMonoMs = remainMs;
             }
             perPeer[peer->nodeAliaId].push_back(wireReq);
-            peer->lastSentAutoReqSeq.insert(key, req.reqSeq);
+            perPeerCommits[peer->nodeAliaId].append(qMakePair(key, static_cast<quint64>(req.reqSeq)));
             break;
         }
     }
 
     for (QMap<qint64, PeerSession*>::iterator it = m_peers.begin(); it != m_peers.end(); ++it) {
-        if (it.value()->socketA != nullptr || it.value()->socketB != nullptr) {
-            it.value()->needsAutoResync = false;
+        PeerSession* peer = it.value();
+        if (!isPeerWritable(peer)) {
+            continue;
+        }
+        const std::vector<rtdb::AutoSetpointRequest>& batch = perPeer[peer->nodeAliaId];
+        if (batch.empty()) {
+            peer->needsAutoResync = false;
+            continue;
+        }
+        if (sendToPeer(peer, MsgAutoSetpointDown, encodeAutoSetpoints(batch))) {
+            const QVector<QPair<TargetKeyPair, quint64> >& commits =
+                perPeerCommits[peer->nodeAliaId];
+            for (int c = 0; c < commits.size(); ++c) {
+                peer->lastSentAutoReqSeq.insert(commits.at(c).first, commits.at(c).second);
+            }
+            peer->needsAutoResync = false;
+        } else {
+            peer->needsAutoResync = true;
         }
     }
+}
 
-    for (QMap<qint64, std::vector<rtdb::AutoSetpointRequest> >::const_iterator it =
-             perPeer.constBegin();
-         it != perPeer.constEnd(); ++it) {
-        PeerSession* peer = m_peers.value(it.key(), nullptr);
-        if (peer != nullptr && !it.value().empty()) {
-            sendToPeer(peer, MsgAutoSetpointDown, encodeAutoSetpoints(it.value()));
+bool HubService::ownedByOtherOnlinePeer(const PeerSession* self, int kind, std::int64_t id) const
+{
+    for (QMap<qint64, PeerSession*>::const_iterator it = m_peers.constBegin();
+         it != m_peers.constEnd(); ++it) {
+        const PeerSession* other = it.value();
+        if (other == nullptr || other == self ||
+            (other->socketA == nullptr && other->socketB == nullptr)) {
+            continue;
         }
+        if (kind == 0 && other->ownedAnalogIds.contains(id)) {
+            return true;
+        }
+        if (kind == 1 && other->ownedDigitalIds.contains(id)) {
+            return true;
+        }
+        if (kind == 2 && other->ownedPowerIds.contains(id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void HubService::invalidateRemovedPoints(const PeerSession* peer,
+                                         const QSet<std::int64_t>& nextAnalogs,
+                                         const QSet<std::int64_t>& nextDigitals,
+                                         const QSet<std::int64_t>& nextPowers)
+{
+    if (peer == nullptr || peer->pointsInvalidated) {
+        return;
+    }
+    if (!isServerActive() || m_rtdb == nullptr || !m_rtdb->isOpen() || !m_sink) {
+        return;
+    }
+    std::vector<std::int64_t> removedAnalogs;
+    for (QSet<std::int64_t>::const_iterator it = peer->ownedAnalogIds.constBegin();
+         it != peer->ownedAnalogIds.constEnd(); ++it) {
+        if (!nextAnalogs.contains(*it) && !ownedByOtherOnlinePeer(peer, 0, *it)) {
+            removedAnalogs.push_back(*it);
+        }
+    }
+    std::vector<std::int64_t> removedDigitals;
+    for (QSet<std::int64_t>::const_iterator it = peer->ownedDigitalIds.constBegin();
+         it != peer->ownedDigitalIds.constEnd(); ++it) {
+        if (!nextDigitals.contains(*it) && !ownedByOtherOnlinePeer(peer, 1, *it)) {
+            removedDigitals.push_back(*it);
+        }
+    }
+    std::vector<std::int64_t> removedPowers;
+    for (QSet<std::int64_t>::const_iterator it = peer->ownedPowerIds.constBegin();
+         it != peer->ownedPowerIds.constEnd(); ++it) {
+        if (!nextPowers.contains(*it) && !ownedByOtherOnlinePeer(peer, 2, *it)) {
+            removedPowers.push_back(*it);
+        }
+    }
+    if (!removedAnalogs.empty() || !removedDigitals.empty() || !removedPowers.empty()) {
+        m_sink->markInvalidBatch(removedAnalogs, removedDigitals, removedPowers,
+                                 QDateTime::currentMSecsSinceEpoch());
     }
 }
 

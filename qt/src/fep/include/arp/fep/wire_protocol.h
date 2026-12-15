@@ -72,6 +72,7 @@ struct HelloInfo {
     std::vector<std::int64_t> ownedDigitalIds;
     std::vector<std::int64_t> ownedPowerIds;
     std::vector<rtdb::ControlTargetKey> ownedTargets;
+    quint64 bootNonce;
 
     HelloInfo()
         : nodeAliaId(0)
@@ -92,6 +93,7 @@ struct HelloInfo {
         , ownedDigitalIds()
         , ownedPowerIds()
         , ownedTargets()
+        , bootNonce(0)
     {
     }
 };
@@ -102,6 +104,7 @@ struct HelloAckInfo {
     quint32 roleEpoch;
     bool accepted;
     QString reason;
+    quint64 serverBootNonce;
 
     HelloAckInfo()
         : serverNodeName()
@@ -109,6 +112,7 @@ struct HelloAckInfo {
         , roleEpoch(0)
         , accepted(true)
         , reason()
+        , serverBootNonce(0)
     {
     }
 };

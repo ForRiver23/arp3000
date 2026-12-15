@@ -220,9 +220,14 @@ bool MemoryBus::receive(const QString& processName, Message* message) {
     if (dual_ == 0) {
         return false;
     }
-    // 接收只看逻辑平面状态：套接字暂时断开时，收件箱里已有的报文仍要能取出。
-    const bool useA = dual_->busPlaneUp(kind_, kNetA);
-    const bool useB = dual_->busPlaneUp(kind_, kNetB);
+    // 接收优先看逻辑健康平面；双平面均因出站断开或保活超时判故障时，允许取出未人工钉住且
+    // 当前布局启用的平面收件箱里已交付的入站报文（例如单向链路阻断下的防脑裂主备心跳）。
+    bool useA = dual_->busPlaneUp(kind_, kNetA);
+    bool useB = dual_->busPlaneUp(kind_, kNetB);
+    if (!useA && !useB) {
+        useA = dual_->layoutEnables(kNetA) && !dual_->isPinned(kind_, kNetA);
+        useB = dual_->layoutEnables(kNetB) && !dual_->isPinned(kind_, kNetB);
+    }
     const bool hasA = useA && depth(0, processName) > 0;
     const bool hasB = useB && depth(1, processName) > 0;
     if (hasA && hasB) {

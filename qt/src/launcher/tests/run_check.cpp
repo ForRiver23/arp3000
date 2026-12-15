@@ -50,12 +50,14 @@
 #include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QProcess>
 #include <QRandomGenerator>
 #include <QStringList>
 #include <QTemporaryDir>
 
 #include "arp/core/cli.h"
 #include "arp/core/product_runtime.h"
+#include "arp/core/stop_signal.h"
 #include "arp/core/text.h"
 #include "arp/launcher/config.h"
 #include "arp/launcher/launcher.h"
@@ -68,31 +70,21 @@ const char kChildCrashAfter[] = "crash-after";
 const char kChildGraceful[] = "graceful";
 const char kChildCrlf[] = "crlf";
 const char kChildSegv[] = "segv";
+#if defined(_WIN32)
+const char kChildJobParent[] = "job-parent";
+#endif
 const char kReadyLine[] = "ARP_READY";
 const char kByeLine[] = "ARP_BYE";
 const int kChildCrashExitCode = 3;
 
-// 优雅停止的子进程：收到 SIGTERM（Unix）或 CTRL_BREAK（Windows）后打印 ARP_BYE，以 0 退出。
+// 优雅停止的子进程：接入 arp::core::installStopHandler（含 Windows 无控制台命名事件），打印 ARP_BYE 并以 0 退出。
 volatile std::sig_atomic_t g_gracefulStop = 0;
 
-#if defined(_WIN32)
-BOOL WINAPI onConsoleEvent(DWORD type) {
-    if (type == CTRL_BREAK_EVENT) {
-        g_gracefulStop = 1;
-        return TRUE;
-    }
-    return FALSE;
-}
-#else
-void onTermSignal(int) { g_gracefulStop = 1; }
-#endif
+void onGracefulStopRequested() { g_gracefulStop = 1; }
 
 int runGracefulChild() {
-#if defined(_WIN32)
-    SetConsoleCtrlHandler(onConsoleEvent, TRUE);
-#else
-    std::signal(SIGTERM, onTermSignal);
-#endif
+    g_gracefulStop = 0;
+    arp::core::installStopHandler(&onGracefulStopRequested);
     std::printf("%s\n", kReadyLine);
     std::fflush(stdout);
     while (g_gracefulStop == 0) {
@@ -399,10 +391,7 @@ void scenarioGracefulStop(Tally *tally, const QString &logDir) {
     if (log.open(QIODevice::ReadOnly)) {
         graceful = QString::fromUtf8(log.readAll()).contains(QString::fromLatin1(kByeLine));
     }
-    std::cout << "信息：优雅停止"
-              << (graceful ? "已生效（子进程打印了 ARP_BYE）"
-                           : "未生效（没有控制台或信号不可达，已回落到 kill）")
-              << "\n";
+    expect(tally, graceful, QStringLiteral("场景D：子进程经统一停止机制优雅收尾并打印 ARP_BYE"));
 }
 
 // 场景 E：就绪行带 CRLF 行尾也判定为就绪。ready_ms 设得很大，所以只能靠就绪行转为 ready。
@@ -494,6 +483,189 @@ void scenarioRealCrash(Tally *tally, const QString &logDir) {
            QStringLiteral("场景F：子进程按 ARP_LOG_DIR 写运行日志"));
 }
 
+// 场景 G：上游失败时 stopDependents 按拓扑逆序停下游（先 leaf 再 mid），且不误改 autostart=false 占位项。
+void scenarioStopDependentsOrder(Tally *tally, const QString &logDir) {
+    arp::launcher::LauncherConfig config = baseConfig(logDir);
+    config.processes.append(
+        childSpec(QStringLiteral("root_fail"), crashArgs(250), QStringList(), 0));
+    config.processes.append(childSpec(QStringLiteral("mid_svc"), steadyArgs(),
+                                      QStringList() << QStringLiteral("root_fail"), 3));
+    config.processes.append(childSpec(QStringLiteral("leaf_svc"), steadyArgs(),
+                                      QStringList() << QStringLiteral("mid_svc"), 3));
+    arp::launcher::ProcessSpec placeholder =
+        childSpec(QStringLiteral("idle_opt"), steadyArgs(),
+                  QStringList() << QStringLiteral("root_fail"), 3);
+    placeholder.autostart = false;
+    config.processes.append(placeholder);
+
+    arp::launcher::Launcher launcher(config, QStringList());
+    QString error;
+    expect(tally, launcher.start(&error), QStringLiteral("场景G：start 成功 ") + error);
+    const bool chainReady = waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("leaf_svc")) ==
+                   arp::launcher::ProcessState::Ready;
+        },
+        15000);
+    expect(tally, chainReady, QStringLiteral("场景G：三级依赖链全部就绪"));
+
+    const bool rootFailed = waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("root_fail")) ==
+                   arp::launcher::ProcessState::Failed;
+        },
+        15000);
+    expect(tally, rootFailed, QStringLiteral("场景G：上游 root_fail 进入 failed"));
+    expect(tally,
+           launcher.state(QStringLiteral("leaf_svc")) == arp::launcher::ProcessState::Blocked &&
+               launcher.state(QStringLiteral("mid_svc")) == arp::launcher::ProcessState::Blocked,
+           QStringLiteral("场景G：活跃下游 leaf_svc 与 mid_svc 均转为 blocked"));
+    expect(tally,
+           launcher.state(QStringLiteral("idle_opt")) == arp::launcher::ProcessState::Pending,
+           QStringLiteral("场景G：autostart=false 占位项保持 pending 不被误改 blocked"));
+
+    const QStringList events = launcher.events();
+    int leafBlockedIdx = -1;
+    int midBlockedIdx = -1;
+    for (int i = 0; i < events.size(); ++i) {
+        if (leafBlockedIdx < 0 && events.at(i).startsWith(QStringLiteral("blocked leaf_svc "))) {
+            leafBlockedIdx = i;
+        }
+        if (midBlockedIdx < 0 && events.at(i).startsWith(QStringLiteral("blocked mid_svc "))) {
+            midBlockedIdx = i;
+        }
+    }
+    expect(tally, leafBlockedIdx >= 0 && midBlockedIdx >= 0 && leafBlockedIdx < midBlockedIdx,
+           QStringLiteral("场景G：stopDependents 按拓扑逆序先停末端 leaf_svc 再停中间层 mid_svc"));
+    launcher.stopAll();
+}
+
+// 场景 H：StatusServer 多次状态查询不泄漏 QLocalSocket，且拒绝二次 listen 覆盖活跃实例套接字。
+void scenarioStatusServerGuardAndLeak(Tally *tally, const QString &logDir) {
+    arp::launcher::LauncherConfig config = baseConfig(logDir);
+    config.processes.append(childSpec(QStringLiteral("solo"), steadyArgs(), QStringList(), 1));
+    arp::launcher::Launcher launcher(config, QStringList());
+    QString error;
+    expect(tally, launcher.start(&error), QStringLiteral("场景H：launcher 启动 ") + error);
+    waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("solo")) == arp::launcher::ProcessState::Ready;
+        },
+        10000);
+
+    const QString socketName = QStringLiteral("arp_launcher_guard_%1_%2")
+                                   .arg(QCoreApplication::applicationPid())
+                                   .arg(QRandomGenerator::global()->generate());
+    arp::launcher::StatusServer server1(&launcher);
+    expect(tally, server1.listen(socketName, &error),
+           QStringLiteral("场景H：首个 StatusServer 监听成功 ") + error);
+
+    arp::launcher::StatusServer server2(&launcher);
+    QString dupError;
+    expect(tally, !server2.listen(socketName, &dupError),
+           QStringLiteral("场景H：同名活跃实例在线时第二个 StatusServer 拒绝抢占监听"));
+
+    bool allReadsOk = true;
+    for (int round = 0; round < 6; ++round) {
+        std::atomic<bool> done(false);
+        bool ok = false;
+        QStringList lines;
+        QString readErr;
+        std::thread reader([&]() {
+            ok = arp::launcher::readStatus(socketName, 5000, &lines, &readErr);
+            done.store(true);
+        });
+        waitUntil([&done]() { return done.load(); }, 10000);
+        reader.join();
+        allReadsOk = allReadsOk && ok && lines.size() == 1;
+    }
+    expect(tally, allReadsOk, QStringLiteral("场景H：被探测后原 StatusServer 连续 6 次查询仍正常"));
+    const bool cleaned = waitUntil(
+        [&server1]() { return server1.findChildren<QLocalSocket *>().isEmpty(); }, 3000);
+    expect(tally, cleaned, QStringLiteral("场景H：状态查询完成后无残留泄漏的 QLocalSocket"));
+
+    server1.close();
+    launcher.stopAll();
+}
+
+#if defined(_WIN32)
+int runJobParentChild(const QString &logDir) {
+    arp::launcher::LauncherConfig config = baseConfig(logDir);
+    config.processes.append(childSpec(QStringLiteral("guarded"), steadyArgs(), QStringList(), 1));
+    arp::launcher::Launcher launcher(config, QStringList());
+    QString error;
+    if (!launcher.start(&error)) {
+        return 2;
+    }
+    const bool ready = waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("guarded")) == arp::launcher::ProcessState::Ready;
+        },
+        10000);
+    if (!ready) {
+        return 3;
+    }
+    const QStringList lines = launcher.statusLines();
+    if (lines.isEmpty()) {
+        return 4;
+    }
+    const QStringList fields = lines.first().split(QLatin1Char('\t'));
+    const qint64 childPid = fields.size() >= 3 ? fields.at(2).toLongLong() : 0;
+    std::printf("GRANDCHILD_PID=%lld\n%s\n", static_cast<long long>(childPid), kReadyLine);
+    std::fflush(stdout);
+    for (;;) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+}
+
+void scenarioJobObjectOrphanCleanup(Tally *tally, const QString &logDir) {
+    QProcess miniLauncher;
+    miniLauncher.start(QCoreApplication::applicationFilePath(),
+                       QStringList() << QStringLiteral("--child")
+                                     << QString::fromLatin1(kChildJobParent)
+                                     << QStringLiteral("--dir") << logDir);
+    expect(tally, miniLauncher.waitForStarted(5000),
+           QStringLiteral("场景I：迷你 launcher 父进程启动"));
+    QByteArray out;
+    while (!out.contains(kReadyLine) && miniLauncher.state() == QProcess::Running) {
+        if (!miniLauncher.waitForReadyRead(5000)) {
+            break;
+        }
+        out += miniLauncher.readAllStandardOutput();
+    }
+    DWORD grandchildPid = 0;
+    const QList<QByteArray> outLines = out.split('\n');
+    for (int i = 0; i < outLines.size(); ++i) {
+        QByteArray line = outLines.at(i).trimmed();
+        if (line.startsWith("GRANDCHILD_PID=")) {
+            grandchildPid = static_cast<DWORD>(line.mid(15).toULongLong());
+        }
+    }
+    expect(tally, grandchildPid > 0, QStringLiteral("场景I：获取到受管孙进程 PID"));
+    HANDLE grandchildHandle =
+        grandchildPid > 0 ? OpenProcess(SYNCHRONIZE, FALSE, grandchildPid) : nullptr;
+    // 强杀迷你 launcher（模拟 arp_launcher 崩溃退出，不走 stopAll）。
+    miniLauncher.kill();
+    miniLauncher.waitForFinished(5000);
+
+    bool grandchildCleaned = false;
+    if (grandchildHandle != nullptr) {
+        grandchildCleaned = (WaitForSingleObject(grandchildHandle, 5000) == WAIT_OBJECT_0);
+        if (!grandchildCleaned) {
+            HANDLE term = OpenProcess(PROCESS_TERMINATE, FALSE, grandchildPid);
+            if (term != nullptr) {
+                TerminateProcess(term, 1);
+                CloseHandle(term);
+            }
+        }
+        CloseHandle(grandchildHandle);
+    }
+    expect(tally, grandchildCleaned,
+           QStringLiteral("场景I：强杀 launcher 后 Windows Job Object 自动清理受管子进程无孤儿残留"));
+}
+#endif
+
 // 场景 C：读取器兼容版本 1 的快照。本地服务端只回放一份固定的版本 1 文本。
 void scenarioV1Compat(Tally *tally) {
     const QString socketName = QStringLiteral("arp_launcher_run_check_v1_%1_%2")
@@ -547,6 +719,7 @@ int main(int argc, char *argv[]) {
     arp::core::Cli cli("arp_launcher_run_check", "用法：arp_launcher_run_check");
     cli.addOption("child", true, "内部用：作为受管子进程运行，取值 steady 或 crash-after");
     cli.addOption("delay", true, "内部用：crash-after 在就绪后等待的毫秒数");
+    cli.addOption("dir", true, "内部用：子进程日志目录");
     int exitCode = arp::core::kExitOk;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
@@ -558,6 +731,11 @@ int main(int argc, char *argv[]) {
         if (cli.value("child") == kChildCrlf) {
             return runCrlfChild();
         }
+#if defined(_WIN32)
+        if (cli.value("child") == kChildJobParent) {
+            return runJobParentChild(QString::fromUtf8(cli.value("dir").c_str()));
+        }
+#endif
         const int delayMs = cli.has("delay") ? std::atoi(cli.value("delay").c_str()) : 0;
         if (cli.value("child") == kChildSegv) {
             return runSegvChild(delayMs);
@@ -577,6 +755,11 @@ int main(int argc, char *argv[]) {
     scenarioGracefulStop(&tally, QDir(dir.path()).filePath(QStringLiteral("graceful")));
     scenarioCrlfReady(&tally, QDir(dir.path()).filePath(QStringLiteral("crlf")));
     scenarioRealCrash(&tally, QDir(dir.path()).filePath(QStringLiteral("segv")));
+    scenarioStopDependentsOrder(&tally, QDir(dir.path()).filePath(QStringLiteral("dep_order")));
+    scenarioStatusServerGuardAndLeak(&tally, QDir(dir.path()).filePath(QStringLiteral("status")));
+#if defined(_WIN32)
+    scenarioJobObjectOrphanCleanup(&tally, QDir(dir.path()).filePath(QStringLiteral("job")));
+#endif
 
     std::cout << "arp_launcher_run_check: 通过 " << tally.passed << " 项，失败 " << tally.failed
               << " 项\n";

@@ -233,6 +233,7 @@ QByteArray encodeHello(const HelloInfo& info)
         targets.append(pair);
     }
     o.insert(keyOf("ownedTargets"), targets);
+    o.insert(keyOf("bootNonce"), QString::number(info.bootNonce));
     return QJsonDocument(o).toJson(QJsonDocument::Compact);
 }
 
@@ -296,6 +297,7 @@ bool decodeHello(const QByteArray& payload, HelloInfo* out)
             h.ownedTargets.push_back(k);
         }
     }
+    h.bootNonce = readJsonU64(o, "bootNonce", 0);
     *out = h;
     return true;
 }
@@ -308,6 +310,7 @@ QByteArray encodeHelloAck(const HelloAckInfo& info)
     o.insert(keyOf("roleEpoch"), static_cast<double>(info.roleEpoch));
     o.insert(keyOf("accepted"), info.accepted);
     o.insert(keyOf("reason"), info.reason);
+    o.insert(keyOf("serverBootNonce"), QString::number(info.serverBootNonce));
     return QJsonDocument(o).toJson(QJsonDocument::Compact);
 }
 
@@ -326,6 +329,7 @@ bool decodeHelloAck(const QByteArray& payload, HelloAckInfo* out)
     out->roleEpoch = static_cast<quint32>(o.value(keyOf("roleEpoch")).toDouble(0.0));
     out->accepted = o.value(keyOf("accepted")).toBool(true);
     out->reason = o.value(keyOf("reason")).toString();
+    out->serverBootNonce = readJsonU64(o, "serverBootNonce", 0);
     return true;
 }
 

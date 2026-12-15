@@ -97,6 +97,7 @@ private:
         QTcpSocket* socket;
         quint8 plane;
         qint64 nodeAliaId;
+        quint64 bootNonce;
         bool helloDone;
         qint64 connectedMonoMs;
         qint64 lastRxMonoMs;
@@ -106,6 +107,7 @@ private:
             : socket(nullptr)
             , plane(0)
             , nodeAliaId(0)
+            , bootNonce(0)
             , helloDone(false)
             , connectedMonoMs(0)
             , lastRxMonoMs(0)
@@ -116,6 +118,7 @@ private:
 
     struct PeerSession {
         qint64 nodeAliaId;
+        quint64 bootNonce;
         HelloInfo info;
         QTcpSocket* socketA;
         QTcpSocket* socketB;
@@ -134,11 +137,13 @@ private:
         std::vector<rtdb::ControlTargetKey> sortedTargets;
         QSet<TargetKeyPair> targetSet;
         QMap<TargetKeyPair, quint64> lastSentAutoReqSeq;
+        std::deque<rtdb::CommandValue> pendingControlDown;
         QSet<quint64> seenSeqs;
         std::deque<quint64> seenOrder;
 
         PeerSession()
             : nodeAliaId(0)
+            , bootNonce(0)
             , info()
             , socketA(nullptr)
             , socketB(nullptr)
@@ -157,6 +162,7 @@ private:
             , sortedTargets()
             , targetSet()
             , lastSentAutoReqSeq()
+            , pendingControlDown()
             , seenSeqs()
             , seenOrder()
         {
@@ -192,12 +198,19 @@ private:
     void handleFrame(TcpConn* conn, const WireFrame& frame);
     void handleHello(TcpConn* conn, const WireFrame& frame);
     bool recordAndCheckDuplicate(PeerSession* peer, quint64 seq);
-    void sendFrameToSocket(QTcpSocket* socket, const WireFrame& frame, PeerSession* peer);
+    bool isSocketWritable(const QTcpSocket* socket) const;
+    bool isPeerWritable(const PeerSession* peer) const;
+    bool sendFrameToSocket(QTcpSocket* socket, const WireFrame& frame, PeerSession* peer);
     bool sendToPeer(PeerSession* peer, quint8 msgType, const QByteArray& payload);
     bool isServerActive() const;
     void pumpControlDown();
     void pumpScadaResults();
     void pumpAutoSetpoints();
+    bool ownedByOtherOnlinePeer(const PeerSession* self, int kind, std::int64_t id) const;
+    void invalidateRemovedPoints(const PeerSession* peer,
+                                 const QSet<std::int64_t>& nextAnalogs,
+                                 const QSet<std::int64_t>& nextDigitals,
+                                 const QSet<std::int64_t>& nextPowers);
     void invalidatePeerPoints(PeerSession* peer);
     void pruneCommandOrigins(qint64 nowMs);
 
@@ -224,6 +237,7 @@ private:
     rtdb::QueueCursor m_scadaResultCursor;
     std::uint32_t m_lastAutoSeq;
     quint64 m_nextDeployOpId;
+    quint64 m_serverBootNonce;
 };
 
 }  // namespace fep

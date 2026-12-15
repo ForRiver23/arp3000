@@ -11,15 +11,23 @@
 //
 // 临时目录用 QTemporaryDir，每次运行唯一（CLAUDE.md「自检隔离」）。支持 --help、--version。
 
+#include <atomic>
+#include <csignal>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <sys/resource.h>
-
-#include <csignal>
 #endif
 
 #include <QByteArray>
@@ -34,11 +42,14 @@
 #include <QRegularExpression>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include "arp/core/cli.h"
 #include "arp/core/crash_report.h"
+#include "arp/core/process_stop.h"
 #include "arp/core/product_runtime.h"
 #include "arp/core/rotating_file.h"
+#include "arp/core/stop_signal.h"
 #include "arp/core/text.h"
 
 namespace {
@@ -93,7 +104,59 @@ void crashNow(const std::string &mode) {
         throw std::runtime_error("自检故意抛出的异常");
     } else if (mode == "fatal") {
         qFatal("自检故意发出的致命消息");
+    } else if (mode == "concurrent-segv") {
+        // 双线程同时触发崩溃：验证竞争进入崩溃处理器时不发生互锁或无限挂起。
+        class CrashThread : public QThread {
+        public:
+            CrashThread(std::atomic<int> *ready, std::atomic<bool> *go)
+                : m_ready(ready), m_go(go) {}
+
+        protected:
+            void run() override {
+                ++(*m_ready);
+                while (!m_go->load()) {
+                    QThread::yieldCurrentThread();
+                }
+                volatile int *volatile bad = nullptr;
+                *bad = 99;
+            }
+
+        private:
+            std::atomic<int> *m_ready;
+            std::atomic<bool> *m_go;
+        };
+
+        std::atomic<int> readyCount(0);
+        std::atomic<bool> go(false);
+        CrashThread t1(&readyCount, &go);
+        CrashThread t2(&readyCount, &go);
+        t1.start();
+        t2.start();
+        while (readyCount.load() < 2) {
+            QThread::yieldCurrentThread();
+        }
+        go.store(true);
+        t1.wait();
+        t2.wait();
     }
+}
+
+volatile std::sig_atomic_t g_stopEventFlag = 0;
+
+void onChildStopRequested() { g_stopEventFlag = 1; }
+
+int runStopEventChild() {
+    g_stopEventFlag = 0;
+    arp::core::installStopHandler(&onChildStopRequested);
+    std::cout << "STOP_READY\n" << std::flush;
+    for (int i = 0; i < 500 && g_stopEventFlag == 0; ++i) {
+        QThread::msleep(20);
+    }
+    if (g_stopEventFlag == 0) {
+        return 2;
+    }
+    std::cout << "STOP_BYE\n" << std::flush;
+    return 0;
 }
 
 int runCrashChild(const std::string &mode) {
@@ -192,11 +255,12 @@ void checkRunLog(Tally *tally, const QString &dir) {
 
 // 子进程崩溃退出时期望的退出码：Linux 是信号号，Windows 是异常码。
 bool expectedCrashCode(const std::string &mode, int exitCode) {
+    const bool isSegv = (mode == "segv" || mode == "concurrent-segv");
 #if defined(_WIN32)
     const quint32 code = static_cast<quint32>(exitCode);
-    return mode == "segv" ? code == 0xC0000005u : code == 0xC0000409u;
+    return isSegv ? code == 0xC0000005u : code == 0xC0000409u;
 #else
-    return mode == "segv" ? exitCode == SIGSEGV : exitCode == SIGABRT;
+    return isSegv ? (exitCode == SIGSEGV || exitCode == 128 + SIGSEGV) : exitCode == SIGABRT;
 #endif
 }
 
@@ -221,7 +285,8 @@ void checkCrash(Tally *tally, const QString &root, const std::string &mode) {
     expect(tally, content.startsWith("MDMP") && content.size() > 1024,
            QStringLiteral("崩溃 %1：报告是 minidump").arg(name));
 #else
-    const QByteArray signalName = mode == "segv" ? "SIGSEGV" : "SIGABRT";
+    const QByteArray signalName =
+        (mode == "segv" || mode == "concurrent-segv") ? "SIGSEGV" : "SIGABRT";
     const int stackAt = content.indexOf("调用栈：\n");
     expect(tally, content.contains(signalName) && content.contains(QByteArray(kProgram) + ' '),
            QStringLiteral("崩溃 %1：报告里有信号和版本").arg(name));
@@ -325,6 +390,41 @@ void checkLogDirRules(Tally *tally, const QString &dir) {
     }
 }
 
+void checkDetachedGracefulStop(Tally *tally) {
+    QProcess process;
+    arp::core::prepareGracefulStop(&process);
+#if defined(_WIN32)
+    // 强制以无控制台 DETACHED_PROCESS 启动子进程，模拟 Windows 服务（Session 0 无控制台）环境。
+    process.setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags &= ~static_cast<unsigned long>(CREATE_NEW_CONSOLE);
+        args->flags |= DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    });
+#endif
+    process.start(QCoreApplication::applicationFilePath(),
+                  QStringList() << QStringLiteral("--child") << QStringLiteral("stop-event"));
+    expect(tally, process.waitForStarted(5000), QStringLiteral("无控制台停止：子进程启动"));
+    QByteArray out;
+    while (!out.contains("STOP_READY") && process.state() == QProcess::Running) {
+        if (!process.waitForReadyRead(5000)) {
+            break;
+        }
+        out += process.readAllStandardOutput();
+    }
+    expect(tally, out.contains("STOP_READY"), QStringLiteral("无控制台停止：子进程已就绪"));
+    const bool requested = arp::core::requestGracefulStop(&process);
+    expect(tally, requested, QStringLiteral("无控制台停止：requestGracefulStop 发送成功"));
+    const bool finished = process.waitForFinished(5000);
+    if (!finished) {
+        process.kill();
+        process.waitForFinished(2000);
+    }
+    out += process.readAllStandardOutput();
+    expect(tally,
+           finished && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0 &&
+               out.contains("STOP_BYE"),
+           QStringLiteral("无控制台停止：子进程收到命名停止事件后优雅退出"));
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -340,6 +440,9 @@ int main(int argc, char *argv[]) {
         if (cli.value("child") == "log") {
             return runLogChild(QString::fromUtf8(cli.value("dir").c_str()));
         }
+        if (cli.value("child") == "stop-event") {
+            return runStopEventChild();
+        }
         return runCrashChild(cli.value("child"));
     }
 
@@ -352,12 +455,13 @@ int main(int argc, char *argv[]) {
     Tally tally = {0, 0};
     checkRotatingFile(&tally, dir.path());
     checkRunLog(&tally, QDir(dir.path()).filePath(QStringLiteral("runlog")));
-    const char *modes[] = {"segv", "abort", "throw", "fatal"};
+    const char *modes[] = {"segv", "abort", "throw", "fatal", "concurrent-segv"};
     for (const char *mode : modes) {
         checkCrash(&tally, QDir(dir.path()).filePath(QStringLiteral("crash")), mode);
     }
     checkPrune(&tally, QDir(dir.path()).filePath(QStringLiteral("prune")));
     checkLogDirRules(&tally, QDir(dir.path()).filePath(QStringLiteral("rules")));
+    checkDetachedGracefulStop(&tally);
 
     std::cout << kProgram << ": 通过 " << tally.passed << " 项，失败 " << tally.failed << " 项"
               << std::endl;

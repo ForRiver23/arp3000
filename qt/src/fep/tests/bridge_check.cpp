@@ -7,7 +7,10 @@
 #include "arp/core/text.h"
 #include "arp/db/database.h"
 #include "arp/fep/hub_control.h"
+#include "arp/fep/hub_service.h"
+#include "arp/fep/link_service.h"
 #include "arp/fep/link_status.h"
+#include "arp/fep/wire_protocol.h"
 #include "arp/front/control_audit_log.h"
 #include "arp/front/fep_bundle.h"
 #include "arp/proto_debug/monitor_types.h"
@@ -24,6 +27,7 @@
 #include <QtCore/QRandomGenerator>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTextStream>
+#include <QtCore/QTimer>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QTcpServer>
@@ -477,6 +481,507 @@ bool seedBridgeDatabase(arp::db::Database& db, quint16 modbusPort, quint16 dispa
     return true;
 }
 
+// 轻量中心汇聚仿真端点：用于精确复现双中心 NodeRoleUnknown(epoch=0) 心跳与半开静默黑洞（不发 FIN/RST）。
+class MiniMockHub : public QObject {
+public:
+    MiniMockHub(int role, quint32 epoch, quint64 bootNonce, QObject* parent = nullptr)
+        : QObject(parent)
+        , m_serverA(this)
+        , m_serverB(this)
+        , m_hbTimer(this)
+        , m_role(role)
+        , m_epoch(epoch)
+        , m_bootNonce(bootNonce)
+        , m_blackhole(false)
+        , m_nextSeq(1)
+        , m_socketsA()
+        , m_socketsB()
+        , m_rxBufs()
+        , m_receivedSoes()
+    {
+        m_serverA.setProxy(QNetworkProxy::NoProxy);
+        m_serverB.setProxy(QNetworkProxy::NoProxy);
+        connect(&m_serverA, &QTcpServer::newConnection, this,
+                [this]() { acceptFrom(&m_serverA, 0); });
+        connect(&m_serverB, &QTcpServer::newConnection, this,
+                [this]() { acceptFrom(&m_serverB, 1); });
+        connect(&m_hbTimer, &QTimer::timeout, this, [this]() {
+            if (!m_blackhole) {
+                sendHeartbeat(m_role, m_epoch);
+            }
+        });
+    }
+
+    ~MiniMockHub() override { stop(); }
+
+    void stop()
+    {
+        m_hbTimer.stop();
+        const QList<QTcpSocket*> sa = m_socketsA;
+        const QList<QTcpSocket*> sb = m_socketsB;
+        m_socketsA.clear();
+        m_socketsB.clear();
+        m_rxBufs.clear();
+        for (int i = 0; i < sa.size(); ++i) {
+            sa.at(i)->disconnect(this);
+            sa.at(i)->abort();
+        }
+        for (int i = 0; i < sb.size(); ++i) {
+            sb.at(i)->disconnect(this);
+            sb.at(i)->abort();
+        }
+        m_serverA.close();
+        m_serverB.close();
+    }
+
+    bool start()
+    {
+        if (!m_serverA.listen(QHostAddress::LocalHost, 0) ||
+            !m_serverB.listen(QHostAddress::LocalHost, 0)) {
+            return false;
+        }
+        m_hbTimer.start(100);
+        return true;
+    }
+
+    arp::fep::HubEndpoint endpoint() const
+    {
+        arp::fep::HubEndpoint ep;
+        ep.hostA = QStringLiteral("127.0.0.1");
+        ep.portA = m_serverA.serverPort();
+        ep.hostB = QStringLiteral("127.0.0.1");
+        ep.portB = m_serverB.serverPort();
+        return ep;
+    }
+
+    void setRoleAndEpoch(int role, quint32 epoch)
+    {
+        m_role = role;
+        m_epoch = epoch;
+        if (!m_blackhole) {
+            sendHeartbeat(m_role, m_epoch);
+        }
+    }
+
+    void setBlackhole(bool blackhole) { m_blackhole = blackhole; }
+
+    void sendHeartbeat(int role, quint32 epoch)
+    {
+        arp::fep::HeartbeatInfo hb;
+        hb.utcMs = QDateTime::currentMSecsSinceEpoch();
+        hb.role = role;
+        hb.roleEpoch = epoch;
+        hb.dataBeatMs = hb.utcMs;
+        broadcast(arp::fep::MsgHeartbeat, 0, arp::fep::encodeHeartbeat(hb));
+    }
+
+    void sendAutoSetpoint(const arp::rtdb::AutoSetpointRequest& req)
+    {
+        std::vector<arp::rtdb::AutoSetpointRequest> batch(1, req);
+        broadcast(arp::fep::MsgAutoSetpointDown, ++m_nextSeq,
+                  arp::fep::encodeAutoSetpoints(batch));
+    }
+
+    const std::vector<arp::rtdb::SoeValue>& receivedSoes() const { return m_receivedSoes; }
+
+private:
+    void acceptFrom(QTcpServer* srv, quint8 plane)
+    {
+        while (srv->hasPendingConnections()) {
+            QTcpSocket* sock = srv->nextPendingConnection();
+            if (m_blackhole) {
+                // 保持半开静默：接受 TCP 握手但绝不发 HelloAck 或心跳。
+                continue;
+            }
+            if (plane == 0) {
+                m_socketsA.append(sock);
+            } else {
+                m_socketsB.append(sock);
+            }
+            connect(sock, &QTcpSocket::readyRead, this,
+                    [this, sock, plane]() { onReady(sock, plane); });
+            connect(sock, &QTcpSocket::disconnected, this, [this, sock]() {
+                m_socketsA.removeAll(sock);
+                m_socketsB.removeAll(sock);
+                m_rxBufs.remove(sock);
+                sock->deleteLater();
+            });
+        }
+    }
+
+    void onReady(QTcpSocket* sock, quint8 plane)
+    {
+        if (m_blackhole) {
+            return;
+        }
+        QByteArray& buf = m_rxBufs[sock];
+        buf.append(sock->readAll());
+        QVector<arp::fep::WireFrame> frames;
+        QString err;
+        if (!arp::fep::extractFrames(&buf, QByteArray(), &frames, &err)) {
+            sock->abort();
+            return;
+        }
+        for (int i = 0; i < frames.size(); ++i) {
+            const arp::fep::WireFrame& f = frames.at(i);
+            if (f.msgType == arp::fep::MsgHello) {
+                arp::fep::HelloAckInfo ack;
+                ack.serverNodeName = QStringLiteral("mock-hub");
+                ack.serverRole = m_role;
+                ack.roleEpoch = m_epoch;
+                ack.accepted = true;
+                ack.serverBootNonce = m_bootNonce;
+                arp::fep::WireFrame af;
+                af.msgType = arp::fep::MsgHelloAck;
+                af.plane = plane;
+                af.seq = ++m_nextSeq;
+                af.nodeAliaId = f.nodeAliaId;
+                af.payload = arp::fep::encodeHelloAck(ack);
+                sock->write(arp::fep::encodeFrame(af));
+            } else if (f.msgType == arp::fep::MsgTelemetryBatch) {
+                arp::fep::TelemetryBatch tb;
+                if (arp::fep::decodeTelemetryBatch(f.payload, &tb)) {
+                    for (std::size_t s = 0; s < tb.soes.size(); ++s) {
+                        m_receivedSoes.push_back(tb.soes[s]);
+                    }
+                }
+            }
+        }
+    }
+
+    void broadcast(quint8 msgType, quint64 seq, const QByteArray& payload)
+    {
+        for (int i = 0; i < m_socketsA.size(); ++i) {
+            QTcpSocket* s = m_socketsA.at(i);
+            if (s->state() == QAbstractSocket::ConnectedState) {
+                arp::fep::WireFrame f;
+                f.msgType = msgType;
+                f.plane = 0;
+                f.seq = seq;
+                f.nodeAliaId = 101;
+                f.payload = payload;
+                s->write(arp::fep::encodeFrame(f));
+            }
+        }
+        for (int i = 0; i < m_socketsB.size(); ++i) {
+            QTcpSocket* s = m_socketsB.at(i);
+            if (s->state() == QAbstractSocket::ConnectedState) {
+                arp::fep::WireFrame f;
+                f.msgType = msgType;
+                f.plane = 1;
+                f.seq = seq;
+                f.nodeAliaId = 101;
+                f.payload = payload;
+                s->write(arp::fep::encodeFrame(f));
+            }
+        }
+    }
+
+    QTcpServer m_serverA;
+    QTcpServer m_serverB;
+    QTimer m_hbTimer;
+    int m_role;
+    quint32 m_epoch;
+    quint64 m_bootNonce;
+    bool m_blackhole;
+    quint64 m_nextSeq;
+    QList<QTcpSocket*> m_socketsA;
+    QList<QTcpSocket*> m_socketsB;
+    QHash<QTcpSocket*, QByteArray> m_rxBufs;
+    std::vector<arp::rtdb::SoeValue> m_receivedSoes;
+};
+
+void runComm15FailoverAndRestartChecks(const QString& bundleDir)
+{
+    arp::rtdb::Capacity cap;
+    cap.analogPoints = 64;
+    cap.digitalPoints = 64;
+    cap.powerPoints = 16;
+    cap.ycQueue = 128;
+    cap.yxQueue = 128;
+    cap.ymQueue = 64;
+    cap.soeQueue = 128;
+    cap.commandQueue = 64;
+    cap.controlResultQueue = 64;
+    cap.controlDownQueue = 64;
+    cap.ackQueue = 32;
+    cap.manualQueue = 32;
+    cap.autoSetpointSlots = 32;
+    cap.virtualDownQueue = 32;
+
+    // 8A. LinkService 双中心回归：
+    //   (1) 备中心启动态 NodeRoleUnknown(epoch=0) 与低任期心跳绝不覆写本地 roleEpoch、不误清在途自动遥调；
+    //   (2) 主中心半开黑洞（不发 FIN/RST 仅静默）经收帧超时自动断开并切主至新中心，SOE 不丢。
+    {
+        expectEq(static_cast<long long>(arp::rtdb::RtdbMng::instance().open(cap)),
+                 static_cast<long long>(arp::rtdb::kOk), "comm15_open_link_rtdb");
+
+        MiniMockHub hub0(arp::rtdb::NodeRoleMaster, 5u, 5001ULL);
+        MiniMockHub hub1(arp::rtdb::NodeRoleUnknown, 0u, 6001ULL);
+        expectTrue(hub0.start() && hub1.start(), "comm15_mock_hubs_start");
+
+        arp::fep::LinkConfig linkCfg;
+        linkCfg.attachRtdb = false;
+        linkCfg.bundleDir = bundleDir;
+        linkCfg.statusSocketName = QString();
+        linkCfg.scanIntervalMs = 20;
+        linkCfg.reconcileIntervalMs = 1000;
+        linkCfg.heartbeatIntervalMs = 100;
+        linkCfg.reconnectIntervalMs = 150;
+        linkCfg.hubs.append(hub0.endpoint());
+        linkCfg.hubs.append(hub1.endpoint());
+
+        arp::fep::LinkService link;
+        QString err;
+        expectTrue(link.start(linkCfg, &err, &arp::rtdb::RtdbMng::instance()),
+                   "comm15_link_start");
+        expectTrue(pumpUntil(
+                       [&]() {
+                           return link.connectedPlaneCount() == 4 &&
+                                  arp::rtdb::RtdbMng::instance().roleEpoch() == 5u;
+                       },
+                       4000),
+                   "comm15_dual_hub_connected_epoch5");
+
+        arp::rtdb::AutoSetpointRequest req = arp::rtdb::AutoSetpointRequest::empty();
+        req.targetKind = arp::rtdb::SetpointTargetArpSet;
+        req.targetId = 10105;
+        req.value = 19.5;
+        req.CONTROLTYPE = 6;
+        req.reqSeq = 77;
+        req.issuerEpoch = 5u;
+        req.priority = arp::rtdb::AutoPriorityNormal;
+        req.validUntilMonoMs = 15000;
+        hub0.sendAutoSetpoint(req);
+
+        arp::rtdb::AutoSetpointRequest localReq = arp::rtdb::AutoSetpointRequest::empty();
+        arp::rtdb::AutoSetpointResponse localResp = arp::rtdb::AutoSetpointResponse::empty();
+        expectTrue(pumpUntil(
+                       [&]() {
+                           return arp::rtdb::RtdbMng::instance().readAutoSetpoint(
+                                      arp::rtdb::SetpointTargetArpSet, 10105, &localReq,
+                                      &localResp) &&
+                                  localReq.reqSeq > 0;
+                       },
+                       3000),
+                   "comm15_auto_setpoint_written_epoch5");
+
+        // 连续注入 hub1 的 NodeRoleUnknown(epoch=0) 与过期低任期 NodeRoleMaster(epoch=3) 心跳。
+        for (int i = 0; i < 4; ++i) {
+            hub1.sendHeartbeat(arp::rtdb::NodeRoleUnknown, 0u);
+            hub1.sendHeartbeat(arp::rtdb::NodeRoleMaster, 3u);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+        }
+        arp::rtdb::RtdbMng::instance().readAutoSetpoint(arp::rtdb::SetpointTargetArpSet, 10105,
+                                                        &localReq, &localResp);
+        expectEq(static_cast<long long>(arp::rtdb::RtdbMng::instance().roleEpoch()), 5LL,
+                 "comm15_ignore_unknown_and_lower_epoch");
+        expectTrue(localResp.state != arp::rtdb::AutoStaleEpoch,
+                   "comm15_auto_setpoint_not_oscillation_cleared");
+
+        // 令 hub0 进入半开静默黑洞（不断 TCP，只停止一切发包），等待 LinkService 收帧静默超时断链，
+        // 随后 hub1 升主（epoch=6），验证自动切主且 SOE 送达 hub1 不丢失。
+        hub0.setBlackhole(true);
+        const bool hub0TimedOut = pumpUntil(
+            [&]() {
+                const arp::fep::LinkStatusSnapshot snap = link.statusSnapshot();
+                return snap.hubs.size() == 2 && !snap.hubs.at(0).planeAUp &&
+                       !snap.hubs.at(0).planeBUp;
+            },
+            4000);
+        expectTrue(hub0TimedOut, "comm15_half_open_hub0_rx_silence_timeout");
+
+        hub1.setRoleAndEpoch(arp::rtdb::NodeRoleMaster, 6u);
+        arp::rtdb::SoeValue soe = arp::rtdb::SoeValue::empty();
+        soe.YXSIGNALID = 10102;
+        soe.REALVALUE = 1.0;
+        soe.CURRENTTIMETAG = 1765000123456LL;
+        expectEq(static_cast<long long>(arp::rtdb::RtdbMng::instance().writeSoe(soe)),
+                 static_cast<long long>(arp::rtdb::kOk), "comm15_write_soe_on_failover");
+
+        const bool switchedAndSoeDelivered = pumpUntil(
+            [&]() {
+                const arp::fep::LinkStatusSnapshot snap = link.statusSnapshot();
+                if (snap.hubs.size() != 2 || !snap.hubs.at(1).isActive ||
+                    arp::rtdb::RtdbMng::instance().roleEpoch() != 6u) {
+                    return false;
+                }
+                for (std::size_t i = 0; i < hub1.receivedSoes().size(); ++i) {
+                    if (hub1.receivedSoes()[i].CURRENTTIMETAG == 1765000123456LL) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            4000);
+        expectTrue(switchedAndSoeDelivered, "comm15_switch_to_hub1_and_soe_preserved");
+
+        link.stop();
+        hub0.stop();
+        hub1.stop();
+        arp::rtdb::RtdbMng::instance().close();
+    }
+
+    // 8B. HubService bootNonce 快速重启重连与删点置无效回归：
+    //   旧 B 网仍处于半开连接（wasOffline==false）时，前置以新 bootNonce 从 A 网重连且删掉测点 10199：
+    //   Hub 必须立即清理旧会话残留的 B 网连接、强制重推未结案自动遥调，并将被移除点 10199 标为无效品质。
+    {
+        expectEq(static_cast<long long>(arp::rtdb::RtdbMng::instance().open(cap)),
+                 static_cast<long long>(arp::rtdb::kOk), "comm15_open_hub_rtdb");
+
+        arp::fep::HubConfig hubCfg;
+        hubCfg.attachRtdb = false;
+        hubCfg.serverNodeName = QStringLiteral("hub-comm15");
+        hubCfg.listenAddressA = QStringLiteral("127.0.0.1");
+        hubCfg.portA = 0;
+        hubCfg.enablePlaneB = true;
+        hubCfg.listenAddressB = QStringLiteral("127.0.0.1");
+        hubCfg.portB = 0;
+        hubCfg.controlSocketName = QString();
+        hubCfg.pumpIntervalMs = 20;
+        hubCfg.heartbeatIntervalMs = 300;
+
+        arp::fep::HubService hub;
+        QString err;
+        expectTrue(hub.start(hubCfg, &err, &arp::rtdb::RtdbMng::instance()), "comm15_hub_start");
+
+        std::vector<arp::rtdb::AutoSetpointRequest> autoReqs(
+            1, arp::rtdb::AutoSetpointRequest::empty());
+        autoReqs[0].targetKind = arp::rtdb::SetpointTargetArpSet;
+        autoReqs[0].targetId = 10105;
+        autoReqs[0].value = 33.5;
+        autoReqs[0].CONTROLTYPE = 6;
+        autoReqs[0].priority = arp::rtdb::AutoPriorityNormal;
+        autoReqs[0].validUntilMonoMs = arp::rtdb::RtdbMng::monotonicNowMs() + 20000;
+        expectEq(arp::rtdb::RtdbMng::instance().writeAutoSetpoints(&autoReqs), 1,
+                 "comm15_seed_pending_auto_setpoint");
+
+        auto sendHelloAndTelemetry = [](QTcpSocket* sock, quint8 plane, quint64 nonce,
+                                        bool include10199, const QString& sha) {
+            arp::fep::HelloInfo h;
+            h.nodeAliaId = 101;
+            h.nodeName = QStringLiteral("fep-101");
+            h.bundleId = sha;
+            h.bundleSha256 = sha;
+            h.dbConfigVersion = include10199 ? 10 : 11;
+            h.plane = plane;
+            h.ownedAnalogIds.push_back(10101);
+            if (include10199) {
+                h.ownedAnalogIds.push_back(10199);
+            }
+            h.ownedAnalogCount = static_cast<int>(h.ownedAnalogIds.size());
+            arp::rtdb::ControlTargetKey tk;
+            tk.targetKind = arp::rtdb::SetpointTargetArpSet;
+            tk.targetId = 10105;
+            h.ownedTargets.push_back(tk);
+            h.bootNonce = nonce;
+
+            arp::fep::WireFrame hf;
+            hf.msgType = arp::fep::MsgHello;
+            hf.plane = plane;
+            hf.seq = 1;
+            hf.nodeAliaId = 101;
+            hf.payload = arp::fep::encodeHello(h);
+            sock->write(arp::fep::encodeFrame(hf));
+        };
+
+        QTcpSocket oldSockA;
+        QTcpSocket oldSockB;
+        oldSockA.setProxy(QNetworkProxy::NoProxy);
+        oldSockB.setProxy(QNetworkProxy::NoProxy);
+        oldSockA.connectToHost(QHostAddress::LocalHost, hub.listenPortA());
+        oldSockB.connectToHost(QHostAddress::LocalHost, hub.listenPortB());
+        expectTrue(oldSockA.waitForConnected(3000) && oldSockB.waitForConnected(3000),
+                   "comm15_old_fep_ab_connected");
+        sendHelloAndTelemetry(&oldSockA, 0, 1001ULL, true, QStringLiteral("sha-v10"));
+        sendHelloAndTelemetry(&oldSockB, 1, 1001ULL, true, QStringLiteral("sha-v10"));
+
+        arp::fep::TelemetryBatch initBatch;
+        arp::rtdb::AnalogValue a1 = arp::rtdb::AnalogValue::empty();
+        a1.YCSIGNALID = 10101;
+        a1.REALVALUE = 50.0;
+        a1.STATUS = 0;
+        a1.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+        arp::rtdb::AnalogValue a2 = a1;
+        a2.YCSIGNALID = 10199;
+        a2.REALVALUE = 60.0;
+        initBatch.analogs.push_back(a1);
+        initBatch.analogs.push_back(a2);
+        arp::fep::WireFrame tf;
+        tf.msgType = arp::fep::MsgTelemetryBatch;
+        tf.plane = 0;
+        tf.seq = 2;
+        tf.nodeAliaId = 101;
+        tf.payload = arp::fep::encodeTelemetryBatch(initBatch);
+        oldSockA.write(arp::fep::encodeFrame(tf));
+
+        QByteArray rxOldA;
+        bool gotFirstAuto = false;
+        pumpUntil(
+            [&]() {
+                rxOldA.append(oldSockA.readAll());
+                oldSockB.readAll();
+                QVector<arp::fep::WireFrame> frames;
+                QString e;
+                arp::fep::extractFrames(&rxOldA, QByteArray(), &frames, &e);
+                for (int i = 0; i < frames.size(); ++i) {
+                    if (frames.at(i).msgType == arp::fep::MsgAutoSetpointDown) {
+                        gotFirstAuto = true;
+                    }
+                }
+                arp::rtdb::AnalogValue check199 = arp::rtdb::AnalogValue::empty();
+                return gotFirstAuto && arp::rtdb::RtdbMng::instance().readYc(10199, &check199) &&
+                       check199.STATUS == 0 && std::fabs(check199.REALVALUE - 60.0) < 0.05;
+            },
+            3000);
+        expectTrue(gotFirstAuto, "comm15_initial_auto_setpoint_pushed");
+
+        // 模拟前置快速重启：保留 oldSockB 半开不断开，仅由新连接 newSockA 携带新 bootNonce=2002 上线（且移除 10199）。
+        oldSockA.abort();
+        QTcpSocket newSockA;
+        newSockA.setProxy(QNetworkProxy::NoProxy);
+        newSockA.connectToHost(QHostAddress::LocalHost, hub.listenPortA());
+        expectTrue(newSockA.waitForConnected(3000), "comm15_fast_restart_new_sock_a_connected");
+        sendHelloAndTelemetry(&newSockA, 0, 2002ULL, false, QStringLiteral("sha-v11"));
+
+        QByteArray rxNewA;
+        bool gotResyncedAuto = false;
+        const bool fastRestartHandled = pumpUntil(
+            [&]() {
+                rxNewA.append(newSockA.readAll());
+                QVector<arp::fep::WireFrame> frames;
+                QString e;
+                arp::fep::extractFrames(&rxNewA, QByteArray(), &frames, &e);
+                for (int i = 0; i < frames.size(); ++i) {
+                    if (frames.at(i).msgType == arp::fep::MsgAutoSetpointDown) {
+                        std::vector<arp::rtdb::AutoSetpointRequest> pushed;
+                        if (arp::fep::decodeAutoSetpoints(frames.at(i).payload, &pushed) &&
+                            !pushed.empty() && std::fabs(pushed[0].value - 33.5) < 0.05) {
+                            gotResyncedAuto = true;
+                        }
+                    }
+                }
+                return gotResyncedAuto &&
+                       oldSockB.state() == QAbstractSocket::UnconnectedState;
+            },
+            3000);
+        expectTrue(fastRestartHandled,
+                   "comm15_boot_nonce_evicts_half_open_b_and_resyncs_auto_setpoint");
+
+        arp::rtdb::AnalogValue yc101 = arp::rtdb::AnalogValue::empty();
+        arp::rtdb::AnalogValue yc199 = arp::rtdb::AnalogValue::empty();
+        expectTrue(arp::rtdb::RtdbMng::instance().readYc(10101, &yc101) && yc101.STATUS == 0,
+                   "comm15_retained_point_10101_stays_valid");
+        expectTrue(arp::rtdb::RtdbMng::instance().readYc(10199, &yc199) && yc199.STATUS != 0,
+                   "comm15_removed_point_10199_marked_invalid");
+
+        newSockA.abort();
+        oldSockB.abort();
+        hub.stop();
+        arp::rtdb::RtdbMng::instance().close();
+    }
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -656,9 +1161,14 @@ int main(int argc, char* argv[])
                "server_raw_field_value_preserved");
 
     // 验证 A/B 双网确实产生同序号去重。
-    ctl.requestStatus(&status, &err, 2000);
-    expectTrue(!status.peers.isEmpty() && status.peers.first().dedupDrops > 0,
-               "dual_net_ab_dedup_active");
+    const bool dedupObserved = pumpUntil(
+        [&]() {
+            QString e;
+            return ctl.requestStatus(&status, &e, 1000) && !status.peers.isEmpty() &&
+                   status.peers.first().dedupDrops > 0;
+        },
+        3000);
+    expectTrue(dedupObserved, "dual_net_ab_dedup_active");
 
     // 2. Lane M 人工遥控下行 -> 经 Hub/Link 下达 FEP Modbus 装置 -> 装置回执带布局 19 回到中心实时库。
     arp::rtdb::QueueCursor resCursor =
@@ -918,6 +1428,8 @@ int main(int argc, char* argv[])
     fepRtdb.stop();
     hubSvc.stop();
     srvRtdb.stop();
+
+    runComm15FailoverAndRestartChecks(bundleDir);
 
     std::printf("%s: %d checks, %d failed\n", kProgramName, g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;

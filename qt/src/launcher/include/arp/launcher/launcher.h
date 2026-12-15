@@ -75,6 +75,7 @@ signals:
     void stateChanged();
 
 private:
+    struct JobGuard;
     struct Runtime;
 
     Runtime *runtime(const QString &name) const;
@@ -100,6 +101,7 @@ private:
     QMap<QString, Runtime *> m_runtimes;
     QStringList m_events;
     std::unique_ptr<arp::core::RotatingFile> m_launcherLog;
+    std::unique_ptr<JobGuard> m_job;
     QElapsedTimer m_clock;
     bool m_started;
     bool m_stopping;

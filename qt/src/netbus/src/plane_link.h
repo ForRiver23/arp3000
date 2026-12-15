@@ -43,6 +43,7 @@ public:
     // 打开：TCP 开始监听并发起出站连接，UDP 绑定本端地址。任一步失败返回 false 且不保留套接字。
     bool open(const PlaneAddress& address);
     void setAuthSecret(const QByteArray& secret);
+    void setHeartbeatMs(int heartbeatMs);
     // 关闭全部套接字，不向上层报告。上层自己判定故障。
     void close();
     bool isOpen() const;
@@ -60,6 +61,8 @@ private:
     void onInboundReady(QTcpSocket* socket);
     void onDatagrams();
     void forgetInbound(QTcpSocket* socket);
+    void evictIdleInbound();
+    void evictOldestInbound();
 
     BusKind m_bus;
     NetPlane m_plane;
@@ -76,11 +79,16 @@ private:
     QElapsedTimer m_connectClock;
     bool m_stalled;
     QElapsedTimer m_stallClock;
+    QElapsedTimer m_inboundClock;
+    int m_heartbeatMs;
+    quint64 m_nextAcceptOrder;
     struct InboundBuffer {
         QByteArray data;
         int offset;
+        qint64 lastActiveMs;
+        quint64 acceptOrder;
 
-        InboundBuffer() : offset(0) {}
+        InboundBuffer() : offset(0), lastActiveMs(0), acceptOrder(0) {}
     };
 
     // 入站连接及其尚未拼完整的字节（按读偏移推进，避免逐帧 remove(0) 导致 O(n^2) 搬移）。

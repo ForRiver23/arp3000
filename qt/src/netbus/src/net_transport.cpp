@@ -101,6 +101,13 @@ void NetTransport::closePlane(NetPlane plane) {
 }
 
 void NetTransport::startTimer(int heartbeatMs) {
+    for (int bus = 0; bus < 2; ++bus) {
+        for (int plane = 0; plane < 2; ++plane) {
+            if (m_links[bus][plane] != 0) {
+                m_links[bus][plane]->setHeartbeatMs(heartbeatMs);
+            }
+        }
+    }
     m_timer->setInterval(heartbeatMs);
     m_timer->start();
 }

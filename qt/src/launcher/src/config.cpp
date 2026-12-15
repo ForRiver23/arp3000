@@ -15,18 +15,28 @@ namespace {
 const char kGeneralGroup[] = "launcher";
 const char kDefaultReadyText[] = "ARP_READY";
 
+// QSettings::IniFormat 会将含未加引号逗号的值解析为 QStringList，直接调 toString() 会得到空串；
+// 统一按英文逗号拼回原串，保留 --witness a,b、--hub-a h1,h2 等含逗号参数与路径。
+QString variantToText(const QVariant &raw) {
+    if (raw.type() == QVariant::StringList) {
+        return raw.toStringList().join(QLatin1Char(','));
+    }
+    return raw.toString();
+}
+
 // 读一个整数键。不是整数或超出范围时写进 errors，返回 false。
 bool readInt(QSettings *settings, const QString &key, int fallback, int minimum, int maximum,
              const QString &where, int *out, QStringList *errors) {
     const QVariant raw = settings->value(key, fallback);
+    const QString text = variantToText(raw);
     bool ok = false;
-    const int value = raw.toString().trimmed().toInt(&ok);
+    const int value = text.trimmed().toInt(&ok);
     if (!ok || value < minimum || value > maximum) {
         errors->append(QStringLiteral("%1: %2 应为 %3 到 %4 的整数，实际为「%5」")
                            .arg(where, key)
                            .arg(minimum)
                            .arg(maximum)
-                           .arg(raw.toString()));
+                           .arg(text));
         return false;
     }
     *out = value;
@@ -67,11 +77,10 @@ bool topoSort(const QStringList &names, const QMap<QString, QStringList> &deps, 
 // 布尔键：true/false、1/0、yes/no、on/off。
 bool readBool(QSettings *settings, const QString &key, bool fallback, const QString &where,
               bool *out, QStringList *errors) {
-    const QString text =
-        settings->value(key, fallback ? QStringLiteral("true") : QStringLiteral("false"))
-            .toString()
-            .trimmed()
-            .toLower();
+    const QVariant raw =
+        settings->value(key, fallback ? QStringLiteral("true") : QStringLiteral("false"));
+    const QString rawText = variantToText(raw);
+    const QString text = rawText.trimmed().toLower();
     if (text == QStringLiteral("true") || text == QStringLiteral("1") ||
         text == QStringLiteral("yes") || text == QStringLiteral("on")) {
         *out = true;
@@ -83,7 +92,7 @@ bool readBool(QSettings *settings, const QString &key, bool fallback, const QStr
         return true;
     }
     errors->append(QStringLiteral("%1: %2 应为 true 或 false，实际为「%3」")
-                       .arg(where, key, settings->value(key).toString()));
+                       .arg(where, key, variantToText(settings->value(key))));
     return false;
 }
 
@@ -97,6 +106,7 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
     }
     const QString dir = info.absolutePath();
     QSettings settings(info.absoluteFilePath(), QSettings::IniFormat);
+    settings.setIniCodec("UTF-8");
     const int errorsBefore = errors->size();
 
     LauncherConfig result;
@@ -110,14 +120,14 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
     const QString general = QString::fromLatin1(kGeneralGroup);
     settings.beginGroup(general);
     const QString logDir =
-        settings.value(QStringLiteral("log_dir"), QStringLiteral("logs")).toString().trimmed();
+        variantToText(settings.value(QStringLiteral("log_dir"), QStringLiteral("logs"))).trimmed();
     if (!logDir.isEmpty()) {
         result.logDir = QDir(dir).absoluteFilePath(logDir);
     }
     // 子进程的工作目录：相对配置文件目录解析，缺省 ".."（conf/ 的上一级，即安装根），
     // 这样配置里的 conf/database.ini 之类相对路径在安装目录里都能找到。
     const QString workDir =
-        settings.value(QStringLiteral("workdir"), QStringLiteral("..")).toString().trimmed();
+        variantToText(settings.value(QStringLiteral("workdir"), QStringLiteral(".."))).trimmed();
     result.workDir = QDir::cleanPath(
         QDir(dir).absoluteFilePath(workDir.isEmpty() ? QStringLiteral("..") : workDir));
     readInt(&settings, QStringLiteral("stop_timeout_ms"), result.stopTimeoutMs, 1, 600000, general,
@@ -128,7 +138,8 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
             &result.backoffMaxMs, errors);
     readInt(&settings, QStringLiteral("restart_window_ms"), result.restartWindowMs, 1, 86400000,
             general, &result.restartWindowMs, errors);
-    const QString statusName = settings.value(QStringLiteral("status_name")).toString().trimmed();
+    const QString statusName =
+        variantToText(settings.value(QStringLiteral("status_name"))).trimmed();
     if (!statusName.isEmpty()) {
         result.statusName = statusName;
     }
@@ -149,10 +160,9 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
         spec.readyText = QString::fromLatin1(kDefaultReadyText);
 
         settings.beginGroup(name);
-        spec.program = settings.value(QStringLiteral("program")).toString().trimmed();
-        spec.module = settings.value(QStringLiteral("module")).toString().trimmed();
-        spec.args = settings.value(QStringLiteral("args"))
-                        .toString()
+        spec.program = variantToText(settings.value(QStringLiteral("program"))).trimmed();
+        spec.module = variantToText(settings.value(QStringLiteral("module"))).trimmed();
+        spec.args = variantToText(settings.value(QStringLiteral("args")))
                         .split(QLatin1Char(' '), Qt::SkipEmptyParts);
         // QSettings 的 IniFormat 会把未加引号的逗号分隔值直接解析成 QStringList；
         // 调用 toStringList() 同时兼容单个依赖和逗号分隔的多个依赖。
@@ -173,7 +183,8 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
                 &spec.restartLimit, errors);
         readInt(&settings, QStringLiteral("ready_ms"), spec.readyMs, 0, 600000, name, &spec.readyMs,
                 errors);
-        const QString readyText = settings.value(QStringLiteral("ready_text")).toString().trimmed();
+        const QString readyText =
+            variantToText(settings.value(QStringLiteral("ready_text"))).trimmed();
         if (!readyText.isEmpty()) {
             spec.readyText = readyText;
         }

@@ -1,5 +1,8 @@
 #include "arp/core/binary_codec.h"
 
+// Qt 5.15 的 qfloat16.h（由 QtEndian 间接引入）遗漏 <limits>，在 GCC 11+ 下需先显式包含。
+#include <limits>
+
 #include <QtCore/QtEndian>
 
 #include <cstring>

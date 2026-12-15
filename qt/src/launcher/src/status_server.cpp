@@ -31,11 +31,27 @@ StatusServer::StatusServer(const Launcher *source, QObject *parent)
 }
 
 bool StatusServer::listen(const QString &name, QString *error) {
-    // 清掉上次异常退出留下的同名套接字（Unix 域套接字的文件会残留）。
-    QLocalServer::removeServer(name);
-    if (!m_server->listen(name)) {
-        setError(error, m_server->errorString());
+    if (name.isEmpty()) {
+        setError(error, QStringLiteral("状态套接字名为空"));
         return false;
+    }
+    // 先用短超时客户端探测是否已有活跃实例在监听，防止误删正在运行实例的 Unix 域套接字或同管道双监听。
+    {
+        QLocalSocket probe;
+        probe.connectToServer(name);
+        if (probe.state() == QLocalSocket::ConnectedState || probe.waitForConnected(150)) {
+            probe.disconnectFromServer();
+            setError(error, QStringLiteral("状态套接字 %1 已被运行中的实例占用").arg(name));
+            return false;
+        }
+    }
+    if (!m_server->listen(name)) {
+        // 无活跃监听者但首次监听失败（上次异常退出残留的死套接字文件）：清理后再试一次。
+        QLocalServer::removeServer(name);
+        if (!m_server->listen(name)) {
+            setError(error, m_server->errorString());
+            return false;
+        }
     }
     return true;
 }
@@ -45,6 +61,10 @@ void StatusServer::close() { m_server->close(); }
 void StatusServer::onConnection() {
     while (m_server->hasPendingConnections()) {
         QLocalSocket *socket = m_server->nextPendingConnection();
+        if (socket == nullptr) {
+            continue;
+        }
+        connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
         QStringList out;
         out << QLatin1String(kProtocolHeader);
         if (m_source != nullptr) {
@@ -52,9 +72,11 @@ void StatusServer::onConnection() {
         }
         out << QLatin1String(kProtocolEnd);
         socket->write((out.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8());
-        // disconnectFromServer 会等缓冲区写完再关闭，所以快照不会被截断。
+        // disconnectFromServer 会等缓冲区写完再关闭，若同步断开也确保排入 deleteLater 不泄漏。
         socket->disconnectFromServer();
-        connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        if (socket->state() == QLocalSocket::UnconnectedState) {
+            socket->deleteLater();
+        }
     }
 }
 

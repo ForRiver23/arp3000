@@ -23,9 +23,11 @@ const qint64 kInboundReadBufferBytes = 1024 * 1024;
 const qint64 kInboundReadChunkBytes = 64 * 1024;
 const int kMaxPartialFrameBytes = kFrameHeaderBytes + kFrameMaxBodyBytes + kFrameHmacBytes;
 const int kInboundCompactThreshold = 16 * 1024;
-// TCP 建连超时与出站拥塞超时：半开死连主动断开重建。
+// TCP 建连超时、出站拥塞超时与入站最小静默淘汰时长：半开死连主动断开重建/驱逐。
 const qint64 kConnectTimeoutMs = 3000;
 const qint64 kStallTimeoutMs = 2000;
+const qint64 kMinInboundIdleTimeoutMs = 3000;
+const int kInboundIdleHeartbeatMultiple = 6;
 
 bool samePeerHost(const QHostAddress& actual, const QHostAddress& expected) {
     const QHostAddress::ConversionMode mode =
@@ -60,7 +62,10 @@ PlaneLink::PlaneLink(BusKind bus, NetPlane plane, PlaneLinkSink* sink)
     , m_outbound(0)
     , m_udp(0)
     , m_connecting(false)
-    , m_stalled(false) {
+    , m_stalled(false)
+    , m_heartbeatMs(kDefaultHeartbeatMs)
+    , m_nextAcceptOrder(0) {
+    m_inboundClock.start();
 }
 
 PlaneLink::~PlaneLink() {
@@ -69,6 +74,12 @@ PlaneLink::~PlaneLink() {
 
 void PlaneLink::setAuthSecret(const QByteArray& secret) {
     m_authSecret = secret;
+}
+
+void PlaneLink::setHeartbeatMs(int heartbeatMs) {
+    if (heartbeatMs >= kHeartbeatMsMin && heartbeatMs <= kHeartbeatMsMax) {
+        m_heartbeatMs = heartbeatMs;
+    }
 }
 
 bool PlaneLink::open(const PlaneAddress& address) {
@@ -159,6 +170,7 @@ void PlaneLink::retry() {
     if (!m_open || m_bus != kBusTcp || m_outbound == 0) {
         return;
     }
+    evictIdleInbound();
     const QAbstractSocket::SocketState state = m_outbound->state();
     if (state == QAbstractSocket::UnconnectedState) {
         m_stalled = false;
@@ -270,17 +282,25 @@ void PlaneLink::onNewConnection() {
         if (socket == 0) {
             break;
         }
-        // 只接受配置的对端地址，并限制入站并发连接数，防止伪造报文或耗尽句柄。
-        if (!samePeerHost(socket->peerAddress(), m_peer) ||
-            m_inbound.size() >= kMaxInboundConnections) {
+        // 只接受配置的对端地址，非授权来源直接拒绝，绝不驱逐合法对端既有入站连接。
+        if (!samePeerHost(socket->peerAddress(), m_peer)) {
             socket->abort();
             socket->deleteLater();
             continue;
         }
+        // 合法对端闪断重连占满入站槽位时，按 LRU 驱逐最久无有效帧的半开旧连接，避免永久拒连。
+        while (m_inbound.size() >= kMaxInboundConnections) {
+            evictOldestInbound();
+        }
         socket->setParent(this);
+        socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
         // 限制单条入站 TCP 套接字内核/Qt 读缓冲上限，突发流量时自然施加 TCP 流控背压而不是强断连接。
         socket->setReadBufferSize(kInboundReadBufferBytes);
-        m_inbound.insert(socket, InboundBuffer());
+        InboundBuffer entry;
+        entry.lastActiveMs = m_inboundClock.elapsed();
+        entry.acceptOrder = ++m_nextAcceptOrder;
+        m_inbound.insert(socket, entry);
         connect(socket, &QTcpSocket::readyRead, this,
                 [this, socket]() { onInboundReady(socket); });
         connect(socket, &QTcpSocket::disconnected, this,
@@ -317,6 +337,7 @@ void PlaneLink::onInboundReady(QTcpSocket* socket) {
                 return;
             }
             it.value().offset += consumed;
+            it.value().lastActiveMs = m_inboundClock.elapsed();
             if (m_sink != 0) {
                 m_sink->onLinkFrame(m_bus, m_plane, frame);
             }
@@ -379,6 +400,46 @@ void PlaneLink::forgetInbound(QTcpSocket* socket) {
     socket->abort();
     // 可能正处于该套接字的信号回调中，延后释放。
     socket->deleteLater();
+}
+
+void PlaneLink::evictIdleInbound() {
+    if (m_inbound.isEmpty()) {
+        return;
+    }
+    const qint64 nowMs = m_inboundClock.elapsed();
+    const qint64 scaledMs = static_cast<qint64>(m_heartbeatMs) * kInboundIdleHeartbeatMultiple;
+    const qint64 idleLimitMs =
+        (scaledMs > kMinInboundIdleTimeoutMs) ? scaledMs : kMinInboundIdleTimeoutMs;
+    QList<QTcpSocket*> stale;
+    for (QHash<QTcpSocket*, InboundBuffer>::const_iterator it = m_inbound.constBegin();
+         it != m_inbound.constEnd(); ++it) {
+        if (nowMs - it.value().lastActiveMs >= idleLimitMs) {
+            stale.append(it.key());
+        }
+    }
+    for (int i = 0; i < stale.size(); ++i) {
+        forgetInbound(stale.at(i));
+    }
+}
+
+void PlaneLink::evictOldestInbound() {
+    QTcpSocket* victim = 0;
+    qint64 oldestActiveMs = 0;
+    quint64 oldestOrder = 0;
+    for (QHash<QTcpSocket*, InboundBuffer>::const_iterator it = m_inbound.constBegin();
+         it != m_inbound.constEnd(); ++it) {
+        const qint64 activeMs = it.value().lastActiveMs;
+        const quint64 order = it.value().acceptOrder;
+        if (victim == 0 || activeMs < oldestActiveMs ||
+            (activeMs == oldestActiveMs && order < oldestOrder)) {
+            victim = it.key();
+            oldestActiveMs = activeMs;
+            oldestOrder = order;
+        }
+    }
+    if (victim != 0) {
+        forgetInbound(victim);
+    }
 }
 
 }  // namespace netbus

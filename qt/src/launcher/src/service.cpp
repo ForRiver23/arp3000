@@ -10,6 +10,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include <mutex>
 #endif
 
 namespace arp {
@@ -39,6 +41,7 @@ namespace {
 
 std::atomic<bool> g_stopRequested(false);
 std::atomic<bool> g_finished(false);
+std::mutex g_statusMutex;
 SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
 SERVICE_STATUS g_status = {};
 DWORD g_checkPoint = 0;
@@ -49,13 +52,19 @@ QString lastErrorText(const char *what) {
 }
 
 void reportStatus(DWORD state, DWORD exitCode, DWORD waitHintMs) {
+    std::lock_guard<std::mutex> lock(g_statusMutex);
     if (g_statusHandle == nullptr) {
+        return;
+    }
+    if (g_status.dwCurrentState == SERVICE_STOPPED && state != SERVICE_START_PENDING) {
         return;
     }
     g_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
     g_status.dwCurrentState = state;
-    g_status.dwControlsAccepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP : 0;
+    g_status.dwControlsAccepted =
+        state == SERVICE_RUNNING ? (SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN) : 0;
     g_status.dwWin32ExitCode = exitCode;
+    g_status.dwServiceSpecificExitCode = 0;
     g_status.dwWaitHint = waitHintMs;
     g_status.dwCheckPoint =
         (state == SERVICE_START_PENDING || state == SERVICE_STOP_PENDING) ? ++g_checkPoint : 0;
@@ -65,23 +74,36 @@ void reportStatus(DWORD state, DWORD exitCode, DWORD waitHintMs) {
 // SCM 的控制请求。停止只设标志；真正的停止在主线程的事件循环里做（launcher 的逆序停止）。
 void WINAPI controlHandler(DWORD control) {
     if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
+        g_stopRequested.store(true);
         reportStatus(SERVICE_STOP_PENDING, NO_ERROR, 30000);
-        g_stopRequested = true;
     }
 }
 
-// 服务入口：报告 RUNNING，然后等主线程停止 launcher（serviceMarkFinished），再报告 STOPPED。
+// 服务入口：报告 RUNNING，然后等主线程停止 launcher（serviceMarkFinished），期间续报 STOP_PENDING，再报告 STOPPED。
 void WINAPI serviceMain(DWORD argc, LPWSTR *argv) {
     (void)argc;
     (void)argv;
-    g_statusHandle = RegisterServiceCtrlHandlerW(g_serviceName.c_str(), controlHandler);
-    if (g_statusHandle == nullptr) {
-        return;
+    {
+        std::lock_guard<std::mutex> lock(g_statusMutex);
+        g_status = SERVICE_STATUS();
+        g_checkPoint = 0;
+        g_statusHandle = RegisterServiceCtrlHandlerW(g_serviceName.c_str(), controlHandler);
+        if (g_statusHandle == nullptr) {
+            return;
+        }
     }
     reportStatus(SERVICE_START_PENDING, NO_ERROR, 10000);
     reportStatus(SERVICE_RUNNING, NO_ERROR, 0);
+    int pendingTicks = 0;
     while (!g_finished.load()) {
         Sleep(200);
+        if (g_stopRequested.load() && !g_finished.load()) {
+            // 停机等待期间每约 1 秒续报一次 SERVICE_STOP_PENDING 并递增 dwCheckPoint，防 SCM 1053 超时。
+            if (++pendingTicks >= 5) {
+                pendingTicks = 0;
+                reportStatus(SERVICE_STOP_PENDING, NO_ERROR, 30000);
+            }
+        }
     }
     reportStatus(SERVICE_STOPPED, NO_ERROR, 0);
 }

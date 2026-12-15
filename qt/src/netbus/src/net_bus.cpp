@@ -410,8 +410,13 @@ public:
         if (busSlot < 0 || planeSlot < 0) {
             return;
         }
-        // 收到任何帧（含心跳）都算对端在该平面上活着。
-        dual.noteHeard(kind, plane);
+        // 收到任何帧（含心跳）都算对端在该平面上活着；若因此从双面故障恢复，把另一故障面残留报文迁来。
+        if (dual.noteHeard(kind, plane)) {
+            MemoryBus* recoveredChannel = bus(kind);
+            if (recoveredChannel != 0) {
+                recoveredChannel->migrateOff((plane == kNetA) ? kNetB : kNetA);
+            }
+        }
         if (frame.heartbeat) {
             return;
         }
@@ -444,7 +449,12 @@ public:
     void onTransportOutbound(BusKind kind, NetPlane plane, bool up) override {
         QMutexLocker locker(&mutex);
         if (up) {
-            dual.setOutbound(kind, plane, true);
+            if (dual.setOutbound(kind, plane, true)) {
+                MemoryBus* recoveredChannel = bus(kind);
+                if (recoveredChannel != 0) {
+                    recoveredChannel->migrateOff((plane == kNetA) ? kNetB : kNetA);
+                }
+            }
             return;
         }
         dual.setOutbound(kind, plane, false);
@@ -563,7 +573,12 @@ bool NetBus::keepalive(BusKind bus, NetPlane plane) {
         return false;
     }
     QMutexLocker locker(&impl_->mutex);
-    impl_->dual.noteHeard(bus, plane);
+    if (impl_->dual.noteHeard(bus, plane)) {
+        MemoryBus* channel = impl_->bus(bus);
+        if (channel != 0) {
+            channel->migrateOff((plane == kNetA) ? kNetB : kNetA);
+        }
+    }
     return impl_->dual.busPlaneUp(bus, plane);
 }
 
@@ -596,7 +611,11 @@ bool NetBus::recoverNet(NetPlane plane) {
         return false;
     }
     QMutexLocker locker(&impl_->mutex);
-    return impl_->dual.recoverPlane(plane);
+    const bool changed = impl_->dual.recoverPlane(plane);
+    if (changed) {
+        impl_->migrateDownPlanes();
+    }
+    return changed;
 }
 
 bool NetBus::planeUp(BusKind bus, NetPlane plane) const {

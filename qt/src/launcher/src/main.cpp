@@ -25,6 +25,7 @@
 #include <QTimer>
 
 #include "arp/core/cli.h"
+#include "arp/core/stop_signal.h"
 #include "arp/core/text.h"
 #include "arp/launcher/config.h"
 #include "arp/launcher/launcher.h"
@@ -36,7 +37,7 @@ namespace {
 // 信号处理函数只设标志，真正的停止在事件循环里做。
 volatile std::sig_atomic_t g_stopRequested = 0;
 
-void onStopSignal(int) { g_stopRequested = 1; }
+void onStopSignal() { g_stopRequested = 1; }
 
 QString textOption(const arp::core::Cli &cli, const char *name, const QString &fallback) {
     return cli.has(name) ? QString::fromStdString(cli.value(name)) : fallback;
@@ -206,8 +207,7 @@ int main(int argc, char *argv[]) {
     }
 #endif
 
-    std::signal(SIGINT, onStopSignal);
-    std::signal(SIGTERM, onStopSignal);
+    arp::core::installStopHandler(&onStopSignal);
     int resultCode = arp::core::kExitOk;
     QTimer poll;
     QObject::connect(&poll, &QTimer::timeout, [&]() {

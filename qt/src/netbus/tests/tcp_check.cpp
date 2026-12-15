@@ -52,6 +52,11 @@ int g_basePort = 0;
 QElapsedTimer g_clock;
 int g_failures = 0;
 
+QObject& appGuardObject() {
+    static QObject guard;
+    return guard;
+}
+
 // QTextStream 与 QCommandLineParser 都按本地编码写，中文 Windows 上是 GBK。这里自己按 UTF-8 写。
 void printUtf8(FILE* stream, const QString& text) {
     const QByteArray bytes = text.toUtf8();
@@ -419,6 +424,76 @@ void runOneWayPriorityScenario() {
     expect(!sender.sendPriority(rtdbName(), calcName(), netbus::kBusTcp, ep, QByteArray("hb-pin")) &&
                !sender.sendPriority(rtdbName(), calcName(), netbus::kBusUdp, ep, QByteArray("hb-pin")),
            utf8("单向回归：人工钉住故障后高优先级报文同样不再发送"));
+}
+
+// COMM-16 回归：(1) 接收端双平面均因出站断开被判故障（!linkUp）时，MemoryBus::receive 仍能取出对端发来的防脑裂入站帧；
+//               (2) 入站连续闪断超过 8 次占满槽位后，PlaneLink 按 LRU 驱逐旧半开连接，新合法对端仍能正常建连收发。
+void runComm16RegressionScenario() {
+    netbus::NetBus isolatedRx;
+    netbus::NetBus oneWayTx;
+    registerNames(isolatedRx);
+    registerNames(oneWayTx);
+
+    // isolatedRx 的对端端口指向未监听端口 port(12)/port(13)，因此 isolatedRx 的 A/B 出站均无法连通，
+    // 经保活周期后 isolatedRx 的 TCP A/B 双平面均进入 !planeUp（!linkUp(kBusTcp)）。
+    expect(isolatedRx.startTransport(params(port(0), port(12), port(1), port(13))),
+           utf8("COMM-16：出站受阻接收端双网启动"));
+
+    // 先从本机回环向 isolatedRx 的 A/B TCP 监听口各灌入 10 条静默半开连接（超过上限 8），验证 LRU 驱逐不拒连。
+    QList<QTcpSocket*> halfOpenA;
+    QList<QTcpSocket*> halfOpenB;
+    for (int i = 0; i < 10; ++i) {
+        QTcpSocket* sa = new QTcpSocket(&appGuardObject());
+        sa->setProxy(QNetworkProxy::NoProxy);
+        sa->bind(QHostAddress(QHostAddress::LocalHost), 0);
+        sa->connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port(0)));
+        halfOpenA.append(sa);
+
+        QTcpSocket* sb = new QTcpSocket(&appGuardObject());
+        sb->setProxy(QNetworkProxy::NoProxy);
+        sb->bind(QHostAddress(QHostAddress::LocalHost), 0);
+        sb->connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port(1)));
+        halfOpenB.append(sb);
+    }
+    waitUntil([&]() {
+        return !halfOpenA.isEmpty() &&
+               halfOpenA.last()->state() == QAbstractSocket::ConnectedState &&
+               !halfOpenB.isEmpty() &&
+               halfOpenB.last()->state() == QAbstractSocket::ConnectedState;
+    }, 3000);
+
+    // 启动真实发送端连向 isolatedRx 的 port(0)/port(1)（超过 8 条半开连接之后的新连接）。
+    expect(oneWayTx.startTransport(params(port(2), port(0), port(3), port(1))),
+           utf8("COMM-16：超过 8 条半开连接后合法发送端启动"));
+    expect(waitUntil([&]() {
+        return oneWayTx.transportConnected(netbus::kBusTcp, netbus::kNetA) &&
+               oneWayTx.transportConnected(netbus::kBusTcp, netbus::kNetB);
+    }, 4000), utf8("COMM-16：PlaneLink LRU 驱逐旧半开槽位，合法发送端 A/B 均成功建连"));
+
+    // 等待两端均因收不到对方回程心跳而将双平面全部判故障（!linkUp(kBusTcp)）。
+    expect(waitUntil([&]() {
+        return !isolatedRx.linkUp(netbus::kBusTcp) && !oneWayTx.linkUp(netbus::kBusTcp);
+    }, 4000), utf8("COMM-16：单向阻断下接收端与发送端双平面均进入逻辑故障态（!linkUp）"));
+
+    const netbus::NodeEndpoint ep = netbus::NodeEndpoint::fieldNamePlaceholder();
+    expect(oneWayTx.sendPriority(rtdbName(), calcName(), netbus::kBusTcp, ep,
+                                 QByteArray("comm16-split-brain-tcp")),
+           utf8("COMM-16：发送端在 !linkUp 下发出高优先级防脑裂 TCP 心跳"));
+
+    QList<QByteArray> rxGot;
+    expect(waitUntil([&]() {
+        drain(isolatedRx, netbus::kBusTcp, calcName(), &rxGot);
+        return rxGot.contains(QByteArray("comm16-split-brain-tcp"));
+    }, 3000), utf8("COMM-16：接收端在双平面 !planeUp 下仍成功由 MemoryBus::receive 消费防脑裂入站帧"));
+
+    for (int i = 0; i < halfOpenA.size(); ++i) {
+        halfOpenA.at(i)->abort();
+        delete halfOpenA.at(i);
+    }
+    for (int i = 0; i < halfOpenB.size(); ++i) {
+        halfOpenB.at(i)->abort();
+        delete halfOpenB.at(i);
+    }
 }
 
 // 安全防护：未授权对端 IP 被拒绝，异常大缓冲（超 256 KB 未成帧）被断开。
@@ -852,6 +927,9 @@ int main(int argc, char** argv) {
     }
     if (!overBudget()) {
         runOneWayPriorityScenario();
+    }
+    if (!overBudget()) {
+        runComm16RegressionScenario();
     }
     if (overBudget()) {
         say(stderr, ascii(kProgramName) + utf8(": 超过 30 秒总时限，后续项目未完成"));

@@ -6,8 +6,11 @@
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QHash>
+#include <QtCore/QRandomGenerator>
+#include <QtNetwork/QNetworkProxy>
 
 #include <algorithm>
+#include <atomic>
 
 namespace arp {
 namespace fep {
@@ -16,6 +19,21 @@ namespace {
 
 const std::size_t kMaxDedupWindow = 4096;
 const std::size_t kReconcileChunk = 512;
+const qint64 kMaxOutboundBytes = 16LL * 1024LL * 1024LL;
+const std::size_t kMaxPendingSoes = 65536;
+const std::size_t kMaxPendingControlItems = 4096;
+
+quint64 generateSessionNonce()
+{
+    static std::atomic<quint64> s_seq(0);
+    const quint64 seq = ++s_seq;
+    quint64 nonce = (static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) << 20) ^
+                    QRandomGenerator::global()->generate64() ^ (seq * 0x9E3779B97F4A7C15ULL);
+    if (nonce == 0) {
+        nonce = seq != 0 ? seq : 1u;
+    }
+    return nonce;
+}
 
 }  // namespace
 
@@ -37,10 +55,15 @@ LinkService::LinkService(QObject* parent)
     , m_statusConns()
     , m_lastDeployUtcMs(0)
     , m_lastDeploySummary()
+    , m_bootNonce(0)
     , m_nextTxSeq(1)
     , m_lastLocalRoleEpoch(0)
     , m_lastOverflowGen(0)
     , m_forceReconcile(false)
+    , m_lastActiveHub(nullptr)
+    , m_pendingSoes()
+    , m_pendingCommandsUp()
+    , m_pendingResultsUp()
     , m_scanTimer(this)
     , m_reconcileTimer(this)
     , m_heartbeatTimer(this)
@@ -144,11 +167,16 @@ bool LinkService::start(const LinkConfig& config, QString* error, rtdb::RtdbMng*
         return false;
     }
 
+    m_bootNonce = generateSessionNonce();
     m_nextTxSeq = (static_cast<quint64>(QDateTime::currentMSecsSinceEpoch()) << 20) | 1u;
     m_lastLocalRoleEpoch = static_cast<quint32>(m_rtdb->roleEpoch());
     m_lastDeployUtcMs = 0;
     m_lastDeploySummary.clear();
     m_forceReconcile = true;
+    m_lastActiveHub = nullptr;
+    m_pendingSoes.clear();
+    m_pendingCommandsUp.clear();
+    m_pendingResultsUp.clear();
     rebuildOwnedSets();
     initHubPeers();
 
@@ -215,6 +243,10 @@ void LinkService::stop()
         delete hub;
     }
     m_hubs.clear();
+    m_lastActiveHub = nullptr;
+    m_pendingSoes.clear();
+    m_pendingCommandsUp.clear();
+    m_pendingResultsUp.clear();
     m_autoTracked.clear();
     m_store.reset();
     if (m_ownsRtdbAttach && m_rtdb != nullptr) {
@@ -362,28 +394,126 @@ void LinkService::initHubPeers()
     }
 }
 
+void LinkService::abortPlane(PlaneConn* planeConn)
+{
+    if (planeConn == nullptr) {
+        return;
+    }
+    planeConn->helloAcked = false;
+    planeConn->rxBuffer.clear();
+    planeConn->connectStartMonoMs = 0;
+    planeConn->connectedMonoMs = 0;
+    if (planeConn->socket != nullptr) {
+        QTcpSocket* sock = planeConn->socket;
+        planeConn->socket = nullptr;
+        sock->disconnect(this);
+        sock->abort();
+        sock->deleteLater();
+    }
+}
+
+void LinkService::checkPlaneTimeouts(qint64 nowMono)
+{
+    const int hbMs = m_config.heartbeatIntervalMs > 0 ? m_config.heartbeatIntervalMs
+                                                      : kDefaultHeartbeatMs;
+    const qint64 connectTimeoutMs = qMax<qint64>(static_cast<qint64>(hbMs) * 6, 1500);
+    const qint64 helloTimeoutMs = qMax<qint64>(static_cast<qint64>(hbMs) * 6, 1500);
+    const qint64 rxTimeoutMs = qMax<qint64>(static_cast<qint64>(hbMs) * 6, 1500);
+
+    for (int i = 0; i < m_hubs.size(); ++i) {
+        HubPeer* hub = m_hubs.at(i);
+        PlaneConn* planes[2] = {&hub->planeA, &hub->planeB};
+        for (int p = 0; p < 2; ++p) {
+            PlaneConn* pc = planes[p];
+            if (pc->socket == nullptr) {
+                continue;
+            }
+            const QAbstractSocket::SocketState st = pc->socket->state();
+            if (st == QAbstractSocket::ConnectingState || st == QAbstractSocket::HostLookupState) {
+                if (pc->connectStartMonoMs > 0 && nowMono - pc->connectStartMonoMs > connectTimeoutMs) {
+                    abortPlane(pc);
+                }
+            } else if (st == QAbstractSocket::ConnectedState) {
+                if (!pc->helloAcked) {
+                    if (pc->connectedMonoMs > 0 && nowMono - pc->connectedMonoMs > helloTimeoutMs) {
+                        abortPlane(pc);
+                    }
+                } else if (pc->lastRxMonoMs > 0 && nowMono - pc->lastRxMonoMs > rxTimeoutMs) {
+                    abortPlane(pc);
+                }
+            }
+        }
+    }
+}
+
+bool LinkService::isPlaneWritable(const PlaneConn& planeConn) const
+{
+    return planeConn.socket != nullptr &&
+           planeConn.socket->state() == QAbstractSocket::ConnectedState && planeConn.helloAcked &&
+           planeConn.socket->bytesToWrite() <= kMaxOutboundBytes;
+}
+
+bool LinkService::isHubWritable(const HubPeer* hub) const
+{
+    return hub != nullptr && (isPlaneWritable(hub->planeA) || isPlaneWritable(hub->planeB));
+}
+
+bool LinkService::hasHigherConnectedMaster(quint32 epoch) const
+{
+    for (int i = 0; i < m_hubs.size(); ++i) {
+        const HubPeer* hub = m_hubs.at(i);
+        if (isHubWritable(hub) && hub->serverRole == rtdb::NodeRoleMaster &&
+            hub->roleEpoch > epoch) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void LinkService::connectPlane(PlaneConn* planeConn)
 {
     if (planeConn == nullptr || planeConn->host.isEmpty() || planeConn->port == 0) {
         return;
     }
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    const int hbMs = m_config.heartbeatIntervalMs > 0 ? m_config.heartbeatIntervalMs
+                                                      : kDefaultHeartbeatMs;
+    const qint64 connectTimeoutMs = qMax<qint64>(static_cast<qint64>(hbMs) * 6, 1500);
+    const qint64 helloTimeoutMs = qMax<qint64>(static_cast<qint64>(hbMs) * 6, 1500);
+
     if (planeConn->socket != nullptr) {
         const QAbstractSocket::SocketState st = planeConn->socket->state();
-        if (st == QAbstractSocket::ConnectedState || st == QAbstractSocket::ConnectingState ||
-            st == QAbstractSocket::HostLookupState) {
-            return;
+        if (st == QAbstractSocket::ConnectedState) {
+            if (!planeConn->helloAcked && planeConn->connectedMonoMs > 0 &&
+                nowMono - planeConn->connectedMonoMs > helloTimeoutMs) {
+                abortPlane(planeConn);
+            } else {
+                return;
+            }
+        } else if (st == QAbstractSocket::ConnectingState ||
+                   st == QAbstractSocket::HostLookupState) {
+            if (planeConn->connectStartMonoMs > 0 &&
+                nowMono - planeConn->connectStartMonoMs > connectTimeoutMs) {
+                abortPlane(planeConn);
+            } else {
+                return;
+            }
+        } else {
+            abortPlane(planeConn);
         }
-        planeConn->socket->disconnect(this);
-        planeConn->socket->deleteLater();
-        planeConn->socket = nullptr;
     }
 
     planeConn->rxBuffer.clear();
     planeConn->helloAcked = false;
     planeConn->lastConnectAttemptMs = QDateTime::currentMSecsSinceEpoch();
+    planeConn->connectStartMonoMs = nowMono;
+    planeConn->connectedMonoMs = 0;
+    planeConn->lastRxMonoMs = nowMono;
 
     QTcpSocket* sock = new QTcpSocket(this);
+    sock->setProxy(QNetworkProxy::NoProxy);
     sock->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    sock->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
     planeConn->socket = sock;
 
     connect(sock, &QTcpSocket::connected, this,
@@ -420,6 +550,9 @@ void LinkService::onPlaneConnected(PlaneConn* planeConn)
     if (planeConn == nullptr || planeConn->socket == nullptr) {
         return;
     }
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    planeConn->connectedMonoMs = nowMono;
+    planeConn->lastRxMonoMs = nowMono;
     sendHelloOnPlane(planeConn);
 }
 
@@ -448,6 +581,7 @@ void LinkService::sendHelloOnPlane(PlaneConn* planeConn)
     info.ownedDigitalIds = m_ownedDigitalIds;
     info.ownedPowerIds = m_ownedPowerIds;
     info.ownedTargets = m_ownedTargets;
+    info.bootNonce = m_bootNonce;
 
     WireFrame frame;
     frame.msgType = MsgHello;
@@ -455,7 +589,10 @@ void LinkService::sendHelloOnPlane(PlaneConn* planeConn)
     frame.seq = ++m_nextTxSeq;
     frame.nodeAliaId = info.nodeAliaId;
     frame.payload = encodeHello(info);
-    planeConn->socket->write(encodeFrame(frame, m_config.authSecret));
+    const QByteArray wire = encodeFrame(frame, m_config.authSecret);
+    if (planeConn->socket->write(wire) != wire.size()) {
+        abortPlane(planeConn);
+    }
 }
 
 void LinkService::sendHelloAllConnected()
@@ -480,11 +617,11 @@ void LinkService::onPlaneReadyRead(PlaneConn* planeConn)
     QVector<WireFrame> frames;
     QString err;
     if (!extractFrames(&planeConn->rxBuffer, m_config.authSecret, &frames, &err)) {
-        planeConn->socket->abort();
+        abortPlane(planeConn);
         return;
     }
     for (int i = 0; i < frames.size(); ++i) {
-        if (!m_running) {
+        if (!m_running || planeConn->socket == nullptr) {
             return;
         }
         handleFrame(hub, planeConn, frames.at(i));
@@ -518,15 +655,23 @@ bool LinkService::recordAndCheckDuplicate(HubPeer* hub, quint64 seq)
     return false;
 }
 
-void LinkService::syncServerRoleEpoch(int serverRole, quint32 roleEpoch)
+void LinkService::syncServerRoleEpoch(HubPeer* sourceHub, int serverRole, quint32 roleEpoch,
+                                      bool fromHelloAck)
 {
-    if (m_rtdb == nullptr || !m_rtdb->isOpen()) {
+    if (m_rtdb == nullptr || !m_rtdb->isOpen() || sourceHub == nullptr) {
         return;
     }
-    if (serverRole == rtdb::NodeRoleStandby) {
+    // 忽略备机以及启动未决瞬态 NodeRoleUnknown(epoch=0) 的心跳，防止双中心与主中心任期交替震荡清空自动遥调。
+    if (serverRole != rtdb::NodeRoleMaster || roleEpoch == 0u) {
         return;
     }
-    if (roleEpoch != m_lastLocalRoleEpoch) {
+    if (sourceHub != pickActiveHub()) {
+        return;
+    }
+    const bool advance = (roleEpoch > m_lastLocalRoleEpoch);
+    const bool clusterRebooted =
+        fromHelloAck && roleEpoch != m_lastLocalRoleEpoch && !hasHigherConnectedMaster(roleEpoch);
+    if (advance || clusterRebooted) {
         const std::int64_t nowMono = rtdb::RtdbMng::monotonicNowMs();
         // 同步中心主机任期号到前置本机实时库（单机不启用租约过期冻结，仅用于剔除旧任期自动遥调）。
         m_rtdb->publishNodeRole(rtdb::NodeRoleMaster, roleEpoch, nowMono + 60000, false);
@@ -537,6 +682,7 @@ void LinkService::syncServerRoleEpoch(int serverRole, quint32 roleEpoch)
 
 void LinkService::handleFrame(HubPeer* hub, PlaneConn* planeConn, const WireFrame& frame)
 {
+    planeConn->lastRxMonoMs = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     hub->lastRxUtcMs = QDateTime::currentMSecsSinceEpoch();
     ++hub->rxFrames;
 
@@ -544,17 +690,30 @@ void LinkService::handleFrame(HubPeer* hub, PlaneConn* planeConn, const WireFram
         HelloAckInfo ack;
         if (decodeHelloAck(frame.payload, &ack)) {
             if (!ack.accepted) {
-                planeConn->helloAcked = false;
-                if (planeConn->socket != nullptr) {
-                    planeConn->socket->disconnectFromHost();
-                }
+                abortPlane(planeConn);
                 return;
+            }
+            if (ack.serverBootNonce != 0 && hub->serverBootNonce != 0 &&
+                ack.serverBootNonce != hub->serverBootNonce) {
+                // 中心汇聚服务发生快速重启：清理对侧平面残留半开连接并重置去重窗，强制触发全量对账。
+                PlaneConn* otherPlane = (planeConn->plane == 0) ? &hub->planeB : &hub->planeA;
+                if (otherPlane->socket != nullptr && otherPlane->helloAcked) {
+                    abortPlane(otherPlane);
+                }
+                hub->seenSeqs.clear();
+                hub->seenOrder.clear();
+            }
+            if (ack.serverBootNonce != 0) {
+                hub->serverBootNonce = ack.serverBootNonce;
             }
             planeConn->helloAcked = true;
             hub->serverRole = ack.serverRole;
             hub->roleEpoch = ack.roleEpoch;
-            syncServerRoleEpoch(ack.serverRole, ack.roleEpoch);
+            syncServerRoleEpoch(hub, ack.serverRole, ack.roleEpoch, true);
             m_forceReconcile = true;
+            if (m_running) {
+                onScanTick();
+            }
         }
         return;
     }
@@ -564,7 +723,7 @@ void LinkService::handleFrame(HubPeer* hub, PlaneConn* planeConn, const WireFram
         if (decodeHeartbeat(frame.payload, &hb)) {
             hub->serverRole = hb.role;
             hub->roleEpoch = hb.roleEpoch;
-            syncServerRoleEpoch(hb.role, hb.roleEpoch);
+            syncServerRoleEpoch(hub, hb.role, hb.roleEpoch, false);
         }
         return;
     }
@@ -576,6 +735,11 @@ void LinkService::handleFrame(HubPeer* hub, PlaneConn* planeConn, const WireFram
 
     switch (frame.msgType) {
     case MsgControlDown: {
+        HubPeer* active = pickActiveHub();
+        if (hub->serverRole == rtdb::NodeRoleStandby ||
+            (active != nullptr && active != hub && active->serverRole == rtdb::NodeRoleMaster)) {
+            break;
+        }
         rtdb::CommandValue cmd;
         if (decodeCommandValue(frame.payload, &cmd) && m_rtdb != nullptr && m_rtdb->isOpen()) {
             m_rtdb->writeControlDown(cmd);
@@ -583,15 +747,26 @@ void LinkService::handleFrame(HubPeer* hub, PlaneConn* planeConn, const WireFram
         break;
     }
     case MsgControlResultDown: {
+        HubPeer* active = pickActiveHub();
+        if (hub->serverRole == rtdb::NodeRoleStandby ||
+            (active != nullptr && active != hub && active->serverRole == rtdb::NodeRoleMaster)) {
+            break;
+        }
         rtdb::ControlResult res;
         if (decodeControlResult(frame.payload, &res) && m_rtdb != nullptr && m_rtdb->isOpen()) {
             m_rtdb->writeControlResult(res);
         }
         break;
     }
-    case MsgAutoSetpointDown:
+    case MsgAutoSetpointDown: {
+        HubPeer* active = pickActiveHub();
+        if (hub->serverRole == rtdb::NodeRoleStandby ||
+            (active != nullptr && active != hub && active->serverRole == rtdb::NodeRoleMaster)) {
+            break;
+        }
         handleAutoSetpointDown(hub, frame.payload);
         break;
+    }
     case MsgDeployBundle:
         handleDeployBundle(hub, frame.payload);
         break;
@@ -605,26 +780,24 @@ void LinkService::handleFrame(HubPeer* hub, PlaneConn* planeConn, const WireFram
 
 LinkService::HubPeer* LinkService::pickActiveHub()
 {
+    HubPeer* bestMaster = nullptr;
     HubPeer* fallback = nullptr;
     for (int i = 0; i < m_hubs.size(); ++i) {
         HubPeer* hub = m_hubs.at(i);
-        const bool upA = (hub->planeA.socket != nullptr &&
-                          hub->planeA.socket->state() == QAbstractSocket::ConnectedState &&
-                          hub->planeA.helloAcked);
-        const bool upB = (hub->planeB.socket != nullptr &&
-                          hub->planeB.socket->state() == QAbstractSocket::ConnectedState &&
-                          hub->planeB.helloAcked);
+        const bool upA = isPlaneWritable(hub->planeA);
+        const bool upB = isPlaneWritable(hub->planeB);
         if (!upA && !upB) {
             continue;
         }
         if (hub->serverRole == rtdb::NodeRoleMaster) {
-            return hub;
-        }
-        if (hub->serverRole == rtdb::NodeRoleUnknown && fallback == nullptr) {
+            if (bestMaster == nullptr || hub->roleEpoch > bestMaster->roleEpoch) {
+                bestMaster = hub;
+            }
+        } else if (hub->serverRole == rtdb::NodeRoleUnknown && fallback == nullptr) {
             fallback = hub;
         }
     }
-    return fallback;
+    return bestMaster != nullptr ? bestMaster : fallback;
 }
 
 bool LinkService::sendToHub(HubPeer* hub, quint8 msgType, const QByteArray& payload)
@@ -633,34 +806,37 @@ bool LinkService::sendToHub(HubPeer* hub, quint8 msgType, const QByteArray& payl
         return false;
     }
     const quint64 seq = ++m_nextTxSeq;
-    const qint64 kMaxOutboundBytes = 16LL * 1024LL * 1024LL;
     const qint64 nodeId = m_bundle.meta.nodeAliaId > 0 ? m_bundle.meta.nodeAliaId : 1;
     bool sentAny = false;
-    if (hub->planeA.socket != nullptr &&
-        hub->planeA.socket->state() == QAbstractSocket::ConnectedState && hub->planeA.helloAcked
-        && hub->planeA.socket->bytesToWrite() <= kMaxOutboundBytes) {
+    if (isPlaneWritable(hub->planeA)) {
         WireFrame f;
         f.msgType = msgType;
         f.plane = 0;
         f.seq = seq;
         f.nodeAliaId = nodeId;
         f.payload = payload;
-        hub->planeA.socket->write(encodeFrame(f, m_config.authSecret));
-        ++hub->txFrames;
-        sentAny = true;
+        const QByteArray wire = encodeFrame(f, m_config.authSecret);
+        if (hub->planeA.socket->write(wire) == wire.size()) {
+            ++hub->txFrames;
+            sentAny = true;
+        } else {
+            abortPlane(&hub->planeA);
+        }
     }
-    if (hub->planeB.socket != nullptr &&
-        hub->planeB.socket->state() == QAbstractSocket::ConnectedState && hub->planeB.helloAcked
-        && hub->planeB.socket->bytesToWrite() <= kMaxOutboundBytes) {
+    if (isPlaneWritable(hub->planeB)) {
         WireFrame f;
         f.msgType = msgType;
         f.plane = 1;
         f.seq = seq;
         f.nodeAliaId = nodeId;
         f.payload = payload;
-        hub->planeB.socket->write(encodeFrame(f, m_config.authSecret));
-        ++hub->txFrames;
-        sentAny = true;
+        const QByteArray wire = encodeFrame(f, m_config.authSecret);
+        if (hub->planeB.socket->write(wire) == wire.size()) {
+            ++hub->txFrames;
+            sentAny = true;
+        } else {
+            abortPlane(&hub->planeB);
+        }
     }
     return sentAny;
 }
@@ -670,19 +846,27 @@ void LinkService::onScanTick()
     if (!m_running || m_rtdb == nullptr || !m_rtdb->isOpen()) {
         return;
     }
+    checkPlaneTimeouts(static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()));
     const std::uint64_t curOverflowGen = m_rtdb->overflowGeneration();
     if (curOverflowGen != m_lastOverflowGen) {
         m_lastOverflowGen = curOverflowGen;
         m_forceReconcile = true;
     }
     HubPeer* activeHub = pickActiveHub();
+    if (activeHub != nullptr && activeHub != m_lastActiveHub) {
+        m_lastActiveHub = activeHub;
+        m_forceReconcile = true;
+    } else if (activeHub == nullptr) {
+        m_lastActiveHub = nullptr;
+    }
     pumpTelemetry(activeHub);
-    if (activeHub != nullptr) {
+    if (activeHub != nullptr && isHubWritable(activeHub)) {
         pumpCommandsAndResults(activeHub);
         pumpAutoSetpointAcks(activeHub);
         if (m_forceReconcile) {
-            m_forceReconcile = false;
-            sendFullReconcile(activeHub);
+            if (sendFullReconcile(activeHub)) {
+                m_forceReconcile = false;
+            }
         }
     }
 }
@@ -699,7 +883,10 @@ void LinkService::pumpTelemetry(HubPeer* activeHub)
     m_rtdb->popYxBatch(&yxRaw, 1024);
     m_rtdb->popYmBatch(&ymRaw, 512);
 
-    if (activeHub == nullptr) {
+    if (activeHub == nullptr || !isHubWritable(activeHub)) {
+        if (!ycRaw.empty() || !yxRaw.empty() || !ymRaw.empty()) {
+            m_forceReconcile = true;
+        }
         return;
     }
 
@@ -747,39 +934,84 @@ void LinkService::pumpTelemetry(HubPeer* activeHub)
         }
     }
 
-    m_rtdb->popSoeBatch(&batch.soes, 512);
+    while (!m_pendingSoes.empty() && batch.soes.size() < 512) {
+        batch.soes.push_back(m_pendingSoes.front());
+        m_pendingSoes.pop_front();
+    }
+    if (batch.soes.size() < 512) {
+        std::vector<rtdb::SoeValue> freshSoes;
+        m_rtdb->popSoeBatch(&freshSoes, static_cast<int>(512 - batch.soes.size()));
+        batch.soes.insert(batch.soes.end(), freshSoes.begin(), freshSoes.end());
+    }
     if (!batch.isEmpty()) {
-        sendToHub(activeHub, MsgTelemetryBatch, encodeTelemetryBatch(batch));
+        if (!sendToHub(activeHub, MsgTelemetryBatch, encodeTelemetryBatch(batch))) {
+            // 发送失败或瞬时断链：回滚本批 SOE 至重发队列首部，并置全量对账标志补发 YC/YX/YM。
+            for (std::size_t i = batch.soes.size(); i > 0; --i) {
+                if (m_pendingSoes.size() >= kMaxPendingSoes) {
+                    m_pendingSoes.pop_back();
+                }
+                m_pendingSoes.push_front(batch.soes[i - 1]);
+            }
+            m_forceReconcile = true;
+        }
     }
 }
 
 void LinkService::pumpCommandsAndResults(HubPeer* activeHub)
 {
     for (int i = 0; i < 64; ++i) {
-        rtdb::CommandValue cmd = rtdb::CommandValue::empty();
-        if (!m_rtdb->popCommand(&cmd)) {
+        if (!isHubWritable(activeHub)) {
             break;
         }
-        sendToHub(activeHub, MsgCommandUp, encodeCommandValue(cmd));
+        rtdb::CommandValue cmd = rtdb::CommandValue::empty();
+        if (!m_pendingCommandsUp.empty()) {
+            cmd = m_pendingCommandsUp.front();
+            m_pendingCommandsUp.pop_front();
+        } else if (!m_rtdb->popCommand(&cmd)) {
+            break;
+        }
+        if (!sendToHub(activeHub, MsgCommandUp, encodeCommandValue(cmd))) {
+            if (m_pendingCommandsUp.size() < kMaxPendingControlItems) {
+                m_pendingCommandsUp.push_front(cmd);
+            }
+            break;
+        }
     }
     for (int i = 0; i < 64; ++i) {
+        if (!isHubWritable(activeHub)) {
+            break;
+        }
         rtdb::ControlResult res = rtdb::ControlResult::empty();
-        if (!m_rtdb->popControlResult(&res)) {
+        if (!m_pendingResultsUp.empty()) {
+            res = m_pendingResultsUp.front();
+            m_pendingResultsUp.pop_front();
+        } else if (!m_rtdb->popControlResult(&res)) {
             break;
         }
         // 只上送前置装置回执；SCADA 结论（ControlResultSourceScada）由本机转发通道经只读游标消费，不回传。
         if (res.source == rtdb::ControlResultSourceFront) {
-            sendToHub(activeHub, MsgControlResultUp, encodeControlResult(res));
+            if (!sendToHub(activeHub, MsgControlResultUp, encodeControlResult(res))) {
+                if (m_pendingResultsUp.size() < kMaxPendingControlItems) {
+                    m_pendingResultsUp.push_front(res);
+                }
+                break;
+            }
         }
     }
 }
 
 void LinkService::pumpAutoSetpointAcks(HubPeer* activeHub)
 {
-    if (m_autoTracked.isEmpty()) {
+    if (m_autoTracked.isEmpty() || !isHubWritable(activeHub)) {
         return;
     }
+    struct PendingAckCommit {
+        TargetKeyPair key;
+        quint64 localSeq;
+        qint32 state;
+    };
     std::vector<AutoSetpointAckItem> acks;
+    std::vector<PendingAckCommit> commits;
     for (QMap<TargetKeyPair, AutoTrackEntry>::iterator it = m_autoTracked.begin();
          it != m_autoTracked.end(); ++it) {
         AutoTrackEntry& entry = it.value();
@@ -801,18 +1033,30 @@ void LinkService::pumpAutoSetpointAcks(HubPeer* activeHub)
         // 映射回中心实时库的 reqSeq，确保中心 AGVC/EMS 能精确匹配回执。
         item.response.ackReqSeq = entry.serverReqSeq;
         acks.push_back(item);
-        entry.lastAckedLocalSeq = resp.ackReqSeq;
-        entry.lastAckedState = resp.state;
+        PendingAckCommit commit;
+        commit.key = it.key();
+        commit.localSeq = resp.ackReqSeq;
+        commit.state = resp.state;
+        commits.push_back(commit);
     }
-    if (!acks.empty()) {
-        sendToHub(activeHub, MsgAutoSetpointAckUp, encodeAutoSetpointAcks(acks));
+    if (!acks.empty() &&
+        sendToHub(activeHub, MsgAutoSetpointAckUp, encodeAutoSetpointAcks(acks))) {
+        for (std::size_t i = 0; i < commits.size(); ++i) {
+            QMap<TargetKeyPair, AutoTrackEntry>::iterator found =
+                m_autoTracked.find(commits[i].key);
+            if (found != m_autoTracked.end()) {
+                found.value().lastAckedLocalSeq = commits[i].localSeq;
+                found.value().lastAckedState = commits[i].state;
+            }
+        }
     }
 }
 
-void LinkService::sendFullReconcile(HubPeer* activeHub)
+bool LinkService::sendFullReconcile(HubPeer* activeHub)
 {
-    if (activeHub == nullptr || m_rtdb == nullptr || !m_rtdb->isOpen()) {
-        return;
+    if (activeHub == nullptr || !isHubWritable(activeHub) || m_rtdb == nullptr ||
+        !m_rtdb->isOpen()) {
+        return false;
     }
     for (std::size_t off = 0; off < m_ownedAnalogIds.size(); off += kReconcileChunk) {
         const std::size_t end = std::min(m_ownedAnalogIds.size(), off + kReconcileChunk);
@@ -827,8 +1071,9 @@ void LinkService::sendFullReconcile(HubPeer* activeHub)
                     batch.analogs.push_back(vals[i]);
                 }
             }
-            if (!batch.isEmpty()) {
-                sendToHub(activeHub, MsgTelemetryBatch, encodeTelemetryBatch(batch));
+            if (!batch.isEmpty() &&
+                !sendToHub(activeHub, MsgTelemetryBatch, encodeTelemetryBatch(batch))) {
+                return false;
             }
         }
     }
@@ -845,8 +1090,9 @@ void LinkService::sendFullReconcile(HubPeer* activeHub)
                     batch.digitals.push_back(vals[i]);
                 }
             }
-            if (!batch.isEmpty()) {
-                sendToHub(activeHub, MsgTelemetryBatch, encodeTelemetryBatch(batch));
+            if (!batch.isEmpty() &&
+                !sendToHub(activeHub, MsgTelemetryBatch, encodeTelemetryBatch(batch))) {
+                return false;
             }
         }
     }
@@ -863,11 +1109,13 @@ void LinkService::sendFullReconcile(HubPeer* activeHub)
                     batch.powers.push_back(vals[i]);
                 }
             }
-            if (!batch.isEmpty()) {
-                sendToHub(activeHub, MsgTelemetryBatch, encodeTelemetryBatch(batch));
+            if (!batch.isEmpty() &&
+                !sendToHub(activeHub, MsgTelemetryBatch, encodeTelemetryBatch(batch))) {
+                return false;
             }
         }
     }
+    return true;
 }
 
 void LinkService::handleAutoSetpointDown(HubPeer* hub, const QByteArray& payload)
@@ -889,9 +1137,9 @@ void LinkService::handleAutoSetpointDown(HubPeer* hub, const QByteArray& payload
             // 线上传来的正值是剩余 TTL（毫秒），换算为本机单调时钟截止时刻。
             localReqs[i].validUntilMonoMs = fepMonoNow + localReqs[i].validUntilMonoMs;
         }
-        if (hub->serverRole != rtdb::NodeRoleStandby &&
+        if (hub->serverRole == rtdb::NodeRoleMaster &&
             localReqs[i].issuerEpoch > m_lastLocalRoleEpoch) {
-            syncServerRoleEpoch(hub->serverRole, localReqs[i].issuerEpoch);
+            syncServerRoleEpoch(hub, hub->serverRole, localReqs[i].issuerEpoch, false);
         }
     }
 
@@ -1027,9 +1275,10 @@ void LinkService::handleRollbackBundle(HubPeer* hub, const QByteArray& payload)
 
 void LinkService::onReconcileTick()
 {
-    if (!m_running) {
+    if (!m_running || m_rtdb == nullptr || !m_rtdb->isOpen()) {
         return;
     }
+    checkPlaneTimeouts(static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()));
     const std::uint64_t curOverflowGen = m_rtdb->overflowGeneration();
     if (curOverflowGen != m_lastOverflowGen) {
         m_lastOverflowGen = curOverflowGen;
@@ -1037,7 +1286,9 @@ void LinkService::onReconcileTick()
     }
     HubPeer* activeHub = pickActiveHub();
     if (activeHub != nullptr) {
-        sendFullReconcile(activeHub);
+        if (!sendFullReconcile(activeHub)) {
+            m_forceReconcile = true;
+        }
     }
 }
 
@@ -1046,6 +1297,7 @@ void LinkService::onHeartbeatTick()
     if (!m_running || m_rtdb == nullptr || !m_rtdb->isOpen()) {
         return;
     }
+    checkPlaneTimeouts(static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs()));
     HeartbeatInfo hb;
     hb.utcMs = QDateTime::currentMSecsSinceEpoch();
     hb.role = m_rtdb->effectiveNodeRole();

@@ -26,7 +26,11 @@
 #else
 #include <fcntl.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #include <csignal>
 #if defined(__GLIBC__)
@@ -142,6 +146,7 @@ std::string sanitizeProgram(const std::string &program) {
 // （Qt 把 0x80000000 以上的退出码当作崩溃）。
 const DWORD kFailFastCode = 0xC0000409;
 const DWORD kInvalidParameterCode = 0xC0000417;
+const DWORD kReportWaitTimeoutMs = 15000;
 
 struct ReportJob {
     EXCEPTION_POINTERS *pointers;  // abort 等没有异常记录时为空。
@@ -149,6 +154,10 @@ struct ReportJob {
     DWORD code;
     const char *what;  // 说明，UTF-8。
 };
+
+std::atomic<DWORD> g_crashingThreadId(0);
+std::atomic<DWORD> g_reportWorkerThreadId(0);
+ReportJob g_reportJob = {nullptr, 0, 0, nullptr};
 
 void writeStderr(const FixedText &text) {
     const HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
@@ -236,59 +245,88 @@ void writeReport(const ReportJob &job) {
 
 // 在另一个线程里写转储：栈溢出时出错的线程只剩很少的栈。
 DWORD WINAPI reportThreadMain(LPVOID param) {
+    g_reportWorkerThreadId.store(GetCurrentThreadId(), std::memory_order_release);
     writeReport(*static_cast<const ReportJob *>(param));
     return 0;
 }
 
-// 第一个进来的线程写报告；之后进来的线程停在这里，等进程结束。
-void claimReport() {
-    if (g_handling.test_and_set()) {
-        for (;;) {
-            Sleep(INFINITE);
-        }
+// 第一个进来的线程写报告；自重入与工作线程二次崩溃立即脱锁退出，其他并发崩溃线程有界等待。
+void claimReport(DWORD exitCode) {
+    const DWORD selfTid = GetCurrentThreadId();
+    if (selfTid != 0 && selfTid == g_reportWorkerThreadId.load(std::memory_order_acquire)) {
+        // 转储工作线程自身触发二次异常：立即结束工作线程，防止与等待它的崩溃线程永久互锁。
+        ExitThread(1);
     }
+    if (selfTid != 0 && selfTid == g_crashingThreadId.load(std::memory_order_acquire)) {
+        // 同一崩溃线程自重入（例如 CreateThread 失败回退当前线程写转储时二次异常）：直接终止进程。
+        TerminateProcess(GetCurrentProcess(), exitCode);
+    }
+    if (g_handling.test_and_set()) {
+        if (selfTid != 0 && selfTid == g_reportWorkerThreadId.load(std::memory_order_acquire)) {
+            ExitThread(1);
+        }
+        if (selfTid != 0 && selfTid == g_crashingThreadId.load(std::memory_order_acquire)) {
+            TerminateProcess(GetCurrentProcess(), exitCode);
+        }
+        Sleep(kReportWaitTimeoutMs + 2000);
+        TerminateProcess(GetCurrentProcess(), exitCode);
+    }
+    g_crashingThreadId.store(selfTid, std::memory_order_release);
 }
 
-void runReport(EXCEPTION_POINTERS *pointers, DWORD code, const char *what) {
-    claimReport();
-    ReportJob job;
-    job.pointers = pointers;
-    job.threadId = GetCurrentThreadId();
-    job.code = code;
-    job.what = what;
-    const HANDLE thread = CreateThread(nullptr, 0, reportThreadMain, &job, 0, nullptr);
+void runReport(EXCEPTION_POINTERS *pointers, DWORD code, DWORD exitCode, const char *what) {
+    claimReport(exitCode);
+    g_reportJob.pointers = pointers;
+    g_reportJob.threadId = GetCurrentThreadId();
+    g_reportJob.code = code;
+    g_reportJob.what = what;
+    DWORD workerTid = 0;
+    const HANDLE thread =
+        CreateThread(nullptr, 0, reportThreadMain, &g_reportJob, CREATE_SUSPENDED, &workerTid);
     if (thread == nullptr) {
-        writeReport(job);
+        writeReport(g_reportJob);
         return;
     }
-    WaitForSingleObject(thread, INFINITE);
+    g_reportWorkerThreadId.store(workerTid, std::memory_order_release);
+    ResumeThread(thread);
+    const DWORD waitRes = WaitForSingleObject(thread, kReportWaitTimeoutMs);
+    if (waitRes != WAIT_OBJECT_0 && g_state != nullptr) {
+        FixedText line;
+        line.append(g_state->program.c_str());
+        line.append(": 程序崩溃（");
+        line.append(what);
+        line.append("，代码 ");
+        line.appendHex(code);
+        line.append("，转储超时或异常中止）\n");
+        writeStderr(line);
+    }
     CloseHandle(thread);
 }
 
 LONG WINAPI onUnhandledException(EXCEPTION_POINTERS *pointers) {
     const DWORD code = pointers->ExceptionRecord->ExceptionCode;
-    runReport(pointers, code, "未处理的异常");
     // 自己结束进程，不再交给系统的错误报告，免得弹框等人点。退出码用异常码；
     // 不在 [0x80000000, 0xD0000000) 里的（例如未捕获的 C++ 异常 0xE06D7363），
     // Qt 不当作崩溃，改用快速失败码。
     const DWORD exitCode = code >= 0x80000000u && code < 0xD0000000u ? code : kFailFastCode;
+    runReport(pointers, code, exitCode, "未处理的异常");
     TerminateProcess(GetCurrentProcess(), exitCode);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
 void onAbortSignal(int) {
-    runReport(nullptr, kFailFastCode, "abort");
+    runReport(nullptr, kFailFastCode, kFailFastCode, "abort");
     TerminateProcess(GetCurrentProcess(), kFailFastCode);
 }
 
 void onInvalidParameter(const wchar_t *, const wchar_t *, const wchar_t *, unsigned int,
                         std::uintptr_t) {
-    runReport(nullptr, kInvalidParameterCode, "运行库收到无效参数");
+    runReport(nullptr, kInvalidParameterCode, kInvalidParameterCode, "运行库收到无效参数");
     TerminateProcess(GetCurrentProcess(), kInvalidParameterCode);
 }
 
 void onPureCall() {
-    runReport(nullptr, kFailFastCode, "纯虚函数调用");
+    runReport(nullptr, kFailFastCode, kFailFastCode, "纯虚函数调用");
     TerminateProcess(GetCurrentProcess(), kFailFastCode);
 }
 
@@ -321,6 +359,38 @@ const int kMaxFrames = 64;
 
 // 备用信号栈：栈溢出引起的 SIGSEGV 也能处理。只对安装线程（通常是主线程）有效。
 char g_altStack[64 * 1024];
+
+#if defined(__linux__)
+std::atomic<long> g_handlingTid(0);
+#else
+thread_local volatile std::sig_atomic_t t_inCrashSignal = 0;
+#endif
+
+long currentCrashThreadId() {
+#if defined(__linux__)
+    return static_cast<long>(syscall(SYS_gettid));
+#else
+    return 0;
+#endif
+}
+
+bool isSameCrashThread(long selfTid) {
+#if defined(__linux__)
+    return selfTid != 0 && g_handlingTid.load(std::memory_order_acquire) == selfTid;
+#else
+    (void)selfTid;
+    return t_inCrashSignal != 0;
+#endif
+}
+
+void markCurrentCrashThread(long selfTid) {
+#if defined(__linux__)
+    g_handlingTid.store(selfTid, std::memory_order_release);
+#else
+    (void)selfTid;
+    t_inCrashSignal = 1;
+#endif
+}
 
 const char *signalName(int signo) {
     switch (signo) {
@@ -382,12 +452,26 @@ void appendLocalStamp(FixedText *text, long utcOffset, bool readable) {
 }
 
 void onCrashSignal(int signo, siginfo_t *info, void *) {
-    if (g_handling.test_and_set()) {
-        // 另一个线程正在写报告，写完后它重新发出信号，整个进程随之结束。
-        for (;;) {
-            pause();
-        }
+    const int crashExitCode = 128 + (signo > 0 ? signo : 6);
+    const long selfTid = currentCrashThreadId();
+    if (isSameCrashThread(selfTid)) {
+        // 写报告或回溯调用栈期间本线程发生二次崩溃重入：立即强退，绝不掉进 pause 死循环。
+        _exit(crashExitCode);
     }
+    if (g_handling.test_and_set()) {
+        if (isSameCrashThread(selfTid)) {
+            _exit(crashExitCode);
+        }
+        // 其他线程正在写报告：有界等待（约 5 秒），超时仍未结束则兜底强退，避免脱离守护。
+        struct timespec ts;
+        ts.tv_sec = 0;
+        ts.tv_nsec = 50L * 1000L * 1000L;
+        for (int waited = 0; waited < 100; ++waited) {
+            nanosleep(&ts, nullptr);
+        }
+        _exit(crashExitCode);
+    }
+    markCurrentCrashThread(selfTid);
     const CrashState *state = g_state;
     FixedText path;
     int fd = -1;
@@ -447,11 +531,19 @@ void onCrashSignal(int signo, siginfo_t *info, void *) {
     if (fd >= 0) {
         close(fd);
     }
-    // SA_RESETHAND 已把处理恢复为缺省。信号在处理期间被屏蔽，返回后才送达，进程按缺省方式终止。
+    // SA_RESETHAND 已把处理恢复为缺省；解除当前信号屏蔽并重发使父进程收到崩溃信号，若未终止则 _exit 兜底。
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, signo);
+    sigprocmask(SIG_UNBLOCK, &unblock, nullptr);
     raise(signo);
+    _exit(crashExitCode);
 }
 
 bool installPlatform(CrashState *state, std::string *error) {
+#if !defined(__linux__)
+    t_inCrashSignal = 0;
+#endif
     const std::time_t now = std::time(nullptr);
     struct tm local;
     state->utcOffset = localtime_r(&now, &local) != nullptr ? local.tm_gmtoff : 0;
@@ -473,6 +565,9 @@ bool installPlatform(CrashState *state, std::string *error) {
     std::memset(&action, 0, sizeof(action));
     action.sa_sigaction = onCrashSignal;
     sigemptyset(&action.sa_mask);
+    for (std::size_t i = 0; i < sizeof(kCrashSignals) / sizeof(kCrashSignals[0]); ++i) {
+        sigaddset(&action.sa_mask, kCrashSignals[i]);
+    }
     action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
     for (std::size_t i = 0; i < sizeof(kCrashSignals) / sizeof(kCrashSignals[0]); ++i) {
         if (sigaction(kCrashSignals[i], &action, nullptr) != 0) {

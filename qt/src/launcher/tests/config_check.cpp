@@ -294,6 +294,42 @@ void checkModuleSpec(Tally *tally, const QString &dir) {
            QStringLiteral("可选插件未安装时不报错"));
 }
 
+void checkUtf8AndCommaArgs(Tally *tally, const QString &dir) {
+    const QString iniText = QStringLiteral(
+        "[launcher]\n"
+        "log_dir=运行日志\n"
+        "workdir=工作目录\n"
+        "[arp_standby]\n"
+        "module=arp_mod_standby\n"
+        "args=--instance main --name 一号主节点 --witness 192.0.2.1:22,192.0.2.2:22 "
+        "--hub-a 192.0.2.10:29100,192.0.2.11:29100\n"
+        "ready_text=服务已就绪\n");
+    const QString path = writeIni(dir, QStringLiteral("utf8_comma.ini"), iniText);
+    arp::launcher::LauncherConfig cfg;
+    QStringList errs;
+    expect(tally, arp::launcher::loadConfig(path, &cfg, &errs) && errs.isEmpty(),
+           QStringLiteral("UTF-8 中文与含逗号 args 配置读取无报错"));
+    expect(tally, QFileInfo(cfg.logDir).fileName() == QStringLiteral("运行日志"),
+           QStringLiteral("UTF-8 中文 log_dir 无乱码"));
+    expect(tally, QFileInfo(cfg.workDir).fileName() == QStringLiteral("工作目录"),
+           QStringLiteral("UTF-8 中文 workdir 无乱码"));
+    expect(tally, cfg.processes.size() == 1, QStringLiteral("读出 1 个受管进程"));
+    if (cfg.processes.size() == 1) {
+        const arp::launcher::ProcessSpec &spec = cfg.processes.at(0);
+        const QStringList expectedArgs =
+            QStringList() << QStringLiteral("--instance") << QStringLiteral("main")
+                          << QStringLiteral("--name") << QStringLiteral("一号主节点")
+                          << QStringLiteral("--witness")
+                          << QStringLiteral("192.0.2.1:22,192.0.2.2:22")
+                          << QStringLiteral("--hub-a")
+                          << QStringLiteral("192.0.2.10:29100,192.0.2.11:29100");
+        expect(tally, spec.args == expectedArgs,
+               QStringLiteral("含逗号的 --witness / --hub-a 参数与中文节点名完整保留"));
+        expect(tally, spec.readyText == QStringLiteral("服务已就绪"),
+               QStringLiteral("UTF-8 中文 ready_text 无乱码"));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -325,6 +361,7 @@ int main(int argc, char *argv[]) {
     checkBadBool(&tally, dir.path());
     checkMissingFile(&tally, dir.path());
     checkModuleSpec(&tally, dir.path());
+    checkUtf8AndCommaArgs(&tally, dir.path());
     if (!cli.positional().empty()) {
         checkExample(&tally, QString::fromStdString(cli.positional().front()));
     }

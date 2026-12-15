@@ -12,6 +12,7 @@
 
 #include "arp/core/cli.h"
 #include "arp/core/service_plugin_api.h"
+#include "arp/core/stop_signal.h"
 #include "arp/core/text.h"
 #include "arp/fep/link_service.h"
 
@@ -20,6 +21,7 @@
 #include <QtCore/QTextStream>
 #include <QtCore/QTimer>
 
+#include <csignal>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -32,6 +34,12 @@
 namespace {
 
 const char kProgramName[] = "arp_fep_link";
+volatile std::sig_atomic_t g_stopRequested = 0;
+
+void onStopSignal()
+{
+    g_stopRequested = 1;
+}
 
 void printUtf8(FILE* stream, const QString& text)
 {
@@ -180,6 +188,16 @@ extern "C" ARP_SERVICE_PLUGIN_EXPORT int arp_service_run(int argc, char* argv[])
         printError(err);
         return arp::core::kExitFailure;
     }
+
+    g_stopRequested = 0;
+    arp::core::installStopHandler(&onStopSignal);
+    QTimer stopPoll;
+    QObject::connect(&stopPoll, &QTimer::timeout, [&app]() {
+        if (g_stopRequested != 0) {
+            app.quit();
+        }
+    });
+    stopPoll.start(200);
 
     printUtf8(stdout, QStringLiteral("ARP_READY\n"));
     if (runForMs > 0) {

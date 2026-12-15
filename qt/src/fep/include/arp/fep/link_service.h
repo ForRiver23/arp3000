@@ -114,6 +114,9 @@ private:
         QByteArray rxBuffer;
         bool helloAcked;
         qint64 lastConnectAttemptMs;
+        qint64 connectStartMonoMs;
+        qint64 connectedMonoMs;
+        qint64 lastRxMonoMs;
 
         PlaneConn()
             : hubIndex(-1)
@@ -124,6 +127,9 @@ private:
             , rxBuffer()
             , helloAcked(false)
             , lastConnectAttemptMs(0)
+            , connectStartMonoMs(0)
+            , connectedMonoMs(0)
+            , lastRxMonoMs(0)
         {
         }
     };
@@ -134,6 +140,7 @@ private:
         PlaneConn planeB;
         int serverRole;
         quint32 roleEpoch;
+        quint64 serverBootNonce;
         qint64 lastRxUtcMs;
         quint64 rxFrames;
         quint64 txFrames;
@@ -147,6 +154,7 @@ private:
             , planeB()
             , serverRole(rtdb::NodeRoleUnknown)
             , roleEpoch(0)
+            , serverBootNonce(0)
             , lastRxUtcMs(0)
             , rxFrames(0)
             , txFrames(0)
@@ -181,6 +189,11 @@ private:
 
     void rebuildOwnedSets();
     void initHubPeers();
+    void abortPlane(PlaneConn* planeConn);
+    void checkPlaneTimeouts(qint64 nowMono);
+    bool isPlaneWritable(const PlaneConn& planeConn) const;
+    bool isHubWritable(const HubPeer* hub) const;
+    bool hasHigherConnectedMaster(quint32 epoch) const;
     void connectPlane(PlaneConn* planeConn);
     void onPlaneConnected(PlaneConn* planeConn);
     void onPlaneReadyRead(PlaneConn* planeConn);
@@ -189,13 +202,14 @@ private:
     void sendHelloAllConnected();
     void handleFrame(HubPeer* hub, PlaneConn* planeConn, const WireFrame& frame);
     bool recordAndCheckDuplicate(HubPeer* hub, quint64 seq);
-    void syncServerRoleEpoch(int serverRole, quint32 roleEpoch);
+    void syncServerRoleEpoch(HubPeer* sourceHub, int serverRole, quint32 roleEpoch,
+                             bool fromHelloAck);
     HubPeer* pickActiveHub();
     bool sendToHub(HubPeer* hub, quint8 msgType, const QByteArray& payload);
     void pumpTelemetry(HubPeer* activeHub);
     void pumpCommandsAndResults(HubPeer* activeHub);
     void pumpAutoSetpointAcks(HubPeer* activeHub);
-    void sendFullReconcile(HubPeer* activeHub);
+    bool sendFullReconcile(HubPeer* activeHub);
     void handleAutoSetpointDown(HubPeer* hub, const QByteArray& payload);
     void handleDeployBundle(HubPeer* hub, const QByteArray& payload);
     void handleRollbackBundle(HubPeer* hub, const QByteArray& payload);
@@ -219,10 +233,15 @@ private:
     QHash<QLocalSocket*, StatusConn*> m_statusConns;
     qint64 m_lastDeployUtcMs;
     QString m_lastDeploySummary;
+    quint64 m_bootNonce;
     quint64 m_nextTxSeq;
     quint32 m_lastLocalRoleEpoch;
     std::uint64_t m_lastOverflowGen;
     bool m_forceReconcile;
+    HubPeer* m_lastActiveHub;
+    std::deque<rtdb::SoeValue> m_pendingSoes;
+    std::deque<rtdb::CommandValue> m_pendingCommandsUp;
+    std::deque<rtdb::ControlResult> m_pendingResultsUp;
     QTimer m_scanTimer;
     QTimer m_reconcileTimer;
     QTimer m_heartbeatTimer;

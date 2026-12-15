@@ -11,6 +11,18 @@
 #include <QProcessEnvironment>
 #include <QTimer>
 
+#include <cstring>
+
+#if defined(Q_OS_WIN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace arp {
 namespace launcher {
 namespace {
@@ -84,6 +96,49 @@ QString stateName(ProcessState state) {
     return QStringLiteral("unknown");
 }
 
+// Windows 作业对象守卫：确保 arp_launcher 自身异常崩溃或被强杀时由内核自动清理全部受管子进程，
+// 防止孤儿进程持续占用实时库共享内存段与通讯端口；支持嵌套 Job 并对受限环境优雅降级。
+struct Launcher::JobGuard {
+#if defined(Q_OS_WIN)
+    HANDLE handle;
+
+    JobGuard() : handle(CreateJobObjectW(nullptr, nullptr)) {
+        if (handle != nullptr) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION info;
+            std::memset(&info, 0, sizeof(info));
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformation, &info,
+                                         static_cast<DWORD>(sizeof(info)))) {
+                CloseHandle(handle);
+                handle = nullptr;
+            }
+        }
+    }
+
+    ~JobGuard() {
+        if (handle != nullptr) {
+            CloseHandle(handle);
+        }
+    }
+
+    void attach(qint64 pid) const {
+        if (handle == nullptr || pid <= 0) {
+            return;
+        }
+        HANDLE proc =
+            OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid));
+        if (proc == nullptr) {
+            return;
+        }
+        AssignProcessToJobObject(handle, proc);
+        CloseHandle(proc);
+    }
+#else
+    void attach(qint64 pid) const { (void)pid; }
+#endif
+};
+
 // 每个受管进程的运行时状态。QTimer 挂在 Launcher 下面，由 QObject 释放；日志文件随 Runtime 释放。
 struct Launcher::Runtime {
     ProcessSpec spec;
@@ -112,6 +167,7 @@ Launcher::Launcher(const LauncherConfig &config, const QStringList &searchDirs, 
       m_searchDirs(searchDirs),
       m_started(false),
       m_stopping(false) {
+    m_job.reset(new JobGuard);
     m_clock.start();
     for (int i = 0; i < m_config.processes.size(); ++i) {
         const QString name = m_config.processes.at(i).name;
@@ -361,6 +417,9 @@ void Launcher::startProcess(Runtime *rt) {
     }
     process->setProcessEnvironment(environment);
     process->start(program, launchArgs);
+    if (m_job && pidOf(process) > 0) {
+        m_job->attach(pidOf(process));
+    }
 }
 
 void Launcher::readOutput(Runtime *rt, bool fromStderr) {
@@ -509,12 +568,15 @@ void Launcher::stopDependents(const QString &name, const QString &reason) {
     bool grew = true;
     while (grew) {
         grew = false;
-        for (int i = 0; i < m_names.size(); ++i) {
-            const QString candidate = m_names.at(i);
+        for (int i = 0; i < m_order.size(); ++i) {
+            const QString candidate = m_order.at(i);
             if (affected.contains(candidate)) {
                 continue;
             }
             const Runtime *rt = runtime(candidate);
+            if (rt == nullptr || !rt->spec.autostart) {
+                continue;
+            }
             for (int d = 0; d < rt->spec.dependsOn.size(); ++d) {
                 if (affected.contains(rt->spec.dependsOn.at(d))) {
                     affected.append(candidate);
@@ -524,11 +586,22 @@ void Launcher::stopDependents(const QString &name, const QString &reason) {
             }
         }
     }
-    for (int i = 1; i < affected.size(); ++i) {
-        Runtime *rt = runtime(affected.at(i));
-        if (rt != nullptr) {
-            haltProcess(rt, ProcessState::Blocked, reason);
+    // 按拓扑启动顺序 m_order 逆序停掉下游受影响且当前活跃/待重启的受管进程；
+    // 未启动的 Pending 自启项由随后的 scheduleStart() 标为 Blocked，非自启项与已失败项保持不变。
+    for (int i = m_order.size() - 1; i >= 0; --i) {
+        const QString candidate = m_order.at(i);
+        if (candidate == name || !affected.contains(candidate)) {
+            continue;
         }
+        Runtime *rt = runtime(candidate);
+        if (rt == nullptr) {
+            continue;
+        }
+        if (rt->state != ProcessState::Starting && rt->state != ProcessState::Ready &&
+            rt->state != ProcessState::Restarting) {
+            continue;
+        }
+        haltProcess(rt, ProcessState::Blocked, reason);
     }
 }
 

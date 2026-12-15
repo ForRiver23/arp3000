@@ -1,6 +1,7 @@
 #include "arp/core/process_stop.h"
 
 #include <QProcess>
+#include <QString>
 
 #if defined(Q_OS_WIN)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -43,10 +44,32 @@ void prepareGracefulStop(QProcess *process) {
 
 bool requestGracefulStop(QProcess *process) {
 #if defined(Q_OS_WIN)
+    if (process == nullptr) {
+        return false;
+    }
     // 新进程组的组号就是子进程的进程号。
     const DWORD group = static_cast<DWORD>(process->processId());
-    return group != 0 && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) != FALSE;
+    if (group == 0) {
+        return false;
+    }
+    // 优先触发 installStopHandler 注册的跨会话/无控制台命名事件 Local\arp3000.stop.<pid>，
+    // 使 Windows 服务（Session 0 无控制台）下的所有受管进程也能收到优雅停止通知。
+    const QString eventName =
+        QStringLiteral("Local\\arp3000.stop.%1").arg(static_cast<qulonglong>(group));
+    HANDLE stopEvent =
+        OpenEventW(EVENT_MODIFY_STATE, FALSE, reinterpret_cast<LPCWSTR>(eventName.utf16()));
+    if (stopEvent != nullptr) {
+        const BOOL signaled = SetEvent(stopEvent);
+        CloseHandle(stopEvent);
+        if (signaled != FALSE) {
+            return true;
+        }
+    }
+    return gracefulStopAvailable() && GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) != FALSE;
 #else
+    if (process == nullptr) {
+        return false;
+    }
     process->terminate();
     return true;
 #endif
