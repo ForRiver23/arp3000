@@ -16,6 +16,8 @@
 #include "arp/ui/about.h"
 #include "arp/wf/wf_config.h"
 #include "arp/db/database.h"
+#include "arp/operate/online_modify.h"
+#include "arp/rtdb/rtdb_mng.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/report/auto_printer.h"
 #include "arp/history/event_page.h"
@@ -48,9 +50,11 @@
 #include <QGraphicsView>
 #include <QWheelEvent>
 #include <QColor>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QMenu>
 #include <QRegularExpression>
 #include <QCoreApplication>
@@ -1819,6 +1823,448 @@ bool checkUnifiedUi(TaskBar *bar, QString *error) {
     return true;
 }
 
+QString findSqliteDriverForCheck()
+{
+    const QDir bin(QCoreApplication::applicationDirPath());
+    const char *candidates[] = {
+        "arp_db_sqlite.dll",
+        "libarp_db_sqlite.so",
+        "arp_db_sqlite.so",
+        "../lib/libarp_db_sqlite.so",
+        "../lib/arp_db_sqlite.so",
+        "libarp_db_sqlite.dylib"
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        const QString candidate = QDir::cleanPath(bin.filePath(QLatin1String(candidates[i])));
+        if (QFileInfo::exists(candidate)) {
+            return candidate;
+        }
+    }
+    return QString();
+}
+
+bool createClientConfigWatchTables(arp::db::Database &db, QString *error)
+{
+    const char *ddls[] = {
+        "CREATE TABLE \"CFGMODIFYINDEXLOG\" (\"ID\" NUMERIC NOT NULL, \"INDEXID\" NUMERIC NOT NULL,"
+        " \"MODIFYTIME\" TEXT, \"MODIFYCONTENT\" TEXT, \"SAVEHISTORY\" NUMERIC, \"MODIFYUSER\" TEXT,"
+        " \"SAVEUSER\" TEXT, \"INDEXTYPE\" NUMERIC)",
+        "CREATE TABLE \"CFGMODIFYLOG\" (\"ID\" NUMERIC NOT NULL, \"INDEXID\" NUMERIC NOT NULL,"
+        " \"TABLETYPE\" NUMERIC NOT NULL, \"RECORDID\" NUMERIC NOT NULL, \"CONTENTBEFORE\" TEXT,"
+        " \"CONTENTAFTER\" TEXT, \"RES\" TEXT)",
+        "CREATE TABLE \"RTMODIFYONLINE\" (\"ID\" NUMERIC PRIMARY KEY, \"TABLETYPE\" NUMERIC,"
+        " \"TABLENAME\" TEXT, \"RECORDID\" NUMERIC, \"MODIFYTIME\" TEXT,"
+        " \"UPDATEDBVERSION\" NUMERIC, \"MODIFYTYPE\" NUMERIC, \"DBTYPE\" NUMERIC)",
+        "CREATE TABLE \"TABLEMODIFYTIME\" (\"TABLEID\" NUMERIC, \"TABLENAME\" TEXT,"
+        " \"MODIFYTIME\" TEXT)",
+        "CREATE TABLE \"DBMODIFYVERSION\" (\"ID\" NUMERIC, \"MODIFYFLAG\" NUMERIC,"
+        " \"DBVERSION\" TEXT, \"MODIFYRESULT\" NUMERIC)",
+        "CREATE TABLE \"PICFILEINFO\" (\"PICID\" NUMERIC PRIMARY KEY, \"PICFILENAME\" TEXT,"
+        " \"PICVERSIONINFO\" TEXT, \"LASTSAVETIME\" TEXT, \"SITEID\" NUMERIC, \"PICTYPE\" NUMERIC,"
+        " \"CONTENT\" BLOB, \"QTCONTENT\" BLOB)",
+        "CREATE TABLE \"SCENEFILEINFO\" (\"PICID\" NUMERIC PRIMARY KEY, \"PICNAME\" TEXT,"
+        " \"SITEID\" NUMERIC, \"PICTYPE\" NUMERIC, \"CONTENT\" BLOB, \"LASTSAVETIME\" TEXT)",
+        "CREATE TABLE \"STDVALUNIT\" (\"VALUNITID\" NUMERIC PRIMARY KEY, \"VALUNITNAME\" TEXT,"
+        " \"TAGINFO\" TEXT)",
+        "CREATE TABLE \"CFGSITE\" (\"SITEID\" NUMERIC, \"SITENAME\" TEXT, \"SITETYPE\" NUMERIC,"
+        " \"SITEPARA\" NUMERIC, \"GDJNAME\" TEXT)",
+        "CREATE TABLE \"CFGBAY\" (\"BAYID\" NUMERIC, \"BAYNAME\" TEXT, \"SITEID\" NUMERIC,"
+        " \"ABNORMALFLASHFLAG\" NUMERIC, \"PT\" NUMERIC, \"CT\" NUMERIC,"
+        " \"BREAKEROPENALARMMSG\" TEXT, \"BAYWFLOCKYXID\" NUMERIC)",
+        "CREATE TABLE \"CFGEQUIP\" (\"EQUIPID\" NUMERIC, \"EQUIPNAME\" TEXT, \"BAYID\" NUMERIC,"
+        " \"SEQINBAY\" NUMERIC, \"EQUIPTYPE\" NUMERIC, \"EQUIPMONLABEL\" TEXT,"
+        " \"EQUIPDISPLABEL\" TEXT, \"CLOSETOTALSUM\" NUMERIC, \"TRIPTOTALSUM\" NUMERIC,"
+        " \"FAULTTRIPTOTALSUM\" NUMERIC, \"CHECKSUM\" NUMERIC, \"USINGSTARTTIME\" TEXT,"
+        " \"PRODUCER\" TEXT, \"MODEL\" TEXT, \"SN\" NUMERIC, \"FACTORYDATE\" TEXT,"
+        " \"CLOSESUM\" NUMERIC, \"TRIPSUM\" NUMERIC, \"FAULTTRIPSUM\" NUMERIC,"
+        " \"LASTCHECKTIME\" TEXT, \"ABNORMALFLASHFLAG\" NUMERIC, \"VOLTID\" NUMERIC,"
+        " \"PROPERTY\" NUMERIC, \"WFEQUIPSN\" TEXT, \"STATEYXID\" NUMERIC,"
+        " \"SHOWRUNTIMELINKYCID\" NUMERIC, \"REALTIMEINSPECTONFLAG\" NUMERIC,"
+        " \"EQUIPRUNWARNTIME\" NUMERIC, \"EQUIPRUNWARNLINKYXID\" NUMERIC,"
+        " \"ACCUMULATERUNTIME\" NUMERIC, \"LASTSTATISTICTIME\" TEXT,"
+        " \"LASTSTATISTICEQUIPSTATE\" NUMERIC, \"APPENDINFO1\" TEXT, \"APPENDINFO2\" TEXT,"
+        " \"SPECIALDXEQUIPID\" NUMERIC, \"RELATEDDKEQUIPID\" NUMERIC, \"MAINEQUIPFLAG\" NUMERIC,"
+        " \"PATROLEQUIPFLAG\" NUMERIC, \"LINKUNITID\" NUMERIC)",
+        "CREATE TABLE \"RTDIGITAL\" (\"YXSIGNALID\" NUMERIC, \"YXSIGNALNAME\" TEXT,"
+        " \"SITEID\" NUMERIC, \"BAYID\" NUMERIC, \"EQUIPID\" NUMERIC, \"PROPERTY\" NUMERIC,"
+        " \"TYPE\" NUMERIC, \"NODEALIAID\" NUMERIC, \"UNITID\" NUMERIC, \"UNITMODELID\" NUMERIC,"
+        " \"POINTTYPE\" NUMERIC, \"POINTID\" NUMERIC, \"CLOSEPOINTID\" NUMERIC,"
+        " \"OPENPOINTID\" NUMERIC, \"CTRLBYTE\" NUMERIC, \"ALARMFLAGOPEN\" NUMERIC,"
+        " \"ALARMFLAGCLOSE\" NUMERIC, \"ALARMOPENPICID\" NUMERIC, \"ALARMCLOSEPICID\" NUMERIC,"
+        " \"ALARMOPENMSG\" TEXT, \"ALARMCLOSEMSG\" TEXT, \"LINKCTRLID\" NUMERIC,"
+        " \"CALCID\" NUMERIC, \"SEQINNODE\" NUMERIC, \"CLOSESEQINNODE\" NUMERIC,"
+        " \"OPENSEQINNODE\" NUMERIC, \"VALUEOLD\" NUMERIC, \"REALVALUE\" NUMERIC,"
+        " \"DVALUE\" NUMERIC, \"STATUS\" NUMERIC, \"ABNORMALTIMES\" NUMERIC,"
+        " \"CURRENTTIMETAG\" TEXT, \"ALWAYSONOFF\" NUMERIC, \"OPENALWAYSONOFF\" NUMERIC,"
+        " \"CLOSEALWAYSONOFF\" NUMERIC, \"ALARMCLOSECLOSEMSG\" TEXT, \"ALARMOPENOPENMSG\" TEXT,"
+        " \"FILTERCOS\" NUMERIC, \"FILTERSOE\" NUMERIC, \"REALARMFLAG\" NUMERIC,"
+        " \"SMSSENDFLAG\" NUMERIC, \"KEEPFROMCLOSETOOTHER\" NUMERIC,"
+        " \"KEEPFROMOPENTOOTHER\" NUMERIC, \"SETVALUE\" NUMERIC, \"WFSTATUS\" NUMERIC,"
+        " \"ALARMSIGNALTYPE\" NUMERIC, \"ALARMDELAYTIMER\" NUMERIC, \"ALARMTRIGGER\" NUMERIC,"
+        " \"NOFILTERSETTINGCOUNT\" NUMERIC, \"COUNTSHOWLINKYCID\" NUMERIC,"
+        " \"DELAYALARMONFLAG\" NUMERIC, \"FILTERALARMONFLAG\" NUMERIC,"
+        " \"RELATIONFAULTYX\" NUMERIC, \"SPECCOMPSIGID\" NUMERIC, \"MMSVARNAME\" TEXT,"
+        " \"UNITLOGICID\" NUMERIC, \"FUN\" NUMERIC, \"INF\" NUMERIC, \"CLOSEFUN\" NUMERIC,"
+        " \"CLOSEINF\" NUMERIC, \"OPENFUN\" NUMERIC, \"OPENINF\" NUMERIC, \"CPUADR\" NUMERIC,"
+        " \"CLOSECPUADR\" NUMERIC, \"OPENCPUADR\" NUMERIC, \"SHORTADDR61850\" TEXT)",
+        "CREATE TABLE \"RTANALOG\" (\"YCSIGNALID\" NUMERIC, \"YCSIGNALNAME\" TEXT,"
+        " \"SITEID\" NUMERIC, \"BAYID\" NUMERIC, \"EQUIPID\" NUMERIC, \"PROPERTY\" NUMERIC,"
+        " \"SIGNALGRADE\" NUMERIC, \"TYPE\" NUMERIC, \"NODEALIAID\" NUMERIC, \"UNITID\" NUMERIC,"
+        " \"UNITMODELID\" NUMERIC, \"POINTID\" NUMERIC, \"ALARMAVAILBLE\" NUMERIC,"
+        " \"ALARMTOP\" NUMERIC, \"ALARMTOPDEATH\" NUMERIC, \"ALARMBOTTOM\" NUMERIC,"
+        " \"ALARMBOTTOMDEATH\" NUMERIC, \"ALARMGRADE\" NUMERIC, \"ALARMHITOP\" NUMERIC,"
+        " \"ALARMHITOPDEATH\" NUMERIC, \"ALARMLOWBOTTOM\" NUMERIC,"
+        " \"ALARMLOWBOTTOMDEATH\" NUMERIC, \"ALARMCHANGEVALUE\" NUMERIC, \"ALARMPICID\" NUMERIC,"
+        " \"ALARMFLASHFLAG\" NUMERIC, \"PTORCT\" NUMERIC, \"TIMESPARA\" NUMERIC,"
+        " \"ADDPARA\" NUMERIC, \"SIGUNITNAMEID\" NUMERIC, \"SENSITY\" NUMERIC,"
+        " \"CALCID\" NUMERIC, \"STOREMODE\" NUMERIC, \"STOREPERIOD\" NUMERIC,"
+        " \"SEQINNODE\" NUMERIC, \"VALUEOLD\" NUMERIC, \"REALVALUE\" NUMERIC, \"DVALUE\" NUMERIC,"
+        " \"STATUS\" NUMERIC, \"BREAKLIMIT\" NUMERIC, \"ABNORMALTIMES\" NUMERIC,"
+        " \"CURRENTTIMETAG\" TEXT, \"LINKCTRLID\" NUMERIC, \"SCALE\" NUMERIC, \"SCOPE\" NUMERIC,"
+        " \"YCMAXVALUE\" NUMERIC, \"YCPROPERTYNAME\" TEXT, \"ALARMDELAYTIMER\" NUMERIC,"
+        " \"LOWVOLTRATING\" NUMERIC, \"CHANGELESSONFLAG\" NUMERIC, \"MMSVARNAME\" TEXT,"
+        " \"UNITLOGICID\" NUMERIC, \"FUN\" NUMERIC, \"INF\" NUMERIC, \"YCSN\" TEXT,"
+        " \"CPUADR\" NUMERIC, \"LINKYSID\" NUMERIC, \"SHORTADDR61850\" TEXT)",
+        "CREATE TABLE \"RTCONTROL\" (\"CTRLSIGNALID\" NUMERIC, \"CTRLSIGNALNAME\" TEXT,"
+        " \"SITEID\" NUMERIC, \"BAYID\" NUMERIC, \"EQUIPID\" NUMERIC, \"NODEALIAID\" NUMERIC,"
+        " \"UNITID\" NUMERIC, \"UNITMODELID\" NUMERIC, \"CLOSEPOINTID\" NUMERIC,"
+        " \"TRIPPOINTID\" NUMERIC, \"STOPPOINTID\" NUMERIC, \"CONTROLTYPE\" NUMERIC,"
+        " \"OPERTYPE\" NUMERIC, \"CONDITIONEXPID\" NUMERIC, \"CLOSEDESCRIPTION\" TEXT,"
+        " \"TRIPDESCRIPTION\" TEXT, \"SETTINGVALUE\" NUMERIC, \"CLOSESEQINNODE\" NUMERIC,"
+        " \"TRIPSEQINNODE\" NUMERIC, \"STOPSEQINNODE\" NUMERIC, \"NEEDCHECKSTATE\" NUMERIC,"
+        " \"NEEDWFCHECK\" NUMERIC, \"YKALLOWSTOP\" NUMERIC, \"WFINVALIDYK\" NUMERIC,"
+        " \"MMSVARNAME\" TEXT, \"CHANNELTYPE\" NUMERIC, \"UNITLOGICID\" NUMERIC,"
+        " \"CLOSEFUN\" NUMERIC, \"CLOSEINF\" NUMERIC, \"TRIPFUN\" NUMERIC, \"TRIPINF\" NUMERIC,"
+        " \"STOPFUN\" NUMERIC, \"STOPINF\" NUMERIC, \"CLOSECPUADR\" NUMERIC,"
+        " \"TRIPCPUADR\" NUMERIC, \"STOPCPUADR\" NUMERIC, \"SHORTADDR61850\" TEXT,"
+        " \"CLOSERULEID\" NUMERIC, \"TRIPRULEID\" NUMERIC, \"YTSTOPMMSVARNAME\" TEXT)",
+        "CREATE TABLE \"RTPOWER\" (\"YMSIGNALID\" NUMERIC, \"YMSIGNALNAME\" TEXT,"
+        " \"SITEID\" NUMERIC, \"BAYID\" NUMERIC, \"EQUIPID\" NUMERIC, \"NODEALIAID\" NUMERIC,"
+        " \"UNITID\" NUMERIC, \"UNITMODELID\" NUMERIC, \"POINTID\" NUMERIC, \"PROPERTY\" NUMERIC,"
+        " \"TYPE\" NUMERIC, \"INITVALUE\" NUMERIC, \"MAXVALUE\" NUMERIC, \"PTORCT\" NUMERIC,"
+        " \"TIMESPARA\" NUMERIC, \"ADDPARA\" NUMERIC, \"SIGUNITNAMEID\" NUMERIC,"
+        " \"SENSITY\" NUMERIC, \"CALCID\" NUMERIC, \"STOREMODE\" NUMERIC,"
+        " \"STOREPERIOD\" NUMERIC, \"SEQINNODE\" NUMERIC, \"VALUEOLD\" NUMERIC,"
+        " \"REALVALUE\" NUMERIC, \"DVALUE\" NUMERIC, \"CUMULATEVALUE\" NUMERIC,"
+        " \"STATUS\" NUMERIC, \"CURRENTTIMETAG\" TEXT, \"SCALE\" NUMERIC, \"MMSVARNAME\" TEXT,"
+        " \"UNITLOGICID\" NUMERIC, \"SHORTADDR61850\" TEXT)",
+        "CREATE TABLE \"RTCALCULATION\" (\"ID\" NUMERIC, \"SIGNALTYPE\" NUMERIC,"
+        " \"SIGNALID\" NUMERIC, \"SITEID\" NUMERIC, \"FORMULA\" TEXT)",
+        "CREATE TABLE \"ARPSET\" (\"YSSIGNALID\" NUMERIC PRIMARY KEY, \"YSSIGNALNAME\" TEXT,"
+        " \"SITEID\" NUMERIC, \"BAYID\" NUMERIC, \"EQUIPID\" NUMERIC, \"CHANNELTYPE\" NUMERIC,"
+        " \"NODEALIAID\" NUMERIC, \"UNITLOGICID\" NUMERIC, \"UNITID\" NUMERIC,"
+        " \"UNITMODELID\" NUMERIC, \"CPUADR\" NUMERIC, \"MMSVARNAME\" TEXT,"
+        " \"SEQINNODE\" NUMERIC, \"POINTID\" NUMERIC)",
+        "CREATE TABLE \"SYMBOLGRPPOLICYINFO\" (\"ID\" NUMERIC, \"GRPID\" NUMERIC,"
+        " \"POLID\" NUMERIC, \"REMARK\" TEXT)",
+        "CREATE TABLE \"SIGNDATA\" (\"LOCALID\" NUMERIC PRIMARY KEY, \"PICNAME\" TEXT,"
+        " \"SIGNTYPE\" NUMERIC, \"POINTX\" NUMERIC, \"POINTY\" NUMERIC, \"TEXTNAME\" TEXT,"
+        " \"NOACTIVE\" NUMERIC)",
+        "CREATE TABLE \"CFGSIGNMODEL\" (\"SIGNID\" NUMERIC, \"SIGNNAME\" TEXT,"
+        " \"BANOBJECT\" NUMERIC, \"BANTYPE\" NUMERIC, \"ORGSIZEX\" NUMERIC, \"ORGSIZEY\" NUMERIC,"
+        " \"BMPIMAGE\" BLOB, \"TXTCOLOR\" NUMERIC, \"BKCOLOR\" NUMERIC, \"FONTSIZE\" NUMERIC,"
+        " \"FONTBOLD\" NUMERIC, \"FONTITALIC\" NUMERIC, \"FONTUNDERLINE\" NUMERIC,"
+        " \"FONTFACENAME\" TEXT)",
+        "CREATE TABLE \"HISSIGNDATA\" (\"ID\" NUMERIC, \"MODELID\" NUMERIC, \"EQUIPID\" NUMERIC,"
+        " \"POINTX\" NUMERIC, \"POINTY\" NUMERIC, \"SIZEX\" NUMERIC, \"SIZEY\" NUMERIC,"
+        " \"BEGINTIME\" TEXT, \"ENDTIME\" TEXT, \"STARTUSER\" TEXT, \"ENDUSER\" TEXT,"
+        " \"REMARK\" TEXT)",
+        "CREATE TABLE \"HTDAYSTORE\" (\"ID\" NUMERIC PRIMARY KEY, \"SIGTYPE\" NUMERIC,"
+        " \"SIGID\" NUMERIC, \"STOREMODE\" NUMERIC, \"STOREPERIOD\" NUMERIC)",
+        "CREATE TABLE \"SYSINFOTABLE\" (\"SERVERMODE\" NUMERIC, \"FRONTERMODE\" NUMERIC,"
+        " \"NETMODE\" NUMERIC, \"DEFAULTMAINSERVER\" TEXT, \"VALLEY\" TEXT, \"PEAK\" TEXT,"
+        " \"REMOTELOCALYXID\" NUMERIC, \"REMOTELOCALLOCK\" NUMERIC, \"WFLOCKYXID\" NUMERIC,"
+        " \"WFLOCK\" NUMERIC, \"NORMALDAYS\" NUMERIC, \"FREQUENCEID\" NUMERIC,"
+        " \"EVENTSIGNALID\" NUMERIC, \"PROJECTNAME\" TEXT, \"CFGVERSION\" NUMERIC,"
+        " \"UPDATETIME\" TEXT, \"SAFETIMESTART\" TEXT, \"CURRENTGROUNDCFG\" BLOB,"
+        " \"FAULTREMCFG\" TEXT, \"CHECKTIMEALIAFRONTER\" NUMERIC, \"ANETYXID\" NUMERIC,"
+        " \"BNETYXID\" NUMERIC, \"CONTROLSTATE\" NUMERIC, \"GOONYT\" NUMERIC,"
+        " \"SOECOSDELAY\" NUMERIC, \"AUTOACKCOSNUM\" NUMERIC, \"AUTOACKCOSTIME\" NUMERIC,"
+        " \"AUTOACKSOENUM\" NUMERIC, \"AUTOACKSOETIME\" NUMERIC, \"AUTOACKRLYEVENTNUM\" NUMERIC,"
+        " \"AUTOACKRLYEVENTTIME\" NUMERIC, \"AUTOACKOVERLIMITNUM\" NUMERIC,"
+        " \"AUTOACKOVERLIMITTIME\" NUMERIC, \"AUTOACKSELFCHECKNUM\" NUMERIC,"
+        " \"AUTOACKSELFCHECKTIME\" NUMERIC, \"AUTOACKSYSTEMERRORNUM\" NUMERIC,"
+        " \"AUTOACKSYSTEMERRORTIME\" NUMERIC, \"AUTOACKVQCNUM\" NUMERIC,"
+        " \"AUTOACKVQCTIME\" NUMERIC, \"AUTOACKOPERATIONNUM\" NUMERIC, \"STATIONZF\" NUMERIC,"
+        " \"MAINUNITDATAVER\" NUMERIC, \"YCIDPANEL1\" NUMERIC, \"YCIDPANEL2\" NUMERIC,"
+        " \"WFTYPE\" NUMERIC, \"WFCOMMNO\" NUMERIC, \"WFBAUDRATE\" NUMERIC, \"WFDATABIT\" NUMERIC,"
+        " \"WFSTOPBIT\" NUMERIC, \"WFPARITYBIT\" NUMERIC, \"YKMON\" NUMERIC, \"YTMON\" NUMERIC,"
+        " \"RLYSETMON\" NUMERIC, \"RLYRESETMON\" NUMERIC, \"DBCFGMON\" NUMERIC, \"VQCON\" NUMERIC,"
+        " \"VQCDEBUG\" NUMERIC, \"OPERTIMEOUT\" NUMERIC, \"RELAYINFOUSECNET\" NUMERIC,"
+        " \"RUNWFORDERBYBAY\" NUMERIC, \"BAYWFAUTORUNDELAY\" NUMERIC, \"PROTOCOLTYPE\" NUMERIC,"
+        " \"PTCZFBNO\" NUMERIC, \"PTCCOMMNO\" NUMERIC, \"PTCDATABITS\" NUMERIC,"
+        " \"PTCBAUD\" NUMERIC, \"PTCSTOPBITS\" NUMERIC, \"PTCPARITY\" NUMERIC,"
+        " \"CVTHIGHTV\" NUMERIC, \"CVTLOWV\" NUMERIC, \"SYNREGULATECFG\" NUMERIC,"
+        " \"ALALMAGAINDELAYTIME\" NUMERIC, \"CLEARDRAWOBJANDALARMVOICE\" NUMERIC,"
+        " \"ALALMTABLESET\" NUMERIC, \"ACKALARMNEEDUSERCHECK\" NUMERIC, \"NETDISKIP\" TEXT,"
+        " \"WAVENETDISKROOTDIR\" TEXT, \"WAVEUSENETDISK\" NUMERIC,"
+        " \"COUNTSTATISTICSCALE\" NUMERIC, \"COUNTSTATISTICDAYSTARTTIME\" NUMERIC,"
+        " \"CLASSIFICATIONONFLAG\" NUMERIC, \"SOECLASSIFICATIONON\" NUMERIC,"
+        " \"COSCLASSIFICATIONON\" NUMERIC, \"OVERLIMITCLASSIFICATIONON\" NUMERIC,"
+        " \"FAULTSOECOSCHANGEON\" NUMERIC, \"ADJCOMBAUD\" NUMERIC, \"ADJCOMCHECKBIT\" NUMERIC,"
+        " \"ADJCOMDATABIT\" NUMERIC, \"ADJCOMCOMNO\" NUMERIC, \"ADJCOMSTOPBIT\" NUMERIC,"
+        " \"CHECKCHANGELESS\" NUMERIC, \"MAINUNITTYPEINFOFILEDOWNITEMS\" NUMERIC,"
+        " \"FRONTERVER\" NUMERIC, \"DUALCTRLID\" NUMERIC,"
+        " \"TIMEOFFAULTYXCOSKEEPALIVE\" NUMERIC, \"RULECHECKYXID\" NUMERIC,"
+        " \"YTYKOPERPERSONCHECK\" NUMERIC, \"YTYKMONPERSONCHECK\" NUMERIC,"
+        " \"FORCEOPENORCLOSECHECK\" NUMERIC, \"HISTORYDATASTOREYEAR\" NUMERIC, \"ID\" NUMERIC,"
+        " \"VERSION\" NUMERIC, \"ISCVTEXIST\" NUMERIC, \"ISWFEXIST\" NUMERIC,"
+        " \"YKOPERCHECK\" NUMERIC, \"YTOPERCHECK\" NUMERIC, \"YSOPERCHECK\" NUMERIC,"
+        " \"RLYSETOPERCHECK\" NUMERIC, \"RLYRESETOPERCHECK\" NUMERIC, \"YSMON\" NUMERIC,"
+        " \"AGVCON\" NUMERIC)",
+        "CREATE TABLE \"CFGSYSUSER\" (\"PERSONID\" NUMERIC PRIMARY KEY, \"PERSONNAME\" TEXT,"
+        " \"PASSWORD\" TEXT, \"USERGROUPID\" NUMERIC, \"ALLOWOPER\" NUMERIC,"
+        " \"ALLOWMON\" NUMERIC)",
+        "CREATE TABLE \"CFGSYSUSERGROUP\" (\"ID\" NUMERIC PRIMARY KEY, \"GROUPNAME\" TEXT,"
+        " \"SUPERUSERGROUP\" NUMERIC, \"ALLOWOPER\" NUMERIC, \"ALLOWMON\" NUMERIC)",
+        "CREATE TABLE \"USERLOGINFO\" (\"LOGID\" NUMERIC, \"USERNAME\" TEXT, \"LOGTIME\" TEXT,"
+        " \"LOGSTATUS\" NUMERIC, \"HOSTNAME\" TEXT)",
+        "CREATE TABLE \"HTUSERLOG\" (\"LOCALID\" NUMERIC, \"REMOTEID\" NUMERIC,"
+        " \"USERNAME\" TEXT, \"STARTTIME\" TEXT, \"LOGTYPE\" NUMERIC, \"HOST\" TEXT)",
+        "CREATE TABLE \"RTUNITINFO\" (\"UNITID\" NUMERIC PRIMARY KEY, \"UNITNAME\" TEXT,"
+        " \"SITEID\" NUMERIC, \"NODEALIAID\" NUMERIC, \"PORTLOGICID\" NUMERIC,"
+        " \"UNITMODELID\" NUMERIC, \"POWERON\" NUMERIC)",
+        "CREATE TABLE \"RTNODEINFO\" (\"NODEID\" NUMERIC PRIMARY KEY, \"NODEALIAID\" NUMERIC,"
+        " \"NODENAME\" TEXT, \"NODEALIANAME\" TEXT, \"SITEID\" NUMERIC)",
+        "CREATE TABLE \"CFGSECTION\" (\"SECTID\" NUMERIC PRIMARY KEY, \"SECTNAME\" TEXT,"
+        " \"NODEALIAID\" NUMERIC, \"SEQINNODE\" NUMERIC, \"SITEID\" NUMERIC)",
+        "CREATE TABLE \"CFGCOMMPORT\" (\"PORTID\" NUMERIC PRIMARY KEY, \"PORTNAME\" TEXT,"
+        " \"PORTPROTOCOLID\" NUMERIC, \"NODEALIAID\" NUMERIC, \"PORTLOGICID\" NUMERIC,"
+        " \"SITEID\" NUMERIC)",
+        "CREATE TABLE \"CFGUNITMODEL\" (\"UNITMODELID\" NUMERIC PRIMARY KEY,"
+        " \"UNITMODELNAME\" TEXT, \"UNITTYPE\" NUMERIC)",
+        "CREATE TABLE \"PROTOCOLS\" (\"ID\" NUMERIC PRIMARY KEY, \"PROTOCOLID\" NUMERIC,"
+        " \"PROTOCOLNAME\" TEXT)",
+        "CREATE TABLE \"CFGDIAODU\" (\"DIAODUID\" NUMERIC PRIMARY KEY, \"DIAODUNAME\" TEXT,"
+        " \"SITEID\" NUMERIC)",
+        "CREATE TABLE \"CFGDIAODUSIG\" (\"ID\" NUMERIC PRIMARY KEY, \"DIAODUID\" NUMERIC,"
+        " \"SITEID\" NUMERIC)",
+        "CREATE TABLE \"CFGHOST\" (\"ID\" NUMERIC PRIMARY KEY, \"HOSTNAME\" TEXT,"
+        " \"SITEID\" NUMERIC)",
+        "CREATE TABLE \"CFGWFSYSPARAM\" (\"ID\" NUMERIC PRIMARY KEY, \"ISWFFORCEDINTO\" NUMERIC,"
+        " \"ISHAVEMONITORMODE\" NUMERIC, \"WFINITIALSTATE\" NUMERIC,"
+        " \"ISNEEDINPUTTICKETINFO\" NUMERIC, \"ISUSEDXKMANAGE\" NUMERIC,"
+        " \"ISPICINTEGRATIVE\" NUMERIC, \"WFLAYER\" NUMERIC, \"MONITORLAYER\" NUMERIC,"
+        " \"INFOONENTERTICKET\" TEXT, \"INFOONENDTICKET\" TEXT, \"ISSENDTIPINFO\" NUMERIC,"
+        " \"ISUSEALARMVOICE\" NUMERIC, \"VOICETYPE\" NUMERIC,"
+        " \"ISNEEDREHEARSEBEFOREEXE\" NUMERIC, \"ISNEEDCHECKAFTERTICKET\" NUMERIC,"
+        " \"TICKETNAMEPATTERN\" TEXT, \"ISTIPINFOAUTOCOFIRM\" NUMERIC,"
+        " \"ISPOPUPCOFIRMDLG\" NUMERIC)",
+        "CREATE TABLE \"CFGWFRULE\" (\"ID\" NUMERIC PRIMARY KEY, \"RULEID\" NUMERIC,"
+        " \"SITEID\" NUMERIC, \"WFEQUIPSN\" TEXT, \"RULETYPE\" NUMERIC, \"WFEXP\" TEXT,"
+        " \"WFRULEMIDCODEFILEID\" NUMERIC, \"VALID\" NUMERIC, \"LASTMODIFYTIME\" TEXT)",
+        "CREATE TABLE \"CFGWFRULEWARNINGTYPE\" (\"ID\" NUMERIC PRIMARY KEY,"
+        " \"WARNINGTYPEID\" NUMERIC, \"WARNINGCODE\" NUMERIC, \"WARNINGINFO\" TEXT)",
+        "CREATE TABLE \"CFGWFDEFAULTOPERTERM\" (\"ID\" NUMERIC PRIMARY KEY,"
+        " \"OPERTERMID\" NUMERIC, \"EQUIPTYPEID\" NUMERIC, \"OPERTYPE\" NUMERIC,"
+        " \"SITEID\" NUMERIC, \"VOLTAGEID\" NUMERIC, \"OPERTERMTYPE\" NUMERIC,"
+        " \"STATUSBEFOREOPER\" NUMERIC, \"STATUSAFTEROPER\" NUMERIC,"
+        " \"STATUSDESCBEFOREOPER\" TEXT, \"STATUSDESCAFTEROPER\" TEXT,"
+        " \"OPERATEDESC\" TEXT, \"OPERTERM\" TEXT, \"INFOBEFOREOPER\" TEXT,"
+        " \"INFOAFTEROPER\" TEXT, \"SELECTINFOBEFOREANDAFTEROPER\" TEXT,"
+        " \"OTHERTIPINFO\" TEXT)",
+        "CREATE TABLE \"CFGWFEQUIPOPERTERM\" (\"ID\" NUMERIC PRIMARY KEY,"
+        " \"EQUIPOPERTERMID\" NUMERIC, \"EQUIPID\" NUMERIC, \"OPERTERMID\" NUMERIC,"
+        " \"EQUIPOPERTERM\" TEXT, \"INFOBEFOREOPER\" TEXT, \"INFOAFTEROPER\" TEXT,"
+        " \"SELECTINFOBEFOREANDAFTEROPER\" TEXT, \"OTHERTIPINFO\" TEXT)",
+        "CREATE TABLE \"CFGWFLINKDEFINE\" (\"ID\" NUMERIC PRIMARY KEY, \"EQUIPID\" NUMERIC,"
+        " \"OPERTERMID\" NUMERIC, \"OPERINSERTBEFORE\" TEXT, \"OPERINSERTAFTER\" TEXT)",
+        "CREATE TABLE \"CFGWFTICKETTEMPLATEPARA\" (\"ID\" NUMERIC PRIMARY KEY,"
+        " \"TICKETNO\" NUMERIC, \"TICKETNOLENGTH\" NUMERIC, \"PREFIXOFTICKETNO\" TEXT,"
+        " \"TICKETNOGROWMODE\" NUMERIC, \"TASKNAMESHOW\" NUMERIC, \"UPFOLLOWPROP\" NUMERIC,"
+        " \"UPFOLLOWDESC\" TEXT, \"DOWNFOLLOWPROP\" NUMERIC, \"DOWNFOLLOWDESC\" TEXT,"
+        " \"TICKETPRINTFILEID\" NUMERIC)",
+        "CREATE TABLE \"WFHOSTCFG\" (\"ID\" NUMERIC PRIMARY KEY, \"ISWFHOSTEXIST\" NUMERIC,"
+        " \"PROTOCOLTYPE\" NUMERIC, \"COMMTYPE\" NUMERIC, \"COMNO\" NUMERIC,"
+        " \"BAUDRATE\" NUMERIC, \"DATABITS\" NUMERIC, \"STOPBITS\" NUMERIC, \"PARITY\" NUMERIC,"
+        " \"IP_A\" TEXT, \"IP_B\" TEXT, \"LOCALPORT\" NUMERIC, \"WFHOSTPORT\" NUMERIC,"
+        " \"RELATEDWFUNITID\" NUMERIC, \"COMNAME\" TEXT)",
+        "CREATE TABLE \"WFSIGMAP\" (\"WFKEY\" NUMERIC PRIMARY KEY, \"SEQNUM\" NUMERIC,"
+        " \"UNITID\" NUMERIC, \"CHANNELID\" NUMERIC, \"MMSVARNAME\" TEXT,"
+        " \"POINTTYPE\" NUMERIC, \"UNITLOGICID\" NUMERIC)",
+        "CREATE TABLE \"CFGWFEQUIPLOCK\" (\"ID\" NUMERIC PRIMARY KEY, \"EQUIPLOCKID\" NUMERIC,"
+        " \"EQUIPID\" NUMERIC, \"OPERTYPE\" NUMERIC, \"WFLOCKTYPEID\" NUMERIC,"
+        " \"LOCKCODE\" NUMERIC, \"LOCKYKID\" NUMERIC, \"RFIDCODE\" TEXT,"
+        " \"REPEATOPERCONTROLTIMES\" NUMERIC, \"TAGINFO\" TEXT)",
+        "CREATE TABLE \"STDWFLOCKTYPE\" (\"ID\" NUMERIC PRIMARY KEY, \"WFLOCKTYPEID\" NUMERIC,"
+        " \"WFLOCKTYPENAME\" TEXT, \"SHORTOFLOCKTYPE\" TEXT, \"WFLOCKTYPEVALUE\" NUMERIC,"
+        " \"TAGINFO\" TEXT)",
+        "CREATE TABLE \"CFGWFKEYCOMMPARAM\" (\"ID\" NUMERIC PRIMARY KEY, \"KEYID\" NUMERIC,"
+        " \"HOSTNAME\" TEXT, \"KEYTYPEID\" NUMERIC, \"SERIALPORTNAME\" TEXT,"
+        " \"BAUDRATE\" NUMERIC, \"STOPBIT\" NUMERIC, \"DATABIT\" NUMERIC,"
+        " \"CHECKBIT\" NUMERIC)",
+        "CREATE TABLE \"WFDEFAULTOPERTERM\" (\"ID\" NUMERIC PRIMARY KEY,"
+        " \"EQUIPTYPEID\" NUMERIC, \"OPERTYPE\" NUMERIC, \"OPERTERM\" TEXT,"
+        " \"INSERTBEFORE\" TEXT, \"INSERTAFTER\" TEXT)",
+        "CREATE TABLE \"WFEQUIPOPERTERM\" (\"ID\" NUMERIC PRIMARY KEY, \"EQUIPID\" NUMERIC,"
+        " \"OPERTYPE\" NUMERIC, \"OPERTERM\" TEXT, \"INSERTBEFORE\" TEXT,"
+        " \"INSERTAFTER\" TEXT)",
+        "CREATE TABLE \"WFEQUIPLOCK\" (\"ID\" NUMERIC PRIMARY KEY, \"EQUIPID\" NUMERIC,"
+        " \"OPERTYPE\" NUMERIC, \"LOCKTYPE\" NUMERIC, \"LOCKCODE\" NUMERIC)",
+        "CREATE TABLE \"WFTICKETTEMPLATEPARA\" (\"ID\" NUMERIC PRIMARY KEY,"
+        " \"TEMPLATENAME\" TEXT, \"TEMPLATEDIR\" TEXT, \"PAGENOBEGINX\" NUMERIC,"
+        " \"PAGENOBEGINY\" NUMERIC, \"ITEMNOBEGINX\" NUMERIC, \"ITEMNOBEGINY\" NUMERIC,"
+        " \"PAGEROWS\" NUMERIC, \"PAGECOLS\" NUMERIC)",
+        "CREATE TABLE \"WFTICKET\" (\"ID\" NUMERIC PRIMARY KEY, \"DIRID\" NUMERIC,"
+        " \"NODETYPE\" NUMERIC, \"TICKETTYPE\" NUMERIC, \"NAME\" TEXT, \"CREATETIME\" TEXT,"
+        " \"OPERTIME\" TEXT, \"OPERRESULT\" NUMERIC)",
+        "CREATE TABLE \"WFTICKETITEM\" (\"ID\" NUMERIC PRIMARY KEY, \"TICKETID\" NUMERIC,"
+        " \"ITEMINDEX\" NUMERIC, \"OPERTERM\" TEXT, \"YXID\" NUMERIC, \"OPERTYPE\" NUMERIC,"
+        " \"OPERRESULT\" NUMERIC, \"EXECUTETYPE\" NUMERIC, \"OPERTIME\" TEXT)"
+    };
+    for (size_t i = 0; i < sizeof(ddls) / sizeof(ddls[0]); ++i) {
+        if (!db.exec(QString::fromLatin1(ddls[i]), error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* SEAM-03 / CFG-04 回归：客户端未接五防时也订阅 SYSINFOTABLE、RTCALCULATION、RTUNITINFO、CFGCOMMPORT、
+ * CFGSYSUSER/CFGSYSUSERGROUP 等；接入五防后另覆盖旧五防兼容表 WFDEFAULTOPERTERM/WFEQUIPOPERTERM/WFEQUIPLOCK
+ * 与票面模板表 WFTICKETTEMPLATEPARA。 */
+bool checkConfigWatchSubscriptions(QString *error)
+{
+    const QString driverPath = findSqliteDriverForCheck();
+    if (driverPath.isEmpty()) {
+        return failWith(error, QObject::tr("自检找不到 arp_db_sqlite 驱动"));
+    }
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return failWith(error, QObject::tr("无法创建配置订阅自检临时目录"));
+    }
+    arp::db::DatabaseConfig cfg;
+    cfg.driver = QStringLiteral("sqlite");
+    cfg.library = driverPath;
+    cfg.database = dir.filePath(QStringLiteral("client_watch.sqlite"));
+    arp::db::Database db;
+    QString dbErr;
+    if (!db.loadFromConfig(cfg, QString(), &dbErr) || !db.open(&dbErr)
+        || !createClientConfigWatchTables(db, &dbErr)) {
+        return failWith(error, QObject::tr("配置订阅自检建库失败：%1").arg(dbErr));
+    }
+    if (!db.exec(QStringLiteral("INSERT INTO \"SYSINFOTABLE\" (\"ID\", \"NORMALDAYS\", "
+                                "\"ISWFEXIST\", \"WFTYPE\") VALUES (1, 10, 1, 1)"),
+                 &dbErr)
+        || !db.exec(QStringLiteral("INSERT INTO \"CFGSYSUSERGROUP\" (\"ID\", \"GROUPNAME\", "
+                                   "\"SUPERUSERGROUP\", \"ALLOWOPER\", \"ALLOWMON\") "
+                                   "VALUES (1, '维护组', 1, 1, 1)"),
+                    &dbErr)
+        || !db.exec(QStringLiteral("INSERT INTO \"CFGSYSUSER\" (\"PERSONID\", \"PERSONNAME\", "
+                                   "\"PASSWORD\", \"USERGROUPID\", \"ALLOWOPER\", \"ALLOWMON\") "
+                                   "VALUES (1, '维护甲', '', 1, 1, 1)"),
+                    &dbErr)) {
+        return failWith(error, QObject::tr("写入初始系统参数或用户失败：%1").arg(dbErr));
+    }
+
+    arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+    struct RtdbGuard {
+        ~RtdbGuard() { arp::rtdb::RtdbMng::instance().close(); }
+    } guard;
+    Q_UNUSED(guard);
+    arp::rtdb::Capacity cap;
+    cap.analogPoints = 4;
+    cap.digitalPoints = 4;
+    if (rtdb.open(cap) != arp::rtdb::kOk) {
+        return failWith(error, QObject::tr("配置订阅自检无法打开进程内实时库"));
+    }
+    rtdb.publishConfigVersion(0);
+
+    TaskBar watchBar;
+    watchBar.setPictureSettingsPath(QString());
+    watchBar.useDatabaseUsers(&db, true);
+    arp::canvas::RuntimeCatalog catalog;
+    if (!watchBar.attachPictures(&db, 0, &catalog, &dbErr)) {
+        return failWith(error, QObject::tr("attachPictures 失败：%1").arg(dbErr));
+    }
+    const QLabel *safeLabel = watchBar.findChild<QLabel *>(QStringLiteral("taskbar.safe"));
+    if (safeLabel == nullptr || !safeLabel->text().contains(QStringLiteral("10"))) {
+        return failWith(error, QObject::tr("初始安全运行天数未显示 10"));
+    }
+
+    arp::operate::OnlineModifyLog modLog(&db);
+    auto commitTable = [&](const QString &table, qint64 recordId,
+                           const std::function<bool(QString *)> &applySql, qint64 *verOut) -> bool {
+        arp::operate::OnlineModifyRequest req;
+        req.summary = QStringLiteral("client watch test");
+        req.modifyUser = QStringLiteral("check");
+        req.saveUser = QStringLiteral("check");
+        req.changes.append(arp::operate::OnlineModifyChange::update(table, recordId));
+        if (!modLog.commit(req, applySql, verOut, &dbErr)) {
+            return false;
+        }
+        rtdb.publishConfigVersion(*verOut);
+        return true;
+    };
+
+    // 1. 未接五防（withWf=false）时：改 SYSINFOTABLE 必须触发重载并同步刷新安全运行天数标签。
+    qint64 ver = 0;
+    if (!commitTable(
+            QStringLiteral("SYSINFOTABLE"), 1,
+            [&db](QString *why) {
+                return db.exec(
+                    QStringLiteral("UPDATE \"SYSINFOTABLE\" SET \"NORMALDAYS\" = 25 WHERE \"ID\" = 1"),
+                    why);
+            },
+            &ver)) {
+        return failWith(error, QObject::tr("提交 SYSINFOTABLE 修改失败：%1").arg(dbErr));
+    }
+    if (!watchBar.pollConfiguration() || watchBar.configReloads() != 1
+        || !safeLabel->text().contains(QStringLiteral("25"))) {
+        return failWith(error, QObject::tr("未接五防时修改 SYSINFOTABLE 未重载或未刷新安全天数：%1")
+                                   .arg(safeLabel->text()));
+    }
+
+    // 2. 未接五防时：RTCALCULATION、RTUNITINFO、CFGCOMMPORT、CFGSYSUSER 均已纳入 ConfigWatch。
+    const char *baseWatched[] = {"RTCALCULATION", "RTUNITINFO", "CFGCOMMPORT", "CFGSYSUSER"};
+    int expectedReloads = 1;
+    for (size_t i = 0; i < sizeof(baseWatched) / sizeof(baseWatched[0]); ++i) {
+        const QString tbl = QString::fromLatin1(baseWatched[i]);
+        if (!commitTable(tbl, 1, std::function<bool(QString *)>(), &ver)) {
+            return failWith(error, QObject::tr("提交 %1 修改失败：%2").arg(tbl, dbErr));
+        }
+        ++expectedReloads;
+        if (!watchBar.pollConfiguration() || watchBar.configReloads() != expectedReloads) {
+            return failWith(error, QObject::tr("修改 %1 后客户端 ConfigWatch 未触发重装").arg(tbl));
+        }
+    }
+
+    // 3. 接入五防（withWf=true）后：旧五防表 WFDEFAULTOPERTERM/WFEQUIPOPERTERM/WFEQUIPLOCK 及票模板表触发五防重装。
+    watchBar.attachWf(&db);
+    if (!commitTable(
+            QStringLiteral("WFDEFAULTOPERTERM"), 1,
+            [&db](QString *why) {
+                return db.exec(
+                    QStringLiteral("INSERT INTO \"WFDEFAULTOPERTERM\" (\"ID\", \"EQUIPTYPEID\", "
+                                   "\"OPERTYPE\", \"OPERTERM\") VALUES (1, 1, 1, '拉开测试开关')"),
+                    why);
+            },
+            &ver)) {
+        return failWith(error, QObject::tr("提交 WFDEFAULTOPERTERM 失败：%1").arg(dbErr));
+    }
+    ++expectedReloads;
+    if (!watchBar.pollConfiguration() || watchBar.configReloads() != expectedReloads
+        || watchBar.wfService()->config().tables().defaultTerms.size() != 1) {
+        return failWith(error, QObject::tr("修改旧五防表 WFDEFAULTOPERTERM 后未重装五防配置"));
+    }
+
+    const char *wfWatched[] = {"WFEQUIPOPERTERM", "WFEQUIPLOCK", "WFTICKETTEMPLATEPARA"};
+    for (size_t i = 0; i < sizeof(wfWatched) / sizeof(wfWatched[0]); ++i) {
+        const QString tbl = QString::fromLatin1(wfWatched[i]);
+        if (!commitTable(tbl, 1, std::function<bool(QString *)>(), &ver)) {
+            return failWith(error, QObject::tr("提交 %1 修改失败：%2").arg(tbl, dbErr));
+        }
+        ++expectedReloads;
+        if (!watchBar.pollConfiguration() || watchBar.configReloads() != expectedReloads) {
+            return failWith(error, QObject::tr("修改 %1 后五防 ConfigWatch 未触发重装").arg(tbl));
+        }
+    }
+
+    watchBar.attachWf(nullptr);
+    db.close();
+    return true;
+}
+
 } // namespace
 
 int runClientCheck()
@@ -1843,7 +2289,8 @@ int runClientCheck()
                         checkManual(&bar, &error) && checkWfMenu(&bar, &error) &&
                         checkSessionControlSafety(&bar, &error) &&
                         checkUserDirectory(&error) && checkAlarmCategory(&error) &&
-                        checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error);
+                        checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error) &&
+                        checkConfigWatchSubscriptions(&error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");

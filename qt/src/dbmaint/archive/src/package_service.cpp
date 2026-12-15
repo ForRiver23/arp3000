@@ -28,19 +28,36 @@ const char *const kSiteTables[] = {
     "CFGWFDEFAULTOPERTERM", "CFGWFRULE", "WFTYPICALTICKET", "WFPRESAVEDTICKET", "WFTEMPSAVEDTICKET",
     "WFEXECUTETICKET"};
 
-/* 按厂站：没有厂站列、经上级带出的表，以及带出它们的条件（? 是厂站编号）。 */
+/* 按厂站：经 AGVCSITEID 过滤的 AGVC 调节对象主表。 */
+const char kAgvcAdjustObjTable[] = "AGVCADJUSTOBJ";
+const char kAgvcSiteIdColumn[] = "AGVCSITEID";
+
+/* 按厂站：没有厂站列（或厂站列可空）、经上级带出的表，以及带出它们的条件（? 是厂站编号）。 */
 struct LinkedTable {
     const char *table;
     const char *column;
     const char *parent;
     const char *parentKey;
+    const char *parentSiteColumn;
 };
 
 const LinkedTable kLinkedTables[] = {
-    {"CFGEQUIP", "BAYID", "CFGBAY", "BAYID"},
-    {"SIGYXANDOR_CONTENT", "SIGYXANDORID", "SIGYXANDOR", "ID"},
-    {"CFGCVT", "UNITID", "RTUNITINFO", "UNITID"},
+    {"CFGEQUIP", "BAYID", "CFGBAY", "BAYID", "SITEID"},
+    {"SIGYXANDOR_CONTENT", "SIGYXANDORID", "SIGYXANDOR", "ID", "SITEID"},
+    {"CFGCVT", "UNITID", "RTUNITINFO", "UNITID", "SITEID"},
+    {"CFGAGVCPARAM", "AGVCADJUSTOBJID", "AGVCADJUSTOBJ", "AGVCADJUSTOBJID", "AGVCSITEID"},
+    {"CFGAGVCUNIT", "AGVCADJUSTOBJID", "AGVCADJUSTOBJ", "AGVCADJUSTOBJID", "AGVCSITEID"},
+    {"CFGAGVCVIRTUAL", "AGVCADJUSTOBJID", "AGVCADJUSTOBJ", "AGVCADJUSTOBJID", "AGVCSITEID"},
 };
+
+bool isLinkedSiteTable(const QString &name) {
+    for (const LinkedTable &link : kLinkedTables) {
+        if (name == QLatin1String(link.table)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 const char *const kCommonTables[] = {"STDEQUIPTYPE", "STDVOLTAGETYPE", "STDVALUNIT", "STDPROTOCOL", "PROTOCOLS",
                                      "SYMBOLFILEINFO", "SYMBOLGRPINFO", "SYMBOLGRPPOLICYINFO", "PICCONTROLINFO",
@@ -88,13 +105,18 @@ void scopeFilter(const PackageScope &scope, const CatalogTable &table, Dialect d
         params->append(DbParam::integerParam(scope.siteId));
         return;
     }
+    if (name == QLatin1String(kAgvcAdjustObjTable)) {
+        *where = quoteIdent(dialect, QLatin1String(kAgvcSiteIdColumn)) + QStringLiteral(" = ?");
+        params->append(DbParam::integerParam(scope.siteId));
+        return;
+    }
     for (const LinkedTable &link : kLinkedTables) {
         if (name == QLatin1String(link.table)) {
             *where = QStringLiteral("%1 IN (SELECT %2 FROM %3 WHERE %4 = ?)")
                          .arg(quoteIdent(dialect, QLatin1String(link.column)),
                               quoteIdent(dialect, QLatin1String(link.parentKey)),
                               quoteIdent(dialect, QLatin1String(link.parent)),
-                              quoteIdent(dialect, QStringLiteral("SITEID")));
+                              quoteIdent(dialect, QLatin1String(link.parentSiteColumn)));
             params->append(DbParam::integerParam(scope.siteId));
             return;
         }
@@ -192,6 +214,43 @@ private:
     std::unique_ptr<TableMerger> m_merger;
 };
 
+/* 按厂站 Replace 导入时，父表（如 AGVCADJUSTOBJ、CFGBAY）按目录顺序可能先于关联子表被替换；
+ * 在事务内先按目标库当前父表归属清理包内涉及的关联子表，防止目标站已被移除的父对象遗留孤儿子行。 */
+bool preCleanLinkedSiteTables(arp::db::Database *db, Dialect dialect, const PackageScope &scope,
+                              const QList<ArchiveTableInfo> &tables, qint64 *deletedRows,
+                              QString *errorMessage) {
+    if (scope.kind != PackageScopeKind::Site) {
+        return true;
+    }
+    for (int i = 0; i < tables.size(); ++i) {
+        const QString &name = tables.at(i).name;
+        if (!isLinkedSiteTable(name)) {
+            continue;
+        }
+        const CatalogTable *spec = findCatalogTable(name);
+        if (spec == nullptr) {
+            return fail(errorMessage,
+                        QString::fromUtf8("数据包里的%1不在当前库结构里").arg(tableTitle(name)));
+        }
+        QString where;
+        QList<DbParam> params;
+        scopeFilter(scope, *spec, dialect, &where, &params);
+        if (where.isEmpty()) {
+            continue;
+        }
+        qint64 removed = 0;
+        if (!db->execParams(deleteSql(dialect, *spec, where), params, &removed, errorMessage)) {
+            const QString reason = errorMessage != nullptr ? *errorMessage : QString();
+            return fail(errorMessage,
+                        QString::fromUtf8("清除%1原有的行失败: %2").arg(tableTitle(name), reason));
+        }
+        if (deletedRows != nullptr && removed > 0) {
+            *deletedRows += removed;
+        }
+    }
+    return true;
+}
+
 bool openPackage(const QString &path, ArchiveReader *reader, QString *errorMessage) {
     if (!reader->open(path, errorMessage)) {
         return false;
@@ -241,6 +300,7 @@ bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMes
 
 QStringList siteScopeTables() {
     QStringList names = listOf(kSiteTables);
+    names.append(QLatin1String(kAgvcAdjustObjTable));
     for (const LinkedTable &link : kLinkedTables) {
         names.append(QLatin1String(link.table));
     }
@@ -387,11 +447,19 @@ bool importPackage(arp::db::Database *db, const QString &path, ConflictPolicy po
     RowProgress progress;
     progress.sink = progressSink;
     progress.total = reader.manifest().totalRows();
-    ImportVisitor visitor(db, scopeFromJson(reader.manifest().scope), policy, true, &progress);
+    const PackageScope scope = scopeFromJson(reader.manifest().scope);
+    ImportVisitor visitor(db, scope, policy, true, &progress);
     arp::db::Transaction tx(db);
-    if (!tx.begin(errorMessage) || !reader.read(&visitor, nullptr, errorMessage) || !tx.commit(errorMessage)) {
+    qint64 preDeleted = 0;
+    if (!tx.begin(errorMessage)
+        || (policy == ConflictPolicy::Replace
+            && !preCleanLinkedSiteTables(db, dialect, scope, reader.manifest().tables, &preDeleted,
+                                         errorMessage))
+        || !reader.read(&visitor, nullptr, errorMessage)
+        || !tx.commit(errorMessage)) {
         return false;
     }
+    visitor.summary.deleted += preDeleted;
     if (summary != nullptr) {
         *summary = visitor.summary;
         summary->path = path;

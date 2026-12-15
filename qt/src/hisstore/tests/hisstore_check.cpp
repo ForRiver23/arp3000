@@ -25,6 +25,7 @@
 #include "arp/scada/quality.h"
 
 #include "arp/db/database.h"
+#include "arp/operate/online_modify.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -611,6 +612,208 @@ bool checkPurgeRun(arp::db::Database &db, const QString &hisstoreExe, const QStr
     return true;
 }
 
+/*
+ * SEAM-03 / CFG-04 回归：运行中的 arp_hisstore 通过 ConfigWatch 监听 HTDAYSTORE、SYSINFOTABLE、
+ * RTANALOG/RTDIGITAL/RTPOWER 的在线修改：
+ * 1) 修改无关表（如 PICFILEINFO）不触发重载；
+ * 2) 在线新增遥测与 HTDAYSTORE 登记后无需重启即热重载并采样落盘，且原有登记的样本不丢失；
+ * 3) 在线修改 SYSINFOTABLE 同样触发 ConfigWatch 重载。
+ */
+bool checkLiveConfigReload(const QString &instance, const QString &hisstoreExe,
+                           const QString &driverPath, const QString &schemaPath,
+                           const QString &operateFixture, const QString &hisstoreFixture,
+                           const QString &tempPath, QString *error) {
+    const QString reloadDbPath = QDir(tempPath).filePath(QStringLiteral("hisstore_reload.sqlite"));
+    const QString reloadIniPath = QDir(tempPath).filePath(QStringLiteral("hisstore_reload.ini"));
+    QFile reloadIni(reloadIniPath);
+    if (!reloadIni.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        *error = QStringLiteral("无法写入热重载自检配置");
+        return false;
+    }
+    reloadIni.write(
+        QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+            .arg(driverPath, reloadDbPath)
+            .toUtf8());
+    reloadIni.close();
+
+    arp::db::Database reloadDb;
+    int stmts = 0;
+    if (!reloadDb.loadFromIni(reloadIniPath, error) || !reloadDb.open(error)
+        || !reloadDb.execScript(schemaPath, &stmts, error)
+        || !reloadDb.execScript(operateFixture, &stmts, error)
+        || !reloadDb.execScript(hisstoreFixture, &stmts, error)) {
+        return false;
+    }
+
+    arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+    rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 4u, arp::rtdb::RtdbMng::monotonicNowMs(),
+                         false);
+    rtdb.publishConfigVersion(0);
+    arp::rtdb::AnalogValue extraSample;
+    extraSample.YCSIGNALID = 3;
+    extraSample.REALVALUE = 37.5;
+    extraSample.STATUS = 0;
+    extraSample.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    if (rtdb.writeYc(extraSample) != arp::rtdb::kOk) {
+        reloadDb.close();
+        *error = QStringLiteral("写入热重载新增遥测断面失败");
+        return false;
+    }
+
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    QString launchProg;
+    QStringList launchArgs;
+    const QStringList rawArgs = QStringList()
+        << QStringLiteral("--instance") << instance
+        << QStringLiteral("--db-config") << reloadIniPath
+        << QStringLiteral("--tick-ms") << QStringLiteral("50")
+        << QStringLiteral("--flush-ms") << QStringLiteral("200")
+        << QStringLiteral("--second-flush-ms") << QStringLiteral("200")
+        << QStringLiteral("--clock-start-ms")
+        << QString::number(localMs(2026, 11, 9, 23, 50, 0))
+        << QStringLiteral("--clock-scale") << QStringLiteral("100")
+        << QStringLiteral("--run-for-ms") << QStringLiteral("15000");
+    arp::core::resolveServiceLaunch(hisstoreExe, rawArgs, &launchProg, &launchArgs);
+    proc.start(launchProg, launchArgs);
+
+    QByteArray logBuf;
+    QElapsedTimer waitReady;
+    waitReady.start();
+    while (!logBuf.contains("ARP_READY") && waitReady.elapsed() < 10000) {
+        proc.waitForReadyRead(50);
+        logBuf += proc.readAllStandardOutput();
+    }
+    if (!logBuf.contains("ARP_READY")) {
+        proc.kill();
+        proc.waitForFinished(3000);
+        reloadDb.close();
+        *error = QStringLiteral("热重载测试中 arp_hisstore 未就绪");
+        return false;
+    }
+
+    // 1. 修改无关表 PICFILEINFO：不应触发 arp_hisstore 重载。
+    arp::operate::OnlineModifyLog modLog(&reloadDb);
+    arp::operate::OnlineModifyRequest unrelatedReq;
+    unrelatedReq.summary = QStringLiteral("unrelated picture edit");
+    unrelatedReq.modifyUser = QStringLiteral("check");
+    unrelatedReq.saveUser = QStringLiteral("check");
+    unrelatedReq.changes.append(
+        arp::operate::OnlineModifyChange::update(QStringLiteral("PICFILEINFO"), 1));
+    qint64 ver = 0;
+    if (!modLog.commit(unrelatedReq, &ver, error) || ver != 1) {
+        proc.kill();
+        proc.waitForFinished(3000);
+        reloadDb.close();
+        return false;
+    }
+    rtdb.publishConfigVersion(ver);
+    QThread::msleep(200);
+    proc.waitForReadyRead(50);
+    logBuf += proc.readAllStandardOutput();
+    if (logBuf.contains("arp_hisstore reloaded")) {
+        proc.kill();
+        proc.waitForFinished(3000);
+        reloadDb.close();
+        *error = QStringLiteral("修改无关表 PICFILEINFO 不应触发 arp_hisstore 重载");
+        return false;
+    }
+
+    // 2. 在线新增 HTDAYSTORE(ID=5, SIGTYPE=1, SIGID=3, STOREMODE=2, STOREPERIOD=1) 与 RTANALOG。
+    arp::operate::OnlineModifyRequest addReq;
+    addReq.summary = QStringLiteral("add daystore point 5");
+    addReq.modifyUser = QStringLiteral("check");
+    addReq.saveUser = QStringLiteral("check");
+    addReq.changes.append(arp::operate::OnlineModifyChange::insert(QStringLiteral("RTANALOG"), 3));
+    addReq.changes.append(
+        arp::operate::OnlineModifyChange::insert(QStringLiteral("HTDAYSTORE"), 5));
+    const bool committedAdd = modLog.commit(
+        addReq,
+        [&reloadDb](QString *why) {
+            return reloadDb.exec(
+                QStringLiteral("INSERT INTO \"HTDAYSTORE\" (\"ID\", \"SIGTYPE\", \"SIGID\", "
+                               "\"STOREMODE\", \"STOREPERIOD\") VALUES (5, 1, 3, 2, 1)"),
+                why);
+        },
+        &ver, error);
+    if (!committedAdd || ver != 2) {
+        proc.kill();
+        proc.waitForFinished(3000);
+        reloadDb.close();
+        return false;
+    }
+    rtdb.publishConfigVersion(ver);
+
+    QElapsedTimer waitReload;
+    waitReload.start();
+    qint64 link5Rows = 0;
+    qint64 link1Rows = 0;
+    while (waitReload.elapsed() < 5000) {
+        proc.waitForReadyRead(50);
+        logBuf += proc.readAllStandardOutput();
+        QList<DbRow> r5;
+        QList<DbRow> r1;
+        if (reloadDb.queryRows(
+                QStringLiteral("SELECT COUNT(*) FROM \"HTDAYSTORE_DATA\" WHERE \"LINKID\" = 5"),
+                QList<DbParam>(), &r5, error)
+            && !r5.isEmpty() && !r5.first().isEmpty()) {
+            link5Rows = r5.first().first().toInteger(0);
+        }
+        if (reloadDb.queryRows(
+                QStringLiteral("SELECT COUNT(*) FROM \"HTDAYSTORE_DATA\" WHERE \"LINKID\" = 1"),
+                QList<DbParam>(), &r1, error)
+            && !r1.isEmpty() && !r1.first().isEmpty()) {
+            link1Rows = r1.first().first().toInteger(0);
+        }
+        if (logBuf.contains("arp_hisstore reloaded points=5") && link5Rows >= 1 && link1Rows >= 1) {
+            break;
+        }
+        QThread::msleep(50);
+    }
+    if (!logBuf.contains("arp_hisstore reloaded points=5") || link5Rows < 1 || link1Rows < 1) {
+        proc.kill();
+        proc.waitForFinished(3000);
+        reloadDb.close();
+        *error = QStringLiteral("在线新增 HTDAYSTORE 后未热重载或未写出 LINKID=5（link5=%1 link1=%2 log=%3）")
+                     .arg(link5Rows)
+                     .arg(link1Rows)
+                     .arg(QString::fromUtf8(logBuf));
+        return false;
+    }
+
+    // 3. 在线修改 SYSINFOTABLE：同样命中订阅并完成二次重载。
+    arp::operate::OnlineModifyRequest sysReq;
+    sysReq.summary = QStringLiteral("update sysinfotable");
+    sysReq.modifyUser = QStringLiteral("check");
+    sysReq.saveUser = QStringLiteral("check");
+    sysReq.changes.append(
+        arp::operate::OnlineModifyChange::update(QStringLiteral("SYSINFOTABLE"), 1));
+    if (!modLog.commit(sysReq, &ver, error) || ver != 3) {
+        proc.kill();
+        proc.waitForFinished(3000);
+        reloadDb.close();
+        return false;
+    }
+    const int beforePos = logBuf.size();
+    rtdb.publishConfigVersion(ver);
+    waitReload.restart();
+    while (waitReload.elapsed() < 4000) {
+        proc.waitForReadyRead(50);
+        logBuf += proc.readAllStandardOutput();
+        if (logBuf.mid(beforePos).contains("arp_hisstore reloaded points=5")) {
+            break;
+        }
+    }
+    proc.kill();
+    proc.waitForFinished(3000);
+    reloadDb.close();
+    if (!logBuf.mid(beforePos).contains("arp_hisstore reloaded points=5")) {
+        *error = QStringLiteral("修改 SYSINFOTABLE 后 arp_hisstore 未触发重载");
+        return false;
+    }
+    return true;
+}
+
 int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const QString &driverPath,
                      const QString &schemaPath, const QString &operateFixture,
                      const QString &hisstoreFixture) {
@@ -844,6 +1047,12 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
                             demoteProc.waitForFinished(3000);
                         }
                     }
+                }
+                if (code == 0
+                    && !checkLiveConfigReload(instance, hisstoreExe, driverPath, schemaPath,
+                                              operateFixture, hisstoreFixture, tempDir.path(),
+                                              &error)) {
+                    code = fail(error);
                 }
             }
         }

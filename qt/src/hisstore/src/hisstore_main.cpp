@@ -14,6 +14,7 @@
 #include "arp/hisstore/history_store_config.h"
 #include "arp/hisstore/second_recorder.h"
 #include "arp/hisstore/store_units.h"
+#include "arp/operate/config_watch.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp/db/database.h"
@@ -305,6 +306,17 @@ bool isStandbyRole(const Options &options, const arp::rtdb::RtdbMng &rtdb) {
         != arp::rtdb::NodeRoleMaster;
 }
 
+// 历史存储进程关心的配置表：日存储登记、系统参数与相关点表。在线修改这些表时动态热重载登记。
+QStringList hisstoreConfigTables() {
+    QStringList tables;
+    tables << QStringLiteral("HTDAYSTORE")
+           << QStringLiteral("SYSINFOTABLE")
+           << QStringLiteral("RTANALOG")
+           << QStringLiteral("RTDIGITAL")
+           << QStringLiteral("RTPOWER");
+    return tables;
+}
+
 int runHisstore(const Options &options) {
     arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
     const arp::rtdb::WriteStatus attached = attachWithRetry(options);
@@ -323,6 +335,14 @@ int runHisstore(const Options &options) {
         return kExitDatabase;
     }
 
+    operate::ConfigWatch configWatch(hisstoreConfigTables());
+    const arp::rtdb::ConfigStamp initialStamp = rtdb.configStamp();
+    qint64 initialVersion = 0;
+    QString versionErr;
+    if (!operate::readConfigVersion(&db, &initialVersion, &versionErr)) {
+        initialVersion = initialStamp.generation != 0 ? initialStamp.version : -1;
+    }
+
     config::ConfigLoader loader;
     QList<config::ConfigRow<arp::acquire::HTDAYSTORE>> rows;
     if (!loader.loadDayStores(db, &rows, &error)) {
@@ -331,6 +351,7 @@ int runHisstore(const Options &options) {
         rtdb.close();
         return kExitConfig;
     }
+    configWatch.markLoaded(initialStamp.generation, initialVersion);
 
     /* 历史数据存在哪里：关系库（与配置库同一个库）或 ClickHouse，见 history_store_config.h。 */
     HistoryStoreConfig store;
@@ -353,21 +374,22 @@ int runHisstore(const Options &options) {
     const Clock clock = options.accelerated
         ? Clock::accelerated(options.clockStartMs, options.clockScale)
         : Clock::wall();
-    Recorder minute(clock, &rtdb, &backend);
-    SecondRecorder second(clock, &rtdb, &backend, options.secondDeadband);
-    addPoints(rows, &minute, &second);
+    std::unique_ptr<Recorder> minute(new Recorder(clock, &rtdb, &backend));
+    std::unique_ptr<SecondRecorder> second(
+        new SecondRecorder(clock, &rtdb, &backend, options.secondDeadband));
+    addPoints(rows, minute.get(), second.get());
     /* 就绪约定：附着、连库、登记都完成后，打印一行 ARP_READY 并刷新（见 qt/src/launcher/README.md）。 */
     printLine(stdout, QStringLiteral("ARP_READY"));
     std::fflush(stdout);
-    if (minute.pointCount() + second.pointCount() == 0) {
+    if (minute->pointCount() + second->pointCount() == 0) {
         logWarning(QStringLiteral("没有可存储的点，仍按时运行，直到退出"));
     }
     bool standby = isStandbyRole(options, rtdb);
     if (!standby) {
-        if (!minute.restoreToday(&error)) {
+        if (!minute->restoreToday(&error)) {
             logWarning(QStringLiteral("读回分钟级当天数据失败，当天从空开始: %1").arg(error));
         }
-        if (!second.restoreCurrentHour(&error)) {
+        if (!second->restoreCurrentHour(&error)) {
             logWarning(QStringLiteral("读回秒级当前小时失败，当前小时从空开始: %1").arg(error));
         }
     }
@@ -383,31 +405,92 @@ int runHisstore(const Options &options) {
     flushTimer.start();
     QElapsedTimer secondFlushTimer;
     secondFlushTimer.start();
-    FlushPacer pacer(&minute, &second);
+    std::unique_ptr<FlushPacer> pacer(new FlushPacer(minute.get(), second.get()));
     qint64 nextTickMs = runTimer.elapsed();
     while (!g_stopRequested) {
         if (options.runForMs > 0 && runTimer.elapsed() >= options.runForMs) {
             break;
         }
         const bool nowStandby = isStandbyRole(options, rtdb);
-        if (nowStandby) {
-            if (!standby) {
-                // 由主降备前先把本机当主期间内存里未落盘的分钟/秒级数据刷入库，
-                // 避免再次升主调用 restoreToday/restoreCurrentHour 时被旧库数据覆盖而永久丢失。
-                QString minErr;
-                QString secErr;
-                const bool minOk = minute.flush(&minErr);
-                const bool secOk = second.flush(&secErr);
-                if (!minOk) {
-                    logWarning(QStringLiteral("降备前分钟级落盘失败: %1").arg(minErr));
-                }
-                if (!secOk) {
-                    logWarning(QStringLiteral("降备前秒级落盘失败: %1").arg(secErr));
-                }
-                printLine(stdout, QStringLiteral("arp_hisstore role=standby"));
-                std::fflush(stdout);
-                standby = true;
+        if (nowStandby && !standby) {
+            // 由主降备前先把本机当主期间内存里未落盘的分钟/秒级数据刷入库，
+            // 避免再次升主调用 restoreToday/restoreCurrentHour 时被旧库数据覆盖而永久丢失。
+            QString minErr;
+            QString secErr;
+            const bool minOk = minute->flush(&minErr);
+            const bool secOk = second->flush(&secErr);
+            if (!minOk) {
+                logWarning(QStringLiteral("降备前分钟级落盘失败: %1").arg(minErr));
             }
+            if (!secOk) {
+                logWarning(QStringLiteral("降备前秒级落盘失败: %1").arg(secErr));
+            }
+            printLine(stdout, QStringLiteral("arp_hisstore role=standby"));
+            std::fflush(stdout);
+            standby = true;
+        }
+
+        const arp::rtdb::ConfigStamp stamp = rtdb.configStamp();
+        if (configWatch.changed(stamp.generation)) {
+            QString why;
+            QString watchErr;
+            if (configWatch.needsReload(stamp.generation, stamp.version, &db, &why, &watchErr)) {
+                QList<config::ConfigRow<arp::acquire::HTDAYSTORE>> newRows;
+                QString loadErr;
+                if (!loader.loadDayStores(db, &newRows, &loadErr)) {
+                    logWarning(
+                        QStringLiteral("重读历史存储登记失败，保留现行配置稍后重试: %1").arg(loadErr));
+                } else {
+                    bool flushOk = true;
+                    if (!nowStandby && !standby) {
+                        QString minErr;
+                        QString secErr;
+                        const bool minFlushed = minute->flush(&minErr);
+                        const bool secFlushed = second->flush(&secErr);
+                        if (!minFlushed) {
+                            logWarning(
+                                QStringLiteral("重载前分钟级落盘失败，暂缓切换配置: %1").arg(minErr));
+                            flushOk = false;
+                        }
+                        if (!secFlushed) {
+                            logWarning(
+                                QStringLiteral("重载前秒级落盘失败，暂缓切换配置: %1").arg(secErr));
+                            flushOk = false;
+                        }
+                    }
+                    if (flushOk) {
+                        std::unique_ptr<Recorder> nextMinute(new Recorder(clock, &rtdb, &backend));
+                        std::unique_ptr<SecondRecorder> nextSecond(
+                            new SecondRecorder(clock, &rtdb, &backend, options.secondDeadband));
+                        addPoints(newRows, nextMinute.get(), nextSecond.get());
+                        if (!nowStandby && !standby) {
+                            QString restoreErr;
+                            if (!nextMinute->restoreToday(&restoreErr)) {
+                                logWarning(QStringLiteral("重载后读回分钟级当天数据失败: %1")
+                                               .arg(restoreErr));
+                            }
+                            if (!nextSecond->restoreCurrentHour(&restoreErr)) {
+                                logWarning(QStringLiteral("重载后读回秒级当前小时失败: %1")
+                                               .arg(restoreErr));
+                            }
+                        }
+                        minute = std::move(nextMinute);
+                        second = std::move(nextSecond);
+                        pacer.reset(new FlushPacer(minute.get(), second.get()));
+                        configWatch.reloaded(stamp.generation, stamp.version);
+                        printLine(stdout,
+                                  QStringLiteral("arp_hisstore reloaded points=%1 (%2)")
+                                      .arg(minute->pointCount() + second->pointCount())
+                                      .arg(why));
+                        std::fflush(stdout);
+                    }
+                }
+            } else if (!watchErr.isEmpty()) {
+                logWarning(QStringLiteral("读取配置变更明细失败: %1").arg(watchErr));
+            }
+        }
+
+        if (nowStandby) {
             const int sleepMs = options.tickMs < 200 ? options.tickMs : 200;
             QThread::msleep(static_cast<unsigned long>(sleepMs));
             nextTickMs = runTimer.elapsed();
@@ -418,35 +501,35 @@ int runHisstore(const Options &options) {
             std::fflush(stdout);
             standby = false;
             QString restoreErr;
-            if (!minute.restoreToday(&restoreErr)) {
+            if (!minute->restoreToday(&restoreErr)) {
                 logWarning(QStringLiteral("升主后读回分钟级当天数据失败: %1").arg(restoreErr));
             }
-            if (!second.restoreCurrentHour(&restoreErr)) {
+            if (!second->restoreCurrentHour(&restoreErr)) {
                 logWarning(QStringLiteral("升主后读回秒级当前小时失败: %1").arg(restoreErr));
             }
             flushTimer.restart();
             secondFlushTimer.restart();
             purgedDay = DayRecord::dayStartOf(clock.nowMs());
         }
-        minute.tick();
-        second.tick();
+        minute->tick();
+        second->tick();
         const qint64 today = DayRecord::dayStartOf(clock.nowMs());
         // 生产时钟下将每日过期清理错峰至 00:15 且避开正在进行的刷盘轮次，避免与零点昨日终写及内存翻倍叠加。
         const qint64 kMidnightPurgeDelayMs = 15 * 60 * 1000;
         const bool purgeReady = options.accelerated
             ? (today != purgedDay)
             : (today != purgedDay && clock.nowMs() >= today + kMidnightPurgeDelayMs
-               && !minute.flushPending() && !second.flushPending());
+               && !minute->flushPending() && !second->flushPending());
         if (purgeReady) {
             purgedDay = today;
             purgeExpired(&backend, clock.nowMs(), options);
         }
         if (flushTimer.elapsed() >= options.flushMs) {
-            pacer.startMinuteRound();
+            pacer->startMinuteRound();
             flushTimer.restart();
         }
         if (secondFlushTimer.elapsed() >= options.secondFlushMs) {
-            pacer.startSecondRound();
+            pacer->startSecondRound();
             secondFlushTimer.restart();
         }
         /* 固定周期采样。落后（采样或写库超时）时不补采，从现在起重新按周期走。 */
@@ -454,9 +537,9 @@ int runHisstore(const Options &options) {
         if (nextTickMs < runTimer.elapsed()) {
             nextTickMs = runTimer.elapsed();
         }
-        pacer.writeUntil(runTimer, nextTickMs);
+        pacer->writeUntil(runTimer, nextTickMs);
         QString flushError;
-        if (pacer.takeFailure(&flushError)) {
+        if (pacer->takeFailure(&flushError)) {
             logWarning(
                 QStringLiteral("写库失败，内存里的数据保留，下一轮再写: %1").arg(flushError));
         }
@@ -470,8 +553,8 @@ int runHisstore(const Options &options) {
     bool minuteFlushed = true;
     bool secondFlushed = true;
     if (!standby && !isStandbyRole(options, rtdb)) {
-        minuteFlushed = minute.flush(&finalError);
-        secondFlushed = second.flush(&finalError);
+        minuteFlushed = minute->flush(&finalError);
+        secondFlushed = second->flush(&finalError);
     }
     db.close();
     rtdb.close();
@@ -481,7 +564,7 @@ int runHisstore(const Options &options) {
     }
     printLine(stdout,
               QStringLiteral("arp_hisstore stopped points=%1")
-                  .arg(minute.pointCount() + second.pointCount()));
+                  .arg(minute->pointCount() + second->pointCount()));
     return kExitOk;
 }
 

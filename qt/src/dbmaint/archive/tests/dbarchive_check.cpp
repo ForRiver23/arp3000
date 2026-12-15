@@ -9,6 +9,7 @@
  */
 
 #include "arp/db/database.h"
+#include "arp/dbmaint/package_service.h"
 
 #include "arp/core/cli.h"
 
@@ -127,6 +128,69 @@ int run(const QString &driver, const QString &schema) {
            QStringLiteral("--restore 先自动备份再恢复：") + restore.err);
     if (db.open(&error)) {
         expect(siteName(&db) == QStringLiteral("合成命令行站"), QStringLiteral("恢复后改动回来"));
+
+        // SEAM-04 端到端回归：双厂站 AGVC 4 表按单站导出数据包，经 arp_dbarchive 命令行校验/列清单/转 CSV，
+        // 再单站替换导入目标库，验证目标站 4 张 AGVC 表完整保留、另一站完全不受影响。
+        const bool seededAgvc =
+            db.exec(QStringLiteral("INSERT INTO CFGSITE (SITEID, SITENAME, SITETYPE) VALUES (2, '合成命令行二站', 1)"), &error) &&
+            db.exec(QStringLiteral("INSERT INTO AGVCADJUSTOBJ (AGVCADJUSTOBJID, AGVCADJUSTOBJNAME, AGVCSITEID) VALUES (10, '一站AGVC', 1)"), &error) &&
+            db.exec(QStringLiteral("INSERT INTO AGVCADJUSTOBJ (AGVCADJUSTOBJID, AGVCADJUSTOBJNAME, AGVCSITEID) VALUES (20, '二站AGVC', 2)"), &error) &&
+            db.exec(QStringLiteral("INSERT INTO CFGAGVCPARAM (AGVCADJUSTOBJID, SITENAME, REMOTEMODE) VALUES (10, '合成命令行站', 1)"), &error) &&
+            db.exec(QStringLiteral("INSERT INTO CFGAGVCPARAM (AGVCADJUSTOBJID, SITENAME, REMOTEMODE) VALUES (20, '合成命令行二站', 1)"), &error) &&
+            db.exec(QStringLiteral("INSERT INTO CFGAGVCUNIT (ID, AGVCADJUSTOBJID, SEQNO, UNITID, UNITNAME) VALUES (101, 10, 1, 1, '一站机组')"), &error) &&
+            db.exec(QStringLiteral("INSERT INTO CFGAGVCUNIT (ID, AGVCADJUSTOBJID, SEQNO, UNITID, UNITNAME) VALUES (201, 20, 1, 2, '二站机组')"), &error) &&
+            db.exec(QStringLiteral("INSERT INTO CFGAGVCVIRTUAL (AGVCADJUSTOBJID, VIRTUALUNITID) VALUES (10, 810)"), &error) &&
+            db.exec(QStringLiteral("INSERT INTO CFGAGVCVIRTUAL (AGVCADJUSTOBJID, VIRTUALUNITID) VALUES (20, 820)"), &error);
+        expect(seededAgvc, QStringLiteral("写入双厂站 AGVC 夹具：") + error);
+
+        const QString sitePkg = dir.filePath(QStringLiteral("site1.arpdat"));
+        arp::dbmaint::PackageScope siteScope;
+        siteScope.kind = arp::dbmaint::PackageScopeKind::Site;
+        siteScope.siteId = 1;
+        expect(arp::dbmaint::exportPackage(&db, sitePkg, siteScope, QStringLiteral("单站AGVC"), nullptr, nullptr, &error),
+               QStringLiteral("导出厂站 1 数据包：") + error);
+
+        const Result pkgList = runTool(QStringList() << QStringLiteral("--list") << sitePkg);
+        const Result pkgVerify = runTool(QStringList() << QStringLiteral("--verify") << sitePkg);
+        const QString agvcUnitCsv = dir.filePath(QStringLiteral("agvc_unit.csv"));
+        const Result pkgCsv = runTool(QStringList() << QStringLiteral("--to-csv") << QStringLiteral("CFGAGVCUNIT")
+                                                    << QStringLiteral("--input") << sitePkg
+                                                    << QStringLiteral("--output") << agvcUnitCsv);
+        QFile agvcCsvFile(agvcUnitCsv);
+        agvcCsvFile.open(QIODevice::ReadOnly);
+        const QString agvcCsvText = QString::fromUtf8(agvcCsvFile.readAll());
+        expect(pkgList.code == 0 && pkgVerify.code == 0 && pkgCsv.code == 0 &&
+                   pkgList.out.contains(QStringLiteral("AGVCADJUSTOBJ\t1")) &&
+                   pkgList.out.contains(QStringLiteral("CFGAGVCPARAM\t1")) &&
+                   pkgList.out.contains(QStringLiteral("CFGAGVCUNIT\t1")) &&
+                   pkgList.out.contains(QStringLiteral("CFGAGVCVIRTUAL\t1")) &&
+                   agvcCsvText.contains(QStringLiteral("一站机组")) &&
+                   !agvcCsvText.contains(QStringLiteral("二站机组")),
+               QStringLiteral("arp_dbarchive 识别单站数据包内 4 张 AGVC 表且不含二站数据"));
+
+        db.exec(QStringLiteral("DELETE FROM CFGAGVCVIRTUAL WHERE AGVCADJUSTOBJID = 10"), &error);
+        db.exec(QStringLiteral("DELETE FROM CFGAGVCUNIT WHERE AGVCADJUSTOBJID = 10"), &error);
+        db.exec(QStringLiteral("DELETE FROM CFGAGVCPARAM WHERE AGVCADJUSTOBJID = 10"), &error);
+        db.exec(QStringLiteral("DELETE FROM AGVCADJUSTOBJ WHERE AGVCADJUSTOBJID = 10"), &error);
+        db.exec(QStringLiteral("UPDATE CFGAGVCUNIT SET UNITNAME = '二站机组保留' WHERE ID = 201"), &error);
+        expect(arp::dbmaint::importPackage(&db, sitePkg, arp::dbmaint::ConflictPolicy::Replace, nullptr, nullptr, &error),
+               QStringLiteral("按单站替换导入 AGVC 数据包：") + error);
+
+        QList<arp::DbRow> u1;
+        QList<arp::DbRow> u2;
+        QList<arp::DbRow> p1;
+        QList<arp::DbRow> v1;
+        db.queryRows(QStringLiteral("SELECT UNITNAME FROM CFGAGVCUNIT WHERE ID = 101"), QList<arp::DbParam>(), &u1, &error);
+        db.queryRows(QStringLiteral("SELECT UNITNAME FROM CFGAGVCUNIT WHERE ID = 201"), QList<arp::DbParam>(), &u2, &error);
+        db.queryRows(QStringLiteral("SELECT COUNT(*) FROM CFGAGVCPARAM WHERE AGVCADJUSTOBJID IN (10, 20)"),
+                     QList<arp::DbParam>(), &p1, &error);
+        db.queryRows(QStringLiteral("SELECT COUNT(*) FROM CFGAGVCVIRTUAL WHERE AGVCADJUSTOBJID IN (10, 20)"),
+                     QList<arp::DbParam>(), &v1, &error);
+        expect(!u1.isEmpty() && u1.first().first().text() == QStringLiteral("一站机组") &&
+                   !u2.isEmpty() && u2.first().first().text() == QStringLiteral("二站机组保留") &&
+                   !p1.isEmpty() && p1.first().first().toInteger(0) == 2 &&
+                   !v1.isEmpty() && v1.first().first().toInteger(0) == 2,
+               QStringLiteral("导入替换后一站 4 张 AGVC 表完整恢复，二站 AGVC 表完全不受影响"));
         db.close();
     }
 

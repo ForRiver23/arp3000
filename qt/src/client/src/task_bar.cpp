@@ -239,31 +239,70 @@ const int kConfigPollMs = 2000;
 // 运行画面历史曲线和统计图从 HTDAYSTORE_DATA 定时刷新的间隔。
 const int kChartHistoryRefreshMs = 60 * 1000;
 
-// 人机装配置用到的表：运行目录（点表、单位、挂牌、图元策略、厂站间隔设备）、历史登记和画面。
+// 人机装配置用到的表：运行目录（点表、计算量、单位、挂牌、图元策略、厂站间隔设备、装置与通信端口）、
+// 系统参数、用户与用户组、历史登记和画面；接入五防后另加五防规则/术语/闭锁/票模板（含旧五防兼容表）。
 // 在线改了这些表才重装（arp/operate/config_watch.h）。
 QStringList configTables(bool withWf)
 {
     QStringList tables;
     tables << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
            << QStringLiteral("RTPOWER") << QStringLiteral("RTCONTROL")
-           << QStringLiteral("ARPSET") << QStringLiteral("STDVALUNIT")
-           << QStringLiteral("CFGDIAODU") << QStringLiteral("CFGDIAODUSIG")
-           << QStringLiteral("CFGHOST") << QStringLiteral("SIGNDATA")
-           << QStringLiteral("CFGSIGNMODEL") << QStringLiteral("HISSIGNDATA")
-           << QStringLiteral("SYMBOLGRPPOLICYINFO") << QStringLiteral("CFGSITE")
-           << QStringLiteral("CFGBAY") << QStringLiteral("CFGEQUIP")
-           << QStringLiteral("HTDAYSTORE") << QStringLiteral("PICFILEINFO")
-           << QStringLiteral("SCENEFILEINFO");
+           << QStringLiteral("RTCALCULATION") << QStringLiteral("ARPSET")
+           << QStringLiteral("STDVALUNIT") << QStringLiteral("CFGDIAODU")
+           << QStringLiteral("CFGDIAODUSIG") << QStringLiteral("CFGHOST")
+           << QStringLiteral("SIGNDATA") << QStringLiteral("CFGSIGNMODEL")
+           << QStringLiteral("HISSIGNDATA") << QStringLiteral("SYMBOLGRPPOLICYINFO")
+           << QStringLiteral("CFGSITE") << QStringLiteral("CFGBAY")
+           << QStringLiteral("CFGEQUIP") << QStringLiteral("RTUNITINFO")
+           << QStringLiteral("RTNODEINFO") << QStringLiteral("CFGSECTION")
+           << QStringLiteral("CFGCOMMPORT") << QStringLiteral("CFGUNITMODEL")
+           << QStringLiteral("PROTOCOLS") << QStringLiteral("HTDAYSTORE")
+           << QStringLiteral("PICFILEINFO") << QStringLiteral("SCENEFILEINFO")
+           << QStringLiteral("SYSINFOTABLE") << QStringLiteral("CFGSYSUSER")
+           << QStringLiteral("CFGSYSUSERGROUP");
     if (withWf) {
-        tables << QStringLiteral("SYSINFOTABLE") << QStringLiteral("CFGWFSYSPARAM")
-               << QStringLiteral("CFGWFRULE") << QStringLiteral("CFGWFRULEWARNINGTYPE")
-               << QStringLiteral("CFGWFDEFAULTOPERTERM") << QStringLiteral("CFGWFEQUIPOPERTERM")
-               << QStringLiteral("CFGWFLINKDEFINE") << QStringLiteral("CFGWFTICKETTEMPLATEPARA")
+        tables << QStringLiteral("CFGWFSYSPARAM") << QStringLiteral("CFGWFRULE")
+               << QStringLiteral("CFGWFRULEWARNINGTYPE") << QStringLiteral("CFGWFDEFAULTOPERTERM")
+               << QStringLiteral("CFGWFEQUIPOPERTERM") << QStringLiteral("CFGWFLINKDEFINE")
+               << QStringLiteral("CFGWFTICKETTEMPLATEPARA")
                << QStringLiteral("CFGWFKEYCOMMPARAM") << QStringLiteral("CFGWFEQUIPLOCK")
                << QStringLiteral("STDWFLOCKTYPE") << QStringLiteral("WFHOSTCFG")
-               << QStringLiteral("WFSIGMAP");
+               << QStringLiteral("WFSIGMAP") << QStringLiteral("WFDEFAULTOPERTERM")
+               << QStringLiteral("WFEQUIPOPERTERM") << QStringLiteral("WFEQUIPLOCK")
+               << QStringLiteral("WFTICKETTEMPLATEPARA") << QStringLiteral("WFTICKET")
+               << QStringLiteral("WFTICKETITEM") << QStringLiteral("WFTYPICALTICKET")
+               << QStringLiteral("WFPRESAVEDTICKET") << QStringLiteral("WFTEMPSAVEDTICKET");
     }
     return tables;
+}
+
+void refreshSafeDaysLabel(arp::db::Database *db, QLabel *safeLabel)
+{
+    if (db == nullptr || !db->isOpen() || safeLabel == nullptr) {
+        return;
+    }
+    QList<DbRow> rows;
+    QString error;
+    if (db->queryRows(QStringLiteral("SELECT \"NORMALDAYS\" FROM \"SYSINFOTABLE\""),
+                      QList<DbParam>(), &rows, &error)
+        && !rows.isEmpty() && !rows.first().isEmpty() && !rows.first().first().isNull()) {
+        safeLabel->setText(TaskBar::tr("安全 %1 天").arg(rows.first().first().text()));
+        safeLabel->show();
+    }
+}
+
+void refreshProtocolPortDirectory(QWidget *protocolWindow, arp::db::Database *db)
+{
+    arp::proto_page::ProtoMonitorPage *page =
+        qobject_cast<arp::proto_page::ProtoMonitorPage *>(protocolWindow);
+    if (page == nullptr || db == nullptr || !db->isOpen()) {
+        return;
+    }
+    std::unique_ptr<arp::proto_page::PortTable> ports(new arp::proto_page::PortTable);
+    QString error;
+    if (loadPortNames(db, ports.get(), &error)) {
+        page->setPortDirectory(std::unique_ptr<arp::proto_page::PortDirectory>(ports.release()));
+    }
 }
 
 /* 遥控关联的位置遥信：RTDIGITAL.LINKCTRLID 指向这个遥控的那个遥信（运行目录装入）；没有时为 0。 */
@@ -1146,10 +1185,8 @@ bool TaskBar::attachPictures(arp::db::Database *db, qint64 startPicId,
     }
     nav.db = db;
     nav.historyRegistrationsLoaded = false;
-    if (!m_configWatch) {
-        m_configWatch.reset(
-            new arp::operate::ConfigWatch(configTables(m_wf != nullptr && m_wf->store() != nullptr)));
-    }
+    m_configWatch.reset(
+        new arp::operate::ConfigWatch(configTables(m_wf != nullptr && m_wf->store() != nullptr)));
     markConfigLoaded();
     QList<arp::canvas::PictureEntry> entries;
     if (!arp::canvas::listPictures(*db, &entries, error)) {
@@ -1265,6 +1302,9 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
     bool placeChanged = false;
     bool bindingsChanged = false;
     bool realtimeChanged = false;
+    bool protocolPortsChanged = false;
+    bool sysInfoChanged = false;
+    bool usersChanged = false;
 
     for (int i = 0; i < records.size(); ++i) {
         const arp::operate::ConfigChangeRecord &rec = records.at(i);
@@ -1292,6 +1332,24 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
         } else if (rec.tableName == QLatin1String("ARPSET")) {
             patch.setpointIds.append(rec.recordId);
             hasCatalogPatch = true;
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("RTCALCULATION")
+                   || rec.tableName == QLatin1String("CFGDIAODU")
+                   || rec.tableName == QLatin1String("CFGDIAODUSIG")
+                   || rec.tableName == QLatin1String("CFGHOST")) {
+            realtimeChanged = true;
+        } else if (rec.tableName == QLatin1String("RTUNITINFO")) {
+            realtimeChanged = true;
+            protocolPortsChanged = true;
+        } else if (rec.tableName == QLatin1String("RTNODEINFO")
+                   || rec.tableName == QLatin1String("CFGSECTION")
+                   || rec.tableName == QLatin1String("CFGCOMMPORT")
+                   || rec.tableName == QLatin1String("CFGUNITMODEL")
+                   || rec.tableName == QLatin1String("PROTOCOLS")) {
+            protocolPortsChanged = true;
+        } else if (rec.tableName == QLatin1String("CFGSYSUSER")
+                   || rec.tableName == QLatin1String("CFGSYSUSERGROUP")) {
+            usersChanged = true;
         } else if (rec.tableName == QLatin1String("CFGSITE")) {
             patch.siteIds.append(rec.recordId);
             hasCatalogPatch = true;
@@ -1320,8 +1378,10 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
         } else if (rec.tableName == QLatin1String("CFGSIGNMODEL")
                    || rec.tableName == QLatin1String("HISSIGNDATA")) {
             wfSignsChanged = true;
-        } else if (rec.tableName == QLatin1String("SYSINFOTABLE")
-                   || rec.tableName == QLatin1String("CFGWFSYSPARAM")
+        } else if (rec.tableName == QLatin1String("SYSINFOTABLE")) {
+            sysInfoChanged = true;
+            wfTablesChanged = true;
+        } else if (rec.tableName == QLatin1String("CFGWFSYSPARAM")
                    || rec.tableName == QLatin1String("CFGWFRULE")
                    || rec.tableName == QLatin1String("CFGWFRULEWARNINGTYPE")
                    || rec.tableName == QLatin1String("CFGWFDEFAULTOPERTERM")
@@ -1332,7 +1392,16 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
                    || rec.tableName == QLatin1String("CFGWFEQUIPLOCK")
                    || rec.tableName == QLatin1String("STDWFLOCKTYPE")
                    || rec.tableName == QLatin1String("WFHOSTCFG")
-                   || rec.tableName == QLatin1String("WFSIGMAP")) {
+                   || rec.tableName == QLatin1String("WFSIGMAP")
+                   || rec.tableName == QLatin1String("WFDEFAULTOPERTERM")
+                   || rec.tableName == QLatin1String("WFEQUIPOPERTERM")
+                   || rec.tableName == QLatin1String("WFEQUIPLOCK")
+                   || rec.tableName == QLatin1String("WFTICKETTEMPLATEPARA")
+                   || rec.tableName == QLatin1String("WFTICKET")
+                   || rec.tableName == QLatin1String("WFTICKETITEM")
+                   || rec.tableName == QLatin1String("WFTYPICALTICKET")
+                   || rec.tableName == QLatin1String("WFPRESAVEDTICKET")
+                   || rec.tableName == QLatin1String("WFTEMPSAVEDTICKET")) {
             wfTablesChanged = true;
         } else if (rec.tableName == QLatin1String("HTDAYSTORE")) {
             historyRegChanged = true;
@@ -1393,6 +1462,17 @@ bool TaskBar::tryIncrementalReload(const QStringList &changedTables)
                 m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
             }
         }
+    }
+    if (protocolPortsChanged) {
+        refreshProtocolPortDirectory(m_protocolWindow, m_reportDb != nullptr ? m_reportDb : nav.db);
+    }
+    if (sysInfoChanged
+        && ((m_safeLabel != nullptr && m_safeLabel->isVisible())
+            || dynamic_cast<arp::operate::DbUserDirectory *>(m_directory.get()) != nullptr)) {
+        refreshSafeDaysLabel(nav.db, m_safeLabel);
+    }
+    if (usersChanged && m_login != nullptr && m_directory != nullptr) {
+        m_login->setUsers(m_directory->users());
     }
     if (m_wf != nullptr) {
         if (wfTablesChanged) {
@@ -1588,6 +1668,14 @@ void TaskBar::applyReloadedConfiguration(const QList<arp::canvas::PictureEntry> 
         if (!m_pointCheckStale && dbOpen) {
             m_pointCheckWindow->page()->loadCatalog(m_db, nullptr);
         }
+    }
+    refreshProtocolPortDirectory(m_protocolWindow, m_reportDb != nullptr ? m_reportDb : nav.db);
+    if ((m_safeLabel != nullptr && m_safeLabel->isVisible())
+        || dynamic_cast<arp::operate::DbUserDirectory *>(m_directory.get()) != nullptr) {
+        refreshSafeDaysLabel(nav.db, m_safeLabel);
+    }
+    if (m_login != nullptr && m_directory != nullptr) {
+        m_login->setUsers(m_directory->users());
     }
     if (m_wf != nullptr) {
         m_wf->reloadTables();
@@ -2018,6 +2106,10 @@ void TaskBar::attachWf(arp::db::Database *db)
 {
     if (db == nullptr) {
         m_wf->setDatabase(nullptr);
+        if (m_configWatch) {
+            m_configWatch.reset(new arp::operate::ConfigWatch(configTables(false)));
+            markConfigLoaded();
+        }
         return;
     }
     QString error;

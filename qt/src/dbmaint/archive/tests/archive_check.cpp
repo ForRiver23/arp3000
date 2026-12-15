@@ -159,6 +159,49 @@ bool fillData() {
            insert(QStringLiteral("RTUNITINFO"), row({{"UNITID", n(1)}, {"UNITNAME", t("合成装置")}, {"SITEID", n(1)},
                                                      {"YCYXCHANNELLINKEDINFO", DbParam::bytes(zeros)}})) &&
            insert(QStringLiteral("CFGCVT"), row({{"UNITID", n(1)}, {"UAID", t("ua")}})) &&
+           insert(QStringLiteral("AGVCADJUSTOBJ"), row({{"AGVCADJUSTOBJID", n(10)},
+                                                        {"AGVCADJUSTOBJNAME", t("站甲AGVC对象")},
+                                                        {"AGVCSITEID", n(1)},
+                                                        {"AGCISON", n(1)},
+                                                        {"AVCISON", n(1)}})) &&
+           insert(QStringLiteral("AGVCADJUSTOBJ"), row({{"AGVCADJUSTOBJID", n(20)},
+                                                        {"AGVCADJUSTOBJNAME", t("站乙AGVC对象")},
+                                                        {"AGVCSITEID", n(2)},
+                                                        {"AGCISON", n(0)},
+                                                        {"AVCISON", n(1)}})) &&
+           insert(QStringLiteral("CFGAGVCPARAM"), row({{"AGVCADJUSTOBJID", n(10)},
+                                                       {"SITENAME", t("合成站甲")},
+                                                       {"REMOTEMODE", n(1)},
+                                                       {"AGCSCHEDULETARGETMW", DbParam::realParam(50.0)}})) &&
+           insert(QStringLiteral("CFGAGVCPARAM"), row({{"AGVCADJUSTOBJID", n(20)},
+                                                       {"SITENAME", t("合成站乙")},
+                                                       {"REMOTEMODE", n(0)},
+                                                       {"AGCSCHEDULETARGETMW", DbParam::realParam(80.0)}})) &&
+           insert(QStringLiteral("CFGAGVCUNIT"), row({{"ID", n(101)},
+                                                      {"AGVCADJUSTOBJID", n(10)},
+                                                      {"SEQNO", n(1)},
+                                                      {"UNITID", n(1)},
+                                                      {"UNITNAME", t("站甲1号逆变器")},
+                                                      {"PRATED", DbParam::realParam(25.0)}})) &&
+           insert(QStringLiteral("CFGAGVCUNIT"), row({{"ID", n(102)},
+                                                      {"AGVCADJUSTOBJID", n(10)},
+                                                      {"SEQNO", n(2)},
+                                                      {"UNITID", n(2)},
+                                                      {"SITEID", n(1)},
+                                                      {"UNITNAME", t("站甲SVG")},
+                                                      {"UNITKIND", n(2)}})) &&
+           insert(QStringLiteral("CFGAGVCUNIT"), row({{"ID", n(201)},
+                                                      {"AGVCADJUSTOBJID", n(20)},
+                                                      {"SEQNO", n(1)},
+                                                      {"UNITID", n(3)},
+                                                      {"UNITNAME", t("站乙1号风机")},
+                                                      {"PRATED", DbParam::realParam(40.0)}})) &&
+           insert(QStringLiteral("CFGAGVCVIRTUAL"), row({{"AGVCADJUSTOBJID", n(10)},
+                                                         {"VIRTUALUNITID", n(901)},
+                                                         {"AGCTARGETCMDID", n(1001)}})) &&
+           insert(QStringLiteral("CFGAGVCVIRTUAL"), row({{"AGVCADJUSTOBJID", n(20)},
+                                                         {"VIRTUALUNITID", n(902)},
+                                                         {"AGCTARGETCMDID", n(2001)}})) &&
            insert(QStringLiteral("FILECONF"), row({{"FILEID", n(1)}, {"FILENAME", t("零字节.bin")},
                                                    {"FILECONTENT", DbParam::bytes(zeros)}})) &&
            insert(QStringLiteral("FILECONF"), row({{"FILEID", n(2)}, {"FILENAME", t("大文件.bin")},
@@ -518,20 +561,91 @@ void checkSiteScope() {
     const ArchiveTableInfo *bays = manifest.findTable(QStringLiteral("CFGBAY"));
     const ArchiveTableInfo *equips = manifest.findTable(QStringLiteral("CFGEQUIP"));
     const ArchiveTableInfo *cvt = manifest.findTable(QStringLiteral("CFGCVT"));
+    const ArchiveTableInfo *agvcObj = manifest.findTable(QStringLiteral("AGVCADJUSTOBJ"));
+    const ArchiveTableInfo *agvcParam = manifest.findTable(QStringLiteral("CFGAGVCPARAM"));
+    const ArchiveTableInfo *agvcUnit = manifest.findTable(QStringLiteral("CFGAGVCUNIT"));
+    const ArchiveTableInfo *agvcVirt = manifest.findTable(QStringLiteral("CFGAGVCVIRTUAL"));
     expect(sites != nullptr && sites->rows == 1 && bays != nullptr && bays->rows == 2 && equips != nullptr &&
-               equips->rows == 1 && cvt != nullptr && cvt->rows == 1 && manifest.findTable(QStringLiteral("FILECONF")) == nullptr,
-           QStringLiteral("厂站 1：站 1 行、间隔 2 行、设备 1 行（经间隔）、CVT 1 行（经装置），不带公共表"));
+               equips->rows == 1 && cvt != nullptr && cvt->rows == 1 &&
+               agvcObj != nullptr && agvcObj->rows == 1 && agvcParam != nullptr && agvcParam->rows == 1 &&
+               agvcUnit != nullptr && agvcUnit->rows == 2 && agvcVirt != nullptr && agvcVirt->rows == 1 &&
+               manifest.findTable(QStringLiteral("FILECONF")) == nullptr,
+           QStringLiteral("厂站 1：站 1 行、间隔 2 行、设备 1 行、CVT 1 行、AGVC 4 表（对象1/参数1/机组2/虚点1），不带公共表"));
+    expect(siteScopeTables().contains(QStringLiteral("AGVCADJUSTOBJ")) &&
+               siteScopeTables().contains(QStringLiteral("CFGAGVCPARAM")) &&
+               siteScopeTables().contains(QStringLiteral("CFGAGVCUNIT")) &&
+               siteScopeTables().contains(QStringLiteral("CFGAGVCVIRTUAL")),
+           QStringLiteral("siteScopeTables 包含全部 4 张 AGVC 配置表"));
+
+    // SEAM-04 回归：修改厂站 2 的 AGVC 4 张表，同时篡改厂站 1 的 AGVC 配置并给厂站 1 新增待清理孤儿调节对象 19（含 3 张子表）；
+    // 按厂站 1 执行 Replace 导入后，厂站 1 的 4 张 AGVC 表必须精确还原且对象 19 的子表无残留，厂站 2 的 4 张 AGVC 表纹丝不动。
     exec(QStringLiteral("UPDATE \"CFGBAY\" SET \"BAYNAME\" = '站乙改名' WHERE \"BAYID\" = 3"));
     exec(QStringLiteral("DELETE FROM \"CFGBAY\" WHERE \"BAYID\" = 1"));
+    exec(QStringLiteral("UPDATE \"AGVCADJUSTOBJ\" SET \"AGVCADJUSTOBJNAME\" = '站乙AGVC改名' WHERE \"AGVCADJUSTOBJID\" = 20"));
+    exec(QStringLiteral("UPDATE \"CFGAGVCPARAM\" SET \"SITENAME\" = '站乙参数改' WHERE \"AGVCADJUSTOBJID\" = 20"));
+    exec(QStringLiteral("UPDATE \"CFGAGVCUNIT\" SET \"UNITNAME\" = '站乙机组改' WHERE \"ID\" = 201"));
+    exec(QStringLiteral("UPDATE \"CFGAGVCVIRTUAL\" SET \"VIRTUALUNITID\" = 999 WHERE \"AGVCADJUSTOBJID\" = 20"));
+    const QByteArray site2ObjExpected = tableContent(QStringLiteral("AGVCADJUSTOBJ"));
+    Q_UNUSED(site2ObjExpected);
+
+    exec(QStringLiteral("UPDATE \"AGVCADJUSTOBJ\" SET \"AGVCADJUSTOBJNAME\" = '站甲被篡改' WHERE \"AGVCADJUSTOBJID\" = 10"));
+    exec(QStringLiteral("DELETE FROM \"CFGAGVCUNIT\" WHERE \"ID\" = 101"));
+    expect(insert(QStringLiteral("AGVCADJUSTOBJ"), row({{"AGVCADJUSTOBJID", n(19)},
+                                                        {"AGVCADJUSTOBJNAME", t("站甲多余对象")},
+                                                        {"AGVCSITEID", n(1)}})) &&
+               insert(QStringLiteral("CFGAGVCPARAM"), row({{"AGVCADJUSTOBJID", n(19)}, {"SITENAME", t("多余参数")}})) &&
+               insert(QStringLiteral("CFGAGVCUNIT"), row({{"ID", n(191)},
+                                                          {"AGVCADJUSTOBJID", n(19)},
+                                                          {"SEQNO", n(1)},
+                                                          {"UNITID", n(9)},
+                                                          {"UNITNAME", t("多余机组")}})) &&
+               insert(QStringLiteral("CFGAGVCVIRTUAL"), row({{"AGVCADJUSTOBJID", n(19)}, {"VIRTUALUNITID", n(919)}})),
+           QStringLiteral("写入厂站 1 待清理的多余 AGVC 对象及 3 张子表"));
+
     expect(importPackage(g_db, path(QStringLiteral("site.arpdat")), ConflictPolicy::Replace, nullptr, nullptr, &error),
            QStringLiteral("按厂站整表替换：") + error);
     const QByteArray bayContent = tableContent(QStringLiteral("CFGBAY"));
     expect(count(QStringLiteral("CFGBAY")) == 3 && bayContent.contains("站乙改名") && count(QStringLiteral("CFGSITE")) == 2,
            QStringLiteral("只替换厂站 1 的行，厂站 2 的改动还在"));
+
+    const QByteArray objAfter = tableContent(QStringLiteral("AGVCADJUSTOBJ"));
+    const QByteArray paramAfter = tableContent(QStringLiteral("CFGAGVCPARAM"));
+    const QByteArray unitAfter = tableContent(QStringLiteral("CFGAGVCUNIT"));
+    const QByteArray virtAfter = tableContent(QStringLiteral("CFGAGVCVIRTUAL"));
+    expect(count(QStringLiteral("AGVCADJUSTOBJ")) == 2 && objAfter.contains("站甲AGVC对象") &&
+               objAfter.contains("站乙AGVC改名") && !objAfter.contains("站甲多余对象") &&
+               !objAfter.contains("站甲被篡改"),
+           QStringLiteral("Replace 后 AGVCADJUSTOBJ 站甲还原、多余对象删除、站乙保留"));
+    expect(count(QStringLiteral("CFGAGVCPARAM")) == 2 && paramAfter.contains("合成站甲") &&
+               paramAfter.contains("站乙参数改") && !paramAfter.contains("多余参数"),
+           QStringLiteral("Replace 后 CFGAGVCPARAM 站甲还原、孤儿参数级联清理、站乙保留"));
+    expect(count(QStringLiteral("CFGAGVCUNIT")) == 3 && unitAfter.contains("站甲1号逆变器") &&
+               unitAfter.contains("站甲SVG") && unitAfter.contains("站乙机组改") &&
+               !unitAfter.contains("多余机组"),
+           QStringLiteral("Replace 后 CFGAGVCUNIT 站甲 2 机组（含空 SITEID）完整还原、孤儿机组清理、站乙保留"));
+    expect(count(QStringLiteral("CFGAGVCVIRTUAL")) == 2 && virtAfter.contains("901") &&
+               virtAfter.contains("999") && !virtAfter.contains("919"),
+           QStringLiteral("Replace 后 CFGAGVCVIRTUAL 站甲还原、孤儿虚点清理、站乙保留"));
+
+    // 再验证单站清空后按 Stop 合并导入厂站 1 的 4 张 AGVC 表，另一站 20 号对象完全不受影响。
+    exec(QStringLiteral("DELETE FROM \"CFGAGVCVIRTUAL\" WHERE \"AGVCADJUSTOBJID\" = 10"));
+    exec(QStringLiteral("DELETE FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 10"));
+    exec(QStringLiteral("DELETE FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 10"));
+    exec(QStringLiteral("DELETE FROM \"AGVCADJUSTOBJ\" WHERE \"AGVCADJUSTOBJID\" = 10"));
+    expect(importPackage(g_db, path(QStringLiteral("site.arpdat")), ConflictPolicy::Skip, nullptr, nullptr, &error) &&
+               count(QStringLiteral("AGVCADJUSTOBJ")) == 2 && count(QStringLiteral("CFGAGVCPARAM")) == 2 &&
+               count(QStringLiteral("CFGAGVCUNIT")) == 3 && count(QStringLiteral("CFGAGVCVIRTUAL")) == 2 &&
+               tableContent(QStringLiteral("AGVCADJUSTOBJ")).contains("站乙AGVC改名"),
+           QStringLiteral("单站缺失后按厂站包合并导入，目标站 4 张 AGVC 表恢复且另一站不受影响：") + error);
+
     expect(siteScopeTables().contains(QStringLiteral("CFGEQUIP")) && templateScopeTables().size() == 17 &&
                commonScopeTables().size() == 12,
            QStringLiteral("按厂站、模板、公共表的清单"));
     exec(QStringLiteral("UPDATE \"CFGBAY\" SET \"BAYNAME\" = '' WHERE \"BAYID\" = 3"));
+    exec(QStringLiteral("UPDATE \"AGVCADJUSTOBJ\" SET \"AGVCADJUSTOBJNAME\" = '站乙AGVC对象' WHERE \"AGVCADJUSTOBJID\" = 20"));
+    exec(QStringLiteral("UPDATE \"CFGAGVCPARAM\" SET \"SITENAME\" = '合成站乙' WHERE \"AGVCADJUSTOBJID\" = 20"));
+    exec(QStringLiteral("UPDATE \"CFGAGVCUNIT\" SET \"UNITNAME\" = '站乙1号风机' WHERE \"ID\" = 201"));
+    exec(QStringLiteral("UPDATE \"CFGAGVCVIRTUAL\" SET \"VIRTUALUNITID\" = 902 WHERE \"AGVCADJUSTOBJID\" = 20"));
 }
 
 /* 单表 CSV。 */

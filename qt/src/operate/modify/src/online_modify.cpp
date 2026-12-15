@@ -136,7 +136,7 @@ qint64 tableTypeOf(const QString &tableName)
 {
     const int count = int(sizeof(kTableNames) / sizeof(kTableNames[0]));
     for (int i = 0; i < count; ++i) {
-        if (tableName == QLatin1String(kTableNames[i])) {
+        if (tableName == QString::fromUtf8(kTableNames[i])) {
             return i + 1;
         }
     }
@@ -147,8 +147,9 @@ QVector<QString> knownTableNames()
 {
     QVector<QString> names;
     const int count = int(sizeof(kTableNames) / sizeof(kTableNames[0]));
+    names.reserve(count);
     for (int i = 0; i < count; ++i) {
-        names.append(QString::fromLatin1(kTableNames[i]));
+        names.append(QString::fromUtf8(kTableNames[i]));
     }
     return names;
 }

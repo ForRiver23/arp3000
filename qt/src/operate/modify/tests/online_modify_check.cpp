@@ -73,30 +73,66 @@ bool exec(arp::db::Database &db, const QString &sql, QString *error)
     return db.exec(sql, error);
 }
 
-// 表号表与结构文件的建表顺序一致。
-void checkTableTypes(const QString &structurePath)
+// 从 SQL 结构文件中按顺序提取全部 CREATE TABLE 表名（含中文模板表）。
+QVector<QString> extractCreateTableNames(const QString &sqlPath, bool excludeDataPump)
 {
-    QFile file(structurePath);
+    QVector<QString> names;
+    QFile file(sqlPath);
     if (!file.open(QIODevice::ReadOnly)) {
-        failures.append(QStringLiteral("读不到结构文件：%1").arg(structurePath));
-        return;
+        failures.append(QStringLiteral("读不到结构文件：%1").arg(sqlPath));
+        return names;
     }
     const QString text = QString::fromUtf8(file.readAll());
-    QVector<QString> names;
     QRegularExpressionMatchIterator it =
-        QRegularExpression(QStringLiteral("^CREATE TABLE \"([A-Z0-9_]+)\""),
+        QRegularExpression(QStringLiteral("^CREATE TABLE \"([^\"]+)\""),
                            QRegularExpression::MultilineOption)
             .globalMatch(text);
     while (it.hasNext()) {
-        names.append(it.next().captured(1));
+        const QString name = it.next().captured(1);
+        if (excludeDataPump && name == QStringLiteral("ISA300BAK")) {
+            continue;
+        }
+        names.append(name);
     }
-    expect(!names.isEmpty() && names == arp::operate::knownTableNames(),
-           QStringLiteral("表号表与结构文件的建表顺序不一致（%1 / %2 张）")
-               .arg(arp::operate::knownTableNames().size())
-               .arg(names.size()));
+    return names;
+}
+
+// 表号表与建库脚本、导出结构文件的 142 张业务表建表顺序一致，且无重号冲突。
+void checkTableTypes(const QString &sqliteSchemaPath, const QString &structurePath)
+{
+    const QVector<QString> schemaNames = extractCreateTableNames(sqliteSchemaPath, false);
+    const QVector<QString> oracleNames = extractCreateTableNames(structurePath, true);
+    const QVector<QString> known = arp::operate::knownTableNames();
+    expect(known.size() == 142 && known == schemaNames,
+           QStringLiteral("表号表与 sqlite/01_schema.sql 的建表顺序不一致（%1 / %2 张）")
+               .arg(known.size())
+               .arg(schemaNames.size()));
+    expect(!oracleNames.isEmpty() && known == oracleNames,
+           QStringLiteral("表号表与 oracle_structure.sql（除 ISA300BAK）的建表顺序不一致（%1 / %2 张）")
+               .arg(known.size())
+               .arg(oracleNames.size()));
     expect(arp::operate::tableTypeOf(QStringLiteral("AGVCADJUSTOBJ")) == 1
+               && arp::operate::tableTypeOf(QStringLiteral("ISA300BAK")) == 0
                && arp::operate::tableTypeOf(QStringLiteral("NOSUCHTABLE")) == 0,
-           QStringLiteral("表号从 1 起，不认识的表是 0"));
+           QStringLiteral("表号从 1 起，已剔除的 ISA300BAK 与未知表应返回 0"));
+
+    QSet<QString> seenNames;
+    QSet<qint64> seenTypes;
+    for (int i = 0; i < known.size(); ++i) {
+        const qint64 type = arp::operate::tableTypeOf(known.at(i));
+        expect(type == i + 1 && !seenNames.contains(known.at(i)) && !seenTypes.contains(type),
+               QStringLiteral("表号映射存在重号或序号错位：%1 -> %2").arg(known.at(i)).arg(type));
+        seenNames.insert(known.at(i));
+        seenTypes.insert(type);
+    }
+    const QStringList chineseTemplates = QStringList()
+        << QStringLiteral("后台AGVC_1") << QStringLiteral("升压站数据")
+        << QStringLiteral("通讯机虚装置模板") << QStringLiteral("虚装置模版")
+        << QStringLiteral("远景风机scada数据");
+    for (int i = 0; i < chineseTemplates.size(); ++i) {
+        expect(arp::operate::tableTypeOf(chineseTemplates.at(i)) > 0,
+               QStringLiteral("中文模板表未纳入表号映射：%1").arg(chineseTemplates.at(i)));
+    }
 }
 
 arp::operate::OnlineModifyRequest request(const QString &summary)
@@ -338,8 +374,8 @@ arp::dbmodify::Nullable<QDateTime> nullableDate(const DbValue &cell)
                           : arp::dbmodify::Nullable<QDateTime>::null();
 }
 
-// 按主备节点装库的读法（standby 的 ModifyLogStore::readLog）读出日志，从版本 0 起装进内存日志。
-void checkNodeLoads(arp::db::Database &db)
+// 按主备节点装库的读法（standby 的 ModifyLogStore::readLog）读出日志快照。
+arp::dbmodify::VersionSyncSnapshot readModifySnapshot(arp::db::Database &db)
 {
     arp::dbmodify::VersionSyncSnapshot snapshot;
     const QList<DbRow> index = rowsOf(db, QStringLiteral("SELECT ID, INDEXID, MODIFYTIME, MODIFYCONTENT, "
@@ -407,6 +443,13 @@ void checkNodeLoads(arp::db::Database &db)
         row.modifyResult = arp::dbmodify::Nullable<qint64>::from(integerOf(versions.first().at(3)));
         snapshot.dbModifyVersion = arp::dbmodify::Nullable<arp::dbmodify::DbModifyVersionRow>::from(row);
     }
+    return snapshot;
+}
+
+// 按主备节点装库的读法（standby 的 ModifyLogStore::readLog）读出日志，从版本 0 起装进内存日志。
+void checkNodeLoads(arp::db::Database &db)
+{
+    const arp::dbmodify::VersionSyncSnapshot snapshot = readModifySnapshot(db);
     arp::dbmodify::ModifyServer server;
     const arp::dbmodify::ApplyResult result = server.applySync(snapshot);
     expect(result.ok && result.version == 3 && server.currentVersion() == 3,
@@ -423,9 +466,42 @@ void checkNodeLoads(arp::db::Database &db)
     expect(server.commit(batch).version == 4, QStringLiteral("装入后节点的下一个版本不是 4"));
 }
 
+// 5 张中文模板表的在线修改提交、ConfigWatch 感知与 ModifyServer::applySync 同步回归。
+void checkChineseTemplateTables(arp::db::Database &db)
+{
+    const QStringList chineseTemplates = QStringList()
+        << QStringLiteral("后台AGVC_1") << QStringLiteral("升压站数据")
+        << QStringLiteral("通讯机虚装置模板") << QStringLiteral("虚装置模版")
+        << QStringLiteral("远景风机scada数据");
+    arp::operate::OnlineModifyRequest tplReq = request(QStringLiteral("更新装置中文模板表"));
+    for (int i = 0; i < chineseTemplates.size(); ++i) {
+        tplReq.changes.append(
+            arp::operate::OnlineModifyChange::update(chineseTemplates.at(i), i + 1));
+    }
+    arp::operate::OnlineModifyLog log(&db);
+    qint64 version = 0;
+    QString error;
+    expect(log.commit(tplReq, &version, &error) && version == 4,
+           QStringLiteral("5 张中文模板表在线修改提交失败：") + error);
+
+    QString why;
+    arp::operate::ConfigWatch tplWatch(chineseTemplates);
+    tplWatch.markLoaded(1, 3);
+    expect(tplWatch.needsReload(2, 4, &db, &why, &error)
+               && tplWatch.lastChangedTables().size() == 5
+               && tplWatch.canIncrementalReload()
+               && tplWatch.lastChangedRecords().size() == 5,
+           QStringLiteral("ConfigWatch 未识别 5 张中文模板表改动：") + why + error);
+
+    arp::dbmodify::ModifyServer tplServer;
+    const arp::dbmodify::ApplyResult synced = tplServer.applySync(readModifySnapshot(db));
+    expect(synced.ok && synced.version == 4 && tplServer.currentVersion() == 4,
+           QStringLiteral("主备节点装不进含中文模板表的版本记录：") + synced.message);
+}
+
 int run(const QStringList &args)
 {
-    checkTableTypes(args.at(3));
+    checkTableTypes(args.at(2), args.at(3));
     QTemporaryDir dir;
     if (!dir.isValid()) {
         failures.append(QStringLiteral("无法建立临时目录"));
@@ -452,6 +528,7 @@ int run(const QStringList &args)
     checkConfigWatch(db);
     checkColumns(db);
     checkNodeLoads(db);
+    checkChineseTemplateTables(db);
     db.close();
     return failures.isEmpty() ? 0 : 1;
 }

@@ -73,7 +73,7 @@ arp_target_defaults(arp_hisstore_core EXTRA_WARNINGS -Wpedantic)
 
 # 后台服务插件：历史存储模块（由统一宿主 arp_service 加载）。
 arp_add_service_plugin(arp_mod_hisstore src/hisstore_main.cpp)
-target_link_libraries(arp_mod_hisstore PRIVATE arp_hisstore_core arp_config arp_db arp_rtdb arp_core Qt5::Core)
+target_link_libraries(arp_mod_hisstore PRIVATE arp_hisstore_core arp_config arp_operate_modify arp_db arp_rtdb arp_core Qt5::Core)
 arp_target_defaults(arp_mod_hisstore)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
@@ -86,7 +86,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
 
     add_executable(arp_hisstore_check tests/hisstore_check.cpp)
-    target_link_libraries(arp_hisstore_check PRIVATE arp_hisstore_core arp_rtdb arp_scada_run arp_db arp_core_runtime Qt5::Core)
+    target_link_libraries(arp_hisstore_check PRIVATE arp_hisstore_core arp_operate_modify arp_rtdb arp_scada_run arp_db arp_core_runtime Qt5::Core)
     arp_target_defaults(arp_hisstore_check)
     add_dependencies(arp_hisstore_check arp_service arp_mod_rtdbmng arp_mod_hisstore arp_db_sqlite)
     add_test(

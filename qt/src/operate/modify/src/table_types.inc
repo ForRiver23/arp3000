@@ -1,5 +1,5 @@
-// 由 db/ghlxagc-scada/source/oracle_structure.sql 的建表顺序生成：表号 = 这里的位置 + 1。
-// 原系统的表号未知（待用户提供）。导出改了要重排，自检 operate_modify 会对照导出核对。
+// 由 db/ghlxagc-scada/source/oracle_structure.sql（剔除 Data Pump 导出表 ISA300BAK，与四套 01_schema.sql 的 142 张业务表一致）的建表顺序生成：表号 = 这里的位置 + 1。
+// 原系统的表号未知（待用户提供）。导出改了要重排，自检 operate_modify 会对照建库脚本与导出文件核对。
 "AGVCADJUSTOBJ",
 "ARPSET",
 "CELLINFO",
@@ -55,7 +55,6 @@
 "HTSOELOG",
 "HTUSERLOG",
 "HTVQCLOG",
-"ISA300BAK",
 "LDTABLE61850",
 "PICCONTROLINFO",
 "PICENGINEERINFO",
@@ -138,3 +137,8 @@
 "WFTYPICALTICKET",
 "WHOLEYKSIGS",
 "YCDDSCOPEMODEL",
+"后台AGVC_1",
+"升压站数据",
+"通讯机虚装置模板",
+"虚装置模版",
+"远景风机scada数据",

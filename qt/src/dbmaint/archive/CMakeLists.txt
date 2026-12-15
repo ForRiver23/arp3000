@@ -56,7 +56,7 @@ arp_dbmaint_cxx11(arp_dbarchive)
 
 if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND TARGET arp_db_sqlite)
     add_executable(arp_dbmaint_dbarchive_check tests/dbarchive_check.cpp)
-    target_link_libraries(arp_dbmaint_dbarchive_check PRIVATE arp_db arp_core Qt5::Core)
+    target_link_libraries(arp_dbmaint_dbarchive_check PRIVATE arp_dbmaint_archive arp_db arp_core Qt5::Core)
     set_target_properties(arp_dbmaint_dbarchive_check PROPERTIES AUTOMOC OFF)
     arp_dbmaint_cxx11(arp_dbmaint_dbarchive_check)
     add_dependencies(arp_dbmaint_dbarchive_check arp_db_sqlite arp_dbarchive)
