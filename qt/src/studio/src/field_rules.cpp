@@ -100,8 +100,8 @@ bool checkField(const QString &table, const ColumnDef &column, bool primaryKey,
         if (text.isEmpty() && column.notNull && !isPasswordColumn(table, column.name)) {
             return fail(error, StudioUi::tr("%1 不能为空").arg(label));
         }
-        if (column.length > 0 && text.size() > column.length) {
-            return fail(error, StudioUi::tr("%1 超出长度 %2").arg(label).arg(column.length));
+        if (column.length > 0 && text.toUtf8().size() > column.length) {
+            return fail(error, StudioUi::tr("%1 超出长度 %2 字节").arg(label).arg(column.length));
         }
         break;
     case ColumnKind::Blob:

@@ -13,12 +13,14 @@
 
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QGuiApplication>
 #include <QHash>
 #include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
 #include <QScreen>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <memory>
 
@@ -247,8 +249,16 @@ SignalImportDialog *createBayImportDialog(StudioContext *context, const QString 
     unit.insert(QStringLiteral("BAYID"), bayId);
     const auto imported = [store, unitId](const QString &table, const QString &pointNo) {
         for (int r = 0; r < store->rowCount(table); ++r) {
-            if (sameKey(store->cell(table, r, QStringLiteral("UNITID")), unitId) &&
-                sameKey(store->cell(table, r, QStringLiteral("POINTID")), pointNo)) {
+            if (!sameKey(store->cell(table, r, QStringLiteral("UNITID")), unitId)) {
+                continue;
+            }
+            if (table == QLatin1String("RTCONTROL")) {
+                if (sameKey(store->cell(table, r, QStringLiteral("CLOSEPOINTID")), pointNo) ||
+                    sameKey(store->cell(table, r, QStringLiteral("TRIPPOINTID")), pointNo) ||
+                    sameKey(store->cell(table, r, QStringLiteral("STOPPOINTID")), pointNo)) {
+                    return true;
+                }
+            } else if (sameKey(store->cell(table, r, QStringLiteral("POINTID")), pointNo)) {
                 return true;
             }
         }
@@ -638,7 +648,11 @@ bool chooseBayUnits(StudioContext *context, const QString &bayId, QWidget *paren
     root->addWidget(buttons);
     const QFontMetrics metrics(dialog.font());
     QSize size(metrics.averageCharWidth() * 52, metrics.height() * 20);
-    const QScreen *screen = parent != nullptr ? parent->screen() : nullptr;
+    const QScreen *screen =
+        (parent != nullptr && parent->window() != nullptr &&
+         parent->window()->windowHandle() != nullptr)
+            ? parent->window()->windowHandle()->screen()
+            : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }

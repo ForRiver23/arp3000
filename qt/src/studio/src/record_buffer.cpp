@@ -300,6 +300,7 @@ int RecordBuffer::storeRowOf(const Line &line) const {
 }
 
 bool RecordBuffer::validateAll(QStringList *problems, QList<int> *lines) const {
+    const TableDef *def = definition();
     bool ok = true;
     QStringList seen;
     for (int i = 0; i < m_lines.size(); ++i) {
@@ -308,19 +309,43 @@ bool RecordBuffer::validateAll(QStringList *problems, QList<int> *lines) const {
             continue;
         }
         QString error;
-        /* 改了主键的行，原主键那一行不算重复；副本里新增的行之间也要查重。 */
-        const int storeRow = storeRowOf(m_lines.at(i));
+        /* 改了主键的行，原主键那一行不算重复；同事务内先删旧行再新增同主键行时，待删的旧行也不算撞号；
+         * 副本里现有行之间由 seen 统一查重。 */
+        int storeRow = storeRowOf(m_lines.at(i));
+        const QString currentKey = keyOf(i);
+        if (storeRow < 0 && def != nullptr) {
+            bool wasLoadedInThisBuffer = false;
+            for (int k = 0; k < m_loadedKeys.size(); ++k) {
+                if (sameKey(m_loadedKeys.at(k), currentKey)) {
+                    wasLoadedInThisBuffer = true;
+                    break;
+                }
+            }
+            if (wasLoadedInThisBuffer) {
+                bool stillKeptAsOriginal = false;
+                for (int j = 0; j < m_lines.size(); ++j) {
+                    if (!m_lines.at(j).originalKey.isEmpty() &&
+                        sameKey(m_lines.at(j).originalKey, currentKey)) {
+                        stillKeptAsOriginal = true;
+                        break;
+                    }
+                }
+                if (!stillKeptAsOriginal) {
+                    storeRow = m_store->findRow(m_table, def->primaryKey, currentKey);
+                }
+            }
+        }
         bool valid = m_store->validate(m_table, m_lines.at(i).values, storeRow, nullptr, &error);
         if (valid) {
             for (int s = 0; s < seen.size(); ++s) {
-                if (sameKey(seen.at(s), keyOf(i))) {
-                    error = StudioUi::tr("主键 %1 在本页重复").arg(keyOf(i));
+                if (sameKey(seen.at(s), currentKey)) {
+                    error = StudioUi::tr("主键 %1 在本页重复").arg(currentKey);
                     valid = false;
                     break;
                 }
             }
         }
-        seen.append(keyOf(i));
+        seen.append(currentKey);
         if (!valid) {
             ok = false;
             if (problems != nullptr) {

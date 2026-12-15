@@ -15,6 +15,7 @@
 #include <QFontMetrics>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
@@ -30,6 +31,7 @@
 #include <QUndoCommand>
 #include <QUndoStack>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <memory>
 
@@ -102,8 +104,11 @@ QString categoryDisplayLabel(const QString &cat) {
 void fitDialogSize(QDialog *dialog, int charCols, int charRows) {
     const QFontMetrics fm(dialog->font());
     QSize sz(fm.averageCharWidth() * charCols, fm.height() * charRows);
-    const QScreen *screen = dialog->parentWidget() != nullptr ? dialog->parentWidget()->screen()
-                                                              : nullptr;
+    const QScreen *screen =
+        (dialog->parentWidget() != nullptr && dialog->parentWidget()->window() != nullptr &&
+         dialog->parentWidget()->window()->windowHandle() != nullptr)
+            ? dialog->parentWidget()->window()->windowHandle()->screen()
+            : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         sz = sz.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }

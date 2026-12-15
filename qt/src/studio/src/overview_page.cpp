@@ -88,6 +88,12 @@ QList<QToolBar *> OverviewPage::pageToolBars() { return QList<QToolBar *>() << m
 
 /* 只改过的格按参数说明校验，再加子类的检查；都通过才一个事务写库。 */
 bool OverviewPage::save(QString *error) {
+    if (m_context == nullptr || !m_context->canEdit()) {
+        if (error != nullptr) {
+            *error = StudioUi::tr("当前为只读模式，登录维护角色后才能保存");
+        }
+        return false;
+    }
     if (!isModified()) {
         return true;
     }
@@ -414,11 +420,12 @@ void OverviewPage::refreshModified() {
 void OverviewPage::onStoreChanged() {
     const QString keep = selectedKey();
     m_model->reload();
+    m_undo->clear();
     if (!keep.isEmpty()) {
         selectKey(keep);
     }
     arp::ui::DataTable::fitColumns(m_view, 4, 32);
-    updateActions();
+    refreshModified();
     emit statusHintChanged();
 }
 

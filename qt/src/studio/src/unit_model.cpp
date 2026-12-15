@@ -79,6 +79,9 @@ const char *const kDigitalCopies[] = {
     "YXFUN", "FUN", "YXINF", "INF", "YXCPUADR", "CPUADR", "ALWAYSONOFF", "ALWAYSONOFF",
     "YXMMSVARNAME61850", "MMSVARNAME", "YXSADDR61850", "SHORTADDR61850", nullptr};
 const char *const kControlCopies[] = {
+    "YKCPUADR", "CLOSECPUADR", "YKCPUADR", "TRIPCPUADR",
+    "YKFUN", "CLOSEFUN", "YKFUN", "TRIPFUN",
+    "YKINF", "CLOSEINF", "YKINF", "TRIPINF",
     "YKMMSVARNAME61850", "MMSVARNAME", "YKSADDR61850", "SHORTADDR61850", nullptr};
 const char *const kSetCopies[] = {
     "YSCPUADR", "CPUADR", "YSMMSVARNAME61850", "MMSVARNAME", "YSSADDR61850", "SHORTADDR61850",
@@ -3230,7 +3233,22 @@ QString replaceMmsIedPrefix(const QString &mmsRef, const QString &templateIed,
     const QString raw = mmsRef.trimmed();
     const QString tpl = templateIed.trimmed();
     const QString dst = unitIed.trimmed();
-    if (raw.isEmpty() || tpl.isEmpty() || dst.isEmpty() || tpl == dst || !raw.startsWith(tpl)) {
+    if (raw.isEmpty() || tpl.isEmpty() || dst.isEmpty() || tpl == dst) {
+        return raw;
+    }
+    const int slash = raw.indexOf(QLatin1Char('/'));
+    const QString domain = slash >= 0 ? raw.left(slash) : raw;
+    if (!domain.startsWith(tpl)) {
+        return raw;
+    }
+    // 幂等保护：已替换成目标 IED 前缀（如 IED1 -> IED101 后的 IED101MEAS/...）不得二次替换成 IED10101MEAS/...
+    if (dst.startsWith(tpl) && domain.startsWith(dst) &&
+        (domain.size() == dst.size() || !domain.at(dst.size()).isDigit())) {
+        return raw;
+    }
+    // 数字尾缀边界保护：模板名以数字结尾（如 IED1）时，IED10MEAS/... 属于另一台 IED10 而非 IED1+LD。
+    if (tpl.at(tpl.size() - 1).isDigit() && domain.size() > tpl.size() &&
+        domain.at(tpl.size()).isDigit()) {
         return raw;
     }
     return clipUtf8Bytes(dst + raw.mid(tpl.size()), 80);
@@ -3935,6 +3953,9 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
             const int pointColumn = def->indexOf(QStringLiteral("POINTID"));
             if (pointColumn >= 0) {
                 row[pointColumn] = pointNo;
+            } else if (generated.table == QLatin1String("RTCONTROL")) {
+                setCell(*def, &row, "CLOSEPOINTID", pointNo);
+                setCell(*def, &row, "TRIPPOINTID", pointNo);
             }
             for (int c = 0; kinds[k].copies[c] != nullptr; c += 2) {
                 const int from = pointDef.indexOf(QLatin1String(kinds[k].copies[c]));
@@ -3983,6 +4004,7 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
                     // 7 = arp::scada::control_type::RegulatingStep（IEC 61850 Tcmd 升降档步调节）
                     setCell(*def, &row, "CONTROLTYPE", QStringLiteral("7"));
                     setCell(*def, &row, "YKALLOWSTOP", QStringLiteral("1"));
+                    setCell(*def, &row, "STOPPOINTID", pointNo);
                     const QString stem = ykVarColumn >= 0 ? ctrlDoStem(source.value(ykVarColumn)) : QString();
                     const QString stopTpl = virtualStopByStem.value(stem);
                     if (!stopTpl.isEmpty()) {

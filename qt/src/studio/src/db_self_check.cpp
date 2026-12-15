@@ -15,11 +15,15 @@
 #include "arp/report/repository.h"
 #include "arp/report/run_engine.h"
 #include "arp/studio/message_log.h"
+#include "arp/studio/param_form.h"
 #include "arp/studio/record_buffer.h"
+#include "arp/studio/record_page.h"
 #include "arp/studio/schema.h"
 #include "arp/studio/studio_app.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
+#include "arp/studio/studio_validator.h"
+#include "arp/studio/studio_window.h"
 #include "arp/ui/user_directory.h"
 #include "database_pages.h"
 #include "sample_alignment_check.h"
@@ -27,6 +31,7 @@
 #include "synthetic_fixture.h"
 #include "unit_model.h"
 
+#include <QAction>
 #include <QDate>
 #include <QDateTime>
 #include <QFile>
@@ -1237,6 +1242,294 @@ bool checkDatabaseSwitchSession(const QString &driverPath, const QString &schema
     return true;
 }
 
+bool checkPhase4StudioFixes(const QString &iniPath, QString *failure) {
+    // UI-05：MMS IED 前缀单遍幂等替换与数字后缀边界保护。
+    const QString once = replaceMmsIedPrefix(QStringLiteral("IED1MEAS/MMXU1$MX$TotW"),
+                                             QStringLiteral("IED1"), QStringLiteral("IED101"));
+    const QString twice =
+        replaceMmsIedPrefix(once, QStringLiteral("IED1"), QStringLiteral("IED101"));
+    const QString otherIed = replaceMmsIedPrefix(QStringLiteral("IED10MEAS/MMXU1$MX$TotW"),
+                                                 QStringLiteral("IED1"), QStringLiteral("IED2"));
+    if (once != QLatin1String("IED101MEAS/MMXU1$MX$TotW") || twice != once ||
+        otherIed != QLatin1String("IED10MEAS/MMXU1$MX$TotW")) {
+        *failure = QStringLiteral("UI-05 replaceMmsIedPrefix 幂等/边界替换失败: %1 / %2 / %3")
+                       .arg(once, twice, otherIed);
+        return false;
+    }
+
+    // UI-04（非接库态快照回滚）& UI-09（UTF-8 字节长度校验）& UI-06（RTCONTROL 点号生成）& UI-07（校验器）& UI-08（引用守卫）。
+    {
+        QString err;
+        StudioStore memStore;
+        if (!fillSyntheticFixture(&memStore, &err)) {
+            *failure = QStringLiteral("UI-04 内存合成数据失败: ") + err;
+            return false;
+        }
+        const int sitesBefore = memStore.rowCount(QStringLiteral("CFGSITE"));
+        RecordRow goodSite = memStore.blankRow(QStringLiteral("CFGSITE"));
+        goodSite[memStore.columnIndex(QStringLiteral("CFGSITE"), QStringLiteral("SITEID"))] =
+            QStringLiteral("91");
+        goodSite[memStore.columnIndex(QStringLiteral("CFGSITE"), QStringLiteral("SITENAME"))] =
+            QStringLiteral("待回滚内存站");
+        goodSite[memStore.columnIndex(QStringLiteral("CFGSITE"), QStringLiteral("SITETYPE"))] =
+            QStringLiteral("0");
+        memStore.beginBatch();
+        const bool ins1 = memStore.insertRow(QStringLiteral("CFGSITE"), goodSite, &err);
+        memStore.failBatch(QStringLiteral("模拟批量失败"));
+        const bool committed = memStore.endBatch(&err);
+        if (!ins1 || committed || memStore.rowCount(QStringLiteral("CFGSITE")) != sitesBefore) {
+            *failure = QStringLiteral("UI-04 非接库态 StudioStore 批量失败未回滚内存快照");
+            return false;
+        }
+
+        // UI-09：IEDNAME VARCHAR(20) 对 8 个汉字（24 UTF-8 字节）必须拦截。
+        const int u0 = memStore.findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
+                                        QStringLiteral("1"));
+        if (u0 < 0) {
+            *failure = QStringLiteral("合成数据缺少装置 1");
+            return false;
+        }
+        RecordRow badIed = memStore.row(QStringLiteral("RTUNITINFO"), u0);
+        badIed[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("IEDNAME"))] =
+            QStringLiteral("超长八个中文字符");  // 8 chars = 24 UTF-8 bytes > 20
+        if (memStore.validate(QStringLiteral("RTUNITINFO"), badIed, u0, nullptr, &err)) {
+            *failure = QStringLiteral("UI-09 field_rules 未按 UTF-8 字节长度拦截超长中文 IEDNAME");
+            return false;
+        }
+
+        // UI-06：按模板生成 RTCONTROL 点时 CLOSEPOINTID / TRIPPOINTID 填模板点号。
+        const TableDef &ptDef = unitModelPointTable();
+        RecordRow tplRow(ptDef.columns.size());
+        tplRow[ptDef.indexOf(QStringLiteral("ID"))] = QStringLiteral("15");
+        tplRow[ptDef.indexOf(QStringLiteral("YKTYPE"))] = QStringLiteral("断路器遥控");
+        tplRow[ptDef.indexOf(QStringLiteral("YKCPUADR"))] = QStringLiteral("2");
+        QVector<RecordRow> tplRows;
+        tplRows.append(tplRow);
+        const QString firstModelName =
+            memStore.cell(QStringLiteral("CFGUNITMODEL"), 0, QStringLiteral("UNITMODELNAME"));
+        const QString firstModelId =
+            memStore.cell(QStringLiteral("CFGUNITMODEL"), 0, QStringLiteral("UNITMODELID"));
+        memStore.setFixtureModelPoints(firstModelName, tplRows);
+        QHash<QString, QString> unitCtx;
+        unitCtx.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+        unitCtx.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+        unitCtx.insert(QStringLiteral("UNITID"), QStringLiteral("1"));
+        unitCtx.insert(QStringLiteral("UNITMODELID"), firstModelId);
+        const QList<GeneratedPoints> gen = generateUnitPoints(&memStore, tplRows, unitCtx);
+        bool sawCtrlPts = false;
+        const TableDef *ykDef = findTable(QStringLiteral("RTCONTROL"));
+        for (int g = 0; g < gen.size(); ++g) {
+            if (gen.at(g).table == QLatin1String("RTCONTROL") && !gen.at(g).rows.isEmpty() &&
+                ykDef != nullptr) {
+                const RecordRow &r = gen.at(g).rows.first();
+                sawCtrlPts =
+                    r.value(ykDef->indexOf(QStringLiteral("CLOSEPOINTID"))) == QLatin1String("15") &&
+                    r.value(ykDef->indexOf(QStringLiteral("TRIPPOINTID"))) == QLatin1String("15") &&
+                    r.value(ykDef->indexOf(QStringLiteral("CLOSECPUADR"))) == QLatin1String("2");
+            }
+        }
+        if (!sawCtrlPts) {
+            *failure = QStringLiteral("UI-06 RTCONTROL 模板生点未写入 CLOSEPOINTID/TRIPPOINTID");
+            return false;
+        }
+
+        // UI-07：HTDAYSTORE SIGTYPE/SIGID 悬空检测 + 网关第 3 台装置撞地址检测 + 计算量缺失公式检测。
+        RecordRow danglingHist = memStore.blankRow(QStringLiteral("HTDAYSTORE"));
+        danglingHist[memStore.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("ID"))] =
+            memStore.suggestId(QStringLiteral("HTDAYSTORE"));
+        danglingHist[memStore.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("SIGTYPE"))] =
+            QStringLiteral("1");
+        danglingHist[memStore.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("SIGID"))] =
+            QStringLiteral("999999");
+        danglingHist[memStore.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("STOREMODE"))] =
+            QStringLiteral("1");
+        danglingHist[memStore.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("STOREPERIOD"))] =
+            QStringLiteral("5");
+        if (!memStore.appendFixture(QStringLiteral("HTDAYSTORE"), danglingHist, &err)) {
+            *failure = QStringLiteral("写入测试 HTDAYSTORE 失败: ") + err;
+            return false;
+        }
+        for (int k = 0; k < 3; ++k) {
+            RecordRow gwUnit = memStore.row(QStringLiteral("RTUNITINFO"), u0);
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"))] =
+                QString::number(800 + k);
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITNAME"))] =
+                QStringLiteral("网关装置%1").arg(k + 1);
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITLOGICID"))] =
+                QStringLiteral("-1");
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITLOGICNAME"))] =
+                QString();
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("PROTOCOL"))] =
+                QStringLiteral("104");
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("PORTLOGICID"))] =
+                QStringLiteral("1");
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("IPA"))] =
+                QStringLiteral("10.9.8.7");
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("PORTA"))] =
+                QStringLiteral("2404");
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("IPB"))] =
+                QString();
+            // 第 1 台地址 1，第 2 台地址 2，第 3 台同为地址 2（与第 2 台冲突！）
+            gwUnit[memStore.columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("COMMADDR"))] =
+                (k == 0) ? QStringLiteral("1") : QStringLiteral("2");
+            if (!memStore.appendFixture(QStringLiteral("RTUNITINFO"), gwUnit, &err)) {
+                *failure = QStringLiteral("写入网关测试装置失败: ") + err;
+                return false;
+            }
+        }
+        const QVector<ValidationIssue> issues = validateDatabaseConfig(&memStore);
+        bool sawHistIssue = false;
+        bool sawGw3Issue = false;
+        for (int i = 0; i < issues.size(); ++i) {
+            if (issues.at(i).objectKey.startsWith(QStringLiteral("HTDAYSTORE:"))) {
+                sawHistIssue = true;
+            }
+            if (issues.at(i).ruleId == QLatin1String("DB.UNIT_NET") &&
+                issues.at(i).pageKey == QLatin1String("db.unit:802")) {
+                sawGw3Issue = true;
+            }
+        }
+        if (!sawHistIssue || !sawGw3Issue) {
+            *failure = QStringLiteral("UI-07 校验器漏检 HTDAYSTORE(%1) 或第 3 台网关撞地址(%2)")
+                           .arg(sawHistIssue)
+                           .arg(sawGw3Issue);
+            return false;
+        }
+
+        // UI-08：AGVC 机组表引用的装置禁止直接删除。
+        RecordRow agvcUnit = memStore.blankRow(QStringLiteral("CFGAGVCUNIT"));
+        agvcUnit[memStore.columnIndex(QStringLiteral("CFGAGVCUNIT"), QStringLiteral("ID"))] =
+            QStringLiteral("1");
+        agvcUnit[memStore.columnIndex(QStringLiteral("CFGAGVCUNIT"), QStringLiteral("AGVCADJUSTOBJID"))] =
+            QStringLiteral("1");
+        agvcUnit[memStore.columnIndex(QStringLiteral("CFGAGVCUNIT"), QStringLiteral("SEQNO"))] =
+            QStringLiteral("1");
+        agvcUnit[memStore.columnIndex(QStringLiteral("CFGAGVCUNIT"), QStringLiteral("UNITID"))] =
+            QStringLiteral("800");
+        if (!memStore.appendFixture(QStringLiteral("CFGAGVCUNIT"), agvcUnit, &err)) {
+            *failure = QStringLiteral("写入测试 CFGAGVCUNIT 失败: ") + err;
+            return false;
+        }
+        const int u800 = memStore.findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
+                                          QStringLiteral("800"));
+        if (u800 < 0 || memStore.canRemove(QStringLiteral("RTUNITINFO"), u800, &err)) {
+            *failure = QStringLiteral("UI-08 仍被 CFGAGVCUNIT 引用的装置未被 canRemove 拦截");
+            return false;
+        }
+    }
+
+    // UI-08（删测点级联删 HTDAYSTORE）、UI-09（同事务先删后增同主键）与 UI-03（注销只读后禁存与禁撤销）。
+    {
+        QString err;
+        StudioStore store;
+        if (!store.connectDb(iniPath, &err)) {
+            *failure = QStringLiteral("UI-08/09 接库失败: ") + err;
+            return false;
+        }
+        RecordBuffer ycBuf(&store, QStringLiteral("RTANALOG"), QStringLiteral("UNITID"),
+                           QStringLiteral("1"));
+        if (ycBuf.count() == 0) {
+            *failure = QStringLiteral("装置 1 无遥测用于 UI-09 测试");
+            return false;
+        }
+        const RecordRow origRow = ycBuf.line(0).values;
+        const QString samePk = ycBuf.keyOf(0);
+        const int nameCol = ycBuf.definition()->indexOf(QStringLiteral("YCSIGNALNAME"));
+        RecordRow replacement = origRow;
+        replacement[nameCol] = QStringLiteral("同主键重建遥测");
+        QScopedPointer<QUndoCommand> delCmd(RecordBuffer::makeRemove(&ycBuf, 0));
+        delCmd->redo();
+        QScopedPointer<QUndoCommand> insCmd(RecordBuffer::makeInsert(&ycBuf, 0, replacement));
+        insCmd->redo();
+        if (!ycBuf.save(&err)) {
+            *failure = QStringLiteral("UI-09 RecordBuffer 同事务删后增同主键失败: ") + err;
+            return false;
+        }
+
+        // UI-08：登记一条 HTDAYSTORE 指向该遥测，删除该遥测后 HTDAYSTORE 应一并级联删除，再恢复原行。
+        RecordRow reg = store.blankRow(QStringLiteral("HTDAYSTORE"));
+        const QString regId = store.suggestId(QStringLiteral("HTDAYSTORE"));
+        reg[store.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("ID"))] = regId;
+        reg[store.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("SIGTYPE"))] =
+            QStringLiteral("1");
+        reg[store.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("SIGID"))] = samePk;
+        reg[store.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("STOREMODE"))] =
+            QStringLiteral("1");
+        reg[store.columnIndex(QStringLiteral("HTDAYSTORE"), QStringLiteral("STOREPERIOD"))] =
+            QStringLiteral("5");
+        if (!store.insertRow(QStringLiteral("HTDAYSTORE"), reg, &err)) {
+            *failure = QStringLiteral("UI-08 插入 HTDAYSTORE 失败: ") + err;
+            return false;
+        }
+        const int ycStoreRow =
+            store.findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"), samePk);
+        if (ycStoreRow < 0 || !store.removeRow(QStringLiteral("RTANALOG"), ycStoreRow, &err)) {
+            *failure = QStringLiteral("UI-08 删除遥测失败: ") + err;
+            return false;
+        }
+        if (store.findRow(QStringLiteral("HTDAYSTORE"), QStringLiteral("ID"), regId) >= 0) {
+            *failure = QStringLiteral("UI-08 删除遥测后未级联清理 HTDAYSTORE 登记");
+            return false;
+        }
+        if (!store.insertRow(QStringLiteral("RTANALOG"), origRow, &err)) {
+            *failure = QStringLiteral("恢复遥测原行失败: ") + err;
+            return false;
+        }
+
+        // UI-03：维护角色修改页面后注销，只读态下撤销动作禁用、saveCurrent/closePage(Save)/page->save 全部拦截。
+        StudioApp app(studioProduct());
+        if (!app.loadFixture(&err)) {
+            *failure = QStringLiteral("UI-03 加载合成数据失败: ") + err;
+            return false;
+        }
+        app.registerModules();
+        StudioWindow *win = app.createWindow();
+        win->setPersistLayout(false);
+        win->setAttribute(Qt::WA_DontShowOnScreen, true);
+        if (!app.login(QStringLiteral("维护"), QString(), &err)) {
+            *failure = QStringLiteral("UI-03 维护登录失败: ") + err;
+            return false;
+        }
+        RecordPage *sysPage =
+            qobject_cast<RecordPage *>(win->openPage(QStringLiteral("db.sys:system")));
+        if (sysPage == nullptr || sysPage->forms().isEmpty()) {
+            *failure = QStringLiteral("UI-03 打开系统参数页失败");
+            return false;
+        }
+        RecordBuffer *sysBuf = sysPage->forms().first()->buffer();
+        const int projCol = sysBuf->definition()->indexOf(QStringLiteral("PROJECTNAME"));
+        sysPage->undoStack()->push(
+            RecordBuffer::makeSetCell(sysBuf, 0, projCol, QStringLiteral("越权保存拦截测试")));
+        if (!sysPage->isModified() || !win->undoAction()->isEnabled()) {
+            *failure = QStringLiteral("UI-03 维护态修改后应处于已修改且可撤销");
+            return false;
+        }
+        app.logout();
+        win->setCloseAnswer(CloseAnswer::Save);
+        const bool undoBlocked = !win->undoAction()->isEnabled();
+        const bool saveBlocked = !win->saveCurrent() && !sysPage->save(&err);
+        const bool closeSaveBlocked = !win->closePage(sysPage);
+        win->setCloseAnswer(CloseAnswer::Discard);
+        const bool closeDiscardOk = win->closePage(sysPage);
+        if (!undoBlocked || !saveBlocked || !closeSaveBlocked || !closeDiscardOk) {
+            *failure = QStringLiteral("UI-03 注销后只读拦截失效 (undo=%1 save=%2 closeSave=%3 discard=%4)")
+                           .arg(undoBlocked)
+                           .arg(saveBlocked)
+                           .arg(closeSaveBlocked)
+                           .arg(closeDiscardOk);
+            return false;
+        }
+        const int sysRow =
+            app.store()->findRow(QStringLiteral("SYSINFOTABLE"), QStringLiteral("ID"), QStringLiteral("1"));
+        if (app.store()->cell(QStringLiteral("SYSINFOTABLE"), sysRow, QStringLiteral("PROJECTNAME")) ==
+            QLatin1String("越权保存拦截测试")) {
+            *failure = QStringLiteral("UI-03 注销后仍将未保存修改写回 StudioStore");
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
@@ -1270,7 +1563,8 @@ int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
         !checkBuffer(iniPath, &failure) || !checkPictureVersions(iniPath, &failure) ||
         !checkTemplateStore(iniPath, &failure) || !checkIcdImport(iniPath, &failure) ||
         !checkSampleDatabaseBootstrap(&failure) ||
-        !checkDatabaseSwitchSession(driverPath, schemaPath, &failure)) {
+        !checkDatabaseSwitchSession(driverPath, schemaPath, &failure) ||
+        !checkPhase4StudioFixes(iniPath, &failure)) {
         return failWith(failure);
     }
     QTextStream out(stdout);

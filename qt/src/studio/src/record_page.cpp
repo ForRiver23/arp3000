@@ -244,6 +244,12 @@ bool RecordPage::collectProblems(QStringList *problems) const {
 }
 
 bool RecordPage::save(QString *error) {
+    if (m_context == nullptr || !m_context->canEdit()) {
+        if (error != nullptr) {
+            *error = StudioUi::tr("当前为只读模式，登录维护角色后才能保存");
+        }
+        return false;
+    }
     if (m_deleted) {
         if (error != nullptr) {
             *error =

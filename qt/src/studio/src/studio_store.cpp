@@ -193,7 +193,8 @@ StudioStore::StudioStore(QObject *parent)
       m_batchDirty(false),
       m_ownTransaction(false),
       m_batchWrote(false),
-      m_batchFailed(false) {}
+      m_batchFailed(false),
+      m_hasBatchSnapshot(false) {}
 
 StudioStore::~StudioStore() {
     detach();
@@ -580,7 +581,14 @@ bool StudioStore::canRemove(const QString &table, int index, QString *error) con
         {"CFGEQUIP", "RTPOWER", "EQUIPID"},      {"CFGEQUIP", "ARPSET", "EQUIPID"},
         {"RTUNITINFO", "RTANALOG", "UNITID"},    {"RTUNITINFO", "RTDIGITAL", "UNITID"},
         {"RTUNITINFO", "RTCONTROL", "UNITID"},   {"RTUNITINFO", "RTPOWER", "UNITID"},
-        {"RTUNITINFO", "ARPSET", "UNITID"},      {"CFGUNITMODEL", "RTUNITINFO", "UNITMODELID"},
+        {"RTUNITINFO", "ARPSET", "UNITID"},      {"RTUNITINFO", "CFGEQUIP", "LINKUNITID"},
+        {"RTUNITINFO", "CFGAGVCUNIT", "UNITID"}, {"RTUNITINFO", "CFGAGVCVIRTUAL", "VIRTUALUNITID"},
+        {"RTUNITINFO", "RTNODEINFO", "RELATEDUNITID"},
+        {"CFGEQUIP", "SEQCTRLTICKETITEM", "DEVICEID"},
+        {"CFGEQUIP", "WFEQUIPLOCK", "EQUIPID"},  {"CFGEQUIP", "CFGWFEQUIPLOCK", "EQUIPID"},
+        {"CFGEQUIP", "WFTICKETITEM", "EQUIPID"},
+        {"RTCONTROL", "SEQCTRLTICKET", "LINKSEQYKID"},
+        {"CFGUNITMODEL", "RTUNITINFO", "UNITMODELID"},
         {"CFGSYSUSERGROUP", "CFGSYSUSER", "USERGROUPID"},
     };
     for (size_t i = 0; i < sizeof(kLinks) / sizeof(kLinks[0]); ++i) {
@@ -615,11 +623,60 @@ bool StudioStore::removeRowsWhere(const QString &table, const QString &column, c
             if (!dbDelete(table, key, error)) {
                 return false;
             }
+            m_batchWrote = m_batchWrote || (m_batchDepth > 0);
             recordChange(arp::operate::OnlineModifyChange::remove(table, recordIdOf(key)));
         }
         m_rows[table].removeAt(r);
+        notifyChanged();
     }
     return true;
+}
+
+bool StudioStore::prepareModelPointTable(const QString &modelName, bool *createdOut,
+                                         QString *error) {
+    if (createdOut != nullptr) {
+        *createdOut = false;
+    }
+    const QString trimmed = modelName.trimmed();
+    if (trimmed.isEmpty()) {
+        setError(error, StudioUi::tr("模板名称为空"));
+        return false;
+    }
+    if (findTable(trimmed) != nullptr) {
+        setError(error, StudioUi::tr("模板名称 %1 与系统表重名，不能作为模板点表").arg(trimmed));
+        return false;
+    }
+    if (!dbBacked()) {
+        return true;
+    }
+    QList<arp::DbRow> probe;
+    QString probeError;
+    if (m_database->queryRows(QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(trimmed),
+                              QList<arp::DbParam>(), &probe, &probeError)) {
+        return true;
+    }
+    const QString ddl =
+        createModelPointTableSql(m_database->dialect(), trimmed, unitModelPointTable());
+    if (!m_database->exec(ddl, error)) {
+        return false;
+    }
+    if (createdOut != nullptr) {
+        *createdOut = true;
+    }
+    return true;
+}
+
+void StudioStore::dropModelPointTable(const QString &modelName) {
+    const QString trimmed = modelName.trimmed();
+    if (!dbBacked() || trimmed.isEmpty() || findTable(trimmed) != nullptr) {
+        return;
+    }
+    QList<arp::DbRow> probe;
+    QString ignored;
+    if (m_database->queryRows(QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(trimmed),
+                              QList<arp::DbParam>(), &probe, &ignored)) {
+        m_database->exec(QStringLiteral("DROP TABLE ") + quoteName(trimmed), &ignored);
+    }
 }
 
 bool StudioStore::ensureModelPointTable(const QString &modelName, QString *error) {
@@ -703,19 +760,39 @@ bool StudioStore::doRemove(const QString &table, int index, QString *error) {
             }
         }
     }
+    if (table == QLatin1String("RTANALOG") || table == QLatin1String("RTPOWER")) {
+        const QString sigType =
+            table == QLatin1String("RTANALOG") ? QStringLiteral("1") : QStringLiteral("3");
+        const QString hTable = QStringLiteral("HTDAYSTORE");
+        const int typeCol = columnIndex(hTable, QStringLiteral("SIGTYPE"));
+        const int idCol = columnIndex(hTable, QStringLiteral("SIGID"));
+        for (int r = rowCount(hTable) - 1; r >= 0; --r) {
+            if (sameKey(cell(hTable, r, typeCol), sigType) &&
+                sameKey(cell(hTable, r, idCol), key)) {
+                const QString hKey = primaryKeyOf(hTable, r);
+                if (dbBacked()) {
+                    if (!dbDelete(hTable, hKey, why)) {
+                        return noteStep(false, false, *why);
+                    }
+                    recordChange(
+                        arp::operate::OnlineModifyChange::remove(hTable, recordIdOf(hKey)));
+                }
+                m_rows[hTable].removeAt(r);
+            }
+        }
+    }
     if (dbBacked()) {
         if (!dbDelete(table, key, why)) {
             return noteStep(false, false, *why);
         }
         recordChange(arp::operate::OnlineModifyChange::remove(table, recordIdOf(key)));
         if (!droppedModelName.isEmpty() && findTable(droppedModelName) == nullptr) {
-            QList<arp::DbRow> probe;
-            QString ignored;
-            if (m_database->queryRows(
-                    QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(droppedModelName),
-                    QList<arp::DbParam>(), &probe, &ignored)) {
-                m_database->exec(QStringLiteral("DROP TABLE ") + quoteName(droppedModelName),
-                                 &ignored);
+            if (m_batchDepth > 0 && m_ownTransaction) {
+                if (!m_pendingDropTables.contains(droppedModelName)) {
+                    m_pendingDropTables.append(droppedModelName);
+                }
+            } else {
+                dropModelPointTable(droppedModelName);
             }
         }
     }
@@ -954,12 +1031,22 @@ bool StudioStore::loadModelPoints(const QString &modelName, QVector<RecordRow> *
 
 bool StudioStore::saveModelPoints(const QString &modelName, const QVector<RecordRow> &rows,
                                   QString *error) {
+    if (m_batchDepth == 0 && dbBacked() && !m_database->inTransaction()) {
+        if (!ensureModelPointTable(modelName, error)) {
+            return false;
+        }
+    }
     beginBatch();
     return finishSingle(doSaveModelPoints(modelName, rows, error), error);
 }
 
 bool StudioStore::saveModelIcd(const QString &modelId, const QString &modelName,
                                const IcdModelData &data, QString *error) {
+    if (m_batchDepth == 0 && dbBacked() && !m_database->inTransaction()) {
+        if (!ensureModelPointTable(modelName, error)) {
+            return false;
+        }
+    }
     beginBatch();
     return finishSingle(doSaveModelIcd(modelId, modelName, data, error), error);
 }
@@ -989,6 +1076,7 @@ bool StudioStore::doSaveModelIcd(const QString &modelId, const QString &modelNam
         if (!m_database->execParams(sql, params, why)) {
             return noteStep(false, false, *why);
         }
+        m_batchWrote = m_batchWrote || (m_batchDepth > 0);
         recordChange(arp::operate::OnlineModifyChange::update(QStringLiteral("CFGUNITMODEL"),
                                                               recordIdOf(modelId)));
     } else {
@@ -1487,11 +1575,20 @@ void StudioStore::beginBatch() {
     m_ownTransaction = false;
     m_batchWrote = false;
     m_batchFailed = false;
+    m_hasBatchSnapshot = false;
     m_batchError.clear();
     m_pending.clear();
-    if (dbBacked() && m_database->supportsTransactions() && !m_database->inTransaction()) {
-        QString ignored;
-        m_ownTransaction = m_database->beginTransaction(&ignored);
+    m_pendingDropTables.clear();
+    if (dbBacked()) {
+        if (m_database->supportsTransactions() && !m_database->inTransaction()) {
+            QString ignored;
+            m_ownTransaction = m_database->beginTransaction(&ignored);
+        }
+    } else {
+        m_batchSnapshotRows = m_rows;
+        m_batchSnapshotPoints = m_fixturePoints;
+        m_batchSnapshotIcd = m_fixtureIcdBytes;
+        m_hasBatchSnapshot = true;
     }
 }
 
@@ -1505,7 +1602,8 @@ bool StudioStore::endBatch(QString *error) {
     bool ok = !m_batchFailed;
     QString failure = m_batchError;
     /* 没有事务时已写成的改动留在库里，照样记版本，记录与数据一致。 */
-    if ((ok || !m_ownTransaction) && !m_pending.isEmpty() && !commitVersion(&failure)) {
+    if ((ok || !m_ownTransaction) && dbBacked() && !m_pending.isEmpty() &&
+        !commitVersion(&failure)) {
         ok = false;
     }
     if (m_ownTransaction) {
@@ -1516,12 +1614,28 @@ bool StudioStore::endBatch(QString *error) {
             m_database->rollbackTransaction(&ignored);
         }
     }
+    const QStringList tablesToDrop = ok ? m_pendingDropTables : QStringList();
     const bool reread = !ok && m_batchWrote && dbBacked();
+    const bool restoreSnapshot = !ok && !dbBacked() && m_hasBatchSnapshot;
     m_ownTransaction = false;
     m_batchWrote = false;
     m_batchFailed = false;
+    m_hasBatchSnapshot = false;
     m_batchError.clear();
     m_pending.clear();
+    m_pendingDropTables.clear();
+    if (restoreSnapshot) {
+        m_rows = m_batchSnapshotRows;
+        m_fixturePoints = m_batchSnapshotPoints;
+        m_fixtureIcdBytes = m_batchSnapshotIcd;
+        m_batchDirty = true;
+    }
+    m_batchSnapshotRows.clear();
+    m_batchSnapshotPoints.clear();
+    m_batchSnapshotIcd.clear();
+    for (int i = 0; i < tablesToDrop.size(); ++i) {
+        dropModelPointTable(tablesToDrop.at(i));
+    }
     if (reread) {
         /* 库回滚了：缓存照库重读，界面看到的与库一致。 */
         QHash<QString, QVector<RecordRow> > loaded;
@@ -1652,7 +1766,11 @@ bool StudioStore::dbInsert(const QString &table, const RecordRow &values, QStrin
     const QString sql = QStringLiteral("INSERT INTO ") + quoteName(table) + QStringLiteral(" (") +
                         names.join(QStringLiteral(", ")) + QStringLiteral(") VALUES (") +
                         marks.join(QStringLiteral(", ")) + QStringLiteral(")");
-    return m_database->execParams(sql, params, error);
+    const bool ok = m_database->execParams(sql, params, error);
+    if (ok && m_batchDepth > 0) {
+        m_batchWrote = true;
+    }
+    return ok;
 }
 
 bool StudioStore::dbUpdate(const QString &table, const QString &oldId, const RecordRow &values,
@@ -1681,7 +1799,11 @@ bool StudioStore::dbUpdate(const QString &table, const QString &oldId, const Rec
     const QString sql = QStringLiteral("UPDATE ") + quoteName(table) + QStringLiteral(" SET ") +
                         assigns.join(QStringLiteral(", ")) + QStringLiteral(" WHERE ") +
                         quoteName(def->primaryKey) + QStringLiteral(" = ?");
-    return m_database->execParams(sql, params, error);
+    const bool ok = m_database->execParams(sql, params, error);
+    if (ok && m_batchDepth > 0) {
+        m_batchWrote = true;
+    }
+    return ok;
 }
 
 bool StudioStore::dbDelete(const QString &table, const QString &id, QString *error) {
@@ -1695,7 +1817,11 @@ bool StudioStore::dbDelete(const QString &table, const QString &id, QString *err
                         QStringLiteral(" = ?");
     QList<arp::DbParam> params;
     params.append(arp::DbParam::text(id));
-    return m_database->execParams(sql, params, error);
+    const bool ok = m_database->execParams(sql, params, error);
+    if (ok && m_batchDepth > 0) {
+        m_batchWrote = true;
+    }
+    return ok;
 }
 
 }  // namespace studio

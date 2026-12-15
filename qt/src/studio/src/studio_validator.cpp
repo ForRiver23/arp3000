@@ -196,6 +196,11 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
     const QSet<QString> ykKeys = collectKeys(store, QStringLiteral("RTCONTROL"));
     const QSet<QString> ymKeys = collectKeys(store, QStringLiteral("RTPOWER"));
     const QSet<QString> ysKeys = collectKeys(store, QStringLiteral("ARPSET"));
+    const QSet<QString> calcKeys = collectKeys(store, QStringLiteral("RTCALCULATION"));
+    const QSet<QString> compKeys = collectKeys(store, QStringLiteral("RTCOMPOSITESIGNAL"));
+    const QSet<QString> andOrKeys = collectKeys(store, QStringLiteral("SIGYXANDOR"));
+    const QSet<QString> scriptExpKeys = collectKeys(store, QStringLiteral("RTSCRIPTEXPRESSINFO"));
+    const QSet<QString> wfRuleKeys = collectKeys(store, QStringLiteral("CFGWFRULE"));
 
     // ---------------- 1. 悬空外键（DB.FK） ----------------
     {
@@ -272,6 +277,45 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
                     checkForeignKey(ysKeys, store->cell(t, r, QStringLiteral("LINKYSID")), true,
                                     desc, "ARPSET", pageKey, objKey, &issues);
                 }
+                if (t == QLatin1String("RTDIGITAL")) {
+                    checkForeignKey(yxKeys, store->cell(t, r, QStringLiteral("RELATIONFAULTYX")),
+                                    true, desc, "RTDIGITAL", pageKey, objKey, &issues);
+                    checkForeignKey(ycKeys, store->cell(t, r, QStringLiteral("COUNTSHOWLINKYCID")),
+                                    true, desc, "RTANALOG", pageKey, objKey, &issues);
+                }
+                if (t == QLatin1String("RTCONTROL")) {
+                    const qint64 condId =
+                        intCell(store, t, r, QStringLiteral("CONDITIONEXPID"), 0);
+                    if (condId > 0 && (!scriptExpKeys.isEmpty() || !calcKeys.isEmpty()) &&
+                        !hasKey(scriptExpKeys, QString::number(condId)) &&
+                        !hasKey(calcKeys, QString::number(condId))) {
+                        pushIssue(&issues, MessageLevel::Error, "DB.FK",
+                                  StudioUi::tr("%1 引用的闭锁条件表达式 CONDITIONEXPID=%2 不存在")
+                                      .arg(desc)
+                                      .arg(condId),
+                                  pageKey, objKey);
+                    }
+                    const qint64 closeRule =
+                        intCell(store, t, r, QStringLiteral("CLOSERULEID"), -1);
+                    if (closeRule > 0 && !wfRuleKeys.isEmpty() &&
+                        !hasKey(wfRuleKeys, QString::number(closeRule))) {
+                        pushIssue(&issues, MessageLevel::Error, "DB.FK",
+                                  StudioUi::tr("%1 引用的合闸五防规则 CLOSERULEID=%2 不存在")
+                                      .arg(desc)
+                                      .arg(closeRule),
+                                  pageKey, objKey);
+                    }
+                    const qint64 tripRule =
+                        intCell(store, t, r, QStringLiteral("TRIPRULEID"), -1);
+                    if (tripRule > 0 && !wfRuleKeys.isEmpty() &&
+                        !hasKey(wfRuleKeys, QString::number(tripRule))) {
+                        pushIssue(&issues, MessageLevel::Error, "DB.FK",
+                                  StudioUi::tr("%1 引用的分闸五防规则 TRIPRULEID=%2 不存在")
+                                      .arg(desc)
+                                      .arg(tripRule),
+                                  pageKey, objKey);
+                    }
+                }
             }
         }
     }
@@ -308,7 +352,7 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
     checkDuplicateNamesInScope(store, QStringLiteral("ARPSET"), QStringLiteral("BAYID"),
                                QStringLiteral("YSSIGNALNAME"), nullptr, &issues);
 
-    // ---------------- 3. 通道重复占用（DB.CH_CONFLICT） ----------------
+    // ---------------- 3. 通道重复占用与双点/分合停点号检查（DB.CH_CONFLICT） ----------------
     {
         struct ChSpec {
             const char *table;
@@ -326,10 +370,32 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
         for (size_t k = 0; k < sizeof(kSpecs) / sizeof(kSpecs[0]); ++k) {
             const QString t = QLatin1String(kSpecs[k].table);
             QHash<QString, QString> seen;
+            const auto registerChannel = [&](qint64 unitId, qint64 cpu, qint64 ptId,
+                                             const QString &pk) {
+                if (unitId <= 0 || ptId <= 0) {
+                    return;
+                }
+                const QString chKey = QString::number(unitId) + QLatin1Char(':') +
+                                      QString::number(cpu) + QLatin1Char(':') +
+                                      QString::number(ptId);
+                if (seen.contains(chKey)) {
+                    if (!sameKey(seen.value(chKey), pk)) {
+                        pushIssue(&issues, MessageLevel::Error, "DB.CH_CONFLICT",
+                                  StudioUi::tr("%1 %2 与 %3 重复占用装置 %4 的通道 (CPU=%5, 点号=%6)")
+                                      .arg(tableLabel(t), pk, seen.value(chKey))
+                                      .arg(unitId)
+                                      .arg(cpu)
+                                      .arg(ptId),
+                                  pointPageKey(QString::number(unitId)),
+                                  t + QLatin1Char(':') + pk);
+                    }
+                } else {
+                    seen.insert(chKey, pk);
+                }
+            };
             for (int r = 0; r < store->rowCount(t); ++r) {
                 const qint64 unitId = intCell(store, t, r, QStringLiteral("UNITID"), 0);
-                const qint64 ptId = intCell(store, t, r, QLatin1String(kSpecs[k].ptCol), 0);
-                if (unitId <= 0 || ptId <= 0) {
+                if (unitId <= 0) {
                     continue;
                 }
                 if (kSpecs[k].checkCalcBit) {
@@ -338,25 +404,52 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
                         continue;
                     }
                 }
+                const QString pk = store->primaryKeyOf(t, r);
+                const qint64 ptId = intCell(store, t, r, QLatin1String(kSpecs[k].ptCol), 0);
                 const qint64 cpu =
                     kSpecs[k].cpuCol != nullptr
                         ? intCell(store, t, r, QLatin1String(kSpecs[k].cpuCol), 0)
                         : 0;
-                const QString chKey = QString::number(unitId) + QLatin1Char(':') +
-                                      QString::number(cpu) + QLatin1Char(':') +
-                                      QString::number(ptId);
-                const QString pk = store->primaryKeyOf(t, r);
-                if (seen.contains(chKey)) {
-                    pushIssue(&issues, MessageLevel::Error, "DB.CH_CONFLICT",
-                              StudioUi::tr("%1 %2 与 %3 重复占用装置 %4 的通道 (CPU=%5, 点号=%6)")
-                                  .arg(tableLabel(t), pk, seen.value(chKey))
-                                  .arg(unitId)
-                                  .arg(cpu)
-                                  .arg(ptId),
-                              pointPageKey(QString::number(unitId)),
-                              t + QLatin1Char(':') + pk);
+                if (t == QLatin1String("RTDIGITAL") &&
+                    intCell(store, t, r, QStringLiteral("POINTTYPE"), 0) == 1) {
+                    const qint64 closeCpu =
+                        intCell(store, t, r, QStringLiteral("CLOSECPUADR"), cpu);
+                    const qint64 openCpu =
+                        intCell(store, t, r, QStringLiteral("OPENCPUADR"), cpu);
+                    const qint64 closePt =
+                        intCell(store, t, r, QStringLiteral("CLOSEPOINTID"), 0);
+                    const qint64 openPt =
+                        intCell(store, t, r, QStringLiteral("OPENPOINTID"), 0);
+                    if (closePt <= 0 || openPt <= 0 ||
+                        (closeCpu == openCpu && closePt == openPt)) {
+                        pushIssue(
+                            &issues, MessageLevel::Error, "DB.SIGNAL_RULE",
+                            StudioUi::tr("双点遥信 %1 必须配置有效且不相同的合位/分位点号 "
+                                         "(CLOSEPOINTID=%2, OPENPOINTID=%3)")
+                                .arg(pk)
+                                .arg(closePt)
+                                .arg(openPt),
+                            pointPageKey(QString::number(unitId)),
+                            t + QLatin1Char(':') + pk);
+                    }
+                    registerChannel(unitId, closeCpu, closePt, pk);
+                    registerChannel(unitId, openCpu, openPt, pk);
                 } else {
-                    seen.insert(chKey, pk);
+                    registerChannel(unitId, cpu, ptId, pk);
+                }
+                if (t == QLatin1String("RTCONTROL")) {
+                    const qint64 tripCpu =
+                        intCell(store, t, r, QStringLiteral("TRIPCPUADR"), 0);
+                    const qint64 tripPt =
+                        intCell(store, t, r, QStringLiteral("TRIPPOINTID"), 0);
+                    registerChannel(unitId, tripCpu, tripPt, pk);
+                    if (intCell(store, t, r, QStringLiteral("YKALLOWSTOP"), 0) != 0) {
+                        const qint64 stopCpu =
+                            intCell(store, t, r, QStringLiteral("STOPCPUADR"), 0);
+                        const qint64 stopPt =
+                            intCell(store, t, r, QStringLiteral("STOPPOINTID"), 0);
+                        registerChannel(unitId, stopCpu, stopPt, pk);
+                    }
                 }
             }
         }
@@ -430,7 +523,7 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
         };
         QHash<QString, TwinRef> byNodeLogicId;
         QHash<QString, TwinRef> byNodeLogicName;
-        QHash<QString, EndpointOwner> byEndpoint;  // "IP:PORT" -> first EndpointOwner
+        QHash<QString, QVector<EndpointOwner> > byEndpoint;  // "IP:PORT" -> all EndpointOwners
         static const char *const kUnitIps[][2] = {
             {"IPA", "PORTA"}, {"IPB", "PORTB"}, {"IPC", "PORTC"}};
 
@@ -486,11 +579,19 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
                     port = 102;
                 }
                 const QString ep = ip + QLatin1Char(':') + QString::number(port);
-                if (byEndpoint.contains(ep)) {
-                    const EndpointOwner &prev = byEndpoint.value(ep);
+                const QVector<EndpointOwner> prevList = byEndpoint.value(ep);
+                for (int p = 0; p < prevList.size(); ++p) {
+                    const EndpointOwner &prev = prevList.at(p);
+                    if (sameKey(prev.unitId, id)) {
+                        pushIssue(&issues, MessageLevel::Error, "DB.UNIT_NET",
+                                  StudioUi::tr("装置 %1 的多网地址 %2 重复配置")
+                                      .arg(id, ep),
+                                  pageKey, QStringLiteral("RTUNITINFO#") + ipCol);
+                        break;
+                    }
                     const bool sameTwin = (logicId > 0 && prev.logicId == logicId);
                     // 非 61850 规约（IEC 104 / Modbus TCP 等通管机或网关汇集）：同一采集口下不同通讯地址的多台装置
-                    // 共用该端口级对端 IP:PORT 属于正常组态，不判为网络地址冲突。
+                    // 共用该端口级对端 IP:PORT 属于正常组态，但必须逐一核对全部同端点装置防第 2/3 台撞地址。
                     const bool sharedGatewayPort =
                         (!is61850 && !prev.is61850 && !mountKey.isEmpty() &&
                          mountKey == prev.mountKey && !commAddr.isEmpty() &&
@@ -500,16 +601,16 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
                                   StudioUi::tr("装置 %1 与装置 %2 的网络地址 %3 冲突")
                                       .arg(id, prev.unitId, ep),
                                   pageKey, QStringLiteral("RTUNITINFO#") + ipCol);
+                        break;
                     }
-                } else {
-                    EndpointOwner owner;
-                    owner.unitId = id;
-                    owner.logicId = logicId;
-                    owner.mountKey = mountKey;
-                    owner.commAddr = commAddr;
-                    owner.is61850 = is61850;
-                    byEndpoint.insert(ep, owner);
                 }
+                EndpointOwner owner;
+                owner.unitId = id;
+                owner.logicId = logicId;
+                owner.mountKey = mountKey;
+                owner.commAddr = commAddr;
+                owner.is61850 = is61850;
+                byEndpoint[ep].append(owner);
             }
 
             if (logicId > 0) {
@@ -810,15 +911,19 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
 
     // ---------------- 9. 计算量与历史存储引用完整性（DB.CALC_REF） ----------------
     {
-        // 检查 HTDAYSTORE 登记的测点是否仍在 RTANALOG / RTPOWER 中。
+        // 检查 HTDAYSTORE 登记的测点是否仍在 RTANALOG / RTDIGITAL / RTPOWER 中（原列名为 SIGTYPE / SIGID）。
         const QString hTable = QStringLiteral("HTDAYSTORE");
         for (int r = 0; r < store->rowCount(hTable); ++r) {
-            const qint64 sigType = intCell(store, hTable, r, QStringLiteral("SIGNALTYPE"), 0);
-            const QString sigId = store->cell(hTable, r, QStringLiteral("SIGNALID")).trimmed();
+            const qint64 sigType = intCell(store, hTable, r, QStringLiteral("SIGTYPE"), 0);
+            const QString sigId = store->cell(hTable, r, QStringLiteral("SIGID")).trimmed();
             const QString pk = store->primaryKeyOf(hTable, r);
             if (sigType == 1 && !hasKey(ycKeys, sigId)) {
                 pushIssue(&issues, MessageLevel::Error, "DB.CALC_REF",
                           StudioUi::tr("历史存储登记 %1 引用的遥测 %2 已不存在").arg(pk, sigId),
+                          QString(), QStringLiteral("HTDAYSTORE:") + pk);
+            } else if (sigType == 2 && !hasKey(yxKeys, sigId)) {
+                pushIssue(&issues, MessageLevel::Error, "DB.CALC_REF",
+                          StudioUi::tr("历史存储登记 %1 引用的遥信 %2 已不存在").arg(pk, sigId),
                           QString(), QStringLiteral("HTDAYSTORE:") + pk);
             } else if (sigType == 3 && !hasKey(ymKeys, sigId)) {
                 pushIssue(&issues, MessageLevel::Error, "DB.CALC_REF",
@@ -826,17 +931,25 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
                           QString(), QStringLiteral("HTDAYSTORE:") + pk);
             }
         }
-        // 标记为计算量（PROPERTY & 0x08）的测点应关联有效 CALCID（>0）。
+        // 标记为计算量（PROPERTY & 0x08）的测点应关联有效且存在于 RTCALCULATION 的 CALCID（>0）。
         static const char *const kCalcTables[] = {"RTANALOG", "RTDIGITAL", "RTPOWER"};
         for (size_t k = 0; k < sizeof(kCalcTables) / sizeof(kCalcTables[0]); ++k) {
             const QString t = QLatin1String(kCalcTables[k]);
             for (int r = 0; r < store->rowCount(t); ++r) {
                 const qint64 prop = intCell(store, t, r, QStringLiteral("PROPERTY"), 0);
                 const qint64 calcId = intCell(store, t, r, QStringLiteral("CALCID"), 0);
+                const QString id = store->primaryKeyOf(t, r);
                 if ((prop & 0x08) != 0 && calcId <= 0) {
-                    const QString id = store->primaryKeyOf(t, r);
                     pushIssue(&issues, MessageLevel::Warning, "DB.CALC_REF",
                               StudioUi::tr("%1 %2 标记为计算量但未关联计算公式（CALCID=%3）")
+                                  .arg(tableLabel(t), id)
+                                  .arg(calcId),
+                              pointPageKey(store->cell(t, r, QStringLiteral("UNITID"))),
+                              t + QLatin1Char(':') + id);
+                } else if (((prop & 0x08) != 0 || (!calcKeys.isEmpty() && calcId > 0)) &&
+                           calcId > 0 && !hasKey(calcKeys, QString::number(calcId))) {
+                    pushIssue(&issues, MessageLevel::Error, "DB.CALC_REF",
+                              StudioUi::tr("%1 %2 引用的计算公式 CALCID=%3 在计算量表中不存在")
                                   .arg(tableLabel(t), id)
                                   .arg(calcId),
                               pointPageKey(store->cell(t, r, QStringLiteral("UNITID"))),
@@ -844,15 +957,25 @@ QVector<ValidationIssue> validateDatabaseConfig(const StudioStore *store) {
                 }
             }
         }
-        // 标记为特殊合成（PROPERTY & 0x80）的遥信应关联有效 SPECCOMPSIGID（>0）。
+        // 标记为特殊合成（PROPERTY & 0x80）的遥信应关联有效且存在于合成信号表的 SPECCOMPSIGID（>0）。
         const QString yxTable = QStringLiteral("RTDIGITAL");
         for (int r = 0; r < store->rowCount(yxTable); ++r) {
             const qint64 prop = intCell(store, yxTable, r, QStringLiteral("PROPERTY"), 0);
             const qint64 compId = intCell(store, yxTable, r, QStringLiteral("SPECCOMPSIGID"), -1);
+            const QString id = store->primaryKeyOf(yxTable, r);
             if ((prop & 0x80) != 0 && compId <= 0) {
-                const QString id = store->primaryKeyOf(yxTable, r);
                 pushIssue(&issues, MessageLevel::Warning, "DB.CALC_REF",
                           StudioUi::tr("遥信 %1 标记为特殊合成但未关联合成信号（SPECCOMPSIGID=%2）")
+                              .arg(id)
+                              .arg(compId),
+                          pointPageKey(store->cell(yxTable, r, QStringLiteral("UNITID"))),
+                          QStringLiteral("RTDIGITAL:") + id);
+            } else if (((prop & 0x80) != 0 ||
+                        ((!compKeys.isEmpty() || !andOrKeys.isEmpty()) && compId > 0)) &&
+                       compId > 0 && !hasKey(compKeys, QString::number(compId)) &&
+                       !hasKey(andOrKeys, QString::number(compId))) {
+                pushIssue(&issues, MessageLevel::Error, "DB.CALC_REF",
+                          StudioUi::tr("遥信 %1 引用的特殊合成信号 SPECCOMPSIGID=%2 不存在")
                               .arg(id)
                               .arg(compId),
                           pointPageKey(store->cell(yxTable, r, QStringLiteral("UNITID"))),

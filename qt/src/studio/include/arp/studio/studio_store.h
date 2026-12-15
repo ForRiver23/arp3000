@@ -99,6 +99,10 @@ public:
     /* 整表替换一个模板的点表。表不存在时：若该模板已在 CFGUNITMODEL 登记则按 147 列标准结构建表，
      * 否则拒绝写入。 */
     bool saveModelPoints(const QString &modelName, const QVector<RecordRow> &rows, QString *error);
+    /* 在开启 DML 事务前预建 147 列模板点表（避免 MySQL/Oracle 事务内 CREATE TABLE 隐式提交）；
+     * createdOut 返回本次是否实际新建了表，若后续批量事务回滚可调用 dropModelPointTable 清理。 */
+    bool prepareModelPointTable(const QString &modelName, bool *createdOut, QString *error);
+    void dropModelPointTable(const QString &modelName);
     /* 保存 ICD/CID 模板级 61850 数据：写 CFGUNITMODEL.ICDFILE、LDTABLE61850、RCBTABLE61850、
      * SGCBTABLE61850（DEVICEID=0）、GOCBTABLE61850 及同名 147 列模板点表；若已有装置引用此模板，
      * 同步刷新那些装置的 VARASSOCTABLE61850 / SOEASSOCTABLE61850。 */
@@ -193,8 +197,13 @@ private:
     bool m_ownTransaction;
     bool m_batchWrote;
     bool m_batchFailed;
+    bool m_hasBatchSnapshot;
     QString m_batchError;
     QVector<arp::operate::OnlineModifyChange> m_pending;
+    QStringList m_pendingDropTables;
+    QHash<QString, QVector<RecordRow> > m_batchSnapshotRows;
+    QHash<QString, QVector<RecordRow> > m_batchSnapshotPoints;
+    QHash<QString, QByteArray> m_batchSnapshotIcd;
     QString m_operatorName;
 };
 

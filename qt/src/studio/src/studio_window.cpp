@@ -412,7 +412,7 @@ void StudioWindow::buildDocks() {
             m_undoGroup->addStack(stack);
             // 导航或端口规约参数改动后把该撤销栈设为活动，外框「编辑 → 撤销/重做」即可直接撤回。
             connect(stack, &QUndoStack::indexChanged, this, [this, stack](int) {
-                if (stack->count() > 0) {
+                if (m_context != nullptr && m_context->canEdit() && stack->count() > 0) {
                     m_undoGroup->setActiveStack(stack);
                     updateEditActions();
                 }
@@ -574,9 +574,10 @@ QList<ConfigPage *> StudioWindow::pages() const {
 
 int StudioWindow::askSave(ConfigPage *page) {
     ++m_closePrompts;
+    const bool editable = m_context != nullptr && m_context->canEdit();
     switch (m_closeAnswer) {
     case CloseAnswer::Save:
-        return QMessageBox::Save;
+        return editable ? QMessageBox::Save : QMessageBox::Cancel;
     case CloseAnswer::Discard:
         return QMessageBox::Discard;
     case CloseAnswer::Cancel:
@@ -587,13 +588,16 @@ int StudioWindow::askSave(ConfigPage *page) {
     QMessageBox box(this);
     box.setIcon(QMessageBox::Question);
     box.setWindowTitle(m_productTitle);
-    box.setText(StudioUi::tr("「%1」有未保存的修改。").arg(page->pageTitle()));
+    box.setText(editable ? StudioUi::tr("「%1」有未保存的修改。").arg(page->pageTitle())
+                         : StudioUi::tr("「%1」有未保存的修改（当前为只读模式，不能保存）。")
+                               .arg(page->pageTitle()));
     QPushButton *save = box.addButton(StudioUi::tr("保存"), QMessageBox::AcceptRole);
     QPushButton *discard = box.addButton(StudioUi::tr("不保存"), QMessageBox::DestructiveRole);
-    box.addButton(StudioUi::tr("取消"), QMessageBox::RejectRole);
-    box.setDefaultButton(save);
+    QPushButton *cancel = box.addButton(StudioUi::tr("取消"), QMessageBox::RejectRole);
+    save->setEnabled(editable);
+    box.setDefaultButton(editable ? save : cancel);
     box.exec();
-    if (box.clickedButton() == save) {
+    if (editable && box.clickedButton() == save) {
         return QMessageBox::Save;
     }
     if (box.clickedButton() == discard) {
@@ -612,6 +616,15 @@ bool StudioWindow::closePage(ConfigPage *page) {
             return false;
         }
         if (answer == QMessageBox::Save) {
+            if (m_context == nullptr || !m_context->canEdit()) {
+                if (m_context != nullptr) {
+                    m_context->report(MessageLevel::Warning, frameModule(),
+                                      StudioUi::tr("当前为只读模式，登录维护角色后才能保存「%1」")
+                                          .arg(page->pageTitle()),
+                                      page->pageKey());
+                }
+                return false;
+            }
             QString error;
             if (!page->save(&error)) {
                 m_context->report(MessageLevel::Error, frameModule(),
@@ -664,6 +677,13 @@ bool StudioWindow::closePages(const QStringList &pageKeys, const QString &keepKe
 }
 
 bool StudioWindow::saveCurrent() {
+    if (m_context == nullptr || !m_context->canEdit()) {
+        if (m_context != nullptr) {
+            m_context->report(MessageLevel::Warning, frameModule(),
+                              StudioUi::tr("当前为只读模式，登录维护角色后才能保存"));
+        }
+        return false;
+    }
     ConfigPage *page = currentPage();
     if (page == nullptr || !page->isModified()) {
         return true;
@@ -686,6 +706,13 @@ bool StudioWindow::saveCurrent() {
 }
 
 bool StudioWindow::saveAll() {
+    if (m_context == nullptr || !m_context->canEdit()) {
+        if (m_context != nullptr) {
+            m_context->report(MessageLevel::Warning, frameModule(),
+                              StudioUi::tr("当前为只读模式，登录维护角色后才能保存"));
+        }
+        return false;
+    }
     bool ok = true;
     QStringList failed;
     const QList<ConfigPage *> all = pages();
@@ -1144,6 +1171,10 @@ QUndoStack *StudioWindow::currentSectionUndoStack() const {
 }
 
 void StudioWindow::syncUndoStack() {
+    if (m_context == nullptr || !m_context->canEdit()) {
+        m_undoGroup->setActiveStack(nullptr);
+        return;
+    }
     ConfigPage *page = currentPage();
     QUndoStack *stack = page != nullptr ? page->undoStack() : nullptr;
     if (stack == nullptr) {
@@ -1194,6 +1225,7 @@ void StudioWindow::onSessionChanged() {
     const bool loggedIn = m_context->session().isLoggedIn();
     m_loginAction->setEnabled(!loggedIn);
     m_logoutAction->setEnabled(loggedIn && m_context->sessionOrigin() == SessionOrigin::Local);
+    syncUndoStack();
     updateEditActions();
     updateStatus();
 }

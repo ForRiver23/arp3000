@@ -36,6 +36,7 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
@@ -49,6 +50,7 @@
 #include <QRegularExpression>
 #include <QScreen>
 #include <QScrollArea>
+#include <QWindow>
 #include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStandardItemModel>
@@ -597,7 +599,11 @@ public:
         const QSize content = body->sizeHint();
         QSize size(content.width() + scrollBar + gap * 6,
                    content.height() + buttons->sizeHint().height() + gap * 8);
-        const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+        const QScreen *screen =
+            (parentWidget() != nullptr && parentWidget()->window() != nullptr &&
+             parentWidget()->window()->windowHandle() != nullptr)
+                ? parentWidget()->window()->windowHandle()->screen()
+                : QGuiApplication::primaryScreen();
         if (screen != nullptr) {
             size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
         }
@@ -2511,10 +2517,17 @@ bool importUnitModel(StudioContext *context, const QString &path, QString *newMo
         const QString id = store->suggestId(QStringLiteral("CFGUNITMODEL"));
         model[def->indexOf(def->primaryKey)] = id;
         const StudioStore::IcdModelData icdData = toStoreIcdModelData(icd);
+        bool createdTable = false;
+        if (!store->prepareModelPointTable(name, &createdTable, error)) {
+            return false;
+        }
         store->beginBatch();
         bool ok = store->insertRow(QStringLiteral("CFGUNITMODEL"), model, error) &&
                   store->saveModelIcd(id, name, icdData, error);
         ok = store->endBatch(error) && ok;
+        if (!ok && createdTable) {
+            store->dropModelPointTable(name);
+        }
         if (ok && newModelId != nullptr) {
             *newModelId = id;
         }
@@ -2529,15 +2542,21 @@ bool importUnitModel(StudioContext *context, const QString &path, QString *newMo
         setError(error, StudioUi::tr("已经有名为 %1 的模板").arg(name));
         return false;
     }
-    /* 模板号在本库重新编，不沿用文件里的号。先登记 CFGUNITMODEL
-     * 再写模板点表（表不存在时自动建表）。 */
+    /* 模板号在本库重新编，不沿用文件里的号。先在事务外预建模板点表，再开启 DML 事务登记并写点。 */
     RecordRow model = file.model;
     const QString id = store->suggestId(QStringLiteral("CFGUNITMODEL"));
     model[def->indexOf(def->primaryKey)] = id;
+    bool createdTable = false;
+    if (!store->prepareModelPointTable(name, &createdTable, error)) {
+        return false;
+    }
     store->beginBatch();
     bool ok = store->insertRow(QStringLiteral("CFGUNITMODEL"), model, error) &&
               store->saveModelPoints(name, file.points, error);
     ok = store->endBatch(error) && ok;
+    if (!ok && createdTable) {
+        store->dropModelPointTable(name);
+    }
     if (ok && newModelId != nullptr) {
         *newModelId = id;
     }
@@ -2573,8 +2592,34 @@ bool replaceUnitModelPointsFromFile(StudioContext *context, const QString &model
                 return false;
             }
         }
+        const TableDef *modelDef = findTable(QStringLiteral("CFGUNITMODEL"));
+        QHash<QString, QString> headerUpdates;
+        if (modelDef != nullptr && icd.model.size() == modelDef->columns.size()) {
+            static const char *const kSyncCols[] = {"SERVERNAME61850", "UNITTYPE", "COMPANYNAME"};
+            for (size_t c = 0; c < sizeof(kSyncCols) / sizeof(kSyncCols[0]); ++c) {
+                const int idx = modelDef->indexOf(QLatin1String(kSyncCols[c]));
+                if (idx >= 0) {
+                    const QString val = icd.model.at(idx).trimmed();
+                    if (!val.isEmpty()) {
+                        headerUpdates.insert(QLatin1String(kSyncCols[c]), val);
+                    }
+                }
+            }
+        }
+        bool createdTable = false;
+        if (!store->prepareModelPointTable(name, &createdTable, error)) {
+            return false;
+        }
         const StudioStore::IcdModelData icdData = toStoreIcdModelData(icd);
-        if (!store->saveModelIcd(modelId, name, icdData, error)) {
+        store->beginBatch();
+        bool ok = (headerUpdates.isEmpty() ||
+                   store->updateCells(QStringLiteral("CFGUNITMODEL"), row, headerUpdates, error)) &&
+                  store->saveModelIcd(modelId, name, icdData, error);
+        ok = store->endBatch(error) && ok;
+        if (!ok && createdTable) {
+            store->dropModelPointTable(name);
+        }
+        if (!ok) {
             return false;
         }
         if (pointCount != nullptr) {
@@ -3090,9 +3135,73 @@ bool removeSiteUnit(StudioContext *context, const QString &unitId, QWidget *pare
     if (!context->closePages(QStringList() << QStringLiteral("db.unit:") + unitId)) {
         return false;
     }
+    QSet<QString> unitYxIds;
+    const QString yxTable = QStringLiteral("RTDIGITAL");
+    for (int r = 0; r < store->rowCount(yxTable); ++r) {
+        if (sameKey(store->cell(yxTable, r, QStringLiteral("UNITID")), unitId)) {
+            unitYxIds.insert(store->primaryKeyOf(yxTable, r));
+        }
+    }
     store->beginBatch();
     QString error;
     bool ok = true;
+    // 先处理关联本装置（LINKUNITID）或引用本装置位置遥信（STATEYXID）的一次设备：
+    // 若设备无间隔归属且未被其他装置测点或顺控/五防引用则一并删除，否则解除对本装置及其遥信的关联。
+    const QString eqTable = QStringLiteral("CFGEQUIP");
+    for (int r = store->rowCount(eqTable) - 1; ok && r >= 0; --r) {
+        const bool linkedUnit =
+            sameKey(store->cell(eqTable, r, QStringLiteral("LINKUNITID")), unitId);
+        const QString stateYx = store->cell(eqTable, r, QStringLiteral("STATEYXID")).trimmed();
+        bool matchesUnitYx = false;
+        for (QSet<QString>::const_iterator it = unitYxIds.constBegin();
+             it != unitYxIds.constEnd() && !matchesUnitYx; ++it) {
+            matchesUnitYx = sameKey(*it, stateYx);
+        }
+        if (!linkedUnit && !matchesUnitYx) {
+            continue;
+        }
+        const QString eqId = store->primaryKeyOf(eqTable, r);
+        const QString eqBay = store->cell(eqTable, r, QStringLiteral("BAYID")).trimmed();
+        bool otherPointRef = false;
+        for (size_t t = 0; t < sizeof(kUnitPointTables) / sizeof(kUnitPointTables[0]) && !otherPointRef; ++t) {
+            const QString ptTable = QLatin1String(kUnitPointTables[t]);
+            for (int pr = 0; pr < store->rowCount(ptTable); ++pr) {
+                if (sameKey(store->cell(ptTable, pr, QStringLiteral("EQUIPID")), eqId) &&
+                    !sameKey(store->cell(ptTable, pr, QStringLiteral("UNITID")), unitId)) {
+                    otherPointRef = true;
+                    break;
+                }
+            }
+        }
+        QString probeErr;
+        if (linkedUnit && (eqBay.isEmpty() || sameKey(eqBay, QStringLiteral("0"))) &&
+            !otherPointRef && store->canRemove(eqTable, r, &probeErr)) {
+            // 先清本装置测点对该设备的 EQUIPID 引用，随后删点与删设备均无悬空引用。
+            for (size_t t = 0; ok && t < sizeof(kUnitPointTables) / sizeof(kUnitPointTables[0]); ++t) {
+                const QString ptTable = QLatin1String(kUnitPointTables[t]);
+                for (int pr = 0; ok && pr < store->rowCount(ptTable); ++pr) {
+                    if (sameKey(store->cell(ptTable, pr, QStringLiteral("UNITID")), unitId) &&
+                        sameKey(store->cell(ptTable, pr, QStringLiteral("EQUIPID")), eqId)) {
+                        QHash<QString, QString> clr;
+                        clr.insert(QStringLiteral("EQUIPID"), QStringLiteral("0"));
+                        ok = store->updateCells(ptTable, pr, clr, &error);
+                    }
+                }
+            }
+            ok = ok && store->removeRow(eqTable, r, &error);
+        } else {
+            QHash<QString, QString> unlinks;
+            if (linkedUnit) {
+                unlinks.insert(QStringLiteral("LINKUNITID"), QString());
+            }
+            if (matchesUnitYx) {
+                unlinks.insert(QStringLiteral("STATEYXID"), QStringLiteral("-1"));
+            }
+            if (!unlinks.isEmpty()) {
+                ok = store->updateCells(eqTable, r, unlinks, &error);
+            }
+        }
+    }
     for (size_t t = 0; ok && t < sizeof(kUnitPointTables) / sizeof(kUnitPointTables[0]); ++t) {
         const QString table = QLatin1String(kUnitPointTables[t]);
         for (int r = store->rowCount(table) - 1; ok && r >= 0; --r) {

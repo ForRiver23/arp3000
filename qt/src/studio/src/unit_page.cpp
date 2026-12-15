@@ -136,8 +136,7 @@ UnitPage::UnitPage(const QString &key, const QString &unitId, StudioContext *con
             const ValidationIssue &it = dbIssues.at(i);
             if (it.pageKey == page->pageKey() ||
                 (it.objectKey.startsWith(QStringLiteral("RTUNITINFO:")) &&
-                 sameKey(it.objectKey.section(QLatin1Char(':'), 1), m_unitId)) ||
-                it.objectKey.startsWith(QStringLiteral("RTUNITINFO#"))) {
+                 sameKey(it.objectKey.section(QLatin1Char(':'), 1), m_unitId))) {
                 ValidationIssue local = it;
                 local.pageKey = page->pageKey();
                 out.append(local);
@@ -521,7 +520,8 @@ void UnitPage::renameMmsPrefix() {
     }
 }
 
-/* 挂载采集端口下拉：列全部采集口（PORTUSAGE != 0），便于在装置参数页直接挂接、改挂或卸下。 */
+/* 挂载采集端口下拉：列本厂站（多节点时优先匹配本装置所属逻辑节点）的全部采集口（PORTUSAGE != 0），
+ * 便于在装置参数页直接挂接、改挂或卸下。 */
 QVector<ParamChoice> UnitPage::portChoices() const {
     QVector<ParamChoice> choices;
     choices.append(ParamChoice{QString(), StudioUi::tr("（未挂端口）")});
@@ -529,6 +529,29 @@ QVector<ParamChoice> UnitPage::portChoices() const {
     const QString portsTable = QStringLiteral("CFGCOMMPORT");
     const QString boardsTable = QStringLiteral("CFGSECTION");
     const QString protoTable = QStringLiteral("PROTOCOLS");
+    const QString nodesTable = QStringLiteral("RTNODEINFO");
+    const QString unitSite = cellOf(store, QStringLiteral("RTUNITINFO"), m_unitId, "SITEID").trimmed();
+    const QString unitNode = cellOf(store, QStringLiteral("RTUNITINFO"), m_unitId, "NODEALIAID").trimmed();
+    QHash<QString, QString> nodeSiteByAlias;
+    QHash<QString, QString> nodeNameByAlias;
+    for (int r = 0; r < store->rowCount(nodesTable); ++r) {
+        const QString alias = store->cell(nodesTable, r, QStringLiteral("NODEALIAID")).trimmed();
+        if (!alias.isEmpty() && !nodeSiteByAlias.contains(alias)) {
+            nodeSiteByAlias.insert(alias, store->cell(nodesTable, r, QStringLiteral("SITEID")).trimmed());
+            nodeNameByAlias.insert(alias, store->cell(nodesTable, r, QStringLiteral("NODEALIANAME")).trimmed());
+        }
+    }
+    QSet<QString> unitNodeLogicIds;
+    if (!unitNode.isEmpty() && !sameKey(unitNode, QStringLiteral("0"))) {
+        for (int r = 0; r < store->rowCount(portsTable); ++r) {
+            if (sameKey(store->cell(portsTable, r, QStringLiteral("NODEALIAID")), unitNode)) {
+                const QString lid = store->cell(portsTable, r, QStringLiteral("PORTLOGICID")).trimmed();
+                if (!lid.isEmpty()) {
+                    unitNodeLogicIds.insert(lid);
+                }
+            }
+        }
+    }
     for (int r = 0; r < store->rowCount(portsTable); ++r) {
         const QString usage = store->cell(portsTable, r, QStringLiteral("PORTUSAGE")).trimmed();
         if (!usage.isEmpty() && sameKey(usage, QStringLiteral("0"))) {
@@ -536,6 +559,16 @@ QVector<ParamChoice> UnitPage::portChoices() const {
         }
         const QString logicId = store->cell(portsTable, r, QStringLiteral("PORTLOGICID")).trimmed();
         if (logicId.isEmpty()) {
+            continue;
+        }
+        const QString portNode = store->cell(portsTable, r, QStringLiteral("NODEALIAID")).trimmed();
+        if (!unitSite.isEmpty() && nodeSiteByAlias.contains(portNode) &&
+            !sameKey(nodeSiteByAlias.value(portNode), unitSite)) {
+            continue;
+        }
+        // 多节点下若不同节点存在相同 PORTLOGICID，仅保留本装置所属节点上的该逻辑口，防止下拉同值歧义串绑。
+        if (!unitNode.isEmpty() && !sameKey(unitNode, QStringLiteral("0")) &&
+            !sameKey(portNode, unitNode) && unitNodeLogicIds.contains(logicId)) {
             continue;
         }
         const QString portName = store->cell(portsTable, r, QStringLiteral("PORTNAME")).trimmed();
@@ -549,6 +582,10 @@ QVector<ParamChoice> UnitPage::portChoices() const {
         QString label = portName.isEmpty() ? StudioUi::tr("逻辑口 %1").arg(logicId) : portName;
         if (!boardName.isEmpty()) {
             label = StudioUi::tr("%1 / %2").arg(boardName, label);
+        }
+        const QString nodeName = nodeNameByAlias.value(portNode);
+        if (!nodeName.isEmpty()) {
+            label = StudioUi::tr("%1 / %2").arg(nodeName, label);
         }
         if (!protoName.isEmpty()) {
             label += StudioUi::tr(" · %1").arg(protoName);
@@ -589,7 +626,37 @@ void UnitPage::syncMountedPort() {
         return;
     }
     const QString portsTable = QStringLiteral("CFGCOMMPORT");
-    const int portRow = store->findRow(portsTable, QStringLiteral("PORTLOGICID"), newLogic);
+    const QString curNode = formValue(QStringLiteral("NODEALIAID")).trimmed();
+    int portRow = -1;
+    if (!curNode.isEmpty() && !sameKey(curNode, QStringLiteral("0"))) {
+        for (int r = 0; r < store->rowCount(portsTable); ++r) {
+            if (sameKey(store->cell(portsTable, r, QStringLiteral("NODEALIAID")), curNode) &&
+                sameKey(store->cell(portsTable, r, QStringLiteral("PORTLOGICID")), newLogic)) {
+                portRow = r;
+                break;
+            }
+        }
+    }
+    if (portRow < 0) {
+        const QString unitSite = formValue(QStringLiteral("SITEID")).trimmed();
+        const QString nodesTable = QStringLiteral("RTNODEINFO");
+        for (int r = 0; r < store->rowCount(portsTable); ++r) {
+            if (!sameKey(store->cell(portsTable, r, QStringLiteral("PORTLOGICID")), newLogic)) {
+                continue;
+            }
+            const QString candNode =
+                store->cell(portsTable, r, QStringLiteral("NODEALIAID")).trimmed();
+            const int nRow = store->findRow(nodesTable, QStringLiteral("NODEALIAID"), candNode);
+            if (unitSite.isEmpty() || nRow < 0 ||
+                sameKey(store->cell(nodesTable, nRow, QStringLiteral("SITEID")), unitSite)) {
+                portRow = r;
+                break;
+            }
+        }
+    }
+    if (portRow < 0) {
+        portRow = store->findRow(portsTable, QStringLiteral("PORTLOGICID"), newLogic);
+    }
     if (portRow < 0) {
         return;
     }
@@ -620,7 +687,9 @@ void UnitPage::syncMountedPort() {
             if (sameKey(store->primaryKeyOf(unitsTable, r), m_unitId)) {
                 continue;
             }
-            if (!sameKey(store->cell(unitsTable, r, QStringLiteral("PORTLOGICID")), newLogic)) {
+            if (!sameKey(store->cell(unitsTable, r, QStringLiteral("PORTLOGICID")), newLogic) ||
+                (!portNode.isEmpty() &&
+                 !sameKey(store->cell(unitsTable, r, QStringLiteral("NODEALIAID")), portNode))) {
                 continue;
             }
             bool ok = false;
@@ -1344,9 +1413,12 @@ void UnitPage::setEditable(bool editable) {
 }
 
 void UnitPage::focusObject(const QString &objectKey) {
-    if (objectKey.startsWith(QLatin1String("CFGEQUIP:"))) {
+    if (objectKey == QLatin1String("CFGEQUIP") ||
+        objectKey.startsWith(QLatin1String("CFGEQUIP:"))) {
         tabs()->setCurrentWidget(m_equipList);
-        selectEquip(objectKey.section(QLatin1Char(':'), 1));
+        if (objectKey.contains(QLatin1Char(':'))) {
+            selectEquip(objectKey.section(QLatin1Char(':'), 1));
+        }
         return;
     }
     RecordPage::focusObject(objectKey);
@@ -1356,6 +1428,19 @@ SignalImportDialog *UnitPage::createImportDialog(QWidget *parent) {
     const StudioStore *store = context()->store();
     const auto imported = [this](const QString &table, const QString &pointNo) {
         RecordBuffer *buffer = m_pointGrids.value(table)->buffer();
+        if (table == QLatin1String("RTCONTROL")) {
+            const int closePt = buffer->definition()->indexOf(QStringLiteral("CLOSEPOINTID"));
+            const int tripPt = buffer->definition()->indexOf(QStringLiteral("TRIPPOINTID"));
+            const int stopPt = buffer->definition()->indexOf(QStringLiteral("STOPPOINTID"));
+            for (int i = 0; i < buffer->count(); ++i) {
+                if ((closePt >= 0 && sameKey(buffer->value(i, closePt), pointNo)) ||
+                    (tripPt >= 0 && sameKey(buffer->value(i, tripPt), pointNo)) ||
+                    (stopPt >= 0 && sameKey(buffer->value(i, stopPt), pointNo))) {
+                    return true;
+                }
+            }
+            return false;
+        }
         const int point = buffer->definition()->indexOf(QStringLiteral("POINTID"));
         for (int i = 0; i < buffer->count(); ++i) {
             if (sameKey(buffer->value(i, point), pointNo)) {

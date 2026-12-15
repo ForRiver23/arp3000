@@ -10,12 +10,14 @@
 #include <QDialogButtonBox>
 #include <QFontMetrics>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
 #include <QVBoxLayout>
+#include <QWindow>
 
 namespace arp {
 namespace studio {
@@ -86,7 +88,11 @@ RecordDialog::RecordDialog(const QString &table, const RecordRow &values, bool e
     root->addWidget(scroll, 1);
     root->addWidget(buttons);
     QSize size = sizeHint();
-    const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
+    const QScreen *screen =
+        (parentWidget() != nullptr && parentWidget()->window() != nullptr &&
+         parentWidget()->window()->windowHandle() != nullptr)
+            ? parentWidget()->window()->windowHandle()->screen()
+            : QGuiApplication::primaryScreen();
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
     }
