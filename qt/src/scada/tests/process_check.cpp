@@ -66,7 +66,7 @@ using arp::rtdb::kOk;
 
 const char kProgramName[] = "arp_scada_process_check";
 const char kProgramVersion[] = "2.01beta";
-const int kBudgetMs = 60000;
+const int kBudgetMs = 90000;
 const int kStartTimeoutMs = 20000;
 const int kWaitMs = 15000;
 const qint64 kSetpointId = 900;
@@ -1793,6 +1793,353 @@ void scenarioScada01And02(RtdbMng &front, arp::db::Database *verifier, QProcess 
     }
 }
 
+// Phase 3 端到端回归：SEAM-02（回执 requestId 严格核对）、SCADA-03（poll 防抖/延时越限与 SOE 断面回写 + 迟到历史 SOE 拦截）、
+// SCADA-04（Selected 下行队列满无条件释放会话且记真实拒绝原因）、SCADA-06（瞬时锁库失败后自动重试重载）、
+// SCADA-07（备机重启不剥离主机同步的人工置数且不写 HTOPERATIONLOG）。
+void scenarioPhase3Regressions(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                               const Paths &paths, const QString &iniPath,
+                               const QString &manualPath, const QString &instance)
+{
+    const qint64 ctrlTest = 9801;
+    const qint64 yxDebounce = 9811;
+    const qint64 yxSoe = 9812;
+    const qint64 ycDelay = 9821;
+    const qint64 ycReload = 9822;
+    QString error;
+
+    const QStringList seedSql = QStringList()
+        << QStringLiteral("UPDATE SYSINFOTABLE SET ISWFEXIST = 0, WFLOCK = 0, REMOTELOCALLOCK = 0, "
+                          "OPERTIMEOUT = 15, YKOPERCHECK = 1, YKMON = 1, "
+                          "YTYKOPERPERSONCHECK = 1, YTYKMONPERSONCHECK = 1, "
+                          "FORCEOPENORCLOSECHECK = 1")
+        << QStringLiteral("INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, NODEALIAID, UNITID, UNITMODELID, CLOSEPOINTID, TRIPPOINTID, "
+                          "STOPPOINTID, CONTROLTYPE, CONDITIONEXPID, SETTINGVALUE, CLOSESEQINNODE, "
+                          "TRIPSEQINNODE, NEEDCHECKSTATE, NEEDWFCHECK, YKALLOWSTOP, WFINVALIDYK) "
+                          "VALUES (%1, 'P3测试遥控', 1, 1, 1, 1, 1, 1, 98, 98, 0, 1, 0, 0, 0, 0, "
+                          "0, 0, 0, 0)")
+               .arg(ctrlTest)
+        << QStringLiteral("INSERT INTO RTDIGITAL (YXSIGNALID, YXSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, PROPERTY, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTTYPE, "
+                          "POINTID, ALARMFLAGOPEN, ALARMFLAGCLOSE, CALCID, ALWAYSONOFF, "
+                          "OPENALWAYSONOFF, CLOSEALWAYSONOFF, KEEPFROMOPENTOOTHER, "
+                          "KEEPFROMCLOSETOOTHER) "
+                          "VALUES (%1, 'P3防抖遥信', 1, 1, 1, 0, 0, 1, 1, 1, 0, 98, 0, 0, "
+                          "0, 0, 0, 0, 1, 0)")
+               .arg(yxDebounce)
+        << QStringLiteral("INSERT INTO RTDIGITAL (YXSIGNALID, YXSIGNALNAME, SITEID, BAYID, "
+                          "EQUIPID, PROPERTY, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTTYPE, "
+                          "POINTID, ALARMFLAGOPEN, ALARMFLAGCLOSE, CALCID, ALWAYSONOFF, "
+                          "OPENALWAYSONOFF, CLOSEALWAYSONOFF) "
+                          "VALUES (%1, 'P3_SOE遥信', 1, 1, 1, 0, 0, 1, 1, 1, 0, 99, 0, 0, "
+                          "0, 0, 0, 0)")
+               .arg(yxSoe)
+        << QStringLiteral("INSERT INTO RTANALOG (YCSIGNALID, YCSIGNALNAME, SITEID, BAYID, "
+                          "PROPERTY, SIGNALGRADE, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTID, "
+                          "ALARMAVAILBLE, ALARMTOP, ALARMTOPDEATH, ALARMBOTTOM, ALARMBOTTOMDEATH, "
+                          "ALARMGRADE, ALARMHITOP, ALARMHITOPDEATH, ALARMLOWBOTTOM, "
+                          "ALARMLOWBOTTOMDEATH, ALARMCHANGEVALUE, PTORCT, TIMESPARA, ADDPARA, "
+                          "SIGUNITNAMEID, SENSITY, CALCID, STOREMODE, LINKCTRLID, SCALE, SCOPE, "
+                          "YCMAXVALUE, ALARMDELAYTIMER) VALUES (%1, 'P3延时越限遥测', 1, 1, 0, 0, "
+                          "0, 1, 1, 1, 98, 1, 100.0, 2.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "
+                          "0, 0, 0, 1, 0, 0, 1)")
+               .arg(ycDelay);
+    for (int i = 0; i < seedSql.size(); ++i) {
+        expectTrue(verifier->exec(seedSql.at(i), &error), "p3: seed fixture sql");
+    }
+    expectTrue(restartScada(scada, paths, iniPath, instance), "p3: restart scada with p3 fixture");
+
+    CommandValue down = CommandValue::empty();
+    while (front.popControlDown(&down)) {
+    }
+    arp::rtdb::QueueCursor resCursor = front.cursorAtEnd(arp::rtdb::kQueueControlResult);
+    const auto waitOutcomeByReq = [&](qint64 reqId, ControlResult *out, int timeoutMs = kWaitMs) {
+        return waitUntil([&]() {
+            std::vector<ControlResult> batch;
+            std::uint64_t lost = 0;
+            front.readControlResultSince(&resCursor, &batch, 64, &lost);
+            for (std::size_t i = 0; i < batch.size(); ++i) {
+                if (batch[i].source == arp::rtdb::ControlResultSourceScada
+                    && batch[i].requestId == reqId) {
+                    *out = batch[i];
+                    return true;
+                }
+            }
+            return false;
+        }, timeoutMs);
+    };
+    const auto makeNamedCmd = [&](qint64 id, qint64 step) {
+        CommandValue cmd = makeCommand(id, 1, 1, 0.0, 1);
+        cmd.controlStep = step;
+        cmd.source = arp::rtdb::CommandSourceLocalHmi;
+        cmd.requestId = arp::rtdb::newRequestId();
+        arp::rtdb::copyUtf8Field("操作员甲", cmd.operatorName, sizeof(cmd.operatorName));
+        arp::rtdb::copyUtf8Field("监护人乙", cmd.supervisorName, sizeof(cmd.supervisorName));
+        return cmd;
+    };
+
+    // --- 1. SEAM-02：迟到失配 requestId 回执严禁误杀或误结案当前新会话 ---
+    {
+        const qint64 staleReqId = arp::rtdb::newRequestId();
+        CommandValue selNew = makeNamedCmd(ctrlTest, 1);
+        expectStatus(front.writeCommand(selNew), kOk, "seam02: queue new Select");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.requestId == selNew.requestId,
+                   "seam02: new Select dispatched");
+
+        // 注入一条带旧 requestId 的失败选择回执与执行失败回执：必须被忽略，不能撤销/结案当前 selNew 会话。
+        ControlResult staleSelRej = makeReceipt(ctrlTest, 1, 1, QDateTime::currentMSecsSinceEpoch());
+        staleSelRej.requestId = staleReqId;
+        expectStatus(front.writeControlResult(staleSelRej), kOk, "seam02: inject stale Select reject");
+        ControlResult staleExeRej = makeReceipt(ctrlTest, 2, 1, QDateTime::currentMSecsSinceEpoch());
+        staleExeRej.requestId = staleReqId;
+        expectStatus(front.writeControlResult(staleExeRej), kOk, "seam02: inject stale Execute reject");
+        QThread::msleep(150);
+
+        // 发送匹配 selNew.requestId 的选择成功回执：会话仍在，正常收到选择成功结论并可继续 Execute。
+        ControlResult matchSelOk = makeReceipt(ctrlTest, 1, 0, QDateTime::currentMSecsSinceEpoch());
+        matchSelOk.requestId = selNew.requestId;
+        expectStatus(front.writeControlResult(matchSelOk), kOk, "seam02: matching Select ok");
+        ControlResult out = ControlResult::empty();
+        expectTrue(waitOutcomeByReq(selNew.requestId, &out) && out.resultCode == 0,
+                   "seam02: matching Select conclusion delivered, session survived stale receipts");
+
+        CommandValue exeNew = makeNamedCmd(ctrlTest, 2);
+        expectStatus(front.writeCommand(exeNew), kOk, "seam02: queue Execute on surviving session");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.requestId == exeNew.requestId,
+                   "seam02: Execute dispatched");
+
+        // 再注入一条旧 requestId 的成功执行回执：不能提前伪造 exeNew 成功。
+        ControlResult staleExeOk = makeReceipt(ctrlTest, 2, 0, QDateTime::currentMSecsSinceEpoch());
+        staleExeOk.requestId = staleReqId;
+        expectStatus(front.writeControlResult(staleExeOk), kOk, "seam02: inject stale Execute ok");
+        QThread::msleep(150);
+
+        // 发送匹配 exeNew.requestId 的真实执行回执完结会话。
+        ControlResult matchExeOk = makeReceipt(ctrlTest, 2, 0, QDateTime::currentMSecsSinceEpoch());
+        matchExeOk.requestId = exeNew.requestId;
+        expectStatus(front.writeControlResult(matchExeOk), kOk, "seam02: matching Execute ok");
+        expectTrue(waitOutcomeByReq(exeNew.requestId, &out) && out.resultCode == 0,
+                   "seam02: matching Execute conclusion delivered");
+    }
+
+    // --- 2. SCADA-04：Selected 阶段因下行队列满失败时立即释放会话且 HTOPERATIONLOG 绝不错记「选择成功」 ---
+    {
+        const qint64 selectOkBefore = countOf(
+            verifier, QStringLiteral("HTOPERATIONLOG"),
+            QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '%2'")
+                .arg(ctrlTest)
+                .arg(utf8Text("选择成功")));
+        const qint64 fullBefore = countOf(
+            verifier, QStringLiteral("HTOPERATIONLOG"),
+            QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '%2'")
+                .arg(ctrlTest)
+                .arg(utf8Text("遥控下行队列满")));
+
+        // 塞满 controlDownQueue（容量 64）。
+        CommandValue filler = CommandValue::empty();
+        filler.CTRLSIGNALID = 77777;
+        while (front.writeControlDown(filler) == kOk) {
+        }
+
+        CommandValue selBlocked = makeNamedCmd(ctrlTest, 1);
+        expectStatus(front.writeCommand(selBlocked), kOk, "scada04: queue Select while downlink full");
+        ControlResult out = ControlResult::empty();
+        expectTrue(waitOutcomeByReq(selBlocked.requestId, &out) && out.resultCode == 1,
+                   "scada04: HMI immediately receives Rejected when downlink queue is full");
+        expectTrue(waitUntil([&]() {
+            return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                           QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '%2'")
+                               .arg(ctrlTest)
+                               .arg(utf8Text("遥控下行队列满")))
+                   == fullBefore + 1;
+        }, kWaitMs), "scada04: HTOPERATIONLOG records真實拒绝原因 '遥控下行队列满'");
+        expectEq(countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                         QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '%2'")
+                             .arg(ctrlTest)
+                             .arg(utf8Text("选择成功"))),
+                 selectOkBefore, "scada04: HTOPERATIONLOG never falsely logs '选择成功'");
+
+        // 排空下行队列后无需等 15s OPERTIMEOUT，立即可再次成功 Select！
+        while (front.popControlDown(&down)) {
+        }
+        CommandValue selRetry = makeNamedCmd(ctrlTest, 1);
+        expectStatus(front.writeCommand(selRetry), kOk, "scada04: immediate retry Select queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.requestId == selRetry.requestId,
+                   "scada04: session was immediately aborted (not locked 15s)");
+        CommandValue cancelRetry = makeNamedCmd(ctrlTest, 3);
+        expectStatus(front.writeCommand(cancelRetry), kOk, "scada04: cleanup cancel");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down),
+                   "scada04: cleanup cancel popped");
+    }
+
+    // --- 3. SCADA-03：poll() 触发的防抖 COS / 延时越限以及 SOE 回写 RTDB 断面与 unacked + 迟到历史 SOE 保护 ---
+    {
+        const qint64 t0 = QDateTime::currentMSecsSinceEpoch();
+        expectStatus(front.writeYx(DigitalValue{yxDebounce, 0.0, 0, t0, 0}), kOk,
+                     "scada03: seed yxDebounce=0");
+        expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+                   "scada03: seed yxDebounce drained");
+        expectStatus(front.writeYx(DigitalValue{yxDebounce, 1.0, 0, t0 + 50, 0}), kOk,
+                     "scada03: bounce yxDebounce 0->1 (1s debounce)");
+        expectStatus(front.writeYc(AnalogValue{ycDelay, 120.0, 0, t0 + 50, 0}), kOk,
+                     "scada03: write ycDelay=120 (>100, 1s alarm delay)");
+
+        // 1s 后 poll() 结算：RTDB 断面的 REALVALUE / unacked 与 BREAKLIMIT 必须已同步更新！
+        expectTrue(waitUntil([&]() {
+            DigitalValue dImg = DigitalValue::empty();
+            AnalogValue aImg = AnalogValue::empty();
+            return front.readYx(yxDebounce, &dImg) && dImg.REALVALUE == 1.0 && dImg.unacked == 1
+                   && front.readYc(ycDelay, &aImg) && aImg.BREAKLIMIT == 1;
+        }, kWaitMs), "scada03: poll() writes back debounced YX REALVALUE/unacked and delayed YC BREAKLIMIT");
+
+        // SOE 路径：先写 t0 时刻 0，再发 t0+200 准时 SOE(1) -> RTDB 断面更新为 1 且 unacked=1；
+        // 再发 t0+100 迟到历史 SOE(0) -> 仅入 HTSOELOG，绝不把 RTDB 断面回滚为 0 或造假 COS！
+        expectStatus(front.writeYx(DigitalValue{yxSoe, 0.0, 0, t0, 0}), kOk,
+                     "scada03: seed yxSoe=0");
+        expectTrue(waitUntil([&]() {
+            DigitalValue dImg = DigitalValue::empty();
+            return front.yxCount() == 0 && front.readYx(yxSoe, &dImg) && dImg.CURRENTTIMETAG == t0;
+        }, kWaitMs), "scada03: yxSoe=0 seeded");
+        expectStatus(front.writeSoe(SoeValue{yxSoe, 1.0, 0, t0 + 200}), kOk,
+                     "scada03: on-time SOE 0->1 at t0+200");
+        expectTrue(waitUntil([&]() {
+            DigitalValue dImg = DigitalValue::empty();
+            return front.readYx(yxSoe, &dImg) && dImg.REALVALUE == 1.0 && dImg.unacked == 1
+                   && dImg.CURRENTTIMETAG == t0 + 200
+                   && countOf(verifier, QStringLiteral("HTCOSLOG"),
+                              QStringLiteral("YXID = %1").arg(yxSoe))
+                      == 1;
+        }, kWaitMs), "scada03: on-time SOE updates RTDB image, unacked, and writes 1 COS");
+
+        expectStatus(front.writeSoe(SoeValue{yxSoe, 0.0, 0, t0 + 100}), kOk,
+                     "scada03: late historical SOE(0) at t0+100 < t0+200");
+        expectTrue(waitUntil([&]() {
+            return countOf(verifier, QStringLiteral("HTSOELOG"),
+                           QStringLiteral("YXID = %1").arg(yxSoe))
+                   >= 2;
+        }, kWaitMs), "scada03: late historical SOE written to HTSOELOG");
+        QThread::msleep(150);
+        DigitalValue afterLate = DigitalValue::empty();
+        expectTrue(front.readYx(yxSoe, &afterLate) && afterLate.REALVALUE == 1.0
+                       && afterLate.CURRENTTIMETAG == t0 + 200,
+                   "scada03: late historical SOE does NOT roll back RTDB REALVALUE or timetag");
+        expectEq(countOf(verifier, QStringLiteral("HTCOSLOG"),
+                         QStringLiteral("YXID = %1").arg(yxSoe)),
+                 1, "scada03: late historical SOE produces zero fake COS");
+    }
+
+    // --- 4. SCADA-06：重载期间瞬时锁库失败不提前 markConfigLoaded，锁释放后自动重试加载新点 ---
+    {
+        arp::db::Database blocker;
+        expectTrue(blocker.loadFromIni(iniPath, &error) && blocker.open(&error),
+                   "scada06: open blocker connection");
+        expectTrue(blocker.exec(QStringLiteral("BEGIN EXCLUSIVE"), &error),
+                   "scada06: acquire EXCLUSIVE lock to fail reload transiently");
+        // 版本回退至 0 直接触发全量后台重装（无需 needsReload 查库），让 ScadaReloadThread 撞上锁库失败。
+        expectStatus(front.publishConfigVersion(0), kOk, "scada06: publish rollback version 0");
+        QThread::msleep(600);  // 超过 SQLite 200ms busy_timeout，确认首次后台重装已失败退出
+
+        // 在同一事务内清空改库索引表（保持库版本 == 0，不触发第二次 configStamp 递增）并新增遥测点 ycReload。
+        expectTrue(blocker.exec(QStringLiteral("DELETE FROM CFGMODIFYINDEXLOG"), &error)
+                       && blocker.exec(QStringLiteral("DELETE FROM RTMODIFYONLINE"), &error)
+                       && blocker.exec(
+                              QStringLiteral(
+                                  "INSERT INTO RTANALOG (YCSIGNALID, YCSIGNALNAME, SITEID, BAYID, "
+                                  "PROPERTY, SIGNALGRADE, TYPE, NODEALIAID, UNITID, UNITMODELID, "
+                                  "POINTID, ALARMAVAILBLE, ALARMTOP, ALARMTOPDEATH, ALARMBOTTOM, "
+                                  "ALARMBOTTOMDEATH, ALARMGRADE, ALARMHITOP, ALARMHITOPDEATH, "
+                                  "ALARMLOWBOTTOM, ALARMLOWBOTTOMDEATH, ALARMCHANGEVALUE, PTORCT, "
+                                  "TIMESPARA, ADDPARA, SIGUNITNAMEID, SENSITY, CALCID, STOREMODE, "
+                                  "LINKCTRLID, SCALE, SCOPE, YCMAXVALUE) VALUES (%1, 'P3重试遥测', "
+                                  "1, 1, 0, 0, 0, 1, 1, 1, 108, 1, 50.0, 1.0, 0, 0, 0, 0, 0, 0, 0, "
+                                  "0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0)")
+                                  .arg(ycReload),
+                              &error)
+                       && blocker.exec(QStringLiteral("COMMIT"), &error),
+                   "scada06: commit new point without bumping configStamp again");
+        blocker.close();
+
+        // 等待 ~1s 退避自动重试完成，发送越限样本验证新点 ycReload 已被自动重装生效！
+        expectTrue(waitUntil([&]() {
+            front.writeYc(AnalogValue{ycReload, 80.0, 0, QDateTime::currentMSecsSinceEpoch(), 0});
+            AnalogValue img = AnalogValue::empty();
+            return front.readYc(ycReload, &img) && img.BREAKLIMIT == 1;
+        }, kWaitMs), "scada06: automatic reload retry succeeded after transient DB lock");
+    }
+
+    // --- 5. SCADA-07：备机态重启不执行 loadManual / releaseStaleHolds，不剥离同步人工置数也不写库 ---
+    {
+        const QString localNoKeep =
+            QFileInfo(iniPath).absolutePath() + QStringLiteral("/p3_nokeep.ini");
+        QFile f(localNoKeep);
+        expectTrue(f.open(QIODevice::WriteOnly | QIODevice::Text), "scada07: write p3_nokeep.ini");
+        f.write("[manual]\nalarm=false\nkeep=false\n");
+        f.close();
+
+        // 先在主机态置数 ycDelay 以生成磁盘 manualPath 记录，再停掉 scada，模拟备机从主机镜像接过置数态。
+        expectTrue(sendManual(front, arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog,
+                              ycDelay, 66.5),
+                   "scada07: queue manual set on master");
+        expectTrue(waitUntil([&]() {
+            return analogIs(front, ycDelay, 66.5, 0x20, arp::rtdb::ManualStateSet)
+                   && QFile::exists(manualPath);
+        }, kWaitMs), "scada07: manual set active and manualPath saved");
+
+        scada->kill();
+        scada->waitForFinished(5000);
+
+        // 模拟主机通过 ImageSync 同步到备机断面的另一个人工置数点（ycReload = 77.5，不在本地 manualPath 中！）。
+        AnalogValue syncedManual = AnalogValue::empty();
+        syncedManual.YCSIGNALID = ycReload;
+        syncedManual.REALVALUE = 77.5;
+        syncedManual.STATUS = 0x20;
+        syncedManual.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+        expectStatus(front.setManualYc(syncedManual, arp::rtdb::ManualStateSet), kOk,
+                     "scada07: simulate primary-synced manual set on RTDB");
+
+        const QString autoCancelWhere =
+            QStringLiteral("CTRLTYPE = 101 AND OPERATIONRESULT = '%1'")
+                .arg(utf8Text("重启后取消"));
+        const qint64 autoCancelBefore =
+            countOf(verifier, QStringLiteral("HTOPERATIONLOG"), autoCancelWhere);
+
+        // 切为备机角色后带 keep=false 启动 scada：严禁取消置数写库，也严禁 releaseStaleHolds 剥离 ycReload！
+        expectStatus(front.setNodeRole(arp::rtdb::NodeRoleStandby), kOk,
+                     "scada07: set segment role to Standby before restart");
+        expectTrue(startScada(scada, paths, iniPath, instance,
+                              QStringList() << QStringLiteral("--local-config") << localNoKeep),
+                   "scada07: scada started as Standby with keep=false");
+        QThread::msleep(350);
+
+        expectTrue(analogIs(front, ycDelay, 66.5, 0x20, arp::rtdb::ManualStateSet),
+                   "scada07: Standby restart did NOT cancel manualPath point");
+        expectTrue(analogIs(front, ycReload, 77.5, 0x20, arp::rtdb::ManualStateSet),
+                   "scada07: Standby restart did NOT strip primary-synced manual point");
+        expectEq(countOf(verifier, QStringLiteral("HTOPERATIONLOG"), autoCancelWhere),
+                 autoCancelBefore,
+                 "scada07: Standby restart wrote zero '重启后取消' rows to HTOPERATIONLOG");
+
+        // 升主（回单机）后 promote() 接管两处人工置数，可正常人工取消。
+        expectStatus(front.setNodeRole(arp::rtdb::NodeRoleUnknown), kOk,
+                     "scada07: promote back to active");
+        expectTrue(sendManual(front, arp::rtdb::ManualActionCancel, arp::rtdb::ManualPointAnalog,
+                              ycDelay, 0.0)
+                       && sendManual(front, arp::rtdb::ManualActionCancel,
+                                     arp::rtdb::ManualPointAnalog, ycReload, 0.0),
+                   "scada07: cancel adopted manual points after promotion");
+        expectTrue(waitUntil([&]() {
+            return front.manualState(arp::rtdb::ManualPointAnalog, ycDelay)
+                       == arp::rtdb::ManualStateNone
+                   && front.manualState(arp::rtdb::ManualPointAnalog, ycReload)
+                          == arp::rtdb::ManualStateNone;
+        }, kWaitMs), "scada07: promoted master cleanly cancels adopted manual points");
+    }
+}
+
 void scenarioReload(RtdbMng &front, arp::db::Database *verifier, QProcess *scada, qint64 yxId,
                     qint64 ycId, double limit)
 {
@@ -2361,6 +2708,9 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioScada01And02(front, &verifier, &scada, paths, iniPath, instance);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioPhase3Regressions(front, &verifier, &scada, paths, iniPath, manualPath, instance);
     }
 
     front.close();

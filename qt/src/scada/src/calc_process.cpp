@@ -22,8 +22,8 @@ namespace {
 
 const int kStartupTimeoutMs = 30000;
 const int kRetryMs = 200;
-// 在线改了配置、库却连不上时，隔这么久再连。
-const qint64 kConfigRetryMs = 5000;
+// 在线改了配置、库却连不上或重载失败时，隔这么久自动重试。
+const qint64 kConfigRetryMs = 1000;
 
 volatile std::sig_atomic_t g_stopRequested = 0;
 
@@ -124,19 +124,29 @@ void CalcProcess::followConfig(std::unique_ptr<CalcRunner> *runner,
     m_configRetry.invalidate();
     if (!watch->needsReload(stamp.generation, stamp.version, &db, &why, &error)) {
         if (!error.isEmpty()) {
+            m_configRetry.start();
             std::fprintf(stderr, "arp_rtcalc: cannot tell what the configuration change "
                                  "touched, will retry: %s\n",
                          utf8(error).c_str());
         }
         return;
     }
-    markLoaded(&db, watch);
+    // SCADA-06：先采样本次即将装载的目标版本，仅在 build() 确认成功后推进 watch 版本，避免瞬时库断永久丢重载。
+    const quint32 targetGeneration = stamp.generation;
+    qint64 targetVersion = 0;
+    QString verErr;
+    if (!arp::operate::readConfigVersion(&db, &targetVersion, &verErr)) {
+        targetVersion = targetGeneration != 0 ? stamp.version : -1;
+    }
     std::unique_ptr<CalcRunner> fresh = build(&db, &error);
     if (!fresh) {
-        std::fprintf(stderr, "arp_rtcalc: configuration reload failed, keeping the old one: %s\n",
+        m_configRetry.start();
+        std::fprintf(stderr,
+                     "arp_rtcalc: configuration reload failed, keeping the old one (will retry): %s\n",
                      utf8(error).c_str());
         return;
     }
+    watch->reloaded(targetGeneration, targetVersion);
     m_doneCycles += (*runner)->cycles();
     m_doneWrites += (*runner)->writes();
     m_doneFailures += (*runner)->writeFailures();

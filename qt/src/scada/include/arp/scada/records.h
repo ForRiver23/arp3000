@@ -694,6 +694,8 @@ struct ScadaEvents {
     QVector<HtSoeLog> soe;
     QVector<HtBreakLimitLog> limits;
     QVector<HtOperationLog> controls;
+    QVector<qint64> updatedDigitals;
+    QVector<qint64> updatedAnalogs;
 };
 
 }  // namespace scada

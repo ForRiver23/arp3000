@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -465,10 +466,13 @@ void initQueue(unsigned char *base, std::uint32_t offset, int capacity)
     queue->pushed = 0;
 }
 
+bool isDownCommandTombstone(const CommandValue &cmd);
+
 int depthOf(unsigned char *block, QueueKind kind)
 {
     const ShmHeader *header = shmHeader(block);
     std::uint32_t offset = 0;
+    bool hasTombstones = false;
     switch (kind) {
     case kQueueYc:
         offset = header->ycOffset;
@@ -487,6 +491,7 @@ int depthOf(unsigned char *block, QueueKind kind)
         break;
     case kQueueControlDown:
         offset = header->controlDownOffset;
+        hasTombstones = true;
         break;
     case kQueueAck:
         offset = header->ackOffset;
@@ -499,11 +504,24 @@ int depthOf(unsigned char *block, QueueKind kind)
         break;
     case kQueueVirtualDown:
         offset = header->virtualDownOffset;
+        hasTombstones = true;
         break;
     default:
         return 0;
     }
-    return static_cast<int>(queueAt(block, offset)->count);
+    const QueueHeader *queue = queueAt(block, offset);
+    if (!hasTombstones || queue->capacity == 0u || queue->count == 0u) {
+        return static_cast<int>(queue->count);
+    }
+    const CommandValue *records = recordsAt<CommandValue>(block, offset);
+    int live = 0;
+    for (std::uint32_t i = 0u; i < queue->count; ++i) {
+        const std::uint32_t slot = (queue->head + i) % queue->capacity;
+        if (!isDownCommandTombstone(records[slot])) {
+            live += 1;
+        }
+    }
+    return live;
 }
 
 // 按布局写入头并清空队列。调用方须已持有锁（共享段）或独占这块内存（进程内块）。
@@ -1373,6 +1391,168 @@ bool targetKeyLess(const ControlTargetKey &a, const ControlTargetKey &b)
         return a.targetKind < b.targetKind;
     }
     return a.targetId < b.targetId;
+}
+
+// 下行队列（kQueueControlDown / kQueueVirtualDown）槽内墓碑标记与入队单调时标（复用 CommandValue::rawFrameReserved[6]，
+// 不改变 448B 结构布局，也不原地搬移环形槽记录，保证 read*Since 游标映射与崩溃接管自洽；返回调用方前清零）。
+const std::uint8_t kDownLiveByte0 = 0x5Au;
+const std::uint8_t kDownLiveByte1 = 0xA5u;
+const std::uint8_t kDownTombstoneByte0 = 0xA5u;
+const std::uint8_t kDownTombstoneByte1 = 0x5Au;
+const std::uint32_t kDownCmdMaxAgeMs = 60000u;
+
+bool isDownCommandTombstone(const CommandValue &cmd)
+{
+    return cmd.rawFrameReserved[0] == kDownTombstoneByte0
+        && cmd.rawFrameReserved[1] == kDownTombstoneByte1;
+}
+
+void markDownCommandTombstone(CommandValue *cmd)
+{
+    std::atomic_thread_fence(std::memory_order_release);
+    *static_cast<volatile std::uint8_t *>(&cmd->rawFrameReserved[0]) = kDownTombstoneByte0;
+    *static_cast<volatile std::uint8_t *>(&cmd->rawFrameReserved[1]) = kDownTombstoneByte1;
+    std::atomic_thread_fence(std::memory_order_release);
+}
+
+void stampDownCommandLive(CommandValue *cmd, std::uint32_t nowMono32)
+{
+    std::memset(cmd->rawFrameReserved, 0, sizeof(cmd->rawFrameReserved));
+    cmd->rawFrameReserved[0] = kDownLiveByte0;
+    cmd->rawFrameReserved[1] = kDownLiveByte1;
+    std::memcpy(&cmd->rawFrameReserved[2], &nowMono32, sizeof(nowMono32));
+}
+
+void stripDownCommandMeta(CommandValue *cmd)
+{
+    std::memset(cmd->rawFrameReserved, 0, sizeof(cmd->rawFrameReserved));
+}
+
+bool isDownCommandExpired(const CommandValue &cmd, std::uint32_t nowMono32,
+                          std::int64_t nowEpochMs)
+{
+    if (cmd.rawFrameReserved[0] == kDownLiveByte0 && cmd.rawFrameReserved[1] == kDownLiveByte1) {
+        std::uint32_t enqMono32 = 0u;
+        std::memcpy(&enqMono32, &cmd.rawFrameReserved[2], sizeof(enqMono32));
+        if ((nowMono32 - enqMono32) > kDownCmdMaxAgeMs) {
+            return true;
+        }
+    }
+    if (cmd.CURRENTTIMETAG > 0 && nowEpochMs > cmd.CURRENTTIMETAG
+        && (nowEpochMs - cmd.CURRENTTIMETAG) > static_cast<std::int64_t>(kDownCmdMaxAgeMs)) {
+        return true;
+    }
+    return false;
+}
+
+// 淘汰超龄滞留命令并从队首连续回收已消费/已淘汰墓碑槽位。调用方须已持有段锁。
+void sweepDownCommandQueue(QueueHeader *queue, CommandValue *records,
+                           std::uint32_t nowMono32, std::int64_t nowEpochMs)
+{
+    if (queue->capacity == 0u || queue->count == 0u) {
+        return;
+    }
+    const std::uint32_t cap = queue->capacity;
+    const std::uint32_t count = queue->count;
+    const std::uint32_t head = queue->head;
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        const std::uint32_t slot = (head + i) % cap;
+        if (!isDownCommandTombstone(records[slot])
+            && isDownCommandExpired(records[slot], nowMono32, nowEpochMs)) {
+            markDownCommandTombstone(&records[slot]);
+        }
+    }
+    std::uint32_t reclaim = 0u;
+    while (reclaim < count) {
+        const std::uint32_t slot = (head + reclaim) % cap;
+        if (!isDownCommandTombstone(records[slot])) {
+            break;
+        }
+        reclaim += 1u;
+    }
+    if (reclaim > 0u) {
+        const std::uint32_t nextHead = (head + reclaim) % cap;
+        orderedWriteU32(&queue->head, nextHead);
+        orderedWriteU32(&queue->count, count - reclaim);
+        std::atomic_thread_fence(std::memory_order_release);
+    }
+}
+
+WriteStatus storeDownCommand(unsigned char *block, std::uint32_t offset, const CommandValue &value,
+                             std::uint32_t nowMono32, std::int64_t nowEpochMs)
+{
+    QueueHeader *queue = queueAt(block, offset);
+    if (queue->capacity == 0u) {
+        return kQueueFull;
+    }
+    CommandValue *records = recordsAt<CommandValue>(block, offset);
+    sweepDownCommandQueue(queue, records, nowMono32, nowEpochMs);
+    if (queueFull(queue)) {
+        return kQueueFull;
+    }
+    CommandValue queued = value;
+    stampDownCommandLive(&queued, nowMono32);
+    queuePush(queue, records, queued);
+    return kOk;
+}
+
+bool popDownCommand(unsigned char *block, std::uint32_t offset, CommandValue *out,
+                    std::uint32_t nowMono32, std::int64_t nowEpochMs)
+{
+    if (out == nullptr) {
+        return false;
+    }
+    QueueHeader *queue = queueAt(block, offset);
+    if (queue->count == 0u || queue->capacity == 0u) {
+        return false;
+    }
+    CommandValue *records = recordsAt<CommandValue>(block, offset);
+    sweepDownCommandQueue(queue, records, nowMono32, nowEpochMs);
+    if (queue->count == 0u) {
+        return false;
+    }
+    *out = records[queue->head];
+    stripDownCommandMeta(out);
+    markDownCommandTombstone(&records[queue->head]);
+    sweepDownCommandQueue(queue, records, nowMono32, nowEpochMs);
+    return true;
+}
+
+bool popDownCommandForTargets(unsigned char *block, std::uint32_t offset,
+                              const ControlTargetKey *sortedTargets, std::size_t targetCount,
+                              CommandValue *out, std::uint32_t nowMono32, std::int64_t nowEpochMs)
+{
+    if (out == nullptr || targetCount == 0 || sortedTargets == nullptr) {
+        return false;
+    }
+    QueueHeader *queue = queueAt(block, offset);
+    if (queue->count == 0u || queue->capacity == 0u) {
+        return false;
+    }
+    CommandValue *records = recordsAt<CommandValue>(block, offset);
+    sweepDownCommandQueue(queue, records, nowMono32, nowEpochMs);
+    const std::uint32_t cap = queue->capacity;
+    const std::uint32_t count = queue->count;
+    const std::uint32_t head = queue->head;
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        const std::uint32_t slot = (head + i) % cap;
+        if (isDownCommandTombstone(records[slot])) {
+            continue;
+        }
+        ControlTargetKey key;
+        key.targetKind = records[slot].targetKind;
+        key.targetId = records[slot].CTRLSIGNALID;
+        if (std::binary_search(sortedTargets, sortedTargets + targetCount, key, &targetKeyLess)) {
+            *out = records[slot];
+            stripDownCommandMeta(out);
+            markDownCommandTombstone(&records[slot]);
+            if (i == 0u) {
+                sweepDownCommandQueue(queue, records, nowMono32, nowEpochMs);
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 // 建槽的最后一步：主键和值都写好后 release 置占用，再记已占用槽数。没被占用过的槽序号是 0（偶数），
@@ -3135,16 +3315,25 @@ WriteStatus RtdbMng::writeControlDown(const CommandValue &value)
     if (!usable()) {
         return kNotOpen;
     }
-    return storeQueued(m_impl->block, shmHeader(m_impl->block)->controlDownOffset, value);
+    const std::uint32_t nowMono32 = static_cast<std::uint32_t>(systemMonotonicMs());
+    const std::int64_t nowEpochMs = QDateTime::currentMSecsSinceEpoch();
+    return storeDownCommand(m_impl->block, shmHeader(m_impl->block)->controlDownOffset, value,
+                            nowMono32, nowEpochMs);
 }
 
 bool RtdbMng::popControlDown(CommandValue *out)
 {
+    if (out == nullptr) {
+        return false;
+    }
     Impl::Access access(m_impl);
     if (!access.held() || !usable()) {
         return false;
     }
-    return queuePop<CommandValue>(m_impl->block, shmHeader(m_impl->block)->controlDownOffset, out);
+    const std::uint32_t nowMono32 = static_cast<std::uint32_t>(systemMonotonicMs());
+    const std::int64_t nowEpochMs = QDateTime::currentMSecsSinceEpoch();
+    return popDownCommand(m_impl->block, shmHeader(m_impl->block)->controlDownOffset, out,
+                          nowMono32, nowEpochMs);
 }
 
 bool RtdbMng::popControlDownForTargets(const ControlTargetKey *sortedTargets,
@@ -3158,28 +3347,10 @@ bool RtdbMng::popControlDownForTargets(const ControlTargetKey *sortedTargets,
     if (!access.held() || !usable()) {
         return false;
     }
-    const std::uint32_t offset = shmHeader(m_impl->block)->controlDownOffset;
-    QueueHeader *queue = queueAt(m_impl->block, offset);
-    if (queue->count == 0) {
-        return false;
-    }
-    CommandValue *records = recordsAt<CommandValue>(m_impl->block, offset);
-    const CommandValue &head = records[queue->head];
-    ControlTargetKey key;
-    key.targetKind = head.targetKind;
-    key.targetId = head.CTRLSIGNALID;
-    if (!std::binary_search(sortedTargets, sortedTargets + targetCount, key, &targetKeyLess)) {
-        return false;
-    }
-    *out = head;
-    std::uint32_t nextHead = queue->head + 1;
-    if (nextHead == queue->capacity) {
-        nextHead = 0;
-    }
-    orderedWriteU32(&queue->head, nextHead);
-    orderedWriteU32(&queue->count, queue->count - 1);
-    std::atomic_thread_fence(std::memory_order_release);
-    return true;
+    const std::uint32_t nowMono32 = static_cast<std::uint32_t>(systemMonotonicMs());
+    const std::int64_t nowEpochMs = QDateTime::currentMSecsSinceEpoch();
+    return popDownCommandForTargets(m_impl->block, shmHeader(m_impl->block)->controlDownOffset,
+                                    sortedTargets, targetCount, out, nowMono32, nowEpochMs);
 }
 
 int RtdbMng::controlDownCount() const
@@ -3196,16 +3367,25 @@ WriteStatus RtdbMng::writeVirtualDown(const CommandValue &value)
     if (!usable()) {
         return kNotOpen;
     }
-    return storeQueued(m_impl->block, shmHeader(m_impl->block)->virtualDownOffset, value);
+    const std::uint32_t nowMono32 = static_cast<std::uint32_t>(systemMonotonicMs());
+    const std::int64_t nowEpochMs = QDateTime::currentMSecsSinceEpoch();
+    return storeDownCommand(m_impl->block, shmHeader(m_impl->block)->virtualDownOffset, value,
+                            nowMono32, nowEpochMs);
 }
 
 bool RtdbMng::popVirtualDown(CommandValue *out)
 {
+    if (out == nullptr) {
+        return false;
+    }
     Impl::Access access(m_impl);
     if (!access.held() || !usable()) {
         return false;
     }
-    return queuePop<CommandValue>(m_impl->block, shmHeader(m_impl->block)->virtualDownOffset, out);
+    const std::uint32_t nowMono32 = static_cast<std::uint32_t>(systemMonotonicMs());
+    const std::int64_t nowEpochMs = QDateTime::currentMSecsSinceEpoch();
+    return popDownCommand(m_impl->block, shmHeader(m_impl->block)->virtualDownOffset, out,
+                          nowMono32, nowEpochMs);
 }
 
 bool RtdbMng::popVirtualDownForTargets(const ControlTargetKey *sortedTargets,
@@ -3219,46 +3399,10 @@ bool RtdbMng::popVirtualDownForTargets(const ControlTargetKey *sortedTargets,
     if (!access.held() || !usable()) {
         return false;
     }
-    const std::uint32_t offset = shmHeader(m_impl->block)->virtualDownOffset;
-    QueueHeader *queue = queueAt(m_impl->block, offset);
-    if (queue->count == 0) {
-        return false;
-    }
-    CommandValue *records = recordsAt<CommandValue>(m_impl->block, offset);
-    const std::uint32_t cap = queue->capacity;
-    const std::uint32_t count = queue->count;
-    const std::uint32_t head = queue->head;
-
-    std::uint32_t matchPos = count;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const std::uint32_t slot = (head + i) % cap;
-        ControlTargetKey key;
-        key.targetKind = records[slot].targetKind;
-        key.targetId = records[slot].CTRLSIGNALID;
-        if (std::binary_search(sortedTargets, sortedTargets + targetCount, key, &targetKeyLess)) {
-            matchPos = i;
-            break;
-        }
-    }
-    if (matchPos == count) {
-        return false;
-    }
-
-    *out = records[(head + matchPos) % cap];
-    // 若命中非队首项，将前方不属于本模块的项顺移一位并推进队首，消除 AGVC 与顺控间队头阻塞。
-    for (std::uint32_t k = matchPos; k > 0; --k) {
-        const std::uint32_t dst = (head + k) % cap;
-        const std::uint32_t src = (head + k - 1) % cap;
-        records[dst] = records[src];
-    }
-    std::uint32_t nextHead = head + 1;
-    if (nextHead == cap) {
-        nextHead = 0;
-    }
-    orderedWriteU32(&queue->head, nextHead);
-    orderedWriteU32(&queue->count, count - 1);
-    std::atomic_thread_fence(std::memory_order_release);
-    return true;
+    const std::uint32_t nowMono32 = static_cast<std::uint32_t>(systemMonotonicMs());
+    const std::int64_t nowEpochMs = QDateTime::currentMSecsSinceEpoch();
+    return popDownCommandForTargets(m_impl->block, shmHeader(m_impl->block)->virtualDownOffset,
+                                    sortedTargets, targetCount, out, nowMono32, nowEpochMs);
 }
 
 int RtdbMng::virtualDownCount() const
@@ -3374,7 +3518,8 @@ int RtdbMng::writeAutoSetpoints(std::vector<AutoSetpointRequest> *requests,
         for (; next < end; ++next) {
             AutoSetpointRequest &req = (*requests)[next];
             if (!validSetpointTargetKind(req.targetKind)
-                || !autoSetpointControlTypeAllowed(req.CONTROLTYPE)) {
+                || !autoSetpointControlTypeAllowed(req.CONTROLTYPE)
+                || !std::isfinite(req.value)) {
                 setStatus(lastStatus, kBadArgument);
                 if (statuses != nullptr) {
                     (*statuses)[next] = kBadArgument;
@@ -3578,6 +3723,9 @@ bool RtdbMng::readAutoSetpoint(std::int64_t targetKind,
 
 WriteStatus RtdbMng::ackAutoSetpointAt(int slotIndex, const AutoSetpointResponse &response)
 {
+    if (!std::isfinite(response.lastSentValue)) {
+        return kBadArgument;
+    }
     Impl::Access access(m_impl);
     if (!access.held()) {
         return kSystemError;
@@ -3594,9 +3742,17 @@ WriteStatus RtdbMng::ackAutoSetpointAt(int slotIndex, const AutoSetpointResponse
     if (slot->occupied.loadRelaxed() == 0u) {
         return kBadArgument;
     }
+    const quint64 currentReqSeq = slot->reqSeq.loadRelaxed();
+    const quint64 currentAckSeq = slot->ackReqSeq.loadRelaxed();
+    const quint64 incomingAckSeq = static_cast<quint64>(response.ackReqSeq);
+    if (incomingAckSeq == 0ULL
+        || incomingAckSeq < currentAckSeq
+        || incomingAckSeq > currentReqSeq) {
+        return kBadArgument;
+    }
     const std::int64_t ackMono = response.ackMonoMs > 0 ? response.ackMonoMs : systemMonotonicMs();
     AutoAckWrite write(slot);
-    slot->ackReqSeq.storeRelaxed(static_cast<quint64>(response.ackReqSeq));
+    slot->ackReqSeq.storeRelaxed(incomingAckSeq);
     slot->state.storeRelaxed(static_cast<quint32>(response.state));
     slot->resultCode.storeRelaxed(response.resultCode);
     slot->lastSentValueBits.storeRelaxed(doubleToBits(response.lastSentValue));
@@ -4070,7 +4226,19 @@ int RtdbMng::effectiveNodeRole(std::int64_t nowMonotonicMs, std::int64_t leaseTt
     }
     const std::int64_t now = nowMonotonicMs > 0 ? nowMonotonicMs : systemMonotonicMs();
     const std::int64_t ttl = leaseTtlMs > 0 ? leaseTtlMs : kRoleLeaseTtlMs;
-    if (now < lease || (now - lease) > ttl) {
+    if (now < lease) {
+        // 调用方先采样 nowMonoMs、主备进程紧接着续写最新单调租约时会出现瞬时 now < lease：
+        // 若差值在 ttl 窗口内直接按刚续期有效放行；若调用线程被长时抢占则重读本机单调时钟复核。
+        if ((lease - now) <= ttl) {
+            return NodeRoleMaster;
+        }
+        const std::int64_t freshNow = systemMonotonicMs();
+        if (freshNow >= lease && (freshNow - lease) <= ttl) {
+            return NodeRoleMaster;
+        }
+        return NodeRoleStandby;
+    }
+    if ((now - lease) > ttl) {
         return NodeRoleStandby;
     }
     return NodeRoleMaster;
@@ -4097,15 +4265,27 @@ int RtdbMng::readCommandSince(QueueCursor *cursor, std::vector<CommandValue> *ou
 int RtdbMng::readControlDownSince(QueueCursor *cursor, std::vector<CommandValue> *out,
                                   int maxCount, std::uint64_t *lost, WriteStatus *status) const
 {
-    return m_impl->readQueueSince(&ShmHeader::controlDownOffset, cursor, out, maxCount, lost,
-                                  status);
+    const int count = m_impl->readQueueSince(&ShmHeader::controlDownOffset, cursor, out, maxCount,
+                                             lost, status);
+    if (out != nullptr) {
+        for (std::size_t i = 0; i < out->size(); ++i) {
+            stripDownCommandMeta(&(*out)[i]);
+        }
+    }
+    return count;
 }
 
 int RtdbMng::readVirtualDownSince(QueueCursor *cursor, std::vector<CommandValue> *out,
                                   int maxCount, std::uint64_t *lost, WriteStatus *status) const
 {
-    return m_impl->readQueueSince(&ShmHeader::virtualDownOffset, cursor, out, maxCount, lost,
-                                  status);
+    const int count = m_impl->readQueueSince(&ShmHeader::virtualDownOffset, cursor, out, maxCount,
+                                             lost, status);
+    if (out != nullptr) {
+        for (std::size_t i = 0; i < out->size(); ++i) {
+            stripDownCommandMeta(&(*out)[i]);
+        }
+    }
+    return count;
 }
 
 int RtdbMng::readControlResultSince(QueueCursor *cursor, std::vector<ControlResult> *out,

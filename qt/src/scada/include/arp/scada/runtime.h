@@ -122,6 +122,9 @@ public:
     HtOperationLog cancel(const ControlCommand& command);
     HtOperationLog confirm(qint64 CTRLSIGNALID, bool deviceOk);
     HtOperationLog confirm(qint64 targetKind, qint64 signalId, bool deviceOk);
+    // 无条件中止并释放当前进行中的控制会话（不分 Selected / Executing 阶段，供下行队列满等发送失败回滚）。
+    bool abortSession(qint64 CTRLSIGNALID);
+    bool abortSession(qint64 targetKind, qint64 signalId);
     int controlPhase(qint64 CTRLSIGNALID) const;
     int controlPhase(qint64 targetKind, qint64 signalId) const;
     // 当前会话的请求信息；没有会话时返回假。

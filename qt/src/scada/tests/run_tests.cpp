@@ -7,7 +7,9 @@
 #include <QEventLoop>
 #include <QTimer>
 
+#include <cmath>
 #include <cstdio>
+#include <limits>
 
 namespace {
 
@@ -1584,6 +1586,169 @@ void testScada01LinkedDigitalAndChecks()
           && condRes.OPERATIONMSG == zh("母线刀闸未合"));
 }
 
+void testPhase3RuntimeRegressions()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setSysInfo(openGate());
+    runtime.setNowMs(1000);
+
+    // 1. SCADA-03：迟到历史 SOE 仅写 HTSOELOG，严禁倒推覆盖更新时标的当前 REALVALUE 或造假反向 COS。
+    RtDigital yx;
+    yx.YXSIGNALID = 9101;
+    yx.YXSIGNALNAME = zh("历史SOE测试遥信");
+    yx.KEEPFROMOPENTOOTHER = 1;  // 1s 防抖
+    runtime.setDigital(yx);
+
+    DigitalSample initOpen;
+    initOpen.hasValue = true;
+    initOpen.REALVALUE = yx_value::Open;
+    initOpen.hasStatus = true;
+    initOpen.STATUS = 0;
+    initOpen.timeMs = 1000;
+    runtime.applyDigital(9101, initOpen);
+
+    // 防抖变位 0 -> 1：在 t=2000 触发，t=3000 poll() 到期时必须上报 updatedDigitals 以便回写 RTDB。
+    DigitalSample toClose;
+    toClose.hasValue = true;
+    toClose.REALVALUE = yx_value::Close;
+    toClose.hasStatus = true;
+    toClose.STATUS = 0;
+    toClose.timeMs = 2000;
+    DigitalUpdateResult debouncing = runtime.applyDigital(9101, toClose);
+    CHECK(debouncing.cos.isEmpty());
+    CHECK(runtime.digital(9101).REALVALUE == yx_value::Open);
+
+    runtime.setNowMs(3000);
+    ScadaEvents polledYx = runtime.poll();
+    CHECK(polledYx.cos.size() == 1 && polledYx.cos.at(0).NEWVALUE == yx_value::Close);
+    CHECK(polledYx.updatedDigitals.contains(9101));
+    CHECK(runtime.digital(9101).REALVALUE == yx_value::Close);
+    CHECK(runtime.digital(9101).CURRENTTIMETAG == 2000);
+
+    // 迟到的历史 SOE（timeMs = 1500 < CURRENTTIMETAG = 2000，值为 Open）：只产 SOE，不改现值、不产假 COS。
+    DigitalSample lateSoe;
+    lateSoe.hasValue = true;
+    lateSoe.REALVALUE = yx_value::Open;
+    lateSoe.hasStatus = true;
+    lateSoe.STATUS = 0;
+    lateSoe.timeMs = 1500;
+    lateSoe.soe = true;
+    DigitalUpdateResult lateRes = runtime.applyDigital(9101, lateSoe);
+    CHECK(lateRes.soe.size() == 1 && lateRes.soe.at(0).STARTTIME == 1500
+          && lateRes.soe.at(0).VALUETYPE == yx_value::Open);
+    CHECK(lateRes.cos.isEmpty());
+    CHECK(runtime.digital(9101).REALVALUE == yx_value::Close);
+    CHECK(runtime.digital(9101).CURRENTTIMETAG == 2000);
+
+    // 2. SCADA-04：abortSession 无条件释放 Selected 与 Executing 会话。
+    RtControl ctrl;
+    ctrl.CTRLSIGNALID = 9201;
+    ctrl.CONTROLTYPE = control_type::DoublePoint;
+    runtime.setControl(ctrl);
+    ControlCommand selCmd = closeCmd(9201);
+    CHECK(runtime.select(selCmd).ok);
+    CHECK(runtime.controlPhase(9201) == control_phase::Selected);
+    CHECK(runtime.abortSession(control_target::Control, 9201));
+    CHECK(runtime.controlPhase(9201) == control_phase::Idle);
+    // 释放后立即可重新 select，不锁死 15s。
+    CHECK(runtime.select(selCmd).ok);
+    CHECK(runtime.execute(selCmd).ok);
+    CHECK(runtime.controlPhase(9201) == control_phase::Executing);
+    CHECK(runtime.abortSession(9201));
+    CHECK(runtime.controlPhase(9201) == control_phase::Idle);
+
+    // 3. SCADA-05：(a) 品质位保留、(b) 坏/检修品质恢复跳过死区重判越限、(c) 恢复日志保留真实峰值、(d) 关告警复位 BREAKLIMIT。
+    RtAnalog yc;
+    yc.YCSIGNALID = 9301;
+    yc.YCSIGNALNAME = zh("越限峰值遥测");
+    yc.ALARMAVAILBLE = analog_alarm_mask::Top | analog_alarm_mask::Bottom;
+    yc.ALARMTOP = 100.0;
+    yc.ALARMTOPDEATH = 2.0;
+    yc.ALARMBOTTOM = 10.0;
+    yc.ALARMBOTTOMDEATH = 1.0;
+    yc.SENSITY = 5.0;
+    yc.YCMAXVALUE = 500.0;
+    runtime.setAnalog(yc);
+
+    // (a) 带 Test 品质输入超量程与 NaN：叠加 Overflow / Invalid 而不擦除已有 Test 位。
+    AnalogSample s;
+    s.hasValue = true;
+    s.hasStatus = true;
+    s.STATUS = quality::Test;
+    s.REALVALUE = 600.0;
+    s.timeMs = 3100;
+    runtime.applyAnalog(9301, s);
+    CHECK((runtime.analog(9301).STATUS & (quality::Test | quality::Overflow))
+          == (quality::Test | quality::Overflow));
+
+    s.STATUS = quality::Substituted;
+    s.REALVALUE = std::numeric_limits<double>::quiet_NaN();
+    s.timeMs = 3200;
+    runtime.applyAnalog(9301, s);
+    CHECK((runtime.analog(9301).STATUS & (quality::Substituted | quality::Invalid))
+          == (quality::Substituted | quality::Invalid));
+
+    // (b) 检修态（Test）下值为 105.0（> ALARMTOP 100.0，因 Test 抑制越限），随后品质恢复 Good 且值为 105.2
+    // （变化 0.2 < SENSITY 5.0）：必须跳过死区早退立即补报越上限！
+    s.STATUS = quality::Test;
+    s.REALVALUE = 105.0;
+    s.timeMs = 3300;
+    AnalogUpdateResult inTest = runtime.applyAnalog(9301, s);
+    CHECK(inTest.limits.isEmpty());
+    CHECK(runtime.analog(9301).BREAKLIMIT == break_limit::Normal);
+
+    s.STATUS = 0;
+    s.REALVALUE = 105.2;
+    s.timeMs = 3400;
+    AnalogUpdateResult recoveredQual = runtime.applyAnalog(9301, s);
+    CHECK(recoveredQual.limits.size() == 1
+          && recoveredQual.limits.at(0).BREAKLIMITTYPE == break_limit::Top
+          && recoveredQual.limits.at(0).RECOVERD == 0);
+    CHECK(runtime.analog(9301).BREAKLIMIT == break_limit::Top);
+
+    // (c) 越限期间冲高到 128.5，回落到 90.0 恢复：恢复日志 BREAKVALUE 必须保留峰值 128.5，RECOVERVALUE 为 90.0。
+    s.REALVALUE = 128.5;
+    s.timeMs = 3500;
+    runtime.applyAnalog(9301, s);
+    s.REALVALUE = 99.0;  // 仍在回差死区内
+    s.timeMs = 3600;
+    runtime.applyAnalog(9301, s);
+    s.REALVALUE = 90.0;  // 恢复正常
+    s.timeMs = 3700;
+    AnalogUpdateResult recLog = runtime.applyAnalog(9301, s);
+    CHECK(recLog.limits.size() == 1 && recLog.limits.at(0).RECOVERD == 1);
+    CHECK(std::fabs(recLog.limits.at(0).BREAKVALUE - 128.5) < 1e-6);
+    CHECK(std::fabs(recLog.limits.at(0).RECOVERVALUE - 90.0) < 1e-6);
+
+    // 越下限期间探底到 1.5，回升到 20.0 恢复：恢复日志 BREAKVALUE 必须保留谷值 1.5。
+    s.REALVALUE = 8.0;
+    s.timeMs = 3800;
+    runtime.applyAnalog(9301, s);
+    s.REALVALUE = 1.5;
+    s.timeMs = 3900;
+    runtime.applyAnalog(9301, s);
+    s.REALVALUE = 20.0;
+    s.timeMs = 4000;
+    AnalogUpdateResult recLow = runtime.applyAnalog(9301, s);
+    CHECK(recLow.limits.size() == 1 && recLow.limits.at(0).RECOVERD == 1);
+    CHECK(std::fabs(recLow.limits.at(0).BREAKVALUE - 1.5) < 1e-6);
+    CHECK(std::fabs(recLow.limits.at(0).RECOVERVALUE - 20.0) < 1e-6);
+
+    // (d) 再次进入越上限后，通过 reconfigureAnalog 在线关闭 ALARMAVAILBLE = 0：BREAKLIMIT 立即复位 Normal。
+    s.REALVALUE = 115.0;
+    s.timeMs = 4100;
+    runtime.applyAnalog(9301, s);
+    CHECK(runtime.analog(9301).BREAKLIMIT == break_limit::Top);
+    RtAnalog disabled = yc;
+    disabled.ALARMAVAILBLE = 0;
+    disabled.ALARMDELAYTIMER = 10;
+    runtime.reconfigureAnalog(disabled);
+    CHECK(runtime.analog(9301).BREAKLIMIT == break_limit::Normal);
+    ScadaEvents disEvents = runtime.poll();
+    CHECK(disEvents.updatedAnalogs.contains(9301));
+}
+
 int main(int argc, char** argv)
 {
     arp::core::Cli cli("arp_scada_run_check", "用法：arp_scada_run_check [选项]");
@@ -1610,6 +1775,7 @@ int main(int argc, char** argv)
     testSafetySignAndBayLock();
     testSeam01ServerWfAndArpSetBayLock();
     testScada01LinkedDigitalAndChecks();
+    testPhase3RuntimeRegressions();
     if (g_fails != 0) {
         std::fprintf(stderr, "failures=%d\n", g_fails);
         return 1;

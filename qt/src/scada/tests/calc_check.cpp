@@ -517,6 +517,116 @@ void scenarioNs3000Syntax(const Paths &paths, const QString &instance, const QSt
                "no calculation is registered without conversion rules");
 }
 
+// Phase 3 回归：CALC-01（双点遥信 2/3 首周期与次周期一致可用、非法值一致无效）、
+// CALC-02（输入点 Test/Substituted/Overflow 聚合向派生点及二级 calc() 级联传播）、
+// SCADA-06（CalcProcess 重载撞上瞬时锁库失败不提前 markLoaded，锁释放后自动重试生效）。
+void scenarioPhase3CalcRegressions(RtdbMng &front, arp::db::Database *verifier, QProcess *calc,
+                                   const Paths &paths, const QString &instance,
+                                   const QString &iniPath)
+{
+    (void)verifier;
+    // --- 1. CALC-02：扩展非阻断品质位传播（Test | Substituted | Overflow） ---
+    const qint64 expectedQual = arp::scada::quality::Substituted | arp::scada::quality::Test
+                                | arp::scada::quality::Overflow;
+    expectTrue(writeAnalog(front, 1, 40.0, arp::scada::quality::Substituted)
+                   && writeAnalog(front, 2, 10.0,
+                                  arp::scada::quality::Test | arp::scada::quality::Overflow),
+               "calc02: write inputs with Substituted and Test|Overflow");
+    expectTrue(waitUntil([&front, expectedQual]() {
+        AnalogValue sum = AnalogValue::empty();
+        AnalogValue twice = AnalogValue::empty();
+        return front.readYc(kSumPoint, &sum) && sum.REALVALUE == 50.0
+               && sum.STATUS == expectedQual
+               && front.readYc(kTwicePoint, &twice) && twice.REALVALUE == 100.0
+               && twice.STATUS == expectedQual;
+    }, kWaitMs), "calc02: Substituted|Test|Overflow propagated to direct and cascaded calc() targets");
+
+    // 输入恢复正常品质（数值不变）时，派生点品质亦须同步回落为 0。
+    expectTrue(writeAnalog(front, 1, 40.0, 0) && writeAnalog(front, 2, 10.0, 0),
+               "calc02: clear extended quality bits on inputs");
+    expectTrue(waitUntil([&front]() {
+        AnalogValue sum = AnalogValue::empty();
+        AnalogValue twice = AnalogValue::empty();
+        return front.readYc(kSumPoint, &sum) && sum.REALVALUE == 50.0 && sum.STATUS == 0
+               && front.readYc(kTwicePoint, &twice) && twice.REALVALUE == 100.0
+               && twice.STATUS == 0;
+    }, kWaitMs), "calc02: derived targets clear extended quality bits when inputs return to Good");
+
+    // --- 2. SCADA-06（CalcProcess 侧）：瞬时锁库导致 build() 失败时不提前推进版本，锁释放后自动重试 ---
+    const qint64 dpYxId = 901;
+    const qint64 dpTargetYcId = 901;
+    const qint64 dpCalcId = 60;
+    QString error;
+    arp::db::Database blocker;
+    expectTrue(blocker.loadFromIni(iniPath, &error) && blocker.open(&error),
+               "scada06-calc: open blocker connection");
+    expectTrue(blocker.exec(QStringLiteral("BEGIN EXCLUSIVE"), &error),
+               "scada06-calc: hold EXCLUSIVE lock during reload");
+    expectTrue(front.publishConfigVersion(0) == arp::rtdb::kOk,
+               "scada06-calc: publish rollback version 0 while DB locked");
+    QThread::msleep(600);  // 超过 200ms busy_timeout，首次 build() 必败并进入退避重试
+
+    expectTrue(blocker.exec(QStringLiteral("DELETE FROM CFGMODIFYINDEXLOG"), &error)
+                   && blocker.exec(QStringLiteral("DELETE FROM RTMODIFYONLINE"), &error)
+                   && blocker.exec(calculationRow(dpCalcId, QStringLiteral("yx(901) + 10")), &error)
+                   && blocker.exec(analogRow(dpTargetYcId, dpCalcId), &error)
+                   && blocker.exec(QStringLiteral("COMMIT"), &error),
+               "scada06-calc: commit new double-point calculation without bumping configStamp");
+    blocker.close();
+
+    DigitalValue dpYx = DigitalValue::empty();
+    dpYx.YXSIGNALID = dpYxId;
+    dpYx.REALVALUE = 2.0;  // 双点遥信合法合位值 2.0
+    dpYx.STATUS = 0;
+    dpYx.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    expectTrue(front.writeYx(dpYx) == arp::rtdb::kOk, "calc01: write double-point yx=2.0");
+
+    expectTrue(waitUntil([&front, dpTargetYcId]() {
+        return analogIs(front, dpTargetYcId, 12.0, true);
+    }, kWaitMs), "scada06-calc & calc01: automatic reload retry succeeded and evaluated yx=2.0 -> 12.0");
+
+    // --- 3. CALC-01：重启 rtcalc 验证双点遥信 2.0/3.0 在首周期（readDirect）与次周期（prefetch）零跳变 ---
+    dpYx.REALVALUE = 3.0;  // 双点遥信不确定态 3.0（0..3 合法整数）
+    dpYx.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    expectTrue(front.writeYx(dpYx) == arp::rtdb::kOk, "calc01: write double-point yx=3.0");
+
+    arp::rtdb::QueueCursor cursor = front.cursorAtEnd(arp::rtdb::kQueueYc);
+    stopChild(calc, nullptr);
+    QByteArray restartOut;
+    expectTrue(startChild(calc, paths.rtcalc,
+                          QStringList() << QStringLiteral("--instance") << instance
+                                        << QStringLiteral("--db-config") << iniPath
+                                        << QStringLiteral("--period-ms")
+                                        << QString::number(kPeriodMs),
+                          &restartOut, "arp_rtcalc (calc01 restart)"),
+               "calc01: restart rtcalc");
+    QThread::msleep(5 * kPeriodMs);
+    std::vector<AnalogValue> dpWrites;
+    std::uint64_t lost = 0;
+    front.readYcSince(&cursor, &dpWrites, 4096, &lost);
+    int dpGoodWrites = 0;
+    int dpInvalidWrites = 0;
+    for (std::size_t i = 0; i < dpWrites.size(); ++i) {
+        if (dpWrites[i].YCSIGNALID == dpTargetYcId) {
+            if ((dpWrites[i].STATUS & arp::scada::quality::Invalid) != 0) {
+                dpInvalidWrites += 1;
+            } else if (dpWrites[i].REALVALUE == 13.0) {
+                dpGoodWrites += 1;
+            }
+        }
+    }
+    expectTrue(dpGoodWrites >= 1 && dpInvalidWrites == 0,
+               "calc01: double-point yx=3.0 usable in cycle 1 and cycle 2+ without Invalid glitch");
+
+    // 非法遥信值（5.0）在批量预取周期同样一致判定为不可用（输出 Invalid）。
+    dpYx.REALVALUE = 5.0;
+    dpYx.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    expectTrue(front.writeYx(dpYx) == arp::rtdb::kOk, "calc01: write illegal yx=5.0");
+    expectTrue(waitUntil([&front, dpTargetYcId]() {
+        return analogIs(front, dpTargetYcId, 0.0, false);
+    }, kWaitMs), "calc01: illegal yx=5.0 marked Invalid in prefetched cycle too");
+}
+
 int run(const Paths &paths, int extra)
 {
     QTemporaryDir tempDir;
@@ -596,6 +706,9 @@ int run(const Paths &paths, int extra)
         }
         if (g_clock.elapsed() < kBudgetMs) {
             scenarioNs3000Syntax(paths, instance, iniPath);
+        }
+        if (g_clock.elapsed() < kBudgetMs) {
+            scenarioPhase3CalcRegressions(front, &verifier, &calc, paths, instance, iniPath);
         }
     } else {
         g_failed += 1;

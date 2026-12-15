@@ -77,22 +77,26 @@ local function binary(f)
   end
 end
 
+local function isfiniteNum(r)
+  return (r - r) == 0
+end
+
 local function finite(r, code)
-  if r ~= r or r == huge or r == -huge then return ERR(code or "pow") end
+  if (r - r) ~= 0 then return ERR(code or "num") end
   return r
 end
 
-lib.ADD = binary(function(a, b) return a + b end)
-lib.SUB = binary(function(a, b) return a - b end)
-lib.MUL = binary(function(a, b) return a * b end)
+lib.ADD = binary(function(a, b) return finite(a + b, "num") end)
+lib.SUB = binary(function(a, b) return finite(a - b, "num") end)
+lib.MUL = binary(function(a, b) return finite(a * b, "num") end)
 lib.DIV = binary(function(a, b)
   if b == 0 then return ERR("div0") end
-  return a / b
+  return finite(a / b, "num")
 end)
 lib.POW = binary(function(a, b) return finite(a ^ b, "pow") end)
 lib.NEG = function(a)
   a = scalar(a)
-  if isnum(a) then return -a end
+  if isnum(a) then return finite(-a, "num") end
   return a
 end
 lib.__SCALAR = scalar
@@ -191,14 +195,14 @@ lib.SUM = statistic("SUM", function(v, bad)
   if bad then return bad end
   local t = 0.0
   for i = 1, #v do t = t + v[i] end
-  return t
+  return finite(t, "num")
 end)
 lib.AVERAGE = statistic("AVERAGE", function(v, bad)
   if bad then return bad end
   if #v == 0 then return ERR("avg0") end
   local t = 0.0
   for i = 1, #v do t = t + v[i] end
-  return t / #v
+  return finite(t / #v, "num")
 end)
 lib.AVG = lib.AVERAGE
 lib.MAX = statistic("MAX", function(v, bad)
@@ -245,14 +249,21 @@ end
 
 local function truncDigits(d) return d >= 0 and floor(d) or -floor(-d) end
 local function scaledAbs(x, digits)
+  if not isfiniteNum(x) or not isfiniteNum(digits) then return nil, nil end
   local factor = 10.0 ^ digits
-  return tonumber(fmt("%.15g", abs(x) * factor)), factor
+  if not isfiniteNum(factor) or factor == 0 then return nil, nil end
+  local prod = abs(x) * factor
+  if not isfiniteNum(prod) then return nil, nil end
+  local scaled = tonumber(fmt("%.15g", prod))
+  if not scaled or not isfiniteNum(scaled) then return nil, nil end
+  return scaled, factor
 end
 local function excelRound(x, digits)
-  if x ~= x or x == huge or x == -huge then return x end
+  if not isfiniteNum(x) or not isfiniteNum(digits) then return ERR("num") end
   local scaled, factor = scaledAbs(x, digits)
+  if not scaled then return ERR("num") end
   local r = floor(scaled + 0.5) / factor
-  return x < 0 and -r or r
+  return finite(x < 0 and -r or r, "num")
 end
 
 lib.__UNKNOWN = function(name) return ERR("unknown", name) end
@@ -286,7 +297,7 @@ lib.__P = {
   ERR = ERR, iserr = iserr, isnum = isnum, isrange = isrange,
   scalar = scalar, resultVal = resultVal, statistic = statistic,
   plain = plain, numeric = numeric, firstBad = firstBad, near = near,
-  finite = finite, truncDigits = truncDigits, scaledAbs = scaledAbs,
+  finite = finite, isfiniteNum = isfiniteNum, truncDigits = truncDigits, scaledAbs = scaledAbs,
   excelRound = excelRound, toTextPart = toTextPart,
 }
 )lua";
@@ -300,7 +311,8 @@ local P = lib.__P
 local ERR, iserr, isnum, isrange = P.ERR, P.iserr, P.isnum, P.isrange
 local scalar, resultVal, statistic = P.scalar, P.resultVal, P.statistic
 local plain, numeric, firstBad, near = P.plain, P.numeric, P.firstBad, P.near
-local finite, truncDigits, scaledAbs, excelRound = P.finite, P.truncDigits, P.scaledAbs, P.excelRound
+local finite, isfiniteNum, truncDigits, scaledAbs, excelRound =
+  P.finite, P.isfiniteNum, P.truncDigits, P.scaledAbs, P.excelRound
 
 local floor, ceil, abs, sqrt, exp, log, pi =
   math.floor, math.ceil, math.abs, math.sqrt, math.exp, math.log, math.pi
@@ -462,50 +474,71 @@ end)
 lib.POWER = numeric("POWER", 2, function(x, y) return finite(x ^ y, "pow") end)
 lib.MOD = numeric("MOD", 2, function(x, y)
   if y == 0 then return ERR("mod0") end
-  return x - y * floor(x / y)
+  return finite(x - y * floor(x / y), "num")
 end)
-lib.ROUND = numeric("ROUND", 2, function(x, d) return excelRound(x, truncDigits(d)) end)
+lib.ROUND = numeric("ROUND", 2, function(x, d)
+  if not isfiniteNum(x) or not isfiniteNum(d) then return ERR("num") end
+  return excelRound(x, truncDigits(d))
+end)
 lib.ROUNDUP = numeric("ROUNDUP", 2, function(x, d)
+  if not isfiniteNum(x) or not isfiniteNum(d) then return ERR("num") end
   local scaled, factor = scaledAbs(x, truncDigits(d))
+  if not scaled then return ERR("num") end
   local r = ceil(scaled) / factor
-  return x < 0 and -r or r
+  return finite(x < 0 and -r or r, "num")
 end)
 lib.ROUNDDOWN = numeric("ROUNDDOWN", 2, function(x, d)
+  if not isfiniteNum(x) or not isfiniteNum(d) then return ERR("num") end
   local scaled, factor = scaledAbs(x, truncDigits(d))
+  if not scaled then return ERR("num") end
   local r = floor(scaled) / factor
-  return x < 0 and -r or r
+  return finite(x < 0 and -r or r, "num")
 end)
-lib.INT = numeric("INT", 1, function(x) return floor(x) + 0.0 end)
+lib.INT = numeric("INT", 1, function(x) return finite(floor(x) + 0.0, "num") end)
 lib.TRUNC = plain("TRUNC", 1, 2, function(n, a)
   local bad = firstBad(a, n)
   if bad then return bad end
-  local d = n == 2 and truncDigits(a[2]) or 0
-  local scaled, factor = scaledAbs(a[1], d)
+  local x = a[1]
+  local rawD = n == 2 and a[2] or 0.0
+  if not isfiniteNum(x) or not isfiniteNum(rawD) then return ERR("num") end
+  local scaled, factor = scaledAbs(x, truncDigits(rawD))
+  if not scaled then return ERR("num") end
   local r = floor(scaled) / factor
-  return a[1] < 0 and -r or r
+  return finite(x < 0 and -r or r, "num")
 end)
 lib.CEILING = numeric("CEILING", 2, function(x, sig)
+  if not isfiniteNum(x) or not isfiniteNum(sig) then return ERR("num") end
   if x == 0 then return 0.0 end
   if sig == 0 or (x > 0 and sig < 0) or (x < 0 and sig > 0) then return ERR("ceilfloor") end
-  local q = tonumber(fmt("%.15g", x / sig))
-  return ceil(q) * sig
+  local ratio = x / sig
+  if not isfiniteNum(ratio) then return ERR("num") end
+  local q = tonumber(fmt("%.15g", ratio))
+  if not q or not isfiniteNum(q) then return ERR("num") end
+  return finite(ceil(q) * sig, "num")
 end)
 lib.FLOOR = numeric("FLOOR", 2, function(x, sig)
+  if not isfiniteNum(x) or not isfiniteNum(sig) then return ERR("num") end
   if x == 0 then return 0.0 end
   if sig == 0 or (x > 0 and sig < 0) or (x < 0 and sig > 0) then return ERR("ceilfloor") end
-  local q = tonumber(fmt("%.15g", x / sig))
-  return floor(q) * sig
+  local ratio = x / sig
+  if not isfiniteNum(ratio) then return ERR("num") end
+  local q = tonumber(fmt("%.15g", ratio))
+  if not q or not isfiniteNum(q) then return ERR("num") end
+  return finite(floor(q) * sig, "num")
 end)
 lib.EVEN = numeric("EVEN", 1, function(x)
+  if not isfiniteNum(x) then return ERR("num") end
   if x == 0 then return 0.0 end
   local r = ceil(abs(x) / 2.0) * 2.0
-  return x < 0 and -r or r
+  return finite(x < 0 and -r or r, "num")
 end)
 lib.ODD = numeric("ODD", 1, function(x)
+  if not isfiniteNum(x) then return ERR("num") end
   if x == 0 then return 1.0 end
   local k = ceil(abs(x))
+  if not isfiniteNum(k) then return ERR("num") end
   if k % 2 == 0 then k = k + 1 end
-  return x < 0 and -k or k
+  return finite(x < 0 and -k or k, "num")
 end)
 
 lib.EXP = numeric("EXP", 1, function(x) return finite(exp(x), "num") end)
@@ -877,6 +910,7 @@ lib.TEXT = function(...)
     end
   end
   local rounded = excelRound(num, decimals)
+  if not isnum(rounded) then return rounded end
   if abs(rounded) < 1e-12 then rounded = 0.0 end
   local s = fmt("%." .. decimals .. "f", rounded)
   if hasComma then

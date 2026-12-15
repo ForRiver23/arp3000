@@ -268,9 +268,13 @@ arp::db::DatabaseConfig databaseConfigOf(const arp::db::Database &db)
 // 后台全量重装工作线程：在独立数据库连接上读取全量配置快照与五防规则提示，主线程不阻塞。
 class ScadaReloadThread : public QThread {
 public:
-    ScadaReloadThread(const arp::db::DatabaseConfig &config, const QString &why)
+    ScadaReloadThread(const arp::db::DatabaseConfig &config, const QString &why,
+                      quint32 targetGeneration, qint64 targetVersion)
         : m_config(config)
         , m_why(why)
+        , m_targetGeneration(targetGeneration)
+        , m_targetVersion(targetVersion)
+        , m_loadedVersion(targetVersion)
         , m_finished(false)
         , m_ok(false)
         , m_wfHintOk(false)
@@ -287,7 +291,8 @@ public:
     bool takeResult(ScadaConfigSnapshot *snapshot, std::unique_ptr<WfRuleHint> *wfHint,
                     bool *wfHintOk, QString *wfHintError,
                     std::unique_ptr<ControlConditionChecker> *conditionChecker,
-                    bool *conditionOk, QString *conditionError, QString *why, QString *error)
+                    bool *conditionOk, QString *conditionError, QString *why,
+                    quint32 *loadedGeneration, qint64 *loadedVersion, QString *error)
     {
         QMutexLocker locker(&m_mutex);
         if (!m_finished) {
@@ -298,6 +303,8 @@ public:
         *wfHintError = m_wfHintError;
         *conditionOk = m_conditionOk;
         *conditionError = m_conditionError;
+        *loadedGeneration = m_targetGeneration;
+        *loadedVersion = m_loadedVersion;
         *error = m_error;
         if (m_ok) {
             *snapshot = m_snapshot;
@@ -319,8 +326,17 @@ protected:
         std::unique_ptr<ControlConditionChecker> cond;
         bool condOk = false;
         QString condErr;
-        bool ok = workerDb.loadFromConfig(m_config, QString(), &err) && workerDb.open(&err)
-                  && ScadaConfigSource::loadSnapshot(&workerDb, &snap, &err);
+        qint64 loadedVer = m_targetVersion;
+        bool ok = workerDb.loadFromConfig(m_config, QString(), &err) && workerDb.open(&err);
+        if (ok) {
+            qint64 dbVer = m_targetVersion;
+            QString verErr;
+            if (arp::operate::readConfigVersion(&workerDb, &dbVer, &verErr)
+                && dbVer >= m_targetVersion) {
+                loadedVer = dbVer;
+            }
+            ok = ScadaConfigSource::loadSnapshot(&workerDb, &snap, &err);
+        }
         if (ok) {
             hint.reset(new WfRuleHint());
             hintOk = hint->load(&workerDb, &hintErr);
@@ -338,6 +354,7 @@ protected:
         QMutexLocker locker(&m_mutex);
         m_ok = ok;
         m_error = err;
+        m_loadedVersion = loadedVer;
         m_wfHintOk = hintOk;
         m_wfHintError = hintErr;
         m_conditionOk = condOk;
@@ -353,6 +370,9 @@ protected:
 private:
     arp::db::DatabaseConfig m_config;
     QString m_why;
+    quint32 m_targetGeneration;
+    qint64 m_targetVersion;
+    qint64 m_loadedVersion;
     mutable QMutex m_mutex;
     bool m_finished;
     bool m_ok;
@@ -366,10 +386,13 @@ private:
     QString m_conditionError;
 };
 
+const qint64 kReloadRetryMs = 1000;
+
 }  // namespace
 
 struct ScadaProcess::AsyncReloadState {
     std::unique_ptr<ScadaReloadThread> worker;
+    QElapsedTimer retryBackoff;
 };
 
 struct DedupKey {
@@ -539,11 +562,16 @@ int ScadaProcess::run()
     m_signFingerprintValid = true;
     m_signCacheValid = true;
     m_signCacheMs = m_monoClock.elapsed();
+    // SCADA-07：启动阶段先判清主备角色，备机态严禁执行 loadManual/releaseStaleHolds/restoreUnacked 改断面或写库，
+    // 防止剥离主机已同步过来的人工置数/封锁或在备库写 HTOPERATIONLOG 与主机事件复制撞主键。
+    followRole();
     // scada 重启时前置、断面都还在：运行库从断面接着走，不从库里的旧值起算。
     m_lastOverflowGen = rtdb::RtdbMng::instance().overflowGeneration();
     adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
-    // 后台全部重启过（段是新建的）时断面上没有未确认标志：按库里还没确认的变位记录补回来。
-    restoreUnacked();
+    if (m_nodeRole != rtdb::NodeRoleStandby) {
+        // 后台全部重启过（段是新建的）时断面上没有未确认标志：按库里还没确认的变位记录补回来。
+        restoreUnacked();
+    }
     if (!m_wfHint.load(&m_db, &error)) {
         // 五防配置装不上不挡启动：拒绝记录里只记规则号；若为 WFTYPE==1 一体化五防，复核回调按故障安全返回不可用。
         std::fprintf(stderr, "arp_scada: five-prevention rules not loaded, refusals record the rule "
@@ -564,16 +592,18 @@ int ScadaProcess::run()
         std::fprintf(stderr, "arp_scada: cannot read HTLOCALID: %s\n", utf8(error).c_str());
         return 5;
     }
-    if (!loadSpool(&error)) {
-        std::fprintf(stderr, "arp_scada: cannot replay spool: %s\n", utf8(error).c_str());
-        return 6;
+    if (m_nodeRole != rtdb::NodeRoleStandby) {
+        if (!loadSpool(&error)) {
+            std::fprintf(stderr, "arp_scada: cannot replay spool: %s\n", utf8(error).c_str());
+            return 6;
+        }
+        if (!loadManual(&error)) {
+            // 记录坏了不挡启动：断面上残留的人工状态随后按「记录里没有」释放。
+            std::fprintf(stderr, "arp_scada: manual override file ignored: %s\n",
+                         utf8(error).c_str());
+        }
+        releaseStaleHolds();
     }
-    if (!loadManual(&error)) {
-        // 记录坏了不挡启动：断面上残留的人工状态随后按「记录里没有」释放。
-        std::fprintf(stderr, "arp_scada: manual override file ignored: %s\n",
-                     utf8(error).c_str());
-    }
-    releaseStaleHolds();
 
     std::printf("arp_scada instance=%s\nARP_READY\n", m_options.instance.toUtf8().constData());
     std::fflush(stdout);
@@ -706,7 +736,9 @@ void ScadaProcess::tick()
     pumpAcks();
     pumpCommands();
     pumpResults();
-    recordEvents(m_runtime.poll());
+    const ScadaEvents polled = m_runtime.poll();
+    syncPolledImages(polled);
+    recordEvents(polled);
     flushEvents();
 }
 
@@ -743,16 +775,23 @@ void ScadaProcess::consumeAsyncReload()
     bool conditionOk = false;
     QString conditionError;
     QString why;
+    quint32 loadedGeneration = 0;
+    qint64 loadedVersion = 0;
     QString error;
     const bool ok = m_asyncReload->worker->takeResult(&snapshot, &wfHint, &wfHintOk, &wfHintError,
                                                       &conditionChecker, &conditionOk,
-                                                      &conditionError, &why, &error);
+                                                      &conditionError, &why, &loadedGeneration,
+                                                      &loadedVersion, &error);
     m_asyncReload->worker.reset();
     if (!ok) {
-        std::fprintf(stderr, "arp_scada: configuration reload failed, keeping the old one: %s\n",
+        m_asyncReload->retryBackoff.start();
+        std::fprintf(stderr,
+                     "arp_scada: configuration reload failed, keeping the old one (will retry): %s\n",
                      utf8(error).c_str());
         return;
     }
+    m_asyncReload->retryBackoff.invalidate();
+    m_configWatch.reloaded(loadedGeneration, loadedVersion);
     ScadaReloadReport report;
     ScadaConfigSource::applySnapshot(snapshot, &m_runtime, &report);
     if (report.signsChanged) {
@@ -799,31 +838,56 @@ void ScadaProcess::followConfig()
     if (!m_configWatch.changed(stamp.generation)) {
         return;
     }
+    if (m_asyncReload && m_asyncReload->retryBackoff.isValid()
+        && !m_asyncReload->retryBackoff.hasExpired(kReloadRetryMs)) {
+        return;
+    }
     QString why;
     QString error;
+    if (!m_db.isOpen() && !connectDb(&error)) {
+        if (m_asyncReload) {
+            m_asyncReload->retryBackoff.start();
+        }
+        std::fprintf(stderr, "arp_scada: configuration changed but database is unreachable, "
+                             "will retry: %s\n",
+                     utf8(error).c_str());
+        return;
+    }
     if (!m_configWatch.needsReload(stamp.generation, stamp.version, &m_db, &why, &error)) {
         if (!error.isEmpty()) {
+            if (m_asyncReload) {
+                m_asyncReload->retryBackoff.start();
+            }
             std::fprintf(stderr, "arp_scada: cannot tell what the configuration change touched, "
                                  "will retry: %s\n",
                          utf8(error).c_str());
+        } else if (m_asyncReload) {
+            m_asyncReload->retryBackoff.invalidate();
         }
         return;
     }
 
     // 2. 快路径：变更明细全部具备明确主键且未超阈值时，按主键做记录级增量重装（毫秒内完成）。
+    // SCADA-06：必须在 applyIncremental 确认成功后才推进 m_configWatch 版本，避免瞬时库断永久丢重载。
     const QVector<arp::operate::ConfigChangeRecord> records = m_configWatch.lastChangedRecords();
     if (m_configWatch.canIncrementalReload() && ScadaConfigSource::canApplyIncremental(records)) {
-        markConfigLoaded();
         ScadaReloadReport report;
         bool wfHintsChanged = false;
         if (!ScadaConfigSource::applyIncremental(&m_db, records, &m_runtime, &report,
                                                  &wfHintsChanged, &error)) {
+            if (m_asyncReload) {
+                m_asyncReload->retryBackoff.start();
+            }
             std::fprintf(stderr,
-                         "arp_scada: incremental configuration reload failed, keeping the old one: "
-                         "%s\n",
+                         "arp_scada: incremental configuration reload failed, keeping the old one "
+                         "(will retry): %s\n",
                          utf8(error).c_str());
             return;
         }
+        if (m_asyncReload) {
+            m_asyncReload->retryBackoff.invalidate();
+        }
+        m_configWatch.reloaded(stamp.generation, stamp.version);
         if (report.signsChanged) {
             m_signCacheValid = true;
             m_signCacheMs = m_monoClock.elapsed();
@@ -851,9 +915,9 @@ void ScadaProcess::followConfig()
         return;
     }
 
-    // 3. 慢路径：整表/批量/回退重装交由后台线程在独立连接上预装快照，避免卡顿 20ms 主循环。
-    markConfigLoaded();
-    m_asyncReload->worker.reset(new ScadaReloadThread(databaseConfigOf(m_db), why));
+    // 3. 慢路径：整表/批量/回退重装交由后台线程在独立连接上预装快照，待 consumeAsyncReload 确认成功后推进版本。
+    m_asyncReload->worker.reset(
+        new ScadaReloadThread(databaseConfigOf(m_db), why, stamp.generation, stamp.version));
     m_asyncReload->worker->start();
 }
 
@@ -886,6 +950,63 @@ void ScadaProcess::syncLimitImages(const QVector<qint64> &analogIds)
     }
 }
 
+void ScadaProcess::syncPolledImages(const ScadaEvents &events)
+{
+    for (int i = 0; i < events.cos.size(); ++i) {
+        m_unacked.insert(events.cos.at(i).YXID, events.cos.at(i).LOCALID);
+    }
+
+    QSet<qint64> yxIds;
+    for (int i = 0; i < events.updatedDigitals.size(); ++i) {
+        yxIds.insert(events.updatedDigitals.at(i));
+    }
+    for (int i = 0; i < events.cos.size(); ++i) {
+        yxIds.insert(events.cos.at(i).YXID);
+    }
+    if (!yxIds.isEmpty()) {
+        std::vector<rtdb::DigitalValue> yxImages;
+        yxImages.reserve(static_cast<std::size_t>(yxIds.size()));
+        for (QSet<qint64>::const_iterator it = yxIds.constBegin(); it != yxIds.constEnd(); ++it) {
+            const qint64 id = *it;
+            if (m_manual.contains(manual_point::Digital, id)) {
+                continue;
+            }
+            qint64 realVal = 0;
+            qint64 status = 0;
+            qint64 timeTag = 0;
+            if (!m_runtime.digitalRuntimeState(id, &realVal, &status, &timeTag)) {
+                continue;
+            }
+            rtdb::DigitalValue image = rtdb::DigitalValue::empty();
+            image.YXSIGNALID = id;
+            image.REALVALUE = static_cast<double>(realVal);
+            image.STATUS = status;
+            image.CURRENTTIMETAG = timeTag;
+            image.unacked = m_unacked.contains(id) ? 1 : 0;
+            yxImages.push_back(image);
+        }
+        if (!yxImages.empty()) {
+            rtdb::RtdbMng::instance().updateYxImages(yxImages);
+        }
+    }
+
+    QSet<qint64> ycSet;
+    for (int i = 0; i < events.updatedAnalogs.size(); ++i) {
+        ycSet.insert(events.updatedAnalogs.at(i));
+    }
+    for (int i = 0; i < events.limits.size(); ++i) {
+        ycSet.insert(events.limits.at(i).SIGNALID);
+    }
+    if (!ycSet.isEmpty()) {
+        QVector<qint64> ycIds;
+        ycIds.reserve(ycSet.size());
+        for (QSet<qint64>::const_iterator it = ycSet.constBegin(); it != ycSet.constEnd(); ++it) {
+            ycIds.append(*it);
+        }
+        syncLimitImages(ycIds);
+    }
+}
+
 void ScadaProcess::followRole()
 {
     const rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
@@ -901,8 +1022,9 @@ void ScadaProcess::followRole()
     std::printf("arp_scada role=%d\n", role);
     std::fflush(stdout);
     if (role == rtdb::NodeRoleStandby) {
-        // 由主降备时放弃未完结的遥控会话，避免备机期间会话超时写入本机事件或误干扰切换后的主机。
+        // 由主降备时放弃未完结的遥控会话与本地旧人工缓存，避免备机期间会话超时写入本机事件或误干扰切换后的主机。
         m_runtime.clearControlSessions();
+        m_manual = ManualOverrides();
         if (m_dispatchDedup) {
             m_dispatchDedup->clear();
         }
@@ -1181,6 +1303,8 @@ void ScadaProcess::promote()
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     m_lastOverflowGen = realtime.overflowGeneration();
     adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
+    restoreUnacked();
+    m_manual = ManualOverrides();
     // 断面上处于人工状态、本机没有记录的点（主机置数、封锁的，经主备节点同步过来）补记录，
     // 升主后照样能取消、解除。
     const qint64 types[] = {manual_point::Analog, manual_point::Digital, manual_point::Power};
@@ -1247,7 +1371,8 @@ void ScadaProcess::pumpDigital()
             image.YXSIGNALID = value.YXSIGNALID;
             image.REALVALUE = static_cast<double>(result.row.REALVALUE);
             image.STATUS = result.row.STATUS;
-            image.CURRENTTIMETAG = value.CURRENTTIMETAG;
+            image.CURRENTTIMETAG = result.row.CURRENTTIMETAG > 0 ? result.row.CURRENTTIMETAG
+                                                                 : value.CURRENTTIMETAG;
             image.unacked = m_unacked.contains(value.YXSIGNALID) ? 1 : 0;
             images.push_back(image);
             ScadaEvents events;
@@ -1259,15 +1384,24 @@ void ScadaProcess::pumpDigital()
     }
 
     std::vector<rtdb::SoeValue> soes;
+    std::vector<rtdb::DigitalValue> soeImages;
     for (;;) {
         soes.clear();
         if (realtime.popSoeBatch(&soes, kPumpBatch) == 0) {
             break;
         }
+        soeImages.clear();
         for (const rtdb::SoeValue &soe : soes) {
             if (m_manual.contains(manual_point::Digital, soe.YXSIGNALID)) {
                 continue;
             }
+            qint64 prevVal = 0;
+            qint64 prevStatus = 0;
+            qint64 prevTime = 0;
+            const bool hasPrev = m_runtime.digitalRuntimeState(soe.YXSIGNALID, &prevVal,
+                                                               &prevStatus, &prevTime);
+            const bool lateHistorical = hasPrev && prevTime > 0 && soe.CURRENTTIMETAG > 0
+                                        && soe.CURRENTTIMETAG < prevTime;
             DigitalSample sample;
             sample.hasValue = true;
             sample.REALVALUE = static_cast<qint64>(soe.REALVALUE);
@@ -1276,10 +1410,29 @@ void ScadaProcess::pumpDigital()
             sample.timeMs = soe.CURRENTTIMETAG;
             sample.soe = true;
             const DigitalUpdateResult result = m_runtime.applyDigital(soe.YXSIGNALID, sample);
+            if (!result.found) {
+                continue;
+            }
+            for (const HtCosLog &row : result.cos) {
+                m_unacked.insert(soe.YXSIGNALID, row.LOCALID);
+            }
+            if (!lateHistorical) {
+                rtdb::DigitalValue image = rtdb::DigitalValue::empty();
+                image.YXSIGNALID = soe.YXSIGNALID;
+                image.REALVALUE = static_cast<double>(result.row.REALVALUE);
+                image.STATUS = result.row.STATUS;
+                image.CURRENTTIMETAG = result.row.CURRENTTIMETAG > 0 ? result.row.CURRENTTIMETAG
+                                                                     : soe.CURRENTTIMETAG;
+                image.unacked = m_unacked.contains(soe.YXSIGNALID) ? 1 : 0;
+                soeImages.push_back(image);
+            }
             ScadaEvents events;
             events.cos = result.cos;
             events.soe = result.soe;
             recordEvents(events);
+        }
+        if (!soeImages.empty()) {
+            realtime.updateYxImages(soeImages);
         }
     }
 }
@@ -1934,8 +2087,14 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
         if (!sentDown) {
             std::fprintf(stderr, "arp_scada: %s downlink queue is full\n",
                          isVirtual ? "virtual device" : "control");
-            // 立即释放本次刚建立或推进的控制会话，避免因下行队列满锁死该控制点 15s。
-            m_runtime.confirm(command.targetKind, command.CTRLSIGNALID, false);
+            // SCADA-04：无条件中止并释放本次建立或推进的控制会话（含 Selected 阶段），
+            // 并将入库操作日志改为真实拒绝原因，绝不锁死 15s 也绝不错记「选择成功」。
+            m_runtime.abortSession(command.targetKind, command.CTRLSIGNALID);
+            if (rawStep != control_phase::Cancel) {
+                log.ok = false;
+                log.OPERATIONRESULT =
+                    isVirtual ? processText("虚装置下行队列满") : processText("遥控下行队列满");
+            }
         }
     }
     bool suppressAudit = false;
@@ -1950,15 +2109,9 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     if (!suppressAudit) {
         recordOperation(log);
     }
-    // 给人机的结论：被拒（含会话超时）、撤销立即给；选择、执行下发了就等前置或虚装置的回执再给。
+    // 给人机的结论：被拒（含会话超时、下行队列满）、撤销立即给；选择、执行下发了就等前置或虚装置的回执再给。
     if (!log.ok || command.controlStep == control_phase::Cancel) {
         publishLog(log, step);
-    } else if (!sentDown) {
-        HtOperationLog refused = log;
-        refused.ok = false;
-        refused.OPERATIONRESULT =
-            isVirtual ? processText("虚装置下行队列满") : processText("遥控下行队列满");
-        publishLog(refused, step);
     }
 }
 
@@ -1966,13 +2119,42 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
 // （选择成功已在请求时记过），失败时结束会话并记「装置拒绝选择」；撤销的回执不再记（撤销在请求时已记、已给结论）。
 void ScadaProcess::handleResult(const rtdb::ControlResult &result)
 {
+    if (result.controlStep == control_phase::Cancel) {
+        return;
+    }
     const bool deviceOk = result.resultCode == control_result::Success;
     const qint64 id = result.CTRLSIGNALID;
     const qint64 targetKind = result.targetKind;
+
+    ControlSessionInfo session;
+    const bool hasSession = m_runtime.controlSession(targetKind, id, &session);
+    // SEAM-02：回执携带非零 requestId 时严格核对当前在途会话，拦截迟到旧回执误结案或误杀新会话；
+    // result.requestId == 0 保持兼容旧前置/虚装置回执。
+    if (result.requestId != 0) {
+        if (!hasSession) {
+            std::fprintf(stderr,
+                         "arp_scada: ignored stale control result without active session "
+                         "for (%lld,%lld) step=%lld requestId=%lld\n",
+                         static_cast<long long>(targetKind), static_cast<long long>(id),
+                         static_cast<long long>(result.controlStep),
+                         static_cast<long long>(result.requestId));
+            return;
+        }
+        if (session.requestId != 0 && result.requestId != session.requestId) {
+            std::fprintf(stderr,
+                         "arp_scada: ignored mismatched control result for (%lld,%lld) step=%lld: "
+                         "result.requestId=%lld != session.requestId=%lld\n",
+                         static_cast<long long>(targetKind), static_cast<long long>(id),
+                         static_cast<long long>(result.controlStep),
+                         static_cast<long long>(result.requestId),
+                         static_cast<long long>(session.requestId));
+            return;
+        }
+    }
     if (result.controlStep == control_phase::Selected) {
-        // 回执属于这个控制点当前的会话（一个 (targetKind, id) 同时只有一个会话），请求编号、人名、票号都取会话的。
-        ControlSessionInfo session;
-        m_runtime.controlSession(targetKind, id, &session);
+        if (!hasSession) {
+            return;
+        }
         if (deviceOk) {
             HtOperationLog selected;
             selected.ok = true;
@@ -2014,9 +2196,6 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
         appendDeviceFrameTrace(&log, result);
         recordOperation(log);
         publishLog(log, control_phase::Selected);
-        return;
-    }
-    if (result.controlStep == control_phase::Cancel) {
         return;
     }
     HtOperationLog log = m_runtime.confirm(targetKind, id, deviceOk);

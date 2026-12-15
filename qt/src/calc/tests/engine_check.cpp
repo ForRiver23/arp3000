@@ -152,6 +152,26 @@ void checkSandbox(Engine *engine)
                QStringLiteral("脚本多次执行间全局变量不残留"));
         engine->release(stateful);
     }
+    /* CALC-03：沙箱禁止通过 setmetatable 注册 __gc 终结器，保留普通元表与受保护元表拦截。 */
+    expectKind(engine,
+               QStringLiteral("local t = setmetatable({}, { __gc = function() while true do end end }) return 1"),
+               error, QStringLiteral("__gc"));
+    expectKind(engine, QStringLiteral("setmetatable(MISSING, {}) return 1"), error);
+    expectNumber(engine,
+                 QStringLiteral("local mt = { __add = function(a, b) return a.v + b.v end } "
+                                "return (setmetatable({v = 3}, mt) + setmetatable({v = 4}, mt))"),
+                 7.0);
+    {
+        Engine::Limits gcLimits;
+        gcLimits.maxSteps = 50000;
+        Engine gcEngine(gcLimits);
+        /* 事后往元表塞 __gc 再触发步数超限 GC 与 ~Engine() 析构，绝不执行死循环终结器。 */
+        expectKind(&gcEngine,
+                   QStringLiteral("local mt = {} local t = setmetatable({}, mt) "
+                                  "mt.__gc = function() while true do end end "
+                                  "while true do end"),
+                   error, QStringLiteral("步数上限"));
+    }
     /* 非法点号（NaN、越界大数）按缺数返回，不触发浮点转整数未定义行为。 */
     expectKind(engine, QStringLiteral("yc(0 / 0)"), Value::Kind::Missing);
     expectKind(engine, QStringLiteral("yc(1e30)"), Value::Kind::Missing);
@@ -213,6 +233,28 @@ void checkLibrary(Engine *engine)
     expectNumber(engine, QStringLiteral("EQ(ADD(0.1, 0.2), 0.3)"), 1.0);
     expectKind(engine, QStringLiteral("DIV(1, 0)"), Value::Kind::Error, QStringLiteral("除数为零"));
     expectKind(engine, QStringLiteral("ERROR('自定义原因')"), Value::Kind::Error, QStringLiteral("自定义原因"));
+
+    /* CALC-04：四则运算与舍入类函数溢出返回 ERR("num")，可被 ISERROR / ERROR.TYPE 捕获，不抛裸 Lua 错误。 */
+    expectKind(engine, QStringLiteral("ADD(1e308, 1e308)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("SUB(-1e308, 1e308)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("MUL(1e308, 10)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("DIV(1e308, 1e-308)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectNumber(engine, QStringLiteral("ISERROR(ADD(1e308, 1e308))"), 1.0);
+    expectNumber(engine, QStringLiteral("ISERROR(MUL(1e308, 10))"), 1.0);
+    expectNumber(engine, QStringLiteral("ISERROR(DIV(1e308, 1e-308))"), 1.0);
+    expectNumber(engine, QStringLiteral("ERROR_TYPE(MUL(1e308, 10))"), 6.0);
+    expectKind(engine, QStringLiteral("ROUND(1.5, 400)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("ROUND(0, 400)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("ROUND(1.5, -400)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("ROUNDUP(1.5, 400)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("ROUNDDOWN(1.5, 400)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("TRUNC(1.5, 400)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("CEILING(1e308, 1e-308)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectKind(engine, QStringLiteral("FLOOR(1e308, 1e-308)"), Value::Kind::Error, QStringLiteral("超出范围"));
+    expectNumber(engine, QStringLiteral("ISERROR(ROUND(1.5, 400))"), 1.0);
+    expectNumber(engine, QStringLiteral("ISERROR(ROUND(0, 400))"), 1.0);
+    expectNumber(engine, QStringLiteral("ISERROR(CEILING(1e308, 1e-308))"), 1.0);
+    expectNumber(engine, QStringLiteral("ISERROR(FLOOR(1e308, 1e-308))"), 1.0);
 
     /* 取点：值带品质，找不到或品质不可用时是缺数，缺数参与 Lua 运算照样传播。 */
     expectNumber(engine, QStringLiteral("yc(1) * 2 + yc(3)"), 125.0);
@@ -380,6 +422,19 @@ void checkPrograms(Engine *engine)
                && program.evaluateCalculation(3).number == 15.0 && program.evaluateScript(10).number == 15.0,
            QStringLiteral("计算量与脚本求值"));
     expect(program.evaluateCalculation(99).kind == Value::Kind::Error, QStringLiteral("没登记的编号报错"));
+
+    /* CALC-03：自定义函数 _ENV 只读保护，禁止写入全局变量造成跨周期状态污染。 */
+    expect(engine->defineFunction(QStringLiteral("LEAKY"),
+                                  QStringLiteral("function(x) leaked = (leaked or 0) + x return leaked end"),
+                                  &error),
+           QStringLiteral("定义尝试写全局的函数：") + error);
+    expectKind(engine, QStringLiteral("LEAKY(5)"), Value::Kind::Error, QStringLiteral("不能修改"));
+    expect(engine->defineFunction(QStringLiteral("PURE_LOCAL"),
+                                  QStringLiteral("function(x) local acc = TWICE(x) + 1 return acc end"),
+                                  &error),
+           QStringLiteral("定义使用局部变量与已登记函数的纯函数：") + error);
+    expectNumber(engine, QStringLiteral("PURE_LOCAL(4)"), 9.0);
+    expectNumber(engine, QStringLiteral("PURE_LOCAL(4)"), 9.0);
 }
 
 void reportTiming(Engine *engine)

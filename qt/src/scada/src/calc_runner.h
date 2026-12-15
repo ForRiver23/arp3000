@@ -81,6 +81,7 @@ private:
 
     struct Result {
         calc::Value value;
+        qint64 quality = 0;
         qint64 cycle = 0;
     };
 
@@ -102,7 +103,8 @@ private:
     void prefetchInputs();
     void cacheWrittenPoint(calc::PointType pointType, qint64 pointId, double value, qint64 status);
     bool readDirect(calc::PointType type, qint64 id, calc::PointValue *out) const;
-    void writeTargets(qint64 calcId, const calc::Value &value, qint64 nowMs);
+    void writeTargets(qint64 calcId, const calc::Value &value, qint64 propagatedQuality,
+                      qint64 nowMs);
     bool writePoint(calc::PointType pointType, qint64 pointId, double value, qint64 status,
                     qint64 nowMs);
     double imageValue(calc::PointType pointType, qint64 pointId) const;
@@ -134,6 +136,7 @@ private:
     // 这一轮正在算的计算量；不在一轮里时 m_evaluating 为假。
     bool m_evaluating;
     qint64 m_current;
+    qint64 m_currentPropagatedQuality;
     // 登记了新的计算量、或这一轮记下了新的依赖：下一轮开始前重排。
     bool m_orderDirty;
     bool m_newDependency;

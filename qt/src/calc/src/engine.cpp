@@ -74,6 +74,41 @@ void pushEnvironment(lua_State *state)
     lua_setmetatable(state, -2);
 }
 
+/* 自定义函数（FUNCTABLE）的只读全局表：可读取库表及已登记函数，禁止写入跨周期全局状态。 */
+void pushReadOnlyEnvironment(lua_State *state)
+{
+    lua_newtable(state);
+    lua_newtable(state);
+    lua_rawgetp(state, LUA_REGISTRYINDEX, &kLibKey);
+    lua_setfield(state, -2, "__index");
+    lua_pushcfunction(state, readOnlyError);
+    lua_setfield(state, -2, "__newindex");
+    lua_pushboolean(state, 0);
+    lua_setfield(state, -2, "__metatable");
+    lua_setmetatable(state, -2);
+}
+
+/* 沙箱内的 setmetatable：保留受保护元表拦截，禁止设置 __gc 终结器以防在 GC/析构阶段脱离步数预算执行。 */
+int safeSetMetatable(lua_State *state)
+{
+    const int mtType = lua_type(state, 2);
+    luaL_checktype(state, 1, LUA_TTABLE);
+    luaL_argexpected(state, mtType == LUA_TNIL || mtType == LUA_TTABLE, 2, "nil or table");
+    if (luaL_getmetafield(state, 1, "__metatable") != LUA_TNIL) {
+        return luaL_error(state, "cannot change a protected metatable");
+    }
+    if (mtType == LUA_TTABLE) {
+        if (lua_getfield(state, 2, "__gc") != LUA_TNIL) {
+            lua_pop(state, 1);
+            return luaL_error(state, "__gc metamethod is not allowed");
+        }
+        lua_pop(state, 1);
+    }
+    lua_settop(state, 2);
+    lua_setmetatable(state, 1);
+    return 1;
+}
+
 /* 只收文本的 load：load(源码 [, 名字])，返回函数，失败时返回 nil 与原因。拒绝字节码。 */
 int safeLoad(lua_State *state)
 {
@@ -338,11 +373,13 @@ int Engine::initTrampoline(lua_State *state)
     lua_rawgetp(state, LUA_REGISTRYINDEX, &kLibKey);
     const int lib = lua_gettop(state);
     const char *base[] = {"assert", "error", "ipairs", "next", "pairs", "select", "tonumber", "tostring",
-                          "type", "rawequal", "rawlen", "rawget", "setmetatable", "getmetatable", "_VERSION"};
+                          "type", "rawequal", "rawlen", "rawget", "getmetatable", "_VERSION"};
     for (size_t i = 0; i < sizeof(base) / sizeof(base[0]); ++i) {
         lua_getglobal(state, base[i]);
         lua_setfield(state, lib, base[i]);
     }
+    lua_pushcfunction(state, safeSetMetatable);
+    lua_setfield(state, lib, "setmetatable");
     lua_pushcfunction(state, safeLoad);
     lua_setfield(state, lib, "load");
     const char *libraries[] = {LUA_MATHLIBNAME, LUA_STRLIBNAME, LUA_TABLIBNAME};
@@ -560,7 +597,7 @@ int Engine::defineTrampoline(lua_State *state)
         pushOutcome(state, ResultError, 0.0, "syntax", message == nullptr ? "" : message);
         return 4;
     }
-    pushEnvironment(state);
+    pushReadOnlyEnvironment(state);
     lua_setupvalue(state, -2, 1);
     const int status = lua_pcall(state, 0, 1, 0);
     if (status != LUA_OK) {

@@ -266,6 +266,8 @@ void appendEvents(ScadaEvents* to, const ScadaEvents& from)
     to->soe += from.soe;
     to->limits += from.limits;
     to->controls += from.controls;
+    to->updatedDigitals += from.updatedDigitals;
+    to->updatedAnalogs += from.updatedAnalogs;
 }
 
 }  // namespace
@@ -302,6 +304,8 @@ public:
         int delayZone = break_limit::Normal;
         qint64 delayDeadlineMs = 0;
         qint64 violationStartMs = 0;
+        double violationPeakValue = 0.0;
+        bool hasViolationPeak = false;
         qint64 dueMs = -1;
     };
     struct Session {
@@ -376,6 +380,7 @@ public:
     HtOperationLog directExecute(const ControlCommand& command);
     HtOperationLog cancel(const ControlCommand& command);
     HtOperationLog confirm(qint64 targetKind, qint64 id, bool deviceOk);
+    bool abortSession(qint64 targetKind, qint64 id);
     int controlPhase(qint64 targetKind, qint64 id) const;
     bool controlSession(qint64 targetKind, qint64 id, ControlSessionInfo* out) const;
     void clearControlSessions();
@@ -762,8 +767,9 @@ void ScadaRuntime::Private::acceptDigital(DigitalSlot& slot, qint64 value, qint6
             *valueChanged = true;
         }
     }
+    const qint64 deadlineBase = manualClock ? when : nowMs();
     row.CURRENTTIMETAG = when;
-    slot.lastAcceptMs = when;
+    slot.lastAcceptMs = deadlineBase;
     if ((row.STATUS & quality::Substituted) != 0) {
         row.SETVALUE = value;
     }
@@ -790,7 +796,7 @@ void ScadaRuntime::Private::acceptDigital(DigitalSlot& slot, qint64 value, qint6
         log.EQUIPID = row.EQUIPID;
         if (delayMs > 0) {
             DelayedCos delayed;
-            delayed.deadlineMs = when + delayMs;
+            delayed.deadlineMs = deadlineBase + delayMs;
             delayed.log = log;
             slot.delayedCos.append(delayed);
         } else if (cosOut) {
@@ -811,7 +817,7 @@ void ScadaRuntime::Private::acceptDigital(DigitalSlot& slot, qint64 value, qint6
         log.EQUIPID = row.EQUIPID;
         if (delayMs > 0) {
             DelayedSoe delayed;
-            delayed.deadlineMs = when + delayMs;
+            delayed.deadlineMs = deadlineBase + delayMs;
             delayed.log = log;
             slot.delayedSoe.append(delayed);
         } else if (soeOut) {
@@ -831,6 +837,58 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
     RtDigital& row = slot.row;
     out.found = true;
     const qint64 when = sample.timeMs > 0 ? sample.timeMs : nowMs();
+    // SCADA-03：迟到的历史时标 SOE（when < 当前断面最新时标）仅补记 HTSOELOG，
+    // 绝不回滚覆盖更新时标的当前 REALVALUE / STATUS / CURRENTTIMETAG，也不造假反向 COS。
+    if (sample.soe && slot.seen && row.CURRENTTIMETAG > 0 && when < row.CURRENTTIMETAG) {
+        const qint64 soeStatus = sample.hasStatus ? quality::merge(row.STATUS, sample.STATUS)
+                                                  : row.STATUS;
+        if (!sample.hasValue || quality::blocksValue(soeStatus)) {
+            out.row = row;
+            return out;
+        }
+        qint64 value = sample.REALVALUE;
+        if (row.TYPE == 0 && (row.PROPERTY & signal_property::Reverse) != 0
+            && (soeStatus & quality::Substituted) == 0) {
+            if (value == yx_value::Open) {
+                value = yx_value::Close;
+            } else if (value == yx_value::Close) {
+                value = yx_value::Open;
+            }
+        }
+        const bool suppress = quality::suppressesAlarm(soeStatus) || row.FILTERALARMONFLAG != 0;
+        const bool suppressSoe = suppress || row.FILTERSOE != 0;
+        if (!suppressSoe) {
+            HtSoeLog log;
+            log.LOCALID = ++soeSeq;
+            log.YXID = row.YXSIGNALID;
+            log.YXNAME = row.YXSIGNALNAME;
+            log.VALUETYPE = value;
+            log.EVENTNAME = (value == yx_value::Close) ? row.ALARMCLOSEMSG : row.ALARMOPENMSG;
+            log.STARTTIME = when;
+            log.STARTMS = msecOf(when);
+            log.SITEID = row.SITEID;
+            log.BAYID = row.BAYID;
+            log.EQUIPID = row.EQUIPID;
+            qint64 delayMs = 0;
+            if (row.DELAYALARMONFLAG != 0) {
+                delayMs = secondsToMs(row.ALARMDELAYTIMER);
+            }
+            if (delayMs > 0) {
+                const qint64 deadlineBase = manualClock ? when : nowMs();
+                DelayedSoe delayed;
+                delayed.deadlineMs = deadlineBase + delayMs;
+                delayed.log = log;
+                slot.delayedSoe.append(delayed);
+                scheduleDigital(id, slot);
+                reschedule();
+            } else {
+                out.soe.append(log);
+            }
+        }
+        out.row = row;
+        return out;
+    }
+
     const qint64 oldStatus = row.STATUS;
     if (sample.hasStatus) {
         row.STATUS = quality::merge(row.STATUS, sample.STATUS);
@@ -881,11 +939,12 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
     }
     const qint64 keepMs = secondsToMs(keepSec);
     if (keepMs > 0) {
+        const qint64 deadlineBase = manualClock ? when : nowMs();
         if (!slot.debounceOn || slot.debounceValue != value) {
             slot.debounceOn = true;
             slot.debounceValue = value;
             slot.debounceTimeMs = when;
-            slot.debounceDeadlineMs = when + keepMs;
+            slot.debounceDeadlineMs = deadlineBase + keepMs;
             slot.debounceSoe = sample.soe;
             out.row = row;
             scheduleDigital(id, slot);
@@ -894,7 +953,7 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
         }
         slot.debounceSoe = sample.soe;
         slot.debounceTimeMs = when;
-        if (when < slot.debounceDeadlineMs) {
+        if (deadlineBase < slot.debounceDeadlineMs) {
             out.row = row;
             scheduleDigital(id, slot);
             reschedule();
@@ -926,6 +985,8 @@ void ScadaRuntime::Private::setAnalog(const RtAnalog& row)
     slot.seen = row.CURRENTTIMETAG != 0;
     if (row.BREAKLIMIT != break_limit::Normal) {
         slot.violationStartMs = row.CURRENTTIMETAG;
+        slot.violationPeakValue = row.REALVALUE;
+        slot.hasViolationPeak = true;
     }
     analogs.insert(row.YCSIGNALID, slot);
     reschedule();
@@ -941,6 +1002,7 @@ void ScadaRuntime::Private::reconfigureAnalog(const RtAnalog& row)
         return;
     }
     AnalogSlot& slot = it.value();
+    const qint64 oldBreakLimit = slot.row.BREAKLIMIT;
     RtAnalog fresh = row;
     fresh.REALVALUE = slot.row.REALVALUE;
     fresh.VALUEOLD = slot.row.VALUEOLD;
@@ -950,8 +1012,33 @@ void ScadaRuntime::Private::reconfigureAnalog(const RtAnalog& row)
     fresh.CURRENTTIMETAG = slot.row.CURRENTTIMETAG;
     fresh.ABNORMALTIMES = slot.row.ABNORMALTIMES;
     slot.row = fresh;
-    if (slot.seen) {
+
+    bool currentZoneDisabled = (slot.row.ALARMAVAILBLE == 0);
+    if (!currentZoneDisabled && slot.row.BREAKLIMIT != break_limit::Normal) {
+        if (slot.row.BREAKLIMIT == break_limit::Top) {
+            currentZoneDisabled = !alarmMaskOn(slot.row.ALARMAVAILBLE, analog_alarm_mask::Top);
+        } else if (slot.row.BREAKLIMIT == break_limit::Bottom) {
+            currentZoneDisabled = !alarmMaskOn(slot.row.ALARMAVAILBLE, analog_alarm_mask::Bottom);
+        } else if (slot.row.BREAKLIMIT == break_limit::HiTop) {
+            currentZoneDisabled = !alarmMaskOn(slot.row.ALARMAVAILBLE, analog_alarm_mask::HiTop);
+        } else if (slot.row.BREAKLIMIT == break_limit::LowBottom) {
+            currentZoneDisabled = !alarmMaskOn(slot.row.ALARMAVAILBLE, analog_alarm_mask::LowBottom);
+        }
+    }
+    if (currentZoneDisabled) {
+        slot.delayOn = false;
+        slot.row.BREAKLIMIT = break_limit::Normal;
+        slot.violationStartMs = 0;
+        slot.violationPeakValue = 0.0;
+        slot.hasViolationPeak = false;
+        if (slot.seen && slot.row.ALARMAVAILBLE != 0) {
+            considerLimit(slot, nowMs(), &carried.limits);
+        }
+    } else if (slot.seen) {
         considerLimit(slot, nowMs(), &carried.limits);
+    }
+    if (slot.row.BREAKLIMIT != oldBreakLimit) {
+        carried.updatedAnalogs.append(row.YCSIGNALID);
     }
     scheduleAnalog(row.YCSIGNALID, slot);
     reschedule();
@@ -1021,16 +1108,22 @@ void ScadaRuntime::Private::commitZone(AnalogSlot& slot, int zone, qint64 when, 
     if (old == zone) {
         return;
     }
+    const double peakValue = slot.hasViolationPeak ? slot.violationPeakValue : slot.row.REALVALUE;
     if (old != break_limit::Normal && out) {
-        out->append(makeLimit(slot, old, slot.violationStartMs, when, 1, slot.row.REALVALUE, slot.row.REALVALUE));
+        out->append(makeLimit(slot, old, slot.violationStartMs, when, 1, peakValue, slot.row.REALVALUE));
     }
     slot.row.BREAKLIMIT = zone;
     if (zone != break_limit::Normal) {
         slot.violationStartMs = when;
+        slot.violationPeakValue = slot.row.REALVALUE;
+        slot.hasViolationPeak = true;
         slot.row.ABNORMALTIMES += 1;
         if (out) {
             out->append(makeLimit(slot, zone, when, 0, 0, slot.row.REALVALUE, 0));
         }
+    } else {
+        slot.violationPeakValue = 0.0;
+        slot.hasViolationPeak = false;
     }
 }
 
@@ -1041,20 +1134,35 @@ void ScadaRuntime::Private::considerLimit(AnalogSlot& slot, qint64 when, QVector
         return;
     }
     const int zone = stableZone(slot.row, slot.row.REALVALUE, slot.row.BREAKLIMIT);
+    const qint64 delayMs = secondsToMs(slot.row.ALARMDELAYTIMER);
+    if (slot.row.BREAKLIMIT == break_limit::Top || slot.row.BREAKLIMIT == break_limit::HiTop) {
+        if ((zone == slot.row.BREAKLIMIT || delayMs > 0)
+            && (!slot.hasViolationPeak || slot.row.REALVALUE > slot.violationPeakValue)) {
+            slot.violationPeakValue = slot.row.REALVALUE;
+            slot.hasViolationPeak = true;
+        }
+    } else if (slot.row.BREAKLIMIT == break_limit::Bottom
+               || slot.row.BREAKLIMIT == break_limit::LowBottom) {
+        if ((zone == slot.row.BREAKLIMIT || delayMs > 0)
+            && (!slot.hasViolationPeak || slot.row.REALVALUE < slot.violationPeakValue)) {
+            slot.violationPeakValue = slot.row.REALVALUE;
+            slot.hasViolationPeak = true;
+        }
+    }
     if (zone == slot.row.BREAKLIMIT) {
         slot.delayOn = false;
         return;
     }
-    const qint64 delayMs = secondsToMs(slot.row.ALARMDELAYTIMER);
     if (delayMs <= 0) {
         slot.delayOn = false;
         commitZone(slot, zone, when, out);
         return;
     }
     if (!slot.delayOn || slot.delayZone != zone) {
+        const qint64 deadlineBase = manualClock ? when : nowMs();
         slot.delayOn = true;
         slot.delayZone = zone;
-        slot.delayDeadlineMs = when + delayMs;
+        slot.delayDeadlineMs = deadlineBase + delayMs;
     }
 }
 
@@ -1084,7 +1192,7 @@ AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSam
         return out;
     }
     if (!std::isfinite(sample.REALVALUE)) {
-        row.STATUS = quality::merge(row.STATUS, quality::Invalid);
+        row.STATUS |= quality::Invalid;
         slot.delayOn = false;
         row.CURRENTTIMETAG = when;
         out.row = row;
@@ -1101,9 +1209,14 @@ AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSam
         return out;
     }
     if (row.YCMAXVALUE > 0.0 && std::fabs(sample.REALVALUE) > row.YCMAXVALUE) {
-        row.STATUS = quality::merge(row.STATUS, quality::Overflow);
+        row.STATUS |= quality::Overflow;
+    } else if (!sample.hasStatus && row.YCMAXVALUE > 0.0) {
+        row.STATUS &= ~quality::Overflow;
     }
-    if (slot.seen && row.SENSITY > 0.0 && std::fabs(sample.REALVALUE - row.REALVALUE) < row.SENSITY) {
+    const bool alarmUnsuppressed =
+        quality::suppressesAlarm(oldStatus) && !quality::suppressesAlarm(row.STATUS);
+    if (slot.seen && !alarmUnsuppressed && row.SENSITY > 0.0
+        && std::fabs(sample.REALVALUE - row.REALVALUE) < row.SENSITY) {
         row.CURRENTTIMETAG = when;
         out.row = row;
         scheduleAnalog(id, slot);
@@ -2075,6 +2188,16 @@ HtOperationLog ScadaRuntime::Private::confirm(qint64 targetKind, qint64 id, bool
     return makeSessionOper(session, false, ctrlText("装置拒绝"), when);
 }
 
+bool ScadaRuntime::Private::abortSession(qint64 targetKind, qint64 id)
+{
+    const TargetKey key(targetKind, id);
+    if (sessions.remove(key) == 0) {
+        return false;
+    }
+    reschedule();
+    return true;
+}
+
 bool ScadaRuntime::Private::controlSession(qint64 targetKind, qint64 id,
                                            ControlSessionInfo* out) const
 {
@@ -2109,22 +2232,28 @@ int ScadaRuntime::Private::controlPhase(qint64 targetKind, qint64 id) const
 
 void ScadaRuntime::Private::pollDigital(DigitalSlot& slot, qint64 now, ScadaEvents* events)
 {
+    bool imageUpdated = false;
     if (slot.debounceOn && now >= slot.debounceDeadlineMs) {
         const qint64 value = slot.debounceValue;
         const qint64 when = slot.debounceTimeMs > 0 ? slot.debounceTimeMs : now;
         const bool soe = slot.debounceSoe;
         slot.debounceOn = false;
         acceptDigital(slot, value, when, soe, &events->cos, &events->soe, 0);
+        imageUpdated = true;
     }
     QVector<DelayedCos> keepCos;
     for (int i = 0; i < slot.delayedCos.size(); ++i) {
         if (slot.delayedCos.at(i).deadlineMs <= now) {
             events->cos.append(slot.delayedCos.at(i).log);
+            imageUpdated = true;
         } else {
             keepCos.append(slot.delayedCos.at(i));
         }
     }
     slot.delayedCos = keepCos;
+    if (imageUpdated) {
+        events->updatedDigitals.append(slot.row.YXSIGNALID);
+    }
     QVector<DelayedSoe> keepSoe;
     for (int i = 0; i < slot.delayedSoe.size(); ++i) {
         if (slot.delayedSoe.at(i).deadlineMs <= now) {
@@ -2160,6 +2289,7 @@ void ScadaRuntime::Private::pollAnalog(AnalogSlot& slot, qint64 now, ScadaEvents
     const int zone = stableZone(slot.row, slot.row.REALVALUE, slot.row.BREAKLIMIT);
     if (zone != slot.row.BREAKLIMIT) {
         commitZone(slot, zone, now, &events->limits);
+        events->updatedAnalogs.append(slot.row.YCSIGNALID);
     }
 }
 
@@ -2543,6 +2673,16 @@ HtOperationLog ScadaRuntime::confirm(qint64 targetKind, qint64 signalId, bool de
     return d_->confirm(targetKind, signalId, deviceOk);
 }
 
+bool ScadaRuntime::abortSession(qint64 CTRLSIGNALID)
+{
+    return d_->abortSession(control_target::Control, CTRLSIGNALID);
+}
+
+bool ScadaRuntime::abortSession(qint64 targetKind, qint64 signalId)
+{
+    return d_->abortSession(targetKind, signalId);
+}
+
 int ScadaRuntime::controlPhase(qint64 CTRLSIGNALID) const
 {
     return d_->controlPhase(control_target::Control, CTRLSIGNALID);
@@ -2592,7 +2732,8 @@ ScadaEvents ScadaRuntime::poll()
 {
     const ScadaEvents fresh = d_->poll();
     if (d_->carried.cos.isEmpty() && d_->carried.soe.isEmpty() && d_->carried.limits.isEmpty()
-        && d_->carried.controls.isEmpty()) {
+        && d_->carried.controls.isEmpty() && d_->carried.updatedDigitals.isEmpty()
+        && d_->carried.updatedAnalogs.isEmpty()) {
         return fresh;
     }
     // 定时器先结算的事件更早，排在前面。

@@ -73,6 +73,8 @@ private:
     // 运行库里的越限状态与断面不同的遥测，把断面的越限状态改成运行库的（重装改了限值后）。
     void syncLimitImages();
     void syncLimitImages(const QVector<qint64> &analogIds);
+    // 把 m_runtime.poll() 延时结算出的防抖遥信、延时 COS 未确认标志与延时越限同步回写到实时库断面。
+    void syncPolledImages(const ScadaEvents &events);
     // 运行库里这些点的值、品质、越限状态和未确认标志取断面上的当前值（启动、升主、重装后新加的点）。
     void adoptImages(const QVector<qint64> &analogIds, const QVector<qint64> &digitalIds);
     // 队列溢出代次推进后的断面补对账：与运行库旧值逐点比对，补生变位（置未确认）并重判越限，不静默吞掉变位。
