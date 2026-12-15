@@ -2019,16 +2019,32 @@ void testStdby03Regressions(const QString &dir, const QString &driverPath,
         expect(holeElapsedMs < 3000,
                "stdby03(event): 1,000,000-LOCALID hole traversed rapidly via cursor pagination");
 
-        // 继续空转 12 轮验证稳态零回弹（rowsInserted 与 rowsSent 不再无限增长）。
-        for (int flush = 0; flush < 3; ++flush) {
+        // 先把收敛尾声尚在 TCP 环回缓冲区中的报告/行报文排空，确保双方均已知晓最新 peerMax 与 tailDigest，
+        // 再继续空转 10 轮验证稳态零回弹（rowsInserted 与 rowsSent 不再增长）。
+        for (int flush = 0; flush < 15; ++flush) {
+            QCoreApplication::processEvents();
             simNow += 200;
+            bool drainedAny = false;
             arp::netbus::Message msg;
             while (busA.receive(proc, arp::netbus::kBusTcp, &msg)) {
                 syncA.handleMessage(msg.payload, simNow, &busA, proc);
+                drainedAny = true;
             }
             while (busB.receive(proc, arp::netbus::kBusTcp, &msg)) {
                 syncB.handleMessage(msg.payload, simNow, &busB, proc);
+                drainedAny = true;
             }
+            if (syncA.stats().peerMax[0] == syncA.stats().localMax[0]
+                && syncB.stats().peerMax[0] == syncB.stats().localMax[0] && !drainedAny
+                && flush >= 2) {
+                break;
+            }
+            if (syncA.stats().peerMax[0] != syncA.stats().localMax[0]
+                || syncB.stats().peerMax[0] != syncB.stats().localMax[0]) {
+                syncA.tick(simNow, true, &busA, proc);
+                syncB.tick(simNow, true, &busB, proc);
+            }
+            QCoreApplication::processEvents();
             QThread::msleep(15);
         }
         const quint64 sentSteadyA = syncA.stats().rowsSent;
