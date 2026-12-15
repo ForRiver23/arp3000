@@ -95,6 +95,7 @@ AutoAckNotice ControlScheduler::makeAutoAck(int mailboxSlot,
 {
     AutoAckNotice notice;
     notice.mailboxSlot = mailboxSlot;
+    notice.key = key;
     notice.response.ackReqSeq = reqSeq;
     notice.response.state = state;
     notice.response.resultCode = resultCode;

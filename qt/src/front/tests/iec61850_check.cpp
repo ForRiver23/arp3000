@@ -471,6 +471,51 @@ void runEndToEnd()
           "场景3/4: dchg 报告正确入 SOE 队列");
     check(!rtdb.popSoe(&soeOut), "场景4: A/B 双网重复 dchg SOE 去重成功");
 
+    // 场景 3c（COMM-02 回归）：Report 含 AccessResult::failure [0] 时按无效品质处理且不左移后续成员。
+    {
+        const qint64 tFail1 = tDchg + 100;
+        QVector<QByteArray> failVals1;
+        failVals1.append(encodeMmsAccessFailure(10));                    // idx 0: 遥测 1001 访问失败
+        failVals1.append(buildSampleDbposStruct("40", "0000", tFail1));  // idx 1: Dbpos 01b->0(分)
+        failVals1.append(buildSampleSpsStruct(false, "0000", tFail1));   // idx 2: 单点 2002->0
+        QVector<quint8> failReasons1;
+        failReasons1 << kReasonGi << kReasonGi << kReasonGi;
+        iedA.sendReport(QStringLiteral("BR01_brcbTrip01"), QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                        eid2, QByteArray::fromHex("E0"), 5, failVals1, failReasons1);
+        pumpEvents(40);
+
+        arp::rtdb::AnalogValue ycAfter;
+        arp::rtdb::DigitalValue yx2001After;
+        arp::rtdb::DigitalValue yx2002After;
+        check(rtdb.readYc(1001, &ycAfter) && (ycAfter.STATUS & 0x80) != 0,
+              "COMM-02: idx 0 AccessResult::failure 将遥测 1001 置无效品质");
+        check(rtdb.readYx(2001, &yx2001After) && yx2001After.REALVALUE == 0.0
+                  && yx2001After.STATUS == 0,
+              "COMM-02: idx 1 遥信 2001 未受 idx 0 失败影响，准确更新为分位(0)且品质正常");
+        check(rtdb.readYx(2002, &yx2002After) && yx2002After.REALVALUE == 0.0
+                  && yx2002After.STATUS == 0,
+              "COMM-02: idx 2 遥信 2002 未左移丢失，准确更新为 0 且品质正常");
+
+        // 反向验证：idx 1（SOE 绑定双点遥信 2001）访问失败，idx 0 与 idx 2 正常刷新。
+        const qint64 tFail2 = tDchg + 200;
+        QVector<QByteArray> failVals2;
+        failVals2.append(buildSampleAnalogStruct(333.5f, "0000", tFail2));  // idx 0: 遥测 1001=333.5
+        failVals2.append(encodeMmsAccessFailure(3));                         // idx 1: 遥信 2001 失败
+        failVals2.append(buildSampleSpsStruct(true, "0000", tFail2));        // idx 2: 单点 2002->1
+        iedA.sendReport(QStringLiteral("BR01_brcbTrip01"), QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                        eid2, QByteArray::fromHex("E0"), 5, failVals2, failReasons1);
+        pumpEvents(40);
+
+        check(rtdb.readYc(1001, &ycAfter) && std::fabs(ycAfter.REALVALUE - 333.5) < 1e-3
+                  && ycAfter.STATUS == 0,
+              "COMM-02: idx 0 遥测 1001 恢复为 333.5 且品质正常");
+        check(rtdb.readYx(2001, &yx2001After) && (yx2001After.STATUS & 0x80) != 0,
+              "COMM-02: idx 1 SOE 遥信 2001 访问失败置无效品质");
+        check(rtdb.readYx(2002, &yx2002After) && yx2002After.REALVALUE == 1.0
+                  && yx2002After.STATUS == 0,
+              "COMM-02: idx 2 遥信 2002 未受 idx 1 失败影响，准确更新为 1 且品质正常");
+    }
+
     // 场景 6：SBOw 未选执行拒控(NotSelected)、选择->执行成功、Direct 直控成功、LastApplError 否定确认
     const ControlBinding* b3001 = channel.findControl(3001);
     const ControlBinding* b3002 = channel.findControl(3002);

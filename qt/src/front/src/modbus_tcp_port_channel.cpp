@@ -269,6 +269,7 @@ void ModbusTcpPortChannel::trySendControl()
         return;
     }
     if (!m_modbusDriver->sendRequest(m_pending.plan.request)) {
+        m_modbus->cancelUnsent();
         finishControl(arp::scada::control_result::Rejected);
         return;
     }

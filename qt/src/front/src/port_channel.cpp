@@ -417,10 +417,22 @@ quint32 PortChannel::activeRoleEpoch() const
 
 void PortChannel::writeAutoAck(const AutoAckNotice& notice)
 {
-    if (notice.mailboxSlot < 0 || m_sink == nullptr || m_sink->db() == nullptr) {
+    if (m_sink == nullptr || m_sink->db() == nullptr) {
         return;
     }
-    m_sink->db()->ackAutoSetpointAt(notice.mailboxSlot, notice.response);
+    int slot = notice.mailboxSlot;
+    if (notice.key.id != 0) {
+        rtdb::AutoSetpointRequest probe = rtdb::AutoSetpointRequest::empty();
+        if (slot < 0 || !m_sink->db()->readAutoSetpointAt(slot, &probe, nullptr)
+            || static_cast<int>(probe.targetKind) != notice.key.targetKind
+            || probe.targetId != notice.key.id) {
+            slot = m_sink->db()->findAutoSetpointSlot(notice.key.targetKind, notice.key.id);
+        }
+    }
+    if (slot < 0) {
+        return;
+    }
+    m_sink->db()->ackAutoSetpointAt(slot, notice.response);
 }
 
 bool PortChannel::handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command)
@@ -555,6 +567,7 @@ void PortChannel::completeActiveControl(int result)
         m_scheduler.recordAutoSentResult(key, done.command.SETTINGVALUE, ok);
         AutoAckNotice notice;
         notice.mailboxSlot = done.mailboxSlot;
+        notice.key = key;
         notice.response.ackReqSeq = done.autoReqSeq;
         notice.response.state = ok ? rtdb::AutoDone
                                    : (result == arp::scada::control_result::Timeout

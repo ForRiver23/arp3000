@@ -258,7 +258,7 @@ SessionTick ModbusTcpSession::notePathDown(int netSide, qint64 nowMs)
 
 void ModbusTcpSession::cancelOutstanding()
 {
-    m_pending.active = false;
+    m_pending = Pending();
     m_rx.clear();
     clearRetransmit();
 }

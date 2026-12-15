@@ -1991,9 +1991,14 @@ bool FepBundle::exportFromDatabase(const QString& dbIniPath, qint64 nodeAliaId,
 
     if (!bundle.forwards.isEmpty()) {
         QString wfErr;
-        if (wf::WfConfigLoader().load(db, &bundle.wfTables, &wfErr)) {
-            bundle.hasWfTables = true;
+        if (!wf::WfConfigLoader().load(db, &bundle.wfTables, &wfErr)) {
+            if (error != nullptr) {
+                *error = QStringLiteral("导出包含调度转发通道的 .arpfep 时加载五防表失败：%1")
+                             .arg(wfErr.isEmpty() ? QStringLiteral("未知错误") : wfErr);
+            }
+            return false;
         }
+        bundle.hasWfTables = true;
     }
 
     const QByteArray canonical = serializeCanonicalBinary(bundle);

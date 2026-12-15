@@ -397,7 +397,18 @@ void ModbusRtuSession::cancelOutstanding()
         m_staleReadBytes = expectedReadByteCount(m_pending.function, m_pending.quantity);
         m_staleUntilMs = lastSendMs() + timeoutConfig().ackTimeoutMs;
     }
-    m_pending.active = false;
+    m_pending = Pending();
+    m_drain = false;
+    m_drainUntilMs = 0;
+    m_rx.clear();
+    m_rxB.clear();
+    clearRetransmit();
+}
+
+void ModbusRtuSession::cancelUnsent()
+{
+    // 报文未能写入串口：总线上不存在迟到应答，直接彻底清理重发与在途状态，不置读防撞窗口。
+    m_pending = Pending();
     m_drain = false;
     m_drainUntilMs = 0;
     m_rx.clear();

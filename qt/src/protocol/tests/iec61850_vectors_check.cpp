@@ -165,8 +165,67 @@ void testOsiAndMmsRoundtrip()
               && report.dataSetRef == QStringLiteral("IED1PROT/LLN0$dsTrip")
               && report.entryId == eid && report.includedIndices0.size() == 1
               && report.includedIndices0.at(0) == 0 && report.values.size() == 1
+              && report.valueFailed.size() == 1 && !report.isValueFailed(0)
               && report.reasonCodes.size() == 1 && report.reasonCodes.at(0) == kReasonDchg,
           "MMS Report 全字段校验");
+
+    // COMM-02: Report 中间/首部含 AccessResult::failure [0] 时必须保留失败占位，维持与数据集 1:1 下标对齐。
+    QVector<QByteArray> failRptItems;
+    failRptItems.append(encodeMmsVisibleString(QStringLiteral("BR01_brcbTrip01")));
+    // OptFlds 0x5D80 = SeqNum|ReasonCode|DataSet|DataRef|EntryID|ConfRev
+    failRptItems.append(encodeMmsBitString(QByteArray::fromHex("5D80"), 6));
+    failRptItems.append(encodeMmsUnsigned(8));
+    failRptItems.append(encodeMmsVisibleString(QStringLiteral("IED1PROT/LLN0$dsTrip")));
+    failRptItems.append(encodeMmsOctetString(eid));
+    failRptItems.append(encodeMmsUnsigned(1));
+    // Inclusion: 3 位全 1 (idx 0, 1, 2) -> 0xE0, unused=5
+    failRptItems.append(encodeMmsBitString(QByteArray::fromHex("E0"), 5));
+    // DataRef x 3
+    failRptItems.append(encodeMmsVisibleString(QStringLiteral("IED1PROT/MMXU1$MX$A$phsA")));
+    failRptItems.append(encodeMmsVisibleString(QStringLiteral("IED1PROT/XCBR1$ST$Pos")));
+    failRptItems.append(encodeMmsVisibleString(QStringLiteral("IED1PROT/MMXU1$MX$TotW")));
+    // Values x 3: idx 0 = failure [0] (DataAccessError=3), idx 1 = Dbpos 10b, idx 2 = Float 220.5
+    failRptItems.append(encodeMmsAccessFailure(3));
+    failRptItems.append(encodeMmsStructure(doMembers));
+    QVector<QByteArray> analogMembers;
+    QVector<QByteArray> magMembers;
+    magMembers.append(encodeMmsFloat32(220.5f));
+    analogMembers.append(encodeMmsStructure(magMembers));
+    analogMembers.append(encodeMmsBitString(QByteArray::fromHex("0000"), 3));
+    failRptItems.append(encodeMmsStructure(analogMembers));
+    // ReasonCode x 3
+    failRptItems.append(encodeMmsBitString(QByteArray::fromHex("40"), 2));  // dchg
+    failRptItems.append(encodeMmsBitString(QByteArray::fromHex("20"), 2));  // qchg
+    failRptItems.append(encodeMmsBitString(QByteArray::fromHex("04"), 2));  // gi
+
+    const QByteArray failRptPdu = encodeMmsInformationReport(QStringLiteral("RPT"), failRptItems);
+    MmsReport failReport;
+    bool failIsReport = false;
+    check(decodeMmsPdu(failRptPdu, &kind, nullptr, nullptr, &failReport, &failIsReport, nullptr,
+                       nullptr)
+              && kind == MmsUnconfirmed && failIsReport,
+          "COMM-02: 含 AccessResult::failure [0] 的 MMS Report 解码成功");
+    check(failReport.includedIndices0.size() == 3 && failReport.values.size() == 3
+              && failReport.valueFailed.size() == 3 && failReport.valueErrors.size() == 3
+              && failReport.dataRefs.size() == 3 && failReport.reasonCodes.size() == 3,
+          "COMM-02: failure [0] 占位保持 includedIndices0/dataRefs/values/reasonCodes 1:1 对齐");
+    check(failReport.isValueFailed(0) && failReport.valueErrorCode(0) == 3
+              && !failReport.isValueFailed(1) && !failReport.isValueFailed(2),
+          "COMM-02: 仅 idx 0 标记为访问失败(错误码 3)，后续成员未错位");
+    QByteArray dbBits;
+    int dbUnused = 0;
+    double analogVal = 0.0;
+    check(!failReport.values.at(1).children.isEmpty()
+              && failReport.values.at(1).children.at(0).asBitString(&dbBits, &dbUnused)
+              && iec61850DbposToScada(dbBits, dbUnused) == 1
+              && failReport.values.at(2).nodeAtPath(QVector<int>() << 1 << 1) != nullptr
+              && failReport.values.at(2).nodeAtPath(QVector<int>() << 1 << 1)->asFloat32(&analogVal)
+              && std::fabs(analogVal - 220.5) < 1e-3,
+          "COMM-02: idx 1 双点值与 idx 2 遥测浮点均保持原下标精确解码");
+    check(failReport.reasonCodes.at(0) == kReasonDchg
+              && failReport.reasonCodes.at(1) == kReasonQchg
+              && failReport.reasonCodes.at(2) == kReasonGi,
+          "COMM-02: ReasonCode 序列不因 failure [0] 左移错位");
 }
 
 void testDualNetRcbAndControlStateMachine()

@@ -43,6 +43,7 @@ public:
     SessionTick onTick(qint64 nowMs) override;
     bool hasOutstanding() const override;
     void cancelOutstanding() override;
+    void cancelUnsent() override;
 
 private:
     struct Pending {

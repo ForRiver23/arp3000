@@ -42,6 +42,9 @@ bool BundlePortSource::loadChannels(QVector<PortConfig>* ports, QVector<PortConf
 bool BundlePortSource::loadWfTables(wf::WfTables* tables, QString* error) const
 {
     if (tables == nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("五防表输出参数为空");
+        }
         return false;
     }
     FepBundle bundle;
@@ -52,7 +55,15 @@ bool BundlePortSource::loadWfTables(wf::WfTables* tables, QString* error) const
         *tables = bundle.wfTables;
         return true;
     }
-    // 配置包未携带五防表（例如仅做采集或已由中心 SCADA 统一判五防）：返回空五防表且无强制闭锁。
+    if (!bundle.forwards.isEmpty()) {
+        // 包含调度转发通道的配置包缺少五防表：按故障安全（fail-closed）返回失败，
+        // 触发前置 DispatchWf 不可用闭锁，严禁按空表无五防放行调度遥控。
+        if (error != nullptr) {
+            *error = QStringLiteral("前置配置包包含调度转发通道但缺少五防配置表，拒绝按无五防放行");
+        }
+        return false;
+    }
+    // 纯采集配置包（无调度转发通道）不涉及调度遥控五防校验，返回空表不影响采集运行。
     *tables = wf::WfTables();
     return true;
 }

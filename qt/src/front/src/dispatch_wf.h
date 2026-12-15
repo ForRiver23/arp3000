@@ -45,6 +45,7 @@ public:
     void setDatabaseIni(const QString& dbIniPath);
     void load(const wf::WfTables& tables);
     void fail(const QString& reason);
+    void markUnavailable(const QString& reason);
 
     wf::Checker* checker() const;
     const wf::StateView* view() const;

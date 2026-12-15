@@ -27,7 +27,9 @@
 #include "arp/core/service_launch.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
+#include "arp/front/bundle_port_source.h"
 #include "arp/front/config_port_source.h"
+#include "arp/front/fep_bundle.h"
 #include "arp/front/front_runtime.h"
 #include "arp/front/iec104_forward_channel.h"
 #include "arp/front/ini_port_source.h"
@@ -1260,6 +1262,122 @@ bool runEndToEnd(const QString& dbIni, const QString& frontIni)
     return ok;
 }
 
+// COMM-04 回归：
+// 1. 导出含转发通道的 .arpfep 时五防表加载失败绝不吞错，必须报错中止导出；
+// 2. 前置加载含转发通道但缺少五防表的 .arpfep 时 loadWfTables() 返回 false 触发 DispatchWf 故障安全闭锁，
+//    调度遥控一律立即否定确认且不写入实时库命令队列；
+// 3. 纯采集包（无转发通道、无五防表）不受影响。
+bool checkBundleWfFailClosed(const QString& dbIni, const QString& dirPath)
+{
+    QString error;
+    arp::front::FepBundle exported;
+    if (!arp::front::FepBundle::exportFromDatabase(dbIni, 1, QStringLiteral("check"),
+                                                   QStringLiteral("comm04"), &exported, &error)) {
+        return fail(QStringLiteral("COMM-04: 正常库导出含转发 .arpfep 失败：%1").arg(error));
+    }
+    if (exported.forwards.isEmpty() || !exported.hasWfTables) {
+        return fail(QStringLiteral("COMM-04: 正常库导出的调度包应含 forwards 且 hasWfTables=true"));
+    }
+
+    // 1. 纯采集包（forwards 为空、hasWfTables=false）：loadWfTables() 返回 true，不影响纯采集运行。
+    {
+        arp::front::FepBundle acqOnly = exported;
+        acqOnly.forwards.clear();
+        acqOnly.hasWfTables = false;
+        acqOnly.wfTables = arp::wf::WfTables();
+        const QString acqPath = QDir(dirPath).filePath(QStringLiteral("acq_only.arpfep"));
+        if (!acqOnly.saveToFile(acqPath, &error)) {
+            return fail(QStringLiteral("COMM-04: 保存纯采集 .arpfep 失败：%1").arg(error));
+        }
+        arp::front::BundlePortSource acqSource(acqPath);
+        arp::wf::WfTables wfOut;
+        if (!acqSource.loadWfTables(&wfOut, &error)) {
+            return fail(QStringLiteral("COMM-04: 纯采集包 loadWfTables 应成功，实际失败：%1")
+                            .arg(error));
+        }
+    }
+
+    // 2. 含转发通道但 !hasWfTables：loadWfTables() 必须返回 false，且 FrontRuntime 进入故障安全闭锁。
+    {
+        arp::front::FepBundle noWfDispatch = exported;
+        noWfDispatch.hasWfTables = false;
+        noWfDispatch.wfTables = arp::wf::WfTables();
+        for (int i = 0; i < noWfDispatch.forwards.size(); ++i) {
+            noWfDispatch.forwards[i].port.net.PARANETPORT = 0;
+        }
+        const QString noWfPath = QDir(dirPath).filePath(QStringLiteral("no_wf_dispatch.arpfep"));
+        if (!noWfDispatch.saveToFile(noWfPath, &error)) {
+            return fail(QStringLiteral("COMM-04: 保存无五防调度 .arpfep 失败：%1").arg(error));
+        }
+        arp::front::BundlePortSource noWfSource(noWfPath);
+        arp::wf::WfTables wfOut;
+        QString wfErr;
+        if (noWfSource.loadWfTables(&wfOut, &wfErr) || wfErr.isEmpty()) {
+            return fail(QStringLiteral(
+                "COMM-04: 含转发通道且缺五防表的 .arpfep 不得返回成功（禁止 fail-open）"));
+        }
+
+        RtdbHost host;
+        if (!host.start()) {
+            return fail(QStringLiteral("COMM-04: 实时库宿主启动失败"));
+        }
+        arp::front::FrontRuntime runtime;
+        if (!runtime.start(host.instance(), noWfSource, &error)) {
+            return fail(QStringLiteral("COMM-04: 启动无五防调度包 FrontRuntime 失败：%1").arg(error));
+        }
+        const quint16 port1 = listenPortOf(runtime, 1);
+        if (port1 == 0) {
+            runtime.stop();
+            arp::rtdb::RtdbMng::instance().close();
+            return fail(QStringLiteral("COMM-04: 无五防调度包未拉起转发通道 1"));
+        }
+        bool blockedOk = false;
+        {
+            Master one(port1, kCommonAddress1);
+            if (one.start()) {
+                // 点 32 对应 RTCONTROL 7102（NEEDWFCHECK=0）：故障安全闭锁下即便不经规则也必须一律拒绝。
+                one.selectSingle(32);
+                const bool gotNeg = pumpUntil(
+                    [&one]() {
+                        return one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) >= 1;
+                    },
+                    kWaitMs);
+                arp::rtdb::CommandValue unexpectedCmd = arp::rtdb::CommandValue::empty();
+                blockedOk = gotNeg && !arp::rtdb::RtdbMng::instance().popCommand(&unexpectedCmd);
+            }
+        }
+        runtime.stop();
+        arp::rtdb::RtdbMng::instance().close();
+        if (!blockedOk) {
+            return fail(QStringLiteral(
+                "COMM-04: 缺少五防表的调度配置包未触发故障安全闭锁拒绝遥控"));
+        }
+    }
+
+    // 3. 数据库五防表损坏/缺失时导出含转发通道的 .arpfep 必须报错中止，绝不吞错生成无五防包。
+    {
+        arp::db::Database db;
+        if (!db.loadFromIni(dbIni, &error) || !db.open(&error)
+            || !db.exec(QStringLiteral("DROP TABLE \"CFGWFRULE\""), &error)) {
+            return fail(QStringLiteral("COMM-04: 构造损坏五防表测试库失败：%1").arg(error));
+        }
+        db.close();
+        arp::front::FepBundle brokenBundle;
+        QString exportErr;
+        if (arp::front::FepBundle::exportFromDatabase(dbIni, 1, QStringLiteral("check"),
+                                                      QStringLiteral("broken"), &brokenBundle,
+                                                      &exportErr)
+            || exportErr.isEmpty()) {
+            return fail(QStringLiteral(
+                "COMM-04: 含转发通道导出遇到五防表加载失败时竟吞错返回成功"));
+        }
+    }
+
+    arp::front::writeStdout(QStringLiteral(
+        "dispatch: COMM-04 bundle WF export fail-fast & missing-WF fail-closed ok\n"));
+    return true;
+}
+
 bool runCheck()
 {
     QTemporaryDir dir;
@@ -1281,7 +1399,7 @@ bool runCheck()
     }
     // 端到端时不起采集口 13：它的地址是合成的，连不上只会刷日志。
     return checkLoaded(ports, forwards) && deleteAcquisitionPort(dbIni)
-           && runEndToEnd(dbIni, frontIni);
+           && runEndToEnd(dbIni, frontIni) && checkBundleWfFailClosed(dbIni, dir.path());
 }
 
 }  // namespace

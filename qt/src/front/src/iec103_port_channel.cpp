@@ -451,6 +451,7 @@ void Iec103PortChannel::onPollTimer()
                                                         m_pending.rii);
         }
         if (!sentOk) {
+            m_iec103->cancelUnsent();
             finishControl(arp::scada::control_result::Rejected);
             return;
         }

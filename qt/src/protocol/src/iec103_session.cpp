@@ -691,8 +691,11 @@ SessionError Iec103Session::encodeResetLink(qint64 nowMs, QByteArray* out)
 {
     // 复位命令自身 FCB 为 0；子站复位后期待下一个 FCV=1 的帧 FCB 为 1（IEC 60870-5-2 5.1.2）。
     // 第一个帧若仍为 0，子站按重复帧处理，只回上一次的应答，这一请求（常是总召唤）就丢了。
-    m_fcb = true;
-    return sendPrimary(Iec103FcReset, false, QByteArray(), nowMs, out);
+    const SessionError err = sendPrimary(Iec103FcReset, false, QByteArray(), nowMs, out);
+    if (err == SessionOk) {
+        m_fcb = true;
+    }
+    return err;
 }
 
 SessionError Iec103Session::encodeClassPoll(int dataClass, qint64 nowMs, QByteArray* out)
@@ -1364,6 +1367,7 @@ SessionTick Iec103Session::onTick(qint64 nowMs)
 
 void Iec103Session::cancelOutstanding()
 {
+    m_rx.clear();
     clearRetransmit();
 }
 

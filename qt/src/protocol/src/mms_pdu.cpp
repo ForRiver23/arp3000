@@ -128,17 +128,14 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
     if (resultList == nullptr) {
         return false;
     }
-    QVector<BerNode> items;
-    for (int i = 0; i < resultList->children.size(); ++i) {
-        const BerNode& res = resultList->children.at(i);
-        // AccessResult CHOICE: failure [0] | success Data (context tag 1..17)
-        if (res.isContext(0)) {
-            continue;
-        }
-        items.append(res);
-    }
+    // 保留 listOfAccessResult 全部成员（含 AccessResult::failure [0]）以维持与数据集的 1:1 位置对齐，
+    // 严禁直接 continue 丢弃失败项导致后续成员整体左移错位。
+    const QVector<BerNode>& items = resultList->children;
 
     if (listName == QStringLiteral("LastApplError") && !items.isEmpty()) {
+        if (items.at(0).isContext(0)) {
+            return false;
+        }
         MmsLastApplError parsed;
         if (parseLastApplErrorNode(items.at(0), &parsed)) {
             if (applError != nullptr) {
@@ -156,6 +153,9 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
     // 正终止仅含 Oper 结构体，负终止附带 LastApplError；不可误判为坏帧或普通报告。
     if (listName.contains(QLatin1String("$CO$")) && listName.endsWith(QLatin1String("$Oper"))
         && !items.isEmpty()) {
+        if (items.at(0).isContext(0)) {
+            return false;
+        }
         MmsCommandTermination parsed;
         parsed.cntrlObj = listDomain.isEmpty() ? listName
                                                : (listDomain + QLatin1Char('/') + listName);
@@ -169,7 +169,8 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
                 parsed.ctlNum = static_cast<int>(ctlNumI);
             }
         }
-        if (items.size() >= 2 && parseLastApplErrorNode(items.at(1), &parsed.applError)) {
+        if (items.size() >= 2 && !items.at(1).isContext(0)
+            && parseLastApplErrorNode(items.at(1), &parsed.applError)) {
             parsed.hasApplError = true;
         }
         if (cmdTerm != nullptr) {
@@ -190,10 +191,15 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
 
     *report = MmsReport();
     int idx = 0;
-    report->rptId = items.at(idx++).asVisibleString();
+    const BerNode& rptIdNode = items.at(idx++);
+    if (rptIdNode.isContext(0)) {
+        return false;
+    }
+    report->rptId = rptIdNode.asVisibleString();
+    const BerNode& optNode = items.at(idx++);
     QByteArray optBytes;
     int optUnused = 0;
-    if (!items.at(idx++).asBitString(&optBytes, &optUnused) || optBytes.isEmpty()) {
+    if (optNode.isContext(0) || !optNode.asBitString(&optBytes, &optUnused) || optBytes.isEmpty()) {
         return false;
     }
     const quint8 optHi = static_cast<quint8>(optBytes.at(0));
@@ -201,46 +207,70 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
     report->optFlds = static_cast<quint16>((optHi << 8) | optLo);
 
     if ((report->optFlds & kOptFldSeqNum) != 0 && idx < items.size()) {
-        quint64 seq = 0;
-        items.at(idx++).asUint64(&seq);
-        report->seqNum = static_cast<int>(seq);
+        const BerNode& node = items.at(idx++);
+        if (!node.isContext(0)) {
+            quint64 seq = 0;
+            node.asUint64(&seq);
+            report->seqNum = static_cast<int>(seq);
+        }
     }
     if ((report->optFlds & kOptFldTimeOfEntry) != 0 && idx < items.size()) {
         const BerNode& toe = items.at(idx++);
-        if (toe.rawValue.size() == 6) {
-            report->hasTimeOfEntry = decodeBTime6Ms(toe.rawValue, &report->timeOfEntryMs);
-        } else if (toe.rawValue.size() == 8) {
-            report->hasTimeOfEntry = toe.asUtcTimeMs(&report->timeOfEntryMs);
+        if (!toe.isContext(0)) {
+            if (toe.rawValue.size() == 6) {
+                report->hasTimeOfEntry = decodeBTime6Ms(toe.rawValue, &report->timeOfEntryMs);
+            } else if (toe.rawValue.size() == 8) {
+                report->hasTimeOfEntry = toe.asUtcTimeMs(&report->timeOfEntryMs);
+            }
         }
     }
     if ((report->optFlds & kOptFldDataSet) != 0 && idx < items.size()) {
-        report->dataSetRef = items.at(idx++).asVisibleString();
+        const BerNode& dsNode = items.at(idx++);
+        if (!dsNode.isContext(0)) {
+            report->dataSetRef = dsNode.asVisibleString();
+        }
     }
     if ((report->optFlds & kOptFldBufOvfl) != 0 && idx < items.size()) {
-        items.at(idx++).asBool(&report->bufOvfl);
+        const BerNode& boNode = items.at(idx++);
+        if (!boNode.isContext(0)) {
+            boNode.asBool(&report->bufOvfl);
+        }
     }
     if ((report->optFlds & kOptFldEntryId) != 0 && idx < items.size()) {
-        report->entryId = items.at(idx++).rawValue;
+        const BerNode& eidNode = items.at(idx++);
+        if (!eidNode.isContext(0)) {
+            report->entryId = eidNode.rawValue;
+        }
     }
     if ((report->optFlds & kOptFldConfRev) != 0 && idx < items.size()) {
-        quint64 rev = 0;
-        items.at(idx++).asUint64(&rev);
-        report->confRev = static_cast<quint32>(rev);
+        const BerNode& revNode = items.at(idx++);
+        if (!revNode.isContext(0)) {
+            quint64 rev = 0;
+            revNode.asUint64(&rev);
+            report->confRev = static_cast<quint32>(rev);
+        }
     }
     if ((report->optFlds & kOptFldSegmentation) != 0) {
         // SubSeqNum + MoreSegmentsFollow
         if (idx + 2 <= items.size()) {
-            quint64 subSeq = 0;
-            items.at(idx++).asUint64(&subSeq);
-            report->subSeqNum = static_cast<int>(subSeq);
-            items.at(idx++).asBool(&report->moreSegmentsFollow);
+            const BerNode& subNode = items.at(idx++);
+            const BerNode& moreNode = items.at(idx++);
+            if (!subNode.isContext(0)) {
+                quint64 subSeq = 0;
+                subNode.asUint64(&subSeq);
+                report->subSeqNum = static_cast<int>(subSeq);
+            }
+            if (!moreNode.isContext(0)) {
+                moreNode.asBool(&report->moreSegmentsFollow);
+            }
         }
     }
     if (idx >= items.size()) {
         return false;
     }
+    const BerNode& incNode = items.at(idx++);
     int incUnused = 0;
-    if (!items.at(idx++).asBitString(&report->inclusionBits, &incUnused)) {
+    if (incNode.isContext(0) || !incNode.asBitString(&report->inclusionBits, &incUnused)) {
         return false;
     }
     report->inclusionBitCount = report->inclusionBits.size() * 8 - incUnused;
@@ -254,18 +284,30 @@ bool decodeInformationReportNode(const BerNode& infoRpt, MmsReport* report, bool
 
     const int n = report->includedIndices0.size();
     if ((report->optFlds & kOptFldDataRef) != 0) {
+        report->dataRefs.reserve(n);
         for (int i = 0; i < n && idx < items.size(); ++i) {
-            report->dataRefs.append(items.at(idx++).asVisibleString());
+            const BerNode& refNode = items.at(idx++);
+            report->dataRefs.append(refNode.isContext(0) ? QString() : refNode.asVisibleString());
         }
     }
+    report->values.reserve(n);
+    report->valueFailed.reserve(n);
+    report->valueErrors.reserve(n);
     for (int i = 0; i < n && idx < items.size(); ++i) {
-        report->values.append(items.at(idx++));
+        const BerNode& valNode = items.at(idx++);
+        report->values.append(valNode);
+        int errCode = -1;
+        const bool failed = mmsAccessResultFailure(valNode, &errCode);
+        report->valueFailed.append(failed);
+        report->valueErrors.append(failed ? errCode : -1);
     }
     if ((report->optFlds & kOptFldReasonCode) != 0) {
+        report->reasonCodes.reserve(n);
         for (int i = 0; i < n && idx < items.size(); ++i) {
+            const BerNode& rNode = items.at(idx++);
             QByteArray rBits;
             int rUnused = 0;
-            if (items.at(idx++).asBitString(&rBits, &rUnused) && !rBits.isEmpty()) {
+            if (!rNode.isContext(0) && rNode.asBitString(&rBits, &rUnused) && !rBits.isEmpty()) {
                 report->reasonCodes.append(static_cast<quint8>(rBits.at(0)));
             } else {
                 report->reasonCodes.append(0);
@@ -448,6 +490,23 @@ QByteArray encodeMmsStructure(const QVector<QByteArray>& members)
         body.append(members.at(i));
     }
     return BerWriter::encodeContextConstructed(MmsDataStructure, body);
+}
+
+QByteArray encodeMmsAccessFailure(int dataAccessError)
+{
+    return BerWriter::encodeContextPrimitive(0, BerWriter::encodeIntegerBytes(dataAccessError));
+}
+
+bool mmsAccessResultFailure(const BerNode& node, int* errorCode)
+{
+    if (!node.isContext(0)) {
+        return false;
+    }
+    if (errorCode != nullptr) {
+        qint64 errVal = -1;
+        *errorCode = node.asInt64(&errVal) ? static_cast<int>(errVal) : -1;
+    }
+    return true;
 }
 
 QByteArray encodeMmsControlStruct(bool ctlBoolVal, int ctlValMode, double numericVal,

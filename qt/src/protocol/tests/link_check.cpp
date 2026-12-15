@@ -494,6 +494,63 @@ void testModbusAndCanFixes()
     can.cancelOutstanding();
     CHECK(!can.hasOutstanding());
     CHECK(can.onTick(500).sendFrames.isEmpty());
+
+    // COMM-01: cancelUnsent 撤销发送失败的请求，不留重发槽；RTU 未发出的读不置旧应答防撞窗口；
+    // 103 encodeResetLink 失败时不污染 FCB。
+    {
+        ModbusTcpSession tcpUnsent(nameOf("MODBUS-TCP"));
+        tcpUnsent.setCommPort(net);
+        tcpUnsent.setTimeoutConfig(tc);
+        ModbusRequest writeCoil;
+        CHECK(ModbusTcpSession::bindWriteCoils(ModbusRtuSession::controlPoint(1, 0, 701),
+                                               ModbusWriteSingleCoil, 1, QVector<quint8>(1, 1),
+                                               &writeCoil)
+              == SessionOk);
+        CHECK(tcpUnsent.sendRequest(writeCoil, 0, &frame) == SessionOk);
+        CHECK(tcpUnsent.hasOutstanding());
+        tcpUnsent.cancelUnsent();
+        CHECK(!tcpUnsent.hasOutstanding());
+        CHECK(tcpUnsent.onTick(500).sendFrames.isEmpty());
+    }
+    {
+        ModbusRtuSession rtuUnsent(nameOf("MODBUS-RTU"));
+        rtuUnsent.setCommPort(serialPort());
+        rtuUnsent.setTimeoutConfig(tc);
+        CHECK(rtuUnsent.sendRequest(readOne(1, 525), 0, &frame) == SessionOk);
+        CHECK(rtuUnsent.hasOutstanding());
+        rtuUnsent.cancelUnsent();
+        CHECK(!rtuUnsent.hasOutstanding());
+        CHECK(rtuUnsent.onTick(500).sendFrames.isEmpty());
+        // 未曾发上总线的读被 cancelUnsent 后，立即可重试同从站同形状读（不被 stale 窗口误拦）。
+        CHECK(rtuUnsent.sendRequest(readOne(1, 525), 10, &frame) == SessionOk);
+        rtuUnsent.cancelUnsent();
+    }
+    {
+        Iec103Session s103(nameOf("IEC103"));
+        s103.setCommPort(serialPort());
+        s103.setTimeoutConfig(tc);
+        s103.setLinkAddress(1);
+        s103.setCommonAddress(1);
+        s103.setFcb(false);
+        CHECK(s103.encodeGeneralCommand(160, 1, 2, 1, 0, &frame) == SessionOk);
+        CHECK(s103.hasOutstanding());
+        // 在途未结束时调用 encodeResetLink 失败，不得提前把 FCB 改成 true。
+        CHECK(s103.encodeResetLink(10, &frame) == SessionBusy);
+        CHECK(!s103.fcb());
+        s103.cancelUnsent();
+        CHECK(!s103.hasOutstanding());
+        CHECK(s103.onTick(500).sendFrames.isEmpty());
+    }
+    {
+        CanSession canUnsent(nameOf("CAN"));
+        canUnsent.setCommPort(serialPort());
+        canUnsent.setTimeoutConfig(tc);
+        CHECK(canUnsent.encode(cf, 0, true, &frame) == SessionOk);
+        CHECK(canUnsent.hasOutstanding());
+        canUnsent.cancelUnsent();
+        CHECK(!canUnsent.hasOutstanding());
+        CHECK(canUnsent.onTick(500).sendFrames.isEmpty());
+    }
 }
 
 }  // namespace

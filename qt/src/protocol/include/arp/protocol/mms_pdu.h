@@ -99,6 +99,10 @@ ARP_PROTOCOL_EXPORT QByteArray encodeMmsVisibleString(const QString& text);
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsBitString(const QByteArray& bits, int unusedBits);
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsUtcTime(qint64 epochMs, quint8 quality = 0x0A);
 ARP_PROTOCOL_EXPORT QByteArray encodeMmsStructure(const QVector<QByteArray>& members);
+// 编码 MMS AccessResult::failure [0] IMPLICIT DataAccessError。
+ARP_PROTOCOL_EXPORT QByteArray encodeMmsAccessFailure(int dataAccessError);
+// 判断 MMS AccessResult BER 节点是否为 failure [0]；若是则可选输出 DataAccessError 错误码。
+ARP_PROTOCOL_EXPORT bool mmsAccessResultFailure(const BerNode& node, int* errorCode = nullptr);
 
 // 编码 IEC 61850 控制结构体（$SBOw/$Oper 6 成员，$Cancel 5 成员）。
 // ctlValMode: 0=bool(SPC/DPC), 1=int(INC/ISC), 2=float32(APC AnalogueValue), 3=Tcmd 2-bit BitString(BSC)。
@@ -151,7 +155,33 @@ struct MmsReport {
     QVector<int> includedIndices0;
     QVector<QString> dataRefs;
     QVector<BerNode> values;
+    // 与 values 1:1 下标对齐：对应成员为 AccessResult::failure [0] 时置 true，valueErrors 存错误码（正常项为 -1）。
+    QVector<bool> valueFailed;
+    QVector<int> valueErrors;
     QVector<quint8> reasonCodes;
+
+    bool isValueFailed(int index) const
+    {
+        if (index < 0 || index >= values.size()) {
+            return true;
+        }
+        if (index < valueFailed.size() && valueFailed.at(index)) {
+            return true;
+        }
+        return values.at(index).isContext(0);
+    }
+
+    int valueErrorCode(int index) const
+    {
+        if (index >= 0 && index < valueErrors.size()) {
+            return valueErrors.at(index);
+        }
+        int code = -1;
+        if (index >= 0 && index < values.size() && mmsAccessResultFailure(values.at(index), &code)) {
+            return code;
+        }
+        return -1;
+    }
 
     MmsReport()
         : optFlds(0)

@@ -18,6 +18,8 @@ public:
     virtual bool hasOutstanding() const;
     // 上层主动放弃当前在途请求（如遥控超时）时调用，停止后续重发。
     virtual void cancelOutstanding();
+    // 帧编码完成后底层写传输失败（报文实际未送出）时调用，撤销刚布防的重发槽与在途状态。
+    virtual void cancelUnsent();
     // 取出 feed() 中产生的立即动作（如双网切换后的通道遥信回写和断链侧），免得等到下一次 onTick。
     virtual void takeImmediateActions(QVector<YxFieldWrite>* writes, QVector<int>* closeSides);
 

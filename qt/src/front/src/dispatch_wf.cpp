@@ -41,7 +41,9 @@ DispatchWf::DispatchWf(const rtdb::RtdbMng* realtime)
     : m_view(realtime),
       m_dbIniPath(),
       m_signDb(),
-      m_signDbFailed(false)
+      m_signDbFailed(false),
+      m_unavailable(new Unavailable(tr("五防配置尚未加载"))),
+      m_summary(tr("五防配置尚未加载，调度遥控按故障安全拒绝"))
 {
 }
 
@@ -130,6 +132,11 @@ void DispatchWf::load(const wf::WfTables& tables)
 }
 
 void DispatchWf::fail(const QString& reason)
+{
+    markUnavailable(reason);
+}
+
+void DispatchWf::markUnavailable(const QString& reason)
 {
     m_liveGate.reset();
     m_gate.reset();

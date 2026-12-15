@@ -176,6 +176,7 @@ void ControlDispatcher::start()
     m_autoSeqSeeded = false;
     m_lastAutoSeq = 0;
     for (int i = 0; i < m_autoTargets.size(); ++i) {
+        m_autoTargets[i].slotIndex = -1;
         m_autoTargets[i].lastOfferedReqSeq = 0;
     }
     m_timer.start();
@@ -251,6 +252,31 @@ void ControlDispatcher::onAutoPoll()
         rtdb::AutoSetpointRequest req = rtdb::AutoSetpointRequest::empty();
         rtdb::AutoSetpointResponse resp = rtdb::AutoSetpointResponse::empty();
         if (!m_db->readAutoSetpointAt(entry.slotIndex, &req, &resp)) {
+            entry.slotIndex = -1;
+            entry.lastOfferedReqSeq = 0;
+            const int reSlot = m_db->findAutoSetpointSlot(entry.key.targetKind, entry.key.id);
+            if (reSlot >= 0) {
+                entry.slotIndex = reSlot;
+                m_autoSeqSeeded = false;
+            }
+            continue;
+        }
+        if (static_cast<int>(req.targetKind) != entry.key.targetKind
+            || req.targetId != entry.key.id) {
+            // 实时库重建/槽位重排后缓存槽位已指向其他目标：立即作废缓存、重新定位并跳过本次误控。
+            logError(QStringLiteral("自动遥调邮箱槽位 %1 目标失配（期望 %2:%3，实际 %4:%5），已作废缓存并重查")
+                         .arg(entry.slotIndex)
+                         .arg(entry.key.targetKind)
+                         .arg(static_cast<qlonglong>(entry.key.id))
+                         .arg(static_cast<qlonglong>(req.targetKind))
+                         .arg(static_cast<qlonglong>(req.targetId)));
+            entry.slotIndex = -1;
+            entry.lastOfferedReqSeq = 0;
+            const int reSlot = m_db->findAutoSetpointSlot(entry.key.targetKind, entry.key.id);
+            if (reSlot >= 0) {
+                entry.slotIndex = reSlot;
+                m_autoSeqSeeded = false;
+            }
             continue;
         }
         if (req.reqSeq == 0 || req.reqSeq <= entry.lastOfferedReqSeq

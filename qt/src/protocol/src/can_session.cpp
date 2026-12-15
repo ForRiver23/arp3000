@@ -200,12 +200,17 @@ bool CanSession::takeFrame(CanFrame* out)
 
 SessionTick CanSession::onTick(qint64 nowMs)
 {
-    return tickRetransmit(nowMs);
+    SessionTick tick = tickRetransmit(nowMs);
+    if (tick.error == SessionRetryExceeded) {
+        m_pendingId = 0;
+    }
+    return tick;
 }
 
 void CanSession::cancelOutstanding()
 {
     m_pendingId = 0;
+    m_rx.clear();
     clearRetransmit();
 }
 

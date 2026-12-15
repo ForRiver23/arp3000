@@ -38,6 +38,11 @@ void Session::cancelOutstanding()
     clearRetransmit();
 }
 
+void Session::cancelUnsent()
+{
+    cancelOutstanding();
+}
+
 void Session::takeImmediateActions(QVector<YxFieldWrite>* writes, QVector<int>* closeSides)
 {
     if (writes != 0) {

@@ -56,10 +56,12 @@ struct ScheduledCommand {
 // 调度器产生的自动遥调邮箱即时回执（不走 kQueueControlResult，仅写邮箱响应半区）。
 struct AutoAckNotice {
     int mailboxSlot;
+    ControlKey key;
     rtdb::AutoSetpointResponse response;
 
     AutoAckNotice()
         : mailboxSlot(-1)
+        , key()
         , response(rtdb::AutoSetpointResponse::empty())
     {
     }

@@ -200,20 +200,23 @@ bool SessionDriver::writeEncoded(protocol::SessionError error, const QByteArray&
         reportSessionError(error);
         return false;
     }
+    bool anySent = false;
     if (!dualEnabled()) {
-        return writeFrame(frame, protocol::NetSideNone);
-    }
-    const QVector<int> sides = m_session->transmitSides();
-    if (sides.isEmpty()) {
-        return false;
-    }
-    bool all = true;
-    for (int i = 0; i < sides.size(); ++i) {
-        if (!writeFrame(frame, sides.at(i))) {
-            all = false;
+        anySent = writeFrame(frame, protocol::NetSideNone);
+    } else {
+        const QVector<int> sides = m_session->transmitSides();
+        for (int i = 0; i < sides.size(); ++i) {
+            if (writeFrame(frame, sides.at(i))) {
+                anySent = true;
+            }
         }
     }
-    return all;
+    if (!anySent && m_session != nullptr) {
+        // 帧未能写入任何传输侧：立即撤销刚布防的重发槽与在途状态，
+        // 防止已回报 Rejected 的遥控/遥调在链路恢复后由 onTick 自动重发造成误控。
+        m_session->cancelUnsent();
+    }
+    return anySent;
 }
 
 void SessionDriver::flushQueued()

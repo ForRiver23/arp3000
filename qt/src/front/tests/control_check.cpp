@@ -9,8 +9,13 @@
 #include "arp/front/testing/peer_server.h"
 
 #include "arp/scada/records.h"
+#include "arp/front/byte_transport.h"
+#include "arp/front/can_port_channel.h"
 #include "arp/front/control_dispatcher.h"
+#include "arp/front/iec103_port_channel.h"
 #include "arp/front/iec104_port_channel.h"
+#include "arp/front/modbus_rtu_port_channel.h"
+#include "arp/front/modbus_tcp_port_channel.h"
 #include "arp/front/port_channel.h"
 #include "arp/front/rtdb_sink.h"
 #include "arp/front/tcp_client_transport.h"
@@ -359,6 +364,352 @@ bool runCheck()
     return true;
 }
 
+// 可控测试传输：支持显式禁止打开（模拟断链）与强制写失败（模拟背压/断写），并记录全部线上写出帧。
+class ControllableByteTransport : public ByteTransport {
+public:
+    explicit ControllableByteTransport(QObject* parent = nullptr)
+        : ByteTransport(parent)
+        , m_open(false)
+        , m_allowOpen(false)
+        , m_failWrite(false)
+        , m_written()
+    {
+    }
+
+    void setAllowOpen(bool allow)
+    {
+        m_allowOpen = allow;
+    }
+
+    void setFailWrite(bool fail)
+    {
+        m_failWrite = fail;
+    }
+
+    const QVector<QByteArray>& writtenFrames() const
+    {
+        return m_written;
+    }
+
+    void clearWritten()
+    {
+        m_written.clear();
+    }
+
+    void injectRx(const QByteArray& bytes)
+    {
+        emit bytesReceived(bytes);
+    }
+
+    void open() override
+    {
+        if (!m_allowOpen || m_open) {
+            return;
+        }
+        m_open = true;
+        emit opened();
+    }
+
+    void close() override
+    {
+        if (!m_open) {
+            return;
+        }
+        m_open = false;
+        emit disconnected();
+    }
+
+    bool isOpen() const override
+    {
+        return m_open;
+    }
+
+    qint64 write(const QByteArray& bytes) override
+    {
+        if (!m_open || m_failWrite) {
+            setErrorText(QStringLiteral("transport closed or write failed"));
+            return -1;
+        }
+        m_written.append(bytes);
+        return bytes.size();
+    }
+
+private:
+    bool m_open;
+    bool m_allowOpen;
+    bool m_failWrite;
+    QVector<QByteArray> m_written;
+};
+
+// COMM-01 回归：Modbus TCP / Modbus RTU / IEC 103 / CAN 四类通道在断链或写失败时遥控/遥调报 Rejected，
+// 链路恢复后绝不得由底层重发槽自动重发造成现场误控。
+bool checkRejectedControlNoRetransmitOnRecovery()
+{
+    rtdb::RtdbMng& db = rtdb::RtdbMng::instance();
+    RtdbSink sink(&db);
+    QString error;
+
+    // 1. Modbus TCP：断链拒控 -> 恢复后不自动重发。
+    {
+        PortConfig cfg;
+        cfg.kind = PortKind::ModbusTcp;
+        cfg.port.PORTID = 9101;
+        cfg.port.IFOPENED = 1;
+        cfg.port.PORTTYPE = protocol::CommPortTypeNetwork;
+        cfg.port.PORTPROTOCOLID = 502;
+        cfg.port.net.PARANETADDR = QStringLiteral("127.0.0.1");
+        cfg.port.net.PARANETPORT = 502;
+        cfg.slaveAddress = 1;
+        cfg.timeout.ackTimeoutMs = 40;
+        cfg.timeout.retryLimit = 3;
+        cfg.controlTimeoutMs = 1000;
+
+        ControlBinding cb;
+        cb.targetKind = rtdb::SetpointTargetControl;
+        cb.ctrlSignalId = 91011;
+        cb.pointId = 5;
+        cb.controlType = arp::scada::control_type::ModbusCoil;
+        cb.deviceAddress = 1;
+        cfg.controls.append(cb);
+
+        ControllableByteTransport transport;
+        ModbusTcpPortChannel channel(cfg, &sink);
+        channel.setTransports(&transport, nullptr);
+        QVector<int> results;
+        QObject::connect(&channel, &PortChannel::controlFinished,
+                         [&results](qint64, int, int result) { results.append(result); });
+        if (!channel.start(&error)) {
+            writeErrorLine(kControlCheckName, error);
+            return false;
+        }
+        rtdb::CommandValue cmd = rtdb::CommandValue::empty();
+        cmd.CTRLSIGNALID = cb.ctrlSignalId;
+        cmd.CONTROLTYPE = arp::scada::control_type::ModbusCoil;
+        cmd.OPERTYPE = arp::scada::oper_type::Close;
+        cmd.controlStep = arp::scada::control_phase::Executing;
+        channel.handleCommand(cb, cmd);
+        if (!pumpUntil([&results]() { return !results.isEmpty(); }, 1000)
+            || results.at(0) != arp::scada::control_result::Rejected) {
+            writeErrorLine(kControlCheckName,
+                           QStringLiteral("COMM-01: Modbus TCP 断链遥控未回报 Rejected"));
+            channel.stop(false);
+            return false;
+        }
+        // 模拟链路恢复并等待超过全部重发周期：不得有任何写帧重发上链。
+        transport.setAllowOpen(true);
+        transport.open();
+        pumpUntil([]() { return false; }, 260);
+        if (!transport.writtenFrames().isEmpty()) {
+            writeErrorLine(kControlCheckName,
+                           QStringLiteral("COMM-01: Modbus TCP 断链拒控在链路恢复后发生误重发"));
+            channel.stop(false);
+            return false;
+        }
+        channel.stop(false);
+    }
+
+    // 2. Modbus RTU：断链拒控 -> 恢复后不自动重发。
+    {
+        PortConfig cfg;
+        cfg.kind = PortKind::ModbusRtu;
+        cfg.port.PORTID = 9102;
+        cfg.port.IFOPENED = 1;
+        cfg.port.PORTTYPE = protocol::CommPortTypeSerial;
+        cfg.port.PORTPROTOCOLID = 2;
+        cfg.port.serial.PARAASYNBAUD = 9600;
+        cfg.port.serial.PARAASYNDATABIT = 8;
+        cfg.port.serial.PARAASYNSTOPBIT = 1;
+        cfg.slaveAddress = 1;
+        cfg.timeout.ackTimeoutMs = 40;
+        cfg.timeout.retryLimit = 3;
+        cfg.controlTimeoutMs = 1000;
+
+        ControlBinding cb;
+        cb.targetKind = rtdb::SetpointTargetControl;
+        cb.ctrlSignalId = 91021;
+        cb.pointId = 12;
+        cb.controlType = arp::scada::control_type::ModbusRegister;
+        cb.deviceAddress = 1;
+        cfg.controls.append(cb);
+
+        ControllableByteTransport transport;
+        ModbusRtuPortChannel channel(cfg, &sink);
+        channel.setTransports(&transport, nullptr);
+        QVector<int> results;
+        QObject::connect(&channel, &PortChannel::controlFinished,
+                         [&results](qint64, int, int result) { results.append(result); });
+        if (!channel.start(&error)) {
+            writeErrorLine(kControlCheckName, error);
+            return false;
+        }
+        rtdb::CommandValue cmd = rtdb::CommandValue::empty();
+        cmd.CTRLSIGNALID = cb.ctrlSignalId;
+        cmd.CONTROLTYPE = arp::scada::control_type::ModbusRegister;
+        cmd.OPERTYPE = arp::scada::oper_type::Close;
+        cmd.SETTINGVALUE = 123.0;
+        cmd.controlStep = arp::scada::control_phase::Executing;
+        channel.handleCommand(cb, cmd);
+        if (!pumpUntil([&results]() { return !results.isEmpty(); }, 1000)
+            || results.at(0) != arp::scada::control_result::Rejected) {
+            writeErrorLine(kControlCheckName,
+                           QStringLiteral("COMM-01: Modbus RTU 断链遥控未回报 Rejected"));
+            channel.stop(false);
+            return false;
+        }
+        transport.setAllowOpen(true);
+        transport.open();
+        pumpUntil([]() { return false; }, 260);
+        if (!transport.writtenFrames().isEmpty()) {
+            writeErrorLine(kControlCheckName,
+                           QStringLiteral("COMM-01: Modbus RTU 断链拒控在链路恢复后发生误重发"));
+            channel.stop(false);
+            return false;
+        }
+        channel.stop(false);
+    }
+
+    // 3. IEC 103：复位建链后模拟底层写失败（背压/断写）拒控 -> 恢复写能力后绝不重发 ASDU 20 控制帧。
+    {
+        PortConfig cfg;
+        cfg.kind = PortKind::Iec103;
+        cfg.port.PORTID = 9103;
+        cfg.port.IFOPENED = 1;
+        cfg.port.PORTTYPE = protocol::CommPortTypeSerial;
+        cfg.port.PORTPROTOCOLID = 103;
+        cfg.port.POLLINGINTV = 40;
+        cfg.port.serial.PARAASYNBAUD = 9600;
+        cfg.port.serial.PARAASYNDATABIT = 8;
+        cfg.port.serial.PARAASYNSTOPBIT = 1;
+        cfg.slaveAddress = 1;
+        cfg.timeout.ackTimeoutMs = 40;
+        cfg.timeout.retryLimit = 3;
+        cfg.controlTimeoutMs = 1000;
+
+        ControlBinding cb;
+        cb.targetKind = rtdb::SetpointTargetControl;
+        cb.ctrlSignalId = 91031;
+        cb.pointId = (160 << 8) | 1;
+        cb.controlType = arp::scada::control_type::SinglePoint;
+        cb.deviceAddress = 1;
+        cfg.controls.append(cb);
+
+        ControllableByteTransport transport;
+        transport.setAllowOpen(true);
+        Iec103PortChannel channel(cfg, &sink);
+        channel.setTransports(&transport, nullptr);
+        QVector<int> results;
+        QObject::connect(&channel, &PortChannel::controlFinished,
+                         [&results](qint64, int, int result) { results.append(result); });
+        if (!channel.start(&error)) {
+            writeErrorLine(kControlCheckName, error);
+            return false;
+        }
+        // 等通道发出 ResetLink 固定帧并回 0xE5 确认，使链路进入就绪且无在途状态。
+        if (!pumpUntil([&transport]() { return !transport.writtenFrames().isEmpty(); }, 1000)) {
+            writeErrorLine(kControlCheckName,
+                           QStringLiteral("COMM-01: IEC 103 未发出 ResetLink 帧"));
+            channel.stop(false);
+            return false;
+        }
+        transport.injectRx(QByteArray(1, static_cast<char>(0xE5)));
+        transport.clearWritten();
+
+        // 注入底层写失败并下发遥控，验证立即回报 Rejected 且清空重发槽。
+        transport.setFailWrite(true);
+        rtdb::CommandValue cmd = rtdb::CommandValue::empty();
+        cmd.CTRLSIGNALID = cb.ctrlSignalId;
+        cmd.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+        cmd.OPERTYPE = arp::scada::oper_type::Close;
+        cmd.controlStep = arp::scada::control_phase::Executing;
+        channel.handleCommand(cb, cmd);
+        if (!pumpUntil([&results]() { return !results.isEmpty(); }, 1000)
+            || results.at(0) != arp::scada::control_result::Rejected) {
+            writeErrorLine(kControlCheckName,
+                           QStringLiteral("COMM-01: IEC 103 写失败遥控未回报 Rejected"));
+            channel.stop(false);
+            return false;
+        }
+
+        // 恢复写能力，连续泵过多个重发周期：校验期间发出的任何帧均不得包含 ASDU 20（一般命令）。
+        transport.clearWritten();
+        transport.setFailWrite(false);
+        pumpUntil([]() { return false; }, 260);
+        const QVector<QByteArray>& frames = transport.writtenFrames();
+        for (int i = 0; i < frames.size(); ++i) {
+            const QByteArray& f = frames.at(i);
+            // 可变帧格式：68 L L 68 C A TYPE ...，TYPE 在索引 6，一般命令 ASDU 20 = 0x14。
+            if (f.size() > 6 && static_cast<quint8>(f.at(0)) == 0x68
+                && static_cast<quint8>(f.at(6)) == 0x14) {
+                writeErrorLine(kControlCheckName,
+                               QStringLiteral("COMM-01: IEC 103 拒控在链路恢复后误重发 ASDU 20 遥控帧"));
+                channel.stop(false);
+                return false;
+            }
+        }
+        channel.stop(false);
+    }
+
+    // 4. CAN：断链拒控 -> 恢复后不自动重发。
+    {
+        PortConfig cfg;
+        cfg.kind = PortKind::Can;
+        cfg.port.PORTID = 9104;
+        cfg.port.IFOPENED = 1;
+        cfg.port.PORTTYPE = protocol::CommPortTypeCan;
+        cfg.port.PORTPROTOCOLID = 4;
+        cfg.port.can.PARACANMODE = 0;
+        cfg.port.can.PARACANSPEED = 250;
+        cfg.timeout.ackTimeoutMs = 40;
+        cfg.timeout.retryLimit = 3;
+        cfg.controlTimeoutMs = 1000;
+
+        ControlBinding cb;
+        cb.targetKind = rtdb::SetpointTargetControl;
+        cb.ctrlSignalId = 91041;
+        cb.pointId = 0x123;
+        cb.controlType = arp::scada::control_type::SinglePoint;
+        cfg.controls.append(cb);
+
+        ControllableByteTransport transport;
+        CanPortChannel channel(cfg, &sink);
+        channel.setTransports(&transport, nullptr);
+        QVector<int> results;
+        QObject::connect(&channel, &PortChannel::controlFinished,
+                         [&results](qint64, int, int result) { results.append(result); });
+        if (!channel.start(&error)) {
+            writeErrorLine(kControlCheckName, error);
+            return false;
+        }
+        rtdb::CommandValue cmd = rtdb::CommandValue::empty();
+        cmd.CTRLSIGNALID = cb.ctrlSignalId;
+        cmd.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+        cmd.OPERTYPE = arp::scada::oper_type::Close;
+        cmd.controlStep = arp::scada::control_phase::Executing;
+        channel.handleCommand(cb, cmd);
+        if (!pumpUntil([&results]() { return !results.isEmpty(); }, 1000)
+            || results.at(0) != arp::scada::control_result::Rejected) {
+            writeErrorLine(kControlCheckName,
+                           QStringLiteral("COMM-01: CAN 断链遥控未回报 Rejected"));
+            channel.stop(false);
+            return false;
+        }
+        transport.setAllowOpen(true);
+        transport.open();
+        pumpUntil([]() { return false; }, 260);
+        if (!transport.writtenFrames().isEmpty()) {
+            writeErrorLine(kControlCheckName,
+                           QStringLiteral("COMM-01: CAN 断链拒控在链路恢复后发生误重发"));
+            channel.stop(false);
+            return false;
+        }
+        channel.stop(false);
+    }
+
+    writeStdout(QStringLiteral(
+        "COMM-01 断链/写失败拒控恢复不自动重发（Modbus TCP/RTU、IEC 103、CAN）：通过\n"));
+    return true;
+}
+
 }  // namespace
 
 }  // namespace front
@@ -372,9 +723,9 @@ int main(int argc, char* argv[])
     if (!arp::front::parseCheckArguments("arp_front_control_check", "用法：arp_front_control_check [选项]", &exitCode)) {
         return exitCode;
     }
-    if (!arp::front::runCheck()) {
+    if (!arp::front::runCheck() || !arp::front::checkRejectedControlNoRetransmitOnRecovery()) {
         return 1;
     }
-    arp::front::writeStdout(QStringLiteral("PASS: front control check (select, execute, timeout, cancel)\n"));
+    arp::front::writeStdout(QStringLiteral("PASS: front control check (select, execute, timeout, cancel, COMM-01)\n"));
     return 0;
 }

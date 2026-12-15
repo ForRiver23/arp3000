@@ -294,6 +294,9 @@ bool CanPortChannel::startScheduledCommand(const ScheduledCommand& item)
     }
 
     if (!m_canDriver->sendFrame(frame, true)) {
+        if (m_can != nullptr) {
+            m_can->cancelUnsent();
+        }
         return false;
     }
     m_pending.active = true;

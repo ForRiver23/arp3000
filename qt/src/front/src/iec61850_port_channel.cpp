@@ -672,6 +672,9 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
     std::vector<rtdb::DigitalValue> digitalBatch;
     std::vector<rtdb::PowerValue> powerBatch;
     std::vector<rtdb::SoeValue> soeBatch;
+    std::vector<std::int64_t> invalidYcIds;
+    std::vector<std::int64_t> invalidYxIds;
+    std::vector<std::int64_t> invalidYmIds;
 
     const QHash<QString, QHash<int, QVector<int> > >::const_iterator soeDsIt =
         m_soesByDsFcda.constFind(rptShort);
@@ -695,6 +698,81 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
         const bool isGiOrIntegrity =
             (reason & (protocol::kReasonGi | protocol::kReasonIntegrity)) != 0;
         handledDigital.clear();
+
+        if (rpt.isValueFailed(i)) {
+            // AccessResult::failure [0] 占位：保持与数据集 1:1 下标对齐，本成员置无效品质，不左移后续成员。
+            logThrottled(static_cast<qint64>(fcdaIdx0) + 1000000LL,
+                         QStringLiteral("IEC 61850 报告数据集 %1 成员 #%2 访问失败（DataAccessError=%3），置无效品质")
+                             .arg(rpt.dataSetRef)
+                             .arg(fcdaIdx0)
+                             .arg(rpt.valueErrorCode(i)));
+            if (soeDsIt != m_soesByDsFcda.constEnd()) {
+                const QHash<int, QVector<int> >::const_iterator fcdaIt =
+                    soeDsIt.value().constFind(fcdaIdx0);
+                if (fcdaIt != soeDsIt.value().constEnd()) {
+                    const QVector<int>& soeIndices = fcdaIt.value();
+                    for (int si = 0; si < soeIndices.size(); ++si) {
+                        const ParsedSoe& soe = m_soes.at(soeIndices.at(si));
+                        if (!dataSetMatches(soe.dataSetName, soe.shortDataSet, rpt.dataSetRef,
+                                            rptShort)) {
+                            continue;
+                        }
+                        m_lastDigital61850Quality.insert(
+                            soe.scadaLinkId,
+                            m_lastDigital61850Quality.value(soe.scadaLinkId, 0) | kQualityInvalid);
+                        invalidYxIds.push_back(static_cast<std::int64_t>(soe.scadaLinkId));
+                        handledDigital.insert(soe.scadaLinkId);
+                    }
+                }
+            }
+            if (soeQDsIt != m_soesByQDsFcda.constEnd()) {
+                const QHash<int, QVector<int> >::const_iterator qFcdaIt =
+                    soeQDsIt.value().constFind(fcdaIdx0);
+                if (qFcdaIt != soeQDsIt.value().constEnd()) {
+                    const QVector<int>& soeIndices = qFcdaIt.value();
+                    for (int si = 0; si < soeIndices.size(); ++si) {
+                        const ParsedSoe& soe = m_soes.at(soeIndices.at(si));
+                        if (!dataSetMatches(soe.dataSetName, soe.shortDataSet, rpt.dataSetRef,
+                                            rptShort)
+                            || reportPosByFcda.contains(soe.stValPath.fcdaIndex0)) {
+                            continue;
+                        }
+                        m_lastDigital61850Quality.insert(
+                            soe.scadaLinkId,
+                            m_lastDigital61850Quality.value(soe.scadaLinkId, 0) | kQualityInvalid);
+                        if (!handledDigital.contains(soe.scadaLinkId)) {
+                            invalidYxIds.push_back(static_cast<std::int64_t>(soe.scadaLinkId));
+                            handledDigital.insert(soe.scadaLinkId);
+                        }
+                    }
+                }
+            }
+            if (varDsIt != m_varsByDsFcda.constEnd()) {
+                const QHash<int, QVector<int> >::const_iterator varFcdaIt =
+                    varDsIt.value().constFind(fcdaIdx0);
+                if (varFcdaIt != varDsIt.value().constEnd()) {
+                    const QVector<int>& varIndices = varFcdaIt.value();
+                    for (int vi = 0; vi < varIndices.size(); ++vi) {
+                        const ParsedVar& var = m_vars.at(varIndices.at(vi));
+                        if (!dataSetMatches(var.dataSetName, var.shortDataSet, rpt.dataSetRef,
+                                            rptShort)) {
+                            continue;
+                        }
+                        if (var.appDataType == kAppTypeAnalog) {
+                            invalidYcIds.push_back(static_cast<std::int64_t>(var.scadaLinkId));
+                        } else if (var.appDataType == kAppTypeDigital) {
+                            if (!handledDigital.contains(var.scadaLinkId)) {
+                                invalidYxIds.push_back(static_cast<std::int64_t>(var.scadaLinkId));
+                                handledDigital.insert(var.scadaLinkId);
+                            }
+                        } else if (var.appDataType == kAppTypePower) {
+                            invalidYmIds.push_back(static_cast<std::int64_t>(var.scadaLinkId));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
 
         // 1. 先按 SOEASSOCTABLE61850 解码遥信（支持 DO 级同 FCDA 与 DA 级跨 FCDA 的 STVALLEVEL/QLEVEL/TLEVEL）。
         if (soeDsIt != m_soesByDsFcda.constEnd()) {
@@ -721,14 +799,19 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                     if (soe.qPath.valid) {
                         const int qPos = reportPosByFcda.value(soe.qPath.fcdaIndex0, -1);
                         if (qPos >= 0) {
-                            const protocol::BerNode* qNode =
-                                rpt.values.at(qPos).nodeAtPath(soe.qPath.memberPath);
-                            if (qNode != nullptr) {
-                                QByteArray qBits;
-                                int qUnused = 0;
-                                if (qNode->asBitString(&qBits, &qUnused)) {
-                                    status = protocol::iec61850QualityToScada(qBits, qUnused);
-                                    m_lastDigital61850Quality.insert(soe.scadaLinkId, status);
+                            if (rpt.isValueFailed(qPos)) {
+                                status |= kQualityInvalid;
+                                m_lastDigital61850Quality.insert(soe.scadaLinkId, status);
+                            } else {
+                                const protocol::BerNode* qNode =
+                                    rpt.values.at(qPos).nodeAtPath(soe.qPath.memberPath);
+                                if (qNode != nullptr) {
+                                    QByteArray qBits;
+                                    int qUnused = 0;
+                                    if (qNode->asBitString(&qBits, &qUnused)) {
+                                        status = protocol::iec61850QualityToScada(qBits, qUnused);
+                                        m_lastDigital61850Quality.insert(soe.scadaLinkId, status);
+                                    }
                                 }
                             }
                         }
@@ -740,7 +823,7 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                     bool hasExplicitTime = rpt.hasTimeOfEntry;
                     if (soe.tPath.valid) {
                         const int tPos = reportPosByFcda.value(soe.tPath.fcdaIndex0, -1);
-                        if (tPos >= 0) {
+                        if (tPos >= 0 && !rpt.isValueFailed(tPos)) {
                             const protocol::BerNode* tNode =
                                 rpt.values.at(tPos).nodeAtPath(soe.tPath.memberPath);
                             qint64 tVal = 0;
@@ -811,7 +894,7 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                     bool hasExplicitTime = rpt.hasTimeOfEntry;
                     if (soe.tPath.valid) {
                         const int tPos = reportPosByFcda.value(soe.tPath.fcdaIndex0, -1);
-                        if (tPos >= 0) {
+                        if (tPos >= 0 && !rpt.isValueFailed(tPos)) {
                             const protocol::BerNode* tNode =
                                 rpt.values.at(tPos).nodeAtPath(soe.tPath.memberPath);
                             qint64 tVal = 0;
@@ -941,6 +1024,9 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
     }
     if (!powerBatch.empty()) {
         sink()->writePowerBatch(powerBatch);
+    }
+    if (!invalidYcIds.empty() || !invalidYxIds.empty() || !invalidYmIds.empty()) {
+        sink()->markInvalidBatch(invalidYcIds, invalidYxIds, invalidYmIds, defaultTimeMs);
     }
 }
 

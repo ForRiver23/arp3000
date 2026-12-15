@@ -475,6 +475,200 @@ void checkLiveModbusBurstAndMailbox()
     db.close();
 }
 
+// COMM-03 回归：RTDB 邮箱槽位重排/重建导致缓存 slotIndex 指向其他目标时，
+// ControlDispatcher::onAutoPoll() 必须校验 (targetKind, targetId) 匹配，严禁跨目标误控，并重新定位槽位。
+void checkAutoSetpointSlotReorderGuard()
+{
+    RtdbMng& db = RtdbMng::instance();
+    arp::rtdb::Capacity cap;
+    cap.analogPoints = 16;
+    cap.digitalPoints = 8;
+    cap.powerPoints = 4;
+    cap.ycQueue = 16;
+    cap.yxQueue = 16;
+    cap.soeQueue = 16;
+    cap.commandQueue = 16;
+    cap.controlResultQueue = 16;
+    cap.controlDownQueue = 16;
+    cap.ackQueue = 8;
+    cap.ymQueue = 8;
+    cap.manualQueue = 8;
+    cap.autoSetpointSlots = 8;
+    cap.virtualDownQueue = 8;
+
+    // 1. 寻找两个落在同一哈希桶的 ARPSET 目标 ID（在 8 槽开放定址表里必然在几十个 ID 内撞桶）。
+    const qint64 idA = 9101;
+    qint64 idB = -1;
+    int baseSlotA = -1;
+    {
+        expectEq(db.open(cap), arp::rtdb::kOk, "comm03 probe open A");
+        std::vector<AutoSetpointRequest> initA;
+        initA.push_back(makeAutoReq(arp::rtdb::SetpointTargetArpSet, idA, 1.0, 0, 1u,
+                                    arp::rtdb::AutoPriorityNormal, arp::rtdb::AutoFlagNone,
+                                    RtdbMng::monotonicNowMs() + 5000));
+        expectEq(db.writeAutoSetpoints(&initA), 1, "comm03 probe write A");
+        baseSlotA = db.findAutoSetpointSlot(arp::rtdb::SetpointTargetArpSet, idA);
+        db.close();
+    }
+    expectTrue(baseSlotA >= 0, "comm03 found baseSlotA");
+    for (qint64 cand = idA + 1; cand < idA + 500 && idB < 0; ++cand) {
+        if (db.open(cap) != arp::rtdb::kOk) {
+            break;
+        }
+        std::vector<AutoSetpointRequest> initCand;
+        initCand.push_back(makeAutoReq(arp::rtdb::SetpointTargetArpSet, cand, 1.0, 0, 1u,
+                                       arp::rtdb::AutoPriorityNormal, arp::rtdb::AutoFlagNone,
+                                       RtdbMng::monotonicNowMs() + 5000));
+        if (db.writeAutoSetpoints(&initCand) == 1
+            && db.findAutoSetpointSlot(arp::rtdb::SetpointTargetArpSet, cand) == baseSlotA) {
+            idB = cand;
+        }
+        db.close();
+    }
+    expectTrue(idB > 0, "comm03 found colliding target idB");
+
+    expectEq(db.open(cap), arp::rtdb::kOk, "comm03 open db phase 1");
+    db.publishNodeRole(arp::rtdb::NodeRoleMaster, 7u, RtdbMng::monotonicNowMs(), false);
+
+    MemoryByteTransport clientSide;
+    MemoryByteTransport peerSide;
+    MemoryByteTransport::pair(&clientSide, &peerSide);
+
+    QVector<quint16> regAWrites;
+    QVector<quint16> regBWrites;
+    const quint16 kRegA = 301;
+    const quint16 kRegB = 302;
+    QObject::connect(&peerSide, &MemoryByteTransport::bytesReceived, &peerSide,
+                     [&](const QByteArray& bytes) {
+                         if (bytes.size() < 12) {
+                             return;
+                         }
+                         const quint8 fn = static_cast<quint8>(bytes.at(7));
+                         if (fn == arp::protocol::ModbusWriteSingleRegister) {
+                             const quint16 addr = static_cast<quint16>(
+                                 (static_cast<quint8>(bytes.at(8)) << 8)
+                                 | static_cast<quint8>(bytes.at(9)));
+                             const quint16 val = static_cast<quint16>(
+                                 (static_cast<quint8>(bytes.at(10)) << 8)
+                                 | static_cast<quint8>(bytes.at(11)));
+                             if (addr == kRegA) {
+                                 regAWrites.append(val);
+                             } else if (addr == kRegB) {
+                                 regBWrites.append(val);
+                             }
+                             peerSide.write(bytes);
+                         }
+                     });
+
+    PortConfig cfg;
+    cfg.kind = PortKind::ModbusTcp;
+    cfg.port.PORTID = 702;
+    cfg.port.IFOPENED = 1;
+    cfg.port.PORTTYPE = arp::protocol::CommPortTypeNetwork;
+    cfg.port.PORTPROTOCOLID = 502;
+    cfg.port.net.PARANETADDR = QHostAddress(QHostAddress::LocalHost).toString();
+    cfg.port.net.PARANETPORT = 502;
+    cfg.slaveAddress = 1;
+    cfg.timeout.ackTimeoutMs = 100;
+    cfg.timeout.retryLimit = 1;
+    cfg.controlTimeoutMs = 2000;
+
+    ControlBinding cbA = makeBinding(arp::rtdb::SetpointTargetArpSet, idA, 1,
+                                     arp::scada::control_type::SetpointFloat);
+    cbA.pointId = kRegA;
+    cbA.deviceAddress = 1;
+    cfg.controls.append(cbA);
+
+    ControlBinding cbB = makeBinding(arp::rtdb::SetpointTargetArpSet, idB, 1,
+                                     arp::scada::control_type::SetpointFloat);
+    cbB.pointId = kRegB;
+    cbB.deviceAddress = 1;
+    cfg.controls.append(cbB);
+
+    RtdbSink sink(&db);
+    ModbusTcpPortChannel channel(cfg, &sink);
+    channel.setTransports(&clientSide, nullptr);
+    QString err;
+    expectTrue(channel.start(&err), "comm03 start channel");
+    clientSide.open();
+    peerSide.open();
+
+    ControlDispatcher dispatcher(&db);
+    dispatcher.addChannel(&channel);
+    dispatcher.start();
+
+    // 2. 第一阶段：先写 idA 再写 idB，使 idA 占 baseSlotA、idB 线性探测占下一槽，并让 dispatcher 缓存两者的槽位。
+    {
+        std::vector<AutoSetpointRequest> initA;
+        initA.push_back(makeAutoReq(arp::rtdb::SetpointTargetArpSet, idA, 111.0, 0, 7u,
+                                    arp::rtdb::AutoPriorityNormal, arp::rtdb::AutoFlagNone,
+                                    RtdbMng::monotonicNowMs() + 5000));
+        expectEq(db.writeAutoSetpoints(&initA), 1, "comm03 phase1 write idA");
+        std::vector<AutoSetpointRequest> initB;
+        initB.push_back(makeAutoReq(arp::rtdb::SetpointTargetArpSet, idB, 112.0, 0, 7u,
+                                    arp::rtdb::AutoPriorityNormal, arp::rtdb::AutoFlagNone,
+                                    RtdbMng::monotonicNowMs() + 5000));
+        expectEq(db.writeAutoSetpoints(&initB), 1, "comm03 phase1 write idB");
+        expectEq(db.findAutoSetpointSlot(arp::rtdb::SetpointTargetArpSet, idA), baseSlotA,
+                 "comm03 phase1 idA occupies baseSlotA");
+        const int phase1SlotB = db.findAutoSetpointSlot(arp::rtdb::SetpointTargetArpSet, idB);
+        expectTrue(phase1SlotB >= 0 && phase1SlotB != baseSlotA,
+                   "comm03 phase1 idB linearly probed to another slot");
+        expectTrue(pumpUntil([&]() {
+                       return regAWrites.size() == 1 && regAWrites.last() == 111
+                              && regBWrites.size() == 1 && regBWrites.last() == 112;
+                   },
+                             2000),
+                   "comm03 phase1 idA and idB dispatched and cached slotIndices");
+    }
+
+    // 3. 第二阶段：重建 RTDB（模拟槽位重排），先写 idB=999 让 idB 占据原 baseSlotA，暂不写 idA。
+    // dispatcher 仍缓存 entryA.slotIndex == baseSlotA、entryB.slotIndex == phase1SlotB！
+    db.close();
+    expectEq(db.open(cap), arp::rtdb::kOk, "comm03 reopen db phase 2 (slot reorder)");
+    db.publishNodeRole(arp::rtdb::NodeRoleMaster, 7u, RtdbMng::monotonicNowMs(), false);
+    {
+        std::vector<AutoSetpointRequest> writeB;
+        writeB.push_back(makeAutoReq(arp::rtdb::SetpointTargetArpSet, idB, 999.0, 0, 7u,
+                                     arp::rtdb::AutoPriorityNormal, arp::rtdb::AutoFlagNone,
+                                     RtdbMng::monotonicNowMs() + 5000));
+        expectEq(db.writeAutoSetpoints(&writeB), 1, "comm03 phase2 write idB first");
+        expectEq(db.findAutoSetpointSlot(arp::rtdb::SetpointTargetArpSet, idB), baseSlotA,
+                 "comm03 phase2 idB now occupies old baseSlotA");
+    }
+    // 给 dispatcher 足够轮询拍：idB 应重查到 baseSlotA 并正确下发 999 到 regB，而 regA 绝不得收到 999！
+    expectTrue(pumpUntil([&]() { return regBWrites.size() == 2 && regBWrites.last() == 999; },
+                         2000),
+               "comm03 phase2 idB dispatched 999 to regB");
+    pumpUntil([]() { return false; }, 120);
+    expectEq(regAWrites.size(), 1, "comm03 phase2 regA NEVER misdispatched idB's 999");
+
+    // 4. 第三阶段：随后写入 idA=222（落入新槽 != baseSlotA），dispatcher 重查后准确下发 222 到 regA 并正确回执。
+    {
+        std::vector<AutoSetpointRequest> writeA2;
+        writeA2.push_back(makeAutoReq(arp::rtdb::SetpointTargetArpSet, idA, 222.0, 0, 7u,
+                                      arp::rtdb::AutoPriorityNormal, arp::rtdb::AutoFlagNone,
+                                      RtdbMng::monotonicNowMs() + 5000));
+        expectEq(db.writeAutoSetpoints(&writeA2), 1, "comm03 phase3 write idA into new slot");
+        const int newSlotA = db.findAutoSetpointSlot(arp::rtdb::SetpointTargetArpSet, idA);
+        expectTrue(newSlotA >= 0 && newSlotA != baseSlotA, "comm03 phase3 idA moved to new slot");
+    }
+    expectTrue(pumpUntil([&]() {
+                   AutoSetpointResponse resp = AutoSetpointResponse::empty();
+                   return regAWrites.size() == 2 && regAWrites.last() == 222
+                          && db.readAutoSetpoint(arp::rtdb::SetpointTargetArpSet, idA, nullptr,
+                                                 &resp)
+                          && resp.state == arp::rtdb::AutoDone
+                          && std::fabs(resp.lastSentValue - 222.0) < 1e-6;
+               },
+                         2000),
+               "comm03 phase3 dispatcher re-resolved idA slot and dispatched 222 with AutoDone");
+
+    dispatcher.stop();
+    channel.stop(false);
+    db.close();
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -493,6 +687,7 @@ int main(int argc, char* argv[])
 
     checkSchedulerUnitRules();
     checkLiveModbusBurstAndMailbox();
+    checkAutoSetpointSlotReorderGuard();
 
     if (g_failed != 0) {
         std::fprintf(stderr, "%s: %d of %d checks failed\n", kProgramName, g_failed, g_checks);
