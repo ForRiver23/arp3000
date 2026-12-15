@@ -512,6 +512,12 @@ struct TickInput {
 
     // 备机跟踪用：从虚装置遥测镜像读到的主机状态
     bool hasPeerMirror;
+    bool hasPeerActivePTarget;
+    bool hasPeerActiveAvcTarget;
+    bool hasPeerAgcIntegral;
+    bool hasPeerAvcIntegral;
+    bool hasPeerAgcRamped;
+    bool hasPeerPackageCrc;
     double peerActivePTarget;
     double peerActiveAvcTarget;
     double peerAgcIntegral;
@@ -537,6 +543,12 @@ struct TickInput {
         , bayWfLock()
         , externalPfrActive()
         , hasPeerMirror(false)
+        , hasPeerActivePTarget(true)
+        , hasPeerActiveAvcTarget(true)
+        , hasPeerAgcIntegral(true)
+        , hasPeerAvcIntegral(true)
+        , hasPeerAgcRamped(true)
+        , hasPeerPackageCrc(true)
         , peerActivePTarget(0.0)
         , peerActiveAvcTarget(0.0)
         , peerAgcIntegral(0.0)

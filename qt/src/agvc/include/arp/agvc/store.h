@@ -3,6 +3,7 @@
 
 #include "arp/agvc/types.h"
 
+#include <QtCore/QHash>
 #include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QVector>
@@ -48,12 +49,26 @@ struct ActiveSignBlocks {
     QSet<qint64> equipIds;
     QSet<qint64> bayIds;
     QSet<qint64> siteIds;
+    QHash<qint64, qint64> equipToBay;
+    QHash<qint64, qint64> bayToSite;
 
     bool isBlocked(qint64 equipId, qint64 bayId, qint64 siteId) const
     {
+        const qint64 dbBayId = (equipId > 0) ? equipToBay.value(equipId, 0) : 0;
+        const qint64 effBayId = (bayId > 0) ? bayId : dbBayId;
+        const qint64 dbSiteFromEffBay =
+            (effBayId > 0) ? bayToSite.value(effBayId, 0) : 0;
+        const qint64 dbSiteFromDbBay =
+            (dbBayId > 0) ? bayToSite.value(dbBayId, 0) : 0;
+        const qint64 effSiteId =
+            (siteId > 0) ? siteId
+                         : (dbSiteFromEffBay > 0 ? dbSiteFromEffBay : dbSiteFromDbBay);
         return (equipId > 0 && equipIds.contains(equipId)) ||
-               (bayId > 0 && bayIds.contains(bayId)) ||
-               (siteId > 0 && siteIds.contains(siteId));
+               (effBayId > 0 && bayIds.contains(effBayId)) ||
+               (dbBayId > 0 && bayIds.contains(dbBayId)) ||
+               (effSiteId > 0 && siteIds.contains(effSiteId)) ||
+               (dbSiteFromEffBay > 0 && siteIds.contains(dbSiteFromEffBay)) ||
+               (dbSiteFromDbBay > 0 && siteIds.contains(dbSiteFromDbBay));
     }
 };
 
@@ -73,6 +88,8 @@ public:
     static bool loadObjects(db::Database* db, QVector<LoadedObject>* out, QString* error);
     static bool loadObjectById(db::Database* db, qint64 objectId, ObjectPackage* out,
                                QString* error);
+    static bool loadLegacyPackageByFileId(db::Database* db, qint64 objectId, qint64 fileCfgInfoId,
+                                          ObjectPackage* out, QString* error);
 
     static bool publishPackage(db::Database* db, const ObjectPackage& pkg,
                                const QString& operatorName, qint64* configVersionOut,

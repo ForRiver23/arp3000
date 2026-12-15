@@ -1,6 +1,8 @@
 #include "arp/agvc/register_studio.h"
 
 #include "arp/agvc/package.h"
+#include "arp/agvc/store.h"
+#include "arp/db/database.h"
 #include "arp/scada/records.h"
 #include "arp/studio/navigator_section.h"
 #include "arp/studio/navigator_tree.h"
@@ -646,29 +648,88 @@ bool ensureCompanionRowsInBatch(StudioStore *store, qint64 objectId, QString *er
         return true;
     }
 
-    ObjectPackage defaults;
-    defaults.objectId = objectId;
-    defaults.siteId = readIntCell(store, objTable, objRow, "AGVCSITEID", -1);
-    if (defaults.siteId > 0) {
-        const int sRow = store->findRow(QStringLiteral("CFGSITE"), QStringLiteral("SITEID"),
-                                        QString::number(defaults.siteId));
-        if (sRow >= 0) {
-            defaults.siteName =
-                store->cell(QStringLiteral("CFGSITE"), sRow, QStringLiteral("SITENAME")).trimmed();
+    const QString pTable = QStringLiteral("CFGAGVCPARAM");
+    const QString vTable = QStringLiteral("CFGAGVCVIRTUAL");
+    const bool hasParam = (store->findRow(pTable, QStringLiteral("AGVCADJUSTOBJID"), idStr) >= 0);
+    const bool hasVirtual = (store->findRow(vTable, QStringLiteral("AGVCADJUSTOBJID"), idStr) >= 0);
+    if (hasParam && hasVirtual) {
+        return true;
+    }
+
+    ObjectPackage seed;
+    bool fromLegacy = false;
+    const qint64 fileCfgInfoId = readIntCell(store, objTable, objRow, "FILECFGINFOID", 0);
+    if (fileCfgInfoId > 0) {
+        if (!store->dbBacked() || store->database() == nullptr || !store->database()->isOpen()) {
+            return setError(
+                error,
+                trAgvc("调节对象 %1 引用存量策略包 FILEID=%2，当前未连接配置库，禁止以空白默认参数覆盖")
+                    .arg(objectId)
+                    .arg(fileCfgInfoId));
+        }
+        if (!Store::loadLegacyPackageByFileId(store->database(), objectId, fileCfgInfoId, &seed,
+                                              error)) {
+            return false;
+        }
+        fromLegacy = true;
+        seed.objectId = objectId;
+        if (seed.siteId <= 0) {
+            seed.siteId = readIntCell(store, objTable, objRow, "AGVCSITEID", -1);
+        }
+        if (seed.siteName.isEmpty() && seed.siteId > 0) {
+            const int sRow = store->findRow(QStringLiteral("CFGSITE"), QStringLiteral("SITEID"),
+                                            QString::number(seed.siteId));
+            if (sRow >= 0) {
+                seed.siteName =
+                    store->cell(QStringLiteral("CFGSITE"), sRow, QStringLiteral("SITENAME"))
+                        .trimmed();
+            }
+        }
+    } else {
+        seed.objectId = objectId;
+        seed.siteId = readIntCell(store, objTable, objRow, "AGVCSITEID", -1);
+        if (seed.siteId > 0) {
+            const int sRow = store->findRow(QStringLiteral("CFGSITE"), QStringLiteral("SITEID"),
+                                            QString::number(seed.siteId));
+            if (sRow >= 0) {
+                seed.siteName =
+                    store->cell(QStringLiteral("CFGSITE"), sRow, QStringLiteral("SITENAME"))
+                        .trimmed();
+            }
         }
     }
 
-    const QString pTable = QStringLiteral("CFGAGVCPARAM");
-    if (store->findRow(pTable, QStringLiteral("AGVCADJUSTOBJID"), idStr) < 0) {
-        if (!store->insertRow(pTable, buildParamRow(store, defaults), error)) {
+    if (!hasParam) {
+        if (!store->insertRow(pTable, buildParamRow(store, seed), error)) {
             return false;
         }
     }
-    const QString vTable = QStringLiteral("CFGAGVCVIRTUAL");
-    if (store->findRow(vTable, QStringLiteral("AGVCADJUSTOBJID"), idStr) < 0) {
-        if (!store->insertRow(vTable, buildVirtualRow(store, objectId, defaults.virtualPoints),
+    if (!hasVirtual) {
+        if (!store->insertRow(vTable, buildVirtualRow(store, objectId, seed.virtualPoints),
                               error)) {
             return false;
+        }
+    }
+    if (fromLegacy && !seed.units.isEmpty()) {
+        const QString uTable = QStringLiteral("CFGAGVCUNIT");
+        bool hasUnits = false;
+        for (int r = 0; r < store->rowCount(uTable); ++r) {
+            if (readIntCell(store, uTable, r, "AGVCADJUSTOBJID", -1) == objectId) {
+                hasUnits = true;
+                break;
+            }
+        }
+        if (!hasUnits) {
+            QStringList usedIds;
+            for (int i = 0; i < seed.units.size(); ++i) {
+                const QString newRowId = store->suggestId(uTable, usedIds);
+                usedIds.append(newRowId);
+                if (!store->insertRow(
+                        uTable, buildUnitRow(store, newRowId, objectId, i, seed.units.at(i)),
+                        error)) {
+                    return false;
+                }
+            }
         }
     }
     return true;
@@ -1133,17 +1194,22 @@ ConfigPage *createObjectPage(const QString &key, StudioContext *context, QWidget
         < 0) {
         return nullptr;
     }
-    // 若存量对象尚未补全 CFGAGVCPARAM / CFGAGVCVIRTUAL 行，打开前自动补齐缺省行。
-    if (store->findRow(QStringLiteral("CFGAGVCPARAM"), QStringLiteral("AGVCADJUSTOBJID"), idStr) < 0
-        || store->findRow(QStringLiteral("CFGAGVCVIRTUAL"), QStringLiteral("AGVCADJUSTOBJID"),
-                          idStr)
-               < 0) {
+    // 只读态严禁在打开页面时写库或改动配置缓存；仅可编辑态才补齐/迁移缺失关系表行。
+    if (context->canEdit()
+        && (store->findRow(QStringLiteral("CFGAGVCPARAM"), QStringLiteral("AGVCADJUSTOBJID"), idStr)
+                < 0
+            || store->findRow(QStringLiteral("CFGAGVCVIRTUAL"), QStringLiteral("AGVCADJUSTOBJID"),
+                              idStr)
+                   < 0)) {
         store->beginBatch();
         QString err;
         if (!ensureCompanionRowsInBatch(store, objectId, &err)) {
             store->failBatch(err);
         }
-        store->endBatch(nullptr);
+        if (!store->endBatch(&err) && !err.isEmpty()) {
+            context->report(MessageLevel::Error, moduleName(), err, key,
+                            QStringLiteral("AGVCADJUSTOBJ:") + idStr);
+        }
     }
     return new AgvcObjectPage(key, objectId, context, parent);
 }
@@ -1228,6 +1294,31 @@ bool buildObjectPackageFromStore(const StudioStore *store, qint64 objectId, Obje
 
     const QString pTable = QStringLiteral("CFGAGVCPARAM");
     const int pRow = store->findRow(pTable, QStringLiteral("AGVCADJUSTOBJID"), idStr);
+    if (pRow < 0) {
+        const qint64 fileCfgInfoId = readIntCell(store, objTable, objRow, "FILECFGINFOID", 0);
+        if (fileCfgInfoId > 0 && store->dbBacked() && store->database() != nullptr
+            && store->database()->isOpen()) {
+            ObjectPackage legacyPkg;
+            if (!Store::loadLegacyPackageByFileId(store->database(), objectId, fileCfgInfoId,
+                                                  &legacyPkg, error)) {
+                return false;
+            }
+            legacyPkg.objectId = objectId;
+            if (!dbName.isEmpty()) {
+                legacyPkg.objectName = dbName;
+            }
+            if (pkg.objectType > 0) {
+                legacyPkg.objectType = pkg.objectType;
+            }
+            legacyPkg.siteId = pkg.siteId;
+            legacyPkg.agc.enabled = pkg.agc.enabled;
+            legacyPkg.avc.enabled = pkg.avc.enabled;
+            legacyPkg.debugMode = pkg.debugMode;
+            legacyPkg.crc32 = PackageCodec::computePackageCrc32(legacyPkg, &legacyPkg.sha256);
+            *out = legacyPkg;
+            return true;
+        }
+    }
     if (pRow >= 0) {
         pkg.siteName = store->cell(pTable, pRow, QStringLiteral("SITENAME"));
         pkg.remoteMode = (readIntCell(store, pTable, pRow, "REMOTEMODE", 1) != 0);

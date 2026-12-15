@@ -13,6 +13,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 namespace {
@@ -431,6 +432,99 @@ void testPfrDualMode()
         }
         check(foundFast, "Software PFR sends AutoPriorityFast upward setpoint to direct PCS");
     }
+
+    // 3. [AGVC-01] 软件一次调频 50ms 持续低频不叠加冲顶、锁存 P_base 并与慢环周期/积分解耦。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.pfr.mode = PfrMode::Software;
+        pkg.pfr.droopRatio = 0.03;
+        pkg.pfr.deadbandHz = 0.03;
+        pkg.pfr.maxDeltaPMw = 8.0;
+        pkg.agc.periodMs = 1000;
+        pkg.agc.scheduleTargetMw = 11.0;
+        pkg.agc.rampMwPerMin = 600.0;
+        pkg.agc.kp = 0.0;
+        pkg.agc.ki = 0.5;
+        pkg.units[0].kind = UnitKind::Pcs;
+        pkg.units[0].fastEthernetPcs = true;
+        Engine eng(pkg);
+
+        // 先走一拍 1000ms 慢环 AGC，建立基准 m_lastAgcMonoMs=101000 与非零积分。
+        TickInput baseIn = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, 1000);
+        const TickOutput baseOut = eng.step(baseIn);
+        const double integralBefore = eng.agcIntegralMw();
+        check(baseOut.agcActive && integralBefore > 0.4,
+              "[AGVC-01] baseline slow AGC updates integrator before PFR event");
+
+        // 连续 19 拍 50ms 低频 49.80Hz（PCS 跟随目标反馈到 pMeas）：
+        // 理论 deltaP = -(-0.17 / 50.0) / 0.03 * 10.0 = +1.1333 MW，锁存 P_base=5.0 -> 稳态目标 6.1333 MW。
+        double pcsMeas = 5.0;
+        bool targetStayedBounded = true;
+        bool slowUnitUntouched = true;
+        bool integralUnpolluted = true;
+        int steadyResends = 0;
+        for (int k = 1; k <= 19; ++k) {
+            TickInput pfrIn = makeHealthyInput(pkg, pcsMeas, 5.0, 0.0, 0.0, 1000 + k * 50);
+            pfrIn.gridFreq.value = 49.80;
+            const TickOutput pfrOut = eng.step(pfrIn);
+            const double t0 = pfrOut.trials.at(0).targetP;
+            if (!pfrOut.pfrActive || !pfrOut.fastPreempt || std::fabs(t0 - 6.1333) > 0.02) {
+                targetStayedBounded = false;
+            }
+            bool slowFound = false;
+            findSetpoint(pfrOut, 7201, &slowFound);
+            if (slowFound) {
+                slowUnitUntouched = false;
+            }
+            if (std::fabs(eng.agcIntegralMw() - integralBefore) > 1e-9) {
+                integralUnpolluted = false;
+            }
+            if (k >= 2 && !pfrOut.setpoints.isEmpty()) {
+                ++steadyResends;
+            }
+            pcsMeas = t0;  // 模拟 PCS 在 50ms 内跟踪到新目标，验证绝不叠乘冲顶
+        }
+        check(targetStayedBounded,
+              "[AGVC-01] sustained 20Hz software PFR stays at P_base+deltaP without runaway");
+        check(slowUnitUntouched && integralUnpolluted && steadyResends == 0,
+              "[AGVC-01] fastPreempt decouples slow integrator, spares slow units, and avoids identical spam");
+
+        // t=2000ms 频率回到死区退出 PFR：慢环 m_lastAgcMonoMs 未被污染，应立即触发 agcActive，并清除锁存。
+        TickInput recIn = makeHealthyInput(pkg, pcsMeas, 5.0, 0.0, 0.0, 2000);
+        recIn.gridFreq.value = 50.00;
+        const TickOutput recOut = eng.step(recIn);
+        check(!recOut.pfrActive && !recOut.fastPreempt && recOut.agcActive,
+              "[AGVC-01] exiting PFR clears latch and slow AGC fires on original 1000ms cadence");
+
+        // 退出后新一次低频事件在 pMeas=7.0 上重新锁存 P_base=7.0 -> 目标约 8.1333 MW。
+        TickInput pfrIn2 = makeHealthyInput(pkg, 7.0, 5.0, 0.0, 0.0, 2050);
+        pfrIn2.gridFreq.value = 49.80;
+        const TickOutput pfrOut2 = eng.step(pfrIn2);
+        check(pfrOut2.fastPreempt && std::fabs(pfrOut2.trials.at(0).targetP - 8.1333) < 0.02,
+              "[AGVC-01] subsequent PFR re-latches fresh P_base after previous exit");
+    }
+
+    // 4. [AGVC-01] m_agcOn=false 时软件 PFR 严禁凭 fastPreempt 每 50ms 绕死区刷写未变 pMeas 邮箱。
+    {
+        ObjectPackage pkg = makeBasePackage();
+        pkg.agc.enabled = false;
+        pkg.pfr.mode = PfrMode::Software;
+        pkg.units[0].kind = UnitKind::Pcs;
+        pkg.units[0].fastEthernetPcs = true;
+        Engine eng(pkg);
+
+        bool anySpam = false;
+        for (int k = 1; k <= 5; ++k) {
+            TickInput in = makeHealthyInput(pkg, 5.0, 5.0, 0.0, 0.0, k * 50);
+            in.gridFreq.value = 49.80;
+            const TickOutput out = eng.step(in);
+            if (out.fastPreempt || !out.setpoints.isEmpty()) {
+                anySpam = true;
+            }
+        }
+        check(!anySpam,
+              "[AGVC-01] m_agcOn=false emits zero setpoints and never spams unchanged pMeas");
+    }
 }
 
 void testSafetyLocksAndVirtualCommands()
@@ -567,6 +661,63 @@ void testSafetyLocksAndVirtualCommands()
             eng.handleVirtualCommand(cmd, arp::rtdb::NodeRoleStandby, 1700000006000LL);
         check(dStandbyRej.handled && !dStandbyRej.accepted,
               "Standby node rejects virtual commands (ACTCON-)");
+
+        // 3. [AGVC-02] 虚装置权限校验：就地态拒调度投退 AGC/AVC；debug/remote 一律拒调度命令。
+        // 当前 eng 处于就地模式（remoteMode == false）。
+        arp::rtdb::CommandValue agcEn = arp::rtdb::CommandValue::empty();
+        agcEn.CTRLSIGNALID = 8101;
+        agcEn.targetKind = arp::rtdb::SetpointTargetControl;
+        agcEn.OPERTYPE = arp::scada::oper_type::Trip;
+        agcEn.controlStep = arp::scada::control_phase::Executing;
+        agcEn.source = arp::rtdb::CommandSourceDispatch;
+        VirtualCmdDecision dDispAgcLocal =
+            eng.handleVirtualCommand(agcEn, arp::rtdb::NodeRoleMaster, 1700000007000LL);
+        check(dDispAgcLocal.handled && !dDispAgcLocal.accepted && eng.agcOn(),
+              "[AGVC-02] dispatch AGC enable/disable rejected in local mode");
+
+        arp::rtdb::CommandValue avcEn = agcEn;
+        avcEn.CTRLSIGNALID = 8102;
+        avcEn.OPERTYPE = arp::scada::oper_type::Close;
+        VirtualCmdDecision dDispAvcLocal =
+            eng.handleVirtualCommand(avcEn, arp::rtdb::NodeRoleMaster, 1700000008000LL);
+        check(dDispAvcLocal.handled && !dDispAvcLocal.accepted && !eng.avcOn(),
+              "[AGVC-02] dispatch AVC enable/disable rejected in local mode");
+
+        // 调度企图强切远方（remoteModeCmdId=8104）一律拒绝
+        arp::rtdb::CommandValue dispRem = agcEn;
+        dispRem.CTRLSIGNALID = 8104;
+        dispRem.OPERTYPE = arp::scada::oper_type::Close;
+        VirtualCmdDecision dDispRem =
+            eng.handleVirtualCommand(dispRem, arp::rtdb::NodeRoleMaster, 1700000009000LL);
+        check(dDispRem.handled && !dDispRem.accepted && !eng.remoteMode(),
+              "[AGVC-02] dispatch remoteMode switch unconditionally rejected");
+
+        // 本站人机先切回远方并进入调试演练态
+        arp::rtdb::CommandValue hmiRem = dispRem;
+        hmiRem.source = arp::rtdb::CommandSourceLocalHmi;
+        VirtualCmdDecision dHmiRem =
+            eng.handleVirtualCommand(hmiRem, arp::rtdb::NodeRoleMaster, 1700000010000LL);
+        arp::rtdb::CommandValue hmiDbg = hmiRem;
+        hmiDbg.CTRLSIGNALID = 8103;
+        hmiDbg.OPERTYPE = arp::scada::oper_type::Close;
+        VirtualCmdDecision dHmiDbgOn =
+            eng.handleVirtualCommand(hmiDbg, arp::rtdb::NodeRoleMaster, 1700000011000LL);
+        check(dHmiRem.accepted && eng.remoteMode() && dHmiDbgOn.accepted && eng.debugMode(),
+              "[AGVC-02] local HMI allowed to switch remoteMode and debugMode");
+
+        // 远方态下调度仍不得退出调试演练态或强切就地，但允许投退 AGC/AVC
+        arp::rtdb::CommandValue dispDbgOff = hmiDbg;
+        dispDbgOff.OPERTYPE = arp::scada::oper_type::Trip;
+        dispDbgOff.source = arp::rtdb::CommandSourceDispatch;
+        VirtualCmdDecision dDispDbg =
+            eng.handleVirtualCommand(dispDbgOff, arp::rtdb::NodeRoleMaster, 1700000012000LL);
+        check(dDispDbg.handled && !dDispDbg.accepted && eng.debugMode(),
+              "[AGVC-02] dispatch debugMode switch unconditionally rejected even in remote mode");
+
+        VirtualCmdDecision dDispAvcRem =
+            eng.handleVirtualCommand(avcEn, arp::rtdb::NodeRoleMaster, 1700000013000LL);
+        check(dDispAvcRem.handled && dDispAvcRem.accepted && eng.avcOn(),
+              "[AGVC-02] dispatch AVC enable accepted in remote mode");
     }
 }
 
@@ -615,6 +766,53 @@ void testStandbyTrackingAndCrcInterlock()
         check(standby.crcLocked() && (out.lockMask & LockCrcMismatch) != 0u &&
                   out.setpoints.isEmpty() && !out.logs.isEmpty(),
               "Promotion with mismatched CRC32 locks open-loop and emits HTVQCLOG");
+
+        // 3. [AGVC-05] 旧主已宕机时，升主后运维热重载新策略包必须清除过期 m_lastPeerCrc 并解锁。
+        ObjectPackage reloadedPkg = pkg;
+        reloadedPkg.agc.scheduleTargetMw = 22.0;
+        reloadedPkg.crc32 = PackageCodec::computePackageCrc32(reloadedPkg, &reloadedPkg.sha256);
+        standby.reloadPackage(reloadedPkg, in.nowUtcMs + 1000);
+        in.nowMonoMs += 1000;
+        in.nowUtcMs += 1000;
+        const TickOutput outUnlocked = standby.step(in);
+        check(!standby.crcLocked() && (outUnlocked.lockMask & LockCrcMismatch) == 0u,
+              "[AGVC-05] master hot-reload clears stale peer CRC and unlocks LockCrcMismatch");
+    }
+
+    // 4. [AGVC-05] 备机镜像含 NaN/Inf 不毒化目标与积分；缺失 CRC 时不清零已有 m_lastPeerCrc。
+    {
+        Engine standby(pkg);
+        TickInput in = makeHealthyInput(pkg, 10.0, 10.0, 0.0, 0.0, 1000);
+        in.effectiveRole = arp::rtdb::NodeRoleStandby;
+        in.hasPeerMirror = true;
+        in.peerActivePTarget = 24.0;
+        in.peerAgcRamped = 22.0;
+        in.peerAgcIntegral = 1.5;
+        in.peerPackageCrc = pkg.crc32 ^ 0x55AA55AAu;
+        standby.step(in);
+
+        in.nowMonoMs += 1000;
+        in.nowUtcMs += 1000;
+        in.peerActivePTarget = std::numeric_limits<double>::quiet_NaN();
+        in.peerActiveAvcTarget = std::numeric_limits<double>::infinity();
+        in.peerAgcIntegral = std::numeric_limits<double>::quiet_NaN();
+        in.peerAvcIntegral = -std::numeric_limits<double>::infinity();
+        in.peerAgcRamped = std::numeric_limits<double>::quiet_NaN();
+        in.hasPeerPackageCrc = false;
+        in.peerPackageCrc = 0u;
+        standby.step(in);
+        check(std::isfinite(standby.activePTargetMw()) &&
+                  std::fabs(standby.activePTargetMw() - 24.0) < 1e-6 &&
+                  std::isfinite(standby.agcIntegralMw()) &&
+                  std::fabs(standby.agcIntegralMw() - 1.5) < 1e-6,
+              "[AGVC-05] NaN/Inf peer mirror values rejected without poisoning state");
+
+        in.nowMonoMs += 1000;
+        in.nowUtcMs += 1000;
+        in.effectiveRole = arp::rtdb::NodeRoleMaster;
+        const TickOutput outPromo = standby.step(in);
+        check(standby.crcLocked() && (outPromo.lockMask & LockCrcMismatch) != 0u,
+              "[AGVC-05] absent peer CRC preserves prior m_lastPeerCrc and still locks on mismatch");
     }
 }
 

@@ -80,6 +80,10 @@ private:
     bool m_crcLocked;
     int m_promotionHoldTicks;
 
+    bool m_pfrLatched;
+    QVector<double> m_pfrBaseP;
+    QVector<bool> m_hasPfrBaseP;
+
     QVector<double> m_lastCmdP;
     QVector<bool> m_hasLastCmdP;
     QVector<double> m_lastCmdQ;

@@ -175,6 +175,17 @@ QByteArray serializePackageBinary(const ObjectPackage& pkg)
     return w.takeBytes();
 }
 
+// 主备一致性指纹（CRC32 / SHA-256）排除易变运行开关（AGCISON / AVCISON / AGVCISDEBUG），
+// 避免虚装置在线投退或调试切换后备机重读库时误判策略不一致触发升主闭锁。
+QByteArray serializePackageForFingerprint(const ObjectPackage& pkg)
+{
+    ObjectPackage normalized = pkg;
+    normalized.debugMode = false;
+    normalized.agc.enabled = false;
+    normalized.avc.enabled = false;
+    return serializePackageBinary(normalized);
+}
+
 bool deserializePackageBinary(const QByteArray& data, ObjectPackage* out, QString* error)
 {
     core::BinaryReader r(data);
@@ -422,12 +433,12 @@ quint32 PackageCodec::computeCrc32(const QByteArray& bytes)
 
 quint32 PackageCodec::computePackageCrc32(const ObjectPackage& pkg, QString* sha256Hex)
 {
-    const QByteArray canonical = serializePackageBinary(pkg);
+    const QByteArray fingerprint = serializePackageForFingerprint(pkg);
     if (sha256Hex != nullptr) {
         *sha256Hex = QString::fromLatin1(
-            QCryptographicHash::hash(canonical, QCryptographicHash::Sha256).toHex());
+            QCryptographicHash::hash(fingerprint, QCryptographicHash::Sha256).toHex());
     }
-    return computeCrc32(canonical);
+    return computeCrc32(fingerprint);
 }
 
 bool PackageCodec::encodePackageWithSecret(const ObjectPackage& pkg, const QByteArray& secret,
@@ -439,9 +450,8 @@ bool PackageCodec::encodePackageWithSecret(const ObjectPackage& pkg, const QByte
         return false;
     }
     const QByteArray canonical = serializePackageBinary(pkg);
-    const quint32 crc = computeCrc32(canonical);
-    const QString sha = QString::fromLatin1(
-        QCryptographicHash::hash(canonical, QCryptographicHash::Sha256).toHex());
+    QString sha;
+    const quint32 crc = computePackageCrc32(pkg, &sha);
     if (!core::sealBlob(pkgMagic(), canonical, secret, requireSiteKey, outBytes, error)) {
         return false;
     }
@@ -477,9 +487,7 @@ bool PackageCodec::decodePackageWithSecret(const QByteArray& rawBytes, const QBy
     if (!deserializePackageBinary(canonical, &pkg, error)) {
         return false;
     }
-    pkg.crc32 = computeCrc32(canonical);
-    pkg.sha256 = QString::fromLatin1(
-        QCryptographicHash::hash(canonical, QCryptographicHash::Sha256).toHex());
+    pkg.crc32 = computePackageCrc32(pkg, &pkg.sha256);
     pkg.siteKeyProtected = info.siteKeyProtected;
     *out = pkg;
     return true;

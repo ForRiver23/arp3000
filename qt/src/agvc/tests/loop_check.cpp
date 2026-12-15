@@ -17,6 +17,7 @@
 #include "arp/core/text.h"
 #include "arp/db/database.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/quality.h"
 #include "arp/scada/records.h"
 
 #include <QtCore/QCoreApplication>
@@ -31,6 +32,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -597,6 +599,144 @@ void runInProcLoopSuite(arp::db::Database* db)
                   runtime.stats().setpointsWritten == sentBeforePromo &&
                   scalar(db, QStringLiteral("SELECT COUNT(*) FROM \"HTVQCLOG\"")) > logsBeforePromo,
               "promotion with mismatched peer CRC32 locks open-loop with 0 setpoints and logs HTVQCLOG");
+
+        // 6b. [AGVC-05] 升主闭锁后主机在线热重载策略包应清除过期 m_lastPeerCrc 并解除闭锁恢复调节。
+        qint64 verUnlock = 0;
+        check(Store::updateParamField(db, 301, QStringLiteral("agc.rampMwPerMin"),
+                                      QStringLiteral("150"), QStringLiteral("升主解锁员"),
+                                      &verUnlock, &err),
+              "[AGVC-05] updateParamField publishes config for promoted master unlock");
+        rtdb.publishConfigVersion(verUnlock);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        eng = runtime.findEngine(301);
+        check(eng != nullptr && !eng->crcLocked() &&
+                  (eng->lastLockMask() & LockCrcMismatch) == 0u,
+              "[AGVC-05] promoted master hot-reload clears LockCrcMismatch without restart");
+
+        // 6c. [AGVC-05] 主机虚装置切换 AGC/AVC/DEBUG 落盘 AGVCADJUSTOBJ 后，策略 CRC32 保持不变，
+        // 且备机遇到无效品质/NaN 镜像与缺失 CRC 时不被毒化也不清零已有对端 CRC。
+        const quint32 crcBeforeToggle = eng->package().crc32;
+        arp::rtdb::CommandValue togDbg = arp::rtdb::CommandValue::empty();
+        togDbg.CTRLSIGNALID = 8103;
+        togDbg.targetKind = arp::rtdb::SetpointTargetControl;
+        togDbg.OPERTYPE = arp::scada::oper_type::Close;
+        togDbg.controlStep = arp::scada::control_phase::Executing;
+        togDbg.source = arp::rtdb::CommandSourceLocalHmi;
+        rtdb.writeVirtualDown(togDbg);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        ObjectPackage reloadedAfterFlag;
+        check(Store::loadObjectById(db, 301, &reloadedAfterFlag, &err) &&
+                  reloadedAfterFlag.debugMode && reloadedAfterFlag.crc32 == crcBeforeToggle,
+              "[AGVC-05] toggling AGVCISDEBUG via virtual command keeps strategy CRC32 identical");
+
+        // 退出调试态恢复正常
+        togDbg.OPERTYPE = arp::scada::oper_type::Trip;
+        rtdb.writeVirtualDown(togDbg);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        arp::rtdb::ControlResult tmpRes = arp::rtdb::ControlResult::empty();
+        while (rtdb.popControlResult(&tmpRes)) {
+        }
+
+        // 备机先同步有效镜像（含正常目标与不匹配 CRC），随后注入 Invalid/NaN 镜像与无效 CRC
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleStandby, 4, simMonoMs, true);
+        peerMirrors.clear();
+        addMirror(9001, 19.5);
+        addMirror(9007, 0.75);
+        addMirror(9009, 19.0);
+        addMirror(9011, static_cast<double>(crcBeforeToggle ^ 0x0F0F0F0Fu));
+        rtdb.updateYcImages(peerMirrors);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+
+        std::vector<arp::rtdb::AnalogValue> badMirrors;
+        {
+            arp::rtdb::AnalogValue nanP = arp::rtdb::AnalogValue::empty();
+            nanP.YCSIGNALID = 9001;
+            nanP.REALVALUE = std::numeric_limits<double>::quiet_NaN();
+            nanP.CURRENTTIMETAG = simUtcMs + 1000;
+            badMirrors.push_back(nanP);
+
+            arp::rtdb::AnalogValue invI = arp::rtdb::AnalogValue::empty();
+            invI.YCSIGNALID = 9007;
+            invI.REALVALUE = 999.0;
+            invI.STATUS = arp::scada::quality::Invalid;
+            invI.CURRENTTIMETAG = simUtcMs + 1000;
+            badMirrors.push_back(invI);
+
+            arp::rtdb::AnalogValue invCrc = arp::rtdb::AnalogValue::empty();
+            invCrc.YCSIGNALID = 9011;
+            invCrc.REALVALUE = 0.0;
+            invCrc.STATUS = arp::scada::quality::Invalid;
+            invCrc.CURRENTTIMETAG = simUtcMs + 1000;
+            badMirrors.push_back(invCrc);
+        }
+        rtdb.updateYcImages(badMirrors);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        eng = runtime.findEngine(301);
+        check(std::isfinite(eng->activePTargetMw()) &&
+                  std::fabs(eng->activePTargetMw() - 19.5) < 1e-6 &&
+                  std::fabs(eng->agcIntegralMw() - 0.75) < 1e-6,
+              "[AGVC-05] Runtime standby rejects NaN and quality::Invalid peer mirror YCs");
+
+        // 升主后先前不匹配的 CRC 不得被无效 CRC 镜像清零，仍应联锁退开环
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 5, simMonoMs + 1000, true);
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        check(runtime.findEngine(301)->crcLocked(),
+              "[AGVC-05] invalid peer CRC YC did not clear m_lastPeerCrc; promotion still locks");
+    }
+
+    // 7. [AGVC-03] 机组表仅填 EQUIPID、未填 BAYID/SITEID（均为 0）时，Runtime 仍须经 CFGEQUIP/CFGBAY
+    //    反查归属并命中同间隔挂牌闭锁（102 零发令）。
+    {
+        // 先解锁主机并把 2 号逆变器（EQUIPID=102）的 BAYID/SITEID 置 0，同时清除原设备挂牌改为间隔挂牌。
+        check(db->exec(QStringLiteral(
+                           "UPDATE \"CFGAGVCUNIT\" SET \"BAYID\" = 0, \"SITEID\" = 0 "
+                           "WHERE \"AGVCADJUSTOBJID\" = 301 AND \"UNITID\" = 2"),
+                       &err) &&
+                  db->exec(QStringLiteral("DELETE FROM \"HISSIGNDATA\""), &err) &&
+                  db->exec(QStringLiteral(
+                               "INSERT INTO \"CFGSIGNMODEL\" (\"SIGNID\", \"SIGNNAME\", \"BANOBJECT\", "
+                               "\"BANTYPE\", \"ORGSIZEX\", \"ORGSIZEY\", \"SHOWTYPE\") "
+                               "VALUES (2, '间隔检修禁操', 1, 1, 64, 32, 1)"),
+                           &err) &&
+                  db->exec(QStringLiteral(
+                               "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", "
+                               "\"POINTX\", \"POINTY\", \"SIZEX\", \"SIZEY\", \"SIGNONLINE\", \"OVERTIME\") "
+                               "VALUES (601, 2, 101, 0, 0, 10, 10, 1, NULL)"),
+                           &err),
+              "[AGVC-03] set unit 2 BAYID=0/SITEID=0 and place bay-level sign on bay 11 (via equip 101)");
+        rtdb.publishConfigVersion(ver1 + 9000);
+        rtdb.bumpSignGeneration();
+        drainMailboxAndAck(&rtdb, simMonoMs);  // 清空前序测试遗留在邮箱中的旧未确认请求
+
+        const quint64 sentBeforeBaySign = runtime.stats().setpointsWritten;
+        simUtcMs += 1000;
+        simMonoMs += 1000;
+        rtdb.publishNodeRole(arp::rtdb::NodeRoleMaster, 5, simMonoMs, true);
+        pushPlantToRtdb(pkg, plant, &rtdb, simUtcMs);
+        runtime.tick(simUtcMs, simMonoMs);
+        const QVector<arp::rtdb::AutoSetpointRequest> bayReqs = drainMailboxAndAck(&rtdb, simMonoMs);
+        check(runtime.findEngine(301) != nullptr && !runtime.findEngine(301)->crcLocked() &&
+                  (runtime.findEngine(301)->lastLockMask() & LockNoHealthyUnit) != 0u &&
+                  bayReqs.isEmpty() && runtime.stats().setpointsWritten == sentBeforeBaySign,
+              "[AGVC-03] unit with BAYID=0/SITEID=0 is blocked by bay sign via CFGEQUIP/CFGBAY");
     }
 
     runtime.stop();

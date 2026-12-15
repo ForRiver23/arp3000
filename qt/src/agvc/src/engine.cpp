@@ -20,6 +20,12 @@ double clampVal(double v, double lo, double hi)
     if (lo > hi) {
         return lo;
     }
+    if (!std::isfinite(v)) {
+        if (0.0 >= lo && 0.0 <= hi) {
+            return 0.0;
+        }
+        return lo;
+    }
     if (v < lo) {
         return lo;
     }
@@ -211,6 +217,9 @@ Engine::Engine(const ObjectPackage& pkg)
     , m_lastPeerCrc(0)
     , m_crcLocked(false)
     , m_promotionHoldTicks(0)
+    , m_pfrLatched(false)
+    , m_pfrBaseP(pkg.units.size(), 0.0)
+    , m_hasPfrBaseP(pkg.units.size(), false)
     , m_lastCmdP(pkg.units.size(), 0.0)
     , m_hasLastCmdP(pkg.units.size(), false)
     , m_lastCmdQ(pkg.units.size(), 0.0)
@@ -252,15 +261,25 @@ void Engine::restoreSnapshot(const RuntimeSnapshot& snap)
     m_avcOn = snap.avcOn;
     m_debugMode = snap.debugMode;
     m_remoteMode = snap.remoteMode;
-    m_activePTargetMw = clampPTarget(snap.activePTargetMw);
-    m_hasPTarget = true;
-    m_activeAvcTarget = clampAvcTarget(snap.activeAvcTarget);
-    m_agcIntegralMw = clampVal(snap.agcIntegralMw, -m_pkg.agc.integralLimitMw,
-                               m_pkg.agc.integralLimitMw);
-    m_avcIntegralMvar = clampVal(snap.avcIntegralMvar, -m_pkg.avc.integralLimitMvar,
-                                 m_pkg.avc.integralLimitMvar);
-    m_agcRampedTargetMw = clampPTarget(snap.agcRampedTargetMw);
-    m_hasRampedTarget = true;
+    if (std::isfinite(snap.activePTargetMw)) {
+        m_activePTargetMw = clampPTarget(snap.activePTargetMw);
+        m_hasPTarget = true;
+    }
+    if (std::isfinite(snap.activeAvcTarget)) {
+        m_activeAvcTarget = clampAvcTarget(snap.activeAvcTarget);
+    }
+    if (std::isfinite(snap.agcIntegralMw)) {
+        m_agcIntegralMw = clampVal(snap.agcIntegralMw, -m_pkg.agc.integralLimitMw,
+                                   m_pkg.agc.integralLimitMw);
+    }
+    if (std::isfinite(snap.avcIntegralMvar)) {
+        m_avcIntegralMvar = clampVal(snap.avcIntegralMvar, -m_pkg.avc.integralLimitMvar,
+                                     m_pkg.avc.integralLimitMvar);
+    }
+    if (std::isfinite(snap.agcRampedTargetMw)) {
+        m_agcRampedTargetMw = clampPTarget(snap.agcRampedTargetMw);
+        m_hasRampedTarget = true;
+    }
 }
 
 VqcLogEntry Engine::reloadPackage(const ObjectPackage& newPkg, qint64 nowUtcMs)
@@ -284,9 +303,17 @@ VqcLogEntry Engine::reloadPackage(const ObjectPackage& newPkg, qint64 nowUtcMs)
     if (m_hasRampedTarget) {
         m_agcRampedTargetMw = clampPTarget(m_agcRampedTargetMw);
     }
-    if (m_lastPeerCrc == 0u || m_lastPeerCrc == m_pkg.crc32) {
+    if (!m_seenStandby) {
+        // 主机侧经运维显式热重载策略包时，清除过期对端 CRC 记忆并解除 CRC 不一致闭锁，
+        // 避免旧主已宕机时升主后永久死锁。
+        m_lastPeerCrc = 0u;
+        m_crcLocked = false;
+    } else if (m_lastPeerCrc == 0u || m_lastPeerCrc == m_pkg.crc32) {
         m_crcLocked = false;
     }
+    m_pfrLatched = false;
+    m_pfrBaseP.fill(0.0, m_pkg.units.size());
+    m_hasPfrBaseP.fill(false, m_pkg.units.size());
     m_lastCmdP.fill(0.0, m_pkg.units.size());
     m_hasLastCmdP.fill(false, m_pkg.units.size());
     m_lastCmdQ.fill(0.0, m_pkg.units.size());
@@ -314,6 +341,10 @@ void Engine::applyDatabaseFlags(bool agcOn, bool avcOn, bool debugMode, qint64 n
         m_agcOn = agcOn;
         m_avcOn = avcOn;
         m_debugMode = debugMode;
+        if (!m_agcOn) {
+            m_pfrLatched = false;
+            m_hasPfrBaseP.fill(false, m_pkg.units.size());
+        }
         const QString after = QStringLiteral("AGC=%1 AVC=%2 调试=%3")
                                   .arg(m_agcOn ? 1 : 0)
                                   .arg(m_avcOn ? 1 : 0)
@@ -454,9 +485,21 @@ VirtualCmdDecision Engine::handleVirtualCommand(const rtdb::CommandValue& cmd,
     // 选择或撤销阶段不做状态变更，仅做前置合法性校验。
     const bool isSelectOrCancel = (cmd.controlStep == scada::control_phase::Selected
                                    || cmd.controlStep == scada::control_phase::Cancel);
+    const bool fromDispatch = (cmd.source == rtdb::CommandSourceDispatch);
 
     if (isAgcEnable) {
         const bool turnOn = (cmd.OPERTYPE == scada::oper_type::Close);
+        if (fromDispatch && !m_remoteMode) {
+            dec.accepted = false;
+            dec.reason = QStringLiteral("AGVC处于就地模式，拒绝调度投退AGC");
+            if (!isSelectOrCancel) {
+                dec.logs.append(makeLog(RecModeChange, ActAgc, dec.reason,
+                                        turnOn ? QStringLiteral("拒收 AGC=1")
+                                               : QStringLiteral("拒收 AGC=0"),
+                                        QString(), dec.reason, srcName, opName, nowUtcMs));
+            }
+            return dec;
+        }
         dec.accepted = true;
         dec.reason = turnOn ? QStringLiteral("AGC投入确认") : QStringLiteral("AGC退出确认");
         if (!isSelectOrCancel && turnOn != m_agcOn) {
@@ -464,6 +507,8 @@ VirtualCmdDecision Engine::handleVirtualCommand(const rtdb::CommandValue& cmd,
             m_agcOn = turnOn;
             if (!m_agcOn) {
                 m_agcIntegralMw = 0.0;
+                m_pfrLatched = false;
+                m_hasPfrBaseP.fill(false, m_pkg.units.size());
             }
             dec.logs.append(makeLog(RecModeChange, ActAgc, dec.reason,
                                     turnOn ? QStringLiteral("AGC=1") : QStringLiteral("AGC=0"),
@@ -475,6 +520,17 @@ VirtualCmdDecision Engine::handleVirtualCommand(const rtdb::CommandValue& cmd,
 
     if (isAvcEnable) {
         const bool turnOn = (cmd.OPERTYPE == scada::oper_type::Close);
+        if (fromDispatch && !m_remoteMode) {
+            dec.accepted = false;
+            dec.reason = QStringLiteral("AGVC处于就地模式，拒绝调度投退AVC");
+            if (!isSelectOrCancel) {
+                dec.logs.append(makeLog(RecModeChange, ActAvc, dec.reason,
+                                        turnOn ? QStringLiteral("拒收 AVC=1")
+                                               : QStringLiteral("拒收 AVC=0"),
+                                        QString(), dec.reason, srcName, opName, nowUtcMs));
+            }
+            return dec;
+        }
         dec.accepted = true;
         dec.reason = turnOn ? QStringLiteral("AVC投入确认") : QStringLiteral("AVC退出确认");
         if (!isSelectOrCancel && turnOn != m_avcOn) {
@@ -493,6 +549,17 @@ VirtualCmdDecision Engine::handleVirtualCommand(const rtdb::CommandValue& cmd,
 
     if (isDebugCmd) {
         const bool dbg = (cmd.OPERTYPE == scada::oper_type::Close);
+        if (fromDispatch) {
+            dec.accepted = false;
+            dec.reason = QStringLiteral("调试演练模式仅允许本站人机操作，拒绝调度命令");
+            if (!isSelectOrCancel) {
+                dec.logs.append(makeLog(RecModeChange, ActAgc, dec.reason,
+                                        dbg ? QStringLiteral("拒收 DEBUG=1")
+                                            : QStringLiteral("拒收 DEBUG=0"),
+                                        QString(), dec.reason, srcName, opName, nowUtcMs));
+            }
+            return dec;
+        }
         dec.accepted = true;
         dec.reason = dbg ? QStringLiteral("进入调试演练态") : QStringLiteral("退出调试演练态");
         if (!isSelectOrCancel && dbg != m_debugMode) {
@@ -506,6 +573,17 @@ VirtualCmdDecision Engine::handleVirtualCommand(const rtdb::CommandValue& cmd,
 
     if (isRemoteCmd) {
         const bool rem = (cmd.OPERTYPE == scada::oper_type::Close);
+        if (fromDispatch) {
+            dec.accepted = false;
+            dec.reason = QStringLiteral("远方/就地切换仅允许本站人机操作，拒绝调度命令");
+            if (!isSelectOrCancel) {
+                dec.logs.append(makeLog(RecModeChange, ActAgc, dec.reason,
+                                        rem ? QStringLiteral("拒收 REMOTE=1")
+                                            : QStringLiteral("拒收 REMOTE=0"),
+                                        QString(), dec.reason, srcName, opName, nowUtcMs));
+            }
+            return dec;
+        }
         dec.accepted = true;
         dec.reason = rem ? QStringLiteral("切至远方调度模式") : QStringLiteral("切至本站就地模式");
         if (!isSelectOrCancel && rem != m_remoteMode) {
@@ -516,8 +594,6 @@ VirtualCmdDecision Engine::handleVirtualCommand(const rtdb::CommandValue& cmd,
         }
         return dec;
     }
-
-    const bool fromDispatch = (cmd.source == rtdb::CommandSourceDispatch);
 
     if (isAgcTarget) {
         if (!m_agcOn) {
@@ -619,16 +695,28 @@ TickOutput Engine::step(const TickInput& input)
         lockMask |= LockNotMaster;
         m_seenStandby = true;
         if (input.hasPeerMirror) {
-            m_activePTargetMw = clampPTarget(input.peerActivePTarget);
-            m_hasPTarget = true;
-            m_activeAvcTarget = clampAvcTarget(input.peerActiveAvcTarget);
-            m_agcIntegralMw = clampVal(input.peerAgcIntegral, -m_pkg.agc.integralLimitMw,
-                                       m_pkg.agc.integralLimitMw);
-            m_avcIntegralMvar = clampVal(input.peerAvcIntegral, -m_pkg.avc.integralLimitMvar,
-                                         m_pkg.avc.integralLimitMvar);
-            m_agcRampedTargetMw = clampPTarget(input.peerAgcRamped);
-            m_hasRampedTarget = true;
-            m_lastPeerCrc = input.peerPackageCrc;
+            if (input.hasPeerActivePTarget && std::isfinite(input.peerActivePTarget)) {
+                m_activePTargetMw = clampPTarget(input.peerActivePTarget);
+                m_hasPTarget = true;
+            }
+            if (input.hasPeerActiveAvcTarget && std::isfinite(input.peerActiveAvcTarget)) {
+                m_activeAvcTarget = clampAvcTarget(input.peerActiveAvcTarget);
+            }
+            if (input.hasPeerAgcIntegral && std::isfinite(input.peerAgcIntegral)) {
+                m_agcIntegralMw = clampVal(input.peerAgcIntegral, -m_pkg.agc.integralLimitMw,
+                                           m_pkg.agc.integralLimitMw);
+            }
+            if (input.hasPeerAvcIntegral && std::isfinite(input.peerAvcIntegral)) {
+                m_avcIntegralMvar = clampVal(input.peerAvcIntegral, -m_pkg.avc.integralLimitMvar,
+                                             m_pkg.avc.integralLimitMvar);
+            }
+            if (input.hasPeerAgcRamped && std::isfinite(input.peerAgcRamped)) {
+                m_agcRampedTargetMw = clampPTarget(input.peerAgcRamped);
+                m_hasRampedTarget = true;
+            }
+            if (input.hasPeerPackageCrc && input.peerPackageCrc != 0u) {
+                m_lastPeerCrc = input.peerPackageCrc;
+            }
         }
     } else if (m_seenStandby) {
         m_seenStandby = false;
@@ -821,8 +909,8 @@ TickOutput Engine::step(const TickInput& input)
                 freezeAgcUp = true;
             }
         }
-    } else if (canRunAlgo && m_pkg.pfr.mode == PfrMode::Software && gridFreqOk
-               && m_pkg.pfr.droopRatio > 0.0 && m_pkg.pfr.nominalFreqHz > 0.0) {
+    } else if (canRunAlgo && m_agcOn && gridPOk && m_pkg.pfr.mode == PfrMode::Software
+               && gridFreqOk && m_pkg.pfr.droopRatio > 0.0 && m_pkg.pfr.nominalFreqHz > 0.0) {
         const double df = input.gridFreq.value - m_pkg.pfr.nominalFreqHz;
         if (std::fabs(df) > m_pkg.pfr.deadbandHz) {
             const double effDf =
@@ -837,125 +925,140 @@ TickOutput Engine::step(const TickInput& input)
                 const double rawDelta =
                     -(effDf / m_pkg.pfr.nominalFreqHz) / m_pkg.pfr.droopRatio * fastPcsRated;
                 pfrFastDeltaPMw = clampVal(rawDelta, -m_pkg.pfr.maxDeltaPMw, m_pkg.pfr.maxDeltaPMw);
-                out.pfrActive = true;
-                out.fastPreempt = true;
+                if (std::fabs(pfrFastDeltaPMw) > 1e-6) {
+                    out.pfrActive = true;
+                    out.fastPreempt = true;
+                }
             }
         }
     }
 
-    // 7. AGC 有功闭环与迭代分配。
-    const bool agcDue =
-        (m_lastAgcMonoMs == 0) || (input.nowMonoMs - m_lastAgcMonoMs >= m_pkg.agc.periodMs)
-        || out.fastPreempt;
-    if (canRunAlgo && m_agcOn && gridPOk && agcDue) {
-        out.agcActive = true;
-        const double agcDt =
-            (m_lastAgcMonoMs > 0 && input.nowMonoMs > m_lastAgcMonoMs)
-                ? clampVal(static_cast<double>(input.nowMonoMs - m_lastAgcMonoMs) / 1000.0, 0.05,
-                           10.0)
-                : dtSec;
-        m_lastAgcMonoMs = input.nowMonoMs;
+    if (!out.fastPreempt && m_pfrLatched) {
+        // 退出软件一次调频（频率回到死区、停机闭锁或退出 AGC）时清除基准出力锁存。
+        m_pfrLatched = false;
+        m_hasPfrBaseP.fill(false, m_pkg.units.size());
+    }
 
-        double rawTarget = input.gridP.value;
-        if (m_hasPTarget) {
-            rawTarget = m_activePTargetMw;
-        } else if (m_pkg.agc.targetSource == AgcTargetSource::Schedule) {
-            rawTarget = m_pkg.agc.scheduleTargetMw;
-        }
-        rawTarget = clampPTarget(rawTarget);
-
-        if (!m_hasRampedTarget) {
-            m_agcRampedTargetMw = input.gridP.value;
-            m_hasRampedTarget = true;
-        }
-
-        const double maxStep = std::max(0.01, m_pkg.agc.rampMwPerMin * agcDt / 60.0);
-        const bool rampFrozen =
-            (freezeAgcDown && rawTarget < m_agcRampedTargetMw)
-            || (freezeAgcUp && rawTarget > m_agcRampedTargetMw);
-        bool slewing = false;
-        if (m_promotionHoldTicks > 0) {
-            // 升主后 2 拍保持当前跟踪目标，防止切换跳变。
-            --m_promotionHoldTicks;
-        } else if (!rampFrozen) {
-            const double diff = rawTarget - m_agcRampedTargetMw;
-            if (std::fabs(diff) <= maxStep) {
-                m_agcRampedTargetMw = rawTarget;
+    // 7. AGC 有功闭环与软件一次调频快环（快环独立于慢环周期与积分，基于锁存 P_base 叠加）。
+    if (out.fastPreempt) {
+        // 软件一次调频快环：动作入口锁存各高速 PCS 的基准出力 P_base，按 P_base + pfrDeltaP 设定目标，
+        // 不污染慢环 m_lastAgcMonoMs 与 m_agcIntegralMw，防止 20Hz 反复累加实测 pMeas 导致正反馈冲顶。
+        QVector<int> fastUnits;
+        for (int i = 0; i < slots.size(); ++i) {
+            if (slots.at(i).availP && slots.at(i).fastPcs) {
+                fastUnits.append(i);
+                if (!m_pfrLatched || !m_hasPfrBaseP.at(i)) {
+                    m_pfrBaseP[i] = clampVal(slots.at(i).pMeas, slots.at(i).pMin, slots.at(i).pMax);
+                    m_hasPfrBaseP[i] = true;
+                }
+                slots[i].targetP =
+                    clampVal(m_pfrBaseP.at(i), slots.at(i).pMin, slots.at(i).pMax);
             } else {
-                m_agcRampedTargetMw += (diff > 0.0 ? maxStep : -maxStep);
-                slewing = true;
+                m_hasPfrBaseP[i] = false;
             }
         }
+        m_pfrLatched = !fastUnits.isEmpty();
 
-        const double effectiveTarget = clampPTarget(m_agcRampedTargetMw + pfrFastDeltaPMw);
-        double err = effectiveTarget - input.gridP.value;
-        const bool errFrozen = (freezeAgcDown && err < 0.0) || (freezeAgcUp && err > 0.0);
-        if (errFrozen) {
-            err = 0.0;
+        double rem = pfrFastDeltaPMw;
+        for (int iter = 0; iter < 4 && std::fabs(rem) > 1e-6; ++iter) {
+            const bool up = rem > 0.0;
+            double roomSum = 0.0;
+            for (int k = 0; k < fastUnits.size(); ++k) {
+                const UnitSlot& u = slots.at(fastUnits.at(k));
+                roomSum += up ? std::max(0.0, u.pMax - u.targetP)
+                              : std::max(0.0, u.targetP - u.pMin);
+            }
+            if (roomSum <= 1e-9) {
+                break;
+            }
+            double moved = 0.0;
+            for (int k = 0; k < fastUnits.size(); ++k) {
+                UnitSlot& u = slots[fastUnits.at(k)];
+                const double room = up ? std::max(0.0, u.pMax - u.targetP)
+                                       : std::max(0.0, u.targetP - u.pMin);
+                const double nxt = clampVal(u.targetP + rem * (room / roomSum), u.pMin, u.pMax);
+                moved += (nxt - u.targetP);
+                u.targetP = nxt;
+            }
+            if (std::fabs(moved) <= 1e-9) {
+                break;
+            }
+            rem -= moved;
         }
+    } else {
+        const bool agcDue =
+            (m_lastAgcMonoMs == 0) || (input.nowMonoMs - m_lastAgcMonoMs >= m_pkg.agc.periodMs);
+        if (canRunAlgo && m_agcOn && gridPOk && agcDue) {
+            out.agcActive = true;
+            const double agcDt =
+                (m_lastAgcMonoMs > 0 && input.nowMonoMs > m_lastAgcMonoMs)
+                    ? clampVal(static_cast<double>(input.nowMonoMs - m_lastAgcMonoMs) / 1000.0,
+                               0.05, 10.0)
+                    : dtSec;
+            m_lastAgcMonoMs = input.nowMonoMs;
 
-        double desiredStationP = input.gridP.value;
-        if (!errFrozen && (std::fabs(err) > m_pkg.agc.deadbandMw || out.fastPreempt)) {
-            const double pTerm = m_pkg.agc.kp * err;
-            // 积分分离：斜坡跟踪阶段不累积积分，避免惯性滞后导致过冲；稳态阶段再由积分消除静差。
-            const double nextInt =
-                slewing ? m_agcIntegralMw
-                        : clampVal(m_agcIntegralMw + m_pkg.agc.ki * err * agcDt,
-                                   -m_pkg.agc.integralLimitMw, m_pkg.agc.integralLimitMw);
-            // 工业标准前馈 + PI 微调律：P_cmd = r_ramp + Kp*(r_ramp - P_meas) + I
-            const double rawDesired = effectiveTarget + pTerm + nextInt;
-            const double clampedDesired =
-                clampVal(rawDesired, out.stationPMinMw, out.stationPMaxMw);
-            // 抗积分饱和：未在同向饱和且非斜坡段时才提交积分更新。
-            const bool saturatedUp = (rawDesired > out.stationPMaxMw && err > 0.0);
-            const bool saturatedDown = (rawDesired < out.stationPMinMw && err < 0.0);
-            if (!slewing && !saturatedUp && !saturatedDown) {
-                m_agcIntegralMw = nextInt;
+            double rawTarget = input.gridP.value;
+            if (m_hasPTarget) {
+                rawTarget = m_activePTargetMw;
+            } else if (m_pkg.agc.targetSource == AgcTargetSource::Schedule) {
+                rawTarget = m_pkg.agc.scheduleTargetMw;
             }
-            desiredStationP = clampedDesired;
-        } else {
-            // 死区内或被外部一次调频反向冻结时严格保持当前出力，不发多余指令。
-            desiredStationP = input.gridP.value;
-        }
+            rawTarget = clampPTarget(rawTarget);
 
-        if (out.fastPreempt && std::fabs(pfrFastDeltaPMw) > 1e-6) {
-            // 软件一次调频快环：仅对直连高速以太网 PCS 叠加快抢占增量。
-            QVector<int> fastUnits;
-            double fastCurSum = 0.0;
-            for (int i = 0; i < slots.size(); ++i) {
-                if (slots.at(i).availP && slots.at(i).fastPcs) {
-                    fastUnits.append(i);
-                    fastCurSum += slots.at(i).pMeas;
+            if (!m_hasRampedTarget) {
+                m_agcRampedTargetMw = input.gridP.value;
+                m_hasRampedTarget = true;
+            }
+
+            const double maxStep = std::max(0.01, m_pkg.agc.rampMwPerMin * agcDt / 60.0);
+            const bool rampFrozen =
+                (freezeAgcDown && rawTarget < m_agcRampedTargetMw)
+                || (freezeAgcUp && rawTarget > m_agcRampedTargetMw);
+            bool slewing = false;
+            if (m_promotionHoldTicks > 0) {
+                // 升主后 2 拍保持当前跟踪目标，防止切换跳变。
+                --m_promotionHoldTicks;
+            } else if (!rampFrozen) {
+                const double diff = rawTarget - m_agcRampedTargetMw;
+                if (std::fabs(diff) <= maxStep) {
+                    m_agcRampedTargetMw = rawTarget;
+                } else {
+                    m_agcRampedTargetMw += (diff > 0.0 ? maxStep : -maxStep);
+                    slewing = true;
                 }
             }
-            double rem = pfrFastDeltaPMw;
-            for (int iter = 0; iter < 4 && std::fabs(rem) > 1e-6; ++iter) {
-                const bool up = rem > 0.0;
-                double roomSum = 0.0;
-                for (int k = 0; k < fastUnits.size(); ++k) {
-                    const UnitSlot& u = slots.at(fastUnits.at(k));
-                    roomSum += up ? std::max(0.0, u.pMax - u.targetP)
-                                  : std::max(0.0, u.targetP - u.pMin);
-                }
-                if (roomSum <= 1e-9) {
-                    break;
-                }
-                double moved = 0.0;
-                for (int k = 0; k < fastUnits.size(); ++k) {
-                    UnitSlot& u = slots[fastUnits.at(k)];
-                    const double room = up ? std::max(0.0, u.pMax - u.targetP)
-                                           : std::max(0.0, u.targetP - u.pMin);
-                    const double nxt = clampVal(u.targetP + rem * (room / roomSum), u.pMin, u.pMax);
-                    moved += (nxt - u.targetP);
-                    u.targetP = nxt;
-                }
-                if (std::fabs(moved) <= 1e-9) {
-                    break;
-                }
-                rem -= moved;
+
+            const double effectiveTarget = clampPTarget(m_agcRampedTargetMw);
+            double err = effectiveTarget - input.gridP.value;
+            const bool errFrozen = (freezeAgcDown && err < 0.0) || (freezeAgcUp && err > 0.0);
+            if (errFrozen) {
+                err = 0.0;
             }
-            Q_UNUSED(fastCurSum);
-        } else {
+
+            double desiredStationP = input.gridP.value;
+            if (!errFrozen && std::fabs(err) > m_pkg.agc.deadbandMw) {
+                const double pTerm = m_pkg.agc.kp * err;
+                // 积分分离：斜坡跟踪阶段不累积积分，避免惯性滞后导致过冲；稳态阶段再由积分消除静差。
+                const double nextInt =
+                    slewing ? m_agcIntegralMw
+                            : clampVal(m_agcIntegralMw + m_pkg.agc.ki * err * agcDt,
+                                       -m_pkg.agc.integralLimitMw, m_pkg.agc.integralLimitMw);
+                // 工业标准前馈 + PI 微调律：P_cmd = r_ramp + Kp*(r_ramp - P_meas) + I
+                const double rawDesired = effectiveTarget + pTerm + nextInt;
+                const double clampedDesired =
+                    clampVal(rawDesired, out.stationPMinMw, out.stationPMaxMw);
+                // 抗积分饱和：未在同向饱和且非斜坡段时才提交积分更新。
+                const bool saturatedUp = (rawDesired > out.stationPMaxMw && err > 0.0);
+                const bool saturatedDown = (rawDesired < out.stationPMinMw && err < 0.0);
+                if (!slewing && !saturatedUp && !saturatedDown) {
+                    m_agcIntegralMw = nextInt;
+                }
+                desiredStationP = clampedDesired;
+            } else {
+                // 死区内或被外部一次调频反向冻结时严格保持当前出力，不发多余指令。
+                desiredStationP = input.gridP.value;
+            }
+
             const double availDesired = desiredStationP - fixedBaseP;
             allocateActivePower(m_pkg.agc.allocPolicy, availDesired, &slots);
         }
@@ -1126,10 +1229,12 @@ TickOutput Engine::step(const TickInput& input)
             continue;
         }
 
-        if (u.availP && (out.agcActive || out.fastPreempt)) {
+        const bool fastPcsPreempt = (out.fastPreempt && u.fastPcs);
+        if (u.availP && (out.agcActive || fastPcsPreempt)) {
             const double refP = ui.hasLastSentP ? ui.lastSentP
                                                 : (m_hasLastCmdP.at(i) ? m_lastCmdP.at(i) : u.pMeas);
-            if ((out.fastPreempt && u.fastPcs) || std::fabs(u.targetP - refP) > uc.pDeadband) {
+            const double sendDeadband = fastPcsPreempt ? 1e-4 : uc.pDeadband;
+            if (std::fabs(u.targetP - refP) > sendDeadband) {
                 rtdb::AutoSetpointRequest req = rtdb::AutoSetpointRequest::empty();
                 req.targetKind = uc.pSetTargetKind;
                 req.targetId = uc.pSetTargetId;
@@ -1137,9 +1242,9 @@ TickOutput Engine::step(const TickInput& input)
                 req.CONTROLTYPE = uc.pSetControlType;
                 req.objectId = static_cast<std::int32_t>(m_pkg.objectId);
                 req.issuerEpoch = input.roleEpoch;
-                req.priority = (out.fastPreempt && u.fastPcs) ? rtdb::AutoPriorityFast
-                                                              : rtdb::AutoPriorityNormal;
-                req.flags = (out.fastPreempt && u.fastPcs) ? rtdb::AutoFlagFast : rtdb::AutoFlagNone;
+                req.priority = fastPcsPreempt ? rtdb::AutoPriorityFast
+                                              : rtdb::AutoPriorityNormal;
+                req.flags = fastPcsPreempt ? rtdb::AutoFlagFast : rtdb::AutoFlagNone;
                 req.validUntilMonoMs =
                     (m_pkg.setpointTtlMs > 0 && input.nowMonoMs > 0)
                         ? (input.nowMonoMs + m_pkg.setpointTtlMs)

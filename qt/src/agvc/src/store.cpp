@@ -1176,6 +1176,8 @@ bool Store::loadObjects(db::Database *db, QVector<LoadedObject> *out, QString *e
             loaded.package.agc.enabled = agcOn;
             loaded.package.avc.enabled = avcOn;
             loaded.package.debugMode = debugMode;
+            loaded.package.crc32 =
+                PackageCodec::computePackageCrc32(loaded.package, &loaded.package.sha256);
         }
 
         loaded.agcOn = agcOn;
@@ -1227,6 +1229,17 @@ bool Store::loadObjectById(db::Database *db, qint64 objectId, ObjectPackage *out
         }
     }
     return fail(error, QStringLiteral("未找到调节对象 AGVCADJUSTOBJID=%1").arg(objectId));
+}
+
+bool Store::loadLegacyPackageByFileId(db::Database *db, qint64 objectId, qint64 fileCfgInfoId,
+                                      ObjectPackage *out, QString *error) {
+    if (db == nullptr || !db->isOpen() || out == nullptr) {
+        return fail(error, QStringLiteral("数据库连接未打开或参数无效"));
+    }
+    if (objectId <= 0 || fileCfgInfoId <= 0) {
+        return fail(error, QStringLiteral("调节对象编号或策略文件编号无效"));
+    }
+    return loadLegacyBlobObject(db, objectId, fileCfgInfoId, out, error);
 }
 
 bool Store::publishPackage(db::Database *db, const ObjectPackage &pkg,
@@ -1891,6 +1904,8 @@ bool Store::loadActiveSignBlocks(db::Database *db, ActiveSignBlocks *blocks, QSt
     blocks->equipIds.clear();
     blocks->bayIds.clear();
     blocks->siteIds.clear();
+    blocks->equipToBay.clear();
+    blocks->bayToSite.clear();
 
     QHash<qint64, QPair<qint64, qint64> > models;  // signId -> (banObject, banType)
     QList<DbRow> rows;
@@ -1907,7 +1922,6 @@ bool Store::loadActiveSignBlocks(db::Database *db, ActiveSignBlocks *blocks, QSt
                       qMakePair(rows.at(i).at(1).toInteger(0), rows.at(i).at(2).toInteger(0)));
     }
 
-    QHash<qint64, qint64> equipToBay;
     rows.clear();
     if (!db->queryRows(QStringLiteral("SELECT \"EQUIPID\", \"BAYID\" FROM \"CFGEQUIP\""),
                        QList<DbParam>(), &rows, error)) {
@@ -1915,11 +1929,11 @@ bool Store::loadActiveSignBlocks(db::Database *db, ActiveSignBlocks *blocks, QSt
     }
     for (int i = 0; i < rows.size(); ++i) {
         if (rows.at(i).size() >= 2) {
-            equipToBay.insert(rows.at(i).at(0).toInteger(0), rows.at(i).at(1).toInteger(0));
+            blocks->equipToBay.insert(rows.at(i).at(0).toInteger(0),
+                                      rows.at(i).at(1).toInteger(0));
         }
     }
 
-    QHash<qint64, qint64> bayToSite;
     rows.clear();
     if (!db->queryRows(QStringLiteral("SELECT \"BAYID\", \"SITEID\" FROM \"CFGBAY\""),
                        QList<DbParam>(), &rows, error)) {
@@ -1927,7 +1941,8 @@ bool Store::loadActiveSignBlocks(db::Database *db, ActiveSignBlocks *blocks, QSt
     }
     for (int i = 0; i < rows.size(); ++i) {
         if (rows.at(i).size() >= 2) {
-            bayToSite.insert(rows.at(i).at(0).toInteger(0), rows.at(i).at(1).toInteger(0));
+            blocks->bayToSite.insert(rows.at(i).at(0).toInteger(0),
+                                     rows.at(i).at(1).toInteger(0));
         }
     }
 
@@ -1944,6 +1959,10 @@ bool Store::loadActiveSignBlocks(db::Database *db, ActiveSignBlocks *blocks, QSt
         const qint64 modelId = rows.at(i).at(0).toInteger(0);
         const qint64 equipId = rows.at(i).at(1).toInteger(0);
         if (!models.contains(modelId)) {
+            // 缺失牌模板时 fail-closed 保守封锁该设备，严禁跳过放行。
+            if (equipId > 0) {
+                blocks->equipIds.insert(equipId);
+            }
             continue;
         }
         const QPair<qint64, qint64> rule = models.value(modelId);
@@ -1957,15 +1976,30 @@ bool Store::loadActiveSignBlocks(db::Database *db, ActiveSignBlocks *blocks, QSt
                 blocks->equipIds.insert(equipId);
             }
         } else if (banObject == scada::sign_ban_object::Bay) {
-            const qint64 bayId = equipToBay.value(equipId, 0);
+            const qint64 bayId = blocks->equipToBay.value(equipId, 0);
             if (bayId > 0) {
                 blocks->bayIds.insert(bayId);
             }
+            if (equipId > 0) {
+                // 同时封锁挂牌设备本身，查无 bayId 时亦保持 fail-closed。
+                blocks->equipIds.insert(equipId);
+            }
         } else if (banObject == scada::sign_ban_object::Site) {
-            const qint64 bayId = equipToBay.value(equipId, 0);
-            const qint64 siteId = bayToSite.value(bayId, 0);
+            const qint64 bayId = blocks->equipToBay.value(equipId, 0);
+            const qint64 siteId = blocks->bayToSite.value(bayId, 0);
             if (siteId > 0) {
                 blocks->siteIds.insert(siteId);
+            } else if (bayId > 0) {
+                blocks->bayIds.insert(bayId);
+            }
+            if (equipId > 0) {
+                // 查无 bayId/siteId 时保守降级封锁该设备。
+                blocks->equipIds.insert(equipId);
+            }
+        } else {
+            // 未知 BANOBJECT 保守封锁该设备，严禁静默放行。
+            if (equipId > 0) {
+                blocks->equipIds.insert(equipId);
             }
         }
     }

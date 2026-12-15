@@ -403,6 +403,186 @@ int main(int argc, char *argv[]) {
               "re-imported relational config matches exported package CRC32");
     }
 
+    // 7. [AGVC-04] 只读态打开对象页严禁写库；可编辑态打开/保存存量 FILECONF(21) 对象时完整迁移参数与机组，
+    //    严禁插入空白 0 行遮蔽旧策略包。
+    {
+        arp::agvc::ObjectPackage legacyPkg;
+        legacyPkg.objectId = 20;
+        legacyPkg.objectName = QStringLiteral("存量策略包对象");
+        legacyPkg.objectType = arp::agvc::AdjustObjHybrid;
+        legacyPkg.siteId = 1;
+        legacyPkg.siteName = QStringLiteral("示例电站");
+        legacyPkg.gridPYcId = 101;
+        legacyPkg.gridQYcId = 102;
+        legacyPkg.gridVYcId = 103;
+        legacyPkg.gridFreqYcId = 104;
+        legacyPkg.gridBreakerYxId = 201;
+        legacyPkg.agc.enabled = true;
+        legacyPkg.agc.deadbandMw = 0.66;
+        legacyPkg.agc.rampMwPerMin = 55.0;
+        legacyPkg.avc.enabled = true;
+        legacyPkg.avc.targetVoltageKv = 35.8;
+        legacyPkg.virtualPoints.activePTargetYcId = 111;
+
+        arp::agvc::UnitConfig lu;
+        lu.unitId = 20;
+        lu.equipId = 1;
+        lu.bayId = 1;
+        lu.siteId = 1;
+        lu.name = QStringLiteral("1号旧策略PCS");
+        lu.kind = arp::agvc::UnitKind::Pcs;
+        lu.pMeasYcId = 111;
+        lu.qMeasYcId = 112;
+        lu.onlineYxId = 211;
+        lu.pSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+        lu.pSetTargetId = 301;
+        lu.qSetTargetKind = arp::rtdb::SetpointTargetArpSet;
+        lu.qSetTargetId = 302;
+        lu.pRated = 15.0;
+        lu.pMin = -15.0;
+        lu.pMax = 15.0;
+        legacyPkg.units.append(lu);
+        legacyPkg.crc32 = arp::agvc::PackageCodec::computePackageCrc32(legacyPkg, &legacyPkg.sha256);
+
+        qint64 legacyVer = 0;
+        check(arp::agvc::Store::publishPackage(&db, legacyPkg, QStringLiteral("迁移自检"),
+                                               &legacyVer, &err),
+              "[AGVC-04] publish legacy package to seed FILECONF(21)");
+        // 删掉关系表行以模拟存量仅含 AGVCADJUSTOBJ + FILECONF(21) 的老库
+        check(db.exec(QStringLiteral(
+                          "DELETE FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 20"),
+                      &err)
+                  && db.exec(QStringLiteral(
+                                 "DELETE FROM \"CFGAGVCVIRTUAL\" WHERE \"AGVCADJUSTOBJID\" = 20"),
+                             &err)
+                  && db.exec(QStringLiteral(
+                                 "DELETE FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 20"),
+                             &err)
+                  && store.reload(&err),
+              "[AGVC-04] delete relational rows to simulate legacy FILECONF(21)-only object");
+
+        // 7a. 只读态（Role::Operator -> canEdit()==false）打开对象页严禁改库或插空白行
+        arp::ui::Session roSession;
+        roSession.begin(QStringLiteral("值班员"), arp::ui::Role::Operator);
+        context.setSession(roSession, arp::studio::SessionOrigin::Local);
+        check(!context.canEdit(), "[AGVC-04] Operator session is read-only");
+        const qint64 verBeforeRo =
+            scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\""));
+        {
+            std::unique_ptr<arp::studio::ConfigPage> roPage(
+                registry.createPage(QStringLiteral("agvc.object:20"), &context, nullptr, &err));
+            check(roPage.get() != nullptr, "[AGVC-04] read-only createObjectPage opens cleanly");
+        }
+        check(scalar(&db, QStringLiteral(
+                              "SELECT COUNT(*) FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 20"))
+                      == 0
+                  && scalar(&db, QStringLiteral(
+                                     "SELECT COUNT(*) FROM \"CFGAGVCVIRTUAL\" WHERE \"AGVCADJUSTOBJID\" = 20"))
+                         == 0
+                  && scalar(&db, QStringLiteral(
+                                     "SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 20"))
+                         == 0
+                  && scalar(&db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\""))
+                         == verBeforeRo,
+              "[AGVC-04] read-only createObjectPage performs strictly zero DB/store mutations");
+
+        // 只读态读取对象包仍可完整解码存量 FILECONF(21)
+        arp::agvc::ObjectPackage roReadPkg;
+        check(arp::agvc::buildObjectPackageFromStore(&store, 20, &roReadPkg, &err)
+                  && roReadPkg.gridPYcId == 101 && std::fabs(roReadPkg.agc.deadbandMw - 0.66) < 1e-6
+                  && roReadPkg.units.size() == 1 && roReadPkg.crc32 == legacyPkg.crc32,
+              "[AGVC-04] read-only buildObjectPackageFromStore decodes legacy FILECONF(21) intact");
+
+        // 7b. 可编辑态打开对象页时从 FILECONF(21) 完整解码迁移参数、虚点与机组到关系表
+        context.setSession(session, arp::studio::SessionOrigin::Local);
+        check(context.canEdit(), "[AGVC-04] Maintenance session is editable");
+        {
+            std::unique_ptr<arp::studio::ConfigPage> rwPage(
+                registry.createPage(QStringLiteral("agvc.object:20"), &context, nullptr, &err));
+            check(rwPage.get() != nullptr, "[AGVC-04] editable createObjectPage opens cleanly");
+        }
+        arp::agvc::ObjectPackage migratedPkg;
+        check(scalar(&db, QStringLiteral(
+                              "SELECT COUNT(*) FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 20"))
+                      == 1
+                  && scalar(&db, QStringLiteral(
+                                     "SELECT COUNT(*) FROM \"CFGAGVCVIRTUAL\" WHERE \"AGVCADJUSTOBJID\" = 20"))
+                         == 1
+                  && scalar(&db, QStringLiteral(
+                                     "SELECT COUNT(*) FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 20"))
+                         == 1
+                  && arp::agvc::Store::loadObjectById(&db, 20, &migratedPkg, &err)
+                  && migratedPkg.gridPYcId == 101
+                  && std::fabs(migratedPkg.agc.deadbandMw - 0.66) < 1e-6
+                  && std::fabs(migratedPkg.agc.rampMwPerMin - 55.0) < 1e-6
+                  && migratedPkg.virtualPoints.activePTargetYcId == 111
+                  && migratedPkg.units.size() == 1
+                  && migratedPkg.units.at(0).name == QStringLiteral("1号旧策略PCS")
+                  && migratedPkg.crc32 == legacyPkg.crc32,
+              "[AGVC-04] editable createObjectPage migrates full FILECONF(21) params/virtual/units without blank shadowing");
+
+        // 7c. AgvcObjectsPage 保存路径同样完整迁移存量 FILECONF(21)，且坏 FILECFGINFOID 绝不插空白遮蔽行
+        check(db.exec(QStringLiteral(
+                          "DELETE FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 20"),
+                      &err)
+                  && db.exec(QStringLiteral(
+                                 "DELETE FROM \"CFGAGVCVIRTUAL\" WHERE \"AGVCADJUSTOBJID\" = 20"),
+                             &err)
+                  && db.exec(QStringLiteral(
+                                 "DELETE FROM \"CFGAGVCUNIT\" WHERE \"AGVCADJUSTOBJID\" = 20"),
+                             &err)
+                  && store.reload(&err),
+              "[AGVC-04] reset relational rows for AgvcObjectsPage save migration check");
+        {
+            std::unique_ptr<arp::studio::ConfigPage> objsPageBase(
+                registry.createPage(QStringLiteral("agvc.objects"), &context, nullptr, &err));
+            arp::studio::RecordPage *objsPage =
+                dynamic_cast<arp::studio::RecordPage *>(objsPageBase.get());
+            check(objsPage != nullptr && objsPage->grids().size() == 1,
+                  "[AGVC-04] open agvc.objects page for save migration check");
+            objsPage->setEditable(true);
+            arp::studio::RecordBuffer *buf = objsPage->grids().at(0)->buffer();
+            int line20 = -1;
+            const int idCol = buf->definition()->indexOf(QStringLiteral("AGVCADJUSTOBJID"));
+            const int nameCol = buf->definition()->indexOf(QStringLiteral("AGVCADJUSTOBJNAME"));
+            for (int r = 0; r < buf->count(); ++r) {
+                if (buf->value(r, idCol) == QLatin1String("20")) {
+                    line20 = r;
+                    break;
+                }
+            }
+            check(line20 >= 0, "[AGVC-04] locate object 20 row in agvc.objects grid");
+            objsPage->undoStack()->push(arp::studio::RecordBuffer::makeSetCell(
+                buf, line20, nameCol, QStringLiteral("存量策略包对象_已改名")));
+            check(objsPage->save(&err), "[AGVC-04] AgvcObjectsPage::save migrates legacy FILECONF(21)");
+        }
+        arp::agvc::ObjectPackage savedMigrated;
+        check(arp::agvc::Store::loadObjectById(&db, 20, &savedMigrated, &err)
+                  && savedMigrated.gridPYcId == 101
+                  && std::fabs(savedMigrated.agc.deadbandMw - 0.66) < 1e-6
+                  && savedMigrated.units.size() == 1,
+              "[AGVC-04] AgvcObjectsPage::save preserved legacy FILECONF(21) params and units");
+
+        // 7d. 指向不存在 FILECONF 的存量对象打开时必须拒绝补齐空白 0 行
+        check(db.exec(QStringLiteral(
+                          "INSERT INTO \"AGVCADJUSTOBJ\" (\"AGVCADJUSTOBJID\", \"AGVCADJUSTOBJNAME\", "
+                          "\"AGVCADJUSTOBJTYPE\", \"FILECFGINFOID\", \"FILERUNSTATEID\", "
+                          "\"AGCISON\", \"AVCISON\", \"AGVCISDEBUG\", \"AGVCSITEID\") "
+                          "VALUES (21, '坏引用存量对象', 1, 99999, 0, 0, 0, 0, 1)"),
+                      &err)
+                  && store.reload(&err),
+              "[AGVC-04] seed legacy object 21 with missing FILEID=99999");
+        {
+            std::unique_ptr<arp::studio::ConfigPage> brokenPage(
+                registry.createPage(QStringLiteral("agvc.object:21"), &context, nullptr, &err));
+            check(brokenPage.get() != nullptr, "[AGVC-04] broken legacy object opens without crashing");
+        }
+        check(scalar(&db, QStringLiteral(
+                              "SELECT COUNT(*) FROM \"CFGAGVCPARAM\" WHERE \"AGVCADJUSTOBJID\" = 21"))
+                  == 0,
+              "[AGVC-04] unreadable legacy FILECONF refuses to insert blank CFGAGVCPARAM shadow row");
+    }
+
     std::printf("%s: passed=%d failed=%d\n", kProgramName, g_passed, g_failed);
     return g_failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;
 }

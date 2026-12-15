@@ -190,6 +190,32 @@ void testBinaryPackageSecurity(const QString& tempDir)
               decoded.sha256 == sha1 && !decoded.siteKeyProtected,
           "decoded ObjectPackage matches original field-for-field");
 
+    // [AGVC-05] 易变运行开关（AGCISON/AVCISON/AGVCISDEBUG）变更不影响策略 CRC32/SHA-256；静态参数变更则更新。
+    {
+        ObjectPackage toggled = orig;
+        toggled.agc.enabled = !orig.agc.enabled;
+        toggled.avc.enabled = !orig.avc.enabled;
+        toggled.debugMode = !orig.debugMode;
+        QByteArray togBlob;
+        quint32 togCrc = 0;
+        QString togSha;
+        ObjectPackage togDec;
+        check(PackageCodec::encodePackageWithSecret(toggled, QByteArray(), false, &togBlob,
+                                                    &togCrc, &togSha, &err) &&
+                  PackageCodec::decodePackageWithSecret(togBlob, QByteArray(), false, &togDec,
+                                                        &err) &&
+                  togCrc == crc1 && togSha == sha1 && togDec.crc32 == crc1 &&
+                  togDec.agc.enabled == toggled.agc.enabled &&
+                  togDec.avc.enabled == toggled.avc.enabled &&
+                  togDec.debugMode == toggled.debugMode,
+              "[AGVC-05] strategy CRC32/SHA-256 excludes volatile runtime switches while preserving payload");
+
+        ObjectPackage staticChanged = orig;
+        staticChanged.agc.deadbandMw = orig.agc.deadbandMw + 0.1;
+        check(PackageCodec::computePackageCrc32(staticChanged) != crc1,
+              "[AGVC-05] static strategy parameter edit updates CRC32");
+    }
+
     // 关键偏移单比特篡改全部拒收
     const int tamperOffsets[] = {0, 7, 12, 24, blob1.size() / 2, blob1.size() - 1};
     bool allTamperRejected = true;
@@ -624,6 +650,40 @@ void testValidatorAndStore(const QString& driverPath, const QString& schemaPath,
               !blocks.isBlocked(102, 11, 1) &&
               blocks.isBlocked(999, 12, 2),
           "loadActiveSignBlocks enforces Equip/Bay blocking and ignores BANTYPE=0 or removed signs");
+
+    // [AGVC-03] fail-closed 挂牌闭锁：缺失模板、未知 BANOBJECT、查无 bayId/siteId 保守封锁 equipId；
+    // 机组未填 bayId/siteId（0, 0）时由 CFGEQUIP/CFGBAY 反查归属并命中厂站/间隔挂牌。
+    check(db.exec(QStringLiteral(
+                      "INSERT INTO \"CFGSIGNMODEL\" (\"SIGNID\", \"SIGNNAME\", \"BANOBJECT\", "
+                      "\"BANTYPE\", \"ORGSIZEX\", \"ORGSIZEY\", \"SHOWTYPE\") VALUES "
+                      "(4, '未知范围牌', 99, 1, 64, 32, 1), "
+                      "(5, '厂站禁操', 2, 1, 64, 32, 1)"),
+                  &err) &&
+              db.exec(QStringLiteral(
+                          "INSERT INTO \"CFGEQUIP\" (\"EQUIPID\", \"EQUIPNAME\", \"BAYID\") "
+                          "VALUES (202, 'BAY2_PEER', 12)"),
+                      &err) &&
+              db.exec(QStringLiteral(
+                          "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", "
+                          "\"POINTX\", \"POINTY\", \"SIZEX\", \"SIZEY\", \"SIGNONLINE\", \"OVERTIME\") "
+                          "VALUES "
+                          "(10, 999, 301, 0, 0, 10, 10, 1, NULL), "
+                          "(11, 4, 302, 0, 0, 10, 10, 1, NULL), "
+                          "(12, 2, 303, 0, 0, 10, 10, 1, NULL), "
+                          "(13, 5, 304, 0, 0, 10, 10, 1, NULL), "
+                          "(14, 5, 201, 0, 0, 10, 10, 1, NULL)"),
+                      &err),
+          "[AGVC-03] seed missing-model, unknown-banObject, unmapped-bay/site, and site signs");
+
+    ActiveSignBlocks failClosedBlocks;
+    check(Store::loadActiveSignBlocks(&db, &failClosedBlocks, &err) &&
+              failClosedBlocks.isBlocked(301, 0, 0) &&
+              failClosedBlocks.isBlocked(302, 0, 0) &&
+              failClosedBlocks.isBlocked(303, 0, 0) &&
+              failClosedBlocks.isBlocked(304, 0, 0) &&
+              failClosedBlocks.isBlocked(202, 0, 0) &&
+              !failClosedBlocks.isBlocked(102, 0, 0),
+          "[AGVC-03] fail-closed blocks missing model / unknown BANOBJECT / orphan equip and resolves bay/site via CFGEQUIP/CFGBAY");
 }
 
 }  // namespace

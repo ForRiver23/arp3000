@@ -282,7 +282,7 @@ bool Runtime::reloadFromDatabase(qint64 nowUtcMs, bool initial, QString* error)
         if (!initial && existingIdx.contains(lo.package.objectId)) {
             const std::size_t oldPos = existingIdx.value(lo.package.objectId);
             std::unique_ptr<Engine> eng(m_engines[oldPos].release());
-            if (eng->package().crc32 != lo.package.crc32) {
+            if (eng->package().crc32 != lo.package.crc32 || eng->crcLocked()) {
                 reloadLogs.append(eng->reloadPackage(lo.package, nowUtcMs));
             }
             eng->applyDatabaseFlags(effAgcOn, effAvcOn, lo.debugMode, nowUtcMs, &reloadLogs);
@@ -506,14 +506,30 @@ void Runtime::buildTickInput(const Engine& engine, int effectiveRole, quint32 ro
         const AnalogSample avcI = lookupAnalog(vp.avcIntegralYcId, ycMap, ycVals, ycFound);
         const AnalogSample ramp = lookupAnalog(vp.agcRampedYcId, ycMap, ycVals, ycFound);
         const AnalogSample crc = lookupAnalog(vp.packageCrcYcId, ycMap, ycVals, ycFound);
-        if (pTgt.present || crc.present) {
+
+        const bool pTgtOk = Engine::isAnalogHealthy(pTgt, nowMonoMs, pkg.sampleMaxAgeMs);
+        const bool qTgtOk = Engine::isAnalogHealthy(qTgt, nowMonoMs, pkg.sampleMaxAgeMs);
+        const bool agcIOk = Engine::isAnalogHealthy(agcI, nowMonoMs, pkg.sampleMaxAgeMs);
+        const bool avcIOk = Engine::isAnalogHealthy(avcI, nowMonoMs, pkg.sampleMaxAgeMs);
+        const bool rampOk = Engine::isAnalogHealthy(ramp, nowMonoMs, pkg.sampleMaxAgeMs);
+        const bool crcOk = Engine::isAnalogHealthy(crc, nowMonoMs, pkg.sampleMaxAgeMs);
+        const quint32 parsedCrc = crcOk ? doubleToCrc32(crc.value) : 0u;
+        const bool hasValidCrc = crcOk && (parsedCrc != 0u);
+
+        if (pTgtOk || qTgtOk || agcIOk || avcIOk || rampOk || hasValidCrc) {
             out->hasPeerMirror = true;
-            out->peerActivePTarget = pTgt.present ? pTgt.value : engine.activePTargetMw();
-            out->peerActiveAvcTarget = qTgt.present ? qTgt.value : engine.activeAvcTarget();
-            out->peerAgcIntegral = agcI.present ? agcI.value : 0.0;
-            out->peerAvcIntegral = avcI.present ? avcI.value : 0.0;
-            out->peerAgcRamped = ramp.present ? ramp.value : out->peerActivePTarget;
-            out->peerPackageCrc = crc.present ? doubleToCrc32(crc.value) : 0u;
+            out->hasPeerActivePTarget = pTgtOk;
+            out->peerActivePTarget = pTgtOk ? pTgt.value : engine.activePTargetMw();
+            out->hasPeerActiveAvcTarget = qTgtOk;
+            out->peerActiveAvcTarget = qTgtOk ? qTgt.value : engine.activeAvcTarget();
+            out->hasPeerAgcIntegral = agcIOk;
+            out->peerAgcIntegral = agcIOk ? agcI.value : engine.agcIntegralMw();
+            out->hasPeerAvcIntegral = avcIOk;
+            out->peerAvcIntegral = avcIOk ? avcI.value : engine.avcIntegralMvar();
+            out->hasPeerAgcRamped = rampOk;
+            out->peerAgcRamped = rampOk ? ramp.value : out->peerActivePTarget;
+            out->hasPeerPackageCrc = hasValidCrc;
+            out->peerPackageCrc = parsedCrc;
         }
     }
 
@@ -526,7 +542,18 @@ void Runtime::buildTickInput(const Engine& engine, int effectiveRole, quint32 ro
         ui.online = lookupDigital(uc.onlineYxId, yxMap, yxVals, yxFound, m_rtdb);
         ui.commFault = lookupDigital(uc.commFaultYxId, yxMap, yxVals, yxFound, m_rtdb);
         ui.localLock = lookupDigital(uc.localLockYxId, yxMap, yxVals, yxFound, m_rtdb);
-        ui.signBlocked = m_signBlocks.isBlocked(uc.equipId, uc.bayId, uc.siteId);
+        qint64 effBayId = uc.bayId;
+        qint64 effSiteId = uc.siteId;
+        if (effBayId <= 0 && uc.equipId > 0) {
+            effBayId = m_signBlocks.equipToBay.value(uc.equipId, 0);
+        }
+        if (effSiteId <= 0 && effBayId > 0) {
+            effSiteId = m_signBlocks.bayToSite.value(effBayId, 0);
+        }
+        if (effSiteId <= 0 && pkg.siteId > 0) {
+            effSiteId = pkg.siteId;
+        }
+        ui.signBlocked = m_signBlocks.isBlocked(uc.equipId, effBayId, effSiteId);
 
         if (uc.pSetTargetId > 0) {
             rtdb::AutoSetpointRequest req = rtdb::AutoSetpointRequest::empty();
