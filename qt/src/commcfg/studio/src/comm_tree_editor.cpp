@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 
 namespace arp {
 namespace commcfg {
@@ -40,18 +41,29 @@ QString keyColumn(const QString &table) {
     return def == nullptr ? QString() : def->primaryKey;
 }
 
+void setError(QString *error, const QString &text) {
+    if (error != nullptr) {
+        *error = text;
+    }
+}
+
 /*
  * 撤销栈上的一行改动：新增、删除或改几列。构造时记下原值，redo 写新值，undo 写回原值。
- * 写库失败记进 error（只记第一个）。
+ * 写库失败记进同步 push 期的弱引用错误槽（只记第一个）；push 结束后错误槽立即释放，
+ * 避免栈上或临时 CommTreeEditor 析构后撤销/重做遇错写入悬空指针。
  */
 class RowCommand : public QUndoCommand {
 public:
     enum Kind { Insert, Remove, Update };
 
     RowCommand(StudioStore *store, Kind kind, const QString &table, const QString &key,
-               const QHash<QString, QString> &values, QString *error, QUndoCommand *parent)
+               const QHash<QString, QString> &values, const std::shared_ptr<QString> &error,
+               QUndoCommand *parent)
         : QUndoCommand(parent), m_store(store), m_kind(kind), m_table(table), m_key(key),
           m_after(values), m_before(), m_snapshot(), m_error(error) {
+        if (store == nullptr) {
+            return;
+        }
         const int row = store->findRow(table, keyColumn(table), key);
         if (kind == Remove && row >= 0) {
             m_snapshot = store->row(table, row);
@@ -93,26 +105,50 @@ public:
 
 private:
     void note(bool ok, const QString &text) {
-        if (!ok && m_error != nullptr && m_error->isEmpty()) {
-            *m_error = text;
+        if (ok) {
+            return;
+        }
+        const std::shared_ptr<QString> sink = m_error.lock();
+        if (sink && sink->isEmpty()) {
+            *sink = text.isEmpty() ? trEditor("写库失败") : text;
         }
     }
 
     void insert() {
+        if (m_store == nullptr) {
+            note(false, trEditor("数据存储未初始化"));
+            return;
+        }
         QString text;
         note(m_store->insertRow(m_table, m_snapshot, &text), text);
     }
 
     void remove() {
+        if (m_store == nullptr) {
+            note(false, trEditor("数据存储未初始化"));
+            return;
+        }
         QString text;
         const int row = m_store->findRow(m_table, keyColumn(m_table), m_key);
-        note(row >= 0 && m_store->removeRow(m_table, row, &text), text);
+        if (row < 0) {
+            note(false, trEditor("目标记录不存在"));
+            return;
+        }
+        note(m_store->removeRow(m_table, row, &text), text);
     }
 
     void update(const QHash<QString, QString> &values) {
+        if (m_store == nullptr) {
+            note(false, trEditor("数据存储未初始化"));
+            return;
+        }
         QString text;
         const int row = m_store->findRow(m_table, keyColumn(m_table), m_key);
-        note(row >= 0 && m_store->updateCells(m_table, row, values, &text), text);
+        if (row < 0) {
+            note(false, trEditor("目标记录不存在"));
+            return;
+        }
+        note(m_store->updateCells(m_table, row, values, &text), text);
     }
 
     StudioStore *m_store;
@@ -122,7 +158,7 @@ private:
     QHash<QString, QString> m_after;
     QHash<QString, QString> m_before;
     RecordRow m_snapshot;
-    QString *m_error;
+    std::weak_ptr<QString> m_error;
 };
 
 qlonglong number(const QString &text, bool *ok = nullptr) {
@@ -141,7 +177,7 @@ void sortByColumn(const StudioStore *store, const QString &table, const QString 
 }  // namespace
 
 CommTreeEditor::CommTreeEditor(arp::studio::StudioStore *store, QUndoStack *undo)
-    : m_store(store), m_undo(undo), m_pushError() {}
+    : m_store(store), m_undo(undo) {}
 
 QString CommTreeEditor::cellOf(const QString &table, const QString &key, const QString &column) const {
     const int row = rowOf(table, key);
@@ -411,18 +447,31 @@ QString CommTreeEditor::protocolParam(const QString &portId, const QString &key)
     return arp::config::resInfoValues(cellOf(kPorts, portId, QStringLiteral("RESINFO"))).value(key);
 }
 
-bool CommTreeEditor::push(QUndoCommand *command, QString *error) {
-    m_pushError.clear();
+bool CommTreeEditor::push(QUndoCommand *command, std::shared_ptr<QString> *pushError,
+                          QString *error) {
+    if (m_undo == nullptr) {
+        delete command;
+        if (pushError != nullptr) {
+            pushError->reset();
+        }
+        setError(error, trEditor("撤销栈未初始化"));
+        return false;
+    }
+    if (pushError != nullptr && *pushError) {
+        (*pushError)->clear();
+    }
     m_undo->push(command);
-    if (m_pushError.isEmpty()) {
+    const QString reason = (pushError != nullptr && *pushError) ? **pushError : QString();
+    // 同步 push 结束后立即释放错误槽，后续撤销/重做遇错不会访问已离开作用域的调用方内存。
+    if (pushError != nullptr) {
+        pushError->reset();
+    }
+    if (reason.isEmpty()) {
         return true;
     }
     // 写库失败：把这条命令已经做了的部分撤回（命令还在栈上，再撤销时各步按原值写回，结果不变）。
-    const QString reason = m_pushError;
     command->undo();
-    if (error != nullptr) {
-        *error = reason;
-    }
+    setError(error, reason);
     return false;
 }
 
@@ -430,7 +479,11 @@ QString CommTreeEditor::addBoard(const QString &nodeAlias, const QString &sectMo
     const int node = m_store->findRow(kNodes, QStringLiteral("NODEALIAID"), nodeAlias);
     const int model = rowOf(kBoardModels, sectModelId);
     if (node < 0 || model < 0) {
-        *error = trEditor("节点或板卡型号不存在");
+        setError(error, trEditor("节点或板卡型号不存在"));
+        return QString();
+    }
+    if (m_undo == nullptr) {
+        setError(error, trEditor("撤销栈未初始化"));
         return QString();
     }
     const QString sectId = m_store->suggestId(kBoards);
@@ -455,9 +508,10 @@ QString CommTreeEditor::addBoard(const QString &nodeAlias, const QString &sectMo
     values.insert(QStringLiteral("SECTPARA"), m_store->cell(kBoardModels, model, QStringLiteral("SECTPARA")));
     // 板卡和按型号补的缺省端口是一步，撤销时一起撤。
     m_undo->beginMacro(trEditor("增加板卡"));
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("增加板卡"));
-    new RowCommand(m_store, RowCommand::Insert, kBoards, sectId, values, &m_pushError, command);
-    const bool ok = push(command, error) && addDefaultPorts(sectId, error) >= 0;
+    new RowCommand(m_store, RowCommand::Insert, kBoards, sectId, values, pushError, command);
+    const bool ok = push(command, &pushError, error) && addDefaultPorts(sectId, error) >= 0;
     m_undo->endMacro();
     return ok ? sectId : QString();
 }
@@ -503,6 +557,7 @@ int CommTreeEditor::addDefaultPorts(const QString &sectId, QString *error) {
     static const char *const kCopied[] = {"PORTNAME", "PORTTYPE", "PORTPROTOCOLID", "PARAASYNBAUD",
         "PARAASYNDATABIT", "PARAASYNSTOPBIT", "PARAASYNCHECKBIT", "PARAASYNMODE", "PARANETADDR", "PARANETPORT",
         "PARANETMASK", "PARANETGATE", "PARANETSPEED", "PARANETRUNMODE", "PARACANMODE", "PARACANSPEED"};
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("按型号补缺省端口"));
     QStringList ids;
     QStringList logicIds;
@@ -532,19 +587,19 @@ int CommTreeEditor::addDefaultPorts(const QString &sectId, QString *error) {
                 values.insert(QLatin1String(kCopied[c]), text);
             }
         }
-        new RowCommand(m_store, RowCommand::Insert, kPorts, portId, values, &m_pushError, command);
+        new RowCommand(m_store, RowCommand::Insert, kPorts, portId, values, pushError, command);
     }
     if (command->childCount() == 0) {
         delete command;
         return 0;
     }
     const int added = command->childCount();
-    return push(command, error) ? added : -1;
+    return push(command, &pushError, error) ? added : -1;
 }
 
 QString CommTreeEditor::addPort(const QString &sectId, PortKind kind, QString *error) {
     if (rowOf(kBoards, sectId) < 0) {
-        *error = trEditor("板卡不存在");
+        setError(error, trEditor("板卡不存在"));
         return QString();
     }
     qlonglong inSect = 0;
@@ -556,66 +611,76 @@ QString CommTreeEditor::addPort(const QString &sectId, PortKind kind, QString *e
     QHash<QString, QString> values;
     addPortDefaults(sectId, kind, portId, nextValue(kPorts, QStringLiteral("PORTLOGICID"), QStringList()),
                     QString::number(inSect + 1), &values);
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("增加端口"));
-    new RowCommand(m_store, RowCommand::Insert, kPorts, portId, values, &m_pushError, command);
-    return push(command, error) ? portId : QString();
+    new RowCommand(m_store, RowCommand::Insert, kPorts, portId, values, pushError, command);
+    return push(command, &pushError, error) ? portId : QString();
 }
 
 // 端口上挂的装置、调度通道、主机转发：清掉挂接列，东西本身留着。
-void CommTreeEditor::unmountChildren(const QString &portId, QUndoCommand *parent) {
+void CommTreeEditor::unmountChildren(const QString &portId,
+                                     const std::shared_ptr<QString> &pushError,
+                                     QUndoCommand *parent) {
     QHash<QString, QString> unit;
     unit.insert(QStringLiteral("PORTLOGICID"), QString());
     unit.insert(QStringLiteral("SECTID"), QString());
     unit.insert(QStringLiteral("MAINPORTINSECTID"), QString());
     const QStringList units = unitsOfPort(portId);
     for (int i = 0; i < units.size(); ++i) {
-        new RowCommand(m_store, RowCommand::Update, kUnits, units.at(i), unit, &m_pushError, parent);
+        new RowCommand(m_store, RowCommand::Update, kUnits, units.at(i), unit, pushError, parent);
     }
     QHash<QString, QString> dispatch;
     dispatch.insert(QStringLiteral("SECTALIAID"), QString());
     dispatch.insert(QStringLiteral("SLAVEPORTINSECTID"), QString());
     const QStringList dispatches = dispatchesOfPort(portId);
     for (int i = 0; i < dispatches.size(); ++i) {
-        new RowCommand(m_store, RowCommand::Update, kDispatches, dispatches.at(i), dispatch, &m_pushError, parent);
+        new RowCommand(m_store, RowCommand::Update, kDispatches, dispatches.at(i), dispatch,
+                       pushError, parent);
     }
     QHash<QString, QString> host;
     host.insert(QStringLiteral("SECTID"), QString());
     host.insert(QStringLiteral("MASTERPORTINSECTID"), QString());
     const QStringList hosts = hostsOfPort(portId);
     for (int i = 0; i < hosts.size(); ++i) {
-        new RowCommand(m_store, RowCommand::Update, kHosts, hosts.at(i), host, &m_pushError, parent);
+        new RowCommand(m_store, RowCommand::Update, kHosts, hosts.at(i), host, pushError, parent);
     }
 }
 
 bool CommTreeEditor::removePort(const QString &portId, QString *error) {
     if (rowOf(kPorts, portId) < 0) {
-        *error = trEditor("端口不存在");
+        setError(error, trEditor("端口不存在"));
         return false;
     }
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("删除端口"));
-    unmountChildren(portId, command);
-    new RowCommand(m_store, RowCommand::Remove, kPorts, portId, QHash<QString, QString>(), &m_pushError, command);
-    return push(command, error);
+    unmountChildren(portId, pushError, command);
+    new RowCommand(m_store, RowCommand::Remove, kPorts, portId, QHash<QString, QString>(),
+                   pushError, command);
+    return push(command, &pushError, error);
 }
 
 bool CommTreeEditor::removeBoard(const QString &sectId, QString *error) {
     if (rowOf(kBoards, sectId) < 0) {
-        *error = trEditor("板卡不存在");
+        setError(error, trEditor("板卡不存在"));
         return false;
     }
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("删除板卡"));
     const QStringList ports = portsOfBoard(sectId);
     for (int i = 0; i < ports.size(); ++i) {
-        unmountChildren(ports.at(i), command);
-        new RowCommand(m_store, RowCommand::Remove, kPorts, ports.at(i), QHash<QString, QString>(), &m_pushError,
-                       command);
+        unmountChildren(ports.at(i), pushError, command);
+        new RowCommand(m_store, RowCommand::Remove, kPorts, ports.at(i), QHash<QString, QString>(),
+                       pushError, command);
     }
-    new RowCommand(m_store, RowCommand::Remove, kBoards, sectId, QHash<QString, QString>(), &m_pushError, command);
-    return push(command, error);
+    new RowCommand(m_store, RowCommand::Remove, kBoards, sectId, QHash<QString, QString>(),
+                   pushError, command);
+    return push(command, &pushError, error);
 }
 
 void CommTreeEditor::appendMountUnitCommands(const QString &unitId, const QString &portId,
-                                             QSet<qlonglong> *usedAddrs, QUndoCommand *parent) {
+                                             QSet<qlonglong> *usedAddrs,
+                                             const std::shared_ptr<QString> &pushError,
+                                             QUndoCommand *parent) {
     const QString portLogic = cellOf(kPorts, portId, QStringLiteral("PORTLOGICID"));
     const QString portNode = cellOf(kPorts, portId, QStringLiteral("NODEALIAID"));
     const QString portSect = cellOf(kPorts, portId, QStringLiteral("SECTID"));
@@ -656,7 +721,7 @@ void CommTreeEditor::appendMountUnitCommands(const QString &unitId, const QStrin
         (!arp::studio::sameKey(oldNode, portNode) || !arp::studio::sameKey(oldSect, portSect))) {
         values.insert(QStringLiteral("SLAVEPORTINSECTID"), QString());
     }
-    new RowCommand(m_store, RowCommand::Update, kUnits, unitId, values, &m_pushError, parent);
+    new RowCommand(m_store, RowCommand::Update, kUnits, unitId, values, pushError, parent);
 
     // 同步装置名下全部四遥点（RTANALOG/RTDIGITAL/RTCONTROL/RTPOWER/ARPSET）的逻辑节点号，
     // 防止新挂或跨前置节点改挂后前置机按 NODEALIAID 读不到该装置的点表。
@@ -673,7 +738,7 @@ void CommTreeEditor::appendMountUnitCommands(const QString &unitId, const QStrin
             if (!arp::studio::sameKey(m_store->cell(table, r, QStringLiteral("NODEALIAID")),
                                       portNode)) {
                 new RowCommand(m_store, RowCommand::Update, table, m_store->primaryKeyOf(table, r),
-                               pointNode, &m_pushError, parent);
+                               pointNode, pushError, parent);
             }
         }
     }
@@ -681,11 +746,11 @@ void CommTreeEditor::appendMountUnitCommands(const QString &unitId, const QStrin
 
 bool CommTreeEditor::mountUnit(const QString &unitId, const QString &portId, QString *error) {
     if (rowOf(kUnits, unitId) < 0 || rowOf(kPorts, portId) < 0) {
-        *error = trEditor("装置或端口不存在");
+        setError(error, trEditor("装置或端口不存在"));
         return false;
     }
     if (portUse(portId) != PortUse::Acquisition) {
-        *error = trEditor("监控口只挂调度通道和主机转发，装置要挂在采集口上");
+        setError(error, trEditor("监控口只挂调度通道和主机转发，装置要挂在采集口上"));
         return false;
     }
     QSet<qlonglong> usedAddrs;
@@ -700,18 +765,19 @@ bool CommTreeEditor::mountUnit(const QString &unitId, const QString &portId, QSt
             usedAddrs.insert(addr);
         }
     }
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("挂装置"));
-    appendMountUnitCommands(unitId, portId, &usedAddrs, command);
-    return push(command, error);
+    appendMountUnitCommands(unitId, portId, &usedAddrs, pushError, command);
+    return push(command, &pushError, error);
 }
 
 int CommTreeEditor::mountUnits(const QStringList &unitIds, const QString &portId, QString *error) {
     if (rowOf(kPorts, portId) < 0) {
-        *error = trEditor("端口不存在");
+        setError(error, trEditor("端口不存在"));
         return -1;
     }
     if (portUse(portId) != PortUse::Acquisition) {
-        *error = trEditor("监控口只挂调度通道和主机转发，装置要挂在采集口上");
+        setError(error, trEditor("监控口只挂调度通道和主机转发，装置要挂在采集口上"));
         return -1;
     }
     QSet<qlonglong> usedAddrs;
@@ -726,11 +792,12 @@ int CommTreeEditor::mountUnits(const QStringList &unitIds, const QString &portId
             usedAddrs.insert(addr);
         }
     }
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("挂 %1 台装置").arg(unitIds.size()));
     int mountedCount = 0;
     for (int i = 0; i < unitIds.size(); ++i) {
         if (rowOf(kUnits, unitIds.at(i)) >= 0) {
-            appendMountUnitCommands(unitIds.at(i), portId, &usedAddrs, command);
+            appendMountUnitCommands(unitIds.at(i), portId, &usedAddrs, pushError, command);
             ++mountedCount;
         }
     }
@@ -738,12 +805,12 @@ int CommTreeEditor::mountUnits(const QStringList &unitIds, const QString &portId
         delete command;
         return 0;
     }
-    return push(command, error) ? mountedCount : -1;
+    return push(command, &pushError, error) ? mountedCount : -1;
 }
 
 bool CommTreeEditor::unmountUnit(const QString &unitId, QString *error) {
     if (rowOf(kUnits, unitId) < 0) {
-        *error = trEditor("装置不存在");
+        setError(error, trEditor("装置不存在"));
         return false;
     }
     QHash<QString, QString> values;
@@ -753,14 +820,19 @@ bool CommTreeEditor::unmountUnit(const QString &unitId, QString *error) {
     if (!cellOf(kUnits, unitId, QStringLiteral("SLAVEPORTINSECTID")).trimmed().isEmpty()) {
         values.insert(QStringLiteral("SLAVEPORTINSECTID"), QString());
     }
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("卸下装置"));
-    new RowCommand(m_store, RowCommand::Update, kUnits, unitId, values, &m_pushError, command);
-    return push(command, error);
+    new RowCommand(m_store, RowCommand::Update, kUnits, unitId, values, pushError, command);
+    return push(command, &pushError, error);
 }
 
 QString CommTreeEditor::addDispatch(const QString &portId, QString *error) {
     if (rowOf(kPorts, portId) < 0) {
-        *error = trEditor("端口不存在");
+        setError(error, trEditor("端口不存在"));
+        return QString();
+    }
+    if (m_undo == nullptr) {
+        setError(error, trEditor("撤销栈未初始化"));
         return QString();
     }
     const QString id = m_store->suggestId(kDispatches);
@@ -772,40 +844,46 @@ QString CommTreeEditor::addDispatch(const QString &portId, QString *error) {
     values.insert(QStringLiteral("PROTOCOLID"), cellOf(kPorts, portId, QStringLiteral("PORTPROTOCOLID")));
     values.insert(QStringLiteral("RES"), trEditor("调度 %1").arg(id));
     m_undo->beginMacro(trEditor("新建调度通道"));
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("新建调度通道"));
-    new RowCommand(m_store, RowCommand::Insert, kDispatches, id, values, &m_pushError, command);
-    const bool ok = push(command, error) && mountDispatch(id, portId, error);
+    new RowCommand(m_store, RowCommand::Insert, kDispatches, id, values, pushError, command);
+    const bool ok = push(command, &pushError, error) && mountDispatch(id, portId, error);
     m_undo->endMacro();
     return ok ? id : QString();
 }
 
 bool CommTreeEditor::mountDispatch(const QString &diaoduId, const QString &portId, QString *error) {
     if (rowOf(kDispatches, diaoduId) < 0 || rowOf(kPorts, portId) < 0) {
-        *error = trEditor("调度通道或端口不存在");
+        setError(error, trEditor("调度通道或端口不存在"));
         return false;
     }
     const QString board = cellOf(kPorts, portId, QStringLiteral("SECTID"));
     if (rowOf(kBoards, board) < 0) {
-        *error = trEditor("端口不在板卡上，调度通道挂不上去");
+        setError(error, trEditor("端口不在板卡上，调度通道挂不上去"));
         return false;
     }
     QHash<QString, QString> values;
     values.insert(QStringLiteral("NODEALIAID"), cellOf(kPorts, portId, QStringLiteral("NODEALIAID")));
     values.insert(QStringLiteral("SECTALIAID"), cellOf(kBoards, board, QStringLiteral("SECTALIAID")));
     values.insert(QStringLiteral("SLAVEPORTINSECTID"), cellOf(kPorts, portId, QStringLiteral("PORTINSECTID")));
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("挂调度通道"));
-    new RowCommand(m_store, RowCommand::Update, kDispatches, diaoduId, values, &m_pushError, command);
+    new RowCommand(m_store, RowCommand::Update, kDispatches, diaoduId, values, pushError, command);
     if (portUse(portId) != PortUse::Monitoring) {
         QHash<QString, QString> use;
         use.insert(QStringLiteral("PORTUSAGE"), QString::number(kPortUsageMonitoring));
-        new RowCommand(m_store, RowCommand::Update, kPorts, portId, use, &m_pushError, command);
+        new RowCommand(m_store, RowCommand::Update, kPorts, portId, use, pushError, command);
     }
-    return push(command, error);
+    return push(command, &pushError, error);
 }
 
 QString CommTreeEditor::addHost(const QString &portId, QString *error) {
     if (rowOf(kPorts, portId) < 0) {
-        *error = trEditor("端口不存在");
+        setError(error, trEditor("端口不存在"));
+        return QString();
+    }
+    if (m_undo == nullptr) {
+        setError(error, trEditor("撤销栈未初始化"));
         return QString();
     }
     const QString id = m_store->suggestId(kHosts);
@@ -818,68 +896,72 @@ QString CommTreeEditor::addHost(const QString &portId, QString *error) {
     values.insert(QStringLiteral("PROTOCOLID"), cellOf(kPorts, portId, QStringLiteral("PORTPROTOCOLID")));
     values.insert(QStringLiteral("HOSTPORTDESCRIPTION"), trEditor("主机转发 %1").arg(id));
     m_undo->beginMacro(trEditor("新建主机转发"));
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("新建主机转发"));
-    new RowCommand(m_store, RowCommand::Insert, kHosts, id, values, &m_pushError, command);
-    const bool ok = push(command, error) && mountHost(id, portId, error);
+    new RowCommand(m_store, RowCommand::Insert, kHosts, id, values, pushError, command);
+    const bool ok = push(command, &pushError, error) && mountHost(id, portId, error);
     m_undo->endMacro();
     return ok ? id : QString();
 }
 
 bool CommTreeEditor::mountHost(const QString &hostId, const QString &portId, QString *error) {
     if (rowOf(kHosts, hostId) < 0 || rowOf(kPorts, portId) < 0) {
-        *error = trEditor("主机转发或端口不存在");
+        setError(error, trEditor("主机转发或端口不存在"));
         return false;
     }
     QHash<QString, QString> values;
     values.insert(QStringLiteral("NODEALIAID"), cellOf(kPorts, portId, QStringLiteral("NODEALIAID")));
     values.insert(QStringLiteral("SECTID"), cellOf(kPorts, portId, QStringLiteral("SECTID")));
     values.insert(QStringLiteral("MASTERPORTINSECTID"), cellOf(kPorts, portId, QStringLiteral("PORTINSECTID")));
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("挂主机转发"));
-    new RowCommand(m_store, RowCommand::Update, kHosts, hostId, values, &m_pushError, command);
+    new RowCommand(m_store, RowCommand::Update, kHosts, hostId, values, pushError, command);
     if (portUse(portId) != PortUse::Monitoring) {
         QHash<QString, QString> use;
         use.insert(QStringLiteral("PORTUSAGE"), QString::number(kPortUsageMonitoring));
-        new RowCommand(m_store, RowCommand::Update, kPorts, portId, use, &m_pushError, command);
+        new RowCommand(m_store, RowCommand::Update, kPorts, portId, use, pushError, command);
     }
-    return push(command, error);
+    return push(command, &pushError, error);
 }
 
 bool CommTreeEditor::setPortUse(const QString &portId, PortUse use, QString *error) {
     if (rowOf(kPorts, portId) < 0) {
-        *error = trEditor("端口不存在");
+        setError(error, trEditor("端口不存在"));
         return false;
     }
     const bool busy = use == PortUse::Monitoring
                           ? !unitsOfPort(portId).isEmpty()
                           : !(dispatchesOfPort(portId).isEmpty() && hostsOfPort(portId).isEmpty());
     if (busy) {
-        *error = trEditor("端口上还挂着东西，先卸下再改用途");
+        setError(error, trEditor("端口上还挂着东西，先卸下再改用途"));
         return false;
     }
     QHash<QString, QString> values;
     values.insert(QStringLiteral("PORTUSAGE"),
                   QString::number(use == PortUse::Monitoring ? kPortUsageMonitoring : kPortUsageAcquisition));
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("改端口用途"));
-    new RowCommand(m_store, RowCommand::Update, kPorts, portId, values, &m_pushError, command);
-    return push(command, error);
+    new RowCommand(m_store, RowCommand::Update, kPorts, portId, values, pushError, command);
+    return push(command, &pushError, error);
 }
 
 bool CommTreeEditor::setProtocolParam(const QString &portId, const QString &key, const QString &value,
                                       QString *error) {
     if (rowOf(kPorts, portId) < 0) {
-        *error = trEditor("端口不存在");
+        setError(error, trEditor("端口不存在"));
         return false;
     }
     const QString text = arp::config::setResInfoValue(cellOf(kPorts, portId, QStringLiteral("RESINFO")), key, value);
     if (!arp::config::resInfoFits(text)) {
-        *error = trEditor("规约参数加上端口已有的附加信息超过 %1 字节，没有保存").arg(arp::config::kResInfoMaxBytes);
+        setError(error, trEditor("规约参数加上端口已有的附加信息超过 %1 字节，没有保存").arg(arp::config::kResInfoMaxBytes));
         return false;
     }
     QHash<QString, QString> values;
     values.insert(QStringLiteral("RESINFO"), text);
+    std::shared_ptr<QString> pushError(new QString);
     QUndoCommand *command = new QUndoCommand(trEditor("改规约参数"));
-    new RowCommand(m_store, RowCommand::Update, kPorts, portId, values, &m_pushError, command);
-    return push(command, error);
+    new RowCommand(m_store, RowCommand::Update, kPorts, portId, values, pushError, command);
+    return push(command, &pushError, error);
 }
 
 }  // namespace commcfg

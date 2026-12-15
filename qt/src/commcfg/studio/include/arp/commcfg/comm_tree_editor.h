@@ -8,6 +8,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <memory>
+
 class QUndoCommand;
 class QUndoStack;
 
@@ -87,13 +89,14 @@ private:
     void addPortDefaults(const QString &sectId, PortKind kind, const QString &portId,
                          const QString &logicId, const QString &inSect, QHash<QString, QString> *values) const;
     void appendMountUnitCommands(const QString &unitId, const QString &portId,
-                                 QSet<qlonglong> *usedAddrs, QUndoCommand *parent);
-    void unmountChildren(const QString &portId, QUndoCommand *parent);
-    bool push(QUndoCommand *command, QString *error);
+                                 QSet<qlonglong> *usedAddrs,
+                                 const std::shared_ptr<QString> &pushError, QUndoCommand *parent);
+    void unmountChildren(const QString &portId, const std::shared_ptr<QString> &pushError,
+                         QUndoCommand *parent);
+    bool push(QUndoCommand *command, std::shared_ptr<QString> *pushError, QString *error);
 
     arp::studio::StudioStore *m_store;
     QUndoStack *m_undo;
-    QString m_pushError;
 };
 
 }  // namespace commcfg

@@ -55,6 +55,7 @@
 #include <QVBoxLayout>
 
 #include <cstddef>
+#include <memory>
 
 namespace arp {
 namespace commcfg {
@@ -1875,12 +1876,9 @@ QWidget *protocolParamTab(StudioContext *context, const QString &portId,
     colLayout->setContentsMargins(0, 0, 0, 0);
     colLayout->setSpacing(gap * 2);
 
-    CommTreeEditor *editor = new CommTreeEditor(context->store(), commUndoStack(context));
-    QString *activeSig = new QString;
-    QObject::connect(scroll, &QObject::destroyed, [editor, activeSig]() {
-        delete editor;
-        delete activeSig;
-    });
+    std::shared_ptr<CommTreeEditor> editor(
+        new CommTreeEditor(context->store(), commUndoStack(context)));
+    std::shared_ptr<QString> activeSig(new QString);
 
     const auto rebuildForCurrentProtocol = [context, portId, portBuffer, column, colLayout, editor,
                                             activeSig, gap, chars]() {

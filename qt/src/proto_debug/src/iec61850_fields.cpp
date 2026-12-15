@@ -1,5 +1,7 @@
 #include "field_writer.h"
 
+#include <limits>
+
 // IEC 61850 MMS over ISO 9506 / COTP (ISO 8073) / TPKT (RFC 1006)：
 // TPKT(4 字节: 0x03 0x00 lenHi lenLo) | COTP(LI + TPDU 码 + 参数) | OSI 会话/表示/ACSE/MMS。
 
@@ -16,6 +18,10 @@ const int kCotpCr = 0xE0;
 const int kCotpCc = 0xD0;
 const int kCotpDr = 0x80;
 const int kCotpDt = 0xF0;
+
+const int kMaxBerTagContinuationBytes = 8;
+const int kMaxBerLengthBytes = 8;
+const int kMaxBerDepth = 16;
 
 QString mmsPduName(int tag) {
     switch (tag) {
@@ -44,18 +50,22 @@ QString mmsPduName(int tag) {
     }
 }
 
-// 简单跳过一个 BER 长度字段，返回内容起始偏移；失败返回 -1。
+// 读取一个 BER TLV 头部（标签与长度），成功时输出标签、内容起始偏移与内容字节数。
 bool readBerHeader(const QByteArray& frame, int offset, int end, int* tag, int* contentOffset,
                    int* contentLength) {
-    if (offset >= end) {
+    if (tag == nullptr || contentOffset == nullptr || contentLength == nullptr || offset < 0 ||
+        end < 0 || end > frame.size() || offset >= end) {
         return false;
     }
     int pos = offset;
     const int first = static_cast<quint8>(frame.at(pos++));
-    *tag = first;
     if ((first & 0x1F) == 0x1F) {
+        int extraBytes = 0;
         while (pos < end && (static_cast<quint8>(frame.at(pos)) & 0x80) != 0) {
             ++pos;
+            if (++extraBytes >= kMaxBerTagContinuationBytes) {
+                return false;
+            }
         }
         if (pos >= end) {
             return false;
@@ -67,31 +77,86 @@ bool readBerHeader(const QByteArray& frame, int offset, int end, int* tag, int* 
     }
     const int lenByte = static_cast<quint8>(frame.at(pos++));
     if (lenByte == 0x80) {
+        // BER 不定长编码仅允许出现在构造类型（bit 5 = 1）上。
+        if ((first & 0x20) == 0) {
+            return false;
+        }
+        *tag = first;
         *contentOffset = pos;
         *contentLength = end - pos;
         return true;
     }
     if ((lenByte & 0x80) == 0) {
+        if (lenByte > end - pos) {
+            return false;
+        }
+        *tag = first;
         *contentOffset = pos;
         *contentLength = lenByte;
-        return pos + lenByte <= end;
+        return true;
     }
     const int count = lenByte & 0x7F;
-    if (count == 0 || count > 4 || pos + count > end) {
+    if (count == 0 || count > kMaxBerLengthBytes || count > end - pos) {
         return false;
     }
-    int len = 0;
+    quint64 len = 0;
     for (int i = 0; i < count; ++i) {
-        len = (len << 8) | static_cast<quint8>(frame.at(pos++));
+        if (len > (std::numeric_limits<quint64>::max() >> 8)) {
+            return false;
+        }
+        len = (len << 8) | static_cast<quint64>(static_cast<quint8>(frame.at(pos++)));
     }
+    const quint64 remaining = static_cast<quint64>(end - pos);
+    if (len > remaining) {
+        return false;
+    }
+    *tag = first;
     *contentOffset = pos;
-    *contentLength = len;
-    return pos + len <= end;
+    *contentLength = static_cast<int>(len);
+    return true;
+}
+
+// 在 OSI 表示层 PDV 容器内按深度上限安全查找 0xA0 (single-ASN1-type) 中的 MMS PDU 标签。
+bool parsePdvContainer(FieldWriter* w, int start, int end, int depth) {
+    if (depth >= kMaxBerDepth || start < 0 || end < start || end > w->size()) {
+        return false;
+    }
+    int cursor = start;
+    while (cursor < end) {
+        int childTag = 0;
+        int childContent = 0;
+        int childLen = 0;
+        if (!readBerHeader(w->frame(), cursor, end, &childTag, &childContent, &childLen)) {
+            return false;
+        }
+        if (childContent < cursor || childLen < 0 || childLen > end - childContent) {
+            return false;
+        }
+        const int nextCursor = childContent + childLen;
+        if (nextCursor <= cursor) {
+            return false;
+        }
+        if (depth > 0 && childTag == 0xA0 && childLen > 0) {
+            const int mmsTag = w->byteAt(childContent);
+            const QString name = mmsPduName(mmsTag);
+            w->add(1, childContent, childLen, W::tr("MMS PDU"),
+                   name.isEmpty() ? W::hexByte(mmsTag)
+                                  : W::tr("%1（%2）").arg(name, W::hexByte(mmsTag)));
+            return true;
+        }
+        if (childTag == 0x30 && childLen > 0) {
+            if (parsePdvContainer(w, childContent, nextCursor, depth + 1)) {
+                return true;
+            }
+        }
+        cursor = nextCursor;
+    }
+    return false;
 }
 
 // 从 COTP DT 载荷里定位外层 OSI/MMS 摘要（会话 CN/AC/DT、表示/ACSE、MMS PDU）。
 void parseOsiPayload(FieldWriter* w, int offset, int length) {
-    if (length <= 0) {
+    if (offset < 0 || length <= 0 || length > w->size() - offset) {
         return;
     }
     const int end = offset + length;
@@ -119,33 +184,7 @@ void parseOsiPayload(FieldWriter* w, int offset, int length) {
             w->add(0, presOffset, end - presOffset, W::tr("OSI 表示 / MMS"),
                    W::tr("Fully-encoded-data，%1 字节").arg(presLen));
             // 深入一层找到 0xA0 (single-ASN1-type) 中的 MMS PDU 标签。
-            int pdvTag = 0;
-            int pdvContent = 0;
-            int pdvLen = 0;
-            if (readBerHeader(w->frame(), presContent, presContent + presContentLen, &pdvTag,
-                              &pdvContent, &pdvLen) &&
-                pdvTag == 0x30) {
-                int cursor = pdvContent;
-                const int pdvEnd = pdvContent + pdvLen;
-                while (cursor < pdvEnd) {
-                    int childTag = 0;
-                    int childContent = 0;
-                    int childLen = 0;
-                    if (!readBerHeader(w->frame(), cursor, pdvEnd, &childTag, &childContent,
-                                       &childLen)) {
-                        break;
-                    }
-                    if (childTag == 0xA0 && childLen > 0) {
-                        const int mmsTag = w->byteAt(childContent);
-                        const QString name = mmsPduName(mmsTag);
-                        w->add(1, childContent, childLen, W::tr("MMS PDU"),
-                               name.isEmpty() ? W::hexByte(mmsTag)
-                                              : W::tr("%1（%2）").arg(name, W::hexByte(mmsTag)));
-                        break;
-                    }
-                    cursor = childContent + childLen;
-                }
-            }
+            parsePdvContainer(w, presContent, presContent + presContentLen, 0);
             return;
         }
         w->add(0, presOffset, presLen, W::tr("OSI 载荷"), W::tr("%1 字节").arg(presLen));
@@ -191,7 +230,7 @@ void parseIec61850Fields(FieldWriter* w) {
 
     const int cotpLi = w->byteAt(4);
     const int cotpHeaderLen = cotpLi + 1;
-    if (cotpLi < 2 || kTpktHeaderSize + cotpHeaderLen > w->size()) {
+    if (cotpLi < 2 || cotpHeaderLen > w->size() - kTpktHeaderSize) {
         w->fail(4, W::tr("COTP 头部长度 LI=%1 非法或超出报文范围").arg(cotpLi));
         return;
     }

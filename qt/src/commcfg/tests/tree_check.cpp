@@ -29,6 +29,7 @@
 #include <QTemporaryDir>
 #include <QUndoStack>
 
+#include <cstddef>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -291,6 +292,90 @@ void checkUndoAll(StudioStore *s, QUndoStack *undo, const QString &sectId) {
     CHECK(port(s, QStringLiteral("50"), "RESINFO") == QStringLiteral("VENDOR=abc;自由文字"));
 }
 
+// 回归 COMM-05：栈上临时 CommTreeEditor 推入长生命周期 QUndoStack 后立即析构，
+// 覆盖栈帧后在 QUndoStack 上执行 undo/redo（含主键冲突、记录缺失等写库失败分支）不得崩溃。
+void scrubStackMemory() {
+    volatile unsigned char poison[4096];
+    for (std::size_t i = 0; i < sizeof(poison); ++i) {
+        poison[i] = 0xA5;
+    }
+}
+
+void pushWithTempEditor(StudioStore *s, QUndoStack *undo, QString *boardId, QString *portId) {
+    CommTreeEditor tempEditor(s, undo);
+    QString error;
+    *boardId = tempEditor.addBoard(QStringLiteral("1"), QStringLiteral("1"), &error);
+    CHECK(!boardId->isEmpty());
+    *portId = tempEditor.addPort(*boardId, arp::commcfg::PortKind::Serial, &error);
+    CHECK(!portId->isEmpty());
+    CHECK(tempEditor.setProtocolParam(*portId, QStringLiteral("GIPERIOD"), QStringLiteral("45"),
+                                      &error));
+    CHECK(tempEditor.mountUnits(QStringList() << QStringLiteral("1"), *portId, &error) == 1);
+    CHECK(tempEditor.unmountUnit(QStringLiteral("1"), &error));
+    CHECK(tempEditor.removePort(*portId, &error));
+}
+
+void checkUndoAfterTempEditorDestroyed(StudioStore *s) {
+    QUndoStack undo;
+    QString tempBoard;
+    QString tempPort;
+    pushWithTempEditor(s, &undo, &tempBoard, &tempPort);
+    scrubStackMemory();
+    CHECK(!tempBoard.isEmpty() && !tempPort.isEmpty());
+    if (tempBoard.isEmpty() || tempPort.isEmpty()) {
+        return;
+    }
+
+    // 1) removePort 的 undo 会重新 insertRow：提前插入同主键行制造写库失败，验证不会写悬空 error。
+    QString error;
+    arp::studio::RecordRow conflict = s->blankRow(QStringLiteral("CFGCOMMPORT"));
+    const int pkCol = s->columnIndex(QStringLiteral("CFGCOMMPORT"), QStringLiteral("PORTID"));
+    const int logicCol =
+        s->columnIndex(QStringLiteral("CFGCOMMPORT"), QStringLiteral("PORTLOGICID"));
+    const int nameCol = s->columnIndex(QStringLiteral("CFGCOMMPORT"), QStringLiteral("PORTNAME"));
+    if (pkCol >= 0) {
+        conflict[pkCol] = tempPort;
+    }
+    if (logicCol >= 0) {
+        conflict[logicCol] = QStringLiteral("999");
+    }
+    if (nameCol >= 0) {
+        conflict[nameCol] = QStringLiteral("冲突端口");
+    }
+    CHECK(s->insertRow(QStringLiteral("CFGCOMMPORT"), conflict, &error));
+    undo.undo();  // 主键冲突失败路径
+    const int conflictRow =
+        s->findRow(QStringLiteral("CFGCOMMPORT"), QStringLiteral("PORTID"), tempPort);
+    CHECK(conflictRow >= 0 && s->removeRow(QStringLiteral("CFGCOMMPORT"), conflictRow, &error));
+
+    // 2) removePort 的 redo 遇目标行已不存在（row < 0）失败路径，验证安全跳过。
+    undo.redo();
+
+    // 3) 正常 undo 链路（removePort -> unmountUnit -> mountUnits）在临时编辑器析构后仍应生效。
+    undo.undo();  // 恢复 tempPort
+    CHECK(port(s, tempPort, "PORTID") == tempPort);
+    undo.undo();  // 撤销 unmountUnit -> 装置 1 重新挂在 tempPort 上
+    CHECK(unit(s, QStringLiteral("1"), "PORTLOGICID") == port(s, tempPort, "PORTLOGICID"));
+    undo.undo();  // 撤销 mountUnits -> 装置 1 恢复未挂接
+    CHECK(unit(s, QStringLiteral("1"), "PORTLOGICID").isEmpty());
+
+    // 4) 外部删掉 tempPort 后，对 setProtocolParam 与 addPort 执行 undo/redo 遇错不崩溃。
+    const int tempPortRow =
+        s->findRow(QStringLiteral("CFGCOMMPORT"), QStringLiteral("PORTID"), tempPort);
+    CHECK(tempPortRow >= 0 && s->removeRow(QStringLiteral("CFGCOMMPORT"), tempPortRow, &error));
+    undo.undo();  // setProtocolParam undo（目标行缺失）
+    undo.redo();  // setProtocolParam redo（目标行缺失）
+    undo.undo();  // setProtocolParam undo（目标行缺失）
+    undo.undo();  // addPort undo（目标行缺失）
+
+    // 5) 撤销临时板卡宏，恢复夹具基线状态。
+    undo.undo();
+    CHECK(board(s, tempBoard, "SECTID") == QStringLiteral("<无此行>"));
+    CHECK(s->reload(&error));
+    CHECK(s->rowCount(QStringLiteral("CFGCOMMPORT")) == 1);
+    CHECK(unit(s, QStringLiteral("1"), "PORTLOGICID").isEmpty());
+}
+
 void checkCommValidatorAndRepair(StudioStore *s) {
     QString error;
     // 在独立测试场景下校验 7 大通讯规则与自动纠偏（漂移 CHANNELID / 改名刷新 / 统计列刷新）。
@@ -533,6 +618,7 @@ int main(int argc, char *argv[]) {
         checkRemoveMountedPort(&store, &editor, ports);
         checkUndoAll(&store, &undo, sectId);
     }
+    checkUndoAfterTempEditorDestroyed(&store);
     checkCommValidatorAndRepair(&store);
     checkDoubleNet(&store);
     store.detach();

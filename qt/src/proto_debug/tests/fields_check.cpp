@@ -390,6 +390,21 @@ void checkCan() {
                   QStringLiteral("CAN 数据截断"));
 }
 
+QByteArray makeIec61850DtFrame(const QByteArray& osiPayload) {
+    const int totalLen = 4 + 3 + osiPayload.size();
+    QByteArray frame;
+    frame.reserve(totalLen);
+    frame.append(static_cast<char>(0x03));
+    frame.append(static_cast<char>(0x00));
+    frame.append(static_cast<char>((totalLen >> 8) & 0xFF));
+    frame.append(static_cast<char>(totalLen & 0xFF));
+    frame.append(static_cast<char>(0x02));
+    frame.append(static_cast<char>(0xF0));
+    frame.append(static_cast<char>(0x80));
+    frame.append(osiPayload);
+    return frame;
+}
+
 void checkIec61850() {
     const FrameProtocol p = FrameProtocol::Iec61850;
     // TPKT + COTP CR (LI=6, E0, dst=0000, src=0001, class=00)
@@ -414,6 +429,110 @@ void checkIec61850() {
                 QStringLiteral("61850 DT"));
     expectField(f, QStringLiteral("MMS PDU"), 1, 20, 4, QStringLiteral("Unconfirmed-PDU"),
                 QStringLiteral("61850 DT"));
+
+    // 合法 4 字节长格式 BER 长度（0x84 00 00 00 04）仍可正常解析出 MMS PDU。
+    const QByteArray validLongLen =
+        makeIec61850DtFrame(hex("01000100"
+                                "610F300D020103A08400000004A3020000"));
+    f = parseFrameFields(p, validLongLen, false);
+    expect(f.ok, QStringLiteral("61850 合法 4 字节 BER 长度解析成功：") + f.error);
+    expectField(f, QStringLiteral("MMS PDU"), 1, 24, 4, QStringLiteral("Unconfirmed-PDU"),
+                QStringLiteral("61850 合法 4 字节 BER 长度"));
+
+    // 回归 COMM-06：4 字节 BER 长度最高位为 1（0x84 80 00 00 00、0x84 FF FF FF F0、
+    // 0x84 FF FF FF FA）不得符号溢出变负引发死循环或越界读。
+    const QByteArray msbOuter =
+        makeIec61850DtFrame(hex("01000100"
+                                "6184800000003004A002A300"));
+    f = parseFrameFields(p, msbOuter, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr &&
+               findField(f, QStringLiteral("OSI 载荷")) != nullptr,
+           QStringLiteral("61850 外层 BER 0x84 80000000 拒绝溢出并安全降级"));
+
+    const QByteArray msbChild =
+        makeIec61850DtFrame(hex("01000100"
+                                "610E300C028480000000A004A3020000"));
+    f = parseFrameFields(p, msbChild, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 子项 BER 0x84 80000000 安全退出"));
+
+    const QByteArray negJumpChild =
+        makeIec61850DtFrame(hex("01000100"
+                                "610E300C0284FFFFFFF0A004A3020000"));
+    f = parseFrameFields(p, negJumpChild, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 子项 BER 0x84 FFFFFFF0 不回退越界"));
+
+    const QByteArray zeroAdvanceChild =
+        makeIec61850DtFrame(hex("01000100"
+                                "610E300C0284FFFFFFFAA004A3020000"));
+    f = parseFrameFields(p, zeroAdvanceChild, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 子项 BER 0x84 FFFFFFFA 不原地死循环"));
+
+    const QByteArray negPdvContainer =
+        makeIec61850DtFrame(hex("01000100"
+                                "61083084FFFFFFF00000"));
+    f = parseFrameFields(p, negPdvContainer, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 容器 BER 0x84 FFFFFFF0 安全退出"));
+
+    // 超长 BER 长度字节数（8 字节极大值、9 字节 > 8、0xFF 保留码）与非构造不定长/超长高标签。
+    const QByteArray u64MaxLen =
+        makeIec61850DtFrame(hex("01000100"
+                                "6110300E0288FFFFFFFFFFFFFFFF00000000"));
+    f = parseFrameFields(p, u64MaxLen, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 8 字节超大 BER 长度拒绝越界"));
+
+    const QByteArray nineByteLen =
+        makeIec61850DtFrame(hex("01000100"
+                                "6111300F028900000000000000000100000000"));
+    f = parseFrameFields(p, nineByteLen, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 9 字节超限 BER 长度安全拒绝"));
+
+    const QByteArray reservedLen =
+        makeIec61850DtFrame(hex("01000100"
+                                "6106300402FF0102"));
+    f = parseFrameFields(p, reservedLen, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 BER 保留长度字节 0xFF 安全拒绝"));
+
+    const QByteArray primitiveIndef =
+        makeIec61850DtFrame(hex("01000100"
+                                "610A30080280A004A3020000"));
+    f = parseFrameFields(p, primitiveIndef, false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 原始类型不定长 0x80 安全拒绝"));
+
+    // 超深嵌套畸形 BER 容器（32 层 0x30 嵌套包裹 0xA0，及 32 层不定长 0x30 0x80）：受深度上限保护不爆栈。
+    QByteArray deepNested = hex("A004A3020000");
+    for (int depth = 0; depth < 32; ++depth) {
+        QByteArray wrapped;
+        wrapped.append(static_cast<char>(0x30));
+        wrapped.append(static_cast<char>(deepNested.size()));
+        wrapped.append(deepNested);
+        deepNested = wrapped;
+    }
+    QByteArray deepPres;
+    deepPres.append(hex("01000100"));
+    deepPres.append(static_cast<char>(0x61));
+    deepPres.append(static_cast<char>(deepNested.size()));
+    deepPres.append(deepNested);
+    f = parseFrameFields(p, makeIec61850DtFrame(deepPres), false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 32 层定长嵌套 BER 受递归深度上限保护"));
+
+    QByteArray deepIndef = hex("010001006180");
+    for (int depth = 0; depth < 32; ++depth) {
+        deepIndef.append(static_cast<char>(0x30));
+        deepIndef.append(static_cast<char>(0x80));
+    }
+    deepIndef.append(hex("A004A3020000"));
+    f = parseFrameFields(p, makeIec61850DtFrame(deepIndef), false);
+    expect(f.ok && findField(f, QStringLiteral("MMS PDU")) == nullptr,
+           QStringLiteral("61850 32 层不定长嵌套 BER 受递归深度上限保护"));
 
     expectFailure(parseFrameFields(p, hex("0400000B06E00000000100"), true), 0, QStringLiteral("03H"),
                   QStringLiteral("61850 TPKT 版本错"));
