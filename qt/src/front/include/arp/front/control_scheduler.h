@@ -115,6 +115,8 @@ public:
 
     // 记录自动遥调成功送达现场的值（用于无变化静默跳过及响应半区 lastSentValue 填充）。
     void recordAutoSentResult(const ControlKey& key, double value, bool success);
+    void clearLastAutoSent(const ControlKey& key);
+    void clearLastAutoSent();
     double lastSentAutoValue(const ControlKey& key) const;
     bool hasLastSentAutoValue(const ControlKey& key) const;
 

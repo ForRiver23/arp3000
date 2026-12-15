@@ -483,6 +483,136 @@ void checkCommValidatorAndRepair(StudioStore *s) {
     arp::commcfg::CommRepairReport rep2;
     CHECK(arp::commcfg::repairCommConfig(s, &rep2, &error));
     CHECK(rep2.totalUpdated() == 0);
+
+    // 4) COMM-18 回归：ARPSET(SIGTYPE=5) 校验与自动纠偏、4/5 共享控制 DDSEQID(含 0) 判重、
+    //    CFGHOST.SECTID=0 通配监控口、双网 NETPORTPARAM B 侧 IP 校验、未挂口 61850 双网校验。
+    QHash<QString, QString> ys;
+    ys.insert(QStringLiteral("YSSIGNALID"), QStringLiteral("601"));
+    ys.insert(QStringLiteral("YSSIGNALNAME"), QStringLiteral("有功功率设定"));
+    ys.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    ys.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+    ys.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    ys.insert(QStringLiteral("UNITID"), QStringLiteral("1"));
+    ys.insert(QStringLiteral("UNITMODELID"), QStringLiteral("1"));
+    ys.insert(QStringLiteral("POINTID"), QStringLiteral("9"));
+    ys.insert(QStringLiteral("SEQINNODE"), QStringLiteral("9"));
+    ys.insert(QStringLiteral("MMSVARNAME"), QStringLiteral("IED1CTRL/GGIO1$SP$AnOut1$setMag$f"));
+    CHECK(insertRowMap("ARPSET", ys));
+
+    QHash<QString, QString> yk;
+    yk.insert(QStringLiteral("CTRLSIGNALID"), QStringLiteral("701"));
+    yk.insert(QStringLiteral("CTRLSIGNALNAME"), QStringLiteral("出口断路器遥控"));
+    yk.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    yk.insert(QStringLiteral("BAYID"), QStringLiteral("1"));
+    yk.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    yk.insert(QStringLiteral("UNITID"), QStringLiteral("1"));
+    yk.insert(QStringLiteral("UNITMODELID"), QStringLiteral("1"));
+    yk.insert(QStringLiteral("CLOSESEQINNODE"), QStringLiteral("3"));
+    CHECK(insertRowMap("RTCONTROL", yk));
+
+    // SIGTYPE=4 与 SIGTYPE=5 同在 DDSEQID=0 时必须检出共享控制序号冲突；且 SIGTYPE=5 漂移 CHANNELID=888 可被自动纠偏为 9。
+    QHash<QString, QString> sigCtrl0;
+    sigCtrl0.insert(QStringLiteral("ID"), QStringLiteral("802"));
+    sigCtrl0.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    sigCtrl0.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    sigCtrl0.insert(QStringLiteral("DDNO"), QStringLiteral("1"));
+    sigCtrl0.insert(QStringLiteral("DDSEQID"), QStringLiteral("0"));
+    sigCtrl0.insert(QStringLiteral("SIGTYPE"), QStringLiteral("4"));
+    sigCtrl0.insert(QStringLiteral("UNITID"), QStringLiteral("1"));
+    sigCtrl0.insert(QStringLiteral("CHANNELID"), QStringLiteral("3"));
+    sigCtrl0.insert(QStringLiteral("VALIDFLAG"), QStringLiteral("1"));
+    CHECK(insertRowMap("CFGDIAODUSIG", sigCtrl0));
+
+    QHash<QString, QString> sigYs0;
+    sigYs0.insert(QStringLiteral("ID"), QStringLiteral("803"));
+    sigYs0.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    sigYs0.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    sigYs0.insert(QStringLiteral("DDNO"), QStringLiteral("1"));
+    sigYs0.insert(QStringLiteral("DDSEQID"), QStringLiteral("0"));
+    sigYs0.insert(QStringLiteral("SIGTYPE"), QStringLiteral("5"));
+    sigYs0.insert(QStringLiteral("UNITID"), QStringLiteral("1"));
+    sigYs0.insert(QStringLiteral("CHANNELID"), QStringLiteral("888"));
+    sigYs0.insert(QStringLiteral("CHANNELNAME"), QStringLiteral("旧遥设名"));
+    sigYs0.insert(QStringLiteral("MMSVARNAME"),
+                  QStringLiteral("IED1CTRL/GGIO1$SP$AnOut1$setMag$f"));
+    sigYs0.insert(QStringLiteral("VALIDFLAG"), QStringLiteral("1"));
+    CHECK(insertRowMap("CFGDIAODUSIG", sigYs0));
+
+    // 新增一个监控口，测试 CFGHOST.SECTID=0 通配不误报错，同时测试双网 NETPORTPARAM 第 2 个(B 网)坏 IP 报错。
+    QHash<QString, QString> monPort;
+    monPort.insert(QStringLiteral("PORTID"), QStringLiteral("51"));
+    monPort.insert(QStringLiteral("PORTLOGICID"), QStringLiteral("151"));
+    monPort.insert(QStringLiteral("PORTNAME"), QStringLiteral("对上监控口"));
+    monPort.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    monPort.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    monPort.insert(QStringLiteral("SECTID"),
+                   s->cell(QStringLiteral("CFGCOMMPORT"), pRow, QStringLiteral("SECTID")));
+    monPort.insert(QStringLiteral("PORTINSECTID"), QStringLiteral("8"));
+    monPort.insert(QStringLiteral("PORTTYPE"), QStringLiteral("6"));
+    monPort.insert(QStringLiteral("PORTUSAGE"), QStringLiteral("0"));
+    monPort.insert(QStringLiteral("PORTPROTOCOLID"), QStringLiteral("104"));
+    monPort.insert(QStringLiteral("IFOPENED"), QStringLiteral("1"));
+    monPort.insert(QStringLiteral("PARANETPORT"), QStringLiteral("2404"));
+    CHECK(insertRowMap("CFGCOMMPORT", monPort));
+
+    QHash<QString, QString> wildHost;
+    wildHost.insert(QStringLiteral("ID"), QStringLiteral("100"));
+    wildHost.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    wildHost.insert(QStringLiteral("NODEALIAID"), QStringLiteral("10"));
+    wildHost.insert(QStringLiteral("HOSTNO"), QStringLiteral("10"));
+    wildHost.insert(QStringLiteral("ISUSED"), QStringLiteral("1"));
+    wildHost.insert(QStringLiteral("DDNO"), QStringLiteral("1"));
+    wildHost.insert(QStringLiteral("SECTID"), QStringLiteral("0"));
+    wildHost.insert(QStringLiteral("MASTERPORTINSECTID"), QStringLiteral("8"));
+    wildHost.insert(QStringLiteral("NETPORTPARAM"),
+                    QStringLiteral("1,2404,192.0.2.10,999.0.2.11"));
+    CHECK(insertRowMap("CFGHOST", wildHost));
+
+    const QVector<arp::studio::ValidationIssue> comm18Issues = arp::commcfg::validateCommConfig(s);
+    bool sawCtrlYsDupAtZero = false;
+    bool sawYsDriftError = false;
+    bool sawWildHostMissingPort = false;
+    bool sawWildHostBadBNetIp = false;
+    for (int i = 0; i < comm18Issues.size(); ++i) {
+        const arp::studio::ValidationIssue &iss = comm18Issues.at(i);
+        if (iss.objectKey == QStringLiteral("CFGDIAODUSIG:803") &&
+            iss.text.contains(QStringLiteral("DDSEQID=0"))) {
+            sawCtrlYsDupAtZero = true;
+        }
+        if (iss.objectKey == QStringLiteral("CFGDIAODUSIG:803") &&
+            iss.text.contains(QStringLiteral("SIGTYPE=5"))) {
+            sawYsDriftError = true;
+        }
+        if (iss.pageKey == QStringLiteral("comm.host:100") &&
+            iss.objectKey == QStringLiteral("CFGHOST#MASTERPORTINSECTID")) {
+            sawWildHostMissingPort = true;
+        }
+        if (iss.pageKey == QStringLiteral("comm.host:100") &&
+            iss.objectKey == QStringLiteral("CFGHOST#NETPORTPARAM") &&
+            iss.text.contains(QStringLiteral("999.0.2.11"))) {
+            sawWildHostBadBNetIp = true;
+        }
+    }
+    CHECK(sawCtrlYsDupAtZero);
+    CHECK(sawYsDriftError);
+    CHECK(!sawWildHostMissingPort);
+    CHECK(sawWildHostBadBNetIp);
+
+    arp::commcfg::CommRepairReport repYs;
+    CHECK(arp::commcfg::repairCommConfig(s, &repYs, &error));
+    CHECK(repYs.channelIdRepaired == 1);
+    const int ysSigRow =
+        s->findRow(QStringLiteral("CFGDIAODUSIG"), QStringLiteral("ID"), QStringLiteral("803"));
+    CHECK(ysSigRow >= 0 &&
+          s->cell(QStringLiteral("CFGDIAODUSIG"), ysSigRow, QStringLiteral("CHANNELID")) ==
+              QLatin1String("9") &&
+          s->cell(QStringLiteral("CFGDIAODUSIG"), ysSigRow, QStringLiteral("CHANNELNAME")) ==
+              QStringLiteral("有功功率设定"));
+
+    // 清理新增监控口 51，保持后续 checkDoubleNet 端口环境干净。
+    const int monPortRow =
+        s->findRow(QStringLiteral("CFGCOMMPORT"), QStringLiteral("PORTID"), QStringLiteral("51"));
+    CHECK(monPortRow >= 0 && s->removeRow(QStringLiteral("CFGCOMMPORT"), monPortRow, &error));
 }
 
 /* 双网一致性（COMM.DOUBLENET）：装置 1、2 挂到网口 50（IEC 104）。装置 1 设成双网、装置和网口的 B 网
@@ -548,6 +678,22 @@ void checkDoubleNet(StudioStore *s) {
     first.clear();
     first.insert(QStringLiteral("IPB"), QStringLiteral("198.51.100.21"));
     CHECK(s->updateCells(units, u1, first, &error));
+    CHECK(doubleNetIssues(s, errorLevel).isEmpty());
+
+    // COMM-18 回归：未挂接任何端口的 61850 装置（PORTLOGICID 为空、PROTOCOL=61850、DOUBLENET=1、缺 IPB）同样报 COMM.DOUBLENET。
+    second.clear();
+    second.insert(QStringLiteral("PORTLOGICID"), QString());
+    second.insert(QStringLiteral("SECTID"), QString());
+    second.insert(QStringLiteral("PROTOCOL"), QStringLiteral("61850"));
+    second.insert(QStringLiteral("DOUBLENET"), QStringLiteral("1"));
+    second.insert(QStringLiteral("IPA"), QStringLiteral("192.0.2.62"));
+    second.insert(QStringLiteral("IPB"), QString());
+    CHECK(s->updateCells(units, u2, second, &error));
+    errors = doubleNetIssues(s, errorLevel);
+    CHECK(errors.size() == 1 && errors.first().objectKey == QStringLiteral("RTUNITINFO:2"));
+    second.clear();
+    second.insert(QStringLiteral("IPB"), QStringLiteral("198.51.100.62"));
+    CHECK(s->updateCells(units, u2, second, &error));
     CHECK(doubleNetIssues(s, errorLevel).isEmpty());
 
     // 核对 COMM.MODBUS_MODEL：非法保留参数报错定位到装置，合法全类型规则零报错。

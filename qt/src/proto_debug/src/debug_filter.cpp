@@ -13,7 +13,7 @@ bool knownStatusFilter(qint64 value) {
 }
 
 bool sameOrUnset(qint64 expected, qint64 actual) {
-    if (expected < 0) {
+    if (expected == static_cast<qint64>(kMatchAny)) {
         return true;
     }
     return expected == actual;

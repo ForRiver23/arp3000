@@ -116,6 +116,7 @@ private:
     // known 为 false 表示还没读到过。
     struct PointState {
         bool known;
+        bool substituted;
         double value;
         double engValue;
         quint8 quality;
@@ -159,7 +160,8 @@ private:
                    double* engValue = nullptr) const;
     void encodeAnalog(const PointBinding& binding, double value,
                       protocol::Iec104SlavePoint* point) const;
-    static PointState stateOf(const protocol::Iec104SlavePoint& point, double engValue = 0.0);
+    static PointState stateOf(const protocol::Iec104SlavePoint& point, double engValue = 0.0,
+                              qint64 rawStatus = 0);
     const ControlBinding* findControl(int pointId) const;
     bool writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames);
     void answerStationInterrogation(int index, quint8 originator = 0);

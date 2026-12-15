@@ -39,21 +39,24 @@ bool isEventCot(quint8 cot)
     return cot == kCotSpontaneous || cot == kCotLocalOperation || cot == kCotRemoteOperation;
 }
 
-// CP32 只有时、分、毫秒：日期取本机当天（本地时间）。拼出的时刻比现在晚一小时以上的，是前一天的事件
-// （跨零点）。时标无效（IV）时用收到的时刻。
-qint64 eventTimeOf(const protocol::Iec103Frame& frame, qint64 nowMs)
+// CP32 只有时、分、毫秒：日期按端口配置的 timeSpec（本地时区或 UTC）取当天。
+// 拼出的时刻比现在晚一小时以上的，是前一天的事件（跨零点）。时标无效（IV）时用收到的时刻。
+qint64 eventTimeOf(const protocol::Iec103Frame& frame, qint64 nowMs, Qt::TimeSpec timeSpec)
 {
     if (!frame.hasCp32 || frame.timeInvalid) {
         return nowMs;
     }
-    const QDateTime now = QDateTime::fromMSecsSinceEpoch(nowMs);
+    const Qt::TimeSpec spec = (timeSpec == Qt::UTC) ? Qt::UTC : Qt::LocalTime;
+    const QDateTime now = QDateTime::fromMSecsSinceEpoch(nowMs, spec);
     const QTime time(frame.hour, frame.minute, frame.millisecond / 1000, frame.millisecond % 1000);
     if (!time.isValid()) {
         return nowMs;
     }
-    qint64 eventMs = QDateTime(now.date(), time).toMSecsSinceEpoch();
+    qint64 eventMs = QDateTime(now.date(), time, spec).toMSecsSinceEpoch();
     if (eventMs > nowMs + kHourMs) {
         eventMs -= kDayMs;
+    } else if (eventMs < nowMs - (kDayMs - kHourMs)) {
+        eventMs += kDayMs;
     }
     return eventMs;
 }
@@ -150,7 +153,11 @@ bool Iec103PortChannel::buildSession()
     m_iec103->setTimeoutConfig(portConfig().timeout);
     m_iec103->setTimeSpec(portConfig().iec104.cp56Local ? Qt::LocalTime : Qt::UTC);
     if (dualRequested()) {
-        m_iec103->setSerialDualNet(portConfig().binding);
+        if (portConfig().port.PORTTYPE == protocol::CommPortTypeNetwork) {
+            m_iec103->setDualNet(portConfig().binding);
+        } else {
+            m_iec103->setSerialDualNet(portConfig().binding);
+        }
     }
     if (m_units.size() > 1) {
         m_iec103->setMultiSlaveBus(true);
@@ -186,6 +193,7 @@ bool Iec103PortChannel::handleLinkTimeout()
     const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     const int pollMs = portConfig().port.POLLINGINTV > 0 ? portConfig().port.POLLINGINTV
                                                          : kDefaultPollMs;
+    u.fcb = false;
     u.resetSent = false;
     u.giSent = false;
     u.class1Pending = false;
@@ -481,8 +489,24 @@ void Iec103PortChannel::onPollTimer()
     u.fcb = m_iec103->fcb();
 }
 
-void Iec103PortChannel::onSideChanged(int, bool)
+void Iec103PortChannel::onSideChanged(int netSide, bool open)
 {
+    if (m_iec103 != nullptr && m_iec103Driver != nullptr && m_iec103->dualNet().enabled()) {
+        const int other = protocol::DualNetPath::other(netSide);
+        if (open) {
+            // 对侧仍在线工作时，备侧恢复建连不打断当前存活主侧的 FCB 与总召状态。
+            if (m_iec103Driver->sideOpen(other)) {
+                return;
+            }
+        } else if (m_iec103->dualNet().mode() == protocol::DualRunParallel) {
+            if (m_iec103Driver->sideOpen(other)) {
+                return;
+            }
+        } else if (netSide != m_iec103->dualNet().active() && m_iec103Driver->sideOpen(other)) {
+            // 主备切换模式下备网闪断，存活主侧照常轮询与遥控，不重置全站 FCB。
+            return;
+        }
+    }
     for (int i = 0; i < m_units.size(); ++i) {
         m_units[i].fcb = false;
         m_units[i].resetSent = false;
@@ -564,7 +588,8 @@ void Iec103PortChannel::writeMeasurandRelative(const protocol::Iec103Frame& fram
     }
     const double value =
         applyPointEngineering(*point, static_cast<double>(frame.shortCircuitLocation));
-    sink()->writeAnalog(point->signalId, value, 0, eventTimeOf(frame, nowMs));
+    const Qt::TimeSpec spec = m_iec103 != nullptr ? m_iec103->timeSpec() : Qt::LocalTime;
+    sink()->writeAnalog(point->signalId, value, 0, eventTimeOf(frame, nowMs, spec));
 }
 
 void Iec103PortChannel::writeDigitalFrame(const protocol::Iec103Frame& frame, qint64 nowMs)
@@ -581,7 +606,8 @@ void Iec103PortChannel::writeDigitalFrame(const protocol::Iec103Frame& frame, qi
     const std::int64_t status = valid ? 0 : kQualityInvalid;
     sink()->writeDigital(point->signalId, value, status, nowMs);
     if (isEventCot(frame.cot)) {
-        sink()->writeSoe(point->signalId, value, status, eventTimeOf(frame, nowMs));
+        const Qt::TimeSpec spec = m_iec103 != nullptr ? m_iec103->timeSpec() : Qt::LocalTime;
+        sink()->writeSoe(point->signalId, value, status, eventTimeOf(frame, nowMs, spec));
     }
 }
 
@@ -652,7 +678,7 @@ void Iec103PortChannel::writeGenericData(const protocol::Iec103Frame& frame, qin
                 tmp.hour = item.hour;
                 tmp.minute = item.minute;
                 tmp.millisecond = item.millisecond;
-                itemTimeMs = eventTimeOf(tmp, nowMs);
+                itemTimeMs = eventTimeOf(tmp, nowMs, m_iec103->timeSpec());
             }
             rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
             dig.YXSIGNALID = digPt->signalId;

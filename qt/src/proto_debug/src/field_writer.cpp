@@ -54,14 +54,19 @@ void FieldWriter::add(int level, int offset, int length, const QString& name,
 }
 
 bool FieldWriter::need(int offset, int length, const QString& what) {
+    return needIn(offset, length, m_frame.size(), what);
+}
+
+bool FieldWriter::needIn(int offset, int length, int end, const QString& what) {
     if (m_failed) {
         return false;
     }
-    if (offset + length <= m_frame.size()) {
+    const int limit = qBound(0, end, m_frame.size());
+    if (offset >= 0 && length >= 0 && offset <= limit && length <= limit - offset) {
         return true;
     }
-    const int left = qMax(0, m_frame.size() - offset);
-    fail(qMin(offset, m_frame.size()),
+    const int left = qMax(0, limit - qMax(0, offset));
+    fail(qBound(0, offset, limit),
          tr("%1不完整：要 %2 字节，只剩 %3 字节").arg(what).arg(length).arg(left));
     return false;
 }

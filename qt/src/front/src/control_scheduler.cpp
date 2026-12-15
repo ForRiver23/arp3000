@@ -173,6 +173,8 @@ bool ControlScheduler::enqueueManual(const ControlBinding& binding,
         return false;
     }
     const ControlKey key(static_cast<int>(command.targetKind), command.CTRLSIGNALID);
+    // 人工/操作票/调度或离散命令操作该点后，现场设定值可能已被改写，同步清除自动遥调同值去重缓存。
+    m_lastAutoSent.remove(key);
     // 非自动来源（人机/操作票/调度）操作该点时，打开 manualHoldMs 人工让权窗口，并驱逐排队中的自动遥调。
     if (command.source != rtdb::CommandSourceAuto && m_config.manualHoldMs > 0) {
         m_manualHoldUntil.insert(key, nowMonoMs + m_config.manualHoldMs);
@@ -421,6 +423,16 @@ void ControlScheduler::recordAutoSentResult(const ControlKey& key, double value,
     }
 }
 
+void ControlScheduler::clearLastAutoSent(const ControlKey& key)
+{
+    m_lastAutoSent.remove(key);
+}
+
+void ControlScheduler::clearLastAutoSent()
+{
+    m_lastAutoSent.clear();
+}
+
 double ControlScheduler::lastSentAutoValue(const ControlKey& key) const
 {
     return m_lastAutoSent.value(key, 0.0);
@@ -509,6 +521,7 @@ void ControlScheduler::clearQueued(int autoClearState,
     m_fastKeysByUnit.clear();
     m_normalUnitRing.clear();
     m_normalKeysByUnit.clear();
+    m_lastAutoSent.clear();
     m_registerLocks.clear();
     m_burstCount = 0;
 }

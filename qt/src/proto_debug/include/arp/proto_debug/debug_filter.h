@@ -32,7 +32,7 @@ public:
     bool setDirectionFilter(int directionOrAny);
     int directionFilter() const;
 
-    // 下面四个都取库里的原值。kMatchAny 或任意负数表示不按该项过滤。
+    // 下面四个都取库里的原值。仅 kMatchAny（-1）表示不按该项过滤。
     bool setBoundNetFilter(qint64 boundNetOrAny);
     qint64 boundNetFilter() const;
     bool setCard1StatusFilter(qint64 statusOrAny);
@@ -42,7 +42,7 @@ public:
     bool setDoubleNetFilter(qint64 valueOrAny);
     qint64 doubleNetFilter() const;
 
-    // 整体替换编号约束。某字段为负数时不按该字段过滤。
+    // 整体替换编号约束。某字段为 kMatchAny（-1）时不按该字段过滤；小于 -1 的负端口号（如 61850 合成口）按精确值匹配。
     void setEndpointConstraint(const PortNodeRef& constraint);
     void clearEndpointConstraint();
     const PortNodeRef& endpointConstraint() const;

@@ -182,6 +182,8 @@ public:
     void flushQueued(qint64 nowMs);
     // 按传送原因区间清理低优先级队列中尚未发出的召唤余段（供撤销总召/电能召唤使用）。
     void dropLowHeldByCotRange(quint8 cotFirst, quint8 cotLast);
+    // 按类型标识与传送原因精确清理低优先级队列中已排队的激活终止等帧。
+    void dropLowHeldByTypeAndCot(quint8 typeId, quint8 cot);
     int queuedAsduCount() const;
     int highPriorityQueuedCount() const;
     int lowPriorityQueuedCount() const;

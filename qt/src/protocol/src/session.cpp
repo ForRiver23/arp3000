@@ -345,6 +345,10 @@ SessionTick Session::notePathDown(int netSide, qint64 nowMs)
     if (!switchActive && !parallel) {
         return tick;
     }
+    if (parallel && m_dual.hasUpSide()) {
+        // 双网并行下请求已同时向两侧发出：单侧断开而对侧仍存活时保留原重发计时，不立即在存活侧重复重发在途命令。
+        return tick;
+    }
     clearRetransmit();
     if (m_dual.hasUpSide()) {
         armRetransmit(frame, nowMs);

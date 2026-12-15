@@ -272,7 +272,7 @@ void Iec104ForwardChannel::warnDuplicateAddresses() const
 bool Iec104ForwardChannel::peerAllowed(const QHostAddress& peer) const
 {
     if (m_config.allowedMasterIps.isEmpty()) {
-        return true;
+        return !m_config.restrictMasterIps;
     }
     bool v4Ok = false;
     const quint32 v4 = peer.toIPv4Address(&v4Ok);
@@ -372,8 +372,9 @@ void Iec104ForwardChannel::seedInitialStates()
         }
         protocol::Iec104SlavePoint point;
         double engValue = 0.0;
-        if (decodePointFromSnapshot(i, &point, &engValue)) {
-            m_states[i] = stateOf(point, engValue);
+        qint64 rawStatus = 0;
+        if (decodePointFromSnapshot(i, &point, &engValue, &rawStatus)) {
+            m_states[i] = stateOf(point, engValue, rawStatus);
         }
     }
 }
@@ -827,10 +828,11 @@ void Iec104ForwardChannel::encodeAnalog(const PointBinding& binding, double valu
 
 // 变化判断用的码值、工程值与品质：比较的是上送的码值，工程值的变化没有改变码值或未越死区时不上送。
 Iec104ForwardChannel::PointState Iec104ForwardChannel::stateOf(
-    const protocol::Iec104SlavePoint& point, double engValue)
+    const protocol::Iec104SlavePoint& point, double engValue, qint64 rawStatus)
 {
     PointState state;
     state.known = true;
+    state.substituted = (rawStatus & kForwardQualitySubstituted) != 0;
     state.engValue = engValue;
     const quint8 invalid = point.invalid ? kForwardQualityInvalid : 0;
     state.quality = static_cast<quint8>(point.quality | invalid);
@@ -1295,15 +1297,16 @@ void Iec104ForwardChannel::onScanTimer()
                 if ((rawStatus & 0x100) != 0) {
                     continue;
                 }
-                const PointState current = stateOf(point, engValue);
+                const PointState current = stateOf(point, engValue, rawStatus);
                 PointState& state = m_states[i];
                 if (!state.known) {
                     state = current;
                     continue;
                 }
                 const bool qualityChanged = (state.quality != current.quality);
+                // SBFLAG=0 时 current.quality 已剥离 SB 位，必须按断面原始 STATUS 的置数位检测人工置数/解置数值变位。
                 const bool manualChanged =
-                    ((current.quality & kForwardQualitySubstituted) != 0)
+                    (current.substituted || state.substituted)
                     && (state.value != current.value);
                 state = current;
                 if (qualityChanged || manualChanged) {
@@ -1320,7 +1323,7 @@ void Iec104ForwardChannel::onScanTimer()
             if ((rawStatus & 0x100) != 0) {
                 continue;
             }
-            const PointState current = stateOf(point, engValue);
+            const PointState current = stateOf(point, engValue, rawStatus);
             PointState& state = m_states[i];
             if (state.known && state.quality == current.quality) {
                 if (binding.role == protocol::RoleAnalog && binding.ycDeadband > 0.0
@@ -1336,8 +1339,9 @@ void Iec104ForwardChannel::onScanTimer()
             changes.append(point);
         }
         sendChangesToStarted(changes, now);
-    } else if (m_links.isEmpty()) {
-        // 无任何主站连接时跳过断面全量快照，并跟进 SOE 游标到末尾，避免空转耗 CPU 或溢出补发。
+    } else {
+        // 无任何已激活（STARTDT）主站连接时跳过断面全量快照，并跟进 SOE 游标到末尾，
+        // 避免无连接或主站仅建 TCP 未 STARTDT 时积压陈旧 SOE 在激活瞬间爆喷或溢出补发。
         m_soeCursor = m_db->cursorAtEnd(rtdb::kQueueSoe);
     }
     if (forwardSender() && m_nextPushMs > 0 && now >= m_nextPushMs) {
@@ -1398,10 +1402,11 @@ void Iec104ForwardChannel::resendSoePoints(qint64 now)
         }
         protocol::Iec104SlavePoint point;
         double engValue = 0.0;
-        if (!decodePointFromSnapshot(i, &point, &engValue)) {
+        qint64 rawStatus = 0;
+        if (!decodePointFromSnapshot(i, &point, &engValue, &rawStatus)) {
             continue;
         }
-        m_states[i] = stateOf(point, engValue);
+        m_states[i] = stateOf(point, engValue, rawStatus);
         batch.append(point);
     }
     sendChangesToStarted(batch, now);

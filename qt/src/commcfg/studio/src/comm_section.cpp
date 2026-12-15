@@ -276,7 +276,9 @@ private:
                                       {"RTCONTROL", "CTRLSIGNALID", "CTRLSIGNALNAME",
                                        QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥控")},
                                       {"RTPOWER", "YMSIGNALID", "YMSIGNALNAME",
-                                       QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥脉")}};
+                                       QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥脉")},
+                                      {"ARPSET", "YSSIGNALID", "YSSIGNALNAME",
+                                       QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥设")}};
         QHash<QString, QTreeWidgetItem *> groups;
         const auto node = [this, &groups](QTreeWidgetItem *parent, const QString &key,
                                           const QString &text) {
@@ -1705,16 +1707,16 @@ QVector<ProtoParamGroupSpec> protocolGroupsFor(ProtocolFamily family, bool monit
              QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "主站下发开关类遥控是否强制先选择后执行"), 1,
              ProtoChoiceKind::RequireSwitchSbo},
             {"YXADDRBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥信起始信息体地址"),
-             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十进制基址，留空按标准默认 1"), 1,
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "信息体地址偏移基数，留空默认 0（直接取 DDSEQID）"), 1,
              ProtoChoiceKind::None},
             {"YCADDRBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥测起始信息体地址"),
-             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十进制基址，留空按标准默认 16385"), 1,
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "信息体地址偏移基数，留空默认 0（如 1 起编号可填 16384）"), 1,
              ProtoChoiceKind::None},
             {"YMADDRBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥脉起始信息体地址"),
-             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十进制基址，留空按标准默认 25601"), 1,
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "信息体地址偏移基数，留空默认 0（如 1 起编号可填 25600）"), 1,
              ProtoChoiceKind::None},
             {"YKADDRBASE", QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "遥控起始信息体地址"),
-             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "十进制基址，留空按标准默认 24577"), 1,
+             QT_TRANSLATE_NOOP("arp::commcfg::CommSection", "信息体地址偏移基数，留空默认 0（如 1 起编号可填 24576）"), 1,
              ProtoChoiceKind::None},
         };
         addGroup(trComm("IEC 104 对上链路与时标"), kLink, sizeof(kLink) / sizeof(kLink[0]));
@@ -2505,11 +2507,12 @@ bool forwardRow(RecordPage *page, arp::studio::RecordGrid *grid, const QString &
                                : table == QLatin1String("RTPOWER")   ? QStringLiteral("YMSIGNALNAME")
                                                                      : QStringLiteral("YSSIGNALNAME");
     const QString unitId = store->cell(table, row, QStringLiteral("UNITID"));
-    /* 信号类型与前置的约定一致（qt/src/front/include/arp/front/dispatch_convention.h）：1 遥测、2 遥信、3 遥脉、4 遥控。 */
+    /* 信号类型与前置的约定一致（qt/src/front/include/arp/front/dispatch_convention.h）：1 遥测、2 遥信、3 遥脉、4 遥控、5 遥设。 */
     const QString sigType = table == QLatin1String("RTANALOG")    ? QStringLiteral("1")
                             : table == QLatin1String("RTDIGITAL") ? QStringLiteral("2")
                             : table == QLatin1String("RTPOWER")   ? QStringLiteral("3")
                             : table == QLatin1String("RTCONTROL") ? QStringLiteral("4")
+                            : table == QLatin1String("ARPSET")    ? QStringLiteral("5")
                                                                   : QString();
     const QString seqColumnOfPoint = table == QLatin1String("RTCONTROL") ? QStringLiteral("CLOSESEQINNODE")
                                                                           : QStringLiteral("SEQINNODE");
@@ -2617,13 +2620,14 @@ arp::studio::ConfigPage *createDispatchPage(const QString &key, StudioContext *c
     signalsSpec.extraFilters.append(
         qMakePair(QStringLiteral("NODEALIAID"), cellOf(store, QStringLiteral("CFGDIAODU"), id, "NODEALIAID")));
     signalsSpec.defaults.insert(QStringLiteral("SITEID"), cellOf(store, QStringLiteral("CFGDIAODU"), id, "SITEID"));
-    // 信号类型与前置的约定一致：1 遥测、2 遥信、3 遥脉、4 遥控。
+    // 信号类型与前置的约定一致：1 遥测、2 遥信、3 遥脉、4 遥控、5 遥设。
     signalsSpec.choices.insert(QStringLiteral("SIGTYPE"), []() {
         QVector<arp::studio::ParamChoice> choices;
         choices.append(arp::studio::ParamChoice{QStringLiteral("1"), trComm("遥测")});
         choices.append(arp::studio::ParamChoice{QStringLiteral("2"), trComm("遥信")});
         choices.append(arp::studio::ParamChoice{QStringLiteral("3"), trComm("遥脉")});
         choices.append(arp::studio::ParamChoice{QStringLiteral("4"), trComm("遥控")});
+        choices.append(arp::studio::ParamChoice{QStringLiteral("5"), trComm("遥设")});
         return choices;
     });
     signalsSpec.choices.insert(QStringLiteral("SIGSUBTYPE"), []() {

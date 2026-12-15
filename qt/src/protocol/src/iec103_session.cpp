@@ -558,10 +558,10 @@ SessionError Iec103Session::requireLink() const
     if (!portIsOpen() || !m_linkAddressSet) {
         return SessionNotConfigured;
     }
-    if (serialReady()) {
-        return SessionOk;
+    if (dualNet().enabled()) {
+        return dualNet().hasUpSide() ? SessionOk : SessionNotConfigured;
     }
-    if (dualNet().enabled() && dualNet().hasUpSide()) {
+    if (serialReady() || netReady()) {
         return SessionOk;
     }
     return SessionNotConfigured;

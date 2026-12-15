@@ -641,6 +641,96 @@ bool runCheck()
     }
     arp::front::writeStdout(QStringLiteral("forward: FrontMonitor tracked forward port link state and rx/tx counts\n"));
     channel.stop();
+
+    // 8. COMM-14 回归：(a) restrictMasterIps=true 且白名单为空时 fail-closed 拒连；
+    // (b) 主站仅建 TCP 未发 STARTDT 时推进 SOE 游标，激活后不爆喷建链前的陈旧 SOE；
+    // (c) SBFLAG=0（forwardSubstituted=false）剥离 SB 位后，soeTransfer 遥信人工置数/解置数变位仍以 COT=3 正常上送。
+    {
+        arp::front::PortConfig failClosedCfg = forwardConfig();
+        failClosedCfg.restrictMasterIps = true;
+        failClosedCfg.allowedMasterIps.clear();
+        arp::front::Iec104ForwardChannel closedCh(failClosedCfg, &db);
+        if (!closedCh.start(&error)) {
+            return fail("COMM-14: 启动 fail-closed 测试通道失败");
+        }
+        QTcpSocket intruder;
+        intruder.connectToHost(QHostAddress::LocalHost, closedCh.listenPort());
+        intruder.waitForConnected(kWaitMs);
+        const bool rejected = pumpUntil(
+            [&]() {
+                return closedCh.connectionCount() == 0
+                       && intruder.state() == QAbstractSocket::UnconnectedState;
+            },
+            kWaitMs);
+        closedCh.stop();
+        if (!rejected) {
+            return fail("COMM-14: restrictMasterIps=true 且白名单为空时未按 fail-closed 拒连");
+        }
+    }
+    {
+        arp::front::PortConfig sb0Cfg = forwardConfig();
+        sb0Cfg.forwardSubstituted = false;  // SBFLAG=0
+        arp::front::Iec104ForwardChannel sb0Ch(sb0Cfg, &db);
+        if (!sb0Ch.start(&error)) {
+            return fail("COMM-14: 启动 SBFLAG=0 测试通道失败");
+        }
+        Master idleMaster(masterName(), arp::front::checkPortFor(sb0Ch.listenPort(), 104));
+        idleMaster.socket().connectToHost(QHostAddress::LocalHost, sb0Ch.listenPort());
+        if (!idleMaster.socket().waitForConnected(kWaitMs)
+            || !pumpUntil([&]() { return sb0Ch.connectionCount() == 1; }, kWaitMs)) {
+            sb0Ch.stop();
+            return fail("COMM-14: 测试主站未连上 SBFLAG=0 通道");
+        }
+        // 仅连 TCP、未发 STARTDT 期间写入一条陈旧 SOE，等待一次扫描周期（>120ms）让游标跟进到末尾。
+        arp::rtdb::SoeValue staleSoe = arp::rtdb::SoeValue();
+        staleSoe.YXSIGNALID = kDigitalSignal;
+        staleSoe.REALVALUE = 0.0;
+        staleSoe.STATUS = 0;
+        staleSoe.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+        db.writeSoe(staleSoe);
+        pumpUntil([]() { return false; }, 160);
+
+        // 现在主站发送 STARTDT ACT：不应收到未激活期间积压的陈旧 SOE（M_SP_TB_1 = 30）。
+        QByteArray startFrame;
+        idleMaster.session().encodeStartDt(QDateTime::currentMSecsSinceEpoch(), &startFrame);
+        idleMaster.send(startFrame);
+        if (!pumpUntil([&]() { return countStartDtCon(idleMaster.apdus()) >= 1; }, kWaitMs)) {
+            sb0Ch.stop();
+            return fail("COMM-14: SBFLAG=0 通道 STARTDT 未确认");
+        }
+        pumpUntil([]() { return false; }, 160);
+        for (int i = 0; i < idleMaster.apdus().size(); ++i) {
+            if (idleMaster.apdus().at(i).format == arp::protocol::Iec104FormatI
+                && idleMaster.apdus().at(i).typeId == arp::protocol::M_SP_TB_1) {
+                sb0Ch.stop();
+                return fail("COMM-14: 未 STARTDT 期间的陈旧 SOE 在激活后被错误爆喷上送");
+            }
+        }
+
+        // 在 SBFLAG=0 下将 kDigitalSignal(原值 1.0) 人工置数为 0.0（STATUS=0x20）：必须触发不带 SB 位的 M_SP_NA_1 COT=3！
+        digital.REALVALUE = 0.0;
+        digital.STATUS = 0x20;  // kForwardQualitySubstituted
+        digital.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+        db.writeYx(digital);
+        const bool gotManualOff = pumpUntil(
+            [&]() {
+                const QVector<arp::protocol::Iec104Apdu>& list = idleMaster.apdus();
+                for (int i = 0; i < list.size(); ++i) {
+                    const arp::protocol::Iec104Apdu& a = list.at(i);
+                    if (a.format == arp::protocol::Iec104FormatI
+                        && a.typeId == arp::protocol::M_SP_NA_1 && a.cot == kCotSpontaneous
+                        && a.pointId == kDigitalIoa && a.hasInfoByte && a.infoByte == 0x00) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            kWaitMs);
+        sb0Ch.stop();
+        if (!gotManualOff) {
+            return fail("COMM-14: SBFLAG=0 剥离替代表志后吞掉了 soeTransfer 遥信的人工置数变位");
+        }
+    }
     return true;
 }
 

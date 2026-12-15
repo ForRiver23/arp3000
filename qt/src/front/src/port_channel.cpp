@@ -559,6 +559,7 @@ void PortChannel::completeActiveControl(int result)
     m_activeRxFrame.clear();
 
     if (!done.isAuto) {
+        m_scheduler.clearLastAutoSent(key);
         reportControl(static_cast<int>(done.command.targetKind), done.command.CTRLSIGNALID,
                       static_cast<int>(done.command.controlStep), result,
                       peerEndpointForSide(activeSide), txFrame, rxFrame);
@@ -866,9 +867,11 @@ void PortChannel::onDriverLinkState(int state)
         onLinkUp();
     } else if (state == protocol::LinkStateTimeout) {
         m_hotGraceTimer->stop();
+        m_scheduler.clearLastAutoSent();
         invalidatePoints(QStringLiteral("通讯中断"));
         scheduleRebuild();
     } else if (state == protocol::LinkStateDown && m_linkWasUp) {
+        m_scheduler.clearLastAutoSent();
         invalidatePoints(QStringLiteral("通讯中断"));
     }
 }
@@ -1060,6 +1063,9 @@ void PortChannel::applyModbusRead(const protocol::ModbusMessage& message)
     if (message.role == protocol::RoleDigital && !message.coils.isEmpty()) {
         pointReadOk(point);
         writePolledDigital(message.signalId, message.coils.at(0) ? 1.0 : 0.0, now);
+    } else if (message.role == protocol::RoleDigital && !message.registers.isEmpty()) {
+        pointReadOk(point);
+        writePolledDigital(message.signalId, message.registers.at(0) != 0 ? 1.0 : 0.0, now);
     } else if (message.role == protocol::RoleAnalog && !message.registers.isEmpty()) {
         pointReadOk(point);
         if (m_sink != nullptr) {
@@ -1640,13 +1646,32 @@ bool PortChannel::applyModbusBlockRead(const ModbusReadBlock& block,
         for (int i = 0; i < block.points.size(); ++i) {
             const PointBinding& pt = block.points.at(i);
             const int offset = pt.pointId - static_cast<int>(block.startChannel);
-            if (bitFunc || pt.role == protocol::RoleDigital) {
+            if (bitFunc) {
                 if (offset < 0 || offset >= message.coils.size()) {
                     pointReadFailed(pt, QStringLiteral("线圈/离散量应答长度不足"));
                     continue;
                 }
                 pointReadOk(pt);
                 const double val = message.coils.at(offset) ? 1.0 : 0.0;
+                const QHash<qint64, double>::const_iterator last =
+                    m_polledDigital.constFind(pt.signalId);
+                if (last == m_polledDigital.constEnd() || last.value() != val) {
+                    rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
+                    dig.YXSIGNALID = pt.signalId;
+                    dig.REALVALUE = val;
+                    dig.STATUS = 0;
+                    dig.CURRENTTIMETAG = now;
+                    digitalBatch.push_back(dig);
+                }
+                continue;
+            }
+            if (pt.role == protocol::RoleDigital) {
+                if (offset < 0 || offset >= message.registers.size()) {
+                    pointReadFailed(pt, QStringLiteral("寄存器应答长度不足"));
+                    continue;
+                }
+                pointReadOk(pt);
+                const double val = message.registers.at(offset) != 0 ? 1.0 : 0.0;
                 const QHash<qint64, double>::const_iterator last =
                     m_polledDigital.constFind(pt.signalId);
                 if (last == m_polledDigital.constEnd() || last.value() != val) {
@@ -2004,6 +2029,7 @@ void PortChannel::onDriverTransportError(int netSide, const QString& text)
 
 void PortChannel::onDriverTransportDisconnected()
 {
+    m_scheduler.clearLastAutoSent();
     invalidatePoints(QStringLiteral("通讯中断"));
     // 所有侧都断开后会话已经不能用，丢弃并在传输重连后用新会话开始。
     scheduleRebuild();

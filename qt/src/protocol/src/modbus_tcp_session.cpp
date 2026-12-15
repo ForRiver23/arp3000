@@ -21,6 +21,7 @@ ModbusTcpSession::ModbusTcpSession(const ProtocolName& name)
     , m_pending()
     , m_nextTransaction(1)
     , m_rx()
+    , m_rxB()
     , m_messages()
     , m_messageHead(0)
 {
@@ -98,6 +99,11 @@ bool ModbusTcpSession::echoMatches(const ModbusMessage& message) const
     return true;
 }
 
+QByteArray* ModbusTcpSession::rxBufferForSide(int netSide)
+{
+    return netSide == NetSideB ? &m_rxB : &m_rx;
+}
+
 SessionError ModbusTcpSession::sendRequest(const ModbusRequest& request, qint64 nowMs, QByteArray* out)
 {
     if (out == 0) {
@@ -122,6 +128,7 @@ SessionError ModbusTcpSession::sendRequest(const ModbusRequest& request, qint64 
     *out = frame;
     // 上一次请求残留的半帧不得拼到新请求的应答前。
     m_rx.clear();
+    m_rxB.clear();
     // Modbus TCP 没有串行广播概念，Unit ID 0 和 255（0xFF）都是合法单播地址，均应等待应答。
     armRetransmit(frame, nowMs);
     m_pending.active = true;
@@ -146,13 +153,14 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         setLastError(SessionUnexpected);
         return SessionUnexpected;
     }
+    QByteArray* rxBuf = rxBufferForSide(netSide);
     if (!m_pending.active) {
-        m_rx.clear();
+        rxBuf->clear();
         return SessionOk;
     }
-    m_rx.append(bytes);
-    const quint8* data = reinterpret_cast<const quint8*>(m_rx.constData());
-    const int size = m_rx.size();
+    rxBuf->append(bytes);
+    const quint8* data = reinterpret_cast<const quint8*>(rxBuf->constData());
+    const int size = rxBuf->size();
     int pos = 0;
     SessionError status = SessionOk;
     bool answered = false;
@@ -172,7 +180,7 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         }
         ModbusMessage message;
         const SessionError error
-            = decodeFrame(m_rx.mid(pos, total), true, m_pending.quantity, &message);
+            = decodeFrame(rxBuf->mid(pos, total), true, m_pending.quantity, &message);
         pos += total;
         // 事务号取自 MBAP 头，PDU 解不开时也要按它判断是不是本请求的应答。
         const quint16 transactionId = static_cast<quint16>((static_cast<int>(head[0]) << 8) | head[1]);
@@ -205,10 +213,12 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         answered = true;
         break;
     }
-    consumeFront(&m_rx, pos);
-    if (!answered) {
+    consumeFront(rxBuf, pos);
+    if (answered) {
+        (netSide == NetSideB ? m_rx : m_rxB).clear();
+    } else {
         // 错误的应答已经作为消息交出；这里只说缓冲里还有没有半帧。
-        status = m_rx.isEmpty() ? SessionOk : SessionNeedMore;
+        status = rxBuf->isEmpty() ? SessionOk : SessionNeedMore;
     }
     setLastError(status);
     return status;
@@ -249,6 +259,9 @@ SessionTick ModbusTcpSession::onTick(qint64 nowMs)
 
 SessionTick ModbusTcpSession::notePathDown(int netSide, qint64 nowMs)
 {
+    if (netSide == NetSideA || netSide == NetSideB) {
+        rxBufferForSide(netSide)->clear();
+    }
     SessionTick tick = Session::notePathDown(netSide, nowMs);
     if (tick.error == SessionRetryExceeded) {
         m_pending.active = false;
@@ -260,6 +273,7 @@ void ModbusTcpSession::cancelOutstanding()
 {
     m_pending = Pending();
     m_rx.clear();
+    m_rxB.clear();
     clearRetransmit();
 }
 

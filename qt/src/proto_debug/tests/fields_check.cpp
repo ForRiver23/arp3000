@@ -289,6 +289,11 @@ void checkIec103() {
                   QStringLiteral("103 结束字符"));
     expectFailure(parseFrameFields(p, hex("68"), false), 0, QStringLiteral("不完整"),
                   QStringLiteral("103 帧头不完整"));
+    // COMM-19 回归：变长帧 L 偏小使信息元素越过有效载荷上界 end 时，必须在 end 内报不完整，严禁把尾部 CS+16H 当作被测值/时标数据。
+    FrameFields short103 = parseFrameFields(p, hex("680A0A68080109820201B09422030016"), false);
+    expectFailure(short103, 12, QStringLiteral("被测值不完整"), QStringLiteral("103 被测值不越界吞 CS+16H"));
+    expect(findField(short103, QStringLiteral("被测值 2")) == nullptr,
+           QStringLiteral("103 尾部 CS+16H 不得被误解析为被测值 2"));
 }
 
 void checkModbus() {
@@ -357,6 +362,11 @@ void checkModbus() {
                 QStringLiteral("RTU 应答"));
     expectFailure(parseFrameFields(FrameProtocol::ModbusRtu, hex("01030000000AC5CE"), true), 6,
                   QStringLiteral("CRC 不对"), QStringLiteral("RTU CRC"));
+    // COMM-19 回归：RTU 应答字节数声称 4 字节，但扣去尾部 2 字节 CRC 后只剩 2 字节数据时，必须报数据不完整，不得把 CRC 当作寄存器 2。
+    FrameFields shortRtu = parseFrameFields(FrameProtocol::ModbusRtu, hex("010304000ADA3E"), false);
+    expectFailure(shortRtu, 3, QStringLiteral("应答的数据不完整"), QStringLiteral("RTU 应答不越界吞 CRC"));
+    expect(findField(shortRtu, QStringLiteral("寄存器 2")) == nullptr,
+           QStringLiteral("RTU 尾部 CRC 不得被误解析为寄存器 2"));
 }
 
 void checkCan() {

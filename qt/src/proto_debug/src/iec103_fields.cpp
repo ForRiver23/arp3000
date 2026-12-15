@@ -180,7 +180,7 @@ void parseElements(W* w, int type, int count, int at, int end) {
         case 1:
         case 2: {
             const int length = type == 1 ? 6 : 10;
-            if (!w->need(at, length, W::tr("信息元素"))) {
+            if (!w->needIn(at, length, end, W::tr("信息元素"))) {
                 return;
             }
             w->add(1, at, 1, W::tr("双点信息 DPI"), dpiText(w->byteAt(at)));
@@ -197,11 +197,12 @@ void parseElements(W* w, int type, int count, int at, int end) {
         }
         case 3:
         case 9: {
-            const int available = (end - at) / 2;
-            const int n = count > 0 ? qMin(count, available) : available;
-            if (n == 0 && !w->need(at, 2, W::tr("被测值"))) {
+            const int available = qMax(0, end - at) / 2;
+            const int required = (type == 3 && count <= 1) ? 1 : qMax(1, count);
+            if (!w->needIn(at, required * 2, end, W::tr("被测值"))) {
                 return;
             }
+            const int n = (type == 3 && count <= 1) ? available : (count > 0 ? count : available);
             for (int i = 0; i < n; ++i) {
                 writeMeasurand(w, 1, at, i + 1);
                 at += 2;
@@ -209,7 +210,7 @@ void parseElements(W* w, int type, int count, int at, int end) {
             break;
         }
         case 4:
-            if (!w->need(at, 12, W::tr("信息元素"))) {
+            if (!w->needIn(at, 12, end, W::tr("信息元素"))) {
                 return;
             }
             w->add(1, at, 4, W::tr("短路位置 SCL"), QString::number(w->f32le(at), 'g', 7));
@@ -219,7 +220,7 @@ void parseElements(W* w, int type, int count, int at, int end) {
             at += 12;
             break;
         case 5:
-            if (!w->need(at, 13, W::tr("标识"))) {
+            if (!w->needIn(at, 13, end, W::tr("标识"))) {
                 return;
             }
             w->add(1, at, 1, W::tr("兼容级别 COL"), QString::number(w->byteAt(at)));
@@ -229,7 +230,7 @@ void parseElements(W* w, int type, int count, int at, int end) {
             at += 13;
             break;
         case 6: {
-            if (!w->need(at, 7, W::tr("七字节时标"))) {
+            if (!w->needIn(at, 7, end, W::tr("七字节时标"))) {
                 return;
             }
             const int ms = w->u16le(at);
@@ -247,14 +248,14 @@ void parseElements(W* w, int type, int count, int at, int end) {
         }
         case 7:
         case 8:
-            if (!w->need(at, 1, W::tr("扫描序号"))) {
+            if (!w->needIn(at, 1, end, W::tr("扫描序号"))) {
                 return;
             }
             w->add(1, at, 1, W::tr("扫描序号 SCN"), QString::number(w->byteAt(at)));
             at += 1;
             break;
         case 20:
-            if (!w->need(at, 2, W::tr("一般命令"))) {
+            if (!w->needIn(at, 2, end, W::tr("一般命令"))) {
                 return;
             }
             w->add(1, at, 1, W::tr("双命令 DCO"), dpiText(w->byteAt(at)));
@@ -275,7 +276,7 @@ void parseElements(W* w, int type, int count, int at, int end) {
 }
 
 void parseAsdu(W* w, int at, int end) {
-    if (!w->need(at, 6, W::tr("ASDU 头"))) {
+    if (!w->needIn(at, 6, end, W::tr("ASDU 头"))) {
         return;
     }
     const int type = w->byteAt(at);

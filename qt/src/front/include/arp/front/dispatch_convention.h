@@ -41,12 +41,23 @@ struct HostNetParam {
     int masterCount;
     int listenPort;
     QStringList allowedIps;
+    bool hasConfiguredMasterIp;
+    bool hasInvalidIp;
 
-    HostNetParam() : masterCount(0), listenPort(0) {}
+    HostNetParam()
+        : masterCount(0),
+          listenPort(0),
+          allowedIps(),
+          hasConfiguredMasterIp(false),
+          hasInvalidIp(false)
+    {
+    }
 };
 
 // 解析 CFGHOST.NETPORTPARAM，提取合法的上位机 IP 白名单与可选监听端口。空串或格式非法返回 false。
-ARP_FRONT_IO_EXPORT bool parseHostNetPortParam(const QString& text, HostNetParam* out);
+// dualNet 为真时将 n=1 的 4 段参数明确按双网（主站1_A网IP + 主站1_B网IP，无网关）解析。
+ARP_FRONT_IO_EXPORT bool parseHostNetPortParam(const QString& text, HostNetParam* out,
+                                               bool dualNet = false);
 
 ARP_FRONT_IO_EXPORT AnalogForm dispatchAnalogFormOf(qint64 sigSubType);
 

@@ -7,6 +7,9 @@
 // 用法：arp_front_config_check（路径由构建系统给）。全部通过返回 0。
 
 #include "arp/front/config_port_source.h"
+#include "arp/front/dispatch_convention.h"
+#include "arp/front/dispatch_forward_config.h"
+#include "arp/front/fep_bundle.h"
 #include "arp/front/ini_port_source.h"
 #include "arp/front/port_config.h"
 
@@ -313,6 +316,156 @@ bool checkMultiUnitPort(const QString &dbIni)
         return fail("第二台装置的 COMMADDR 或 CLOSE/TRIP/STOP 点号绑定不对");
     }
     std::printf("multi-unit: port 2 loaded both slave 1 and slave 9 with close/trip/stop IDs\n");
+
+    // COMM-11 / COMM-15 / COMM-14 / COMM-17 / SEAM-03 回归核对：
+    // 1) SEAM-03: ConfigPortSource::watchedTables / wfOnlyTables 完整覆盖五防与厂站/挂牌/设备闭锁表。
+    {
+        arp::front::ConfigPortSource watchSrc(dbIni);
+        const QStringList wfTables = watchSrc.wfOnlyTables();
+        const QStringList allTables = watchSrc.watchedTables();
+        const char *const kRequiredWf[] = {
+            "CFGSITE", "SIGNDATA", "CFGWFTICKETTEMPLATEPARA", "WFSIGMAP", "CFGWFEQUIPLOCK",
+            "STDWFLOCKTYPE", "CFGWFKEYCOMMPARAM", "WFDEFAULTOPERTERM", "WFEQUIPOPERTERM",
+            "WFEQUIPLOCK"
+        };
+        for (std::size_t i = 0; i < sizeof(kRequiredWf) / sizeof(kRequiredWf[0]); ++i) {
+            const QString t = QString::fromLatin1(kRequiredWf[i]);
+            if (!wfTables.contains(t) || !allTables.contains(t)) {
+                return fail("SEAM-03: ConfigPortSource 缺少五防/配置监控表订阅");
+            }
+        }
+    }
+
+    // 2) COMM-11: LocalKeyOverlaySource 正确叠加串口 DEVICENAME / DEVICENAMEB。
+    {
+        QTemporaryDir overlayDir;
+        if (!overlayDir.isValid()) {
+            return fail("COMM-11: 创建临时目录失败");
+        }
+        const QString frontIni = QDir(overlayDir.path()).filePath(QStringLiteral("overlay.ini"));
+        QFile f(frontIni);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            return fail("COMM-11: 写入 overlay.ini 失败");
+        }
+        QTextStream ts(&f);
+        ts.setCodec("UTF-8");
+        ts << "[CFGCOMMPORT.2]\nDEVICENAME=COM11\nDEVICENAMEB=COM12\n";
+        f.close();
+
+        arp::front::ConfigPortSource baseSrc(dbIni);
+        arp::front::LocalKeyOverlaySource overlay(baseSrc, frontIni);
+        QVector<arp::front::PortConfig> overlaidPorts;
+        if (!overlay.load(&overlaidPorts, &error)) {
+            return fail("COMM-11: LocalKeyOverlaySource 装载失败");
+        }
+        const arp::front::PortConfig *p2 = portById(overlaidPorts, 2);
+        if (p2 == nullptr || p2->deviceName != QStringLiteral("COM11")
+            || p2->deviceNameB != QStringLiteral("COM12")) {
+            return fail("COMM-11: LocalKeyOverlaySource 未叠加 DEVICENAME/DEVICENAMEB");
+        }
+    }
+
+    // 3) COMM-15: 多装置端口第 2 台装置（UNITID=3）的状态遥信（AYXID=4909）必须进入 FepBundle 导出点表与 ownedDigitalIds。
+    {
+        if (!db.open(&error)) {
+            return fail("COMM-15: 重新打开临时库失败");
+        }
+        const char *const extraYxSql[] = {
+            "INSERT INTO \"RTDIGITAL\" (\"YXSIGNALID\", \"YXSIGNALNAME\", \"SITEID\", \"BAYID\", "
+            "\"EQUIPID\", \"PROPERTY\", \"TYPE\", \"NODEALIAID\", \"UNITID\", \"UNITMODELID\", "
+            "\"POINTTYPE\", \"POINTID\", \"ALARMFLAGOPEN\", \"ALARMFLAGCLOSE\", \"CALCID\", "
+            "\"ALWAYSONOFF\", \"OPENALWAYSONOFF\", \"CLOSEALWAYSONOFF\", \"SEQINNODE\") "
+            "VALUES (4909, '从站9A网状态', 1, 1, 1, 0, 0, 1, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 99)",
+            "UPDATE \"RTUNITINFO\" SET \"AYXID\" = 4909 WHERE \"UNITID\" = 3"
+        };
+        for (std::size_t i = 0; i < sizeof(extraYxSql) / sizeof(extraYxSql[0]); ++i) {
+            if (!db.exec(QString::fromUtf8(extraYxSql[i]), &error)) {
+                return fail("COMM-15: 写入第二台装置状态遥信失败");
+            }
+        }
+        db.close();
+
+        arp::front::FepBundle bundle;
+        if (!arp::front::FepBundle::exportFromDatabase(
+                dbIni, 1, QStringLiteral("check"), QStringLiteral("comm15"), &bundle, &error)) {
+            return fail("COMM-15: FepBundle::exportFromDatabase 失败");
+        }
+        const std::vector<std::int64_t> ownedYx = bundle.ownedDigitalIds();
+        bool inOwned = false;
+        for (std::size_t i = 0; i < ownedYx.size(); ++i) {
+            if (ownedYx[i] == 4909) {
+                inOwned = true;
+            }
+        }
+        bool inCatalog = false;
+        for (int i = 0; i < bundle.catalog.digitals.size(); ++i) {
+            if (bundle.catalog.digitals.at(i).signalId == 4909) {
+                inCatalog = true;
+            }
+        }
+        if (!inOwned || !inCatalog) {
+            return fail("COMM-15: FepBundle 未遍历 extraBindings 收集多装置状态遥信");
+        }
+    }
+
+    // 4) COMM-14 & COMM-17: 4 段双网 NETPORTPARAM 完整解析 A/B 网主站 IP，非法白名单 fail-closed，
+    //    以及监控口 CFGCOMMPORT.RESINFO 的 7 项 104 转发参数在 hostConfigOf 中真实生效。
+    {
+        arp::front::HostNetParam dualOne;
+        if (!arp::front::parseHostNetPortParam(
+                QStringLiteral("1,2404,192.0.2.10,198.51.100.10"), &dualOne, true)
+            || dualOne.allowedIps.size() != 2
+            || !dualOne.allowedIps.contains(QStringLiteral("192.0.2.10"))
+            || !dualOne.allowedIps.contains(QStringLiteral("198.51.100.10"))) {
+            return fail("COMM-14: n=1 的 4 段双网 NETPORTPARAM 未同时保留 A/B 网主站 IP");
+        }
+
+        if (!db.open(&error)) {
+            return fail("COMM-17: 打开临时库失败");
+        }
+        const char *const fwdSql[] = {
+            "INSERT INTO \"CFGCOMMPORT\" (\"PORTID\", \"PORTNAME\", \"NODEALIAID\", \"SECTID\", "
+            "\"PORTINSECTID\", \"PORTTYPE\", \"PORTUSAGE\", \"PORTPROTOCOLID\", \"PORTLOGICID\", "
+            "\"IFOPENED\", \"PARANETPORT\", \"RESINFO\") VALUES (15, '监控口15', 1, 0, 5, 6, 0, "
+            "104, 115, 1, 2404, "
+            "'COMMONADDRESS=9;SBFLAG=0;REQUIRESWITCHSBO=1;YXADDRBASE=100;YCADDRBASE=200;"
+            "YMADDRBASE=300;YKADDRBASE=400')",
+            "INSERT INTO \"CFGDIAODU\" (\"DIAODUID\", \"SITEID\", \"NODEALIAID\", \"DDNO\") "
+            "VALUES (1, 1, 1, 1)",
+            "INSERT INTO \"CFGDIAODUSIG\" (\"ID\", \"SITEID\", \"NODEALIAID\", \"DDNO\", "
+            "\"DDSEQID\", \"SIGTYPE\", \"UNITID\", \"CHANNELID\", \"VALIDFLAG\") VALUES "
+            "(1, 1, 1, 1, 1, 1, 2, 0, 1)",
+            "INSERT INTO \"CFGHOST\" (\"ID\", \"SITEID\", \"NODEALIAID\", \"HOSTNO\", \"ISUSED\", "
+            "\"DDNO\", \"SECTID\", \"MASTERPORTINSECTID\", \"NETPORTPARAM\") VALUES "
+            "(1, 1, 1, 1, 1, 1, 0, 5, '1,2404,invalid_master_ip')"
+        };
+        for (std::size_t i = 0; i < sizeof(fwdSql) / sizeof(fwdSql[0]); ++i) {
+            if (!db.exec(QString::fromUtf8(fwdSql[i]), &error)) {
+                return fail("COMM-17: 写入监控口转发测试数据失败");
+            }
+        }
+        arp::config::ConfigSnapshot snap;
+        if (!arp::config::ConfigLoader().load(db, &snap, &error)) {
+            return fail("COMM-17: ConfigLoader 失败");
+        }
+        db.close();
+
+        QSet<qint64> dispPortIds;
+        const QVector<arp::front::PortConfig> fwds =
+            arp::front::dispatchForwardsOf(snap, 5000, &dispPortIds);
+        if (fwds.size() != 1) {
+            return fail("COMM-17: 未装配出测试 CFGHOST 通道");
+        }
+        const arp::front::PortConfig &fc = fwds.first();
+        if (fc.commonAddress != 9 || fc.forwardSubstituted || !fc.forwardRequireSwitchSbo
+            || fc.yxAddrBase != 100 || fc.ycAddrBase != 200 || fc.ymAddrBase != 300
+            || fc.ykAddrBase != 400 || fc.points.isEmpty() || fc.points.first().pointId != 201) {
+            return fail("COMM-17: 监控口 CFGCOMMPORT.RESINFO 的 7 项转发参数未生效");
+        }
+        if (!fc.restrictMasterIps || !fc.allowedMasterIps.isEmpty()) {
+            return fail("COMM-14: 非空 NETPORTPARAM 全为非法 IP 时未置 restrictMasterIps fail-closed");
+        }
+    }
     return true;
 }
 

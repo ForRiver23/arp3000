@@ -229,6 +229,19 @@ void testFilter() {
     filter.clearEndpointConstraint();
     record.endpoint.protocolId = 9;
 
+    // COMM-19 回归：IEC 61850 负合成端口号（-2, -3...）必须精确匹配，仅 kMatchAny(-1) 为通配。
+    record.endpoint.portId = -2;
+    constraint.clear();
+    expect(filter.accept(record), "wildcard -1 accepts synthetic port -2");
+    constraint.portId = -2;
+    filter.setEndpointConstraint(constraint);
+    expect(filter.accept(record), "synthetic port -2 exact match");
+    record.endpoint.portId = -3;
+    expect(!filter.accept(record), "synthetic port -2 rejects -3");
+    record.endpoint.portId = 3;
+    expect(!filter.accept(record), "synthetic port -2 rejects positive port 3");
+    filter.clearEndpointConstraint();
+
     record.category = kCatDirectAChannelTest;
     record.profile = kProfileNormal;
     expect(!filter.accept(record), "direct cat needs direct profile");

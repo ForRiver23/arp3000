@@ -1276,12 +1276,51 @@ static void testDualNet()
     CHECK(tcpParallel.dualNet().mode() == DualRunParallel);
     CHECK(tcpParallel.sendRequest(holding, 0, &request) == SessionOk);
     CHECK(tcpParallel.transmitSides().size() == 2);
+    // COMM-07: 双网并行模式下 B 侧断连而 A 侧仍存活时，不得立即在存活侧重复重发在途命令。
     SessionTick tcpDrop = tcpParallel.notePathDown(NetSideB, 2);
     CHECK(tcpDrop.error == SessionOk);
-    CHECK(tcpDrop.netSides.size() == 1);
-    CHECK(tcpDrop.netSides.at(0) == NetSideA);
+    CHECK(tcpDrop.sendFrames.isEmpty());
+    CHECK(tcpDrop.netSides.isEmpty());
+    CHECK(tcpParallel.transmitSides().size() == 1);
+    CHECK(tcpParallel.transmitSides().at(0) == NetSideA);
     CHECK(tcpParallel.dualNet().card2Status() == 0);
     CHECK(tcpParallel.hasOutstanding());
+
+    // COMM-07: 双网并行 A/B 分片交错到达时 m_rx 与 m_rxB 独立缓存，互不破坏 MBAP 帧界。
+    ModbusTcpSession tcpInterleaved(tcp.protocolName());
+    tcpInterleaved.setCommPort(tcpPort);
+    tcpInterleaved.setDualNet(abBinding(4, true));
+    CHECK(tcpInterleaved.sendRequest(holding, 100, &request) == SessionOk);
+    CHECK(tcpInterleaved.feed(response.left(4), NetSideA) == SessionNeedMore);
+    CHECK(!tcpInterleaved.takeMessage(&got));
+    CHECK(tcpInterleaved.feed(response.left(5), NetSideB) == SessionNeedMore);
+    CHECK(!tcpInterleaved.takeMessage(&got));
+    CHECK(tcpInterleaved.feed(response.mid(4), NetSideA) == SessionOk);
+    CHECK(tcpInterleaved.takeMessage(&got));
+    CHECK(got.error == SessionOk);
+    CHECK(got.transactionId == 1);
+    CHECK(!tcpInterleaved.hasOutstanding());
+    // 迟到的 B 侧剩余半帧已被清理，不会污染下一笔事务。
+    CHECK(tcpInterleaved.sendRequest(holding, 120, &request) == SessionOk);
+    QByteArray response2 = response;
+    response2[1] = static_cast<char>(0x02);
+    CHECK(tcpInterleaved.feed(response2, NetSideB) == SessionOk);
+    CHECK(tcpInterleaved.takeMessage(&got));
+    CHECK(got.error == SessionOk);
+    CHECK(got.transactionId == 2);
+
+    // COMM-10: 单网网口模式下的 IEC 103 会话允许编码发帧。
+    Iec103Session net103(nameOf(103, 103, "IEC 103", "IEC103", "103"));
+    CommPortLink singleNet103;
+    singleNet103.IFOPENED = 1;
+    singleNet103.PORTTYPE = CommPortTypeNetwork;
+    singleNet103.net.PARANETADDR = QStringLiteral("192.0.2.103");
+    singleNet103.net.PARANETPORT = 2403;
+    net103.setCommPort(singleNet103);
+    net103.setLinkAddress(1);
+    QByteArray reset103;
+    CHECK(net103.encodeResetLink(200, &reset103) == SessionOk);
+    CHECK(reset103.size() == 5);
 
     if (g_fails == before) {
         std::printf("A/B net ok\n");

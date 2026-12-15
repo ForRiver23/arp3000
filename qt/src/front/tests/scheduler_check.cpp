@@ -276,6 +276,42 @@ void checkSchedulerUnitRules()
         expectTrue(smallSched.enqueueManual(manB, manCmd, 1000 + i), "fill manual queue");
     }
     expectTrue(!smallSched.enqueueManual(manB, manCmd, 1005), "5th manual rejected on full");
+
+    // 8. COMM-12 回归：人工操作（enqueueManual）或断链（clearQueued）后同步清除 m_lastAutoSent，
+    //    确保人工让权窗结束后或断链重连后 AGVC 重发与人工改值前相同的设定值不被去重静默吞掉。
+    {
+        ControlScheduler dedupeSched(cfg);
+        const ControlBinding ysBind =
+            makeBinding(1, 305, 1, arp::scada::control_type::SetpointFloat);
+        const ControlKey ysKey(1, 305);
+        dedupeSched.recordAutoSentResult(ysKey, 50.0, true);
+        expectTrue(!dedupeSched.offerAuto(0, ysBind, makeAutoReq(1, 305, 50.0, 10), 1, 2000, &ack,
+                                          &hasAck),
+                   "COMM-12: 未发生人工操作前同值 50.0 正常跳过");
+
+        CommandValue manualOverride = CommandValue::empty();
+        manualOverride.targetKind = 1;
+        manualOverride.CTRLSIGNALID = 305;
+        manualOverride.CONTROLTYPE = arp::scada::control_type::SetpointFloat;
+        manualOverride.SETTINGVALUE = 60.0;
+        manualOverride.source = arp::rtdb::CommandSourceLocalHmi;
+        expectTrue(dedupeSched.enqueueManual(ysBind, manualOverride, 3000),
+                   "COMM-12: 人工改设 60.0 入队并打开保持窗");
+        ScheduledCommand popped;
+        expectTrue(dedupeSched.takeNext(3001, 1, &popped), "COMM-12: 取出人工命令");
+        // 保持窗（60000ms）过期后 AGVC 恢复下发原值 50.0，必须被接受入队而非按旧 m_lastAutoSent 吞掉！
+        expectTrue(dedupeSched.offerAuto(0, ysBind, makeAutoReq(1, 305, 50.0, 11), 1, 64000, &ack,
+                                         &hasAck),
+                   "COMM-12: 人工保持窗期满后 AGVC 重发原值 50.0 正常入队下发");
+        expectTrue(dedupeSched.takeNext(64001, 1, &popped) && std::fabs(popped.command.SETTINGVALUE - 50.0) < 1e-6,
+                   "COMM-12: 出队执行 AGVC 恢复值 50.0");
+
+        dedupeSched.recordAutoSentResult(ysKey, 50.0, true);
+        dedupeSched.clearQueued(arp::rtdb::AutoFailed, 65000, nullptr, nullptr);
+        expectTrue(dedupeSched.offerAuto(0, ysBind, makeAutoReq(1, 305, 50.0, 12), 1, 65010, &ack,
+                                         &hasAck),
+                   "COMM-12: 断链 clearQueued 后 AGVC 重发原值 50.0 正常入队下发");
+    }
 }
 
 void checkLiveModbusBurstAndMailbox()

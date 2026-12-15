@@ -126,6 +126,50 @@ private:
 
 struct FrontRuntime::AsyncReloadState {
     std::unique_ptr<FrontReloadThread> worker;
+    bool hasFailed;
+    quint32 failedGeneration;
+    int failStreak;
+    qint64 retryAtMonoMs;
+
+    AsyncReloadState()
+        : worker(),
+          hasFailed(false),
+          failedGeneration(0),
+          failStreak(0),
+          retryAtMonoMs(0)
+    {
+    }
+
+    bool inBackoff(quint32 generation, qint64 nowMonoMs) const
+    {
+        return hasFailed && failedGeneration == generation && nowMonoMs < retryAtMonoMs;
+    }
+
+    void noteFailure(quint32 generation, qint64 nowMonoMs)
+    {
+        if (hasFailed && failedGeneration == generation) {
+            if (failStreak < 5) {
+                ++failStreak;
+            }
+        } else {
+            hasFailed = true;
+            failedGeneration = generation;
+            failStreak = 1;
+        }
+        qint64 delayMs = static_cast<qint64>(1000) << (failStreak - 1);
+        if (delayMs > 30000) {
+            delayMs = 30000;
+        }
+        retryAtMonoMs = nowMonoMs + delayMs;
+    }
+
+    void clearFailure()
+    {
+        hasFailed = false;
+        failedGeneration = 0;
+        failStreak = 0;
+        retryAtMonoMs = 0;
+    }
 };
 
 FrontRuntime::FrontRuntime(QObject* parent)
@@ -350,6 +394,8 @@ void FrontRuntime::deactivateChannels(bool invalidateOnStop)
     while (!m_forwards.isEmpty()) {
         stopForward(m_forwards.last());
     }
+    m_retiredWf.clear();
+    m_wf.reset();
     while (!m_channels.isEmpty()) {
         stopChannel(m_channels.last(), invalidateOnStop);
     }
@@ -404,22 +450,25 @@ void FrontRuntime::stopChannel(PortChannel* channel, bool invalidateOnStop)
 }
 
 // 调度遥控要经五防：五防配置与端口配置同一个来源，读不出时调度遥控一律按五防不可用拒绝。
-// 重装时换一个新的五防入口给全部转发通道；旧的留到 stop，转发通道里可能还有没回结果的校验。
-void FrontRuntime::loadWf(const QVector<PortConfig>& forwards)
+// 重装时先解绑各转发通道上的五防入口再绑定新实例，立即析构旧实例释放数据库连接与 Lua 虚拟机。
+bool FrontRuntime::loadWf(const QVector<PortConfig>& forwards)
 {
     if (forwards.isEmpty() && m_wf == nullptr) {
-        return;
+        return true;
     }
     wf::WfTables tables;
     QString wfError;
     const bool ok = m_source->loadWfTables(&tables, &wfError);
     applyWfTables(forwards, tables, ok, wfError);
+    return ok;
 }
 
 void FrontRuntime::applyWfTables(const QVector<PortConfig>& forwards, const wf::WfTables& tables,
                                  bool ok, const QString& wfError)
 {
-    if (forwards.isEmpty() && m_wf == nullptr) {
+    if (forwards.isEmpty() && m_forwards.isEmpty()) {
+        m_retiredWf.clear();
+        m_wf.reset();
         return;
     }
     std::unique_ptr<DispatchWf> wf(new DispatchWf(&rtdb::RtdbMng::instance()));
@@ -434,11 +483,10 @@ void FrontRuntime::applyWfTables(const QVector<PortConfig>& forwards, const wf::
         logError(wf->summary());
     }
     for (int i = 0; i < m_forwards.size(); ++i) {
+        m_forwards.at(i)->setWf(nullptr, nullptr);
         m_forwards.at(i)->setWf(wf->checker(), wf->view());
     }
-    if (m_wf != nullptr) {
-        m_retiredWf.push_back(std::move(m_wf));
-    }
+    m_retiredWf.clear();
     m_wf = std::move(wf);
 }
 
@@ -457,7 +505,9 @@ bool FrontRuntime::startForward(const PortConfig& config)
     }
     Iec104ForwardChannel* forward =
         new Iec104ForwardChannel(config, &rtdb::RtdbMng::instance(), this);
-    forward->setWf(m_wf->checker(), m_wf->view());
+    if (m_wf != nullptr) {
+        forward->setWf(m_wf->checker(), m_wf->view());
+    }
     forward->setAuditLog(&m_auditLog);
     m_monitor->watch(forward);
     QString error;
@@ -480,6 +530,7 @@ bool FrontRuntime::startForward(const PortConfig& config)
 
 void FrontRuntime::stopForward(Iec104ForwardChannel* forward)
 {
+    forward->setWf(nullptr, nullptr);
     forward->stop();
     m_forwards.removeAll(forward);
     forward->deleteLater();
@@ -519,7 +570,6 @@ bool FrontRuntime::pollConfiguration()
         if (stamp.generation == m_bundleGeneration) {
             return false;
         }
-        m_bundleGeneration = stamp.generation;
         QString summary;
         QString error;
         if (!reload(&summary, &error)) {
@@ -528,6 +578,8 @@ bool FrontRuntime::pollConfiguration()
                          .arg(error));
             return false;
         }
+        m_bundleGeneration = stamp.generation;
+        m_asyncReload->clearFailure();
         logInfo(QStringLiteral("按新前置配置包热重载完成（版本 %1）：%2")
                     .arg(static_cast<qlonglong>(stamp.version))
                     .arg(summary));
@@ -552,20 +604,23 @@ bool FrontRuntime::pollConfiguration()
     const QStringList changedTables = m_watch->lastChangedTables();
     const QStringList wfTables = m_source != nullptr ? m_source->wfOnlyTables() : QStringList();
     if (isWfOnlyChange(changedTables, wfTables)) {
-        if (m_active) {
-            loadWf(m_forwardConfigs);
+        if (m_active && !loadWf(m_forwardConfigs)) {
+            logError(QStringLiteral("按新配置重载五防失败（%1），保留原版本号待后续重试").arg(why));
+            return false;
         }
         ++m_reloads;
+        m_asyncReload->clearFailure();
         m_watch->reloaded(stamp.generation, stamp.version);
         logInfo(QStringLiteral("按新配置仅重载五防（%1），采集与转发通道照常运行").arg(why));
         return true;
     }
     QString summary;
     if (!reload(&summary, &error)) {
-        // 正在运行的端口不动；ConfigWatch 已记下这次的版本，下一次段头再变时再试。
+        // 正在运行的端口不动，且不推进 ConfigWatch 版本号，以便故障恢复后自动重试。
         logError(QStringLiteral("按新配置重装失败（%1），端口照旧运行：%2").arg(why).arg(error));
         return false;
     }
+    m_asyncReload->clearFailure();
     m_watch->reloaded(stamp.generation, stamp.version);
     logInfo(QStringLiteral("按新配置重装（%1）：%2").arg(why).arg(summary));
     return true;
@@ -588,16 +643,30 @@ void FrontRuntime::stopAsyncReload()
 
 bool FrontRuntime::pollConfigurationAsync()
 {
-    if (m_watchBundle) {
-        return pollConfiguration();
+    if (!m_started) {
+        return false;
     }
-    if (m_watch == nullptr || !m_started || m_source == nullptr) {
+    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
+    if (m_asyncReload->inBackoff(stamp.generation, nowMono)) {
+        return false;
+    }
+    if (m_watchBundle) {
+        if (stamp.generation == m_bundleGeneration) {
+            return false;
+        }
+        const bool ok = pollConfiguration();
+        if (!ok) {
+            m_asyncReload->noteFailure(stamp.generation, nowMono);
+        }
+        return ok;
+    }
+    if (m_watch == nullptr || m_source == nullptr) {
         return false;
     }
     if (isConfigReloading()) {
         return false;
     }
-    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
     if (!m_watch->changed(stamp.generation)) {
         return false;
     }
@@ -613,11 +682,16 @@ bool FrontRuntime::pollConfigurationAsync()
         isWfOnlyChange(m_watch->lastChangedTables(), m_source->wfOnlyTables());
     if (m_source->databaseIniPath().isEmpty()) {
         // 非数据库配置源（测试内存源）：直接同步应用。
-        return pollConfiguration();
+        const bool ok = pollConfiguration();
+        if (!ok && m_watch->changed(stamp.generation)) {
+            m_asyncReload->noteFailure(stamp.generation, nowMono);
+        }
+        return ok;
     }
     if (wfOnly && !m_active) {
         // 备机待命且仅改五防表：不启后台读库，直接推进版本。
         ++m_reloads;
+        m_asyncReload->clearFailure();
         m_watch->reloaded(stamp.generation, stamp.version);
         logInfo(QStringLiteral("备机待命跳过仅五防重载（%1），升主后按最新配置激活").arg(why));
         return true;
@@ -641,24 +715,34 @@ void FrontRuntime::onAsyncReloadFinished()
     if (!m_started || m_watch == nullptr) {
         return;
     }
+    const qint64 nowMono = static_cast<qint64>(rtdb::RtdbMng::monotonicNowMs());
     if (!worker->ok()) {
-        logError(QStringLiteral("后台按新配置重装失败（%1），端口照旧运行：%2")
+        logError(QStringLiteral("后台按新配置重装失败（%1），端口照旧运行并退避重试：%2")
                      .arg(worker->why())
                      .arg(worker->error()));
-        m_watch->reloaded(worker->generation(), worker->version());
+        m_asyncReload->noteFailure(worker->generation(), nowMono);
     } else if (worker->wfOnly()) {
         if (m_active && worker->wfLoaded()) {
             applyWfTables(m_forwardConfigs, worker->wfTables(), worker->wfOk(), worker->wfError());
         }
-        ++m_reloads;
-        m_watch->reloaded(worker->generation(), worker->version());
-        logInfo(QStringLiteral("后台按新配置仅重载五防（%1），采集与转发通道照常运行")
-                    .arg(worker->why()));
+        if (m_active && !worker->wfOk()) {
+            logError(QStringLiteral("后台重载五防失败（%1），五防置不可用并退避重试：%2")
+                         .arg(worker->why())
+                         .arg(worker->wfError()));
+            m_asyncReload->noteFailure(worker->generation(), nowMono);
+        } else {
+            ++m_reloads;
+            m_asyncReload->clearFailure();
+            m_watch->reloaded(worker->generation(), worker->version());
+            logInfo(QStringLiteral("后台按新配置仅重载五防（%1），采集与转发通道照常运行")
+                        .arg(worker->why()));
+        }
     } else {
         if (!m_active) {
             m_ports = worker->ports();
             m_forwardConfigs = worker->forwards();
             ++m_reloads;
+            m_asyncReload->clearFailure();
             m_watch->reloaded(worker->generation(), worker->version());
             logInfo(QStringLiteral("备机待命后台缓存最新配置（%1，采集端口 %2，调度通道 %3）")
                         .arg(worker->why())
@@ -666,25 +750,35 @@ void FrontRuntime::onAsyncReloadFinished()
                         .arg(m_forwardConfigs.size()));
         } else {
             const QString portText = reloadPorts(worker->ports());
+            bool wfHealthy = true;
             if (worker->wfLoaded()) {
                 applyWfTables(worker->forwards(), worker->wfTables(), worker->wfOk(),
                               worker->wfError());
+                wfHealthy = worker->wfOk() || worker->forwards().isEmpty();
             } else {
-                loadWf(worker->forwards());
+                wfHealthy = loadWf(worker->forwards()) || worker->forwards().isEmpty();
             }
             const QString forwardText = reloadForwards(worker->forwards());
             const QString summary =
                 forwardText.isEmpty() ? portText : portText + QStringLiteral("；") + forwardText;
-            ++m_reloads;
-            m_watch->reloaded(worker->generation(), worker->version());
-            logInfo(QStringLiteral("后台按新配置重装完成（%1）：%2")
-                        .arg(worker->why())
-                        .arg(summary));
+            if (wfHealthy) {
+                ++m_reloads;
+                m_asyncReload->clearFailure();
+                m_watch->reloaded(worker->generation(), worker->version());
+                logInfo(QStringLiteral("后台按新配置重装完成（%1）：%2")
+                            .arg(worker->why())
+                            .arg(summary));
+            } else {
+                logError(QStringLiteral("后台已按新配置重装端口（%1：%2），但五防表读取失败，将退避重试")
+                             .arg(worker->why())
+                             .arg(summary));
+                m_asyncReload->noteFailure(worker->generation(), nowMono);
+            }
         }
     }
     // 后台装载期间若有更新的配置版本到达，立即合并启动下一轮后台重装。
     const rtdb::ConfigStamp latest = rtdb::RtdbMng::instance().configStamp();
-    if (m_watch->changed(latest.generation)) {
+    if (m_watch->changed(latest.generation) && !m_asyncReload->inBackoff(latest.generation, nowMono)) {
         pollConfigurationAsync();
     }
 }
@@ -800,8 +894,11 @@ void FrontRuntime::stop()
         m_dispatcher->stop();
     }
     for (int i = 0; i < m_forwards.size(); ++i) {
+        m_forwards.at(i)->setWf(nullptr, nullptr);
         m_forwards.at(i)->stop();
     }
+    m_retiredWf.clear();
+    m_wf.reset();
     for (int i = 0; i < m_channels.size(); ++i) {
         m_channels.at(i)->stop();
     }

@@ -772,6 +772,24 @@ void Iec104Session::dropLowHeldByCotRange(quint8 cotFirst, quint8 cotLast)
     m_lowHeldAsdu.swap(kept);
 }
 
+void Iec104Session::dropLowHeldByTypeAndCot(quint8 typeId, quint8 cot)
+{
+    if (m_lowHeldAsdu.empty()) {
+        return;
+    }
+    const quint8 targetCot = static_cast<quint8>(cot & 0x3F);
+    std::deque<QByteArray> kept;
+    for (std::size_t i = 0; i < m_lowHeldAsdu.size(); ++i) {
+        const QByteArray& asdu = m_lowHeldAsdu[i];
+        if (asdu.size() >= 3 && static_cast<quint8>(asdu.at(0)) == typeId
+            && (static_cast<quint8>(asdu.at(2)) & 0x3F) == targetCot) {
+            continue;
+        }
+        kept.push_back(asdu);
+    }
+    m_lowHeldAsdu.swap(kept);
+}
+
 void Iec104Session::dropLink(SessionError reason)
 {
     m_stopDtPending = false;

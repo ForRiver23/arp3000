@@ -297,6 +297,20 @@ bool runBlockDecodeCheck()
     pCoil1.signalId = 4102;
     cfg.points.append(pCoil1);
 
+    // COMM-11 回归：FC04 寄存器型 Legacy 遥信（20、21）块读必须从 message.registers 解码，不得误读空 coils。
+    arp::front::PointBinding pRegDig0;
+    pRegDig0.role = arp::protocol::RoleDigital;
+    pRegDig0.pointId = 20;
+    pRegDig0.signalId = 4103;
+    pRegDig0.modbusFunction = arp::protocol::ModbusReadInputRegisters;
+    cfg.points.append(pRegDig0);
+    arp::front::PointBinding pRegDig1;
+    pRegDig1.role = arp::protocol::RoleDigital;
+    pRegDig1.pointId = 21;
+    pRegDig1.signalId = 4104;
+    pRegDig1.modbusFunction = arp::protocol::ModbusReadInputRegisters;
+    cfg.points.append(pRegDig1);
+
     arp::front::MemoryByteTransport sideA;
     arp::front::MemoryByteTransport sideB;
     arp::front::MemoryByteTransport::pair(&sideA, &sideB);
@@ -330,6 +344,9 @@ bool runBlockDecodeCheck()
                    && req.quantity == 2) {
             sawCoilBlock2 = true;
             resp.coils << static_cast<quint8>(1) << static_cast<quint8>(0);
+        } else if (req.function == arp::protocol::ModbusReadInputRegisters && req.channel == 20
+                   && req.quantity == 2) {
+            resp.registers << static_cast<quint16>(1) << static_cast<quint16>(0);
         } else {
             resp.exception = true;
             resp.exceptionCode = 2;
@@ -357,11 +374,16 @@ bool runBlockDecodeCheck()
             arp::rtdb::AnalogValue a1 = arp::rtdb::AnalogValue::empty();
             arp::rtdb::DigitalValue d0 = arp::rtdb::DigitalValue::empty();
             arp::rtdb::DigitalValue d1 = arp::rtdb::DigitalValue::empty();
+            arp::rtdb::DigitalValue d2 = arp::rtdb::DigitalValue::empty();
+            arp::rtdb::DigitalValue d3 = arp::rtdb::DigitalValue::empty();
             return sawRegBlock3 && sawCoilBlock2 && db.readYc(5101, &a0) && db.readYc(5102, &a1)
-                   && db.readYx(4101, &d0) && db.readYx(4102, &d1) && a0.STATUS == 0
-                   && a1.STATUS == 0 && d0.STATUS == 0 && d1.STATUS == 0
+                   && db.readYx(4101, &d0) && db.readYx(4102, &d1)
+                   && db.readYx(4103, &d2) && db.readYx(4104, &d3)
+                   && a0.STATUS == 0 && a1.STATUS == 0 && d0.STATUS == 0 && d1.STATUS == 0
+                   && d2.STATUS == 0 && d3.STATUS == 0
                    && a0.REALVALUE == -123.0 && std::fabs(a1.REALVALUE - 36.75) < 1e-4
-                   && d0.REALVALUE == 1.0 && d1.REALVALUE == 0.0;
+                   && d0.REALVALUE == 1.0 && d1.REALVALUE == 0.0
+                   && d2.REALVALUE == 1.0 && d3.REALVALUE == 0.0;
         },
         kWaitMs);
     channel.stop();

@@ -364,6 +364,7 @@ void writeIec61850(core::BinaryWriter& w, const Iec61850UnitConfig& u)
     w.writeI32(u.requestTimeoutMs);
     w.writeI32(u.rcbSilentTimeoutMs);
     w.writeBool(u.awaitCommandTermination);
+    w.writeI32(static_cast<qint32>(u.controlCheckBits));
     w.writeString(u.entryIdDir);
 
     w.writeBytes(u.osi.localTsel);
@@ -423,6 +424,7 @@ void writeIec61850(core::BinaryWriter& w, const Iec61850UnitConfig& u)
         w.writeString(cb.mmsVarName);
         w.writeString(cb.stopMmsVarName);
         w.writeI32(cb.controlType);
+        w.writeI32(cb.checkBits);
     }
 }
 
@@ -439,6 +441,9 @@ bool readIec61850(core::BinaryReader& r, Iec61850UnitConfig* out)
     r.readI32(&u.requestTimeoutMs);
     r.readI32(&u.rcbSilentTimeoutMs);
     r.readBool(&u.awaitCommandTermination);
+    qint32 checkBits = 0;
+    r.readI32(&checkBits);
+    u.controlCheckBits = static_cast<quint8>(checkBits & 0x03);
     r.readString(&u.entryIdDir);
 
     r.readBytes(256u, &u.osi.localTsel);
@@ -539,6 +544,7 @@ bool readIec61850(core::BinaryReader& r, Iec61850UnitConfig* out)
         r.readString(&cb.mmsVarName);
         r.readString(&cb.stopMmsVarName);
         r.readI32(&cb.controlType);
+        r.readI32(&cb.checkBits);
         if (!r.ok()) {
             return false;
         }
@@ -587,6 +593,7 @@ void writePortConfig(core::BinaryWriter& w, const PortConfig& cfg)
     w.writeI64(cfg.forwardTableNo);
     w.writeI32(cfg.fullScaleCode);
     w.writeStringList(cfg.allowedMasterIps);
+    w.writeBool(cfg.restrictMasterIps);
     w.writeI64(cfg.controlEnableYxId);
     w.writeI32(cfg.controlEnableYxState);
     w.writeI32(cfg.yxAddrBase);
@@ -687,6 +694,7 @@ bool readPortConfig(core::BinaryReader& r, PortConfig* out)
     r.readI64(&cfg.forwardTableNo);
     r.readI32(&cfg.fullScaleCode);
     r.readStringList(&cfg.allowedMasterIps);
+    r.readBool(&cfg.restrictMasterIps);
     r.readI64(&cfg.controlEnableYxId);
     r.readI32(&cfg.controlEnableYxState);
     r.readI32(&cfg.yxAddrBase);
@@ -1797,13 +1805,19 @@ bool FepBundle::exportFromDatabase(const QString& dbIniPath, qint64 nodeAliaId,
         if (cfg.iec61850.unitId > 0) {
             unitIdSet.insert(cfg.iec61850.unitId);
         }
-        const qint64 statusIds[6] = {cfg.binding.aYxId, cfg.binding.bYxId,
-                                     cfg.binding.aChannelUsingYxId, cfg.binding.bChannelUsingYxId,
-                                     cfg.binding.card1YxId, cfg.binding.card2YxId};
-        for (int s = 0; s < 6; ++s) {
-            if (statusIds[s] > 0) {
-                digitalSet.insert(statusIds[s]);
+        auto collectBindingStatusYx = [&digitalSet](const protocol::DualNetBinding& binding) {
+            const qint64 statusIds[6] = {binding.aYxId, binding.bYxId,
+                                         binding.aChannelUsingYxId, binding.bChannelUsingYxId,
+                                         binding.card1YxId, binding.card2YxId};
+            for (int s = 0; s < 6; ++s) {
+                if (statusIds[s] > 0) {
+                    digitalSet.insert(statusIds[s]);
+                }
             }
+        };
+        collectBindingStatusYx(cfg.binding);
+        for (int b = 0; b < cfg.extraBindings.size(); ++b) {
+            collectBindingStatusYx(cfg.extraBindings.at(b));
         }
     };
     for (int i = 0; i < bundle.ports.size(); ++i) {
@@ -2035,13 +2049,19 @@ std::vector<std::int64_t> FepBundle::ownedDigitalIds() const
                 ids.push_back(cfg.points.at(p).signalId);
             }
         }
-        const qint64 statusIds[6] = {cfg.binding.aYxId, cfg.binding.bYxId,
-                                     cfg.binding.aChannelUsingYxId, cfg.binding.bChannelUsingYxId,
-                                     cfg.binding.card1YxId, cfg.binding.card2YxId};
-        for (int s = 0; s < 6; ++s) {
-            if (statusIds[s] > 0) {
-                ids.push_back(statusIds[s]);
+        auto appendBindingStatusYx = [&ids](const protocol::DualNetBinding& binding) {
+            const qint64 statusIds[6] = {binding.aYxId, binding.bYxId,
+                                         binding.aChannelUsingYxId, binding.bChannelUsingYxId,
+                                         binding.card1YxId, binding.card2YxId};
+            for (int s = 0; s < 6; ++s) {
+                if (statusIds[s] > 0) {
+                    ids.push_back(statusIds[s]);
+                }
             }
+        };
+        appendBindingStatusYx(cfg.binding);
+        for (int b = 0; b < cfg.extraBindings.size(); ++b) {
+            appendBindingStatusYx(cfg.extraBindings.at(b));
         }
     }
     std::sort(ids.begin(), ids.end());

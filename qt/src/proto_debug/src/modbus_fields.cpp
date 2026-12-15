@@ -99,14 +99,14 @@ int parseData(W* w, int fc, bool request, int at, int end) {
             case 2:
             case 3:
             case 4:
-                if (!w->need(at, 4, W::tr("请求"))) {
+                if (!w->needIn(at, 4, end, W::tr("请求"))) {
                     return -1;
                 }
                 addWord(w, level, at, W::tr("起始地址"));
                 addWord(w, level, at + 2, W::tr("数量"));
                 return at + 4;
             case 5: {
-                if (!w->need(at, 4, W::tr("请求"))) {
+                if (!w->needIn(at, 4, end, W::tr("请求"))) {
                     return -1;
                 }
                 addWord(w, level, at, W::tr("输出地址"));
@@ -118,7 +118,7 @@ int parseData(W* w, int fc, bool request, int at, int end) {
                 return at + 4;
             }
             case 6:
-                if (!w->need(at, 4, W::tr("请求"))) {
+                if (!w->needIn(at, 4, end, W::tr("请求"))) {
                     return -1;
                 }
                 addWord(w, level, at, W::tr("寄存器地址"));
@@ -126,14 +126,14 @@ int parseData(W* w, int fc, bool request, int at, int end) {
                 return at + 4;
             case 15:
             case 16: {
-                if (!w->need(at, 5, W::tr("请求"))) {
+                if (!w->needIn(at, 5, end, W::tr("请求"))) {
                     return -1;
                 }
                 addWord(w, level, at, W::tr("起始地址"));
                 addWord(w, level, at + 2, W::tr("数量"));
                 const int bytes = w->byteAt(at + 4);
                 w->add(level, at + 4, 1, W::tr("字节数"), QString::number(bytes));
-                if (!w->need(at + 5, bytes, W::tr("写入的数据"))) {
+                if (!w->needIn(at + 5, bytes, end, W::tr("写入的数据"))) {
                     return -1;
                 }
                 if (fc == 15) {
@@ -154,17 +154,21 @@ int parseData(W* w, int fc, bool request, int at, int end) {
             case 2:
             case 3:
             case 4: {
-                if (!w->need(at, 1, W::tr("应答"))) {
+                if (!w->needIn(at, 1, end, W::tr("应答"))) {
                     return -1;
                 }
                 const int bytes = w->byteAt(at);
                 w->add(level, at, 1, W::tr("字节数"), QString::number(bytes));
-                if (!w->need(at + 1, bytes, W::tr("应答的数据"))) {
+                if (!w->needIn(at + 1, bytes, end, W::tr("应答的数据"))) {
                     return -1;
                 }
                 if (fc <= 2) {
                     addBits(w, level, at + 1, bytes);
                 } else {
+                    if ((bytes % 2) != 0) {
+                        w->fail(at + 1 + (bytes - 1), W::tr("寄存器应答字节数 %1 不是偶数").arg(bytes));
+                        return -1;
+                    }
                     for (int i = 0; i + 1 < bytes; i += 2) {
                         addWord(w, level, at + 1 + i, W::tr("寄存器 %1").arg(i / 2 + 1));
                     }
@@ -175,7 +179,7 @@ int parseData(W* w, int fc, bool request, int at, int end) {
             case 6:
             case 15:
             case 16:
-                if (!w->need(at, 4, W::tr("应答"))) {
+                if (!w->needIn(at, 4, end, W::tr("应答"))) {
                     return -1;
                 }
                 addWord(w, level, at, fc <= 6 ? W::tr("地址") : W::tr("起始地址"));
@@ -196,7 +200,7 @@ int parseData(W* w, int fc, bool request, int at, int end) {
 }
 
 void parsePdu(W* w, int at, int end, bool request) {
-    if (!w->need(at, 1, W::tr("功能码"))) {
+    if (!w->needIn(at, 1, end, W::tr("功能码"))) {
         return;
     }
     const int fc = w->byteAt(at);
@@ -208,7 +212,7 @@ void parsePdu(W* w, int at, int end, bool request) {
                    .arg(W::hexByte(fc))
                    .arg(original)
                    .arg(functionName(original)));
-        if (!w->need(at + 1, 1, W::tr("异常码"))) {
+        if (!w->needIn(at + 1, 1, end, W::tr("异常码"))) {
             return;
         }
         const int code = w->byteAt(at + 1);

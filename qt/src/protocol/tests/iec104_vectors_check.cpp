@@ -1021,6 +1021,63 @@ void testLargeStreamingGi()
         }
     }
     CHECK(sendOnlyTerm && sender.queuedCount() == 0);
+
+    // 3. COMM-14 回归：大总召/电度召唤在途（m_lowHeld 已排队数据帧与 COT=10 激活终止帧）时收到 COT=8 停止激活，
+    //    必须回 COT=9 停止激活确认并彻底清除排队的 COT=10，严禁后续错发激活终止。
+    {
+        Iec104SlaveSession cancelGi(name104(), netPort(), 1);
+        QVector<Iec104SlaveEvent> events;
+        QVector<QByteArray> startOut = slaveFeed(&cancelGi, "68 04 07 00 00 00", 10, &events);
+        CHECK(startOut.size() == 1);
+        QVector<QByteArray> giBurst;
+        CHECK(cancelGi.answerGeneralInterrogation(20, midPoints, 20, &giBurst) == SessionOk);
+        CHECK(cancelGi.queuedCount() > 0);
+        // 主站下发 C_IC_NA_1 COT=8（停止激活）：NS=0, NR=0
+        QVector<QByteArray> deactOut =
+            slaveFeed(&cancelGi, "68 0E 00 00 00 00 64 01 08 00 01 00 00 00 00 14", 30, &events);
+        bool sawDeactCon = false;
+        bool sawSpuriousActTerm = false;
+        for (int i = 0; i < deactOut.size(); ++i) {
+            if (deactOut.at(i).size() >= 10
+                && static_cast<quint8>(deactOut.at(i).at(6)) == C_IC_NA_1) {
+                const quint8 cot = static_cast<quint8>(deactOut.at(i).at(8)) & 0x3F;
+                if (cot == Iec104CotDeactivationCon) {
+                    sawDeactCon = true;
+                }
+                if (cot == Iec104CotActivationTerm) {
+                    sawSpuriousActTerm = true;
+                }
+            }
+        }
+        // 继续喂 S 帧确认窗口并排空队列，确认 COT=9 已发出且绝无残留的 COT=10 帧流出。
+        int acked = giBurst.size() + deactOut.size();
+        for (int round = 0; round < 4 && (cancelGi.queuedCount() > 0 || !sawDeactCon); ++round) {
+            QByteArray sAck = hex("68 04 01 00");
+            sAck.append(static_cast<char>((acked << 1) & 0xFF));
+            sAck.append(static_cast<char>((acked >> 7) & 0xFF));
+            QVector<QByteArray> afterAck;
+            cancelGi.feed(sAck, 40 + round * 10, NetSideNone, &afterAck);
+            if (afterAck.isEmpty()) {
+                break;
+            }
+            acked += afterAck.size();
+            for (int i = 0; i < afterAck.size(); ++i) {
+                if (afterAck.at(i).size() >= 10
+                    && static_cast<quint8>(afterAck.at(i).at(6)) == C_IC_NA_1) {
+                    const quint8 cot = static_cast<quint8>(afterAck.at(i).at(8)) & 0x3F;
+                    if (cot == Iec104CotDeactivationCon) {
+                        sawDeactCon = true;
+                    }
+                    if (cot == Iec104CotActivationTerm) {
+                        sawSpuriousActTerm = true;
+                    }
+                }
+            }
+        }
+        CHECK(sawDeactCon);
+        CHECK(!sawSpuriousActTerm);
+        CHECK(cancelGi.queuedCount() == 0);
+    }
 }
 
 }  // namespace

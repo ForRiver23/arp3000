@@ -29,6 +29,8 @@ public:
     void add(int level, int offset, int length, const QString& name, const QString& value);
     // 从 offset 起还要 length 字节；不够时记失败（what 写进原因）并返回假。
     bool need(int offset, int length, const QString& what);
+    // 在有效载荷上界 end（不含尾部 CRC/CS 校验字节）内从 offset 起还要 length 字节；越过 end 记失败并返回假。
+    bool needIn(int offset, int length, int end, const QString& what);
     // 记失败：原因，出错的字节位置。已经失败过的不再改。
     void fail(int offset, const QString& reason);
     bool failed() const { return m_failed; }

@@ -161,6 +161,7 @@ PointLookupIndex buildPointLookup(const arp::studio::StudioStore *store) {
         {2, "RTDIGITAL", "SEQINNODE", "YXSIGNALNAME"},
         {3, "RTPOWER", "SEQINNODE", "YMSIGNALNAME"},
         {4, "RTCONTROL", "CLOSESEQINNODE", "CTRLSIGNALNAME"},
+        {5, "ARPSET", "SEQINNODE", "YSSIGNALNAME"},
     };
     for (size_t k = 0; k < sizeof(kSources) / sizeof(kSources[0]); ++k) {
         const QString t = QLatin1String(kSources[k].table);
@@ -572,22 +573,49 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
         CommTreeEditor editor(const_cast<arp::studio::StudioStore *>(store), nullptr);
         const QString uTable = QStringLiteral("RTUNITINFO");
         const QString pTable = QStringLiteral("CFGCOMMPORT");
+        const QString mTable = QStringLiteral("CFGUNITMODEL");
+        QHash<QString, qint64> unitTypeByModel;
+        for (int mr = 0; mr < store->rowCount(mTable); ++mr) {
+            unitTypeByModel.insert(
+                normKey(store->primaryKeyOf(mTable, mr)),
+                intCell(store, mTable, mr, QStringLiteral("UNITTYPE"), 0));
+        }
         QHash<QString, QStringList> unitsOfPort;
         QHash<QString, QSet<QString> > ipAOfPort;
         QHash<QString, QSet<QString> > ipBOfPort;
         QStringList portOrder;
         for (int r = 0; r < store->rowCount(uTable); ++r) {
-            const QString portId = editor.portOfUnit(r);
-            const int pRow = portId.isEmpty() ? -1 : store->findRow(pTable, QStringLiteral("PORTID"), portId);
-            if (pRow < 0 || intCell(store, pTable, pRow, QStringLiteral("PORTTYPE"), -1) != kPortTypeNetwork) {
-                continue;
-            }
             const QString unitId = store->primaryKeyOf(uTable, r);
             const QString unitName = store->cell(uTable, r, QStringLiteral("UNITNAME")).trimmed();
-            const QString portA = store->cell(pTable, pRow, QStringLiteral("PARANETADDR")).trimmed();
-            const QString portB = store->cell(pTable, pRow, QStringLiteral("PARANETADDRB")).trimmed();
             const QString ipA = store->cell(uTable, r, QStringLiteral("IPA")).trimmed();
             const QString ipB = store->cell(uTable, r, QStringLiteral("IPB")).trimmed();
+            const QString portId = editor.portOfUnit(r);
+            const int pRow = portId.isEmpty() ? -1 : store->findRow(pTable, QStringLiteral("PORTID"), portId);
+            if (pRow < 0) {
+                // 未挂端口但按 UNITTYPE=6 或 PROTOCOL=61850 直接合成通道的 61850 装置同样必须核对双网 B 网地址。
+                const QString modelKey =
+                    normKey(store->cell(uTable, r, QStringLiteral("UNITMODELID")));
+                const bool isUnmounted61850 =
+                    (unitTypeByModel.value(modelKey, 0) == 6) ||
+                    (intCell(store, uTable, r, QStringLiteral("PROTOCOL"), 0) ==
+                     kProtocolIdIec61850);
+                if (isUnmounted61850 &&
+                    intCell(store, uTable, r, QStringLiteral("DOUBLENET"), 0) == 1 &&
+                    !ipA.isEmpty() && ipB.isEmpty()) {
+                    pushIssue(&issues, MessageLevel::Error, "COMM.DOUBLENET",
+                              trCommVal("未挂端口的 IEC 61850 装置「%1」（%2）设成双网，"
+                                        "但装置的 B网IP 未填，B 网那一路连不上")
+                                  .arg(unitName, unitId),
+                              QStringLiteral("db.unit:") + unitId,
+                              QStringLiteral("RTUNITINFO:") + unitId);
+                }
+                continue;
+            }
+            if (intCell(store, pTable, pRow, QStringLiteral("PORTTYPE"), -1) != kPortTypeNetwork) {
+                continue;
+            }
+            const QString portA = store->cell(pTable, pRow, QStringLiteral("PARANETADDR")).trimmed();
+            const QString portB = store->cell(pTable, pRow, QStringLiteral("PARANETADDRB")).trimmed();
             const bool hasA = !ipA.isEmpty() || !portA.isEmpty();
             if (intCell(store, uTable, r, QStringLiteral("DOUBLENET"), 0) == 1 && hasA &&
                 ipB.isEmpty() && portB.isEmpty()) {
@@ -662,8 +690,11 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
         if (!used) {
             continue;
         }
-        const QString node = normKey(store->cell(hostTable, r, QStringLiteral("NODEALIAID")));
+        const QString rawNode = store->cell(hostTable, r, QStringLiteral("NODEALIAID")).trimmed();
+        const QString node = normKey(rawNode);
         const QString sect = normKey(store->cell(hostTable, r, QStringLiteral("SECTID")));
+        const bool anyNode = rawNode.isEmpty();
+        const bool anySect = sect.isEmpty() || sect == QLatin1String("0");
         const qint64 masterPort =
             intCell(store, hostTable, r, QStringLiteral("MASTERPORTINSECTID"), 0);
         if (masterPort <= 0) {
@@ -671,19 +702,46 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
                       trCommVal("启用的对上主机转发 %1 尚未挂接对上端口").arg(hostId), pageKey,
                       QStringLiteral("CFGHOST#MASTERPORTINSECTID"));
         } else {
-            const QString slotKey =
-                node + QLatin1Char(':') + sect + QLatin1Char(':') + QString::number(masterPort);
-            if (!portByNodeSectSlot.contains(slotKey)) {
+            QVector<PortInfo> monMatches;
+            QVector<PortInfo> nonMonMatches;
+            for (int pi = 0; pi < allPorts.size(); ++pi) {
+                const PortInfo &cand = allPorts.at(pi);
+                if (cand.portInSect != masterPort) {
+                    continue;
+                }
+                if (!anyNode && cand.nodeAlias != node) {
+                    continue;
+                }
+                if (!anySect && cand.sectId != sect) {
+                    continue;
+                }
+                if (cand.usage < 0 || cand.usage == kPortUsageMonitoring) {
+                    monMatches.append(cand);
+                } else {
+                    nonMonMatches.append(cand);
+                }
+            }
+            if (monMatches.size() > 1) {
                 pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
-                          trCommVal("对上主机转发 %1 挂接的端口（节点=%2, 板卡=%3, 口号=%4）不存在")
-                              .arg(hostId, node, sect)
-                              .arg(masterPort),
-                          pageKey, QStringLiteral("CFGHOST#MASTERPORTINSECTID"));
-            } else if (portByNodeSectSlot.value(slotKey).usage != kPortUsageMonitoring) {
-                pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
-                          trCommVal("对上主机转发 %1 挂接到了采集口 %2（应挂接监控口 PORTUSAGE=0）")
-                              .arg(hostId, portByNodeSectSlot.value(slotKey).portId),
-                          pageKey, QStringLiteral("CFGHOST#MASTERPORTINSECTID"));
+                          trCommVal("对上主机转发 %1 在节点=%2、通配板卡下口号=%3 命中 %4 个监控口，"
+                                    "无法唯一确定，请明确填写 SECTID")
+                              .arg(hostId, node)
+                              .arg(masterPort)
+                              .arg(monMatches.size()),
+                          pageKey, QStringLiteral("CFGHOST#SECTID"));
+            } else if (monMatches.isEmpty()) {
+                if (!nonMonMatches.isEmpty()) {
+                    pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                              trCommVal("对上主机转发 %1 挂接到了采集口 %2（应挂接监控口 PORTUSAGE=0）")
+                                  .arg(hostId, nonMonMatches.first().portId),
+                              pageKey, QStringLiteral("CFGHOST#MASTERPORTINSECTID"));
+                } else {
+                    pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                              trCommVal("对上主机转发 %1 挂接的端口（节点=%2, 板卡=%3, 口号=%4）不存在")
+                                  .arg(hostId, node, sect)
+                                  .arg(masterPort),
+                              pageKey, QStringLiteral("CFGHOST#MASTERPORTINSECTID"));
+                }
             }
         }
 
@@ -696,24 +754,50 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
                       pageKey, QStringLiteral("CFGHOST#DDNO"));
         }
 
-        // NETPORTPARAM 白名单格式："上位机数,端口,IP1,IP2,...,网关"
+        // NETPORTPARAM 白名单格式："上位机数(1..6),端口(0..65535),主站A[/B]网IP...,网关[A,B]"
         const QString netParam =
             store->cell(hostTable, r, QStringLiteral("NETPORTPARAM")).trimmed();
         if (!netParam.isEmpty()) {
             const QStringList tokens = netParam.split(QLatin1Char(','));
-            if (tokens.size() >= 3) {
-                qint64 count = 0;
-                if (!parseInt(tokens.at(0), &count) || count < 0 || count > 6) {
+            qint64 count = 0;
+            qint64 listenPort = -1;
+            if (tokens.size() < 3) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                          trCommVal("对上主机转发 %1 的 NETPORTPARAM「%2」格式错误（至少 3 段）")
+                              .arg(hostId, netParam),
+                          pageKey, QStringLiteral("CFGHOST#NETPORTPARAM"));
+            } else if (!parseInt(tokens.at(0), &count) || count < 1 || count > 6) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                          trCommVal("对上主机转发 %1 的 NETPORTPARAM 主站数量「%2」无效（应为 1..6）")
+                              .arg(hostId, tokens.at(0).trimmed()),
+                          pageKey, QStringLiteral("CFGHOST#NETPORTPARAM"));
+            } else if (!parseInt(tokens.at(1), &listenPort) || listenPort < 0 ||
+                       listenPort > 65535) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                          trCommVal("对上主机转发 %1 的 NETPORTPARAM 端口号「%2」无效（应为 0..65535）")
+                              .arg(hostId, tokens.at(1).trimmed()),
+                          pageKey, QStringLiteral("CFGHOST#NETPORTPARAM"));
+            } else {
+                const int n = static_cast<int>(count);
+                const int total = tokens.size();
+                const bool validSegCount = (total == 2 + n) || (total == 2 + n + 1) ||
+                                           (total == 2 + 2 * n) || (total == 2 + 2 * n + 2);
+                if (!validSegCount) {
                     pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
-                              trCommVal("对上主机转发 %1 的 NETPORTPARAM 主站数量「%2」无效（应为 0..6）")
-                                  .arg(hostId, tokens.at(0).trimmed()),
+                              trCommVal("对上主机转发 %1 的 NETPORTPARAM 段数 %2 与主站数量 %3 不匹配")
+                                  .arg(hostId)
+                                  .arg(total)
+                                  .arg(count),
                               pageKey, QStringLiteral("CFGHOST#NETPORTPARAM"));
                 } else {
-                    for (int i = 0; i < count && (2 + i) < tokens.size(); ++i) {
-                        const QString ip = tokens.at(2 + i).trimmed();
-                        if (!ip.isEmpty() && !isValidIpv4(ip)) {
+                    for (int i = 2; i < total; ++i) {
+                        const QString ip = tokens.at(i).trimmed();
+                        if (ip.isEmpty() || ip == QLatin1String("0.0.0.0")) {
+                            continue;
+                        }
+                        if (!isValidIpv4(ip) || ip == QLatin1String("255.255.255.255")) {
                             pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
-                                      trCommVal("对上主机转发 %1 的主站白名单 IP「%2」无效")
+                                      trCommVal("对上主机转发 %1 的 NETPORTPARAM 地址「%2」无效")
                                           .arg(hostId, ip),
                                       pageKey, QStringLiteral("CFGHOST#NETPORTPARAM"));
                         }
@@ -754,25 +838,11 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
 
         const qint64 validFlag = intCell(store, sigTable, r, QStringLiteral("VALIDFLAG"), 1);
         const qint64 sigType = intCell(store, sigTable, r, QStringLiteral("SIGTYPE"), 0);
-        const qint64 ddSeq = intCell(store, sigTable, r, QStringLiteral("DDSEQID"), 0);
+        const QString rawDdSeq = store->cell(sigTable, r, QStringLiteral("DDSEQID")).trimmed();
+        qint64 ddSeq = 0;
+        const bool ddSeqParsed = !rawDdSeq.isEmpty() && parseInt(rawDdSeq, &ddSeq);
         const QString unitId = store->cell(sigTable, r, QStringLiteral("UNITID")).trimmed();
         const QString chId = store->cell(sigTable, r, QStringLiteral("CHANNELID")).trimmed();
-
-        if (ddSeq > 0) {
-            const QString seqKey = ddKey + QLatin1Char(':') + QString::number(sigType) +
-                                   QLatin1Char(':') + QString::number(ddSeq);
-            if (ddSeqSeen.contains(seqKey)) {
-                pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
-                          trCommVal("转发表 DDNO=%1 中类型 %2 的调度序号 DDSEQID=%3 重复（记录 %4）")
-                              .arg(ddNo)
-                              .arg(sigType)
-                              .arg(ddSeq)
-                              .arg(id),
-                          pageKey, objKey);
-            } else {
-                ddSeqSeen.insert(seqKey);
-            }
-        }
 
         double ycRange = 0.0;
         if (parseDouble(store->cell(sigTable, r, QStringLiteral("YCRANGE")), &ycRange) &&
@@ -787,9 +857,63 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
         if (validFlag == 0) {
             continue;
         }
-        if (sigType == 1) {
+
+        qint64 effectiveType = sigType;
+        if (sigType == 0) {
+            int matchedCount = 0;
+            for (int t = 1; t <= 5; ++t) {
+                if (ptIndex.byUnitSeq.contains(PointLookupIndex::seqKey(t, unitId, chId))) {
+                    effectiveType = t;
+                    ++matchedCount;
+                }
+            }
+            if (matchedCount > 1) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                          trCommVal("转发信号 %1 未填 SIGTYPE 且 (UNITID=%2, CHANNELID=%3) 在多张点表中存在歧义")
+                              .arg(id, unitId, chId),
+                          pageKey, objKey);
+            } else if (matchedCount == 0 && !unitId.isEmpty() && unitId != QLatin1String("0")) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                          trCommVal("转发信号 %1 未填 SIGTYPE 且 (UNITID=%2, CHANNELID=%3) 未命中任何点表")
+                              .arg(id, unitId, chId),
+                          pageKey, objKey);
+            }
+        } else if (sigType < 1 || sigType > 5) {
+            pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                      trCommVal("转发信号 %1 的信号类型 SIGTYPE=%2 无效（应为 1..5）")
+                          .arg(id)
+                          .arg(sigType),
+                      pageKey, objKey);
+        }
+
+        if (!ddSeqParsed || ddSeq < 0 || ddSeq > 0xFFFFFF) {
+            pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                      trCommVal("转发信号 %1 的调度序号 DDSEQID「%2」无效（应为 0..16777215）")
+                          .arg(id, rawDdSeq),
+                      pageKey, objKey);
+        } else if (effectiveType >= 1 && effectiveType <= 5) {
+            // 与前置 dispatch_forward_config 对齐：遥控(4)与遥设(5)共享同一控制信息体地址空间，且 DDSEQID=0 也参与判重。
+            const qint64 seqGroup = (effectiveType == 4 || effectiveType == 5) ? 4 : effectiveType;
+            const QString seqKey = ddKey + QLatin1Char(':') + QString::number(seqGroup) +
+                                   QLatin1Char(':') + QString::number(ddSeq);
+            if (ddSeqSeen.contains(seqKey)) {
+                pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
+                          trCommVal("转发表 DDNO=%1 中类型 %2 的调度序号 DDSEQID=%3 重复（记录 %4）")
+                              .arg(ddNo)
+                              .arg(effectiveType == 4 || effectiveType == 5
+                                       ? QStringLiteral("4/5(遥控/遥设)")
+                                       : QString::number(effectiveType))
+                              .arg(ddSeq)
+                              .arg(id),
+                          pageKey, objKey);
+            } else {
+                ddSeqSeen.insert(seqKey);
+            }
+        }
+
+        if (effectiveType == 1) {
             actualYcCount[ddKey] = actualYcCount.value(ddKey, 0) + 1;
-        } else if (sigType == 2) {
+        } else if (effectiveType == 2) {
             const qint64 subType = intCell(store, sigTable, r, QStringLiteral("SIGSUBTYPE"), 0);
             if (subType == 1) {
                 actualYxDpCount[ddKey] = actualYxDpCount.value(ddKey, 0) + 1;
@@ -798,7 +922,7 @@ QVector<arp::studio::ValidationIssue> validateCommConfig(const arp::studio::Stud
             }
         }
 
-        if (sigType >= 1 && sigType <= 4 && !unitId.isEmpty() && unitId != QLatin1String("0")) {
+        if (sigType >= 1 && sigType <= 5 && !unitId.isEmpty() && unitId != QLatin1String("0")) {
             const QString lk = PointLookupIndex::seqKey(int(sigType), unitId, chId);
             if (!ptIndex.byUnitSeq.contains(lk)) {
                 pushIssue(&issues, MessageLevel::Error, "COMM.UPSTREAM",
@@ -944,7 +1068,7 @@ bool repairCommConfig(arp::studio::StudioStore *store, CommRepairReport *report,
 
         const QString unitId = store->cell(sigTable, r, QStringLiteral("UNITID")).trimmed();
         const QString chId = store->cell(sigTable, r, QStringLiteral("CHANNELID")).trimmed();
-        if (sigType < 1 || sigType > 4 || unitId.isEmpty() || unitId == QLatin1String("0")) {
+        if (sigType < 1 || sigType > 5 || unitId.isEmpty() || unitId == QLatin1String("0")) {
             continue;
         }
 

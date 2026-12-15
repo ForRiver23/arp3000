@@ -449,9 +449,10 @@ struct Iec61850ControlBinding {
     QString mmsVarName;
     QString stopMmsVarName;
     int controlType;
+    int checkBits;   // -1 表示继承装置级 controlCheckBits，0..3 表示按对象显式指定 Check 位掩码
 
     Iec61850ControlBinding()
-        : ctrlSignalId(0), targetKind(0), controlType(0)
+        : ctrlSignalId(0), targetKind(0), controlType(0), checkBits(-1)
     {
     }
 
@@ -473,6 +474,7 @@ struct Iec61850UnitConfig {
     int requestTimeoutMs;
     int rcbSilentTimeoutMs;
     bool awaitCommandTermination;
+    quint8 controlCheckBits;  // IEC 61850 控制 Check 2 位掩码（bit1/0x02=synchrocheck, bit0/0x01=interlock-check，缺省 0x00）
     QString entryIdDir;
     protocol::OsiAddressParams osi;
     QVector<protocol::Iec61850RcbConfig> rcbs;
@@ -488,7 +490,8 @@ struct Iec61850UnitConfig {
           keepaliveIntervalMs(20000),
           requestTimeoutMs(5000),
           rcbSilentTimeoutMs(120000),
-          awaitCommandTermination(false)
+          awaitCommandTermination(false),
+          controlCheckBits(0)
     {
     }
 };
@@ -521,8 +524,9 @@ struct PortConfig {
     qint64 forwardTableNo;
     // 归一化满码值（CFGHOST.FULLSCALE，不大于 0 时缺省 32767）。
     int fullScaleCode;
-    // 允许接入的主站 IP 白名单（来自 CFGHOST.NETPORTPARAM）；为空表示不限制接入主站地址。
+    // 允许接入的主站 IP 白名单（来自 CFGHOST.NETPORTPARAM）；restrictMasterIps 为真且列表为空时 fail-closed 拒连。
     QStringList allowedMasterIps;
+    bool restrictMasterIps;
     // 遥控总投入允许遥信（CFGHOST.FILTERYX 信号 ID，0 表示不校验；CFGHOST.FILTERYXSTATE 为允许值，缺省 1）。
     qint64 controlEnableYxId;
     int controlEnableYxState;
@@ -565,6 +569,7 @@ struct PortConfig {
           hostId(0),
           forwardTableNo(0),
           fullScaleCode(32767),
+          restrictMasterIps(false),
           controlEnableYxId(0),
           controlEnableYxState(1),
           yxAddrBase(0),

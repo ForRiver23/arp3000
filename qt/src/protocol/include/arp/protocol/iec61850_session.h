@@ -155,6 +155,8 @@ public:
     SessionTick onTick(qint64 nowMs) override;
     SessionTick notePathDown(int netSide, qint64 nowMs) override;
     SessionTick notePathUp(int netSide, qint64 nowMs) override;
+    bool hasOutstanding() const override;
+    void cancelOutstanding() override;
     void takeImmediateActions(QVector<YxFieldWrite>* writes, QVector<int>* closeSides) override;
 
     bool sideReady(int netSide) const;
@@ -178,7 +180,8 @@ private:
         ReqSgcbReadNum = 6,
         ReqSgcbWriteAct = 7,
         ReqSgcbVerifyAct = 8,
-        ReqSboRead = 9
+        ReqSboRead = 9,
+        ReqRcbReadRptId = 10
     };
 
     struct RcbRuntime {
@@ -258,6 +261,7 @@ private:
         int missedKeepalives;
         int currentRcbIndex;
         int currentRcbStep;
+        int singleRcbTarget;  // >= 0 表示 AssocReady 下局部单块使能该 RCB，不连坐后续 RCB
         // 按 invokeId 索引的在途 MMS 请求表（受协商并发窗口约束），避免遥控覆盖在途保活或静默 GI。
         QHash<quint32, PendingReq> pendingReqs;
         QVector<RcbRuntime> rcbs;
@@ -274,6 +278,7 @@ private:
             , missedKeepalives(0)
             , currentRcbIndex(0)
             , currentRcbStep(0)
+            , singleRcbTarget(-1)
         {
         }
     };
@@ -345,6 +350,9 @@ private:
     quint32 allocInvokeId(SideState* side);
     bool hasPendingKind(const SideState& side, PendingReqKind kind) const;
     bool hasPendingControl(const SideState& side) const;
+    bool hasAnyPendingControl() const;
+    void readBackRcbRptId(SideState* side, int rcbIndex, qint64 nowMs);
+    void handleRcbEnableFailure(SideState* side, int rcbIndex, qint64 nowMs);
     bool hasPendingSilentGi(const SideState& side, int rcbIndex) const;
     bool findPendingControlWrite(const SideState& side, quint32* invokeIdOut) const;
     void tryTriggerOverflowGi(SideState* side, int rcbIndex, qint64 nowMs);

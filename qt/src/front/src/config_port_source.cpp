@@ -644,6 +644,14 @@ QVector<PortConfig> portConfigsOf(const config::ConfigSnapshot &snapshot,
     base.controlTimeoutMs = timeoutMs;
     // 规约参数先取库里端口的保留信息列（RESINFO 的「键=值」），本机 front.ini 的同名键随后覆盖。
     const QHash<QString, QString> resInfo = config::resInfoValues(row.RESINFO);
+    const QString resDevA = resInfo.value(QStringLiteral("DEVICENAME")).trimmed();
+    if (!resDevA.isEmpty()) {
+        base.deviceName = resDevA;
+    }
+    const QString resDevB = resInfo.value(QStringLiteral("DEVICENAMEB")).trimmed();
+    if (!resDevB.isEmpty()) {
+        base.deviceNameB = resDevB;
+    }
     applyIec104Keys(resInfo, &base.iec104);
     // Modbus 应答超时与重发次数：库里没有对应的列，缺省按规约和波特率算，RESINFO 的键覆盖
     // （用户 2026-11-23「修modebus」）。
@@ -788,9 +796,18 @@ bool ConfigPortSource::buildChannelsFromSnapshot(arp::db::Database &db,
             sectionNode.insert(sec.SECTID, sec.NODEALIAID);
         }
     }
+    const QHash<qint64, NodeDualInfo> nodeDualMap = loadNodeDualInfo(db);
+    QSet<qint64> dualNetNodes;
+    for (QHash<qint64, NodeDualInfo>::const_iterator it = nodeDualMap.constBegin();
+         it != nodeDualMap.constEnd(); ++it) {
+        if (it.value().bDoubleNet != 0) {
+            dualNetNodes.insert(it.key());
+        }
+    }
     // 对上转发通道占用的端口及明确标为监控口（PORTUSAGE=0）或物理网口模板（PORTTYPE=0）的端口不按采集端口启动。
     QSet<qint64> dispatchPortIds;
-    QVector<PortConfig> allForwards = dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds);
+    QVector<PortConfig> allForwards =
+        dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds, &dualNetNodes);
     QVector<PortConfig> filteredForwards;
     for (int i = 0; i < allForwards.size(); ++i) {
         const PortConfig &fwd = allForwards.at(i);
@@ -802,7 +819,7 @@ bool ConfigPortSource::buildChannelsFromSnapshot(arp::db::Database &db,
     *forwards = filteredForwards;
     const QVector<int> unitPorts = unitPortsOf(snapshot);
     SnapshotIndex index = buildSnapshotIndex(snapshot, unitPorts);
-    index.nodesByAliaId = loadNodeDualInfo(db);
+    index.nodesByAliaId = nodeDualMap;
     QVector<PortConfig> result;
     QSet<qint64> mountedIec61850Units;
     for (int i = 0; i < snapshot.ports.size(); ++i) {
@@ -894,9 +911,11 @@ QStringList ConfigPortSource::wfOnlyTables() const
 {
     // 日常挂牌/摘牌（HISSIGNDATA）及五防规则表变更不影响通讯端口配置，只触发轻量五防重载。
     static const char* const kWfTables[] = {
-        "CFGBAY", "CFGEQUIP", "CFGSIGNMODEL", "HISSIGNDATA",
+        "CFGSITE", "CFGBAY", "CFGEQUIP", "CFGSIGNMODEL", "SIGNDATA", "HISSIGNDATA",
         "CFGWFRULE", "CFGWFLINKDEFINE", "CFGWFEQUIPOPERTERM", "CFGWFDEFAULTOPERTERM",
-        "CFGWFRULEWARNINGTYPE", "CFGWFSYSPARAM", "WFHOSTCFG"};
+        "CFGWFRULEWARNINGTYPE", "CFGWFSYSPARAM", "CFGWFTICKETTEMPLATEPARA", "WFHOSTCFG",
+        "WFSIGMAP", "CFGWFEQUIPLOCK", "STDWFLOCKTYPE", "CFGWFKEYCOMMPARAM",
+        "WFDEFAULTOPERTERM", "WFEQUIPOPERTERM", "WFEQUIPLOCK"};
     QStringList tables;
     for (size_t i = 0; i < sizeof(kWfTables) / sizeof(kWfTables[0]); ++i) {
         tables << QLatin1String(kWfTables[i]);

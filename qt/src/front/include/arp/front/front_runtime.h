@@ -107,7 +107,7 @@ private:
     bool startForward(const PortConfig& config);
     void stopForward(Iec104ForwardChannel* forward);
     // 有调度转发通道时按库里的五防配置装五防入口；重装时换一个新的给全部转发通道。
-    void loadWf(const QVector<PortConfig>& forwards);
+    bool loadWf(const QVector<PortConfig>& forwards);
     void applyWfTables(const QVector<PortConfig>& forwards, const wf::WfTables& tables, bool ok,
                        const QString& wfError);
     void stopAsyncReload();

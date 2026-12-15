@@ -431,9 +431,10 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
                 return;
             }
             if (deactivation) {
-                // 撤销总召唤：取消尚未灌入的流式总召余段与已排入低优队列的余帧，并回撤销确认。
+                // 撤销总召唤：取消尚未灌入的流式总召余段与已排入低优队列的余帧（含 COT=10 激活终止），并回撤销确认。
                 cancelStreamsOfType(C_IC_NA_1);
                 m_session.dropLowHeldByCotRange(20, 36);
+                m_session.dropLowHeldByTypeAndCot(C_IC_NA_1, Iec104CotActivationTerm);
                 mirror(apdu.asdu, Iec104CotDeactivationCon, false, nowMs);
                 return;
             }
@@ -452,6 +453,7 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
             if (deactivation) {
                 cancelStreamsOfType(C_CI_NA_1);
                 m_session.dropLowHeldByCotRange(37, 41);
+                m_session.dropLowHeldByTypeAndCot(C_CI_NA_1, Iec104CotActivationTerm);
                 mirror(apdu.asdu, Iec104CotDeactivationCon, false, nowMs);
                 return;
             }

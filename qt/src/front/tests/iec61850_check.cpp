@@ -66,6 +66,8 @@ public:
     explicit SimIedSide(MemoryByteTransport* transport, QObject* parent = nullptr)
         : QObject(parent)
         , m_rejectNextOper(false)
+        , m_holdNextOper(false)
+        , m_heldInvokeId(0)
         , m_transport(transport)
     {
         connect(m_transport, &ByteTransport::bytesReceived, this,
@@ -74,7 +76,16 @@ public:
 
     QStringList writtenItems;
     QHash<QString, QByteArray> writtenRawValues;
+    QHash<QString, BerNode> writtenNodes;
     bool m_rejectNextOper;
+    bool m_holdNextOper;
+    quint32 m_heldInvokeId;
+
+    void sendLateWriteResponse(quint32 invokeId, bool ok)
+    {
+        const QByteArray wrResp = encodeMmsWriteResponse(invokeId, ok);
+        m_transport->write(encodeTpkt(encodeCotpDt(encodeOsiData(wrResp), true)));
+    }
 
     void sendReport(const QString& rptId, const QString& dataSetRef, const QByteArray& entryId,
                     const QByteArray& inclusionBits, int incUnused,
@@ -139,6 +150,12 @@ private:
                     const QString full = req.domainId + QLatin1Char('/') + req.itemId;
                     writtenItems.append(full);
                     writtenRawValues.insert(full, req.writeData.rawValue);
+                    writtenNodes.insert(full, req.writeData);
+                    if (m_holdNextOper && req.itemId.endsWith(QStringLiteral("$Oper"))) {
+                        m_holdNextOper = false;
+                        m_heldInvokeId = req.invokeId;
+                        continue;
+                    }
                     if (m_rejectNextOper && req.itemId.endsWith(QStringLiteral("$Oper"))) {
                         m_rejectNextOper = false;
                         quint64 reqCtlNum = 1;
@@ -635,6 +652,12 @@ void runEndToEnd()
             cfg2.points[i].analogPtOrCt = 5.0;
         }
     }
+    // 将单点遥信 2002 的品质绑定设为 DA 级独立 FCDA #4（'4,0'），验证纯 qchg 报告消费 m_lastDigital61850Val 缓存。
+    for (int i = 0; i < cfg2.iec61850.soes.size(); ++i) {
+        if (cfg2.iec61850.soes.at(i).scadaLinkId == 2002) {
+            cfg2.iec61850.soes[i].qLevel = QStringLiteral("4,0");
+        }
+    }
     Iec61850PortChannel channel2(cfg2, &sink);
     channel2.setTransports(&clientA2, &clientB2);
     check(channel2.start(&err), "场景5: 启动重启后的新通道");
@@ -658,7 +681,117 @@ void runEndToEnd()
         check(rtdb.readYc(1001, &engYc) && std::fabs(engYc.REALVALUE - 105.0) < 1e-3,
               "场景5b: IEC 61850 遥测统一应用 RTANALOG 工程量换算 (10*2+1)*5=105");
     }
+
+    // COMM-09 回归：(1) 缺省 checkBits 为 0x00（不硬编码强启 0x03 同期检定），且可按配置设 0x02/0x03；
+    // (2) 过期的乱序报告被 acceptReportTime() 拒收前绝不污染 m_lastDigital61850Val/Quality 缓存；
+    // (3) 控制超时同步取消底层在途 MMS 请求，迟到回执被丢弃不再产生重复 ControlResult。
+    {
+        // 先发新时标 tNew 使单点遥信 2002=1，再发倒退超过容忍窗的旧时标 tStale(2002=0)，随后发仅 qchg(检修位) 新报告：
+        // 2002 的值必须保持 1.0，不得被拒收的陈旧报告污染成 0.0！
+        const qint64 tNew = 1730002000000LL;
+        QVector<QByteArray> valsNew;
+        valsNew.append(buildSampleSpsStruct(true, "0000", tNew));
+        QVector<quint8> rsnDchg;
+        rsnDchg << kReasonDchg;
+        iedA2.sendReport(QStringLiteral("BR01_brcbTrip01"),
+                         QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                         QByteArray::fromHex("00000000000000B1"),
+                         QByteArray::fromHex("20"), 5, valsNew, rsnDchg);
+        pumpEvents(40);
+        arp::rtdb::DigitalValue yx2002;
+        check(rtdb.readYx(2002, &yx2002) && yx2002.REALVALUE == 1.0,
+              "COMM-09: 新时标报告将单点遥信 2002 置 1");
+
+        const qint64 tStale = tNew - 120000;  // 倒退 120s > kReportTimeBacktrackToleranceMs(5s)
+        QVector<QByteArray> valsStale;
+        valsStale.append(buildSampleSpsStruct(false, "0000", tStale));
+        iedA2.sendReport(QStringLiteral("BR01_brcbTrip01"),
+                         QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                         QByteArray::fromHex("00000000000000B2"),
+                         QByteArray::fromHex("20"), 5, valsStale, rsnDchg);
+        pumpEvents(40);
+
+        // 仅含 DA 级品质 FCDA #4（inclusionBits=0x10 -> bit3 -> FCDA index 3 -> 1-based '4'）的纯 qchg 报告：
+        QVector<QByteArray> valsQchg;
+        valsQchg.append(encodeMmsBitString(QByteArray::fromHex("0010"), 3));  // Test=0x100
+        QVector<quint8> rsnQchg;
+        rsnQchg << kReasonQchg;
+        iedA2.sendReport(QStringLiteral("BR01_brcbTrip01"),
+                         QStringLiteral("IED_A_PROT/LLN0$dsTrip"),
+                         QByteArray::fromHex("00000000000000B3"),
+                         QByteArray::fromHex("10"), 4, valsQchg, rsnQchg);
+        pumpEvents(40);
+        check(rtdb.readYx(2002, &yx2002) && yx2002.REALVALUE == 1.0
+                  && (yx2002.STATUS & 0x100) != 0,
+              "COMM-09: 被 acceptReportTime 拒收的陈旧报告绝不污染值缓存（后续仅 qchg 报告仍保持 1.0）");
+    }
     channel2.stop();
+
+    // 验证缺省 checkBits=0x00 与控制超时取消底层在途请求 + 丢弃迟到回执。
+    {
+        MemoryByteTransport clientA3;
+        MemoryByteTransport serverA3;
+        MemoryByteTransport::pair(&clientA3, &serverA3);
+        SimIedSide iedA3(&serverA3);
+        serverA3.open();
+
+        PortConfig cfg3 = cfg;
+        cfg3.binding.doubleNet = 0;
+        cfg3.binding.bDoubleNet = 0;
+        cfg3.port.net.PARANETADDRB.clear();
+        cfg3.controlTimeoutMs = 120;
+        Iec61850PortChannel channel3(cfg3, &sink);
+        QObject::connect(&channel3, &PortChannel::controlFinished,
+                         [&ctrlResults](qint64, int step, int res) {
+                             ctrlResults.append(qMakePair(step, res));
+                         });
+        channel3.setTransports(&clientA3, nullptr);
+        check(channel3.start(&err), "COMM-09: 启动短控制超时通道");
+        pumpEvents(80);
+
+        const ControlBinding* cbDirect = channel3.findControl(3002);
+        check(cbDirect != nullptr, "COMM-09: 找到直控点 3002");
+        arp::rtdb::CommandValue c3 = arp::rtdb::CommandValue::empty();
+        c3.CTRLSIGNALID = 3002;
+        c3.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+        c3.OPERTYPE = arp::scada::oper_type::Close;
+        c3.controlStep = arp::scada::control_phase::Idle;
+
+        // 第一次直控：对端立即应答，核对缺省 Check BitString 为 0x00（非硬编码 0xC0/0x03）。
+        ctrlResults.clear();
+        check(channel3.handleCommand(*cbDirect, c3), "COMM-09: 下发缺省 checkBits 直控");
+        pumpEvents(40);
+        const BerNode operNode =
+            iedA3.writtenNodes.value(QStringLiteral("IED_A_CTRL/GGIO1$CO$SPCSO1$Oper"));
+        QByteArray chkBits;
+        int chkUnused = 0;
+        check(ctrlResults.size() == 1
+                  && ctrlResults.at(0).second == arp::scada::control_result::Success
+                  && operNode.children.size() == 6
+                  && operNode.children.at(5).asBitString(&chkBits, &chkUnused)
+                  && chkUnused == 6 && chkBits.size() == 1
+                  && static_cast<quint8>(chkBits.at(0)) == 0x00,
+              "COMM-09: 缺省 Check BitString 为 0x00（不硬编码强启同期检定）");
+
+        // 第二次直控：对端挂起不回包，等待 120ms 控制超时 -> 迟到回包到达不得产生第二条回执，且后续新控制立即可发！
+        ctrlResults.clear();
+        iedA3.m_holdNextOper = true;
+        check(channel3.handleCommand(*cbDirect, c3), "COMM-09: 下发将超时的直控");
+        pumpEvents(220);
+        check(ctrlResults.size() == 1
+                  && ctrlResults.at(0).second == arp::scada::control_result::Timeout,
+              "COMM-09: 120ms 后准时上报控制 Timeout");
+        iedA3.sendLateWriteResponse(iedA3.m_heldInvokeId, true);
+        pumpEvents(40);
+        check(ctrlResults.size() == 1,
+              "COMM-09: 超时后迟到的 MMS WriteResponse 被安全丢弃，不产生幽灵重复回执");
+        check(channel3.handleCommand(*cbDirect, c3), "COMM-09: 超时清理后立即可发下一条直控");
+        pumpEvents(40);
+        check(ctrlResults.size() == 2
+                  && ctrlResults.at(1).second == arp::scada::control_result::Success,
+              "COMM-09: 超时取消底层请求后下一条直控正常执行成功");
+        channel3.stop();
+    }
 
     // 场景 9：61850 Tcmd 2-bit 步调节编码、归一化/浮点设点编码、以及 >1024 字节 COTP DT 分段重组。
     {

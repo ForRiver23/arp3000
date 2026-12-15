@@ -47,12 +47,21 @@ DispatchWf::DispatchWf(const rtdb::RtdbMng* realtime)
 {
 }
 
-DispatchWf::~DispatchWf() {}
+DispatchWf::~DispatchWf()
+{
+    if (m_signDb && m_signDb->isOpen()) {
+        m_signDb->close();
+    }
+    m_signDb.reset();
+}
 
 void DispatchWf::setDatabaseIni(const QString& dbIniPath)
 {
     if (m_dbIniPath != dbIniPath) {
         m_dbIniPath = dbIniPath;
+        if (m_signDb && m_signDb->isOpen()) {
+            m_signDb->close();
+        }
         m_signDb.reset();
         m_signDbFailed = false;
     }
@@ -141,7 +150,12 @@ void DispatchWf::markUnavailable(const QString& reason)
     m_liveGate.reset();
     m_gate.reset();
     m_integrated.reset();
+    m_evaluator.reset();
     m_config.reset();
+    if (m_signDb && m_signDb->isOpen()) {
+        m_signDb->close();
+    }
+    m_signDb.reset();
     m_unavailable.reset(new Unavailable(reason));
     m_summary = tr("五防配置读不出，调度遥控一律拒绝：%1").arg(reason);
 }

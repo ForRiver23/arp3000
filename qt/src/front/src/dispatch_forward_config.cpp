@@ -353,16 +353,31 @@ void addSignals(const config::ConfigSnapshot& snapshot, const PointIndex& index,
     }
 }
 
+bool resInfoFlagEnabled(const QHash<QString, QString>& keys, const QString& key)
+{
+    if (!keys.contains(key)) {
+        return false;
+    }
+    const QString text = keys.value(key).trimmed().toUpper();
+    bool ok = false;
+    const int v = text.toInt(&ok);
+    if (ok) {
+        return v != 0;
+    }
+    return text == QStringLiteral("TRUE") || text == QStringLiteral("YES")
+           || text == QStringLiteral("ON");
+}
+
 PortConfig hostConfigOf(const config::ConfigSnapshot& snapshot, const PointIndex& index,
                         const config::ConfigRow<acquire::CFGHOST>& host, int controlTimeoutMs,
-                        QSet<qint64>* dispatchPortIds)
+                        QSet<qint64>* dispatchPortIds, const QSet<qint64>* dualNetNodeAliaIds)
 {
     const acquire::CFGHOST& row = host.row;
     PortConfig config;
     config.hostId = row.ID;
     config.forwardTableNo = row.DDNO;
     config.controlTimeoutMs = controlTimeoutMs;
-    config.commonAddress = row.SLAVESTATIONID > 0 ? static_cast<int>(row.SLAVESTATIONID) : 1;
+    config.commonAddress = 1;
     config.fullScaleCode =
         row.FULLSCALE > 0 ? static_cast<int>(row.FULLSCALE) : kDispatchFullCode;
     bool filterYxOk = false;
@@ -375,13 +390,16 @@ PortConfig hostConfigOf(const config::ConfigSnapshot& snapshot, const PointIndex
 
     qint64 protocolId = row.PROTOCOLID;
     const config::ConfigRow<acquire::CFGCOMMPORT>* port = hostPortOf(snapshot, host);
+    const QHash<QString, QString> portResInfo =
+        port != nullptr ? config::resInfoValues(port->row.RESINFO) : QHash<QString, QString>();
+    const QHash<QString, QString> hostResInfo = config::resInfoValues(row.RESINFO);
     if (port != nullptr) {
         config.port = commPortLinkOf(port->row);
         config.channelName = row.HOSTPORTDESCRIPTION.trimmed().isEmpty()
                                  ? port->row.PORTNAME.trimmed()
                                  : row.HOSTPORTDESCRIPTION.trimmed();
         dispatchPortIds->insert(port->row.PORTID);
-        applyIec104Keys(config::resInfoValues(port->row.RESINFO), &config.iec104);
+        applyIec104Keys(portResInfo, &config.iec104);
         if (host.isNull(QStringLiteral("PROTOCOLID")) || protocolId == 0) {
             protocolId = port->row.PORTPROTOCOLID;
         }
@@ -396,24 +414,54 @@ PortConfig hostConfigOf(const config::ConfigSnapshot& snapshot, const PointIndex
                      .arg(static_cast<qlonglong>(row.SECTID))
                      .arg(static_cast<qlonglong>(row.MASTERPORTINSECTID)));
     }
-    HostNetParam netParam;
-    if (parseHostNetPortParam(row.NETPORTPARAM, &netParam)) {
-        config.allowedMasterIps = netParam.allowedIps;
-        if (netParam.listenPort > 0 && config.port.net.PARANETPORT <= 0) {
-            config.port.net.PARANETPORT = netParam.listenPort;
+    const bool hostDualNet =
+        (dualNetNodeAliaIds != nullptr && dualNetNodeAliaIds->contains(config.port.NODEALIAID))
+        || (port != nullptr && (!port->row.PARANETADDRB.trimmed().isEmpty()
+                                || port->row.SLAVEPORTINSECTID > 0))
+        || resInfoFlagEnabled(portResInfo, QStringLiteral("DOUBLENET"))
+        || resInfoFlagEnabled(portResInfo, QStringLiteral("BDOUBLENET"))
+        || resInfoFlagEnabled(hostResInfo, QStringLiteral("DOUBLENET"))
+        || resInfoFlagEnabled(hostResInfo, QStringLiteral("BDOUBLENET"));
+    const QString rawNetParam = row.NETPORTPARAM.trimmed();
+    if (!rawNetParam.isEmpty()) {
+        HostNetParam netParam;
+        if (parseHostNetPortParam(rawNetParam, &netParam, hostDualNet)) {
+            config.allowedMasterIps = netParam.allowedIps;
+            config.restrictMasterIps = netParam.hasConfiguredMasterIp;
+            if (netParam.listenPort > 0 && config.port.net.PARANETPORT <= 0) {
+                config.port.net.PARANETPORT = netParam.listenPort;
+            }
+            if (netParam.hasConfiguredMasterIp && netParam.allowedIps.isEmpty()) {
+                logError(QStringLiteral("主机转发通道 %1 的 NETPORTPARAM 主站 IP 全部非法，按故障安全拒连：%2")
+                             .arg(static_cast<qlonglong>(row.ID))
+                             .arg(rawNetParam));
+            }
+        } else {
+            config.restrictMasterIps = true;
+            logError(QStringLiteral("主机转发通道 %1 的 NETPORTPARAM 格式非法，按故障安全拒连：%2")
+                         .arg(static_cast<qlonglong>(row.ID))
+                         .arg(rawNetParam));
         }
     }
     config.kind = portKindOf(protocolId);
     addSignals(snapshot, index, host, &config);
-    // 主机转发通道的 RESINFO 叠加在端口参数与转发表之上（随后本机 front.ini [CFGHOST.<ID>] 可再覆盖）。
-    applyForwardKeys(config::resInfoValues(row.RESINFO), &config);
+    // 先应用挂接监控口 CFGCOMMPORT.RESINFO 中的转发参数与基址，再应用 CFGHOST 列与 RESINFO 覆盖
+    // （随后本机 front.ini [CFGHOST.<ID>] 可再覆盖）。
+    if (!portResInfo.isEmpty()) {
+        applyForwardKeys(portResInfo, &config);
+    }
+    if (!host.isNull(QStringLiteral("SLAVESTATIONID")) && row.SLAVESTATIONID > 0) {
+        config.commonAddress = static_cast<int>(row.SLAVESTATIONID);
+    }
+    applyForwardKeys(hostResInfo, &config);
     return config;
 }
 
 }  // namespace
 
 QVector<PortConfig> dispatchForwardsOf(const config::ConfigSnapshot& snapshot, int controlTimeoutMs,
-                                       QSet<qint64>* dispatchPortIds)
+                                       QSet<qint64>* dispatchPortIds,
+                                       const QSet<qint64>* dualNetNodeAliaIds)
 {
     QVector<PortConfig> forwards;
     const PointIndex index = indexOf(snapshot);
@@ -424,7 +472,8 @@ QVector<PortConfig> dispatchForwardsOf(const config::ConfigSnapshot& snapshot, i
                         .arg(static_cast<qlonglong>(host.row.ID)));
             continue;
         }
-        forwards.append(hostConfigOf(snapshot, index, host, controlTimeoutMs, dispatchPortIds));
+        forwards.append(hostConfigOf(snapshot, index, host, controlTimeoutMs, dispatchPortIds,
+                                     dualNetNodeAliaIds));
     }
     return forwards;
 }

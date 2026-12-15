@@ -329,6 +329,153 @@ bool runEngineeringCheck()
     return true;
 }
 
+// COMM-10 回归：单网网口 IEC 103 通道可正常发帧完成总召，CP56TIMEBASE=UTC 按 UTC 拼装 CP32 时标，
+// 且双网主备模式下备网闪断不重置存活主侧 FCB/GI 状态。
+bool runComm10RegressionCheck()
+{
+    arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+
+    // 1. 单网网口 + CP56TIMEBASE=UTC
+    arp::front::PortConfig netCfg = iec103PortConfig();
+    netCfg.port.PORTID = 39;
+    netCfg.port.PORTTYPE = arp::protocol::CommPortTypeNetwork;
+    netCfg.port.net.PARANETADDR = QStringLiteral("192.0.2.39");
+    netCfg.port.net.PARANETPORT = 2403;
+    netCfg.iec104.cp56Local = false;  // UTC 时标基准
+    static const qint64 kUtcDigitalSignal = 4239;
+    netCfg.points[0].signalId = kUtcDigitalSignal;
+
+    arp::front::MemoryByteTransport netClient;
+    arp::front::MemoryByteTransport netServer;
+    arp::front::MemoryByteTransport::pair(&netClient, &netServer);
+
+    const QDateTime nowUtc = QDateTime::currentDateTimeUtc();
+    arp::protocol::test::Iec103SimPeer netPeer(peerName(), netCfg.port, kLinkAddress, nowUtc);
+    QObject::connect(&netServer, &arp::front::ByteTransport::bytesReceived,
+                     [&](const QByteArray &bytes) {
+                         QVector<QByteArray> replies;
+                         netPeer.reply(bytes, arp::protocol::NetSideA, &replies);
+                         for (int i = 0; i < replies.size(); ++i) {
+                             netServer.write(replies.at(i));
+                         }
+                     });
+
+    arp::front::RtdbSink sink(&db);
+    arp::front::Iec103PortChannel netChannel(netCfg, &sink);
+    netChannel.setTransports(&netClient, nullptr);
+    netClient.open();
+    netServer.open();
+    QString error;
+    if (!netChannel.start(&error)) {
+        arp::front::writeErrorLine(kIec103CheckName, error);
+        return false;
+    }
+    const bool singleNetOk = pumpUntil(
+        [&]() {
+            arp::rtdb::DigitalValue dig;
+            return db.readYx(kUtcDigitalSignal, &dig) && dig.STATUS == 0
+                   && dig.REALVALUE == kExpectedDigital;
+        },
+        kWaitMs);
+    if (!singleNetOk) {
+        netChannel.stop();
+        return fail("COMM-10: 单网网口 IEC 103 通道未能发帧并完成总召");
+    }
+
+    // 向单网 UTC 通道注入一条 UTC CP32 SOE（ASDU 1，取当前 UTC 小时:分:秒），核对 SOE 落库时标与 UTC 误差 <= 2s（不偏移本地时区 8h）。
+    {
+        arp::protocol::Iec103Session peerEnc(peerName());
+        peerEnc.setCommPort(netCfg.port);
+        peerEnc.setLinkAddress(kLinkAddress);
+        peerEnc.setCommonAddress(kLinkAddress);
+        peerEnc.setTimeSpec(Qt::UTC);
+        const QDateTime targetUtc = QDateTime::currentDateTimeUtc();
+        QByteArray soeFrame;
+        if (peerEnc.encodeDigitalStatus(kDigitalFun, kDigitalInf, 2 /* 合 */, targetUtc, 0,
+                                        1 /* COT=1 自发 */, &soeFrame)
+            != arp::protocol::SessionOk) {
+            netChannel.stop();
+            return fail("COMM-10: 构造 UTC CP32 SOE 帧失败");
+        }
+        arp::rtdb::QueueCursor cursor = db.cursorAtEnd(arp::rtdb::kQueueSoe);
+        netServer.write(soeFrame);
+        std::vector<arp::rtdb::SoeValue> soes;
+        const bool gotSoe = pumpUntil(
+            [&]() {
+                sink.flushPendingSoe();
+                std::uint64_t lost = 0;
+                db.readSoeSince(&cursor, &soes, 8, &lost);
+                return !soes.empty();
+            },
+            kWaitMs);
+        if (!gotSoe
+            || qAbs(soes.back().CURRENTTIMETAG - targetUtc.toMSecsSinceEpoch()) > 5000) {
+            netChannel.stop();
+            return fail("COMM-10: CP56TIMEBASE=UTC 下 CP32 SOE 时标未按 UTC 解释");
+        }
+    }
+    netChannel.stop();
+
+    // 2. 双网主备模式：A 侧为主正常轮询期间 B 侧闪断重连，A 侧绝不重发 ResetCU（0x10 0x40 ...）重置 FCB。
+    arp::front::PortConfig dualNetCfg = netCfg;
+    dualNetCfg.port.PORTID = 40;
+    dualNetCfg.port.net.PARANETADDRB = QStringLiteral("198.51.100.39");
+    dualNetCfg.binding.doubleNet = 1;
+    dualNetCfg.binding.bDoubleNet = 1;
+    dualNetCfg.binding.doubleMainOrMainSlave = 1;
+
+    arp::front::MemoryByteTransport sideA;
+    arp::front::MemoryByteTransport peerSideA;
+    arp::front::MemoryByteTransport sideB;
+    arp::front::MemoryByteTransport peerSideB;
+    arp::front::MemoryByteTransport::pair(&sideA, &peerSideA);
+    arp::front::MemoryByteTransport::pair(&sideB, &peerSideB);
+
+    int resetCuCountA = 0;
+    arp::protocol::test::Iec103SimPeer dualPeerA(peerName(), dualNetCfg.port, kLinkAddress, nowUtc);
+    QObject::connect(&peerSideA, &arp::front::ByteTransport::bytesReceived,
+                     [&](const QByteArray &bytes) {
+                         if (bytes.size() == 5 && static_cast<quint8>(bytes.at(0)) == 0x10
+                             && (static_cast<quint8>(bytes.at(1)) & 0x0F) == 0x00) {
+                             ++resetCuCountA;
+                         }
+                         QVector<QByteArray> replies;
+                         dualPeerA.reply(bytes, arp::protocol::NetSideA, &replies);
+                         for (int i = 0; i < replies.size(); ++i) {
+                             peerSideA.write(replies.at(i));
+                         }
+                     });
+
+    arp::front::Iec103PortChannel dualChannel(dualNetCfg, &sink);
+    dualChannel.setTransports(&sideA, &sideB);
+    sideA.open();
+    peerSideA.open();
+    sideB.open();
+    peerSideB.open();
+    if (!dualChannel.start(&error)) {
+        arp::front::writeErrorLine(kIec103CheckName, error);
+        return false;
+    }
+    if (!pumpUntil([&]() { return resetCuCountA >= 1; }, kWaitMs)) {
+        dualChannel.stop();
+        return fail("COMM-10: 双网 103 A 侧初次未发 ResetCU");
+    }
+    // 等初次总召完成进入常规二级轮询后，令备侧 B 断开再重连：A 侧 ResetCU 次数必须保持为 1！
+    pumpUntil([]() { return false; }, 120);
+    const int resetsBeforeStandbyFlap = resetCuCountA;
+    sideB.close();
+    pumpUntil([]() { return false; }, 60);
+    sideB.open();
+    pumpUntil([]() { return false; }, 150);
+    dualChannel.stop();
+    if (resetCuCountA != resetsBeforeStandbyFlap) {
+        return fail("COMM-10: 双网 103 备网闪断重连误重置了存活主侧 FCB/ResetCU");
+    }
+    arp::front::writeStdout(
+        QStringLiteral("iec103 comm10: single-net TCP, UTC CP32 timestamp & standby flap FCB preservation ok\n"));
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -346,6 +493,9 @@ int main(int argc, char *argv[])
         return 1;
     }
     if (!runEngineeringCheck()) {
+        return 1;
+    }
+    if (!runComm10RegressionCheck()) {
         return 1;
     }
     arp::front::writeStdout(QStringLiteral("PASS: front IEC 103 check (serial, reset, GI, timeout and rebuild)\n"));

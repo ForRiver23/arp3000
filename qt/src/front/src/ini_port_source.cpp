@@ -169,9 +169,9 @@ const char* const kModbusTimeoutKeys[] = {
 };
 const char* const kIec61850Keys[] = {
     "ARCBNO",         "BRCBNO",          "ENTRYIDDIR",   "KEEPALIVEMS",  "REQUESTTIMEOUTMS",
-    "RCBSILENTMS",    "AWAITCMDTERM",    "OSITSEL",      "OSISSEL",      "OSIPSEL",
-    "OSIAPTITLE",     "OSIAEQUAL",       "LOCALOSITSEL", "LOCALOSISSEL", "LOCALOSIPSEL",
-    "CALLINGAPTITLE", "CALLINGAEQUAL"
+    "RCBSILENTMS",    "AWAITCMDTERM",    "CHECKBITS",    "CONTROLCHECKBITS",
+    "OSITSEL",        "OSISSEL",         "OSIPSEL",      "OSIAPTITLE",   "OSIAEQUAL",
+    "LOCALOSITSEL",   "LOCALOSISSEL",    "LOCALOSIPSEL", "CALLINGAPTITLE", "CALLINGAEQUAL"
 };
 const char* const kControlSchedulerKeys[] = {
     "CTRLBURST", "POLLGUARDMS", "MANUALHOLDMS", "CTRLQUEUE", "SETPOINTTYPE", "SETPOINTSBO"
@@ -834,6 +834,23 @@ void applyIec61850Keys(const QHash<QString, QString>& keys, Iec61850UnitConfig* 
                                                || awaitTermText == QStringLiteral("ON"));
         }
     }
+    const QString checkText = firstPresentKey(keys, "CHECKBITS", "CONTROLCHECKBITS").toUpper();
+    if (!checkText.isEmpty()) {
+        const int v = checkText.toInt(&ok, 0);
+        if (ok && v >= 0 && v <= 3) {
+            config->controlCheckBits = static_cast<quint8>(v & 0x03);
+        } else if (checkText == QStringLiteral("NONE")) {
+            config->controlCheckBits = 0x00;
+        } else if (checkText == QStringLiteral("INTERLOCK")
+                   || checkText == QStringLiteral("INTERLOCKCHECK")) {
+            config->controlCheckBits = 0x01;
+        } else if (checkText == QStringLiteral("SYNCHRO")
+                   || checkText == QStringLiteral("SYNCHROCHECK")) {
+            config->controlCheckBits = 0x02;
+        } else if (checkText == QStringLiteral("BOTH") || checkText == QStringLiteral("ALL")) {
+            config->controlCheckBits = 0x03;
+        }
+    }
 }
 
 void applyForwardKeys(const QHash<QString, QString>& keys, PortConfig* config)
@@ -1022,6 +1039,14 @@ bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<Por
                 continue;
             }
             settings.beginGroup(group);
+            const QString devA = readText(settings, "DEVICENAME");
+            if (!devA.isEmpty()) {
+                config.deviceName = devA;
+            }
+            const QString devB = readText(settings, "DEVICENAMEB");
+            if (!devB.isEmpty()) {
+                config.deviceNameB = devB;
+            }
             readIec104Options(settings, &config.iec104);
             readModbusTimeout(settings, &config);
             readControlSchedulerOptions(settings, &config);

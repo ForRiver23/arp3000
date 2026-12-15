@@ -614,6 +614,161 @@ void testDualNetRcbAndControlStateMachine()
         check(session.takeSgEvent(&sgEv) && !sgEv.success && sgEv.activeSg == 1u,
               "SGCB 返校不一致(期望4 实读1) 严格判失败");
     }
+
+    // 7. COMM-08 回归：等待 CommandTermination 期间拒绝并发控制覆盖 m_recentControl，notePathDown 清理并回报失败；
+    //    写只读 $RptID 失败时自动回读采用装置原 RptID；未启用或静默超时的单块 RCB 局部重订不阻塞 AssocReady、不连坐健康 RCB。
+    {
+        Iec61850ClientSession s2(pname);
+        CommPortLink singleLink;
+        singleLink.IFOPENED = 1;
+        singleLink.PORTTYPE = CommPortTypeNetwork;
+        singleLink.net.PARANETADDR = QStringLiteral("192.0.2.61");
+        singleLink.net.PARANETPORT = 102;
+        s2.setCommPort(singleLink);
+
+        Iec61850SessionConfig cfg2 = cfg;
+        cfg2.awaitCommandTermination = true;
+        cfg2.rcbSilentTimeoutMs = 5000;
+        cfg2.rcbs.clear();
+        Iec61850RcbConfig rcb0;
+        rcb0.ldName = QStringLiteral("IED1PROT");
+        rcb0.rcbName = QStringLiteral("LLN0$BR$brcbHealthy01");
+        rcb0.dataSetName = QStringLiteral("dsHealthy");
+        rcb0.buffered = true;
+        cfg2.rcbs.append(rcb0);
+        Iec61850RcbConfig rcb1;
+        rcb1.ldName = QStringLiteral("IED1PROT");
+        rcb1.rcbName = QStringLiteral("LLN0$UR$urcbFlaky01");
+        rcb1.dataSetName = QStringLiteral("dsFlaky");
+        rcb1.buffered = false;
+        cfg2.rcbs.append(rcb1);
+        s2.setConfig(cfg2);
+
+        SessionTick tUp = s2.notePathUp(NetSideA, 100);
+        check(tUp.sendFrames.size() == 1, "COMM-08: 单网建链发 CR");
+        s2.feed(encodeTpkt(encodeCotpCc(osi, 1, 2)), 110, NetSideA);
+        s2.takeOutgoing(&out, &outSides);
+        s2.feed(encodeTpkt(encodeCotpDt(
+                    encodeOsiAssociateResponse(osi, encodeMmsInitiateResponse(), true), true)),
+                120, NetSideA);
+
+        // 驱动两块 RCB 初次使能：rcb0 的 $RptID 写失败触发回读 "IED_NATIVE_BR01" 并启用成功；rcb1 的 $RptEna=1 写失败。
+        bool sawReadBackRptId = false;
+        for (int guard = 0; guard < 32; ++guard) {
+            s2.takeOutgoing(&out, &outSides);
+            if (out.isEmpty()) {
+                break;
+            }
+            MmsConfirmedReqInfo req;
+            check(decodeCotp(out.at(0).mid(4), &cotp) && decodeOsiData(cotp.payload, &mms)
+                      && decodeMmsConfirmedRequest(mms, &req),
+                  "COMM-08: 解码初次 RCB 请求");
+            if (req.serviceTag == MmsServiceWrite
+                && req.itemId == QStringLiteral("LLN0$BR$brcbHealthy01$RptID")) {
+                // 模拟只读 $RptID 写拒绝
+                s2.feed(encodeTpkt(encodeCotpDt(
+                            encodeOsiData(encodeMmsWriteResponse(req.invokeId, false, 3)), true)),
+                        130 + guard, NetSideA);
+            } else if (req.serviceTag == MmsServiceRead
+                       && req.itemId == QStringLiteral("LLN0$BR$brcbHealthy01$RptID")) {
+                sawReadBackRptId = true;
+                QVector<QByteArray> vals;
+                vals.append(encodeMmsVisibleString(QStringLiteral("IED_NATIVE_BR01")));
+                s2.feed(encodeTpkt(encodeCotpDt(
+                            encodeOsiData(encodeMmsReadResponse(req.invokeId, vals)), true)),
+                        130 + guard, NetSideA);
+            } else if (req.serviceTag == MmsServiceWrite
+                       && req.itemId == QStringLiteral("LLN0$UR$urcbFlaky01$RptEna")) {
+                bool enaVal = false;
+                if (req.writeData.asBool(&enaVal) && enaVal) {
+                    // 初次启用 rcb1 失败
+                    s2.feed(encodeTpkt(encodeCotpDt(
+                                encodeOsiData(encodeMmsWriteResponse(req.invokeId, false, 2)), true)),
+                            130 + guard, NetSideA);
+                } else {
+                    s2.feed(encodeTpkt(encodeCotpDt(
+                                encodeOsiData(encodeMmsWriteResponse(req.invokeId, true)), true)),
+                            130 + guard, NetSideA);
+                }
+            } else {
+                s2.feed(encodeTpkt(encodeCotpDt(
+                            encodeOsiData(encodeMmsWriteResponse(req.invokeId, true)), true)),
+                        130 + guard, NetSideA);
+            }
+        }
+        check(sawReadBackRptId && s2.sideReady(NetSideA),
+              "COMM-08: 只读 $RptID 写失败后自动 Read 回读装置原生 RptID 并进入 AssocReady");
+
+        // 用回读的原生 RptID "IED_NATIVE_BR01" 喂报告，验证映射命中（持续刷新 rcb0 lastReportMs）。
+        QVector<QByteArray> nativeRpt;
+        nativeRpt.append(encodeMmsVisibleString(QStringLiteral("IED_NATIVE_BR01")));
+        nativeRpt.append(encodeMmsBitString(QByteArray::fromHex("5980"), 6));
+        nativeRpt.append(encodeMmsUnsigned(1));
+        nativeRpt.append(encodeMmsVisibleString(QStringLiteral("IED1PROT/LLN0$dsHealthy")));
+        nativeRpt.append(encodeMmsOctetString(QByteArray::fromHex("0102030405060711")));
+        nativeRpt.append(encodeMmsUnsigned(1));
+        nativeRpt.append(encodeMmsBitString(QByteArray::fromHex("80"), 7));
+        nativeRpt.append(encodeMmsBool(true));
+        nativeRpt.append(encodeMmsBitString(QByteArray::fromHex("40"), 2));
+        s2.feed(encodeTpkt(encodeCotpDt(
+                    encodeOsiData(encodeMmsInformationReport(QStringLiteral("RPT"), nativeRpt)),
+                    true)),
+                3500, NetSideA);
+        Iec61850ReportEvent rptEv;
+        check(s2.takeReport(&rptEv) && rptEv.report.rptId == QStringLiteral("IED_NATIVE_BR01"),
+              "COMM-08: 原生 RptID 报告正常投递");
+
+        // 推进到 5500ms（超过 rcbSilentTimeoutMs=5000）：rcb0 在 3500ms 收到过报告健康无虞，
+        // 未成功启用的 rcb1 必须触发单块局部重订，且保持 sideReady=true、绝不触碰健康 rcb0！
+        SessionTick retryTick = s2.onTick(5500);
+        check(s2.sideReady(NetSideA), "COMM-08: 局部重订未启用 RCB 期间保持 AssocReady 不阻塞遥控");
+        bool touchedHealthyRcb0 = false;
+        bool retriedFlakyRcb1 = false;
+        QVector<QByteArray> stepFrames = retryTick.sendFrames;
+        for (int guard = 0; guard < 16 && !stepFrames.isEmpty(); ++guard) {
+            for (int f = 0; f < stepFrames.size(); ++f) {
+                MmsConfirmedReqInfo req;
+                if (decodeCotp(stepFrames.at(f).mid(4), &cotp) && decodeOsiData(cotp.payload, &mms)
+                    && decodeMmsConfirmedRequest(mms, &req)) {
+                    if (req.itemId.startsWith(QStringLiteral("LLN0$BR$brcbHealthy01"))) {
+                        touchedHealthyRcb0 = true;
+                    }
+                    if (req.itemId == QStringLiteral("LLN0$UR$urcbFlaky01$RptEna")) {
+                        retriedFlakyRcb1 = true;
+                    }
+                    s2.feed(encodeTpkt(encodeCotpDt(
+                                encodeOsiData(encodeMmsWriteResponse(req.invokeId, true)), true)),
+                            5510 + guard, NetSideA);
+                }
+            }
+            QVector<int> dummySides;
+            s2.takeOutgoing(&stepFrames, &dummySides);
+        }
+        check(retriedFlakyRcb1 && !touchedHealthyRcb0,
+              "COMM-08: 未启用 RCB 被自动重试启用且绝不连坐禁用健康 RCB");
+
+        // 验证 awaitCommandTermination=true 时：WriteResponse 回来进入 awaitingTermination 期间拒绝并发新控制，
+        // 且 notePathDown 立即清理等待态并上报失败事件。
+        check(s2.requestControl(401, QStringLiteral("IED1CTRL/CSWI1$CO$Pos$Oper"), 0, true, 0, 0.0,
+                                0x00, 6000),
+              "COMM-08: 发起需等待 CommandTermination 的增强安全直控");
+        s2.takeOutgoing(&out, &outSides);
+        check(out.size() == 1 && decodeCotp(out.at(0).mid(4), &cotp)
+                  && decodeOsiData(cotp.payload, &mms) && decodeMmsConfirmedRequest(mms, &ctrlReq),
+              "COMM-08: 解码增强安全直控 Write");
+        s2.feed(encodeTpkt(encodeCotpDt(
+                    encodeOsiData(encodeMmsWriteResponse(ctrlReq.invokeId, true)), true)),
+                6010, NetSideA);
+        check(!s2.takeControlEvent(&ctrlEv) && s2.hasOutstanding(),
+              "COMM-08: awaitCommandTermination 期间 WriteResponse 后仍处于在途等待态");
+        check(!s2.requestControl(402, QStringLiteral("IED1CTRL/CSWI2$CO$Pos$Oper"), 0, true, 0, 0.0,
+                                 0x00, 6020),
+              "COMM-08: awaitingTermination 期间严格拒绝并发遥控覆写 m_recentControl");
+        s2.notePathDown(NetSideA, 6030);
+        check(s2.takeControlEvent(&ctrlEv) && !ctrlEv.success && ctrlEv.ctrlSignalId == 401
+                  && !s2.hasOutstanding(),
+              "COMM-08: notePathDown 清理 awaitingTermination 状态并回报控制失败");
+    }
 }
 
 }  // namespace

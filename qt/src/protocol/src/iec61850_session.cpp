@@ -176,6 +176,7 @@ void Iec61850ClientSession::resetSide(SideState* side)
     side->missedKeepalives = 0;
     side->currentRcbIndex = 0;
     side->currentRcbStep = StepDisable;
+    side->singleRcbTarget = -1;
     side->pendingReqs.clear();
     buildSideRcbs(side);
 }
@@ -259,6 +260,10 @@ bool Iec61850ClientSession::hasPendingKind(const SideState& side, PendingReqKind
 
 bool Iec61850ClientSession::hasPendingControl(const SideState& side) const
 {
+    if (m_recentControl.active && m_recentControl.awaitingTermination
+        && m_recentControl.netSide == side.netSide) {
+        return true;
+    }
     for (QHash<quint32, PendingReq>::const_iterator it = side.pendingReqs.constBegin();
          it != side.pendingReqs.constEnd(); ++it) {
         const PendingReqKind k = it.value().kind;
@@ -268,6 +273,73 @@ bool Iec61850ClientSession::hasPendingControl(const SideState& side) const
         }
     }
     return false;
+}
+
+bool Iec61850ClientSession::hasAnyPendingControl() const
+{
+    if (m_recentControl.active && m_recentControl.awaitingTermination) {
+        return true;
+    }
+    return hasPendingControl(m_sides[0]) || hasPendingControl(m_sides[1]);
+}
+
+bool Iec61850ClientSession::hasOutstanding() const
+{
+    return hasAnyPendingControl();
+}
+
+void Iec61850ClientSession::cancelOutstanding()
+{
+    for (int i = 0; i < 2; ++i) {
+        SideState& side = m_sides[i];
+        QHash<quint32, PendingReq>::iterator it = side.pendingReqs.begin();
+        while (it != side.pendingReqs.end()) {
+            const PendingReqKind k = it.value().kind;
+            if (k == ReqControlAttr || k == ReqControlWrite || k == ReqSboRead
+                || k == ReqSgcbReadNum || k == ReqSgcbWriteAct || k == ReqSgcbVerifyAct) {
+                it = side.pendingReqs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    m_selection = ControlSelection();
+    m_recentControl = RecentControl();
+}
+
+void Iec61850ClientSession::readBackRcbRptId(SideState* side, int rcbIndex, qint64 nowMs)
+{
+    if (rcbIndex < 0 || rcbIndex >= side->rcbs.size()) {
+        advanceRcbStep(side, nowMs);
+        return;
+    }
+    const RcbRuntime& rcb = side->rcbs.at(rcbIndex);
+    const quint32 inv = allocInvokeId(side);
+    PendingReq req;
+    req.kind = ReqRcbReadRptId;
+    req.invokeId = inv;
+    req.sentAtMs = nowMs;
+    req.rcbIndex = rcbIndex;
+    req.rcbStep = StepRptId;
+    side->pendingReqs.insert(inv, req);
+    sendOsiMms(side,
+               encodeMmsReadRequest(inv, rcb.ldName, rcb.rcbName + QStringLiteral("$RptID")));
+}
+
+void Iec61850ClientSession::handleRcbEnableFailure(SideState* side, int rcbIndex, qint64 nowMs)
+{
+    if (rcbIndex >= 0 && rcbIndex < side->rcbs.size()) {
+        side->rcbs[rcbIndex].enabled = false;
+        side->rcbs[rcbIndex].lastReportMs = nowMs;
+        side->rcbs[rcbIndex].giRetries = 0;
+    }
+    if (side->singleRcbTarget >= 0) {
+        side->singleRcbTarget = -1;
+        return;
+    }
+    ++side->currentRcbIndex;
+    side->currentRcbStep = StepDisable;
+    startNextRcbStep(side, nowMs);
 }
 
 bool Iec61850ClientSession::hasPendingSilentGi(const SideState& side, int rcbIndex) const
@@ -354,6 +426,10 @@ void Iec61850ClientSession::startNextRcbStep(SideState* side, qint64 nowMs)
             side->rcbs[side->currentRcbIndex].enabled = true;
             side->rcbs[side->currentRcbIndex].lastReportMs = nowMs;
             side->rcbs[side->currentRcbIndex].giRetries = 0;
+            if (side->singleRcbTarget >= 0) {
+                side->singleRcbTarget = -1;
+                return;
+            }
             ++side->currentRcbIndex;
             side->currentRcbStep = StepDisable;
             continue;
@@ -494,6 +570,16 @@ void Iec61850ClientSession::handleMmsPdu(SideState* side, const QByteArray& mmsP
             const QHash<QString, int>::const_iterator it = side->rptIdToRcb.constFind(report.rptId);
             if (it != side->rptIdToRcb.constEnd()) {
                 matchedRcbIdx = it.value();
+            } else if (!report.rptId.isEmpty()) {
+                for (int r = 0; r < side->rcbs.size(); ++r) {
+                    if (side->rcbs.at(r).rcbKey == report.rptId
+                        || side->rcbs.at(r).rcbName == report.rptId) {
+                        matchedRcbIdx = r;
+                        break;
+                    }
+                }
+            }
+            if (matchedRcbIdx >= 0 && matchedRcbIdx < side->rcbs.size()) {
                 RcbRuntime& rt = side->rcbs[matchedRcbIdx];
                 rt.lastReportMs = nowMs;
                 rt.giRetries = 0;
@@ -599,13 +685,37 @@ void Iec61850ClientSession::handleConfirmedResp(SideState* side, const MmsConfir
             if (req.rcbStep == StepEntryId && req.rcbIndex >= 0
                 && req.rcbIndex < side->rcbs.size()) {
                 m_entryIds.remove(side->rcbs.at(req.rcbIndex).rcbKey);
+            } else if (req.rcbStep == StepRptId) {
+                // 装置 $RptID 只读拒绝写入：回读采用装置原 RptID 并注册映射，避免后续报告失配触发静默重订死循环。
+                readBackRcbRptId(side, req.rcbIndex, nowMs);
+                return;
             } else if (req.rcbStep == StepEnable) {
-                // RptEna=1 拒绝则跳过此 RCB 继续下一个，待静默巡检重试。
-                ++side->currentRcbIndex;
-                side->currentRcbStep = StepDisable;
-                startNextRcbStep(side, nowMs);
+                // RptEna=1 拒绝则跳过此 RCB 继续下一个，待静默巡检局部重试。
+                handleRcbEnableFailure(side, req.rcbIndex, nowMs);
                 return;
             }
+        }
+        advanceRcbStep(side, nowMs);
+        return;
+    }
+
+    if (req.kind == ReqRcbReadRptId) {
+        if (req.rcbIndex >= 0 && req.rcbIndex < side->rcbs.size()) {
+            RcbRuntime& rt = side->rcbs[req.rcbIndex];
+            QString actualRptId;
+            if (!resp.readResults.isEmpty() && !resp.readResults.at(0).isContext(0)) {
+                actualRptId = resp.readResults.at(0).asVisibleString().trimmed();
+            }
+            if (actualRptId.isEmpty()) {
+                actualRptId = rt.rcbKey;
+            }
+            if (actualRptId != rt.rptId) {
+                if (side->rptIdToRcb.value(rt.rptId, -1) == req.rcbIndex) {
+                    side->rptIdToRcb.remove(rt.rptId);
+                }
+                rt.rptId = actualRptId;
+            }
+            side->rptIdToRcb.insert(rt.rptId, req.rcbIndex);
         }
         advanceRcbStep(side, nowMs);
         return;
@@ -790,11 +900,22 @@ void Iec61850ClientSession::handleConfirmedError(SideState* side, const MmsConfi
     if (req.kind == ReqRcbStep) {
         if (req.rcbStep == StepEntryId && req.rcbIndex >= 0 && req.rcbIndex < side->rcbs.size()) {
             m_entryIds.remove(side->rcbs.at(req.rcbIndex).rcbKey);
-        } else if (req.rcbStep == StepEnable) {
-            ++side->currentRcbIndex;
-            side->currentRcbStep = StepDisable;
-            startNextRcbStep(side, nowMs);
+        } else if (req.rcbStep == StepRptId) {
+            readBackRcbRptId(side, req.rcbIndex, nowMs);
             return;
+        } else if (req.rcbStep == StepEnable) {
+            handleRcbEnableFailure(side, req.rcbIndex, nowMs);
+            return;
+        }
+        advanceRcbStep(side, nowMs);
+        return;
+    }
+    if (req.kind == ReqRcbReadRptId) {
+        if (req.rcbIndex >= 0 && req.rcbIndex < side->rcbs.size()) {
+            RcbRuntime& rt = side->rcbs[req.rcbIndex];
+            if (!side->rptIdToRcb.contains(rt.rcbKey)) {
+                side->rptIdToRcb.insert(rt.rcbKey, req.rcbIndex);
+            }
         }
         advanceRcbStep(side, nowMs);
         return;
@@ -983,7 +1104,7 @@ bool Iec61850ClientSession::requestSgcbControl(qint64 ctrlSignalId, const QStrin
         return false;
     }
     SideState* side = &m_sides[sideIndexOf(sideId)];
-    if (hasPendingControl(*side) || side->pendingReqs.size() >= side->maxOutstandingReqs) {
+    if (hasAnyPendingControl() || side->pendingReqs.size() >= side->maxOutstandingReqs) {
         return false;
     }
     if (controlStep == kControlStepCancel) {
@@ -1090,7 +1211,7 @@ bool Iec61850ClientSession::requestControl(qint64 ctrlSignalId, const QString& m
         return false;
     }
     SideState* side = &m_sides[sideIndexOf(sideId)];
-    if (hasPendingControl(*side) || side->pendingReqs.size() >= side->maxOutstandingReqs) {
+    if (hasAnyPendingControl() || side->pendingReqs.size() >= side->maxOutstandingReqs) {
         return false;
     }
     if (isNormalSbo) {
@@ -1236,7 +1357,7 @@ bool Iec61850ClientSession::requestSelectActiveSg(qint64 ctrlSignalId, const QSt
         return false;
     }
     SideState* side = &m_sides[sideIndexOf(sideId)];
-    if (hasPendingControl(*side) || side->pendingReqs.size() >= side->maxOutstandingReqs) {
+    if (hasAnyPendingControl() || side->pendingReqs.size() >= side->maxOutstandingReqs) {
         return false;
     }
     QString dom;
@@ -1423,7 +1544,7 @@ SessionTick Iec61850ClientSession::onTick(qint64 nowMs)
                         failSide(side, nowMs);
                         break;
                     }
-                } else if (expired.kind == ReqRcbStep) {
+                } else if (expired.kind == ReqRcbStep || expired.kind == ReqRcbReadRptId) {
                     setLastError(SessionTimeout);
                     failSide(side, nowMs);
                     break;
@@ -1462,23 +1583,24 @@ SessionTick Iec61850ClientSession::onTick(qint64 nowMs)
                 tryTriggerOverflowGi(side, r, nowMs);
             }
         }
-        // 3. 静默 RCB 补发 $GI=1（最多 4 次，超限重新 8 步使能；有在途遥控时不打断关联切回使能态）。
+        // 3. 静默或未成功启用 RCB 巡检：已启用 RCB 最多补发 4 次 $GI=1，超限或此前未启用成功时仅局部 8 步重订该单块 RCB，
+        //    保持 AssocReady 不阻断遥控、不连坐后续健康 RCB。
         if (m_config.rcbSilentTimeoutMs > 0 && !hasPendingSilentGi(*side, -1)
-            && side->pendingReqs.size() < side->maxOutstandingReqs) {
+            && !hasPendingKind(*side, ReqRcbStep) && !hasPendingKind(*side, ReqRcbReadRptId)
+            && side->singleRcbTarget < 0 && side->pendingReqs.size() < side->maxOutstandingReqs) {
             for (int r = 0; r < side->rcbs.size(); ++r) {
                 RcbRuntime& rt = side->rcbs[r];
-                if (!rt.enabled
-                    || !deadlineReached(nowMs, rt.lastReportMs, m_config.rcbSilentTimeoutMs)) {
+                if (!deadlineReached(nowMs, rt.lastReportMs, m_config.rcbSilentTimeoutMs)) {
                     continue;
                 }
-                if (rt.giRetries >= m_config.rcbGiMaxRetries) {
+                if (!rt.enabled || rt.giRetries >= m_config.rcbGiMaxRetries) {
                     if (hasPendingControl(*side)) {
                         continue;
                     }
-                    // 连续补召无响应：重新走 8 步使能该 RCB。
                     rt.enabled = false;
                     rt.giRetries = 0;
-                    side->phase = AssocEnablingRcb;
+                    rt.lastReportMs = nowMs;
+                    side->singleRcbTarget = r;
                     side->currentRcbIndex = r;
                     side->currentRcbStep = StepDisable;
                     startNextRcbStep(side, nowMs);
@@ -1527,6 +1649,18 @@ SessionTick Iec61850ClientSession::notePathDown(int netSide, qint64 nowMs)
         failSideControlRequests(side, -1, QStringLiteral("网侧断开"));
         if (m_selection.active && m_selection.netSide == netSide) {
             m_selection = ControlSelection();
+        }
+        if (m_recentControl.active && m_recentControl.netSide == netSide) {
+            if (m_recentControl.awaitingTermination) {
+                Iec61850ControlEvent ev;
+                ev.ctrlSignalId = m_recentControl.ctrlSignalId;
+                ev.controlStep = m_recentControl.controlStep;
+                ev.success = false;
+                ev.addCause = -1;
+                ev.detail = QStringLiteral("等待 CommandTermination 期间网侧断开");
+                m_controlEvents.push_back(ev);
+            }
+            m_recentControl = RecentControl();
         }
         resetSide(side);
     }

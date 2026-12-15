@@ -66,10 +66,12 @@ private:
 
     void stamp(ModbusMessage* message) const;
     bool echoMatches(const ModbusMessage& message) const;
+    QByteArray* rxBufferForSide(int netSide);
 
     Pending m_pending;
     quint16 m_nextTransaction;
     QByteArray m_rx;
+    QByteArray m_rxB;
     QVector<ModbusMessage> m_messages;
     int m_messageHead;  // takeMessage 已取到的位置，不逐个从队首删除
 };

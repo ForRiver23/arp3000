@@ -328,6 +328,35 @@ bool runReload(arp::front::FrontRuntime& runtime, arp::db::Database* db)
         || runtime.channel(3) != ch3Before) {
         return fail(QStringLiteral("后台异步重装完成后 2 号端口应按新配置 4500 重建，3 号端口照常"));
     }
+
+    // 8. COMM-13 回归：热重载失败时不得推进 ConfigWatch 已加载版本（带退避抑制紧循环），故障消除后同版本自动重试成功。
+    const int reloadsBeforeFail = runtime.configReloads();
+    if (!exec(db, QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"POLLINGINTV\" = 'NOT_AN_INT' "
+                                 "WHERE \"PORTID\" = 2"))
+        || !publishVersion(db, 8, QStringList() << QStringLiteral("CFGCOMMPORT"))) {
+        return false;
+    }
+    if (!runtime.pollConfigurationAsync()) {
+        return fail(QStringLiteral("COMM-13: 注入故障版本 8 后未能启动后台重装"));
+    }
+    const bool failDone = pumpUntil([&runtime]() { return !runtime.isConfigReloading(); }, kWaitMs);
+    if (!failDone || runtime.configReloads() != reloadsBeforeFail) {
+        return fail(QStringLiteral("COMM-13: 故障版本 8 重装失败不应增加 configReloads 计数"));
+    }
+    // 紧接着立即再调 pollConfigurationAsync()，同代次正处于指数退避窗口内，应返回 false 不疯狂拉线程。
+    if (runtime.pollConfigurationAsync()) {
+        return fail(QStringLiteral("COMM-13: 同代次重装失败后退避期内不应立即重复拉起后台线程"));
+    }
+    // 修复数据库列内容但【不】发布新版本号（保持版本 8）：直接调 pollConfiguration() 必须重试版本 8 并生效！
+    if (!exec(db, QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"POLLINGINTV\" = 5200 "
+                                 "WHERE \"PORTID\" = 2"))) {
+        return false;
+    }
+    if (!runtime.pollConfiguration() || runtime.configReloads() != reloadsBeforeFail + 1
+        || runtime.channel(2) == nullptr
+        || runtime.channel(2)->config().port.POLLINGINTV != 5200) {
+        return fail(QStringLiteral("COMM-13: 瞬时故障恢复后未能在不升版情况下重试应用版本 8"));
+    }
     return true;
 }
 

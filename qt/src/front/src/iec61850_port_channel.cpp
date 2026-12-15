@@ -560,7 +560,12 @@ bool Iec61850PortChannel::startScheduledCommand(const ScheduledCommand& item)
     m_pending.deadlineMs = now + portConfig().controlTimeoutMs;
     m_lastControlTargetKind.insert(ctrlId, targetKind);
 
-    if (!m_iecDriver->requestControl(ctrlId, varRef, step, boolVal, ctlValMode, numVal, 0x03)) {
+    const quint8 checkBits =
+        cb->checkBits >= 0
+            ? static_cast<quint8>(cb->checkBits & 0x03)
+            : static_cast<quint8>(portConfig().iec61850.controlCheckBits & 0x03);
+    if (!m_iecDriver->requestControl(ctrlId, varRef, step, boolVal, ctlValMode, numVal,
+                                     checkBits)) {
         m_pending.active = false;
         return false;
     }
@@ -574,6 +579,9 @@ void Iec61850PortChannel::onControlTimer()
         return;
     }
     m_pending.active = false;
+    if (m_iec61850 != nullptr) {
+        m_iec61850->cancelOutstanding();
+    }
     completeActiveControl(arp::scada::control_result::Timeout);
 }
 
@@ -596,18 +604,7 @@ void Iec61850PortChannel::onControlEvent(const protocol::Iec61850ControlEvent& e
         && m_pending.controlStep == event.controlStep) {
         m_pending.active = false;
         completeActiveControl(result);
-        return;
     }
-    int targetKind = m_lastControlTargetKind.value(event.ctrlSignalId, -1);
-    if (targetKind < 0) {
-        if (findControl(rtdb::SetpointTargetArpSet, event.ctrlSignalId) != nullptr
-            && findControl(rtdb::SetpointTargetControl, event.ctrlSignalId) == nullptr) {
-            targetKind = rtdb::SetpointTargetArpSet;
-        } else {
-            targetKind = rtdb::SetpointTargetControl;
-        }
-    }
-    reportControl(targetKind, event.ctrlSignalId, event.controlStep, result);
 }
 
 void Iec61850PortChannel::onEntryIdUpdated(const QString& rcbKey, const QByteArray& entryId)
@@ -717,11 +714,15 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                                             rptShort)) {
                             continue;
                         }
+                        handledDigital.insert(soe.scadaLinkId);
+                        if (!acceptReportTime(kAppTypeDigital, soe.scadaLinkId, rpt.hasTimeOfEntry,
+                                              defaultTimeMs, isGiOrIntegrity)) {
+                            continue;
+                        }
                         m_lastDigital61850Quality.insert(
                             soe.scadaLinkId,
                             m_lastDigital61850Quality.value(soe.scadaLinkId, 0) | kQualityInvalid);
                         invalidYxIds.push_back(static_cast<std::int64_t>(soe.scadaLinkId));
-                        handledDigital.insert(soe.scadaLinkId);
                     }
                 }
             }
@@ -737,12 +738,17 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                             || reportPosByFcda.contains(soe.stValPath.fcdaIndex0)) {
                             continue;
                         }
+                        const bool alreadyHandled = handledDigital.contains(soe.scadaLinkId);
+                        handledDigital.insert(soe.scadaLinkId);
+                        if (!acceptReportTime(kAppTypeDigital, soe.scadaLinkId, rpt.hasTimeOfEntry,
+                                              defaultTimeMs, isGiOrIntegrity)) {
+                            continue;
+                        }
                         m_lastDigital61850Quality.insert(
                             soe.scadaLinkId,
                             m_lastDigital61850Quality.value(soe.scadaLinkId, 0) | kQualityInvalid);
-                        if (!handledDigital.contains(soe.scadaLinkId)) {
+                        if (!alreadyHandled) {
                             invalidYxIds.push_back(static_cast<std::int64_t>(soe.scadaLinkId));
-                            handledDigital.insert(soe.scadaLinkId);
                         }
                     }
                 }
@@ -795,13 +801,14 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                     if (!decodeDigitalValue(*valNode, 0, &val, &invalidPos)) {
                         continue;
                     }
-                    int status = m_lastDigital61850Quality.value(soe.scadaLinkId, 0);
+                    int rawQuality = m_lastDigital61850Quality.value(soe.scadaLinkId, 0);
+                    bool hasNewQuality = false;
                     if (soe.qPath.valid) {
                         const int qPos = reportPosByFcda.value(soe.qPath.fcdaIndex0, -1);
                         if (qPos >= 0) {
                             if (rpt.isValueFailed(qPos)) {
-                                status |= kQualityInvalid;
-                                m_lastDigital61850Quality.insert(soe.scadaLinkId, status);
+                                rawQuality |= kQualityInvalid;
+                                hasNewQuality = true;
                             } else {
                                 const protocol::BerNode* qNode =
                                     rpt.values.at(qPos).nodeAtPath(soe.qPath.memberPath);
@@ -809,13 +816,14 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                                     QByteArray qBits;
                                     int qUnused = 0;
                                     if (qNode->asBitString(&qBits, &qUnused)) {
-                                        status = protocol::iec61850QualityToScada(qBits, qUnused);
-                                        m_lastDigital61850Quality.insert(soe.scadaLinkId, status);
+                                        rawQuality = protocol::iec61850QualityToScada(qBits, qUnused);
+                                        hasNewQuality = true;
                                     }
                                 }
                             }
                         }
                     }
+                    int status = rawQuality;
                     if (invalidPos) {
                         status |= kQualityInvalid;
                     }
@@ -833,12 +841,15 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                             }
                         }
                     }
-                    m_lastDigital61850Val.insert(soe.scadaLinkId, val);
                     handledDigital.insert(soe.scadaLinkId);
                     if (!acceptReportTime(kAppTypeDigital, soe.scadaLinkId, hasExplicitTime,
                                           timeMs, isGiOrIntegrity)) {
                         continue;
                     }
+                    if (hasNewQuality) {
+                        m_lastDigital61850Quality.insert(soe.scadaLinkId, rawQuality);
+                    }
+                    m_lastDigital61850Val.insert(soe.scadaLinkId, val);
                     // 双网并行收到同一 dchg 报告时，提前去重以同时避免对 Rtdb::kQueueYx 重复入队。
                     if (emitSoe
                         && isDuplicateSoe(soe.scadaLinkId, static_cast<int>(val), timeMs,
@@ -881,15 +892,7 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                     if (qNode == nullptr || !qNode->asBitString(&qBits, &qUnused)) {
                         continue;
                     }
-                    int status = protocol::iec61850QualityToScada(qBits, qUnused);
-                    m_lastDigital61850Quality.insert(soe.scadaLinkId, status);
-                    if (!m_lastDigital61850Val.contains(soe.scadaLinkId)) {
-                        continue;
-                    }
-                    const double lastVal = m_lastDigital61850Val.value(soe.scadaLinkId);
-                    if (lastVal == 2.0 || lastVal == 3.0) {
-                        status |= kQualityInvalid;
-                    }
+                    const int rawQuality = protocol::iec61850QualityToScada(qBits, qUnused);
                     qint64 timeMs = defaultTimeMs;
                     bool hasExplicitTime = rpt.hasTimeOfEntry;
                     if (soe.tPath.valid) {
@@ -908,6 +911,15 @@ void Iec61850PortChannel::onReport(const protocol::Iec61850ReportEvent& event)
                     if (!acceptReportTime(kAppTypeDigital, soe.scadaLinkId, hasExplicitTime,
                                           timeMs, isGiOrIntegrity)) {
                         continue;
+                    }
+                    m_lastDigital61850Quality.insert(soe.scadaLinkId, rawQuality);
+                    if (!m_lastDigital61850Val.contains(soe.scadaLinkId)) {
+                        continue;
+                    }
+                    const double lastVal = m_lastDigital61850Val.value(soe.scadaLinkId);
+                    int status = rawQuality;
+                    if (lastVal == 2.0 || lastVal == 3.0) {
+                        status |= kQualityInvalid;
                     }
                     rtdb::DigitalValue dig = rtdb::DigitalValue::empty();
                     dig.YXSIGNALID = soe.scadaLinkId;

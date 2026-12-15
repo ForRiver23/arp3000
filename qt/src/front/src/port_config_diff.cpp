@@ -79,7 +79,7 @@ QByteArray portConfigFingerprint(const PortConfig& config)
         << qint32(iec104.csPeriodSec) << qint32(iec104.qcc) << iec104.cp56Local
         << qint32(iec104.oneWayTimeoutSec);
     out << config.hostId << config.forwardTableNo << qint32(config.fullScaleCode)
-        << config.allowedMasterIps << config.controlEnableYxId
+        << config.allowedMasterIps << config.restrictMasterIps << config.controlEnableYxId
         << qint32(config.controlEnableYxState) << qint32(config.yxAddrBase)
         << qint32(config.ycAddrBase) << qint32(config.ymAddrBase) << qint32(config.ykAddrBase)
         << config.forwardSubstituted << config.forwardRequireSwitchSbo << config.channelName
@@ -99,7 +99,8 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out << u61850.unitId << u61850.modelId << u61850.iedName << u61850.serverName
         << qint32(u61850.aRcbNo) << qint32(u61850.bRcbNo) << qint32(u61850.keepaliveIntervalMs)
         << qint32(u61850.requestTimeoutMs) << qint32(u61850.rcbSilentTimeoutMs)
-        << u61850.awaitCommandTermination << u61850.entryIdDir << u61850.osi.localTsel << u61850.osi.remoteTsel
+        << u61850.awaitCommandTermination << qint32(u61850.controlCheckBits) << u61850.entryIdDir
+        << u61850.osi.localTsel << u61850.osi.remoteTsel
         << u61850.osi.localSsel << u61850.osi.remoteSsel << u61850.osi.localPsel
         << u61850.osi.remotePsel << u61850.osi.calledApTitle << qint32(u61850.osi.calledAeQualifier)
         << u61850.osi.callingApTitle << qint32(u61850.osi.callingAeQualifier)
@@ -124,7 +125,7 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     for (int i = 0; i < u61850.controls.size(); ++i) {
         const Iec61850ControlBinding& c = u61850.controls.at(i);
         out << c.ctrlSignalId << qint32(c.targetKind) << c.mmsVarName << c.stopMmsVarName
-            << qint32(c.controlType);
+            << qint32(c.controlType) << qint32(c.checkBits);
     }
     return bytes;
 }
