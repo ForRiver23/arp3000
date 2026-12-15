@@ -3,10 +3,15 @@
 #include <QDataStream>
 #include <QtGlobal>
 
+#include <cmath>
+
 namespace arp {
 namespace hisstore {
 
 QByteArray CurveCodec::encode(const QList<double> &values) {
+    if (values.size() > kMaxPoints) {
+        return QByteArray();
+    }
     QByteArray blob;
     QDataStream stream(&blob, QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_5_0);
@@ -14,7 +19,8 @@ QByteArray CurveCodec::encode(const QList<double> &values) {
     stream << static_cast<qint32>(kVersion);
     stream << static_cast<qint32>(values.size());
     for (int i = 0; i < values.size(); ++i) {
-        stream << values.at(i);
+        const double v = values.at(i);
+        stream << (std::isfinite(v) ? v : missingValue());
     }
     return blob;
 }
@@ -52,6 +58,9 @@ bool CurveCodec::decode(const QByteArray &blob, QList<double> *values) {
 }
 
 QByteArray CurveCodec::encodeChanges(const QList<HistoryPoint> &points, qint64 baseMs) {
+    if (points.size() > kMaxPoints) {
+        return QByteArray();
+    }
     QByteArray blob;
     QDataStream stream(&blob, QIODevice::WriteOnly);
     stream.setVersion(QDataStream::Qt_5_0);
@@ -65,7 +74,7 @@ QByteArray CurveCodec::encodeChanges(const QList<HistoryPoint> &points, qint64 b
             return QByteArray();
         }
         stream << static_cast<qint32>(offset);
-        stream << point.value;
+        stream << (std::isfinite(point.value) ? point.value : missingValue());
         stream << static_cast<qint32>(point.quality);
     }
     return blob;
@@ -110,7 +119,7 @@ double CurveCodec::missingValue() {
 }
 
 bool CurveCodec::isMissing(double value) {
-    return qIsNaN(value);
+    return !std::isfinite(value);
 }
 
 } // namespace hisstore

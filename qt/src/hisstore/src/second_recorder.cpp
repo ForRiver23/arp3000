@@ -10,6 +10,7 @@
 #include <QVector>
 #include <QtGlobal>
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -48,6 +49,7 @@ SecondRecorder::Hour::Hour()
 SecondRecorder::Channel::Channel()
     : hasSample(false)
     , lastSampleMs(0)
+    , lastSampleMonoMs(0)
     , hasLast(false)
 {
 }
@@ -106,6 +108,7 @@ bool SecondRecorder::sameValue(double a, double b) const {
 
 void SecondRecorder::tick() {
     const qint64 now = m_clock.nowMs();
+    const qint64 monoNow = m_clock.monotonicMs();
     m_currentHour = segmentStartOf(kStoreSecond, now);
     // 前置停了、崩了（现场数据心跳停了）：断面上停住的值按品质无效记，与分钟级记录器一致。
     const bool stale = m_rtdb->dataStale(QDateTime::currentMSecsSinceEpoch());
@@ -115,7 +118,10 @@ void SecondRecorder::tick() {
     QVector<int> powerIndices;
     for (int i = 0; i < m_channels.size(); ++i) {
         const Channel &channel = m_channels.at(i);
-        if (channel.hasSample && now - channel.lastSampleMs < channel.point.periodMs) {
+        // 用单调时钟控制采样间隔（外部测试时钟发生回拨时 monoNow < lastSampleMonoMs 也立即重新锚定），
+        // 避免系统墙钟 NTP 回拨导致采样永久停摆。
+        if (channel.hasSample && monoNow >= channel.lastSampleMonoMs
+            && monoNow - channel.lastSampleMonoMs < channel.point.periodMs) {
             continue;
         }
         if (channel.point.sigType == 3) {
@@ -126,12 +132,14 @@ void SecondRecorder::tick() {
             analogIndices.append(i);
         }
     }
-    const auto recordSample = [this, now, stale](Channel &channel, double value, qint64 quality) {
+    const auto recordSample = [this, now, monoNow, stale](Channel &channel, double value,
+                                                          qint64 quality) {
         if (stale) {
             quality |= scada::quality::Invalid;
         }
         channel.hasSample = true;
         channel.lastSampleMs = now;
+        channel.lastSampleMonoMs = monoNow;
         /* 每个采样到的整点都有段，即使这一小时没有变化。 */
         Hour *hour = hourOf(&channel, m_currentHour);
         const bool changed = !channel.hasLast || quality != channel.last.quality
@@ -140,10 +148,22 @@ void SecondRecorder::tick() {
             return;
         }
         const HistoryPoint point(now, value, quality);
-        if (!hour->points.isEmpty() && hour->points.last().timeMs == now) {
+        if (hour->points.isEmpty() || hour->points.last().timeMs < now) {
+            hour->points.append(point);
+        } else if (hour->points.last().timeMs == now) {
             hour->points[hour->points.size() - 1] = point;
         } else {
-            hour->points.append(point);
+            // 墙钟在同一小时内发生回拨时保持点序列按 timeMs 单调有序，避免聚合区间出现负时长。
+            QList<HistoryPoint>::iterator pos = std::lower_bound(
+                hour->points.begin(), hour->points.end(), now,
+                [](const HistoryPoint &existing, qint64 targetMs) {
+                    return existing.timeMs < targetMs;
+                });
+            if (pos != hour->points.end() && pos->timeMs == now) {
+                *pos = point;
+            } else {
+                hour->points.insert(pos, point);
+            }
         }
         hour->dirty = true;
         channel.last = point;
@@ -271,7 +291,22 @@ void SecondRecorder::dropWrittenHours() {
     }
 }
 
+void SecondRecorder::clearCache() {
+    for (int i = 0; i < m_channels.size(); ++i) {
+        m_channels[i].hasSample = false;
+        m_channels[i].lastSampleMs = 0;
+        m_channels[i].lastSampleMonoMs = 0;
+        m_channels[i].hasLast = false;
+        m_channels[i].last = HistoryPoint();
+        m_channels[i].hours.clear();
+    }
+    m_currentHour = 0;
+    m_flushing = false;
+    m_flushCursor = 0;
+}
+
 bool SecondRecorder::restoreCurrentHour(QString *error) {
+    clearCache();
     const qint64 now = m_clock.nowMs();
     m_currentHour = segmentStartOf(kStoreSecond, now);
     if (m_channels.isEmpty()) {

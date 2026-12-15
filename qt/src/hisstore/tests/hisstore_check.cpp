@@ -166,6 +166,29 @@ bool checkCurveCodec(QString *error) {
         *error = QStringLiteral("末尾多出字节的曲线不应解码成功");
         return false;
     }
+    // HIS-03 / HIS-06：±Inf 一律按缺测处理，且编码拒绝超过 kMaxPoints 的输入。
+    if (!expectTrue(CurveCodec::isMissing(qInf()) && CurveCodec::isMissing(-qInf()),
+                    "±Inf 应按缺测识别", error)) {
+        return false;
+    }
+    QList<double> infVals;
+    infVals << qInf() << 5.0;
+    QList<double> infDecoded;
+    if (!CurveCodec::decode(CurveCodec::encode(infVals), &infDecoded)
+        || !expectTrue(infDecoded.size() == 2 && CurveCodec::isMissing(infDecoded.at(0))
+                           && infDecoded.at(1) == 5.0,
+                       "编码时 ±Inf 归一化为缺测值", error)) {
+        return false;
+    }
+    QList<double> oversized;
+    oversized.reserve(CurveCodec::kMaxPoints + 1);
+    for (int i = 0; i <= CurveCodec::kMaxPoints; ++i) {
+        oversized.append(0.0);
+    }
+    if (!expectTrue(CurveCodec::encode(oversized).isEmpty(),
+                    "超出 kMaxPoints 的曲线编码应返回空字节串", error)) {
+        return false;
+    }
     return true;
 }
 

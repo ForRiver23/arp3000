@@ -23,6 +23,7 @@ struct CategorySpec {
     const char *from;
     const char *time;
     const char *ms;
+    const char *tieKey;
     const char *siteName;
     const char *bayName;
     const char *equipName;
@@ -30,6 +31,7 @@ struct CategorySpec {
     const char *bayId;
     const char *equipId;
     const char *ack;
+    bool ackNotNull;
     const char *ackPerson;
     const char *level;
     const char *keywords;
@@ -37,58 +39,60 @@ struct CategorySpec {
 };
 
 const CategorySpec kSpecs[kEventCategoryCount] = {
-    {EventCategory::Cos, "HTCOSLOG", "STARTTIME", "MSEC", "SITENAME", "BAYNAME", "EQUIPNAME",
-     "SITEID", "BAYID", "EQUIPID", "FLAGACK", "ACKPERSON", "YXID", "YXNAME",
+    {EventCategory::Cos, "HTCOSLOG", "STARTTIME", "MSEC", "LOCALID", "SITENAME", "BAYNAME",
+     "EQUIPNAME", "SITEID", "BAYID", "EQUIPID", "FLAGACK", true, "ACKPERSON", "YXID", "YXNAME",
      "YXID, YXNAME, OLDVALUE, NEWVALUE"},
-    {EventCategory::Soe, "HTSOELOG", "STARTTIME", "STARTMS", "SITENAME", "BAYNAME", "EQUIPNAME",
-     "SITEID", "BAYID", "EQUIPID", "FLAGACK", "ACKPERSON", "YXID", "YXNAME,EVENTNAME",
-     "YXID, YXNAME, EVENTNAME, VALUETYPE"},
-    {EventCategory::Limit, "HTBREAKLIMITLOG", "STARTTIME", nullptr, "SITENAME", "BAYNAME",
-     "EQUIPNAME", "SITEID", "BAYID", "EQUIPID", "FLAGACK", "ACKPERSON", nullptr,
+    {EventCategory::Soe, "HTSOELOG", "STARTTIME", "STARTMS", "LOCALID", "SITENAME", "BAYNAME",
+     "EQUIPNAME", "SITEID", "BAYID", "EQUIPID", "FLAGACK", false, "ACKPERSON", "YXID",
+     "YXNAME,EVENTNAME", "YXID, YXNAME, EVENTNAME, VALUETYPE"},
+    {EventCategory::Limit, "HTBREAKLIMITLOG", "STARTTIME", nullptr, "LOCALID", "SITENAME",
+     "BAYNAME", "EQUIPNAME", "SITEID", "BAYID", "EQUIPID", "FLAGACK", false, "ACKPERSON", nullptr,
      "SIGNALNAME,EVENTNAME",
      "SIGTYPE, SIGNALID, SIGNALNAME, BREAKLIMITTYPE, BREAKVALUE, LIMITVALUE, ENDTIME, RECOVERD, "
      "RECOVERVALUE, EVENTNAME"},
-    {EventCategory::Protection, "HTRLYSOELOG", "STARTTIME", "STARTMS", "SITENAME", "BAYNAME",
-     "EQUIPNAME", nullptr, nullptr, nullptr, "FLAGACK", "ACKPERSON", nullptr,
+    {EventCategory::Protection, "HTRLYSOELOG", "STARTTIME", "STARTMS", "LOCALID", "SITENAME",
+     "BAYNAME", "EQUIPNAME", nullptr, nullptr, nullptr, "FLAGACK", false, "ACKPERSON", nullptr,
      "EVENTNAME,FAULTNAME,UNITNAME", "UNITNAME, EVENTNAME, FAULTNAME, FAULTVALUE, MEASURE"},
-    {EventCategory::SelfCheck, "HTRLYSELFCHECKLOG", "STARTTIME", "STARTMS", "SITENAME", "BAYNAME",
-     "EQUIPNAME", nullptr, nullptr, nullptr, "FLAGACK", "ACKPERSON", nullptr, "CHECKNAME,UNITNAME",
-     "UNITNAME, CHECKNAME"},
-    {EventCategory::Operation, "HTOPERATIONLOG", "STARTTIME", nullptr, "SITENAME", "BAYNAME",
-     "EQUIPNAME", nullptr, nullptr, nullptr, "FLAGACK", "ACKPERSON", nullptr,
+    {EventCategory::SelfCheck, "HTRLYSELFCHECKLOG", "STARTTIME", "STARTMS", "LOCALID", "SITENAME",
+     "BAYNAME", "EQUIPNAME", nullptr, nullptr, nullptr, "FLAGACK", false, "ACKPERSON", nullptr,
+     "CHECKNAME,UNITNAME", "UNITNAME, CHECKNAME"},
+    {EventCategory::Operation, "HTOPERATIONLOG", "STARTTIME", nullptr, "LOCALID", "SITENAME",
+     "BAYNAME", "EQUIPNAME", nullptr, nullptr, nullptr, "FLAGACK", false, "ACKPERSON", nullptr,
      "CTRLSIGNAME,OPERATIONMSG,OPERATORNAME",
      "CTRLSIGID, CTRLSIGNAME, OPERTYPE, OPERVALUE, OPERATIONMSG, OPERATIONRESULT, OPERATORNAME, "
      "SUPERVISORNAME, CTRLTYPE"},
-    {EventCategory::System, "SYSERRORINFO", "STARTTIME", nullptr, "SITENAME", nullptr, nullptr,
-     nullptr, nullptr, nullptr, "FLAGACK", "ACKPERSON", nullptr, "ERRORINFO,SOURCENAME",
-     "SOURCENAME, ERRORINFO, ERRTYPE, ERRSTATE"},
-    {EventCategory::UserOperation, "HTUSERLOG", "STARTTIME", nullptr, nullptr, nullptr, nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "USERNAME,LOGTYPENAME",
+    {EventCategory::System, "SYSERRORINFO", "STARTTIME", nullptr, "LOCALID", "SITENAME", nullptr,
+     nullptr, nullptr, nullptr, nullptr, "FLAGACK", false, "ACKPERSON", nullptr,
+     "ERRORINFO,SOURCENAME", "SOURCENAME, ERRORINFO, ERRTYPE, ERRSTATE"},
+    {EventCategory::UserOperation, "HTUSERLOG", "STARTTIME", nullptr, "LOCALID", nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, "USERNAME,LOGTYPENAME",
      "USERNAME, LOGTYPENAME, LOGTYPE"},
-    {EventCategory::UserLogin, "USERLOGINFO", "LOGTIME", nullptr, nullptr, nullptr, nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "USERNAME",
+    {EventCategory::UserLogin, "USERLOGINFO", "LOGTIME", nullptr, "LOGID", nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, "USERNAME",
      "USERNAME, LOGSTATUS, USERID"},
-    {EventCategory::Ticket, "WFHISTORYTICKET", "STARTTIME", nullptr, nullptr, nullptr, nullptr,
-     "SITEID", "BAYID", nullptr, nullptr, nullptr, nullptr, "WFHISTORYTICKETNAME,TICKETNO",
+    {EventCategory::Ticket, "WFHISTORYTICKET", "STARTTIME", nullptr, "ID", nullptr, nullptr,
+     nullptr, "SITEID", "BAYID", nullptr, nullptr, false, nullptr, nullptr,
+     "WFHISTORYTICKETNAME,TICKETNO",
      "WFHISTORYTICKETNAME, TICKETNO, EXECUTERESULT, ENDTIME, OPERATOR, SUPERVISOR, WATCH"},
-    {EventCategory::Vqc, "HTVQCLOG", "ACTTIME", nullptr, "SITENAME", nullptr, nullptr, "SITEID",
-     nullptr, nullptr, "FLAGACK", "ACKPERSON", nullptr, "ACTDEVICENAME,ACTTACTIC,ACTRESULT",
+    {EventCategory::Vqc, "HTVQCLOG", "ACTTIME", nullptr, "LOCALID", "SITENAME", nullptr, nullptr,
+     "SITEID", nullptr, nullptr, "FLAGACK", false, "ACKPERSON", nullptr,
+     "ACTDEVICENAME,ACTTACTIC,ACTRESULT",
      "ACTDEVICENAME, ACTTACTIC, ACTRESULT, ACTINFOBEFORE, ACTINFOAFTER, OPERATORNAME"},
-    {EventCategory::ServerExit, "SERVEREXITLOG", "EXITDATE", nullptr, nullptr, nullptr, nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, "ID"},
-    {EventCategory::Sign, "HISSIGNDATA", "CREATETIME", nullptr, nullptr, nullptr, nullptr, nullptr,
-     nullptr, "EQUIPID", nullptr, nullptr, nullptr, "CREATEPERSON,OVERPERSON",
+    {EventCategory::ServerExit, "SERVEREXITLOG", "EXITDATE", nullptr, "ID", nullptr, nullptr,
+     nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr, nullptr, "ID"},
+    {EventCategory::Sign, "HISSIGNDATA", "CREATETIME", nullptr, "ID", nullptr, nullptr, nullptr,
+     nullptr, nullptr, "EQUIPID", nullptr, false, nullptr, nullptr, "CREATEPERSON,OVERPERSON",
      "MODELID, CREATEPERSON, OVERTIME, OVERPERSON"},
     // CFGMODIFYLOG 经 INDEXID 连 CFGMODIFYINDEXLOG（两表同名列；连接列待查证，见设计稿第 3 节）。
     {EventCategory::ConfigChange,
      "CFGMODIFYLOG L JOIN CFGMODIFYINDEXLOG I ON L.INDEXID = I.INDEXID", "I.MODIFYTIME", nullptr,
-     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+     "L.ID", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false, nullptr, nullptr,
      "I.MODIFYCONTENT,I.MODIFYUSER",
      "I.MODIFYCONTENT, L.TABLETYPE, L.RECORDID, L.CONTENTBEFORE, L.CONTENTAFTER, I.MODIFYUSER, "
      "I.SAVEUSER"},
 };
 
-const int kExtra = 10;
+const int kExtra = 11;
 
 const CategorySpec &specOf(EventCategory category) { return kSpecs[static_cast<int>(category)]; }
 
@@ -96,33 +100,81 @@ QString column(const char *name) {
     return name == nullptr ? QStringLiteral("NULL") : QString::fromLatin1(name);
 }
 
+QString escapeLikePattern(const QString &raw) {
+    QString out;
+    out.reserve(raw.size() + 8);
+    for (int i = 0; i < raw.size(); ++i) {
+        const QChar c = raw.at(i);
+        if (c == QLatin1Char('\\') || c == QLatin1Char('%') || c == QLatin1Char('_')) {
+            out.append(QLatin1Char('\\'));
+        }
+        out.append(c);
+    }
+    return out;
+}
+
 /* 一类的 WHERE：时间区间、厂站间隔设备、级别、确认、关键字，参数按顺序追加到 params。 */
 QString whereOf(const CategorySpec &spec, const EventFilter &filter, const SqlDialect &dialect,
-                QList<DbParam> *params) {
+                const NameLookup *names, QList<DbParam> *params) {
     QStringList parts;
     const QString time = QString::fromLatin1(spec.time);
     parts << QStringLiteral("%1 >= %2").arg(time, dialect.dateSlot())
           << QStringLiteral("%1 < %2").arg(time, dialect.dateSlot());
     *params << SqlDialect::dateParam(filter.from) << SqlDialect::dateParam(filter.to);
-    struct Place {
-        qint64 id;
-        QString name;
-        const char *idColumn;
-        const char *nameColumn;
-    };
-    const Place places[] = {{filter.siteId, filter.siteName, spec.siteId, spec.siteName},
-                            {filter.bayId, filter.bayName, spec.bayId, spec.bayName},
-                            {filter.equipId, filter.equipName, spec.equipId, spec.equipName}};
-    for (int i = 0; i < 3; ++i) {
-        if (places[i].id < 0) {
-            continue;
+
+    const QString resolvedSiteName =
+        (!filter.siteName.isEmpty() || names == nullptr || filter.siteId < 0)
+            ? filter.siteName
+            : names->sites.value(filter.siteId);
+    const QString resolvedBayName =
+        (!filter.bayName.isEmpty() || names == nullptr || filter.bayId < 0)
+            ? filter.bayName
+            : names->bays.value(filter.bayId);
+    const QString resolvedEquipName =
+        (!filter.equipName.isEmpty() || names == nullptr || filter.equipId < 0)
+            ? filter.equipName
+            : names->equips.value(filter.equipId);
+
+    if (filter.siteId >= 0) {
+        if (spec.siteId != nullptr) {
+            parts << QStringLiteral("%1 = ?").arg(column(spec.siteId));
+            *params << DbParam::integerParam(filter.siteId);
+        } else if (spec.siteName != nullptr) {
+            parts << QStringLiteral("%1 = ?").arg(column(spec.siteName));
+            *params << DbParam::text(resolvedSiteName);
+        } else if (spec.equipId != nullptr) {
+            parts << QStringLiteral("%1 IN (SELECT E.EQUIPID FROM CFGEQUIP E "
+                                    "JOIN CFGBAY B ON E.BAYID = B.BAYID WHERE B.SITEID = ?)")
+                         .arg(column(spec.equipId));
+            *params << DbParam::integerParam(filter.siteId);
+        } else {
+            parts << QStringLiteral("1 = 0");
         }
-        if (places[i].idColumn != nullptr) {
-            parts << QStringLiteral("%1 = ?").arg(column(places[i].idColumn));
-            *params << DbParam::integerParam(places[i].id);
-        } else if (places[i].nameColumn != nullptr) {
-            parts << QStringLiteral("%1 = ?").arg(column(places[i].nameColumn));
-            *params << DbParam::text(places[i].name);
+    }
+    if (filter.bayId >= 0) {
+        if (spec.bayId != nullptr) {
+            parts << QStringLiteral("%1 = ?").arg(column(spec.bayId));
+            *params << DbParam::integerParam(filter.bayId);
+        } else if (spec.bayName != nullptr) {
+            parts << QStringLiteral("%1 = ?").arg(column(spec.bayName));
+            *params << DbParam::text(resolvedBayName);
+        } else if (spec.equipId != nullptr) {
+            parts << QStringLiteral("%1 IN (SELECT EQUIPID FROM CFGEQUIP WHERE BAYID = ?)")
+                         .arg(column(spec.equipId));
+            *params << DbParam::integerParam(filter.bayId);
+        } else {
+            parts << QStringLiteral("1 = 0");
+        }
+    }
+    if (filter.equipId >= 0) {
+        if (spec.equipId != nullptr) {
+            parts << QStringLiteral("%1 = ?").arg(column(spec.equipId));
+            *params << DbParam::integerParam(filter.equipId);
+        } else if (spec.equipName != nullptr) {
+            parts << QStringLiteral("%1 = ?").arg(column(spec.equipName));
+            *params << DbParam::text(resolvedEquipName);
+        } else {
+            parts << QStringLiteral("1 = 0");
         }
     }
     if (filter.level != EventLevel::Any && spec.level != nullptr) {
@@ -134,18 +186,24 @@ QString whereOf(const CategorySpec &spec, const EventFilter &filter, const SqlDi
     if (filter.ack == AckFilter::Acked && spec.ack != nullptr) {
         parts << QStringLiteral("%1 = 1").arg(column(spec.ack));
     } else if (filter.ack == AckFilter::Unacked && spec.ack != nullptr) {
-        parts << QStringLiteral("(%1 = 0 OR %1 IS NULL)").arg(column(spec.ack));
+        // HTCOSLOG.FLAGACK 为 NOT NULL，直接用 = 0 命中 SQLite 部分索引及各库复合索引前导列。
+        if (spec.ackNotNull) {
+            parts << QStringLiteral("%1 = 0").arg(column(spec.ack));
+        } else {
+            parts << QStringLiteral("(%1 = 0 OR %1 IS NULL)").arg(column(spec.ack));
+        }
     }
     const QString keyword = filter.keyword.trimmed();
     if (!keyword.isEmpty()) {
         if (spec.keywords == nullptr) {
             parts << QStringLiteral("1 = 0");
         } else {
+            const QString escaped = escapeLikePattern(keyword.toUpper());
             QStringList any;
             const QStringList columns = QString::fromLatin1(spec.keywords).split(QLatin1Char(','));
             for (int i = 0; i < columns.size(); ++i) {
-                any << QStringLiteral("UPPER(%1) LIKE ?").arg(columns.at(i));
-                *params << DbParam::text(QLatin1Char('%') + keyword.toUpper() + QLatin1Char('%'));
+                any << QStringLiteral("UPPER(%1) LIKE ? ESCAPE '\\'").arg(columns.at(i));
+                *params << DbParam::text(QLatin1Char('%') + escaped + QLatin1Char('%'));
             }
             parts << QLatin1Char('(') + any.join(QStringLiteral(" OR ")) + QLatin1Char(')');
         }
@@ -154,16 +212,24 @@ QString whereOf(const CategorySpec &spec, const EventFilter &filter, const SqlDi
 }
 
 QString selectOf(const CategorySpec &spec, const EventFilter &filter, const SqlDialect &dialect,
-                 QList<DbParam> *params) {
+                 const NameLookup *names, QList<DbParam> *params) {
     const QString order = filter.ascending ? QStringLiteral("ASC") : QStringLiteral("DESC");
+    const QString timeCol = column(spec.time);
+    const QString tieCol = column(spec.tieKey);
+    const QString orderBy = spec.ms == nullptr
+        ? QStringLiteral("%1 %3, %2 %3").arg(timeCol, tieCol, order)
+        : QStringLiteral("%1 %4, %2 %4, %3 %4").arg(timeCol, column(spec.ms), tieCol, order);
     return QStringLiteral(
-               "SELECT %1 AS EVT_TIME, %2 AS EVT_MS, %3, %4, %5, %6, %7, %8, %9, %10, %11 "
-               "FROM %12 WHERE %13 ORDER BY EVT_TIME %14, EVT_MS %14")
-        .arg(column(spec.time), spec.ms == nullptr ? QStringLiteral("0") : column(spec.ms),
+               "SELECT %1 AS EVT_TIME, %2 AS EVT_MS, %3 AS EVT_SITENAME, %4 AS EVT_BAYNAME, "
+               "%5 AS EVT_EQUIPNAME, %6 AS EVT_ACK, %7 AS EVT_ACKPERSON, %8 AS EVT_SITEID, "
+               "%9 AS EVT_BAYID, %10 AS EVT_EQUIPID, %11 AS EVT_TIE, %12 "
+               "FROM %13 WHERE %14 ORDER BY %15")
+        .arg(dialect.dateText(timeCol), spec.ms == nullptr ? QStringLiteral("0") : column(spec.ms),
              column(spec.siteName), column(spec.bayName), column(spec.equipName), column(spec.ack),
              column(spec.ackPerson), column(spec.siteId), column(spec.bayId))
-        .arg(column(spec.equipId), QString::fromLatin1(spec.extra), QString::fromLatin1(spec.from),
-             whereOf(spec, filter, dialect, params), order);
+        .arg(column(spec.equipId), tieCol, QString::fromLatin1(spec.extra),
+             QString::fromLatin1(spec.from), whereOf(spec, filter, dialect, names, params),
+             orderBy);
 }
 
 QString text(const DbRow &row, int index) { return SqlDialect::textOf(row.value(index)).trimmed(); }
@@ -464,7 +530,21 @@ bool EventQuery::participates(EventCategory category, const EventFilter &filter)
     if (filter.level != EventLevel::Any && spec.level == nullptr) {
         return false;
     }
-    return filter.ack == AckFilter::Any || spec.ack != nullptr;
+    if (filter.ack != AckFilter::Any && spec.ack == nullptr) {
+        return false;
+    }
+    if (filter.siteId >= 0 && spec.siteId == nullptr && spec.siteName == nullptr
+        && spec.equipId == nullptr) {
+        return false;
+    }
+    if (filter.bayId >= 0 && spec.bayId == nullptr && spec.bayName == nullptr
+        && spec.equipId == nullptr) {
+        return false;
+    }
+    if (filter.equipId >= 0 && spec.equipId == nullptr && spec.equipName == nullptr) {
+        return false;
+    }
+    return true;
 }
 
 bool EventQuery::count(const EventFilter &filter, qint64 *total, QString *error) const {
@@ -479,7 +559,8 @@ bool EventQuery::count(const EventFilter &filter, qint64 *total, QString *error)
         const CategorySpec &spec = specOf(category);
         const QString sql =
             QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2")
-                .arg(QString::fromLatin1(spec.from), whereOf(spec, filter, dialect, &params));
+                .arg(QString::fromLatin1(spec.from),
+                     whereOf(spec, filter, dialect, m_names, &params));
         QList<DbRow> rows;
         if (!m_db->queryRows(sql, params, &rows, error)) {
             return false;
@@ -503,7 +584,7 @@ bool EventQuery::page(const EventFilter &filter, int offset, int count, QList<Ev
     QList<EventRow> merged;
     for (int i = 0; i < taking.size(); ++i) {
         QList<DbParam> params;
-        const QString sql = selectOf(specOf(taking.at(i)), filter, dialect, &params);
+        const QString sql = selectOf(specOf(taking.at(i)), filter, dialect, m_names, &params);
         QList<DbRow> rows;
         const QString paged =
             single ? dialect.paged(sql, offset, count) : dialect.paged(sql, 0, offset + count);

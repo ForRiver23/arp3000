@@ -63,6 +63,8 @@ public:
 
     /* 启动时读回当天已有的段，恢复时段值，重启不会把当天已写的部分覆盖掉。 */
     bool restoreToday(QString *error);
+    /* 清空全部内存日段缓存（主备切换降备或重新升主读库前调用）。 */
+    void clearCache();
 
     int pointCount() const;
     int pendingDayCount() const;

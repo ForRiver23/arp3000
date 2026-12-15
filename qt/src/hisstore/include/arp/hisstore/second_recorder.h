@@ -45,6 +45,8 @@ public:
 
     /* 启动时读回当前小时的段和此前的最后一个点，继续从那里记录。 */
     bool restoreCurrentHour(QString *error);
+    /* 清空全部内存小时段与上次采样状态（主备切换降备或重新升主读库前调用）。 */
+    void clearCache();
 
     int pointCount() const;
     int pendingHourCount() const;
@@ -61,6 +63,7 @@ private:
         StorePoint point;
         bool hasSample;
         qint64 lastSampleMs;
+        qint64 lastSampleMonoMs;
         bool hasLast;
         HistoryPoint last;
         QMap<qint64, Hour> hours;

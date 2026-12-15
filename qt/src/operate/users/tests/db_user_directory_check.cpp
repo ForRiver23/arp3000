@@ -5,6 +5,7 @@
 #include "arp/operate/db_user_directory.h"
 
 #include "arp/db/database.h"
+#include "arp/db/transaction.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -249,6 +250,45 @@ int main(int argc, char **argv) {
                        && htRows.at(2).at(5).text() == QString::fromUtf8("超时注销"),
                    "HTUSERLOG 第 3 条为超时注销");
         }
+    }
+
+    // CFG-05 回归：超管组用户显式 ALLOWOPER=0 降为监视、加盐哈希口令校验、区分大小写唯一匹配、外层事务复用。
+    {
+        const QString hashed =
+            arp::operate::DbUserDirectory::hashPassword(QString::fromUtf8("强口令#2026"));
+        expect(hashed.startsWith(QLatin1String("$s256$")) && hashed.toUtf8().size() <= 80
+                   && arp::operate::DbUserDirectory::verifyPassword(hashed,
+                                                                    QString::fromUtf8("强口令#2026"))
+                   && !arp::operate::DbUserDirectory::verifyPassword(hashed,
+                                                                     QString::fromUtf8("错误口令")),
+               "hashPassword 生成 <=80 字节加盐摘要且 verifyPassword 准确");
+
+        QList<arp::DbParam> params;
+        params << arp::DbParam::integerParam(6) << arp::DbParam::text(QString::fromUtf8("RestrictedAdmin"))
+               << arp::DbParam::integerParam(1) << arp::DbParam::integerParam(0)
+               << arp::DbParam::text(hashed) << arp::DbParam::integerParam(0)
+               << arp::DbParam::integerParam(1);
+        expectStep(db.execParams(
+                       QStringLiteral("INSERT INTO \"CFGSYSUSER\" (\"PERSONID\", \"PERSONNAME\", "
+                                      "\"USERGROUPID\", \"USERAUTHORITY\", \"PASSWORD\", "
+                                      "\"ALLOWOPER\", \"ALLOWMON\") VALUES (?, ?, ?, ?, ?, ?, ?)"),
+                       params, &error),
+                   "写入禁操作的超级组用户", error);
+        role = arp::ui::Role::Anonymous;
+        expect(directory.authenticate(QString::fromUtf8("RestrictedAdmin"),
+                                      QString::fromUtf8("强口令#2026"), &role, &message)
+                   && role == arp::ui::Role::Monitor,
+               "超级组用户显式 ALLOWOPER=0 时降为监视而非维护");
+        expect(!directory.authenticate(QString::fromUtf8("restrictedadmin"),
+                                       QString::fromUtf8("强口令#2026"), &role, &message),
+               "用户名比对区分大小写");
+
+        arp::db::Transaction outer(&db);
+        expectStep(outer.begin(&error)
+                       && directory.writeLoginLog(QString::fromUtf8("RestrictedAdmin"), true, false,
+                                                  &error)
+                       && outer.commit(&error),
+                   "外层已开事务时 writeLoginLog 不报嵌套事务失败", error);
     }
 
     db.close();

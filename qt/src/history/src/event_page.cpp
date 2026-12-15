@@ -473,7 +473,18 @@ bool EventPage::runQuery(QString *error) {
 bool EventPage::showPage(int offset, QString *error) {
     QList<EventRow> rows;
     EventQuery query(m_db, &m_names);
-    if (m_db == nullptr || !query.page(m_queried, offset, kEventPageSize, &rows, error)) {
+    if (m_db == nullptr) {
+        const QString msg = tr("未连接历史数据库");
+        if (error != nullptr) {
+            *error = msg;
+        }
+        setStatus(msg, true);
+        return false;
+    }
+    if (!query.page(m_queried, offset, kEventPageSize, &rows, error)) {
+        if (error != nullptr && !error->isEmpty()) {
+            setStatus(*error, true);
+        }
         return false;
     }
     m_offset = offset;

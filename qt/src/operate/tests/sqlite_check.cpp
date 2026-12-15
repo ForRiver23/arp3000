@@ -526,6 +526,28 @@ bool checkMissingPasswordVariable(const QString &driverPath,
     return true;
 }
 
+bool checkBomAndEmptyStatements(arp::db::Database &db, const QString &tempDir, QString *error) {
+    const QString scriptPath = QDir(tempDir).filePath(QStringLiteral("bom_empty.sql"));
+    QFile file(scriptPath);
+    if (!file.open(QIODevice::WriteOnly)) {
+        *error = QStringLiteral("无法创建 BOM 测试脚本");
+        return false;
+    }
+    QByteArray content("\xEF\xBB\xBF");
+    content += "CREATE TABLE BOM_CHECK_TMP (ID INTEGER);;\nINSERT INTO BOM_CHECK_TMP VALUES (7); ; \nDROP TABLE BOM_CHECK_TMP;;\n";
+    file.write(content);
+    file.close();
+    int count = 0;
+    if (!db.execScript(scriptPath, &count, error)) {
+        return false;
+    }
+    if (count != 3) {
+        *error = QStringLiteral("带 BOM 与连续分号脚本的有效语句数期望 3，实际 %1").arg(count);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const QString &fixturePath) {
@@ -545,7 +567,8 @@ int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const Q
         || !checkBinaryAndParams(db, &error)
         || !checkQueryEach(db, &error)
         || !checkConcurrentDatabases(driverPath, dbPath, tempDir.path(), &error)
-        || !checkMissingPasswordVariable(driverPath, dbPath, iniPath, &error)) {
+        || !checkMissingPasswordVariable(driverPath, dbPath, iniPath, &error)
+        || !checkBomAndEmptyStatements(db, tempDir.path(), &error)) {
         return fail(error);
     }
     db.close();

@@ -38,6 +38,10 @@ public:
     bool writeLoginLog(const QString &name, bool loggedIn, bool timedOut = false,
                        QString *error = nullptr) const;
 
+    /* 加盐迭代 SHA-256 口令摘要（66 字节 ASCII，适配 CFGSYSUSER.PASSWORD VARCHAR2(80)），及兼容旧明文的常量时间校验。 */
+    static QString hashPassword(const QString &plain);
+    static bool verifyPassword(const QString &stored, const QString &candidate);
+
 private:
     db::Database *m_database;
     bool m_allowEmptyPassword;

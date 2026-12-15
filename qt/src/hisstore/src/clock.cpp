@@ -39,6 +39,17 @@ qint64 Clock::nowMs() const {
     return m_startMs + static_cast<qint64>(elapsedVirtual);
 }
 
+qint64 Clock::monotonicMs() const {
+    if (m_source != nullptr) {
+        return *m_source;
+    }
+    if (!m_accelerated) {
+        return m_timer.elapsed();
+    }
+    const double elapsedVirtual = static_cast<double>(m_timer.elapsed()) * m_scale;
+    return static_cast<qint64>(elapsedVirtual);
+}
+
 bool Clock::isAccelerated() const {
     return m_accelerated;
 }

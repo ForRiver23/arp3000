@@ -75,6 +75,12 @@ void checkIntegers() {
                !DbValue::textValue(QStringLiteral("abc")).readReal(&realOut) && realOut == 7.0 &&
                DbValue::nullValue().toReal(2.5) == 2.5,
            QStringLiteral("NULL、不是数、二进制给缺省值；readInteger/readReal 读不出时不动输出"));
+    qint64 bigInt = 0;
+    expect(DbValue::textValue(QStringLiteral("1234567890123456789.0000000000")).readInteger(&bigInt)
+               && bigInt == 1234567890123456789LL
+               && !DbValue::textValue(QStringLiteral("12.5000000000")).readInteger(&bigInt)
+               && bigInt == 1234567890123456789LL,
+           QStringLiteral("MySQL DECIMAL(38,10) 全零小数尾 >2^53 整数无损解析，非零小数拒绝"));
 }
 
 void checkStrings() {
@@ -104,6 +110,17 @@ void checkStrings() {
                == QLatin1String("SELECT * FROM (SELECT PAGED_Q.*, ROWNUM PAGED_RN FROM (SELECT 1 FROM "
                                 "DUAL ORDER BY 1) PAGED_Q WHERE ROWNUM <= 30) WHERE PAGED_RN > 20"),
            QStringLiteral("Oracle 分页用 ROWNUM"));
+    expect(oracle.paged(
+               QStringLiteral("SELECT \"ID\", TO_CHAR(\"T\", 'YYYY-MM-DD') AS \"TS\" FROM \"X\""),
+               20, 10)
+               == QLatin1String("SELECT \"ID\", \"TS\" FROM (SELECT PAGED_Q.*, ROWNUM PAGED_RN FROM "
+                                "(SELECT \"ID\", TO_CHAR(\"T\", 'YYYY-MM-DD') AS \"TS\" FROM \"X\") "
+                                "PAGED_Q WHERE ROWNUM <= 30) WHERE PAGED_RN > 20")
+               && oracle.paged(QStringLiteral("SELECT \"ID\" FROM \"X\""), -5, -3)
+                      == QLatin1String("SELECT * FROM (SELECT \"ID\" FROM \"X\") WHERE ROWNUM <= 0")
+               && mysql.paged(QStringLiteral("SELECT 1"), -5, -3)
+                      == QLatin1String("SELECT 1 LIMIT 0 OFFSET 0"),
+           QStringLiteral("Oracle 分页剥离 PAGED_RN 且负 offset/count 钳制到 0"));
     expect(mysql.paged(QStringLiteral("SELECT 1"), 20, 10) == QLatin1String("SELECT 1 LIMIT 10 OFFSET 20"),
            QStringLiteral("MySQL、SQLite 分页用 LIMIT … OFFSET"));
     expect(SqlDialect::quote(QStringLiteral("MAXVALUE")) == QLatin1String("\"MAXVALUE\"")

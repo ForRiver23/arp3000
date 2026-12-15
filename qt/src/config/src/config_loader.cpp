@@ -68,11 +68,8 @@ bool parseRealCell(const DbValue &cell, double *value) {
     return cell.readReal(value);
 }
 
-bool parseTime(const QString &text, QDateTime *value) {
-    QDateTime when = QDateTime::fromString(text, Qt::ISODate);
-    if (!when.isValid()) {
-        when = QDateTime::fromString(text, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    }
+bool parseTime(const DbValue &cell, QDateTime *value) {
+    const QDateTime when = arp::db::SqlDialect::dateOf(cell);
     if (!when.isValid()) {
         return false;
     }
@@ -210,7 +207,7 @@ bool decodeTimes(const TableSpec<Row> &spec, const ColumnNameCache &names, const
             continue;
         }
         QDateTime value;
-        if (!parseTime(cell.text(), &value)) {
+        if (!parseTime(cell, &value)) {
             *error = typeError(spec.tableName, spec.keyName, keyText(spec, row), column.name,
                                "日期时间", cell.text());
             return false;
@@ -291,17 +288,40 @@ private:
     bool m_ok;
 };
 
+template <typename Row>
+QStringList selectColumnExpressions(const arp::db::SqlDialect &dialect,
+                                    const TableSpec<Row> &spec) {
+    QStringList expressions;
+    const int total = static_cast<int>(spec.ints.size() + spec.reals.size() + spec.texts.size()
+                                       + spec.times.size() + spec.blobs.size());
+    expressions.reserve(total);
+    for (std::size_t i = 0; i < spec.ints.size(); ++i) {
+        expressions.append(arp::db::SqlDialect::quote(QString::fromLatin1(spec.ints[i].name)));
+    }
+    for (std::size_t i = 0; i < spec.reals.size(); ++i) {
+        expressions.append(arp::db::SqlDialect::quote(QString::fromLatin1(spec.reals[i].name)));
+    }
+    for (std::size_t i = 0; i < spec.texts.size(); ++i) {
+        expressions.append(arp::db::SqlDialect::quote(QString::fromLatin1(spec.texts[i].name)));
+    }
+    for (std::size_t i = 0; i < spec.times.size(); ++i) {
+        const QString quoted = arp::db::SqlDialect::quote(QString::fromLatin1(spec.times[i].name));
+        expressions.append(dialect.oracleLike()
+                               ? QStringLiteral("%1 AS %2").arg(dialect.dateText(quoted), quoted)
+                               : dialect.dateText(quoted));
+    }
+    for (std::size_t i = 0; i < spec.blobs.size(); ++i) {
+        expressions.append(arp::db::SqlDialect::quote(QString::fromLatin1(spec.blobs[i].name)));
+    }
+    return expressions;
+}
+
 /* 读一张表：按主键升序，通过 queryEach 逐行流式解码，避免把整张原始结果表同时缓存在内存里。 */
 template <typename Row>
 bool loadTable(arp::db::Database &db, const TableSpec<Row> &spec, QList<ConfigRow<Row>> *out,
                QString *error) {
     out->clear();
-    const QStringList rawColumns = spec.selectColumns();
-    QStringList quotedColumns;
-    quotedColumns.reserve(rawColumns.size());
-    for (int i = 0; i < rawColumns.size(); ++i) {
-        quotedColumns.append(arp::db::SqlDialect::quote(rawColumns.at(i)));
-    }
+    const QStringList quotedColumns = selectColumnExpressions(db.dialect(), spec);
     const QString table = QString::fromLatin1(spec.tableName);
     const QString sql = QStringLiteral("SELECT %1 FROM %2 ORDER BY %3")
                             .arg(quotedColumns.join(QLatin1String(", ")),
@@ -332,7 +352,7 @@ bool loadTableByIds(arp::db::Database &db, const TableSpec<Row> &spec,
     QVector<qint64> ids;
     ids.reserve(rawIds.size());
     for (int i = 0; i < rawIds.size(); ++i) {
-        if (rawIds.at(i) > 0) {
+        if (rawIds.at(i) >= 0) {
             ids.append(rawIds.at(i));
         }
     }
@@ -342,12 +362,7 @@ bool loadTableByIds(arp::db::Database &db, const TableSpec<Row> &spec,
     std::sort(ids.begin(), ids.end());
     ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
 
-    const QStringList rawColumns = spec.selectColumns();
-    QStringList quotedColumns;
-    quotedColumns.reserve(rawColumns.size());
-    for (int i = 0; i < rawColumns.size(); ++i) {
-        quotedColumns.append(arp::db::SqlDialect::quote(rawColumns.at(i)));
-    }
+    const QStringList quotedColumns = selectColumnExpressions(db.dialect(), spec);
     const QString table = QString::fromLatin1(spec.tableName);
     const QString quotedTable = arp::db::SqlDialect::quote(table);
     const QString quotedKey = arp::db::SqlDialect::quote(QString::fromLatin1(spec.keyName));

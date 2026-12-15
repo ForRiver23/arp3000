@@ -1,6 +1,7 @@
 #include "arp/operate/config_watch.h"
 
 #include "arp/db/database.h"
+#include "arp/operate/online_modify.h"
 
 #include <QList>
 
@@ -8,6 +9,23 @@ namespace arp {
 namespace operate {
 
 namespace {
+
+QString resolveChangedTableName(const DbValue &nameCell, const DbValue &typeCell)
+{
+    if (!nameCell.isNull()) {
+        const QString direct = nameCell.text().trimmed().toUpper();
+        if (!direct.isEmpty()) {
+            return direct;
+        }
+    }
+    if (!typeCell.isNull()) {
+        const qint64 tableType = typeCell.toInteger(0);
+        if (tableType > 0) {
+            return tableNameOf(tableType).toUpper();
+        }
+    }
+    return QString();
+}
 
 // 一行一列的整数结果；NULL（表里没有行时的 MAX）按 0。
 bool readNumber(db::Database *db, const QString &sql, const QList<DbParam> &params, qint64 *out,
@@ -32,17 +50,23 @@ bool readNumber(db::Database *db, const QString &sql, const QList<DbParam> &para
 
 class ChangeRecordSink : public db::DbRowSink {
 public:
-    ChangeRecordSink(int maxRecords, QVector<ConfigChangeRecord> *records, bool *overflowed)
+    ChangeRecordSink(int maxRecords, QVector<ConfigChangeRecord> *records, bool *overflowed,
+                     int *seenRows = nullptr, bool *sawUnknownTable = nullptr)
         : m_maxRecords(maxRecords)
         , m_records(records)
         , m_overflowed(overflowed)
+        , m_seenRows(seenRows)
+        , m_sawUnknownTable(sawUnknownTable)
     {
     }
 
     bool onRow(const DbRow &row) override
     {
-        if (row.size() < 3 || row.at(0).isNull()) {
+        if (row.size() < 4) {
             return true;
+        }
+        if (m_seenRows != nullptr) {
+            *m_seenRows += 1;
         }
         if (m_maxRecords > 0 && m_records->size() >= m_maxRecords) {
             if (m_overflowed != nullptr) {
@@ -51,11 +75,13 @@ public:
             return false;
         }
         ConfigChangeRecord item;
-        item.tableName = row.at(0).text().trimmed().toUpper();
+        item.tableName = resolveChangedTableName(row.at(0), row.at(3));
         item.recordId = row.at(1).toInteger(0);
         item.modifyType = static_cast<int>(row.at(2).toInteger(0));
         if (!item.tableName.isEmpty()) {
             m_records->append(item);
+        } else if (m_sawUnknownTable != nullptr) {
+            *m_sawUnknownTable = true;
         }
         return true;
     }
@@ -64,6 +90,8 @@ private:
     int m_maxRecords;
     QVector<ConfigChangeRecord> *m_records;
     bool *m_overflowed;
+    int *m_seenRows;
+    bool *m_sawUnknownTable;
 };
 
 }  // namespace
@@ -86,15 +114,19 @@ bool readChangedTables(db::Database *db, qint64 after, qint64 upTo, QSet<QString
     QList<DbRow> rows;
     const QList<DbParam> params = QList<DbParam>() << DbParam::integerParam(after)
                                                    << DbParam::integerParam(upTo);
-    if (!db->queryRows(QStringLiteral("SELECT DISTINCT \"TABLENAME\" FROM \"RTMODIFYONLINE\" "
+    if (!db->queryRows(QStringLiteral("SELECT DISTINCT \"TABLENAME\", \"TABLETYPE\" "
+                                      "FROM \"RTMODIFYONLINE\" "
                                       "WHERE \"UPDATEDBVERSION\" > ? AND \"UPDATEDBVERSION\" <= ?"),
                        params, &rows, error)) {
         return false;
     }
     tables->clear();
     for (const DbRow &row : rows) {
-        if (!row.isEmpty() && !row.first().isNull()) {
-            tables->insert(row.first().text().trimmed().toUpper());
+        if (row.size() >= 2) {
+            const QString resolved = resolveChangedTableName(row.at(0), row.at(1));
+            if (!resolved.isEmpty()) {
+                tables->insert(resolved);
+            }
         }
     }
     return true;
@@ -114,7 +146,8 @@ bool readChangedRecords(db::Database *db, qint64 after, qint64 upTo, int maxReco
                                                    << DbParam::integerParam(upTo);
     ChangeRecordSink sink(maxRecords, records, overflowed);
     return db->queryEach(
-        QStringLiteral("SELECT \"TABLENAME\", \"RECORDID\", \"MODIFYTYPE\" FROM \"RTMODIFYONLINE\" "
+        QStringLiteral("SELECT \"TABLENAME\", \"RECORDID\", \"MODIFYTYPE\", \"TABLETYPE\" "
+                       "FROM \"RTMODIFYONLINE\" "
                        "WHERE \"UPDATEDBVERSION\" > ? AND \"UPDATEDBVERSION\" <= ? ORDER BY \"ID\""),
         params, &sink, error);
 }
@@ -167,18 +200,51 @@ bool ConfigWatch::needsReload(quint32 generation, qint64 version, db::Database *
 
     QVector<ConfigChangeRecord> records;
     bool overflowed = false;
-    if (!readChangedRecords(db, m_version, version, kMaxIncrementalRecords, &records, &overflowed,
-                            error)) {
-        m_retry.start();
-        return false;
+    int seenRows = 0;
+    bool sawUnknownTable = false;
+    {
+        if (db == nullptr || error == nullptr) {
+            return false;
+        }
+        const QList<DbParam> params = QList<DbParam>() << DbParam::integerParam(m_version)
+                                                       << DbParam::integerParam(version);
+        ChangeRecordSink sink(kMaxIncrementalRecords, &records, &overflowed, &seenRows,
+                              &sawUnknownTable);
+        if (!db->queryEach(
+                QStringLiteral("SELECT \"TABLENAME\", \"RECORDID\", \"MODIFYTYPE\", \"TABLETYPE\" "
+                               "FROM \"RTMODIFYONLINE\" "
+                               "WHERE \"UPDATEDBVERSION\" > ? AND \"UPDATEDBVERSION\" <= ? "
+                               "ORDER BY \"ID\""),
+                params, &sink, error)) {
+            m_retry.start();
+            return false;
+        }
     }
 
     QSet<QString> tables;
     if (overflowed) {
         // 批量变更超出记录级阈值：改查去重表集合以便仍能准确过滤与本进程无关的批量改表。
-        if (!readChangedTables(db, m_version, version, &tables, error)) {
+        QList<DbRow> rows;
+        const QList<DbParam> params = QList<DbParam>() << DbParam::integerParam(m_version)
+                                                       << DbParam::integerParam(version);
+        if (!db->queryRows(QStringLiteral("SELECT DISTINCT \"TABLENAME\", \"TABLETYPE\" "
+                                          "FROM \"RTMODIFYONLINE\" "
+                                          "WHERE \"UPDATEDBVERSION\" > ? AND \"UPDATEDBVERSION\" <= ?"),
+                           params, &rows, error)) {
             m_retry.start();
             return false;
+        }
+        seenRows = rows.size();
+        sawUnknownTable = false;
+        for (const DbRow &row : rows) {
+            if (row.size() >= 2) {
+                const QString resolved = resolveChangedTableName(row.at(0), row.at(1));
+                if (!resolved.isEmpty()) {
+                    tables.insert(resolved);
+                } else {
+                    sawUnknownTable = true;
+                }
+            }
         }
     } else {
         for (int i = 0; i < records.size(); ++i) {
@@ -186,6 +252,22 @@ bool ConfigWatch::needsReload(quint32 generation, qint64 version, db::Database *
         }
     }
     m_retry.invalidate();
+
+    // 版本已前进但 RTMODIFYONLINE 无对应明细行，或存在表名/表号均无法识别的记录：
+    // 不能假定与本进程无关而静默跳过，保守触发一次全量重装。
+    if (seenRows == 0 || sawUnknownTable) {
+        m_lastChanged.clear();
+        m_lastRecords.clear();
+        m_canIncremental = false;
+        *why = seenRows == 0
+            ? QStringLiteral("配置版本 %1 → %2 在 RTMODIFYONLINE 中缺少变更明细，保守全部重装")
+                  .arg(m_version)
+                  .arg(version)
+            : QStringLiteral("配置版本 %1 → %2 含未识别表名的变更明细，保守全部重装")
+                  .arg(m_version)
+                  .arg(version);
+        return true;
+    }
 
     QStringList hits;
     for (const QString &table : tables) {

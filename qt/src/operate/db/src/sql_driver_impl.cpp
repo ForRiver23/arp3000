@@ -229,32 +229,43 @@ int openImpl(ApiState *state, const ArpDbOpenParams *params, ArpDbConnection **o
         return ARP_DB_ERR_OPEN;
     }
     /*
-     * MySQL：会话加上 ANSI_QUOTES，双引号是标识符（与 Oracle、达梦、SQLite 相同）。各模块统一写标准 SQL
-     * （标识符双引号、字符串单引号），不用为 MySQL 换反引号（arp/db/sql_dialect.h）。反引号照样能用。
+     * MySQL 会话初始化，三条语句任一失败都关掉连接报错，不带着半初始化的会话往下走：
+     *   SET NAMES utf8mb4：客户端字符集用 utf8mb4（AGENTS.md「字符编码」），中文和四字节字符不变成问号；
+     *   ANSI_QUOTES：双引号是标识符（与 Oracle、达梦、SQLite 相同），各模块统一写标准 SQL
+     *     （arp/db/sql_dialect.h），不用为 MySQL 换反引号；
+     *   time_zone：与本机 Qt::LocalTime 偏移对齐，避免服务器缺省 UTC 导致 DATETIME 读写偏差。
      */
     if (state->driverTag == QLatin1String("mysql")) {
-        QSqlQuery session(db);
-        if (!session.exec(QStringLiteral(
-                "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',ANSI_QUOTES')"))) {
-            const QString err = session.lastError().text();
-            session = QSqlQuery();
-            db.close();
-            db = QSqlDatabase();
-            removeNamed(connectionName);
-            setError(state, QString::fromUtf8("设置会话的 ANSI_QUOTES 失败: ") + err, password);
-            return ARP_DB_ERR_OPEN;
-        }
-        // 将 MySQL 会话时区与本机 Qt::LocalTime 偏移对齐，避免服务器默认 UTC 导致 DATE/DATETIME 读写偏差。
         const int offsetSec = QDateTime::currentDateTime().offsetFromUtc();
         const QChar sign = offsetSec < 0 ? QLatin1Char('-') : QLatin1Char('+');
         const int absSec = offsetSec < 0 ? -offsetSec : offsetSec;
-        const int hours = absSec / 3600;
-        const int minutes = (absSec % 3600) / 60;
         const QString tz = QStringLiteral("%1%2:%3")
                                .arg(sign)
-                               .arg(hours, 2, 10, QLatin1Char('0'))
-                               .arg(minutes, 2, 10, QLatin1Char('0'));
-        session.exec(QStringLiteral("SET SESSION time_zone = '%1'").arg(tz));
+                               .arg(absSec / 3600, 2, 10, QLatin1Char('0'))
+                               .arg((absSec % 3600) / 60, 2, 10, QLatin1Char('0'));
+        const QString steps[] = {
+            QStringLiteral("SET NAMES utf8mb4"),
+            QStringLiteral("SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',ANSI_QUOTES')"),
+            QStringLiteral("SET SESSION time_zone = '%1'").arg(tz)};
+        const char *const labels[] = {"设置会话字符集 utf8mb4 失败: ",
+                                      "设置会话的 ANSI_QUOTES 失败: ",
+                                      "设置会话时区失败: "};
+        QString failure;
+        {
+            QSqlQuery session(db);
+            for (int i = 0; i < 3 && failure.isEmpty(); ++i) {
+                if (!session.exec(steps[i])) {
+                    failure = QString::fromUtf8(labels[i]) + session.lastError().text();
+                }
+            }
+        }
+        if (!failure.isEmpty()) {
+            db.close();
+            db = QSqlDatabase();
+            removeNamed(connectionName);
+            setError(state, failure, password);
+            return ARP_DB_ERR_OPEN;
+        }
     } else if (state->driverTag == QLatin1String("sqlite")) {
         // 多进程同时访问本地 SQLite（例如 scada 写事件、查询方读表或崩后热日志恢复）时，
         // 留出短暂等锁窗口，避免瞬时碰撞立刻报 database is locked；长独占锁仍会很快返回失败。

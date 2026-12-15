@@ -5,8 +5,13 @@
 #include "arp/db/transaction.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QRandomGenerator>
+#include <QThread>
 #include <QtDebug>
+
+#include <mutex>
 
 namespace arp {
 namespace operate {
@@ -99,9 +104,9 @@ Account accountOf(const DbRow &row) {
 
 /*
  * 角色（假定，见 README）。用户和组都允许才算允许：用户的 ALLOWOPER、ALLOWMON 缺省为 1，
- * 所以组的设置是上限。
+ * 所以组的设置是上限；显式置 ALLOWOPER=0 的超级组用户降为监视，不越权获得维护权限。
  *   操作和监视都不允许 → 停用，不能登录；
- *   所在组 SUPERUSERGROUP 非零 → 维护；
+ *   所在组 SUPERUSERGROUP 非零且允许操作 → 维护；
  *   允许操作 → 值班员；
  *   其余 → 监视。
  */
@@ -111,7 +116,7 @@ bool roleOf(const Account &account, ui::Role *role) {
     if (!operate && !monitor) {
         return false;
     }
-    if (account.groupSuper) {
+    if (account.groupSuper && operate) {
         *role = ui::Role::Maintenance;
     } else if (operate) {
         *role = ui::Role::Operator;
@@ -129,10 +134,15 @@ QString unavailable() {
     return QString::fromUtf8("用户目录不可用");
 }
 
+const char kHashPrefix[] = "$s256$";
+const int kSaltBytes = 12;      // 16 字节 Base64（无填充）
+const int kHashIterations = 10000;
+const int kMaxLogAttempts = 5;
+
+std::mutex g_loginLogMutex;
+
 /* 常量时间字节串比较，减少口令逐字节比对的时序侧信道泄露。 */
-bool constantTimeEquals(const QString &a, const QString &b) {
-    const QByteArray ab = a.toUtf8();
-    const QByteArray bb = b.toUtf8();
+bool constantTimeEqualsBytes(const QByteArray &ab, const QByteArray &bb) {
     const int maxLen = ab.size() > bb.size() ? ab.size() : bb.size();
     unsigned char diff = static_cast<unsigned char>(ab.size() != bb.size() ? 1 : 0);
     for (int i = 0; i < maxLen; ++i) {
@@ -143,7 +153,66 @@ bool constantTimeEquals(const QString &a, const QString &b) {
     return diff == 0;
 }
 
+bool constantTimeEquals(const QString &a, const QString &b) {
+    return constantTimeEqualsBytes(a.toUtf8(), b.toUtf8());
+}
+
+QByteArray deriveSaltedSha256(const QByteArray &salt, const QByteArray &secret) {
+    QByteArray digest = QCryptographicHash::hash(salt + ':' + secret, QCryptographicHash::Sha256);
+    for (int i = 1; i < kHashIterations; ++i) {
+        QCryptographicHash hasher(QCryptographicHash::Sha256);
+        hasher.addData(digest);
+        hasher.addData(salt);
+        hasher.addData(secret);
+        digest = hasher.result();
+    }
+    return digest;
+}
+
 } // namespace
+
+QString DbUserDirectory::hashPassword(const QString &plain) {
+    if (plain.isEmpty()) {
+        return QString();
+    }
+    QByteArray salt(kSaltBytes, '\0');
+    QRandomGenerator *rng = QRandomGenerator::system();
+    for (int offset = 0; offset < kSaltBytes; offset += 4) {
+        const quint32 word = rng->generate();
+        for (int b = 0; b < 4 && offset + b < kSaltBytes; ++b) {
+            salt[offset + b] = static_cast<char>((word >> (b * 8)) & 0xFFu);
+        }
+    }
+    const QByteArray saltB64 =
+        salt.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+    const QByteArray digestB64 = deriveSaltedSha256(salt, plain.toUtf8())
+                                     .toBase64(QByteArray::Base64UrlEncoding
+                                               | QByteArray::OmitTrailingEquals);
+    // "$s256$" (6) + saltB64 (16) + "$" (1) + digestB64 (43) = 66 字节 ASCII <= VARCHAR2(80)。
+    return QString::fromLatin1(kHashPrefix) + QString::fromLatin1(saltB64) + QLatin1Char('$')
+           + QString::fromLatin1(digestB64);
+}
+
+bool DbUserDirectory::verifyPassword(const QString &stored, const QString &candidate) {
+    const QLatin1String prefix(kHashPrefix);
+    if (!stored.startsWith(prefix)) {
+        return constantTimeEquals(stored, candidate);
+    }
+    const QString rest = stored.mid(prefix.size());
+    const int sep = rest.indexOf(QLatin1Char('$'));
+    if (sep <= 0 || sep + 1 >= rest.size()) {
+        return false;
+    }
+    const QByteArray salt =
+        QByteArray::fromBase64(rest.left(sep).toLatin1(), QByteArray::Base64UrlEncoding);
+    const QByteArray expected =
+        QByteArray::fromBase64(rest.mid(sep + 1).toLatin1(), QByteArray::Base64UrlEncoding);
+    if (salt.size() != kSaltBytes || expected.size() != 32) {
+        return false;
+    }
+    const QByteArray actual = deriveSaltedSha256(salt, candidate.toUtf8());
+    return constantTimeEqualsBytes(expected, actual);
+}
 
 DbUserDirectory::DbUserDirectory(db::Database *database, bool allowEmptyPassword)
     : m_database(database),
@@ -196,16 +265,28 @@ bool DbUserDirectory::authenticate(const QString &name, const QString &password,
         }
         return false;
     }
-    if (rows.isEmpty()) {
+    // MySQL 缺省大小写不敏感校对规则下 WHERE PERSONNAME = ? 可能返回大小写不同或重名的多行：
+    // 在 C++ 侧执行精确区分大小写比对，且仅当精确命中唯一一条账号记录时允许认证。
+    Account account;
+    int exactMatches = 0;
+    for (int i = 0; i < rows.size(); ++i) {
+        const Account candidate = accountOf(rows.at(i));
+        if (candidate.name == name) {
+            account = candidate;
+            ++exactMatches;
+        }
+    }
+    if (exactMatches != 1) {
         if (error != nullptr) {
             *error = badLogin();
         }
         return false;
     }
-    const Account account = accountOf(rows.at(0));
     /* 生产库里没有口令的用户不能用空串登录；示例库允许空口令用户以空串登录，设了口令仍须匹配。 */
-    if ((!m_allowEmptyPassword && account.password.isEmpty())
-        || !constantTimeEquals(account.password, password)) {
+    const bool passwordOk = account.password.isEmpty()
+        ? (m_allowEmptyPassword && password.isEmpty())
+        : verifyPassword(account.password, password);
+    if (!passwordOk) {
         if (error != nullptr) {
             *error = badLogin();
         }
@@ -264,11 +345,15 @@ bool DbUserDirectory::writeLoginLog(const QString &name, bool loggedIn, bool tim
         QList<DbRow> rows;
         QString queryError;
         if (m_database->queryRows(
-                QStringLiteral("SELECT \"PERSONID\" FROM \"CFGSYSUSER\" WHERE \"PERSONNAME\" = ? "
-                               "ORDER BY \"PERSONID\""),
-                params, &rows, &queryError) &&
-            !rows.isEmpty() && !rows.at(0).isEmpty()) {
-            rows.at(0).at(0).readInteger(&userId);
+                QStringLiteral("SELECT \"PERSONID\", \"PERSONNAME\" FROM \"CFGSYSUSER\" "
+                               "WHERE \"PERSONNAME\" = ? ORDER BY \"PERSONID\""),
+                params, &rows, &queryError)) {
+            for (int i = 0; i < rows.size(); ++i) {
+                if (rows.at(i).size() >= 2 && textOf(rows.at(i).at(1)) == trimmed) {
+                    rows.at(i).at(0).readInteger(&userId);
+                    break;
+                }
+            }
         }
     }
 
@@ -282,58 +367,140 @@ bool DbUserDirectory::writeLoginLog(const QString &name, bool loggedIn, bool tim
                              : timedOut ? translateUsers("超时注销")
                                         : translateUsers("注销");
 
+    std::lock_guard<std::mutex> processGuard(g_loginLogMutex);
     const bool transactional = m_database->supportsTransactions();
-    db::Transaction transaction(m_database);
-    if (transactional && !transaction.begin(error)) {
-        return false;
-    }
+    const bool ownTransaction = transactional && !m_database->inTransaction();
+    const int maxAttempts = ownTransaction ? kMaxLogAttempts : 1;
+    QString lastError;
+    for (int attempt = 0; attempt < maxAttempts; ++attempt) {
+        db::Transaction transaction(m_database);
+        if (ownTransaction && !transaction.begin(&lastError)) {
+            if (attempt + 1 < maxAttempts) {
+                QThread::msleep(static_cast<unsigned long>(10 * (attempt + 1)));
+                continue;
+            }
+            if (error != nullptr) {
+                *error = lastError;
+            }
+            return false;
+        }
+        if (transactional) {
+            // 在 MAX+1 取号前执行一次无副作用 UPDATE 获取写锁，串行化跨连接登录日志写入。
+            QList<DbParam> lockParams;
+            lockParams << DbParam::integerParam(userId);
+            if (!m_database->execParams(QStringLiteral("UPDATE \"CFGSYSUSER\" "
+                                                       "SET \"PERSONID\" = \"PERSONID\" "
+                                                       "WHERE \"PERSONID\" = ?"),
+                                        lockParams, &lastError)) {
+                if (ownTransaction && attempt + 1 < maxAttempts) {
+                    QString ignored;
+                    transaction.rollback(&ignored);
+                    QThread::msleep(static_cast<unsigned long>(10 * (attempt + 1)));
+                    continue;
+                }
+                if (error != nullptr) {
+                    *error = lastError;
+                }
+                return false;
+            }
+        }
 
-    bool ok = false;
-    const qint64 nextLogId =
-        readMaxId(m_database, QStringLiteral("SELECT MAX(\"LOGID\") FROM \"USERLOGINFO\""), error, &ok) + 1;
-    if (!ok) {
-        return false;
-    }
-    const QString userLogSql = QStringLiteral(
-                                   "INSERT INTO \"USERLOGINFO\" "
-                                   "(\"LOGID\", \"USERID\", \"USERNAME\", \"LOGTIME\", \"LOGSTATUS\") "
-                                   "VALUES (?, ?, ?, %1, ?)")
-                                   .arg(dateSlot);
-    QList<DbParam> userLogParams;
-    userLogParams << DbParam::integerParam(nextLogId) << DbParam::integerParam(userId)
-                  << DbParam::text(storedName) << timeParam << DbParam::integerParam(status);
-    if (!m_database->execParams(userLogSql, userLogParams, error)) {
-        return false;
-    }
+        bool ok = false;
+        const qint64 nextLogId =
+            readMaxId(m_database, QStringLiteral("SELECT MAX(\"LOGID\") FROM \"USERLOGINFO\""),
+                      &lastError, &ok)
+            + 1;
+        if (!ok) {
+            if (ownTransaction && attempt + 1 < maxAttempts) {
+                QString ignored;
+                transaction.rollback(&ignored);
+                QThread::msleep(static_cast<unsigned long>(10 * (attempt + 1)));
+                continue;
+            }
+            if (error != nullptr) {
+                *error = lastError;
+            }
+            return false;
+        }
+        const QString userLogSql = QStringLiteral(
+                                       "INSERT INTO \"USERLOGINFO\" "
+                                       "(\"LOGID\", \"USERID\", \"USERNAME\", \"LOGTIME\", \"LOGSTATUS\") "
+                                       "VALUES (?, ?, ?, %1, ?)")
+                                       .arg(dateSlot);
+        QList<DbParam> userLogParams;
+        userLogParams << DbParam::integerParam(nextLogId) << DbParam::integerParam(userId)
+                      << DbParam::text(storedName) << timeParam << DbParam::integerParam(status);
+        if (!m_database->execParams(userLogSql, userLogParams, &lastError)) {
+            if (ownTransaction && attempt + 1 < maxAttempts) {
+                QString ignored;
+                transaction.rollback(&ignored);
+                QThread::msleep(static_cast<unsigned long>(10 * (attempt + 1)));
+                continue;
+            }
+            if (error != nullptr) {
+                *error = lastError;
+            }
+            return false;
+        }
 
-    const qint64 nextLocalId =
-        readMaxId(m_database,
-                  QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTUSERLOG\" WHERE \"REMOTEID\" = 0"),
-                  error, &ok) +
-        1;
-    if (!ok) {
-        return false;
-    }
-    const QString htLogSql = QStringLiteral(
-                                 "INSERT INTO \"HTUSERLOG\" "
-                                 "(\"LOCALID\", \"REMOTEID\", \"USERNAME\", \"STARTTIME\", \"LOGTYPE\", "
-                                 "\"LOGTYPENAME\") VALUES (?, ?, ?, %1, ?, ?)")
-                                 .arg(dateSlot);
-    QList<DbParam> htLogParams;
-    htLogParams << DbParam::integerParam(nextLocalId) << DbParam::integerParam(0)
-                << DbParam::text(storedName) << timeParam << DbParam::integerParam(status)
-                << DbParam::text(typeName);
-    if (!m_database->execParams(htLogSql, htLogParams, error)) {
-        return false;
-    }
+        const qint64 nextLocalId =
+            readMaxId(m_database,
+                      QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"HTUSERLOG\" WHERE \"REMOTEID\" = 0"),
+                      &lastError, &ok)
+            + 1;
+        if (!ok) {
+            if (ownTransaction && attempt + 1 < maxAttempts) {
+                QString ignored;
+                transaction.rollback(&ignored);
+                QThread::msleep(static_cast<unsigned long>(10 * (attempt + 1)));
+                continue;
+            }
+            if (error != nullptr) {
+                *error = lastError;
+            }
+            return false;
+        }
+        const QString htLogSql = QStringLiteral(
+                                     "INSERT INTO \"HTUSERLOG\" "
+                                     "(\"LOCALID\", \"REMOTEID\", \"USERNAME\", \"STARTTIME\", \"LOGTYPE\", "
+                                     "\"LOGTYPENAME\") VALUES (?, ?, ?, %1, ?, ?)")
+                                     .arg(dateSlot);
+        QList<DbParam> htLogParams;
+        htLogParams << DbParam::integerParam(nextLocalId) << DbParam::integerParam(0)
+                    << DbParam::text(storedName) << timeParam << DbParam::integerParam(status)
+                    << DbParam::text(typeName);
+        if (!m_database->execParams(htLogSql, htLogParams, &lastError)) {
+            if (ownTransaction && attempt + 1 < maxAttempts) {
+                QString ignored;
+                transaction.rollback(&ignored);
+                QThread::msleep(static_cast<unsigned long>(10 * (attempt + 1)));
+                continue;
+            }
+            if (error != nullptr) {
+                *error = lastError;
+            }
+            return false;
+        }
 
-    if (transactional && !transaction.commit(error)) {
-        return false;
+        if (ownTransaction && !transaction.commit(&lastError)) {
+            if (attempt + 1 < maxAttempts) {
+                QThread::msleep(static_cast<unsigned long>(10 * (attempt + 1)));
+                continue;
+            }
+            if (error != nullptr) {
+                *error = lastError;
+            }
+            return false;
+        }
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
     }
     if (error != nullptr) {
-        error->clear();
+        *error = lastError;
     }
-    return true;
+    return false;
 }
 
 } // namespace operate

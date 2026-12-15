@@ -214,7 +214,10 @@ QByteArray FakeClickHouse::handle(const QByteArray &target, const QByteArray &he
         m_withUser += 1;
     }
     const QUrlQuery parameters(QUrl::fromEncoded("http://fake" + target));
-    const QString query = parameters.queryItemValue(QStringLiteral("query"), QUrl::FullyDecoded);
+    QString query = parameters.queryItemValue(QStringLiteral("query"), QUrl::FullyDecoded);
+    if (query.isEmpty()) {
+        query = QString::fromUtf8(body).trimmed();
+    }
     QMutexLocker lock(&m_mutex);
     if (query.startsWith(QLatin1String("INSERT INTO `HTDAYSTORE_DATA`"))
         && query.endsWith(QLatin1String("FORMAT RowBinary"))) {

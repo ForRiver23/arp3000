@@ -425,6 +425,9 @@ int runHisstore(const Options &options) {
             if (!secOk) {
                 logWarning(QStringLiteral("降备前秒级落盘失败: %1").arg(secErr));
             }
+            minute->clearCache();
+            second->clearCache();
+            pacer.reset(new FlushPacer(minute.get(), second.get()));
             printLine(stdout, QStringLiteral("arp_hisstore role=standby"));
             std::fflush(stdout);
             standby = true;

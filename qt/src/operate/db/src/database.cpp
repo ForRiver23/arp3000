@@ -236,13 +236,17 @@ bool apiComplete(const ArpDbApi *api) {
 /*
  * 切脚本：语句以不在单引号里的分号结束。单引号内的分号原样保留，'' 是引号转义。
  * 行首的 -- 是注释（不在引号里时）。一行可以有多条语句。引号没闭合或末尾缺分号都报错。
+ * 文件开头的 UTF-8 BOM 去掉（有的编辑器存盘会加）；连续分号之间的空语句跳过，不当成语句执行。
  */
 bool splitScript(const QString &path, QStringList *statements, QString *errorMessage) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         return setError(errorMessage, QString::fromUtf8("无法读取脚本: %1").arg(path));
     }
-    const QString text = QString::fromUtf8(file.readAll());
+    QString text = QString::fromUtf8(file.readAll());
+    if (!text.isEmpty() && text.at(0).unicode() == 0xFEFF) {
+        text.remove(0, 1);
+    }
     const int size = text.size();
     QString current;
     bool inQuote = false;
@@ -270,7 +274,10 @@ bool splitScript(const QString &path, QStringList *statements, QString *errorMes
             }
             inQuote = !inQuote;
         } else if (!inQuote && c == QLatin1Char(';')) {
-            statements->append(current.trimmed());
+            const QString statement = current.trimmed();
+            if (!statement.isEmpty()) {
+                statements->append(statement);
+            }
             current.clear();
             lineHead = true;
             continue;
@@ -945,7 +952,8 @@ bool DbValue::readInteger(qint64 *out) const {
         return true;
     }
     if (kind == Real) {
-        if (!std::isfinite(real) || real < kMinInt64AsDouble || real >= kMaxInt64ExclusiveAsDouble) {
+        if (!std::isfinite(real) || std::floor(real) != real || real < kMinInt64AsDouble
+            || real >= kMaxInt64ExclusiveAsDouble) {
             return false;
         }
         *out = static_cast<qint64>(real);
@@ -961,9 +969,33 @@ bool DbValue::readInteger(qint64 *out) const {
         *out = number;
         return true;
     }
+    /*
+     * MySQL 把 NUMBER 映射成 DECIMAL(38,10)，整数读回来带全零小数（"1234567890123456789.0000000000"）。
+     * 小数部分全是 0 时去掉小数按 64 位整数读，不经 double，超过 2^53 也不丢精度；含非零小数一律拒绝。
+     */
+    const int dot = trimmed.indexOf('.');
+    if (dot > 0 && dot + 1 < trimmed.size()) {
+        bool zeroFraction = true;
+        for (int i = dot + 1; i < trimmed.size(); ++i) {
+            if (trimmed.at(i) != '0') {
+                zeroFraction = false;
+                break;
+            }
+        }
+        if (!zeroFraction) {
+            return false;
+        }
+        const qint64 whole = trimmed.left(dot).toLongLong(&ok);
+        if (ok) {
+            *out = whole;
+            return true;
+        }
+        return false;
+    }
+    const double kMaxExactIntInDouble = 9007199254740992.0; // 2^53
     const double parsed = trimmed.toDouble(&ok);
-    if (ok && std::isfinite(parsed) && parsed >= kMinInt64AsDouble
-        && parsed < kMaxInt64ExclusiveAsDouble) {
+    if (ok && std::isfinite(parsed) && std::floor(parsed) == parsed
+        && std::fabs(parsed) <= kMaxExactIntInDouble) {
         *out = static_cast<qint64>(parsed);
         return true;
     }

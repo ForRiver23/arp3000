@@ -5,12 +5,15 @@
 #include "arp/hisstore/store_units.h"
 
 #include "arp/db/database.h"
+#include "arp/db/sql_dialect.h"
 #include "arp/db/transaction.h"
 
 #include <QDateTime>
 #include <QList>
 #include <QString>
 #include <QStringList>
+
+#include <cmath>
 
 namespace arp {
 namespace hisstore {
@@ -26,30 +29,26 @@ void setError(QString *error, const QString &text) {
 }
 
 DbParam dateParamOf(qint64 ms) {
-    return DbParam::text(QDateTime::fromMSecsSinceEpoch(ms)
-                             .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    return arp::db::SqlDialect::dateParam(QDateTime::fromMSecsSinceEpoch(ms));
 }
 
 DbParam numberParam(double value, bool has) {
-    if (!has || qIsNaN(value)) {
+    if (!has || !std::isfinite(value)) {
         return DbParam::nullParam();
     }
     return DbParam::realParam(value);
 }
 
-/* 读回的日期文本：ISO 或 yyyy-MM-dd HH:mm:ss。解析不了返回 0。 */
-qint64 parseDateText(const QString &text) {
-    QDateTime when = QDateTime::fromString(text, Qt::ISODate);
-    if (!when.isValid()) {
-        when = QDateTime::fromString(text, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    }
+/* 读回的日期列：统一经 SqlDialect::dateOf 解析为本机墙钟时间。解析不了返回 0。 */
+qint64 parseDateCell(const DbValue &cell) {
+    const QDateTime when = arp::db::SqlDialect::dateOf(cell);
     return when.isValid() ? when.toMSecsSinceEpoch() : 0;
 }
 
 double numberOf(const DbValue &cell) {
     bool ok = false;
     const double value = cell.text().toDouble(&ok);
-    return ok ? value : 0.0;
+    return (ok && std::isfinite(value)) ? value : 0.0;
 }
 
 QString rowKeyPredicate(const arp::db::SqlDialect &dialect) {
@@ -85,13 +84,13 @@ bool segmentFromDbRow(const DbRow &row, int offset, qint64 linkId, int storeMode
                       QString *error) {
     SegmentRow stored;
     stored.LINKID = linkId;
-    stored.YMD = parseDateText(row.at(offset).text());
+    stored.YMD = parseDateCell(row.at(offset));
     stored.hasStats = !row.at(offset + 1).isNull();
     if (stored.hasStats) {
         stored.MAXVALUE = numberOf(row.at(offset + 1));
         stored.MINVALUE = numberOf(row.at(offset + 2));
-        stored.MAXTIME = parseDateText(row.at(offset + 3).text());
-        stored.MINTIME = parseDateText(row.at(offset + 4).text());
+        stored.MAXTIME = parseDateCell(row.at(offset + 3));
+        stored.MINTIME = parseDateCell(row.at(offset + 4));
         stored.AVGVALUE = numberOf(row.at(offset + 5));
         stored.SUMVALUE = numberOf(row.at(offset + 6));
     }
@@ -255,10 +254,13 @@ bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs
     const arp::db::SqlDialect dialect = m_db->dialect();
     const qint64 lowStart = segmentStartOf(storeMode, fromMs);
     const QString sql = QStringLiteral(
-        "SELECT \"YMD\", \"MAXVALUE\", \"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", "
+        "SELECT %4, \"MAXVALUE\", \"MINVALUE\", %5, %6, \"AVGVALUE\", "
         "\"SUMVALUE\", \"CURVEVALUE\" FROM \"%1\" WHERE \"LINKID\" = ? AND \"YMD\" >= %2 "
         "AND \"YMD\" <= %3 ORDER BY \"YMD\"")
-        .arg(QString::fromLatin1(kTable), dialect.dateSlot(), dialect.dateSlot());
+        .arg(QString::fromLatin1(kTable), dialect.dateSlot(), dialect.dateSlot(),
+             dialect.dateText(QStringLiteral("\"YMD\"")),
+             dialect.dateText(QStringLiteral("\"MAXTIME\"")),
+             dialect.dateText(QStringLiteral("\"MINTIME\"")));
     /* 段起点是整秒。起点 < toMs 等价于 起点 <= toMs - 1 毫秒，文本格式只到秒，取 toMs - 1 再截断。 */
     QList<DbParam> params;
     params << DbParam::integerParam(linkId) << dateParamOf(lowStart) << dateParamOf(toMs - 1);
@@ -293,11 +295,14 @@ bool RelationalBackend::streamSegments(const QList<qint64> &linkIds, int storeMo
         }
         params << dateParamOf(lowStart) << dateParamOf(toMs - 1);
         const QString sql = QStringLiteral(
-            "SELECT \"LINKID\", \"YMD\", \"MAXVALUE\", \"MINVALUE\", \"MAXTIME\", \"MINTIME\", "
+            "SELECT \"LINKID\", %5, \"MAXVALUE\", \"MINVALUE\", %6, %7, "
             "\"AVGVALUE\", \"SUMVALUE\", \"CURVEVALUE\" FROM \"%1\" WHERE \"LINKID\" IN (%2) "
             "AND \"YMD\" >= %3 AND \"YMD\" <= %4 ORDER BY \"LINKID\", \"YMD\"")
             .arg(QString::fromLatin1(kTable), marks.join(QStringLiteral(", ")),
-                 dialect.dateSlot(), dialect.dateSlot());
+                 dialect.dateSlot(), dialect.dateSlot(),
+                 dialect.dateText(QStringLiteral("\"YMD\"")),
+                 dialect.dateText(QStringLiteral("\"MAXTIME\"")),
+                 dialect.dateText(QStringLiteral("\"MINTIME\"")));
         SegmentRowSink rows(storeMode, sink);
         if (!m_db->queryEach(sql, params, &rows, error)) {
             return false;

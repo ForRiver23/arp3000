@@ -13,6 +13,10 @@ QString SqlDialect::dateSlot() const {
     return m_dialect.dateSlot();
 }
 
+QString SqlDialect::dateText(const QString &column) const {
+    return m_dialect.dateText(column);
+}
+
 QString SqlDialect::paged(const QString &sql, int offset, int count) const {
     return m_dialect.paged(sql, qMax(0, offset), qMax(0, count));
 }

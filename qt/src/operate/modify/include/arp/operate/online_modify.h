@@ -71,6 +71,8 @@ struct ARP_OPERATE_MODIFY_EXPORT OnlineModifyRequest {
 // 表号（TABLETYPE、TABLEMODIFYTIME.TABLEID）：表在 oracle_structure.sql 里的建表顺序，从 1 起。
 // 表名不在结构文件里时返回 0。原系统表号未知（待用户提供）。
 ARP_OPERATE_MODIFY_EXPORT qint64 tableTypeOf(const QString &tableName);
+// 按表号反查表名；越界或未知表号返回空串。
+ARP_OPERATE_MODIFY_EXPORT QString tableNameOf(qint64 tableType);
 // 结构文件里的全部表名，按建表顺序（自检拿它对照导出）。
 ARP_OPERATE_MODIFY_EXPORT QVector<QString> knownTableNames();
 

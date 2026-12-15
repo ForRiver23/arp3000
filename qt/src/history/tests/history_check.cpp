@@ -481,6 +481,45 @@ int runCheck(const QStringList &args) {
                           && ep->detailText().contains(QStringLiteral("遥设点\t测试有功目标")),
                       QStringLiteral("HTOPERATIONLOG 人工操作(101/102)与遥设(206)的映射不对"));
     }
+    // HIS-05：位置筛选排除无站点列的类别（UserLogin/ServerExit）、LIKE 通配符转义与同毫秒主键决胜序。
+    {
+        QString his05Err;
+        const bool insTie =
+            db.exec(QStringLiteral(
+                        "INSERT INTO HTCOSLOG (LOCALID, REMOTEID, SITENAME, YXID, YXNAME, "
+                        "OLDVALUE, NEWVALUE, STARTTIME, MSEC, SITEID, FLAGACK) VALUES "
+                        "(9101, 0, '测试站', 101, '100%负载_测试A', 0, 1, '2026-01-16 09:00:00', 50, 1, 0)"),
+                    &his05Err)
+            && db.exec(QStringLiteral(
+                           "INSERT INTO HTCOSLOG (LOCALID, REMOTEID, SITENAME, YXID, YXNAME, "
+                           "OLDVALUE, NEWVALUE, STARTTIME, MSEC, SITEID, FLAGACK) VALUES "
+                           "(9102, 0, '测试站', 101, '100X负载Y测试B', 0, 1, '2026-01-16 09:00:00', 50, 1, 0)"),
+                       &his05Err)
+            && db.exec(QStringLiteral(
+                           "INSERT INTO USERLOGINFO (LOGID, USERID, USERNAME, LOGTIME, LOGSTATUS) "
+                           "VALUES (9103, 1, '测试值班员', '2026-01-16 09:00:00', 1)"),
+                       &his05Err);
+        checks.expect(insTie, QStringLiteral("插入 HIS-05 测试数据失败：") + his05Err);
+        arp::history::EventPage *ep = window.eventPage();
+        ep->setRange(at(16, 0), at(17, 0));
+        ep->setCategories(QList<EventCategory>() << EventCategory::Cos << EventCategory::UserLogin);
+        ep->setPlace(1, -1, -1);
+        ep->setKeyword(QString());
+        checks.expect(ep->runQuery(&his05Err) && ep->total() == 2,
+                      QStringLiteral("按厂站筛选时未剔除无厂站列的 UserLogin 类别：")
+                          + QString::number(ep->total()));
+        ep->setAscending(false);
+        checks.expect(ep->rows().size() == 2
+                          && ep->rows().at(0).content.contains(QStringLiteral("测试B"))
+                          && ep->rows().at(1).content.contains(QStringLiteral("测试A")),
+                      QStringLiteral("同时刻同毫秒记录未按主键 LOCALID 决胜稳定排序"));
+        ep->setKeyword(QStringLiteral("100%负载_"));
+        checks.expect(ep->runQuery(&his05Err) && ep->total() == 1
+                          && ep->rows().at(0).content.contains(QStringLiteral("100%负载_测试A")),
+                      QStringLiteral("LIKE 关键字未转义 % 与 _ 通配符"));
+        ep->setKeyword(QString());
+        ep->setPlace(-1, -1, -1);
+    }
     for (int i = 0; i < checks.problems().size(); ++i) {
         printError(checks.problems().at(i));
     }

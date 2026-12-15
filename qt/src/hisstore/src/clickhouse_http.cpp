@@ -247,19 +247,31 @@ QByteArray parameter(const char *name, const QString &value) {
 
 QByteArray requestOf(const ClickHouseEndpoint &endpoint, const QString &query,
                      const QByteArray &body, const QList<QPair<QString, QString> > &settings) {
-    QByteArray target = "/?" + parameter("query", query);
+    // 无独立二进制负载（SELECT / ALTER DELETE / CREATE TABLE）时把 SQL 放进 POST 请求体，
+    // 避免 500 个 LINKID 的长 IN 列表拼在 URL 查询串触发代理或服务端 HTTP 414。
+    const bool queryInBody = body.isEmpty();
+    const QByteArray payload = queryInBody ? query.toUtf8() : body;
+    QList<QByteArray> queryParts;
+    if (!queryInBody) {
+        queryParts.append(parameter("query", query));
+    }
     if (!endpoint.database.isEmpty()) {
-        target += '&' + parameter("database", endpoint.database);
+        queryParts.append(parameter("database", endpoint.database));
     }
     for (int i = 0; i < settings.size(); ++i) {
-        target += '&' + QUrl::toPercentEncoding(settings.at(i).first) + '='
-            + QUrl::toPercentEncoding(settings.at(i).second);
+        queryParts.append(QUrl::toPercentEncoding(settings.at(i).first) + '='
+                          + QUrl::toPercentEncoding(settings.at(i).second));
+    }
+    QByteArray target = "/";
+    if (!queryParts.isEmpty()) {
+        target += '?' + queryParts.join('&');
     }
     QByteArray request = "POST " + target + " HTTP/1.1\r\n";
     request += "Host: " + endpoint.host.toUtf8() + ':' + QByteArray::number(endpoint.port) + "\r\n";
     request += "Connection: close\r\n";
-    request += "Content-Type: application/octet-stream\r\n";
-    request += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+    request += queryInBody ? "Content-Type: text/plain; charset=utf-8\r\n"
+                           : "Content-Type: application/octet-stream\r\n";
+    request += "Content-Length: " + QByteArray::number(payload.size()) + "\r\n";
     if (!endpoint.user.isEmpty()) {
         request += "X-ClickHouse-User: " + endpoint.user.toUtf8() + "\r\n";
     }
@@ -267,7 +279,7 @@ QByteArray requestOf(const ClickHouseEndpoint &endpoint, const QString &query,
         request += "X-ClickHouse-Key: " + endpoint.password.toUtf8() + "\r\n";
     }
     request += "\r\n";
-    request += body;
+    request += payload;
     return request;
 }
 

@@ -497,6 +497,57 @@ void checkChineseTemplateTables(arp::db::Database &db)
     const arp::dbmodify::ApplyResult synced = tplServer.applySync(readModifySnapshot(db));
     expect(synced.ok && synced.version == 4 && tplServer.currentVersion() == 4,
            QStringLiteral("主备节点装不进含中文模板表的版本记录：") + synced.message);
+
+    // 5 张中文模板表之后：回归 UTF-8 字节截断/校验（CFG-02）与 RTMODIFYONLINE 表名回退/缺失保守重装（CFG-03）。
+    {
+        arp::operate::OnlineModifyRequest utf8Req = request(QString(30, QChar(0x6D4B))); // 90 字节 > 80
+        utf8Req.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("CFGSITE"), 1));
+        expect(log.commit(utf8Req, &version, &error) && version == 5,
+               QStringLiteral("超 80 UTF-8 字节的中文摘要应按码点边界截断提交：") + error);
+        const QList<DbRow> sumRow = rowsOf(
+            db, QStringLiteral("SELECT MODIFYCONTENT FROM CFGMODIFYINDEXLOG WHERE INDEXID = 5"));
+        expect(!sumRow.isEmpty() && sumRow.first().first().text().toUtf8().size() <= 80
+                   && !sumRow.first().first().text().contains(QChar::ReplacementCharacter),
+               QStringLiteral("截断后的中文摘要超过 80 字节或破坏了 UTF-8 码点"));
+
+        arp::operate::OnlineModifyRequest overUser = request(QStringLiteral("用户名字节超长"));
+        overUser.modifyUser = QString(30, QChar(0x7EF4)); // 30 字但 90 UTF-8 字节 > VARCHAR2(80 BYTE)
+        overUser.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("CFGSITE"), 1));
+        expect(!log.commit(overUser, &version, &error),
+               QStringLiteral("超过 80 UTF-8 字节的修改人应被拒绝以避免 Oracle ORA-12899"));
+
+        // CFG-03：TABLENAME 为 NULL 时按 TABLETYPE 反查；RTMODIFYONLINE 缺明细行时保守全量重装。
+        expect(db.exec(QStringLiteral("INSERT INTO \"CFGMODIFYINDEXLOG\" (\"ID\", \"INDEXID\", "
+                                      "\"MODIFYTIME\", \"SAVEHISTORY\", \"MODIFYUSER\", \"SAVEUSER\", "
+                                      "\"INDEXTYPE\") VALUES (101, 6, '2026-12-01 10:05:00', 1, "
+                                      "'测试维护', '测试维护', 1)"),
+                       &error)
+                   && db.exec(QStringLiteral("INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", "
+                                             "\"TABLENAME\", \"RECORDID\", \"MODIFYTIME\", "
+                                             "\"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") VALUES "
+                                             "(101, 1, NULL, 7, '2026-12-01 10:05:00', 6, 2, 0)"),
+                              &error),
+               QStringLiteral("写入 TABLENAME=NULL 测试记录失败：") + error);
+        arp::operate::ConfigWatch nullNameWatch(QStringList() << QStringLiteral("AGVCADJUSTOBJ"));
+        nullNameWatch.markLoaded(1, 5);
+        expect(nullNameWatch.needsReload(2, 6, &db, &why, &error)
+                   && nullNameWatch.lastChangedTables() == (QStringList() << QStringLiteral("AGVCADJUSTOBJ"))
+                   && nullNameWatch.canIncrementalReload(),
+               QStringLiteral("TABLENAME 为 NULL 时应由 TABLETYPE 反查表名：") + why + error);
+
+        expect(db.exec(QStringLiteral("INSERT INTO \"CFGMODIFYINDEXLOG\" (\"ID\", \"INDEXID\", "
+                                      "\"MODIFYTIME\", \"SAVEHISTORY\", \"MODIFYUSER\", \"SAVEUSER\", "
+                                      "\"INDEXTYPE\") VALUES (102, 7, '2026-12-01 10:06:00', 1, "
+                                      "'测试维护', '测试维护', 1)"),
+                       &error),
+               QStringLiteral("写入无 RTMODIFYONLINE 明细版本失败：") + error);
+        arp::operate::ConfigWatch missingRowsWatch(QStringList() << QStringLiteral("RTANALOG"));
+        missingRowsWatch.markLoaded(2, 6);
+        expect(missingRowsWatch.needsReload(3, 7, &db, &why, &error)
+                   && !missingRowsWatch.canIncrementalReload()
+                   && missingRowsWatch.lastChangedTables().isEmpty(),
+               QStringLiteral("RTMODIFYONLINE 缺少对应版本明细时应保守全量重装"));
+    }
 }
 
 int run(const QStringList &args)

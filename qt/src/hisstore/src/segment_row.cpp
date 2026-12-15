@@ -61,24 +61,33 @@ QList<double> hourlyIncrements(const QList<double> &readings) {
     return increments;
 }
 
-/* 段的 CURVEVALUE 解出时段数组：版本 1，缺数为 NaN。 */
-QList<HistoryPoint> minutePoints(const QByteArray &blob, qint64 startMs, qint64 *periodMs) {
-    QList<HistoryPoint> points;
-    QList<double> slotValues;
+/* 段的 CURVEVALUE 解出时段数组：版本 1，缺数为 NaN；空 BLOB 视作空段，非空但损坏或时段数不整除一天时返回假。 */
+bool decodeMinutePoints(const QByteArray &blob, qint64 startMs, QList<HistoryPoint> *points,
+                        qint64 *periodMs) {
+    points->clear();
     *periodMs = 0;
-    if (blob.isEmpty() || !CurveCodec::decode(blob, &slotValues) || slotValues.isEmpty()) {
-        return points;
+    if (blob.isEmpty()) {
+        return true;
     }
-    *periodMs = kMsPerDay / slotValues.size();
+    QList<double> slotValues;
+    if (!CurveCodec::decode(blob, &slotValues) || slotValues.isEmpty()) {
+        return false;
+    }
+    const qint64 candidatePeriod = kMsPerDay / slotValues.size();
+    if (kMsPerDay % slotValues.size() != 0 || !isValidMinutePeriodMs(candidatePeriod)) {
+        return false;
+    }
+    *periodMs = candidatePeriod;
+    points->reserve(slotValues.size());
     for (int i = 0; i < slotValues.size(); ++i) {
         const qint64 at = startMs + static_cast<qint64>(i) * (*periodMs);
         if (CurveCodec::isMissing(slotValues.at(i))) {
-            points.append(HistoryPoint(at, CurveCodec::missingValue(), scada::quality::Invalid));
+            points->append(HistoryPoint(at, CurveCodec::missingValue(), scada::quality::Invalid));
         } else {
-            points.append(HistoryPoint(at, slotValues.at(i), 0));
+            points->append(HistoryPoint(at, slotValues.at(i), 0));
         }
     }
-    return points;
+    return true;
 }
 
 } // namespace
@@ -178,7 +187,12 @@ bool segmentFromRow(const SegmentRow &row, int storeMode, Segment *segment, QStr
         segment->stats.sumValue = row.SUMVALUE;
     }
     if (storeMode == kStoreMinute) {
-        segment->points = minutePoints(row.CURVEVALUE, segment->startMs, &segment->periodMs);
+        if (row.hasCurve
+            && !decodeMinutePoints(row.CURVEVALUE, segment->startMs, &segment->points,
+                                   &segment->periodMs)) {
+            setError(error, QStringLiteral("分钟级段的曲线格式不合法（段起点 %1）").arg(row.YMD));
+            return false;
+        }
     } else if (row.hasCurve
                && !CurveCodec::decodeChanges(row.CURVEVALUE, segment->startMs, &segment->points)) {
         setError(error, QStringLiteral("秒级段的曲线不是版本 2 的格式（段起点 %1）").arg(row.YMD));

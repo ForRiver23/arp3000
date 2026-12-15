@@ -231,7 +231,17 @@ bool Recorder::writeBatch(const QList<Segment> &batch, const QList<DayRecord *> 
     return true;
 }
 
+void Recorder::clearCache() {
+    for (int i = 0; i < m_points.size(); ++i) {
+        m_points[i].days.clear();
+    }
+    m_currentDayStart = 0;
+    m_flushing = false;
+    m_flushCursor = 0;
+}
+
 bool Recorder::restoreToday(QString *error) {
+    clearCache();
     const qint64 now = m_clock.nowMs();
     m_currentDayStart = DayRecord::dayStartOf(now);
     if (m_points.isEmpty()) {

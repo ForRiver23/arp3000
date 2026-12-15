@@ -19,6 +19,8 @@ public:
 
     /* 日期参数的占位符：oracle、dameng 写 TO_DATE(?, ...)，其余直接 ?。 */
     QString dateSlot() const;
+    /* 日期列的文本表达式：oracle、dameng 写 TO_CHAR(col, ...)，其余直接原列。 */
+    QString dateText(const QString &column) const;
     /* 取第 offset 条起的 count 条：sqlite、mysql 用 LIMIT … OFFSET，oracle、dameng 用 ROWNUM 套两层。 */
     QString paged(const QString &sql, int offset, int count) const;
     bool oracleLike() const;

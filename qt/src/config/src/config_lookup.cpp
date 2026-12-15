@@ -89,7 +89,7 @@ const ConfigRow<arp::SYSINFOTABLE> *sysInfoOf(const ConfigSnapshot &snapshot) {
 
 bool operateTimeoutSeconds(const ConfigSnapshot &snapshot, qint64 *seconds) {
     const ConfigRow<arp::SYSINFOTABLE> *info = sysInfoOf(snapshot);
-    if (info == nullptr || seconds == nullptr) {
+    if (info == nullptr || seconds == nullptr || info->isNull(QStringLiteral("OPERTIMEOUT"))) {
         return false;
     }
     *seconds = info->row.OPERTIMEOUT;

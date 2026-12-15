@@ -23,6 +23,8 @@ public:
     static Clock external(const qint64 *source);
 
     qint64 nowMs() const;
+    /* 单调毫秒读数（墙钟与加速时钟不受系统墙钟回拨影响；外部时钟跟随 *source）。 */
+    qint64 monotonicMs() const;
     bool isAccelerated() const;
     double scale() const;
 

@@ -915,6 +915,30 @@ bool checkLoadByIds(arp::db::Database &db, QString *error) {
                        "loadSitesByIds 命中厂站 1", error)) {
         return false;
     }
+    // CFG-06：主键为 0 的合法记录不应被 loadTableByIds 过滤丢弃；OPERTIMEOUT=NULL 时 operateTimeoutSeconds 返 false。
+    if (!db.exec(QStringLiteral("INSERT INTO \"CFGSITE\" (\"SITEID\", \"SITENAME\", \"SITETYPE\") "
+                                "VALUES (0, '零号厂站', 1)"),
+                 error)) {
+        return false;
+    }
+    QList<ConfigRow<arp::CFGSITE>> zeroSites;
+    const bool zeroLoaded = loader.loadSitesByIds(db, QVector<qint64>() << 0, &zeroSites, error);
+    QString cleanupErr;
+    db.exec(QStringLiteral("DELETE FROM \"CFGSITE\" WHERE \"SITEID\" = 0"), &cleanupErr);
+    if (!zeroLoaded
+        || !expectTrue(zeroSites.size() == 1 && zeroSites.at(0).row.SITEID == 0,
+                       "loadSitesByIds 支持主键 0", error)) {
+        return false;
+    }
+    ConfigSnapshot nullTimeoutSnap;
+    ConfigRow<arp::SYSINFOTABLE> nullSysRow;
+    nullSysRow.nullColumns << QStringLiteral("OPERTIMEOUT");
+    nullTimeoutSnap.sysInfo << nullSysRow;
+    qint64 dummySec = 99;
+    if (!expectTrue(!operateTimeoutSeconds(nullTimeoutSnap, &dummySec) && dummySec == 99,
+                    "OPERTIMEOUT 为 NULL 时 operateTimeoutSeconds 应返回 false", error)) {
+        return false;
+    }
     return true;
 }
 
