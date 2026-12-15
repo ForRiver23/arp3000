@@ -167,6 +167,7 @@ void ControlDispatcher::start()
             rejected.controlStep = stale.controlStep;
             rejected.resultCode = arp::scada::control_result::Rejected;
             rejected.CURRENTTIMETAG = now;
+            rejected.requestId = stale.requestId;
             m_db->writeControlResult(rejected);
         }
         if (dropped > 0) {
@@ -219,6 +220,7 @@ void ControlDispatcher::onPoll()
             rejected.controlStep = command.controlStep;
             rejected.resultCode = arp::scada::control_result::Rejected;
             rejected.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+            rejected.requestId = command.requestId;
             m_db->writeControlResult(rejected);
             break;
         }
@@ -310,6 +312,7 @@ void ControlDispatcher::dispatch(const rtdb::CommandValue& command)
             rejected.controlStep = command.controlStep;
             rejected.resultCode = arp::scada::control_result::Rejected;
             rejected.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+            rejected.requestId = command.requestId;
             m_db->writeControlResult(rejected);
         }
         return;
@@ -322,6 +325,7 @@ void ControlDispatcher::dispatch(const rtdb::CommandValue& command)
     rejected.controlStep = command.controlStep;
     rejected.resultCode = arp::scada::control_result::Rejected;
     rejected.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    rejected.requestId = command.requestId;
     m_db->writeControlResult(rejected);
 }
 

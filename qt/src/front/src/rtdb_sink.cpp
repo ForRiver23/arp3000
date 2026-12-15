@@ -256,7 +256,8 @@ rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::i
                                                std::int64_t targetKind,
                                                const QString& peerEndpoint,
                                                const QByteArray& txFrame,
-                                               const QByteArray& rxFrame)
+                                               const QByteArray& rxFrame,
+                                               std::int64_t requestId)
 {
     rtdb::ControlResult result = rtdb::ControlResult();
     result.CTRLSIGNALID = ctrlSignalId;
@@ -264,6 +265,7 @@ rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::i
     result.resultCode = resultCode;
     result.CURRENTTIMETAG = timeMs;
     result.targetKind = targetKind;
+    result.requestId = requestId;
     if (!peerEndpoint.isEmpty()) {
         rtdb::copyUtf8Field(peerEndpoint.toUtf8().toStdString(), result.peerEndpoint,
                             sizeof(result.peerEndpoint));

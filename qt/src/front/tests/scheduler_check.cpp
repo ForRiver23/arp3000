@@ -705,6 +705,117 @@ void checkAutoSetpointSlotReorderGuard()
     db.close();
 }
 
+// SEAM-02 物理前置侧回归：ControlDispatcher 与 PortChannel 写回的所有 ControlResult 必须完整透传 CommandValue.requestId。
+void checkControlResultRequestIdPropagation()
+{
+    RtdbMng& db = RtdbMng::instance();
+    arp::rtdb::Capacity cap;
+    cap.analogPoints = 8;
+    cap.digitalPoints = 8;
+    cap.powerPoints = 4;
+    cap.ycQueue = 8;
+    cap.yxQueue = 8;
+    cap.soeQueue = 8;
+    cap.commandQueue = 8;
+    cap.controlResultQueue = 16;
+    cap.controlDownQueue = 16;
+    cap.ackQueue = 8;
+    cap.ymQueue = 8;
+    cap.manualQueue = 8;
+    cap.autoSetpointSlots = 8;
+    cap.virtualDownQueue = 8;
+    expectEq(db.open(cap), arp::rtdb::kOk, "seam02 open db");
+    db.publishNodeRole(arp::rtdb::NodeRoleMaster, 9u, RtdbMng::monotonicNowMs(), false);
+
+    MemoryByteTransport clientSide;
+    MemoryByteTransport peerSide;
+    MemoryByteTransport::pair(&clientSide, &peerSide);
+    QObject::connect(&peerSide, &MemoryByteTransport::bytesReceived, &peerSide,
+                     [&](const QByteArray& bytes) {
+                         if (bytes.size() >= 12) {
+                             peerSide.write(bytes);
+                         }
+                     });
+
+    PortConfig cfg;
+    cfg.kind = PortKind::ModbusTcp;
+    cfg.port.PORTID = 703;
+    cfg.port.IFOPENED = 1;
+    cfg.port.PORTTYPE = arp::protocol::CommPortTypeNetwork;
+    cfg.port.PORTPROTOCOLID = 502;
+    cfg.port.net.PARANETADDR = QHostAddress(QHostAddress::LocalHost).toString();
+    cfg.port.net.PARANETPORT = 502;
+    cfg.slaveAddress = 1;
+    cfg.timeout.ackTimeoutMs = 100;
+    cfg.timeout.retryLimit = 1;
+    cfg.controlTimeoutMs = 2000;
+
+    ControlBinding cb = makeBinding(arp::rtdb::SetpointTargetControl, 9301, 1,
+                                    arp::scada::control_type::ModbusRegister);
+    cb.pointId = 401;
+    cb.deviceAddress = 1;
+    cfg.controls.append(cb);
+
+    RtdbSink sink(&db);
+    ModbusTcpPortChannel channel(cfg, &sink);
+    channel.setTransports(&clientSide, nullptr);
+    QString err;
+    expectTrue(channel.start(&err), "seam02 start channel");
+    clientSide.open();
+    peerSide.open();
+
+    // 1. 启动前预塞一条历史残留 ControlDown，验证 start() 排空拒绝时保留 stale.requestId。
+    CommandValue stale = CommandValue::empty();
+    stale.targetKind = arp::rtdb::SetpointTargetControl;
+    stale.CTRLSIGNALID = 9301;
+    stale.CONTROLTYPE = arp::scada::control_type::ModbusRegister;
+    stale.OPERTYPE = arp::scada::oper_type::Close;
+    stale.controlStep = arp::scada::control_phase::Executing;
+    stale.SETTINGVALUE = 10.0;
+    stale.requestId = 77003;
+    expectEq(db.writeControlDown(stale), arp::rtdb::kOk, "seam02 write stale down");
+
+    ControlDispatcher dispatcher(&db);
+    dispatcher.addChannel(&channel);
+    dispatcher.start();
+
+    arp::rtdb::ControlResult res = arp::rtdb::ControlResult::empty();
+    expectTrue(db.popControlResult(&res), "seam02 popped stale rejected result");
+    expectEq(res.resultCode, arp::scada::control_result::Rejected, "seam02 stale result rejected");
+    expectEq(res.requestId, 77003, "seam02 stale rejection preserved requestId");
+
+    // 2. 正常物理通道执行成功，验证 PortChannel::completeActiveControl 透传 command.requestId。
+    CommandValue okCmd = CommandValue::empty();
+    okCmd.targetKind = arp::rtdb::SetpointTargetControl;
+    okCmd.CTRLSIGNALID = 9301;
+    okCmd.CONTROLTYPE = arp::scada::control_type::ModbusRegister;
+    okCmd.OPERTYPE = arp::scada::oper_type::Close;
+    okCmd.controlStep = arp::scada::control_phase::Executing;
+    okCmd.SETTINGVALUE = 42.0;
+    okCmd.requestId = 77001;
+    expectEq(db.writeControlDown(okCmd), arp::rtdb::kOk, "seam02 write valid down");
+    expectTrue(pumpUntil([&]() { return db.popControlResult(&res); }, 1500),
+               "seam02 popped device success result");
+    expectEq(res.resultCode, arp::scada::control_result::Success, "seam02 device result success");
+    expectEq(res.requestId, 77001, "seam02 device success preserved requestId");
+
+    // 3. 无绑定目标被 ControlDispatcher 拒绝，验证拒绝回执透传 command.requestId。
+    CommandValue unmapped = CommandValue::empty();
+    unmapped.targetKind = arp::rtdb::SetpointTargetControl;
+    unmapped.CTRLSIGNALID = 999999;
+    unmapped.controlStep = arp::scada::control_phase::Selected;
+    unmapped.requestId = 77002;
+    expectEq(db.writeControlDown(unmapped), arp::rtdb::kOk, "seam02 write unmapped down");
+    expectTrue(pumpUntil([&]() { return db.popControlResult(&res); }, 1500),
+               "seam02 popped unmapped rejected result");
+    expectEq(res.resultCode, arp::scada::control_result::Rejected, "seam02 unmapped rejected");
+    expectEq(res.requestId, 77002, "seam02 unmapped rejection preserved requestId");
+
+    dispatcher.stop();
+    channel.stop(false);
+    db.close();
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -724,6 +835,7 @@ int main(int argc, char* argv[])
     checkSchedulerUnitRules();
     checkLiveModbusBurstAndMailbox();
     checkAutoSetpointSlotReorderGuard();
+    checkControlResultRequestIdPropagation();
 
     if (g_failed != 0) {
         std::fprintf(stderr, "%s: %d of %d checks failed\n", kProgramName, g_failed, g_checks);

@@ -445,7 +445,8 @@ bool PortChannel::handleCommand(const ControlBinding& binding, const rtdb::Comma
     bool hasEvicted = false;
     if (!m_scheduler.enqueueManual(binding, command, nowMono, &evicted, &hasEvicted)) {
         reportControl(static_cast<int>(command.targetKind), command.CTRLSIGNALID,
-                      static_cast<int>(command.controlStep), arp::scada::control_result::Rejected);
+                      static_cast<int>(command.controlStep), arp::scada::control_result::Rejected,
+                      QString(), QByteArray(), QByteArray(), command.requestId);
         return true;
     }
     if (hasEvicted) {
@@ -517,13 +518,13 @@ void PortChannel::reportControl(qint64 ctrlSignalId, int controlStep, int result
 
 void PortChannel::reportControl(int targetKind, qint64 ctrlSignalId, int controlStep, int result,
                                 const QString& peerEndpoint, const QByteArray& txFrame,
-                                const QByteArray& rxFrame)
+                                const QByteArray& rxFrame, qint64 requestId)
 {
     emit controlFinished(ctrlSignalId, controlStep, result);
     if (m_sink != nullptr) {
         m_sink->writeControlResult(ctrlSignalId, controlStep, result,
                                    QDateTime::currentMSecsSinceEpoch(), targetKind,
-                                   peerEndpoint, txFrame, rxFrame);
+                                   peerEndpoint, txFrame, rxFrame, requestId);
     }
 }
 
@@ -562,7 +563,7 @@ void PortChannel::completeActiveControl(int result)
         m_scheduler.clearLastAutoSent(key);
         reportControl(static_cast<int>(done.command.targetKind), done.command.CTRLSIGNALID,
                       static_cast<int>(done.command.controlStep), result,
-                      peerEndpointForSide(activeSide), txFrame, rxFrame);
+                      peerEndpointForSide(activeSide), txFrame, rxFrame, done.command.requestId);
     } else {
         const bool ok = (result == arp::scada::control_result::Success);
         m_scheduler.recordAutoSentResult(key, done.command.SETTINGVALUE, ok);
@@ -591,7 +592,8 @@ void PortChannel::clearQueuedControls(int autoClearState)
     for (int i = 0; i < droppedManual.size(); ++i) {
         const rtdb::CommandValue& cmd = droppedManual.at(i);
         reportControl(static_cast<int>(cmd.targetKind), cmd.CTRLSIGNALID,
-                      static_cast<int>(cmd.controlStep), arp::scada::control_result::Rejected);
+                      static_cast<int>(cmd.controlStep), arp::scada::control_result::Rejected,
+                      QString(), QByteArray(), QByteArray(), cmd.requestId);
     }
     for (int i = 0; i < droppedAuto.size(); ++i) {
         writeAutoAck(droppedAuto.at(i));

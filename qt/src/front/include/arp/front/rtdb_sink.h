@@ -49,7 +49,8 @@ public:
                                          std::int64_t targetKind = 0,
                                          const QString& peerEndpoint = QString(),
                                          const QByteArray& txFrame = QByteArray(),
-                                         const QByteArray& rxFrame = QByteArray());
+                                         const QByteArray& rxFrame = QByteArray(),
+                                         std::int64_t requestId = 0);
 
     // 底层实时库句柄（供 PortChannel 回写自动遥调邮箱响应半区及查询双机任期）。
     rtdb::RtdbMng* db() const { return m_db; }

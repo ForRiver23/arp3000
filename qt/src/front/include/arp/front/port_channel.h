@@ -230,7 +230,8 @@ protected:
     void reportControl(int targetKind, qint64 ctrlSignalId, int controlStep, int result,
                        const QString& peerEndpoint = QString(),
                        const QByteArray& txFrame = QByteArray(),
-                       const QByteArray& rxFrame = QByteArray());
+                       const QByteArray& rxFrame = QByteArray(),
+                       qint64 requestId = 0);
     // 子类完成当前调度中的控制/遥调时调用：自动路由至 Lane M（controlFinished + kQueueControlResult）
     // 或 Lane A（仅写自动遥调邮箱响应半区），并驱动下一条排队命令出队。
     void completeActiveControl(int result);
