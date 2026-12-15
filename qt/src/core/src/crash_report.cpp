@@ -531,7 +531,13 @@ void onCrashSignal(int signo, siginfo_t *info, void *) {
     if (fd >= 0) {
         close(fd);
     }
-    // SA_RESETHAND 已把处理恢复为缺省；解除当前信号屏蔽并重发使父进程收到崩溃信号，若未终止则 _exit 兜底。
+    // 报告完整落盘后再将信号显式恢复为 SIG_DFL（安装时不挂 SA_RESETHAND，防止并发崩溃的其他线程
+    // 命中内核进程级 SIG_DFL 提前杀死正在写报告的线程）；随后解除屏蔽并重发使父进程收到崩溃信号。
+    struct sigaction dfl;
+    std::memset(&dfl, 0, sizeof(dfl));
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(signo, &dfl, nullptr);
     sigset_t unblock;
     sigemptyset(&unblock);
     sigaddset(&unblock, signo);
@@ -568,7 +574,7 @@ bool installPlatform(CrashState *state, std::string *error) {
     for (std::size_t i = 0; i < sizeof(kCrashSignals) / sizeof(kCrashSignals[0]); ++i) {
         sigaddset(&action.sa_mask, kCrashSignals[i]);
     }
-    action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
     for (std::size_t i = 0; i < sizeof(kCrashSignals) / sizeof(kCrashSignals[0]); ++i) {
         if (sigaction(kCrashSignals[i], &action, nullptr) != 0) {
             *error = std::string("sigaction 失败：") + std::strerror(errno);
