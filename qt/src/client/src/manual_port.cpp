@@ -8,15 +8,21 @@
 #include "arp/ui/role.h"
 #include "arp/ui/session.h"
 #include "arp/wf/operation.h"
+#include "arp/wf/wf_convention.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QEventLoop>
 #include <QList>
+#include <QPointer>
 #include <QSysInfo>
+#include <QTimer>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace arp {
@@ -33,6 +39,45 @@ const qint64 kReconcileIntervalMs = 200;
 qint64 operationType(int pointType)
 {
     return 100 + pointType;
+}
+
+// 堆上共享的异步五防回复状态：即使等待超时返回，晚到回调仅写入堆对象且通过 QPointer 判空事件循环，
+// 杜绝捕获栈局部变量引用导致的悬垂写栈（UAF）。
+struct SharedWfReply {
+    bool completed;
+    wf::CheckResult result;
+    QPointer<QEventLoop> loop;
+
+    SharedWfReply() : completed(false) {}
+};
+
+// 对无法定位到具体 RTCONTROL/设备行的请求（如 ARPSET 遥设或未关联设备的调试遥调），
+// 仍检查全站闭锁标示牌（BANOBJECT == 全站）或模板缺失牌。
+bool checkSiteWideSignBlock(const wf::WfConfig &config, qint64 operType, QString *error)
+{
+    const QList<arp::HISSIGNDATA> &active = config.tables().activeSigns;
+    for (int i = 0; i < active.size(); ++i) {
+        const arp::HISSIGNDATA &sign = active.at(i);
+        if (sign.SIGNONLINE == 0 || sign.OVERTIME.isValid()) {
+            continue;
+        }
+        const arp::CFGSIGNMODEL *model = config.findSignModel(sign.MODELID);
+        const bool siteScope =
+            model == 0 || model->BANOBJECT == wf::kSignBanObjectSite;
+        const bool bans =
+            model == 0 || wf::signBansOperation(model->BANTYPE, operType);
+        if (siteScope && bans) {
+            const QString name =
+                (model != 0 && !model->SIGNNAME.trimmed().isEmpty())
+                    ? model->SIGNNAME.trimmed()
+                    : QObject::tr("标示牌 %1").arg(sign.MODELID);
+            if (error != 0) {
+                *error = QObject::tr("挂牌硬闭锁：全站闭锁牌 %1").arg(name);
+            }
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -248,8 +293,20 @@ RtdbDebugControlPort::RtdbDebugControlPort(const ui::Session *session,
                                            WfService *wf)
     : m_session(session),
       m_live(live),
-      m_wf(wf)
+      m_wf(wf),
+      m_wfTimeoutMs(0),
+      m_alive(new bool(true))
 {
+}
+
+RtdbDebugControlPort::~RtdbDebugControlPort()
+{
+    *m_alive = false;
+}
+
+void RtdbDebugControlPort::setWfTimeoutMs(int ms)
+{
+    m_wfTimeoutMs = ms;
 }
 
 bool RtdbDebugControlPort::canControl(QString *why) const
@@ -271,49 +328,116 @@ bool RtdbDebugControlPort::canControl(QString *why) const
 bool RtdbDebugControlPort::send(const realtime::DebugControlRequest &request, qint64 *requestId,
                                 QString *error)
 {
+    if (requestId != 0) {
+        *requestId = 0;
+    }
     if (!canControl(error)) {
         return false;
     }
+
+    // 默认未经五防（0），绝不默认 Passed（1）。
+    qint64 wfResult = wf::WfResultNotChecked;
+    qint64 wfRuleId = 0;
+    const bool isCancel = (request.controlStep == 3);
+    const bool isSwitchCtrl =
+        (request.targetKind == 0) && (request.controlType < 4 || request.controlType > 7);
+
+    if (!isCancel) {
+        if (isSwitchCtrl && request.operType != 2) {
+            // 开关遥控统一经过 Gate：先强制执行安全挂牌硬闭锁（即使 NEEDWFCHECK==0 或 ISWFEXIST==0），
+            // 再按配置决定是否执行规则/独立五防装置校验。
+            if (m_wf == 0 || m_wf->gate() == 0) {
+                if (error != 0) {
+                    *error = QObject::tr("五防与挂牌校验服务不可用，已拒绝下发");
+                }
+                return false;
+            }
+            wf::OperationRequest wfReq;
+            wfReq.CTRLSIGNALID = request.signalId;
+            wfReq.OPERTYPE = request.operType;
+            wfReq.operatorName = m_session->userName();
+            wfReq.supervisorName = m_session->userName();
+
+            const std::shared_ptr<SharedWfReply> reply(new SharedWfReply());
+            const std::shared_ptr<bool> alive = m_alive;
+            QEventLoop waitLoop;
+            QTimer timeoutTimer;
+            timeoutTimer.setSingleShot(true);
+            reply->loop = &waitLoop;
+            QObject::connect(&timeoutTimer, &QTimer::timeout, &waitLoop, &QEventLoop::quit);
+
+            m_wf->gate()->check(wfReq, m_wf->liveView(),
+                                [reply](const wf::CheckResult &res) {
+                                    reply->result = res;
+                                    reply->completed = true;
+                                    if (!reply->loop.isNull() && reply->loop->isRunning()) {
+                                        reply->loop->quit();
+                                    }
+                                });
+
+            if (!reply->completed && QCoreApplication::instance() != 0) {
+                const int waitMs =
+                    m_wfTimeoutMs > 0 ? m_wfTimeoutMs : wf::kDeviceAnswerTimeoutMs;
+                timeoutTimer.start(waitMs);
+                waitLoop.exec(QEventLoop::ExcludeUserInputEvents);
+                timeoutTimer.stop();
+            }
+
+            if (!(*alive)) {
+                if (error != 0) {
+                    *error = QObject::tr("调试控制通道已释放，命令已取消");
+                }
+                return false;
+            }
+            if (!canControl(error)) {
+                return false;
+            }
+            if (!reply->completed) {
+                if (error != 0) {
+                    *error = QObject::tr("五防校验超时未应答，已拒绝下发");
+                }
+                return false;
+            }
+            if (!reply->result.allowed) {
+                if (error != 0) {
+                    *error = reply->result.message.isEmpty()
+                                 ? QObject::tr("五防或挂牌校验未通过，已拒绝下发")
+                                 : reply->result.message;
+                }
+                return false;
+            }
+            wfResult = reply->result.wfResult;
+            wfRuleId = reply->result.RULEID;
+        } else if (m_wf != 0) {
+            // 遥调/遥设/急停无开关五防规则，但仍强制执行客户端挂牌硬闭锁校验；wfResult 保持 NotChecked(0)。
+            m_wf->refreshActiveSigns();
+            if (request.targetKind == 0) {
+                const wf::SignBlockInfo signBlock =
+                    m_wf->config().checkSignBlock(0, request.signalId, request.operType);
+                if (signBlock.blocked) {
+                    if (error != 0) {
+                        *error = QObject::tr("挂牌硬闭锁：%1").arg(signBlock.reason);
+                    }
+                    return false;
+                }
+                if (m_wf->config().findControl(request.signalId) == 0
+                    && checkSiteWideSignBlock(m_wf->config(), request.operType, error)) {
+                    return false;
+                }
+            } else if (checkSiteWideSignBlock(m_wf->config(), request.operType, error)) {
+                return false;
+            }
+        }
+    }
+
     rtdb::CommandValue command = rtdb::CommandValue::empty();
     command.requestId = rtdb::newRequestId();
-    if (requestId != 0) {
-        *requestId = command.requestId;
-    }
     command.targetKind = request.targetKind;
     command.CTRLSIGNALID = request.signalId;
     command.CONTROLTYPE = request.targetKind == 1 ? 6 : request.controlType;
     command.OPERTYPE = request.operType;
     command.SETTINGVALUE = request.settingValue;
     command.controlStep = request.controlStep;
-
-    // 开关遥控遵循五防与挂牌安全校验；遥调/遥设无开关五防规则，置 Passed 交由 SCADA 复核挂牌硬闭锁。
-    qint64 wfResult = 1;  // Passed
-    qint64 wfRuleId = 0;
-    const bool isSwitchCtrl =
-        (request.targetKind == 0) && (request.controlType < 4 || request.controlType > 7);
-    if (isSwitchCtrl && m_wf != 0) {
-        const arp::RTCONTROL *ctrlRow = m_wf->config().findControl(request.signalId);
-        if (ctrlRow != 0 && ctrlRow->NEEDWFCHECK == 0) {
-            wfResult = 0;  // Unchecked
-        } else if (!m_wf->hasWf()) {
-            wfResult = 0;  // Unchecked
-        } else if (m_wf->gate() != 0 && request.controlStep != 3 && request.operType != 2) {
-            wf::OperationRequest wfReq;
-            wfReq.CTRLSIGNALID = request.signalId;
-            wfReq.OPERTYPE = request.operType;
-            bool gotReply = false;
-            wf::CheckResult wfCheck;
-            m_wf->gate()->check(wfReq, m_wf->liveView(),
-                                [&gotReply, &wfCheck](const wf::CheckResult &res) {
-                                    gotReply = true;
-                                    wfCheck = res;
-                                });
-            if (gotReply) {
-                wfResult = wfCheck.wfResult;
-                wfRuleId = wfCheck.RULEID;
-            }
-        }
-    }
     command.wfResult = wfResult;
     command.wfRuleId = wfRuleId;
 
@@ -327,6 +451,9 @@ bool RtdbDebugControlPort::send(const realtime::DebugControlRequest &request, qi
 
     const rtdb::WriteStatus status = rtdb::RtdbMng::instance().writeCommand(command);
     if (status == rtdb::kOk) {
+        if (requestId != 0) {
+            *requestId = command.requestId;
+        }
         return true;
     }
     if (error != 0) {

@@ -69,6 +69,8 @@ public:
     bool select(QString *error);
     bool execute(QString *error);
     bool cancelControl(QString *error);
+    /* 会话注销、超时或降权时由任务栏调用：作废在途校验、撤销悬空选择并立即关闭（不弹关闭确认框）。 */
+    void abortForSessionChange(const QString &reason = QString());
 
 signals:
     void stageChanged();
@@ -87,6 +89,7 @@ private:
     void refreshButtons();
     void refreshPosition();
     void sendCancel();
+    bool operatorSessionValid(QString *error) const;
     QString positionText() const;
     bool positionManual() const;
     wf::OperationRequest request() const;

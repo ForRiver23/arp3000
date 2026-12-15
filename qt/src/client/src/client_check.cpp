@@ -5,9 +5,12 @@
 #include "alarm_settings_dialog.h"
 #include "alarm_sound.h"
 #include "alarm_window.h"
+#include "control_channel.h"
 #include "control_dialog.h"
+#include "duty_people.h"
 #include "history_link.h"
 #include "memory_user_directory.h"
+#include "place_sign_dialog.h"
 #include "ticket_window.h"
 #include "wf_service.h"
 #include "arp/ui/about.h"
@@ -60,16 +63,19 @@
 #include <QMenuBar>
 #include <QMouseEvent>
 #include <QPalette>
+#include <QPointer>
 #include <QRandomGenerator>
 #include <QRect>
 #include <QSettings>
 #include <QSize>
 #include <QStringList>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QThread>
 #include <QToolButton>
+#include <QUuid>
 #include <QWidgetAction>
 
 #include <functional>
@@ -1345,6 +1351,196 @@ bool checkWfMenu(TaskBar *bar, QString *error) {
     return true;
 }
 
+/* 会话注销/降权安全回归（UI-10）：已打开的遥控确认窗在注销或切换为监视用户时，必须立刻撤销在途 SBO
+ * 选择并强制关闭（含 Selecting 阶段不弹确认框），同时关闭操作票窗和挂牌窗且禁止重新打开遥控窗。 */
+bool checkSessionControlSafety(TaskBar *bar, QString *error) {
+    class StepRecorder : public ControlCommandWriter {
+    public:
+        bool write(const wf::ControlOrder &order, qint64 controlStep, qint64 *requestId,
+                   QString *writeError) override {
+            Q_UNUSED(writeError);
+            orders.append(qMakePair(order, controlStep));
+            *requestId = 8000 + orders.size();
+            requestIds.append(*requestId);
+            return true;
+        }
+        QList<QPair<wf::ControlOrder, qint64> > orders;
+        QList<qint64> requestIds;
+    };
+
+    SldView *sld = bar->sldView();
+    QString switchId;
+    qint64 equipId = 0;
+    const arp::canvas::SceneData &scene = sld->document().sceneData();
+    for (int i = 0; i < scene.bindings().size(); ++i) {
+        if (scene.bindings().at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
+            scene.bindings().at(i).signalId == 4) {
+            switchId = scene.bindings().at(i).elementId;
+        }
+    }
+    for (int i = 0; i < scene.elements().size(); ++i) {
+        if (scene.elements().at(i).id == switchId) {
+            equipId = scene.elements().at(i).equipId;
+        }
+    }
+    arp::wf::WfTables tables;
+    arp::SYSINFOTABLE sys;
+    sys.ISWFEXIST = 0;
+    tables.sysInfo << sys;
+    arp::CFGEQUIP equip;
+    equip.EQUIPID = equipId;
+    equip.EQUIPNAME = QObject::tr("合成断路器");
+    equip.EQUIPTYPE = 1;
+    equip.STATEYXID = 4;
+    tables.equips << equip;
+    arp::RTDIGITAL digital;
+    digital.YXSIGNALID = 4;
+    digital.EQUIPID = equipId;
+    digital.LINKCTRLID = 9001;
+    tables.digitals << digital;
+    arp::RTCONTROL control;
+    control.CTRLSIGNALID = 9001;
+    control.CTRLSIGNALNAME = QObject::tr("合成断路器遥控");
+    control.EQUIPID = equipId;
+    control.NEEDWFCHECK = 0;
+    tables.controls << control;
+
+    ControlCommandWriter *const prevWriter = bar->wfService()->writer();
+    ControlResultSource *const prevResults = bar->wfService()->results();
+    StepRecorder recorder;
+    MemoryResultSource results;
+    bar->wfService()->setTables(tables);
+    bar->wfService()->setWriter(&recorder);
+    bar->wfService()->setResults(&results);
+
+    const QByteArray prevEnv = qgetenv("ARP_CLIENT_SAMPLE_PASSWORD");
+    const QString randomSecret = QUuid::createUuid().toString();
+    qputenv("ARP_CLIENT_SAMPLE_PASSWORD", randomSecret.toUtf8());
+
+    const auto restoreAll = [&]() {
+        if (prevEnv.isNull()) {
+            qunsetenv("ARP_CLIENT_SAMPLE_PASSWORD");
+        } else {
+            qputenv("ARP_CLIENT_SAMPLE_PASSWORD", prevEnv);
+        }
+        bar->wfService()->setWriter(prevWriter);
+        bar->wfService()->setResults(prevResults);
+        bar->wfService()->setTables(arp::wf::WfTables());
+    };
+
+    // 1. 遥控预置返校成功（Selected）后注销：立刻补发撤销选择并关闭遥控窗与操作票窗。
+    QString loginError;
+    if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError)) {
+        restoreAll();
+        return failWith(error, QObject::tr("维护用户登录失败：%1").arg(loginError));
+    }
+    TicketWindow *ticketWin = bar->openTickets();
+    if (!bar->openControl(switchId)) {
+        restoreAll();
+        return failWith(error, QObject::tr("维护用户无法打开遥控确认窗"));
+    }
+    QPointer<ControlDialog> dlg(sld->findChild<ControlDialog *>(QStringLiteral("control.dialog")));
+    if (dlg.isNull()) {
+        restoreAll();
+        return failWith(error, QObject::tr("找不到已打开的遥控确认窗"));
+    }
+    dlg->setOperType(arp::wf::kOperTypeOpen);
+    dlg->people()->fill(QString(), QObject::tr("值班员"), randomSecret);
+    QString ctrlErr;
+    if (!dlg->select(&ctrlErr) ||
+        !waitUntil([dlg]() { return !dlg.isNull() && dlg->stage() == ControlDialog::Stage::Selecting; },
+                   2000) ||
+        recorder.orders.size() != 1 || recorder.orders.at(0).second != controlStepSelect()) {
+        restoreAll();
+        return failWith(error, QObject::tr("遥控预置选择未发出：%1").arg(ctrlErr));
+    }
+    ControlOutcome okSel;
+    okSel.CTRLSIGNALID = 9001;
+    okSel.controlStep = controlStepSelect();
+    okSel.requestId = recorder.requestIds.at(0);
+    okSel.resultCode = 0;
+    results.push(okSel);
+    if (!waitUntil([dlg]() { return !dlg.isNull() && dlg->canExecute(); }, 2000)) {
+        restoreAll();
+        return failWith(error, QObject::tr("遥控未进入返校成功状态"));
+    }
+
+    bar->logout();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QApplication::processEvents();
+    if (!dlg.isNull() && dlg->isVisible()) {
+        restoreAll();
+        return failWith(error, QObject::tr("注销后已打开的遥控确认窗未关闭"));
+    }
+    if (recorder.orders.size() != 2 || recorder.orders.at(1).second != controlStepCancel()) {
+        restoreAll();
+        return failWith(error, QObject::tr("注销关闭已预置遥控窗时未补发撤销选择"));
+    }
+    if (ticketWin != nullptr && ticketWin->isVisible()) {
+        restoreAll();
+        return failWith(error, QObject::tr("注销后操作票窗未关闭"));
+    }
+    if (bar->openControl(switchId)) {
+        restoreAll();
+        return failWith(error, QObject::tr("未登录时仍允许打开遥控确认窗"));
+    }
+
+    // 2. 在 Selecting（等返校）阶段直接切换降权为监视用户：不弹关闭确认框，补发撤销并关闭遥控/挂牌/操作票窗。
+    recorder.orders.clear();
+    recorder.requestIds.clear();
+    if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError)) {
+        restoreAll();
+        return failWith(error, QObject::tr("维护用户二次登录失败：%1").arg(loginError));
+    }
+    ticketWin = bar->openTickets();
+    if (!bar->openControl(switchId)) {
+        restoreAll();
+        return failWith(error, QObject::tr("第二次打开遥控确认窗失败"));
+    }
+    QPointer<ControlDialog> dlg2(sld->findChild<ControlDialog *>(QStringLiteral("control.dialog")));
+    QPointer<PlaceSignDialog> signDlg(
+        new PlaceSignDialog(bar->wfService(), equipId, QString(), QPointF(), sld));
+    signDlg->setAttribute(Qt::WA_DeleteOnClose, true);
+    signDlg->setAttribute(Qt::WA_DontShowOnScreen, true);
+    signDlg->open();
+    if (dlg2.isNull()) {
+        restoreAll();
+        return failWith(error, QObject::tr("第二次找不到遥控确认窗"));
+    }
+    dlg2->setOperType(arp::wf::kOperTypeOpen);
+    dlg2->people()->fill(QString(), QObject::tr("值班员"), randomSecret);
+    if (!dlg2->select(&ctrlErr) ||
+        !waitUntil([dlg2]() { return !dlg2.isNull() && dlg2->stage() == ControlDialog::Stage::Selecting; },
+                   2000)) {
+        restoreAll();
+        return failWith(error, QObject::tr("第二次遥控预置选择失败：%1").arg(ctrlErr));
+    }
+
+    if (!bar->loginWith(QObject::tr("监视"), QString(), &loginError)) {
+        restoreAll();
+        return failWith(error, QObject::tr("切换监视用户失败：%1").arg(loginError));
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QApplication::processEvents();
+    if ((!dlg2.isNull() && dlg2->isVisible()) || (!signDlg.isNull() && signDlg->isVisible()) ||
+        (ticketWin != nullptr && ticketWin->isVisible())) {
+        restoreAll();
+        return failWith(error, QObject::tr("降权为监视用户后遥控/挂牌/操作票窗未全部关闭"));
+    }
+    if (recorder.orders.size() != 2 || recorder.orders.at(1).second != controlStepCancel()) {
+        restoreAll();
+        return failWith(error, QObject::tr("降权关闭等返校遥控窗时未补发撤销选择"));
+    }
+    if (bar->openControl(switchId)) {
+        restoreAll();
+        return failWith(error, QObject::tr("监视用户仍允许打开遥控确认窗"));
+    }
+
+    bar->loginWith(QObject::tr("维护"), QString(), &loginError);
+    restoreAll();
+    return true;
+}
+
 /* 开始菜单（NS3000 版式）：横幅、系统运行、应用功能、维护工具、调试工具、用户登录、退出系统。 */
 bool checkStartMenu(TaskBar *bar, QString *error)
 {
@@ -1610,6 +1806,7 @@ int runClientCheck()
                         checkAlarmSound(&bar, &error) && checkSystemFunctions(&bar, &error) &&
                         checkHoverCard(&bar, &error) && checkPanZoom(&bar, &error) &&
                         checkManual(&bar, &error) && checkWfMenu(&bar, &error) &&
+                        checkSessionControlSafety(&bar, &error) &&
                         checkUserDirectory(&error) && checkAlarmCategory(&error) &&
                         checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error);
 

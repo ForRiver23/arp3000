@@ -77,6 +77,7 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
+#include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScreen>
@@ -926,6 +927,59 @@ int TaskBar::loginMinutes() const
     return m_loginMinutes;
 }
 
+void TaskBar::closeOperatorWindowsForSessionChange(const QString &reason)
+{
+    QList<QPointer<ControlDialog> > controlDialogs;
+    if (m_sld != nullptr) {
+        const QList<ControlDialog *> sldControls = m_sld->findChildren<ControlDialog *>();
+        for (int i = 0; i < sldControls.size(); ++i) {
+            controlDialogs.append(sldControls.at(i));
+        }
+    }
+    const QList<ControlDialog *> barControls = findChildren<ControlDialog *>();
+    for (int i = 0; i < barControls.size(); ++i) {
+        if (!controlDialogs.contains(barControls.at(i))) {
+            controlDialogs.append(barControls.at(i));
+        }
+    }
+    for (int i = 0; i < controlDialogs.size(); ++i) {
+        if (!controlDialogs.at(i).isNull()) {
+            controlDialogs.at(i)->abortForSessionChange(reason);
+        }
+    }
+
+    QList<QPointer<QDialog> > signDialogs;
+    const QWidget *roots[2] = {m_sld, this};
+    for (int r = 0; r < 2; ++r) {
+        if (roots[r] == nullptr) {
+            continue;
+        }
+        const QList<PlaceSignDialog *> placeList = roots[r]->findChildren<PlaceSignDialog *>();
+        for (int i = 0; i < placeList.size(); ++i) {
+            if (!signDialogs.contains(placeList.at(i))) {
+                signDialogs.append(placeList.at(i));
+            }
+        }
+        const QList<RemoveSignDialog *> removeList = roots[r]->findChildren<RemoveSignDialog *>();
+        for (int i = 0; i < removeList.size(); ++i) {
+            if (!signDialogs.contains(removeList.at(i))) {
+                signDialogs.append(removeList.at(i));
+            }
+        }
+    }
+    for (int i = 0; i < signDialogs.size(); ++i) {
+        if (!signDialogs.at(i).isNull()) {
+            signDialogs.at(i)->reject();
+        }
+    }
+
+    if (m_ticketWindow != nullptr) {
+        TicketWindow *ticket = static_cast<TicketWindow *>(m_ticketWindow);
+        ticket->abortForSessionChange(reason);
+        m_ticketWindow->close();
+    }
+}
+
 void TaskBar::refreshSessionUi()
 {
     const bool loggedIn = m_session.isLoggedIn();
@@ -934,6 +988,14 @@ void TaskBar::refreshSessionUi()
     m_loginAction->setText(loggedIn ? tr("用户注销") : tr("用户登录"));
     m_sld->setManualAllowed(manualAllowed());
     m_exitAction->setEnabled(true);
+    // 注销、超时或降权为非操作员时，立即撤销在途 SBO 选择并关闭所有遥控/操作票/挂摘牌窗口。
+    if (!manualAllowed()) {
+        closeOperatorWindowsForSessionChange(
+            loggedIn ? tr("当前登录用户没有操作权限，已中止并关闭操作窗口")
+                     : tr("当前会话已注销，已撤销在途选择并关闭操作窗口"));
+    } else if (m_ticketWindow != nullptr) {
+        static_cast<TicketWindow *>(m_ticketWindow)->refreshSession();
+    }
     // 调试对点窗口（含人工置数）仅维护角色可用；注销或切换为非维护账户时关闭。
     if (m_pointCheckWindow != nullptr && m_session.role() != arp::ui::Role::Maintenance) {
         m_pointCheckWindow->close();
@@ -1776,6 +1838,10 @@ bool TaskBar::loginWith(const QString &personName, const QString &password, QStr
     m_session.begin(trimmed, role);
     if (!previousUser.isEmpty() && previousUser != trimmed) {
         m_directory->recordLogout(previousUser, false);
+        // 切换操作账号时关闭旧账号尚未完成的操作窗口并撤销其悬空选择（降权场景由下方 refreshSessionUi 统一处理）。
+        if (manualAllowed()) {
+            closeOperatorWindowsForSessionChange(tr("已切换登录用户，请由当前用户重新发起操作"));
+        }
     }
     m_directory->recordLogin(trimmed);
     /* 登录有效时长到了自动注销（登录窗口右边的时长选项）。 */
@@ -2149,6 +2215,9 @@ void TaskBar::refreshSignBadges() { m_sld->setEquipSigns(signInfoByEquip(m_wf->c
 
 bool TaskBar::openControl(const QString &elementId)
 {
+    if (!manualAllowed()) {
+        return false;
+    }
     qint64 yx = 0;
     ControlTarget target;
     target.CTRLSIGNALID = controlOfElement(elementId, &yx);

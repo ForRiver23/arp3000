@@ -128,7 +128,7 @@ endif()
 if(ARP_BUILD_TESTS AND TARGET arp_db_sqlite)
     # 主接线图的挂牌角标、信息卡和模拟预演联动一起核对：把运行画面的 SldView 也编进来。
     add_executable(arp_client_wf_check tests/wf_check.cpp src/sld_view.cpp src/sld_signs.cpp
-        src/element_card.cpp)
+        src/element_card.cpp src/manual_port.cpp)
     target_include_directories(arp_client_wf_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     arp_target_defaults(arp_client_wf_check EXTRA_WARNINGS -Wpedantic)
     target_link_libraries(arp_client_wf_check PRIVATE arp_client_wf arp_wf arp_canvas arp_realtime arp_ui

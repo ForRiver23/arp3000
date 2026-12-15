@@ -238,7 +238,7 @@ void ControlDialog::refreshPosition() {
     m_position->setTone(positionManual() ? ui::StatusTone::LowAlarm : ui::StatusTone::Normal);
 }
 
-/* 撤销这次选择（关窗、超时、结论读丢时补发）。还没下发过选择时不发。 */
+/* 撤销这次选择（关窗、超时、结论读丢、会话失效时补发）。还没下发过选择时不发。 */
 void ControlDialog::sendCancel() {
     if (m_service->writer() == nullptr || m_order.CTRLSIGNALID <= 0) {
         return;
@@ -246,6 +246,33 @@ void ControlDialog::sendCancel() {
     QString error;
     qint64 requestId = 0;
     m_service->writer()->write(m_order, controlStepCancel(), &requestId, &error);
+}
+
+bool ControlDialog::operatorSessionValid(QString *error) const {
+    const ui::Session *session = m_service != nullptr ? m_service->session() : nullptr;
+    if (session == nullptr || !session->isLoggedIn()) {
+        if (error != nullptr) {
+            *error = tr("当前会话已注销，请重新用值班员或维护用户登录后再遥控");
+        }
+        return false;
+    }
+    if (!session->allows(ui::Role::Operator)) {
+        if (error != nullptr) {
+            *error = tr("当前登录用户没有遥控权限，操作已中止");
+        }
+        return false;
+    }
+    return true;
+}
+
+void ControlDialog::abortForSessionChange(const QString &reason) {
+    // 作废尚未返回的五防异步校验回调，避免在会话失效后继续发起选择。
+    ++m_token;
+    if (!reason.isEmpty() && m_status != nullptr) {
+        m_status->setText(reason);
+    }
+    // 直接走 done(Rejected) 绕过 reject() 的人工关闭确认框，同时撤销在途 SBO 选择并停表。
+    done(QDialog::Rejected);
 }
 
 wf::OperationRequest ControlDialog::request() const {
@@ -338,19 +365,32 @@ void ControlDialog::onChecked(const wf::CheckResult &result, bool thenSelect) {
 }
 
 bool ControlDialog::select(QString *error) {
+    if (!operatorSessionValid(error)) {
+        return false;
+    }
     if (m_stage != Stage::Ready) {
-        *error = m_stage == Stage::Blocked ? tr("五防不允许下发") : tr("现在不能选择");
+        if (error != nullptr) {
+            *error = m_stage == Stage::Blocked ? tr("五防不允许下发") : tr("现在不能选择");
+        }
         return false;
     }
     if (m_service->writer() == nullptr) {
-        *error = tr("实时库未连接，不能遥控");
+        if (error != nullptr) {
+            *error = tr("实时库未连接，不能遥控");
+        }
         return false;
     }
     if (m_service->results() == nullptr) {
-        *error = tr("读不到遥控结论，不能遥控（检查实时库连接）");
+        if (error != nullptr) {
+            *error = tr("读不到遥控结论，不能遥控（检查实时库连接）");
+        }
         return false;
     }
-    if (!m_people->verify(error)) {
+    QString peopleError;
+    if (!m_people->verify(&peopleError)) {
+        if (error != nullptr) {
+            *error = peopleError;
+        }
         return false;
     }
     m_operatorName = m_people->operatorName();
@@ -361,6 +401,11 @@ bool ControlDialog::select(QString *error) {
 }
 
 void ControlDialog::sendSelect() {
+    QString sessionError;
+    if (!operatorSessionValid(&sessionError)) {
+        setStage(Stage::Ready, sessionError);
+        return;
+    }
     ControlResultSource *results = m_service->results();
     if (results == nullptr) {
         setStage(Stage::Ready, tr("读不到遥控结论，不能遥控（检查实时库连接）"));
@@ -381,16 +426,36 @@ void ControlDialog::sendSelect() {
 
 bool ControlDialog::execute(QString *error) {
     if (m_stage != Stage::Selected) {
-        *error = tr("先选择，返校成功后再执行");
+        if (error != nullptr) {
+            *error = tr("先选择，返校成功后再执行");
+        }
+        return false;
+    }
+    QString sessionError;
+    if (!operatorSessionValid(&sessionError)) {
+        // 已预置选择但会话已失效或降权：立即补发撤销避免悬空选择，并拒绝下发执行。
+        sendCancel();
+        m_poll.stop();
+        m_deadline.stop();
+        setStage(Stage::Ready, sessionError);
+        if (error != nullptr) {
+            *error = sessionError;
+        }
         return false;
     }
     ControlResultSource *results = m_service->results();
     if (results == nullptr) {
-        *error = tr("读不到遥控结论，不能遥控（检查实时库连接）");
+        if (error != nullptr) {
+            *error = tr("读不到遥控结论，不能遥控（检查实时库连接）");
+        }
         return false;
     }
     m_mark = results->mark();
-    if (!m_service->writer()->write(m_order, controlStepExecute(), &m_waitRequestId, error)) {
+    QString writeError;
+    if (!m_service->writer()->write(m_order, controlStepExecute(), &m_waitRequestId, &writeError)) {
+        if (error != nullptr) {
+            *error = writeError;
+        }
         return false;
     }
     m_waitStep = controlStepExecute();
@@ -402,11 +467,17 @@ bool ControlDialog::execute(QString *error) {
 
 bool ControlDialog::cancelControl(QString *error) {
     if (m_stage != Stage::Selected) {
-        *error = tr("没有选择，不用撤销");
+        if (error != nullptr) {
+            *error = tr("没有选择，不用撤销");
+        }
         return false;
     }
     qint64 requestId = 0;
-    if (!m_service->writer()->write(m_order, controlStepCancel(), &requestId, error)) {
+    QString writeError;
+    if (!m_service->writer()->write(m_order, controlStepCancel(), &requestId, &writeError)) {
+        if (error != nullptr) {
+            *error = writeError;
+        }
         return false;
     }
     setStage(Stage::Ready, tr("已撤销选择"));
@@ -454,9 +525,10 @@ void ControlDialog::poll() {
 }
 
 void ControlDialog::done(int result) {
-    // 选择了没有执行就关窗，或者等返校时关窗：撤销选择，不留悬空的选择。
+    // 选择了没有执行就关窗，或者等返校时关窗：撤销选择，不留悬空的选择；同时切换阶段防重复发撤销。
     if (m_stage == Stage::Selected || m_stage == Stage::Selecting) {
         sendCancel();
+        m_stage = Stage::Choose;
     }
     m_poll.stop();
     m_deadline.stop();
@@ -518,10 +590,13 @@ QString ControlDialog::wfText() const { return m_wfLabel->text(); }
 QString ControlDialog::statusText() const { return m_status->text(); }
 
 bool ControlDialog::canSelect() const {
-    return m_stage == Stage::Ready && m_service->writer() != nullptr && m_service->results() != nullptr;
+    return m_stage == Stage::Ready && m_service->writer() != nullptr &&
+           m_service->results() != nullptr && operatorSessionValid(nullptr);
 }
 
-bool ControlDialog::canExecute() const { return m_stage == Stage::Selected; }
+bool ControlDialog::canExecute() const {
+    return m_stage == Stage::Selected && operatorSessionValid(nullptr);
+}
 
 bool ControlDialog::canCancel() const { return m_stage == Stage::Selected; }
 

@@ -325,6 +325,8 @@ private:
     void prepareWindow(QWidget *window) const;
     void fitAboveBar(QWidget *window) const;
     void refreshSessionUi();
+    /* 会话结束、超时、降权或切换操作人时，立即撤销在途 SBO 选择并关闭遥控/挂摘牌/操作票等操作窗。 */
+    void closeOperatorWindowsForSessionChange(const QString &reason);
     void refreshAlarmChrome();
     bool saveCardSnap(const QString &file, QString *error);
     void applyAlarmLamp();

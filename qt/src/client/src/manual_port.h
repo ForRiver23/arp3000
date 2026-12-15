@@ -8,6 +8,8 @@
 #include <QHash>
 #include <QString>
 
+#include <memory>
+
 namespace arp {
 
 namespace db {
@@ -69,6 +71,10 @@ class RtdbDebugControlPort : public realtime::DebugControlPort {
 public:
     RtdbDebugControlPort(const ui::Session *session, const realtime::RtdbLiveDataSource *live,
                          WfService *wf);
+    ~RtdbDebugControlPort() override;
+
+    // 异步五防校验等待超时（毫秒，<=0 时取 wf::kDeviceAnswerTimeoutMs；自检可调短）。
+    void setWfTimeoutMs(int ms);
 
     bool canControl(QString *why) const override;
     bool send(const realtime::DebugControlRequest &request, qint64 *requestId,
@@ -80,6 +86,8 @@ private:
     const ui::Session *m_session;
     const realtime::RtdbLiveDataSource *m_live;
     WfService *m_wf;
+    int m_wfTimeoutMs;
+    std::shared_ptr<bool> m_alive;
 };
 
 } // namespace client

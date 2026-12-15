@@ -47,6 +47,8 @@ DutyPeopleBox::DutyPeopleBox(const ui::Session *session, const ui::UserDirectory
 }
 
 void DutyPeopleBox::refreshUsers() {
+    m_operatorPassword->clear();
+    m_supervisorPassword->clear();
     const bool loggedIn = m_session != nullptr && m_session->isLoggedIn();
     m_operator->setText(loggedIn ? m_session->userName() : tr("未登录"));
     const QString keep = m_supervisor->currentText();

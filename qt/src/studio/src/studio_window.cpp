@@ -210,6 +210,7 @@ void StudioWindow::buildActions() {
     m_repairProjectAction->setObjectName(QStringLiteral("action.repairProject"));
     m_rebuildSeqAction = new QAction(StudioUi::tr("重算节点内序号(&Q)"), this);
     m_deployFepAction = new QAction(StudioUi::tr("下发前置配置(&D)…"), this);
+    m_deployFepAction->setObjectName(QStringLiteral("action.deployFep"));
     m_reloadAction = new QAction(StudioUi::tr("重新读取配置库(&R)"), this);
     m_clearLogAction = new QAction(StudioUi::tr("清空信息输出(&E)"), this);
     m_aboutAction = new QAction(StudioUi::tr("关于组态工具(&A)"), this);
@@ -278,10 +279,7 @@ void StudioWindow::buildActions() {
             m_context->report(MessageLevel::Error, frameModule(), error);
         }
     });
-    connect(m_deployFepAction, &QAction::triggered, this, [this]() {
-        FepDeployDialog dlg(m_context, this);
-        dlg.exec();
-    });
+    connect(m_deployFepAction, &QAction::triggered, this, [this]() { openFepDeploy(); });
     connect(m_reloadAction, &QAction::triggered, this, [this]() {
         QString error;
         if (m_context->store()->reload(&error)) {
@@ -860,6 +858,26 @@ bool StudioWindow::repairProject() {
     return ok;
 }
 
+bool StudioWindow::openFepDeploy() {
+    if (m_context == nullptr || !m_context->canEdit()) {
+        const QString reason =
+            (m_context == nullptr || !m_context->session().isLoggedIn())
+                ? StudioUi::tr("未登录，禁止下发或回滚前置配置；请先使用维护账户登录")
+                : StudioUi::tr("当前账号（%1）没有维护权限，禁止下发或回滚前置配置")
+                      .arg(m_context->session().userName());
+        if (m_context != nullptr) {
+            m_context->report(MessageLevel::Warning, frameModule(), reason);
+        }
+        if (isVisible() && !testAttribute(Qt::WA_DontShowOnScreen)) {
+            arp::ui::Notice::warning(this, StudioUi::tr("下发前置配置"), reason);
+        }
+        return false;
+    }
+    FepDeployDialog dlg(m_context, this);
+    dlg.exec();
+    return true;
+}
+
 bool StudioWindow::activateMessage(int row) {
     const MessageEntry &entry = m_context->messages()->entry(row);
     if (entry.pageKey.isEmpty()) {
@@ -1200,6 +1218,7 @@ void StudioWindow::updateEditActions() {
     m_checkAllAction->setEnabled(page != nullptr);
     m_repairProjectAction->setEnabled(m_context->canEdit() && !anyModified);
     m_rebuildSeqAction->setEnabled(m_context->canEdit() && !anyModified);
+    m_deployFepAction->setEnabled(m_context->canEdit());
     m_reloadAction->setEnabled(m_context->database() != nullptr && !anyModified);
     setWindowModified(anyModified);
 }

@@ -12,6 +12,7 @@
 #include "arp/studio/studio_store.h"
 #include "arp/studio/studio_window.h"
 #include "arp/ui/session_publisher.h"
+#include "fep_deploy_dialog.h"
 #include "studio_check_harness.h"
 #include "studio_modules.h"
 
@@ -29,6 +30,7 @@
 #include <QMenuBar>
 #include <QPainter>
 #include <QPointer>
+#include <QPushButton>
 #include <QStyleOptionViewItem>
 #include <QTabWidget>
 #include <QTableView>
@@ -453,6 +455,72 @@ void checkSaveAndLocate(StudioApp *app, StudioWindow *window) {
 }
 
 
+void checkFepDeployPermission(StudioApp *app, StudioWindow *window) {
+    QAction *deployAct = window->findChild<QAction *>(QStringLiteral("action.deployFep"));
+    expect(deployAct != nullptr, QStringLiteral("工具菜单包含前置下发动作 action.deployFep"));
+    if (deployAct == nullptr) {
+        return;
+    }
+
+    // 1. 未登录态：菜单动作禁用、入口拒绝、直接实例化对话框也无法下发/回滚。
+    app->logout();
+    expect(!deployAct->isEnabled(), QStringLiteral("未登录时下发前置配置菜单项禁用"));
+    const int beforeLogoutLog = app->messages()->rowCount();
+    expect(!window->openFepDeploy() && app->messages()->rowCount() > beforeLogoutLog,
+           QStringLiteral("未登录时调用 openFepDeploy 被拒绝并记告警日志"));
+
+    FepDeployDialog dlg(app->context(), window);
+    dlg.setAttribute(Qt::WA_DontShowOnScreen, true);
+    QPushButton *exportBtn = dlg.findChild<QPushButton *>(QStringLiteral("fepDeploy.export"));
+    QPushButton *pushBtn = dlg.findChild<QPushButton *>(QStringLiteral("fepDeploy.push"));
+    QPushButton *rollbackBtn = dlg.findChild<QPushButton *>(QStringLiteral("fepDeploy.rollback"));
+    expect(exportBtn != nullptr && pushBtn != nullptr && rollbackBtn != nullptr,
+           QStringLiteral("前置下发对话框包含导出/下发/回滚按钮"));
+    QString err;
+    expect(!dlg.canDeploy(&err) && !exportBtn->isEnabled() && !pushBtn->isEnabled() &&
+               !rollbackBtn->isEnabled(),
+           QStringLiteral("未登录时前置下发对话框按钮全部禁用"));
+    expect(!dlg.pushSelected(&err) && err.contains(QStringLiteral("未登录")),
+           QStringLiteral("未登录时 pushSelected 明确拒绝：") + err);
+    err.clear();
+    expect(!dlg.rollbackSelected(&err) && err.contains(QStringLiteral("未登录")),
+           QStringLiteral("未登录时 rollbackSelected 明确拒绝：") + err);
+
+    // 2. 监视只读角色与运行值班角色：均无维护权限，禁止下发/回滚。
+    QString loginErr;
+    expect(app->login(QStringLiteral("监视"), QString(), &loginErr) && !app->context()->canEdit(),
+           QStringLiteral("合成监视用户登录为只读：") + loginErr);
+    expect(!deployAct->isEnabled() && !window->openFepDeploy(),
+           QStringLiteral("监视用户无法打开前置下发对话框"));
+    expect(!dlg.canDeploy(&err) && !exportBtn->isEnabled() && !pushBtn->isEnabled() &&
+               !rollbackBtn->isEnabled(),
+           QStringLiteral("监视用户下前置下发按钮禁用"));
+    expect(!dlg.pushSelected(&err) && err.contains(QStringLiteral("维护权限")),
+           QStringLiteral("监视用户 pushSelected 被拒：") + err);
+    err.clear();
+    expect(!dlg.rollbackSelected(&err) && err.contains(QStringLiteral("维护权限")),
+           QStringLiteral("监视用户 rollbackSelected 被拒：") + err);
+
+    expect(app->login(QStringLiteral("值班甲"), QString(), &loginErr) && !app->context()->canEdit(),
+           QStringLiteral("合成值班用户登录无维护权限：") + loginErr);
+    expect(!deployAct->isEnabled() && !window->openFepDeploy() && !dlg.pushSelected(&err) &&
+               !dlg.rollbackSelected(&err),
+           QStringLiteral("值班用户禁止下发/回滚前置配置"));
+
+    // 3. 维护角色登录：菜单与对话框按钮联动启用；降权后立即恢复禁用并拒绝执行。
+    expect(app->login(QStringLiteral("维护"), QString(), &loginErr) && app->context()->canEdit(),
+           QStringLiteral("合成维护用户登录可编辑：") + loginErr);
+    expect(deployAct->isEnabled() && dlg.canDeploy(&err) && exportBtn->isEnabled() &&
+               pushBtn->isEnabled() && rollbackBtn->isEnabled(),
+           QStringLiteral("维护角色登录后前置下发菜单与按钮联动启用"));
+
+    expect(app->login(QStringLiteral("监视"), QString(), &loginErr),
+           QStringLiteral("对话窗打开期间切换降权为监视用户：") + loginErr);
+    expect(!deployAct->isEnabled() && !pushBtn->isEnabled() && !rollbackBtn->isEnabled() &&
+               !dlg.pushSelected(&err) && !dlg.rollbackSelected(&err),
+           QStringLiteral("降权后前置下发按钮立刻禁用并拒绝下发/回滚"));
+}
+
 void checkTaskbarSession(StudioApp *app) {
     app->logout();
     const QString channel = QStringLiteral("arp_studio_check_%1_%2")
@@ -517,6 +585,7 @@ int runStudioCheck() {
     checkBulkDelete(window);
     checkEngineeringFlow(&app, window);
     checkSeqInNodeAndValidators(&app, window);
+    checkFepDeployPermission(&app, window);
     checkTaskbarSession(&app);
 
     window->setCloseAnswer(CloseAnswer::Discard);

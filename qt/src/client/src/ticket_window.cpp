@@ -1464,6 +1464,13 @@ bool TicketWindow::executing() const {
 }
 
 void TicketWindow::proceed() {
+    QString why;
+    if (!operatorAllowed(&why)) {
+        m_waitProceed = false;
+        setSummary(why);
+        refreshActions();
+        return;
+    }
     if (m_service->runner() != nullptr && m_waitProceed) {
         m_waitProceed = false;
         m_service->runner()->proceed();
@@ -1472,6 +1479,13 @@ void TicketWindow::proceed() {
 }
 
 void TicketWindow::confirmItem() {
+    QString why;
+    if (!operatorAllowed(&why)) {
+        m_waitConfirm = false;
+        setSummary(why);
+        refreshActions();
+        return;
+    }
     if (m_service->runner() != nullptr && m_waitConfirm) {
         m_waitConfirm = false;
         m_service->runner()->confirmItem();
@@ -1483,6 +1497,29 @@ void TicketWindow::stop() {
     if (m_service->runner() != nullptr) {
         m_service->runner()->abort(tr("操作人停止"));
     }
+}
+
+void TicketWindow::refreshSession() {
+    if (m_people != nullptr) {
+        m_people->refreshUsers();
+    }
+    refreshActions();
+}
+
+void TicketWindow::abortForSessionChange(const QString &reason) {
+    const QString why =
+        reason.trimmed().isEmpty() ? tr("会话已注销或权限不足，操作票执行已中止") : reason;
+    if (m_service->runner() != nullptr && m_service->runner()->busy()) {
+        m_service->runner()->abort(why);
+    }
+    m_waitProceed = false;
+    m_waitConfirm = false;
+    endSimulation();
+    if (m_people != nullptr) {
+        m_people->refreshUsers();
+    }
+    setSummary(why);
+    refreshActions();
 }
 
 bool TicketWindow::abortInterrupted(QString *error) {

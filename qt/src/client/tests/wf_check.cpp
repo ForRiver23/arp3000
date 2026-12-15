@@ -27,6 +27,7 @@
 #include "control_channel.h"
 #include "control_dialog.h"
 #include "duty_people.h"
+#include "manual_port.h"
 #include "place_sign_dialog.h"
 #include "remove_sign_dialog.h"
 #include "sld_signs.h"
@@ -39,6 +40,7 @@
 #include "arp/canvas/mock_data.h"
 #include "arp/canvas/sign_badge_item.h"
 #include "arp/canvas/wiring_scene.h"
+#include "arp/realtime/live_data_source.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/wf/sign_store.h"
 
@@ -714,6 +716,8 @@ public:
             8000);
     }
 
+    const QString &instance() const { return m_instance; }
+
 private:
     QProcess m_process;
     QString m_instance;
@@ -785,6 +789,235 @@ private:
     QTimer m_timer;
 };
 
+/* 供 UI-11 调试发令回归测试使用的异步五防校验器（模拟独立五防装置的延迟/超时回调）。 */
+class AsyncTestChecker : public wf::Checker {
+public:
+    AsyncTestChecker() : delayMs(20), firedCount(0) {}
+
+    int delayMs;
+    wf::CheckResult nextResult;
+    int firedCount;
+
+    void check(const wf::OperationRequest &, const wf::StateView &, Callback done) override {
+        const wf::CheckResult result = nextResult;
+        int *counter = &firedCount;
+        QTimer::singleShot(delayMs, [done, result, counter]() {
+            ++(*counter);
+            done(result);
+        });
+    }
+};
+
+/* UI-11：核对 RtdbDebugControlPort::send() 的五防与挂牌安全防线：
+ * (a) wfResult 绝不默认 Passed(1)；
+ * (b) 异步 WfMode::Device 走堆共享状态、超时拒发且晚到回调不写栈；
+ * (c) 校验拒绝立即拒发，NEEDWFCHECK==0 / ISWFEXIST==0 均不跳过挂牌硬闭锁；
+ * (d) 遥调/遥设经挂牌硬闭锁且 wfResult=NotChecked(0)；取消步允许下发且 wfResult=NotChecked(0)。 */
+void checkDebugControlPortSecurity(Rig *rig, const QString &instance) {
+    resetLive(rig);
+    arp::rtdb::CommandValue drained = arp::rtdb::CommandValue::empty();
+    while (arp::rtdb::RtdbMng::instance().popCommand(&drained)) {
+    }
+
+    rig->session.begin(QStringLiteral("维护丙"), arp::ui::Role::Maintenance);
+    arp::realtime::RtdbLiveDataSource liveSrc;
+    QString error;
+    expect(liveSrc.attach(instance, &error),
+           QStringLiteral("UI-11 实时库数据面附着用于调试发令回归：") + error);
+
+    RtdbDebugControlPort port(&rig->session, &liveSrc, &rig->service);
+    port.setWfTimeoutMs(100);
+
+    auto makeSwitchReq = [](qint64 operType, int step) {
+        arp::realtime::DebugControlRequest req;
+        req.targetKind = 0;
+        req.signalId = 4001;
+        req.controlType = 1;
+        req.operType = operType;
+        req.controlStep = step;
+        return req;
+    };
+
+    // 1. 一体化五防允许：下发成功且命令携带真实的 WfResultPassed(1)
+    qint64 reqId = 0;
+    arp::rtdb::CommandValue cmd = arp::rtdb::CommandValue::empty();
+    expect(port.send(makeSwitchReq(wf::kOperTypeOpen, 1), &reqId, &error) && reqId > 0 &&
+               arp::rtdb::RtdbMng::instance().popCommand(&cmd) && cmd.CTRLSIGNALID == 4001 &&
+               cmd.wfResult == wf::WfResultPassed && cmd.wfRuleId == 0,
+           QStringLiteral("UI-11 一体化允许发令带 WfResultPassed：") + error);
+
+    // 2. 一体化五防拒绝：立即返回 false 且队列无命令
+    rig->live.setDigital(3003, 1.0);
+    rig->live.setDigital(3001, 0.0);
+    reqId = 999;
+    expect(!port.send(makeSwitchReq(wf::kOperTypeClose, 1), &reqId, &error) && reqId == 0 &&
+               !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+           QStringLiteral("UI-11 一体化五防拒绝时立即拦截不下发：") + error);
+    resetLive(rig);
+
+    // 3. NEEDWFCHECK==0 且设备挂禁合牌：严禁绕过挂牌硬闭锁
+    wf::PlaceSignRequest placeReq;
+    placeReq.MODELID = 1;
+    placeReq.EQUIPID = 201;
+    placeReq.CREATEPERSON = QStringLiteral("维护丙");
+    wf::PlaceSignResult placeRes;
+    expect(rig->service.signStore()->placeSign(placeReq, &placeRes, &error) &&
+               rig->service.reloadSigns(&error),
+           QStringLiteral("UI-11 挂禁合牌：") + error);
+
+    wf::WfTables noNeedWf = rig->tables;
+    for (int i = 0; i < noNeedWf.controls.size(); ++i) {
+        if (noNeedWf.controls.at(i).CTRLSIGNALID == 4001) {
+            noNeedWf.controls[i].NEEDWFCHECK = 0;
+        }
+    }
+    rig->service.setTables(noNeedWf);
+    rig->live.setDigital(3001, 0.0);
+    expect(!port.send(makeSwitchReq(wf::kOperTypeClose, 1), &reqId, &error) &&
+               error.contains(QStringLiteral("挂牌硬闭锁")) &&
+               !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+           QStringLiteral("UI-11 NEEDWFCHECK==0 仍强制执行挂牌硬闭锁：") + error);
+
+    // 4. ISWFEXIST==0（无五防站）且设备挂禁合牌：严禁跳过挂牌硬闭锁
+    wf::WfTables noWfStation = rig->tables;
+    noWfStation.sysInfo[0].ISWFEXIST = 0;
+    rig->service.setTables(noWfStation);
+    expect(!port.send(makeSwitchReq(wf::kOperTypeClose, 1), &reqId, &error) &&
+               error.contains(QStringLiteral("挂牌硬闭锁")) &&
+               !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+           QStringLiteral("UI-11 ISWFEXIST==0 仍强制执行挂牌硬闭锁：") + error);
+
+    // 5. 摘牌后 NEEDWFCHECK==0：允许下发，但 wfResult 必须为 WfResultNotChecked(0) 而非 1
+    int removed = 0;
+    int remaining = 0;
+    expect(rig->service.signStore()->removeSignsForEquip(201, 0, QStringLiteral("维护丙"),
+                                                         QString(), &removed, &remaining, &error) &&
+               rig->service.reloadSigns(&error),
+           QStringLiteral("UI-11 摘除禁合牌：") + error);
+    rig->service.setTables(noNeedWf);
+    resetLive(rig);
+    expect(port.send(makeSwitchReq(wf::kOperTypeOpen, 1), &reqId, &error) &&
+               arp::rtdb::RtdbMng::instance().popCommand(&cmd) &&
+               cmd.wfResult == wf::WfResultNotChecked,
+           QStringLiteral("UI-11 NEEDWFCHECK==0 下发带 WfResultNotChecked(0) 而非默认 1：") +
+               error);
+
+    // 6. 遥调/遥设：全站闭锁牌强制拦截；无牌放行时 wfResult 保持 WfResultNotChecked(0)
+    rig->service.setTables(rig->tables);
+    wf::PlaceSignRequest siteSign;
+    siteSign.MODELID = 5;
+    siteSign.EQUIPID = 201;
+    siteSign.CREATEPERSON = QStringLiteral("维护丙");
+    expect(rig->service.signStore()->placeSign(siteSign, &placeRes, &error) &&
+               rig->service.reloadSigns(&error),
+           QStringLiteral("UI-11 挂全站闭锁牌：") + error);
+
+    arp::realtime::DebugControlRequest regReq;
+    regReq.targetKind = 0;
+    regReq.signalId = 4001;
+    regReq.controlType = 6;
+    regReq.operType = 1;
+    regReq.controlStep = 0;
+    regReq.settingValue = 12.5;
+    expect(!port.send(regReq, &reqId, &error) && error.contains(QStringLiteral("挂牌硬闭锁")) &&
+               !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+           QStringLiteral("UI-11 全站闭锁牌拦截调试遥调：") + error);
+
+    arp::realtime::DebugControlRequest setReq;
+    setReq.targetKind = 1;
+    setReq.signalId = 9001;
+    setReq.controlType = 6;
+    setReq.operType = 1;
+    setReq.controlStep = 0;
+    setReq.settingValue = 55.0;
+    expect(!port.send(setReq, &reqId, &error) && error.contains(QStringLiteral("挂牌硬闭锁")) &&
+               !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+           QStringLiteral("UI-11 全站闭锁牌拦截调试遥设：") + error);
+
+    expect(rig->service.signStore()->removeSignsForEquip(201, 0, QStringLiteral("维护丙"),
+                                                         QString(), &removed, &remaining, &error) &&
+               rig->service.reloadSigns(&error),
+           QStringLiteral("UI-11 摘除全站闭锁牌：") + error);
+    expect(port.send(regReq, &reqId, &error) && arp::rtdb::RtdbMng::instance().popCommand(&cmd) &&
+               cmd.wfResult == wf::WfResultNotChecked,
+           QStringLiteral("UI-11 无牌调试遥调放行且 wfResult 为 WfResultNotChecked(0)：") + error);
+    expect(port.send(setReq, &reqId, &error) && arp::rtdb::RtdbMng::instance().popCommand(&cmd) &&
+               cmd.wfResult == wf::WfResultNotChecked,
+           QStringLiteral("UI-11 无牌调试遥设放行且 wfResult 为 WfResultNotChecked(0)：") + error);
+
+    // 7. 独立五防装置模式（WfMode::Device）异步回调安全：无校验器拒发、异步通过/拒绝、超时拒发且晚到回调无 UAF
+    wf::WfTables deviceTables = rig->tables;
+    deviceTables.sysInfo[0].WFTYPE = wf::kWfTypeDevice;
+    rig->service.setTables(deviceTables);
+    rig->service.setDeviceChecker(nullptr);
+    expect(!port.send(makeSwitchReq(wf::kOperTypeOpen, 1), &reqId, &error) &&
+               !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+           QStringLiteral("UI-11 独立五防无校验器时拒发：") + error);
+
+    {
+        AsyncTestChecker asyncChecker;
+        rig->service.setDeviceChecker(&asyncChecker);
+
+        // 7a. 异步通过
+        asyncChecker.delayMs = 20;
+        asyncChecker.nextResult = wf::CheckResult();
+        asyncChecker.nextResult.allowed = true;
+        asyncChecker.nextResult.wfResult = wf::WfResultPassed;
+        asyncChecker.nextResult.source = wf::CheckSource::Device;
+        asyncChecker.nextResult.message = QStringLiteral("独立五防允许");
+        expect(port.send(makeSwitchReq(wf::kOperTypeOpen, 1), &reqId, &error) &&
+                   arp::rtdb::RtdbMng::instance().popCommand(&cmd) &&
+                   cmd.wfResult == wf::WfResultPassed,
+               QStringLiteral("UI-11 独立五防异步通过后下发并带 Passed：") + error);
+
+        // 7b. 异步拒绝
+        asyncChecker.nextResult.allowed = false;
+        asyncChecker.nextResult.wfResult = wf::WfResultRejected;
+        asyncChecker.nextResult.message = QStringLiteral("独立五防拒绝合闸");
+        expect(!port.send(makeSwitchReq(wf::kOperTypeOpen, 1), &reqId, &error) &&
+                   error.contains(QStringLiteral("独立五防拒绝合闸")) &&
+                   !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+               QStringLiteral("UI-11 独立五防异步拒绝立即拦截：") + error);
+
+        // 7c. 异步超时 + 晚到回调（验证不悬空写栈、不拿默认 wfResult=1 放行）
+        asyncChecker.firedCount = 0;
+        asyncChecker.delayMs = 220;
+        asyncChecker.nextResult.allowed = true;
+        asyncChecker.nextResult.wfResult = wf::WfResultPassed;
+        asyncChecker.nextResult.message = QStringLiteral("迟到的允许");
+        port.setWfTimeoutMs(80);
+        expect(!port.send(makeSwitchReq(wf::kOperTypeOpen, 1), &reqId, &error) &&
+                   error.contains(QStringLiteral("超时")) &&
+                   !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+               QStringLiteral("UI-11 独立五防异步超时按失败拒发：") + error);
+        expect(waitUntil([&asyncChecker]() { return asyncChecker.firedCount >= 1; }, 1000) &&
+                   !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+               QStringLiteral("UI-11 超时返回后迟到异步回调安全落空且无悬空写栈"));
+
+        rig->service.setDeviceChecker(nullptr);
+    }
+
+    // 8. 未装配 WfService 时对开关遥控 fail-closed
+    rig->service.setTables(rig->tables);
+    RtdbDebugControlPort noWfPort(&rig->session, &liveSrc, nullptr);
+    expect(!noWfPort.send(makeSwitchReq(wf::kOperTypeOpen, 1), &reqId, &error) &&
+               !arp::rtdb::RtdbMng::instance().popCommand(&cmd),
+           QStringLiteral("UI-11 缺少五防服务时开关调试遥控 fail-closed：") + error);
+
+    // 9. 撤销步（controlStep==3）在五防闭锁态下仍允许下发释放悬空选择，且 wfResult 为 NotChecked(0)
+    rig->live.setDigital(3003, 1.0);
+    rig->live.setDigital(3001, 0.0);
+    expect(port.send(makeSwitchReq(wf::kOperTypeClose, 3), &reqId, &error) &&
+               arp::rtdb::RtdbMng::instance().popCommand(&cmd) && cmd.controlStep == 3 &&
+               cmd.wfResult == wf::WfResultNotChecked,
+           QStringLiteral("UI-11 撤销步放行且 wfResult 为 NotChecked(0)：") + error);
+
+    resetLive(rig);
+    rig->service.setTables(rig->tables);
+    rig->service.reloadSigns();
+    rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+}
+
 /* 结论经真实的实时库回来：遥控对话框的返校与执行结局，操作票的遥控项（被拒时票中止并写出原因，
  * 成功时完成归档）。 */
 void checkRtdb(Rig *rig, const QString &rtdbmng) {
@@ -794,12 +1027,13 @@ void checkRtdb(Rig *rig, const QString &rtdbmng) {
         expect(false, QStringLiteral("实时库宿主没有起来"));
         return;
     }
-    RtdbControlWriter writer(&rig->service.config());
-    RtdbResultSource results;
-    rig->service.setWriter(&writer);
-    rig->service.setResults(&results);
-    ScadaStandIn scada(&rig->live, &rig->service.config());
-    QString error;
+    {
+        RtdbControlWriter writer(&rig->service.config());
+        RtdbResultSource results;
+        rig->service.setWriter(&writer);
+        rig->service.setResults(&results);
+        ScadaStandIn scada(&rig->live, &rig->service.config());
+        QString error;
 
     {
         ControlDialog dialog(&rig->service, breaker());
@@ -910,8 +1144,10 @@ void checkRtdb(Rig *rig, const QString &rtdbmng) {
     expect(ticketFields && archived == 2,
            QStringLiteral("实时库：执行命令带票号项号、来源是操作票，两张票都归档（%1）")
                .arg(archived));
+    }
     rig->service.setWriter(rig->writer.get());
     rig->service.setResults(&rig->results);
+    checkDebugControlPortSecurity(rig, host.instance());
 }
 
 /* 主接线图：样例站里的第一个断路器、第一个隔离刀闸改绑到夹具的甲断路器（201，遥信 3001）、
@@ -1843,6 +2079,168 @@ void checkAuditRegressions(Rig *rig) {
     }
 }
 
+/* UI-10：会话注销、超时或降权为非操作员时，遥控确认对话框与操作票窗口必须阻断继续选择/执行并撤销在途 SBO。 */
+void checkSessionControlSecurity(Rig *rig) {
+    resetLive(rig);
+    rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+    QString error;
+
+    // 1. 遥控对话框到达 Selected 后会话注销：execute() 拒绝下发执行并主动发送 Cancel 撤销 SBO
+    {
+        rig->writer->orders.clear();
+        rig->writer->requestIds.clear();
+        ControlDialog dialog(&rig->service, breaker());
+        dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")));
+        expect(dialog.select(&error) &&
+                   waitUntil([&dialog]() { return dialog.stage() == ControlDialog::Stage::Selecting; }),
+               QStringLiteral("UI-10 预置进入 Selecting：") + error);
+        ControlOutcome sel;
+        sel.CTRLSIGNALID = 4001;
+        sel.controlStep = controlStepSelect();
+        sel.requestId = rig->writer->requestIds.at(0);
+        sel.resultCode = 0;
+        rig->results.push(sel);
+        expect(waitUntil([&dialog]() { return dialog.stage() == ControlDialog::Stage::Selected; }),
+               QStringLiteral("UI-10 预置进入 Selected"));
+
+        rig->session.end();
+        expect(!dialog.canExecute(), QStringLiteral("UI-10 注销后 canExecute 为假"));
+        expect(!dialog.execute(&error) && error.contains(QStringLiteral("登录")),
+               QStringLiteral("UI-10 注销后 execute 被拒：") + error);
+        bool sawExecute = false;
+        bool sawCancel = false;
+        for (int i = 0; i < rig->writer->orders.size(); ++i) {
+            if (rig->writer->orders.at(i).second == controlStepExecute()) {
+                sawExecute = true;
+            }
+            if (rig->writer->orders.at(i).second == controlStepCancel()) {
+                sawCancel = true;
+            }
+        }
+        expect(!sawExecute && sawCancel && dialog.stage() == ControlDialog::Stage::Ready,
+               QStringLiteral("UI-10 注销后绝不下发 Execute 并撤销在途选择"));
+    }
+
+    // 2. Ready 态降权为监视角色：canSelect 为假，select() 拒绝且不下发
+    rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+    {
+        rig->writer->orders.clear();
+        rig->writer->requestIds.clear();
+        ControlDialog dialog(&rig->service, breaker());
+        dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")));
+        rig->session.begin(QStringLiteral("监视丁"), arp::ui::Role::Monitor);
+        expect(!dialog.canSelect() && !dialog.select(&error) && rig->writer->orders.isEmpty(),
+               QStringLiteral("UI-10 降权为监视后禁止选择且 0 发令：") + error);
+    }
+
+    // 3. Selected 态降权为监视角色：execute() 拒绝下发执行并撤销 SBO
+    rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+    {
+        rig->writer->orders.clear();
+        rig->writer->requestIds.clear();
+        ControlDialog dialog(&rig->service, breaker());
+        dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")));
+        expect(dialog.select(&error) &&
+                   waitUntil([&dialog]() { return dialog.stage() == ControlDialog::Stage::Selecting; }),
+               QStringLiteral("UI-10 降权用例进入 Selecting：") + error);
+        ControlOutcome sel;
+        sel.CTRLSIGNALID = 4001;
+        sel.controlStep = controlStepSelect();
+        sel.requestId = rig->writer->requestIds.at(0);
+        sel.resultCode = 0;
+        rig->results.push(sel);
+        expect(waitUntil([&dialog]() { return dialog.stage() == ControlDialog::Stage::Selected; }),
+               QStringLiteral("UI-10 降权用例进入 Selected"));
+
+        rig->session.begin(QStringLiteral("监视丁"), arp::ui::Role::Monitor);
+        expect(!dialog.canExecute() && !dialog.execute(&error),
+               QStringLiteral("UI-10 降权为监视后 execute 被拒：") + error);
+        bool sawExecute = false;
+        bool sawCancel = false;
+        for (int i = 0; i < rig->writer->orders.size(); ++i) {
+            if (rig->writer->orders.at(i).second == controlStepExecute()) {
+                sawExecute = true;
+            }
+            if (rig->writer->orders.at(i).second == controlStepCancel()) {
+                sawCancel = true;
+            }
+        }
+        expect(!sawExecute && sawCancel,
+               QStringLiteral("UI-10 降权为监视后不发 Execute 并撤销在途选择"));
+    }
+
+    // 4. Selecting 态收到 abortForSessionChange：不弹阻断确认窗，立即关闭并发送 Cancel
+    rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+    {
+        rig->writer->orders.clear();
+        rig->writer->requestIds.clear();
+        ControlDialog dialog(&rig->service, breaker());
+        dialog.setAttribute(Qt::WA_DontShowOnScreen, true);
+        dialog.show();
+        QApplication::processEvents();
+        dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")));
+        expect(dialog.select(&error) &&
+                   waitUntil([&dialog]() { return dialog.stage() == ControlDialog::Stage::Selecting; }),
+               QStringLiteral("UI-10 强制中止用例进入 Selecting：") + error);
+
+        rig->session.end();
+        dialog.abortForSessionChange(QStringLiteral("会话超时"));
+        QApplication::processEvents();
+        bool sawCancel = false;
+        for (int i = 0; i < rig->writer->orders.size(); ++i) {
+            if (rig->writer->orders.at(i).second == controlStepCancel()) {
+                sawCancel = true;
+            }
+        }
+        expect(!dialog.isVisible() && dialog.result() == QDialog::Rejected && sawCancel,
+               QStringLiteral("UI-10 Selecting 态 abortForSessionChange 立即关窗并发送 Cancel"));
+    }
+
+    // 5. 操作票逐项执行中会话注销：proceed / confirmItem 被拦，abortForSessionChange 立即中止执行
+    rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+    {
+        rig->writer->orders.clear();
+        rig->writer->requestIds.clear();
+        TicketWindow window(&rig->service);
+        const qint64 id = window.newTicket(QStringLiteral("UI-10 会话注销拦截票"), &error);
+        expect(id > 0 &&
+                   window.addItem(wf::kExecuteTypePrompt, QStringLiteral("确认现场安全措施"), 0, 0,
+                                  &error) &&
+                   window.addOperation(201, wf::kOperTypeOpen, &error) && window.rehearse(&error) &&
+                   waitUntil([&window]() {
+                       return window.summary().startsWith(QStringLiteral("预演通过"));
+                   }),
+               QStringLiteral("UI-10 操作票预演通过：") + error);
+        window.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")));
+        expect(window.execute(wf::kExecuteModeStep, &error) && window.executing(),
+               QStringLiteral("UI-10 操作票进入逐项执行：") + error);
+
+        rig->session.end();
+        window.proceed();
+        window.confirmItem();
+        QApplication::processEvents();
+        expect(window.executing() && rig->writer->orders.isEmpty(),
+               QStringLiteral("UI-10 注销后操作票 proceed/confirmItem 被阻断且不发令"));
+
+        window.abortForSessionChange(QStringLiteral("会话已退出"));
+        expect(waitUntil([&window]() { return !window.executing(); }),
+               QStringLiteral("UI-10 abortForSessionChange 中止在途操作票执行"));
+    }
+
+    rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
+    resetLive(rig);
+}
+
 /* 截图：主接线图上叠加的挂牌角标与模拟预演提示条，挂牌、代摘牌对话框。用完摘掉挂的牌。 */
 bool snapSigns(Rig *rig, const QString &dir) {
     SldRig sld;
@@ -2015,6 +2413,7 @@ int main(int argc, char **argv) {
     checkSimulation(&rig);
     checkSignedFit(&rig);
     checkAuditRegressions(&rig);
+    checkSessionControlSecurity(&rig);
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);
         expect(snap(&rig, snapDir) && snapSigns(&rig, snapDir),

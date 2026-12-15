@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_FEP_DEPLOY_DIALOG_H
 #define ARP_STUDIO_FEP_DEPLOY_DIALOG_H
 
+#include "arp/studio/export.h"
+
 #include <QDialog>
 #include <QString>
 #include <QVector>
@@ -19,17 +21,24 @@ class StudioContext;
 //   - 仅由运维人员从「工具 -> 下发前置配置…」主动打开并确认执行，绝不在配置库保存时自动下发；
 //   - 通过同目录命令行工具 arp_fep_deploy 完成离线导出、在线状态查询、显式热下发与一键回滚，
 //     避免 arp_studio_core 与 arp_fep_core 循环依赖。
-class FepDeployDialog : public QDialog {
+class ARP_STUDIO_CORE_EXPORT FepDeployDialog : public QDialog {
     Q_OBJECT
 
 public:
     explicit FepDeployDialog(StudioContext *context, QWidget *parent = nullptr);
+
+    // 当前会话是否具备下发/回滚前置配置权限（需已登录且为维护角色）。
+    bool canDeploy(QString *reason = nullptr) const;
+    bool pushSelected(QString *error = nullptr);
+    bool rollbackSelected(QString *error = nullptr);
+    QString outputText() const;
 
 private slots:
     void onRefreshStatus();
     void onExportBundle();
     void onPushSelected();
     void onRollbackSelected();
+    void updateActionPermissions();
 
 private:
     struct NodeEntry {
@@ -61,6 +70,7 @@ private:
         }
     };
 
+    bool ensureDeployPermission(QString *error, bool showDialog);
     void loadNodesFromDatabase();
     void rebuildTable();
     qint64 selectedNodeAliaId() const;

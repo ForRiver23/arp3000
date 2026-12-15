@@ -66,6 +66,11 @@ FepDeployDialog::FepDeployDialog(StudioContext *context, QWidget *parent)
     m_table->horizontalHeader()->setStretchLastSection(true);
     root->addWidget(m_table, 2);
 
+    m_refreshBtn->setObjectName(QStringLiteral("fepDeploy.refresh"));
+    m_exportBtn->setObjectName(QStringLiteral("fepDeploy.export"));
+    m_pushBtn->setObjectName(QStringLiteral("fepDeploy.push"));
+    m_rollbackBtn->setObjectName(QStringLiteral("fepDeploy.rollback"));
+
     QHBoxLayout *actions = new QHBoxLayout;
     actions->addWidget(m_refreshBtn);
     actions->addWidget(m_exportBtn);
@@ -85,10 +90,65 @@ FepDeployDialog::FepDeployDialog(StudioContext *context, QWidget *parent)
     connect(m_exportBtn, &QPushButton::clicked, this, &FepDeployDialog::onExportBundle);
     connect(m_pushBtn, &QPushButton::clicked, this, &FepDeployDialog::onPushSelected);
     connect(m_rollbackBtn, &QPushButton::clicked, this, &FepDeployDialog::onRollbackSelected);
+    if (m_context != nullptr) {
+        connect(m_context, &StudioContext::sessionChanged, this,
+                &FepDeployDialog::updateActionPermissions);
+    }
 
+    updateActionPermissions();
     loadNodesFromDatabase();
     rebuildTable();
     onRefreshStatus();
+}
+
+bool FepDeployDialog::canDeploy(QString *reason) const
+{
+    if (m_context == nullptr || !m_context->session().isLoggedIn()) {
+        if (reason != nullptr) {
+            *reason = StudioUi::tr("未登录，禁止下发、导出或回滚前置配置；请先使用维护账户登录");
+        }
+        return false;
+    }
+    if (!m_context->canEdit()) {
+        if (reason != nullptr) {
+            *reason = StudioUi::tr("当前账号（%1）没有维护权限，禁止下发、导出或回滚前置配置")
+                          .arg(m_context->session().userName());
+        }
+        return false;
+    }
+    return true;
+}
+
+bool FepDeployDialog::ensureDeployPermission(QString *error, bool showDialog)
+{
+    QString reason;
+    if (canDeploy(&reason)) {
+        return true;
+    }
+    if (error != nullptr) {
+        *error = reason;
+    }
+    appendOutput(reason);
+    if (m_context != nullptr) {
+        m_context->report(MessageLevel::Warning, StudioUi::tr("前置下发"), reason);
+    }
+    if (showDialog) {
+        QMessageBox::warning(this, windowTitle(), reason);
+    }
+    return false;
+}
+
+void FepDeployDialog::updateActionPermissions()
+{
+    const bool allowed = canDeploy();
+    m_exportBtn->setEnabled(allowed);
+    m_pushBtn->setEnabled(allowed);
+    m_rollbackBtn->setEnabled(allowed);
+}
+
+QString FepDeployDialog::outputText() const
+{
+    return m_output->toPlainText();
 }
 
 void FepDeployDialog::loadNodesFromDatabase()
@@ -328,6 +388,10 @@ void FepDeployDialog::onRefreshStatus()
 
 void FepDeployDialog::onExportBundle()
 {
+    const bool interactive = isVisible() && !testAttribute(Qt::WA_DontShowOnScreen);
+    if (!ensureDeployPermission(nullptr, interactive)) {
+        return;
+    }
     const qint64 nodeId = selectedNodeAliaId();
     if (nodeId <= 0) {
         QMessageBox::warning(this, windowTitle(), StudioUi::tr("请先在列表中选择一个前置节点。"));
@@ -384,27 +448,50 @@ void FepDeployDialog::onExportBundle()
 
 void FepDeployDialog::onPushSelected()
 {
+    pushSelected(nullptr);
+}
+
+bool FepDeployDialog::pushSelected(QString *error)
+{
+    const bool interactive = isVisible() && !testAttribute(Qt::WA_DontShowOnScreen);
+    if (!ensureDeployPermission(error, interactive)) {
+        return false;
+    }
     const qint64 nodeId = selectedNodeAliaId();
     const QString instance = m_instanceEdit->text().trimmed();
     if (nodeId <= 0 || instance.isEmpty()) {
-        QMessageBox::warning(this, windowTitle(),
-                             StudioUi::tr("请先选择目标前置节点并填写中心实时库实例名。"));
-        return;
+        const QString msg = StudioUi::tr("请先选择目标前置节点并填写中心实时库实例名。");
+        if (error != nullptr) {
+            *error = msg;
+        }
+        if (interactive) {
+            QMessageBox::warning(this, windowTitle(), msg);
+        }
+        return false;
     }
-    if (QMessageBox::question(
+    if (interactive &&
+        QMessageBox::question(
             this, windowTitle(),
             StudioUi::tr("确认将当前配置库显式下发到前置节点 %1，并触发前置无重启热重载？")
                 .arg(nodeId),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
-        return;
+        return false;
+    }
+    if (!ensureDeployPermission(error, interactive)) {
+        return false;
     }
 
     QTemporaryDir tmpDir;
     const QString iniPath = tmpDir.filePath(QStringLiteral("studio_fep_db.ini"));
     QString err;
     if (!writeTempDbIni(iniPath, &err)) {
-        QMessageBox::warning(this, windowTitle(), err);
-        return;
+        if (error != nullptr) {
+            *error = err;
+        }
+        if (interactive) {
+            QMessageBox::warning(this, windowTitle(), err);
+        }
+        return false;
     }
 
     const QString publisher =
@@ -423,8 +510,13 @@ void FepDeployDialog::onPushSelected()
     QByteArray out;
     if (!runDeployTool(args, &out, &err)) {
         appendOutput(StudioUi::tr("显式下发节点 %1 失败：%2").arg(nodeId).arg(err));
-        QMessageBox::critical(this, windowTitle(), err);
-        return;
+        if (error != nullptr) {
+            *error = err;
+        }
+        if (interactive) {
+            QMessageBox::critical(this, windowTitle(), err);
+        }
+        return false;
     }
 
     const QJsonObject obj = QJsonDocument::fromJson(out).object();
@@ -438,23 +530,42 @@ void FepDeployDialog::onPushSelected()
         m_context->report(MessageLevel::Info, StudioUi::tr("前置下发"), msg);
     }
     onRefreshStatus();
+    return true;
 }
 
 void FepDeployDialog::onRollbackSelected()
 {
+    rollbackSelected(nullptr);
+}
+
+bool FepDeployDialog::rollbackSelected(QString *error)
+{
+    const bool interactive = isVisible() && !testAttribute(Qt::WA_DontShowOnScreen);
+    if (!ensureDeployPermission(error, interactive)) {
+        return false;
+    }
     const qint64 nodeId = selectedNodeAliaId();
     const QString instance = m_instanceEdit->text().trimmed();
     if (nodeId <= 0 || instance.isEmpty()) {
-        QMessageBox::warning(this, windowTitle(),
-                             StudioUi::tr("请先选择目标前置节点并填写中心实时库实例名。"));
-        return;
+        const QString msg = StudioUi::tr("请先选择目标前置节点并填写中心实时库实例名。");
+        if (error != nullptr) {
+            *error = msg;
+        }
+        if (interactive) {
+            QMessageBox::warning(this, windowTitle(), msg);
+        }
+        return false;
     }
-    if (QMessageBox::question(
+    if (interactive &&
+        QMessageBox::question(
             this, windowTitle(),
             StudioUi::tr("确认将前置节点 %1 回滚至上一版配置包（previous.arpfep）并触发热重载？")
                 .arg(nodeId),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
-        return;
+        return false;
+    }
+    if (!ensureDeployPermission(error, interactive)) {
+        return false;
     }
 
     QByteArray out;
@@ -465,8 +576,13 @@ void FepDeployDialog::onRollbackSelected()
                                      << QStringLiteral("--json"),
                        &out, &err)) {
         appendOutput(StudioUi::tr("回滚前置节点 %1 失败：%2").arg(nodeId).arg(err));
-        QMessageBox::critical(this, windowTitle(), err);
-        return;
+        if (error != nullptr) {
+            *error = err;
+        }
+        if (interactive) {
+            QMessageBox::critical(this, windowTitle(), err);
+        }
+        return false;
     }
 
     const QJsonObject obj = QJsonDocument::fromJson(out).object();
@@ -480,6 +596,7 @@ void FepDeployDialog::onRollbackSelected()
         m_context->report(MessageLevel::Info, StudioUi::tr("前置下发"), msg);
     }
     onRefreshStatus();
+    return true;
 }
 
 }  // namespace studio

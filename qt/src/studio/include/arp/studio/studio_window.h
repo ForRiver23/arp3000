@@ -69,6 +69,8 @@ public:
     void checkProject();
     /* 运行所有模块注册的序号重算与关联自动修复钩子，并将修复统计写入底部信息输出。 */
     bool repairProject();
+    /* 打开分离前置配置包下发/回滚对话框；仅维护权限可用，无权限时拒绝并记录警告。 */
+    bool openFepDeploy();
     /* 信息输出第 row 行的出处：打开对应的页并定位到对象。 */
     bool activateMessage(int row);
 

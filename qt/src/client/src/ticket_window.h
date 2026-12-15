@@ -127,6 +127,10 @@ public:
     void proceed();
     void confirmItem();
     void stop();
+    /* 会话变化（登录/切用户）时刷新操作人列表与按钮权限。 */
+    void refreshSession();
+    /* 会话注销、超时或降权为非操作员时中止在途执行与模拟预演、刷新按钮并清口令。 */
+    void abortForSessionChange(const QString &reason = QString());
     /* 中止进程重启后遗留的「执行中」操作票并归档到历史票（需核对当班人员）。 */
     bool abortInterrupted(QString *error);
     /* 电脑钥匙传票与回传（CFGWFKEYCOMMPARAM 非空时工具栏显示入口）。 */
