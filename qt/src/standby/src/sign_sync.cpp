@@ -67,11 +67,18 @@ bool isHisDateColumn(int col)
 
 QString hisSelectColumns(const arp::db::SqlDialect &dialect)
 {
+    const QString createCol = dialect.oracleLike()
+        ? (dialect.dateText(QStringLiteral("\"CREATETIME\""))
+           + QStringLiteral(" AS \"CREATETIME\""))
+        : QStringLiteral("\"CREATETIME\"");
+    const QString overCol = dialect.oracleLike()
+        ? (dialect.dateText(QStringLiteral("\"OVERTIME\""))
+           + QStringLiteral(" AS \"OVERTIME\""))
+        : QStringLiteral("\"OVERTIME\"");
     return QStringLiteral(
                "\"ID\", \"MODELID\", \"EQUIPID\", \"POINTX\", \"POINTY\", \"SIZEX\", \"SIZEY\", "
                "\"CREATEPERSON\", %1, \"OVERPERSON\", %2, \"SIGNONLINE\"")
-        .arg(dialect.dateText(QStringLiteral("\"CREATETIME\"")),
-             dialect.dateText(QStringLiteral("\"OVERTIME\"")));
+        .arg(createCol, overCol);
 }
 
 QByteArray makeHeader(char tag)

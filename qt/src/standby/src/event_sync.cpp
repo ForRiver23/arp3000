@@ -218,7 +218,9 @@ QString selectColumnList(int table, const arp::db::SqlDialect &dialect)
     parts.reserve(cols.size());
     for (int c = 0; c < cols.size(); ++c) {
         const QString quoted = arp::db::SqlDialect::quote(cols.at(c));
-        parts << (isDateColumn(table, c) ? dialect.dateText(quoted) : quoted);
+        parts << ((isDateColumn(table, c) && dialect.oracleLike())
+                      ? (dialect.dateText(quoted) + QStringLiteral(" AS ") + quoted)
+                      : quoted);
     }
     return parts.join(QStringLiteral(", "));
 }
