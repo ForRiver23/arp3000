@@ -26,6 +26,7 @@
 #include <QTemporaryDir>
 
 #include <cstdio>
+#include <limits>
 
 namespace arp {
 namespace wf {
@@ -485,6 +486,46 @@ void checkCompositeAndNs3000Translator(test::Checks &checks, const WfConfig &con
                             tv);
         checks.expect(mix6.verdict == RuleOutcome::Verdict::Satisfied,
                       QStringLiteral("WF-01: ALL(NEED(YX(...)=...), ...) 混用语法正确满足"));
+
+        // NEED() 返回负提示码与 && / || 混用：绝不可因 -code ~= 0 被 WF_AND/WF_OR 误判为真（fail-open）！
+        const RuleOutcome needAndFail1 = nsEval.evaluate(
+            QStringLiteral("NEED(YX(1102) = 0, 11) && NEED(YX(1101) = 0, 12)"), tv);
+        checks.expect(needAndFail1.verdict == RuleOutcome::Verdict::Violated &&
+                          needAndFail1.warningCode == 11,
+                      QStringLiteral("WF-01: NEED 违反(-11) && NEED 满足(1) 判违反并保留提示码 11"));
+        const RuleOutcome needAndFail2 = nsEval.evaluate(
+            QStringLiteral("NEED(YX(1101) = 0, 11) && NEED(YX(1102) = 0, 12)"), tv);
+        checks.expect(needAndFail2.verdict == RuleOutcome::Verdict::Violated &&
+                          needAndFail2.warningCode == 12,
+                      QStringLiteral("WF-01: NEED 满足(1) && NEED 违反(-12) 判违反并保留提示码 12"));
+        const RuleOutcome needOrBothFail = nsEval.evaluate(
+            QStringLiteral("NEED(YX(1102) = 0, 11) || NEED(YX(1101) = 1, 12)"), tv);
+        checks.expect(needOrBothFail.verdict == RuleOutcome::Verdict::Violated &&
+                          needOrBothFail.warningCode == 11,
+                      QStringLiteral("WF-01: NEED 违反(-11) || NEED 违反(-12) 判违反并保留提示码 11"));
+        const RuleOutcome needOrOnePass = nsEval.evaluate(
+            QStringLiteral("NEED(YX(1102) = 0, 11) || NEED(YX(1101) = 0, 12)"), tv);
+        checks.expect(needOrOnePass.verdict == RuleOutcome::Verdict::Satisfied,
+                      QStringLiteral("WF-01: NEED 违反(-11) || NEED 满足(1) 判满足"));
+
+        // 遥测或表达式产出 NaN / Inf：严格故障安全返回 StateUnknown，不得因 NaN ~= 0 放行！
+        tv.setAnalog(2101, std::numeric_limits<double>::quiet_NaN());
+        const RuleOutcome nanAnd =
+            nsEval.evaluate(QStringLiteral("YC(2101) && YX(1102)"), tv);
+        checks.expect(nanAnd.verdict == RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: YC=NaN && 1 判 StateUnknown（不放行）"));
+        const RuleOutcome nanOr =
+            nsEval.evaluate(QStringLiteral("YC(2101) || YX(1101)"), tv);
+        checks.expect(nanOr.verdict == RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: YC=NaN || 0 判 StateUnknown（不放行）"));
+        const RuleOutcome rawNanAnd =
+            nsEval.evaluate(QStringLiteral("WF_AND(0/0, 1)"), tv);
+        checks.expect(rawNanAnd.verdict == RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: WF_AND(0/0, 1) 判 StateUnknown（不放行）"));
+        const RuleOutcome rawInfOr =
+            nsEval.evaluate(QStringLiteral("WF_OR(1/0, 0)"), tv);
+        checks.expect(rawInfOr.verdict == RuleOutcome::Verdict::StateUnknown,
+                      QStringLiteral("WF-01: WF_OR(1/0, 0) 判 StateUnknown（不放行）"));
     }
 }
 

@@ -1418,6 +1418,7 @@ void testSeam01ServerWfAndArpSetBayLock()
     ctrl.EQUIPID = 601;
     ctrl.NEEDWFCHECK = 1;
     ctrl.WFINVALIDYK = 1;
+    ctrl.YKALLOWSTOP = 1;
     runtime.setControl(ctrl);
 
     bool serverAllows = false;
@@ -1456,6 +1457,15 @@ void testSeam01ServerWfAndArpSetBayLock()
     // 2d. 前端通过且服务端独立复核亦通过 -> 放行！
     CHECK(runtime.select(forged).ok);
     CHECK(runtime.cancel(forged).ok);
+
+    // 2e. 急停（oper_type::Stop）豁免五防规则校验（仍受 YKALLOWSTOP / 挂牌 / 间隔闭锁约束），
+    //     避免调试端或站控层在 ISWFEXIST=1, WFLOCK=1, NEEDWFCHECK=1 下因 wfResult=0 无法急停。
+    ControlCommand stopCmd = closeCmd(7201);
+    stopCmd.OPERTYPE = oper_type::Stop;
+    stopCmd.wfResult = wf_result::Unchecked;
+    serverAllows = false;
+    CHECK(runtime.select(stopCmd).ok);
+    CHECK(runtime.cancel(stopCmd).ok);
 }
 
 int main(int argc, char** argv)

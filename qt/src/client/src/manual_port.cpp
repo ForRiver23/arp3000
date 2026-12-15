@@ -341,10 +341,17 @@ bool RtdbDebugControlPort::send(const realtime::DebugControlRequest &request, qi
     const bool isCancel = (request.controlStep == 3);
     const bool isSwitchCtrl =
         (request.targetKind == 0) && (request.controlType < 4 || request.controlType > 7);
+    const arp::RTCONTROL *ctrlRow =
+        (request.targetKind == 0 && m_wf != 0) ? m_wf->config().findControl(request.signalId)
+                                               : 0;
+    const bool needsGate =
+        (request.targetKind == 0 && request.operType != 2)
+        && (isSwitchCtrl || (ctrlRow != 0 && ctrlRow->NEEDWFCHECK != 0));
 
     if (!isCancel) {
-        if (isSwitchCtrl && request.operType != 2) {
-            // 开关遥控统一经过 Gate：先强制执行安全挂牌硬闭锁（即使 NEEDWFCHECK==0 或 ISWFEXIST==0），
+        if (needsGate) {
+            // 开关遥控及配置了 NEEDWFCHECK!=0 的 RTCONTROL 遥调统一经过 Gate：
+            // 先强制执行安全挂牌硬闭锁（即使 NEEDWFCHECK==0 或 ISWFEXIST==0），
             // 再按配置决定是否执行规则/独立五防装置校验。
             if (m_wf == 0 || m_wf->gate() == 0) {
                 if (error != 0) {

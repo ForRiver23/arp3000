@@ -958,20 +958,20 @@ void testSecurityRegressions() {
         req.ticketId = 10;
         req.commandSource = arp::rtdb::CommandSourceDispatch;
         req.sourceChannel = 7;
-        req.peerEndpoint = QStringLiteral("10.1.2.3:2404 OA=2");
+        req.peerEndpoint = QStringLiteral("192.0.2.10:2404 OA=2");
         QString err;
         check(engine.startTicket(req, &world, 1700005000000LL, 60000LL, cb, &err),
               "SEQ-04: start dispatch-originated ticket");
         engine.tick(1700005000000LL, 60000LL, &world, world, &wfGate, cb);
         check(sent.size() == 1 && sent.last().commandSource == arp::rtdb::CommandSourceDispatch &&
                   sent.last().sourceChannel == 7 &&
-                  sent.last().peerEndpoint == QStringLiteral("10.1.2.3:2404 OA=2"),
+                  sent.last().peerEndpoint == QStringLiteral("192.0.2.10:2404 OA=2"),
               "SEQ-04: dispatched Select preserves dispatch source, channel and peerEndpoint");
         engine.abort(QStringLiteral("撤销溯源"), 1700005000100LL, cb);
         check(sent.size() == 2 && sent.last().controlStep == arp::scada::control_phase::Cancel &&
                   sent.last().commandSource == arp::rtdb::CommandSourceDispatch &&
                   sent.last().sourceChannel == 7 &&
-                  sent.last().peerEndpoint == QStringLiteral("10.1.2.3:2404 OA=2"),
+                  sent.last().peerEndpoint == QStringLiteral("192.0.2.10:2404 OA=2"),
               "SEQ-04: Cancel also preserves original dispatch source, channel and peerEndpoint");
     }
 

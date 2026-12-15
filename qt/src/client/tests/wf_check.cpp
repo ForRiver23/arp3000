@@ -938,9 +938,17 @@ void checkDebugControlPortSecurity(Rig *rig, const QString &instance) {
                                                          QString(), &removed, &remaining, &error) &&
                rig->service.reloadSigns(&error),
            QStringLiteral("UI-11 摘除全站闭锁牌：") + error);
+    // 6a. 配置 NEEDWFCHECK==1 的 RTCONTROL 遥调走 Gate，五防通过带 Passed(1)（与 arp_scada 口径一致）
+    expect(port.send(regReq, &reqId, &error) && arp::rtdb::RtdbMng::instance().popCommand(&cmd) &&
+               cmd.wfResult == wf::WfResultPassed,
+           QStringLiteral("UI-11 NEEDWFCHECK==1 调试遥调经 Gate 通过并带 Passed(1)：") + error);
+    // 6b. 配置 NEEDWFCHECK==0 的 RTCONTROL 遥调与 ARPSET 遥设无牌放行且 wfResult 为 WfResultNotChecked(0)
+    rig->service.setTables(noNeedWf);
     expect(port.send(regReq, &reqId, &error) && arp::rtdb::RtdbMng::instance().popCommand(&cmd) &&
                cmd.wfResult == wf::WfResultNotChecked,
-           QStringLiteral("UI-11 无牌调试遥调放行且 wfResult 为 WfResultNotChecked(0)：") + error);
+           QStringLiteral("UI-11 NEEDWFCHECK==0 调试遥调放行且 wfResult 为 WfResultNotChecked(0)：") +
+               error);
+    rig->service.setTables(rig->tables);
     expect(port.send(setReq, &reqId, &error) && arp::rtdb::RtdbMng::instance().popCommand(&cmd) &&
                cmd.wfResult == wf::WfResultNotChecked,
            QStringLiteral("UI-11 无牌调试遥设放行且 wfResult 为 WfResultNotChecked(0)：") + error);

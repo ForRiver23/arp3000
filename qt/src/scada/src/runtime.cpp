@@ -1255,7 +1255,7 @@ bool ScadaRuntime::Private::resolveTarget(qint64 targetKind, qint64 id, qint64 c
 QString ScadaRuntime::Private::wfVerdict(const RtControl& row, const ControlCommand& command,
     QString* detail, QString* note) const
 {
-    if (sys.ISWFEXIST == 0 || row.NEEDWFCHECK == 0) {
+    if (sys.ISWFEXIST == 0 || row.NEEDWFCHECK == 0 || command.OPERTYPE == oper_type::Stop) {
         return QString();
     }
 

@@ -16,30 +16,35 @@ namespace wf {
 namespace {
 
 // 五防规则用的两个函数，结果约定见 wf_convention.h。只用沙箱里有的 base 函数和公共函数库。
-// NEED：条件缺数或出错时原样传下去（状态不明、规则有误），满足得 1，不满足得负的提示编码。
+// NEED：条件缺数、非有限数或出错时原样传下去（状态不明、规则有误），严格大于 0 满足得 1，否则得负的提示编码。
 const char kNeedDefinition[] =
     "function(cond, code)\n"
-    "  if ISERROR(cond) == 1 then return __SCALAR(cond) end\n"
-    "  if NE(cond, 0) == 1 then return 1 end\n"
+    "  local s = __SCALAR(cond)\n"
+    "  if ISERROR(s) == 1 then return s end\n"
+    "  if type(s) ~= 'number' or (s - s) ~= 0 then return MISSING end\n"
+    "  if s > 0 then return 1 end\n"
     "  return -(tonumber(code) or 0)\n"
     "end";
-// ALL：第一个不是「满足」（大于 0 的数或真）的项就是结果；没有参数的项按缺数。
+// ALL：第一个不是「满足」（大于 0 的有限数或真）的项就是结果；没有参数的项按缺数。
 const char kAllDefinition[] =
     "function(...)\n"
     "  for i = 1, select('#', ...) do\n"
     "    local v = select(i, ...)\n"
     "    if v == nil then return MISSING end\n"
+    "    if type(v) == 'number' and (v - v) ~= 0 then return MISSING end\n"
     "    if not (v == true or (type(v) == 'number' and v > 0)) then return v end\n"
     "  end\n"
     "  return 1\n"
     "end";
-// WF_NOT / WF_AND / WF_OR：按数值真值求值（非零数/true 为真，0/false 为假），
-// 并严格传播 MISSING/BLANK/nil 与错误对象（错误优先于缺数），避免 Lua 原生 and/or/not 把 0 当真值放行。
+// WF_NOT / WF_AND / WF_OR：与 ALL()/evaluate() 统一真值口径（有限数 > 0 为真，<= 0 为假），
+// 严格拦截 NaN/Inf（返回 MISSING 故障安全）并传播 MISSING/BLANK/错误对象（错误优先于缺数），
+// 同时保留 NEED() 违反时返回的负提示码（避免 -code 因 ~= 0 被误判为真而 fail-open）。
 const char kWfNotDefinition[] =
     "function(a)\n"
     "  local s = __SCALAR(a)\n"
     "  if ISERROR(s) == 1 then return s end\n"
-    "  return s == 0 and 1 or 0\n"
+    "  if type(s) ~= 'number' or (s - s) ~= 0 then return MISSING end\n"
+    "  return (s > 0) and 0 or 1\n"
     "end";
 const char kWfAndDefinition[] =
     "function(a, b)\n"
@@ -50,7 +55,12 @@ const char kWfAndDefinition[] =
     "    return sa\n"
     "  end\n"
     "  if ISERROR(sb) == 1 then return sb end\n"
-    "  return (sa ~= 0 and sb ~= 0) and 1 or 0\n"
+    "  if type(sa) ~= 'number' or (sa - sa) ~= 0 or type(sb) ~= 'number' or (sb - sb) ~= 0 then\n"
+    "    return MISSING\n"
+    "  end\n"
+    "  if sa <= 0 then return (sa < 0) and sa or 0 end\n"
+    "  if sb <= 0 then return (sb < 0) and sb or 0 end\n"
+    "  return 1\n"
     "end";
 const char kWfOrDefinition[] =
     "function(a, b)\n"
@@ -61,7 +71,13 @@ const char kWfOrDefinition[] =
     "    return sa\n"
     "  end\n"
     "  if ISERROR(sb) == 1 then return sb end\n"
-    "  return (sa ~= 0 or sb ~= 0) and 1 or 0\n"
+    "  if type(sa) ~= 'number' or (sa - sa) ~= 0 or type(sb) ~= 'number' or (sb - sb) ~= 0 then\n"
+    "    return MISSING\n"
+    "  end\n"
+    "  if sa > 0 or sb > 0 then return 1 end\n"
+    "  if sa < 0 then return sa end\n"
+    "  if sb < 0 then return sb end\n"
+    "  return 0\n"
     "end";
 
 // 把五防断面交给计算引擎取点：yx 读遥信、yc 读遥测，其他类型找不到。
@@ -84,12 +100,14 @@ public:
             m_sawMissing = true;
             return false;
         }
-        if (!state.usable) {
+        if (!state.usable || !std::isfinite(state.value)) {
             m_sawMissing = true;
+            out->usable = false;
+        } else {
+            out->usable = true;
         }
         out->value = state.value;
         out->quality = state.quality;
-        out->usable = state.usable;
         return true;
     }
 
@@ -182,7 +200,10 @@ RuleOutcome LuaRuleEvaluator::evaluate(const QString &WFEXP, const StateView &vi
 
     switch (value.kind) {
         case calc::Value::Kind::Number:
-            if (value.number > 0.0) {
+            if (!std::isfinite(value.number)) {
+                outcome.verdict = RuleOutcome::Verdict::StateUnknown;
+                outcome.detail = QStringLiteral("规则表达式返回非有限数值");
+            } else if (value.number > 0.0) {
                 outcome.verdict = points.sawMissing() ? RuleOutcome::Verdict::StateUnknown
                                                       : RuleOutcome::Verdict::Satisfied;
             } else {
