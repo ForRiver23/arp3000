@@ -1010,8 +1010,24 @@ QJsonObject SeqRuntime::handleStartCommand(const QJsonObject &request, bool bySt
     }
     req.stepByStep = jsonBool(request, QStringLiteral("stepByStep"), false);
     req.useSbo = jsonBool(request, QStringLiteral("useSbo"), true);
-    req.operatorName = jsonString(request, QStringLiteral("operator"), QStringLiteral("值班员"));
-    req.supervisorName = jsonString(request, QStringLiteral("supervisor"));
+    req.operatorName =
+        jsonString(request, QStringLiteral("operator"), QStringLiteral("值班员")).trimmed();
+    req.supervisorName = jsonString(request, QStringLiteral("supervisor")).trimmed();
+    const arp::SYSINFOTABLE &sys = m_wfConfig.sysInfo();
+    const bool requireOper = (sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0);
+    const bool requireSup = (sys.YKMON != 0 || sys.YTYKMONPERSONCHECK != 0);
+    if (requireOper && req.operatorName.isEmpty()) {
+        return makeErrorResponse(QStringLiteral("系统已启用操作人核验，请提供操作人（operator）"));
+    }
+    if (requireSup) {
+        if (req.supervisorName.isEmpty()) {
+            return makeErrorResponse(
+                QStringLiteral("系统已启用监护人核验，请提供监护人（supervisor）"));
+        }
+        if (requireOper && req.supervisorName == req.operatorName) {
+            return makeErrorResponse(QStringLiteral("监护人不能与操作人相同"));
+        }
+    }
     if (!m_engine.startTicket(req, livePoints, nowUtcMs, nowMonoMs, cb, &err)) {
         return makeErrorResponse(err);
     }
@@ -1045,9 +1061,25 @@ QJsonObject SeqRuntime::handleSwitchSgCommand(const QJsonObject &request, int ef
     req.targetGroup = (tg > 0 && tg <= 255) ? static_cast<quint32>(tg) : 0u;
     req.oldGroup = (og > 0 && og <= 255) ? static_cast<quint32>(og) : 0u;
     req.useSbo = jsonBool(request, QStringLiteral("useSbo"), true);
-    req.operatorName = jsonString(request, QStringLiteral("operator"), QStringLiteral("值班员"));
-    req.supervisorName = jsonString(request, QStringLiteral("supervisor"));
+    req.operatorName =
+        jsonString(request, QStringLiteral("operator"), QStringLiteral("值班员")).trimmed();
+    req.supervisorName = jsonString(request, QStringLiteral("supervisor")).trimmed();
     req.origin = jsonString(request, QStringLiteral("origin"), QStringLiteral("顺控定值区"));
+    const arp::SYSINFOTABLE &sys = m_wfConfig.sysInfo();
+    const bool requireOper = (sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0);
+    const bool requireSup = (sys.YKMON != 0 || sys.YTYKMONPERSONCHECK != 0);
+    if (requireOper && req.operatorName.isEmpty()) {
+        return makeErrorResponse(QStringLiteral("系统已启用操作人核验，请提供操作人（operator）"));
+    }
+    if (requireSup) {
+        if (req.supervisorName.isEmpty()) {
+            return makeErrorResponse(
+                QStringLiteral("系统已启用监护人核验，请提供监护人（supervisor）"));
+        }
+        if (requireOper && req.supervisorName == req.operatorName) {
+            return makeErrorResponse(QStringLiteral("监护人不能与操作人相同"));
+        }
+    }
     QString err;
     if (!m_engine.startSettingGroupSwitch(req, nowUtcMs, nowMonoMs, cb, &err)) {
         return makeErrorResponse(err);

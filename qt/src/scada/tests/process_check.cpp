@@ -1256,6 +1256,7 @@ void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
         command.ticketId = ruleId != 0 ? 8 : 0;
         command.ticketItem = ruleId != 0 ? 1 : 0;
         arp::rtdb::copyUtf8Field("操作员甲", command.operatorName, sizeof(command.operatorName));
+        arp::rtdb::copyUtf8Field("监护人乙", command.supervisorName, sizeof(command.supervisorName));
         return front.writeCommand(command) == kOk;
     };
     const auto rows = [verifier](qint64 id, const QString &where) {
@@ -1702,6 +1703,37 @@ void scenarioScada01And02(RtdbMng &front, arp::db::Database *verifier, QProcess 
         expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
                        && front.popControlDown(&down),
                    "scada01: dispatch cancel sent down");
+
+        // source == Unknown(0) 且空监护人在 YTYKMONPERSONCHECK != 0 下严格拒收（禁止旁路监护核验）
+        CommandValue unknownNoSup = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceUnknown,
+                                             "操作员甲", "");
+        expectStatus(front.writeCommand(unknownNoSup), kOk,
+                     "scada01: Unknown source empty supervisor queued");
+        expectTrue(waitOutcomeByReq(unknownNoSup.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "未经监护人确认",
+                   "scada01: Unknown source cannot bypass YTYKMONPERSONCHECK with empty supervisor");
+
+        // CommandSourceMaintDebug（维护调试对点单人操作：op == sup）放行，但空操作人仍拒绝
+        CommandValue maintNoOp = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceMaintDebug,
+                                          "", "");
+        expectStatus(front.writeCommand(maintNoOp), kOk,
+                     "scada01: MaintDebug empty operator queued");
+        expectTrue(waitOutcomeByReq(maintNoOp.requestId, &res) && res.resultCode == 1
+                       && reasonOf(res) == "未经操作人确认",
+                   "scada01: MaintDebug still requires non-empty operatorName");
+
+        CommandValue maintOk = buildCmd(ctrlNeedState, 1, 1, arp::rtdb::CommandSourceMaintDebug,
+                                        "维护丙", "维护丙");
+        expectStatus(front.writeCommand(maintOk), kOk, "scada01: MaintDebug single-user queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.CTRLSIGNALID == ctrlNeedState,
+                   "scada01: MaintDebug allows single maintenance operator without dual supervisor");
+        CommandValue maintCancel = buildCmd(ctrlNeedState, 1, 3, arp::rtdb::CommandSourceMaintDebug,
+                                            "维护丙", "维护丙");
+        expectStatus(front.writeCommand(maintCancel), kOk, "scada01: MaintDebug cancel queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down),
+                   "scada01: MaintDebug cancel sent down");
     }
 
     // --- SCADA-01(b): RTCONTROL.CONDITIONEXPID 实时条件求值 ---

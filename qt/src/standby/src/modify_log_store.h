@@ -70,8 +70,11 @@ public:
     //    用于备机 resetToSnapshot() 恢复或并发同版号冲突裁决后把权威内存态落盘。
     bool rewriteSnapshot(const dbmodify::VersionSyncSnapshot &full, qint64 nowMs);
     // 4) 运行期读库新版本：仅做只读查询，由调用方在持锁下原子校验状态代次后再应用并回调 noteRuntimePoll*。
+    //    forceImmediate 为真时跳过周期节流（用于主机收到对端超前版本或重建请求前立即核实共享中心库）；
+    //    queriedDb 仅在成功查完数据库最新版本（及增量日志）后置真。
     bool readNewVersions(qint64 currentVersion, qint64 nowMs,
-                         dbmodify::VersionSyncSnapshot *snapshot, bool *hasNew);
+                         dbmodify::VersionSyncSnapshot *snapshot, bool *hasNew,
+                         bool forceImmediate = false, bool *queriedDb = nullptr);
     void noteRuntimePollApplied(qint64 version);
     void noteRuntimePollFailed(const QString &error, qint64 nowMs);
 

@@ -880,6 +880,7 @@ bool writeHumanControl(int step, qint64 requestId)
     command.controlStep = step;
     command.requestId = requestId;
     arp::rtdb::copyUtf8Field("dispatch-check", command.operatorName, sizeof(command.operatorName));
+    arp::rtdb::copyUtf8Field("dispatch-sup", command.supervisorName, sizeof(command.supervisorName));
     return arp::rtdb::RtdbMng::instance().writeCommand(command) == arp::rtdb::kOk;
 }
 

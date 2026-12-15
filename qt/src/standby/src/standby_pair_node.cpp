@@ -265,6 +265,8 @@ struct StandbyPairNode::ModifySharedState {
     quint64 persistedResetGeneration;
     bool needsFullDbRewrite;
     bool storeReady;
+    bool forceImmediateDbPoll;
+    quint64 dbPollGeneration;
 
     ModifySharedState(dbmodify::ModifyServer *srv, bool ready)
         : mutex()
@@ -275,6 +277,8 @@ struct StandbyPairNode::ModifySharedState {
         , persistedResetGeneration(0)
         , needsFullDbRewrite(false)
         , storeReady(ready)
+        , forceImmediateDbPoll(false)
+        , dbPollGeneration(0)
     {
     }
 };
@@ -628,6 +632,7 @@ protected:
                 if (modifyStore.ready() && modifyStore.enabled() && !immediateRework
                     && m_modifyShared != nullptr) {
                     bool skipPoll = false;
+                    bool forcePoll = false;
                     qint64 baseVersion = 0;
                     quint64 baseRev = 0;
                     quint64 baseResetGen = 0;
@@ -638,6 +643,10 @@ protected:
                                 != m_modifyShared->resetGeneration)
                             || (m_modifyShared->server->currentVersion()
                                 > m_modifyShared->persistedVersion);
+                        if (!skipPoll) {
+                            forcePoll = m_modifyShared->forceImmediateDbPoll;
+                            m_modifyShared->forceImmediateDbPoll = false;
+                        }
                         baseVersion = m_modifyShared->server->currentVersion();
                         baseRev = m_modifyShared->stateRevision;
                         baseResetGen = m_modifyShared->resetGeneration;
@@ -645,8 +654,10 @@ protected:
                     if (!skipPoll) {
                         dbmodify::VersionSyncSnapshot polledSnap;
                         bool hasNew = false;
-                        if (modifyStore.readNewVersions(baseVersion, now, &polledSnap, &hasNew)
-                            && hasNew) {
+                        bool queriedDb = false;
+                        const bool pollOk = modifyStore.readNewVersions(
+                            baseVersion, now, &polledSnap, &hasNew, forcePoll, &queriedDb);
+                        if (pollOk && hasNew) {
                             bool appliedOk = false;
                             bool applyFailed = false;
                             QString failMsg;
@@ -661,6 +672,7 @@ protected:
                                     if (res.ok) {
                                         m_modifyShared->stateRevision += 1;
                                         m_modifyShared->persistedVersion = res.version;
+                                        m_modifyShared->dbPollGeneration += 1;
                                         appliedOk = true;
                                         appliedVer = res.version;
                                     } else {
@@ -690,6 +702,7 @@ protected:
                                         m_modifyShared->persistedVersion = std::max(
                                             m_modifyShared->persistedVersion,
                                             polledSnap.currentVersion);
+                                        m_modifyShared->dbPollGeneration += 1;
                                     } else {
                                         m_modifyShared->needsFullDbRewrite = true;
                                         immediateRework = true;
@@ -701,6 +714,18 @@ protected:
                             } else if (applyFailed) {
                                 modifyStore.noteRuntimePollFailed(failMsg, now);
                             }
+                        } else if (pollOk && queriedDb) {
+                            QMutexLocker locker(&m_modifyShared->mutex);
+                            if (m_modifyShared->stateRevision == baseRev
+                                && m_modifyShared->resetGeneration == baseResetGen
+                                && m_modifyShared->server->currentVersion() == baseVersion) {
+                                m_modifyShared->dbPollGeneration += 1;
+                            } else if (forcePoll) {
+                                m_modifyShared->forceImmediateDbPoll = true;
+                            }
+                        } else if (forcePoll) {
+                            QMutexLocker locker(&m_modifyShared->mutex);
+                            m_modifyShared->forceImmediateDbPoll = true;
                         }
                     }
                 }
@@ -1224,6 +1249,9 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
                 bool wakeWorker = false;
                 {
                     QMutexLocker locker(&m_modifyShared->mutex);
+                    m_modify.setDbPollState(
+                        m_modifyStoreEnabled && !m_options.dbConfig.isEmpty(),
+                        m_modifyShared->dbPollGeneration);
                     const qint64 beforeVer = m_modifyServer.currentVersion();
                     const quint64 beforeReset = m_modify.resetGeneration();
                     m_modify.handleMessage(payload, nowMs, &m_bus, name);
@@ -1236,6 +1264,10 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
                         wakeWorker = true;
                     } else if (afterVer != beforeVer) {
                         m_modifyShared->stateRevision += 1;
+                        wakeWorker = true;
+                    }
+                    if (m_modify.takeUrgentDbPollRequest()) {
+                        m_modifyShared->forceImmediateDbPoll = true;
                         wakeWorker = true;
                     }
                 }
@@ -1369,14 +1401,22 @@ dbmodify::CommitResult StandbyPairNode::commitModify(const dbmodify::OnlineModif
         return dbmodify::CommitResult::failure(QStringLiteral("改库日志还没从库里装入"));
     }
     dbmodify::CommitResult result;
+    bool wakeWorker = false;
     {
         QMutexLocker locker(&m_modifyShared->mutex);
+        m_modify.setDbPollState(m_modifyStoreEnabled && !m_options.dbConfig.isEmpty(),
+                                m_modifyShared->dbPollGeneration);
         result = m_modify.commit(batch, nowMs, &m_bus, m_options.busName);
         if (result.ok) {
             m_modifyShared->stateRevision += 1;
+            wakeWorker = true;
+        }
+        if (m_modify.takeUrgentDbPollRequest()) {
+            m_modifyShared->forceImmediateDbPoll = true;
+            wakeWorker = true;
         }
     }
-    if (result.ok && m_worker) {
+    if (wakeWorker && m_worker) {
         m_worker->wakeModify();
     }
     return result;
@@ -1659,8 +1699,20 @@ int StandbyPairNode::run()
         publishRole(now);
         updateModifyRoles(now);
         if (m_modifyStoreReady) {
-            QMutexLocker locker(&m_modifyShared->mutex);
-            m_modify.tick(now, &m_bus, m_options.busName);
+            bool wakeWorker = false;
+            {
+                QMutexLocker locker(&m_modifyShared->mutex);
+                m_modify.setDbPollState(m_modifyStoreEnabled && !m_options.dbConfig.isEmpty(),
+                                        m_modifyShared->dbPollGeneration);
+                m_modify.tick(now, &m_bus, m_options.busName);
+                if (m_modify.takeUrgentDbPollRequest()) {
+                    m_modifyShared->forceImmediateDbPoll = true;
+                    wakeWorker = true;
+                }
+            }
+            if (wakeWorker && m_worker) {
+                m_worker->wakeModify();
+            }
         }
         m_relay.tick(now, m_rolesResolved, m_localPrimary, &m_bus, m_options.busName);
         enqueueNodeInfo(now);

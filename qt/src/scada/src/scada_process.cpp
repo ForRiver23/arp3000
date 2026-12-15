@@ -154,7 +154,9 @@ static_assert(static_cast<int>(rtdb::CommandSourceUnknown) == static_cast<int>(c
                   && static_cast<int>(rtdb::CommandSourceDispatch)
                          == static_cast<int>(command_source::Dispatch)
                   && static_cast<int>(rtdb::CommandSourceAuto)
-                         == static_cast<int>(command_source::Auto),
+                         == static_cast<int>(command_source::Auto)
+                  && static_cast<int>(rtdb::CommandSourceMaintDebug)
+                         == static_cast<int>(command_source::MaintDebug),
               "command sources differ between rtdb and scada");
 
 static_assert(static_cast<int>(rtdb::SetpointTargetControl) == static_cast<int>(control_target::Control)
@@ -1801,26 +1803,25 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
 
     // (b) 服务端操作人/监护人核验：
     // - 调度转发（Dispatch）与自动控制（Auto）无站内双人操作票登录语义，豁免人机操作/监护人字段；
-    // - 本站人机（LocalHmi）与操作票（Ticket）实核操作人与监护人非空，且同时开启操作人+监护人校验时二人不同；
-    // - 兼容未填来源（Unknown，布局 13 前的调用方）：仍核验操作人非空、禁止操作人与监护人同名，
-    //   仅在 SYSINFOTABLE.YKMON == 0 且未传监护人名时兼容旧夹具单人调用。
+    // - 维护调试对点（MaintDebug）由客户端维护账户鉴权并过五防与挂牌校验，强制核验操作人非空，豁免双人异名监护；
+    // - 本站人机（LocalHmi）、操作票（Ticket）及未填来源（Unknown）统一按 SYSINFOTABLE 严格实核操作人与监护人非空，
+    //   且同时开启操作人+监护人校验时严禁二人同名（堵死 source==0 在 YTYKMONPERSONCHECK!=0 下的旁路）。
     const SysInfo sys = m_runtime.sysInfo();
     const bool requireOper = (sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0);
+    const bool requireSup = (sys.YKMON != 0 || sys.YTYKMONPERSONCHECK != 0);
     if (command.source == command_source::Dispatch || command.source == command_source::Auto) {
         control.operatorChecked = true;
         control.supervisorChecked = true;
+    } else if (command.source == command_source::MaintDebug) {
+        const QString op = control.OPERATORNAME.trimmed();
+        control.operatorChecked = !op.isEmpty();
+        control.supervisorChecked = !op.isEmpty();
     } else {
         const QString op = control.OPERATORNAME.trimmed();
         const QString sup = control.SUPERVISORNAME.trimmed();
         control.operatorChecked = !op.isEmpty();
-        if (command.source == command_source::LocalHmi
-            || command.source == command_source::Ticket) {
-            control.supervisorChecked = !sup.isEmpty() && (!requireOper || sup != op);
-        } else {
-            control.supervisorChecked =
-                (!sup.isEmpty() && (!requireOper || sup != op))
-                || (sup.isEmpty() && sys.YKMON == 0);
-        }
+        control.supervisorChecked =
+            !requireSup || (!sup.isEmpty() && (!requireOper || sup != op));
     }
 
     // (c) 闭锁条件表达式（RTCONTROL.CONDITIONEXPID）实算。

@@ -233,6 +233,12 @@ ModifySync::ModifySync(dbmodify::ModifyServer *server)
     , m_lastCheckRequestVersion(-1)
     , m_divergencePending(false)
     , m_resetGeneration(0)
+    , m_dbStoreEnabled(false)
+    , m_completedDbPollGen(0)
+    , m_urgentDbPollRequested(false)
+    , m_pendingResetAfterPoll(false)
+    , m_pendingResetForce(false)
+    , m_pendingResetBaselineGen(0)
 {
 }
 
@@ -251,6 +257,19 @@ quint64 ModifySync::resetGeneration() const
     return m_resetGeneration;
 }
 
+void ModifySync::setDbPollState(bool storeEnabled, quint64 completedPollGen)
+{
+    m_dbStoreEnabled = storeEnabled;
+    m_completedDbPollGen = completedPollGen;
+}
+
+bool ModifySync::takeUrgentDbPollRequest()
+{
+    const bool req = m_urgentDbPollRequested;
+    m_urgentDbPollRequested = false;
+    return req;
+}
+
 void ModifySync::setRoles(const QVector<dbsync::NodeRoleRecord> &nodes, qint64 localNodeId)
 {
     const dbsync::RoleDecision decision = dbsync::resolveNodeRoles(nodes);
@@ -264,6 +283,8 @@ void ModifySync::setRoles(const QVector<dbsync::NodeRoleRecord> &nodes, qint64 l
         m_stats.checkedVersion = -1;
         m_stats.channelEqual = -1;
         m_divergencePending = false;
+        m_pendingResetAfterPoll = false;
+        m_pendingResetForce = false;
         m_lastSentSince = -1;
         m_lastSentTarget = -1;
         m_lastSentMs = -kResendQuietMs;
@@ -294,6 +315,21 @@ void ModifySync::setRoles(const QVector<dbsync::NodeRoleRecord> &nodes, qint64 l
 void ModifySync::tick(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
     m_stats.version = m_server->currentVersion();
+    if (m_rolesResolved && m_localPrimary && m_pendingResetAfterPoll
+        && (!m_dbStoreEnabled || m_completedDbPollGen > m_pendingResetBaselineGen)) {
+        const bool forceReset = m_pendingResetForce;
+        m_pendingResetAfterPoll = false;
+        m_pendingResetForce = false;
+        const qint64 local = m_server->currentVersion();
+        m_stats.version = local;
+        if (forceReset || (m_stats.peerVersion >= 0 && m_stats.peerVersion > local)) {
+            sendResetSnapshot(nowMs, bus, process);
+        } else if (m_stats.peerVersion >= 0 && m_stats.peerVersion < local) {
+            sendSnapshot(m_stats.peerVersion, nowMs, bus, process);
+        } else if (m_stats.peerVersion == local && local != m_reportedVersion) {
+            report(nowMs, bus, process);
+        }
+    }
     if (nowMs - m_lastReportMs >= kReportPeriodMs
         || (m_stats.version != m_reportedVersion && nowMs - m_lastReportMs >= kReportMinGapMs)) {
         report(nowMs, bus, process);
@@ -337,7 +373,7 @@ dbmodify::CommitResult ModifySync::commit(const dbmodify::OnlineModifyBatch &bat
             if (m_stats.peerVersion < result.version) {
                 sendSnapshot(m_stats.peerVersion, nowMs, bus, process);
             } else if (m_stats.peerVersion > result.version) {
-                sendResetSnapshot(nowMs, bus, process);
+                requestResetAfterDbPoll(false, nowMs, bus, process);
             }
         }
     }
@@ -364,7 +400,7 @@ void ModifySync::handleMessage(const QByteArray &payload, qint64 nowMs, netbus::
             }
         } else if (tag == kTagResetRequest) {
             if (m_rolesResolved && m_localPrimary) {
-                sendResetSnapshot(nowMs, bus, process);
+                requestResetAfterDbPoll(true, nowMs, bus, process);
             }
         }
         return;
@@ -407,11 +443,12 @@ void ModifySync::onPeerVersion(qint64 peerVersion, qint64 nowMs, netbus::NetBus 
     }
     const qint64 local = m_server->currentVersion();
     if (m_localPrimary) {
-        // 仅主机向备机同步：备机落后发增量；隔离期虚高版本的备机归队后由主机强制全量覆盖。
+        // 仅主机向备机同步：备机落后发增量；备机版本超前时先核实主机自身数据库（防双机共用中心库时
+        // 备机先读到新版本触发主机误发 R 删表），确认确实超前后再强制全量覆盖备机。
         if (peerVersion < local) {
             sendSnapshot(peerVersion, nowMs, bus, process);
         } else if (peerVersion > local) {
-            sendResetSnapshot(nowMs, bus, process);
+            requestResetAfterDbPoll(false, nowMs, bus, process);
         }
         return;
     }
@@ -523,6 +560,31 @@ void ModifySync::sendResetSnapshot(qint64 nowMs, netbus::NetBus *bus, const QStr
     m_stats.snapshotsSent += 1;
     sendChunks(kTagResetSnapshot, part.sinceVersion, part.currentVersion, encodeSnapshot(part), bus,
                process);
+}
+
+void ModifySync::requestResetAfterDbPoll(bool forceReset, qint64 nowMs, netbus::NetBus *bus,
+                                         const QString &process)
+{
+    if (!m_rolesResolved || !m_localPrimary) {
+        return;
+    }
+    if (!m_dbStoreEnabled) {
+        sendResetSnapshot(nowMs, bus, process);
+        return;
+    }
+    if (!m_pendingResetAfterPoll) {
+        m_pendingResetAfterPoll = true;
+        m_pendingResetForce = forceReset;
+        m_pendingResetBaselineGen = m_completedDbPollGen;
+        m_urgentDbPollRequested = true;
+    } else {
+        if (forceReset) {
+            m_pendingResetForce = true;
+        }
+        if (m_completedDbPollGen <= m_pendingResetBaselineGen) {
+            m_urgentDbPollRequested = true;
+        }
+    }
 }
 
 void ModifySync::requestReset(qint64 nowMs, netbus::NetBus *bus, const QString &process)

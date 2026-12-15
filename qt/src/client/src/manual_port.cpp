@@ -451,7 +451,7 @@ bool RtdbDebugControlPort::send(const realtime::DebugControlRequest &request, qi
     const std::string userUtf8 = m_session->userName().toUtf8().toStdString();
     rtdb::copyUtf8Field(userUtf8, command.operatorName, sizeof(command.operatorName));
     rtdb::copyUtf8Field(userUtf8, command.supervisorName, sizeof(command.supervisorName));
-    command.source = rtdb::CommandSourceLocalHmi;
+    command.source = rtdb::CommandSourceMaintDebug;
     rtdb::copyUtf8Field(QSysInfo::machineHostName().toUtf8().toStdString(), command.sourceName,
                         sizeof(command.sourceName));
     command.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();

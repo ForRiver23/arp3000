@@ -442,12 +442,17 @@ void ModifyLogStore::markLoadDisabled(const QString &error)
 }
 
 bool ModifyLogStore::readNewVersions(qint64 currentVersion, qint64 nowMs,
-                                     dbmodify::VersionSyncSnapshot *snapshot, bool *hasNew)
+                                     dbmodify::VersionSyncSnapshot *snapshot, bool *hasNew,
+                                     bool forceImmediate, bool *queriedDb)
 {
     if (hasNew != nullptr) {
         *hasNew = false;
     }
-    if (!m_enabled || m_disabled || !m_loaded || nowMs < m_nextPollMs || nowMs < m_retryAfterMs) {
+    if (queriedDb != nullptr) {
+        *queriedDb = false;
+    }
+    if (!m_enabled || m_disabled || !m_loaded
+        || (!forceImmediate && nowMs < m_nextPollMs) || nowMs < m_retryAfterMs) {
         return true;
     }
     m_nextPollMs = nowMs + kPollMs;
@@ -461,6 +466,9 @@ bool ModifyLogStore::readNewVersions(qint64 currentVersion, qint64 nowMs,
         return false;
     }
     if (maxVersion <= currentVersion) {
+        if (queriedDb != nullptr) {
+            *queriedDb = true;
+        }
         return true;
     }
     dbmodify::VersionSyncSnapshot loaded;
@@ -473,6 +481,9 @@ bool ModifyLogStore::readNewVersions(qint64 currentVersion, qint64 nowMs,
     }
     if (hasNew != nullptr) {
         *hasNew = loaded.currentVersion > currentVersion;
+    }
+    if (queriedDb != nullptr) {
+        *queriedDb = true;
     }
     return true;
 }

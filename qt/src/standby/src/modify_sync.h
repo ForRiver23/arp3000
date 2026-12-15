@@ -94,6 +94,10 @@ public:
     const ModifySyncStats &stats() const;
     // 备机每次成功执行 resetToSnapshot() 时递增，供宿主触发本地数据库全量重写。
     quint64 resetGeneration() const;
+    // 同步后台数据库轮询启用态与已完成轮询代次：当主机接库且遇对端超前版本或重建请求时，
+    // 先请求一次无节流读库确认共享中心库是否已有新版本，确认后再决定是否下发重建块 R。
+    void setDbPollState(bool storeEnabled, quint64 completedPollGen);
+    bool takeUrgentDbPollRequest();
 
     // 把 dbmodify 的日志转成 dbsync 的版本通道（DBMODIFYVERSION 一行与全部 CFGMODIFYINDEXLOG 行）。
     static dbsync::VersionChannelSnapshot channelOf(const dbmodify::VersionSyncSnapshot &all);
@@ -121,6 +125,8 @@ private:
     void sendSnapshot(qint64 sinceVersion, qint64 nowMs, netbus::NetBus *bus,
                       const QString &process);
     void sendResetSnapshot(qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void requestResetAfterDbPoll(bool forceReset, qint64 nowMs, netbus::NetBus *bus,
+                                 const QString &process);
     void requestReset(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     void sendChannel(qint64 version, netbus::NetBus *bus, const QString &process);
     void sendChunks(char kind, qint64 keyA, qint64 keyB, const QByteArray &bytes,
@@ -156,6 +162,12 @@ private:
     qint64 m_lastCheckRequestVersion;
     bool m_divergencePending;
     quint64 m_resetGeneration;
+    bool m_dbStoreEnabled;
+    quint64 m_completedDbPollGen;
+    bool m_urgentDbPollRequested;
+    bool m_pendingResetAfterPoll;
+    bool m_pendingResetForce;
+    quint64 m_pendingResetBaselineGen;
     Assembly m_snapshotIn;
     Assembly m_resetIn;
     Assembly m_channelIn;

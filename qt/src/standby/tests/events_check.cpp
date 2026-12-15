@@ -496,6 +496,7 @@ int runCheck(const Tools &tools)
             command.controlStep = step;
             command.requestId = requestId;
             std::strncpy(command.operatorName, "op_b", sizeof(command.operatorName) - 1);
+            std::strncpy(command.supervisorName, "sup_b", sizeof(command.supervisorName) - 1);
             return db.writeCommand(command) == arp::rtdb::kOk;
         });
     };

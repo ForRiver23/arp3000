@@ -226,11 +226,12 @@ enum WfResult {
 // CommandValue::source 的取值（布局 13 起）：遥控、遥调从哪里来。scada 按它和远方/就地位置放行
 // （SYSINFOTABLE.REMOTELOCALLOCK 投入时：远方只收调度的，就地只收本站的），并写进 HTOPERATIONLOG.ORIGSTATION。
 enum CommandSource {
-    CommandSourceUnknown = 0,   // 没填来源（布局 13 以前的写法）：scada 按本站处理
-    CommandSourceLocalHmi = 1,  // 本站人机：运行主程序上的单项遥控、遥调
-    CommandSourceTicket = 2,    // 本站操作票：票内遥控
-    CommandSourceDispatch = 3,  // 调度：前置调度转发通道收到的主站命令
-    CommandSourceAuto = 4       // 自动控制（布局 18）：AGVC/EMS 自动离散动作（过五防与操作日志，不受站级远方/就地约束）
+    CommandSourceUnknown = 0,     // 没填来源（布局 13 以前的写法）：scada 按本站处理
+    CommandSourceLocalHmi = 1,    // 本站人机：运行主程序上的单项遥控、遥调
+    CommandSourceTicket = 2,      // 本站操作票：票内遥控
+    CommandSourceDispatch = 3,    // 调度：前置调度转发通道收到的主站命令
+    CommandSourceAuto = 4,        // 自动控制（布局 18）：AGVC/EMS 自动离散动作（过五防与操作日志，不受站级远方/就地约束）
+    CommandSourceMaintDebug = 5   // 维护调试对点：维护账户单人诊断遥控/遥调/遥设（经五防与挂牌校验，豁免双人异名监护）
 };
 
 // 控制目标表种类（布局 18）：消除 RTCONTROL.CTRLSIGNALID 与 ARPSET.YSSIGNALID 主键空间撞号。

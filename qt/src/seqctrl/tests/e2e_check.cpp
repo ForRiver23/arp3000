@@ -703,11 +703,20 @@ int main(int argc, char *argv[]) {
         db.close();
     }
 
-    // 5. 异常中止公式（ERROREXPID）实时守护验证。
+    // 5. 本地 JSON-RPC 监护人核验 + 异常中止公式（ERROREXPID）实时守护验证。
     {
+        QJsonObject noSupReq;
+        noSupReq.insert(QStringLiteral("cmd"), QStringLiteral("start"));
+        noSupReq.insert(QStringLiteral("ticketId"), 11);
+        check(arp::seqctrl::SeqRuntime::sendLocalCommand(ctlSock, noSupReq, &resp, &err) &&
+                  !resp.value(QStringLiteral("ok")).toBool(true) &&
+                  resp.value(QStringLiteral("error")).toString().contains(QStringLiteral("监护人")),
+              "local RPC start without supervisor is rejected upfront when YTYKMONPERSONCHECK=1");
+
         QJsonObject req;
         req.insert(QStringLiteral("cmd"), QStringLiteral("start"));
         req.insert(QStringLiteral("ticketId"), 11);
+        req.insert(QStringLiteral("supervisor"), QStringLiteral("监护员"));
         check(arp::seqctrl::SeqRuntime::sendLocalCommand(ctlSock, req, &resp, &err) &&
                   resp.value(QStringLiteral("ok")).toBool(false),
               "start ticket 11 for live ERROREXPID abort test");

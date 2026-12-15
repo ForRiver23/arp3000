@@ -159,11 +159,12 @@ enum Value {
 // 遥控、遥调的来源（取值与实时库命令记录的 CommandSource 相同，scada_process.cpp 里核对）。
 namespace command_source {
 enum Value {
-    Unknown = 0,   // 没填：按本站处理
-    LocalHmi = 1,  // 本站人机
-    Ticket = 2,    // 本站操作票
-    Dispatch = 3,  // 调度转发
-    Auto = 4       // 自动控制（AGVC/EMS 离散动作：过五防与操作日志，不受站级远方/就地约束）
+    Unknown = 0,     // 没填：按本站处理
+    LocalHmi = 1,    // 本站人机
+    Ticket = 2,      // 本站操作票
+    Dispatch = 3,    // 调度转发
+    Auto = 4,        // 自动控制（AGVC/EMS 离散动作：过五防与操作日志，不受站级远方/就地约束）
+    MaintDebug = 5   // 维护调试对点（维护账户单人诊断操作：经五防与挂牌校验，豁免双人异名监护）
 };
 }
 

@@ -213,6 +213,8 @@ QString origStationOf(qint64 source, qint64 channel, const QString& name,
     QString kind;
     if (source == command_source::Auto) {
         kind = ctrlText("自动控制");
+    } else if (source == command_source::MaintDebug) {
+        kind = ctrlText("调试对点");
     } else {
         kind = source == command_source::Ticket ? ctrlText("操作票") : ctrlText("本站人机");
     }
@@ -1681,7 +1683,10 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
     if (needOper && !command.operatorChecked) {
         return ctrlText("未经操作人确认");
     }
-    if (needSup) {
+    const bool exemptDualSup = (command.source == command_source::Dispatch
+                                || command.source == command_source::Auto
+                                || command.source == command_source::MaintDebug);
+    if (needSup && !exemptDualSup) {
         const QString op = command.OPERATORNAME.trimmed();
         const QString sup = command.SUPERVISORNAME.trimmed();
         if (needOper && !op.isEmpty() && op == sup) {

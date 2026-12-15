@@ -1158,6 +1158,51 @@ int main(int argc, char *argv[])
     expectTrue(segmentReleased(instanceA) && segmentReleased(instanceB),
                "cleanup: both nodes released their realtime segments");
 
+    // 6. 共用同一中心配置库场景（--db-config 指向同一 SQLite 库）：
+    //    外部组态工具以交错亚秒间隔连续提交 v1..v4（覆盖备机比主机先轮询到 N+1 的竞态窗口），
+    //    主机必须先无节流读库跟上新版本，严禁误发重建块 R 清空共享库新提交的改库记录。
+    if (withDb && budget.elapsed() < kBudgetMs) {
+        QString sharedIni;
+        expectTrue(makeNodeDatabase(tempDir.path(), QStringLiteral("shared_center"), driver, schema,
+                                    &sharedIni),
+                   "shared-db: center database created");
+        QFile::remove(statusA);
+        QFile::remove(statusB);
+        PairRun sharedRun = run;
+        sharedRun.iniA = sharedIni;
+        sharedRun.iniB = sharedIni;
+        const int sharedBase = startPair(&nodeA, &nodeB, sharedRun);
+        expectTrue(sharedBase >= 0, "shared-db: pair started against identical central database");
+        if (sharedBase >= 0) {
+            const int gapsMs[4] = { 130, 290, 470, 610 };
+            for (int step = 1; step <= 4; ++step) {
+                QThread::msleep(gapsMs[step - 1]);
+                qint64 ver = 0;
+                expectTrue(toolCommit(sharedIni,
+                                      QStringLiteral("共享中心库改库 %1").arg(step), &ver)
+                               && ver == step,
+                           "shared-db: external tool committed monotonic version");
+            }
+            const bool sharedAligned = waitUntil(
+                [&]() { return modifyAligned(statusA, statusB, 4, true); }, kWaitMs);
+            if (!sharedAligned) {
+                printModify("shared_a", statusA);
+                printModify("shared_b", statusB);
+            }
+            const NodeStatus sa = readStatus(statusA);
+            const NodeStatus sb = readStatus(statusB);
+            expectTrue(sharedAligned && sa.resetsSent == 0 && sb.resetsSent == 0
+                           && sa.resetsApplied == 0 && sb.resetsApplied == 0,
+                       "shared-db: zero reset snapshots sent/applied and zero shared rows wiped");
+            expectDatabasesAligned(sharedIni, sharedIni, 4, 4,
+                                   "shared-db: all 4 committed versions preserved intact");
+            stopNode(&nodeA, instanceA);
+            stopNode(&nodeB, instanceB);
+            expectTrue(segmentReleased(instanceA) && segmentReleased(instanceB),
+                       "shared-db: segments released");
+        }
+    }
+
     if (budget.elapsed() >= kBudgetMs) {
         std::fprintf(stderr, "%s: exceeded the %d ms budget\n", kProgramName, kBudgetMs);
         return 1;
