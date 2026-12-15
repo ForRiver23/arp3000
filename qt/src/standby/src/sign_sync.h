@@ -70,15 +70,18 @@ public:
 
 private:
     bool connect(QString *error);
-    bool refreshLocalState(QString *error);
+    bool refreshLocalState(qint64 nowMs, QString *error);
+    bool refreshTailDigests(QString *error);
     void report(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     void sendModels(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     void applyModels(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
                      const QString &process);
-    void sendHisRows(qint64 afterId, qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void sendHisRows(qint64 afterId, bool forceTail, qint64 nowMs, netbus::NetBus *bus,
+                     const QString &process);
     void applyHisRows(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
                       const QString &process);
-    void sendDataRows(qint64 afterId, qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void sendDataRows(qint64 afterId, bool forceTail, qint64 nowMs, netbus::NetBus *bus,
+                      const QString &process);
     void applyDataRows(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
                        const QString &process);
     void sendActiveQuery(qint64 nowMs, netbus::NetBus *bus, const QString &process);
@@ -105,6 +108,20 @@ private:
     qint64 m_lastSentHisMs;
     qint64 m_lastSentDataAfter;
     qint64 m_lastSentDataMs;
+    quint64 m_localHisTailDigest;
+    qint64 m_localHisTailAfterId;
+    quint64 m_localDataTailDigest;
+    qint64 m_localDataTailAfterId;
+    qint64 m_cachedDigestMaxHis;
+    qint64 m_cachedDigestMaxData;
+    qint64 m_lastDigestRefreshMs;
+    quint64 m_peerHisTailDigest;
+    quint64 m_peerDataTailDigest;
+    bool m_hasPeerTailDigests;
+    qint64 m_lastTailHisSentMs;
+    qint64 m_lastTailDataSentMs;
+    qint64 m_activeHisCursorId;
+    qint64 m_activeDataCursorId;
     SignSyncStats m_stats;
 };
 

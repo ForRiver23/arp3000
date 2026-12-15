@@ -526,9 +526,13 @@ void StateRelay::drainRetryQueue(qint64 nowMs, netbus::NetBus *bus, const QStrin
     while (!m_retryQueue.isEmpty()) {
         PendingForward &head = m_retryQueue.head();
         if (head.isCommand) {
-            const bool monoExpired = (nowMs - head.enqueuedMs) > m_commandMaxAgeMs;
+            const bool monoExpired = (nowMs >= head.enqueuedMs)
+                && ((nowMs - head.enqueuedMs) > m_commandMaxAgeMs);
             const bool wallExpired = head.command.CURRENTTIMETAG > 0
-                                     && (nowWall - head.command.CURRENTTIMETAG) > m_commandMaxAgeMs;
+                && (((nowWall >= head.command.CURRENTTIMETAG)
+                     && ((nowWall - head.command.CURRENTTIMETAG) > m_commandMaxAgeMs))
+                    || ((head.command.CURRENTTIMETAG > nowWall)
+                        && ((head.command.CURRENTTIMETAG - nowWall) > m_commandMaxAgeMs)));
             if (monoExpired || wallExpired) {
                 const PendingForward expired = m_retryQueue.dequeue();
                 m_stats.expiredCommands += 1;
@@ -702,7 +706,10 @@ void StateRelay::forward(qint64 nowMs, netbus::NetBus *bus, const QString &proce
         if (m_injected.contains(sig)) {
             continue;
         }
-        if ((nowWall - command.CURRENTTIMETAG) > m_commandMaxAgeMs) {
+        if (((nowWall >= command.CURRENTTIMETAG)
+             && ((nowWall - command.CURRENTTIMETAG) > m_commandMaxAgeMs))
+            || ((command.CURRENTTIMETAG > nowWall)
+                && ((command.CURRENTTIMETAG - nowWall) > m_commandMaxAgeMs))) {
             m_stats.expiredCommands += 1;
             writeLocalRefusal(command, "备机转发遥控已过期，拒绝发送", true);
             continue;
@@ -838,8 +845,13 @@ void StateRelay::handleMessage(const QByteArray &payload)
             && command.controlStep != kNodeCommandStep) {
             const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
             const bool cmdExpired = command.CURRENTTIMETAG > 0
-                                    && (nowWall - command.CURRENTTIMETAG) > m_commandMaxAgeMs;
-            const bool relayExpired = relayedMs > 0 && (nowWall - relayedMs) > m_commandMaxAgeMs;
+                && (((nowWall >= command.CURRENTTIMETAG)
+                     && ((nowWall - command.CURRENTTIMETAG) > m_commandMaxAgeMs))
+                    || ((command.CURRENTTIMETAG > nowWall)
+                        && ((command.CURRENTTIMETAG - nowWall) > m_commandMaxAgeMs)));
+            const bool relayExpired = relayedMs > 0
+                && (((nowWall >= relayedMs) && ((nowWall - relayedMs) > m_commandMaxAgeMs))
+                    || ((relayedMs > nowWall) && ((relayedMs - nowWall) > m_commandMaxAgeMs)));
             if (cmdExpired || relayExpired) {
                 m_stats.expiredCommands += 1;
                 // 主机侧直接回写超时拒绝结论（由 relayResults 经总线带回备机），不注入命令队列。

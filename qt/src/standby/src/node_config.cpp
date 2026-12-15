@@ -139,17 +139,47 @@ bool loadNodeConfig(arp::db::Database &db, const QString &nodeName, const QStrin
     options->masterNodeName
         = (sys.isEmpty() || sys.first().isEmpty()) ? QString() : textOf(sys.first().at(0));
 
-    return readIds(
-               db,
-               QStringLiteral("SELECT \"YCSIGNALID\" FROM \"RTANALOG\" ORDER BY \"YCSIGNALID\""),
-               &options->analogIds, error)
-           && readIds(
-               db,
-               QStringLiteral("SELECT \"YXSIGNALID\" FROM \"RTDIGITAL\" ORDER BY \"YXSIGNALID\""),
-               &options->digitalIds, error)
-           && readIds(
-               db, QStringLiteral("SELECT \"YMSIGNALID\" FROM \"RTPOWER\" ORDER BY \"YMSIGNALID\""),
-               &options->powerIds, error);
+    return loadPointTableIds(db, QStringList(), &options->analogIds, &options->digitalIds,
+                             &options->powerIds, error);
+}
+
+bool loadPointTableIds(arp::db::Database &db, const QStringList &changedTables,
+                       std::vector<qint64> *analogIds, std::vector<qint64> *digitalIds,
+                       std::vector<qint64> *powerIds, QString *error)
+{
+    const bool reloadAll = changedTables.isEmpty();
+    if ((reloadAll || changedTables.contains(QStringLiteral("RTANALOG"))) && analogIds != nullptr) {
+        std::vector<qint64> next;
+        if (!readIds(
+                db,
+                QStringLiteral("SELECT \"YCSIGNALID\" FROM \"RTANALOG\" ORDER BY \"YCSIGNALID\""),
+                &next, error)) {
+            return false;
+        }
+        analogIds->swap(next);
+    }
+    if ((reloadAll || changedTables.contains(QStringLiteral("RTDIGITAL")))
+        && digitalIds != nullptr) {
+        std::vector<qint64> next;
+        if (!readIds(
+                db,
+                QStringLiteral("SELECT \"YXSIGNALID\" FROM \"RTDIGITAL\" ORDER BY \"YXSIGNALID\""),
+                &next, error)) {
+            return false;
+        }
+        digitalIds->swap(next);
+    }
+    if ((reloadAll || changedTables.contains(QStringLiteral("RTPOWER"))) && powerIds != nullptr) {
+        std::vector<qint64> next;
+        if (!readIds(
+                db,
+                QStringLiteral("SELECT \"YMSIGNALID\" FROM \"RTPOWER\" ORDER BY \"YMSIGNALID\""),
+                &next, error)) {
+            return false;
+        }
+        powerIds->swap(next);
+    }
+    return true;
 }
 
 namespace {

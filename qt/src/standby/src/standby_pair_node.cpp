@@ -1,9 +1,11 @@
 #include "standby_pair_node.h"
 
 #include "modify_log_store.h"
+#include "node_config.h"
 
 #include "arp/db/database.h"
 #include "arp/dbsync/sync_engine.h"
+#include "arp/operate/config_watch.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QCoreApplication>
@@ -48,6 +50,9 @@ const qint64 kStatusPeriodMs = 1000;
 const qint64 kModifyLocalNodeId = 1;
 const qint64 kModifyPeerNodeId = 2;
 const int kMaxWorkerEventInbox = 512;
+const int kMaxRetiredPeerNonces = 8;
+const qint64 kConfigFallbackPollMs = 250;
+const qint64 kConfigOpenRetryMs = 1000;
 
 RtNodeInfo makeNode(int prop, const QString &name, int card1, int card2, bool dualNet)
 {
@@ -305,6 +310,11 @@ public:
         int nodeInfoFailures = 0;
         EventSyncStats eventStats;
         SignSyncStats signStats;
+        quint64 pointTablesRevision = 0;
+        bool pointTablesUpdated = false;
+        std::vector<qint64> analogIds;
+        std::vector<qint64> digitalIds;
+        std::vector<qint64> powerIds;
     };
 
     AsyncWorker(const PairNodeOptions &options, netbus::NetBus *bus,
@@ -330,6 +340,10 @@ public:
         , m_modifyStoreLastFlushUs(0)
         , m_nodeInfoWrites(0)
         , m_nodeInfoFailures(0)
+        , m_pointTablesRevision(0)
+        , m_analogIds(options.analogIds)
+        , m_digitalIds(options.digitalIds)
+        , m_powerIds(options.powerIds)
     {
     }
 
@@ -388,7 +402,7 @@ public:
         m_wake.wakeOne();
     }
 
-    Snapshot takeSnapshot()
+    Snapshot takeSnapshot(quint64 knownPointTablesRevision)
     {
         QMutexLocker locker(&m_mutex);
         Snapshot out;
@@ -408,6 +422,13 @@ public:
         out.nodeInfoFailures = m_nodeInfoFailures;
         out.eventStats = m_eventStats;
         out.signStats = m_signStats;
+        out.pointTablesRevision = m_pointTablesRevision;
+        if (m_pointTablesRevision != knownPointTablesRevision) {
+            out.pointTablesUpdated = true;
+            out.analogIds = m_analogIds;
+            out.digitalIds = m_digitalIds;
+            out.powerIds = m_powerIds;
+        }
         return out;
     }
 
@@ -418,10 +439,28 @@ protected:
         arp::db::Database modifyDb;
         arp::db::Database eventDb;
         arp::db::Database signDb;
+        arp::db::Database configDb;
         NodeInfoWriter nodeInfo;
         ModifyLogStore modifyStore;
         EventSync events;
         SignSync signs;
+        operate::ConfigWatch pointWatch(QStringList() << QStringLiteral("RTANALOG")
+                                                      << QStringLiteral("RTDIGITAL")
+                                                      << QStringLiteral("RTPOWER"));
+        const bool watchPointTables
+            = !m_options.dbConfig.isEmpty()
+              && (!m_options.analogIds.empty() || !m_options.digitalIds.empty()
+                  || !m_options.powerIds.empty() || m_options.points <= 0);
+        bool pointWatchPrimed = false;
+        quint32 fallbackConfigGen = 0x40000000u;
+        qint64 lastConfigPollMs = -kConfigFallbackPollMs;
+        qint64 lastConfigOpenRetryMs = -kConfigOpenRetryMs;
+        qint64 lastWatchedPersistedVer = -1;
+        quint64 lastWatchedResetGen = 0;
+        quint64 localPointTablesRev = 0;
+        std::vector<qint64> curAnalogIds = m_options.analogIds;
+        std::vector<qint64> curDigitalIds = m_options.digitalIds;
+        std::vector<qint64> curPowerIds = m_options.powerIds;
 
         if (!m_options.dbConfig.isEmpty()) {
             QString dbError;
@@ -742,6 +781,126 @@ protected:
                     signs.handleMessage(signInbox.at(i), now, m_bus, m_options.busName);
                 }
                 signs.tick(now, rolesResolved, localPrimary, m_bus, m_options.busName);
+
+                // 4) 点表配置订阅（RTANALOG/RTDIGITAL/RTPOWER）：监听段头 configStamp 与本地改库日志版本，
+                //    在线增删测点后增量或全量重读点号集合并推给主线程 ImageSync，不再仅启动加载一次。
+                if (watchPointTables) {
+                    if (!configDb.isOpen() && (now - lastConfigOpenRetryMs >= kConfigOpenRetryMs)) {
+                        lastConfigOpenRetryMs = now;
+                        QString openErr;
+                        if (!configDb.loadFromIni(m_options.dbConfig, &openErr)
+                            || !configDb.open(&openErr)) {
+                            configDb.close();
+                        }
+                    }
+                    if (configDb.isOpen()) {
+                        if (!pointWatchPrimed) {
+                            qint64 initialVer = 0;
+                            QString initErr;
+                            const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+                            std::vector<qint64> initAnalog = curAnalogIds;
+                            std::vector<qint64> initDigital = curDigitalIds;
+                            std::vector<qint64> initPower = curPowerIds;
+                            if (operate::readConfigVersion(&configDb, &initialVer, &initErr)
+                                && loadPointTableIds(configDb, QStringList(), &initAnalog,
+                                                     &initDigital, &initPower, &initErr)) {
+                                pointWatch.markLoaded(stamp.generation, initialVer);
+                                pointWatchPrimed = true;
+                                lastWatchedPersistedVer = modifyStore.persistedVersion();
+                                if (m_modifyShared != nullptr) {
+                                    QMutexLocker sharedLock(&m_modifyShared->mutex);
+                                    lastWatchedResetGen = m_modifyShared->persistedResetGeneration;
+                                }
+                                if (initAnalog != curAnalogIds || initDigital != curDigitalIds
+                                    || initPower != curPowerIds) {
+                                    curAnalogIds.swap(initAnalog);
+                                    curDigitalIds.swap(initDigital);
+                                    curPowerIds.swap(initPower);
+                                    localPointTablesRev += 1;
+                                }
+                            } else {
+                                configDb.close();
+                                lastConfigOpenRetryMs = now;
+                            }
+                        } else {
+                            const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+                            const qint64 curPersistedVer = modifyStore.persistedVersion();
+                            quint64 curPersistedReset = lastWatchedResetGen;
+                            if (m_modifyShared != nullptr) {
+                                QMutexLocker sharedLock(&m_modifyShared->mutex);
+                                curPersistedReset = m_modifyShared->persistedResetGeneration;
+                            }
+                            const bool localModifyMoved
+                                = (curPersistedVer != lastWatchedPersistedVer)
+                                  || (curPersistedReset != lastWatchedResetGen);
+                            lastWatchedPersistedVer = curPersistedVer;
+                            lastWatchedResetGen = curPersistedReset;
+
+                            bool shouldCheck = false;
+                            quint32 checkGen = 0;
+                            qint64 checkVer = 0;
+                            if (stamp.generation != 0 && pointWatch.changed(stamp.generation)) {
+                                shouldCheck = true;
+                                checkGen = stamp.generation;
+                                checkVer = stamp.version;
+                            } else if (localModifyMoved
+                                       || (stamp.generation == 0
+                                           && (now - lastConfigPollMs >= kConfigFallbackPollMs))) {
+                                lastConfigPollMs = now;
+                                qint64 dbVer = 0;
+                                QString verErr;
+                                if (operate::readConfigVersion(&configDb, &dbVer, &verErr)) {
+                                    if (dbVer != pointWatch.loadedVersion() || curPersistedReset > 0) {
+                                        if (dbVer != pointWatch.loadedVersion()) {
+                                            shouldCheck = true;
+                                            checkGen = ++fallbackConfigGen;
+                                            checkVer = dbVer;
+                                        }
+                                    }
+                                } else {
+                                    configDb.close();
+                                    lastConfigOpenRetryMs = now;
+                                }
+                            }
+
+                            if (shouldCheck && configDb.isOpen()) {
+                                QString why;
+                                QString watchErr;
+                                if (pointWatch.needsReload(checkGen, checkVer, &configDb, &why,
+                                                           &watchErr)) {
+                                    std::vector<qint64> nextAnalog = curAnalogIds;
+                                    std::vector<qint64> nextDigital = curDigitalIds;
+                                    std::vector<qint64> nextPower = curPowerIds;
+                                    QString loadErr;
+                                    if (loadPointTableIds(configDb, pointWatch.lastChangedTables(),
+                                                          &nextAnalog, &nextDigital, &nextPower,
+                                                          &loadErr)) {
+                                        pointWatch.reloaded(checkGen, checkVer);
+                                        if (nextAnalog != curAnalogIds
+                                            || nextDigital != curDigitalIds
+                                            || nextPower != curPowerIds) {
+                                            curAnalogIds.swap(nextAnalog);
+                                            curDigitalIds.swap(nextDigital);
+                                            curPowerIds.swap(nextPower);
+                                            localPointTablesRev += 1;
+                                            if (!m_options.configCachePath.isEmpty()) {
+                                                PairNodeOptions cached = m_options;
+                                                cached.analogIds = curAnalogIds;
+                                                cached.digitalIds = curDigitalIds;
+                                                cached.powerIds = curPowerIds;
+                                                saveNodeConfigCache(m_options.configCachePath,
+                                                                    cached, nullptr);
+                                            }
+                                        }
+                                    } else {
+                                        configDb.close();
+                                        lastConfigOpenRetryMs = now;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             {
@@ -762,6 +921,12 @@ protected:
                 m_nodeInfoFailures = nodeInfo.failures();
                 m_eventStats = events.stats();
                 m_signStats = signs.stats();
+                if (m_pointTablesRevision != localPointTablesRev) {
+                    m_pointTablesRevision = localPointTablesRev;
+                    m_analogIds = curAnalogIds;
+                    m_digitalIds = curDigitalIds;
+                    m_powerIds = curPowerIds;
+                }
                 if (m_stop) {
                     break;
                 }
@@ -772,6 +937,7 @@ protected:
             }
         }
 
+        configDb.close();
         signDb.close();
         eventDb.close();
         modifyDb.close();
@@ -809,6 +975,10 @@ private:
     int m_nodeInfoFailures;
     EventSyncStats m_eventStats;
     SignSyncStats m_signStats;
+    quint64 m_pointTablesRevision;
+    std::vector<qint64> m_analogIds;
+    std::vector<qint64> m_digitalIds;
+    std::vector<qint64> m_powerIds;
 };
 
 StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
@@ -871,6 +1041,8 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_lastSyncEpoch(0)
     , m_localTieNonce(0)
     , m_peerTieNonce(0)
+    , m_retiredPeerNonces()
+    , m_pointTablesRevision(0)
 {
     while (m_localTieNonce == 0) {
         m_localTieNonce = QRandomGenerator::global()->generate64();
@@ -1141,51 +1313,75 @@ void StandbyPairNode::sendHeartbeat()
 void StandbyPairNode::processHeartbeatPayload(const QByteArray &payload, qint64 nowMs)
 {
     const QStringList parts = QString::fromLatin1(payload).split(QLatin1Char(' '));
-    bool cardsChanged = false;
-    if (parts.size() >= 4) {
-        const Role reportedRole = static_cast<Role>(parts.at(1).toInt());
-        const int card1 = parts.at(2).toInt();
-        const int card2 = parts.at(3).toInt();
-        if (card1 != m_peerCard1 || card2 != m_peerCard2) {
-            m_peerCard1 = card1;
-            m_peerCard2 = card2;
-            m_peerInfo.card1Status = NumberField::of(m_peerCard1);
-            m_peerInfo.card2Status = NumberField::of(m_peerCard2);
-            cardsChanged = true;
-        }
-
-        quint32 peerEpoch = 0;
-        if (parts.size() >= 5) {
-            peerEpoch = parts.at(4).toUInt();
-        }
-        if (parts.size() >= 7) {
-            const quint64 peerSeq = parts.at(5).toULongLong();
-            const quint64 peerAck = parts.at(6).toULongLong();
-            // 对端重启时序号回落到小值，此时重置追踪基准；忽略 1~16 帧内的 UDP/TCP 轻微乱序。
-            if (peerSeq > 0) {
-                if (m_lastPeerHeartbeatSeq > 16 && peerSeq + 16 < m_lastPeerHeartbeatSeq) {
-                    m_lastPeerHeartbeatSeq = peerSeq;
-                    m_lastAckedLocalSeq = 0;
-                    m_firstPeerHeartbeatMs = nowMs;
-                    m_lastBidirectionalAckMs = -1;
-                } else if (peerSeq > m_lastPeerHeartbeatSeq) {
-                    m_lastPeerHeartbeatSeq = peerSeq;
-                }
-            }
-            if (peerAck > m_lastAckedLocalSeq && peerAck <= m_localHeartbeatSeq) {
-                m_lastAckedLocalSeq = peerAck;
-                m_lastBidirectionalAckMs = nowMs;
-            }
-        }
-        if (parts.size() >= 8) {
-            const quint64 peerNonce = parts.at(7).toULongLong();
-            if (peerNonce != 0 && peerNonce != m_peerTieNonce) {
-                m_peerTieNonce = peerNonce;
-                m_machine.setTieBreakNonces(m_localTieNonce, m_peerTieNonce);
-            }
-        }
-        m_machine.setPeerReportedRole(reportedRole, peerEpoch);
+    if (parts.size() < 4) {
+        return;
     }
+    const quint64 peerNonce = parts.size() >= 8 ? parts.at(7).toULongLong() : 0;
+    if (peerNonce != 0 && m_retiredPeerNonces.contains(peerNonce)) {
+        // 丢弃已退役旧对端进程残留在另一传输平面缓冲区里的滞后幽灵心跳，防止回退新对端序号与角色。
+        return;
+    }
+
+    bool peerRestarted = false;
+    if (peerNonce != 0 && peerNonce != m_peerTieNonce) {
+        if (m_peerTieNonce != 0) {
+            peerRestarted = true;
+            if (!m_retiredPeerNonces.contains(m_peerTieNonce)) {
+                if (m_retiredPeerNonces.size() >= kMaxRetiredPeerNonces) {
+                    m_retiredPeerNonces.removeFirst();
+                }
+                m_retiredPeerNonces.append(m_peerTieNonce);
+            }
+            // 对端快速重启（即使旧序号 <= 16 且未触发心跳超时）：立即同步重置双向心跳追踪状态，
+            // 防止本端继续回传旧大序号 peerAck 致使新对端或健康主机误判单向断链主动降备。
+            m_lastPeerHeartbeatSeq = 0;
+            m_lastAckedLocalSeq = 0;
+            m_firstPeerHeartbeatMs = nowMs;
+            m_lastBidirectionalAckMs = -1;
+        }
+        m_peerTieNonce = peerNonce;
+        m_machine.setTieBreakNonces(m_localTieNonce, m_peerTieNonce);
+    }
+
+    bool cardsChanged = false;
+    const Role reportedRole = static_cast<Role>(parts.at(1).toInt());
+    const int card1 = parts.at(2).toInt();
+    const int card2 = parts.at(3).toInt();
+    if (card1 != m_peerCard1 || card2 != m_peerCard2) {
+        m_peerCard1 = card1;
+        m_peerCard2 = card2;
+        m_peerInfo.card1Status = NumberField::of(m_peerCard1);
+        m_peerInfo.card2Status = NumberField::of(m_peerCard2);
+        cardsChanged = true;
+    }
+
+    quint32 peerEpoch = 0;
+    if (parts.size() >= 5) {
+        peerEpoch = parts.at(4).toUInt();
+    }
+    if (parts.size() >= 7) {
+        const quint64 peerSeq = parts.at(5).toULongLong();
+        const quint64 peerAck = parts.at(6).toULongLong();
+        if (peerSeq > 0) {
+            if (peerRestarted) {
+                m_lastPeerHeartbeatSeq = peerSeq;
+            } else if (m_lastPeerHeartbeatSeq > 16 && peerSeq + 16 < m_lastPeerHeartbeatSeq) {
+                // 兼容不带 peerNonce 的旧格式心跳：序号大幅回落时重置追踪基准；忽略 1~16 帧轻微乱序。
+                m_lastPeerHeartbeatSeq = peerSeq;
+                m_lastAckedLocalSeq = 0;
+                m_firstPeerHeartbeatMs = nowMs;
+                m_lastBidirectionalAckMs = -1;
+            } else if (peerSeq > m_lastPeerHeartbeatSeq) {
+                m_lastPeerHeartbeatSeq = peerSeq;
+            }
+        }
+        if (peerAck > m_lastAckedLocalSeq && peerAck <= m_localHeartbeatSeq) {
+            m_lastAckedLocalSeq = peerAck;
+            m_lastBidirectionalAckMs = nowMs;
+        }
+    }
+    m_machine.setPeerReportedRole(reportedRole, peerEpoch);
+
     if (m_firstPeerHeartbeatMs < 0) {
         m_firstPeerHeartbeatMs = nowMs;
     }
@@ -1195,6 +1391,11 @@ void StandbyPairNode::processHeartbeatPayload(const QByteArray &payload, qint64 
         m_machine.setPeerNode(m_peerInfo);
     }
     m_peerSeen = true;
+    if (peerRestarted) {
+        // 立刻回发一帧携带新 m_lastPeerHeartbeatSeq 的心跳，使重启后的对端首拍即获合法双向确认。
+        sendHeartbeat();
+        m_lastHeartbeatMs = nowMs;
+    }
 }
 
 void StandbyPairNode::updateLinkBidirectionality(qint64 nowMs)
@@ -1315,7 +1516,7 @@ void StandbyPairNode::syncWorkerState()
     if (!m_worker) {
         return;
     }
-    const AsyncWorker::Snapshot snap = m_worker->takeSnapshot();
+    const AsyncWorker::Snapshot snap = m_worker->takeSnapshot(m_pointTablesRevision);
     m_nicUpA = snap.nicUpA;
     m_nicUpB = snap.nicUpB;
     m_witnessReachable = snap.witnessReachable;
@@ -1334,6 +1535,12 @@ void StandbyPairNode::syncWorkerState()
     m_nodeInfoFailures = snap.nodeInfoFailures;
     m_eventStats = snap.eventStats;
     m_signStats = snap.signStats;
+    if (snap.pointTablesUpdated && snap.pointTablesRevision != m_pointTablesRevision) {
+        m_pointTablesRevision = snap.pointTablesRevision;
+        m_sync.setIds(ImageAnalog, snap.analogIds);
+        m_sync.setIds(ImageDigital, snap.digitalIds);
+        m_sync.setIds(ImagePower, snap.powerIds);
+    }
 }
 
 bool StandbyPairNode::peerAlive(qint64 nowMs) const

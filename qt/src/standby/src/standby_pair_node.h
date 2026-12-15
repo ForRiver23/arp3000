@@ -22,6 +22,7 @@
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <memory>
 #include <vector>
@@ -221,6 +222,8 @@ private:
     quint64 m_lastSyncEpoch;
     quint64 m_localTieNonce;
     quint64 m_peerTieNonce;
+    QVector<quint64> m_retiredPeerNonces;
+    quint64 m_pointTablesRevision;
 };
 
 }  // namespace standby

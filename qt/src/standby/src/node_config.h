@@ -22,6 +22,10 @@ namespace standby {
  * 失败时 error 写给维护人员看的原因（不含口令）。 */
 bool loadNodeConfig(arp::db::Database &db, const QString &nodeName, const QString &peerName,
                     PairNodeOptions *options, QString *error);
+// 按表重装断面同步点号集合（changedTables 为空时全量重读 RTANALOG/RTDIGITAL/RTPOWER，非空时仅重读受影响表）。
+bool loadPointTableIds(arp::db::Database &db, const QStringList &changedTables,
+                       std::vector<qint64> *analogIds, std::vector<qint64> *digitalIds,
+                       std::vector<qint64> *powerIds, QString *error);
 // 本地节点配置缓存（不含口令）：启动连库成功时落盘，库临时不可达时回退装载，避免 arp_standby 直接退出。
 bool saveNodeConfigCache(const QString &cachePath, const PairNodeOptions &options, QString *error);
 bool loadNodeConfigCache(const QString &cachePath, PairNodeOptions *options, QString *error);

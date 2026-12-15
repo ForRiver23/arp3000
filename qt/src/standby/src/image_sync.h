@@ -37,13 +37,18 @@ enum ImageTable {
 const int kImageTableCount = 3;
 
 // 断面的一条记录。遥测、遥信、遥脉统一成这个形状：extra 是遥测的 BREAKLIMIT、遥信的
-// 未确认标志 unacked，遥脉不用（0）。value、status、time 对应 REALVALUE、STATUS、CURRENTTIMETAG。
+// 未确认标志 unacked，遥脉不用（0）。value、status、time 对应 REALVALUE、STATUS、CURRENTTIMETAG；
+// 遥测另带无死区原始采集值 rawFieldValue 与新鲜度标记（供备机升主后闭环控制无缝读取 readYcRawBatch）。
 struct ImageRecord {
     qint64 id;
     double value;
     qint64 status;
     qint64 time;
     qint64 extra;
+    double rawFieldValue;
+    qint64 rawFieldMonoMs;
+    bool hasRawField;
+    bool rawFieldFresh;
 
     ImageRecord()
         : id(0)
@@ -51,6 +56,10 @@ struct ImageRecord {
         , status(0)
         , time(0)
         , extra(0)
+        , rawFieldValue(0.0)
+        , rawFieldMonoMs(0)
+        , hasRawField(false)
+        , rawFieldFresh(false)
     {
     }
 };
@@ -120,13 +129,15 @@ private:
     struct TableState {
         std::vector<qint64> ids;
         std::vector<ImageRecord> shadow;
+        std::vector<qint64> shadowRawMonoMs;
         std::vector<char> known;
     };
 
     // 主机
+    bool isSendWindowFull() const;
     void scan(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     void sendCheckShard(netbus::NetBus *bus, const QString &process);
-    void sendKeepalive(netbus::NetBus *bus, const QString &process);
+    void sendKeepalive(qint64 nowMs, netbus::NetBus *bus, const QString &process);
     bool sendFrame(char kind, const QByteArray &sections, netbus::NetBus *bus,
                    const QString &process);
     void onAck(quint64 epoch, quint64 seq, qint64 nowMs);
@@ -156,6 +167,8 @@ private:
     qint64 m_lastScanMs;
     qint64 m_lastCheckMs;
     qint64 m_lastKeepaliveMs;
+    qint64 m_lastObservedDataBeat;
+    qint64 m_lastObservedDataBeatMonoMs;
     int m_checkTable;
     std::size_t m_checkOffset;
     // 大规模断面同步发送窗口与分步扫描游标：避免单轮扫描一次倾倒数 MB 拥塞双网。

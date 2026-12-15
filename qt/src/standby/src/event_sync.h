@@ -69,9 +69,10 @@ public:
 
 private:
     bool connect(QString *error);
-    bool readMax(QString *error);
+    bool readMax(qint64 nowMs, QString *error);
+    bool refreshTailDigest(int table, QString *error);
     void report(qint64 nowMs, netbus::NetBus *bus, const QString &process);
-    void sendRows(int table, qint64 afterId, qint64 nowMs, netbus::NetBus *bus,
+    void sendRows(int table, qint64 afterId, bool forceTail, qint64 nowMs, netbus::NetBus *bus,
                   const QString &process);
     void applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
                    const QString &process);
@@ -94,6 +95,14 @@ private:
     // 同一张表、同一个起点的行短时间内只发一次：对端的周期报告可能在上一批还在路上时又到。
     qint64 m_lastSentAfter[kEventTableCount];
     qint64 m_lastSentMs[kEventTableCount];
+    quint64 m_localTailDigest[kEventTableCount];
+    qint64 m_localTailAfterId[kEventTableCount];
+    qint64 m_cachedDigestMax[kEventTableCount];
+    qint64 m_lastDigestRefreshMs;
+    quint64 m_peerTailDigest[kEventTableCount];
+    bool m_hasPeerTailDigest;
+    qint64 m_lastTailSentMs[kEventTableCount];
+    qint64 m_unackedCursorId;
     EventSyncStats m_stats;
 };
 

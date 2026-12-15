@@ -66,7 +66,7 @@ add_library(arp_standby_pair STATIC
 target_include_directories(arp_standby_pair PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # 改库同步：dbmodify 的在线改库日志经节点的 netbus 追平，dbsync 的版本通道核对与角色判定。
 target_link_libraries(arp_standby_pair PUBLIC arp_standby_core arp_netbus arp_rtdb arp_db arp_dbmodify
-    arp_dbsync Qt5::Core Qt5::Network)
+    arp_dbsync arp_operate_modify Qt5::Core Qt5::Network)
 arp_target_defaults(arp_standby_pair)
 
 # 后台服务插件 arp_mod_standby（由统一宿主 arp_service 加载）：附着实时库段，节点参数从配置库读。

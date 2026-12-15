@@ -43,6 +43,17 @@ const qint64 kResendQuietMs = 200;
 // 防止备机拥塞或失联时反相放开限流导致突发灌满双网缓冲并拖垮心跳。
 const int kMaxFramesPerScanTick = 8;
 const quint64 kMaxInFlightWindow = 48;
+// 遥测死区内稳态采样新鲜度同步间隔（毫秒）：远小于闭环控制采样超时（通常 5000 ms），保证升主瞬时不断鲜。
+const qint64 kRawFreshSyncMs = 1000;
+const quint8 kAnalogFlagHasRawField = 0x01u;
+const quint8 kAnalogFlagRawFresh = 0x02u;
+
+void clampRollback(qint64 *stampMs, qint64 nowMs)
+{
+    if (*stampMs > nowMs) {
+        *stampMs = nowMs;
+    }
+}
 
 void putU8(QByteArray *out, quint8 value)
 {
@@ -87,8 +98,16 @@ void putDouble(QByteArray *out, double value)
 
 bool sameRecord(const ImageRecord &a, const ImageRecord &b)
 {
-    return a.id == b.id && std::memcmp(&a.value, &b.value, sizeof(double)) == 0
-        && a.status == b.status && a.time == b.time && a.extra == b.extra;
+    if (a.id != b.id || std::memcmp(&a.value, &b.value, sizeof(double)) != 0
+        || a.status != b.status || a.time != b.time || a.extra != b.extra
+        || a.hasRawField != b.hasRawField) {
+        return false;
+    }
+    if (a.hasRawField
+        && std::memcmp(&a.rawFieldValue, &b.rawFieldValue, sizeof(double)) != 0) {
+        return false;
+    }
+    return true;
 }
 
 class Reader {
@@ -189,6 +208,15 @@ public:
         putVar(&m_section, zigzag(record.status));
         putVar(&m_section, zigzag(record.time - m_prevTime));
         putVar(&m_section, zigzag(record.extra));
+        if (table == ImageAnalog) {
+            const quint8 rawFlags
+                = (record.hasRawField ? kAnalogFlagHasRawField : 0u)
+                  | ((record.hasRawField && record.rawFieldFresh) ? kAnalogFlagRawFresh : 0u);
+            putU8(&m_section, rawFlags);
+            if (record.hasRawField) {
+                putDouble(&m_section, record.rawFieldValue);
+            }
+        }
         m_prevId = record.id;
         m_prevTime = record.time;
         m_count += 1;
@@ -258,6 +286,9 @@ void readImages(int table, const std::vector<std::int64_t> &ids, std::vector<Ima
     if (table == ImageAnalog) {
         std::vector<rtdb::AnalogValue> values;
         db.readYcBatch(ids, &values, found);
+        std::vector<rtdb::AnalogRawValue> rawValues;
+        std::vector<bool> rawFound;
+        db.readYcRawBatch(ids, &rawValues, &rawFound);
         for (std::size_t i = 0; i < values.size(); ++i) {
             ImageRecord &r = (*out)[i];
             r.id = ids[i];
@@ -265,6 +296,12 @@ void readImages(int table, const std::vector<std::int64_t> &ids, std::vector<Ima
             r.status = values[i].STATUS;
             r.time = values[i].CURRENTTIMETAG;
             r.extra = values[i].BREAKLIMIT;
+            if (i < rawValues.size() && i < rawFound.size() && rawFound[i]
+                && rawValues[i].rawFieldMonoMs > 0) {
+                r.hasRawField = true;
+                r.rawFieldValue = rawValues[i].rawFieldValue;
+                r.rawFieldMonoMs = rawValues[i].rawFieldMonoMs;
+            }
         }
     } else if (table == ImageDigital) {
         std::vector<rtdb::DigitalValue> values;
@@ -291,11 +328,74 @@ void readImages(int table, const std::vector<std::int64_t> &ids, std::vector<Ima
     }
 }
 
-// 返回写成的条数。
-int writeImages(int table, const std::vector<ImageRecord> &records)
+// 返回写成的条数。遥测同步同时镜像 rawFieldValue 与本机单调时钟新鲜度，随后由 updateYcImages 恢复
+// SCADA 断面值/BREAKLIMIT 并清零 overflowPending，使备机升主后 AGVC 不丢失无死区原始采集值。
+int writeImages(int table, const std::vector<ImageRecord> &records,
+                const std::vector<ImageRecord> *preReadCurrent = nullptr,
+                const std::vector<bool> *preReadFound = nullptr)
 {
     rtdb::RtdbMng &db = rtdb::RtdbMng::instance();
     if (table == ImageAnalog) {
+        bool anyHasRaw = false;
+        bool needLookupCurrent = false;
+        for (std::size_t i = 0; i < records.size(); ++i) {
+            if (records[i].hasRawField) {
+                anyHasRaw = true;
+                if (!records[i].rawFieldFresh && preReadCurrent == nullptr) {
+                    needLookupCurrent = true;
+                }
+            }
+        }
+        if (anyHasRaw) {
+            std::vector<rtdb::AnalogRawValue> localRaw;
+            std::vector<bool> localRawFound;
+            if (needLookupCurrent) {
+                std::vector<std::int64_t> ids(records.size());
+                for (std::size_t i = 0; i < records.size(); ++i) {
+                    ids[i] = records[i].id;
+                }
+                db.readYcRawBatch(ids, &localRaw, &localRawFound);
+            }
+            std::vector<rtdb::AnalogValue> fieldValues;
+            fieldValues.reserve(records.size());
+            for (std::size_t i = 0; i < records.size(); ++i) {
+                if (!records[i].hasRawField) {
+                    continue;
+                }
+                bool writeRaw = records[i].rawFieldFresh;
+                if (!writeRaw) {
+                    if (preReadCurrent != nullptr && preReadFound != nullptr
+                        && i < preReadCurrent->size() && i < preReadFound->size()) {
+                        const bool curHas = (*preReadFound)[i] && (*preReadCurrent)[i].hasRawField;
+                        writeRaw = !curHas
+                            || std::memcmp(&(*preReadCurrent)[i].rawFieldValue,
+                                           &records[i].rawFieldValue, sizeof(double))
+                                   != 0;
+                    } else if (needLookupCurrent && i < localRaw.size()
+                               && i < localRawFound.size()) {
+                        const bool curHas = localRawFound[i] && localRaw[i].rawFieldMonoMs > 0;
+                        writeRaw = !curHas
+                            || std::memcmp(&localRaw[i].rawFieldValue, &records[i].rawFieldValue,
+                                           sizeof(double))
+                                   != 0;
+                    } else {
+                        writeRaw = true;
+                    }
+                }
+                if (writeRaw) {
+                    rtdb::AnalogValue raw = rtdb::AnalogValue::empty();
+                    raw.YCSIGNALID = records[i].id;
+                    raw.REALVALUE = records[i].rawFieldValue;
+                    raw.STATUS = records[i].status;
+                    raw.CURRENTTIMETAG = records[i].time;
+                    raw.BREAKLIMIT = records[i].extra;
+                    fieldValues.push_back(raw);
+                }
+            }
+            if (!fieldValues.empty()) {
+                db.updateYcImagesFromField(fieldValues);
+            }
+        }
         std::vector<rtdb::AnalogValue> values(records.size());
         for (std::size_t i = 0; i < records.size(); ++i) {
             values[i].YCSIGNALID = records[i].id;
@@ -304,7 +404,7 @@ int writeImages(int table, const std::vector<ImageRecord> &records)
             values[i].CURRENTTIMETAG = records[i].time;
             values[i].BREAKLIMIT = records[i].extra;
         }
-        return db.updateYcImages(values);
+        return db.updateYcImages(values, nullptr, true);
     } else if (table == ImageDigital) {
         std::vector<rtdb::DigitalValue> values(records.size());
         for (std::size_t i = 0; i < records.size(); ++i) {
@@ -346,6 +446,8 @@ ImageSync::ImageSync()
     , m_lastScanMs(-kScanPeriodMs)
     , m_lastCheckMs(-kCheckPeriodMs)
     , m_lastKeepaliveMs(-kKeepalivePeriodMs)
+    , m_lastObservedDataBeat(0)
+    , m_lastObservedDataBeatMonoMs(0)
     , m_checkTable(0)
     , m_checkOffset(0)
     , m_scanTable(0)
@@ -373,10 +475,49 @@ void ImageSync::dropNextFrames(int count)
 
 void ImageSync::setIds(ImageTable table, const std::vector<qint64> &ids)
 {
+    std::vector<qint64> sorted = ids;
+    std::sort(sorted.begin(), sorted.end());
+    sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+
     TableState &state = m_tables[table];
-    state.ids = ids;
-    state.shadow.assign(ids.size(), ImageRecord());
-    state.known.assign(ids.size(), 0);
+    if (state.ids == sorted) {
+        return;
+    }
+
+    std::vector<ImageRecord> nextShadow(sorted.size(), ImageRecord());
+    std::vector<qint64> nextRawMono(sorted.size(), 0);
+    std::vector<char> nextKnown(sorted.size(), 0);
+    std::size_t oldIdx = 0;
+    for (std::size_t newIdx = 0; newIdx < sorted.size(); ++newIdx) {
+        const qint64 targetId = sorted[newIdx];
+        while (oldIdx < state.ids.size() && state.ids[oldIdx] < targetId) {
+            ++oldIdx;
+        }
+        if (oldIdx < state.ids.size() && state.ids[oldIdx] == targetId && state.known[oldIdx] != 0) {
+            nextShadow[newIdx] = state.shadow[oldIdx];
+            nextRawMono[newIdx] = oldIdx < state.shadowRawMonoMs.size()
+                ? state.shadowRawMonoMs[oldIdx]
+                : 0;
+            nextKnown[newIdx] = 1;
+        }
+    }
+
+    state.ids.swap(sorted);
+    state.shadow.swap(nextShadow);
+    state.shadowRawMonoMs.swap(nextRawMono);
+    state.known.swap(nextKnown);
+
+    const int tableIdx = static_cast<int>(table);
+    if (m_checkTable == tableIdx && m_checkOffset >= state.ids.size()) {
+        m_checkOffset = 0;
+    }
+    if (m_scanActive && m_scanTable == tableIdx) {
+        m_scanOffset = 0;
+    }
+    if (m_master) {
+        // 立即触发下一轮增量扫描，让新加入点表并已在断面中的点尽快推送至备机。
+        m_lastScanMs = -kScanPeriodMs;
+    }
 }
 
 bool ImageSync::isSyncMessage(const QByteArray &payload)
@@ -399,6 +540,7 @@ void ImageSync::becomeMaster(quint64 epoch)
     m_stats.ackedSeq = 0;
     for (int t = 0; t < kImageTableCount; ++t) {
         std::fill(m_tables[t].known.begin(), m_tables[t].known.end(), 0);
+        std::fill(m_tables[t].shadowRawMonoMs.begin(), m_tables[t].shadowRawMonoMs.end(), 0);
     }
     m_checkTable = 0;
     m_checkOffset = 0;
@@ -407,6 +549,8 @@ void ImageSync::becomeMaster(quint64 epoch)
     m_scanActive = false;
     m_windowBaseSeq = 0;
     m_lastKeepaliveMs = -kKeepalivePeriodMs;
+    m_lastObservedDataBeat = 0;
+    m_lastObservedDataBeatMonoMs = 0;
 }
 
 void ImageSync::becomeStandby()
@@ -448,11 +592,25 @@ bool ImageSync::sendFrame(char kind, const QByteArray &sections, netbus::NetBus 
     return sendRaw(payload, bus, process);
 }
 
+bool ImageSync::isSendWindowFull() const
+{
+    const quint64 sentSeq = m_nextSeq > 1 ? m_nextSeq - 1 : 0;
+    const bool inFlightFull
+        = sentSeq > m_windowBaseSeq && (sentSeq - m_windowBaseSeq) >= kMaxInFlightWindow;
+    const bool historyFull = m_history.size() >= kHistoryFrames;
+    return inFlightFull || historyFull;
+}
+
 void ImageSync::masterTick(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
     if (!m_master) {
         return;
     }
+    clampRollback(&m_lastScanMs, nowMs);
+    clampRollback(&m_lastCheckMs, nowMs);
+    clampRollback(&m_lastKeepaliveMs, nowMs);
+    clampRollback(&m_lastObservedDataBeatMonoMs, nowMs);
+
     if (m_scanActive || nowMs - m_lastScanMs >= kScanPeriodMs) {
         if (!m_scanActive) {
             m_lastScanMs = nowMs;
@@ -462,25 +620,42 @@ void ImageSync::masterTick(qint64 nowMs, netbus::NetBus *bus, const QString &pro
         }
         scan(nowMs, bus, process);
     }
-    const quint64 sentSeq = m_nextSeq > 1 ? m_nextSeq - 1 : 0;
-    const bool windowFull =
-        sentSeq > m_windowBaseSeq && (sentSeq - m_windowBaseSeq) >= kMaxInFlightWindow;
-    const qint64 checkPeriod = windowFull ? kKeepalivePeriodMs : kCheckPeriodMs;
-    if (nowMs - m_lastCheckMs >= checkPeriod) {
+    // 待确认在途窗口已满或重发历史缓冲达上限时，暂停推进周期校核片，
+    // 绝不用校核片递增帧序号驱逐未确认增量历史而触发无限全量重传。
+    if (!isSendWindowFull() && nowMs - m_lastCheckMs >= kCheckPeriodMs) {
         m_lastCheckMs = nowMs;
         sendCheckShard(bus, process);
     }
     if (nowMs - m_lastKeepaliveMs >= kKeepalivePeriodMs) {
         m_lastKeepaliveMs = nowMs;
-        sendKeepalive(bus, process);
+        sendKeepalive(nowMs, bus, process);
     }
 }
 
-void ImageSync::sendKeepalive(netbus::NetBus *bus, const QString &process)
+void ImageSync::sendKeepalive(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
-    const std::int64_t beat = rtdb::RtdbMng::instance().dataBeatMs();
+    rtdb::RtdbMng &rtdb = rtdb::RtdbMng::instance();
+    const std::int64_t beat = rtdb.dataBeatMs();
     const std::int64_t nowWall = QDateTime::currentMSecsSinceEpoch();
-    const quint64 alive = (beat > 0 && nowWall - beat < rtdb::kDataSilentMs) ? 1u : 0u;
+    bool monoFresh = false;
+    if (beat > 0) {
+        if (beat != m_lastObservedDataBeat) {
+            m_lastObservedDataBeat = beat;
+            m_lastObservedDataBeatMonoMs = nowMs;
+            monoFresh = true;
+        } else {
+            monoFresh = (nowMs >= m_lastObservedDataBeatMonoMs)
+                && ((nowMs - m_lastObservedDataBeatMonoMs) < rtdb::kDataSilentMs);
+        }
+    } else {
+        m_lastObservedDataBeat = 0;
+        m_lastObservedDataBeatMonoMs = nowMs;
+    }
+    // 兼防系统墙上时钟回拨（nowWall < beat 时不再误判 < kDataSilentMs）与前置停摆期间时钟冻结/反复回跳。
+    const bool wallFresh
+        = (beat > 0) && (nowWall >= beat) && ((nowWall - beat) < rtdb::kDataSilentMs)
+          && !rtdb.dataStale(nowWall);
+    const quint64 alive = (wallFresh && monoFresh) ? 1u : 0u;
     bus->sendPriority(process, process, netbus::kBusTcp,
                       netbus::NodeEndpoint::fieldNamePlaceholder(),
                       controlMessage(kTagKeepalive, m_epoch, alive));
@@ -489,13 +664,13 @@ void ImageSync::sendKeepalive(netbus::NetBus *bus, const QString &process)
 void ImageSync::scan(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
     Q_UNUSED(nowMs);
-    // 在途未确认帧达到窗口上限时无条件让出本轮等 ACK 或全量重同步，防止对端拥塞停 ACK 后放开洪泛。
-    const quint64 sentSeq = m_nextSeq > 1 ? m_nextSeq - 1 : 0;
-    if (sentSeq > m_windowBaseSeq && (sentSeq - m_windowBaseSeq) >= kMaxInFlightWindow) {
+    // 在途未确认帧或重发历史达到上限时无条件让出本轮等 ACK 或全量重同步，防止对端拥塞停 ACK 后放开洪泛。
+    if (isSendWindowFull()) {
         return;
     }
     QElapsedTimer clock;
     clock.start();
+    const std::int64_t masterMonoNow = rtdb::RtdbMng::monotonicNowMs();
     FrameBuilder builder;
     std::vector<std::int64_t> chunk;
     std::vector<ImageRecord> records;
@@ -504,6 +679,9 @@ void ImageSync::scan(qint64 nowMs, netbus::NetBus *bus, const QString &process)
     bool paused = false;
     for (int t = m_scanTable; t < kImageTableCount && !paused; ++t) {
         TableState &state = m_tables[t];
+        if (state.shadowRawMonoMs.size() < state.ids.size()) {
+            state.shadowRawMonoMs.resize(state.ids.size(), 0);
+        }
         const std::size_t startFrom = (t == m_scanTable) ? m_scanOffset : 0;
         for (std::size_t from = startFrom; from < state.ids.size() && !paused; from += kReadChunk) {
             const std::size_t count = std::min(kReadChunk, state.ids.size() - from);
@@ -515,17 +693,36 @@ void ImageSync::scan(qint64 nowMs, netbus::NetBus *bus, const QString &process)
                     continue;
                 }
                 const std::size_t at = from + i;
-                if (state.known[at] != 0 && sameRecord(state.shadow[at], records[i])) {
+                ImageRecord &rec = records[i];
+                const bool prevKnown = state.known[at] != 0;
+                const qint64 prevRawMono = state.shadowRawMonoMs[at];
+                const bool rawMonoRefreshed = (t == ImageAnalog) && rec.hasRawField
+                    && (rec.rawFieldMonoMs > prevRawMono)
+                    && (!prevKnown || prevRawMono == 0
+                        || (rec.rawFieldMonoMs - prevRawMono) >= kRawFreshSyncMs);
+                if (prevKnown && sameRecord(state.shadow[at], rec) && !rawMonoRefreshed) {
                     continue;
                 }
-                state.shadow[at] = records[i];
+                bool rawFresh = false;
+                if (t == ImageAnalog && rec.hasRawField) {
+                    const bool recentOnMaster = (masterMonoNow >= rec.rawFieldMonoMs)
+                        && ((masterMonoNow - rec.rawFieldMonoMs) < rtdb::kDataSilentMs);
+                    rawFresh = recentOnMaster
+                        || (prevKnown && prevRawMono > 0 && rec.rawFieldMonoMs > prevRawMono);
+                }
+                rec.rawFieldFresh = false;
+                state.shadow[at] = rec;
+                state.shadowRawMonoMs[at] = rec.rawFieldMonoMs;
                 state.known[at] = 1;
-                builder.add(t, records[i]);
+
+                ImageRecord wireRec = rec;
+                wireRec.rawFieldFresh = rawFresh;
+                builder.add(t, wireRec);
                 if (builder.full()) {
                     m_stats.deltaRecords += builder.records();
                     const bool sentOk = sendFrame(kKindDelta, builder.take(), bus, process);
                     framesThisTick += 1;
-                    if (!sentOk || framesThisTick >= kMaxFramesPerScanTick) {
+                    if (!sentOk || framesThisTick >= kMaxFramesPerScanTick || isSendWindowFull()) {
                         m_scanTable = t;
                         m_scanOffset = at + 1;
                         paused = true;
@@ -580,6 +777,10 @@ void ImageSync::sendCheckShard(netbus::NetBus *bus, const QString &process)
         if (builder.full()) {
             m_stats.checkFrames += 1;
             sendFrame(kKindCheck, builder.take(), bus, process);
+            if (isSendWindowFull()) {
+                m_checkOffset = i + 1;
+                return;
+            }
         }
     }
     if (!builder.empty()) {
@@ -609,6 +810,7 @@ void ImageSync::onAck(quint64 epoch, quint64 seq, qint64 nowMs)
 void ImageSync::onRequest(quint64 epoch, quint64 fromSeq, quint64 toSeq, qint64 nowMs,
                           netbus::NetBus *bus, const QString &process)
 {
+    clampRollback(&m_lastResendMs, nowMs);
     const bool resendable = epoch == m_epoch && fromSeq != 0 && !m_history.isEmpty()
         && m_history.firstKey() <= fromSeq && fromSeq < m_nextSeq;
     if (resendable) {
@@ -647,6 +849,7 @@ void ImageSync::requestFullPass(netbus::NetBus *bus, const QString &process)
     m_history.clear();
     for (int t = 0; t < kImageTableCount; ++t) {
         std::fill(m_tables[t].known.begin(), m_tables[t].known.end(), 0);
+        std::fill(m_tables[t].shadowRawMonoMs.begin(), m_tables[t].shadowRawMonoMs.end(), 0);
     }
     m_lastScanMs = -kScanPeriodMs;
     m_scanTable = 0;
@@ -801,7 +1004,8 @@ void ImageSync::applyFrame(const QByteArray &payload)
     for (int s = 0; s < sections && reader.ok(); ++s) {
         const int table = reader.u8();
         const quint64 count = reader.var();
-        const quint64 maxRecords = static_cast<quint64>(reader.remaining() / kMinRecordBytes);
+        const int minRecordBytes = (table == ImageAnalog) ? (kMinRecordBytes + 1) : kMinRecordBytes;
+        const quint64 maxRecords = static_cast<quint64>(reader.remaining() / minRecordBytes);
         if (!reader.ok() || table < 0 || table >= kImageTableCount || count > maxRecords) {
             return;
         }
@@ -816,6 +1020,14 @@ void ImageSync::applyFrame(const QByteArray &payload)
             record.status = unzigzag(reader.var());
             record.time = prevTime + unzigzag(reader.var());
             record.extra = unzigzag(reader.var());
+            if (table == ImageAnalog) {
+                const quint8 rawFlags = reader.u8();
+                record.hasRawField = (rawFlags & kAnalogFlagHasRawField) != 0u;
+                record.rawFieldFresh = record.hasRawField && ((rawFlags & kAnalogFlagRawFresh) != 0u);
+                if (record.hasRawField) {
+                    record.rawFieldValue = reader.real();
+                }
+            }
             prevId = record.id;
             prevTime = record.time;
             records.push_back(record);
@@ -823,14 +1035,15 @@ void ImageSync::applyFrame(const QByteArray &payload)
         if (!reader.ok()) {
             return;
         }
-        if (kind == kKindCheck) {
+        std::vector<ImageRecord> current;
+        std::vector<bool> found;
+        const bool isCheck = (kind == kKindCheck);
+        if (isCheck) {
             // 校核：与备机现有断面比较，不一致的点数记为校正。
             std::vector<std::int64_t> ids(records.size());
             for (std::size_t i = 0; i < records.size(); ++i) {
                 ids[i] = records[i].id;
             }
-            std::vector<ImageRecord> current;
-            std::vector<bool> found;
             readImages(table, ids, &current, &found);
             for (std::size_t i = 0; i < records.size(); ++i) {
                 if (!found[i] || !sameRecord(current[i], records[i])) {
@@ -838,7 +1051,8 @@ void ImageSync::applyFrame(const QByteArray &payload)
                 }
             }
         }
-        const int written = writeImages(table, records);
+        const int written = writeImages(table, records, isCheck ? &current : nullptr,
+                                        isCheck ? &found : nullptr);
         // 增量帧表示主机断面刚有真实变化，立即续心跳；稳态无变化或空点表由主机 kTagKeepalive 按主机前置存活续心跳，
         // 校核帧不盲目续命，免得掩盖主机前置离线。
         if (kind == kKindDelta) {
@@ -895,6 +1109,11 @@ void ImageSync::standbyTick(qint64 nowMs, netbus::NetBus *bus, const QString &pr
 {
     if (m_master || m_peerEpoch == 0) {
         return;
+    }
+    clampRollback(&m_lastRequestMs, nowMs);
+    clampRollback(&m_lastAckMs, nowMs);
+    if (m_gapSinceMs >= 0) {
+        clampRollback(&m_gapSinceMs, nowMs);
     }
     if (m_wantFull && nowMs - m_lastRequestMs >= kRequestRetryMs) {
         m_lastRequestMs = nowMs;

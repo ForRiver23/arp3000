@@ -11,6 +11,7 @@
 #include "modify_log_store.h"
 #include "modify_sync.h"
 #include "node_config.h"
+#include "sign_sync.h"
 #include "arp/standby/standby_machine.h"
 #include "standby_pair_node.h"
 #include "state_relay.h"
@@ -104,6 +105,7 @@ struct NodeStatus {
     bool valid = false;
     int role = 0;
     int peerRole = 0;
+    int switches = 0;
     bool started = false;
     bool bidirectional = true;
     bool witnessReachable = true;
@@ -123,6 +125,7 @@ NodeStatus readStatus(const QString &path)
                 out.valid = true;
                 out.role = obj.value(QStringLiteral("role")).toInt();
                 out.peerRole = obj.value(QStringLiteral("peerRole")).toInt();
+                out.switches = obj.value(QStringLiteral("switches")).toInt();
                 out.started = obj.value(QStringLiteral("started")).toBool();
                 out.bidirectional = obj.value(QStringLiteral("bidirectional")).toBool(true);
                 out.witnessReachable = obj.value(QStringLiteral("witnessReachable")).toBool(true);
@@ -1414,6 +1417,1075 @@ void testModifySyncStdb01Regressions(const QString &dir, const QString &driverPa
     }
 }
 
+// STDBY-02 & SEAM-03 回归：
+// 1. ImageSync 镜像同步遥测 rawFieldValue 与 rawFieldMonoMs，且周期校核片不误报校正、不刷假单调新鲜度；
+// 2. 发送在途窗口已满期间完全暂停周期校核片，绝不推进序号驱逐重发历史引发无限全量重传；
+// 3. 保活报文在系统时钟回拨（nowWall < beat）或单调时间停滞超 kDataSilentMs 时均置 alive=0；
+// 4. StandbyPairNode 接入 ConfigWatch 监听 RTANALOG/RTDIGITAL/RTPOWER 在线增删点并动态热更新同步集合。
+void testStdby02AndSeam03Regressions(const QString &dir, const QString &driverPath,
+                                     const QString &schemaPath, const QString &suffix)
+{
+    // 1. rawField* 镜像同步 + 满窗期暂停 check slice + 保活防时钟回拨与单调停滞保护。
+    {
+        arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+        arp::rtdb::Capacity cap;
+        cap.analogPoints = 128;
+        cap.digitalPoints = 32;
+        cap.powerPoints = 32;
+        cap.ycQueue = 128;
+        const std::string inst = (QStringLiteral("arpreg_s02_") + suffix).toStdString();
+        expect(rtdb.createShared(inst, cap) == arp::rtdb::kOk,
+               "stdby02: created shared segment for rawField/window/keepalive checks");
+
+        arp::netbus::NetBus busM;
+        arp::netbus::NetBus busS;
+        const QString proc = QStringLiteral("stdby02_unit_") + suffix;
+        expect(startLoopbackNetBusPair(&busM, &busS, proc),
+               "stdby02: loopback NetBus pair connected");
+
+        std::vector<qint64> ycIds;
+        ycIds.push_back(1);
+        arp::standby::ImageSync masterSync;
+        arp::standby::ImageSync standbySync;
+        masterSync.setIds(arp::standby::ImageAnalog, ycIds);
+        standbySync.setIds(arp::standby::ImageAnalog, ycIds);
+        masterSync.becomeMaster(100u);
+        standbySync.becomeStandby();
+
+        // 模拟前置写入无死区原始值 50.125，随后 SCADA 因 SENSITY 死区把断面 REALVALUE 回滚到 50.0 并置 BREAKLIMIT=2。
+        arp::rtdb::AnalogValue fieldSample = {1, 50.125, 0, 1700000100000LL, 0};
+        expect(rtdb.writeYc(fieldSample) == arp::rtdb::kOk, "stdby02: master front writeYc 50.125");
+        arp::rtdb::AnalogValue scadaImage = {1, 50.0, 0, 1700000100000LL, 2};
+        expect(rtdb.updateYcImage(scadaImage) == arp::rtdb::kOk,
+               "stdby02: master scada deadband rolled REALVALUE back to 50.0");
+
+        masterSync.masterTick(100, &busM, proc);
+        QList<QByteArray> toStandby;
+        expect(waitUntil([&]() {
+                   arp::netbus::Message msg;
+                   while (busS.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                       if (msg.payload.size() >= 2 && msg.payload.at(0) == 'I'
+                           && msg.payload.at(1) == arp::standby::ImageSync::kTagData) {
+                           toStandby.append(msg.payload);
+                       }
+                   }
+                   return toStandby.size() >= 2; // 1 帧 delta + 1 帧 check
+               }, 3000),
+               "stdby02: master emitted delta and check frames with rawField payload");
+
+        // 切到全新实时库段扮演备机应用帧，验证 REALVALUE=50.0、BREAKLIMIT=2 且 rawFieldValue=50.125、rawFieldMonoMs>0。
+        rtdb.close();
+        const std::string instS = (QStringLiteral("arpreg_s02b_") + suffix).toStdString();
+        expect(rtdb.createShared(instS, cap) == arp::rtdb::kOk,
+               "stdby02: created clean standby segment");
+        for (int i = 0; i < toStandby.size(); ++i) {
+            standbySync.handleMessage(toStandby.at(i), false, 150 + i * 10, &busS, proc);
+        }
+        arp::rtdb::AnalogValue standbyYc = arp::rtdb::AnalogValue::empty();
+        std::vector<std::int64_t> queryIds(1, 1);
+        std::vector<arp::rtdb::AnalogRawValue> standbyRaw;
+        std::vector<bool> rawFound;
+        rtdb.readYcRawBatch(queryIds, &standbyRaw, &rawFound);
+        expect(rtdb.readYc(1, &standbyYc) && standbyYc.REALVALUE == 50.0
+                   && standbyYc.BREAKLIMIT == 2 && rawFound.size() == 1 && rawFound[0]
+                   && standbyRaw[0].REALVALUE == 50.0 && standbyRaw[0].rawFieldValue == 50.125
+                   && standbyRaw[0].rawFieldMonoMs > 0
+                   && standbySync.stats().corrections == 0,
+               "stdby02: standby mirrored both SCADA image (50.0, BREAKLIMIT=2) and rawFieldValue "
+               "(50.125, monoMs>0) with 0 false check corrections");
+
+        // 验证满窗期暂停 check slice：不回 ACK 连续产生 48 帧增量填满在途窗口，随后再推进 50 轮 masterTick，
+        // checkFrames 与 framesSent 均不得继续增长驱逐历史；备机丢第 2 帧后请求重发必须命中 m_history 零全量重传。
+        arp::netbus::Message drain;
+        while (busM.receive(proc, arp::netbus::kBusTcp, &drain)) {
+        }
+        while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+        }
+        arp::standby::ImageSync winMaster;
+        arp::standby::ImageSync winStandby;
+        winMaster.setIds(arp::standby::ImageAnalog, ycIds);
+        winStandby.setIds(arp::standby::ImageAnalog, ycIds);
+        winMaster.becomeMaster(200u);
+        winStandby.becomeStandby();
+
+        qint64 simMs = 1000;
+        // 先完成首帧握手与初始纪元全量同步，进入稳态后再注入满窗失联与丢帧。
+        rtdb.updateYcImage({1, 99.0, 0, 1700000199999LL, 0});
+        winMaster.masterTick(simMs, &busM, proc);
+        expect(waitUntil([&]() {
+                   while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+                       winStandby.handleMessage(drain.payload, false, simMs, &busS, proc);
+                   }
+                   while (busM.receive(proc, arp::netbus::kBusTcp, &drain)) {
+                       winMaster.handleMessage(drain.payload, true, simMs, &busM, proc);
+                   }
+                   simMs += 150;
+                   winStandby.standbyTick(simMs, &busS, proc);
+                   winMaster.masterTick(simMs, &busM, proc);
+                   return winStandby.stats().appliedSeq >= 2
+                       && winMaster.stats().ackedSeq == winStandby.stats().appliedSeq;
+               }, 3000),
+               "stdby02: initial steady-state epoch handshake completed before window stall");
+        while (busM.receive(proc, arp::netbus::kBusTcp, &drain)) {
+        }
+        while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+        }
+        const quint64 baseAckedSeq = winMaster.stats().ackedSeq;
+        const quint64 baseFullPasses = winMaster.stats().fullPasses;
+        const quint64 baseResent = winMaster.stats().resentFrames;
+
+        for (int step = 1; step <= 60; ++step) {
+            arp::rtdb::AnalogValue v = {1, 100.0 + step, 0, 1700000200000LL + step, 0};
+            rtdb.updateYcImage(v);
+            simMs += 100;
+            winMaster.masterTick(simMs, &busM, proc);
+        }
+        const quint64 checksAtFull = winMaster.stats().checkFrames;
+        for (int idle = 0; idle < 50; ++idle) {
+            simMs += 200;
+            winMaster.masterTick(simMs, &busM, proc);
+        }
+        expect(winMaster.stats().checkFrames == checksAtFull,
+               "stdby02: check slice completely paused while in-flight window is full");
+
+        // 收集主机在满窗期发出的全部 48 帧数据帧，人为丢弃第 2 帧送给备机，验证缺号重发命中历史且零新增 fullPass。
+        QList<QByteArray> winDataFrames;
+        expect(waitUntil([&]() {
+                   while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+                       if (drain.payload.size() >= 2 && drain.payload.at(0) == 'I'
+                           && drain.payload.at(1) == arp::standby::ImageSync::kTagData) {
+                           winDataFrames.append(drain.payload);
+                       }
+                   }
+                   return winDataFrames.size() >= 48;
+               }, 3000),
+               "stdby02: collected in-flight frames on standby bus");
+        const quint64 targetAppliedSeq = baseAckedSeq + static_cast<quint64>(winDataFrames.size());
+        for (int i = 0; i < winDataFrames.size(); ++i) {
+            if (i == 1) {
+                continue; // 丢弃满窗期第 2 帧
+            }
+            winStandby.handleMessage(winDataFrames.at(i), false, simMs, &busS, proc);
+        }
+        simMs += 400;
+        winStandby.standbyTick(simMs, &busS, proc);
+        simMs += 400;
+        winStandby.standbyTick(simMs, &busS, proc);
+        expect(waitUntil([&]() {
+                   while (busM.receive(proc, arp::netbus::kBusTcp, &drain)) {
+                       winMaster.handleMessage(drain.payload, true, simMs, &busM, proc);
+                   }
+                   while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+                       winStandby.handleMessage(drain.payload, false, simMs, &busS, proc);
+                   }
+                   simMs += 150;
+                   winStandby.standbyTick(simMs, &busS, proc);
+                   return winMaster.stats().resentFrames > baseResent
+                       && winStandby.stats().appliedSeq >= targetAppliedSeq;
+               }, 4000),
+               "stdby02: missing frame resent from preserved history after window stall");
+        expect(winMaster.stats().fullPasses == baseFullPasses,
+               "stdby02: preserved delta history avoided any full-pass resync");
+
+        // 保活防墙钟回拨与单调时钟停滞保护：
+        // (a) beat 比当前墙钟超前 60s（模拟前置停摆后系统时间回拨） -> alive 必须为 0；
+        // (b) beat 首次有效（alive=1），随后单调时间推进超 kDataSilentMs 但 beat 未再刷新 -> alive 必须变为 0。
+        while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+        }
+        arp::standby::ImageSync kaMaster;
+        kaMaster.becomeMaster(300u);
+        const qint64 wallNow = QDateTime::currentMSecsSinceEpoch();
+        rtdb.beatData(wallNow + 60000);
+        kaMaster.masterTick(1000, &busM, proc);
+        QByteArray rollbackKa;
+        expect(waitUntil([&]() {
+                   while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+                       if (drain.payload.size() >= 18 && drain.payload.at(0) == 'I'
+                           && drain.payload.at(1) == arp::standby::ImageSync::kTagKeepalive) {
+                           rollbackKa = drain.payload;
+                           return true;
+                       }
+                   }
+                   return false;
+               }, 3000),
+               "stdby02: received keepalive under simulated wall-clock rollback");
+        quint64 kaAliveVal = 99u;
+        if (rollbackKa.size() >= 18) {
+            kaAliveVal = 0;
+            for (int b = 0; b < 8; ++b) {
+                kaAliveVal |= static_cast<quint64>(static_cast<quint8>(rollbackKa.at(10 + b)))
+                    << (8 * b);
+            }
+        }
+        expect(kaAliveVal == 0u,
+               "stdby02: keepalive reports alive=0 when wall clock rolled back behind frozen dataBeatMs");
+
+        rtdb.beatData(QDateTime::currentMSecsSinceEpoch());
+        kaMaster.masterTick(2500, &busM, proc);
+        QByteArray freshKa;
+        expect(waitUntil([&]() {
+                   while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+                       if (drain.payload.size() >= 18 && drain.payload.at(0) == 'I'
+                           && drain.payload.at(1) == arp::standby::ImageSync::kTagKeepalive) {
+                           freshKa = drain.payload;
+                           return true;
+                       }
+                   }
+                   return false;
+               }, 3000),
+               "stdby02: received fresh keepalive");
+        quint64 freshAliveVal = 0u;
+        for (int b = 0; b < 8 && freshKa.size() >= 18; ++b) {
+            freshAliveVal |= static_cast<quint64>(static_cast<quint8>(freshKa.at(10 + b)))
+                << (8 * b);
+        }
+        expect(freshAliveVal == 1u, "stdby02: keepalive reports alive=1 when beat is fresh");
+
+        // 单调时间推进超过 kDataSilentMs（不改 beat），即使墙钟仍在附近也必须判停摆 alive=0。
+        kaMaster.masterTick(2500 + arp::rtdb::kDataSilentMs + 1000, &busM, proc);
+        QByteArray monoStaleKa;
+        expect(waitUntil([&]() {
+                   while (busS.receive(proc, arp::netbus::kBusTcp, &drain)) {
+                       if (drain.payload.size() >= 18 && drain.payload.at(0) == 'I'
+                           && drain.payload.at(1) == arp::standby::ImageSync::kTagKeepalive) {
+                           monoStaleKa = drain.payload;
+                           return true;
+                       }
+                   }
+                   return false;
+               }, 3000),
+               "stdby02: received keepalive after monotonic silence timeout");
+        quint64 monoStaleVal = 99u;
+        if (monoStaleKa.size() >= 18) {
+            monoStaleVal = 0u;
+            for (int b = 0; b < 8; ++b) {
+                monoStaleVal |= static_cast<quint64>(static_cast<quint8>(monoStaleKa.at(10 + b)))
+                    << (8 * b);
+            }
+        }
+        expect(monoStaleVal == 0u,
+               "stdby02: keepalive transitions to alive=0 after monotonic stagnation >= kDataSilentMs");
+
+        rtdb.close();
+        busM.stopTransport();
+        busS.stopTransport();
+    }
+
+    // 2. SEAM-03 & STDBY-02：双进程 StandbyPairNode 经 ConfigWatch 动态增删 RTANALOG/RTDIGITAL/RTPOWER 测点同步。
+    if (driverPath.isEmpty() || schemaPath.isEmpty()) {
+        return;
+    }
+    {
+        const QString iniA = QDir(dir).filePath(QStringLiteral("seam03_a.ini"));
+        const QString dbPathA = QDir(dir).filePath(QStringLiteral("seam03_a.sqlite"));
+        const QString iniB = QDir(dir).filePath(QStringLiteral("seam03_b.ini"));
+        const QString dbPathB = QDir(dir).filePath(QStringLiteral("seam03_b.sqlite"));
+        expect(createSqliteEventDb(iniA, dbPathA, driverPath, schemaPath)
+                   && createSqliteEventDb(iniB, dbPathB, driverPath, schemaPath),
+               "seam03: created pair sqlite databases");
+
+        const auto insertYcSql = [](qint64 id) {
+            return QStringLiteral(
+                       "INSERT INTO \"RTANALOG\" (\"YCSIGNALID\", \"YCSIGNALNAME\", \"SITEID\", "
+                       "\"BAYID\", \"PROPERTY\", \"SIGNALGRADE\", \"TYPE\", \"NODEALIAID\", "
+                       "\"UNITID\", \"UNITMODELID\", \"POINTID\", \"ALARMAVAILBLE\", \"ALARMTOP\", "
+                       "\"ALARMTOPDEATH\", \"ALARMBOTTOM\", \"ALARMBOTTOMDEATH\", \"ALARMGRADE\", "
+                       "\"ALARMHITOP\", \"ALARMHITOPDEATH\", \"ALARMLOWBOTTOM\", "
+                       "\"ALARMLOWBOTTOMDEATH\", \"ALARMCHANGEVALUE\", \"PTORCT\", \"TIMESPARA\", "
+                       "\"ADDPARA\", \"SIGUNITNAMEID\", \"SENSITY\", \"CALCID\", \"STOREMODE\", "
+                       "\"LINKCTRLID\", \"SCALE\", \"SCOPE\", \"YCMAXVALUE\", \"REALVALUE\") "
+                       "VALUES (%1, 'YC_%1', 1, 1, 0, 0, 0, 1, 1, 1, %1, 0, 0, 0, 0, 0, 0, 0, 0, "
+                       "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0)")
+                .arg(id);
+        };
+        const auto insertYxSql = [](qint64 id) {
+            return QStringLiteral(
+                       "INSERT INTO \"RTDIGITAL\" (\"YXSIGNALID\", \"YXSIGNALNAME\", \"SITEID\", "
+                       "\"BAYID\", \"EQUIPID\", \"PROPERTY\", \"TYPE\", \"NODEALIAID\", "
+                       "\"UNITID\", \"UNITMODELID\", \"POINTTYPE\", \"POINTID\", "
+                       "\"ALARMFLAGOPEN\", \"ALARMFLAGCLOSE\", \"CALCID\", \"ALWAYSONOFF\", "
+                       "\"OPENALWAYSONOFF\", \"CLOSEALWAYSONOFF\") "
+                       "VALUES (%1, 'YX_%1', 1, 1, 1, 0, 0, 1, 1, 1, 0, %1, 0, 0, 0, 0, 0, 0)")
+                .arg(id);
+        };
+        const auto insertYmSql = [](qint64 id) {
+            return QStringLiteral(
+                       "INSERT INTO \"RTPOWER\" (\"YMSIGNALID\", \"YMSIGNALNAME\", \"SITEID\", "
+                       "\"BAYID\", \"EQUIPID\", \"NODEALIAID\", \"UNITID\", \"UNITMODELID\", "
+                       "\"POINTID\", \"PROPERTY\", \"TYPE\", \"INITVALUE\", \"MAXVALUE\", "
+                       "\"PTORCT\", \"TIMESPARA\", \"ADDPARA\", \"SIGUNITNAMEID\", \"SENSITY\", "
+                       "\"STOREMODE\", \"SCALE\") "
+                       "VALUES (%1, 'YM_%1', 1, 1, 1, 1, 1, 1, %1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)")
+                .arg(id);
+        };
+        const auto seedPointRow = [&](const QString &iniPath, qint64 ycId, qint64 yxId, qint64 ymId) {
+            arp::db::Database db;
+            QString err;
+            if (!db.loadFromIni(iniPath, &err) || !db.open(&err)) {
+                return false;
+            }
+            const bool ok
+                = (ycId <= 0 || db.exec(insertYcSql(ycId), &err))
+                  && (yxId <= 0 || db.exec(insertYxSql(yxId), &err))
+                  && (ymId <= 0 || db.exec(insertYmSql(ymId), &err));
+            db.close();
+            return ok;
+        };
+        expect(seedPointRow(iniA, 101, 201, 301) && seedPointRow(iniB, 101, 201, 301),
+               "seam03: seeded initial point IDs (101, 201, 301)");
+
+        const int base = allocateBasePort(4);
+        expect(base > 0, "seam03: allocated loopback ports");
+        const QString instA = QStringLiteral("arpreg_sm3a_") + suffix;
+        const QString instB = QStringLiteral("arpreg_sm3b_") + suffix;
+        const QString statusA = QDir(dir).filePath(QStringLiteral("seam03_a.json"));
+        const QString statusB = QDir(dir).filePath(QStringLiteral("seam03_b.json"));
+        const QString busName = QStringLiteral("seam03_") + suffix;
+
+        // 不传 --points（options.points == 0），使节点完全按配置库点表驱动并启用 ConfigWatch。
+        QProcess nodeA;
+        QProcess nodeB;
+        const auto launch = [&](QProcess *p, const QString &inst, const QString &name,
+                                const QString &peer, int hp, int pp, int la, int pa, int lb,
+                                int pb, const QString &st, const QString &ini) {
+            p->setProcessChannelMode(QProcess::MergedChannels);
+            p->start(QCoreApplication::applicationFilePath(),
+                     QStringList()
+                         << QStringLiteral("--node")
+                         << QStringLiteral("--instance") << inst
+                         << QStringLiteral("--name") << name
+                         << QStringLiteral("--peer-name") << peer
+                         << QStringLiteral("--master-name") << QStringLiteral("node_a")
+                         << QStringLiteral("--host-prop") << QString::number(hp)
+                         << QStringLiteral("--peer-prop") << QString::number(pp)
+                         << QStringLiteral("--port-local-a") << QString::number(la)
+                         << QStringLiteral("--port-peer-a") << QString::number(pa)
+                         << QStringLiteral("--port-local-b") << QString::number(lb)
+                         << QStringLiteral("--port-peer-b") << QString::number(pb)
+                         << QStringLiteral("--status-file") << st
+                         << QStringLiteral("--db-config") << ini
+                         << QStringLiteral("--bus-name") << busName
+                         << QStringLiteral("--start-wait-ms") << QStringLiteral("800"));
+        };
+        launch(&nodeA, instA, QStringLiteral("node_a"), QStringLiteral("node_b"), 1, 2, base,
+               base + 2, base + 1, base + 3, statusA, iniA);
+        launch(&nodeB, instB, QStringLiteral("node_b"), QStringLiteral("node_a"), 2, 1, base + 2,
+               base, base + 3, base + 1, statusB, iniB);
+        expect(waitUntil([&]() {
+                   const NodeStatus sa = readStatus(statusA);
+                   const NodeStatus sb = readStatus(statusB);
+                   return sa.valid && sb.valid && sa.role == 1 && sb.role == 2;
+               }, kWaitMs),
+               "seam03: pair converged with DB-backed point tables");
+
+        // 在主机实时库同时写入初始点 101=11.5 和尚未入库的新点 102=88.25、202=1、302=999.0。
+        {
+            arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+            expect(rt.attachShared(instA.toStdString()) == arp::rtdb::kOk,
+                   "seam03: attached master RTDB");
+            rt.updateYcImage({101, 11.5, 0, 1700000300000LL, 0});
+            rt.updateYcImage({102, 88.25, 0, 1700000300000LL, 0});
+            rt.updateYxImage({202, 1.0, 0, 1700000300000LL, 0});
+            rt.writePower({302, 999.0, 0, 1700000300000LL});
+            rt.close();
+        }
+        expect(waitUntil([&]() {
+                   arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+                   if (rt.attachShared(instB.toStdString()) != arp::rtdb::kOk) {
+                       return false;
+                   }
+                   arp::rtdb::AnalogValue v101 = arp::rtdb::AnalogValue::empty();
+                   const bool ok = rt.readYc(101, &v101) && v101.REALVALUE == 11.5;
+                   rt.close();
+                   return ok;
+               }, kWaitMs),
+               "seam03: initial configured point 101 synced to standby");
+        {
+            arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+            rt.attachShared(instB.toStdString());
+            arp::rtdb::AnalogValue v102 = arp::rtdb::AnalogValue::empty();
+            expect(!rt.readYc(102, &v102),
+                   "seam03: unconfigured point 102 not synced before OnlineModifyLog addition");
+            rt.close();
+        }
+
+        // 在线增点（102/202/302）并删点（101），经 OnlineModifyLog 登记版本并发布 configStamp。
+        const auto applyOnlinePointChange = [&](const QString &iniPath, qint64 *verOut) {
+            arp::db::Database db;
+            QString err;
+            if (!db.loadFromIni(iniPath, &err) || !db.open(&err)) {
+                return false;
+            }
+            arp::operate::OnlineModifyRequest req;
+            req.summary = QStringLiteral("seam03 online add/remove points");
+            req.modifyUser = QStringLiteral("maint");
+            req.saveUser = QStringLiteral("maint");
+            req.source = arp::operate::OnlineModifySourceDbConfig;
+            req.changes.append(
+                arp::operate::OnlineModifyChange::insert(QStringLiteral("RTANALOG"), 102));
+            req.changes.append(
+                arp::operate::OnlineModifyChange::remove(QStringLiteral("RTANALOG"), 101));
+            req.changes.append(
+                arp::operate::OnlineModifyChange::insert(QStringLiteral("RTDIGITAL"), 202));
+            req.changes.append(
+                arp::operate::OnlineModifyChange::insert(QStringLiteral("RTPOWER"), 302));
+            arp::operate::OnlineModifyLog modLog(&db);
+            for (int attempt = 0; attempt < 20; ++attempt) {
+                if (modLog.commit(
+                        req,
+                        [&](QString *applyErr) {
+                            return db.exec(QStringLiteral(
+                                               "DELETE FROM \"RTANALOG\" WHERE \"YCSIGNALID\" = 101"),
+                                           applyErr)
+                                && db.exec(insertYcSql(102), applyErr)
+                                && db.exec(insertYxSql(202), applyErr)
+                                && db.exec(insertYmSql(302), applyErr);
+                        },
+                        verOut, &err)) {
+                    db.close();
+                    return true;
+                }
+                QThread::msleep(50);
+            }
+            db.close();
+            return false;
+        };
+        // 同步在备机库落点表行（不写 CFGMODIFYLOG，待主机经 ModifySync 追平版本后备机 ConfigWatch 亦动态重装）。
+        {
+            arp::db::Database dbB;
+            QString errB;
+            if (dbB.loadFromIni(iniB, &errB) && dbB.open(&errB)) {
+                dbB.exec(QStringLiteral("DELETE FROM \"RTANALOG\" WHERE \"YCSIGNALID\" = 101"),
+                         &errB);
+                dbB.exec(insertYcSql(102), &errB);
+                dbB.exec(insertYxSql(202), &errB);
+                dbB.exec(insertYmSql(302), &errB);
+                dbB.close();
+            }
+        }
+        qint64 newVer = 0;
+        expect(applyOnlinePointChange(iniA, &newVer) && newVer >= 1,
+               "seam03: committed online point additions (102/202/302) and deletion (101) via OnlineModifyLog");
+        {
+            arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+            if (rt.attachShared(instA.toStdString()) == arp::rtdb::kOk) {
+                rt.publishConfigVersion(newVer);
+                rt.close();
+            }
+        }
+
+        // 不重启节点：验证新增的 102/202/302 自动同步到备机，且已删除的 101 再改值也不再同步。
+        expect(waitUntil([&]() {
+                   arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+                   if (rt.attachShared(instB.toStdString()) != arp::rtdb::kOk) {
+                       return false;
+                   }
+                   arp::rtdb::AnalogValue yc = arp::rtdb::AnalogValue::empty();
+                   arp::rtdb::DigitalValue yx = arp::rtdb::DigitalValue::empty();
+                   arp::rtdb::PowerValue ym = arp::rtdb::PowerValue::empty();
+                   const bool ok = rt.readYc(102, &yc) && yc.REALVALUE == 88.25
+                       && rt.readYx(202, &yx) && yx.REALVALUE == 1.0
+                       && rt.readPower(302, &ym) && ym.REALVALUE == 999.0;
+                   rt.close();
+                   return ok;
+               }, kWaitMs),
+               "seam03: ConfigWatch dynamically reloaded RTANALOG/RTDIGITAL/RTPOWER without restart");
+
+        {
+            arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+            if (rt.attachShared(instA.toStdString()) == arp::rtdb::kOk) {
+                rt.updateYcImage({101, 777.0, 0, 1700000305000LL, 0});
+                rt.updateYcImage({102, 99.5, 0, 1700000305000LL, 0});
+                rt.close();
+            }
+        }
+        expect(waitUntil([&]() {
+                   arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+                   if (rt.attachShared(instB.toStdString()) != arp::rtdb::kOk) {
+                       return false;
+                   }
+                   arp::rtdb::AnalogValue yc102 = arp::rtdb::AnalogValue::empty();
+                   const bool ok = rt.readYc(102, &yc102) && yc102.REALVALUE == 99.5;
+                   rt.close();
+                   return ok;
+               }, kWaitMs),
+               "seam03: updated point 102 continued syncing cleanly");
+        {
+            arp::rtdb::RtdbMng &rt = arp::rtdb::RtdbMng::instance();
+            rt.attachShared(instB.toStdString());
+            arp::rtdb::AnalogValue yc101 = arp::rtdb::AnalogValue::empty();
+            expect(rt.readYc(101, &yc101) && yc101.REALVALUE == 11.5,
+                   "seam03: deleted point 101 stopped syncing after dynamic ConfigWatch reload");
+            rt.close();
+        }
+
+        stopNodeProcess(&nodeA, instA);
+        stopNodeProcess(&nodeB, instB);
+    }
+}
+
+// STDBY-03 回归：
+// 1. LOCALID/ID 百万级空洞（1 -> 1,000,000）游标分页一步跳过，绝不空扫数千次阻塞 AsyncWorker；
+// 2. EventSync::sendUnacked 兼容 FLAGACK IS NULL 未确认告警，且撞号重分配后按指纹精准同步确认不串号；
+// 3. EventSync 与 SignSync 双边同号脑裂撞车（含同最大号）双向全量收敛，零丢记录、零重复回弹，且重分配后摘牌正常收敛。
+void testStdby03Regressions(const QString &dir, const QString &driverPath,
+                            const QString &schemaPath, const QString &suffix)
+{
+    if (driverPath.isEmpty() || schemaPath.isEmpty()) {
+        return;
+    }
+
+    // 1. 百万级空洞游标分页性能核验 + 双边脑裂同号撞车双向收敛（无丢失、无无限回弹）+ 重分配确认对账。
+    {
+        const QString iniA = QDir(dir).filePath(QStringLiteral("s03_ev_a.ini"));
+        const QString dbPathA = QDir(dir).filePath(QStringLiteral("s03_ev_a.sqlite"));
+        const QString iniB = QDir(dir).filePath(QStringLiteral("s03_ev_b.ini"));
+        const QString dbPathB = QDir(dir).filePath(QStringLiteral("s03_ev_b.sqlite"));
+        expect(createSqliteEventDb(iniA, dbPathA, driverPath, schemaPath)
+                   && createSqliteEventDb(iniB, dbPathB, driverPath, schemaPath),
+               "stdby03(event): created pair sqlite databases");
+
+        arp::db::Database dbA;
+        arp::db::Database dbB;
+        QString err;
+        expect(dbA.loadFromIni(iniA, &err) && dbA.open(&err) && dbB.loadFromIni(iniB, &err)
+                   && dbB.open(&err),
+               "stdby03(event): opened pair sqlite databases");
+
+        // 先在两边预置共同基线 LOCALID=1，再注入 1 -> 1,000,000 大空洞及双边同号脑裂记录（1000000 与 1000001）。
+        const auto insertCos = [](arp::db::Database *db, qint64 localId, qint64 yxId,
+                                  const char *name, const char *timeText, int msec, QString *e) {
+            return db->exec(
+                QStringLiteral("INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"YXID\", "
+                               "\"YXNAME\", \"OLDVALUE\", \"NEWVALUE\", \"STARTTIME\", \"MSEC\", "
+                               "\"SITEID\", \"FLAGACK\") VALUES (%1, 0, %2, '%3', 0, 1, '%4', %5, 1, 0)")
+                    .arg(localId)
+                    .arg(yxId)
+                    .arg(QLatin1String(name))
+                    .arg(QLatin1String(timeText))
+                    .arg(msec),
+                e);
+        };
+        expect(insertCos(&dbA, 1, 100, "BASE", "2026-06-02 09:00:00", 0, &err)
+                   && insertCos(&dbB, 1, 100, "BASE", "2026-06-02 09:00:00", 0, &err)
+                   && insertCos(&dbA, 1000000, 101, "A_SPLIT_1", "2026-06-02 09:01:00", 120, &err)
+                   && insertCos(&dbA, 1000001, 102, "A_SPLIT_2", "2026-06-02 09:01:00", 450, &err)
+                   && insertCos(&dbB, 1000000, 201, "B_SPLIT_1", "2026-06-02 09:01:01", 80, &err)
+                   && insertCos(&dbB, 1000001, 202, "B_SPLIT_2", "2026-06-02 09:01:02", 90, &err),
+               "stdby03(event): seeded 1->1,000,000 hole and equal-max colliding split-brain events");
+
+        arp::netbus::NetBus busA;
+        arp::netbus::NetBus busB;
+        const QString proc = QStringLiteral("s03_ev_") + suffix;
+        expect(startLoopbackNetBusPair(&busA, &busB, proc),
+               "stdby03(event): loopback NetBus pair connected");
+
+        arp::standby::EventSync syncA;
+        arp::standby::EventSync syncB;
+        syncA.configure(&dbA, iniA);
+        syncB.configure(&dbB, iniB);
+
+        QElapsedTimer holeTimer;
+        holeTimer.start();
+        qint64 simNow = 1000;
+        const auto rowCountOf = [](arp::db::Database *db) -> qint64 {
+            QList<arp::DbRow> r;
+            QString e;
+            if (!db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"HTCOSLOG\""),
+                               QList<arp::DbParam>(), &r, &e)
+                || r.isEmpty()) {
+                return -1;
+            }
+            return r.first().first().toInteger();
+        };
+        for (int round = 0; round < 20 && (rowCountOf(&dbA) < 5 || rowCountOf(&dbB) < 5); ++round) {
+            simNow += 150;
+            arp::netbus::Message msg;
+            while (busA.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncA.handleMessage(msg.payload, simNow, &busA, proc);
+            }
+            while (busB.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncB.handleMessage(msg.payload, simNow, &busB, proc);
+            }
+            syncA.tick(simNow, true, &busA, proc);
+            syncB.tick(simNow, true, &busB, proc);
+            QCoreApplication::processEvents();
+            QThread::msleep(15);
+        }
+        const qint64 holeElapsedMs = holeTimer.elapsed();
+        expect(rowCountOf(&dbA) == 5 && rowCountOf(&dbB) == 5,
+               "stdby03(event): equal-max split-brain colliding events converged to all 5 distinct "
+               "events on both nodes (zero record loss)");
+        expect(holeElapsedMs < 3000,
+               "stdby03(event): 1,000,000-LOCALID hole traversed rapidly via cursor pagination");
+
+        // 继续空转 12 轮验证稳态零回弹（rowsInserted 与 rowsSent 不再无限增长）。
+        for (int flush = 0; flush < 3; ++flush) {
+            simNow += 200;
+            arp::netbus::Message msg;
+            while (busA.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncA.handleMessage(msg.payload, simNow, &busA, proc);
+            }
+            while (busB.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncB.handleMessage(msg.payload, simNow, &busB, proc);
+            }
+            QThread::msleep(15);
+        }
+        const quint64 sentSteadyA = syncA.stats().rowsSent;
+        const quint64 sentSteadyB = syncB.stats().rowsSent;
+        for (int idle = 0; idle < 10; ++idle) {
+            simNow += 600;
+            syncA.tick(simNow, true, &busA, proc);
+            syncB.tick(simNow, true, &busB, proc);
+            QCoreApplication::processEvents();
+            QThread::msleep(15);
+            arp::netbus::Message msg;
+            while (busA.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncA.handleMessage(msg.payload, simNow, &busA, proc);
+            }
+            while (busB.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncB.handleMessage(msg.payload, simNow, &busB, proc);
+            }
+        }
+        expect(rowCountOf(&dbA) == 5 && rowCountOf(&dbB) == 5
+                   && syncA.stats().rowsSent == sentSteadyA
+                   && syncB.stats().rowsSent == sentSteadyB,
+               "stdby03(event): zero ping-pong row traffic or duplication after convergence");
+
+        // 在 B 上确认 A_SPLIT_1（B 库里该事件位于重分配后的 LOCALID >= 1000002，而 B 库 1000000 是未确认的 B_SPLIT_1）：
+        // 对账后 A 库的 A_SPLIT_1（A 库 LOCALID=1000000）必须变为已确认，而两库的 B_SPLIT_1 仍保持未确认不串号。
+        expect(dbB.exec(QStringLiteral("UPDATE \"HTCOSLOG\" SET \"FLAGACK\" = 1, "
+                                       "\"ACKPERSON\" = 'op_split' WHERE \"YXID\" = 101"),
+                        &err),
+               "stdby03(event): acknowledged reallocated YX101 on node B");
+        for (int round = 0; round < 10; ++round) {
+            simNow += 1100;
+            syncA.tick(simNow, true, &busA, proc);
+            syncB.tick(simNow, true, &busB, proc);
+            QCoreApplication::processEvents();
+            QThread::msleep(20);
+            arp::netbus::Message msg;
+            while (busA.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncA.handleMessage(msg.payload, simNow, &busA, proc);
+            }
+            while (busB.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncB.handleMessage(msg.payload, simNow, &busB, proc);
+            }
+        }
+        QList<arp::DbRow> ackCheckA;
+        dbA.queryRows(QStringLiteral("SELECT \"FLAGACK\", \"ACKPERSON\" FROM \"HTCOSLOG\" "
+                                     "WHERE \"YXID\" = 101"),
+                      QList<arp::DbParam>(), &ackCheckA, &err);
+        QList<arp::DbRow> unackCheckA;
+        dbA.queryRows(QStringLiteral("SELECT \"FLAGACK\" FROM \"HTCOSLOG\" WHERE \"YXID\" = 201"),
+                      QList<arp::DbParam>(), &unackCheckA, &err);
+        expect(!ackCheckA.isEmpty() && ackCheckA.first().at(0).toInteger() == 1
+                   && ackCheckA.first().at(1).text() == QStringLiteral("op_split")
+                   && !unackCheckA.isEmpty() && unackCheckA.first().at(0).toInteger() == 0,
+               "stdby03(event): ACK reconciled across reallocated LOCALID by fingerprint without "
+               "cross-acking colliding event");
+
+        dbA.close();
+        dbB.close();
+        busA.stopTransport();
+        busB.stopTransport();
+    }
+
+    // 2. EventSync::sendUnacked 兼容遗留库 FLAGACK IS NULL 未确认行对账。
+    {
+        const QString iniNullA = QDir(dir).filePath(QStringLiteral("s03_null_a.ini"));
+        const QString dbNullA = QDir(dir).filePath(QStringLiteral("s03_null_a.sqlite"));
+        const QString iniNullB = QDir(dir).filePath(QStringLiteral("s03_null_b.ini"));
+        const QString dbNullB = QDir(dir).filePath(QStringLiteral("s03_null_b.sqlite"));
+        expect(createSqliteEventDb(iniNullA, dbNullA, driverPath, schemaPath)
+                   && createSqliteEventDb(iniNullB, dbNullB, driverPath, schemaPath),
+               "stdby03(null-ack): initialized sqlite databases");
+
+        arp::db::Database dbA;
+        arp::db::Database dbB;
+        QString err;
+        expect(dbA.loadFromIni(iniNullA, &err) && dbA.open(&err)
+                   && dbB.loadFromIni(iniNullB, &err) && dbB.open(&err),
+               "stdby03(null-ack): opened sqlite databases");
+        // 在独立临时库上重建允许 FLAGACK 为 NULL 的 HTCOSLOG（模拟 Oracle/历史遗留无 NOT NULL 约束的未确认记录）。
+        const QString recreateNullableCos = QStringLiteral(
+            "CREATE TABLE \"HTCOSLOG_NULLTEST\" AS SELECT * FROM \"HTCOSLOG\" WHERE 1=0");
+        expect(dbB.exec(QStringLiteral("DROP TABLE \"HTCOSLOG\""), &err)
+                   && dbB.exec(QStringLiteral(
+                          "CREATE TABLE \"HTCOSLOG\" ("
+                          "\"LOCALID\" NUMERIC NOT NULL, \"REMOTEID\" NUMERIC NOT NULL, "
+                          "\"SITENAME\" VARCHAR(200), \"BAYNAME\" VARCHAR(200), "
+                          "\"EQUIPNAME\" VARCHAR(200), \"YXID\" NUMERIC, \"YXNAME\" VARCHAR(200), "
+                          "\"OLDVALUE\" NUMERIC, \"NEWVALUE\" NUMERIC, \"STARTTIME\" DATETIME, "
+                          "\"BAYID\" NUMERIC, \"EQUIPID\" NUMERIC, \"MSEC\" NUMERIC NOT NULL, "
+                          "\"SITEID\" NUMERIC NOT NULL, \"FLAGACK\" NUMERIC, "
+                          "\"ACKPERSON\" VARCHAR(80))"), &err),
+               "stdby03(null-ack): prepared nullable FLAGACK HTCOSLOG on standby test DB");
+        Q_UNUSED(recreateNullableCos);
+        expect(dbA.exec(QStringLiteral(
+                   "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"YXID\", \"YXNAME\", "
+                   "\"OLDVALUE\", \"NEWVALUE\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\", "
+                   "\"ACKPERSON\") VALUES (7, 0, 301, 'NULL_ACK_YX', 0, 1, '2026-06-02 10:00:00', "
+                   "0, 1, 1, 'op_null')"), &err)
+                   && dbB.exec(QStringLiteral(
+                       "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"YXID\", \"YXNAME\", "
+                       "\"OLDVALUE\", \"NEWVALUE\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\") "
+                       "VALUES (7, 0, 301, 'NULL_ACK_YX', 0, 1, '2026-06-02 10:00:00', 0, 1, NULL)"),
+                       &err),
+               "stdby03(null-ack): seeded FLAGACK=1 on A and FLAGACK=NULL on B");
+
+        arp::netbus::NetBus busA;
+        arp::netbus::NetBus busB;
+        const QString proc = QStringLiteral("s03_null_") + suffix;
+        expect(startLoopbackNetBusPair(&busA, &busB, proc),
+               "stdby03(null-ack): loopback NetBus pair connected");
+        arp::standby::EventSync syncA;
+        arp::standby::EventSync syncB;
+        syncA.configure(&dbA, iniNullA);
+        syncB.configure(&dbB, iniNullB);
+
+        qint64 simNow = 1000;
+        for (int round = 0; round < 8; ++round) {
+            simNow += 1100;
+            syncA.tick(simNow, true, &busA, proc);
+            syncB.tick(simNow, true, &busB, proc);
+            QCoreApplication::processEvents();
+            QThread::msleep(20);
+            arp::netbus::Message msg;
+            while (busA.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncA.handleMessage(msg.payload, simNow, &busA, proc);
+            }
+            while (busB.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncB.handleMessage(msg.payload, simNow, &busB, proc);
+            }
+        }
+        QList<arp::DbRow> checkB;
+        dbB.queryRows(QStringLiteral("SELECT \"FLAGACK\", \"ACKPERSON\" FROM \"HTCOSLOG\" "
+                                     "WHERE \"LOCALID\" = 7"),
+                      QList<arp::DbParam>(), &checkB, &err);
+        expect(!checkB.isEmpty() && checkB.first().at(0).toInteger() == 1
+                   && checkB.first().at(1).text() == QStringLiteral("op_null"),
+               "stdby03(null-ack): sendUnacked queried FLAGACK IS NULL row and reconciled ACK=1");
+
+        dbA.close();
+        dbB.close();
+        busA.stopTransport();
+        busB.stopTransport();
+    }
+
+    // 3. SignSync 百万级空洞分页 + 脑裂同号挂牌双向收敛 + SIGNINDEX 重绑 + 重分配后摘牌跨号收敛。
+    {
+        const QString iniA = QDir(dir).filePath(QStringLiteral("s03_sg_a.ini"));
+        const QString dbPathA = QDir(dir).filePath(QStringLiteral("s03_sg_a.sqlite"));
+        const QString iniB = QDir(dir).filePath(QStringLiteral("s03_sg_b.ini"));
+        const QString dbPathB = QDir(dir).filePath(QStringLiteral("s03_sg_b.sqlite"));
+        expect(createSqliteEventDb(iniA, dbPathA, driverPath, schemaPath)
+                   && createSqliteEventDb(iniB, dbPathB, driverPath, schemaPath),
+               "stdby03(sign): created pair sqlite databases");
+
+        arp::db::Database dbA;
+        arp::db::Database dbB;
+        QString err;
+        expect(dbA.loadFromIni(iniA, &err) && dbA.open(&err) && dbB.loadFromIni(iniB, &err)
+                   && dbB.open(&err),
+               "stdby03(sign): opened pair sqlite databases");
+
+        // 注入 1,000,000 号同 ID 脑裂挂牌：A 挂设备 101（pic_a.svg），B 挂设备 202（pic_b.svg）。
+        expect(dbA.exec(QStringLiteral(
+                   "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", \"POINTX\", "
+                   "\"POINTY\", \"SIZEX\", \"SIZEY\", \"CREATEPERSON\", \"CREATETIME\", \"SIGNONLINE\") "
+                   "VALUES (1000000, 801, 101, 10, 20, 64, 32, 'op_a', '2026-06-02 11:00:00', 1)"),
+                   &err)
+                   && dbA.exec(QStringLiteral(
+                       "INSERT INTO \"SIGNDATA\" (\"LOCALID\", \"REMOTEID\", \"SIGNINDEX\", "
+                       "\"PICNAME\", \"SIGNTYPE\", \"POINTX\", \"POINTY\", \"TEXTCOLOR\", "
+                       "\"BACKCOLOR\", \"TEXTNAME\", \"SHOWTEXT\", \"NOACTIVE\") "
+                       "VALUES (1000000, 0, 1000000, 'pic_a.svg', 801, 10, 20, 0, 0, '禁合A', 1, 0)"),
+                       &err)
+                   && dbB.exec(QStringLiteral(
+                       "INSERT INTO \"HISSIGNDATA\" (\"ID\", \"MODELID\", \"EQUIPID\", \"POINTX\", "
+                       "\"POINTY\", \"SIZEX\", \"SIZEY\", \"CREATEPERSON\", \"CREATETIME\", \"SIGNONLINE\") "
+                       "VALUES (1000000, 801, 202, 30, 40, 64, 32, 'op_b', '2026-06-02 11:00:01', 1)"),
+                       &err)
+                   && dbB.exec(QStringLiteral(
+                       "INSERT INTO \"SIGNDATA\" (\"LOCALID\", \"REMOTEID\", \"SIGNINDEX\", "
+                       "\"PICNAME\", \"SIGNTYPE\", \"POINTX\", \"POINTY\", \"TEXTCOLOR\", "
+                       "\"BACKCOLOR\", \"TEXTNAME\", \"SHOWTEXT\", \"NOACTIVE\") "
+                       "VALUES (1000000, 0, 1000000, 'pic_b.svg', 801, 30, 40, 0, 0, '禁合B', 1, 0)"),
+                       &err),
+               "stdby03(sign): seeded 1,000,000-ID hole and colliding split-brain signs on A and B");
+
+        arp::netbus::NetBus busA;
+        arp::netbus::NetBus busB;
+        const QString proc = QStringLiteral("s03_sg_") + suffix;
+        expect(startLoopbackNetBusPair(&busA, &busB, proc),
+               "stdby03(sign): loopback NetBus pair connected");
+
+        arp::standby::SignSync syncA;
+        arp::standby::SignSync syncB;
+        syncA.configure(&dbA, iniA);
+        syncB.configure(&dbB, iniB);
+
+        const auto signTableCount = [](arp::db::Database *db, const char *tbl) -> qint64 {
+            QList<arp::DbRow> r;
+            QString e;
+            if (!db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\"").arg(QLatin1String(tbl)),
+                               QList<arp::DbParam>(), &r, &e)
+                || r.isEmpty()) {
+                return -1;
+            }
+            return r.first().first().toInteger();
+        };
+        qint64 simNow = 1000;
+        for (int round = 0;
+             round < 20
+             && (signTableCount(&dbA, "HISSIGNDATA") < 2 || signTableCount(&dbB, "HISSIGNDATA") < 2
+                 || signTableCount(&dbA, "SIGNDATA") < 2 || signTableCount(&dbB, "SIGNDATA") < 2);
+             ++round) {
+            simNow += 220;
+            arp::netbus::Message msg;
+            while (busA.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncA.handleMessage(msg.payload, simNow, &busA, proc);
+            }
+            while (busB.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncB.handleMessage(msg.payload, simNow, &busB, proc);
+            }
+            syncA.tick(simNow, true, true, &busA, proc);
+            syncB.tick(simNow, true, false, &busB, proc);
+            QCoreApplication::processEvents();
+            QThread::msleep(15);
+        }
+        expect(signTableCount(&dbA, "HISSIGNDATA") == 2
+                   && signTableCount(&dbB, "HISSIGNDATA") == 2
+                   && signTableCount(&dbA, "SIGNDATA") == 2
+                   && signTableCount(&dbB, "SIGNDATA") == 2,
+               "stdby03(sign): colliding split-brain HISSIGNDATA and SIGNDATA converged to 2 rows "
+               "on both nodes without loss or duplication");
+
+        // 核验 B 库上重分配后的 pic_a.svg 的 SIGNINDEX 已自动重绑到 B 库 EQUIPID=101 对应的 HISSIGNDATA.ID（1000001），
+        // 模拟在 B 上按 SignStore 方式（按 ID 与 SIGNINDEX）摘除设备 101 的牌，验证 A 库原 1000000 号牌同步摘除且设备 202 不受影响。
+        QList<arp::DbRow> bAlphaHis;
+        dbB.queryRows(QStringLiteral("SELECT \"ID\" FROM \"HISSIGNDATA\" WHERE \"EQUIPID\" = 101"),
+                      QList<arp::DbParam>(), &bAlphaHis, &err);
+        const qint64 bAlphaId = bAlphaHis.isEmpty() ? 0 : bAlphaHis.first().first().toInteger();
+        QList<arp::DbRow> bAlphaData;
+        dbB.queryRows(QStringLiteral("SELECT \"SIGNINDEX\" FROM \"SIGNDATA\" "
+                                     "WHERE \"PICNAME\" = 'pic_a.svg'"),
+                      QList<arp::DbParam>(), &bAlphaData, &err);
+        const qint64 bAlphaSignIdx
+            = bAlphaData.isEmpty() ? -1 : bAlphaData.first().first().toInteger();
+        expect(bAlphaId == 1000001 && bAlphaSignIdx == bAlphaId,
+               "stdby03(sign): reallocated SIGNDATA.SIGNINDEX remapped cleanly to local HISSIGNDATA.ID");
+
+        expect(dbB.exec(QStringLiteral("UPDATE \"HISSIGNDATA\" SET \"SIGNONLINE\" = 0, "
+                                       "\"OVERPERSON\" = 'op_close', "
+                                       "\"OVERTIME\" = '2026-06-02 11:10:00' WHERE \"ID\" = %1")
+                            .arg(bAlphaId),
+                        &err)
+                   && dbB.exec(QStringLiteral("UPDATE \"SIGNDATA\" SET \"NOACTIVE\" = 1 "
+                                              "WHERE \"SIGNINDEX\" = %1")
+                                   .arg(bAlphaId),
+                               &err),
+               "stdby03(sign): closed reallocated Sign Alpha on node B via SIGNINDEX");
+
+        for (int round = 0; round < 12; ++round) {
+            simNow += 300;
+            syncA.tick(simNow, true, true, &busA, proc);
+            syncB.tick(simNow, true, false, &busB, proc);
+            QCoreApplication::processEvents();
+            QThread::msleep(20);
+            arp::netbus::Message msg;
+            while (busA.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncA.handleMessage(msg.payload, simNow, &busA, proc);
+            }
+            while (busB.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                syncB.handleMessage(msg.payload, simNow, &busB, proc);
+            }
+        }
+        QList<arp::DbRow> aHisCheck;
+        dbA.queryRows(QStringLiteral("SELECT \"EQUIPID\", \"SIGNONLINE\" FROM \"HISSIGNDATA\" "
+                                     "ORDER BY \"EQUIPID\""),
+                      QList<arp::DbParam>(), &aHisCheck, &err);
+        QList<arp::DbRow> aDataCheck;
+        dbA.queryRows(QStringLiteral("SELECT \"PICNAME\", \"NOACTIVE\" FROM \"SIGNDATA\" "
+                                     "ORDER BY \"PICNAME\""),
+                      QList<arp::DbParam>(), &aDataCheck, &err);
+        expect(aHisCheck.size() == 2
+                   && aHisCheck.at(0).at(0).toInteger() == 101
+                   && aHisCheck.at(0).at(1).toInteger() == 0
+                   && aHisCheck.at(1).at(0).toInteger() == 202
+                   && aHisCheck.at(1).at(1).toInteger() == 1
+                   && aDataCheck.size() == 2
+                   && aDataCheck.at(0).at(0).text() == QStringLiteral("pic_a.svg")
+                   && aDataCheck.at(0).at(1).toInteger() == 1
+                   && aDataCheck.at(1).at(0).text() == QStringLiteral("pic_b.svg")
+                   && aDataCheck.at(1).at(1).toInteger() == 0,
+               "stdby03(sign): sign closure reconciled across reallocated IDs while keeping Sign Beta active");
+
+        dbA.close();
+        dbB.close();
+        busA.stopTransport();
+        busB.stopTransport();
+    }
+}
+
+// STDBY-04 回归：
+// 对端在序号尚小（<= 16）且未触发心跳超时（< 1000ms）时快速重启、peerNonce 变化（并夹杂已退役旧进程滞后帧），
+// 健康主机必须立即重置序列与双向确认追踪，回发新序号确认，绝不误判单向断链主动降备。
+void testStdby04FastPeerRestart(const QString &dir, const QString &suffix)
+{
+    const int base = allocateBasePort(4);
+    expect(base > 0, "stdby04: allocated loopback ports");
+    if (base <= 0) {
+        return;
+    }
+    const QString instA = QStringLiteral("arpreg_s04a_") + suffix;
+    const QString statusA = QDir(dir).filePath(QStringLiteral("stdby04_a.json"));
+    const QString busName = QStringLiteral("stdby04_") + suffix;
+    const QString lo = QHostAddress(QHostAddress::LocalHost).toString();
+
+    // 启动真实主机 StandbyPairNode，本进程用 NetBus 扮演快速重启的对端备机精确复现 STDBY-04 触发时序。
+    QProcess nodeA;
+    nodeA.setProcessChannelMode(QProcess::MergedChannels);
+    nodeA.start(QCoreApplication::applicationFilePath(),
+                QStringList()
+                    << QStringLiteral("--node")
+                    << QStringLiteral("--instance") << instA
+                    << QStringLiteral("--name") << QStringLiteral("node_a")
+                    << QStringLiteral("--peer-name") << QStringLiteral("node_b")
+                    << QStringLiteral("--master-name") << QStringLiteral("node_a")
+                    << QStringLiteral("--host-prop") << QStringLiteral("1")
+                    << QStringLiteral("--peer-prop") << QStringLiteral("2")
+                    << QStringLiteral("--port-local-a") << QString::number(base)
+                    << QStringLiteral("--port-peer-a") << QString::number(base + 2)
+                    << QStringLiteral("--port-local-b") << QString::number(base + 1)
+                    << QStringLiteral("--port-peer-b") << QString::number(base + 3)
+                    << QStringLiteral("--points") << QStringLiteral("8")
+                    << QStringLiteral("--status-file") << statusA
+                    << QStringLiteral("--bus-name") << busName
+                    << QStringLiteral("--start-wait-ms") << QStringLiteral("400")
+                    << QStringLiteral("--confirm-ms") << QStringLiteral("400"));
+    expect(waitReady(&nodeA, kWaitMs), "stdby04: master node_a ready");
+
+    arp::netbus::NetBus peerBus;
+    peerBus.registerProcess(busName, arp::netbus::kBusTcp);
+    peerBus.registerProcess(busName, arp::netbus::kBusUdp);
+    arp::netbus::TransportParams params;
+    params.planes[0].configured = true;
+    params.planes[0].localAddress = lo;
+    params.planes[0].localPort = base + 2;
+    params.planes[0].peerAddress = lo;
+    params.planes[0].peerPort = base;
+    params.planes[1].configured = true;
+    params.planes[1].localAddress = lo;
+    params.planes[1].localPort = base + 3;
+    params.planes[1].peerAddress = lo;
+    params.planes[1].peerPort = base + 1;
+    params.heartbeatMs = 100;
+    expect(peerBus.startTransport(params), "stdby04: simulated peer NetBus started");
+
+    const arp::netbus::NodeEndpoint ep = arp::netbus::NodeEndpoint::fieldNamePlaceholder();
+    const auto sendSimHb = [&](int role, quint32 epoch, quint64 seq, quint64 ack, quint64 nonce) {
+        const QByteArray wire
+            = QStringLiteral("HB %1 1 1 %2 %3 %4 %5")
+                  .arg(role)
+                  .arg(epoch)
+                  .arg(seq)
+                  .arg(ack)
+                  .arg(nonce)
+                  .toLatin1();
+        peerBus.sendPriority(busName, busName, arp::netbus::kBusUdp, ep, wire);
+        peerBus.sendPriority(busName, busName, arp::netbus::kBusTcp, ep, wire);
+    };
+    const auto drainMasterHb = [&](quint64 *latestMasterSeq, quint64 *latestMasterAck) {
+        bool got = false;
+        arp::netbus::Message msg;
+        const arp::netbus::BusKind buses[2] = {arp::netbus::kBusUdp, arp::netbus::kBusTcp};
+        for (int b = 0; b < 2; ++b) {
+            while (peerBus.receive(busName, buses[b], &msg)) {
+                if (!msg.payload.startsWith("HB ")) {
+                    continue;
+                }
+                const QStringList parts = QString::fromLatin1(msg.payload).split(QLatin1Char(' '));
+                if (parts.size() >= 7) {
+                    *latestMasterSeq = parts.at(5).toULongLong();
+                    *latestMasterAck = parts.at(6).toULongLong();
+                    got = true;
+                }
+            }
+        }
+        return got;
+    };
+
+    // 第一代备机进程（nonce1）：仅发送 12 帧心跳（12 <= 16，触发旧代码的 <=16 盲区）与主机建立双向主备。
+    const quint64 nonce1 = 0x1122334455667788ULL;
+    quint64 masterSeq = 0;
+    quint64 masterAck = 0;
+    for (quint64 seq1 = 1; seq1 <= 12; ++seq1) {
+        drainMasterHb(&masterSeq, &masterAck);
+        sendSimHb(2, 0u, seq1, masterSeq, nonce1);
+        QCoreApplication::processEvents();
+        QThread::msleep(60);
+    }
+    expect(waitUntil([&]() {
+               drainMasterHb(&masterSeq, &masterAck);
+               const NodeStatus st = readStatus(statusA);
+               return st.valid && st.role == 1 && st.bidirectional && masterAck >= 10;
+           }, 4000),
+           "stdby04: master converged with peer generation 1 at seq<=12 (within <=16 threshold)");
+    const int baselineSwitches = readStatus(statusA).switches;
+
+    // 备机瞬间快重启为第二代进程（nonce2 != nonce1）：
+    // 新备机本地序号从 1 重新开始，并严格模拟真实 StandbyPairNode 行为——只有收到 masterAck <= peer2Seq 时才认双向有效、
+    // 且若收不到合法 masterAck 则测试失败；同时夹杂一帧已退役 nonce1 的滞后帧（seq=12）。
+    const quint64 nonce2 = 0x99aabbccddeeff11ULL;
+    quint64 peer2Seq = 1;
+    sendSimHb(0, 0u, peer2Seq, 0u, nonce2);
+    // 注入旧连接滞后帧：不得把主机 m_lastPeerHeartbeatSeq 污染回 12。
+    sendSimHb(2, 0u, 12u, masterSeq, nonce1);
+
+    bool stayedMaster = true;
+    bool masterStayedBidir = true;
+    bool peer2GotValidLowAck = false;
+    QElapsedTimer monitorClock;
+    monitorClock.start();
+    while (monitorClock.elapsed() < 1800) {
+        QCoreApplication::processEvents();
+        QThread::msleep(120);
+        quint64 obsSeq = 0;
+        quint64 obsAck = 0;
+        if (drainMasterHb(&obsSeq, &obsAck)) {
+            masterSeq = obsSeq;
+            masterAck = obsAck;
+            if (masterAck > 0 && masterAck <= peer2Seq) {
+                peer2GotValidLowAck = true;
+            }
+        }
+        peer2Seq += 1;
+        // 仅当新备机已收到合法低序号回执（避免单向伪装）后照常回执主机最新序号；首拍起亦按真实节点回执看到的主机序号。
+        sendSimHb(2, 0u, peer2Seq, masterSeq, nonce2);
+
+        const NodeStatus st = readStatus(statusA);
+        if (st.valid) {
+            if (st.role != 1) {
+                stayedMaster = false;
+            }
+            if (!st.bidirectional) {
+                masterStayedBidir = false;
+            }
+        }
+    }
+    const NodeStatus finalA = readStatus(statusA);
+    expect(peer2GotValidLowAck,
+           "stdby04: master immediately reset echoed peerAck down to restarted peer's low seq (<= peer2Seq)");
+    expect(stayedMaster && masterStayedBidir && finalA.role == 1 && finalA.bidirectional
+               && finalA.switches == baselineSwitches,
+           "stdby04: healthy master maintained role=Master and bidirectional=true across fast peer restart");
+
+    peerBus.stopTransport();
+    stopNodeProcess(&nodeA, instA);
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -1460,6 +2532,9 @@ int main(int argc, char *argv[])
     testTieBreakAndImageSyncGuards(suffix);
     testEventSyncCollision(dir.path(), driverPath, schemaPath);
     testModifySyncStdb01Regressions(dir.path(), driverPath, schemaPath, suffix);
+    testStdby02AndSeam03Regressions(dir.path(), driverPath, schemaPath, suffix);
+    testStdby03Regressions(dir.path(), driverPath, schemaPath, suffix);
+    testStdby04FastPeerRestart(dir.path(), suffix);
 
     std::printf("%s: %s (%d checks, %d failed)\n", kProgram,
                 g_failures == 0 ? "PASS" : "FAIL", g_checks, g_failures);
