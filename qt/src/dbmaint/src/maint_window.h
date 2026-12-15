@@ -8,14 +8,13 @@
 #include <QStringList>
 #include <QThread>
 
+#include <memory>
+
+class QCloseEvent;
 class QComboBox;
 class QLabel;
 
 namespace arp {
-namespace db {
-class Database;
-}
-
 namespace dbmaint {
 
 class GridModel;
@@ -40,7 +39,8 @@ public:
     static QStringList pageTitles();
 
     void setSession(Session *session);
-    /* 导入、导出、备份、恢复用的配置库连接（不转让所有权）；没接库时传空指针。 */
+    /* 导入、导出、备份、恢复用的配置库连接（不转让所有权）；没接库时传空指针。
+     * 工作线程不共享该连接对象，而是按连接配置独立开关连接（SQLite 内存库在当前线程串行）。 */
     void setDatabase(arp::db::Database *database);
     /* 改库的人：写回系统参数时记进版本记录。没登录时为空，记作「数据库维护」。 */
     void setOperatorName(const QString &name);
@@ -51,15 +51,24 @@ public:
     /* 按键切换，不认识的键返回 false。 */
     bool selectPage(const QString &key);
     int currentPage() const;
+    /* 是否有后台维护任务或前台归档长操作正在执行。 */
+    bool isBusy() const;
+    /* 是否有前台模态归档长操作（导入/导出/备份/恢复/校验）正在执行。 */
+    bool isArchiveBusy() const;
 
 signals:
     void settled();
+    void busyChanged(bool busy);
+    void archiveBusyChanged(bool busy);
     void requestLoadUpgrade();
     void requestWriteCfg(QString id, QString version, QString timeText, QString operatorName);
     void requestPreviewCleanup();
     void requestCommitCleanup(QStringList tables);
     void requestWriteRetention(QString id, QString years, QString operatorName);
     void requestLoadHistory(QString table);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
     struct Pages;
@@ -68,6 +77,11 @@ private:
     void buildUpgradePage();
     void buildCleanupPage();
     void buildHistoryPage();
+    void applyDatabase(arp::db::Database *database);
+    void syncWorkerSource();
+    void startWorker();
+    void stopWorker();
+    void onArchiveBusyChanged(bool busy);
     void showResult(QLabel *label, bool ok, const QString &text);
     void setBusy(bool busy, int page);
     void updateActionStates();
@@ -80,10 +94,19 @@ private:
     TaskWorker *m_worker;
     QThread m_thread;
     Session *m_session;
+    std::unique_ptr<BorrowedDatabaseSession> m_borrowedSession;
+    arp::db::Database *m_database;
+    arp::db::Database *m_pendingDatabase;
+    bool m_hasPendingDatabase;
+    bool m_hasWorkerConfig;
+    arp::db::DatabaseConfig m_workerConfig;
+    bool m_singleThreadWorker;
+    bool m_workerThreaded;
     QAtomicInt m_cancel;
     bool m_started;
     bool m_busy;
-    bool m_editable = true;
+    bool m_archiveBusy;
+    bool m_editable;
     QString m_operatorName;
     int m_busyPage;
 };

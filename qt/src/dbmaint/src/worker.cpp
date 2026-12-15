@@ -4,6 +4,10 @@
 
 #include <QDate>
 #include <QMetaType>
+#include <QMutexLocker>
+#include <QThread>
+
+#include <memory>
 
 namespace arp {
 namespace dbmaint {
@@ -36,10 +40,23 @@ private:
 
 } // namespace
 
+struct TaskWorker::SessionLease {
+    std::unique_ptr<OwnedDatabaseSession> owned;
+    Session *session;
+
+    SessionLease()
+        : session(nullptr)
+    {
+    }
+};
+
 TaskWorker::TaskWorker(QAtomicInt *cancel, QObject *parent)
     : QObject(parent)
     , m_cancel(cancel)
     , m_session(0)
+    , m_sessionThread(nullptr)
+    , m_sessionHasDatabase(false)
+    , m_hasDbConfig(false)
     , m_busy(false)
     , m_planValid(false) {
     qRegisterMetaType<QVector<QStringList> >("QVector<QStringList>");
@@ -47,7 +64,65 @@ TaskWorker::TaskWorker(QAtomicInt *cancel, QObject *parent)
 
 void TaskWorker::setSession(Session *session)
 {
+    QMutexLocker lock(&m_configMutex);
     m_session = session;
+    m_sessionThread = session != nullptr ? QThread::currentThread() : nullptr;
+    m_sessionHasDatabase = session != nullptr && session->database() != nullptr;
+}
+
+void TaskWorker::setDatabaseConfig(const arp::db::DatabaseConfig &config)
+{
+    QMutexLocker lock(&m_configMutex);
+    m_dbConfig = config;
+    m_hasDbConfig = !config.driver.isEmpty() && !config.library.isEmpty();
+}
+
+void TaskWorker::clearDatabaseConfig()
+{
+    QMutexLocker lock(&m_configMutex);
+    m_dbConfig = arp::db::DatabaseConfig();
+    m_hasDbConfig = false;
+}
+
+bool TaskWorker::acquireSession(SessionLease *lease, QString *errorMessage)
+{
+    bool hasConfig = false;
+    arp::db::DatabaseConfig config;
+    Session *external = nullptr;
+    QThread *ownerThread = nullptr;
+    bool externalHasDb = false;
+    {
+        QMutexLocker lock(&m_configMutex);
+        hasConfig = m_hasDbConfig;
+        config = m_dbConfig;
+        external = m_session;
+        ownerThread = m_sessionThread;
+        externalHasDb = m_sessionHasDatabase;
+    }
+    if (hasConfig) {
+        lease->owned.reset(new OwnedDatabaseSession());
+        if (!lease->owned->open(config, errorMessage)) {
+            lease->owned.reset();
+            return false;
+        }
+        lease->session = lease->owned.get();
+        return true;
+    }
+    if (external != nullptr) {
+        if ((externalHasDb || external->database() != nullptr)
+            && QThread::currentThread() != ownerThread) {
+            if (errorMessage != nullptr) {
+                *errorMessage = trLine("数据库连接不能跨线程使用");
+            }
+            return false;
+        }
+        lease->session = external;
+        return true;
+    }
+    if (errorMessage != nullptr) {
+        *errorMessage = trLine("会话未打开");
+    }
+    return false;
 }
 
 bool TaskWorker::begin(const QString &token)
@@ -90,7 +165,8 @@ void TaskWorker::reloadUpgrade()
     }
     UpgradeView view;
     QString error;
-    if (!arp::dbmaint::loadUpgrade(m_session, &view, &error)) {
+    SessionLease lease;
+    if (!acquireSession(&lease, &error) || !arp::dbmaint::loadUpgrade(lease.session, &view, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
@@ -112,13 +188,15 @@ void TaskWorker::writeCfg(QString id, QString version, QString timeText, QString
         return;
     }
     QString error;
-    if (!writeCfgVersion(m_session, id, version, timeText, operatorName, &error)) {
+    SessionLease lease;
+    if (!acquireSession(&lease, &error)
+        || !writeCfgVersion(lease.session, id, version, timeText, operatorName, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
     }
     UpgradeView view;
-    if (!arp::dbmaint::loadUpgrade(m_session, &view, &error)) {
+    if (!arp::dbmaint::loadUpgrade(lease.session, &view, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
@@ -141,7 +219,9 @@ void TaskWorker::previewCleanup()
     }
     CleanupPlan plan;
     QString error;
-    if (!arp::dbmaint::previewCleanup(m_session, QDate::currentDate(), &plan, &error)) {
+    SessionLease lease;
+    if (!acquireSession(&lease, &error)
+        || !arp::dbmaint::previewCleanup(lease.session, QDate::currentDate(), &plan, &error)) {
         m_planValid = false;
         finish();
         emit taskFailed(token, error);
@@ -192,7 +272,9 @@ void TaskWorker::commitCleanup(QStringList tables)
     WorkerProgress progress(this, m_cancel);
     QString summary;
     QString error;
-    const bool ok = runCleanup(m_session, m_plan, tables, &progress, &summary, &error);
+    SessionLease lease;
+    const bool ok = acquireSession(&lease, &error)
+                    && runCleanup(lease.session, m_plan, tables, &progress, &summary, &error);
     m_planValid = false;
     finish();
     if (!ok) {
@@ -209,7 +291,9 @@ void TaskWorker::writeRetention(QString id, QString years, QString operatorName)
         return;
     }
     QString error;
-    if (!arp::dbmaint::writeRetention(m_session, id, years, operatorName, &error)) {
+    SessionLease lease;
+    if (!acquireSession(&lease, &error)
+        || !arp::dbmaint::writeRetention(lease.session, id, years, operatorName, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
@@ -228,7 +312,9 @@ void TaskWorker::loadHistory(QString table)
     SqlResult result;
     int total = 0;
     QString error;
-    if (!arp::dbmaint::loadHistory(m_session, table, &result, &total, &error)) {
+    SessionLease lease;
+    if (!acquireSession(&lease, &error)
+        || !arp::dbmaint::loadHistory(lease.session, table, &result, &total, &error)) {
         finish();
         emit taskFailed(token, error);
         return;

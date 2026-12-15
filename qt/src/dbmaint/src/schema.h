@@ -38,7 +38,6 @@ struct TableSpec {
 enum CleanupKind {
     CleanupOlderThan = 1,
     CleanupClosedOlderThan = 2,
-    CleanupUnsavedOlderThan = 3,
     CleanupCatalogOnly = 4
 };
 

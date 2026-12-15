@@ -4,10 +4,13 @@
 #include "arp/studio/config_page.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
-#include "session.h"
+#include "arp/studio/studio_store.h"
 #include "maint_window.h"
+#include "session.h"
 
+#include <QCloseEvent>
 #include <QCoreApplication>
+#include <QPointer>
 #include <QVBoxLayout>
 
 #include <memory>
@@ -21,52 +24,41 @@ QString trMaint(const char *text) {
     return QCoreApplication::translate("arp::dbmaint::MaintPage", text);
 }
 
-/* 维护会话接到组态工具已经打开的配置库连接上（不转让所有权）。 */
-class StudioDatabaseSession : public Session {
-public:
-    explicit StudioDatabaseSession(arp::db::Database *database) : m_database(database) {}
-
-    bool isOpen() const override { return m_database != nullptr && m_database->isOpen(); }
-    bool exec(const QString &sql, QString *errorMessage) override {
-        return isOpen() && m_database->exec(sql, errorMessage);
-    }
-    bool query(const QString &sql, RowCallback callback, void *userData, QString *errorMessage) override {
-        return isOpen() && m_database->query(sql, callback, userData, errorMessage);
-    }
-    SqlDialect dialect() const override {
-        return m_database != nullptr ? sessionDialectOf(m_database->driver()) : SqlDialectOracle;
-    }
-    arp::db::Database *database() const override { return m_database; }
-
-private:
-    arp::db::Database *m_database;
-};
-
-/* 数据库维护窗口嵌成文档页。没接库时用空的内存会话，页面里提示先连接配置库。左边配置导航
- * 「数据库维护」下的六个节点打开这一页时带上项的键（"import"……"history"），
- * 经 focusObject 切过去。 */
+/* 数据库维护窗口嵌成文档页。没接库时用空的内存会话，页面里提示先连接配置库；接库时把配置库指针
+ * 交给界面线程面板，并由 MaintWindow 提取 DatabaseConfig 让后台工作线程独立开关连接（单连接
+ * SQLite 内存库在当前线程串行），绝不跨线程共享同一 QSqlDatabase。左边配置导航「数据库维护」下的
+ * 六个节点打开这一页时带上项的键（"import"……"history"），经 focusObject 切过去。 */
 class MaintPage : public arp::studio::ConfigPage {
 public:
     MaintPage(arp::studio::StudioContext *context, QWidget *parent)
-        : ConfigPage(parent), m_window(new MaintWindow(this)) {
+        : ConfigPage(parent)
+        , m_context(context)
+        , m_boundDatabase(nullptr)
+        , m_window(new MaintWindow(this)) {
         setObjectName(QStringLiteral("page.maint.dbmaint"));
-        if (context->database() != nullptr) {
-            m_session.reset(new StudioDatabaseSession(context->database()));
-        } else {
-            m_session.reset(new MemorySession);
-            context->report(arp::studio::MessageLevel::Info, trMaint("数据库维护"),
-                            trMaint("没有连接配置库，数据库维护只在示例数据上操作"), pageKey());
-        }
         m_window->setWindowFlags(Qt::Widget);
-        m_window->setSession(m_session.get());
-        m_window->setDatabase(context->database());
+        bindDatabase(context != nullptr ? context->database() : nullptr, true);
         /* 写回系统参数时，版本记录的修改人取组态工具当前登录的用户。 */
         const auto followUser = [this, context]() {
+            if (context == nullptr) {
+                return;
+            }
             const arp::ui::Session &session = context->session();
             m_window->setOperatorName(session.isLoggedIn() ? session.userName() : QString());
         };
         followUser();
-        connect(context, &arp::studio::StudioContext::sessionChanged, this, followUser);
+        if (context != nullptr) {
+            connect(context, &arp::studio::StudioContext::sessionChanged, this, followUser);
+            if (context->store() != nullptr) {
+                connect(context->store(), &arp::studio::StudioStore::changed, this, [this]() {
+                    if (m_context != nullptr && m_context->database() != m_boundDatabase) {
+                        bindDatabase(m_context->database(), false);
+                    }
+                });
+            }
+        }
+        connect(m_window, &MaintWindow::archiveBusyChanged, this,
+                [this](bool busy) { emit modifiedChanged(busy); });
         QVBoxLayout *root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
         root->addWidget(m_window);
@@ -74,11 +66,28 @@ public:
     }
 
     /* 窗口里的后台线程还在用会话，先删窗口再让成员析构。 */
-    ~MaintPage() override { delete m_window; }
+    ~MaintPage() override {
+        delete m_window;
+        m_window = nullptr;
+    }
 
     QString pageKey() const override { return QStringLiteral("maint.dbmaint"); }
     QString pageTitle() const override { return trMaint("数据库维护"); }
-    void focusObject(const QString &objectKey) override { m_window->selectPage(objectKey); }
+    bool isModified() const override { return m_window != nullptr && m_window->isArchiveBusy(); }
+    bool save(QString *error) override {
+        if (m_window != nullptr && m_window->isArchiveBusy()) {
+            if (error != nullptr) {
+                *error = trMaint("数据库维护长操作正在执行，请等待完成或取消后再关闭页面或切换配置库");
+            }
+            return false;
+        }
+        return true;
+    }
+    void focusObject(const QString &objectKey) override {
+        if (m_window != nullptr) {
+            m_window->selectPage(objectKey);
+        }
+    }
     void runCheck(arp::studio::StudioContext *context) override {
         if (context == nullptr) {
             return;
@@ -93,10 +102,51 @@ public:
     }
     void setEditable(bool editable) override {
         ConfigPage::setEditable(editable);
-        m_window->setEditable(editable);
+        if (m_window != nullptr) {
+            m_window->setEditable(editable);
+        }
+    }
+
+protected:
+    void closeEvent(QCloseEvent *event) override {
+        if (m_window != nullptr && m_window->isArchiveBusy()) {
+            event->ignore();
+            return;
+        }
+        ConfigPage::closeEvent(event);
     }
 
 private:
+    void bindDatabase(arp::db::Database *database, bool initial) {
+        m_boundDatabase = database;
+        if (database != nullptr) {
+            arp::db::DatabaseConfig config;
+            if (extractDatabaseConfig(database, &config) && !isSqliteMemoryDatabase(config)) {
+                m_window->setDatabase(database);
+                m_window->setSession(nullptr);
+                if (!m_window->isBusy()) {
+                    m_session.reset();
+                }
+            } else {
+                std::unique_ptr<Session> next(new BorrowedDatabaseSession(database));
+                m_window->setSession(next.get());
+                m_window->setDatabase(database);
+                m_session = std::move(next);
+            }
+            return;
+        }
+        std::unique_ptr<Session> next(new MemorySession);
+        m_window->setSession(next.get());
+        m_window->setDatabase(nullptr);
+        m_session = std::move(next);
+        if (initial && m_context != nullptr) {
+            m_context->report(arp::studio::MessageLevel::Info, trMaint("数据库维护"),
+                              trMaint("没有连接配置库，数据库维护只在示例数据上操作"), pageKey());
+        }
+    }
+
+    QPointer<arp::studio::StudioContext> m_context;
+    arp::db::Database *m_boundDatabase;
     std::unique_ptr<Session> m_session;
     MaintWindow *m_window;
 };

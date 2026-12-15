@@ -4,6 +4,7 @@
 #include "arp/db/database.h"
 #include "arp/dbmaint/package_service.h"
 #include "arp/dbmaint/table_titles.h"
+#include "session.h"
 #include "style.h"
 
 #include <QCheckBox>
@@ -14,14 +15,56 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QVBoxLayout>
 
 namespace arp {
 namespace dbmaint {
 
+class ExportPanel::OperationGuard {
+public:
+    explicit OperationGuard(ExportPanel *panel)
+        : m_panel(panel) {
+        if (!m_panel.isNull()) {
+            m_panel->m_running = true;
+            m_panel->updateEnabled();
+            emit m_panel->busyChanged(true);
+        }
+    }
+
+    ~OperationGuard() {
+        if (m_panel.isNull()) {
+            return;
+        }
+        m_panel->m_activeRunner = nullptr;
+        m_panel->m_running = false;
+        if (m_panel->m_hasPendingDatabase) {
+            arp::db::Database *pending = m_panel->m_pendingDatabase;
+            m_panel->m_pendingDatabase = nullptr;
+            m_panel->m_hasPendingDatabase = false;
+            m_panel->applyDatabase(pending);
+        } else {
+            m_panel->updateEnabled();
+        }
+        emit m_panel->busyChanged(false);
+    }
+
+private:
+    OperationGuard(const OperationGuard &) = delete;
+    OperationGuard &operator=(const OperationGuard &) = delete;
+
+    QPointer<ExportPanel> m_panel;
+};
+
 ExportPanel::ExportPanel(QWidget *parent)
-    : QWidget(parent), m_database(nullptr), m_busy(false) {
+    : QWidget(parent)
+    , m_database(nullptr)
+    , m_pendingDatabase(nullptr)
+    , m_hasPendingDatabase(false)
+    , m_busy(false)
+    , m_running(false)
+    , m_activeRunner(nullptr) {
     QVBoxLayout *layout = Style::page(this);
     layout->addWidget(Style::title(tr("配置库导出"), this));
     layout->addWidget(Style::hint(
@@ -42,6 +85,7 @@ ExportPanel::ExportPanel(QWidget *parent)
         form->addWidget(field, row, 1, grow ? Qt::Alignment() : Qt::AlignLeft | Qt::AlignVCenter);
     };
     m_mode = new QComboBox(this);
+    m_mode->setObjectName(QStringLiteral("export.mode"));
     m_mode->addItem(tr("单表表格文件"), ModeTable);
     m_mode->addItem(tr("按类别打包"), ModeCategories);
     m_mode->addItem(tr("按厂站打包"), ModeSite);
@@ -86,6 +130,7 @@ ExportPanel::ExportPanel(QWidget *parent)
     QHBoxLayout *fileRow = new QHBoxLayout(fileBox);
     Style::polish(fileRow);
     m_path = new QLineEdit(this);
+    m_path->setObjectName(QStringLiteral("export.path"));
     m_path->setPlaceholderText(tr("导出到的文件"));
     m_browse = Style::button(tr("浏览…"), false, this);
     fileRow->addWidget(m_path, 1);
@@ -120,12 +165,41 @@ void ExportPanel::setBusy(bool busy) {
     updateEnabled();
 }
 
+bool ExportPanel::isRunning() const {
+    return m_running;
+}
+
+void ExportPanel::cancelActiveOperation() {
+    if (m_activeRunner != nullptr) {
+        m_activeRunner->requestCancel();
+    }
+}
+
 void ExportPanel::updateEnabled() {
-    m_export->setEnabled(!m_busy && m_database != nullptr && m_database->isOpen());
-    m_browse->setEnabled(!m_busy);
+    const bool busy = m_busy || m_running;
+    m_export->setEnabled(!busy && m_database != nullptr && m_database->isOpen());
+    m_browse->setEnabled(!busy);
+    m_mode->setEnabled(!busy);
+    m_table->setEnabled(!busy);
+    m_categoryBox->setEnabled(!busy);
+    m_siteBox->setEnabled(!busy);
+    m_path->setEnabled(!busy);
+    m_note->setEnabled(!busy);
 }
 
 void ExportPanel::setDatabase(arp::db::Database *database) {
+    if (m_running) {
+        m_pendingDatabase = database;
+        m_hasPendingDatabase = true;
+        if (database != m_database) {
+            cancelActiveOperation();
+        }
+        return;
+    }
+    applyDatabase(database);
+}
+
+void ExportPanel::applyDatabase(arp::db::Database *database) {
     m_database = database;
     const bool ready = database != nullptr && database->isOpen();
     m_state->setText(ready ? QString() : tr("连接配置库后才能导出。"));
@@ -166,16 +240,27 @@ void ExportPanel::loadSites() {
 }
 
 void ExportPanel::browse() {
+    if (m_busy || m_running) {
+        return;
+    }
     const bool table = m_mode->currentData().toInt() == ModeTable;
-    const QString path = QFileDialog::getSaveFileName(
-        this, tr("导出到"), m_path->text(), table ? tr("表格文件 (*.csv)") : tr("数据包 (*.arpdat)"));
+    QPointer<ExportPanel> self(this);
+    QString path;
+    {
+        OperationGuard guard(this);
+        path = QFileDialog::getSaveFileName(
+            this, tr("导出到"), m_path->text(), table ? tr("表格文件 (*.csv)") : tr("数据包 (*.arpdat)"));
+    }
+    if (self.isNull()) {
+        return;
+    }
     if (!path.isEmpty()) {
         m_path->setText(path);
     }
 }
 
 void ExportPanel::runExport() {
-    if (m_database == nullptr || !m_database->isOpen()) {
+    if (m_busy || m_running || m_database == nullptr || !m_database->isOpen()) {
         return;
     }
     const QString path = m_path->text().trimmed();
@@ -184,36 +269,54 @@ void ExportPanel::runExport() {
         return;
     }
     const int mode = m_mode->currentData().toInt();
+    PackageScope scope;
+    if (mode == ModeCategories) {
+        for (const QCheckBox *box : m_categories) {
+            if (box->isChecked()) {
+                scope.tables += box->property("tables").toStringList();
+            }
+        }
+        if (scope.tables.isEmpty()) {
+            Style::showResult(m_result, false, tr("至少勾选一个类别"));
+            return;
+        }
+    } else if (mode == ModeSite) {
+        if (m_site->currentIndex() < 0) {
+            Style::showResult(m_result, false, tr("库里没有厂站"));
+            return;
+        }
+        scope.kind = PackageScopeKind::Site;
+        scope.siteId = m_site->currentData().toLongLong();
+        scope.includeCommon = m_common->isChecked();
+    } else if (mode == ModeTemplate) {
+        scope.kind = PackageScopeKind::Template;
+    }
+    const QString table = m_table->currentData().toString();
+    const QString note = m_note->text().trimmed();
     QString error;
     ArchiveSummary summary;
     bool ok = false;
-    if (mode == ModeTable) {
-        ok = exportTableCsv(m_database, m_table->currentData().toString(), path, &summary, &error);
-    } else {
-        PackageScope scope;
-        if (mode == ModeCategories) {
-            for (const QCheckBox *box : m_categories) {
-                if (box->isChecked()) {
-                    scope.tables += box->property("tables").toStringList();
+    QPointer<ExportPanel> self(this);
+    {
+        OperationGuard guard(this);
+        ScopedArchiveDb opDb(m_database, &error);
+        if (opDb.database() != nullptr) {
+            if (mode == ModeTable) {
+                ok = exportTableCsv(opDb.database(), table, path, &summary, &error);
+            } else {
+                ArchiveRunner runner(this, tr("正在导出"));
+                if (!self.isNull()) {
+                    m_activeRunner = &runner;
+                }
+                ok = exportPackage(opDb.database(), path, scope, note, &runner, &summary, &error);
+                if (!self.isNull()) {
+                    m_activeRunner = nullptr;
                 }
             }
-            if (scope.tables.isEmpty()) {
-                Style::showResult(m_result, false, tr("至少勾选一个类别"));
-                return;
-            }
-        } else if (mode == ModeSite) {
-            if (m_site->currentIndex() < 0) {
-                Style::showResult(m_result, false, tr("库里没有厂站"));
-                return;
-            }
-            scope.kind = PackageScopeKind::Site;
-            scope.siteId = m_site->currentData().toLongLong();
-            scope.includeCommon = m_common->isChecked();
-        } else {
-            scope.kind = PackageScopeKind::Template;
         }
-        ArchiveRunner runner(this, tr("正在导出"));
-        ok = exportPackage(m_database, path, scope, m_note->text().trimmed(), &runner, &summary, &error);
+    }
+    if (self.isNull()) {
+        return;
     }
     Style::showResult(m_result, ok,
                              ok ? tr("已导出 %1 项内容、%2 行到 %3").arg(summary.tables).arg(summary.rows).arg(path)

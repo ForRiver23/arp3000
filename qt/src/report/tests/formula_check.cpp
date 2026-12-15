@@ -312,6 +312,87 @@ void checkChains()
     expect(deep.cellAt(598, 0).runValue == 1.0, QStringLiteral("链尾附近的单元格仍正常算出"));
 }
 
+/* RPT-01 回归：公式超大范围先裁剪并受硬上限约束，Document::pasteArea 负坐标不越界且对齐裁剪源偏移。 */
+void checkLargeRangesAndPaste()
+{
+    /* 未限定边界的单元格来源：超大范围立即报公式错误，不 OOM / 不卡死。 */
+    MapSource unbounded;
+    unbounded.values.insert(QStringLiteral("A1"), FormulaValue::makeNumber(1.0));
+    FormulaEngine engine(&unbounded);
+    const FormulaValue huge = engine.evaluate(QStringLiteral("=SUM(A1:ZZ999999)"));
+    expect(huge.kind == FormulaValue::Kind::Error && huge.message.contains(QStringLiteral("范围过大")),
+           QStringLiteral("无边界源展开 A1:ZZ999999 应返回范围过大错误"));
+    const FormulaValue overLimit = engine.evaluate(QStringLiteral("=SUM(A1:Z3000)"));
+    expect(overLimit.kind == FormulaValue::Kind::Error,
+           QStringLiteral("超过 65536 格的区域引用应返回公式错误"));
+
+    /* 有文档边界：小文档先裁剪到实际边界正常求值；整段落在边界外返回 0；VLOOKUP 超限报错。 */
+    Document smallDoc;
+    smallDoc.resize(10, 6);
+    setText(&smallDoc, 0, 0, QStringLiteral("10"));
+    setText(&smallDoc, 1, 0, QStringLiteral("25"));
+    setFormula(&smallDoc, 0, 1, QStringLiteral("=SUM(A1:A999999)"));
+    setFormula(&smallDoc, 1, 1, QStringLiteral("=SUM(Z100:ZZ999999)"));
+    setFormula(&smallDoc, 2, 1, QStringLiteral("=VLOOKUP(10,A1:ZZ999999,2,0)"));
+    FormulaSheet smallSheet(&smallDoc);
+    smallSheet.evaluateAll();
+    expect(smallDoc.cellAt(0, 1).hasRunValue && smallDoc.cellAt(0, 1).runValue == 35.0,
+           QStringLiteral("小文档裁剪 A1:A999999 后求得 35"));
+    expect(smallDoc.cellAt(1, 1).hasRunValue && smallDoc.cellAt(1, 1).runValue == 0.0,
+           QStringLiteral("完全越界范围 Z100:ZZ999999 裁剪后求得 0"));
+    expect(smallDoc.cellAt(2, 1).hasError,
+           QStringLiteral("VLOOKUP 超大范围应报公式错误"));
+
+    /* 大文档裁剪后仍超硬上限（500 * 199 = 99500 > 65536）：应报公式错误。 */
+    Document bigDoc;
+    bigDoc.resize(500, 200);
+    setText(&bigDoc, 0, 1, QStringLiteral("7"));
+    setFormula(&bigDoc, 0, 0, QStringLiteral("=SUM(B1:ZZ999999)"));
+    FormulaSheet bigSheet(&bigDoc);
+    bigSheet.evaluateAll();
+    expect(bigDoc.cellAt(0, 0).hasError && bigDoc.cellAt(0, 0).runMessage.contains(QStringLiteral("范围过大")),
+           QStringLiteral("大文档裁剪后仍超硬上限应返回范围过大错误"));
+
+    /* pasteArea 负坐标与完全越界回归。 */
+    Document block;
+    block.resize(3, 3);
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            setText(&block, r, c, QStringLiteral("%1,%2").arg(r).arg(c));
+        }
+    }
+    block.cellAt(1, 1).formula = QStringLiteral("=D4+1");
+    block.mergeCells(QRect(1, 1, 2, 2));
+
+    Document target;
+    target.resize(4, 4);
+    expect(target.pasteArea(block, 2, 2, -5, -5) == 0, QStringLiteral("完全在左上角外的粘贴应粘贴 0 格"));
+    expect(target.pasteArea(block, 2, 2, -3, 0) == 0, QStringLiteral("紧贴上边界外的粘贴应粘贴 0 格"));
+    expect(target.pasteArea(block, 2, 2, 0, -3) == 0, QStringLiteral("紧贴左边界外的粘贴应粘贴 0 格"));
+    expect(target.pasteArea(block, 2, 2, 4, 4) == 0, QStringLiteral("完全在右下角外的粘贴应粘贴 0 格"));
+
+    const int pasted = target.pasteArea(block, 2, 2, -1, -1);
+    expect(pasted == 4, QStringLiteral("3x3 贴到 (-1,-1) 应裁剪粘贴右下角 2x2 共 4 格"));
+    expect(target.cellAt(0, 0).text == QStringLiteral("1,1")
+               && target.cellAt(0, 1).text == QStringLiteral("1,2")
+               && target.cellAt(1, 0).text == QStringLiteral("2,1")
+               && target.cellAt(1, 1).text == QStringLiteral("2,2"),
+           QStringLiteral("负坐标粘贴应按 target 裁剪偏移写入 block 的 (1..2,1..2)"));
+    expect(target.cellAt(0, 0).row == 0 && target.cellAt(0, 0).col == 0
+               && target.cellAt(1, 1).row == 1 && target.cellAt(1, 1).col == 1,
+           QStringLiteral("粘贴后单元格内部行列号与目标格一致"));
+    expect(target.cellAt(0, 0).formula == QStringLiteral("=A1+1"),
+           QStringLiteral("负坐标粘贴后相对引用按 (-1-2, -1-2) 正确平移为 A1"));
+    expect(target.spanAt(0, 0) == arp::report::CellSpan(0, 0, 2, 2),
+           QStringLiteral("块内合并区域随负坐标裁剪对齐到 (0,0,2,2)"));
+    expect(target.cellAt(2, 2).text.isEmpty() && target.cellAt(3, 3).text.isEmpty(),
+           QStringLiteral("粘贴范围外的单元格不受影响"));
+
+    const int bottomRightPasted = target.pasteArea(block, 0, 0, 3, 3);
+    expect(bottomRightPasted == 1 && target.cellAt(3, 3).text == QStringLiteral("0,0"),
+           QStringLiteral("右下角越界裁剪只粘贴 (0,0) 到 (3,3)"));
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -332,6 +413,7 @@ int main(int argc, char **argv)
     checkReferences();
     checkSheet();
     checkChains();
+    checkLargeRangesAndPaste();
     if (g_failures > 0) {
         errorStream() << kProgram << ": " << g_failures << QStringLiteral(" 项失败，共 ") << g_checks << QStringLiteral(" 项\n");
         return 1;

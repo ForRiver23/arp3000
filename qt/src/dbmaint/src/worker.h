@@ -4,9 +4,12 @@
 #include "service.h"
 
 #include <QAtomicInt>
+#include <QMutex>
 #include <QObject>
 #include <QStringList>
 #include <QVector>
+
+class QThread;
 
 namespace arp {
 namespace dbmaint {
@@ -27,6 +30,9 @@ public:
     explicit TaskWorker(QAtomicInt *cancel, QObject *parent = 0);
 
     void setSession(Session *session);
+    /* 按连接配置在工作线程内独立打开与关闭数据库连接，绝不跨线程共享同一 QSqlDatabase。 */
+    void setDatabaseConfig(const arp::db::DatabaseConfig &config);
+    void clearDatabaseConfig();
 
 public slots:
     void reloadUpgrade();
@@ -48,13 +54,21 @@ signals:
                       QStringList totals, QStringList deletes, QStringList selectable);
 
 private:
+    struct SessionLease;
+
     bool begin(const QString &token);
     void finish();
+    bool acquireSession(SessionLease *lease, QString *errorMessage);
     QVector<QStringList> gridRows(const SqlResult &result) const;
 
     QAtomicInt *m_cancel;
-    // 宿主给的会话（系统维护里接组态外框的配置库连接），不转让所有权。
+    mutable QMutex m_configMutex;
+    // 宿主给的内存会话或同线程串行会话；真实库/文件库一律经 m_dbConfig 在本线程开独立连接。
     Session *m_session;
+    QThread *m_sessionThread;
+    bool m_sessionHasDatabase;
+    bool m_hasDbConfig;
+    arp::db::DatabaseConfig m_dbConfig;
     bool m_busy;
     bool m_planValid;
     CleanupPlan m_plan;

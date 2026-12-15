@@ -125,10 +125,17 @@ QString cleanupWhere(const CleanupSpec &spec, const QString &cutoff, SqlDialect 
     if (spec.kind == CleanupClosedOlderThan) {
         return QString::fromLatin1("\"OVERTIME\" IS NOT NULL AND ") + older;
     }
-    if (spec.kind == CleanupUnsavedOlderThan) {
-        return QString::fromLatin1("\"SAVEHISTORY\" = 0 AND ") + older;
-    }
     return older;
+}
+
+/* 改库版本链相关表禁止在历史清理中单表删除，否则主备改库同步会因版本不连续失效。 */
+bool isVersionChainTable(const QString &table)
+{
+    const QString key = table.trimmed().toUpper();
+    return key == QLatin1String("CFGMODIFYINDEXLOG")
+           || key == QLatin1String("RTMODIFYONLINE")
+           || key == QLatin1String("CFGMODIFYLOG")
+           || key == QLatin1String("DBMODIFYVERSION");
 }
 
 const CleanupSpec *findCleanup(const QString &table)
@@ -353,6 +360,9 @@ bool runCleanup(Session *session,
     for (int i = 0; i < total; ++i) {
         if (progress != 0 && progress->cancelled()) {
             return setError(errorMessage, trLine("已取消，已处理 %1 张表").arg(i));
+        }
+        if (isVersionChainTable(tables.at(i))) {
+            return setError(errorMessage, trLine("改库版本链相关表禁止按年限清理"));
         }
         const CleanupSpec *spec = findCleanup(tables.at(i));
         if (spec == 0 || spec->kind == CleanupCatalogOnly) {

@@ -5,6 +5,7 @@
 #include "arp/dbmaint/backup_service.h"
 #include "arp/dbmaint/table_catalog.h"
 #include "arp/ui/widgets.h"
+#include "session.h"
 #include "style.h"
 
 #include <QComboBox>
@@ -17,6 +18,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QSettings>
 #include <QTableWidget>
@@ -41,8 +43,50 @@ QString rememberedDirectory() {
 
 }  // namespace
 
+class BackupPanel::OperationGuard {
+public:
+    explicit OperationGuard(BackupPanel *panel)
+        : m_panel(panel) {
+        if (!m_panel.isNull()) {
+            m_panel->m_running = true;
+            m_panel->updateEnabled();
+            emit m_panel->busyChanged(true);
+        }
+    }
+
+    ~OperationGuard() {
+        if (m_panel.isNull()) {
+            return;
+        }
+        m_panel->m_activeRunner = nullptr;
+        m_panel->m_running = false;
+        if (m_panel->m_hasPendingDatabase) {
+            arp::db::Database *pending = m_panel->m_pendingDatabase;
+            m_panel->m_pendingDatabase = nullptr;
+            m_panel->m_hasPendingDatabase = false;
+            m_panel->applyDatabase(pending);
+        } else {
+            m_panel->updateEnabled();
+        }
+        emit m_panel->busyChanged(false);
+    }
+
+private:
+    OperationGuard(const OperationGuard &) = delete;
+    OperationGuard &operator=(const OperationGuard &) = delete;
+
+    QPointer<BackupPanel> m_panel;
+};
+
 BackupPanel::BackupPanel(QWidget *parent)
-    : QWidget(parent), m_database(nullptr), m_busy(false) {
+    : QWidget(parent)
+    , m_database(nullptr)
+    , m_pendingDatabase(nullptr)
+    , m_hasPendingDatabase(false)
+    , m_busy(false)
+    , m_running(false)
+    , m_editable(true)
+    , m_activeRunner(nullptr) {
     QVBoxLayout *layout = Style::page(this);
     layout->addWidget(Style::title(tr("备份恢复"), this));
     layout->addWidget(Style::hint(
@@ -120,16 +164,42 @@ void BackupPanel::setEditable(bool editable) {
     updateEnabled();
 }
 
+bool BackupPanel::isRunning() const {
+    return m_running;
+}
+
+void BackupPanel::cancelActiveOperation() {
+    if (m_activeRunner != nullptr) {
+        m_activeRunner->requestCancel();
+    }
+}
+
 void BackupPanel::updateEnabled() {
-    const bool ready = !m_busy && m_editable && m_database != nullptr && m_database->isOpen();
+    const bool busy = m_busy || m_running;
+    const bool ready = !busy && m_editable && m_database != nullptr && m_database->isOpen();
     m_backup->setEnabled(ready);
     m_restore->setEnabled(ready);
-    m_browse->setEnabled(!m_busy);
-    m_refresh->setEnabled(!m_busy);
-    m_verify->setEnabled(!m_busy);
+    m_browse->setEnabled(!busy);
+    m_refresh->setEnabled(!busy);
+    m_verify->setEnabled(!busy);
+    m_dir->setEnabled(!busy);
+    m_scope->setEnabled(!busy);
+    m_note->setEnabled(!busy);
 }
 
 void BackupPanel::setDatabase(arp::db::Database *database) {
+    if (m_running) {
+        m_pendingDatabase = database;
+        m_hasPendingDatabase = true;
+        if (database != m_database) {
+            cancelActiveOperation();
+        }
+        return;
+    }
+    applyDatabase(database);
+}
+
+void BackupPanel::applyDatabase(arp::db::Database *database) {
     m_database = database;
     const bool ready = database != nullptr && database->isOpen();
     m_state->setText(ready ? QString() : tr("连接配置库后才能备份和恢复，备份文件仍可以列出和校验。"));
@@ -139,7 +209,18 @@ void BackupPanel::setDatabase(arp::db::Database *database) {
 }
 
 void BackupPanel::browse() {
-    const QString dir = QFileDialog::getExistingDirectory(this, tr("选择备份目录"), m_dir->text());
+    if (m_busy || m_running) {
+        return;
+    }
+    QPointer<BackupPanel> self(this);
+    QString dir;
+    {
+        OperationGuard guard(this);
+        dir = QFileDialog::getExistingDirectory(this, tr("选择备份目录"), m_dir->text());
+    }
+    if (self.isNull()) {
+        return;
+    }
     if (!dir.isEmpty()) {
         m_dir->setText(dir);
         refresh();
@@ -148,6 +229,9 @@ void BackupPanel::browse() {
 
 /* 列出目录里的备份文件（读每个文件的清单，不解压数据），新的在前。 */
 void BackupPanel::refresh() {
+    if (m_running) {
+        return;
+    }
     m_files->setRowCount(0);
     const QString dir = m_dir->text().trimmed();
     if (dir.isEmpty() || !QFileInfo(dir).isDir()) {
@@ -188,21 +272,39 @@ QString BackupPanel::selectedFile() const {
 }
 
 void BackupPanel::runBackup() {
+    if (m_busy || m_running || !m_editable) {
+        return;
+    }
     const QString dir = m_dir->text().trimmed();
-    if (m_database == nullptr || dir.isEmpty() || !QFileInfo(dir).isDir()) {
+    if (m_database == nullptr || !m_database->isOpen() || dir.isEmpty() || !QFileInfo(dir).isDir()) {
         Style::showResult(m_result, false, tr("先选择一个存在的备份目录"));
         return;
     }
     BackupOptions options;
     options.scope = static_cast<BackupScope>(m_scope->currentData().toInt());
     options.note = m_note->text().trimmed();
-    const QString path = QDir(dir).filePath(defaultBackupFileName(*m_database, QDateTime::currentDateTime()));
     QString error;
     ArchiveSummary summary;
+    QString path;
     bool ok = false;
+    QPointer<BackupPanel> self(this);
     {
-        ArchiveRunner runner(this, tr("正在备份"));
-        ok = backupDatabase(m_database, path, options, &runner, &summary, &error);
+        OperationGuard guard(this);
+        ScopedArchiveDb opDb(m_database, &error);
+        if (opDb.database() != nullptr) {
+            path = QDir(dir).filePath(defaultBackupFileName(*opDb.database(), QDateTime::currentDateTime()));
+            ArchiveRunner runner(this, tr("正在备份"));
+            if (!self.isNull()) {
+                m_activeRunner = &runner;
+            }
+            ok = backupDatabase(opDb.database(), path, options, &runner, &summary, &error);
+            if (!self.isNull()) {
+                m_activeRunner = nullptr;
+            }
+        }
+    }
+    if (self.isNull()) {
+        return;
     }
     refresh();
     Style::showResult(m_result, ok,
@@ -211,6 +313,9 @@ void BackupPanel::runBackup() {
 }
 
 void BackupPanel::runVerify() {
+    if (m_busy || m_running) {
+        return;
+    }
     const QString path = selectedFile();
     if (path.isEmpty()) {
         Style::showResult(m_result, false, tr("先在列表里选一个备份文件"));
@@ -218,37 +323,67 @@ void BackupPanel::runVerify() {
     }
     QString error;
     bool ok = false;
+    QPointer<BackupPanel> self(this);
     {
+        OperationGuard guard(this);
         ArchiveRunner runner(this, tr("正在校验"));
+        if (!self.isNull()) {
+            m_activeRunner = &runner;
+        }
         ok = verifyArchive(path, &runner, &error);
+        if (!self.isNull()) {
+            m_activeRunner = nullptr;
+        }
+    }
+    if (self.isNull()) {
+        return;
     }
     Style::showResult(m_result, ok, ok ? tr("校验通过：%1").arg(path) : tr("校验不通过：%1").arg(error));
 }
 
 void BackupPanel::runRestore() {
+    if (m_busy || m_running || !m_editable) {
+        return;
+    }
     const QString path = selectedFile();
-    if (m_database == nullptr || path.isEmpty()) {
+    if (m_database == nullptr || !m_database->isOpen() || path.isEmpty()) {
         Style::showResult(m_result, false, tr("先在列表里选一个备份文件"));
         return;
     }
-    if (!ui::Notice::confirmAction(
+    QString error;
+    ArchiveSummary summary;
+    bool ok = false;
+    bool confirmed = false;
+    QPointer<BackupPanel> self(this);
+    {
+        OperationGuard guard(this);
+        confirmed = ui::Notice::confirmAction(
             this, tr("确认恢复"),
             tr("用 %1 恢复当前库：范围内的全部数据会被替换。恢复前先把当前库自动备份到备份目录；"
                "建议先停止采集和监控程序。")
                 .arg(QFileInfo(path).fileName()),
-            tr("恢复"))) {
-        return;
+            tr("恢复"));
+        if (self.isNull() || !confirmed || m_database == nullptr || !m_database->isOpen()) {
+            return;
+        }
+        ScopedArchiveDb opDb(m_database, &error);
+        if (opDb.database() != nullptr) {
+            RestoreOptions options;
+            QString safety = defaultBackupFileName(*opDb.database(), QDateTime::currentDateTime());
+            safety.insert(safety.lastIndexOf(QLatin1Char('.')), tr("-恢复前"));
+            options.safetyBackupPath = QDir(QFileInfo(path).absolutePath()).filePath(safety);
+            ArchiveRunner runner(this, tr("正在恢复"));
+            if (!self.isNull()) {
+                m_activeRunner = &runner;
+            }
+            ok = restoreDatabase(opDb.database(), path, options, &runner, &summary, &error);
+            if (!self.isNull()) {
+                m_activeRunner = nullptr;
+            }
+        }
     }
-    RestoreOptions options;
-    QString safety = defaultBackupFileName(*m_database, QDateTime::currentDateTime());
-    safety.insert(safety.lastIndexOf(QLatin1Char('.')), tr("-恢复前"));
-    options.safetyBackupPath = QDir(QFileInfo(path).absolutePath()).filePath(safety);
-    QString error;
-    ArchiveSummary summary;
-    bool ok = false;
-    {
-        ArchiveRunner runner(this, tr("正在恢复"));
-        ok = restoreDatabase(m_database, path, options, &runner, &summary, &error);
+    if (self.isNull()) {
+        return;
     }
     refresh();
     Style::showResult(m_result, ok,

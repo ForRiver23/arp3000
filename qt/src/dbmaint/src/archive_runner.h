@@ -3,17 +3,18 @@
 
 #include "arp/dbmaint/archive_types.h"
 
+#include <QPointer>
+#include <QProgressDialog>
 #include <QString>
-
-class QProgressDialog;
-class QWidget;
+#include <QWidget>
 
 namespace arp {
 namespace dbmaint {
 
 /*
- * 导入、导出、备份、恢复在界面线程里跑（连接只在打开它的线程里用），期间弹出模态进度框：
- * 进度回调里更新进度并处理界面事件，「取消」按下后操作停下并回滚。
+ * 导入、导出、备份、恢复在界面线程里跑，期间弹出应用级模态进度框：
+ * 进度回调里更新进度并处理界面事件，「取消」按下或宿主销毁后立即标记取消并回滚，
+ * 使用 QPointer 守护弹窗与父页面生命周期，防止 processEvents 期间悬垂指针 UAF。
  */
 class ArchiveRunner : public ArchiveProgress {
 public:
@@ -22,13 +23,17 @@ public:
 
     void report(qint64 done, qint64 total, const QString &text) override;
     bool cancelled() const override;
+    void requestCancel();
 
 private:
     ArchiveRunner(const ArchiveRunner &) = delete;
     ArchiveRunner &operator=(const ArchiveRunner &) = delete;
 
-    QProgressDialog *m_dialog;
+    QPointer<QWidget> m_parent;
+    bool m_hadParent;
+    QPointer<QProgressDialog> m_dialog;
     QString m_title;
+    mutable bool m_cancelled;
 };
 
 }  // namespace dbmaint

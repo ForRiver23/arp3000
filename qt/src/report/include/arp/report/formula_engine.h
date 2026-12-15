@@ -31,6 +31,9 @@ public:
     virtual ~FormulaCellSource();
     /* 单元格的值：数、缺数、错误，或空白（空单元格、非数字文字）。 */
     virtual FormulaValue cellValue(int row, int col) = 0;
+    /* 文档实际边界（>= 0 时区域引用先裁剪到文档范围再展开；默认 -1 表示未限定）。 */
+    virtual int rowCount() const;
+    virtual int colCount() const;
 };
 
 /*

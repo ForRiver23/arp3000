@@ -11,6 +11,7 @@
 #include "arp/ui/status_tone.h"
 #include "arp/ui/widgets.h"
 
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDateTimeEdit>
@@ -20,6 +21,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -264,8 +266,16 @@ MaintWindow::MaintWindow(QWidget *parent)
     , m_pages(new Pages)
     , m_worker(0)
     , m_session(0)
+    , m_database(nullptr)
+    , m_pendingDatabase(nullptr)
+    , m_hasPendingDatabase(false)
+    , m_hasWorkerConfig(false)
+    , m_singleThreadWorker(false)
+    , m_workerThreaded(false)
     , m_started(false)
     , m_busy(false)
+    , m_archiveBusy(false)
+    , m_editable(true)
     , m_busyPage(-1) {
     setWindowTitle(tr("数据库维护"));
     const int line = fontMetrics().height();
@@ -275,12 +285,18 @@ MaintWindow::MaintWindow(QWidget *parent)
 
 MaintWindow::~MaintWindow()
 {
-    if (m_started) {
-        m_thread.quit();
-        m_thread.wait();
-        delete m_worker;
-        m_worker = 0;
+    if (m_pages != 0) {
+        if (m_pages->importPanel != 0) {
+            m_pages->importPanel->cancelActiveOperation();
+        }
+        if (m_pages->exportPanel != 0) {
+            m_pages->exportPanel->cancelActiveOperation();
+        }
+        if (m_pages->backupPanel != 0) {
+            m_pages->backupPanel->cancelActiveOperation();
+        }
     }
+    stopWorker();
     delete m_pages;
     m_pages = 0;
 }
@@ -300,13 +316,82 @@ QStringList MaintWindow::pageTitles()
 void MaintWindow::setSession(Session *session)
 {
     m_session = session;
+    syncWorkerSource();
 }
 
 void MaintWindow::setDatabase(arp::db::Database *database)
 {
+    if (m_archiveBusy) {
+        m_pendingDatabase = database;
+        m_hasPendingDatabase = true;
+        if (database != m_database && m_pages != 0) {
+            m_pages->importPanel->cancelActiveOperation();
+            m_pages->exportPanel->cancelActiveOperation();
+            m_pages->backupPanel->cancelActiveOperation();
+        }
+        return;
+    }
+    applyDatabase(database);
+}
+
+void MaintWindow::applyDatabase(arp::db::Database *database)
+{
+    m_database = database;
     m_pages->importPanel->setDatabase(database);
     m_pages->exportPanel->setDatabase(database);
     m_pages->backupPanel->setDatabase(database);
+    syncWorkerSource();
+}
+
+void MaintWindow::syncWorkerSource()
+{
+    arp::db::Database *db = m_database;
+    if (db == nullptr && m_session != nullptr) {
+        db = m_session->database();
+    }
+    Session *workerSession = m_session;
+    arp::db::DatabaseConfig config;
+    if (db != nullptr) {
+        if (extractDatabaseConfig(db, &config) && !isSqliteMemoryDatabase(config)) {
+            /* 真实库与文件 SQLite：工作线程按配置独立开关连接，绝不与界面共享 QSqlDatabase。 */
+            m_hasWorkerConfig = true;
+            m_workerConfig = config;
+            m_singleThreadWorker = false;
+            m_borrowedSession.reset();
+            workerSession = nullptr;
+        } else {
+            /* 单连接 SQLite 内存库无法经克隆配置共享数据，保持工作对象在当前线程串行执行。 */
+            m_hasWorkerConfig = false;
+            m_workerConfig = arp::db::DatabaseConfig();
+            m_singleThreadWorker = true;
+            if (m_session != nullptr && m_session->database() == db) {
+                m_borrowedSession.reset();
+                workerSession = m_session;
+            } else {
+                m_borrowedSession.reset(new BorrowedDatabaseSession(db));
+                workerSession = m_borrowedSession.get();
+            }
+        }
+    } else {
+        m_borrowedSession.reset();
+        m_hasWorkerConfig = false;
+        m_workerConfig = arp::db::DatabaseConfig();
+        m_singleThreadWorker = false;
+    }
+    if (m_worker != 0) {
+        if (m_started && !m_busy && m_workerThreaded != !m_singleThreadWorker) {
+            stopWorker();
+            startWorker();
+            return;
+        }
+        if (m_hasWorkerConfig) {
+            m_worker->setDatabaseConfig(m_workerConfig);
+            m_worker->setSession(nullptr);
+        } else {
+            m_worker->clearDatabaseConfig();
+            m_worker->setSession(workerSession);
+        }
+    }
 }
 
 void MaintWindow::setOperatorName(const QString &name)
@@ -320,13 +405,79 @@ void MaintWindow::setEditable(bool editable)
     updateActionStates();
 }
 
+bool MaintWindow::isBusy() const
+{
+    return m_busy || m_archiveBusy;
+}
+
+bool MaintWindow::isArchiveBusy() const
+{
+    return m_archiveBusy;
+}
+
+void MaintWindow::closeEvent(QCloseEvent *event)
+{
+    if (m_archiveBusy) {
+        event->ignore();
+        return;
+    }
+    QMainWindow::closeEvent(event);
+}
+
+void MaintWindow::onArchiveBusyChanged(bool)
+{
+    const bool wasBusy = isBusy();
+    const bool wasArchiveBusy = m_archiveBusy;
+    m_archiveBusy = m_pages != 0
+                    && (m_pages->importPanel->isRunning() || m_pages->exportPanel->isRunning()
+                        || m_pages->backupPanel->isRunning());
+    if (!m_archiveBusy && m_hasPendingDatabase) {
+        arp::db::Database *pending = m_pendingDatabase;
+        m_pendingDatabase = nullptr;
+        m_hasPendingDatabase = false;
+        applyDatabase(pending);
+    }
+    updateActionStates();
+    if (m_archiveBusy != wasArchiveBusy) {
+        emit archiveBusyChanged(m_archiveBusy);
+    }
+    if (isBusy() != wasBusy) {
+        emit busyChanged(isBusy());
+    }
+}
+
+void MaintWindow::stopWorker()
+{
+    if (!m_started) {
+        return;
+    }
+    m_cancel.storeRelease(1);
+    if (m_workerThreaded) {
+        m_thread.quit();
+        m_thread.wait();
+    }
+    delete m_worker;
+    m_worker = 0;
+    m_workerThreaded = false;
+    m_started = false;
+}
+
 void MaintWindow::start()
 {
     if (m_started) {
         return;
     }
+    startWorker();
+}
+
+void MaintWindow::startWorker()
+{
     m_worker = new TaskWorker(&m_cancel);
-    m_worker->setSession(m_session);
+    if (m_hasWorkerConfig) {
+        m_worker->setDatabaseConfig(m_workerConfig);
+    } else {
+        m_worker->setSession(m_borrowedSession ? m_borrowedSession.get() : m_session);
+    }
     connect(this, &MaintWindow::requestLoadUpgrade, m_worker, &TaskWorker::reloadUpgrade, Qt::QueuedConnection);
     connect(this, &MaintWindow::requestWriteCfg, m_worker, &TaskWorker::writeCfg, Qt::QueuedConnection);
     connect(this, &MaintWindow::requestPreviewCleanup, m_worker, &TaskWorker::previewCleanup, Qt::QueuedConnection);
@@ -445,20 +596,30 @@ void MaintWindow::start()
                     row.note = notes.value(i);
                     row.totalCount = totals.value(i).toInt();
                     row.deleteCount = deletes.value(i).toInt();
-                    row.selectable = selectable.value(i) == QLatin1String("1");
+                    const bool protectedTable =
+                        row.table.compare(QLatin1String("CFGMODIFYINDEXLOG"), Qt::CaseInsensitive) == 0
+                        || row.table.compare(QLatin1String("RTMODIFYONLINE"), Qt::CaseInsensitive) == 0
+                        || row.table.compare(QLatin1String("CFGMODIFYLOG"), Qt::CaseInsensitive) == 0
+                        || row.table.compare(QLatin1String("DBMODIFYVERSION"), Qt::CaseInsensitive) == 0;
+                    row.selectable = !protectedTable && selectable.value(i) == QLatin1String("1");
                     row.checked = row.selectable && row.deleteCount > 0;
                     rows.append(row);
                 }
                 m_pages->cleanupPage.model->setRows(rows);
             });
-    m_worker->moveToThread(&m_thread);
-    m_thread.start();
+    if (!m_singleThreadWorker) {
+        m_worker->moveToThread(&m_thread);
+        m_thread.start();
+        m_workerThreaded = true;
+    } else {
+        m_workerThreaded = false;
+    }
     m_started = true;
 }
 
 void MaintWindow::selectPage(int index)
 {
-    if (m_pages == 0 || m_pages->stack == 0) {
+    if (m_archiveBusy || m_pages == 0 || m_pages->stack == 0) {
         return;
     }
     if (index < 0 || index >= m_pages->stack->count()) {
@@ -470,6 +631,9 @@ void MaintWindow::selectPage(int index)
 
 bool MaintWindow::selectPage(const QString &key)
 {
+    if (m_archiveBusy) {
+        return false;
+    }
     const int index = pageKeys().indexOf(key);
     if (index < 0) {
         return false;
@@ -502,6 +666,7 @@ void MaintWindow::showResult(QLabel *label, bool ok, const QString &text)
 
 void MaintWindow::setBusy(bool busy, int page)
 {
+    const bool wasBusy = isBusy();
     m_busy = busy;
     m_busyPage = page;
     updateActionStates();
@@ -516,16 +681,20 @@ void MaintWindow::setBusy(bool busy, int page)
             bar->setFormat(tr("正在执行"));
         }
     }
+    if (isBusy() != wasBusy) {
+        emit busyChanged(isBusy());
+    }
 }
 
 void MaintWindow::updateActionStates()
 {
-    const bool idle = !m_busy;
+    const bool busy = isBusy();
+    const bool idle = !busy;
     const bool writable = idle && m_editable;
-    m_pages->importPanel->setBusy(m_busy);
+    m_pages->importPanel->setBusy(busy);
     m_pages->importPanel->setEditable(m_editable);
-    m_pages->exportPanel->setBusy(m_busy);
-    m_pages->backupPanel->setBusy(m_busy);
+    m_pages->exportPanel->setBusy(busy);
+    m_pages->backupPanel->setBusy(busy);
     m_pages->backupPanel->setEditable(m_editable);
     m_pages->upgradePage.reload->setEnabled(idle);
     m_pages->upgradePage.writeCfg->setEnabled(writable);
@@ -535,6 +704,7 @@ void MaintWindow::updateActionStates()
     m_pages->cleanupPage.writeYears->setEnabled(writable);
     m_pages->cleanupPage.commit->setEnabled(writable);
     m_pages->cleanupPage.years->setReadOnly(!m_editable);
+    m_pages->historyPage.table->setEnabled(idle);
     m_pages->historyPage.reload->setEnabled(idle);
 }
 
@@ -573,7 +743,7 @@ bool MaintWindow::confirmAction(const QString &title, const QString &text, const
 
 void MaintWindow::armPage(int index)
 {
-    if (!m_started || m_busy) {
+    if (!m_started || isBusy()) {
         emit settled();
         return;
     }
@@ -654,6 +824,12 @@ void MaintWindow::buildUi()
     m_pages->stack->addWidget(wrapPage(m_pages->backupPanel));
     buildCleanupPage();
     buildHistoryPage();
+    connect(m_pages->importPanel, &ImportPanel::busyChanged, this,
+            &MaintWindow::onArchiveBusyChanged);
+    connect(m_pages->exportPanel, &ExportPanel::busyChanged, this,
+            &MaintWindow::onArchiveBusyChanged);
+    connect(m_pages->backupPanel, &BackupPanel::busyChanged, this,
+            &MaintWindow::onArchiveBusyChanged);
     m_pages->stack->setCurrentIndex(PageImport);
     updateActionStates();
 }
@@ -705,21 +881,25 @@ void MaintWindow::buildUpgradePage()
     m_pages->stack->addWidget(wrapPage(upgrade.root));
     connect(cancel, &QPushButton::clicked, this, [this]() { m_cancel.storeRelease(1); });
     connect(upgrade.reload, &QPushButton::clicked, this, [this]() {
-        if (m_busy) {
+        if (isBusy()) {
             return;
         }
         setBusy(true, PageUpgrade);
         emit requestLoadUpgrade();
     });
     connect(upgrade.writeCfg, &QPushButton::clicked, this, [this]() {
-        if (m_busy) {
+        if (isBusy() || !m_editable) {
             return;
         }
         if (m_pages->upgradePage.sysIdText.isEmpty()) {
             showResult(m_pages->upgradePage.result, false, tr("没有可写回的系统信息"));
             return;
         }
+        QPointer<MaintWindow> self(this);
         if (!confirmAction(tr("确认写回配置版本"), tr("只更新配置版本和更新时间。"), tr("写回"))) {
+            return;
+        }
+        if (self.isNull() || isBusy() || !m_editable) {
             return;
         }
         setBusy(true, PageUpgrade);
@@ -738,7 +918,7 @@ void MaintWindow::buildCleanupPage()
     QVBoxLayout *layout = Style::page(cleanup.root);
     layout->addWidget(Style::title(tr("历史清理"), cleanup.root));
     layout->addWidget(Style::hint(
-        tr("按系统信息里的历史数据保存年数预览。日存储数据、已结束挂牌、保存历史为 0 的修改索引，以及其他已有历史表才会进入删除。日存储定义只预览。在线改库记录不在这里删除。"),
+        tr("按系统信息里的历史数据保存年数预览。日存储数据、已结束挂牌以及其他已有历史表才会进入删除。日存储定义只预览。修改索引和在线改库记录涉及改库版本链，不在这里删除。"),
         cleanup.root));
     QFormLayout *form = new QFormLayout();
     Style::polish(form);
@@ -772,22 +952,26 @@ void MaintWindow::buildCleanupPage()
     m_pages->stack->addWidget(wrapPage(cleanup.root));
     connect(cancel, &QPushButton::clicked, this, [this]() { m_cancel.storeRelease(1); });
     connect(cleanup.preview, &QPushButton::clicked, this, [this]() {
-        if (m_busy) {
+        if (isBusy()) {
             return;
         }
         setBusy(true, PageCleanup);
         emit requestPreviewCleanup();
     });
     connect(cleanup.writeYears, &QPushButton::clicked, this, [this]() {
-        if (m_busy) {
+        if (isBusy() || !m_editable) {
             return;
         }
         if (m_pages->cleanupPage.sysId.isEmpty()) {
             showResult(m_pages->cleanupPage.result, false, tr("没有可写回的系统信息，请先打开版本页读取"));
             return;
         }
+        QPointer<MaintWindow> self(this);
         if (!confirmAction(tr("确认写回保存年限"), tr("只更新历史数据保存年数。写回后需要重新预览。"),
                            tr("写回"))) {
+            return;
+        }
+        if (self.isNull() || isBusy() || !m_editable) {
             return;
         }
         setBusy(true, PageCleanup);
@@ -795,7 +979,7 @@ void MaintWindow::buildCleanupPage()
                                    m_operatorName);
     });
     connect(cleanup.commit, &QPushButton::clicked, this, [this]() {
-        if (m_busy) {
+        if (isBusy() || !m_editable) {
             return;
         }
         const QStringList tables = m_pages->cleanupPage.model->checkedTables();
@@ -803,9 +987,13 @@ void MaintWindow::buildCleanupPage()
             showResult(m_pages->cleanupPage.result, false, tr("没有勾选要清理的历史数据"));
             return;
         }
+        QPointer<MaintWindow> self(this);
         if (!confirmAction(tr("确认清理"),
                            tr("将按最近一次预览的条件清理 %1 张表。请先看清待清理行数。").arg(tables.size()),
                            tr("清理"))) {
+            return;
+        }
+        if (self.isNull() || isBusy() || !m_editable) {
             return;
         }
         setBusy(true, PageCleanup);
@@ -820,7 +1008,7 @@ void MaintWindow::buildHistoryPage()
     QVBoxLayout *layout = Style::page(history.root);
     layout->addWidget(Style::title(tr("历史记录"), history.root));
     layout->addWidget(Style::hint(tr("只查看历史记录：修改、登录、操作、退出、日存储、挂牌和变"
-                                            "位。在线改库记录只查看，不按年限删除。"),
+                                            "位。修改索引和在线改库记录只查看，不按年限删除。"),
                                          history.root));
     QFormLayout *form = new QFormLayout();
     Style::polish(form);
@@ -853,7 +1041,7 @@ void MaintWindow::buildHistoryPage()
             [this](int) {
                 const QString table = currentConfigTable(m_pages->historyPage.table);
                 fillConfigHeaders(m_pages->historyPage.model, table);
-                if (m_started && !m_busy && currentPage() == PageHistory) {
+                if (m_started && !isBusy() && currentPage() == PageHistory) {
                     setBusy(true, PageHistory);
                     emit requestLoadHistory(table);
                 } else {
@@ -861,7 +1049,7 @@ void MaintWindow::buildHistoryPage()
                 }
             });
     connect(history.reload, &QPushButton::clicked, this, [this]() {
-        if (m_busy) {
+        if (isBusy()) {
             return;
         }
         setBusy(true, PageHistory);

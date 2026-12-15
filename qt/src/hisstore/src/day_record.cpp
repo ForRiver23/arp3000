@@ -32,6 +32,10 @@ DayRecord::DayRecord(qint64 dayStartMs, int periodMinutes)
     , m_dirty(false)
     , m_sampled(false)
 {
+    if (periodMinutes <= 0 || kMinutesPerDay % periodMinutes != 0) {
+        m_periodMinutes = 0;
+        return;
+    }
     const int count = kMinutesPerDay / periodMinutes;
     m_slots.reserve(count);
     for (int i = 0; i < count; ++i) {
@@ -72,11 +76,14 @@ bool DayRecord::contains(qint64 nowMs) const {
 }
 
 bool DayRecord::addSample(qint64 nowMs, double value, bool valid) {
-    if (!contains(nowMs)) {
+    if (m_periodMinutes <= 0 || m_slots.isEmpty() || !contains(nowMs)) {
         return false;
     }
     const qint64 slotMs = static_cast<qint64>(m_periodMinutes) * kMsPerMinute;
     const int index = static_cast<int>((nowMs - m_dayStartMs) / slotMs);
+    if (index < 0 || index >= m_slots.size()) {
+        return false;
+    }
     if (!m_sampled) {
         m_sampled = true;
         m_dirty = true;
@@ -89,7 +96,7 @@ bool DayRecord::addSample(qint64 nowMs, double value, bool valid) {
 }
 
 bool DayRecord::restoreSlots(const QList<double> &slots) {
-    if (slots.size() != m_slots.size()) {
+    if (m_periodMinutes <= 0 || m_slots.isEmpty() || slots.size() != m_slots.size()) {
         return false;
     }
     m_slots = slots;
@@ -150,7 +157,9 @@ QByteArray DayRecord::clockBlob() const {
             continue;
         }
         const int hour = (i * m_periodMinutes) / 60;
-        hourly[hour] = value;
+        if (hour >= 0 && hour < hourly.size()) {
+            hourly[hour] = value;
+        }
     }
     return CurveCodec::encode(hourly);
 }

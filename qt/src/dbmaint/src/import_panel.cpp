@@ -5,6 +5,7 @@
 #include "arp/dbmaint/package_service.h"
 #include "arp/dbmaint/table_titles.h"
 #include "arp/ui/widgets.h"
+#include "session.h"
 #include "style.h"
 
 #include <QComboBox>
@@ -15,6 +16,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -35,8 +37,52 @@ QTableWidgetItem *cell(const QString &text, bool number) {
 
 }  // namespace
 
+class ImportPanel::OperationGuard {
+public:
+    explicit OperationGuard(ImportPanel *panel)
+        : m_panel(panel) {
+        if (!m_panel.isNull()) {
+            m_panel->m_running = true;
+            m_panel->updateInputs();
+            emit m_panel->busyChanged(true);
+        }
+    }
+
+    ~OperationGuard() {
+        if (m_panel.isNull()) {
+            return;
+        }
+        m_panel->m_activeRunner = nullptr;
+        m_panel->m_running = false;
+        if (m_panel->m_hasPendingDatabase) {
+            arp::db::Database *pending = m_panel->m_pendingDatabase;
+            m_panel->m_pendingDatabase = nullptr;
+            m_panel->m_hasPendingDatabase = false;
+            m_panel->applyDatabase(pending);
+        } else {
+            m_panel->updateInputs();
+        }
+        emit m_panel->busyChanged(false);
+    }
+
+private:
+    OperationGuard(const OperationGuard &) = delete;
+    OperationGuard &operator=(const OperationGuard &) = delete;
+
+    QPointer<ImportPanel> m_panel;
+};
+
 ImportPanel::ImportPanel(QWidget *parent)
-    : QWidget(parent), m_database(nullptr), m_busy(false), m_previewRows(0), m_previewConflicts(0) {
+    : QWidget(parent)
+    , m_database(nullptr)
+    , m_pendingDatabase(nullptr)
+    , m_hasPendingDatabase(false)
+    , m_busy(false)
+    , m_running(false)
+    , m_editable(true)
+    , m_activeRunner(nullptr)
+    , m_previewRows(0)
+    , m_previewConflicts(0) {
     QVBoxLayout *layout = Style::page(this);
     layout->addWidget(Style::title(tr("配置库导入"), this));
     layout->addWidget(Style::hint(
@@ -111,12 +157,34 @@ void ImportPanel::setBusy(bool busy) {
 }
 
 void ImportPanel::setDatabase(arp::db::Database *database) {
+    if (m_running) {
+        m_pendingDatabase = database;
+        m_hasPendingDatabase = true;
+        if (database != m_database) {
+            cancelActiveOperation();
+        }
+        return;
+    }
+    applyDatabase(database);
+}
+
+void ImportPanel::applyDatabase(arp::db::Database *database) {
     m_database = database;
     const bool ready = database != nullptr && database->isOpen();
     m_state->setText(ready ? QString() : tr("连接配置库后才能导入。"));
     m_state->setVisible(!ready);
     m_previewed.clear();
     updateInputs();
+}
+
+bool ImportPanel::isRunning() const {
+    return m_running;
+}
+
+void ImportPanel::cancelActiveOperation() {
+    if (m_activeRunner != nullptr) {
+        m_activeRunner->requestCancel();
+    }
 }
 
 bool ImportPanel::isTableFile() const {
@@ -133,23 +201,37 @@ void ImportPanel::setEditable(bool editable) {
 }
 
 void ImportPanel::updateInputs() {
-    const bool ready = !m_busy && m_database != nullptr && m_database->isOpen();
-    m_table->setEnabled(isTableFile());
-    m_browse->setEnabled(!m_busy);
+    const bool busy = m_busy || m_running;
+    const bool ready = !busy && m_database != nullptr && m_database->isOpen();
+    m_table->setEnabled(!busy && isTableFile());
+    m_policy->setEnabled(!busy);
+    m_path->setEnabled(!busy);
+    m_browse->setEnabled(!busy);
     m_preview->setEnabled(ready);
     m_commit->setEnabled(ready && m_editable && !m_previewed.isEmpty() && m_previewed == previewKey());
 }
 
 void ImportPanel::browse() {
-    const QString path = QFileDialog::getOpenFileName(this, tr("选择要导入的文件"), m_path->text(),
-                                                      tr("数据包或表格文件 (*.arpdat *.csv)"));
+    if (m_busy || m_running) {
+        return;
+    }
+    QPointer<ImportPanel> self(this);
+    QString path;
+    {
+        OperationGuard guard(this);
+        path = QFileDialog::getOpenFileName(this, tr("选择要导入的文件"), m_path->text(),
+                                            tr("数据包或表格文件 (*.arpdat *.csv)"));
+    }
+    if (self.isNull()) {
+        return;
+    }
     if (!path.isEmpty()) {
         m_path->setText(path);
     }
 }
 
 void ImportPanel::runPreview() {
-    if (m_database == nullptr || !m_database->isOpen()) {
+    if (m_busy || m_running || m_database == nullptr || !m_database->isOpen()) {
         return;
     }
     m_previewed.clear();
@@ -161,14 +243,32 @@ void ImportPanel::runPreview() {
         updateInputs();
         return;
     }
+    const bool tableFile = isTableFile();
+    const QString tableName = m_table->currentData().toString();
     ImportPreview preview;
     QString error;
     bool ok = false;
-    if (isTableFile()) {
-        ok = previewTableCsv(m_database, m_table->currentData().toString(), path, &preview, &error);
-    } else {
-        ArchiveRunner runner(this, tr("正在预览"));
-        ok = previewPackage(m_database, path, &preview, &runner, &error);
+    QPointer<ImportPanel> self(this);
+    {
+        OperationGuard guard(this);
+        ScopedArchiveDb opDb(m_database, &error);
+        if (opDb.database() != nullptr) {
+            if (tableFile) {
+                ok = previewTableCsv(opDb.database(), tableName, path, &preview, &error);
+            } else {
+                ArchiveRunner runner(this, tr("正在预览"));
+                if (!self.isNull()) {
+                    m_activeRunner = &runner;
+                }
+                ok = previewPackage(opDb.database(), path, &preview, &runner, &error);
+                if (!self.isNull()) {
+                    m_activeRunner = nullptr;
+                }
+            }
+        }
+    }
+    if (self.isNull()) {
+        return;
     }
     if (!ok) {
         Style::showResult(m_result, false, tr("预览失败：%1").arg(error));
@@ -204,27 +304,48 @@ void ImportPanel::runPreview() {
 }
 
 void ImportPanel::runImport() {
-    if (m_database == nullptr || m_previewed != previewKey()) {
+    if (m_busy || m_running || !m_editable || m_database == nullptr || !m_database->isOpen()
+        || m_previewed != previewKey()) {
         return;
     }
     const ConflictPolicy policy = static_cast<ConflictPolicy>(m_policy->currentData().toInt());
-    if (!ui::Notice::confirmAction(
-            this, tr("确认导入"),
-            tr("按「%1」导入 %2 行，其中 %3 行与库里内容不同。导入一次做完，出错时库保持原样。")
-                .arg(m_policy->currentText())
-                .arg(m_previewRows)
-                .arg(m_previewConflicts),
-            tr("导入"))) {
-        return;
-    }
+    const bool tableFile = isTableFile();
+    const QString tableName = m_table->currentData().toString();
+    const QString path = m_path->text().trimmed();
     QString error;
     ArchiveSummary summary;
     bool ok = false;
+    QPointer<ImportPanel> self(this);
     {
-        ArchiveRunner runner(this, tr("正在导入"));
-        ok = isTableFile() ? importTableCsv(m_database, m_table->currentData().toString(), m_path->text().trimmed(), policy,
-                                           &runner, &summary, &error)
-                           : importPackage(m_database, m_path->text().trimmed(), policy, &runner, &summary, &error);
+        OperationGuard guard(this);
+        if (!ui::Notice::confirmAction(
+                this, tr("确认导入"),
+                tr("按「%1」导入 %2 行，其中 %3 行与库里内容不同。导入一次做完，出错时库保持原样。")
+                    .arg(m_policy->currentText())
+                    .arg(m_previewRows)
+                    .arg(m_previewConflicts),
+                tr("导入"))) {
+            return;
+        }
+        if (self.isNull() || m_database == nullptr || !m_database->isOpen()) {
+            return;
+        }
+        ScopedArchiveDb opDb(m_database, &error);
+        if (opDb.database() != nullptr) {
+            ArchiveRunner runner(this, tr("正在导入"));
+            if (!self.isNull()) {
+                m_activeRunner = &runner;
+            }
+            ok = tableFile ? importTableCsv(opDb.database(), tableName, path, policy,
+                                            &runner, &summary, &error)
+                           : importPackage(opDb.database(), path, policy, &runner, &summary, &error);
+            if (!self.isNull()) {
+                m_activeRunner = nullptr;
+            }
+        }
+    }
+    if (self.isNull()) {
+        return;
     }
     m_previewed.clear();
     updateInputs();

@@ -586,7 +586,6 @@ static const TableSpec kTables[] = {
 static const CleanupSpec kCleanup[] = {
     {"HTDAYSTORE_DATA", "YMD", CleanupOlderThan, "日存储数据", "日曲线值。早于保存年限的行可以删除。"},
     {"HISSIGNDATA", "OVERTIME", CleanupClosedOlderThan, "挂牌历史", "只删除已结束且早于保存年限的挂牌。未结束的保留。"},
-    {"CFGMODIFYINDEXLOG", "MODIFYTIME", CleanupUnsavedOlderThan, "修改索引", "只删除保存历史为 0、且早于保存年限的行。"},
     {"HTBREAKLIMITLOG", "STARTTIME", CleanupOlderThan, "越限记录", "早于保存年限的越限记录可以删除。"},
     {"HTCOSLOG", "STARTTIME", CleanupOlderThan, "遥信变位记录", "早于保存年限的变位记录可以删除。"},
     {"HTSOELOG", "STARTTIME", CleanupOlderThan, "事件顺序记录", "早于保存年限的事件记录可以删除。"},

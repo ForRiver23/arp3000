@@ -1,5 +1,6 @@
 #include "self_check.h"
 
+#include "archive_runner.h"
 #include "demo_data.h"
 #include "schema.h"
 #include "service.h"
@@ -12,12 +13,14 @@
 
 #include <QAtomicInt>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDate>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QMetaObject>
 #include <QMetaType>
 #include <QCheckBox>
@@ -172,23 +175,27 @@ int runSelfCheck()
     expect(plan.cutoff == QLatin1String("2024-11-09 00:00:00"), "截止日期");
     CleanupItem dayData;
     CleanupItem signs;
-    CleanupItem indexLog;
     CleanupItem cosLog;
     CleanupItem catalog;
     expect(findCleanupItem(plan, "HTDAYSTORE_DATA", &dayData) && dayData.deleteCount == 1, "日存储数据待清理 1 行");
     expect(findCleanupItem(plan, "HISSIGNDATA", &signs) && signs.deleteCount == 1, "已结束挂牌待清理 1 行");
-    expect(findCleanupItem(plan, "CFGMODIFYINDEXLOG", &indexLog) && indexLog.deleteCount == 1, "不保存的修改索引待清理");
+    expect(!findCleanupItem(plan, "CFGMODIFYINDEXLOG", 0), "修改索引禁止进入历史清理清单");
     expect(findCleanupItem(plan, "HTCOSLOG", &cosLog) && cosLog.deleteCount == 1, "旧变位待清理");
     expect(findCleanupItem(plan, "HTDAYSTORE", &catalog) && !catalog.selectable && catalog.totalCount == 1,
            "日存储定义只预览");
+    QString summary;
+    expect(!runCleanup(&session, plan, QStringList() << QString::fromLatin1("CFGMODIFYINDEXLOG"), 0, &summary, &error),
+           "禁止按年限清理修改索引表");
+    expect(session.rowCount(QString::fromLatin1("CFGMODIFYINDEXLOG")) == 2,
+           "拒绝清理后修改索引两行均保留");
     QStringList toDelete;
     toDelete << QString::fromLatin1("HTDAYSTORE_DATA") << QString::fromLatin1("HISSIGNDATA")
-             << QString::fromLatin1("CFGMODIFYINDEXLOG") << QString::fromLatin1("HTCOSLOG");
-    QString summary;
+             << QString::fromLatin1("HTCOSLOG");
     expect(runCleanup(&session, plan, toDelete, 0, &summary, &error), "执行清理");
     expect(session.rowCount(QString::fromLatin1("HTDAYSTORE_DATA")) == 1, "新日存储数据保留");
     expect(session.rowCount(QString::fromLatin1("HISSIGNDATA")) == 1, "未结束挂牌保留");
-    expect(session.rowCount(QString::fromLatin1("CFGMODIFYINDEXLOG")) == 1, "保存历史的索引保留");
+    expect(session.rowCount(QString::fromLatin1("CFGMODIFYINDEXLOG")) == 2,
+           "执行清理绝不删除修改索引（含 SAVEHISTORY=0 与 1）");
     expect(session.rowCount(QString::fromLatin1("HTCOSLOG")) == 1, "新变位保留");
     expect(session.rowCount(QString::fromLatin1("HTDAYSTORE")) == 1, "日存储定义保留");
     SqlResult kept;
@@ -196,8 +203,7 @@ int runSelfCheck()
                         QString::fromLatin1("SELECT \"ID\", \"SAVEHISTORY\" FROM \"CFGMODIFYINDEXLOG\""),
                         &kept, 5, &error),
            "读取保留的修改索引");
-    expect(kept.rows.size() == 1 && !kept.rows.at(0).at(1).isNull && kept.rows.at(0).at(1).text == QLatin1String("1"),
-           "保留行的保存历史为 1");
+    expect(kept.rows.size() == 2, "修改索引两行版本链完整保留");
 
     SqlResult history;
     int historyTotal = 0;
@@ -216,15 +222,19 @@ int runSelfCheck()
     expect(loadHistory(&session, QString::fromLatin1("RTMODIFYONLINE"), &history, &historyTotal, &error),
            "读取在线改库记录");
     expect(historyTotal == 1 && history.columns.contains(QString::fromLatin1("MODIFYTIME")), "在线改库记录可查看");
+    expect(loadHistory(&session, QString::fromLatin1("CFGMODIFYINDEXLOG"), &history, &historyTotal, &error),
+           "历史页仍可查看修改索引");
+    expect(historyTotal == 2, "历史页查看修改索引共 2 行");
     int cleanCount = 0;
     const CleanupSpec *clean = cleanupSpecs(&cleanCount);
-    bool onlineCleaned = false;
+    bool versionChainCleaned = false;
     for (int i = 0; i < cleanCount; ++i) {
-        if (QLatin1String(clean[i].table) == QLatin1String("RTMODIFYONLINE")) {
-            onlineCleaned = true;
+        if (QLatin1String(clean[i].table) == QLatin1String("RTMODIFYONLINE")
+            || QLatin1String(clean[i].table) == QLatin1String("CFGMODIFYINDEXLOG")) {
+            versionChainCleaned = true;
         }
     }
-    expect(!onlineCleaned, "在线改库记录不按年限删除");
+    expect(!versionChainCleaned, "修改索引和在线改库记录均不按年限删除");
 
     const QByteArray savedPassword = qgetenv("ARP_DB_PASSWORD");
     qunsetenv("ARP_DB_PASSWORD");
@@ -379,6 +389,16 @@ int runSelfCheck()
                !backupRun->isEnabled() && !importPreview->isEnabled(),
            "没接配置库时导出、导入、备份不可用");
 
+    /* MNT-02 回归：ArchiveRunner 在 processEvents 期间宿主页被销毁时不发生 UAF 或二次释放。 */
+    {
+        QWidget *transientHost = new QWidget();
+        ArchiveRunner runner(transientHost, QStringLiteral("自检进度"));
+        QTimer::singleShot(0, [transientHost]() { delete transientHost; });
+        runner.report(50, 100, QStringLiteral("处理中"));
+        expect(runner.cancelled(), "ArchiveRunner 宿主销毁后自动标记为已取消且不崩溃");
+        runner.report(100, 100, QStringLiteral("收尾"));
+    }
+
     if (g_failed == 0) {
         std::printf("自检通过\n");
         return 0;
@@ -453,27 +473,30 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
            "SQLite 允许按年限清理，截止日期正确");
     CleanupItem dayData;
     CleanupItem signs;
-    CleanupItem indexLog;
     CleanupItem cosLog;
     CleanupItem catalog;
     expect(findCleanupItem(plan, "HTDAYSTORE_DATA", &dayData) && dayData.deleteCount == 1,
            "SQLite 日存储数据待清理 1 行");
     expect(findCleanupItem(plan, "HISSIGNDATA", &signs) && signs.deleteCount == 1,
            "SQLite 已结束挂牌待清理 1 行");
-    expect(findCleanupItem(plan, "CFGMODIFYINDEXLOG", &indexLog) && indexLog.deleteCount == 1,
-           "SQLite 不保存的修改索引待清理");
+    expect(!findCleanupItem(plan, "CFGMODIFYINDEXLOG", 0),
+           "SQLite 修改索引禁止进入历史清理清单");
     expect(findCleanupItem(plan, "HTCOSLOG", &cosLog) && cosLog.deleteCount == 1, "SQLite 旧变位待清理");
     expect(findCleanupItem(plan, "HTDAYSTORE", &catalog) && !catalog.selectable,
            "SQLite 日存储定义只预览");
+    QString summary;
+    expect(!runCleanup(&library, plan, QStringList() << QString::fromLatin1("CFGMODIFYINDEXLOG"), 0, &summary, &error),
+           "SQLite 禁止清理修改索引表");
+    expect(rowCountOf(&library, "CFGMODIFYINDEXLOG") == 3,
+           "SQLite 拒绝清理后修改索引 3 行均保留");
     QStringList toDelete;
     toDelete << QString::fromLatin1("HTDAYSTORE_DATA") << QString::fromLatin1("HISSIGNDATA")
-             << QString::fromLatin1("CFGMODIFYINDEXLOG") << QString::fromLatin1("HTCOSLOG");
-    QString summary;
+             << QString::fromLatin1("HTCOSLOG");
     step(runCleanup(&library, plan, toDelete, 0, &summary, &error), "SQLite 执行清理", error);
     expect(rowCountOf(&library, "HTDAYSTORE_DATA") == 1, "SQLite 新日存储数据保留");
     expect(rowCountOf(&library, "HISSIGNDATA") == 1, "SQLite 未结束挂牌保留");
-    expect(rowCountOf(&library, "CFGMODIFYINDEXLOG") == 2,
-           "SQLite 保存历史的索引保留（示例一行，写回配置版本记的一行）");
+    expect(rowCountOf(&library, "CFGMODIFYINDEXLOG") == 3,
+           "SQLite 执行清理绝不删除修改索引（示例两行 + 写回配置版本一行）");
     expect(rowCountOf(&library, "HTCOSLOG") == 1, "SQLite 新变位保留");
     expect(rowCountOf(&library, "HTDAYSTORE") == 1, "SQLite 日存储定义保留");
 
@@ -484,18 +507,174 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
     expect(historyTotal == 1 && history.columns.contains(QString::fromLatin1("YXNAME")),
            "SQLite 变位记录仍绑原列名");
 
-    /* 导入导出、备份恢复页接到配置库：厂站列表从库里读，操作按钮可用。 */
+    /* 导入导出、备份恢复页接到配置库：厂站列表从库里读，操作按钮可用；
+     * 同时回归 MNT-02：工作线程独立开关数据库连接、拒绝跨线程共用 QSqlDatabase、
+     * SQLite 内存库走同线程串行策略、ArchiveRunner 长操作期间锁定重入/切页/关页/切库。 */
     {
         arp::db::Database database;
-        step(database.loadFromIni(ini, &error) && database.open(&error), "SQLite 另开一个连接给导出页", error);
+        step(database.loadFromIni(ini, &error) && database.open(&error), "SQLite 另开一个连接给维护窗口", error);
+
+        /* 1. TaskWorker 按 DatabaseConfig 在工作线程独立开关连接，不碰宿主连接。 */
+        arp::db::DatabaseConfig clonedCfg;
+        expect(extractDatabaseConfig(&database, &clonedCfg) && !isSqliteMemoryDatabase(clonedCfg),
+               "文件 SQLite 提取独立连接配置");
+        {
+            QAtomicInt cancel;
+            TaskWorker worker(&cancel);
+            worker.setDatabaseConfig(clonedCfg);
+            bool workerOk = false;
+            QEventLoop loop;
+            QObject holder;
+            QObject::connect(&worker, &TaskWorker::upgradeReady, &holder,
+                             [&workerOk, &loop](const QStringList &fields) {
+                                 workerOk = fields.value(2) == QLatin1String("9")
+                                            && fields.value(4) == QLatin1String("7");
+                                 loop.quit();
+                             });
+            QObject::connect(&worker, &TaskWorker::taskFailed, &holder,
+                             [&loop](const QString &, const QString &message) {
+                                 std::fprintf(stderr, "独立连接工作线程失败: %s\n",
+                                              message.toUtf8().constData());
+                                 loop.quit();
+                             });
+            QThread thread;
+            worker.moveToThread(&thread);
+            thread.start();
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            QMetaObject::invokeMethod(&worker, "reloadUpgrade", Qt::QueuedConnection);
+            loop.exec();
+            thread.quit();
+            thread.wait();
+            expect(workerOk, "工作线程按 DatabaseConfig 独立开连接读到配置版本");
+        }
+
+        /* 2. 直接跨线程复用含 Database* 的 Session 必须被拒绝。 */
+        {
+            QAtomicInt cancel;
+            BorrowedDatabaseSession mainThreadSession(&database);
+            TaskWorker worker(&cancel);
+            worker.setSession(&mainThreadSession);
+            bool rejectedCrossThread = false;
+            QEventLoop loop;
+            QObject holder;
+            QObject::connect(&worker, &TaskWorker::taskFailed, &holder,
+                             [&rejectedCrossThread, &loop](const QString &, const QString &message) {
+                                 rejectedCrossThread = message.contains(QStringLiteral("跨线程"));
+                                 loop.quit();
+                             });
+            QObject::connect(&worker, &TaskWorker::upgradeReady, &holder,
+                             [&loop](const QStringList &) { loop.quit(); });
+            QThread thread;
+            worker.moveToThread(&thread);
+            thread.start();
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            QMetaObject::invokeMethod(&worker, "reloadUpgrade", Qt::QueuedConnection);
+            loop.exec();
+            thread.quit();
+            thread.wait();
+            expect(rejectedCrossThread, "工作线程拒绝跨线程复用宿主 QSqlDatabase");
+        }
+
+        /* 3. SQLite 内存库（:memory:）走同线程串行策略，工作正常且不跨线程。 */
+        {
+            arp::db::DatabaseConfig memCfg;
+            memCfg.driver = QStringLiteral("sqlite");
+            memCfg.library = driverPath;
+            memCfg.database = QStringLiteral(":memory:");
+            expect(isSqliteMemoryDatabase(memCfg), "识别 :memory: 为单连接 SQLite 内存库");
+            arp::db::Database memDb;
+            step(memDb.loadFromConfig(memCfg, QString(), &error) && memDb.open(&error),
+                 "打开 SQLite :memory: 库", error);
+            int stmtCount = 0;
+            step(memDb.execScript(schemaPath, &stmtCount, &error), "内存 SQLite 建表", error);
+            BorrowedDatabaseSession memSession(&memDb);
+            step(seedDemo(&memSession, &error), "内存 SQLite 示例数据", error);
+            MaintWindow memWindow;
+            memWindow.setDatabase(&memDb);
+            memWindow.start();
+            QEventLoop memLoop;
+            QTimer memTimeout;
+            memTimeout.setSingleShot(true);
+            QObject::connect(&memTimeout, &QTimer::timeout, &memLoop, &QEventLoop::quit);
+            QObject::connect(&memWindow, &MaintWindow::settled, &memLoop, &QEventLoop::quit);
+            memTimeout.start(3000);
+            memWindow.selectPage(QStringLiteral("upgrade"));
+            memLoop.exec();
+            QLineEdit *cfgEdit = 0;
+            const QList<QLineEdit *> memEdits = memWindow.findChildren<QLineEdit *>();
+            for (int i = 0; i < memEdits.size(); ++i) {
+                if (memEdits.at(i)->text() == QLatin1String("3")) {
+                    cfgEdit = memEdits.at(i);
+                    break;
+                }
+            }
+            expect(cfgEdit != 0, "SQLite :memory: 在同线程串行读取配置版本成功");
+            memWindow.setDatabase(0);
+            memDb.close();
+        }
+
+        /* 4. ArchiveRunner 长操作期间锁定页面操作、阻止切页/关页并延迟切库。 */
         MaintWindow window;
         window.setDatabase(&database);
+        window.start();
         QComboBox *sites = window.findChild<QComboBox *>(QStringLiteral("export.site"));
+        QComboBox *exportMode = window.findChild<QComboBox *>(QStringLiteral("export.mode"));
+        QLineEdit *exportPath = window.findChild<QLineEdit *>(QStringLiteral("export.path"));
         QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));
         QPushButton *backupRun = window.findChild<QPushButton *>(QStringLiteral("backup.run"));
+        QPushButton *importPreview = window.findChild<QPushButton *>(QStringLiteral("import.preview"));
         expect(sites != 0 && sites->count() == 1 && exportRun != 0 && exportRun->isEnabled() && backupRun != 0 &&
                    backupRun->isEnabled(),
                "接库后导出页列出厂站，导出和备份可用");
+
+        window.selectPage(QStringLiteral("export"));
+        if (exportMode != 0 && exportPath != 0 && exportRun != 0) {
+            const int siteModeIdx = exportMode->findText(QString::fromUtf8("按厂站打包"));
+            expect(siteModeIdx >= 0, "找到按厂站打包导出方式");
+            exportMode->setCurrentIndex(siteModeIdx);
+            const QString outPkg = dbDir.filePath(QStringLiteral("mnt02_export.arpdat"));
+            exportPath->setText(outPkg);
+
+            bool sawBusy = false;
+            bool buttonsDisabled = false;
+            bool pageSwitchBlocked = false;
+            bool closeBlocked = false;
+            QTimer::singleShot(0, [&]() {
+                sawBusy = window.isBusy() && window.isArchiveBusy();
+                buttonsDisabled = !exportRun->isEnabled() && !backupRun->isEnabled()
+                                  && !importPreview->isEnabled();
+                window.selectPage(0);
+                pageSwitchBlocked = (window.currentPage() == 1);
+                QCloseEvent closeEv;
+                QApplication::sendEvent(&window, &closeEv);
+                closeBlocked = !closeEv.isAccepted();
+                exportRun->click();
+            });
+            exportRun->click();
+            expect(sawBusy, "归档运行期间窗口处于 archiveBusy 状态");
+            expect(buttonsDisabled, "归档运行期间锁定各面板按钮防重入");
+            expect(pageSwitchBlocked, "归档运行期间禁止切换维护页");
+            expect(closeBlocked, "归档运行期间忽略关闭窗口事件");
+            expect(!window.isBusy() && !window.isArchiveBusy() && exportRun->isEnabled(),
+                   "归档结束后恢复空闲与按钮状态");
+            expect(QFileInfo(outPkg).exists() && QFileInfo(outPkg).size() > 0,
+                   "导出数据包成功落盘");
+
+            /* 归档运行期间触发切库（setDatabase(0)）时延迟生效并取消当前归档，不触发 UAF。 */
+            const QString outPkg2 = dbDir.filePath(QStringLiteral("mnt02_cancel.arpdat"));
+            exportPath->setText(outPkg2);
+            bool deferredClearTriggered = false;
+            QTimer::singleShot(0, [&]() {
+                if (window.isArchiveBusy()) {
+                    deferredClearTriggered = true;
+                    window.setDatabase(0);
+                }
+            });
+            exportRun->click();
+            expect(deferredClearTriggered, "归档运行期间触发 setDatabase(0) 延迟切库");
+            expect(!window.isArchiveBusy() && !exportRun->isEnabled(),
+                   "归档退出后延迟应用断开连接且无崩溃");
+        }
         window.setDatabase(0);
         database.close();
     }

@@ -27,6 +27,8 @@ public:
     void evaluateAll();
 
     FormulaValue cellValue(int row, int col) override;
+    int rowCount() const override;
+    int colCount() const override;
 
 private:
     FormulaSheet(const FormulaSheet &) = delete;

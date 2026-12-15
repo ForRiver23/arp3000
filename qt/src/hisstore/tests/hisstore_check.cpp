@@ -13,8 +13,13 @@
  */
 
 #include "arp/core/service_launch.h"
+#include "arp/hisstore/clock.h"
 #include "arp/hisstore/curve_codec.h"
 #include "arp/hisstore/day_record.h"
+#include "arp/hisstore/memory_backend.h"
+#include "arp/hisstore/recorder.h"
+#include "arp/hisstore/relational_backend.h"
+#include "arp/hisstore/store_units.h"
 
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/quality.h"
@@ -212,6 +217,64 @@ bool checkDayRecord(QString *error) {
     QList<double> wrong;
     wrong << 1.0;
     return expectTrue(!day.restoreSlots(wrong), "点数不对的曲线不应恢复", error);
+}
+
+/* HIS-01 回归：分钟历史禁止非整分钟/零周期/不能整除一天的周期，且 DayRecord 与 segment_row 兜底不除零。 */
+bool checkMinutePeriodBounds(QString *error) {
+    const qint64 dayStart = localMs(2026, 11, 9, 0, 0, 0);
+    const int invalidMinutes[] = {0, -5, 7, 1441};
+    for (int i = 0; i < 4; ++i) {
+        DayRecord invalidDay(dayStart, invalidMinutes[i]);
+        if (!expectTrue(invalidDay.periodMinutes() == 0 && invalidDay.slotCount() == 0,
+                        "非法分钟周期构造 DayRecord 应兜底为空时段", error)
+            || !expectTrue(!invalidDay.addSample(dayStart, 1.0, true),
+                           "非法周期的 DayRecord 采样应返回假", error)
+            || !expectTrue(!invalidDay.restoreSlots(QList<double>()),
+                           "非法周期的 DayRecord 恢复应返回假", error)) {
+            return false;
+        }
+    }
+
+    MemoryBackend memory;
+    Recorder recorder(Clock::wall(), nullptr, &memory);
+    const qint64 badPeriodsMs[] = {0, -60000, 30000, 90000, 7 * 60000, 86400000 * 2};
+    for (int i = 0; i < 6; ++i) {
+        StorePoint point;
+        point.linkId = 100 + i;
+        point.sigType = 1;
+        point.sigId = 100 + i;
+        point.periodMs = badPeriodsMs[i];
+        QString addError;
+        if (!expectTrue(!recorder.addPoint(point, &addError) && !addError.isEmpty(),
+                        "Recorder 应拒绝 0ms/30s/90s/非整除分钟周期", error)) {
+            return false;
+        }
+    }
+    StorePoint oneMin;
+    oneMin.linkId = 200;
+    oneMin.sigType = 1;
+    oneMin.sigId = 200;
+    oneMin.periodMs = 60000;
+    QString addError;
+    if (!expectTrue(recorder.addPoint(oneMin, &addError), "Recorder 应接受 1 分钟周期", error)) {
+        return false;
+    }
+
+    arp::db::Database dummyDb;
+    RelationalBackend relational(&dummyDb);
+    for (int i = 0; i < 6; ++i) {
+        Segment badSeg;
+        badSeg.linkId = 300 + i;
+        badSeg.storeMode = kStoreMinute;
+        badSeg.startMs = dayStart;
+        badSeg.periodMs = badPeriodsMs[i];
+        QString writeError;
+        if (!expectTrue(!relational.writeSegment(badSeg, &writeError) && !writeError.isEmpty(),
+                        "segment_row 应拒绝 0ms/30s/90s/非整除分钟段且不除零", error)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* ---------- 进程核对 ---------- */
@@ -803,7 +866,8 @@ int runHisstoreCheck(const QStringList &args) {
     const QString hisstoreFixture = args.at(6);
 
     QString error;
-    if (!checkCurveCodec(&error) || !checkDayRecord(&error)) {
+    if (!checkCurveCodec(&error) || !checkDayRecord(&error)
+        || !checkMinutePeriodBounds(&error)) {
         return fail(error);
     }
     const int code = runProcessChecks(rtdbExe, hisstoreExe, driverPath, schemaPath,

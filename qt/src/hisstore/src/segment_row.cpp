@@ -16,15 +16,33 @@ namespace {
 const qint64 kMsPerMinute = 60000;
 const qint64 kMsPerDay = 86400000;
 
+void setError(QString *error, const QString &text) {
+    if (error != nullptr) {
+        *error = text;
+    }
+}
+
+bool isValidMinutePeriodMs(qint64 periodMs) {
+    return periodMs >= kMsPerMinute && periodMs <= kMsPerDay
+           && periodMs % kMsPerMinute == 0
+           && (DayRecord::kMinutesPerDay % (periodMs / kMsPerMinute) == 0);
+}
+
 /* 每个整点取该点内最后一个有效时段的值，没有则 NaN。 */
 QList<double> hourlyLast(const QList<double> &slotValues, int periodMinutes) {
     QList<double> hourly;
     for (int h = 0; h < 24; ++h) {
         hourly.append(CurveCodec::missingValue());
     }
+    if (periodMinutes <= 0) {
+        return hourly;
+    }
     for (int i = 0; i < slotValues.size(); ++i) {
         if (!CurveCodec::isMissing(slotValues.at(i))) {
-            hourly[(i * periodMinutes) / 60] = slotValues.at(i);
+            const int hour = (i * periodMinutes) / 60;
+            if (hour >= 0 && hour < hourly.size()) {
+                hourly[hour] = slotValues.at(i);
+            }
         }
     }
     return hourly;
@@ -86,11 +104,16 @@ bool rowFromSegment(const Segment &segment, SegmentRow *row, QString *error) {
     row->LINKID = segment.linkId;
     row->YMD = segment.startMs;
     if (segment.storeMode == kStoreMinute) {
-        if (segment.periodMs <= 0 || kMsPerDay % segment.periodMs != 0) {
-            *error = QStringLiteral("分钟级段的时段长度不合法: %1").arg(segment.periodMs);
+        if (!isValidMinutePeriodMs(segment.periodMs)) {
+            setError(error, QStringLiteral("分钟级段的时段长度不合法: %1").arg(segment.periodMs));
             return false;
         }
-        DayRecord day(segment.startMs, static_cast<int>(segment.periodMs / kMsPerMinute));
+        const int periodMinutes = static_cast<int>(segment.periodMs / kMsPerMinute);
+        DayRecord day(segment.startMs, periodMinutes);
+        if (day.slotCount() <= 0) {
+            setError(error, QStringLiteral("分钟级段的时段长度不合法: %1").arg(segment.periodMs));
+            return false;
+        }
         QList<double> slotValues;
         for (int i = 0; i < day.slotCount(); ++i) {
             slotValues.append(CurveCodec::missingValue());
@@ -107,15 +130,14 @@ bool rowFromSegment(const Segment &segment, SegmentRow *row, QString *error) {
             }
         }
         if (!day.restoreSlots(slotValues)) {
-            *error = QStringLiteral("分钟级段的时段数不对");
+            setError(error, QStringLiteral("分钟级段的时段数不对"));
             return false;
         }
         row->hasCurve = true;
         row->CURVEVALUE = day.curveBlob();
         row->hasClock = true;
         if (segment.energy) {
-            const QList<double> readings =
-                hourlyLast(slotValues, static_cast<int>(segment.periodMs / kMsPerMinute));
+            const QList<double> readings = hourlyLast(slotValues, periodMinutes);
             row->CLOCKVALUE = CurveCodec::encode(hourlyIncrements(readings));
             row->hasMeter = true;
             row->CLOCKMETER = CurveCodec::encode(readings);
@@ -125,7 +147,7 @@ bool rowFromSegment(const Segment &segment, SegmentRow *row, QString *error) {
     } else {
         const QByteArray blob = CurveCodec::encodeChanges(segment.points, segment.startMs);
         if (blob.isEmpty()) {
-            *error = QStringLiteral("秒级段有变化点超出一小时范围");
+            setError(error, QStringLiteral("秒级段有变化点超出一小时范围"));
             return false;
         }
         row->hasCurve = true;
@@ -159,7 +181,7 @@ bool segmentFromRow(const SegmentRow &row, int storeMode, Segment *segment, QStr
         segment->points = minutePoints(row.CURVEVALUE, segment->startMs, &segment->periodMs);
     } else if (row.hasCurve
                && !CurveCodec::decodeChanges(row.CURVEVALUE, segment->startMs, &segment->points)) {
-        *error = QStringLiteral("秒级段的曲线不是版本 2 的格式（段起点 %1）").arg(row.YMD);
+        setError(error, QStringLiteral("秒级段的曲线不是版本 2 的格式（段起点 %1）").arg(row.YMD));
         return false;
     }
     return true;

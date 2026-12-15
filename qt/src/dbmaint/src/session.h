@@ -1,15 +1,17 @@
 #ifndef ARP_DBMAINT_SESSION_H
 #define ARP_DBMAINT_SESSION_H
 
+#include "arp/db/database.h"
+
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
-namespace arp {
+#include <memory>
 
-namespace db {
-class Database;
-}
+class QThread;
+
+namespace arp {
 
 namespace dbmaint {
 
@@ -136,6 +138,76 @@ private:
 
     LibrarySession(const LibrarySession &);
     LibrarySession &operator=(const LibrarySession &);
+};
+
+/* 从已加载的 arp::db::Database 提取连接克隆配置（不含口令）；用于工作线程独立打开连接。 */
+bool extractDatabaseConfig(const arp::db::Database *database, arp::db::DatabaseConfig *config);
+/* 是否为单连接 SQLite 内存库（:memory: 或非共享缓存的 mode=memory）。此类库不能另开连接共享数据。 */
+bool isSqliteMemoryDatabase(const arp::db::DatabaseConfig &config);
+
+/* 独占一条 arp::db::Database 连接的会话：在当前线程打开、使用并在析构时关闭，绝不跨线程共享。 */
+class OwnedDatabaseSession : public Session {
+public:
+    OwnedDatabaseSession();
+    ~OwnedDatabaseSession() override;
+
+    bool open(const arp::db::DatabaseConfig &config, QString *errorMessage);
+    void close();
+
+    bool isOpen() const override;
+    bool exec(const QString &sql, QString *errorMessage) override;
+    bool query(const QString &sql,
+               RowCallback callback,
+               void *userData,
+               QString *errorMessage) override;
+    SqlDialect dialect() const override;
+    arp::db::Database *database() const override;
+
+private:
+    OwnedDatabaseSession(const OwnedDatabaseSession &) = delete;
+    OwnedDatabaseSession &operator=(const OwnedDatabaseSession &) = delete;
+
+    std::unique_ptr<arp::db::Database> m_db;
+    QString m_driver;
+};
+
+/* 仅用于单连接 SQLite 内存库在所属线程串行访问的借用会话：强制校验线程亲和性，拒绝跨线程调用。 */
+class BorrowedDatabaseSession : public Session {
+public:
+    explicit BorrowedDatabaseSession(arp::db::Database *database);
+
+    bool isOpen() const override;
+    bool exec(const QString &sql, QString *errorMessage) override;
+    bool query(const QString &sql,
+               RowCallback callback,
+               void *userData,
+               QString *errorMessage) override;
+    SqlDialect dialect() const override;
+    arp::db::Database *database() const override;
+
+private:
+    bool sameThread(QString *errorMessage) const;
+
+    arp::db::Database *m_database;
+    QThread *m_ownerThread;
+};
+
+/*
+ * 为界面线程的归档长操作准备独立数据库连接：非内存库且宿主不在事务中时按配置克隆新连接，
+ * 避免 processEvents 期间宿主释放连接引发 UAF；内存库或已有事务时安全回退为同线程宿主连接。
+ */
+class ScopedArchiveDb {
+public:
+    ScopedArchiveDb(arp::db::Database *hostDb, QString *errorMessage);
+
+    arp::db::Database *database() const;
+
+private:
+    ScopedArchiveDb(const ScopedArchiveDb &) = delete;
+    ScopedArchiveDb &operator=(const ScopedArchiveDb &) = delete;
+
+    OwnedDatabaseSession m_owned;
+    arp::db::Database *m_active;
 };
 
 } // namespace dbmaint

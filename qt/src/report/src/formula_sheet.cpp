@@ -63,6 +63,16 @@ FormulaValue FormulaSheet::cellValue(int row, int col)
     }
 }
 
+int FormulaSheet::rowCount() const
+{
+    return m_document == nullptr ? 0 : m_document->rowCount();
+}
+
+int FormulaSheet::colCount() const
+{
+    return m_document == nullptr ? 0 : m_document->colCount();
+}
+
 FormulaValue FormulaSheet::evaluateFormula(int row, int col)
 {
     const int index = row * m_document->colCount() + col;

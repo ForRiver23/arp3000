@@ -327,6 +327,11 @@ Document Document::copyArea(const QRect &area) const
 int Document::pasteArea(const Document &block, int fromRow, int fromCol, int row,
                               int col)
 {
+    if (block.rowCount() <= 0 || block.colCount() <= 0
+        || row >= m_rows || col >= m_cols
+        || row <= -block.rowCount() || col <= -block.colCount()) {
+        return 0;
+    }
     int pasted = 0;
     const QRect target = QRect(col, row, block.colCount(), block.rowCount())
                              .intersected(QRect(0, 0, m_cols, m_rows));
@@ -335,15 +340,22 @@ int Document::pasteArea(const Document &block, int fromRow, int fromCol, int row
     }
     unmergeCells(target);
     for (int r = 0; r < target.height(); ++r) {
+        const int dstRow = target.top() + r;
+        const int srcRow = dstRow - row;
         for (int c = 0; c < target.width(); ++c) {
-            Cell cell = block.cellAt(r, c);
-            cell.row = row + r;
-            cell.col = col + c;
+            const int dstCol = target.left() + c;
+            const int srcCol = dstCol - col;
+            if (!contains(dstRow, dstCol) || !block.contains(srcRow, srcCol)) {
+                continue;
+            }
+            Cell cell = block.cellAt(srcRow, srcCol);
+            cell.row = dstRow;
+            cell.col = dstCol;
             cell.cellId = 0;
             cell.timeCellId = 0;
             cell.formula = offsetFormula(cell.formula, row - fromRow, col - fromCol);
             cell.clearRun();
-            cellAt(cell.row, cell.col) = cell;
+            cellAt(dstRow, dstCol) = cell;
             ++pasted;
         }
     }

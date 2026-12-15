@@ -16,9 +16,17 @@ namespace hisstore {
 
 namespace {
 
+const qint64 kMsPerMinute = 60000;
 const qint64 kMsPerDay = 86400000;
 /* 每批写库的段数。关系库后端一批一个事务：批太小提交次数多，太大则一次失败要重写的多。 */
 const int kWriteBatch = 500;
+
+/* 分钟级周期必须至少 1 分钟、为整分钟且能整除一天（1440 分钟），避免截断成 0 除零或错槽。 */
+bool isValidMinutePeriodMs(qint64 periodMs) {
+    return periodMs >= kMsPerMinute && periodMs <= kMsPerDay
+           && periodMs % kMsPerMinute == 0
+           && (DayRecord::kMinutesPerDay % (periodMs / kMsPerMinute) == 0);
+}
 
 /* 一天的时段转成段的点：每个时段都有一个点。缺数的时段是 NaN，品质无效。 */
 Segment segmentOfDay(qint64 linkId, qint64 sigType, const DayRecord &day, qint64 periodMs) {
@@ -83,9 +91,9 @@ Recorder::Recorder(const Clock &clock, rtdb::RtdbMng *rtdb, HistoryBackend *back
 }
 
 bool Recorder::addPoint(const StorePoint &point, QString *error) {
-    if (point.periodMs <= 0 || kMsPerDay % point.periodMs != 0) {
+    if (!isValidMinutePeriodMs(point.periodMs)) {
         if (error != nullptr) {
-            *error = QStringLiteral("分钟级存储周期 %1 毫秒不能整除一天").arg(point.periodMs);
+            *error = QStringLiteral("分钟级存储周期 %1 毫秒必须为整分钟且能整除一天").arg(point.periodMs);
         }
         return false;
     }
@@ -266,7 +274,7 @@ bool Recorder::restoreToday(QString *error) {
             for (int p = 0; p < segment.points.size(); ++p) {
                 const HistoryPoint &point = segment.points.at(p);
                 const qint64 offset = point.timeMs - m_dayStartMs;
-                if (offset < 0 || offset % periodMs != 0) {
+                if (periodMs <= 0 || offset < 0 || offset % periodMs != 0) {
                     continue;
                 }
                 const qint64 index = offset / periodMs;
@@ -292,7 +300,9 @@ bool Recorder::restoreToday(QString *error) {
 DayRecord *Recorder::dayOf(PointState *state, qint64 dayStartMs) {
     QMap<qint64, DayRecord>::iterator it = state->days.find(dayStartMs);
     if (it == state->days.end()) {
-        const int periodMinutes = static_cast<int>(state->point.periodMs / 60000);
+        const int periodMinutes = isValidMinutePeriodMs(state->point.periodMs)
+            ? static_cast<int>(state->point.periodMs / kMsPerMinute)
+            : 0;
         it = state->days.insert(dayStartMs, DayRecord(dayStartMs, periodMinutes));
     }
     return &it.value();
